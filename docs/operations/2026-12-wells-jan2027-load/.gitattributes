@@ -1,0 +1,2 @@
+# Keep bytes exactly as run so SHA256SUMS.txt still verifies.
+* -text

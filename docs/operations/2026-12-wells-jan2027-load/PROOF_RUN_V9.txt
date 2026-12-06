@@ -1,0 +1,189 @@
+== v9 proof run Sun Dec  6 17:06:18 CST 2026
+-- sha256
+fcafdf47afc16a162ff527e1d6c5d6339f3461eef7643e7eb4b51a2dc3c98657 *MANIFEST.csv
+506d660a906dacecae0688961665919d5d4a4a44201381fd9be597c13560925f *TARGETS.json
+e3d826fbda52755df254df2217270276829ee16bc9d53886bfb57c8683906678 *FINGERPRINT_FUNCTIONS.json
+fc55d27a5fd4159df8d0412c9a99884b733d2a49b376be360e5c588f61db30ca *build_load_sql.py
+2f7cd1fc810c944b83621c2048e35229c864ea169c4d778b4758f9ef8b876cdb *build_reconcile_sql.py
+15865f9d8b2d7613ce1f93225325aee5fa86f2e6146fc267ca41ebd76b9793bc *set_rup.py
+e2c20b32a938df413fcfa9d48bd5c942090325dfcfaca979f38216a041efc7dc *run_prod.sh
+6c27652c0dfd6980f653832079577a9ac6fd425f090d2210a96537842e034b44 *load_apply.sql
+c0cc1a5a37bfa94113dbe5e4318d75b338446bd402f94aafce50dadf4f2234b4 *load_apply_local.sql
+ee6881e8f67274e0df48569924e2c4d01e7288ff8e3ff61e55dd1ddfbdc80fe0 *load_dryrun.sql
+56765c1190683cb72f4b3382c908ef5c2d06b01b5a62f913da55423ba3e87501 *load_dryrun_local.sql
+8a8a076af6a6659fed167d4e1edfe6ce49e7b9bb52118209b228fb5e1698f6fd *reconcile.sql
+67c57d1c47f102b0d06355caef6d3066193683ef0ee30f96faa350d9a23c2c79 *RUP_LABEL_EVIDENCE.md
+-- prod vs local files differ only in:
+16c16
+<   c_fingerprint constant text := '361f7e647746ed50c6d899b590585b7c';
+---
+>   c_fingerprint constant text := '1fec5c3a30569be2db3009f417c9a70f';
+16c16
+<   c_fingerprint constant text := '361f7e647746ed50c6d899b590585b7c';
+---
+>   c_fingerprint constant text := '1fec5c3a30569be2db3009f417c9a70f';
+-- 0. generator guards (temporary copies)
+  set_rup.py with no row ids -> AssertionError: give the restricted-use row ids; an empty list would clear every flag
+  generator with row 99's flag cleared -> AssertionError
+  generator with an extra flag on row 15 -> AssertionError
+-- reconcile body for rolled-back tests has no transaction control
+base counts 12|17|15|0|2|15|0 (receipts column = wells-jan2027:% keys only)
+-- 1. refusal suite (22 cases; each restores and compares full state)
+PASS nonadmin -> ERROR:  WELLS_LOAD_IDENTITY: the acting user is not Mason as an active admin [restored]
+PASS inactiveadmin -> ERROR:  WELLS_LOAD_IDENTITY: the acting user is not Mason as an active admin [restored]
+PASS target_missing -> ERROR:  WELLS_LOAD_TARGET_CHANGED: parent ebe9afc6-3564-4c39-aa6d-a7adeb0ebb7a (Capreno) is missing or diffe [restored]
+PASS target_inactive -> ERROR:  WELLS_LOAD_TARGET_CHANGED: parent ebe9afc6-3564-4c39-aa6d-a7adeb0ebb7a (Capreno) is missing or diffe [restored]
+PASS target_renamed -> ERROR:  WELLS_LOAD_TARGET_CHANGED: parent ebe9afc6-3564-4c39-aa6d-a7adeb0ebb7a (Capreno) is missing or diffe [restored]
+PASS target_version -> ERROR:  WELLS_LOAD_TARGET_CHANGED: parent ebe9afc6-3564-4c39-aa6d-a7adeb0ebb7a (Capreno) is missing or diffe [restored]
+PASS target_rate_no_version -> ERROR:  WELLS_LOAD_TARGET_CHANGED: parent ebe9afc6-3564-4c39-aa6d-a7adeb0ebb7a (Capreno) is missing or diffe [restored]
+PASS target_epa_no_version -> ERROR:  WELLS_LOAD_TARGET_CHANGED: parent ebe9afc6-3564-4c39-aa6d-a7adeb0ebb7a (Capreno) is missing or diffe [restored]
+PASS prod_active -> ERROR:  WELLS_LOAD_PRODUCT_EXISTS: Anthem NXT - 2.5 Gal [restored]
+PASS prod_inactive -> ERROR:  WELLS_LOAD_PRODUCT_EXISTS: Anthem NXT - 2.5 Gal [restored]
+PASS parent_active -> ERROR:  WELLS_LOAD_PARENT_EXISTS: Zidua Plus [restored]
+PASS parent_inactive -> ERROR:  WELLS_LOAD_PARENT_EXISTS: Zidua Plus [restored]
+PASS receipt -> ERROR:  WELLS_LOAD_RECEIPT_EXISTS: a wells-jan2027: receipt already exists [restored]
+PASS second_bulk -> ERROR:  WELLS_LOAD_TARGET_BULK: row 7 would give MagnifySi a second bulk [restored]
+PASS vendor_deleted -> ERROR:  WELLS_LOAD_VENDOR: the Wells vendor row is missing or deleted [restored]
+PASS writer_setting -> ERROR:  WELLS_LOAD_WRITER_CHANGED: app functions or triggers differ from the reviewed revision (816462999537 [restored]
+PASS writer_grant -> ERROR:  WELLS_LOAD_WRITER_CHANGED: app functions or triggers differ from the reviewed revision (2039e596c48d [restored]
+PASS writer_body -> ERROR:  WELLS_LOAD_WRITER_CHANGED: app functions or triggers differ from the reviewed revision (ae7cf393b695 [restored]
+PASS trigger_disabled -> ERROR:  WELLS_LOAD_WRITER_CHANGED: app functions or triggers differ from the reviewed revision (c6c791b4a534 [restored]
+PASS session_prior_write -> ERROR:  WELLS_LOAD_SESSION: run the file as-is on a fresh connection (no earlier writes,
+PASS session_repeatable_read -> ERROR:  SET TRANSACTION ISOLATION LEVEL must be called before any query
+PASS manifest_md5 -> ERROR:  WELLS_LOAD_MANIFEST_MD5: embedded manifest changed
+-- 2. session refusals
+  replica_role_session -> ERROR:  WELLS_LOAD_SESSION: run the file as-is on a fresh connection (no earlier writes, READ COMM
+  state: full-state hash equals baseline
+  wrong_effective_uid (test copy that keeps a session claim.sub) -> ERROR:  WELLS_LOAD_IDENTITY: the acting user is not Mason as an active admin
+  state: full-state hash equals baseline
+-- 3. lock timeout while another session holds: SELECT pg_advisory_lock(hashtext('crx.product_setup_insert')); SELECT pg_sleep(15);
+  ERROR:  canceling statement due to lock timeout (took 8s)
+  state: full-state hash equals baseline
+-- 3. lock timeout while another session holds: BEGIN; LOCK TABLE public.product_parents IN ROW EXCLUSIVE MODE; SELECT pg_sleep(15); COMMIT;
+  ERROR:  canceling statement due to lock timeout (took 6s)
+  state: full-state hash equals baseline
+-- 3. lock timeout while another session holds: BEGIN; LOCK TABLE public.vendor_aliases IN ROW EXCLUSIVE MODE; SELECT pg_sleep(15); COMMIT;
+  ERROR:  canceling statement due to lock timeout (took 6s)
+  state: full-state hash equals baseline
+-- 3. lock timeout while another session holds: BEGIN; LOCK TABLE public.vendors IN ROW EXCLUSIVE MODE; SELECT pg_sleep(15); COMMIT;
+  ERROR:  canceling statement due to lock timeout (took 6s)
+  state: full-state hash equals baseline
+-- 3. lock timeout while another session holds: BEGIN; LOCK TABLE public.product_size_net_weight_state IN ROW EXCLUSIVE MODE; SELECT pg_sleep(1
+  ERROR:  canceling statement due to lock timeout (took 6s)
+  state: full-state hash equals baseline
+-- 3. lock timeout while another session holds: BEGIN; SELECT 1 FROM public.profiles WHERE id='22c1fc50-4d2a-4baa-8ff8-341c0c7edd4f' FOR UPDATE
+  ERROR:  canceling statement due to lock timeout (took 6s)
+  state: full-state hash equals baseline
+-- 4. late failure (test copy raises before row 150's write)
+ERROR:  TEST_LATE_FAILURE before row 150, products now 166, receipts now 149
+identity after|{"sub":"someone-else"}|orig-sub
+  counts 12|17|15|0|2|15|0
+  state: full-state hash equals baseline
+  reconcile at baseline (nothing applied): NOT_APPLIED
+  at baseline, a setup receipt naming a manifest product -> STOP
+  at baseline, an approved target parent missing -> STOP
+  at baseline, an existing target's field changed at the same version -> STOP
+  at baseline, a parent event naming a manifest product -> STOP
+  at baseline, an existing target parent's version moved -> STOP
+-- 5. new pre-commit checks fire (test copies; each tampers with the load's own rows just before the checks)
+  parent event snapshot emptied -> ERROR:  WELLS_LOAD_CHECK: row 1 (Fome-Kil - 1 Gal) does not match the approved manifest
+  state: full-state hash equals baseline
+  event after_values parent_version wrong -> ERROR:  WELLS_LOAD_CHECK: row 1 (Fome-Kil - 1 Gal) does not match the approved manifest
+  state: full-state hash equals baseline
+  created history line given a value -> ERROR:  WELLS_LOAD_CHECK: row 1 (Fome-Kil - 1 Gal) does not match the approved manifest
+  state: full-state hash equals baseline
+  parent_copy history value wrong -> ERROR:  WELLS_LOAD_CHECK: row 89 (Impact - 30 oz) does not match the approved manifest
+  state: full-state hash equals baseline
+  setup receipt names another product -> ERROR:  WELLS_LOAD_CHECK: the product-setup receipts do not match the new products one to one
+  state: full-state hash equals baseline
+  new weight state not starting state -> ERROR:  WELLS_LOAD_CHECK: a new product's weight state is not the starting state
+  state: full-state hash equals baseline
+  event snapshot missing a key (epa_registration) -> ERROR:  WELLS_LOAD_CHECK: row 1 (Fome-Kil - 1 Gal) does not match the approved manifest
+  state: full-state hash equals baseline
+  duplicate parent_copy history field -> ERROR:  WELLS_LOAD_CHECK: row 89 (Impact - 30 oz) does not match the approved manifest
+  state: full-state hash equals baseline
+  load receipt expiring within 6 hours -> ERROR:  WELLS_LOAD_CHECK: a load receipt does not match its write
+  state: full-state hash equals baseline
+  setup receipt expiring within 6 hours -> ERROR:  WELLS_LOAD_CHECK: the product-setup receipts do not match the new products one to one
+  state: full-state hash equals baseline
+  event before-snapshot names another product -> ERROR:  WELLS_LOAD_CHECK: row 1 (Fome-Kil - 1 Gal) does not match the approved manifest
+  state: full-state hash equals baseline
+  event after-snapshot pricing_version wrong -> ERROR:  WELLS_LOAD_CHECK: row 1 (Fome-Kil - 1 Gal) does not match the approved manifest
+  state: full-state hash equals baseline
+  extra cost-history row on a new product -> ERROR:  WELLS_LOAD_CHECK: row 89 (Impact - 30 oz) does not match the approved manifest
+  state: full-state hash equals baseline
+  supplier link confirmed earlier -> ERROR:  WELLS_LOAD_CHECK: row 1 (Fome-Kil - 1 Gal) does not match the approved manifest
+  state: full-state hash equals baseline
+  new parent stamped earlier -> ERROR:  WELLS_LOAD_CHECK: new parent Fome-Kil is not the approved definition
+  state: full-state hash equals baseline
+  per-acre value in event snapshot differs from the product -> ERROR:  WELLS_LOAD_CHECK: row 1 (Fome-Kil - 1 Gal) does not match the approved manifest
+  state: full-state hash equals baseline
+-- 6. dry run sentinel (full line)
+ERROR:  WELLS_LOAD_DRY_RUN_OK: {"roles": {"bulk": 60, "package": 129, "fixed_tote": 2}, "products": 191, "fingerprint": "1fec5c3a30569be2db3009f417c9a70f", "new_parents": 120, "manifest_md5": "fc382af42d78868d9094509a33625ba9", "rows_written": {"products": [191, 191, 0], "cost_history": [13, 0, 0], "product_parents": [120, 71, 0], "idempotency_keys": [382, 0, 0], "product_parent_events": [191, 0, 0], "product_change_history": [239, 0, 0], "product_parent_members": [191, 0, 0], "product_supplier_links": [191, 0, 0], "product_parent_copy_passes": [191, 0, 191], "product_size_net_weight_state": [191, 191, 0], "product_rate_correction_passes": [71, 0, 71]}, "existing_parents": 12}
+identity after|{"sub":"someone-else"}|orig-sub
+  state: full-state hash equals baseline
+-- 7. apply (same database as the failures above: the clean retry)
+NOTICE:  WELLS_LOAD_READY_TO_COMMIT (committed only if COMMIT below succeeds; reconcile.sql decides): {"roles": {"bulk": 60, "package": 129, "fixed_tote": 2}, "products": 191, "fingerprint": "1fec5c3a30569be2db3009f417c9a70f", "new_parents": 120, "manifest_md5
+COMMIT
+identity after|{"sub":"someone-else"}|orig-sub
+  counts after apply 132|208|206|191|241|206|191
+  restricted-use rows: Balance Flexx - Bulk; Besiege - 2.5 Gal; Duro LQ - 2.5 Gal; Gen Capture - 1 Gal; Gen Capture: (Batallion, Bifenthrin 2E, Bifen 2 Ag Gold,, Tundra) - 2.5 Gal; Gen Capture: (Batallion, Bifenthrin 2E, Bifen 2 Ag Gold,, Tundra) - Bulk; Gen Harness Xtra 5.6/Keystone - Bulk; Gen Harness Xtra/Keystone LA - Bulk; Gen Harness/Surpass - Bulk; Gen Hero - 1 Gal; Gen Lexar - 2.5 Gal; Gen Lexar - Bulk; Gen Paraquat - 2.5 Gal; Gen Paraquat: (Para-Shot 3.0, Helmquat 3SL, Paraquat 3SL) - Bulk; Gen Paraquat: NO RETURN, FULL TOTE (Para-Shot 3.0, Helmquat 3SL, Paraquat 3SL) - 265 Gal; Opello - 315 fl oz; Stryax - 2.5 Gal; Stryax - Bulk
+-- 8. reconcile
+  COMMITTED|f|191|191|[]|191|0
+  mapping entries with event_id: 191
+-- 9. reconcile must catch damage (each in a rolled-back transaction)
+  notes changed on row 5 -> STOP|f|191|190|[5]|191|0
+  restricted-use flag cleared on row 86 -> STOP|f|191|190|[86]|191|0
+  tier1 price set on row 1 -> STOP|f|191|190|[1]|191|0
+  EPA number changed on row 86 -> STOP|f|191|190|[86]|191|0
+  existing target parent rate changed (Gen Paraquat) -> STOP|f|191|190|[86]|191|0
+  existing target parent version bumped -> STOP|f|191|190|[86]|191|0
+  duplicate parent event for row 1 -> STOP|f|191|190|[1]|191|0
+  foreign receipt key added -> STOP|f|191|191|[]|191|1
+  receipt response altered on row 2 -> STOP|f|191|190|[2]|190|0
+  receipt parent_version altered on row 2 -> STOP|f|191|190|[2]|190|0
+  receipt expired on row 3 -> STOP|f|191|190|[3]|190|0
+  parent deactivated (row 1's new parent) -> STOP|f|191|190|[1]|191|0
+  extra supplier link on row 3 (second vendor) -> STOP|f|191|190|[3]|191|0
+  new parent given a nickname (row 1) -> STOP|f|191|190|[1]|191|0
+  setup receipt removed for row 1 -> STOP|f|191|190|[1]|191|0
+  weight state changed on row 1 -> STOP|f|191|190|[1]|191|0
+  second product whose name normalizes to row 1's -> STOP|f|191|190|[1]|191|0
+  receipt event_id stored as text (row 2) -> STOP|f|191|190|[2]|190|0
+  receipt response given an extra key (row 2) -> STOP|f|191|190|[2]|190|0
+  setup receipt holds two rows (row 1) -> STOP|f|191|190|[1]|191|0
+  event after-snapshot EPA number changed (row 86) -> STOP|f|191|190|[86]|191|0
+  event after_values parent_version changed (row 1) -> STOP|f|191|190|[1]|191|0
+  event per-acre value is not a number (row 1): STOP, not a query error -> STOP|f|191|190|[1]|191|0
+  created history line removed (row 1) -> STOP|f|191|190|[1]|191|0
+  cost-history row removed (row 89) -> STOP|f|191|190|[89]|191|0
+  parent_copy history value changed (row 89) -> STOP|f|191|190|[89]|191|0
+  cost-history rate changed (row 89) -> STOP|f|191|190|[89]|191|0
+  pricing_version 99 on row 1 and both snapshots -> STOP|f|191|190|[1]|191|0
+  supplier link confirmed a day earlier (row 1) -> STOP|f|191|190|[1]|191|0
+  second setup receipt naming row 1 in its second element -> STOP|f|191|190|[1]|191|0
+  receipt response replaced by a scalar (row 2): STOP, not a query error -> STOP|f|191|190|[2]|190|0
+  mapping for a row whose receipt is bad must be empty: "3": {"event_id": null, "parent_id": null, "product_id": null}
+  after all damage tests (each rolled back): COMMITTED|f|191|191|[]|191|0
+-- 10. rerun refused
+ERROR:  WELLS_LOAD_TARGET_CHANGED: parent 18b544b4-a671-4177-86c3-f740bfe9d073 (Impact) is missing or differs from the
+  counts 132|208|206|191|241|206|191
+-- 11. lost-reply: verdict while sessions are open
+  load-named session running a statement: WAIT load_running=t
+  load-named session idle inside its transaction (between the DO and COMMIT): WAIT load_running=t
+  dry-run session running (must not count): COMMITTED load_running=f
+  after: COMMITTED load_running=f
+-- 12. pricing round trip (rolled back)
+{"sub":"22c1fc50-4d2a-4baa-8ff8-341c0c7edd4f","role":"authenticated"}
+input|BW - Defend - 201-Pest Corn - Per Unit|d7af3316-f179-4381-be0b-eb781ab7506a|Unit|1|18.75
+input|Capreno - Bulk|e3a6a97e-da41-479a-b805-a50e3a9c7fc8|Gal|1|212.40
+input|Serenade ASO - 264 Gal|54bbb469-af12-4dd4-89c6-2d32867fb42f|Gal|264|15.00
+preview|previewed|t|3
+approved
+t
+stored|BW - Defend - 201-Pest Corn - Per Unit|Unit|18.7500000000000000|20.83|22.06|24.35|
+stored|Capreno - Bulk|Gal|212.4000000000000000|236.00|249.88|275.84|5.53
+stored|Serenade ASO - 264 Gal|Gal|15.0000000000000000|16.67|17.65|19.48|
+other products priced by this test|0
+tote quote check: 264 gal x tier1 per gal|4400.88
+== end (local copy left APPLIED for the reader walkthrough)

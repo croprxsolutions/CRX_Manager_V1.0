@@ -1,0 +1,192 @@
+row_id,pdf_line,action,parent,parent_id,expected_parent_version,group_key,size_role,product_name,category,product_form,inventory_unit,container_size,container_type,vendor,manufacturer,notes,is_rup
+1,20,create,Fome-Kil,,,fome-kil,package,Fome-Kil - 1 Gal,Adjuvant,liquid,Gal,1,Jug,Wells Ag Supply,Drexel,Rate: 1 oz/100 gal water.,false
+2,21,create,Fulltec Adjuvant,,,fulltec adjuvant,package,Fulltec Adjuvant - 1.25 Gal,Adjuvant,liquid,Gal,1.25,Jug,Wells Ag Supply,Spraytec,Rate: 2-4 oz/acre.,false
+3,22,create,Fulltec Cube,,,fulltec cube,package,Fulltec Cube - 1.25 Gal,Adjuvant,liquid,Gal,1.25,Jug,Wells Ag Supply,Spraytec,Rate: 2.7-4 oz/acre.,false
+4,23,create,Fulltec Oil,,,fulltec oil,package,Fulltec Oil - 1.25 Gal,Adjuvant,liquid,Gal,1.25,Jug,Wells Ag Supply,Spraytec,Rate: 4 oz/acre.,false
+5,24,create,Fulltec Oil Max,,,fulltec oil max,package,Fulltec Oil Max - 1.25 Gal,Adjuvant,liquid,Gal,1.25,Jug,Wells Ag Supply,Spraytec,Rate: 2-3 oz/acre.,false
+6,25,create,Fulltec Top Mix,,,fulltec top mix,package,Fulltec Top Mix - 1.25 Gal,Adjuvant,liquid,Gal,1.25,Jug,Wells Ag Supply,Spraytec,Rate: 2 oz/acre.,false
+7,33,add_existing,MagnifySi,8df4cc79-1a37-4374-b203-6f1ea18d4192,1,,bulk,MagnifySi - Bulk,Adjuvant,liquid,Gal,1,,Wells Ag Supply,Topline,"Rate: 4 oz/acre. Nano Technology – Chelator, Solution Encapsulator, Delivery Protector",false
+8,44,add_existing,pH Neutral,e56d2379-cac0-432b-95d8-f0823d9c4d41,1,,bulk,pH Neutral - Bulk,Adjuvant,liquid,Gal,1,,Wells Ag Supply,Winners,Rate: 7-10 oz/100 gal. PH adjuster that changes color of solution (Same as Indicate 5),false
+9,48,create,Response DX,,,response dx,package,Response DX - 2.5 Gal,Adjuvant,liquid,Gal,2.5,Jug,Wells Ag Supply,Various,Rate: 1 qt/100 gal. Nonionic/Deposition Aid/Penetrant good for aerial app,false
+10,49,create,Sentris,,,sentris,package,Sentris - 2.5 Gal,Adjuvant,liquid,Gal,2.5,Jug,Wells Ag Supply,Basf,"Rate: 8 oz/acre. An option for VRA required to spray with post Xtend products (pair with Bullseye) -- Sell out, no returns",false
+11,535,create,Gen Select 3#,,,gen select 3#,package,Gen Select 3# - 2.5 Gal,Herbicide,liquid,Gal,2.5,Jug,Wells Ag Supply,Various,"Rate: 4-8 oz/acre. 8 oz w/ Enlist, 7 oz w/ Dicamba",false
+12,800,create,Magnify Dry,,,magnify dry,package,Magnify Dry - 2.5 Gal,Adjuvant,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 3-4 qt/ton. Use with dry fertilizer,false
+13,801,add_new,Magnify Dry,,,magnify dry,bulk,Magnify Dry - Bulk,Adjuvant,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 3-4 qt/ton. Use with dry fertilizer,false
+14,136,add_existing,Chaparral,741c9f6c-facd-4d70-9cb6-216c7b6edcc0,1,,package,Chaparral - 1.25 lbs,Herbicide,dry,Lb,1.25,,Wells Ag Supply,Corteva,Rate: 2.5 oz/acre.,false
+15,141,create,Gen Simazine,,,gen simazine,package,Gen Simazine - 2.5 Gal,Herbicide,liquid,Gal,2.5,Jug,Wells Ag Supply,Various,Rate: 2 qt/acre.,false
+16,142,create,Gen Starane Ultra,,,gen starane ultra,package,Gen Starane Ultra - 2.5 Gal,Herbicide,liquid,Gal,2.5,Jug,Wells Ag Supply,Various,Rate: 6 oz/acre.,false
+17,144,create,Gen Weedmaster,,,gen weedmaster,package,Gen Weedmaster - 2.5 Gal,Herbicide,liquid,Gal,2.5,Jug,Wells Ag Supply,Various,Rate: 2-4 pt/acre.,false
+18,145,add_new,Gen Weedmaster,,,gen weedmaster,bulk,Gen Weedmaster - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Various,Rate: 2-4 pt/acre.,false
+19,157,create,Bamquist,,,bamquist,package,Bamquist - 15 Gal,Seed Treatment,liquid,Gal,15,,Wells Ag Supply,Basf,Rate: 2 oz/unit. 4 fung + 1 insect premix -- similar to Cruisermaxx APX,false
+20,158,add_new,Bamquist,,,bamquist,package,Bamquist - 2.5 Gal,Seed Treatment,liquid,Gal,2.5,,Wells Ag Supply,Basf,Rate: 2 oz/unit. 4 fung + 1 insect premix -- similar to Cruisermaxx APX,false
+21,159,create,BW - Bioboost - Corn,,,bw - bioboost - corn,package,BW - Bioboost - Corn - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,BW Fusion,Rate: 1 Pail = 45 units. Apply to seed box or tender -- start with 1/2 rate of talc,false
+22,160,create,BW - Bioboost - Soy,,,bw - bioboost - soy,package,BW - Bioboost - Soy - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,BW Fusion,Rate: 1 Pail = 40 units. Apply to seed box or tender -- start with 1/2 rate of talc,false
+23,161,create,BW - Defend - 201/601- Pest/Fung Corn,,,bw - defend - 201/601- pest/fung corn,package,BW - Defend - 201/601- Pest/Fung Corn - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,BW Fusion,Rate: 1 Pail = 45 units.,false
+24,162,create,BW - Defend - 201/601- Pest/Fung Soy,,,bw - defend - 201/601- pest/fung soy,package,BW - Defend - 201/601- Pest/Fung Soy - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,BW Fusion,Rate: 1 Pail = 40 units.,false
+25,163,create,BW - Defend - 201-Pest Corn,,,bw - defend - 201-pest corn,package,BW - Defend - 201-Pest Corn - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,BW Fusion,Rate: 1 Pail = 45 units.,false
+26,164,create,BW - Defend - 201-Pest Soy,,,bw - defend - 201-pest soy,package,BW - Defend - 201-Pest Soy - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,BW Fusion,Rate: 1 Pail = 40 units.,false
+27,165,create,BW - Defend - 601-Fung Corn,,,bw - defend - 601-fung corn,package,BW - Defend - 601-Fung Corn - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,BW Fusion,Rate: 1 Pail = 45 units.,false
+28,166,create,BW - Defend - 601-Fung Soy,,,bw - defend - 601-fung soy,package,BW - Defend - 601-Fung Soy - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,BW Fusion,Rate: 1 Pail = 40 units.,false
+29,167,create,BW - Environoc Seed Trmt,,,bw - environoc seed trmt,package,BW - Environoc Seed Trmt - 15 Gal,Seed Treatment,liquid,Gal,15,,Wells Ag Supply,BW Fusion,Rate: 1.5 oz/unit. Increased germination (especially in cooler conditions) + Robust Root Development,false
+30,168,add_new,BW - Environoc Seed Trmt,,,bw - environoc seed trmt,package,BW - Environoc Seed Trmt - 2.5 Gal,Seed Treatment,liquid,Gal,2.5,,Wells Ag Supply,BW Fusion,Rate: 1.5 oz/unit. Increased germination (especially in cooler conditions) + Robust Root Development,false
+31,169,add_new,BW - Environoc Seed Trmt,,,bw - environoc seed trmt,fixed_tote,BW - Environoc Seed Trmt - 265 Gal,Seed Treatment,liquid,Gal,265,Tote,Wells Ag Supply,BW Fusion,Rate: 1.5 oz/unit. Increased germination (especially in cooler conditions) + Robust Root Development,false
+32,176,create,Pro-Ized Col Red,,,pro-ized col red,package,Pro-Ized Col Red - 2.5 Gal,Seed Treatment,liquid,Gal,2.5,,Wells Ag Supply,Basf,Rate: 0.35 oz/unit.,false
+33,177,create,Saltro,,,saltro,package,Saltro - 15 Gal,Seed Treatment,liquid,Gal,15,,Wells Ag Supply,Syngenta,Rate: 0.714 oz/unit. SDS/SCN control,false
+34,178,add_new,Saltro,,,saltro,package,Saltro - 2.5 Gal,Seed Treatment,liquid,Gal,2.5,,Wells Ag Supply,Syngenta,Rate: 0.714 oz/unit. SDS/SCN control,false
+35,188,create,Bamquist Seed Treatment,,,bamquist seed treatment,package,Bamquist Seed Treatment - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,Basf,Rate: 2 oz/unit. 4 fung + 1 insect premix -- similar to Cruisermaxx APX,false
+36,189,create,BW ST Seed Treatment,,,bw st seed treatment,package,BW ST Seed Treatment - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,BW Fusion,Rate: 1.5 oz/unit. Increased germination (especially in cooler conditions) + Robust Root Development,false
+37,192,create,Obvius Plus Seed Treatment,,,obvius plus seed treatment,package,Obvius Plus Seed Treatment - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,Basf,Rate: 0.714 oz/unit. 4 fungcide premix,false
+38,193,create,Prime Custom Blend Seed Treatment,,,prime custom blend seed treatment,package,Prime Custom Blend Seed Treatment - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,,Rate: 3 oz/unit. Obivus Plus + Relenya + Poncho Votivo Precise -- Excellent SCN control,false
+39,194,create,Red Color Seed Treatment,,,red color seed treatment,package,Red Color Seed Treatment - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,Basf,Rate: 0.35 oz/unit.,false
+40,196,create,Standard Custom Blend Seed Treatment,,,standard custom blend seed treatment,package,Standard Custom Blend Seed Treatment - Per Unit,Seed Treatment,each,Unit,1,,Wells Ag Supply,,Rate: 2.25 oz/unit. Obvius Plus + Imidacloprid,false
+41,198,create,STI Prime Seed Treatment,,,sti prime seed treatment,package,STI Prime Seed Treatment - 15 Gal,Seed Treatment,liquid,Gal,15,,Wells Ag Supply,,Rate: 3 oz/unit. Obivus Plus + Relenya + Poncho Votivo Precise -- Excellent SCN control,false
+42,199,add_new,STI Prime Seed Treatment,,,sti prime seed treatment,package,STI Prime Seed Treatment - 2.5 Gal,Seed Treatment,liquid,Gal,2.5,,Wells Ag Supply,,Rate: 3 oz/unit. Obivus Plus + Relenya + Poncho Votivo Precise -- Excellent SCN control,false
+43,200,create,STI Standard Seed Treatment,,,sti standard seed treatment,package,STI Standard Seed Treatment - 15 Gal,Seed Treatment,liquid,Gal,15,,Wells Ag Supply,,Rate: 2.25 oz/unit. Obvius Plus + Imidacloprid,false
+44,201,add_new,STI Standard Seed Treatment,,,sti standard seed treatment,package,STI Standard Seed Treatment - 2.5 Gal,Seed Treatment,liquid,Gal,2.5,,Wells Ag Supply,,Rate: 2.25 oz/unit. Obvius Plus + Imidacloprid,false
+45,202,create,Stride Bio,,,stride bio,package,Stride Bio - 35 Lb,Seed Treatment,dry,Lb,35,,Wells Ag Supply,Rosens,Rate: 6 oz/cwt.,false
+46,203,add_new,Stride Bio,,,stride bio,package,Stride Bio - 8 Lb,Seed Treatment,dry,Lb,8,,Wells Ag Supply,Rosens,Rate: 6 oz/cwt.,false
+47,204,create,Triad,,,triad,bulk,Triad - Bulk,Seed Treatment,liquid,Gal,1,,Wells Ag Supply,Rosens,Rate: 4 oz/acre.,false
+48,207,create,Victrato,,,victrato,package,Victrato - 15 Gal,Seed Treatment,liquid,Gal,15,,Wells Ag Supply,Syngenta,Rate: 0.714 oz/unit. SDS/SCN control along with Red Crown Rot,false
+49,208,add_new,Victrato,,,victrato,package,Victrato - 2.5 Gal,Seed Treatment,liquid,Gal,2.5,,Wells Ag Supply,Syngenta,Rate: 0.714 oz/unit. SDS/SCN control along with Red Crown Rot,false
+50,391,create,Anthem NXT,,,anthem nxt,package,Anthem NXT - 125 Gal,Herbicide,liquid,Gal,125,,Wells Ag Supply,Fmc,Rate: 4 oz/acre. 4 oz = 4 oz Zidua SC + 0.56 oz Cadet,false
+51,392,add_new,Anthem NXT,,,anthem nxt,package,Anthem NXT - 2.5 Gal,Herbicide,liquid,Gal,2.5,Jug,Wells Ag Supply,Fmc,Rate: 4 oz/acre. 4 oz = 4 oz Zidua SC + 0.56 oz Cadet,false
+52,397,create,Enclosa,,,enclosa,package,Enclosa - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Corteva,Rate: 3 pt/acre. 3 pt = 3 pt Enversa + 0.28 oz FirstRate,false
+53,398,add_new,Enclosa,,,enclosa,bulk,Enclosa - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Corteva,Rate: 3 pt/acre. 3 pt = 3 pt Enversa + 0.28 oz FirstRate,false
+54,399,add_existing,Enversa,c535a1f7-1270-4954-b61f-43f0eedd0de4,1,,package,Enversa - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Corteva,Rate: 3 pt/acre. Same as Warrant,false
+55,403,create,Gen Dual R Moc (non-safened),,,gen dual r moc (non-safened),bulk,Gen Dual R Moc (non-safened) - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Various,"Rate: 2-3 pt/acre. Sell out, no returns -- Non-Safened R Moc",false
+56,406,create,Gen Dual S Moc (non-safened),,,gen dual s moc (non-safened),bulk,Gen Dual S Moc (non-safened) - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Various,Rate: 1.33-2 pt/acre. Non-Safened Dual S Moc,false
+57,409,create,Gen Zidua SC,,,gen zidua sc,package,Gen Zidua SC - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Various,Rate: 4 oz/acre. 1 oz Dry = 1.6 oz Liquid,false
+58,410,create,Gen Zidua SC (Atticus Financed),,,gen zidua sc (atticus financed),package,Gen Zidua SC (Atticus Financed) - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Atticus,Rate: 4 oz/acre. 1 oz Dry = 1.6 oz Liquid,false
+59,411,add_new,Gen Zidua SC (Atticus Financed),,,gen zidua sc (atticus financed),bulk,Gen Zidua SC (Atticus Financed) - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Atticus,Rate: 4 oz/acre. 1 oz Dry = 1.6 oz Liquid,false
+60,225,add_existing,Balance Flexx,a1ed4205-fbbc-4722-b5ea-53aee70fc416,1,,bulk,Balance Flexx - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Bayer,Rate: 3-5 oz/acre. Don't spray past V2 -- great for wooly cup control,true
+61,228,create,Convintro,,,convintro,package,Convintro - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Bayer,Rate: 4 oz/acre.,false
+62,235,create,Gen Clarity (DGA),,,gen clarity (dga),package,Gen Clarity (DGA) - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Various,Rate: 8-16 oz/acre.,false
+63,236,add_new,Gen Clarity (DGA),,,gen clarity (dga),bulk,Gen Clarity (DGA) - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Various,Rate: 8-16 oz/acre.,false
+64,237,create,Gen Harness Xtra 5.6/Keystone,,,gen harness xtra 5.6/keystone,bulk,Gen Harness Xtra 5.6/Keystone - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Various,Rate: 2.6 qt/acre. 2.3 qt = 2.04 pt Surpass + 2.88 pt Atrazine,true
+65,238,create,Gen Harness Xtra/Keystone LA,,,gen harness xtra/keystone la,bulk,Gen Harness Xtra/Keystone LA - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Various,Rate: 2 qt/acre. 2 qt = 2.46 pt Surpass + 1.7 pt Atrazine,true
+66,239,create,Gen Harness/Surpass,,,gen harness/surpass,bulk,Gen Harness/Surpass - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Various,Rate: 2.25 pt/acre. Straight 7# Acetochlor,true
+67,240,create,Gen Hornet,,,gen hornet,package,Gen Hornet - 6 lb,Herbicide,dry,Lb,6.0,,Wells Ag Supply,Various,Rate: 4 oz/acre.,false
+68,241,create,Gen Lexar,,,gen lexar,package,Gen Lexar - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Various,Rate: 1.75-3 qt/acre. 1.75 qt = 0.8 pt Dual R Moc + 1.52 pt Atrazine + 3.14 oz Callisto,true
+69,242,add_new,Gen Lexar,,,gen lexar,bulk,Gen Lexar - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Various,Rate: 1.75-3 qt/acre. 1.75 qt = 0.8 pt Dual R Moc + 1.52 pt Atrazine + 3.14 oz Callisto,true
+70,244,add_existing,Gen Surestart/Tripleflex: (TrueSet II),3f0f77a9-a856-437a-9af1-93085e4ae343,1,,package,Gen Surestart/Tripleflex - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Various,Rate: 2 pt/acre. 2 pt = 1.07 pt Surpass + 4.05 oz Stinger + 0.60 oz Python,false
+71,250,create,Hornet WDG,,,hornet wdg,package,Hornet WDG - 6 lb,Herbicide,dry,Lb,6.0,,Wells Ag Supply,Amvac,Rate: 4 oz/acre.,false
+72,264,add_existing,Surpass NXT,42ca9067-8564-4404-bca6-090710ea856a,1,,package,Surpass Nxt - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Corteva,Rate: 2.25 pt/acre. Straight 7# Acetochlor,false
+73,281,create,Voraxor,,,voraxor,package,Voraxor - 1 Gal,Herbicide,liquid,Gal,1.0,,Wells Ag Supply,Basf,Rate: 1.4 oz/acre. 1.4 oz = 1.02 oz Sharpen + trifludimoxazin,false
+74,305,create,Authority MTZ DF,,,authority mtz df,package,Authority MTZ DF - 12 lb,Herbicide,dry,Lb,12,,Wells Ag Supply,FMC,Rate: 14 oz/acre.,false
+75,332,create,Gen Classic,,,gen classic,package,Gen Classic - 10 oz,Herbicide,dry,Dry oz,10,,Wells Ag Supply,Various,Rate: 1 oz/acre.,false
+76,333,create,Gen Cloak DF,,,gen cloak df,package,Gen Cloak DF - 5 lb,Herbicide,dry,Lb,5,,Wells Ag Supply,Various,,false
+77,361,create,Pursuit,,,pursuit,package,Pursuit - 1 Gal,Herbicide,liquid,Gal,1,Jug,Wells Ag Supply,BASF,Rate: 3-4 oz/acre.,false
+78,376,create,Zidua Plus,,,zidua plus,package,Zidua Plus - 2.5 Gal,Herbicide,liquid,Gal,2.5,Jug,Wells Ag Supply,BASF,Rate: 6 oz/acre. 6 oz = 3.99 oz Pursuit + 3.28 Zidua SC,false
+79,448,add_existing,Capreno,ebe9afc6-3564-4c39-aa6d-a7adeb0ebb7a,1,,package,Capreno - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Bayer,Rate: 3 oz/acre. 3 oz = 2.47 oz Laudis + 0.214 oz Thiencarbazone (ALS Grass Breakdown),false
+80,449,add_existing,Capreno,ebe9afc6-3564-4c39-aa6d-a7adeb0ebb7a,1,,bulk,Capreno - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Bayer,Rate: 3 oz/acre. 3 oz = 2.47 oz Laudis + 0.214 oz Thiencarbazone (ALS Grass Breakdown),false
+81,453,create,Diflexx Duo,,,diflexx duo,package,Diflexx Duo - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Bayer,Rate: 40 oz/acre. 36 oz = 11.34 oz Diflexx + 2.78 oz Laudis,false
+82,454,add_new,Diflexx Duo,,,diflexx duo,bulk,Diflexx Duo - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Bayer,Rate: 40 oz/acre. 36 oz = 11.34 oz Diflexx + 2.78 oz Laudis,false
+83,468,create,Gen Callisto GT,,,gen callisto gt,package,Gen Callisto GT - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Various,Rate: 32 oz/acre.,false
+84,475,create,Gen Halex GT,,,gen halex gt,bulk,Gen Halex GT - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Various,Rate: 3.6-4 pt/acre. 4 pt = 1.09 pt Dual R Moc + 3.34 oz Callisto + 33.44 oz 5.4# Glyphosate,false
+85,477,create,Gen Harmony Xtra,,,gen harmony xtra,package,Gen Harmony Xtra - 20 oz,Herbicide,dry,Dry oz,20,,Wells Ag Supply,Various,Rate: 0.5 oz/acre.,false
+86,482,add_existing,"Gen Paraquat: (Parashot 3.0, Helmquat 3SL, Paraquat 3SL)",8b017252-f59f-469f-92df-0d3f102e3834,2,,package,Gen Paraquat - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Various,Rate: 2-3 pt/acre.,true
+87,486,create,Gen Status,,,gen status,package,Gen Status - 125 oz,Herbicide,dry,Dry oz,125,,Wells Ag Supply,Various,"Rate: 5-8 oz/acre. 2 mode of action, safe for post corn",false
+88,490,create,Harmony Xtra,,,harmony xtra,package,Harmony Xtra - 48 oz,Herbicide,dry,Dry oz,48,,Wells Ag Supply,Fmc,Rate: 0.5 oz/acre.,false
+89,500,add_existing,Impact,18b544b4-a671-4177-86c3-f740bfe9d073,1,,package,Impact - 30 oz,Herbicide,liquid,oz,30,,Wells Ag Supply,Amvac,Rate: 1 oz/acre. Exact same as Armezon,false
+90,506,create,Liberty 280,,,liberty 280,bulk,Liberty 280 - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Basf,Rate: 36-43 oz/acre.,false
+91,509,create,Peak,,,peak,package,Peak - 20 oz,Herbicide,dry,Dry oz,20,,Wells Ag Supply,Gowan,Rate: 0.75 oz/acre.,false
+92,516,create,Stryax,,,stryax,package,Stryax - 2.5 Gal,Herbicide,liquid,Gal,2.5,,Wells Ag Supply,Bayer,Rate: 22 oz/acre. Same as old Xtendimax,true
+93,517,add_new,Stryax,,,stryax,bulk,Stryax - Bulk,Herbicide,liquid,Gal,1,,Wells Ag Supply,Bayer,Rate: 22 oz/acre. Same as old Xtendimax,true
+94,543,create,Besiege,,,besiege,package,Besiege - 2.5 Gal,Insecticide,liquid,Gal,2.5,Jug,Wells Ag Supply,Syngenta,Rate: 8-10 oz/acre. 8 oz = 1.6 oz Warrior II + Chlorantraniliprole,true
+95,546,create,Duro LQ,,,duro lq,package,Duro LQ - 2.5 Gal,Insecticide,liquid,Gal,2.5,Jug,Wells Ag Supply,AMVAC,Rate: 9.6-12 oz/acre.,true
+96,556,add_existing,"Gen Capture: (Batallion, Bifenthrin 2E, Bifen 2 Ag Gold,, Tundra)",49b2fa4a-a747-43dd-90f0-387254744525,1,,package,Gen Capture - 1 Gal,Insecticide,liquid,Gal,1,Jug,Wells Ag Supply,Various,Rate: 5-6 oz/acre.,true
+97,563,create,Gen Hero,,,gen hero,package,Gen Hero - 1 Gal,Insecticide,liquid,Gal,1,Jug,Wells Ag Supply,Various,Rate: 5-10 oz/acre. 6 oz = 2.3 oz Mustang Maxx + 2.8 oz Bifenthrin,true
+98,573,create,Gen Zeal SC,,,gen zeal sc,package,Gen Zeal SC - 2.5 Gal,Insecticide,liquid,Gal,2.5,Jug,Wells Ag Supply,Various,Rate: 4 oz/acre.,false
+99,588,create,Opello,,,opello,package,Opello - 315 fl oz,Insecticide,liquid,oz,315,,Wells Ag Supply,Syngenta,Rate: 5.25 oz/acre. New Syngenta in-furrow insecticide,true
+100,593,create,Steward EVO,,,steward evo,package,Steward EVO - 2.5 Gal,Insecticide,liquid,Gal,2.5,Jug,Wells Ag Supply,FMC,Rate: 3-5.5 oz/acre. 2x concentrated Steward EC and now in SC form,false
+101,615,create,Gen Endura,,,gen endura,package,Gen Endura - 6.5 Lb,Fungicide,dry,Lb,6.5,,Wells Ag Supply,Various,Rate: 8 oz/acre. Great for white mold,false
+102,617,create,Gen Omega,,,gen omega,package,Gen Omega - 2.5 Gal,Fungicide,liquid,Gal,2.5,Jug,Wells Ag Supply,Various,Rate: 16 oz/acre.,false
+103,625,add_existing,"Gen Tilt: (Fitness, PPZ 41.8, Slant, Sharshild PPZ)",c0d103db-7a80-4e26-8097-96c31a4463a2,1,,package,Gen Tilt - 1 Gal,Fungicide,liquid,Gal,1,Jug,Wells Ag Supply,Various,Rate: 4 oz/acre.,false
+104,627,create,Gen T-Methyl,,,gen t-methyl,package,Gen T-Methyl - 2.5 Gal,Fungicide,liquid,Gal,2.5,Jug,Wells Ag Supply,Various,Rate: 20 oz/acre.,false
+105,646,create,Prosaro 421 SC,,,prosaro 421 sc,package,Prosaro 421 SC - 2.5 Gal,Fungicide,liquid,Gal,2.5,Jug,Wells Ag Supply,Bayer,Rate: 6.5 oz/acre. 6.5 oz = 2.86 oz Proline + 3.18 oz Tebucon,false
+106,649,create,Serenade ASO,,,serenade aso,package,Serenade ASO - 2.5 Gal,Fungicide,liquid,Gal,2.5,Jug,Wells Ag Supply,Bayer,Rate: 2 qt/acre. OMRI,false
+107,650,add_new,Serenade ASO,,,serenade aso,fixed_tote,Serenade ASO - 264 Gal,Fungicide,liquid,Gal,264,Tote,Wells Ag Supply,Bayer,"Rate: 2 qt/acre. OMRI -- Full tote, no returns",false
+108,651,create,Serenade Opti,,,serenade opti,package,Serenade Opti - 10 Lb,Fungicide,dry,Lb,10,,Wells Ag Supply,Bayer,"Rate: 1 lb/acre. OMRI -- Sell out, no returns",false
+109,665,create,BW - Amino,,,bw - amino,package,BW - Amino - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 32 oz/acre.,false
+110,666,add_new,BW - Amino,,,bw - amino,bulk,BW - Amino - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 32 oz/acre.,false
+111,669,create,BW - Biocast Max,,,bw - biocast max,package,BW - Biocast Max - 2.5 Gal,Biological,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 32 oz/acre. Pre Plant or Sidedress/Y-Drop,false
+112,670,add_new,BW - Biocast Max,,,bw - biocast max,bulk,BW - Biocast Max - Bulk,Biological,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 32 oz/acre. Pre Plant or Sidedress/Y-Drop,false
+113,671,create,BW - BLG,,,bw - blg,package,BW - BLG - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,"Rate: 16 oz/acre. In-Furrow, great food source for 401",false
+114,672,add_new,BW - BLG,,,bw - blg,bulk,BW - BLG - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,BW Fusion,"Rate: 16 oz/acre. In-Furrow, great food source for 401",false
+115,673,create,BW - Boron 7%,,,bw - boron 7%,package,BW - Boron 7% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 32 oz/acre.,false
+116,674,add_new,BW - Boron 7%,,,bw - boron 7%,bulk,BW - Boron 7% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 32 oz/acre.,false
+117,681,create,BW - Environoc 401,,,bw - environoc 401,package,BW - Environoc 401 - 2.5 Gal,Biological,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 16 oz/acre.,false
+118,682,add_new,BW - Environoc 401,,,bw - environoc 401,bulk,BW - Environoc 401 - Bulk,Biological,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 16 oz/acre.,false
+119,683,create,BW - Environoc 501,,,bw - environoc 501,package,BW - Environoc 501 - 2.5 Gal,Biological,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 16 oz/acre.,false
+120,684,add_new,BW - Environoc 501,,,bw - environoc 501,bulk,BW - Environoc 501 - Bulk,Biological,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 16 oz/acre.,false
+121,685,create,BW - Full Sun,,,bw - full sun,package,BW - Full Sun - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 64 oz/acre.,false
+122,686,add_new,BW - Full Sun,,,bw - full sun,bulk,BW - Full Sun - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 64 oz/acre.,false
+123,687,create,BW - HF 12%,,,bw - hf 12%,package,BW - HF 12% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 1-2 qt/acre.,false
+124,688,add_new,BW - HF 12%,,,bw - hf 12%,bulk,BW - HF 12% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 1-2 qt/acre.,false
+125,689,create,BW - Humi Cal,,,bw - humi cal,package,BW - Humi Cal - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,"Rate: 1-2 gal/acre. Do NOT mix with Sulfur, Phos, Boron, Gly, or 2,4D Amine",false
+126,690,add_new,BW - Humi Cal,,,bw - humi cal,bulk,BW - Humi Cal - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,BW Fusion,"Rate: 1-2 gal/acre. Do NOT mix with Sulfur, Phos, Boron, Gly, or 2,4D Amine",false
+127,691,create,BW - Manure Unlocked,,,bw - manure unlocked,package,BW - Manure Unlocked - 2.5 Gal,Biological,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 5 gal/100k manure.,false
+128,700,add_new,BW - Manure Unlocked,,,bw - manure unlocked,bulk,BW - Manure Unlocked - Bulk,Biological,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 5 gal/100k manure.,false
+129,701,create,BW - Meltdown,,,bw - meltdown,package,BW - Meltdown - 2.5 Gal,Biological,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 32 oz/acre.,false
+130,702,add_new,BW - Meltdown,,,bw - meltdown,bulk,BW - Meltdown - Bulk,Biological,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 32 oz/acre.,false
+131,703,create,BW - Moly 10%,,,bw - moly 10%,package,BW - Moly 10% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 4-10 oz/acre.,false
+132,704,add_new,BW - Moly 10%,,,bw - moly 10%,bulk,BW - Moly 10% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 4-10 oz/acre.,false
+133,705,create,BW - Ntrust,,,bw - ntrust,package,BW - Ntrust - 2.5 Gal,Nitrogen Stabilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 64 oz/acre.,false
+134,706,create,BW - Prime,,,bw - prime,package,BW - Prime - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 2 gal/acre.,false
+135,707,add_new,BW - Prime,,,bw - prime,bulk,BW - Prime - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 2 gal/acre.,false
+136,708,create,BW - Relay,,,bw - relay,package,BW - Relay - 50 Lb Bag,Other,dry,Lb,50,Bag,Wells Ag Supply,BW Fusion,Rate: 1 lb/acre.,false
+137,709,create,BW - Relax RX,,,bw - relax rx,package,BW - Relax RX - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 16 oz/acre.,false
+138,710,add_new,BW - Relax RX,,,bw - relax rx,bulk,BW - Relax RX - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 16 oz/acre.,false
+139,711,create,BW - Replenish,,,bw - replenish,package,BW - Replenish - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 8 oz/acre.,false
+140,714,create,Magnify Advance,,,magnify advance,package,Magnify Advance - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 2 qt/acre.,false
+141,715,add_new,Magnify Advance,,,magnify advance,bulk,Magnify Advance - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 2 qt/acre.,false
+142,716,create,Magnify Moly Organic 10%,,,magnify moly organic 10%,package,Magnify Moly Organic 10% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 6-8 oz/acre.,false
+143,717,add_new,Magnify Moly Organic 10%,,,magnify moly organic 10%,bulk,Magnify Moly Organic 10% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 6-8 oz/acre.,false
+144,718,create,Magnify Boron Organic 7%,,,magnify boron organic 7%,package,Magnify Boron Organic 7% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+145,719,add_new,Magnify Boron Organic 7%,,,magnify boron organic 7%,bulk,Magnify Boron Organic 7% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+146,720,create,Magnify Magnesium 5%,,,magnify magnesium 5%,package,Magnify Magnesium 5% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+147,721,add_new,Magnify Magnesium 5%,,,magnify magnesium 5%,bulk,Magnify Magnesium 5% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+148,722,create,Intake Magnify Zinc 9%,,,intake magnify zinc 9%,package,Intake Magnify Zinc 9% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+149,723,add_new,Intake Magnify Zinc 9%,,,intake magnify zinc 9%,bulk,Intake Magnify Zinc 9% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+150,724,create,Intake Magnify Zinc Acetate 9%,,,intake magnify zinc acetate 9%,package,Intake Magnify Zinc Acetate 9% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+151,725,add_new,Intake Magnify Zinc Acetate 9%,,,intake magnify zinc acetate 9%,bulk,Intake Magnify Zinc Acetate 9% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+152,726,create,Intake Magnify Zinc Organic 9%,,,intake magnify zinc organic 9%,package,Intake Magnify Zinc Organic 9% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+153,727,add_new,Intake Magnify Zinc Organic 9%,,,intake magnify zinc organic 9%,bulk,Intake Magnify Zinc Organic 9% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+154,728,create,Intake Magnify Manganese 6%,,,intake magnify manganese 6%,package,Intake Magnify Manganese 6% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+155,729,add_new,Intake Magnify Manganese 6%,,,intake magnify manganese 6%,bulk,Intake Magnify Manganese 6% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+156,730,create,Intake Magnify Manganese Organic 6%,,,intake magnify manganese organic 6%,package,Intake Magnify Manganese Organic 6% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+157,731,add_new,Intake Magnify Manganese Organic 6%,,,intake magnify manganese organic 6%,bulk,Intake Magnify Manganese Organic 6% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+158,732,create,Intake Magnify Iron 5%,,,intake magnify iron 5%,package,Intake Magnify Iron 5% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+159,733,add_new,Intake Magnify Iron 5%,,,intake magnify iron 5%,bulk,Intake Magnify Iron 5% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+160,734,create,Intake Magnify Copper 5%,,,intake magnify copper 5%,package,Intake Magnify Copper 5% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 8 oz/acre.,false
+161,735,add_new,Intake Magnify Copper 5%,,,intake magnify copper 5%,bulk,Intake Magnify Copper 5% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 8 oz/acre.,false
+162,736,create,Intake Magnify Copper Organic 5%,,,intake magnify copper organic 5%,package,Intake Magnify Copper Organic 5% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 8 oz/acre.,false
+163,737,add_new,Intake Magnify Copper Organic 5%,,,intake magnify copper organic 5%,bulk,Intake Magnify Copper Organic 5% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 8 oz/acre.,false
+164,738,create,Intake Magnify Calcium 5%,,,intake magnify calcium 5%,bulk,Intake Magnify Calcium 5% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+165,739,add_new,Intake Magnify Calcium 5%,,,intake magnify calcium 5%,package,Intake Magnify Calcium 5% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+166,740,create,Root Magnify Zinc 9%,,,root magnify zinc 9%,package,Root Magnify Zinc 9% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+167,741,add_new,Root Magnify Zinc 9%,,,root magnify zinc 9%,bulk,Root Magnify Zinc 9% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+168,742,create,Root Magnify Manganese 6%,,,root magnify manganese 6%,package,Root Magnify Manganese 6% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+169,743,add_new,Root Magnify Manganese 6%,,,root magnify manganese 6%,bulk,Root Magnify Manganese 6% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+170,744,create,Root Magnify Iron 5%,,,root magnify iron 5%,package,Root Magnify Iron 5% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+171,745,add_new,Root Magnify Iron 5%,,,root magnify iron 5%,bulk,Root Magnify Iron 5% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1 qt/acre.,false
+172,746,create,Root Magnify Magnesium 5%,,,root magnify magnesium 5%,package,Root Magnify Magnesium 5% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+173,747,add_new,Root Magnify Magnesium 5%,,,root magnify magnesium 5%,bulk,Root Magnify Magnesium 5% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+174,748,create,TL - Zinc 9% EDTA,,,tl - zinc 9% edta,package,TL - Zinc 9% EDTA - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+175,749,add_new,TL - Zinc 9% EDTA,,,tl - zinc 9% edta,bulk,TL - Zinc 9% EDTA - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+176,758,create,TL - Zinc 9% Citric,,,tl - zinc 9% citric,package,TL - Zinc 9% Citric - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+177,759,add_new,TL - Zinc 9% Citric,,,tl - zinc 9% citric,bulk,TL - Zinc 9% Citric - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+178,760,create,TL - Manganese 6% Citric,,,tl - manganese 6% citric,package,TL - Manganese 6% Citric - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+179,761,add_new,TL - Manganese 6% Citric,,,tl - manganese 6% citric,bulk,TL - Manganese 6% Citric - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+180,762,create,TL - Manganese 6% EDTA,,,tl - manganese 6% edta,bulk,TL - Manganese 6% EDTA - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+181,763,add_new,TL - Manganese 6% EDTA,,,tl - manganese 6% edta,package,TL - Manganese 6% EDTA - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+182,764,create,TL - Calcium EDTA 5%,,,tl - calcium edta 5%,package,TL - Calcium EDTA 5% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+183,765,add_new,TL - Calcium EDTA 5%,,,tl - calcium edta 5%,bulk,TL - Calcium EDTA 5% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+184,766,create,TL - Copper EDTA 5%,,,tl - copper edta 5%,package,TL - Copper EDTA 5% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+185,767,add_new,TL - Copper EDTA 5%,,,tl - copper edta 5%,bulk,TL - Copper EDTA 5% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+186,768,create,TL - Iron Citric 5%,,,tl - iron citric 5%,package,TL - Iron Citric 5% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+187,769,add_new,TL - Iron Citric 5%,,,tl - iron citric 5%,bulk,TL - Iron Citric 5% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+188,770,create,TL - Iron EDTA 5%,,,tl - iron edta 5%,package,TL - Iron EDTA 5% - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+189,771,add_new,TL - Iron EDTA 5%,,,tl - iron edta 5%,bulk,TL - Iron EDTA 5% - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,Topline,Rate: 1-2 qt/acre.,false
+190,772,create,K Ace 0-0-24,,,k ace 0-0-24,package,K Ace 0-0-24 - 2.5 Gal,Foliar Fertilizer,liquid,Gal,2.5,Jug,Wells Ag Supply,BW Fusion,Rate: 64-128 oz/acre.,false
+191,773,add_new,K Ace 0-0-24,,,k ace 0-0-24,bulk,K Ace 0-0-24 - Bulk,Foliar Fertilizer,liquid,Gal,1,,Wells Ag Supply,BW Fusion,Rate: 64-128 oz/acre.,false

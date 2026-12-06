@@ -1,0 +1,3 @@
+RUN reconcile.sql sha256 8a8a076af6a6659fed167d4e1edfe6ce49e7b9bb52118209b228fb5e1698f6fd set b08f8ef7c347d5a94ff3ba1a428586ff59529e242e78227cf2a641bfea4fb970 project rhyzpcqhnizqbxphqdkr cli 2.109.1 (/c/WINDOWS/system32/supabase) profile supabase at Sun Dec  6 17:11:55 CST 2026
+{"_tag":"Error","error":{"code":"LegacyDbConfigIpv6Error","message":"IPv6 is not supported on your current network","suggestion":"Run supabase link --project-ref rhyzpcqhnizqbxphqdkr to setup IPv4 connection."}}
+EXIT 1

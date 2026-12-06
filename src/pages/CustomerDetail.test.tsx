@@ -1845,3 +1845,95 @@ describe('CustomerDetail Billing card (billing UI redesign)', () => {
     expect(within(card).queryByRole('button', { name: 'Save discount' })).not.toBeInTheDocument();
   });
 });
+
+describe('CustomerDetail removing an address a delivery uses (#3099)', () => {
+  const eastFarm = { id: 'addr-1', customer_id: 'customer-1', label: 'East Farm', address_line: '1 Road', city: '', state: '', zip: '', delivery_notes: '', is_default: false };
+  const northFarm = { id: 'addr-9', customer_id: 'customer-2', label: 'North Farm', address_line: '9 Road', city: '', state: '', zip: '', delivery_notes: '', is_default: false };
+  const westFarm = { id: 'addr-2', customer_id: 'customer-1', label: 'West Farm', address_line: '2 Road', city: '', state: '', zip: '', delivery_notes: '', is_default: false };
+
+  function setup(addressesAfterSave: unknown[] | null, afterSaveError: unknown = null) {
+    vi.clearAllMocks();
+    customerIdempotencyState.reset();
+    let addressReads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return customerQuery(() => original);
+      if (table === 'customer_addresses') {
+        addressReads += 1;
+        return query(addressReads === 1 ? { data: [eastFarm, westFarm], error: null } : { data: addressesAfterSave, error: afterSaveError });
+      }
+      return query({ data: [], error: null });
+    });
+    mockRpc.mockResolvedValue({ data: { customer_id: 'customer-1', row_version: 5 }, error: null });
+  }
+
+  it('says the address was kept instead of a bare "Customer updated"', async () => {
+    setup([eastFarm, westFarm]);
+    renderDetail();
+    await screen.findByDisplayValue('East Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove address 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning',
+      'Customer updated, but the address "East Farm" was kept because a delivery uses it.'));
+    expect(mockToast).not.toHaveBeenCalledWith('success', 'Customer updated');
+    expect(await screen.findByDisplayValue('East Farm')).toBeInTheDocument();
+  });
+
+  it('still says "Customer updated" when the removed address is really gone', async () => {
+    setup([westFarm]);
+    renderDetail();
+    await screen.findByDisplayValue('East Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove address 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Customer updated'));
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('was kept'));
+  });
+
+  it('does not say a plain "Customer updated" when the addresses cannot be re-read', async () => {
+    setup(null, { message: 'network down' });
+    renderDetail();
+    await screen.findByDisplayValue('East Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove address 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('could not be reloaded')));
+    expect(mockToast).not.toHaveBeenCalledWith('success', 'Customer updated');
+  });
+
+  it('says nothing over customer 2 when the page moved there during the re-read', async () => {
+    setup([eastFarm, westFarm]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return customerQuery(() => original);
+      if (table !== 'customer_addresses') return query({ data: [], error: null });
+      reads += 1;
+      // Read 1 loads customer 1; read 2 is its held post-save re-read; later reads load customer 2.
+      const q = query({ data: reads > 2 ? [northFarm] : [eastFarm, westFarm], error: null });
+      if (reads === 2) {
+        const held = gate.then(() => ({ data: [eastFarm, westFarm], error: null }));
+        q.then = held.then.bind(held);
+      }
+      return q;
+    });
+    renderDetailWithCustomerSwitch();
+    await screen.findByDisplayValue('East Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove address 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(reads).toBe(2));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to customer 2' }));
+    await screen.findByDisplayValue('North Farm');
+    release();
+    await act(async () => { await gate; });
+
+    // Customer 1's late re-read must not land in customer 2's form.
+    expect(screen.getByDisplayValue('North Farm')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('East Farm')).not.toBeInTheDocument();
+
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('could not be reloaded'));
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('was kept'));
+  });
+});

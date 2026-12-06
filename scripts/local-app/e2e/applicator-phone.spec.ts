@@ -15,7 +15,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
   expect(actor).toMatch(/^[0-9a-f-]{36}$/);
 
   const id = { customer: randomUUID(), field: randomUUID(), prompt: randomUUID(), product: randomUUID(), rig: randomUUID(),
-    job: randomUUID(), line: randomUUID(), load: randomUUID() };
+    job: randomUUID(), line: randomUUID(), load: randomUUID(), crew: randomUUID() };
   const tag = id.job.slice(0, 6).toUpperCase();
   const jobNumber = `AP-${tag}`;
   const fieldName = `Phone Test Field ${tag}`;
@@ -28,6 +28,8 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
       INSERT INTO public.products(id,product_name,product_form,unit_size,inventory_unit,rate_unit,current_cost,tier1_price,tier2_price,tier3_price,is_active,is_rup)
         VALUES ('${id.product}','Phone Test Product ${tag}','liquid','Gal','Gal','gal',5,12,13,14,true,false);
       INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${id.rig}','Phone Test Rig ${tag}','ground','active');
+      INSERT INTO public.ground_crews(id,name,created_by) VALUES ('${id.crew}','Phone Test Crew ${tag}','${actor}');
+      INSERT INTO public.ground_crew_members(crew_id,name,is_active) VALUES ('${id.crew}','Phone Test Mixer ${tag}',true);
       SET LOCAL session_replication_role = origin; COMMIT;
       INSERT INTO public.inventory(product_id,location,quantity_available,quantity_prebooked,quantity_on_order)
         VALUES ('${id.product}','Main Warehouse',1000,0,0);
@@ -44,7 +46,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
       SELECT set_config('request.jwt.claims','{"sub":"${actor}","role":"authenticated"}',true);
       SELECT set_config('request.jwt.claim.sub','${actor}',true);
       SET LOCAL ROLE authenticated;
-      SELECT public.confirm_field_load('${id.load}'::uuid,'${id.rig}'::uuid,'Phone Test Mixer',400,390,NULL,NULL,
+      SELECT public.confirm_field_load('${id.load}'::uuid,'${id.rig}'::uuid,'Phone Test Mixer ${tag}',400,390,NULL,NULL,
         ARRAY['${id.job}'::uuid],'${inputs}'::jsonb,'confirm-${id.load}')::text;
       COMMIT;`);
     expect(localSql(`SELECT current_revision_id IS NOT NULL FROM public.field_loads WHERE id='${id.load}';`)).toBe('t');

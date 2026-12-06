@@ -65,7 +65,7 @@ const draft: ApplicatorWorkEntryDraft = {
   applicatorId: 'applicator-1',
   startedAt: '2026-11-25T08:00',
   finishedAt: '',
-  segments: [{ loadId: 'load-1', revisionId: 'rev-1', vehicleId: 'rig-1', acres: '18' }],
+  segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-2', vehicleId: 'rig-1', acres: '18' }],
   gauge: { disposition: 'carried', gallonsLeft: ' 40 ' },
   weather: { windSpeedMph: '6', windDirection: 'NW', temperatureF: '', humidityPercent: '' },
   restrictedUseValues: { 'prompt-1': ' IA-123 ', 'prompt-2': '  ' },
@@ -130,7 +130,7 @@ describe('applicatorPhoneApi', () => {
     expect(jobs[0]).toMatchObject({ jobNumber: 'J-101', billedCustomerNames: [], fields: null, entries: [] });
   });
 
-  it('offers each linked load at its current revision with its rig', async () => {
+  it('offers every revision of each linked load, each observing the current one', async () => {
     mocks.untypedRpc.mockResolvedValue({
       data: [
         { load_id: 'load-1', vehicle_id: 'rig-1', confirmed_at: '2026-11-25T13:00:00Z', current_revision_id: 'rev-2',
@@ -144,10 +144,13 @@ describe('applicatorPhoneApi', () => {
     });
     const choices = await loadApplicatorLoadChoices('job-1');
     expect(mocks.untypedRpc).toHaveBeenCalledWith('get_job_field_loads', { p_job_id: 'job-1' });
-    expect(choices).toHaveLength(1);
-    expect(choices[0]).toMatchObject({ loadId: 'load-1', revisionId: 'rev-2', vehicleId: 'rig-1' });
-    expect(choices[0].label).toContain('Roundup, AMS');
-    expect(choices[0].label).toContain('rev 2');
+    expect(choices).toHaveLength(2);
+    expect(choices.map((choice) => [choice.revisionId, choice.observedRevisionId, choice.vehicleId])).toEqual([
+      ['rev-1', 'rev-2', 'rig-1'], ['rev-2', 'rev-2', 'rig-1'],
+    ]);
+    expect(choices[0].label).toContain('mix 1 (earlier)');
+    expect(choices[1].label).toContain('mix 2 (current)');
+    expect(choices[1].label).toContain('Roundup, AMS');
   });
 
   it('builds the save_field_work_pass payload the database checks', () => {
@@ -161,7 +164,7 @@ describe('applicatorPhoneApi', () => {
       acres_left: '22',
       resume_note: 'Start on the north edge.',
       notes: null,
-      segments: [{ load_id: 'load-1', sprayed_revision_id: 'rev-1', observed_revision_id: 'rev-1', applied_acres: '18' }],
+      segments: [{ load_id: 'load-1', sprayed_revision_id: 'rev-1', observed_revision_id: 'rev-2', applied_acres: '18' }],
       rup_values: [{ prompt_id: 'prompt-1', value: 'IA-123' }],
       start_weather: { time: '08:00', wind_mph: '6', wind_direction: 'NW', temp_f: null, humidity_pct: null, source: 'manual' },
     });
@@ -169,7 +172,7 @@ describe('applicatorPhoneApi', () => {
     expect(pass).not.toHaveProperty('applied_acres');
     // The database's start-time check needs an explicit UTC offset.
     expect(pass.start_at).toMatch(/Z$/);
-    expect(loadFinished).toEqual({ load_id: 'load-1', observed_revision_id: 'rev-1', leftover_gallons: '40', disposition: 'carried' });
+    expect(loadFinished).toEqual({ load_id: 'load-1', observed_revision_id: 'rev-2', leftover_gallons: '40', disposition: 'carried' });
     expect(buildWorkPassPayload({ ...draft, gauge: { disposition: 'ran_dry', gallonsLeft: '12' } }).loadFinished)
       .toMatchObject({ leftover_gallons: '0', disposition: 'ran_dry' });
     expect(buildWorkPassPayload({ ...draft, gauge: null, weather: { windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' } }))
@@ -179,6 +182,8 @@ describe('applicatorPhoneApi', () => {
   it('refuses a draft with no load or no valid start time before calling the database', () => {
     expect(() => buildWorkPassPayload({ ...draft, segments: [] })).toThrow('Choose the load you sprayed.');
     expect(() => buildWorkPassPayload({ ...draft, startedAt: '' })).toThrow('Enter a valid start time.');
+    expect(() => buildWorkPassPayload({ ...draft, segments: [...draft.segments, { ...draft.segments[0], loadId: 'load-2', vehicleId: 'rig-2' }] }))
+      .toThrow('One work entry is one rig.');
   });
 
   it('saves a new pass with its retry key and reports a duplicate', async () => {

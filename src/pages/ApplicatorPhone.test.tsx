@@ -70,7 +70,7 @@ async function chooseLoad() {
 describe('ApplicatorPhone', () => {
   beforeEach(() => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([job]);
-    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' }]);
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' }]);
     mocks.saveApplicatorWorkEntry.mockResolvedValue({ recordId: 'pass-1', duplicate: false });
     mocks.markApplicatorJobDone.mockResolvedValue(undefined);
   });
@@ -113,11 +113,26 @@ describe('ApplicatorPhone', () => {
       jobId: 'job-1',
       fieldId: 'field-1',
       applicatorId: 'applicator-1',
-      segments: [{ loadId: 'load-1', revisionId: 'rev-1', vehicleId: 'rig-1', acres: '18' }],
+      segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', acres: '18' }],
       restrictedUseValues: { 'prompt-1': 'IA-123' },
       gauge: null,
     }), expect.any(String));
     expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
+  });
+
+  it('lets an added load segment be removed so the entry can still be saved', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    expect(screen.queryByRole('button', { name: 'Remove load 1' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add segment' }));
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove load 2' }));
+    await waitFor(() => expect(save).not.toBeDisabled());
+    expect(screen.queryByLabelText('Load and revision 2')).not.toBeInTheDocument();
   });
 
   it('locks the form and hides Job done while a save is in flight', async () => {

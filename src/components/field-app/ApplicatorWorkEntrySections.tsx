@@ -59,6 +59,7 @@ export function LoadSegmentsSection({
   loadsState,
   segmentAcresDisplay,
   onAddSegment,
+  onRemoveSegment,
   onSegmentChange,
 }: {
   segments: SegmentInput[];
@@ -66,6 +67,7 @@ export function LoadSegmentsSection({
   loadsState: ResourceState;
   segmentAcresDisplay: string | null;
   onAddSegment: () => void;
+  onRemoveSegment: (index: number) => void;
   onSegmentChange: (index: number, patch: Partial<SegmentInput>) => void;
 }) {
   return (
@@ -99,6 +101,11 @@ export function LoadSegmentsSection({
               disabled={loadsState !== 'ready' || loadOptions.length === 0}
               className="h-11 text-base tabular-nums"
             />
+            {index > 0 && (
+              <Button variant="secondary" className="min-h-11 sm:col-span-2" onClick={() => onRemoveSegment(index)} aria-label={`Remove load ${index + 1}`}>
+                Remove
+              </Button>
+            )}
           </div>
         ))}
       </div>

@@ -48,7 +48,10 @@ export interface ApplicatorPhoneJob {
 
 export interface ApplicatorLoadChoice {
   loadId: string;
+  /** The revision sprayed. */
   revisionId: string;
+  /** The load's current revision when the phone read it. */
+  observedRevisionId: string;
   vehicleId: string | null;
   label: string;
 }
@@ -70,6 +73,7 @@ export interface WorkEntryGaugeDraft {
 export interface WorkEntrySegmentDraft {
   loadId: string;
   revisionId: string;
+  observedRevisionId: string;
   vehicleId: string | null;
   acres: string;
 }
@@ -265,23 +269,30 @@ function shortTime(value: unknown): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
-/** Each load linked to the job, at its current revision (a pass must name the revision it observed). */
+/**
+ * One choice per revision of each load linked to the job: a pass names the revision it sprayed (an earlier one if the
+ * tank was corrected or added to since) and the load's current revision as the one it observed.
+ */
 export async function loadApplicatorLoadChoices(jobId: string): Promise<ApplicatorLoadChoice[]> {
   const { data, error } = await supabaseUntyped.rpc('get_job_field_loads', { p_job_id: jobId });
   if (error) throw error;
   return rowsFrom(assertRpcResult<unknown>(data, 'get_job_field_loads')).flatMap((load, index) => {
-    const revisionId = nullableString(load.current_revision_id);
-    if (typeof load.load_id !== 'string' || !revisionId) return [];
-    const revision = rowsFrom(load.revisions).find((row) => row.revision_id === revisionId);
-    const revisionNumber = nullableNumber(revision?.revision_number);
-    const products = rowsFrom(revision?.inputs).map((input) => nullableString(input.product_name)).filter(Boolean).join(', ');
-    const label = [
-      `Load ${index + 1}`,
-      shortTime(load.confirmed_at),
-      revisionNumber !== null && revisionNumber > 1 ? `corrected (rev ${revisionNumber})` : null,
-      products || null,
-    ].filter(Boolean).join(' · ');
-    return [{ loadId: load.load_id, revisionId, vehicleId: nullableString(load.vehicle_id), label }];
+    const currentRevisionId = nullableString(load.current_revision_id);
+    if (typeof load.load_id !== 'string' || !currentRevisionId) return [];
+    const loadId = load.load_id;
+    const revisions = rowsFrom(load.revisions).filter((row) => typeof row.revision_id === 'string');
+    return revisions.map((revision) => {
+      const revisionNumber = nullableNumber(revision.revision_number);
+      const products = rowsFrom(revision.inputs).map((input) => nullableString(input.product_name)).filter(Boolean).join(', ');
+      const label = [
+        `Load ${index + 1}`,
+        shortTime(load.confirmed_at),
+        revisions.length > 1 ? `mix ${revisionNumber ?? '?'}${revision.revision_id === currentRevisionId ? ' (current)' : ' (earlier)'}` : null,
+        products || null,
+      ].filter(Boolean).join(' · ');
+      return { loadId, revisionId: revision.revision_id as string, observedRevisionId: currentRevisionId,
+        vehicleId: nullableString(load.vehicle_id), label };
+    });
   });
 }
 
@@ -315,6 +326,9 @@ class ApplicatorEntryInvalidError extends Error {
 
 export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
   if (draft.segments.length === 0) throw new ApplicatorEntryInvalidError('Choose the load you sprayed.');
+  if (new Set(draft.segments.map((segment) => segment.vehicleId)).size > 1) {
+    throw new ApplicatorEntryInvalidError('One work entry is one rig. Save loads from another rig as their own entry.');
+  }
   const gaugeSegment = draft.segments[draft.segments.length - 1];
   const weather = draft.weather;
   const hasWeather = [weather.windSpeedMph, weather.windDirection, weather.temperatureF, weather.humidityPercent].some((v) => v.trim() !== '');
@@ -332,7 +346,7 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
     segments: draft.segments.map((segment) => ({
       load_id: segment.loadId,
       sprayed_revision_id: segment.revisionId,
-      observed_revision_id: segment.revisionId,
+      observed_revision_id: segment.observedRevisionId,
       applied_acres: segment.acres.trim(),
     })),
     rup_values: Object.entries(draft.restrictedUseValues)
@@ -349,7 +363,7 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
   };
   const loadFinished = draft.gauge ? {
     load_id: gaugeSegment.loadId,
-    observed_revision_id: gaugeSegment.revisionId,
+    observed_revision_id: gaugeSegment.observedRevisionId,
     leftover_gallons: draft.gauge.disposition === 'ran_dry' ? '0' : draft.gauge.gallonsLeft.trim(),
     disposition: draft.gauge.disposition,
   } : null;

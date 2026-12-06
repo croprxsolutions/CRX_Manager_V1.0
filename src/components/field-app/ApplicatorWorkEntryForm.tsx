@@ -154,7 +154,7 @@ export default function ApplicatorWorkEntryForm({
       }
       onSaved(field.fieldId);
     } catch (error) {
-      toast('warning', applicatorErrorMessage(error, 'Work entry could not be saved. Nothing was saved.'));
+      toast('warning', applicatorErrorMessage(error, 'The save did not finish. It may or may not have saved: check Saved work entries after the list reloads before entering it again.'));
     } finally {
       setSaving(false);
       onSavingChange(false);
@@ -180,6 +180,7 @@ export default function ApplicatorWorkEntryForm({
         loadsState={loadsState}
         segmentAcresDisplay={segmentAcresDisplay}
         onAddSegment={() => setSegments((current) => [...current, { choiceIndex: '', acres: '' }])}
+        onRemoveSegment={(index) => setSegments((current) => current.filter((_, segmentIndex) => segmentIndex !== index))}
         onSegmentChange={setSegmentValue}
       />
       <GaugeSection gaugeOutcome={gaugeOutcome} gallonsLeft={gallonsLeft} onGaugeOutcomeChange={setGaugeOutcome} onGallonsLeftChange={setGallonsLeft} />

@@ -59,6 +59,7 @@ export function areSegmentsReady(segments: SegmentInput[], loadChoices: Applicat
 export function getSegmentDrafts(segments: SegmentInput[], loadChoices: ApplicatorLoadChoice[]): WorkEntrySegmentDraft[] {
   return segments.flatMap((segment) => {
     const choice = loadChoices[Number(segment.choiceIndex)];
-    return choice ? [{ loadId: choice.loadId, revisionId: choice.revisionId, vehicleId: choice.vehicleId, acres: segment.acres }] : [];
+    return choice ? [{ loadId: choice.loadId, revisionId: choice.revisionId, observedRevisionId: choice.observedRevisionId,
+      vehicleId: choice.vehicleId, acres: segment.acres }] : [];
   });
 }

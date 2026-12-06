@@ -218,6 +218,8 @@ export default function Compliance() {
     setRupFailed(false);
     setRupLoading(true);
     // Read every page: the server cuts a function's rows off at 1,000.
+    // A thrown read (a dropped connection) is handled like an error reply, so Refresh and
+    // Try again clear the spinner and show the failure instead of leaving it spinning.
     const { data, error } = await fetchAllRows((from, to) => supabase
       .rpc('get_rup_sales_register', {
         p_start_date: rupStartDate,
@@ -228,7 +230,7 @@ export default function Compliance() {
       .order('sale_date', { ascending: false })
       .order('buyer_name')
       .order('id')
-      .range(from, to));
+      .range(from, to)).catch((err: unknown) => ({ data: null, error: err }));
     // Newer dates or a newer filter were picked while this one loaded.
     if (seq !== rupLoadSeq.current) return;
     setRupLoading(false);

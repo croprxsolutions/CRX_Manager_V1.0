@@ -157,7 +157,9 @@ import {
   describePostNotificationSend,
 } from '../lib/postNotification';
 
-// Only the customer columns this page uses: crew must never load commission splits or other private fields (Taha audit 30 Nov, MED 1).
+// Only the customer columns this page uses (Taha audit 30 Nov, MED 1). Crew read names from customers_crew, which has no
+// pricing tier or default service: crew never price or create jobs.
+const CREW_JOB_CUSTOMER_COLUMNS = 'id, farm_name, account_number';
 const JOB_CUSTOMER_COLUMNS = 'id, farm_name, account_number, assigned_tier, default_application_service_id';
 type JobCustomer = Pick<Customer, 'id' | 'farm_name' | 'account_number' | 'assigned_tier' | 'default_application_service_id'>;
 
@@ -367,7 +369,7 @@ function fetchJobDetailRecord(jobId: string, office: boolean) {
     ? supabase.from('jobs').select(JOB_DETAIL_COLUMNS)
     : supabase.from('jobs_crew').select(`
         ${JOB_CREW_COLUMNS},
-        customer:customers(farm_name),
+        customer:customers_crew(farm_name),
         vehicle:vehicles(vehicle_name, capacity_gallons, capacity_unit),
         quote:quotes!jobs_quote_id_fkey(quote_number),
         quote_section:quote_sections!jobs_quote_section_id_fkey(section_name),
@@ -779,7 +781,7 @@ export default function JobDetail() {
   const listedCustomerTier = customers.find((c) => c.id === customerId)?.assigned_tier;
   const [unlistedCustomerTier, setUnlistedCustomerTier] = useState<{ customerId: string; tier: number | null } | null>(null);
   useEffect(() => {
-    if (!customersLookupDone || !customerId || listedCustomerTier != null) return;
+    if (!isEditable || !customersLookupDone || !customerId || listedCustomerTier != null) return;
     let cancelled = false;
     (async () => {
       let tier: number | null = null;
@@ -793,7 +795,7 @@ export default function JobDetail() {
       if (!cancelled) setUnlistedCustomerTier({ customerId, tier });
     })();
     return () => { cancelled = true; };
-  }, [customersLookupDone, customerId, listedCustomerTier]);
+  }, [customersLookupDone, customerId, listedCustomerTier, isEditable]);
   const customerPricingTier = listedCustomerTier
     ?? (unlistedCustomerTier?.customerId === customerId ? unlistedCustomerTier.tier : null);
   // The tier to price products at, or null (with a message) when it is not known.
@@ -2374,7 +2376,9 @@ export default function JobDetail() {
     // name billed customers, size fields and price chemicals across the page, so
     // one request cut off at the server's row cap would silently drop records.
     const [custResult, fieldResult, prodResult, vehicleResult, appResult, recipeResult] = await Promise.all([
-      fetchAllRows((from, to) => supabase.from('customers').select(JOB_CUSTOMER_COLUMNS, { count: 'exact' }).eq('is_active', true).order('farm_name').order('id').range(from, to)),
+      isEditable
+        ? fetchAllRows((from, to) => supabase.from('customers').select(JOB_CUSTOMER_COLUMNS, { count: 'exact' }).eq('is_active', true).order('farm_name').order('id').range(from, to))
+        : fetchAllRows((from, to) => supabase.from('customers_crew').select(CREW_JOB_CUSTOMER_COLUMNS, { count: 'exact' }).eq('is_active', true).order('farm_name').order('id').range(from, to)),
       fetchAllRows((from, to) => supabase.from('fields').select('*', { count: 'exact' }).order('field_name').order('id').range(from, to)),
       fetchAllRows((from, to) => supabase.from('products').select(`${PRODUCT_COLUMNS}, product_family:product_families(name)`, { count: 'exact' }).eq('is_active', true).order('product_name').order('id').range(from, to)),
       supabase.from('vehicles').select('id, vehicle_name, vehicle_type, category, capacity_gallons, capacity_unit, status').eq('status', 'active').order('vehicle_name'),
@@ -2468,7 +2472,7 @@ export default function JobDetail() {
       (byProfile[l.profile_id] ||= []).push({ expiry_date: l.expiry_date, is_active: l.is_active });
     });
     setLicensesByProfile(byProfile);
-  }, [toast, isAdmin]);
+  }, [toast, isAdmin, isEditable]);
 
   // #2188 (Sol r2): a job found deleted closes any dialog already open, so none can still act on it.
   // A layout effect, so the closing happens before the screen is painted and no click can land first (Luna MED).

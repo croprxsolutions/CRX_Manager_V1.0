@@ -27,3 +27,8 @@ Proof case added: "When a scheduled follow-up is soft-deleted, cancel refuses an
 Cancel and void refuse with `FOLLOWUP_STILL_OPEN`, naming the newer trip, while any later delivery in this one's follow-up chain (walked through every level of `delivery_remainders` links) is still live: not cancelled, voided or soft-deleted. Staff undo the newest trip first, and each undo then returns its owed quantity to the queue. The check runs after the order lock, which every follow-up scheduler and reversal on that order also takes, so a new follow-up cannot appear between the check and the reversal. This also closes the earlier follow-up issue where voiding an ordinary delivery deleted the link to a live follow-up: that void is now refused.
 
 Proof cases: "When the original trip is voided while its follow-up is scheduled, then the void is refused and nothing changes"; "When a follow-up with a scheduled successor is voided, then it is refused; once the successor is cancelled, the void succeeds and the queue holds exactly what is owed" (prover `codexGuards`, `completedVoid` scheduled-successor).
+
+## Luna round 1 (2026-12-06, head 9d9e5cf21)
+
+- HIGH fixed: when another open load covers part of a queue row, scheduling now keeps that covered part as its own pending row (same source delivery, age and reminder stamps), capped at what the line still owes. If the covering load is cancelled, the queue still holds the owed units. Prover `differentLine` (covered 3 and 4) cancels the covering load and schedules exactly the leftover.
+- LOW deferred: the all-stale `NO_PENDING_REMAINDERS` message, logged in `docs/manual/known-issues.d/2026-12-06-followup-all-stale-remainders-message.md`.

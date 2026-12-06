@@ -14,7 +14,7 @@ BEGIN
     FROM (VALUES
         ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '632549e10263c5f4ed9b7b486c7ee5cd', true),
         ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '500b76b41f57ab1d74d6079e5ed98678', true),
-        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '4282f5d9ffd624ef8dec4c6667a0d0fa', true),
+        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '73bd6e02ada14add72ef5d248855c989', true),
         ('public._followup_reversal_quantities(uuid,uuid,text)', '93ec95a5ccfadf7fc129982cce21082f', false)
     ) AS e(signature, body_md5, is_definer)
     LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)

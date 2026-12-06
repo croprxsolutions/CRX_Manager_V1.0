@@ -865,6 +865,15 @@ BEGIN
       v_item_count := v_item_count + 1;
     END IF;
 
+    -- The part another open load covers for now stays in the queue: that load may still be cancelled or reduced.
+    IF LEAST(v_rem.quantity_remaining, v_owed) - v_quantity >= 0.01 THEN
+      INSERT INTO public.delivery_remainders (original_delivery_id, order_id, order_item_id, customer_id, product_id,
+        quantity_remaining, unit_size, status, notes, created_at, reminder_sent_at, escalation_sent_at)
+      VALUES (v_rem.original_delivery_id, v_rem.order_id, v_rem.order_item_id, v_rem.customer_id, v_rem.product_id,
+        LEAST(v_rem.quantity_remaining, v_owed) - v_quantity, v_rem.unit_size, 'pending', v_rem.notes, v_rem.created_at,
+        v_rem.reminder_sent_at, v_rem.escalation_sent_at);
+    END IF;
+
     UPDATE delivery_remainders SET
       status = 'scheduled',
       quantity_remaining = v_quantity,
@@ -933,7 +942,7 @@ BEGIN
     FROM (VALUES
         ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '632549e10263c5f4ed9b7b486c7ee5cd', true),
         ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '500b76b41f57ab1d74d6079e5ed98678', true),
-        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '4282f5d9ffd624ef8dec4c6667a0d0fa', true),
+        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '73bd6e02ada14add72ef5d248855c989', true),
         ('public._followup_reversal_quantities(uuid,uuid,text)', '93ec95a5ccfadf7fc129982cce21082f', false)
     ) AS e(signature, body_md5, is_definer)
     LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)

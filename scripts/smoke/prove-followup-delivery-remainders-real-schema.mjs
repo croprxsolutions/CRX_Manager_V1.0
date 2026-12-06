@@ -255,10 +255,15 @@ function differentLine({ before = false, covered = 4 } = {}) {
       ${items(followupId, covered === 4 ? 1 : 2, lineB, 4)}
       ${items(followupId, covered === 4 ? 1 : 2, lineA, 4 - covered)}
       ${items('u', 1, lineA, covered)}
-      ${pending(order, origin, covered === 4 ? 1 : 0, covered === 4 ? 4 : 0)}
+      ${pending(order, origin, 1, covered)}
       ${refuse(`r2 := ${createLoad(order, lineA, 1, tag + '-overage')};`)}
       ${expect("t LIKE 'ITEM_OVER_REMAINING_INCL_ACTIVE:%' OR t LIKE 'DELIVERY_OVER_ORDER:%'", 'the real same-line F05 overage was accepted')}
       ${expect(`(SELECT count(*) = 2 FROM public.deliveries WHERE order_id = '${order}' AND status = 'scheduled')`, 'refused overage created a delivery')}
+      ${cancel('u', tag + '-cancel-cover')}
+      ${pending(order, origin, 1, covered)}
+      ${asUser(`r2 := ${createFollowup(origin, tag + '-after-cover')};`)}
+      ${items(replacementId, 1, lineA, covered)}
+      ${pending(order, null, 0, 0)}
     `}`);
 }
 

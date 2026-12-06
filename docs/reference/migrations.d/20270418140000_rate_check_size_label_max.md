@@ -8,7 +8,7 @@
 - Rate Review continues to check the highest value in the draft. The switch continues to check the approved default's recommended value. Both keep the existing authorization and their existing action, retry and price logic. The switch still compares the current check with the preview before writing. Its over-label reason uses the same boundary trimming as Rate Review.
 - A previously approved rate can now fail the Rate Review outcome re-check if a size maximum puts it over the limit and it has no saved reason. Reopen the rate and save it with a reason, or lower it, then reapprove it and reconfirm the outcome. A switch to an above-limit approved default requires the switch's own reason.
 
-Claude can prove both action paths in the local Docker database with `node scripts/smoke/prove-rate-check-size-label-max-real-schema.mjs`. Success prints `RATE_CHECK_SIZE_LABEL_MAX_PROOF_PASS (21 cases)`.
+Claude can prove both action paths in the local Docker database with `node scripts/smoke/prove-rate-check-size-label-max-real-schema.mjs`. Success prints `RATE_CHECK_SIZE_LABEL_MAX_PROOF_PASS (24 cases)`.
 
 ## Proof cases
 

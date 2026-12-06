@@ -318,6 +318,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
                       onClick={() => startEdit(comment)}
                       className="p-1 text-gray-400 hover:text-blue-500 rounded"
                       title="Edit"
+                      aria-label="Edit comment"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
@@ -326,6 +327,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
                       onBlur={() => { if (confirmDeleteId === comment.id) setConfirmDeleteId(null); }}
                       className={`p-1 rounded ${confirmDeleteId === comment.id ? 'text-red-600 bg-red-50' : 'text-gray-400 hover:text-red-500'}`}
                       title={confirmDeleteId === comment.id ? 'Click again to confirm delete' : 'Delete'}
+                      aria-label={confirmDeleteId === comment.id ? 'Press again to delete this comment' : 'Delete comment'}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -340,6 +342,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
                     className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                     rows={2}
                     placeholder="Edit your comment..."
+                    aria-label="Edit comment"
                   />
                   <div className="flex gap-2">
                     <Button
@@ -379,6 +382,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
                   className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                   rows={2}
                   placeholder="Write a reply..."
+                  aria-label="Reply"
                 />
                 <div className="flex flex-col gap-2">
                   <Button
@@ -443,6 +447,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
               rows={3}
               placeholder="Write a comment... (use @name to mention someone)"
+              aria-label="New comment"
             />
             <div className="mt-2 flex justify-between items-center">
               <span className="text-xs text-gray-400">

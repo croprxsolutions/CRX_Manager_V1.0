@@ -91,6 +91,10 @@ const splitShape = (rows: BillingSplit[]) =>
   JSON.stringify(rows.map((r) => [r.customer_id, r.productMicro, r.appMicro]).sort());
 
 const normalizeFieldDetail = (value: string | number | boolean | null | undefined) => value === '' ? null : value ?? null;
+// #3095: a field with no stored irrigation value (NULL) is saved as false, so NULL and false are the same value here.
+// Otherwise checking then unchecking Irrigation would send it as changed and undo another user's change.
+const normalizeFieldColumn = (column: string, value: string | number | boolean | null | undefined) =>
+  column === 'irrigation' ? Boolean(value) : normalizeFieldDetail(value);
 
 function fieldPayloadOf(field: Partial<Field>) {
   return {
@@ -817,6 +821,10 @@ function FieldSetupPage() {
       const { customer, ...fieldRow } = data;
       savedField = fieldRow as Partial<Field>;
       setOwnerName(customer?.farm_name ?? '');
+      // Another user may have changed the owner (or name); check duplicates against what the re-read returned (#3096).
+      if (savedField.customer_id !== field.customer_id || savedField.field_name !== field.field_name) {
+        void checkDuplicate(savedField.field_name || '', savedField.customer_id || '');
+      }
       toast('success', 'Field updated');
     } catch (readError) {
       if (saveSeq !== fieldLoadSeqRef.current) return;
@@ -876,7 +884,7 @@ function FieldSetupPage() {
     try {
       const fullPayload = fieldPayloadOf(field);
       const changedColumns = (Object.keys(fullPayload) as Array<keyof typeof fullPayload>).filter(
-        (column) => normalizeFieldDetail(field[column]) !== normalizeFieldDetail(loadedFieldRef.current?.[column]),
+        (column) => normalizeFieldColumn(column, field[column]) !== normalizeFieldColumn(column, loadedFieldRef.current?.[column]),
       );
       // #2930: an edit names the details this user changed; save_field keeps the saved value of the rest, so an
       // older tab cannot undo another user's change (e.g. of owner). The full payload stays for a database without it.

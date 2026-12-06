@@ -241,6 +241,15 @@ export function assertFinishedBuild(build, migrations, schemaFingerprint, recove
   return build;
 }
 
+/**
+ * Every TCP listener on this computer, IPv4 and IPv6. On Windows `netstat -p tcp` lists only
+ * IPv4, so a listener on `[::]` would be missed unless `tcpv6` is read too.
+ * `runNetstat(family)` returns that family's `netstat -ano -p <family>` output.
+ */
+export function allTcpListeners(runNetstat) {
+  return ['tcp', 'tcpv6'].map((family) => runNetstat(family)).join('\n');
+}
+
 export function assertOwnedApiDbListeners(netstat, gatewayBindings) {
   const listens = [API_PORT, DB_PORT].filter((port) => netstat.split(/\r?\n/).some((line) => line.includes(`:${port} `) && /LISTENING/.test(line)));
   for (const port of listens) {

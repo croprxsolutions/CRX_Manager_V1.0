@@ -7,7 +7,7 @@ import SectionCard from '../ui/SectionCard';
 import MixerField from './MixerField';
 import MixerInputRows from './MixerInputRows';
 import MixerLeftoverFields from './MixerLeftoverFields';
-import { draftProblems, leftoverGallons, leftoverProblem, resizeRows, toRequest, type DraftInput } from './mixerLoadDraft';
+import { draftProblems, leftoverGallons, leftoverProblem, toRequest, type DraftInput } from './mixerLoadDraft';
 import type { Choice, ConfirmLoadRequest, LeftoverDisposition, MixableJob } from './mixerTabletApi';
 
 interface MixerLoadFormProps {
@@ -17,7 +17,6 @@ interface MixerLoadFormProps {
   allJobs: MixableJob[];
   initialRows: DraftInput[];
   proposalNote: string | null;
-  acres: number;
   rigs: Choice[];
   mixerNames: string[];
   products: Choice[];
@@ -37,7 +36,6 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
   const [water, setWater] = useState('');
   const [leftover, setLeftover] = useState<LeftoverDisposition | ''>('');
   const [leftoverText, setLeftoverText] = useState('');
-  const [acresText, setAcresText] = useState(String(props.acres));
   const [tried, setTried] = useState(false);
 
   const jobLabel = (jobId: string | null) => {
@@ -93,12 +91,6 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
             <Dropdown label="Mixed by" value={mixer || null} onChange={setMixer} options={mixerNames.map((n) => ({ value: n, label: n }))} placeholder="Tap your name" disabled={saving} />
           </div>
           <RigNotes jobs={jobs} allJobs={props.allJobs} rigId={rigId} />
-          <div className="flex flex-wrap items-end gap-3">
-            <MixerField label="Acres this tank covers" width="w-40" numeric value={acresText} onChange={setAcresText} disabled={saving} />
-            <Button variant="secondary" size="lg" disabled={saving || !(Number(acresText) > 0)} onClick={() => setRows(resizeRows(rows, Number(acresText), jobs))}>
-              Re-size amounts
-            </Button>
-          </div>
         </div>
       </SectionCard>
 
@@ -159,7 +151,7 @@ function RigNotes({ jobs, allJobs, rigId }: { jobs: MixableJob[]; allJobs: Mixab
       )}
       {carriedIn != null && (
         <p role="status" className="rounded-lg bg-sky-50 p-3 text-sm text-sky-900">
-          This rig has {carriedIn} gal carried in from its last load. It is added to this load when you confirm; put that much less in.
+          This rig has {carriedIn} gal carried in from its last load. It already holds that load's products and is added when you confirm. Enter only what you put in now.
         </p>
       )}
       {rigCarryUnknown && (

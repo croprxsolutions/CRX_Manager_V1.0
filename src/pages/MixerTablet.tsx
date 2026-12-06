@@ -21,7 +21,7 @@ import {
 
 type View =
   | { kind: 'list' }
-  | { kind: 'mix'; loadId: string; jobs: MixableJob[]; rows: DraftInput[]; acres: number; note: string | null }
+  | { kind: 'mix'; loadId: string; jobs: MixableJob[]; rows: DraftInput[]; note: string | null }
   | { kind: 'load'; load: FieldLoad };
 
 /**
@@ -57,7 +57,6 @@ export default function MixerTablet() {
     setSaving(true);
     try {
       if (unsettledLoadId && await showIfSaved(unsettledLoadId)) return;
-      const acres = Math.round(picked.reduce((sum, job) => sum + job.acres_left, 0) * 100) / 100;
       const recipe = await loadRecipe(picked.map((job) => job.job_id));
       const { rows, noPlan } = proposeRows(picked, recipe, choices.warehouses);
       // A first load needs the plan; the office or the job's own applicator enters it (Luna r3 MED).
@@ -65,11 +64,11 @@ export default function MixerTablet() {
         toast('error', `No plan is visible to you for ${noPlan.join(', ')}. Its first load must be entered by the office or the job's own applicator.`);
         return;
       }
-      const note = 'Amounts are sized to the acres left. Change them to what really goes in.';
+      const note = 'Enter what really went in the tank. The plan for the acres left is shown under each product.';
       // The tank's id is kept on the tablet from now until the database confirms it (mt-b).
       const tankId = unsettledLoadId ?? crypto.randomUUID();
       setUnsettledLoadId(tankId);
-      setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, acres, note });
+      setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, note });
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not load the job plans. Try again.'));
     } finally {
@@ -89,9 +88,9 @@ export default function MixerTablet() {
     } catch (error) {
       const message = ((error as { message?: string } | null)?.message ?? '').trim();
       if (message.startsWith('FIELD_LOAD_NOT_FOUND')) return false;
-      // Any other database refusal means the tank exists but this login can no longer open it (for example, billed):
+      // Another field-load refusal means the tank exists but this login can no longer open it (for example, billed):
       // it was saved, so start a fresh tank instead of blocking every later one (Sol r2 MED).
-      if (/^[A-Z][A-Z0-9_]+(:|$)/.test(message) && !['AUTH_REQUIRED', 'INSUFFICIENT_ROLE'].some((code) => message.startsWith(code))) {
+      if (message.startsWith('FIELD_LOAD_') || message.startsWith('FIELD_JOB_')) {
         setUnsettledLoadId(null);
         toast('info', 'Your earlier tank was saved, but it can no longer be opened here. Ask the office to check it.');
         return false;
@@ -201,7 +200,6 @@ export default function MixerTablet() {
           allJobs={jobs}
           initialRows={view.rows}
           proposalNote={view.note}
-          acres={view.acres}
           rigs={choices.rigs}
           mixerNames={choices.mixerNames}
           products={choices.products}

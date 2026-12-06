@@ -81,6 +81,7 @@ export default function MixerInputRows({ rows, onChange, products, warehouses, j
                   <span className="md:sr-only">Remove</span>
                 </Button>
               </div>
+              {row.plan_hint && <p className="text-sm tabular-nums text-gray-600">{row.plan_hint}</p>}
             </li>
           );
         })}

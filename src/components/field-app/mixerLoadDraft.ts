@@ -19,6 +19,8 @@ export interface DraftInput {
   /** The line's own product and source, so a substitute can be undone. */
   planned_product_id: string | null;
   planned_source_label: string | null;
+  /** The plan, shown beside the amount box: "Plan: 0.25 gal/ac × 40 ac = 10 gal". The box itself starts blank. */
+  plan_hint: string | null;
 }
 
 let nextKey = 0;
@@ -31,8 +33,18 @@ export function tankUnit(rateUnit: string | null): string {
   return unit.replace(/\s*(\/|\bper\b)\s*(ac|acre|acres|a)\.?$/i, '').trim();
 }
 
-/** Rounds a proposed amount to 4 significant digits: readable, and a small dose never rounds to 0 (Luna r2 MED 3). */
-const proposed = (value: number) => String(Number(value.toPrecision(4)));
+/** Rounds a plan amount to 4 significant digits for reading: a small dose never shows as 0 (Luna r2 MED 3). */
+const readable = (value: number) => String(Number(value.toPrecision(4)));
+
+/**
+ * The plan for one product on this job, as a hint only. Amount boxes start blank and the mixer types what really went
+ * in (Mason, 2026-12-06, mt-c): a suggested amount cannot know the carried-in solution's chemicals, a product the crew
+ * removed, or a part tank, so it could take the wrong stock.
+ */
+function planHint(rate: number | null, rateUnit: string | null, acres: number): string | null {
+  if (rate == null || !rateUnit || !(acres > 0)) return null;
+  return `Plan: ${rate} ${rateUnit} × ${readable(acres)} ac = ${readable(rate * acres)} ${tankUnit(rateUnit)}`;
+}
 
 function warehouseIdFor(name: string | null, warehouses: Choice[]): string {
   // A planned warehouse that is no longer active is left blank for the mixer to pick, never swapped for Main (Sol r1 MED).
@@ -40,13 +52,13 @@ function warehouseIdFor(name: string | null, warehouses: Choice[]): string {
   return warehouses.find((w) => w.name.trim().toLowerCase() === wanted)?.id ?? '';
 }
 
-/** The proposal from each job's planned lines, sized to the acres this tank covers. */
+/** A job's planned lines as tank rows: amounts blank, the plan for its acres left shown as a hint. */
 export function draftFromRecipe(lines: RecipeLine[], acres: number, warehouses: Choice[]): DraftInput[] {
   return lines.map((line) => ({
     key: newKey(),
     product_id: line.product_id,
     product_name: line.product_name,
-    amount: line.rate_per_acre != null && acres > 0 ? proposed(line.rate_per_acre * acres) : '',
+    amount: '',
     unit: tankUnit(line.rate_unit),
     job_id: line.job_id,
     job_chemical_id: line.id,
@@ -57,22 +69,26 @@ export function draftFromRecipe(lines: RecipeLine[], acres: number, warehouses: 
     source_label: line.customer_supplied ? '(customer)' : line.source_label,
     planned_product_id: line.product_id,
     planned_source_label: line.customer_supplied ? '(customer)' : line.source_label,
+    plan_hint: planHint(line.rate_per_acre, line.rate_unit, acres),
   }));
 }
 
-/** Rows from saved load inputs (a job's last load, or the load being corrected), keeping each row's job line. */
-export function draftFromInputs(inputs: MixInput[], warehouses: Choice[], jobIds?: string[], acres?: number): DraftInput[] {
+/**
+ * Rows from saved load inputs, keeping each row's job line. For a correction (no `next`) the amounts are the saved
+ * ones. For the next tank (`next`) the amounts start blank with the plan as a hint; inputs of other jobs are left out,
+ * a product added off the plan stays in, and one corrected to 0 (taken out of the mix) stays out (Sol r3 HIGH 2).
+ */
+export function draftFromInputs(inputs: MixInput[], warehouses: Choice[], next?: { jobId: string; acres: number }): DraftInput[] {
   return inputs
-    .filter((input) => !jobIds || (input.originating_job_id != null && jobIds.includes(input.originating_job_id)))
+    .filter((input) => !next || ((input.originating_job_id == null || input.originating_job_id === next.jobId) && input.amount > 0))
     .map((input) => {
-      // Sized from the rate only when the rate has a unit; the amount then takes the rate's tank unit, not the old one.
-      const sized = acres != null && acres > 0 && input.rate_per_acre != null && input.rate_unit != null;
+      const planUnit = input.rate_per_acre != null && input.rate_unit != null;
       return {
       key: newKey(),
       product_id: input.product_id,
       product_name: input.product_name,
-      amount: sized ? proposed(input.rate_per_acre! * acres!) : String(input.amount),
-      unit: sized ? tankUnit(input.rate_unit) : input.unit,
+      amount: next ? '' : String(input.amount),
+      unit: next && planUnit ? tankUnit(input.rate_unit) : input.unit,
       job_id: input.originating_job_id ?? null,
       job_chemical_id: input.substitute_for ? null : input.originating_job_chemical_id ?? null,
       substitute_for: input.substitute_for ?? null,
@@ -83,26 +99,9 @@ export function draftFromInputs(inputs: MixInput[], warehouses: Choice[], jobIds
       // A substitute's planned product is not in the saved input; undoing it means removing the row.
       planned_product_id: input.substitute_for ? null : input.product_id,
       planned_source_label: input.substitute_for ? null : (input.customer_supplied ? '(customer)' : input.source_label),
+      plan_hint: next ? planHint(input.rate_per_acre, input.rate_unit, next.acres) : null,
       };
     });
-}
-
-/**
- * Re-sizes rows with a per-acre rate to the acres this tank covers. On a shared tank each job's rows get that job's
- * share of the tank acres (by acres left; equal shares when none are left), never the whole tank's acres.
- * Rows typed without a rate or a job stay as typed.
- */
-export function resizeRows(rows: DraftInput[], tankAcres: number, jobs: { job_id: string; acres_left: number }[]): DraftInput[] {
-  if (!(tankAcres > 0) || jobs.length === 0) return rows;
-  const totalLeft = jobs.reduce((sum, job) => sum + Math.max(job.acres_left, 0), 0);
-  const share = new Map(jobs.map((job) => [job.job_id,
-    totalLeft > 0 ? tankAcres * Math.max(job.acres_left, 0) / totalLeft : tankAcres / jobs.length]));
-  return rows.map((row) => {
-    const acres = row.job_id ? share.get(row.job_id) : undefined;
-    return row.rate_per_acre != null && row.rate_unit && acres != null
-      ? { ...row, amount: proposed(row.rate_per_acre * acres), unit: tankUnit(row.rate_unit) }
-      : row;
-  });
 }
 
 /** The current revision's inputs of a load (the contents the next correction starts from). */
@@ -121,10 +120,11 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses
   for (const job of jobs) {
     // The last confirmed mix wins over the original plan, so a substitute the crew switched to carries on (Sol r2
     // HIGH 6); the plan is only for a job's first load.
-    const fromLast = job.rig_last_load
-      ? draftFromInputs(currentInputs(job.rig_last_load), warehouses, [job.job_id], job.acres_left)
-      : [];
     const lines = recipe.filter((line) => line.job_id === job.job_id);
+    const fromLast = job.rig_last_load
+      ? draftFromInputs(currentInputs(job.rig_last_load), warehouses, { jobId: job.job_id, acres: job.acres_left })
+        .map((row) => withPlannedProduct(row, lines))
+      : [];
     if (fromLast.length > 0) rows.push(...fromLast);
     else if (lines.length > 0) rows.push(...draftFromRecipe(lines, job.acres_left, warehouses));
     else noPlan.push(job.job_number);
@@ -132,12 +132,21 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses
   return { rows, noPlan };
 }
 
+/**
+ * A substitute carried over from the last tank remembers its planned line's own product and source, so picking the
+ * planned product again (say the customer's product has arrived) restores the line, not a CRX substitute (Sol r3 HIGH 3).
+ */
+function withPlannedProduct(row: DraftInput, lines: RecipeLine[]): DraftInput {
+  const line = row.substitute_for ? lines.find((l) => l.id === row.substitute_for) : undefined;
+  return line ? { ...row, planned_product_id: line.product_id, planned_source_label: line.customer_supplied ? '(customer)' : line.source_label } : row;
+}
+
 /** An empty row for a product nobody planned; it is CRX stock. */
 export function unplannedInput(warehouses: Choice[]): DraftInput {
   return {
     key: newKey(), product_id: '', product_name: '', amount: '', unit: '', job_id: null, job_chemical_id: null,
     substitute_for: null, rate_per_acre: null, rate_unit: null, warehouse_id: warehouseIdFor(null, warehouses), source_label: null,
-    planned_product_id: null, planned_source_label: null,
+    planned_product_id: null, planned_source_label: null, plan_hint: null,
   };
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changeProduct, draftFromInputs, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, resizeRows, tankUnit, toRequest } from './mixerLoadDraft';
+import { changeProduct, draftFromInputs, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest } from './mixerLoadDraft';
 import { mixerErrorMessage, type MixInput, type MixableJob, type RecipeLine } from './mixerTabletApi';
 
 const warehouses = [{ id: 'w-main', name: 'Main Warehouse' }, { id: 'w-east', name: 'East Shed' }];
@@ -19,9 +19,11 @@ describe('tankUnit', () => {
 });
 
 describe('draftFromRecipe', () => {
-  it('sizes each planned line to the acres and keeps its line id and warehouse', () => {
+  it('leaves the amount blank, shows the plan for the acres, and keeps its line id and warehouse (mt-c)', () => {
     const [row] = draftFromRecipe([line()], 40, warehouses);
-    expect(row).toMatchObject({ amount: '1280', unit: 'fl oz', job_id: 'job-1', job_chemical_id: 'line-1', warehouse_id: 'w-east' });
+    expect(row).toMatchObject({ amount: '', unit: 'fl oz', job_id: 'job-1', job_chemical_id: 'line-1', warehouse_id: 'w-east' });
+    expect(row.plan_hint).toBe('Plan: 32 fl oz/ac × 40 ac = 1280 fl oz');
+    expect(draftFromRecipe([line({ rate_per_acre: 0.004, rate_unit: 'gal/ac' })], 1, warehouses)[0].plan_hint).toBe('Plan: 0.004 gal/ac × 1 ac = 0.004 gal');
   });
 
   it('marks a Customer-supplied line and falls back to Main Warehouse', () => {
@@ -33,7 +35,7 @@ describe('draftFromRecipe', () => {
   it('leaves a planned warehouse that is no longer active blank for the mixer to pick', () => {
     const [row] = draftFromRecipe([line({ warehouse: 'Closed Barn' })], 10, warehouses);
     expect(row.warehouse_id).toBe('');
-    expect(draftProblems([row], false)).toEqual(['Herbicide: pick the warehouse it came from.']);
+    expect(draftProblems([{ ...row, amount: '5' }], false)).toEqual(['Herbicide: pick the warehouse it came from.']);
   });
 });
 
@@ -54,10 +56,11 @@ describe('draftFromInputs', () => {
     originating_job_id: 'job-1', originating_job_chemical_id: 'line-1', substitute_for: null, ...patch,
   });
 
-  it('keeps only the asked jobs and re-sizes in the rate unit, not the old amount unit', () => {
-    const rows = draftFromInputs([input(), input({ originating_job_id: 'job-2' })], warehouses, ['job-1'], 20);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ amount: '20', unit: 'pt', job_chemical_id: 'line-1' });
+  it('next tank: this job and off-plan products only, amounts blank in the rate unit, products taken out stay out (Sol r3 HIGH 2)', () => {
+    const rows = draftFromInputs([input(), input({ originating_job_id: 'job-2' }), input({ product_id: 'p-x', originating_job_id: null, originating_job_chemical_id: null }),
+      input({ product_id: 'p-zero', amount: 0 })], warehouses, { jobId: 'job-1', acres: 20 });
+    expect(rows.map((r) => r.product_id)).toEqual(['p-1', 'p-x']);
+    expect(rows[0]).toMatchObject({ amount: '', unit: 'pt', job_chemical_id: 'line-1', plan_hint: 'Plan: 1 pt/ac × 20 ac = 20 pt' });
   });
 
   it('copies a load as it is for a correction, a substitute keeping its line as substitute_for', () => {
@@ -78,24 +81,7 @@ describe('checks before sending', () => {
 
   it('refuses a per-acre unit for a tank amount', () => {
     const [row] = draftFromRecipe([line()], 10, warehouses);
-    expect(draftProblems([{ ...row, unit: 'gal/ac' }], false)).toEqual(['Herbicide: enter the tank total unit, not a per-acre rate.']);
-  });
-
-  it('re-sizes only rows with a rate', () => {
-    const rows = resizeRows([...draftFromRecipe([line()], 10, warehouses), { ...draftFromRecipe([line({ rate_per_acre: null })], 10, warehouses)[0], amount: '5' }], 2,
-      [{ job_id: 'job-1', acres_left: 10 }]);
-    expect(rows.map((r) => r.amount)).toEqual(['64', '5']);
-    expect(resizeRows([{ ...rows[0], rate_per_acre: 0.004, rate_unit: 'gal/ac' }], 1, [{ job_id: 'job-1', acres_left: 10 }])[0].amount).toBe('0.004');
-  });
-
-  it('a shared tank gives each job its share of the acres, not the whole tank (Luna r1 HIGH 1)', () => {
-    const jobs = [{ job_id: 'job-1', acres_left: 10 }, { job_id: 'job-2', acres_left: 10 }];
-    const rows = [...draftFromRecipe([line({ rate_per_acre: 0.25, rate_unit: 'gal/ac' })], 10, warehouses),
-      ...draftFromRecipe([line({ id: 'line-2', job_id: 'job-2', rate_per_acre: 0.25, rate_unit: 'gal/ac' })], 10, warehouses)];
-    expect(rows.map((r) => r.amount)).toEqual(['2.5', '2.5']);
-    expect(resizeRows(rows, 20, jobs).map((r) => r.amount)).toEqual(['2.5', '2.5']);
-    expect(resizeRows(rows, 10, jobs).map((r) => r.amount)).toEqual(['1.25', '1.25']);
-    expect(resizeRows(rows, 10, jobs.map((j) => ({ ...j, acres_left: 0 }))).map((r) => r.amount)).toEqual(['1.25', '1.25']);
+    expect(draftProblems([{ ...row, amount: '5', unit: 'gal/ac' }], false)).toEqual(['Herbicide: enter the tank total unit, not a per-acre rate.']);
   });
 
   it('leftover: ran dry and none send 0; carried and to tote need gallons', () => {
@@ -138,6 +124,9 @@ describe('proposeRows', () => {
       customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1',
       originating_job_chemical_id: null, substitute_for: 'line-1' }] }] } as unknown as MixableJob['rig_last_load'];
     const { rows } = proposeRows([job({ rig_last_load: lastLoad })], [line()], warehouses);
-    expect(rows.map((r) => [r.product_id, r.substitute_for, r.amount])).toEqual([['p-sub', 'line-1', '10']]);
+    expect(rows.map((r) => [r.product_id, r.substitute_for, r.amount])).toEqual([['p-sub', 'line-1', '']]);
+    // The customer's planned product is back: picking it restores the line and its Customer source (Sol r3 HIGH 3).
+    const restored = changeProduct(proposeRows([job({ rig_last_load: lastLoad })], [line({ customer_supplied: true })], warehouses).rows[0], { id: 'p-1', name: 'Herbicide' });
+    expect(restored).toMatchObject({ job_chemical_id: 'line-1', substitute_for: null, source_label: '(customer)' });
   });
 });

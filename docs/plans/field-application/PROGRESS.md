@@ -118,7 +118,7 @@ Release dependency from settlement 25: `field_batch_stock_enabled` remains off i
 
 | Item | State | Proof / link | Note |
 |---|---|---|---|
-| Mixer tablet (`/mixer`) | IN PROGRESS (2026-12-06) | Local browser proof `scripts/local-app/e2e/mixer-tablet.spec.ts` (applicator on the job, applicator not on the job, admin office entry, inactive applicator) | Calls only the 2.1/2.2 load functions; no migration. No menu link; with field loading off there are no batch jobs, so the list is empty. Add to a load is not offered: the database refuses every add since Mason's 2026-12-06 "Block adds after mixing" (mix a new tank; its leftover carries in). Gap sent to the orchestrator: a mixer not on a job cannot read that job's plan, so a first load for such a job needs the office or the job's applicator (later loads reuse the last load) |
+| Mixer tablet (`/mixer`) | IN PROGRESS (2026-12-06) | Local browser proof `scripts/local-app/e2e/mixer-tablet.spec.ts` (applicator on the job, applicator not on the job, admin office entry, inactive applicator) | Calls only the 2.1/2.2 load functions; no migration. No menu link. Switching field loading off stops new batch jobs; batch jobs already open stay on the list and can still be mixed. Add to a load is not offered: the database refuses every add since Mason's 2026-12-06 "Block adds after mixing" (mix a new tank; its leftover carries in). Gap sent to the orchestrator: a mixer not on a job cannot read that job's plan, so a first load for such a job needs the office or the job's applicator (later loads reuse the last load) |
 
 ## Needs another lane
 

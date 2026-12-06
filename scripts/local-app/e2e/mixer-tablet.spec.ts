@@ -107,9 +107,10 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByLabel(`Mix for ${job1}`).check();
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
   await expect(page.getByRole('heading', { name: 'Confirm load' })).toBeVisible();
-  const amounts = page.getByLabel('Tank amount');
-  await expect(amounts.nth(0)).toHaveValue('10');
-  await expect(amounts.nth(1)).toHaveValue('4');
+  // mt-c (Mason 12-06): amounts start blank; the plan for the acres left is shown under each product.
+  await expect(page.getByLabel('Tank amount').nth(0)).toHaveValue('');
+  await fillByHint(page, '0.25 gal/ac × 40 ac = 10 gal', '10');
+  await fillByHint(page, '0.1 gal/ac × 40 ac = 4 gal', '4');
   await expect(page.getByText('Source: (customer)')).toBeVisible();
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
   await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('300');
@@ -157,9 +158,9 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByRole('button', { name: 'Back to jobs' }).click();
   await page.getByLabel(`Mix for ${job1}`).check();
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
-  // Rows come from the job's last load (line ids kept), re-sized to the acres left; their order follows that load.
-  await expect.poll(() => page.getByLabel('Tank amount').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value).sort()))
-    .toEqual(['10', '4']);
+  // Rows come from the job's last load (line ids kept), amounts blank with the plan for the acres left.
+  await fillByHint(page, '0.25 gal/ac × 40 ac = 10 gal', '10');
+  await fillByHint(page, '0.1 gal/ac × 40 ac = 4 gal', '4');
   await expect(page.getByText(/20 gal carried in from its last load/)).toBeVisible();
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
   await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('300');
@@ -181,8 +182,8 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.goto('/mixer');
   await page.getByLabel(`Mix for ${job2}`).check({ timeout: 20_000 });
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
-  await expect(page.getByLabel('Tank amount').nth(0)).toHaveValue('500');
   const fillDryLoad = async () => {
+    await fillByHint(page, '100 lb/ac × 5 ac = 500 lb', '500');
     await pick(page, 'Rig', rig);
     await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
     await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('0');
@@ -203,7 +204,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.reload();
   await page.getByLabel(`Mix for ${job2}`).check({ timeout: 20_000 });
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
-  await expect(page.getByLabel('Tank amount').nth(0)).toHaveValue('500');
+  await expect(page.getByLabel('Tank amount').nth(0)).toHaveValue('');
   expect(lateSave).not.toBeNull();
   const late = lateSave!;
   expect((await page.request.post(late.url, { headers: late.headers, data: late.body ?? '' })).ok()).toBe(true);
@@ -232,3 +233,8 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await expect(page.getByText(`${job1} · Invented Mixer Farm ${tag}`)).toBeVisible({ timeout: 20_000 });
   await shot(page, info, '10-landscape-job-list');
 });
+
+/** Types a tank amount into the product row whose plan hint contains `hint` (rows keep the last load's order). */
+async function fillByHint(page: Page, hint: string, value: string) {
+  await page.getByRole('listitem').filter({ hasText: hint }).getByLabel('Tank amount').fill(value);
+}

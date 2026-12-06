@@ -66,7 +66,7 @@ Each item's full entry is in its area section below. "Severity unsure" marks a r
 | Area | ID | Sev | Status | Impact | Owner |
 |---|---|---|---|---|---|
 | Guards and release | KI-48 | HIGH (severity unsure) | Open | Some protections around applying live database changes have known gaps; the live migration ledger is the backstop. | Mason decision |
-| Field applications | KI-185 | HIGH | Open (re-checked 2026-12-02: still present) | A job sprayed on 80 acres but planned at 100 bills for 100, and deducts stock for 100. | Mason (field-app billing) |
+| Field applications | KI-185 | HIGH | Fix in review (2026-12-06, migration `20270419100000`; waits for Taha's Approve; not live) | A job sprayed on 80 acres but planned at 100 bills for 100, and deducts stock for 100. | Mason (field-app billing) |
 | Field applications | KI-198 | HIGH | Open (re-checked 2026-12-02: still present) | The same shared-field job can bill different totals depending on which billing screen is used. | Mason (field-app billing) |
 | Field applications | #2061 | HIGH (severity unsure) | Check first (part 1 fixed and live; part 2 not traced, re-checked 2026-12-02) | A job could be billed twice. | Mason (field-app billing) |
 | Field applications | KI-187 | HIGH | Fixed on staging (PR #2679), not released | One spray recorded through both a blend ticket and its job could deduct stock twice. Production has no blend tickets yet. | Mason (field-app billing) |
@@ -990,6 +990,8 @@ Fix it together with KI-157, where every invoice PDF reads the live product name
   window. `label_url` accepts any text. The Step 1 assign/preview stubs keep their "not set up" message.
 
 ### KI-185 — Billing a finished job uses its planned acres, not the acres the applicator recorded
+
+> **Fix in review (2026-12-06).** Migration `20270419100000_job_bills_sprayed_acres.sql` makes completion take stock for the sprayed acres and Transfer to Invoice (and office auto-draft) bill each payer for the acres actually sprayed, from the spray record. Jobs completed before it is applied keep billing their plan, as their stock was taken. Real-schema proof: `scripts/smoke/prove-job-sprayed-acres-real-schema.mjs`. The PR to staging waits for Taha's GitHub Approve and is not to be merged by an agent (Mason, 2026-12-06). Not live; the PDF was not opened (it prints the invoice lines the proof checks). Deferred: an admin correction for a wrong spray record, invoice edits after Transfer, S-4.
 
 > **Re-checked 2026-12-02: still present.** Main's `20270226150000_job_transfer_below_cost_whole_line.sql:349-354` and `:423` still bill `acres_to_treat`; staging's `20270318110000_job_invoice_split_cents.sql:230-235` and `:304` do the same. No fix on staging or main (GitHub #2176).
 

@@ -44,6 +44,9 @@ export default function MixerTablet() {
   const [view, setView] = useState<View>({ kind: 'list' });
   const [saving, setSaving] = useState(false);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
+  // A confirm whose reply never came may still have saved. Until a lookup settles it, no new load starts, so going
+  // back and mixing again can never take the same tank's stock twice under a second load id.
+  const [unsettledLoadId, setUnsettledLoadId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -79,6 +82,7 @@ export default function MixerTablet() {
     if (picked.length === 0) return;
     setSaving(true);
     try {
+      if (unsettledLoadId && await showIfSaved(unsettledLoadId)) return;
       const acres = Math.round(picked.reduce((sum, job) => sum + job.acres_left, 0) * 100) / 100;
       const recipe = await loadRecipe(picked.map((job) => job.job_id));
       const { rows, noPlan } = proposeRows(picked, recipe, choices.warehouses);
@@ -90,6 +94,23 @@ export default function MixerTablet() {
       toast('error', mixerErrorMessage(error, 'Could not load the job plans. Try again.'));
     } finally {
       setSaving(false);
+    }
+  }
+
+  /** True when the earlier load was saved (and is now shown); false when it never saved. Throws when unknown. */
+  async function showIfSaved(loadId: string): Promise<boolean> {
+    try {
+      const load = await loadFieldLoad(loadId);
+      setUnsettledLoadId(null);
+      confirmKeys.resetKeyFor(loadId);
+      toast('info', 'Your earlier load was saved. Here it is; nothing was taken twice.');
+      setView({ kind: 'load', load });
+      void refresh();
+      return true;
+    } catch (error) {
+      if (!((error as { message?: string } | null)?.message ?? '').startsWith('FIELD_LOAD_NOT_FOUND')) throw error;
+      setUnsettledLoadId(null);
+      return false;
     }
   }
 
@@ -122,12 +143,14 @@ export default function MixerTablet() {
     try {
       const load = await confirmLoad(request, confirmKeys.getKeyFor(request.loadId));
       confirmKeys.resetKeyFor(request.loadId);
+      setUnsettledLoadId(null);
       toast('success', 'Load confirmed. CRX stock was taken from the confirmed amounts.');
       setSelected(new Set());
       setView({ kind: 'load', load });
       void refresh();
     } catch (error) {
-      toast('error', mixerErrorMessage(error, 'The load was not confirmed. Nothing was saved.'));
+      setUnsettledLoadId(request.loadId);
+      toast('error', mixerErrorMessage(error, 'The load may not have been confirmed. Tap Confirm load again; it will not be saved twice.'));
     } finally {
       setSaving(false);
     }

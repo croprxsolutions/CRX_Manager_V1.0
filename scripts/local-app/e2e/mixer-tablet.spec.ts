@@ -65,6 +65,7 @@ function asUser(userId: string, sql: string): string {
 
 test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals', async ({ page }, info) => {
   test.setTimeout(240_000);
+  await page.setViewportSize({ width: 800, height: 1280 }); // a tablet held upright; the landscape check is at the end
   const crewBob = await createApplicator(`Crew Bob ${tag}`, true);
   const mixerAnn = await createApplicator(`Mixer Ann ${tag}`, true);
   const inactive = await createApplicator(`Gone Gil ${tag}`, false);
@@ -106,7 +107,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByLabel(`Mix for ${job1}`).check();
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
   await expect(page.getByRole('heading', { name: 'Confirm load' })).toBeVisible();
-  const amounts = page.getByLabel('Amount in tank');
+  const amounts = page.getByLabel('Tank amount');
   await expect(amounts.nth(0)).toHaveValue('10');
   await expect(amounts.nth(1)).toHaveValue('4');
   await expect(page.getByText('Source: (customer)')).toBeVisible();
@@ -122,7 +123,10 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
 
   // 2. Correct the load with a reason: 10 -> 9 gal puts 1 gal back.
   await page.getByRole('button', { name: 'Correct load' }).click();
-  await page.getByLabel('Amount in tank').nth(0).fill('9');
+  // Row order follows input ids, so pick the herbicide row (the only 10) by its value.
+  const tenRow = await page.getByLabel('Tank amount').evaluateAll((els) => els.findIndex((e) => (e as HTMLInputElement).value === '10'));
+  expect(tenRow).toBeGreaterThanOrEqual(0);
+  await page.getByLabel('Tank amount').nth(tenRow).fill('9');
   await page.getByLabel('Reason for the correction').fill('Typed 10, really 9');
   await page.getByRole('button', { name: 'Save correction' }).click();
   await expect(page.getByText('Load corrected. Stock was adjusted to match.')).toBeVisible({ timeout: 20_000 });
@@ -131,7 +135,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
     WHERE lj.job_id = ${id('j1')} ORDER BY r.revision_number DESC LIMIT 1`)).toBe('correct:Typed 10, really 9');
 
   // 3. Leftover: 20 gal carried to the rig's next load.
-  await page.getByRole('radio', { name: 'Carried to next load' }).click();
+  await page.getByRole('button', { name: 'Carried to next load' }).click();
   await page.getByLabel('Gallons left').fill('20');
   await page.getByRole('button', { name: 'Save leftover' }).click();
   await expect(page.getByText('Leftover: Carried to next load, 20 gal')).toBeVisible({ timeout: 20_000 });
@@ -154,7 +158,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByLabel(`Mix for ${job1}`).check();
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
   // Rows come from the job's last load (line ids kept), re-sized to the acres left; their order follows that load.
-  await expect.poll(() => page.getByLabel('Amount in tank').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value).sort()))
+  await expect.poll(() => page.getByLabel('Tank amount').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value).sort()))
     .toEqual(['10', '4']);
   await expect(page.getByText(/20 gal carried in from its last load/)).toBeVisible();
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
@@ -177,16 +181,26 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.goto('/mixer');
   await page.getByLabel(`Mix for ${job2}`).check({ timeout: 20_000 });
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
-  await expect(page.getByLabel('Amount in tank').nth(0)).toHaveValue('500');
+  await expect(page.getByLabel('Tank amount').nth(0)).toHaveValue('500');
   await pick(page, 'Rig', rig);
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
   await page.getByLabel('Finished gallons (whole tank)').fill('0');
   await page.getByLabel('Water gallons').fill('0');
-  await page.getByRole('radio', { name: 'None (dry load)' }).click();
+  await page.getByRole('button', { name: 'None (dry load)' }).click();
+  // The database saves the load but its reply is lost (Luna r1 HIGH 2). Going back and mixing again must show the
+  // saved load, not start a second load that takes the stock again.
+  await page.route('**/rest/v1/rpc/confirm_field_load', async (route) => { await route.fetch(); await route.abort('failed'); }, { times: 1 });
   await page.getByRole('button', { name: 'Confirm load' }).click();
-  await expect(page.getByText('Leftover: None (dry load)')).toBeVisible({ timeout: 20_000 });
-  await shot(page, info, '08-office-dry-load');
+  await expect(page.getByText(/The load may not have been confirmed/)).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Back to jobs' }).click();
+  await page.getByLabel(`Mix for ${job2}`).check();
+  await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
+  await expect(page.getByText('Your earlier load was saved. Here it is; nothing was taken twice.')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('Leftover: None (dry load)')).toBeVisible();
+  await shot(page, info, '08-office-dry-load-after-lost-reply');
+  expect(localSql(`SELECT count(*) FROM public.field_load_jobs WHERE job_id = ${id('j2')}`)).toBe('1');
   expect(stockRows()).toContain(`Invented Granule ${tag} Main Warehouse 500.00`);
+  expect(stockRows().match(/Invented Granule/g)).toHaveLength(1);
 
   // 6. The database refuses the inactive applicator; the screen never gets a list for it.
   expect(() => asUser(inactive.id, 'SELECT count(*) FROM public.get_mixable_jobs();')).toThrow(/INSUFFICIENT_ROLE/);
@@ -195,4 +209,11 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.goto('/mixer');
   await expect(page.getByText(`${job1} · Invented Mixer Farm ${tag}`)).toHaveCount(0);
   await shot(page, info, '09-inactive-applicator');
+
+  // 7. Landscape tablet: the office's job list and confirm form at 1280 x 800.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signIn(page, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
+  await page.goto('/mixer');
+  await expect(page.getByText(`${job1} · Invented Mixer Farm ${tag}`)).toBeVisible({ timeout: 20_000 });
+  await shot(page, info, '10-landscape-job-list');
 });

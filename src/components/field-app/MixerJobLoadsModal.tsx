@@ -12,7 +12,7 @@ interface MixerJobLoadsModalProps {
 /** Every load on one job, newest first, to open one for a correction or its leftover. */
 export default function MixerJobLoadsModal({ value, busy, onClose, onOpen }: MixerJobLoadsModalProps) {
   return (
-    <Modal open={value != null} onClose={onClose} title={value ? `Loads for ${value.job.job_number}` : 'Loads'}>
+    <Modal open={value != null} onClose={onClose} closeDisabled={busy} title={value ? `Loads for ${value.job.job_number}` : 'Loads'}>
       {value && value.loads.length === 0 && <p>No loads yet.</p>}
       <ul className="space-y-2">
         {value?.loads.map((load) => (

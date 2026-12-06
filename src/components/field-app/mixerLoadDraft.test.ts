@@ -76,8 +76,19 @@ describe('checks before sending', () => {
   });
 
   it('re-sizes only rows with a rate', () => {
-    const rows = resizeRows([...draftFromRecipe([line()], 10, warehouses), { ...draftFromRecipe([line({ rate_per_acre: null })], 10, warehouses)[0], amount: '5' }], 2);
+    const rows = resizeRows([...draftFromRecipe([line()], 10, warehouses), { ...draftFromRecipe([line({ rate_per_acre: null })], 10, warehouses)[0], amount: '5' }], 2,
+      [{ job_id: 'job-1', acres_left: 10 }]);
     expect(rows.map((r) => r.amount)).toEqual(['64', '5']);
+  });
+
+  it('a shared tank gives each job its share of the acres, not the whole tank (Luna r1 HIGH 1)', () => {
+    const jobs = [{ job_id: 'job-1', acres_left: 10 }, { job_id: 'job-2', acres_left: 10 }];
+    const rows = [...draftFromRecipe([line({ rate_per_acre: 0.25, rate_unit: 'gal/ac' })], 10, warehouses),
+      ...draftFromRecipe([line({ id: 'line-2', job_id: 'job-2', rate_per_acre: 0.25, rate_unit: 'gal/ac' })], 10, warehouses)];
+    expect(rows.map((r) => r.amount)).toEqual(['2.5', '2.5']);
+    expect(resizeRows(rows, 20, jobs).map((r) => r.amount)).toEqual(['2.5', '2.5']);
+    expect(resizeRows(rows, 10, jobs).map((r) => r.amount)).toEqual(['1.25', '1.25']);
+    expect(resizeRows(rows, 10, jobs.map((j) => ({ ...j, acres_left: 0 }))).map((r) => r.amount)).toEqual(['1.25', '1.25']);
   });
 
   it('leftover: ran dry and none send 0; carried and to tote need gallons', () => {
@@ -97,6 +108,7 @@ describe('mixerErrorMessage', () => {
     expect(mixerErrorMessage({ message: 'This load has changed since you opened it' }, 'x')).toBe('This load has changed since you opened it');
     expect(mixerErrorMessage({ message: 'SOMETHING_NEW' }, 'Not saved.')).toBe('Not saved. (SOMETHING_NEW)');
     expect(mixerErrorMessage(null, 'Not saved.')).toBe('Not saved.');
+    expect(mixerErrorMessage({ message: 'TypeError: Failed to fetch' }, 'May not be saved.')).toBe('May not be saved.');
   });
 });
 

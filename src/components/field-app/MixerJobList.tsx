@@ -48,7 +48,7 @@ export default function MixerJobList({ jobs, selected, onToggle, onOpenLoad, onL
                 </span>
                 <span className="block text-base text-nav-dark">{job.field_names.join(', ') || 'No fields listed'}</span>
                 <span className="block text-sm text-gray-600 tabular-nums">
-                  Rig {job.rig_name ?? 'not set'} · {acres(job.acres_left)} left of {acres(job.planned_acres)}
+                  Rig: {job.rig_name ?? 'not set'} · {acres(job.acres_left)} left of {acres(job.planned_acres)}
                   {job.carried_leftover_gallons ? ` · ${job.carried_leftover_gallons} gal carried on the rig` : ''}
                 </span>
                 {mix.length > 0 && <span className="block text-sm text-gray-600">Last mix: {mix.join(', ')}</span>}

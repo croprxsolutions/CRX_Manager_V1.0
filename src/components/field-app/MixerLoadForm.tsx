@@ -4,6 +4,7 @@ import Button from '../ui/Button';
 import Dropdown from '../ui/Dropdown';
 import PinnedAction from '../ui/PinnedAction';
 import SectionCard from '../ui/SectionCard';
+import MixerField from './MixerField';
 import MixerInputRows from './MixerInputRows';
 import MixerLeftoverFields from './MixerLeftoverFields';
 import { draftProblems, leftoverGallons, leftoverProblem, resizeRows, toRequest, type DraftInput } from './mixerLoadDraft';
@@ -24,8 +25,6 @@ interface MixerLoadFormProps {
   onConfirm: (request: ConfirmLoadRequest) => void;
 }
 
-const numberInput = 'mt-1 h-11 w-full rounded-lg border border-gray-300 px-3 text-base tabular-nums focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20';
-
 /** Confirm what really went into the tank. Stock leaves once, from these amounts, when the load is confirmed. */
 export default function MixerLoadForm(props: MixerLoadFormProps) {
   const { jobs, rigs, mixerNames, saving } = props;
@@ -43,6 +42,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
     const job = jobs.find((j) => j.job_id === jobId);
     return job ? `${job.job_number} · ${job.customer_name}` : 'Job';
   };
+  const assignedRigs = [...new Set(jobs.map((j) => j.rig_name).filter((name): name is string => !!name))];
   const carriedIn = jobs.find((j) => j.rig_id === rigId && (j.carried_leftover_gallons ?? 0) > 0)?.carried_leftover_gallons ?? null;
   const mixesDiffer = useMemo(() => {
     const signature = (job: MixableJob) => job.latest_mix.map((m) => `${m.product_id}:${m.rate_per_acre}:${m.rate_unit}`).sort().join('|');
@@ -81,7 +81,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
             For {jobs.map((j) => `${j.job_number} (${j.field_names.join(', ') || 'no fields'})`).join('; ')}
           </p>
           {mixesDiffer && (
-            <p role="status" className="rounded-lg border-l-4 border-amber-500 bg-amber-50 p-3 text-sm text-amber-800">
+            <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
               These jobs' last mixes differ. Check the products below before mixing them in one tank.
             </p>
           )}
@@ -90,17 +90,19 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
             <Dropdown label="Rig" value={rigId || null} onChange={setRigId} options={rigs.map((r) => ({ value: r.id, label: r.name }))} placeholder="Pick the rig" disabled={saving} />
             <Dropdown label="Mixed by" value={mixer || null} onChange={setMixer} options={mixerNames.map((n) => ({ value: n, label: n }))} placeholder="Tap your name" disabled={saving} />
           </div>
+          {assignedRigs.length > 1 && (
+            <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+              These jobs are assigned to different rigs ({assignedRigs.join(', ')}). The load is recorded on the rig you pick.
+            </p>
+          )}
           {carriedIn != null && (
             <p role="status" className="rounded-lg bg-sky-50 p-3 text-sm text-sky-900">
               This rig has {carriedIn} gal carried in from its last load. It is added to this load when you confirm; put that much less in.
             </p>
           )}
           <div className="flex flex-wrap items-end gap-3">
-            <label className="block w-40 text-sm font-medium text-secondary">
-              Acres this tank covers
-              <input inputMode="decimal" value={acresText} onChange={(e) => setAcresText(e.target.value)} disabled={saving} className={numberInput} />
-            </label>
-            <Button variant="secondary" size="lg" disabled={saving || !(Number(acresText) > 0)} onClick={() => setRows(resizeRows(rows, Number(acresText)))}>
+            <MixerField label="Acres this tank covers" width="w-40" numeric value={acresText} onChange={setAcresText} disabled={saving} />
+            <Button variant="secondary" size="lg" disabled={saving || !(Number(acresText) > 0)} onClick={() => setRows(resizeRows(rows, Number(acresText), jobs))}>
               Re-size amounts
             </Button>
           </div>
@@ -110,14 +112,8 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
       <MixerInputRows rows={rows} onChange={setRows} products={props.products} warehouses={props.warehouses} jobLabel={jobLabel} disabled={saving} />
 
       <div className="grid gap-4 md:grid-cols-2">
-        <label className="block text-sm font-medium text-secondary">
-          Finished gallons (whole tank)
-          <input inputMode="decimal" value={finished} onChange={(e) => setFinished(e.target.value)} disabled={saving} className={numberInput} />
-        </label>
-        <label className="block text-sm font-medium text-secondary">
-          Water gallons
-          <input inputMode="decimal" value={water} onChange={(e) => setWater(e.target.value)} disabled={saving} className={numberInput} />
-        </label>
+        <MixerField label="Finished gallons (whole tank)" numeric value={finished} onChange={setFinished} disabled={saving} />
+        <MixerField label="Water gallons" numeric value={water} onChange={setWater} disabled={saving} />
       </div>
 
       <MixerLeftoverFields

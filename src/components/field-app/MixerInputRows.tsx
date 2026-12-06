@@ -2,6 +2,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import Button from '../ui/Button';
 import Dropdown from '../ui/Dropdown';
 import SearchableSelect from '../ui/SearchableSelect';
+import MixerField from './MixerField';
 import { changeProduct, unplannedInput, type DraftInput } from './mixerLoadDraft';
 import type { Choice } from './mixerTabletApi';
 
@@ -39,38 +40,25 @@ export default function MixerInputRows({ rows, onChange, products, warehouses, j
                   </span>
                 )}
               </div>
-              <div className="grid gap-3 md:grid-cols-[2fr_1fr_1fr_2fr_auto] md:items-end">
-                <SearchableSelect
-                  id={`mixer-product-${index}`}
-                  label="Product"
-                  options={productOptions}
-                  value={row.product_id}
-                  onChange={(id) => {
-                    const product = products.find((p) => p.id === id);
-                    if (product) update(row.key, (r) => changeProduct(r, product));
-                  }}
-                  disabled={disabled}
-                />
-                <label className="block text-sm font-medium text-secondary">
-                  Amount in tank
-                  <input
-                    inputMode="decimal"
-                    value={row.amount}
-                    onChange={(e) => update(row.key, (r) => ({ ...r, amount: e.target.value }))}
+              {/* Upright tablet: product on its own line so long names show; landscape: one line per product. */}
+              <div className="grid gap-3 md:grid-cols-[7rem_6rem_minmax(0,1fr)_auto] md:items-end lg:grid-cols-[minmax(0,3fr)_7rem_6rem_minmax(0,2fr)_auto]">
+                <div className="md:col-span-4 lg:col-span-1">
+                  <SearchableSelect
+                    id={`mixer-product-${index}`}
+                    label="Product"
+                    options={productOptions}
+                    value={row.product_id}
+                    onChange={(id) => {
+                      const product = products.find((p) => p.id === id);
+                      if (product) update(row.key, (r) => changeProduct(r, product));
+                    }}
                     disabled={disabled}
-                    className="mt-1 h-11 w-full rounded-lg border border-gray-300 px-3 text-base tabular-nums focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
                   />
-                </label>
-                <label className="block text-sm font-medium text-secondary">
-                  Unit
-                  <input
-                    value={row.unit}
-                    onChange={(e) => update(row.key, (r) => ({ ...r, unit: e.target.value }))}
-                    disabled={disabled}
-                    placeholder="gal"
-                    className="mt-1 h-11 w-full rounded-lg border border-gray-300 px-3 text-base placeholder:text-gray-500 focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
-                  />
-                </label>
+                </div>
+                <MixerField label="Tank amount" numeric value={row.amount} disabled={disabled}
+                  onChange={(amount) => update(row.key, (r) => ({ ...r, amount }))} />
+                <MixerField label="Unit" placeholder="gal" value={row.unit} disabled={disabled}
+                  onChange={(unit) => update(row.key, (r) => ({ ...r, unit }))} />
                 <Dropdown
                   label="Warehouse"
                   value={row.warehouse_id || null}

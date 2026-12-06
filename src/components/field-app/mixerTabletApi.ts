@@ -261,6 +261,8 @@ const REFUSALS: Record<string, string> = {
 export function mixerErrorMessage(error: unknown, fallback: string): string {
   const raw = (error as { message?: unknown } | null)?.message;
   if (typeof raw !== 'string' || raw.trim() === '') return fallback;
+  // A lost connection is not a database answer: the save may or may not have happened, so show the caller's words.
+  if (/failed to fetch|network|load failed/i.test(raw)) return fallback;
   const match = /^([A-Z][A-Z0-9_]+)(?::\s*(.*))?$/s.exec(raw.trim());
   if (!match) return raw.trim();
   const [, code, detail] = match;

@@ -88,11 +88,22 @@ export function draftFromInputs(inputs: MixInput[], warehouses: Choice[], jobIds
     });
 }
 
-/** Re-sizes every row that has a per-acre rate to the acres the tank covers; typed rows without a rate stay. */
-export function resizeRows(rows: DraftInput[], acres: number): DraftInput[] {
-  return rows.map((row) => (row.rate_per_acre != null && row.rate_unit && acres > 0
-    ? { ...row, amount: proposed(row.rate_per_acre * acres), unit: tankUnit(row.rate_unit) }
-    : row));
+/**
+ * Re-sizes rows with a per-acre rate to the acres this tank covers. On a shared tank each job's rows get that job's
+ * share of the tank acres (by acres left; equal shares when none are left), never the whole tank's acres.
+ * Rows typed without a rate or a job stay as typed.
+ */
+export function resizeRows(rows: DraftInput[], tankAcres: number, jobs: { job_id: string; acres_left: number }[]): DraftInput[] {
+  if (!(tankAcres > 0) || jobs.length === 0) return rows;
+  const totalLeft = jobs.reduce((sum, job) => sum + Math.max(job.acres_left, 0), 0);
+  const share = new Map(jobs.map((job) => [job.job_id,
+    totalLeft > 0 ? tankAcres * Math.max(job.acres_left, 0) / totalLeft : tankAcres / jobs.length]));
+  return rows.map((row) => {
+    const acres = row.job_id ? share.get(row.job_id) : undefined;
+    return row.rate_per_acre != null && row.rate_unit && acres != null
+      ? { ...row, amount: proposed(row.rate_per_acre * acres), unit: tankUnit(row.rate_unit) }
+      : row;
+  });
 }
 
 /** The current revision's inputs of a load (the contents the next correction starts from). */

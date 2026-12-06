@@ -730,6 +730,44 @@ describe('QuoteBuilder', () => {
     mockSendEmail.mockResolvedValue({ deduplicated: false });
   });
 
+  describe('product MSRP', () => {
+    function renderQuoteWithMsrp(msrp_cents: number | null | undefined, inventory_unit = 'Gal') {
+      const { quote, product: baseProduct, section, item } = makeQuoteFixture('draft', 7);
+      const product = { ...baseProduct, msrp_cents, inventory_unit };
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
+        : table === 'quote_sections' ? [section] : table === 'quote_items' ? [{ ...item, product }]
+          : table === 'products' ? [product] : [], error: null }));
+      renderQuoteBuilder(quote.id);
+      return screen.findByRole('button', { name: product.product_name });
+    }
+
+    it.each([
+      [1250, 'Gal', 'MSRP $12.50 / Gal'],
+      [0, 'Gal', 'MSRP $0.00 / Gal'],
+      [1250, ' ', 'MSRP $12.50'],
+    ])('shows %s cents with inventory unit %j as %s', async (cents, unit, hint) => {
+      await renderQuoteWithMsrp(cents, unit);
+      expect(await screen.findByText(hint)).toBeInTheDocument();
+    });
+
+    it.each([null, undefined])('omits the hint when MSRP is %s', async (cents) => {
+      await renderQuoteWithMsrp(cents);
+      expect(screen.queryByText(/^MSRP /)).not.toBeInTheDocument();
+    });
+
+    it('hides the MSRP hint when customer view opens', async () => {
+      await renderQuoteWithMsrp(1250);
+      expect(await screen.findByText('MSRP $12.50 / Gal')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Customer view/ }));
+
+      expect(await screen.findByText(/^Customer view: cost/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Product' })).toBeInTheDocument();
+      expect(screen.queryByText(/^MSRP /)).not.toBeInTheDocument();
+    });
+  });
+
   it('prices from the searched customer\'s tier and clears a section field of another customer', async () => {
     mockFrom.mockImplementation((table: string) => buildChain({
       data: table === 'customers'

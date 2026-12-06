@@ -6,3 +6,5 @@
 
 - Together: the tank check keeps the gallons-used base but should not block an applicator's save. Whether a mismatch becomes an office warning and what margin triggers it (5% or 10%) is being settled with Mason in the tank-check redesign session, not in #3145.
 - PR #3145 therefore drops its tank-check change; the current 20270417120000 rule stays until the redesign lands.
+
+**Decision (Mason, 2026-12-06, in the #3145 worker session):** "Yes, that's fine". Asked by Taha on #3145 whether the crew phone may show the one-time "The office just closed acres on this field. Refresh and save again." when the office closes a field's remaining acres during a crew save. The no-refusal rule is about tank numbers; this one-time refresh-and-save (no data changed, the retry passes) is accepted.

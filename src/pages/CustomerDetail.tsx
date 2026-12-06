@@ -144,6 +144,17 @@ const sectionAnchor = (section: CustomerSection | 'info') => `customer-section-$
 const withoutSection = (sections: ReadonlySet<CustomerSection>, section: CustomerSection) =>
   new Set([...sections].filter((s) => s !== section));
 
+/** Removed addresses still present after the post-save re-read: the server keeps any a delivery uses (#3099). */
+function keptAddresses(removed: Partial<CustomerAddress>[], reread: Partial<CustomerAddress>[] | false) {
+  return reread ? removed.filter((gone) => reread.some((addr) => addr.id === gone.id)) : [];
+}
+
+function keptAddressesMessage(kept: Partial<CustomerAddress>[]) {
+  const one = kept.length === 1;
+  const names = kept.map((addr) => `"${addr.label?.trim() || addr.address_line?.trim() || 'Unnamed address'}"`).join(', ');
+  return `Customer updated, but ${one ? `the address ${names} was` : `the addresses ${names} were`} kept because a delivery uses ${one ? 'it' : 'them'}. Change the delivery's address first to remove ${one ? 'it' : 'them'}.`;
+}
+
 function scrollToSection(section: CustomerSection | 'info') {
   const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   document.getElementById(sectionAnchor(section))?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
@@ -1279,20 +1290,11 @@ export default function CustomerDetail() {
           skipUnsavedPromptRef.current = true;
           navigate(`/customers/${result.customer_id}`, { replace: true });
         } else {
-          if (removedAddresses.length === 0) {
-            if (rowVersionResult.kind !== 'recovery') toast('success', 'Customer updated');
-            fetchAddresses();
-          } else {
-            // Say plainly when a removed address came back, instead of a bare "Customer updated".
-            const reread = await fetchAddresses();
-            const kept = reread ? removedAddresses.filter((gone) => reread.some((addr) => addr.id === gone.id)) : [];
-            if (kept.length > 0) {
-              const names = kept.map((addr) => `"${addr.label?.trim() || addr.address_line?.trim() || 'Unnamed address'}"`).join(', ');
-              toast('warning', `Customer updated, but ${kept.length === 1 ? `the address ${names} was` : `the addresses ${names} were`} kept because a delivery uses ${kept.length === 1 ? 'it' : 'them'}. Change the delivery's address first to remove ${kept.length === 1 ? 'it' : 'them'}.`);
-            } else if (rowVersionResult.kind !== 'recovery') {
-              toast('success', 'Customer updated');
-            }
-          }
+          const reread = fetchAddresses();
+          // Say plainly when a removed address came back, instead of a bare "Customer updated".
+          const kept = removedAddresses.length > 0 ? keptAddresses(removedAddresses, await reread) : [];
+          if (kept.length > 0) toast('warning', keptAddressesMessage(kept));
+          else if (rowVersionResult.kind !== 'recovery') toast('success', 'Customer updated');
         }
       }
     } catch (err: unknown) {

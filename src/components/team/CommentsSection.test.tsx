@@ -217,6 +217,26 @@ describe('CommentsSection', () => {
     });
   });
 
+  it('names the comment boxes and buttons for screen readers (#2715)', async () => {
+    const now = new Date().toISOString();
+    commentsData = [{
+      id: 'c1', note_id: 'note-1', parent_id: null, created_by: 'user-1', content: 'Mine',
+      mentions: [], created_at: now, updated_at: now, deleted_at: null,
+    }];
+    profilesData = [{ id: 'user-1', full_name: 'Test User' }];
+    render(<CommentsSection noteId="note-1" noteTitle="Test Note" />);
+    expect(await screen.findByRole('textbox', { name: 'New comment' })).toBeInTheDocument();
+    const remove = await screen.findByRole('button', { name: 'Delete comment' });
+    fireEvent.click(remove);
+    expect(screen.getByRole('button', { name: 'Press again to delete this comment' })).toBeInTheDocument();
+    fireEvent.blur(screen.getByRole('button', { name: 'Press again to delete this comment' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /reply/i }));
+    expect(screen.getByRole('textbox', { name: 'Reply' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit comment' }));
+    expect(screen.getByRole('textbox', { name: 'Edit comment' })).toBeInTheDocument();
+  });
+
   it('shows comment count in heading when comments exist', async () => {
     commentsData = [
       {

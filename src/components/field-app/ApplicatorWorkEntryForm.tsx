@@ -11,6 +11,7 @@ import {
   type ApplicatorPhoneField,
   type ApplicatorPhoneJob,
   type GaugeDisposition,
+  type NextLoadProposal,
   type WorkEntryWeatherDraft,
 } from './applicatorPhoneApi';
 import {
@@ -36,6 +37,26 @@ import {
 
 function isGaugeDisposition(value: string): value is GaugeDisposition {
   return value === 'ran_dry' || value === 'carried' || value === 'to_tote';
+}
+
+// No reading, ran dry, or gallons left with a positive amount.
+function isGaugeReady(outcome: string, gallonsLeft: string): boolean {
+  return outcome === '' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && Number(gallonsLeft) > 0);
+}
+
+// A pause typed now wins over the proposal from earlier passes.
+function proposalText(field: ApplicatorPhoneField, saved: NextLoadProposal | null, pause: { acresLeft: string; resumeNote: string } | null) {
+  if (pause) {
+    const acres = pause.acresLeft.trim() === '' ? NaN : Number(pause.acresLeft);
+    return {
+      proposalLabel: Number.isFinite(acres) ? `${pause.acresLeft} acres to finish on field ${field.fieldName}` : null,
+      proposalNote: pause.resumeNote.trim() || null,
+    };
+  }
+  return {
+    proposalLabel: saved ? `${saved.acresToFinish} acres to finish on field ${saved.fieldName}` : null,
+    proposalNote: saved?.resumeNote ?? null,
+  };
 }
 
 export default function ApplicatorWorkEntryForm({
@@ -82,19 +103,11 @@ export default function ApplicatorWorkEntryForm({
     [savedEntries, sprayDate],
   );
   const segmentAcresDisplay = useMemo(() => formatSegmentAcres(segments), [segments]);
-  const proposalAcres = pauseField && acresLeft.trim() !== '' ? Number(acresLeft) : null;
-  const proposalLabel = proposalAcres !== null && Number.isFinite(proposalAcres)
-    ? `${acresLeft} acres to finish on field ${field.fieldName}`
-    : nextLoadProposal
-      ? `${nextLoadProposal.acresToFinish} acres to finish on field ${nextLoadProposal.fieldName}`
-      : null;
-  const proposalNote = pauseField ? resumeNote.trim() || null : nextLoadProposal?.resumeNote ?? null;
-  const gaugeReady = gaugeOutcome === '' || gaugeOutcome === 'ran_dry'
-    || (isGaugeDisposition(gaugeOutcome) && Number(gallonsLeft) > 0);
+  const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
   const canSave = loadsState === 'ready'
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
-    && gaugeReady
+    && isGaugeReady(gaugeOutcome, gallonsLeft)
     && Boolean(profile?.id)
     && !saving;
   const keyScope = `${job.id}:${field.fieldId}:${sprayDate ?? 'unknown-day'}`;

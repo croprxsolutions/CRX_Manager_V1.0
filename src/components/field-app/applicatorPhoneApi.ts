@@ -165,7 +165,7 @@ function parsePrompts(value: unknown): RestrictedUseFieldDefinition[] | null {
 }
 
 /** Parses get_field_job_work's jsonb (same shape as FieldWorkJobView, plus #3145's per-field state and prompts). */
-export function parseFieldJobWork(value: unknown): FieldJobWork {
+function parseFieldJobWork(value: unknown): FieldJobWork {
   if (!isRow(value)) throw new Error('get_field_job_work returned no job.');
   const fields = rowsFrom(value.fields).flatMap((field): ApplicatorPhoneField[] => (
     typeof field.field_id === 'string' ? [{
@@ -305,7 +305,7 @@ function trimmedOrNull(value: string): string | null {
 }
 
 /** A draft the phone refuses before sending; its message is safe to show. */
-export class ApplicatorEntryInvalidError extends Error {
+class ApplicatorEntryInvalidError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ApplicatorEntryInvalidError';

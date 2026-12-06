@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270418140000_rate_check_size_label_max.sql` (SQL sha256: `966950266dea9b2252b556f437272cafad12c1fa5522e2d374e3474d5ed83f45`) makes Rate Review and the switch to an approved rate check the label maximum saved on each active product size as well as the EPA registry.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270418140000_rate_check_size_label_max.sql` (SQL sha256: `f33ce35cab12bef8ea8baa42651007fa2780a5c4e2a011cad8e8bef83d7f1feb`) makes Rate Review and the switch to an approved rate check the label maximum saved on each active product size as well as the EPA registry.
 
 ## Behavior contract
 

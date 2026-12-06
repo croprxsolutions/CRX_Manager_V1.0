@@ -142,6 +142,8 @@ function seedFixtures() {
 const save = (args) => `r := public.admin_save_application_service(${args});`;
 const base = (service, name, key) => `p_service_id => ${service}, p_name => '${name}', p_default_rate_per_acre_cents => 500,
   p_cost_per_acre_cents => NULL, p_is_active => true, p_sort_order => 9, p_vehicle_id => NULL, p_idempotency_key => '${key}'`;
+// The save refuses "not billed" until the fee change (Mason 2026-12-06); cases that need such a service set it as the owner.
+const unbill = (svc) => `UPDATE public.application_services SET bills_customer = false WHERE id = ${svc};`;
 const expect = (cond, msg) => `IF (${cond}) IS NOT TRUE THEN RAISE EXCEPTION 'CASE_FAILED: %', ${msg}; END IF;`;
 const newJob = (job, service, vehicle = 'NULL') => `INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status,
   application_service_id, vehicle_id) VALUES ('${job}', 'F23-' || left('${job}', 4) || right('${job}', 4), '${X.grower1}', '2027-04-12', 2027,
@@ -154,8 +156,9 @@ const CASES = [
     SELECT bills_customer::text INTO v FROM public.application_services WHERE id = (r->>'service_id')::uuid;
     ${expect("v = 'true' AND r->>'bills_customer' = 'true'", 'v')}` },
   { name: 'R2 null flag keeps the saved flag (Taha #2751)', uid: USERS.admin, body: `
-    ${asUser(save(base('NULL', '[F23] Unbilled', 'f23-r2a') + ', p_bills_customer => false'))}
+    ${asUser(save(base('NULL', '[F23] Unbilled', 'f23-r2a')))}
     u := (r->>'service_id')::uuid;
+    ${unbill('u')}
     ${asUser(save(base('u', '[F23] Unbilled renamed', 'f23-r2b') + ', p_bills_customer => NULL'))}
     SELECT bills_customer::text INTO v FROM public.application_services WHERE id = u;
     ${expect("v = 'false'", 'v')}
@@ -184,9 +187,9 @@ const CASES = [
     ${asUser(save(base('NULL', '[F23] Keep', 'f23-r5a') + `, p_outside_vendor_id => '${X.vendorOut}'`))}
     u := (r->>'service_id')::uuid;
     UPDATE public.vendors SET deleted_at = now() WHERE id = '${X.vendorOut}';
-    ${asUser(save(base('u', '[F23] Keep renamed', 'f23-r5b') + ', p_bills_customer => false'))}
+    ${asUser(save(base('u', '[F23] Keep renamed', 'f23-r5b') + ', p_bills_customer => true'))}
     SELECT outside_vendor_id::text || '/' || bills_customer::text INTO v FROM public.application_services WHERE id = u;
-    ${expect(`v = '${X.vendorOut}/false'`, 'v')}` },
+    ${expect(`v = '${X.vendorOut}/true'`, 'v')}` },
   { name: 'R6 sales rep and applicator cannot save billing settings', uid: USERS.rep, body: `
     ${refuse(save(base('NULL', '[F23] Rep', 'f23-r6a') + ', p_bills_customer => false'))}
     ${expect("t LIKE 'INSUFFICIENT_ROLE%'", 't')}
@@ -203,7 +206,8 @@ const CASES = [
     ${asUser(`SELECT count(*) INTO n FROM public.application_services WHERE bills_customer;`)}
     ${expect('n >= 3', 'n')}` },
   { name: 'R8 a job copies its service flag and company when the service is picked', uid: USERS.admin, body: `
-    ${asUser(save(base('NULL', '[F23] Custom applicator', 'f23-r8') + `, p_bills_customer => false, p_outside_vendor_id => '${X.vendorOut}'`))}
+    ${asUser(save(base('NULL', '[F23] Custom applicator', 'f23-r8') + `, p_outside_vendor_id => '${X.vendorOut}'`))}
+    ${unbill("(r->>'service_id')::uuid")}
     ${newJob(u('d10'), "(r->>'service_id')::uuid")}
     ${newJob(u('d11'), 'NULL')}
     SELECT string_agg(coalesce(application_service_bills_customer::text, '-') || ':' || coalesce(application_service_vendor_id::text, '-'), ',' ORDER BY id)
@@ -211,7 +215,8 @@ const CASES = [
     ${expect(`v = 'false:${X.vendorOut},-:-'`, 'v')}` },
   { name: 'R9 a later service change never moves an old job; a new service re-copies', uid: USERS.admin, body: `
     ${newJob(u('d12'), `'${X.svcNoRig}'`)}
-    ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r9') + `, p_bills_customer => false, p_outside_vendor_id => '${X.vendorOut}'`))}
+    ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r9') + `, p_outside_vendor_id => '${X.vendorOut}'`))}
+    ${unbill(`'${X.svcNoRig}'`)}
     SELECT application_service_bills_customer::text || ':' || coalesce(application_service_vendor_id::text, '-') INTO v FROM public.jobs WHERE id = '${u('d12')}';
     ${expect("v = 'true:-'", 'v')}
     UPDATE public.jobs SET application_service_id = '${X.svcNoRig}' WHERE id = '${X.jobOld}';
@@ -273,8 +278,9 @@ const CASES = [
     ${asUser(`r := public.get_field_season_acres_report(2027, '${X.svcNoRig}');`)}
     ${expect("jsonb_array_length(r->'rows') = 0", 'r')}` },
   { name: 'R15 S32 custom applicator: acres logged, billed by CRX no, outside company shown', uid: USERS.admin, body: `
-    ${asUser(save(base('NULL', '[F23] Custom applicator V', 'f23-r15') + `, p_bills_customer => false, p_outside_vendor_id => '${X.vendorOut}'`))}
+    ${asUser(save(base('NULL', '[F23] Custom applicator V', 'f23-r15') + `, p_outside_vendor_id => '${X.vendorOut}'`))}
     u := (r->>'service_id')::uuid;
+    ${unbill('u')}
     ${newJob(u('d17'), 'u')}
     INSERT INTO public.job_applied_records (id, job_id, application_date) VALUES ('${u('e17')}', '${u('d17')}', '2027-04-12');
     INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres) VALUES ('${u('e17')}', '${X.fieldA}', 49);
@@ -352,12 +358,19 @@ const CASES = [
     SELECT count(*) INTO n FROM jsonb_array_elements(r->'rows') e WHERE e->>'load_id' = '${X.load3}';
     ${expect('n = 0', 'n')}` },
   { name: 'R18 billing settings are part of the edit retry key', uid: USERS.admin, body: `
-    ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_bills_customer => false'))}
-    ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_bills_customer => false'))}
-    ${refuse(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_bills_customer => true'))}
+    ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + `, p_outside_vendor_id => '${X.vendorOut}'`))}
+    ${asUser(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + `, p_outside_vendor_id => '${X.vendorOut}'`))}
+    ${refuse(save(base(`'${X.svcNoRig}'`, '[F23] Side-dress bar', 'f23-r18') + ', p_clear_outside_vendor => true'))}
     ${expect("t LIKE '%IDEMPOTENCY%'", 't')}
-    SELECT bills_customer::text INTO v FROM public.application_services WHERE id = '${X.svcNoRig}';
-    ${expect("v = 'false'", 'v')}` },
+    SELECT outside_vendor_id::text INTO v FROM public.application_services WHERE id = '${X.svcNoRig}';
+    ${expect(`v = '${X.vendorOut}'`, 'v')}` },
+  { name: 'R25 "not billed by CRX" is refused until the fee change, on create and on edit', uid: USERS.admin, body: `
+    ${refuse(save(base('NULL', '[F23] Unbilled new', 'f23-r25a') + ', p_bills_customer => false'))}
+    ${expect("t LIKE 'SERVICE_NOT_BILLED_NOT_YET%'", 't')}
+    ${refuse(save(base(`'${X.svcBilled}'`, '[F23] Our sprayer', 'f23-r25b') + ', p_bills_customer => false'))}
+    ${expect("t LIKE 'SERVICE_NOT_BILLED_NOT_YET%'", 't')}
+    SELECT count(*) INTO n FROM public.application_services WHERE NOT bills_customer OR name = '[F23] Unbilled new';
+    ${expect('n = 0', 'n')}` },
   { name: 'G1 an 8-argument positional save still works', regression: true, uid: USERS.admin, body: `
     ${asUser(`r := public.admin_save_application_service('${X.svcNoRig}'::uuid, '[F23] Side-dress bar', 300::bigint, NULL::bigint, true, 2, NULL::uuid, 'f23-g1');`)}
     ${expect("r->>'success' = 'true'", 'r')}` },

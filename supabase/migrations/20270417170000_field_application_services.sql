@@ -5,6 +5,8 @@
 --   1. application_services gains bills_customer (default true: every existing service keeps billing)
 --      and outside_vendor_id (an existing, non-archived vendor that is not the protected Customer row).
 --      Both are written only through admin_save_application_service; browser writes stay revoked.
+--      Saving bills_customer = false is refused until the parked unbilled-service fee change makes
+--      invoices skip the fee (Mason, 2026-12-06), so every service stays billed for now.
 --   2. vehicles gains default_carrier_gpa (the rig's normal finished gallons per acre; the office
 --      screen prefills jobs.carrier_rate_gpa from it, the job keeps its own value).
 --   3. jobs gains application_service_bills_customer and application_service_vendor_id, copied from
@@ -141,7 +143,7 @@ CREATE TRIGGER a0_copy_job_application_service
   FOR EACH ROW EXECUTE FUNCTION public._copy_job_application_service();
 
 -- 4. Service save carries the billing settings -----------------------------------------------------
--- p_bills_customer NULL keeps the saved flag (a new service starts true). Outside company:
+-- p_bills_customer NULL keeps the saved flag (a new service starts true); false is refused for now. Outside company:
 -- (NULL, false/NULL) keeps it, (NULL, true) clears it, (id, false/NULL) sets it, (id, true) is refused.
 
 DROP FUNCTION public.admin_save_application_service(uuid, text, bigint, bigint, boolean, integer, uuid, text);
@@ -210,6 +212,12 @@ BEGIN
 
   IF p_sort_order IS NULL THEN
     RAISE EXCEPTION 'INVALID_SORT_ORDER: sort_order is required';
+  END IF;
+
+  -- Mason 2026-12-06 ("Yes, block it"): the invoice writer still charges every service's fee, so "not
+  -- billed by CRX" waits for the parked unbilled-service fee change, which lifts this block.
+  IF p_bills_customer IS FALSE THEN
+    RAISE EXCEPTION 'SERVICE_NOT_BILLED_NOT_YET: a service cannot be marked not billed by CRX until invoices skip its fee';
   END IF;
 
   IF p_outside_vendor_id IS NOT NULL AND p_clear_outside_vendor IS TRUE THEN

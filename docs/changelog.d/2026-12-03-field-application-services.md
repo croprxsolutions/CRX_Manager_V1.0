@@ -1,6 +1,6 @@
 ## 2026-12-03 - Field application services (database slice 2.3)
 
-Each application service now says whether CRX bills the customer for it (every existing service stays "yes") and, for a custom applicator, which outside company does the work. Only admins change these, through the service save; a blank flag in a save keeps the saved value. Each rig gains a normal carrier rate (finished gallons per acre) that the job screen can prefill from.
+Each application service now says whether CRX bills the customer for it (every existing service stays "yes") and, for a custom applicator, which outside company does the work. Only admins change these, through the service save; a blank flag in a save keeps the saved value. For now a service cannot be saved as not billed: invoices still charge every service's fee until the parked fee change lifts this. Each rig gains a normal carrier rate (finished gallons per acre) that the job screen can prefill from.
 
 When a job's service is set or changed, the job keeps its own copy of the service's flag and outside company, so a later change to the service never moves an old job; picking a service that has a linked rig fills the job's rig when it has none. Existing jobs with a service were copied once as "billed" without an edit stamp.
 

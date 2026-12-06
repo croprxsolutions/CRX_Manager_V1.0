@@ -93,6 +93,11 @@ function cleanupScope(token: string) {
 function requestCleanup(ended: LocalSession) {
   try {
     localStorage.setItem(`${CLEAR_REQUIRED_KEY}:${ended.id}`, crypto.randomUUID());
+    // shortcut: tabs still on the previous app version read only the shared key, so keep it too (best effort,
+    // it can lose an entry in a simultaneous sign-out); drop once no tab can run a pre-#2624 bundle.
+    const legacy = localStorage.getItem(CLEAR_REQUIRED_KEY);
+    const scope = legacy !== null && !cleanupScope(legacy).length ? [] : [...new Set([...cleanupScope(legacy ?? ''), ended.id])];
+    localStorage.setItem(CLEAR_REQUIRED_KEY, `${scope.join(',')}:${crypto.randomUUID()}`);
   } catch { /* Try the IndexedDB clear anyway. */ }
 }
 

@@ -176,6 +176,15 @@ describe('pending pin storage', () => {
     expect(await stillOpen.readPendingMarker('crew-a', placement.field_id)).toBeNull();
   });
 
+  it('still tells tabs on the previous app version which sign-in ended', async () => {
+    await reservePendingMarker('crew-a', placement);
+    const device = globalThis.indexedDB;
+    vi.stubGlobal('indexedDB', undefined);
+    expect(await syncPendingMarkerSession(null)).toBe(false);
+    vi.stubGlobal('indexedDB', device);
+    expect(localStorage.getItem('crx_field_marker_clear_required')).toMatch(new RegExp(`^${sessionA}:`));
+  });
+
   it('never re-adds a resumed save another tab finished or discarded (#2623)', async () => {
     expect(await reservePendingMarker('crew-a', placement, true)).toBeNull();
     expect(await readPendingMarker('crew-a', placement.field_id)).toBeNull();

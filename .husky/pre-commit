@@ -83,6 +83,12 @@ bash scripts/validate-frontend.sh || exit 1
 # It never blocks a commit; pre-push and CI enforce.
 node scripts/check-code-health-staged.mjs || true
 
+# WARN-ONLY: a staged migration that re-emits one of Taha's shared invoice writers (2026-12-04 retro).
+# The staging merge gates refuse it; this only says so before anyone builds on it.
+if printf '%s\n' "$STAGED_FILES" | grep -Eq '^supabase/migrations/'; then
+  node scripts/check-taha-lane-staged.mjs || true
+fi
+
 # Hook/settings changes can silently become one-sided between Claude and Codex.
 # Run the focused manifest/sync check only when that control surface changed.
 if printf '%s\n' "$STAGED_FILES" | grep -Eq '^(\.agents/|(\.claude|\.codex)/(hooks|commands|skills|workflows|agents)/|\.claude/settings\.json$|\.codex/hooks\.json$|AGENTS\.md$|CLAUDE\.md$|scripts/(agent-health-check|agent-manifest-parity|check-agent-workflows|sync-agent-workflows|normalize-eol)\.mjs$)'; then

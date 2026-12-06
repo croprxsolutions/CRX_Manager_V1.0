@@ -362,6 +362,48 @@ for (const command of [
   ok(r.decision?.permissionDecision === "deny" && /mentions a merge and also holds a parenthesis/.test(r.decision.permissionDecisionReason),
     `a merge beside a nested command is refused on sight: ${command} -> ${r.decision?.permissionDecisionReason}`);
 }
+// #3030: a gh pr subcommand the shell builds at run time is refused, nested or not.
+for (const command of [
+  "gh pr $'\\x6derge' 999999",
+  "v=merge; gh pr $v 999999",
+  'gh pr "$v" 999999',
+  "gh -R o/r pr ${v} 999999",
+  "gh $p merge 999999",
+  "bash -c 'gh pr $v 999999'",
+  // Luna, #3030 r1: behind any wrapper too.
+  'sub=merge; env -- gh pr "$sub" 999999',
+  "timeout 30 gh pr $v 999999",
+  "sudo -u root gh pr $v 999999",
+]) {
+  r = runHook({ tool_name: "Bash", tool_input: { command } });
+  ok(r.decision?.permissionDecision === "deny" && /not a plain word/.test(r.decision.permissionDecisionReason),
+    `a non-literal gh pr subcommand is refused: ${command} -> ${r.decision?.permissionDecisionReason}`);
+}
+// Taha's review of #3080: a gh call inside "$(...)" or backticks, and a subcommand fed in by xargs.
+for (const command of [
+  "v=$'\\x6derge'; r=\"$(gh pr $v 5)\"",
+  'r="`gh pr $v 5`"',
+  "printf '\\x6derge 5' | xargs gh pr",
+  "printf 'pr \\x6derge 5' | xargs gh",
+  // Luna r1: a quoted `)` inside the substitution must not end it early; nested and bash -c forms too.
+  "r=\"$(printf ')'; gh pr $'\\x6derge' 999999)\"",
+  "r=\"$(echo \"$(gh pr $v 5)\")\"",
+  "bash -c 'r=\"$(gh pr $v 5)\"'",
+  // Luna r2: a `)` inside a comment does not end the substitution.
+  "r=\"$(# )\ngh pr $v 5)\"",
+]) {
+  r = runHook({ tool_name: "Bash", tool_input: { command } });
+  ok(r.decision?.permissionDecision === "deny" && /not a plain word/.test(r.decision.permissionDecisionReason),
+    `a hidden or piped-in gh subcommand is refused: ${command} -> ${r.decision?.permissionDecisionReason}`);
+}
+for (const command of ['r="$(gh pr view 5 --json state)"', "echo 5 | xargs -n1 gh pr view", "printf '%s\\n' 'literal $(gh pr $v 5)'"]) {
+  r = runHook({ tool_name: "Bash", tool_input: { command } });
+  ok(r.decision === null, `a literal gh subcommand, or single-quoted text, still passes: ${command} -> ${r.decision?.permissionDecisionReason}`);
+}
+for (const command of ["gh pr view $N --json state", 'gh pr list --search "$q"', "gh -R o/r pr view 5", 'gh pr comment 5 --body "$x"', "grep -rn gh $dir"]) {
+  r = runHook({ tool_name: "Bash", tool_input: { command } });
+  ok(r.decision === null, `a literal gh pr subcommand with an expanded argument still passes: ${command} -> ${r.decision?.permissionDecisionReason}`);
+}
 // The blunt rule reads the whole command, so even a literal mention beside a parenthesis refuses.
 ok(mergeNearNestedCommand(`gh pr comment 1 --body '$(gh pr merge 9 --admin)'`), "a single-quoted mention beside $( is refused too");
 ok(!mergeNearNestedCommand(`gh api graphql -f query='mutation{resolveReviewThread(input:{threadId:"X"}){thread{isResolved}}}'`), "no merge mention: parentheses alone pass");

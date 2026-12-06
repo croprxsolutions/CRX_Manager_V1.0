@@ -101,6 +101,8 @@ Every inventory change creates an `inventory_transactions` record. Here are all 
 
 Admins fill totes from the tote's product page (Tote Fill card, with history and Undo of the newest fill) or the Fill button on the Inventory page. The screen previews first and sends that preview back; the database refuses the fill if anything changed since (`TOTE_FILL_PREVIEW_CHANGED`), and the screen shows the fresh preview to confirm again.
 
+Only active admins can use **Add Inventory** to create an opening stock record. The database checks that permission on every retry, including when a receipt already exists.
+
 ### Caveats for anyone recomputing stock from the ledger
 
 - **`returned` is signed.** A return receipt writes +qty and its cancellation -qty; read the stored sign, never `abs()` (KI-159). The browser check, the ledger modal and the `stock-matches-history` sweep all use this rule.
@@ -361,6 +363,8 @@ Physical inventory verification process.
 - One in-progress count per warehouse (unique index `cycle_counts_one_open_per_warehouse`).
 - A stock row may sit on only one item of any in-progress count (`CYCLE_COUNT_ROW_ALREADY_OPEN`).
 - A count's status only moves forward: in progress -> completed or cancelled, completed -> cancelled (`CYCLE_COUNT_REOPEN_FORBIDDEN`).
+- An admin can retire an eligible stock row after its count is completed or cancelled. The count line keeps its product, expected and counted quantities, variance and notes. Retirement clears only the stock-row link. Finish or cancel any open count that uses the row before retiring it.
+- Reversal refuses the whole count if a retired stock row had a variance to undo. Review the count and reconcile stock with an inventory adjustment. A detached zero-variance line needs no stock adjustment on reversal.
 
 ### Source: `src/pages/CycleCounts.tsx`
 

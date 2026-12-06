@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Sentry } from '../lib/sentry';
 import { supabase } from '../lib/db';
+import { endRecoveryAttempt } from '../lib/passwordRecovery';
 import { setUserContext, clearUserContext } from '../lib/metrics';
 import { dropAllSnapshots } from '../lib/todaySnapshot';
 import { syncPendingMarkerSession } from '../lib/fieldMarkerPending';
@@ -15,6 +16,8 @@ interface AuthContextValue {
   loading: boolean;
   signIn: (email: string, password: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
+  /** Re-reads the profile; resolves false when the read failed and the screen is unchanged. */
+  reloadProfile: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextValue>({
@@ -25,6 +28,7 @@ const AuthContext = createContext<AuthContextValue>({
   loading: true,
   signIn: async () => ({ error: null }),
   signOut: async () => {},
+  reloadProfile: async () => false,
 });
 
 function profilesMatch(left: Profile | null, right: Profile | null): boolean {
@@ -46,6 +50,24 @@ function profilesMatch(left: Profile | null, right: Profile | null): boolean {
   );
 }
 
+/** Reads one profile with retries; returns undefined when every attempt failed. */
+async function readProfile(userId: string, retries: number): Promise<Profile | null | undefined> {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .abortSignal(AbortSignal.timeout(8000))
+      .maybeSingle()
+      .then((result) => result, (thrown: unknown) => ({ data: null, error: { message: String(thrown) } }));
+    if (!error) return (data as Profile | null) ?? null;
+    Sentry.captureException(new Error(error.message), { extra: { context: `Profile fetch attempt ${attempt + 1} failed` } });
+    // Wait 1s before retry (doubles each attempt)
+    if (attempt < retries) await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+  }
+  return undefined;
+}
+
 // eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   return useContext(AuthContext);
@@ -57,39 +79,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const activeUserIdRef = useRef<string | null>(null);
   const signedOutLocallyRef = useRef(false);
+  const profileSequenceRef = useRef(0);
+  const lastAppliedSequenceRef = useRef(0);
+  const loaderSequenceRef = useRef<number | null>(null);
+  const fullReadsRef = useRef(0);
 
-  const fetchProfile = async (userId: string, retries = 2, preserveExisting = false) => {
-    for (let attempt = 0; attempt <= retries; attempt++) {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .maybeSingle();
-      if (!error) {
-        // Ignore a response that finished after sign-out or a different user
-        // took over the session.
-        if (signedOutLocallyRef.current || activeUserIdRef.current !== userId) return;
-        const nextProfile = (data as Profile | null) ?? null;
+  const fetchProfile = async (userId: string, retries = 2, preserveExisting = false, ownsLoader = false): Promise<boolean> => {
+    const sequence = ++profileSequenceRef.current;
+    if (!preserveExisting) fullReadsRef.current++;
+    if (ownsLoader) loaderSequenceRef.current = sequence;
+    try {
+      const nextProfile = await readProfile(userId, retries);
+      const isCurrentUser = !signedOutLocallyRef.current && activeUserIdRef.current === userId;
+      if (nextProfile !== undefined) {
+        // Ignore a response that finished after sign-out, a different user took
+        // over the session, or a newer read already applied.
+        if (sequence <= lastAppliedSequenceRef.current || !isCurrentUser) return false;
+        lastAppliedSequenceRef.current = sequence;
         setProfile((currentProfile) =>
           profilesMatch(currentProfile, nextProfile) ? currentProfile : nextProfile,
         );
-        if (data) setUserContext(data.id, data.role ?? 'unknown');
-        return;
+        if (nextProfile) setUserContext(nextProfile.id, nextProfile.role ?? 'unknown');
+        return nextProfile !== null;
       }
-      Sentry.captureException(new Error(error.message), { extra: { context: `Profile fetch attempt ${attempt + 1} failed` } });
-      if (attempt < retries) {
-        // Wait 1s before retry (doubles each attempt)
-        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+      // A failed full read fails closed, so no older read may bring access back. A failed
+      // silent refresh changes nothing, so an older successful read may still apply.
+      if (!preserveExisting) lastAppliedSequenceRef.current = Math.max(lastAppliedSequenceRef.current, sequence);
+      // Initial/auth-change failures must fail closed. A silent same-user refresh
+      // keeps the existing profile so a brief network problem cannot erase forms.
+      if (sequence === profileSequenceRef.current && !preserveExisting && isCurrentUser) setProfile(null);
+      return false;
+    } finally {
+      if (!preserveExisting) fullReadsRef.current--;
+      if (sequence === loaderSequenceRef.current) {
+        loaderSequenceRef.current = null;
+        setLoading(false);
       }
-    }
-    // Initial/auth-change failures must fail closed. A silent same-user refresh
-    // keeps the existing profile so a brief network problem cannot erase forms.
-    if (
-      !preserveExisting &&
-      !signedOutLocallyRef.current &&
-      activeUserIdRef.current === userId
-    ) {
-      setProfile(null);
     }
   };
 
@@ -102,7 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       activeUserIdRef.current = s?.user.id ?? null;
       setSession(s);
       if (s?.user) {
-        fetchProfile(s.user.id).finally(() => setLoading(false));
+        void fetchProfile(s.user.id, 2, false, true);
       } else {
         setLoading(false);
       }
@@ -134,22 +159,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (isSameUser) {
         // Keep deactivation and page-permission changes timely without showing
         // the global loader. On failure, retain the last known profile.
-        if (event === 'SIGNED_IN') void fetchProfile(nextUserId, 0, true);
+        if (event === 'SIGNED_IN' && fullReadsRef.current === 0) void fetchProfile(nextUserId, 0, true);
         return;
       }
 
+      lastAppliedSequenceRef.current = ++profileSequenceRef.current;
       if (s?.user) {
         // A genuinely different user signed in, so reload the authorization
         // profile while the previous user's page is hidden.
+        setProfile(null);
         setLoading(true);
-        (async () => {
-          try {
-            await fetchProfile(s.user.id);
-          } finally {
-            setLoading(false);
-          }
-        })();
+        void fetchProfile(s.user.id, 2, false, true);
       } else {
+        loaderSequenceRef.current = null;
         setProfile(null);
         clearUserContext();
         setLoading(false);
@@ -174,6 +196,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    endRecoveryAttempt();
+    lastAppliedSequenceRef.current = ++profileSequenceRef.current;
+    loaderSequenceRef.current = null;
+    setLoading(false);
     // Clear local state immediately so the UI goes to login
     clearUserContext();
     dropAllSnapshots();
@@ -183,15 +209,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setProfile(null);
     setSession(null);
     try {
-      await supabase.auth.signOut();
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
     } catch {
-      // Offline or network error — local state is already cleared,
-      // so user still gets redirected to login. Session cookie will
-      // expire naturally on its own.
+      try {
+        const { error } = await supabase.auth.signOut({ scope: 'local' });
+        if (error) throw error;
+      } catch (error) {
+        // The stored session may survive; record it so a shared-device risk is visible.
+        Sentry.captureException(error, { tags: { action: 'sign_out_local_fallback' } });
+      }
     }
     if (!await pendingCleared) {
       Sentry.captureException(new Error('Pending marker storage cleanup deferred after sign-out'), { tags: { action: 'clear_pending_field_markers' } });
     }
+  }, []);
+
+  const reloadProfile = useCallback(async () => {
+    const userId = activeUserIdRef.current;
+    if (!userId || signedOutLocallyRef.current) return false;
+    return fetchProfile(userId, 2, true);
   }, []);
 
   // Memoize the context value so child components only re-render when
@@ -205,8 +242,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loading,
       signIn,
       signOut,
+      reloadProfile,
     }),
-    [session, profile, loading, signIn, signOut],
+    [session, profile, loading, signIn, signOut, reloadProfile],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

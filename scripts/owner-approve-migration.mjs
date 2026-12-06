@@ -65,11 +65,11 @@ if (!/^[0-9A-Za-z_-]{8,128}$/.test(String(sessionId || ""))) {
 // Never ask for a reply this conversation cannot hear: some sessions never run
 // message hooks, and Mason's "I approve" was lost there without a word (2026-10-20).
 // Hookless here: his reply in THIS chat would be lost, so refuse unless the agent says it will
-// show the summary in a conversation he does talk to (--show-elsewhere; security review MED).
+// show the summary through a helper session in this checkout (--show-elsewhere; security review MED; 2026-12-04).
 const showElsewhere = process.argv.includes("--show-elsewhere");
 if (!promptHookSeen({ dirs: [stateDir], sessionId })) {
   if (!showElsewhere) die(1, `${hooklessSessionRefusal({ checkout, sessionId })}
-Then run this again with --show-elsewhere.`);
+Only that helper (or a session already in this checkout that he is reading) may run this again with --show-elsewhere.`);
   console.error(hooklessSessionRefusal({ checkout, sessionId }));
 }
 

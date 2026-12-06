@@ -492,6 +492,20 @@ export function pushContextIsAmbiguous(cmd) {
     /(?:\$env:|\benv\s+|\bset\s+|^|[;&|\r\n][^\S\r\n]*)(?:GIT_DIR|GIT_WORK_TREE)\s*=/i.test(text);
 }
 
+// The ready-to-paste form for the one shape agents keep sending (2026-12-06 usage
+// review: ~150 refusals in two weeks, many retried unchanged): `cd <dir> && git push …`
+// and nothing else. `;` is left out on purpose: after a failed `cd` the shell runs the
+// push in the original folder, so the two are not the same command (Sol, 2026-12-06).
+// Anything with quotes inside, variables, or more commands gets no hint, and neither
+// does a relative folder: `CDPATH` can send `cd project` somewhere `git -C project`
+// would not go (Terra, 2026-12-06), so only an absolute path is offered.
+export function pushRewriteHint(cmd) {
+  const m = String(cmd || "").match(/^\s*cd\s+("[^"$`\\]*"|'[^']*'|[^\s;&|$`"'\\()<>]+)\s*&&\s*git\s+push((?:\s+[^\s;&|$`"'\\()<>]+)*)\s*$/);
+  // A `.`/`..` step is resolved logically by cd but through symlinks by git (Terra round 3).
+  if (!m || !/^["']?(?:[A-Za-z]:[\\/]|\/)/.test(m[1]) || /(?:^|[\\/])\.{1,2}(?:[\\/]|["']?$)/.test(m[1])) return "";
+  return ` Ready to use: git -C ${m[1]} push${m[2]}`;
+}
+
 export function reviewProofPathMentioned(value) {
   const text = String(value || "").replace(/\\/g, "/");
   // Match both full paths and bare basenames. The latter matters when a shell
@@ -617,19 +631,8 @@ export function pushTargetsCurrentHead(cmd, currentBranch) {
 // (pr-claim-lib.mjs). Best effort, never used to ALLOW anything: no refspec means
 // the current branch, and `HEAD` as a destination means the current branch.
 export function pushDestinationBranches(cmd, currentBranch) {
-  const argsText = String(cmd || "").match(GIT_PUSH_RE)?.groups.args;
-  if (argsText == null) return [];
-  const tokens = splitShellArgs(argsText);
-  const positional = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    if (token === "--") { positional.push(...tokens.slice(i + 1)); break; }
-    if (!token.startsWith("-")) { positional.push(token); continue; }
-    const bare = fullPushOption(token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
-    if (!token.includes("=") && PUSH_OPTS_WITH_VALUE.has(bare)) i += 1;
-    else if (pushShortClusterTakesNextWord(token)) i += 1;
-  }
-  const refspecs = positional.slice(1);
+  const refspecs = pushRefspecs(cmd);
+  if (refspecs == null) return [];
   if (refspecs.length === 0) return currentBranch ? [String(currentBranch)] : [];
   return refspecs
     .map((refspec) => refspec.split(":").pop().replace(/^\+/, "").replace(/^refs\/heads\//i, ""))
@@ -637,6 +640,55 @@ export function pushDestinationBranches(cmd, currentBranch) {
     // shortcut: a wildcard refspec (or push.default=matching) is not expanded, so those
     // branches go unclaimed (fail open); expand via `git for-each-ref` if it is ever used.
     .filter((branch) => branch && !branch.includes("*"));
+}
+
+// The refspecs after the remote and the option words before them, or null when this is not a push.
+function pushArgs(cmd) {
+  const argsText = String(cmd || "").match(GIT_PUSH_RE)?.groups.args;
+  if (argsText == null) return null;
+  const tokens = splitShellArgs(argsText);
+  const positional = [];
+  const options = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token === "--") { positional.push(...tokens.slice(i + 1)); break; }
+    if (!token.startsWith("-")) { positional.push(token); continue; }
+    options.push(token);
+    const bare = fullPushOption(token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
+    if (!token.includes("=") && PUSH_OPTS_WITH_VALUE.has(bare)) i += 1;
+    else if (pushShortClusterTakesNextWord(token)) i += 1;
+  }
+  return { options, refspecs: positional.slice(1) };
+}
+
+function pushRefspecs(cmd) {
+  return pushArgs(cmd)?.refspecs ?? null;
+}
+
+// `--delete` (any unambiguous prefix git accepts) or a short `-d` before any value-taking `-o`.
+const isPushDeleteOption = (word) => (word.length > 4 && "--delete".startsWith(word)) || /^-[^-o]*d/.test(word);
+const isWholeSetOption = (word) => ["--all", "--branches", "--mirror", "--tags"]
+  .some((name) => word.length > 3 && name.startsWith(word));
+
+// The local refs this push sends, for the pre-push review warning. Best effort, never used to
+// ALLOW anything: no refspec means HEAD; a deletion (`:branch`, `--delete`) and a wildcard send no single commit.
+export function pushSourceRefs(cmd) {
+  const args = pushArgs(cmd);
+  if (args == null || args.options.some(isPushDeleteOption)) return [];
+  if (args.refspecs.length === 0) return ["HEAD"];
+  return args.refspecs
+    .map((refspec) => (refspec.includes(":") ? refspec.slice(0, refspec.indexOf(":")) : refspec).replace(/^\+/, ""))
+    .filter((source) => source && !source.includes("*"));
+}
+
+// True when the push can send commits pushSourceRefs does not name: `--all`/`--branches`/`--mirror`/`--tags`
+// a wildcard refspec, or no refspec under `push.default=matching` (the caller reads that from git config).
+// shortcut: a `remote.<name>.push` config refspec is not read; read it too if Codex pushes ever rely on one.
+export function pushSendsUnnamedRefs(cmd, { pushDefault = "" } = {}) {
+  const args = pushArgs(cmd);
+  if (args == null || args.options.some(isPushDeleteOption)) return false;
+  if (args.refspecs.length === 0 && pushDefault.trim() === "matching") return true;
+  return args.options.some(isWholeSetOption) || args.refspecs.some((refspec) => refspec.includes("*"));
 }
 
 function tokensPushCurrentHeadOnly(tokens, normalizedBranch) {
@@ -1880,14 +1932,18 @@ export function firstAcceptedProof(proofs, headSha, accept) {
 // the proofs already loaded; it never accepts anything — the merge gate does.
 // Only proofs of this PR's head or own commits are described: other PRs' proofs
 // say nothing about this one.
-export function solProofMissReason(proofs, { headSha, prCommits = new Set(), nowMs = Date.now() }) {
+export function solProofMissReason(proofs, { headSha, prCommits = new Set(), nowMs = Date.now(), baseRef = null }) {
   const head = String(headSha || "").toLowerCase();
   // Proof fields are read only as plain strings, so a malformed proof cannot throw here.
   const shaOf = (d) => (typeof d?.head_sha === "string" ? d.head_sha.toLowerCase() : "");
   const short = (sha) => sha.slice(0, 12);
+  // #3031: a proof that names its base branch speaks only for a PR into that branch
+  // (the same rule as proofValidForMerge), so another PR on the same head is not described.
+  const ref = baseRef === null ? null : `origin/${String(baseRef).trim().toLowerCase()}`;
   const mine = (Array.isArray(proofs) ? proofs : []).filter((d) => {
     const sha = shaOf(d);
-    return sha && (d.model === "gpt-6.2-sol" || carriedSolProof(d)) && (sha === head || prCommits.has(sha));
+    return sha && (d.model === "gpt-6.2-sol" || carriedSolProof(d)) && (sha === head || prCommits.has(sha)) &&
+      (ref === null || !("review_ref" in d) || d.review_ref === ref);
   });
   if (!mine.length) {
     return "MISSING: no Sol review was found for this head or any earlier commit of this pull request " +
@@ -2179,6 +2235,86 @@ function ghMergeShortCluster(word) {
     return { letter, value: word.slice(index + 1).replace(/^=/, ""), attached: index + 1 < word.length };
   }
   return null;
+}
+
+// #3030: the words that pick WHAT gh does — its command and, after `pr`, the
+// subcommand — must be plain words. One the shell builds at run time (a variable,
+// an ANSI-C quote, a substitution, a glob) can become `merge` after every parser
+// here has looked, so both merge guards refuse it, nested or not. Arguments after
+// the subcommand may still expand (`gh pr view $N`).
+export const GH_NON_LITERAL_SUBCOMMAND_REASON =
+  "this gh command's subcommand is not a plain word (the shell would build it at run time), so the guard " +
+  "cannot tell what it does. Spell the gh subcommand out, e.g. `gh pr view 5`.";
+export function ghSubcommandNotLiteral(command) {
+  const text = String(command || "");
+  // A gh call inside "$(…)" or backticks sits in quoted text the word split never opens, so
+  // each substitution body is read as a command of its own (Taha's review of #3080, MED 1).
+  for (const body of substitutionBodies(text)) if (ghSubcommandNotLiteral(body)) return true;
+  if (!ghBinaryMentioned(text)) return false;
+  const words = splitShellArgv(text);
+  // Every gh word counts, behind any wrapper (`env -- gh`, `timeout 30 gh`), except
+  // in a plain reader's text, so `grep gh $f` is not read as a gh command.
+  const program = words.find((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) || "";
+  if (/^(?:grep|egrep|fgrep|rg|echo|printf|cat|ls|head|tail|wc|findstr|select-string|write-output|write-host)$/i.test(program)) return false;
+  return words.some((word, ghIndex) => {
+    if (!/(?:^|[\\/])gh(?:\.[^\s'".\\/]*)?$/i.test(word)) return false;
+    const picked = [];
+    for (let index = ghIndex + 1; index < words.length && picked.length < 2; index += 1) {
+      const next = words[index];
+      if (next.startsWith("-")) {
+        if (next === "-R" || /^--(?:repo|hostname)$/i.test(next)) index += 1;
+        continue;
+      }
+      picked.push(next);
+      if (next.toLowerCase() !== "pr") break;
+    }
+    // `gh pr` with nothing after it is a bare group word, and `xargs gh` with no command word takes it
+    // from stdin: either way the subcommand comes from elsewhere (Taha's review of #3080, MED 2).
+    // `xargs gh pr view` stays allowed: xargs only appends arguments after the literal subcommand.
+    if (picked.length === 1 && picked[0].toLowerCase() === "pr") return true;
+    if (!picked.length && words.slice(0, ghIndex).some((before) => /(?:^|[\\/])xargs(?:\.[^\s'".\\/]*)?$/i.test(before))) return true;
+    return picked.some((next) => !/^[A-Za-z][A-Za-z0-9-]*$/.test(next));
+  });
+}
+
+// The text inside each outermost `$(…)` and backtick pair outside single quotes (single-quoted
+// text is literal). Inside a body, quoted parens do not count; nested bodies are found when the
+// caller reads each body in turn.
+// shortcut: an unclosed body reads to the end of the text; over-reading only refuses more.
+function substitutionBodies(text) {
+  const bodies = [];
+  let quote = "";
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at];
+    if (char === "\\" && quote !== "'") { at += 1; continue; }
+    if (quote === "'") { if (char === "'") quote = ""; continue; }
+    if (char === "'" && !quote) { quote = "'"; continue; }
+    if (char === '"') { quote = quote ? "" : '"'; continue; }
+    if (char === "`") {
+      const end = text.indexOf("`", at + 1);
+      bodies.push(text.slice(at + 1, end < 0 ? text.length : end));
+      at = end < 0 ? text.length : end;
+    } else if (char === "$" && text[at + 1] === "(") {
+      let depth = 1, inner = "", end = at + 2;
+      for (; end < text.length; end += 1) {
+        const c = text[end];
+        if (c === "\\" && inner !== "'") { end += 1; continue; }
+        if (inner) { if (c === inner) inner = ""; continue; }
+        if (c === "'" || c === '"') { inner = c; continue; }
+        // A `#` starting a word comments to the line end, so a `)` there does not close the body (Luna r2).
+        if (c === "#" && (end === at + 2 || /[\s;&|(]/.test(text[end - 1]))) {
+          const newline = text.indexOf("\n", end);
+          end = newline < 0 ? text.length : newline;
+          continue;
+        }
+        if (c === "(") depth += 1;
+        if (c === ")" && !(depth -= 1)) break;
+      }
+      bodies.push(text.slice(at + 2, end));
+      at = end;
+    }
+  }
+  return bodies;
 }
 
 // `gh pr merge` with global flags possibly between words (`gh -R o/r pr merge`).

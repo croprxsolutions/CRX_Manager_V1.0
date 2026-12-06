@@ -160,7 +160,7 @@ function SetupTabPreview({ setup, saved, busy, blocked, onConfirm }: {
             <tbody>
               {rows.flatMap((row) => [
                 ...row.display.map((d) => (
-                  <tr key={`${row.product_id}-${d.field}`}><td>{row.product_name}</td><td>{d.field}</td><td>{d.before}</td><td className="font-medium text-nav-dark">{d.after}</td></tr>
+                  <tr key={`${row.product_id}-${d.field}`}><td>{row.product_name}</td><td>{d.field === 'msrp_cents' ? 'MSRP' : d.field}</td><td>{d.before}</td><td className="font-medium text-nav-dark">{d.after}</td></tr>
                 )),
                 ...(row.quote_line ? [
                   <tr key={`${row.product_id}-quote-line`} className="bg-amber-50">

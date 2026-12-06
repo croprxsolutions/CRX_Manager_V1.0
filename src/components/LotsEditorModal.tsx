@@ -7,6 +7,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { hasRpcCode, RpcErrorCodes, sanitizeError } from '../lib/db';
 import { fetchRecordLots, fetchRecentLots, saveRecordLots } from '../lib/lotRpc';
+import type { SaveRecordLotsArgs } from '../lib/lotRpc';
 import { Sentry } from '../lib/sentry';
 import type { ApplicationProduct, ApplicationRecordLotInput, RecentLotForProduct } from '../types';
 
@@ -47,16 +48,17 @@ function uniqueProducts(productData: ApplicationProduct[]): ApplicationProduct[]
 /**
  * Edit the chemical lot(s) applied per product for one application record.
  * Multiple lots per product; a suggestion dropdown (received lots) with free-type
- * override. Saves the whole set in one replace-all call to set_application_record_lots
- * (the SECURITY DEFINER RPC is the only validated write path — direct table writes are
- * RLS-denied). The migration that creates the table + RPCs is parked pending go-live,
- * so this editor is exercised by a mocked-RPC component test until then.
+ * override. Saves the whole set only if it still matches the loaded lot version.
  */
 export default function LotsEditorModal({ open, onClose, record, onSaved }: LotsEditorModalProps) {
   const { toast } = useToast();
   const { profile } = useAuth();
   const { getKey, resetKey } = useIdempotencyKey('set_application_record_lots', profile?.id || '');
   const [lotsByProduct, setLotsByProduct] = useState<Record<string, EditableLot[]>>({});
+  const [loadedLots, setLoadedLots] = useState<{
+    recordId: string;
+    version: SaveRecordLotsArgs['p_expected_lots'];
+  } | null>(null);
   const [suggestionsByProduct, setSuggestionsByProduct] = useState<Record<string, RecentLotForProduct[]>>({});
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -77,7 +79,8 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
     const recId = record.id;
     setLoading(true);
     setLoadError(false);
-    resetKey(); // each modal open is a fresh save intent
+    setLoadedLots(null);
+    resetKey(); // each loaded snapshot starts a fresh save intent
     const prods = uniqueProducts(record.product_data || []);
     try {
       const existing = await fetchRecordLots(recId);
@@ -93,6 +96,10 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
         });
       });
       setLotsByProduct(grouped);
+      setLoadedLots({
+        recordId: recId,
+        version: Object.fromEntries(existing.map((lot) => [lot.id, lot.source_receiving_record_id])),
+      });
 
       // Suggestions are best-effort: a failure (e.g. RLS denial) must not block editing.
       const sugg: Record<string, RecentLotForProduct[]> = {};
@@ -123,6 +130,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
     if (!open) {
       loadIdRef.current++; // invalidate any in-flight load for the closing record
       setLotsByProduct({});
+      setLoadedLots(null);
       setSuggestionsByProduct({});
       setLoadError(false);
     }
@@ -154,9 +162,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
   };
 
   const handleSave = async () => {
-    if (!record || !profile) return;
-    // Never replace-all from an unloaded state — that would delete existing lots.
-    if (loadError) return;
+    if (!record || !profile || loading || loadError || saving || loadedLots?.recordId !== record.id) return;
 
     const p_lots: ApplicationRecordLotInput[] = [];
     const seen = new Set<string>();
@@ -187,18 +193,38 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
     }
 
     setSaving(true);
+    const saveLoadId = loadIdRef.current;
     try {
       const result = await saveRecordLots({
         p_application_record_id: record.id,
         p_lots,
         p_performed_by: profile.id,
+        p_expected_lots: loadedLots.version,
         p_idempotency_key: getKey(),
       });
+      // A save that committed after the editor switched records still refreshes the parent list.
+      if (loadIdRef.current !== saveLoadId) { onSaved?.(); return; }
       resetKey(); // success — next save is a new intent
       toast('success', `Saved ${result.count} lot${result.count !== 1 ? 's' : ''}`);
       onSaved?.();
       onClose();
     } catch (err) {
+      if (loadIdRef.current !== saveLoadId) {
+        Sentry.captureException(err, { tags: { source: 'rpc', action: 'set_application_record_lots' } });
+        return;
+      }
+      if (hasRpcCode(err, RpcErrorCodes.APPLICATION_RECORD_LOTS_STALE)) {
+        toast('error', 'These lots changed since you opened them, so your changes were NOT saved. The newest list is shown: re-enter your changes and save again.');
+        await load();
+        return;
+      }
+      // An earlier save whose reply was lost may have committed; this edited retry reused its key.
+      // Reload (which starts a fresh key) so the operator sees what is stored before saving again.
+      if (hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_INTENT_MISMATCH)) {
+        toast('error', 'Your earlier save may already have gone through, so these changes were NOT saved. The newest list is shown: check it and save again if needed.');
+        await load();
+        return;
+      }
       // Keep the idempotency key (no resetKey) so a retry deduplicates on the server.
       let msg: string;
       if (hasRpcCode(err, RpcErrorCodes.DUPLICATE_LOT)) msg = 'The same lot is listed more than once for a product.';
@@ -331,7 +357,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
           <Button
             showChevron={false}
             onClick={handleSave}
-            disabled={saving || loading || loadError || products.length === 0}
+            disabled={saving || loading || loadError || loadedLots?.recordId !== record.id || products.length === 0}
           >
             {saving ? 'Saving…' : 'Save lots'}
           </Button>

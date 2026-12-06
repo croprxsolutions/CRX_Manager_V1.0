@@ -15,6 +15,7 @@ import {
 import type { SetupWorkbookChemistryExport } from './productSetupChemistryWorkbook';
 import { normalizeSetupWorkbookChemistry } from './productSetupChemistry';
 import { loadExcelJs } from './productPricingWorkbook';
+import { MSRP_INPUT_ERROR } from './productMsrp';
 import type { ProductParent } from './productParents';
 import type { UseTimingOption } from '../types';
 
@@ -35,7 +36,7 @@ function product(overrides: Partial<SetupWorkbookProduct> = {}): SetupWorkbookPr
     category: 'Herbicide', manufacturer: 'Acme', product_form: 'liquid', inventory_unit: 'Gal', unit_size: '2.5',
     container_unit: 'Gal', container_size: '2.50', container_type: 'Jug', epa_registration: '524-475', is_rup: true,
     signal_word: 'Caution', rei_hours: 12, phi_days: 60, max_label_rate: '32', max_label_rate_unit: 'oz',
-    use_timings: ['pre_emerge'], notes: null, internal_notes: 'inside', quoting_notes: null,
+    use_timings: ['pre_emerge'], notes: null, internal_notes: 'inside', quoting_notes: null, msrp_cents: null,
     setup_fingerprint: 'a'.repeat(32), rate_per_acre: '13.000', rate_unit: 'oz', suggested_rate: '13 oz/A',
     pricing_version: 4, tier1_price_per_acre: 4.06, tier2_price_per_acre: 3.66, tier3_price_per_acre: 3.25,
     ...overrides,
@@ -85,10 +86,32 @@ const chemistryData = (overrides: Partial<SetupWorkbookChemistryExport> = {}): S
 
 describe('setup workbook', () => {
   it('reads back an untouched download as no changes on either tab', async () => {
-    const exp = exported([product()]);
+    const exp = exported([product({ msrp_cents: 1234 })]);
     const parsed = await roundTrip(exp);
+    expect(parsed.setupRows[0].msrp).toBe('12.34');
     expect(buildSetupPreview(parsed.setupRows, exp, OPTIONS, CATEGORIES, NONE)).toEqual({ changes: [], stale: [], invalid: [] });
     expect(editedRateRows(parsed.rateRows)).toEqual([]);
+  });
+
+  it.each([
+    { start: null, edit: 12.34, cents: 1234, before: '(blank)', after: '$12.34' },
+    { start: 1234, edit: '', cents: null, before: '$12.34', after: '(blank)' },
+  ])('previews $before to $after and sends only the MSRP cents field', async ({ start, edit, cents, before, after }) => {
+    const exp = exported([product({ msrp_cents: start })]);
+    const parsed = await roundTrip(exp, (wb) => setCell(wb, 'Setup', 'msrp', edit));
+    const preview = buildSetupPreview(parsed.setupRows, exp, OPTIONS, CATEGORIES, NONE);
+    expect(preview.invalid).toEqual([]);
+    expect(preview.changes).toHaveLength(1);
+    expect(preview.changes[0].changes).toEqual({ msrp_cents: cents });
+    expect(preview.changes[0].display).toEqual([{ field: 'msrp_cents', before, after }]);
+  });
+
+  it('uses the shared MSRP refusal and produces no change from invalid input', async () => {
+    const exp = exported([product({ msrp_cents: 1234 })]);
+    const parsed = await roundTrip(exp, (wb) => setCell(wb, 'Setup', 'msrp', '1000000.01'));
+    const preview = buildSetupPreview(parsed.setupRows, exp, OPTIONS, CATEGORIES, NONE);
+    expect(preview.invalid).toMatchObject([{ problem: MSRP_INPUT_ERROR }]);
+    expect(preview.changes).toEqual([]);
   });
 
   it('previews only the setup fields that changed, with before and after', async () => {
@@ -212,9 +235,12 @@ describe('setup workbook', () => {
       .rejects.toThrow(/not a current CRX setup workbook/);
   });
 
-  it('refuses a v1 download with a plain message to download a new workbook', async () => {
-    await expect(roundTrip(exported([product()]), (wb) => { wb.getWorksheet('_crx_manifest')!.getCell(1, 2).value = 'crx-product-setup-v1'; }))
-      .rejects.toThrow('This setup workbook was downloaded before products were grouped under parents. Download a new workbook.');
+  it.each(['v1', 'v2', 'v3'])('refuses a %s download with a message to download a fresh workbook', async (version) => {
+    await expect(roundTrip(exported([product()]), (wb) => {
+      wb.getWorksheet('_crx_manifest')!.getCell(1, 2).value = `crx-product-setup-${version}`;
+      const sheet = wb.getWorksheet('Setup')!;
+      sheet.spliceColumns(sheet.getRow(1).cellCount, 1);
+    })).rejects.toThrow(/download a fresh one/i);
   });
 
   describe('grouped sizes (PAR-1)', () => {
@@ -306,7 +332,7 @@ describe('setup workbook', () => {
     });
   });
 
-  it('writes v3 chemistry tabs, starts weights at the draft, and sends only edited rows', async () => {
+  it('writes v4 chemistry tabs, starts weights at the draft, and sends only edited rows', async () => {
     const parsed = await roundTrip(exported([product()]), (wb) => {
       expect(wb.getWorksheet('Weights')!.getCell(2, 11).value).toBe('8.5');
       expect(wb.getWorksheet('Weights')!.getCell(2, 8).value).toBe('8.5');
@@ -320,7 +346,7 @@ describe('setup workbook', () => {
       const weightHeaders = (wb.getWorksheet('Weights')!.getRow(1).values as string[]).slice(1);
       wb.getWorksheet('Weights')!.getCell(4, weightHeaders.indexOf('reason') + 1).value = 'record only';
       const manifest = wb.getWorksheet('_crx_manifest')!;
-      expect(manifest.getCell(1, 2).value).toBe('crx-product-setup-v3');
+      expect(manifest.getCell(1, 2).value).toBe('crx-product-setup-v4');
     }, [], chemistryData());
     expect(parsed.chemistry.weightRows).toEqual([{
       kind: 'density', subject_id: 'parent-a', name: 'Parent A', expected_version: 3, value: 8.75,
@@ -499,24 +525,8 @@ describe('setup workbook', () => {
       .rejects.toThrow(/EPA-filled reference data and cannot be edited or removed/);
   });
 
-  it('keeps legacy v2 files and v3 workbooks without chemistry sheets compatible', async () => {
-    const parsed = await roundTrip(exported([product()]), (wb) => {
-      const manifest = wb.getWorksheet('_crx_manifest')!;
-      manifest.getCell(1, 2).value = 'crx-product-setup-v2';
-      for (const name of ['Weights', 'Ingredients']) {
-        const sheet = wb.getWorksheet(name);
-        if (sheet) wb.removeWorksheet(sheet.id);
-      }
-    });
-    expect(parsed.chemistry).toEqual({ weightRows: [], ingredientRows: [], issues: [], openProposalParentIds: [] });
-  });
-
-  it('ignores incidental chemistry-named sheets in a legacy v2 workbook', async () => {
-    const parsed = await roundTrip(exported([product()]), (wb) => {
-      wb.getWorksheet('_crx_manifest')!.getCell(1, 2).value = 'crx-product-setup-v2';
-      wb.addWorksheet('Weights').addRows([['Old reference notes'], ['No chemistry upload format']]);
-      wb.addWorksheet('Ingredients').addRows([['Personal reference notes']]);
-    });
+  it('keeps current workbooks without chemistry sheets compatible', async () => {
+    const parsed = await roundTrip(exported([product()]));
     expect(parsed.chemistry).toEqual({ weightRows: [], ingredientRows: [], issues: [], openProposalParentIds: [] });
   });
 

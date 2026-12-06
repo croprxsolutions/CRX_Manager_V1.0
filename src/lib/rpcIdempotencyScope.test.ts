@@ -254,6 +254,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // exact inventory reversal. Both layers deliberately share the one public
   // cancel_return cache namespace so retries cannot create divergent receipts.
   _cancel_return_intent_impl_20260812: ['cancel_return'],
+  // 20261107130000 renamed the original writer behind the public wrapper and revoked direct EXECUTE.
+  // Setup and import share the receipt namespace and refuse a reused key with a different payload.
+  _apply_product_setup_update: ['apply_product_setup'],
   // Same shape: 20260812130145 renamed these bodies behind their public wrappers, and the split-payer
   // returns migration 20261021155000 re-emits them (postgres-only EXECUTE). Each shares its public
   // wrapper's cache namespace, as installed live.
@@ -562,6 +565,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // Same shape. Repair step 5 (20270113100000) re-emits both only to add the KI-139 / KI-141 refusals.
   _reconcile_negative_inventory_replay_impl_20261015: ['reconcile_negative_inventory'],
   _retire_inventory_item_replay_impl_20261015: ['retire_inventory_item'],
+  // #2954 re-emits the stock reversal body under its existing private name.
+  // The public wrapper still binds the receipt under reverse_completed_cycle_count.
+  _reverse_completed_cycle_count_impl: ['reverse_completed_cycle_count'],
   // Same shape. M9 (20270301180000) re-emits both only to refuse a balance edit / delete of a credit that has a
   // refund or returned check recorded on it (money_reversal_lines).
   _edit_prepay_credit_replay_impl_20261015: ['edit_prepay_credit'],

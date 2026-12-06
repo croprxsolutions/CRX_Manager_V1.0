@@ -2702,6 +2702,16 @@ assert.equal(pushDestinationToken("git push"), null);
   assert.match(why([at(head, { timestamp: "1970-01-01T00:00:00.000Z" })]), /^EXPIRED/, "the epoch is a readable (old) time");
   assert.match(why([at(head, { verdict: " " })]), /^REVIEW INCOMPLETE/, "a blank verdict is not findings");
   assert.match(why([at(head, { verdict: "???" })]), /^REVIEW INCOMPLETE/, "an unknown verdict is not findings");
+  // #3031: two PRs share this head; only the proof for THIS PR's base speaks for it.
+  {
+    const forBase = (ref) => solProofMissReason(
+      [at(head, { review_ref: "origin/main", verdict: "blockers" }), at(head, { review_ref: "origin/staging", timestamp: new Date(now - 120_000).toISOString() })],
+      { headSha: head, prCommits: new Set([head]), nowMs: now, baseRef: ref });
+    assert.match(forBase("staging"), /^NOT ACCEPTED/, "the other base's newer failed review does not speak for a staging PR");
+    assert.match(forBase("main"), /^REVIEW FAILED/, "the main PR still gets its own failed review");
+    assert.match(solProofMissReason([at(head, { review_ref: "origin/main" })], { headSha: head, nowMs: now, baseRef: "staging" }), /^MISSING/,
+      "a proof for another base is not described as this PR's");
+  }
   assert.match(why([at(head, { verdict: "blockers", timestamp: new Date(now + 86_400_000).toISOString() }), at(head)]), /^NOT ACCEPTED/, "a future-dated review does not speak for the head");
   const tie = new Date(now - 60_000).toISOString();
   assert.match(why([at(head, { timestamp: tie }), at(head, { verdict: "blockers", timestamp: tie })]), /^REVIEW FAILED/, "a tie favours the failed review");
@@ -2721,6 +2731,24 @@ assert.equal(pushDestinationToken("git push"), null);
   const old = new Date(now - SOL_PROOF_MAX_AGE_MS - 1000).toISOString();
   assert.match(why([at(head, { timestamp: old }), at(head, { verdict: "blockers" })]), /^REVIEW FAILED/, "a fresh failed review outranks an expired clean one");
   assert.match(why([at(head, { verdict: "blockers", timestamp: old }), at(head)]), /^NOT ACCEPTED/, "a newer clean review outranks an older failed one");
+}
+
+// The ready-to-paste hint: only the plain `cd <dir> && git push …` shape (2026-12-06).
+{
+  const { pushRewriteHint } = await import("./codex-push-lib.mjs");
+  assert.equal(pushRewriteHint("cd C:/CRX_wt/x && git push -u origin feat/y"), " Ready to use: git -C C:/CRX_wt/x push -u origin feat/y");
+  assert.equal(pushRewriteHint('cd "C:/My Repo" && git push'), ' Ready to use: git -C "C:/My Repo" push');
+  for (const cmd of [
+    "cd C:/CRX_wt/x; git push",               // `;` runs the push even when cd fails
+    "cd $W && git push",                      // unreadable folder
+    "cd C:/a && git push && echo done",       // more than one command
+    "cd C:/a && git push origin $(git branch --show-current)",
+    "git -C C:/a push",
+    "cd - && git push",                       // `cd -` is the previous folder, not a folder named `-` (Terra)
+    'cd "-x" && git push',
+    "cd project && git push",                 // relative: CDPATH may send cd elsewhere (Terra round 2)
+    "cd /work/link/.. && git push",           // cd resolves `..` logically, git through the link (Terra round 3)
+  ]) assert.equal(pushRewriteHint(cmd), "", cmd);
 }
 
 console.log("OK - codex push shared library checks passed.");

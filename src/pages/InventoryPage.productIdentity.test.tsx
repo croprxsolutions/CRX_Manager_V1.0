@@ -13,11 +13,38 @@ const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   rpc: vi.fn(),
   toast: vi.fn(),
+  update: vi.fn(),
+  updateEq: vi.fn(),
+  logActivity: vi.fn(),
+  positions: [] as unknown[],
+  inventoryUpdateData: [] as unknown[],
+  injectedVirtualIds: [] as string[],
   resetKey: vi.fn(),
   // One scoped-key map per operation, shared across renders like the real
   // hook's ref; cleared per test in beforeEach.
   scopedKeys: new Map<string, Map<string, string>>(),
 }));
+
+vi.mock('../components/ui/EditableDataTable', async () => {
+  const [{ default: ActualEditableDataTable }, { createElement }] = await Promise.all([
+    vi.importActual<typeof import('../components/ui/EditableDataTable')>('../components/ui/EditableDataTable'),
+    import('react'),
+  ]);
+  return {
+    default: function CaptureInventorySave(props: Parameters<typeof ActualEditableDataTable>[0]) {
+      const save = props.onSave;
+      const onSave = save
+        ? (changes: Map<string, Record<string, unknown>>) => {
+            if (mocks.injectedVirtualIds.length === 0) return save(changes);
+            const submitted = new Map(changes);
+            for (const id of mocks.injectedVirtualIds) submitted.set(id, { reorder_point: 8 });
+            return save(submitted);
+          }
+        : undefined;
+      return createElement(ActualEditableDataTable, { ...props, onSave });
+    },
+  };
+});
 
 const siblings = [
   {
@@ -94,12 +121,23 @@ function renderInventoryAt(entry: string) {
 
 function query(data: unknown) {
   const builder: Record<string, unknown> = {};
+  let updating = false;
   for (const method of ['select', 'eq', 'or', 'order', 'in', 'update', 'range']) {
-    builder[method] = vi.fn(() => builder);
+    builder[method] = vi.fn((...args: unknown[]) => {
+      if (method === 'update') { mocks.update(...args); updating = true; }
+      if (method === 'eq' && updating) mocks.updateEq(...args);
+      return builder;
+    });
   }
   builder.then = (resolve: (value: unknown) => void) =>
     Promise.resolve({ data, error: null }).then(resolve);
   return builder;
+}
+
+function inventoryTableRow(table: HTMLElement, productName: string) {
+  const row = within(table).getByText(productName).closest('tr');
+  if (!row) throw new Error(`Inventory row for ${productName} was not found`);
+  return within(row);
 }
 
 vi.mock('../lib/db', async () => ({
@@ -130,6 +168,8 @@ vi.mock('../contexts/AuthContext', () => ({
 vi.mock('../components/ui/Toast', () => ({
   useToast: () => ({ toast: mocks.toast }),
 }));
+
+vi.mock('../lib/activityLogger', () => ({ logActivity: mocks.logActivity }));
 
 // Mirror the REAL hook's full surface. A partial mock is not neutral here: a
 // component that scopes its retained key calls getKeyFor/resetKeyFor, and an
@@ -164,12 +204,13 @@ vi.mock('../lib/criticalAction', () => ({
   },
 }));
 
-vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
-
 describe('InventoryPage Product identity writers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.scopedKeys.clear();
+    mocks.positions = [];
+    mocks.inventoryUpdateData = [];
+    mocks.injectedVirtualIds = [];
     // create_inventory_hold now runs through the REAL useUncertainMutationIntent,
     // which freezes the request in IndexedDB before the RPC fires. jsdom has no
     // IndexedDB, so give each test a fresh one (same shape as the hook's own test).
@@ -178,10 +219,11 @@ describe('InventoryPage Product identity writers', () => {
     globalThis.indexedDB = new IDBFactory();
     mocks.from.mockImplementation((table: string) => {
       if (table === 'products') return query(siblings);
+      if (table === 'inventory') return query(mocks.inventoryUpdateData);
       return query([]);
     });
     mocks.rpc.mockImplementation(async (name: string) => {
-      if (name === 'get_inventory_position') return { data: [], error: null };
+      if (name === 'get_inventory_position') return { data: mocks.positions, error: null };
       if (name === 'manual_inventory_add') return { data: { inventory_id: 'inventory-b' }, error: null };
       if (name === 'create_inventory_hold') return { data: { hold_id: 'hold-b' }, error: null };
       return { data: [], error: null };
@@ -437,5 +479,94 @@ describe('InventoryPage Product identity writers', () => {
     // The paging helper may repeat its read to confirm the list; every read stays the narrow one.
     expect(reads.length).toBeGreaterThan(0);
     for (const read of reads) expect(read).toEqual({ select: 'id', eq: [['is_active', false]] });
+  });
+
+  it('shows the threshold hint on virtual rows while keeping real-row number controls accessible', async () => {
+    mocks.positions = [
+      // The database returns a virtual row only for a product with no stock record and stock on order.
+      inventoryPosition({
+        inventory_id: null, product_id: 'product-virtual', product_name: 'Virtual Product',
+        quantity_available: 0, quantity_on_order: 20,
+      }),
+      inventoryPosition({ inventory_id: 'inventory-real', product_id: 'product-real', product_name: 'Real Product' }),
+    ];
+    renderInventoryAt('/inventory');
+
+    const table = await screen.findByRole('table');
+    // Outside edit mode every reader still sees '-' and no hint.
+    expect(inventoryTableRow(table, 'Virtual Product').queryByText('No stock record yet. Set thresholds after the purchase order is received.')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+
+    const virtualRow = inventoryTableRow(table, 'Virtual Product');
+    expect(virtualRow.getAllByText('No stock record yet. Set thresholds after the purchase order is received.')).toHaveLength(1);
+    expect(virtualRow.queryByRole('spinbutton')).not.toBeInTheDocument();
+
+    const realRow = inventoryTableRow(table, 'Real Product');
+    const reorderInput = realRow.getByRole('spinbutton', { name: 'Reorder point for Real Product' });
+    const minimumInput = realRow.getByRole('spinbutton', { name: 'Minimum stock level for Real Product' });
+    expect(reorderInput).toHaveAttribute('min', '0');
+    expect(reorderInput).toHaveAttribute('step', 'any');
+    expect(minimumInput).toHaveAttribute('min', '0');
+    expect(minimumInput).toHaveAttribute('step', 'any');
+  });
+
+  it('refuses the whole stale virtual-row batch before updating and keeps the real edit open', async () => {
+    mocks.positions = [inventoryPosition({
+      inventory_id: 'inventory-current',
+      product_id: 'product-virtual',
+      product_name: 'Current Product',
+    })];
+    mocks.injectedVirtualIds = ['virtual-product-virtual', 'virtual-missing'];
+    renderInventoryAt('/inventory');
+
+    const table = await screen.findByRole('table');
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const realRow = inventoryTableRow(table, 'Current Product');
+    const reorderInput = realRow.getByRole('spinbutton', { name: 'Reorder point for Current Product' });
+    fireEvent.change(reorderInput, { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save/ }));
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'error',
+      'Nothing was saved. Some changes are for products with no stock record yet. Cancel, then set thresholds after the purchase order is received.',
+    ));
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.logActivity).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save (1)' })).toBeInTheDocument();
+    expect(reorderInput).toHaveValue(5);
+  });
+
+  it('updates a real row and reports one successful inventory item', async () => {
+    mocks.positions = [inventoryPosition({
+      inventory_id: 'inventory-real',
+      product_id: 'product-real',
+      product_name: 'Real Product',
+      min_stock_level: 4,
+    })];
+    mocks.inventoryUpdateData = [{ id: 'inventory-real' }];
+    renderInventoryAt('/inventory');
+
+    const table = await screen.findByRole('table');
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const realRow = inventoryTableRow(table, 'Real Product');
+    const reorderInput = realRow.getByRole('spinbutton', { name: 'Reorder point for Real Product' });
+    const minimumInput = realRow.getByRole('spinbutton', { name: 'Minimum stock level for Real Product' });
+    // Thresholds are numeric (a 2.5-gallon reorder point is valid); a negative entry is ignored.
+    fireEvent.change(reorderInput, { target: { value: '2.5' } });
+    fireEvent.change(reorderInput, { target: { value: '-2' } });
+    fireEvent.change(minimumInput, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save/ }));
+
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({
+      reorder_point: 2.5,
+      min_stock_level: 0,
+    }));
+    expect(mocks.updateEq).toHaveBeenCalledWith('id', 'inventory-real');
+    expect(mocks.toast).toHaveBeenCalledWith('success', 'Updated 1 inventory item(s)');
+    expect(mocks.logActivity).toHaveBeenCalledWith(expect.objectContaining({
+      description: '1 inventory item(s) updated via inline edit',
+    }));
   });
 });

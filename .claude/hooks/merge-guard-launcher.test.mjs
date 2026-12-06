@@ -20,6 +20,7 @@ import {
   mayMerge,
   readableCall,
   superviseGuard,
+  timingLine,
 } from "./merge-guard-launcher.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -194,6 +195,8 @@ ok(decisionOf(failureVerdict('{"tool_name":"Bash","tool_input":{"command":"npm r
 
 // ── the supervisor, against guards that misbehave on purpose ─────────────────
 const tmp = tempDir("merge-guard-launcher-");
+// Launchers started below log their timing here, inside the folder this test removes.
+process.env.CRX_HOOK_TIMING_DIR = path.join(tmp, "timing");
 const fake = (name, source) => {
   const file = path.join(tmp, name);
   writeFileSync(file, source);
@@ -427,6 +430,20 @@ ok(KILL_AFTER_MS > GUARD_BUDGET_MS, "the launcher waits longer than the guard's 
 ok(HARNESS_TIMEOUT_S * 1000 - KILL_AFTER_MS >= 5_000, "the launcher answers at least 5s before the harness would kill it");
 ok(!/from\s+["'](?!node:)/.test(source) && !/import\s*\(/.test(source),
   "the launcher imports only node built-ins, so a broken library cannot silence it");
+
+// The timing line carries the duration, tool and outcome, never the command text.
+{
+  const call = JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 5 --squash secret-ish-text" } });
+  const line = JSON.parse(timingLine({ ms: 6600, nowMs: 7600, input: call, stdout: DENY_JSON }));
+  ok(line.ms === 6600 && line.tool === "Bash" && line.mergeShaped === true && line.outcome === "deny", "timing line records ms, tool, merge shape and outcome");
+  ok(!JSON.stringify(line).includes("secret-ish-text"), "timing line leaves out the command text");
+  const quiet = JSON.parse(timingLine({ ms: 5, nowMs: 5, input: null, stdout: "" }));
+  ok(quiet.tool === "?" && quiet.mergeShaped === null && quiet.outcome === "allow", "an unreadable call still logs safely");
+  const huge = timingLine({ ms: 1, nowMs: 1, input: JSON.stringify({ tool_name: "x".repeat(3_000_000), tool_input: {} }), stdout: "" });
+  ok(huge.length < 400 && JSON.parse(huge).mergeShaped === null, "a huge call is logged unscanned and cannot grow the log line");
+  const longName = JSON.parse(timingLine({ ms: 1, nowMs: 1, input: JSON.stringify({ tool_name: "y".repeat(500), tool_input: {} }), stdout: "" }));
+  ok(longName.tool.length === 80, "a long tool name is capped");
+}
 
 rmSync(tmp, { recursive: true, force: true });
 console.log(`merge-guard-launcher: ${pass} assertions passed`);

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 import {
   findTahaLaneOverride, findTahaUnavailableOverride, isTahaGateWiring, isTahaLanePath, isTahaLaneSql, isTextOnlyPatch, prFilesOnGitHub, issueTahaLaneCode, markTahaTold, recordTahaLaneOverride,
-  pushDismissedApprovals, tahaApprovedHead, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem, tahaOverrideAttempt, tahaOverrideCommand, tellTahaOnGitHub, wiringOnly,
+  pushDismissedApprovals, tahaApprovedHead, tahaApprovedOnGitHub, tahaInvoiceWritersIn, tahaLaneGate, tahaLaneProblem, tahaOverrideAttempt, tahaOverrideCommand, tellTahaOnGitHub, wiringOnly,
 } from "./taha-lane-lib.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -140,13 +140,18 @@ const sql2260 = readFileSync(path.join(MIGS, "20270224130000_split_save_refuses_
 for (const name of ["20270227110000_delivery_and_job_driver_checks.sql", "20270227110000_driver_checks_application_rates.sql"]) {
   ok(tahaLaneProblem({ files: [mig(`supabase/migrations/${name}`, sql2338)], now: NOW }), `#2338's real SQL under ${name} is refused`);
 }
-eq(tahaLaneProblem({ files: [mig("supabase/migrations/20270224130000_split_save_refuses_blend_billed_job.sql", sql2260)], now: NOW }), null, "#2260's real SQL still passes");
+// #2260 re-emits _save_field_app_split_invoice_impl, a shared invoice writer (Mason, 2026-12-04), so its SQL is now
+// refused; its commissions DELETE alone stays Mason's (the field-billing list below).
+ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270224130000_split_save_refuses_blend_billed_job.sql", sql2260)], now: NOW }), "#2260's real SQL re-emits a shared invoice writer: refused");
+eq(tahaLaneProblem({ files: [mig("supabase/migrations/20270224130000_split_save_refuses_blend_billed_job.sql",
+  sql2260.replace(/\bFUNCTION\s+public\._save_field_app_split_invoice_impl\b/gi, "FUNCTION public._field_split_rename_probe"))], now: NOW }), null,
+  "#2260's SQL without the shared writer still passes");
 ok(tahaLaneProblem({ files: [mig("supabase/migrations/20270301000000_month_end_close_job.sql", "UPDATE public.payments SET x = 1; UPDATE public.quotes SET y = 2;")], now: NOW }), "a job-named month-end migration writing payments and quotes is refused");
 for (const [sql, why] of [
   ["INSERT INTO invoices (id) VALUES (1); UPDATE invoice_items SET x = 1; DELETE FROM invoice_shares; UPDATE invoice_line_shares SET y = 1;", "the shared invoice tables"],
   ["DELETE FROM commissions WHERE invoice_id = 1;", "a field invoice's commissions (#2260)"],
   ["SELECT * FROM invoices WHERE id = 1 FOR UPDATE;", "a row lock on a field invoice"],
-  ["CREATE OR REPLACE FUNCTION public._save_field_app_invoice_impl() RETURNS void AS $$ SELECT 1 $$;", "a field-billing function"],
+  ["CREATE OR REPLACE FUNCTION public._update_field_app_invoice_billing_replay_impl() RETURNS void AS $$ SELECT 1 $$;", "a field-billing function that is not a shared writer"],
 ]) ok(!isTahaLaneSql(sql, { fieldBilling: true }), `field-billing file, Mason's: ${why}`);
 for (const [sql, why] of [
   ["UPDATE orders SET x = 1;", "orders"], ["INSERT INTO credit_memo_applications (id) VALUES (1);", "credit-memo applications"],
@@ -241,7 +246,8 @@ for (const fn of ["create_direct_order", "_create_rush_order_below_cost_impl_202
   "_below_cost_line_key", "_enforce_below_cost_header", "_begin_below_cost_write", "_raise_below_cost_reason"]) {
   ok(isTahaLaneSql(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS void AS $$ SELECT 1 $$;`), `redefining ${fn} is Taha's`);
 }
-for (const fn of ["complete_job", "job_transfer_below_cost_whole_line", "guard_below_cost_job_transfer","save_field_app_invoice", "create_order_from_blend_ticket", "receive_po_items", "edit_deliveryman_profile"]) {
+// save_field_app_invoice left this list on 2026-12-04: it is a shared invoice writer (see the block at the end).
+for (const fn of ["complete_job", "job_transfer_below_cost_whole_line", "guard_below_cost_job_transfer", "create_order_from_blend_ticket", "receive_po_items", "edit_deliveryman_profile"]) {
   ok(!isTahaLaneSql(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS void AS $$ SELECT 1 $$;`), `${fn} stays out of his list`);
 }
 // Mason, 2026-12-01 (#2804 LOW 2): changing the below-cost approvals' immutable trigger is Taha's.
@@ -328,6 +334,15 @@ eq(tahaOverrideCommand("taha override #2242 123456 unavailable: on a plane until
 eq(tahaOverrideCommand("taha override #2242 123456 unavailable:"), null, "unavailable needs a reason");
 eq(tahaOverrideCommand("taha override #2242 123456 unavailable: sick\nand more"), null, "the reason is one line");
 ok(tahaOverrideAttempt("taha override 123456"), "the old form is noticed and refused");
+// Mason, 2026-12-04: his phone (Remote Control) turns #N into a link; the link counts only when it is this repo's PR N.
+eq(tahaOverrideCommand("taha override [#3063](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3063) 146372"), { pullRequest: 3063, code: "146372" }, "the phone's linked #N records");
+eq(tahaOverrideCommand("Taha override [#3063](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3063/) 146372 unavailable: flying."), { pullRequest: 3063, code: "146372", tahaUnavailable: "flying" },
+  "linked #N with a trailing slash and a reason");
+eq(tahaOverrideCommand("taha override [#3063](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3064) 146372"), null, "a link to another PR number is refused");
+eq(tahaOverrideCommand("taha override [#3063](https://github.com/someone/CRX_Manager_V1.0/pull/3063) 146372"), null, "a link to another repo is refused");
+eq(tahaOverrideCommand("taha override [#3063](http://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3063) 146372"), null, "a non-https link is refused");
+eq(tahaOverrideCommand("taha override [3063](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3063) 146372"), null, "a link without the # is still refused");
+eq(tahaOverrideCommand("taha overide [#3063](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3063) 146372"), null, "spelling is not loosened");
 ok(!tahaOverrideAttempt("hello"), "ordinary chat is not an attempt");
 
 // ── code → override, one PR (later pushes included, Mason 2026-11-25), 24 hours ──
@@ -608,6 +623,11 @@ ok(runHook(`ok taha override #2247 ${hookCode}`, repo).includes("NOT RECORDED"),
 ok(runHook("taha override #2247 000001", repo).includes("NOT RECORDED"), "a code the guard never issued is refused");
 ok(runHook(`taha override #2292 ${hookCode}`, repo).includes("not #2292"), "the wrong PR is refused");
 ok(runHook(`taha override #2247 ${hookCode}`, repo).includes("RECORDED — Mason let PR #2247"), "his code is recorded");
+{
+  const linkCode = issueTahaLaneCode({ dirs: [state], pullRequest: 2248, headSha: A });
+  ok(runHook(`taha override [#2248](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2292) ${linkCode}`, repo).includes("NOT RECORDED"), "a link to another PR is refused out loud");
+  ok(runHook(`taha override [#2248](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2248) ${linkCode}`, repo).includes("RECORDED — Mason let PR #2248"), "his phone's linked #N is recorded");
+}
 ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override file exists for the gates");
 
 // ── Mason's false-tag answers (2026-11-26) ──────────────────────────────────
@@ -745,6 +765,72 @@ ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override 
   // Taha's delta at 979ddf01a: wiringOnly is shared, so the bot and #2660's labeller skip the same files.
   ok(wiringOnly(".claude/hooks/merge-guard-launcher.mjs") && wiringOnly(".claude\\settings.json") && wiringOnly(".codex/hooks.json"), "launchers and settings are wiring only");
   ok(!wiringOnly(".claude/hooks/taha-lane-lib.mjs") && !wiringOnly(".claude/hooks/pr-merge-guard.mjs") && !wiringOnly("src/pages/Quotes.tsx"), "his gate's libraries and lane screens still go to him");
+}
+
+// ── shared invoice writers (Mason, 2026-12-04) ─────────────────────────────
+// Field billing is Mason's, but a migration that re-emits a function writing invoice lines is Taha's, even under a
+// field-billing file name: a branch re-emitting four of them passed every check on 2026-12-04.
+{
+  const fn = (name, body = "SELECT 1") => `CREATE OR REPLACE FUNCTION public.${name}() RETURNS void LANGUAGE sql AS $$ ${body} $$;`;
+  const FIELD_MIG = "supabase/migrations/20270420000000_field_app_no_fee_when_crx_does_not_bill.sql";
+  for (const name of ["_transfer_job_to_invoice_intent_impl_20260908", "transfer_job_to_invoice", "create_invoice_from_blend_ticket",
+    "_save_field_app_invoice_impl_20260714", "save_field_app_invoice", "_save_field_app_invoice_replay_impl_20261015",
+    "_save_field_app_split_invoice_impl", "save_field_app_split_invoice", "_preview_field_app_invoice_split_impl_20260908",
+    "preview_field_app_invoice_split"]) {
+    ok(tahaLaneProblem({ files: [mig(FIELD_MIG, fn(name))] }), `the merge gate refuses a field migration re-emitting ${name}`);
+    ok(isTahaLaneSql(`DROP FUNCTION IF EXISTS public.${name}(uuid, text);`, { fieldBilling: true }), `dropping ${name} is Taha's`);
+  }
+  ok(isTahaLaneSql('create function "TRANSFER_JOB_TO_INVOICE"(p uuid) returns void language sql as $$ select 1 $$;', { fieldBilling: true }), "case and quotes do not hide a writer");
+  // The real 2026-12-04 branch shape: the job-transfer writer re-emitted with a body that inserts invoice lines.
+  ok(tahaLaneProblem({ files: [mig(FIELD_MIG, fn("_transfer_job_to_invoice_intent_impl_20260908", "INSERT INTO public.invoice_items (id) VALUES (gen_random_uuid())"))] }),
+    "a field migration re-emitting the job-transfer writer is refused");
+  // A real merged migration that re-emitted save_field_app_invoice and passed the gate until now.
+  const reemit = "20270228200000_field_app_save_refuses_other_editors.sql";
+  ok(tahaLaneProblem({ files: [mig(`supabase/migrations/${reemit}`, readFileSync(path.join(MIGS, reemit), "utf8"))] }), `${reemit} re-emits save_field_app_invoice: refused`);
+
+  // Not Taha's: a mention in a comment, a call (not a re-emit), an unrelated function, real field-only migrations.
+  eq(tahaLaneProblem({ files: [mig(FIELD_MIG, "-- CREATE OR REPLACE FUNCTION public.transfer_job_to_invoice(uuid)\n/* DROP FUNCTION create_invoice_from_blend_ticket(uuid); */\n" + fn("update_field_app_applied_info"))] }),
+    null, "a comment-only mention is not Taha's");
+  eq(tahaLaneProblem({ files: [mig(FIELD_MIG, fn("update_field_app_applied_info", "SELECT public.transfer_job_to_invoice(NULL::uuid)"))] }), null, "calling a writer is not re-emitting it");
+  eq(tahaLaneProblem({ files: [mig(FIELD_MIG, fn("set_field_billing_split"))] }), null, "an unrelated field function is not Taha's");
+  eq(tahaLaneProblem({ files: [mig(FIELD_MIG, fn("transfer_job_to_invoicer_report"))] }), null, "a longer word that only starts like a writer is not one");
+  // Taha's review of #3100, MED 1: a writer re-emitted from string pieces or a format() placeholder.
+  for (const sql of [
+    "DO $$ BEGIN EXECUTE 'CREATE OR REPLACE FUNCTION public.transfer_job_' || 'to_invoice() RETURNS void LANGUAGE sql AS ''SELECT 1'''; END $$;",
+    "DO $$ BEGIN EXECUTE format('CREATE OR REPLACE FUNCTION public.%I() RETURNS void LANGUAGE sql AS ''SELECT 1''', 'transfer_job_to_invoice'); END $$;",
+    "DO $$ BEGIN EXECUTE format('CREATE FUNCTION public.%1$I() RETURNS void LANGUAGE sql AS ''SELECT 1''', 'transfer_job_to_invoice'); END $$;",
+    "DO $$ DECLARE r regprocedure; BEGIN FOR r IN SELECT oid::regprocedure FROM pg_proc LOOP EXECUTE format('ALTER FUNCTION %s SET search_path = public', r); END LOOP; END $$;",
+  ]) ok(tahaLaneProblem({ files: [mig(FIELD_MIG, sql)] }), `the merge gate refuses a built-up writer re-emit: ${sql.slice(0, 70)}`);
+  eq(tahaLaneProblem({ files: [mig(FIELD_MIG, "SELECT format('routine %s', 'x');")] }), null, "a format() string that only mentions a routine is not function DDL (Luna r2)");
+  eq(tahaInvoiceWritersIn("DO $$ BEGIN EXECUTE 'CREATE FUNCTION public.transfer_job_'|| 'to_invoice() x'; END $$;"), ["transfer_job_to_invoice"], "the notice sees a writer built from pieces");
+  for (const name of ["20270417075000_save_field_writes_only_changed_details.sql", "20270305190000_field_split_versions.sql"]) {
+    eq(tahaLaneProblem({ files: [mig(`supabase/migrations/${name}`, readFileSync(path.join(MIGS, name), "utf8"))] }), null, `field-only ${name} still passes`);
+  }
+
+  // The commit-time notice names the writers it finds, and only those.
+  eq(tahaInvoiceWritersIn(fn("_transfer_job_to_invoice_intent_impl_20260908") + fn("create_invoice_from_blend_ticket") + fn("set_field_billing_split") +
+    "\n-- CREATE OR REPLACE FUNCTION public.save_field_app_invoice()\nDROP FUNCTION IF EXISTS public.preview_field_app_invoice_split(uuid);"),
+  ["_transfer_job_to_invoice_intent_impl_20260908", "create_invoice_from_blend_ticket", "preview_field_app_invoice_split"], "the notice names each re-emitted writer, not comments");
+  eq(tahaInvoiceWritersIn(fn("save_invoice")), [], "Taha's other functions are the merge gate's, not this notice's list");
+
+  // The real script, in a throwaway repository: warns, never blocks.
+  const repo = tempDir("taha-lane-commit-");
+  const git = (...args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+  git("init", "-q");
+  mkdirSync(path.join(repo, "supabase", "migrations"), { recursive: true });
+  const stage = (name, sql) => { writeFileSync(path.join(repo, "supabase", "migrations", name), sql); git("add", "."); };
+  const script = path.join(HERE, "..", "..", "scripts", "check-taha-lane-staged.mjs");
+  const run = () => spawnSync(process.execPath, [script], { cwd: repo, encoding: "utf8" });
+  stage("20270420000000_field_only.sql", fn("set_field_billing_split"));
+  let out = run();
+  eq([out.status, out.stdout], [0, ""], "a field-only staged migration gets no notice");
+  stage("20270420000100_field_app_no_fee.sql", fn("_transfer_job_to_invoice_intent_impl_20260908"));
+  out = run();
+  eq(out.status, 0, "the notice never blocks the commit");
+  ok(/20270420000100_field_app_no_fee\.sql re-emits _transfer_job_to_invoice_intent_impl_20260908/.test(out.stdout) &&
+    out.stdout.includes("Taha's lane until 2026-12-15: ask the orchestrator or Mason before building"), `the notice names the file and writer: ${out.stdout}`);
+  ok(!out.stdout.includes("20270420000000_field_only"), "only the matching migration is named");
+  rmSync(repo, { recursive: true, force: true });
 }
 
 console.log(`taha-lane-lib tests: ${pass} passed`);

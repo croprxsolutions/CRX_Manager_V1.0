@@ -1,12 +1,16 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseCsvRecords } from '../components/products/bulkProductImportSafety';
+import type { ReportPdfOptions } from '../lib/reportPdf';
 
 const {
   mockApplyPricing,
   mockApprovePricing,
   mockExportPricing,
   mockGeneratePricing,
+  mockMsrpIds,
+  mockMsrpRows,
   mockParsePricing,
   mockPreviewPricing,
   mockProducts,
@@ -21,6 +25,8 @@ const {
   mockApprovePricing: vi.fn(),
   mockExportPricing: vi.fn(),
   mockGeneratePricing: vi.fn(),
+  mockMsrpIds: vi.fn(),
+  mockMsrpRows: [] as Array<{ id: string; msrp_cents: number | null }>,
   mockParsePricing: vi.fn(),
   mockPreviewPricing: vi.fn(),
   mockProducts: [] as Array<Record<string, unknown>>,
@@ -39,6 +45,7 @@ const product = {
   category: 'Herbicide',
   vendor: 'Test Supplier',
   current_cost: 50,
+  msrp_cents: 123456,
   tier1_margin: 0.2,
   tier2_margin: 0.15,
   tier3_margin: 0.1,
@@ -75,7 +82,13 @@ vi.mock('../components/products/TypedBrandReview', () => ({ default: () => null 
 vi.mock('../components/deliveries/DeliveriesMissingBrands', () => ({ default: () => null }));
 vi.mock('../lib/db', () => ({
   supabase: {
-    from: vi.fn(() => chainable({ data: mockProducts, error: null })),
+    from: vi.fn(() => {
+      const query = chainable({ data: mockProducts, error: null });
+      const msrpQuery = chainable({ data: mockMsrpRows, count: mockMsrpRows.length, error: null });
+      msrpQuery.in = mockMsrpIds.mockReturnValue(msrpQuery);
+      query.select = vi.fn((columns) => columns === 'id, msrp_cents' ? msrpQuery : query);
+      return query;
+    }),
   },
   sanitizeError: (error: unknown) => error instanceof Error ? error.message : String(error),
   checkMutationResult: vi.fn(),
@@ -206,6 +219,15 @@ vi.mock('../components/ui/EditableDataTable', () => ({
 
 vi.mock('../components/products/BulkProductImport', () => ({ default: () => null }));
 vi.mock('../components/products/ProductSetupWorkbookModal', () => ({ default: () => null }));
+vi.mock('../components/customers/CustomerSearchPicker', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../components/customers/CustomerSearchPicker')>()),
+  default: ({ onSelect }: { onSelect: (value: { id: string; farm_name: string; assigned_tier: number }) => void }) => (
+    <button type="button" onClick={() => onSelect({ id: 'customer-1', farm_name: 'Test Farm', assigned_tier: 2 })}>
+      Select Test Farm
+    </button>
+  ),
+}));
+vi.mock('../lib/reportPdf', () => ({ downloadReportPdf: vi.fn() }));
 
 vi.mock('../components/ui/Toast', () => ({
   useToast: () => ({ toast: mockToast }),
@@ -252,6 +274,16 @@ vi.mock('../lib/productSetup', async (importOriginal) => ({
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
 
 import Products from './Products';
+import { downloadReportPdf } from '../lib/reportPdf';
+
+function readCsv(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+}
 
 /** The preview beforeEach installs, read back without counting as a call. */
 async function inlinePreview(): Promise<Record<string, unknown>> {
@@ -267,6 +299,7 @@ describe('Products governed inline pricing flow', () => {
     // Until a test names a reason, the database finds none and the original wording stays.
     mockRefusalReason.mockResolvedValue('NONE');
     mockProducts.splice(0, mockProducts.length, product);
+    mockMsrpRows.splice(0, mockMsrpRows.length, { id: product.id, msrp_cents: 7305 });
     mockPreviewPricing.mockResolvedValue({
       change_set_id: '22222222-2222-4222-8222-222222222222',
       request_fingerprint: 'inline-fingerprint',
@@ -891,7 +924,8 @@ describe('Products governed inline pricing flow', () => {
   });
 
   it('exports only the products the search shows, and names the file by the business day', async () => {
-    mockExportPricing.mockResolvedValue({ rows: [] });
+    const exported = { rows: [{ product_id: product.id }] };
+    mockExportPricing.mockResolvedValue(exported);
     mockGeneratePricing.mockResolvedValue(new Blob(['xlsx']));
     // jsdom has no object URLs; add them for this test only.
     Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:pricing'), revokeObjectURL: vi.fn() });
@@ -920,6 +954,10 @@ describe('Products governed inline pricing flow', () => {
       fireEvent.click(exportButton);
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Exported 1 Product pricing row(s).'));
       expect(mockExportPricing).toHaveBeenCalledWith(expect.objectContaining({ productIds: [product.id] }));
+      expect(mockMsrpIds).toHaveBeenCalledExactlyOnceWith('id', [product.id]);
+      expect(mockGeneratePricing).toHaveBeenCalledWith(exported, [], expect.objectContaining({
+        msrpByProduct: new Map([[product.id, 7305]]),
+      }));
       expect(clicked).toEqual(['crx-product-pricing-2026-11-24.xlsx']);
     } finally {
       vi.useRealTimers();
@@ -927,6 +965,73 @@ describe('Products governed inline pricing flow', () => {
       Reflect.deleteProperty(URL, 'createObjectURL');
       Reflect.deleteProperty(URL, 'revokeObjectURL');
     }
+  });
+
+  it('exports the internal CSV with aligned MSRP after Cost, including zero and a literal dash', async () => {
+    mockProducts.push(
+      { ...product, id: 'zero', product_name: 'Zero MSRP', msrp_cents: 0 },
+      { ...product, id: 'blank', product_name: 'Blank MSRP', msrp_cents: null },
+    );
+    const createUrl = vi.fn<(blob: Blob) => string>(() => 'blob:internal-csv');
+    Object.assign(URL, { createObjectURL: createUrl, revokeObjectURL: vi.fn() });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    try {
+      render(<Products />);
+      const menu = await screen.findByRole('button', { name: 'Download' });
+      await waitFor(() => expect(menu).toBeEnabled());
+      fireEvent.click(menu);
+      fireEvent.click(screen.getAllByRole('button', { name: 'Internal (cost + margin)' })[1]);
+      const csv = await readCsv(createUrl.mock.calls[0][0]);
+      const [header, ...rows] = parseCsvRecords(csv).map(({ cells }) => cells);
+      const msrp = header.indexOf('MSRP');
+      expect(msrp).toBe(header.indexOf('Cost') + 1);
+      expect(rows).toHaveLength(3);
+      expect(rows.every((row) => row.length === header.length)).toBe(true);
+      expect(rows.map((row) => row[msrp])).toEqual(['$1,234.56', '$0.00', '-']);
+    } finally {
+      click.mockRestore();
+      Reflect.deleteProperty(URL, 'createObjectURL');
+      Reflect.deleteProperty(URL, 'revokeObjectURL');
+    }
+  });
+
+  it('sends MSRP after Cost to the internal PDF and keeps it off the Customer Sales Sheet', async () => {
+    mockProducts.push(
+      { ...product, id: 'zero', product_name: 'Zero MSRP', msrp_cents: 0 },
+      { ...product, id: 'blank', product_name: 'Blank MSRP', msrp_cents: null },
+    );
+    render(<Products />);
+    const menu = await screen.findByRole('button', { name: 'Download' });
+    await waitFor(() => expect(menu).toBeEnabled());
+    fireEvent.click(menu);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Internal (cost + margin)' })[0]);
+    await waitFor(() => expect(downloadReportPdf).toHaveBeenCalledOnce());
+    const [internal] = vi.mocked(downloadReportPdf).mock.calls[0];
+    const msrp = internal.columns.findIndex(({ header }) => header === 'MSRP');
+    expect(msrp).toBe(internal.columns.findIndex(({ header }) => header === 'Cost') + 1);
+    expect(internal.data.map((row) => internal.columns[msrp].format?.(row.msrp_cents))).toEqual(['$1,234.56', '$0.00', '-']);
+
+    await waitFor(() => expect(menu).toBeEnabled());
+    fireEvent.click(menu);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Customer Sales Sheet' })[0]);
+    const dialog = await screen.findByRole('dialog', { name: 'Customer Sales Sheet' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select Test Farm' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(downloadReportPdf).toHaveBeenCalledTimes(2));
+    const [customer]: [ReportPdfOptions] = vi.mocked(downloadReportPdf).mock.calls[1];
+    expect(customer.columns.map(({ header }) => header)).not.toContain('MSRP');
+    expect(customer.data[0]).toMatchObject({ price: product.tier2_price });
+    expect(customer.data[0]).not.toHaveProperty('msrp_cents');
+  });
+
+  it('gives sales reps no internal CSV or PDF action', async () => {
+    mockRole.current = 'sales_rep';
+    render(<Products />);
+    const menu = await screen.findByRole('button', { name: 'Download' });
+    await waitFor(() => expect(menu).toBeEnabled());
+    fireEvent.click(menu);
+    expect(screen.getAllByRole('button', { name: 'Customer Sales Sheet' })).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Internal (cost + margin)' })).not.toBeInTheDocument();
   });
 
   it('rejects an oversized pricing workbook before reading or parsing the file', async () => {

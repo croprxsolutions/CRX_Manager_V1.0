@@ -59,7 +59,6 @@ for (const [name, blockScreenCheck] of [['the screen check finds the newer split
 
     await tab1.goto(`/fields/${fieldId}`);
     await tab2.goto(`/fields/${fieldId}`);
-    for (const p of [tab1, tab2]) await p.getByRole('button', { name: 'Got it' }).click({ timeout: 8000 }).catch(() => {}); // the What's new notice
     await expect(tab1.getByLabel(`Product share for ${a}`)).toHaveValue('50.00');
     await expect(tab2.getByLabel(`Product share for ${a}`)).toHaveValue('50.00');
 

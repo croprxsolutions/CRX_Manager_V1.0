@@ -24,6 +24,135 @@ const interactionTypes: InteractionType[] = ['call', 'visit', 'meeting', 'text',
 const interactionOutcomes: InteractionOutcome[] = ['connected', 'left_voicemail', 'no_answer', 'busy', 'follow_up_needed', 'order_placed', 'resolved', 'other'];
 const contactsTable = () => supabase.from('customer_contacts');
 const interactionsTable = () => supabase.from('customer_interactions');
+const primaryContactConstraints = ['customer_contacts_one_primary_per_customer_idx', 'customer_contacts_customer_id_is_primary'];
+
+interface ContactSaveDetails {
+  name: string | null;
+  role: string | null;
+  phone_display: string | null;
+  phone_e164: string | null;
+  email: string | null;
+  preferred_contact_method: PreferredContactMethod | null;
+  can_place_orders: boolean;
+  is_decision_maker: boolean;
+  is_billing_contact: boolean;
+}
+
+function isUniqueViolationFor(error: unknown, constraint: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { code?: unknown; message?: unknown; details?: unknown };
+  return candidate.code === '23505'
+    && [candidate.message, candidate.details].some((value) => typeof value === 'string' && value.includes(constraint));
+}
+
+function errorMentionsConstraint(error: unknown, constraint: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { message?: unknown; details?: unknown };
+  return [candidate.message, candidate.details].some((value) => typeof value === 'string' && value.includes(constraint));
+}
+
+function matchesContactDetails(contact: CustomerContact, details: ContactSaveDetails): boolean {
+  return Object.entries(details).every(([key, value]) => contact[key as keyof CustomerContact] === value)
+    && contact.is_active;
+}
+
+function savedValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return 'blank';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  return String(value);
+}
+
+function recoveredEditMessage(contact: CustomerContact, details: ContactSaveDetails, draftIsPrimary: boolean): string {
+  const differences: Array<[keyof ContactSaveDetails, string]> = [
+    ['name', 'Name'], ['role', 'Role'], ['phone_display', 'Phone'],
+    ['email', 'Email'], ['preferred_contact_method', 'Preferred contact method'],
+    ['can_place_orders', 'Can place orders'], ['is_decision_maker', 'Decision maker'], ['is_billing_contact', 'Billing contact'],
+  ];
+  const detailMessages = differences
+    .filter(([key]) => contact[key] !== details[key])
+    .map(([key, label]) => `${label} is saved as ${savedValue(contact[key])}`);
+  if (contact.phone_display === details.phone_display && contact.phone_e164 !== details.phone_e164) {
+    detailMessages.push(`Phone is saved with a different dialing number (${savedValue(contact.phone_e164)})`);
+  }
+  const messages = [...detailMessages];
+  if (!contact.is_active) messages.push('This contact is inactive; saving will not reactivate it');
+  if (contact.is_primary && !draftIsPrimary) {
+    messages.push('They are the primary contact: keep Primary checked to save other details, or promote someone else');
+  }
+  const header = detailMessages.length ? 'Contact was already saved with different details.' : 'This contact was already saved.';
+  return `${header} ${messages.join('. ')}. This contact is open for editing; press Save to apply your changes.`;
+}
+
+interface AddContactSaveContext {
+  customerId: string;
+  pendingId: string;
+  draft: ContactDraft;
+  details: ContactSaveDetails;
+  isPrimary: boolean;
+  needsPromotion: boolean;
+  setEditing: (value: Pick<CustomerContact, 'id' | 'is_primary'>) => void;
+  setSavedNewContactDraft: (value: ContactDraft | null) => void;
+  retirePendingId: () => void;
+  toast: ReturnType<typeof useToast>['toast'];
+  loadContacts: () => Promise<void>;
+  logAddedContact: (contactId: string, draft: ContactDraft) => Promise<void>;
+}
+
+interface AddContactSaveResult {
+  handled: boolean;
+  contactId?: string;
+  needsPromotion: boolean;
+}
+
+async function insertOrRecoverAdd(context: AddContactSaveContext): Promise<AddContactSaveResult> {
+  const { customerId, pendingId, draft, details } = context;
+  const result = await contactsTable().insert({
+    ...details, id: pendingId, is_primary: context.isPrimary, customer_id: customerId,
+  }).select();
+  let addedContact = result.data?.[0] as CustomerContact | undefined;
+  let needsPromotion = context.needsPromotion;
+  try {
+    checkMutationResult(result, 'add contact');
+  } catch (insertError: unknown) {
+    const primaryConflict = isUniqueViolationFor(insertError, primaryContactConstraints[0])
+      || isUniqueViolationFor(insertError, primaryContactConstraints[1])
+      || errorMentionsConstraint(insertError, primaryContactConstraints[1]);
+    const uniqueViolation = Boolean(insertError && typeof insertError === 'object'
+      && 'code' in insertError && (insertError as { code?: unknown }).code === '23505');
+    if (primaryConflict || !uniqueViolation) throw insertError;
+
+    const { data: savedData, error: recoveryError } = await contactsTable().select('*')
+      .eq('id', pendingId).eq('customer_id', customerId).maybeSingle();
+    if (recoveryError) throw recoveryError;
+    const savedContact = savedData as CustomerContact | null;
+    if (!savedContact) throw insertError;
+    if (!matchesContactDetails(savedContact, details) || (savedContact.is_primary && !draft.is_primary)) {
+      context.setEditing({ id: savedContact.id, is_primary: savedContact.is_primary });
+      context.setSavedNewContactDraft(null);
+      context.retirePendingId();
+      context.toast('info', recoveredEditMessage(savedContact, details, draft.is_primary));
+      void context.loadContacts();
+      return { handled: true, needsPromotion };
+    }
+    addedContact = savedContact;
+    if (savedContact.is_primary) needsPromotion = false;
+    if (needsPromotion) {
+      context.setEditing({ id: savedContact.id, is_primary: savedContact.is_primary });
+      context.setSavedNewContactDraft(draft);
+      context.retirePendingId();
+      await context.logAddedContact(savedContact.id, draft);
+      context.toast('info', 'Contact saved as a regular contact. Press Save to make them primary, or Cancel to keep them as a regular contact.');
+      void context.loadContacts();
+      return { handled: true, needsPromotion };
+    }
+  }
+  if (!addedContact) throw new Error('Adding the contact returned no row.');
+  if (needsPromotion) {
+    context.setEditing({ id: addedContact.id, is_primary: addedContact.is_primary });
+    context.setSavedNewContactDraft(draft);
+  }
+  return { handled: false, contactId: addedContact.id, needsPromotion };
+}
 
 // Mirrors public.normalize_phone_e164: strip display punctuation, accept US 10/11 digit forms or a valid E.164 value.
 function normalizePhoneE164(value: string): string | null {
@@ -46,9 +175,11 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
   const [savedNewContactDraft, setSavedNewContactDraft] = useState<ContactDraft | null>(null);
   const [draft, setDraft] = useState<ContactDraft>(emptyDraft);
   const [saving, setSaving] = useState(false);
+  const pendingAddId = useRef<string | null>(null);
+  const loggedAddActivityId = useRef<string | null>(null);
+  const saveInFlight = useRef(false);
 
-  // Same stale-response discipline as the later CRM components: a slow
-  // response for the previous customer must never render under this one.
+  // A newer list request supersedes any older response.
   const requestSeq = useRef(0);
 
   const loadContacts = useCallback(async () => {
@@ -66,9 +197,15 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
     }
   }, [customerId, toast]);
 
-  useEffect(() => { requestSeq.current += 1; setContacts([]); void loadContacts(); }, [loadContacts]);
+  useEffect(() => {
+    requestSeq.current += 1;
+    setContacts([]);
+    void loadContacts();
+  }, [customerId, loadContacts]);
 
   const begin = (contact?: CustomerContact) => {
+    pendingAddId.current = contact ? null : crypto.randomUUID();
+    loggedAddActivityId.current = null;
     setEditing(contact || null);
     setSavedNewContactDraft(null);
     setDraft(contact ? {
@@ -79,11 +216,40 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
     setOpen(true);
   };
 
+  const cancel = () => {
+    pendingAddId.current = null;
+    loggedAddActivityId.current = null;
+    setOpen(false);
+  };
+
+  const logAddedContact = async (contactId: string, activityDraft: ContactDraft) => {
+    if (loggedAddActivityId.current === contactId) return;
+    await logActivity({
+      event: 'contact_added',
+      description: `Added contact ${activityDraft.name.trim() || activityDraft.phone_display.trim() || activityDraft.email.trim()}`,
+      performedBy,
+      entityType: 'customer_contact',
+      entityId: contactId,
+      customerId,
+    });
+    loggedAddActivityId.current = contactId;
+  };
+
   const save = async () => {
-    if (!draft.name.trim() && !draft.phone_display.trim() && !draft.email.trim()) { toast('error', 'Add a name, phone number, or email address'); return; }
+    if (saveInFlight.current) return;
+    saveInFlight.current = true;
+    if (!draft.name.trim() && !draft.phone_display.trim() && !draft.email.trim()) {
+      saveInFlight.current = false;
+      toast('error', 'Add a name, phone number, or email address');
+      return;
+    }
     // A customer must never be left with no primary: demotion only happens by
     // promoting someone else (the atomic RPC handles the transfer).
-    if (editing?.is_primary && !draft.is_primary) { toast('error', 'To change the primary contact, promote another contact instead — every customer keeps one primary.'); return; }
+    if (editing?.is_primary && !draft.is_primary) {
+      saveInFlight.current = false;
+      toast('error', 'To change the primary contact, promote another contact instead — every customer keeps one primary.');
+      return;
+    }
     setSaving(true);
     let contactId = editing?.id;
     let promoting = false;
@@ -93,8 +259,8 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       // the atomic RPC so the (customer_id) WHERE is_primary unique index never
       // sees two primaries. Plain field edits keep the direct .update()/.insert().
       const wasPrimary = editing?.is_primary ?? false;
-      const needsPromotion = draft.is_primary && !wasPrimary;
-      const details = {
+      let needsPromotion = draft.is_primary && !wasPrimary;
+      const details: ContactSaveDetails = {
         name: draft.name.trim() || null,
         role: draft.role.trim() || null,
         phone_display: draft.phone_display.trim() || null,
@@ -107,14 +273,17 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       };
       const isPrimary = !needsPromotion && draft.is_primary;
       if (!editing) {
-        const result = await contactsTable().insert({ ...details, is_primary: isPrimary, customer_id: customerId }).select();
-        checkMutationResult(result, 'add contact');
-        const addedContact = result.data?.[0];
-        contactId = addedContact?.id;
-        if (addedContact && needsPromotion) {
-          setEditing({ id: addedContact.id, is_primary: addedContact.is_primary });
-          setSavedNewContactDraft(draft);
-        }
+        const pendingId = pendingAddId.current;
+        if (!pendingId) throw new Error('This Add Contact form has expired. Close it and start again.');
+        const addResult = await insertOrRecoverAdd({
+          customerId, pendingId, draft, details, isPrimary, needsPromotion,
+          setEditing, setSavedNewContactDraft,
+          retirePendingId: () => { pendingAddId.current = null; },
+          toast, loadContacts, logAddedContact,
+        });
+        if (addResult.handled) return;
+        contactId = addResult.contactId;
+        needsPromotion = addResult.needsPromotion;
       } else if (draft !== savedNewContactDraft) {
         // customer_id in the predicate: an edit can never touch a row outside
         // this customer, even with a stale editing reference (Sol final gauntlet).
@@ -140,25 +309,32 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
         assertRpcResult<{ success: boolean; contact_id: string }>(data, 'set_primary_customer_contact');
         promoting = false;
       }
-      await logActivity({ event: adding ? 'contact_added' : 'contact_updated', description: `${adding ? 'Added' : 'Updated'} contact ${draft.name.trim() || draft.phone_display.trim() || draft.email.trim()}`, performedBy, entityType: 'customer_contact', entityId: adding ? undefined : contactId, customerId });
+      if (adding && contactId) {
+        await logAddedContact(contactId, draft);
+      } else if (!adding) {
+        await logActivity({ event: 'contact_updated', description: `Updated contact ${draft.name.trim() || draft.phone_display.trim() || draft.email.trim()}`, performedBy, entityType: 'customer_contact', entityId: contactId, customerId });
+      }
       toast('success', adding ? 'Contact added' : 'Contact updated');
+      pendingAddId.current = null;
       setOpen(false);
-      await loadContacts();
+      // Not awaited: a hung list refresh must not keep the save guard held for the next form.
+      void loadContacts();
     } catch (error: unknown) {
       Sentry.captureException(toSentryError(error), { extra: { context: 'CustomerContacts.save' } });
-      const message = error instanceof Error ? error.message : 'Failed to save contact';
       // Prefer the Postgres unique-violation code; keep the constraint-name
       // substring as a fallback for wrappers that strip the code.
-      const isPrimaryConflict =
-        (!!error && typeof error === 'object' && 'code' in error && (error as { code?: string }).code === '23505' && message.includes('customer_contacts'))
-        || message.includes('customer_contacts_customer_id_is_primary');
+      const isPrimaryConflict = primaryContactConstraints.some((constraint) => isUniqueViolationFor(error, constraint))
+        || errorMentionsConstraint(error, primaryContactConstraints[1]);
       const reason = isPrimaryConflict ? 'Only one active primary contact is allowed.' : sanitizeError(error);
       // Only the promotion step failed, so the contact row is saved but not primary: say so, or a Cancel looks like nothing was saved.
       toast('error', promoting
         ? `Contact saved, but making them primary failed: ${/[.!?]$/.test(reason) ? reason : `${reason}.`} Press Save to try again, or Cancel to keep them as a regular contact.`
         : reason);
-      if (contactId && (!editing || savedNewContactDraft)) void loadContacts();
-    } finally { setSaving(false); }
+      if (adding) void loadContacts();
+    } finally {
+      setSaving(false);
+      saveInFlight.current = false;
+    }
   };
 
   const requestDeactivate = (contact: CustomerContact) => {
@@ -199,7 +375,7 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       />
       {loading ? <div className="px-4 pb-4 space-y-2">{[1, 2].map((item) => <div key={item} className="h-20 rounded-lg bg-gray-100 animate-pulse" />)}</div> : contacts.length === 0 ? <p className="px-4 pb-5 text-sm text-secondary">No contacts yet.</p> : <div className="divide-y divide-gray-100">{contacts.map((contact) => <div key={contact.id} className={`p-4 ${contact.is_active ? '' : 'opacity-60'}`}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-medium text-nav-dark">{contact.name || 'Unnamed contact'}</p>{contact.is_primary && <Badge variant="success"><Star className="w-3 h-3 mr-1" />Primary</Badge>}{!contact.is_active && <Badge variant="default">Inactive</Badge>}</div><p className="text-sm text-secondary">{contact.role || 'No role listed'}</p>{contact.phone_display && <a className="mt-1 inline-flex min-h-11 items-center text-sm text-crx-green hover:underline" href={`tel:${contact.phone_e164 || contact.phone_display}`}><Phone className="mr-1 w-3.5 h-3.5" />{contact.phone_display}</a>}{contact.email && <a className="block text-sm text-crx-green hover:underline break-all" href={`mailto:${contact.email}`}>{contact.email}</a>}<div className="mt-2 flex flex-wrap gap-1">{contact.can_place_orders && <Badge variant="info">Orders</Badge>}{contact.is_decision_maker && <Badge variant="warning">Decision maker</Badge>}{contact.is_billing_contact && <Badge variant="default">Billing</Badge>}</div></div><div className="flex shrink-0 gap-1"><Button variant="ghost" size="sm" icon={<Edit3 className="w-4 h-4" />} showChevron={false} onClick={() => begin(contact)}>Edit</Button>{contact.is_active && <button type="button" className="min-h-11 px-2 text-gray-400 hover:text-red-600" aria-label={`Deactivate ${contact.name || 'contact'}`} onClick={() => requestDeactivate(contact)}><UserX className="w-4 h-4" /></button>}</div></div></div>)}</div>}
     </Card>
-    <Modal open={open} onClose={() => setOpen(false)} closeDisabled={saving} title={editing ? 'Edit' : 'Add'} accent="Contact" size="large" footer={<div className="flex justify-end gap-2"><Button variant="secondary" disabled={saving} onClick={() => setOpen(false)}>Cancel</Button><Button loading={saving} onClick={() => void save()}>Save Contact</Button></div>}><fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0 space-y-4"><div className="grid grid-cols-1 sm:grid-cols-2 gap-4"><Input label="Name" value={draft.name || ''} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /><Input label="Role" value={draft.role || ''} onChange={(e) => setDraft({ ...draft, role: e.target.value })} /><Input label="Phone" value={draft.phone_display || ''} onChange={(e) => setDraft({ ...draft, phone_display: e.target.value })} /><Input label="Email" type="email" value={draft.email || ''} onChange={(e) => setDraft({ ...draft, email: e.target.value })} /></div><div><p className="mb-2 text-sm font-medium text-secondary">Preferred contact method</p><div className="flex flex-wrap gap-2">{methods.map((method) => <button type="button" key={method} onClick={() => setDraft({ ...draft, preferred_contact_method: draft.preferred_contact_method === method ? null : method })} className={`min-h-11 rounded-lg px-3 text-sm capitalize ${draft.preferred_contact_method === method ? 'bg-crx-green text-white' : 'border border-gray-200 text-secondary'}`}>{method}</button>)}</div></div><div className="grid grid-cols-1 sm:grid-cols-2 gap-2">{([{ key: 'is_primary', label: 'Primary contact' }, { key: 'can_place_orders', label: 'Can place orders' }, { key: 'is_decision_maker', label: 'Decision maker' }, { key: 'is_billing_contact', label: 'Billing contact' }] as const).map(({ key, label }) => <label key={key} className="flex min-h-11 items-center gap-2 rounded-lg border border-gray-200 px-3 text-sm text-nav-dark"><input type="checkbox" checked={draft[key]} onChange={() => toggle(key)} className="h-4 w-4 accent-crx-green" />{label}</label>)}</div></fieldset></Modal>
+    <Modal open={open} onClose={cancel} closeDisabled={saving} title={editing ? 'Edit' : 'Add'} accent="Contact" size="large" footer={<div className="flex justify-end gap-2"><Button variant="secondary" disabled={saving} onClick={cancel}>Cancel</Button><Button loading={saving} onClick={() => void save()}>Save Contact</Button></div>}><fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0 space-y-4"><div className="grid grid-cols-1 sm:grid-cols-2 gap-4"><Input label="Name" value={draft.name || ''} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /><Input label="Role" value={draft.role || ''} onChange={(e) => setDraft({ ...draft, role: e.target.value })} /><Input label="Phone" value={draft.phone_display || ''} onChange={(e) => setDraft({ ...draft, phone_display: e.target.value })} /><Input label="Email" type="email" value={draft.email || ''} onChange={(e) => setDraft({ ...draft, email: e.target.value })} /></div><div><p className="mb-2 text-sm font-medium text-secondary">Preferred contact method</p><div className="flex flex-wrap gap-2">{methods.map((method) => <button type="button" key={method} onClick={() => setDraft({ ...draft, preferred_contact_method: draft.preferred_contact_method === method ? null : method })} className={`min-h-11 rounded-lg px-3 text-sm capitalize ${draft.preferred_contact_method === method ? 'bg-crx-green text-white' : 'border border-gray-200 text-secondary'}`}>{method}</button>)}</div></div><div className="grid grid-cols-1 sm:grid-cols-2 gap-2">{([{ key: 'is_primary', label: 'Primary contact' }, { key: 'can_place_orders', label: 'Can place orders' }, { key: 'is_decision_maker', label: 'Decision maker' }, { key: 'is_billing_contact', label: 'Billing contact' }] as const).map(({ key, label }) => <label key={key} className="flex min-h-11 items-center gap-2 rounded-lg border border-gray-200 px-3 text-sm text-nav-dark"><input type="checkbox" checked={draft[key]} onChange={() => toggle(key)} className="h-4 w-4 accent-crx-green" />{label}</label>)}</div></fieldset></Modal>
   </>;
 }
 

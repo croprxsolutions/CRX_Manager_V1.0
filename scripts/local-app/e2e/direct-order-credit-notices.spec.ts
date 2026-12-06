@@ -31,8 +31,6 @@ test('New Order recovers lost save and notice replies without a duplicate alert'
         VALUES ('${product}','${productName}','liquid','Gal','Gal','Gal','Gal',10,30,30,30,true);
       COMMIT;`);
 
-    await page.addLocatorHandler(page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /what's new/i }) }),
-      async dialog => { await dialog.getByRole('button', { name: /close|got it/i }).first().click(); });
     await page.goto('/login');
     await page.locator('#email').fill(email);
     await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);

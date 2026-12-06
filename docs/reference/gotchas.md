@@ -342,9 +342,11 @@ CodeRabbit review was submitted. Say so rather than treating green as clean. Cur
 2026-10-19, narrowed 2026-10-21): CodeRabbit makes no automatic reviews, reviews only when an
 agent requests one, and only comments; the merge gates and GitHub's `protect-main` ruleset no longer require its approval. If no
 review has arrived by the time checks are green and Sol is clean, merge without it — never post
-`@coderabbitai review` to buy one. Exception (Mason, 2026-10-21): a money or Mason-named PR needs a
-clean CodeRabbit review of its current head, and the agent posts `@coderabbitai full review` once
-for it (`docs/reference/coderabbit-native-review.md`). (From 2026-09-26 to 2026-10-19 the merge gates required
+`@coderabbitai review` to buy one. Exception: only a PR labelled `needs-coderabbit` (added when Mason
+asks) needs one completed CodeRabbit review, requested once with `@coderabbitai full review`; never
+post `@coderabbitai` commands on an unlabelled PR, money PRs included (`.claude/commands/ship.md`
+Step 8, `docs/reference/coderabbit-native-review.md`). The 2026-10-21 money-or-Mason-named rule is
+superseded (`docs/manual/DECISION_LOG.md`). (From 2026-09-26 to 2026-10-19 the merge gates required
 CodeRabbit's APPROVED verdict on the exact head, the ruleset required one approving review, and
 agents posted `@coderabbitai review` once for a skipped or rate-limited head.) The
 `ready-for-coderabbit` label no longer triggers a review — the rest of this paragraph describes that
@@ -512,7 +514,7 @@ These lived only in one machine's agent-memory notes, where a session finds them
 | In `QuoteBuilder.tsx`, a `navigate()` after a save trips the "Unsaved Changes" prompt unless `skipUnsavedPromptRef.current = true` is set first, and an async write that does not hold a lock flag lets a second click race it (#1047). | Set `skipUnsavedPromptRef.current = true` before any post-write `navigate()`, and hold one of the saving / converting / drawing flags for the whole of any new async write. |
 | A regex that strips SQL comments before a source-text check fails open in BOTH directions: a nested `/* */` hides nothing, and `--` inside a string literal deletes real code. | Never describe such a check as failing closed; treat its result as advisory and keep a real parser or a live check behind it. |
 | A typed em-dash in JSX text can come out of the agent tool pipeline as the six literal characters `—`, which then render on screen. | Write `&mdash;` in JSX text content. |
-| `docs/audits/*-prompt.md` files are the runtime bodies of `.claude/commands` (architecture-weakness-audit, foundation-ultra-review, map-drift-audit), not stale reports. | Grep `.claude/` for the file name before deleting or moving one. |
+| Some `docs/audits/*-prompt.md` files are live, not stale reports: `map-drift-audit-prompt.md` is the runtime body of `/map-drift-audit`, and `codex-cross-review` cites `2026-06-09-codex-foundation-audit-remediation-prompt.md` as its worked example. The architecture-weakness-audit and foundation-ultra-review prompts are history since those commands were removed (2026-12-03). | Grep the whole repository (`git grep <file name>`) before deleting or moving one. |
 
 ## Database, money and migration traps (moved here from agent memory, 2026-10-25)
 

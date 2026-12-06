@@ -1,4 +1,5 @@
 import type { Cell, CellValue, Workbook, Worksheet } from 'exceljs';
+import { formatMsrp } from './productMsrp';
 import type {
   PricingPreviewResult,
   PricingWorkbookExport,
@@ -11,6 +12,7 @@ export type GroupedParentNames = ReadonlyMap<string, string>;
 
 export interface PricingWorkbookOptions {
   groupedParents?: GroupedParentNames;
+  msrpByProduct?: ReadonlyMap<string, number | null>;
 }
 
 export const PRICING_WORKBOOK_SHEET = 'Pricing Update';
@@ -60,6 +62,7 @@ export const PRICING_WORKBOOK_HEADERS = [
 ] as const;
 
 export type PricingWorkbookHeader = (typeof PRICING_WORKBOOK_HEADERS)[number];
+export const PRICING_MSRP_HEADER = 'msrp (read-only)';
 
 const MANIFEST_KEYS = [
   'format_version',
@@ -512,7 +515,7 @@ function stylePricingWorksheet(worksheet: Worksheet, rowCount: number): void {
   }];
   worksheet.autoFilter = {
     from: { row: 1, column: 1 },
-    to: { row: Math.max(rowCount + 1, 1), column: PRICING_WORKBOOK_HEADERS.length },
+    to: { row: Math.max(rowCount + 1, 1), column: worksheet.getRow(1).cellCount },
   };
 
   const headerRow = worksheet.getRow(1);
@@ -572,6 +575,30 @@ function stylePricingWorksheet(worksheet: Worksheet, rowCount: number): void {
   }
 }
 
+export function addPricingMsrpColumn(
+  worksheet: Worksheet, rows: PricingWorkbookExportRow[], msrpByProduct: ReadonlyMap<string, number | null>,
+): void {
+  const column = worksheet.getRow(1).cellCount + 1;
+  worksheet.getColumn(column).width = 20;
+  const header = worksheet.getCell(1, column);
+  header.value = PRICING_MSRP_HEADER;
+  header.note = DOLLAR_HEADER_NOTE;
+  header.font = { bold: true, color: { argb: HEADER_FONT }, size: 10 };
+  header.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_FILL } };
+  header.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+  header.protection = { locked: true };
+  rows.forEach((row, index) => {
+    const cents = msrpByProduct.get(row.product_id);
+    if (cents === undefined) throw new Error('Could not load MSRP for every exported product. Refresh and try again.');
+    const cell = worksheet.getCell(index + 2, column);
+    cell.value = cents === null ? '' : formatMsrp(cents);
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: READ_ONLY_FILL } };
+    cell.alignment = { horizontal: 'right' };
+    cell.protection = { locked: true };
+    cell.numFmt = '@';
+  });
+}
+
 export async function generateProductPricingWorkbook(
   pricingExport: PricingWorkbookExport,
   options: PricingWorkbookOptions = {},
@@ -588,6 +615,7 @@ export async function generateProductPricingWorkbook(
     const row = workbookRow(exportRow);
     worksheet.addRow(PRICING_WORKBOOK_HEADERS.map((header) => row[header]));
   }
+  if (options.msrpByProduct) addPricingMsrpColumn(worksheet, pricingExport.rows, options.msrpByProduct);
   stylePricingWorksheet(worksheet, pricingExport.rows.length);
   for (const header of DOLLAR_HEADERS) {
     worksheet.getCell(1, PRICING_WORKBOOK_HEADERS.indexOf(header) + 1).note = DOLLAR_HEADER_NOTE;
@@ -811,12 +839,12 @@ export async function parseProductPricingWorkbook(
 }
 
 /**
- * Parse an already loaded price sheet. ignoredTrailingColumns skips that many locked columns right
- * after the CRX headers (the supplier-evidence summary); the caller must have checked their headers.
+ * Parse the CRX columns, skipping the exact optional MSRP header and any supplier-evidence
+ * columns whose headers the caller has already checked.
  */
 export function parseLoadedPricingWorkbook(
   workbook: Workbook,
-  ignoredTrailingColumns = 0,
+  checkedTrailingColumns = 0,
 ): ParsedPricingWorkbook {
   const worksheet = workbook.getWorksheet(PRICING_WORKBOOK_SHEET);
   if (!worksheet) {
@@ -827,6 +855,8 @@ export function parseLoadedPricingWorkbook(
     throw new PricingWorkbookFormatError('Missing CRX workbook manifest. Export a fresh pricing workbook.');
   }
 
+  const plainMsrp = worksheet.getRow(1).findCell(PRICING_WORKBOOK_HEADERS.length + 1)?.value === PRICING_MSRP_HEADER;
+  const ignoredTrailingColumns = checkedTrailingColumns || Number(plainMsrp);
   validateHeaders(worksheet, ignoredTrailingColumns);
   const manifest = readManifest(manifestWorksheet);
   if (!/^(?:0|[1-9][0-9]*)$/.test(manifest.row_count)) {

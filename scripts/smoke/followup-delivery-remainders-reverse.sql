@@ -1,4 +1,4 @@
--- Reverse 20270414040000_restore_followup_delivery_remainders.sql.
+-- Reverse 20270419120000_restore_followup_delivery_remainders.sql.
 -- For the isolated prover. For live rollback, put this in a new reviewed forward migration
 -- without BEGIN/COMMIT and use the normal migration gates. The earlier behavior returns.
 -- Deliveries and remainder changes already recorded by either version remain in place.
@@ -12,9 +12,9 @@ BEGIN
   FOR v_fn IN
     SELECT e.signature, e.body_md5, e.is_definer, p.*
     FROM (VALUES
-        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '8c6e91af8363c7cab3edd933341aa0e1', true),
-        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '9f8f0379b3f31ad07f1d892021f344c9', true),
-        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '9458062e3a2169033a5406becfa59569', true),
+        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '0269f8293f74951618c61b16101cb7dc', true),
+        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '90f662d7f0f03ad9def6078d52d93a9d', true),
+        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '4282f5d9ffd624ef8dec4c6667a0d0fa', true),
         ('public._followup_reversal_quantities(uuid,uuid,text)', '93ec95a5ccfadf7fc129982cce21082f', false)
     ) AS e(signature, body_md5, is_definer)
     LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)

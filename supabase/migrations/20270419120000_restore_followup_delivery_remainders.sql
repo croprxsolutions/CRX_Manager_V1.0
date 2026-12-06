@@ -116,7 +116,8 @@ BEGIN
 
   IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep')) THEN RAISE EXCEPTION 'Not authorized to cancel deliveries'; END IF;
 
-  SELECT * INTO v_delivery FROM deliveries WHERE id = p_delivery_id FOR UPDATE;
+  -- A soft-deleted delivery is hidden everywhere else, so it is never reversed here.
+  SELECT * INTO v_delivery FROM deliveries WHERE id = p_delivery_id AND deleted_at IS NULL FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Delivery not found'; END IF;
   -- A completed delivery is undone only by the admin-only void_delivery (closed-month warning, audit trail).
   IF v_delivery.status = 'completed' THEN RAISE EXCEPTION 'DELIVERY_COMPLETED_USE_VOID: a completed delivery cannot be cancelled; an admin must void it instead'; END IF;
@@ -169,6 +170,9 @@ BEGIN
     LOOP
       IF COALESCE(v_item.quantity_delivered, 0) > 0 THEN
         UPDATE inventory SET quantity_available = quantity_available + v_item.quantity_delivered, quantity_prebooked = quantity_prebooked + v_item.quantity_delivered, updated_at = now() WHERE product_id = v_item.product_id AND location = 'Main Warehouse';
+        -- Completion always takes stock from this row; never record a restore that changed nothing.
+        IF NOT FOUND THEN RAISE EXCEPTION 'INVENTORY_ROW_MISSING: no Main Warehouse stock row for %', v_item.product_name; END IF;
+        v_prebooked_reincremented := v_prebooked_reincremented + 1;
         INSERT INTO inventory_transactions (product_id, transaction_type, quantity, to_location, order_id, delivery_id, performed_by, notes)
         VALUES (v_item.product_id, 'cancelled_delivery_reversal', v_item.quantity_delivered, 'Main Warehouse', v_delivery.order_id, p_delivery_id, v_actor, 'Delivery ' || v_delivery.delivery_number || ' cancelled — restored ' || v_item.quantity_delivered || ' units of ' || v_item.product_name);
         UPDATE order_items SET quantity_delivered = GREATEST(quantity_delivered - v_item.quantity_delivered, 0), quantity_remaining = quantity_remaining + v_item.quantity_delivered WHERE id = v_item.order_item_id;
@@ -294,6 +298,8 @@ BEGIN
     -- an unscoped per-order loop, which with per-delivery invoices would auto-cancel a
     -- sibling's draft/unposted invoice and raise a false posted-invoice review alert.
     FOR v_invoice IN SELECT * FROM invoices WHERE order_id = v_delivery.order_id AND status IN ('draft', 'posted', 'unposted') AND invoice_type <> 'credit_memo' AND deleted_at IS NULL AND (delivery_id = p_delivery_id OR delivery_id IS NULL)
+      -- Lock each invoice so a concurrent post cannot slip between this read and the cancel below.
+      ORDER BY id FOR UPDATE
     LOOP
       IF v_invoice.status IN ('draft', 'unposted') THEN
         UPDATE invoices SET status = 'cancelled', voided_by = v_actor, void_reason = 'Auto-cancelled: delivery ' || v_delivery.delivery_number || ' cancelled', updated_at = now() WHERE id = v_invoice.id;
@@ -376,7 +382,7 @@ BEGIN
 
   SELECT * INTO v_delivery
   FROM deliveries
-  WHERE id = p_delivery_id
+  WHERE id = p_delivery_id AND deleted_at IS NULL
   FOR UPDATE;
 
   IF NOT FOUND THEN
@@ -508,6 +514,10 @@ BEGIN
         ELSE COALESCE(v_item.quantity_prebooked_released, v_item.quantity_delivered) END,
       updated_at = now()
     WHERE product_id = v_item.product_id AND location = 'Main Warehouse';
+    -- Completion always takes stock from this row; never record a restore that changed nothing.
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'INVENTORY_ROW_MISSING: no Main Warehouse stock row for %', v_item.product_name;
+    END IF;
 
     INSERT INTO inventory_transactions (
       product_id, transaction_type, quantity, from_location,
@@ -708,7 +718,7 @@ BEGIN
 
   SELECT * INTO v_original
   FROM deliveries
-  WHERE id = p_original_delivery_id
+  WHERE id = p_original_delivery_id AND deleted_at IS NULL
   FOR UPDATE;
 
   IF NOT FOUND THEN RAISE EXCEPTION 'DELIVERY_NOT_FOUND'; END IF;
@@ -872,9 +882,9 @@ BEGIN
   FOR v_fn IN
     SELECT e.signature, e.body_md5, e.is_definer, p.*
     FROM (VALUES
-        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '8c6e91af8363c7cab3edd933341aa0e1', true),
-        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '9f8f0379b3f31ad07f1d892021f344c9', true),
-        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '9458062e3a2169033a5406becfa59569', true),
+        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '0269f8293f74951618c61b16101cb7dc', true),
+        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '90f662d7f0f03ad9def6078d52d93a9d', true),
+        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '4282f5d9ffd624ef8dec4c6667a0d0fa', true),
         ('public._followup_reversal_quantities(uuid,uuid,text)', '93ec95a5ccfadf7fc129982cce21082f', false)
     ) AS e(signature, body_md5, is_definer)
     LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)

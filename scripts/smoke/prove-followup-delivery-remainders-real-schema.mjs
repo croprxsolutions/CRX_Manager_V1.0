@@ -17,7 +17,7 @@ import { createInterface } from 'node:readline';
 process.env.UNDO_PATHS_CONTAINER = `crx-followup-${process.pid}-${Date.now().toString(36)}`;
 const { buildContainer, removeContainer, seedUsers, psql, scalar, asUser, attempt, refuse, USERS, ROOT, NAME } =
   await import('./undo-paths/harness.mjs');
-const CANDIDATE = '20270414040000_restore_followup_delivery_remainders.sql';
+const CANDIDATE = '20270419120000_restore_followup_delivery_remainders.sql';
 const { admin: ADMIN, driver: DRIVER } = USERS;
 const CUSTOMER = randomUUID();
 const PRODUCT = randomUUID();
@@ -442,6 +442,32 @@ function tinyAvailable(before = false) {
   `);
 }
 
+function codexGuards() {
+  const { order, origin, lines, seed } = fixture('codex-guards');
+  const softDelete = (id, on) => `UPDATE public.deliveries SET deleted_at = ${on ? 'now()' : 'NULL'} WHERE id = ${id};`;
+  check('soft-deleted deliveries are never reversed, completed ones cannot be soft-deleted, and a missing stock row refuses the void', `
+    ${seed}
+    ${complete(origin, 6, 'guards-original')}
+    -- An existing trigger keeps a completed delivery (the only kind void or follow-up scheduling reads) from being soft-deleted.
+    BEGIN ${softDelete(origin, true)} t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;
+    ${expect("t LIKE 'DELIVERY_COMPLETED_SOURCE_IMMUTABLE%'", 'a completed delivery could be soft-deleted')}
+    ${asUser(`r := ${createFollowup(origin, 'guards-followup')};`)}
+    ${softDelete(followupId, true)}
+    ${refuse(`r3 := public.cancel_delivery(${followupId}, 'Prover cancellation', '${ADMIN}', 'guards-cancel-deleted');`)}
+    ${expect("t LIKE '%not found%'", 'cancel reversed a soft-deleted follow-up')}
+    ${expect(`(SELECT status = 'scheduled' FROM public.deliveries WHERE id = ${followupId})`, 'refused cancel changed the delivery')}
+    ${softDelete(followupId, false)}
+    ${complete(followupId, null, 'guards-complete')}
+    DELETE FROM public.inventory WHERE product_id = '${PRODUCT}' AND location = 'Main Warehouse';
+    ${refuse(`r3 := public.void_delivery(${followupId}, 'Prover reversal', '${ADMIN}', 'guards-void-no-stock');`)}
+    ${expect("t LIKE 'INVENTORY_ROW_MISSING%'", 'void recorded a stock restore with no stock row')}
+    ${expect(`(SELECT status = 'completed' FROM public.deliveries WHERE id = ${followupId})`, 'refused void changed the delivery')}
+    ${expect(`(SELECT quantity_remaining = 0 FROM public.order_items WHERE id = '${lines[0]}')`, 'refused void changed what the order owes')}
+    ${expect(`NOT EXISTS (SELECT 1 FROM public.inventory_transactions WHERE delivery_id = ${followupId}
+      AND transaction_type = 'void_delivery_reversal')`, 'refused void left a stock ledger row')}
+    ${pending(order, null, 0, 0)}`);
+}
+
 async function busyOrderLine() {
   const { order, origin, lines: [line], seed } = fixture('busy-order-line');
   assert.equal(attempt(ADMIN, `
@@ -550,6 +576,7 @@ try {
   allUnavailable();
   changedProduct();
   tinyAvailable();
+  codexGuards();
   await busyOrderLine();
 
   const reverse = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'followup-delivery-remainders-reverse.sql'), 'utf8');
@@ -557,7 +584,7 @@ try {
   assert.equal(security(), beforeSecurity, 'rollback changed the prior functions’ security contracts');
   scheduledCancel(true);
   differentLine({ before: true });
-  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 16 corrected cases, 4 migration checks, 3 rollback checks)');
+  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 17 corrected cases, 4 migration checks, 3 rollback checks)');
 } finally {
   removeContainer();
 }

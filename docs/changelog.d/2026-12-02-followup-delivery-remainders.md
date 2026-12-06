@@ -4,3 +4,4 @@
 - Scheduling a follow-up recalculates capacity for each order line. Stale rows do not block other lines, and quantities under 0.01 produce no load item. (#2273)
 - Follow-up issue. Voiding an ordinary delivery can still delete the queue link to a live follow-up.
 - Follow-up issue. When all rows are stale, `NO_PENDING_REMAINDERS` leaves them pending. Map the error to a clear message or return “nothing to schedule” and save the cleanup. PR #2537 owns the error message file.
+- Cancel, void and follow-up scheduling ignore a soft-deleted delivery. Cancel and void refuse instead of recording a stock restore when the Main Warehouse stock row is missing, and cancel locks each invoice before auto-cancelling it so a just-posted invoice is flagged, not cancelled.

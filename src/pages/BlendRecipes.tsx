@@ -99,6 +99,9 @@ export default function BlendRecipes() {
   const [deleteTarget, setDeleteTarget] = useState<RecipeRow | null>(null);
   const [duplicateBusy, setDuplicateBusy] = useState<Record<string, boolean>>({});
   const duplicateInFlightRef = useRef(new Set<string>());
+  // Each editor open (or close) takes a new number; a recipe's ingredients that arrive after the
+  // user opened another recipe, or closed the editor, are dropped (#2918).
+  const editorOpenSeq = useRef(0);
 
   const fetchRecipes = useCallback(async () => {
     setLoading(true);
@@ -193,12 +196,18 @@ export default function BlendRecipes() {
   });
 
   // Open editor for new or existing recipe
+  const closeEditor = () => {
+    editorOpenSeq.current += 1;
+    setShowEditor(false);
+  };
+
   const openEditor = async (recipe?: RecipeRow) => {
     // Codex P2 fix (PR #59, 2026-05-16): reset saveRecipeIdem on every editor
     // open. The page-scoped key was shared across all recipes; if save A
     // succeeded but the response was lost, opening the editor for recipe B
     // and submitting would replay A's cached success without mutating B.
     saveRecipeIdem.resetKey();
+    const seq = ++editorOpenSeq.current;
     if (recipe) {
       setEditId(recipe.id);
       setForm({
@@ -214,6 +223,8 @@ export default function BlendRecipes() {
         .select('*, product:products(product_name)')
         .eq('recipe_id', recipe.id)
         .order('sort_order');
+      // Another recipe was opened, or the editor closed, while these ingredients loaded.
+      if (seq !== editorOpenSeq.current) return;
       if (itemsErr) {
         toast('error', 'Failed to load recipe items: ' + itemsErr.message);
         return;
@@ -352,7 +363,7 @@ export default function BlendRecipes() {
       successMessage: editId ? 'Recipe updated' : 'Recipe created',
       sentryTag: editId ? 'update_recipe' : 'create_recipe',
       onSuccess: () => {
-        setShowEditor(false);
+        closeEditor();
         fetchRecipes();
       },
     });
@@ -625,7 +636,7 @@ export default function BlendRecipes() {
       </Card>
 
       {/* Recipe Editor Modal */}
-      <Modal open={showEditor} onClose={() => setShowEditor(false)} title={editId ? 'Edit Recipe' : 'New Recipe'} size="large">
+      <Modal open={showEditor} onClose={closeEditor} title={editId ? 'Edit Recipe' : 'New Recipe'} size="large">
         <div className="space-y-4">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Recipe Name *</label>
@@ -781,7 +792,7 @@ export default function BlendRecipes() {
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t">
-            <Button variant="secondary" onClick={() => setShowEditor(false)}>Cancel</Button>
+            <Button variant="secondary" onClick={closeEditor}>Cancel</Button>
             <Button onClick={handleSave} loading={saving} disabled={productsFailed || productsLoading}>
               {editId ? 'Save Changes' : 'Create Recipe'}
             </Button>

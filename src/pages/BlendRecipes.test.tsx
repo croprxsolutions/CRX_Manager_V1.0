@@ -361,3 +361,76 @@ describe('BlendRecipes product list (Goal 4 part 3)', () => {
     expect(mockRpc).not.toHaveBeenCalled();
   });
 });
+
+describe('BlendRecipes editor open order (#2918)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('shows the recipe opened last, even when the earlier recipe\'s ingredients arrive later', async () => {
+    const recipeA = { ...BLANK_UNIT_RECIPE, id: 'recipe-a', name: 'Recipe A' };
+    const recipeB = { ...BLANK_UNIT_RECIPE, id: 'recipe-b', name: 'Recipe B' };
+    const itemFor = (recipeId: string, product: typeof LIQUID_PRODUCT) => ({
+      id: `item-${recipeId}`, product_id: product.id, quantity: 1, unit: 'Ea', rate_per_acre: 1,
+      price_per_unit_cents: null, sort_order: 0, notes: null, product: { product_name: product.product_name },
+    });
+    // Hold each recipe's ingredient read until the test releases it.
+    const release: Record<string, () => void> = {};
+    mockTables({ recipes: [recipeA, recipeB] });
+    const baseFrom = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'blend_recipe_items') return baseFrom(table);
+      let recipeId = '';
+      const chain: Record<string, unknown> = {};
+      chain.select = () => chain;
+      chain.eq = (_col: string, value: string) => { recipeId = value; return chain; };
+      chain.order = () => new Promise((resolve) => {
+        const product = recipeId === recipeA.id ? LIQUID_PRODUCT : DRY_PRODUCT;
+        release[recipeId] = () => resolve({ data: [itemFor(recipeId, product)], error: null });
+      });
+      return chain;
+    });
+
+    render(<BlendRecipes />);
+    fireEvent.click(await screen.findByText('Recipe A'));
+    fireEvent.click(await screen.findByText('Recipe B'));
+    await waitFor(() => expect(release[recipeB.id]).toBeDefined());
+
+    release[recipeB.id]();
+    await screen.findByLabelText(/^Unit for Dry Product$/);
+    release[recipeA.id]();
+
+    // Recipe A's late reply used to replace Recipe B's ingredients under Recipe B's name,
+    // so a save wrote Recipe A's products onto Recipe B.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByLabelText(/^Unit for Liquid Product$/)).toBeNull();
+    expect(screen.getByLabelText(/^Unit for Dry Product$/)).toBeInTheDocument();
+  });
+
+  it('does not reopen the editor when a recipe\'s ingredients arrive after Cancel', async () => {
+    const release: Record<string, () => void> = {};
+    mockTables({ recipes: [BLANK_UNIT_RECIPE] });
+    const baseFrom = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'blend_recipe_items') return baseFrom(table);
+      const chain: Record<string, unknown> = {};
+      chain.select = () => chain;
+      chain.eq = () => chain;
+      chain.order = () => new Promise((resolve) => {
+        release.items = () => resolve({ data: [], error: null });
+      });
+      return chain;
+    });
+
+    render(<BlendRecipes />);
+    // Open a new recipe, then open the saved one, then cancel before its ingredients load.
+    fireEvent.click(await screen.findByRole('button', { name: /New Recipe/ }));
+    fireEvent.click(await screen.findByText('Legacy Recipe'));
+    await waitFor(() => expect(release.items).toBeDefined());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    release.items();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+  });
+});

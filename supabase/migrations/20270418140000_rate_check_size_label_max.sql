@@ -35,6 +35,9 @@ DECLARE
   v_strictest_max numeric;
   v_strictest_above jsonb;
   v_size_checked boolean := false;
+  v_sizes_checked integer := 0;
+  v_active_sizes integer;
+  v_all_sizes_checked boolean;
   v_above jsonb := '[]';
   v_unchecked jsonb := '[]';
 BEGIN
@@ -49,6 +52,9 @@ BEGIN
     EXECUTE 'SELECT public._epa_registrations_seeded()' INTO v_seeded;
   END IF;
   SELECT * INTO v_unit FROM public.product_rate_units u WHERE u.code = p_unit;
+  SELECT count(*) INTO v_active_sizes
+    FROM public.product_parent_members m JOIN public.products p ON p.id = m.product_id
+   WHERE m.parent_id = p_parent_id AND p.is_active;
 
   FOR v_limit IN
     SELECT n AS epa_number, r.epa_registration IS NOT NULL AS registered, NULL::uuid AS product_id,
@@ -86,7 +92,10 @@ BEGIN
       CONTINUE;
     END IF;
 
-    v_size_checked := v_size_checked OR v_limit.product_id IS NOT NULL;
+    IF v_limit.product_id IS NOT NULL THEN
+      v_size_checked := true;
+      v_sizes_checked := v_sizes_checked + 1;
+    END IF;
     -- Compare in the unit family's base unit using exact numeric factors. Equal is within.
     v_normalized_max := v_limit.max_label_rate * v_max_factor;
     IF v_highest * v_unit.factor > v_normalized_max THEN
@@ -98,9 +107,10 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- A comparable size maximum can stand on its own when the registry has no maximum.
-  -- Keep EPA-only results and their entry order when there is no usable size maximum.
-  IF v_size_checked THEN
+  -- Size maxima stand in for the registry only when every active size has a comparable one (#2428, Codex):
+  -- a size with no saved maximum is covered by the registry alone, so its gaps still leave the group unchecked.
+  v_all_sizes_checked := v_active_sizes > 0 AND v_sizes_checked = v_active_sizes;
+  IF v_all_sizes_checked THEN
     SELECT COALESCE(jsonb_agg(entry ORDER BY position), '[]') INTO v_unchecked
       FROM jsonb_array_elements(v_unchecked) WITH ORDINALITY AS entries(entry, position)
      WHERE entry->>'why' NOT IN ('registration_missing', 'no_label_max');
@@ -111,9 +121,9 @@ BEGIN
       'not_checked', v_unchecked, 'reason_missing', p_reason IS NULL);
   ELSIF jsonb_array_length(v_unchecked) > 0 THEN
     RETURN jsonb_build_object('status', 'not_checked', 'why', 'max_not_comparable', 'not_checked', v_unchecked);
-  ELSIF NOT v_size_checked AND cardinality(v_numbers) = 0 THEN
+  ELSIF NOT v_all_sizes_checked AND cardinality(v_numbers) = 0 THEN
     RETURN jsonb_build_object('status', 'not_checked', 'why', 'no_registration');
-  ELSIF NOT v_size_checked AND NOT COALESCE(v_seeded, false) THEN
+  ELSIF NOT v_all_sizes_checked AND NOT COALESCE(v_seeded, false) THEN
     RETURN jsonb_build_object('status', 'not_checked', 'why', 'registrations_not_seeded');
   END IF;
   RETURN jsonb_build_object('status', 'within');

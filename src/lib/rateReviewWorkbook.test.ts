@@ -438,11 +438,10 @@ describe('rate review workbook', () => {
   });
 
   it('names the product size that supplied the label maximum', () => {
-    // The RPC can return a size entry while the shared type still describes EPA entries.
-    const check = {
+    const check: Rate['label_check'] = {
       status: 'above', above: [{ product_id: P1, product_name: 'Atrazine 4L 2.5 gal',
         max_label_rate: 1, max_label_rate_unit: 'qt/acre' }], not_checked: [], reason_missing: true,
-    } as unknown as Rate['label_check'];
+    };
     expect(labelCheckText(check)).toBe('ABOVE label: Product size Atrazine 4L 2.5 gal max 1 qt/acre (needs a reason)');
   });
 });

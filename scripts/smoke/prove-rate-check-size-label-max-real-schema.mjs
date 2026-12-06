@@ -12,7 +12,7 @@ process.env.UNDO_PATHS_CONTAINER = `crx-rsl-${process.pid}-${Date.now().toString
 const { buildContainer, removeContainer, seedUsers, scalar, psql, attempt, asUser, USERS, ROOT, NAME, docker } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270413170001_rate_check_size_label_max.sql';
+const CANDIDATE = '20270418140000_rate_check_size_label_max.sql';
 const candidate = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 const ADMIN = USERS.admin;
 const RATE = '40';
@@ -51,10 +51,23 @@ const CASES = [
   { name: 'NegativeMaxIgnored', size: ['-1', 'fl oz/acre'], epa: ['100-9', '64'], status: 'within' },
   { name: 'StrictestSizeWins', size: ['1', 'qt/acre'], extraSize: ['36', 'fl oz/acre', true], status: 'above', winner: 'size' },
   { name: 'DryOuncesOnLiquid', size: ['1', 'dry oz/acre'], status: 'not_checked' },
+  // Only one of two active sizes has a maximum: the size with none rests on the registry alone (Codex HIGH).
+  { name: 'PartialSizesNoEpa', size: ['48', 'fl oz/acre'], extraSize: [null, null, true], status: 'not_checked', why: 'no_registration' },
+  { name: 'PartialSizesEpaNoMax', size: ['48', 'fl oz/acre'], extraSize: [null, null, true], epa: ['100-11', null],
+    status: 'not_checked', epaGap: 'no_label_max' },
+  { name: 'PartialSizesEpaCovers', size: ['48', 'fl oz/acre'], extraSize: [null, null, true], epa: ['100-12', '64'], status: 'within' },
+  { name: 'PartialSizesAbove', size: ['32', 'fl oz/acre'], extraSize: [null, null, true], status: 'above', winner: 'size' },
+  { name: 'PartialSizesEpaUnregistered', size: ['48', 'fl oz/acre'], extraSize: [null, null, true], epa: ['100-15', null],
+    unregistered: true, status: 'not_checked', epaGap: 'registration_missing' },
+  // An uncomparable size maximum does not hide a comparable registry maximum the rate exceeds.
+  { name: 'IncompatibleSizeEpaAbove', size: ['1', 'lb/acre'], epa: ['100-14', '32'], status: 'above', winner: 'epa' },
+  // Rate Review checks the highest value (48); the switch checks the recommended value (40).
+  { name: 'HighAboveRecommendedWithin', size: ['44', 'fl oz/acre'], high: '48', status: 'above', winner: 'size', switchStatus: 'within' },
+  { name: 'AllSizesCoverEpaGap', size: ['48', 'fl oz/acre'], extraSize: ['1.5', 'qt/acre', true], epa: ['100-13', null], status: 'within' },
 ];
 
 function fixture(testCase) {
-  const { name, size = [], epa, extraSize } = testCase;
+  const { name, size = [], epa, extraSize, unregistered, high = null } = testCase;
   const productName = `[RSL] ${name} 1 Gal`;
   const created = ok(call(`public.create_product_with_parent(${json({ name: `[RSL] ${name}`, product_form: 'liquid' })},
     ${json({ product_name: productName, sku: `RSL-${name}`, inventory_unit: 'Gal' })}, ${quote(`rsl-create-${name}`)})`, { commit: true }));
@@ -73,14 +86,16 @@ function fixture(testCase) {
   const prior = ok(call(`public.preview_parent_rates(${quote(parent)}, 48, 'oz', NULL)`));
   ok(call(`public.set_parent_rates(${json([{ parent_id: parent, expected_parent_version: prior.parent_version,
     rate_per_acre: '48', rate_unit: 'oz', suggested_rate: null, sizes: prior.sizes }])}, ${quote(`rsl-rates-${name}`)})`, { commit: true }));
-  if (epa) {
+  if (epa && unregistered) {
+    raw(`UPDATE public.product_parents SET generic_epa_registration = ${quote(epa[0])} WHERE id = ${quote(parent)};`);
+  } else if (epa) {
     raw(`INSERT INTO public.epa_registrations (epa_registration, max_label_rate, max_label_rate_unit, created_by, updated_by)
       VALUES (${quote(epa[0])}, ${quote(epa[1])}, ${quote(epa[1] === null ? null : 'fl oz/acre')}, ${quote(ADMIN)}, ${quote(ADMIN)});
       UPDATE public.product_parents SET generic_epa_registration = ${quote(epa[0])} WHERE id = ${quote(parent)};`);
   }
   // Seed a draft that predates the new check. Its approval and switch below are real RPC calls.
-  raw(`INSERT INTO public.product_rates (parent_id, basis, source, recommended, unit, is_quoting_default, basis_confirmed,
-      status, origin, created_by, updated_by) VALUES (${quote(parent)}, 'per_acre', 'house_standard', ${RATE}, 'fl_oz', true, true,
+  raw(`INSERT INTO public.product_rates (parent_id, basis, source, recommended, high, unit, is_quoting_default, basis_confirmed,
+      status, origin, created_by, updated_by) VALUES (${quote(parent)}, 'per_acre', 'house_standard', ${RATE}, ${high ?? 'NULL'}, 'fl_oz', true, true,
       'draft', 'manual', ${quote(ADMIN)}, ${quote(ADMIN)});`);
   const row = JSON.parse(scalar(`SELECT jsonb_build_object('rate_id', id, 'expected_row_version', row_version)
     FROM public.product_rates WHERE parent_id = ${quote(parent)};`));
@@ -89,7 +104,7 @@ function fixture(testCase) {
 
 function reviewRate(group, reason) {
   return { ...group.row, parent_id: group.parent, basis: 'per_acre', source: 'house_standard',
-    low: null, recommended: RATE, high: null, unit: 'fl_oz', is_quoting_default: true,
+    low: null, recommended: RATE, high: group.high ?? null, unit: 'fl_oz', is_quoting_default: true,
     over_label_reason: reason, decision: 'approve', reason: null };
 }
 
@@ -112,13 +127,17 @@ const commitSwitch = (group, expected, reason = null) =>
   `public.commit_parent_rate_cutover(${quote(group.parent)}, 'promote', ${json(expected)}, 'Proof switch',
     ${quote(`rsl-switch-${group.name}`)}, ${quote(reason)})`;
 
-function checkLabel(group, check) {
-  assert.equal(check.status, group.status, `${group.name}: ${JSON.stringify(check)}`);
-  if (group.status === 'not_checked') {
+function checkLabel(group, check, status = group.status) {
+  assert.equal(check.status, status, `${group.name}: ${JSON.stringify(check)}`);
+  if (status === 'not_checked' && group.why) {
+    assert.equal(check.why, group.why);
+  } else if (status === 'not_checked') {
     assert.equal(check.why, 'max_not_comparable');
-    assert.ok(check.not_checked.some((entry) => entry.product_id === group.product && entry.why === 'max_unit_not_comparable'));
+    assert.ok(check.not_checked.some((entry) => group.epaGap
+      ? entry.epa_registration === group.epa[0] && entry.why === group.epaGap
+      : entry.product_id === group.product && entry.why === 'max_unit_not_comparable'), JSON.stringify(check));
   }
-  if (group.status === 'above') {
+  if (status === 'above') {
     assert.equal(check.above.length, 1);
     const [winner] = check.above;
     if (group.winner === 'size') {
@@ -149,18 +168,20 @@ function proveGroup(group, priorPlan) {
   assert.equal(reviewReceipt.rates_changed, 1);
   assert.equal(reviewReceipt.outcomes_changed, 1);
 
+  const switchStatus = group.switchStatus ?? group.status;
+  const switchAbove = switchStatus === 'above';
   const noReason = ok(call(previewSwitch(group)));
-  assert.equal(noReason.eligible, !above);
-  if (above) {
+  assert.equal(noReason.eligible, !switchAbove);
+  if (switchAbove) {
     assert.match(noReason.refusal, /PRODUCT_PARENT_CUTOVER_OVER_LABEL:/);
     assert.ok(noReason.refusal.includes(source), noReason.refusal);
     refused(call(commitSwitch(group, {})), /PRODUCT_PARENT_CUTOVER_OVER_LABEL:/);
   }
-  const reason = above ? `\u200b${LONG_REASON}\u200d` : null;
-  const plan = above ? ok(call(previewSwitch(group, reason))) : noReason;
+  const reason = switchAbove ? `\u200b${LONG_REASON}\u200d` : null;
+  const plan = switchAbove ? ok(call(previewSwitch(group, reason))) : noReason;
   assert.equal(plan.eligible, true, plan.refusal);
-  if (above) assert.equal(plan.over_label_reason, LONG_REASON);
-  checkLabel(group, plan.label_check);
+  if (switchAbove) assert.equal(plan.over_label_reason, LONG_REASON);
+  checkLabel(group, plan.label_check, switchStatus);
 
   if (group.name === 'SizeOnly') {
     assert.deepEqual(plan.target, priorPlan.target, 'the rate to publish changed');
@@ -171,11 +192,11 @@ function proveGroup(group, priorPlan) {
   }
   const rpc = commitSwitch(group, plan.expected, reason);
   const receipt = ok(call(rpc, { commit: true }));
-  checkLabel(group, receipt.label_check);
+  checkLabel(group, receipt.label_check, switchStatus);
   assert.equal(receipt.rate_source, 'approved');
-  assert.equal(receipt.over_label_reason, above ? LONG_REASON : null);
+  assert.equal(receipt.over_label_reason, switchAbove ? LONG_REASON : null);
   assert.deepEqual(ok(call(rpc)), receipt, `${group.name}: same-key retry did not replay`);
-  console.log(`[pass] ${group.name}: Rate Review and switch both report ${group.status}${above ? ` (${group.winner} limit)` : ''}`);
+  console.log(`[pass] ${group.name}: Rate Review reports ${group.status}${above ? ` (${group.winner} limit)` : ''}, switch reports ${switchStatus}`);
 }
 
 function approvedState(group) {
@@ -198,6 +219,10 @@ function provePreviouslyApproved(group) {
   refused(call(reviewRequest([], [outcome], 'rsl-legacy-recheck')), problem);
   assert.deepEqual(approvedState(group), prior, 'the failed re-check changed the stored approval or outcome');
   assert.match(ok(call(previewSwitch(group))).refusal, /PRODUCT_PARENT_CUTOVER_OVER_LABEL:/);
+  // The switch's own reason is enough to switch, even while the stored approval has none.
+  const direct = ok(call(previewSwitch(group, 'Switch reason')));
+  assert.equal(direct.eligible, true, direct.refusal);
+  assert.equal(direct.label_check.status, 'above');
 
   const reason = 'Reviewed the size maximum';
   const reopened = { ...reviewRate({ ...group, row: { rate_id: prior.rate_id, expected_row_version: prior.expected_row_version } }, reason),

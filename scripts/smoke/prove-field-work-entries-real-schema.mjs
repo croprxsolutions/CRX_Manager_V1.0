@@ -17,8 +17,11 @@ import {
 
 const BASE = '20270413210000_field_loads_and_stock.sql';
 const CANDIDATE = '20270417105000_field_work_entries.sql';
-const STAGING_REF = 'origin/staging';
-const PROOF_DIR = 'C:\\CRX_wt\\field-db-proof\\2.2';
+// Taha's #3027 MED 1 and MED 2 follow-up, applied right after 2.2.
+const FOLLOWUP = '20270418090000_field_work_drift_and_topup.sql';
+// Overridable so a stacked follow-up can prove against the staging commit its 2.2 stamp was valid for.
+const STAGING_REF = process.env.FW22_STAGING_REF ?? 'origin/staging';
+const PROOF_DIR = process.env.FW22_PROOF_DIR ?? 'C:\\CRX_wt\\field-db-proof\\2.2';
 const LOG_PATH = path.join(PROOF_DIR, 'full.log');
 const SQL = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 const HASH = createHash('sha256').update(SQL, 'utf8').digest('hex');
@@ -297,6 +300,20 @@ function confirmLoad(job, load, { product = X.productX, amount = 1, unit = 'gal'
   const expr = `public.confirm_field_load('${load}'::uuid,'${X.vehicle}'::uuid,${q(name)},${finished},${water},${leftover === null ? 'NULL' : leftover},${disposition === null ? 'NULL' : q(disposition)},ARRAY[${jobs.map((j) => `'${j}'::uuid`).join(',')}],${q(JSON.stringify(inputs))}::jsonb,${q(`confirm-${load}`)})`;
   return rpc(actor, expr, { commit: true });
 }
+// Superuser transaction, never committed: force an 'add' row past the entry guard, then run body (sets v) as the admin.
+function forcedAddThen(load, body) {
+  return 'ok|' + scalar(`BEGIN; SET LOCAL session_replication_role=replica;
+    INSERT INTO public.field_load_revisions(load_id,revision_number,kind,performed_by)
+      SELECT '${load}',max(revision_number)+1,'add','${USERS.admin}' FROM public.field_load_revisions WHERE load_id='${load}';
+    SET LOCAL session_replication_role=origin;
+    CREATE TEMP TABLE fw22_forced(v text);
+    DO $f$ DECLARE v text; r jsonb; BEGIN
+      PERFORM set_config('request.jwt.claims','{"sub":"${USERS.admin}","role":"authenticated"}',true);
+      PERFORM set_config('request.jwt.claim.sub','${USERS.admin}',true);
+      ${body} INSERT INTO fw22_forced VALUES (v);
+      EXCEPTION WHEN OTHERS THEN INSERT INTO fw22_forced VALUES (SQLERRM); END $f$;
+    SELECT v FROM fw22_forced;`);
+}
 function revision(load) {
   return scalar(`SELECT current_revision_id::text FROM public.field_loads WHERE id='${load}';`);
 }
@@ -396,6 +413,8 @@ async function prove() {
   }
   applySql(SQL, `2.2 migration ${CANDIDATE}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
+  applySql(readFileSync(path.join(ROOT, 'supabase', 'migrations', FOLLOWUP), 'utf8').replaceAll('\r\n', '\n'), `follow-up ${FOLLOWUP}`);
+  say(`FOLLOWUP_APPLY_OK ${FOLLOWUP}`);
   setupUsersAndData();
   for (const field of [X.fieldA, X.fieldB, X.fieldC]) {
     const singlePayer = [{ customer_id: X.customer, product_share_micro_pct: 100000000, application_share_micro_pct: 100000000 }];
@@ -505,7 +524,8 @@ async function prove() {
   const loadPaper = confirmLoad(X.noteLink, X.loadPaper, { product: X.productX, amount: 1, finished: 10 });
   assert.ok(loadPaper.startsWith('ok|'), loadPaper);
   const paperR1 = revision(X.loadPaper);
-  const add = rpc(USERS.admin, `public.add_to_field_load('${X.loadPaper}'::uuid,'${paperR1}'::uuid,${q(JSON.stringify([c(X.productY,1,'gal',X.noteLink)]))}::jsonb,'fw22-paper-add')`, { commit: true });
+  // A correction, not an addition: a pass may not cite a mix from before an addition (Taha MED 2 follow-up).
+  const add = rpc(USERS.admin, `public.correct_field_load('${X.loadPaper}'::uuid,'${paperR1}'::uuid,'paper fix',${q(JSON.stringify([c(X.productX,1,'gal',X.noteLink),c(X.productY,1,'gal',X.noteLink)]))}::jsonb,'fw22-paper-add')`, { commit: true });
   assert.ok(add.startsWith('ok|'), add);
   const paperR2 = revision(X.loadPaper);
   const paperOk = createPass(X.noteLink, X.fieldNoteLink, 2, [{ load_id: X.loadPaper, sprayed_revision_id: paperR1, observed_revision_id: paperR2, applied_acres: 2 }], 'fw22-paper-current', USERS.admin);
@@ -842,11 +862,16 @@ async function prove() {
     DO $$BEGIN UPDATE public.jobs SET deleted_at=now() WHERE id='${u('9f1')}'; INSERT INTO fw22_filed VALUES ('NOT REFUSED');
       EXCEPTION WHEN OTHERS THEN INSERT INTO fw22_filed VALUES (SQLERRM); END$$;
     SELECT string_agg(left(v,26),'|') FROM fw22_filed;`);
-  // Sol r11 HIGH 1 (Mason "Block now"): a load with a mid-tank addition blocks close (rolled back).
-  const midTankAdd = attempt(USERS.admin, `INSERT INTO public.field_load_revisions(load_id,revision_number,kind,performed_by)
-      SELECT '${X.loadClean}',max(revision_number)+1,'add','${USERS.admin}' FROM public.field_load_revisions WHERE load_id='${X.loadClean}';
-    v:=(public.close_field_job('${X.clean}'::uuid,'fw22-mid-tank-close'))::text;`);
+  // Sol r11 HIGH 1, kept as defense in depth after Taha MED 2: an addition forced in after a pass sprayed the load
+  // (entry guard bypassed) still blocks close (rolled back).
+  const midTankAdd = forcedAddThen(X.loadClean, `v:=(public.close_field_job('${X.clean}'::uuid,'fw22-mid-tank-close'))::text;`);
   assert.ok(midTankAdd.includes('FIELD_JOB_CLOSE_MID_TANK_ADD'), `mid_tank_add=${midTankAdd.slice(0, 300)}`);
+  // Taha MED 2: the entry guard refuses an addition to a tank a pass already sprayed (rolled back).
+  const addAfterSpray = rpc(USERS.admin, `public.add_to_field_load('${X.loadClean}'::uuid,'${revision(X.loadClean)}'::uuid,${q(JSON.stringify([c(X.productY, 1, 'gal', X.clean)]))}::jsonb,'fw22-add-after-spray')`);
+  caseResult('M2a', 'Taha MED 2: no addition to a tank already sprayed; a forced one still blocks close',
+    'add_to_field_load refuses FIELD_LOAD_ADD_AFTER_SPRAY; a bypassed add row makes close refuse FIELD_JOB_CLOSE_MID_TANK_ADD',
+    `add=${addAfterSpray.slice(0, 160)}; forced=${midTankAdd.slice(0, 160)}`,
+    addAfterSpray.includes('FIELD_LOAD_ADD_AFTER_SPRAY') && midTankAdd.includes('FIELD_JOB_CLOSE_MID_TANK_ADD'));
   // Sol r11 HIGH 2 (Mason "Block now"): a substitute line with no carrier rate has no dose, so close refuses it (rolled back).
   const substituteFallback = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
     UPDATE public.job_applied_records SET carrier_rate_gpa=NULL WHERE id='${cleanPass.result.record_id}';
@@ -1480,18 +1505,15 @@ async function prove() {
     COMMIT; SELECT 1;`);
   const addBPass = createOnePass(X.raceAddB, X.loadRaceAddB, X.fieldRace, 2, 'fw22-upstream-add-base');
   assert.ok(addBPass.raw.startsWith('ok|'), addBPass.raw);
-  const upCloseExpr = `SELECT public.close_field_job('${X.raceAddB}'::uuid,'fw22-upstream-add-close') INTO r;`;
-  const upAddExpr = `SELECT public.add_to_field_load('${X.loadRaceAddA}'::uuid,'${revision(X.loadRaceAddA)}'::uuid,${q(JSON.stringify([c(X.productY, 1, 'gal', X.raceAddA)]))}::jsonb,'fw22-upstream-add') INTO r;`;
-  const upRace = await raceInOrder(upAddExpr, upCloseExpr, 'upstream-add-close');
-  const upNotices = raceNotices(upRace.results);
-  const upFinal = scalar(`SELECT (SELECT status FROM public.jobs WHERE id='${X.raceAddB}')||':'||(SELECT count(*) FROM public.application_records ar,
-      jsonb_array_elements(ar.product_data) e WHERE ar.source_id='${X.raceAddB}' AND ar.source_type='job' AND e->>'product_id'='${X.productY}');`);
-  caseResult('18k', 'upstream carry-tank addition races with the downstream close',
-    'the source-tank addition holds first; the close waits for the source tank lock, then refuses FIELD_JOB_CLOSE_MID_TANK_ADD; the job stays open and files nothing',
-    `held=${upRace.firstHeldLocks}; waited=${upRace.secondWaitedForLock}; notices=${upNotices}; final=${upFinal}`,
-    upRace.results.every((x) => x.code === 0) && upRace.firstHeldLocks && upRace.secondWaitedForLock
-      && !upNotices.some((x) => x.includes('deadlock')) && upNotices[0].startsWith('ok|')
-      && upNotices[1].includes('FIELD_JOB_CLOSE_MID_TANK_ADD') && upFinal === 'in_progress:0');
+  // Taha MED 2: an addition to a tank whose carry a later load already took is refused at entry; one forced in after
+  // the carry (guard bypassed) still blocks the downstream close (rolled back, so the job stays open for later cases).
+  const upAdd = rpc(USERS.admin, `public.add_to_field_load('${X.loadRaceAddA}'::uuid,'${revision(X.loadRaceAddA)}'::uuid,${q(JSON.stringify([c(X.productY, 1, 'gal', X.raceAddA)]))}::jsonb,'fw22-upstream-add')`);
+  const upForced = forcedAddThen(X.loadRaceAddA, `    v:=public._field_work_load_has_add('${X.loadRaceAddB}'::uuid)::text;`);
+  const upFinal = scalar(`SELECT (SELECT status FROM public.jobs WHERE id='${X.raceAddB}')||':'||(SELECT count(*) FROM public.field_load_revisions WHERE load_id='${X.loadRaceAddA}' AND kind='add');`);
+  caseResult('18k', 'Taha MED 2: no addition to a tank whose carry was taken; a forced one blocks the downstream close',
+    'add_to_field_load refuses FIELD_LOAD_ADD_AFTER_SPRAY and the source keeps no add row; a bypassed add after the carry makes the downstream load count as a mid-tank add',
+    `add=${upAdd.slice(0, 160)}; forced_has_add=${upForced}; final=${upFinal}`,
+    upAdd.includes('FIELD_LOAD_ADD_AFTER_SPRAY') && upForced === 'ok|true' && upFinal === 'in_progress:0');
 
   // Codex App P2 (after Sol r15): a pass save that marks the rig's latest tank 'carried' and the rig's next load confirm
   // serialize on the rig lock, so the confirm waits and then takes the carry instead of missing it.
@@ -1815,6 +1837,142 @@ async function prove() {
     'preview and legal record show EPA-X at close; changing the catalog to a valid new EPA number leaves the legal record EPA-X',
     `preview=${previewProduct}; legal=${legalProduct}; catalog_after=${catalogProduct}; after_edit=${legalAfterCatalogEdit}`,
     previewProduct === 'EPA-X' && legalProduct === 'EPA-X' && catalogProduct === '123456-78901' && legalAfterCatalogEdit === 'EPA-X');
+
+  await proveTahaMeds();
+}
+
+// Taha's #3027 review, MED 1 and MED 2, through the real save and close RPCs. Each job gets its own rig so the
+// shared fixture rig's load history cannot interfere.
+async function proveTahaMeds() {
+  const T = { drift: u('e01'), topup: u('e02'), driftRig: u('e03'), topupRig: u('e04'), driftField: u('e05'), topupField: u('e06'),
+    driftLoad: u('e07'), topupLoad: u('e08'), over: u('e09'), overRig: u('e0a'), overField: u('e0b'), overLoad: u('e0c') };
+  psql(`UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';
+    INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES
+      ('${T.driftRig}','[UNDO] Drift Rig','ground','active'),('${T.topupRig}','[UNDO] Topup Rig','ground','active'),
+      ('${T.overRig}','[UNDO] Over Rig','ground','active');
+    INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES
+      ('${T.driftField}','${X.customer}','[UNDO] Drift Field',25,true,'IA'),('${T.topupField}','${X.customer}','[UNDO] Topup Field',25,true,'IA'),
+      ('${T.overField}','${X.customer}','[UNDO] Over Field',25,true,'IA');
+    INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season) VALUES
+      ('${T.drift}','FW22-M1','${X.customer}',current_date,'scheduled','${USERS.applicator}','${T.driftRig}',20.5,15,'${USERS.admin}',2026),
+      ('${T.topup}','FW22-M2','${X.customer}',current_date,'scheduled','${USERS.applicator}','${T.topupRig}',20,15,'${USERS.admin}',2026),
+      ('${T.over}','FW22-M1X','${X.customer}',current_date,'scheduled','${USERS.applicator}','${T.overRig}',21.1,15,'${USERS.admin}',2026);
+    INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES
+      ('${T.drift}','${T.driftField}',20.5,0),('${T.topup}','${T.topupField}',20,0),('${T.over}','${T.overField}',21.1,0);`);
+  assert.equal(scalar(`SELECT count(*) FROM public.jobs WHERE stock_path='batch' AND id IN ('${T.drift}','${T.topup}','${T.over}');`), '3');
+  const confirm = (job, load, rig, key) => rpc(USERS.admin, `public.confirm_field_load('${load}'::uuid,'${rig}'::uuid,'[UNDO] Applicator',300,0,NULL,NULL,
+    ARRAY['${job}'::uuid],${q(JSON.stringify([c(X.productX, 2, 'gal', job)]))}::jsonb,${q(key)})`, { commit: true });
+  const pass = (job, rig, field, load, acres, key, sprayed = null) => {
+    const payload = { ...passPayload({ field, acres, segments: [saveSegment(load, acres, sprayed)] }), vehicle_id: rig, acres_left: 0 };
+    const gauge = { load_id: load, observed_revision_id: revision(load), leftover_gallons: 0, disposition: 'ran_dry' };
+    return rpc(FIELD_APP, savePass(job, payload, key, null, null, gauge), { commit: true });
+  };
+  const filedX = (job) => scalar(`SELECT round((e->>'rate_per_acre')::numeric,4)||'@'||round((e->>'quantity')::numeric,4)
+    FROM public.application_records ar, jsonb_array_elements(ar.product_data) e WHERE ar.source_id='${job}' AND ar.source_type='job' AND e->>'product_id'='${X.productX}';`);
+
+  // MED 1: 300 gal at 15 GPA ran dry at 20.5 acres (307.5 gal, 2.5% over) closes.
+  assert.ok(confirm(T.drift, T.driftLoad, T.driftRig, 'fw22-m1-load').startsWith('ok|'));
+  const driftPass = pass(T.drift, T.driftRig, T.driftField, T.driftLoad, 20.5, 'fw22-m1-pass');
+  const driftClose = rpc(USERS.admin, `public.close_field_job('${T.drift}'::uuid,'fw22-m1-close')`, { commit: true });
+  const driftFiled = filedX(T.drift);
+  // After close the tank is filed: the same 5% allowance holds; 10 gal of leftover on top (317.5 > 315) is refused.
+  const filedWithin = scalar(`SELECT public._field_work_filed_tank_overdrawn(ARRAY['${T.driftLoad}'::uuid])::text;`);
+  const filedOver = attempt(USERS.admin, `UPDATE public.field_loads SET leftover_gallons=10 WHERE id='${T.driftLoad}';
+    v:=public._field_work_filed_tank_overdrawn(ARRAY['${T.driftLoad}'::uuid])::text;`);
+  caseResult('M1', 'Taha MED 1: a 300 gal tank at 15 GPA that ran dry at 20.5 acres closes',
+    'pass saves; close completes; product X filed at the mixed rate 2 gal x 15 / 300 = 0.1000 gal/ac, 2.0500 gal; filed tank within 5% is not overdrawn, 317.5 gal is',
+    `pass=${driftPass.slice(0, 80)}; close=${driftClose.slice(0, 80)}; filed=${driftFiled}; filed_within=${filedWithin}; filed_over=${filedOver}`,
+    driftPass.startsWith('ok|') && driftClose.startsWith('ok|') && driftFiled === '0.1000@2.0500'
+      && filedWithin === 'false' && filedOver === 'ok|true');
+
+  // MED 1 boundary: 21 acres (315 gal, exactly 5%) still closes; 21.1 acres (316.5 gal) is refused as a likely typo.
+  assert.ok(confirm(T.over, T.overLoad, T.overRig, 'fw22-m1x-load').startsWith('ok|'));
+  const overPass = pass(T.over, T.overRig, T.overField, T.overLoad, 21.1, 'fw22-m1x-pass');
+  const overClose = rpc(USERS.admin, `public.close_field_job('${T.over}'::uuid,'fw22-m1x-close')`);
+  const edgeClose = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${T.over}',true);
+    UPDATE public.job_applied_record_segments s SET applied_acres=21 FROM public.job_applied_record_fields f
+     WHERE f.id=s.record_field_id AND s.load_id='${T.overLoad}';
+    v:=(public.close_field_job('${T.over}'::uuid,'fw22-m1x-edge'))->>'status';`);
+  // Astra challenge: the allowance is on gallons the tank used, not the whole tank. 285 gal left of 300 means 15 used;
+  // a pass claiming 2 acres (30 gal) is refused even though 285 + 30 = 315; 1 acre (15 gal) is fine (rolled back).
+  const usedBased = (acres) => attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${T.over}',true);
+    UPDATE public.job_applied_record_segments s SET applied_acres=${acres} FROM public.job_applied_record_fields f
+     WHERE f.id=s.record_field_id AND s.load_id='${T.overLoad}';
+    UPDATE public.field_loads SET leftover_gallons=285,leftover_disposition='carried' WHERE id='${T.overLoad}';
+    v:=public._field_work_load_overdrawn('${T.over}'::uuid)::text;`);
+  const used30 = usedBased(2);
+  const used15 = usedBased(1);
+  caseResult('M1b', 'Taha MED 1: the drift allowance is 5% of the gallons the tank used',
+    '21.1 acres (316.5 gal) refuses FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE; 21 acres (315 gal) completes; with 285 gal left, 30 gal sprayed is overdrawn and 15 gal is not',
+    `over=${overPass.slice(0, 40)}/${overClose.slice(0, 120)}; edge=${edgeClose}; left285_sprayed30=${used30}; left285_sprayed15=${used15}`,
+    overPass.startsWith('ok|') && overClose.includes('FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE') && edgeClose === 'ok|completed'
+      && used30 === 'ok|true' && used15 === 'ok|false');
+
+  // MED 2: a yard top-up before any spraying is one mix and closes; a pass citing the mix before the top-up is refused.
+  assert.ok(confirm(T.topup, T.topupLoad, T.topupRig, 'fw22-m2-load').startsWith('ok|'));
+  const preAdd = revision(T.topupLoad);
+  const topup = rpc(USERS.admin, `public.add_to_field_load('${T.topupLoad}'::uuid,'${preAdd}'::uuid,${q(JSON.stringify([c(X.productY, 0.2, 'gal', T.topup)]))}::jsonb,'fw22-m2-add')`, { commit: true });
+  const preAddPass = pass(T.topup, T.topupRig, T.topupField, T.topupLoad, 20, 'fw22-m2-pre-add', preAdd);
+  const topupPass = pass(T.topup, T.topupRig, T.topupField, T.topupLoad, 20, 'fw22-m2-pass');
+  const topupClose = rpc(USERS.admin, `public.close_field_job('${T.topup}'::uuid,'fw22-m2-close')`, { commit: true });
+  const filedAll = (job) => scalar(`SELECT string_agg(e->>'product_name'||'='||round((e->>'rate_per_acre')::numeric,4)||'@'||round((e->>'quantity')::numeric,4),','
+      ORDER BY ar.application_date,ar.record_number,e->>'product_name')
+    FROM public.application_records ar, jsonb_array_elements(ar.product_data) e WHERE ar.source_id='${job}' AND ar.source_type='job';`);
+  const topupFiled = filedAll(T.topup);
+  const topupStock = scalar(`SELECT string_agg(product_id::text||'='||quantity_available::text,',' ORDER BY product_id) FROM public.inventory
+    WHERE location='${MAIN}' AND product_id IN ('${X.productX}','${X.productY}');`);
+  caseResult('M2', 'Taha MED 2: a yard top-up before spraying closes; a pass citing the pre-top-up mix is refused',
+    'add saves; pre-add citation refuses FIELD_PASS_SPRAYED_BEFORE_ADD; pass on the topped-up mix saves; close files X 0.1000 gal/ac x 20 = 2.0000 and Y 0.0100 x 20 = 0.2000 (exactly what went in the tank)',
+    `add=${topup.slice(0, 40)}; pre_add=${preAddPass.slice(0, 120)}; pass=${topupPass.slice(0, 40)}; close=${topupClose.slice(0, 80)}; filed=${topupFiled}; stock_after=${topupStock}`,
+    topup.startsWith('ok|') && preAddPass.includes('FIELD_PASS_SPRAYED_BEFORE_ADD') && topupPass.startsWith('ok|')
+      && topupClose.startsWith('ok|') && topupFiled === '[UNDO] Work Product X=0.1000@2.0000,[UNDO] Work Product Y=0.0100@0.2000');
+
+  // MED 2 exit for a real mid-tank addition: the tank's leftover is carried into a new load holding only the added
+  // product (no fresh water); both loads' passes close, the carried product is filed once and the new product once.
+  const C = { job: u('e10'), rig: u('e11'), f1: u('e12'), f2: u('e13'), l1: u('e14'), l2: u('e15') };
+  psql(`INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${C.rig}','[UNDO] Carry Rig','ground','active');
+    INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES
+      ('${C.f1}','${X.customer}','[UNDO] Carry Field 1',10,true,'IA'),('${C.f2}','${X.customer}','[UNDO] Carry Field 2',10,true,'IA');
+    INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season) VALUES
+      ('${C.job}','FW22-M2B','${X.customer}',current_date,'scheduled','${USERS.applicator}','${C.rig}',20,15,'${USERS.admin}',2026);
+    INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${C.job}','${C.f1}',10,0),('${C.job}','${C.f2}',10,1);`);
+  assert.ok(confirm(C.job, C.l1, C.rig, 'fw22-m2b-load1').startsWith('ok|'));
+  const p1 = rpc(FIELD_APP, savePass(C.job, { ...passPayload({ field: C.f1, acres: 10, segments: [saveSegment(C.l1, 10)] }), vehicle_id: C.rig, acres_left: 0 },
+    'fw22-m2b-pass1', null, null, { load_id: C.l1, observed_revision_id: revision(C.l1), leftover_gallons: 150, disposition: 'carried' }), { commit: true });
+  const lateAdd = rpc(USERS.admin, `public.add_to_field_load('${C.l1}'::uuid,'${revision(C.l1)}'::uuid,${q(JSON.stringify([c(X.productY, 0.2, 'gal', C.job)]))}::jsonb,'fw22-m2b-late-add')`);
+  const l2 = rpc(USERS.admin, `public.confirm_field_load('${C.l2}'::uuid,'${C.rig}'::uuid,'[UNDO] Applicator',0,0,NULL,NULL,
+    ARRAY['${C.job}'::uuid],${q(JSON.stringify([c(X.productY, 0.2, 'gal', C.job)]))}::jsonb,'fw22-m2b-load2')`, { commit: true });
+  const carryState = scalar(`SELECT l2.carried_in_gallons::text||':'||(l1.carried_out_revision_id=l1.current_revision_id)::text
+    FROM public.field_loads l1, public.field_loads l2 WHERE l1.id='${C.l1}' AND l2.id='${C.l2}';`);
+  const p2 = pass(C.job, C.rig, C.f2, C.l2, 10, 'fw22-m2b-pass2');
+  const carryClose = rpc(USERS.admin, `public.close_field_job('${C.job}'::uuid,'fw22-m2b-close')`, { commit: true });
+  const carryFiled = filedAll(C.job);
+  caseResult('M2b', 'Taha MED 2: a mid-tank addition goes on a new load that takes the carry, and closes',
+    'add to the sprayed tank refuses FIELD_LOAD_ADD_AFTER_SPRAY; new load (0 fresh gal + Y 0.2) takes 150 carried gal and records the source revision; close files field 1 X 0.1@1.0, field 2 X 0.1@1.0 (carried) and Y 0.02@0.2',
+    `pass1=${p1.slice(0, 40)}; late_add=${lateAdd.slice(0, 120)}; load2=${l2.slice(0, 60)}; carry=${carryState}; pass2=${p2.slice(0, 60)}; close=${carryClose.slice(0, 120)}; filed=${carryFiled}`,
+    p1.startsWith('ok|') && lateAdd.includes('FIELD_LOAD_ADD_AFTER_SPRAY') && l2.startsWith('ok|') && carryState === '150:true'
+      && p2.startsWith('ok|') && carryClose.startsWith('ok|')
+      && carryFiled === '[UNDO] Work Product X=0.1000@1.0000,[UNDO] Work Product X=0.1000@1.0000,[UNDO] Work Product Y=0.0200@0.2000');
+
+  // Two sessions: a pass save holds its locks; an addition to the same tank waits for them, then is refused.
+  const R = { job: u('e20'), rig: u('e21'), field: u('e22'), load: u('e23') };
+  psql(`INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${R.rig}','[UNDO] Race Add Rig','ground','active');
+    INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES ('${R.field}','${X.customer}','[UNDO] Race Add Field',10,true,'IA');
+    INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season) VALUES
+      ('${R.job}','FW22-M2R','${X.customer}',current_date,'scheduled','${USERS.applicator}','${R.rig}',10,15,'${USERS.admin}',2026);
+    INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${R.job}','${R.field}',10,0);`);
+  assert.ok(confirm(R.job, R.load, R.rig, 'fw22-m2r-load').startsWith('ok|'));
+  const raceRev = revision(R.load);
+  const raceSave = `SELECT ${savePass(R.job, { ...passPayload({ field: R.field, acres: 5, segments: [saveSegment(R.load, 5)] }), vehicle_id: R.rig }, 'fw22-m2r-save')} INTO r;`;
+  const raceAdd = `SELECT public.add_to_field_load('${R.load}'::uuid,'${raceRev}'::uuid,${q(JSON.stringify([c(X.productY, 0.2, 'gal', R.job)]))}::jsonb,'fw22-m2r-add') INTO r;`;
+  const addRace = await raceInOrder(raceSave, raceAdd, 'm2-save-add');
+  const addRaceNotices = raceNotices(addRace.results);
+  const addRaceFinal = scalar(`SELECT count(*) FILTER (WHERE kind='add')::text FROM public.field_load_revisions WHERE load_id='${R.load}';`);
+  caseResult('M2r', 'Taha MED 2: an addition racing a pass save on the same tank',
+    'the save holds first; the addition waits for its lock, then refuses FIELD_LOAD_ADD_AFTER_SPRAY; no add revision is stored',
+    `held=${addRace.firstHeldLocks}; waited=${addRace.secondWaitedForLock}; notices=${addRaceNotices}; adds=${addRaceFinal}`,
+    addRace.results.every((x) => x.code === 0) && addRace.firstHeldLocks && addRace.secondWaitedForLock
+      && addRaceNotices[0].startsWith('ok|') && addRaceNotices[1].includes('FIELD_LOAD_ADD_AFTER_SPRAY') && addRaceFinal === '0');
 }
 
 try {

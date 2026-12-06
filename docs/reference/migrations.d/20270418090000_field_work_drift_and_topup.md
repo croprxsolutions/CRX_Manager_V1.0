@@ -1,0 +1,11 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270418090000_field_work_drift_and_topup.sql` follows the 2.2 work-entries migration 20270417105000 (PR #3027) and fixes Taha's MED 1 and MED 2 from his 2026-12-05 review. Contract: `docs/plans/field-application/2026-12-05-field-2.2-taha-meds-CONTRACT.md`.
+
+- `_field_work_load_overdrawn` and `_field_work_filed_tank_overdrawn`: refuse when sprayed gallons exceed (tank gallons − leftover) × 1.05, when the leftover exceeds the tank, or when a pass has no rate. The filed dose is unchanged (mixed amount × pass GPA ÷ tank gallons per acre), so a tank that ran long files up to 5% more product than it held; re-saving the pass with its actual `carrier_rate_gpa` makes it exact.
+- New column `field_loads.carried_out_revision_id`, stamped by trigger `field_load_stamp_carried_out_revision` when `carried_in_taken_by_load_id` is first set: the source mix a carry took.
+- `_field_work_load_has_add`: an addition blocks close only if an active pass on the load (or a tank up its carry chain) cites an older revision, or the tank's carry was taken at an older revision (any addition when no revision was recorded). A yard top-up never blocks.
+- New trigger `field_load_refuse_add_after_spray` (BEFORE INSERT on `field_load_revisions`, kind `add`): `FIELD_LOAD_ADD_AFTER_SPRAY` once `work_ever_linked_at` or `carried_in_taken_by_load_id` is set, or a linked job has an active positive-acre pass with no segment.
+- New trigger `field_work_refuse_pre_add_segment` (BEFORE INSERT or UPDATE of `load_id`, `sprayed_revision_id` on `job_applied_record_segments`): `FIELD_PASS_SPRAYED_BEFORE_ADD` when the cited revision of that load is older than an addition on it.
+
+All three trigger functions are `SECURITY DEFINER` with `search_path = public, pg_temp` and revoked from API roles. No grant, RLS or RPC signature changes. Rollback: the 2.2 rollback (`scripts/smoke/field-work-entries-reverse.sql`) still applies; to undo only this file, drop the three triggers and their functions, re-create the three replaced functions from 20270417105000, and drop the column.
+
+Proof: `scripts/smoke/prove-field-work-entries-real-schema.mjs` applies it after 2.2; cases M1, M1b, M2, M2a, M2b, M2r, 18k.

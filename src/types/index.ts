@@ -4406,6 +4406,8 @@ export interface FieldLoad {
   carried_in_from_load_id: string | null;
   carried_in_gallons: number;
   carried_in_taken_by_load_id: string | null;
+  /** Revision current when a later load took this load's carry; NULL on carries taken before 20270418090000. */
+  carried_out_revision_id?: string | null;
   leftover_gallons: number | null;
   leftover_disposition: FieldLoadLeftoverDisposition | null;
   /** Revision used for the most recent leftover entry; blocks fresh same-revision writes. */

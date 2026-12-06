@@ -828,10 +828,12 @@ describe('Email Confirmation and the server receipt queue', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/could not check whether a new receipt was queued/)));
   });
 
-  it('hides Email Confirmation from office staff, whose send the server always refuses (#2927)', async () => {
-    setRole('office');
+  // Office sees the desk view (with Receipt PDF); a driver sees the phone view, which never had the button.
+  it.each([['office', /Receipt PDF/], ['driver', /DEL-1/]] as const)(
+    'hides Email Confirmation from %s, whose send the server always refuses (#2927)', async (role, pageReady) => {
+    setRole(role);
     await renderPage();
-    expect(await screen.findByRole('button', { name: /Receipt PDF/ })).toBeInTheDocument();
+    expect((await screen.findAllByText(pageReady, undefined, { timeout: 3000 })).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: /Email Confirmation/ })).not.toBeInTheDocument();
     expect(closeCalls()).toEqual([]);
     expect(mockSendEmail).not.toHaveBeenCalled();

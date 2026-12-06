@@ -1,5 +1,5 @@
-## 2026-12-06 - Delivery Detail hides Email Confirmation from office staff (#2927)
+## 2026-12-06 - Delivery Detail shows Email Confirmation only to admin and sales rep (#2927)
 
-- `src/pages/DeliveryDetail.tsx`: office users no longer see Email Confirmation on a completed delivery. Its first step (`close_delivery_receipt`) allows only admin and sales rep, so for office it always failed with a permission error and sent nothing. Screen-only change; the database, permissions and who can send are unchanged. Admin and sales rep still see and use it; office still sees Receipt PDF.
-- Proof: new test in `src/pages/DeliveryDetail.completion.test.tsx` renders a completed delivery as office; it fails without the change (button shown) and passes with it. All 84 Delivery Detail tests, eslint and tsc pass.
-- Not verified: a browser walkthrough as an office user. Drivers also pass the screen check and would hit the same refusal; not changed here.
+- `src/pages/DeliveryDetail.tsx`: Email Confirmation on a completed delivery now shows only for admin and sales rep, the two roles its first step (`close_delivery_receipt`) allows. Office users no longer see a button that always failed for them with a permission error. Drivers already got the phone view with no such button; the check now also keeps them out of the desk view's button (Mason, 2026-12-06: hide for drivers too). Applicators stay hidden as before. Screen-only change; the database, permissions and who can send are unchanged. Office still sees Receipt PDF.
+- Proof: new tests in `src/pages/DeliveryDetail.completion.test.tsx` render a completed delivery as office and as driver. On current staging code the office test fails (button shown) and the driver test passes (phone view, no button); with the change both pass. All Delivery Detail tests, eslint and tsc pass.
+- Not verified: a browser walkthrough as office or driver.

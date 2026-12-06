@@ -2311,8 +2311,10 @@ export default function DeliveryDetail() {
             >
               Receipt PDF
             </Button>
-            {/* Office can't send it: its first step (close_delivery_receipt) allows only admin and sales rep (#2927). */}
-            {delivery.status === 'completed' && customer?.email && role && role !== 'applicator' && role !== 'office' && (
+            {/* Only admin and sales rep can send it: its first step (close_delivery_receipt) refuses every other role,
+                so office and applicators never see a button that always fails for them (#2927). Drivers get the
+                phone view above, which has no Email Confirmation; this check keeps them out of it here too. */}
+            {delivery.status === 'completed' && customer?.email && isAdminOrRep && (
               <Button
                 variant="secondary"
                 size="sm"

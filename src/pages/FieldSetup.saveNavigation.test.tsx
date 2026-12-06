@@ -434,6 +434,22 @@ describe('FieldSetup — saving an existing field', () => {
     expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ state: 'IL', notes: 'New note', changed_columns: ['state', 'notes'] });
   });
 
+  it('does not send irrigation as changed when it was checked then unchecked on a field with no stored value (#3095)', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'fields' ? { ...original, irrigation: null } : null));
+    const router = createMemoryRouter([{ path: '/fields/:id', element: <FieldSetup /> }], { initialEntries: ['/fields/field-1'] });
+    render(<RouterProvider router={router} />);
+    const irrigated = await screen.findByRole('checkbox', { name: 'Irrigated field' });
+    fireEvent.click(irrigated);
+    fireEvent.click(irrigated);
+    expect(irrigated).not.toBeChecked();
+    fireEvent.change(screen.getByPlaceholderText('General notes about this field...'), { target: { value: 'New note' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Field updated'));
+    // Irrigation used to be listed too, so this save would turn off irrigation another user had just turned on.
+    expect(saveFieldCalls()[0][1].p_field_payload).toMatchObject({ notes: 'New note', changed_columns: ['notes'] });
+  });
+
   it('keeps the saved form open and warns when the detail refresh fails', async () => {
     const readError = { message: 'Read failed' };
     let saved = false;

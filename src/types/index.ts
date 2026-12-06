@@ -4777,7 +4777,7 @@ export interface JobAppliedRecord {
   start_at?: string | null;
   end_at?: string | null;
   spray_date?: string | null;
-  entry_source?: 'phone' | 'office';
+  entry_source?: 'phone' | 'office' | null;
   entry_version?: number;
   review_decision?: 'removed' | 'kept' | null;
   review_by?: string | null;

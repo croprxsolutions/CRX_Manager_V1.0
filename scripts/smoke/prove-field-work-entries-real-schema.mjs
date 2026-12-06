@@ -905,7 +905,7 @@ async function prove() {
   assert.equal(extraPayerRecord, `ok|${X.otherCustomer}`, `extra_payer_record=${extraPayerRecord.slice(0, 300)}`);
   // Sol r16 HIGH 2: a late paper copy of a kept pass stays flagged, shows a close blocker, and blocks close (rolled back).
   const lateDuplicate = `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
-    UPDATE public.job_applied_records SET review_decision='kept',review_by='${USERS.admin}',review_at=now(),review_reason='phone pass' WHERE id='${cleanPass.result.record_id}';
+    UPDATE public.job_applied_records SET review_decision='kept',review_by='${USERS.admin}',review_at=now()-interval '1 hour',review_reason='phone pass' WHERE id='${cleanPass.result.record_id}';
     ${asUser(`SELECT ${savePass(X.clean, passPayload({ field: X.fieldClean, acres: 0.1, segments: [saveSegment(X.loadClean, 0.1)] }), 'fw22-sol16-late-dup')} INTO r;`)}`;
   const lateDupFlag = attempt(USERS.admin, `${lateDuplicate} ${asUser(`SELECT public.get_field_job_work('${X.clean}'::uuid) INTO r2;`)}
     v:=(SELECT p->>'duplicate' FROM jsonb_array_elements(r2->'passes') p WHERE p->>'record_id'=r->>'record_id')||'|'||
@@ -1096,6 +1096,93 @@ async function prove() {
     `other_field=${crewOtherField.slice(0, 160)}; own_field=${crewOwnField.slice(0, 160)}; finished=${crewFinished.slice(0, 160)}; done_partial=${crewDonePartial.slice(0, 160)}; done_all=${crewDoneAll.slice(0, 160)}; late_dup_flag=${lateDupFlag}; late_dup_close=${lateDupClose.slice(0, 120)}`,
     crewOtherField.includes('FIELD_WORK_FIELD_SCOPE') && crewOwnField === 'ok|saved' && crewFinished.includes('FIELD_WORK_SCOPE_EXPIRED')
       && crewDonePartial.includes('FIELD_WORK_DONE_SCOPE') && crewDoneAll === 'ok|done');
+  // Astra r3 fixes (all rolled back). #6: the office can name the applicator who really sprayed, even if since deactivated.
+  const inactiveApplicator = attempt(USERS.admin, `UPDATE public.profiles SET is_active=false WHERE id='${X.applicator2}';
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 0, applicator: X.applicator2 }), 'fw22-astra3-inactive-app')} INTO r;`)} v:='saved';`);
+  // #8: re-saving a kept pass whose rate was missing stores the job rate and clears the kept review.
+  const rateRepairReview = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    UPDATE public.job_applied_records SET carrier_rate_gpa=NULL,review_decision='kept',review_by='${USERS.admin}',review_at=now(),review_reason='astra3' WHERE id='${correctionRec}';
+    UPDATE public.jobs SET carrier_rate_gpa=5 WHERE id='${X.correction}';
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 2, segments: [saveSegment(X.loadCorrection, 2, correctionSprayed)] }),
+      'fw22-astra3-rate-review', correctionRec, `(SELECT entry_version FROM public.job_applied_records WHERE id='${correctionRec}')`)} INTO r;`)}
+    v:=(SELECT carrier_rate_gpa::text||':'||COALESCE(review_decision,'cleared') FROM public.job_applied_records WHERE id='${correctionRec}');`);
+  // #9: a zero amount in a correction freezes no price; a positive amount does.
+  const zeroPrice = (amount) => attempt(USERS.admin, `DELETE FROM public.field_job_price_snapshots WHERE job_id='${X.correction}' AND product_id='${X.productY}';
+    PERFORM public.correct_field_load('${X.loadCorrection}'::uuid,'${revision(X.loadCorrection)}'::uuid,'astra3 zero',
+      ${q(JSON.stringify([c(X.productX, 3, 'gal', X.correction), c(X.productY, amount, 'gal', X.correction)]))}::jsonb,'fw22-astra3-zero-${amount}');
+    v:=(SELECT count(*) FROM public.field_job_price_snapshots WHERE job_id='${X.correction}' AND product_id='${X.productY}')::text;`);
+  const zeroPriceSnap = zeroPrice(0);
+  const zeroPriceControl = zeroPrice(1);
+  // #7: with two planned fields (10 + 15) and all 10 on the first closed, the mixer still shows the 15 the second needs.
+  const mixerFieldWise = attempt(USERS.admin, `UPDATE public.jobs SET total_acres=NULL WHERE id='${X.correction}';
+    INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${X.correction}','${X.fieldExtraIneligible}',15,9);
+    INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by) VALUES ('${X.correction}','${X.fieldCorrection}',10,'astra3 all closed','${USERS.admin}');
+    ${asUser(`SELECT (SELECT acres_left FROM public.get_mixable_jobs() WHERE job_id='${X.correction}')::text INTO v;`)}`);
+  // #12/#13: a field that left the plan keeps its reported acres closable, and a retried closure returns its receipt
+  // after the field's only pass was removed.
+  const leftPlanClosure = attempt(USERS.admin, `INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${X.correction}','${X.fieldExtraIneligible}',15,9);
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldExtraIneligible, acres: 0, left: 5 }), 'fw22-astra3-left-plan')} INTO r2;`)}
+    DELETE FROM public.job_fields WHERE job_id='${X.correction}' AND field_id='${X.fieldExtraIneligible}'; SET CONSTRAINTS ALL IMMEDIATE;
+    ${asUser(`SELECT public.close_field_remaining_acres('${X.correction}'::uuid,'${X.fieldExtraIneligible}'::uuid,5,'astra3 left plan','fw22-astra3-closure') INTO r;`)}
+    PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    UPDATE public.job_applied_records SET review_decision='removed',review_by='${USERS.admin}',review_at=now(),review_reason='astra3' WHERE id=(r2->>'record_id')::uuid;
+    ${asUser(`SELECT public.close_field_remaining_acres('${X.correction}'::uuid,'${X.fieldExtraIneligible}'::uuid,5,'astra3 left plan','fw22-astra3-closure') INTO r3;`)}
+    v:=((r->>'closure_id')=(r3->>'closure_id'))::text;`);
+  // #15: a same-day pair the office already reviewed (kept after both existed) is not flagged and does not block close;
+  // the same pair kept before the second pass arrived is.
+  const reviewedPair = (reviewAt) => attempt(USERS.admin, `${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 0.1, segments: [saveSegment(X.loadCorrection, 0.1)] }), 'fw22-astra3-pair')} INTO r;`)}
+    PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    UPDATE public.job_applied_records SET review_decision='kept',review_by='${USERS.admin}',review_at=${reviewAt},review_reason='astra3 pair' WHERE id='${correctionRec}';
+    ${asUser(`SELECT public.get_field_job_work('${X.correction}'::uuid) INTO r2;`)}
+    v:=(SELECT p->>'duplicate' FROM jsonb_array_elements(r2->'passes') p WHERE p->>'record_id'=r->>'record_id')||'|'||
+      (r2->'close_blockers' ? 'A pass may duplicate another on the same field and date: keep or remove it first.')::text;`);
+  const pairReviewed = reviewedPair('now()');
+  const pairLate = reviewedPair("now()-interval '1 hour'");
+  // #16: a legacy (non-batch) job's field row must still name its field.
+  const legacyNullField = attempt(USERS.admin, `UPDATE public.jobs SET stock_path='at_completion' WHERE id='${X.correction}';
+    UPDATE public.job_applied_record_fields SET field_id=NULL,extra_field_note='astra3' WHERE application_record_id='${correctionRec}'; v:='nulled';`);
+  // #3: a planned field's job-specific share makes its customer a job payer for extra-field eligibility.
+  const jobShareEligible = attempt(USERS.admin, `v:=public._field_work_extra_eligible('${X.correction}'::uuid,'${X.fieldExtraIneligible}'::uuid,'2026-11-20'::date)::text;
+    INSERT INTO public.job_field_shares(job_id,field_id,customer_id,split_pct,is_primary) VALUES ('${X.correction}','${X.fieldCorrection}','${X.otherCustomer}',100,true);
+    v:=v||'|'||public._field_work_extra_eligible('${X.correction}'::uuid,'${X.fieldExtraIneligible}'::uuid,'2026-11-20'::date)::text;`);
+  // #5: once the only pass that sprayed the downstream tank of closed job Clean is removed, correcting its source is allowed.
+  const carryUnsprayedCorrection = attempt(USERS.admin, `${carryFromCorrection}
+    PERFORM set_config('crx.field_work_entry','${X.clean}',true);
+    UPDATE public.job_applied_records SET review_decision='removed',review_by='${USERS.admin}',review_at=now(),review_reason='astra3' WHERE job_id='${X.clean}';
+    v:=(public.correct_field_load('${X.loadCorrection}'::uuid,'${revision(X.loadCorrection)}'::uuid,'no filed dose',${q(JSON.stringify([c(X.productX, 3, 'gal', X.correction)]))}::jsonb,'fw22-astra3-carry-unsprayed'))->>'success';`);
+  caseResult('9f', 'Astra r3 fixes: inactive applicator on office entry, rate repair clears review, zero input freezes no price, field-wise mixer acres, closure on a field off the plan and its retry, reviewed pair, legacy field row, job shares as payers, unfiled carry',
+    'office names a deactivated applicator; a kept pass with no rate re-saved stores 5 and clears the review; a zero input makes no price snapshot and 1 does; mixer shows 15 left; a field off the plan closes and its retry returns the same closure; a reviewed pair is not flagged while a late one is; a legacy field row cannot drop its field; a job share makes the other farm a payer; a source with no filed downstream dose corrects',
+    `inactive_app=${inactiveApplicator.slice(0, 160)}; rate_review=${rateRepairReview.slice(0, 160)}; zero_price=${zeroPriceSnap.slice(0, 160)}; zero_control=${zeroPriceControl.slice(0, 160)}; mixer=${mixerFieldWise.slice(0, 160)}; left_plan=${leftPlanClosure.slice(0, 200)}; pair_reviewed=${pairReviewed.slice(0, 160)}; pair_late=${pairLate.slice(0, 160)}; legacy_null=${legacyNullField.slice(0, 160)}; job_share=${jobShareEligible.slice(0, 160)}; carry_unfiled=${carryUnsprayedCorrection.slice(0, 200)}`,
+    inactiveApplicator === 'ok|saved' && /^ok\|5(\.0+)?:cleared$/.test(rateRepairReview) && zeroPriceSnap === 'ok|0' && zeroPriceControl === 'ok|1'
+      && /^ok\|15(\.0+)?$/.test(mixerFieldWise) && leftPlanClosure === 'ok|true' && pairReviewed === 'ok|false|false' && pairLate === 'ok|true|true'
+      && legacyNullField.includes('FIELD_WORK_FIELD_REQUIRED') && jobShareEligible === 'ok|false|true' && carryUnsprayedCorrection === 'ok|true');
+  // Taha review fixes (all rolled back). MED 1 (Mason "Up to 5%"): sprayed plus leftover at 104% of the tank closes; 106% does not.
+  const tolerance = (pct) => attempt(USERS.admin, `UPDATE public.field_loads l SET leftover_gallons=(l.finished_gallons+l.carried_in_gallons)*${pct}
+      -COALESCE((SELECT sum(s.applied_acres*r.carrier_rate_gpa) FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
+        JOIN public.job_applied_records r ON r.id=f.application_record_id WHERE s.load_id=l.id AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0),0)
+     WHERE l.id='${X.loadCorrection}';
+    v:=public._field_work_load_overdrawn('${X.correction}'::uuid)::text;`);
+  const tolerance104 = tolerance('1.04');
+  const tolerance106 = tolerance('1.06');
+  // MED 2: a top-up before any pass sprayed the tank does not block close; one after a pass sprayed it does.
+  const topUp = (removeFirst) => attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    ${removeFirst ? `UPDATE public.job_applied_records SET review_decision='removed',review_by='${USERS.admin}',review_at=now(),review_reason='taha med2' WHERE job_id='${X.correction}';` : ''}
+    ${asUser(`SELECT public.add_to_field_load('${X.loadCorrection}'::uuid,'${revision(X.loadCorrection)}'::uuid,${q(JSON.stringify([c(X.productY, 1, 'gal', X.correction)]))}::jsonb,'fw22-taha-topup-${removeFirst}') INTO r;`)}
+    v:=public._field_work_load_has_add('${X.loadCorrection}'::uuid)::text;`);
+  const topUpBeforeSpray = topUp(true);
+  const topUpAfterSpray = topUp(false);
+  // LOW 3: a customer-supplied input with no stock-unit conversion does not block close; a stocked one does.
+  const customerUnit = (supplied) => attempt(USERS.admin, `UPDATE public.field_load_inputs i SET stock_amount=NULL,source_customer_supplied=${supplied}
+     FROM public.field_loads l WHERE l.id='${X.loadCorrection}' AND i.revision_id=l.current_revision_id;
+    ${asUser(`SELECT public.get_field_job_work('${X.correction}'::uuid) INTO r;`)}
+    v:=(r->'close_blockers' ? 'A load holds a product with no stock-unit conversion, so no stock was taken: correct that load first.')::text;`);
+  const customerUnitSupplied = customerUnit(true);
+  const customerUnitStocked = customerUnit(false);
+  caseResult('9g', 'Taha review fixes: 5% overdraw tolerance, a pre-spray top-up does not block close, a customer-supplied input needs no stock unit',
+    'a tank at 104% is not overdrawn and at 106% is; a top-up after the only pass was removed is not a mid-tank add, one after an active pass sprayed is; a customer-supplied unconverted input shows no stock-unit blocker and a stocked one does',
+    `tol104=${tolerance104.slice(0, 160)}; tol106=${tolerance106.slice(0, 160)}; topup_before=${topUpBeforeSpray.slice(0, 200)}; topup_after=${topUpAfterSpray.slice(0, 200)}; customer=${customerUnitSupplied.slice(0, 160)}; stocked=${customerUnitStocked.slice(0, 160)}`,
+    tolerance104 === 'ok|false' && tolerance106 === 'ok|true' && topUpBeforeSpray === 'ok|false' && topUpAfterSpray === 'ok|true'
+      && customerUnitSupplied === 'ok|false' && customerUnitStocked === 'ok|true');
   const cleanRecordData = scalar(`SELECT count(*)||':'||max((product_data->0->>'epa_registration'))||':'||max(job_applied_record_id::text) FROM public.application_records WHERE source_id='${X.clean}' AND source_type='job';`);
   const legalRup = scalar(`SELECT rup_values::text FROM public.application_records WHERE job_applied_record_id='${cleanPass.result.record_id}';`);
   const closedSprayReader = ok(rpc(USERS.admin,

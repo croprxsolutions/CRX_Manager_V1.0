@@ -65,7 +65,8 @@ ALTER TABLE public.job_applied_records
   ADD COLUMN start_at timestamptz,
   ADD COLUMN end_at timestamptz,
   ADD COLUMN spray_date date,
-  ADD COLUMN entry_source text NOT NULL DEFAULT 'office',
+  -- Astra r3 #17: NULL = entered before 2.2 or by the legacy path (unknown); the batch writer always sets it.
+  ADD COLUMN entry_source text,
   ADD COLUMN entry_version integer NOT NULL DEFAULT 1,
   ADD COLUMN review_decision text,
   ADD COLUMN review_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
@@ -73,7 +74,7 @@ ALTER TABLE public.job_applied_records
   ADD COLUMN review_reason text,
   -- Sol r7: the job's carrier rate when the pass was first saved; a later job edit does not change a filed dose.
   ADD COLUMN carrier_rate_gpa numeric,
-  ADD CONSTRAINT job_applied_records_entry_source_check CHECK (entry_source IN ('phone','office')),
+  ADD CONSTRAINT job_applied_records_entry_source_check CHECK (entry_source IS NULL OR entry_source IN ('phone','office')),
   ADD CONSTRAINT job_applied_records_entry_version_check CHECK (entry_version > 0),
   ADD CONSTRAINT job_applied_records_review_decision_check CHECK (review_decision IS NULL OR review_decision IN ('removed','kept')),
   ADD CONSTRAINT job_applied_records_review_actor_check CHECK (
@@ -358,8 +359,12 @@ BEGIN
   IF p_kind = 'add' AND EXISTS(WITH RECURSIVE down AS (
         SELECT l.id FROM public.field_loads l WHERE l.carried_in_from_load_id=p_load_id AND l.carried_in_gallons>0
         UNION SELECT l.id FROM public.field_loads l JOIN down d ON l.carried_in_from_load_id=d.id AND l.carried_in_gallons>0)
-      SELECT 1 FROM down JOIN public.field_load_jobs lj ON lj.load_id=down.id JOIN public.jobs j ON j.id=lj.job_id
-       WHERE j.status IN ('completed','invoiced')) THEN
+      -- Astra r3 #5: only a closed job that filed a dose from a tank in the chain (an active positive-acre pass sprayed it,
+      -- not ended unsprayed) blocks; a mere link or an unsprayed end does not.
+      SELECT 1 FROM down JOIN public.job_applied_record_segments s ON s.load_id=down.id AND s.applied_acres>0
+        JOIN public.job_applied_record_fields f ON f.id=s.record_field_id JOIN public.job_applied_records r ON r.id=f.application_record_id
+        JOIN public.jobs j ON j.id=r.job_id
+       WHERE j.status IN ('completed','invoiced') AND j.field_ended_unsprayed_at IS NULL AND r.review_decision IS DISTINCT FROM 'removed') THEN
     RAISE EXCEPTION 'FIELD_LOAD_CARRY_FILED: A job that took carryover from this load is already closed. Adding to this load is not supported yet.';
   END IF;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
@@ -434,6 +439,12 @@ AS $function$
       CROSS JOIN LATERAL (SELECT public._field_split_in_force_20270303(jf.field_id, p_on_date) AS version_id) v
       JOIN public.field_billing_split_payers p ON p.version_id = v.version_id
      WHERE jf.job_id = p_job_id AND (p.product_share_micro_pct > 0 OR p.application_share_micro_pct > 0)
+       AND NOT EXISTS (SELECT 1 FROM public.job_field_shares jfs WHERE jfs.job_id = jf.job_id AND jfs.field_id = jf.field_id)
+    -- Astra r3 #3: a planned field's job-specific shares (job_field_shares), when it has any, say who pays on it for this
+    -- job, as the customer proof reads them; otherwise its normal split does.
+    UNION
+    SELECT jfs.customer_id FROM public.job_field_shares jfs JOIN public.job_fields jf ON jf.job_id=jfs.job_id AND jf.field_id=jfs.field_id
+     WHERE jfs.job_id=p_job_id
   ), target AS (
     SELECT f.id, f.customer_id AS owner_id,
            public._field_split_in_force_20270303(f.id, p_on_date) AS version_id
@@ -468,6 +479,12 @@ AS $function$
     UNION SELECT DISTINCT p.customer_id FROM public.job_fields jf
       JOIN public.field_billing_split_payers p ON p.version_id=public._field_split_in_force_20270303(jf.field_id,p_on_date)
      WHERE jf.job_id=p_job_id AND (p.product_share_micro_pct>0 OR p.application_share_micro_pct>0)
+       AND NOT EXISTS (SELECT 1 FROM public.job_field_shares jfs WHERE jfs.job_id=jf.job_id AND jfs.field_id=jf.field_id)
+    -- Astra r3 #3: a planned field's job-specific shares (job_field_shares), when it has any, say who pays on it for this
+    -- job, as the customer proof reads them; otherwise its normal split does.
+    UNION
+    SELECT jfs.customer_id FROM public.job_field_shares jfs JOIN public.job_fields jf ON jf.job_id=jfs.job_id AND jf.field_id=jfs.field_id
+     WHERE jfs.job_id=p_job_id
   ), target AS (
     SELECT f.id,f.customer_id AS owner_id,public._field_split_in_force_20270303(f.id,p_on_date) AS version_id
       FROM public.fields f WHERE f.id=p_field_id
@@ -549,6 +566,8 @@ DECLARE v_job record; v_customer_tier integer; v_capture_date date;
 BEGIN
   -- Every linked job whose own recipe lacks this product gets a load-add snapshot, even when another job originated it.
   -- Once a job's first-spray capture ran, a recipe product still missing a snapshot (added to the recipe later) gets one too (Codex App P2).
+  -- Astra r3 #9: a zero amount was never put in the tank, so it must not freeze a price before the product is used.
+  IF COALESCE(NEW.input_amount,0) <= 0 THEN RETURN NEW; END IF;
   SELECT (l.confirmed_at AT TIME ZONE 'America/Chicago')::date INTO v_capture_date
     FROM public.field_loads l WHERE l.id = NEW.load_id;
   FOR v_job IN SELECT j.id, j.customer_id, j.field_price_captured_on FROM public.field_load_jobs lj JOIN public.jobs j ON j.id = lj.job_id
@@ -645,6 +664,13 @@ BEGIN
   IF v_job_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = v_job_id AND j.stock_path = 'batch')
      AND current_setting('crx.field_work_entry', true) IS DISTINCT FROM v_job_id::text THEN
     RAISE EXCEPTION 'FIELD_WORK_RPC_REQUIRED: Batch work entries must be changed through the field work RPCs.';
+  END IF;
+  -- Astra r3 #16: field_id lost NOT NULL for batch note-only passes; a legacy (non-batch) field row still needs its field.
+  IF TG_TABLE_NAME = 'job_applied_record_fields' AND TG_OP <> 'DELETE' THEN -- nested: NEW.field_id exists only on this table
+    IF NEW.field_id IS NULL AND NOT EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.jobs j ON j.id=r.job_id
+        WHERE r.id=NEW.application_record_id AND j.stock_path='batch') THEN
+      RAISE EXCEPTION 'FIELD_WORK_FIELD_REQUIRED: A field row on this job must name its field.';
+    END IF;
   END IF;
   -- Check the second parent too when a row is moved. A deleted parent on cascade has no batch parent to protect.
   IF TG_OP = 'UPDATE' AND TG_TABLE_NAME IN ('job_applied_records','job_applied_record_fields','job_applied_record_crew','job_applied_record_segments') THEN
@@ -807,6 +833,11 @@ BEGIN
     ORDER BY j.id FOR NO KEY UPDATE;
   PERFORM 1 FROM public.field_loads l WHERE l.id=p_load_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_LOAD_NOT_FOUND'; END IF;
+  -- Astra r3 #11: re-check the caller after the lock wait, so an account deactivated meanwhile cannot change stock.
+  IF NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active
+      AND (p.role='admin' OR (p.role='sales_rep' AND NOT coalesce('jobs'=ANY(p.denied_pages),false)) OR p.role='applicator')) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE';
+  END IF;
   SELECT l.work_ever_linked_at IS NOT NULL INTO v_linked FROM public.field_loads l WHERE l.id=p_load_id;
   IF v_linked AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.role='admin' AND p.is_active) THEN
     RAISE EXCEPTION 'FIELD_LOAD_LINKED_CORRECTION_ADMIN: Once a load has work linked, only an admin can correct it.';
@@ -822,8 +853,12 @@ BEGIN
   IF EXISTS(WITH RECURSIVE down AS (
         SELECT l.id FROM public.field_loads l WHERE l.carried_in_from_load_id=p_load_id AND l.carried_in_gallons>0
         UNION SELECT l.id FROM public.field_loads l JOIN down d ON l.carried_in_from_load_id=d.id AND l.carried_in_gallons>0)
-      SELECT 1 FROM down JOIN public.field_load_jobs lj ON lj.load_id=down.id JOIN public.jobs j ON j.id=lj.job_id
-       WHERE j.status IN ('completed','invoiced')) THEN
+      -- Astra r3 #5: only a closed job that filed a dose from a tank in the chain (an active positive-acre pass sprayed it,
+      -- not ended unsprayed) blocks; a mere link or an unsprayed end does not.
+      SELECT 1 FROM down JOIN public.job_applied_record_segments s ON s.load_id=down.id AND s.applied_acres>0
+        JOIN public.job_applied_record_fields f ON f.id=s.record_field_id JOIN public.job_applied_records r ON r.id=f.application_record_id
+        JOIN public.jobs j ON j.id=r.job_id
+       WHERE j.status IN ('completed','invoiced') AND j.field_ended_unsprayed_at IS NULL AND r.review_decision IS DISTINCT FROM 'removed') THEN
     RAISE EXCEPTION 'FIELD_LOAD_CARRY_FILED: A job that took carryover from this load is already closed. Correcting this load is not supported yet.';
   END IF;
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'correct_field_load',v_actor,v_fp);
@@ -1026,15 +1061,17 @@ BEGIN
     v_end := (p_pass->>'end_at')::timestamptz;
   END IF;
   IF v_end IS NOT NULL AND v_end < v_start THEN RAISE EXCEPTION 'FIELD_PASS_TIME_INVALID: End time cannot be before start time.'; END IF;
+  -- Astra r3 #6: a late office paper entry names who really sprayed, with what rig and crew, even if since deactivated
+  -- or retired; crew saving their own work must be active.
   IF NULLIF(p_pass->>'applicator_id','') IS NULL OR NOT EXISTS(SELECT 1 FROM public.profiles p
-      WHERE p.id=(p_pass->>'applicator_id')::uuid AND p.role='applicator' AND p.is_active) THEN
+      WHERE p.id=(p_pass->>'applicator_id')::uuid AND p.role='applicator' AND (p.is_active OR public._field_work_is_office(v_actor))) THEN
     RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_INVALID: Choose an active applicator for the pass.';
   END IF;
   IF NOT public._field_work_is_office(v_actor) AND (p_pass->>'applicator_id')::uuid IS DISTINCT FROM v_actor THEN
     RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_SCOPE: You can only save work under your own applicator name.';
   END IF;
   IF NULLIF(p_pass->>'vehicle_id','') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.vehicles v
-      WHERE v.id=(p_pass->>'vehicle_id')::uuid AND v.status='active') THEN
+      WHERE v.id=(p_pass->>'vehicle_id')::uuid AND (v.status='active' OR public._field_work_is_office(v_actor))) THEN
     RAISE EXCEPTION 'FIELD_PASS_RIG_INVALID: Choose an active rig for the pass.';
   END IF;
   v_spray_date := (v_start AT TIME ZONE 'America/Chicago')::date;
@@ -1088,6 +1125,11 @@ BEGIN
   v_replay := public.check_idempotency_intent(p_idempotency_key,'save_field_work_pass',v_actor,v_fingerprint);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job := public._field_work_assert_access(p_job_id,v_actor,true);
+  -- Astra r3 #11: a crew's rig is re-checked after the lock wait (the caller is, in the access check above).
+  IF NOT public._field_work_is_office(v_actor) AND NULLIF(p_pass->>'vehicle_id','') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.vehicles v
+      WHERE v.id=(p_pass->>'vehicle_id')::uuid AND v.status='active') THEN
+    RAISE EXCEPTION 'FIELD_PASS_RIG_INVALID: Choose an active rig for the pass.';
+  END IF;
   -- Astra r2 #8: the tanks upstream in their carry chains too (as close locks them), since this save stamps them.
   PERFORM l.id FROM public.field_loads l WHERE l.id IN (
     WITH RECURSIVE chain AS (
@@ -1195,12 +1237,14 @@ BEGIN
     RETURNING id INTO v_record_id;
   ELSE
     v_record_id := p_record_id; -- v_current_* and v_added_under were read under the row lock above; never re-read here.
+    -- Astra r3 #8: the rate this edit stores, computed once, so a repaired missing or zero rate also clears a kept review.
+    v_rate := COALESCE(v_rate,NULLIF(v_existing.carrier_rate_gpa,0),v_job.carrier_rate_gpa);
     -- Astra r2: an office review covers what it saw; a new field, date, acres, applicator, rig or load split clears it.
     v_review_reset := v_current_field IS DISTINCT FROM v_field_id OR v_current_date IS DISTINCT FROM v_spray_date
       OR v_current_acres IS DISTINCT FROM v_acres
       OR v_existing.applicator_id IS DISTINCT FROM NULLIF(p_pass->>'applicator_id','')::uuid
       OR v_existing.vehicle_id IS DISTINCT FROM NULLIF(p_pass->>'vehicle_id','')::uuid
-      OR (v_rate IS NOT NULL AND v_existing.carrier_rate_gpa IS DISTINCT FROM v_rate)
+      OR v_existing.carrier_rate_gpa IS DISTINCT FROM v_rate
       OR COALESCE((SELECT jsonb_agg(jsonb_build_array(s.load_id,s.sprayed_revision_id,s.applied_acres) ORDER BY s.load_id,s.sprayed_revision_id,s.applied_acres)
            FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
           WHERE f.application_record_id=p_record_id),'[]'::jsonb)
@@ -1221,7 +1265,7 @@ BEGIN
       beginning_tach=public._field_work_parse_finite_numeric(NULLIF(p_pass->>'beginning_tach','')),end_tach=public._field_work_parse_finite_numeric(NULLIF(p_pass->>'end_tach','')),
       entry_version=entry_version+1,
       -- A re-save fills a missing or zero snapshot (Codex App P2, Sol r15 MED); a sent rate replaces it.
-      carrier_rate_gpa=COALESCE(v_rate,NULLIF(carrier_rate_gpa,0),v_job.carrier_rate_gpa),
+      carrier_rate_gpa=v_rate,
       review_decision=CASE WHEN v_review_reset THEN NULL ELSE review_decision END,
       review_by=CASE WHEN v_review_reset THEN NULL ELSE review_by END,
       review_at=CASE WHEN v_review_reset THEN NULL ELSE review_at END,
@@ -1255,7 +1299,7 @@ BEGIN
   LOOP
     SELECT gm.id,gm.name AS member_name,gc.id AS crew_id,gc.name AS crew_name INTO v_member
       FROM public.ground_crew_members gm LEFT JOIN public.ground_crews gc ON gc.id=gm.crew_id
-     WHERE gm.id=v_member_id AND gm.is_active;
+     WHERE gm.id=v_member_id AND (gm.is_active OR public._field_work_is_office(v_actor));
     IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_CREW_INVALID: A selected crew member is unavailable.'; END IF;
     INSERT INTO public.job_applied_record_crew(application_record_id,member_id,member_name_snapshot,crew_id_snapshot,crew_name_snapshot)
     VALUES(v_record_id,v_member.id,v_member.member_name,v_member.crew_id,v_member.crew_name);
@@ -1479,6 +1523,9 @@ BEGIN
     RAISE EXCEPTION 'FIELD_PASS_ALREADY_LINKED: This pass already names a field.';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.fields WHERE id=p_field_id) THEN RAISE EXCEPTION 'FIELD_NOT_FOUND: The selected field is unavailable.'; END IF;
+  -- Astra r3 #4: share-lock the target and planned field rows (id order) before reading the split, as the pass save does.
+  PERFORM 1 FROM public.fields fl WHERE fl.id=p_field_id OR fl.id IN (SELECT jf.field_id FROM public.job_fields jf WHERE jf.job_id=v_job_id)
+    ORDER BY fl.id FOR SHARE;
   v_extra:=NOT EXISTS(SELECT 1 FROM public.job_fields WHERE job_id=v_job_id AND field_id=p_field_id);
   IF v_extra THEN
     -- Office linking is deliberate and may choose any field; eligibility applies only to crew attachment.
@@ -1512,11 +1559,8 @@ BEGIN
     RAISE EXCEPTION 'FIELD_WORK_CLOSURE_INVALID: Enter finite non-negative acres and a reason.';
   END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
-  IF NOT EXISTS(SELECT 1 FROM public.job_fields WHERE job_id=p_job_id AND field_id=p_field_id)
-    AND NOT EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-      WHERE r.job_id=p_job_id AND f.field_id=p_field_id AND f.extra_field AND r.review_decision IS DISTINCT FROM 'removed') THEN
-    RAISE EXCEPTION 'FIELD_WORK_CLOSURE_FIELD: This field is not in the job close scope.';
-  END IF;
+  -- Astra r3 #13: field scope is checked only under the job lock below, after the receipt, so a retry of a committed
+  -- closure returns its receipt even if the field left the scope meanwhile.
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'field_id',p_field_id,'acres',p_acres,'reason',p_reason));
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_remaining_acres',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
@@ -1525,10 +1569,11 @@ BEGIN
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_remaining_acres',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
-  -- Re-check scope under the job lock: a plan edit may have removed the field while we waited.
+  -- Check scope under the job lock: a plan edit may have removed the field while we waited. Astra r3 #12: any field
+  -- with an active pass is in scope, as close checks its reported acres even after it left the plan.
   IF NOT EXISTS(SELECT 1 FROM public.job_fields WHERE job_id=p_job_id AND field_id=p_field_id)
     AND NOT EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-      WHERE r.job_id=p_job_id AND f.field_id=p_field_id AND f.extra_field AND r.review_decision IS DISTINCT FROM 'removed') THEN
+      WHERE r.job_id=p_job_id AND f.field_id=p_field_id AND r.review_decision IS DISTINCT FROM 'removed') THEN
     RAISE EXCEPTION 'FIELD_WORK_CLOSURE_FIELD: This field is not in the job close scope.';
   END IF;
   -- A closure settles unsprayed planned acres or the latest reported acres left; it may not exceed both (Astra r2:
@@ -1669,13 +1714,21 @@ REVOKE ALL ON FUNCTION public._field_work_carried_unconverted(uuid) FROM PUBLIC,
 CREATE FUNCTION public._field_work_load_has_add(p_load_id uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
-  WITH RECURSIVE chain(load_id, depth) AS (
-    SELECT p_load_id, 0
+  -- Taha review MED 2: an addition is a problem only when part of the tank was already sprayed (an active pass sprayed an
+  -- earlier revision) or already carried on (a downstream tank was confirmed before it). A top-up before any of that is
+  -- the whole tank's mix, which the add revision holds in full.
+  WITH RECURSIVE chain(load_id, child_confirmed_at, depth) AS (
+    SELECT p_load_id, NULL::timestamptz, 0
     UNION ALL
-    SELECT l.carried_in_from_load_id, chain.depth+1 FROM chain JOIN public.field_loads l ON l.id=chain.load_id
+    SELECT l.carried_in_from_load_id, l.confirmed_at, chain.depth+1 FROM chain JOIN public.field_loads l ON l.id=chain.load_id
      WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0 AND chain.depth<100
   )
-  SELECT EXISTS(SELECT 1 FROM chain JOIN public.field_load_revisions r ON r.load_id=chain.load_id WHERE r.kind='add')
+  SELECT EXISTS(SELECT 1 FROM chain JOIN public.field_load_revisions a ON a.load_id=chain.load_id AND a.kind='add'
+    WHERE (chain.child_confirmed_at IS NOT NULL AND a.created_at>=chain.child_confirmed_at)
+       OR EXISTS(SELECT 1 FROM public.job_applied_record_segments s JOIN public.field_load_revisions sr ON sr.id=s.sprayed_revision_id
+           JOIN public.job_applied_record_fields f ON f.id=s.record_field_id JOIN public.job_applied_records r ON r.id=f.application_record_id
+          WHERE s.load_id=chain.load_id AND s.applied_acres>0 AND r.review_decision IS DISTINCT FROM 'removed'
+            AND sr.revision_number<a.revision_number))
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_load_has_add(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -1690,6 +1743,30 @@ AS $function$
       AND (COALESCE(r.carrier_rate_gpa,0)<=0 OR l.finished_gallons+l.carried_in_gallons<=0))
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_dose_unmeasured(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Astra r3 #1/#2: the carry and correction walks stop at 100 links. A sprayed tank whose carry chain or correction history
+-- runs past that would file an incomplete dose, so close refuses instead.
+CREATE FUNCTION public._field_work_history_too_long(p_job_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  WITH RECURSIVE seg AS (
+    SELECT s.load_id,s.sprayed_revision_id FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+     WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0
+  ), carry(load_id,depth) AS (
+    SELECT load_id,0 FROM seg
+    UNION ALL
+    SELECT l.carried_in_from_load_id,c.depth+1 FROM carry c JOIN public.field_loads l ON l.id=c.load_id
+     WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0 AND c.depth<=100
+  ), revs(id,depth) AS (
+    SELECT sprayed_revision_id,0 FROM seg
+    UNION ALL
+    SELECT child.id,d.depth+1 FROM revs d JOIN public.field_load_revisions child ON child.corrects_revision_id=d.id AND child.kind='correct'
+     WHERE d.depth<=100
+  )
+  SELECT EXISTS(SELECT 1 FROM carry WHERE depth>100) OR EXISTS(SELECT 1 FROM revs WHERE depth>100)
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_history_too_long(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Sol r12 HIGH 4 and r13 (Mason "Block all 4 now", "Require a real dose"): a tank this job sprayed, or any tank upstream
 -- of one in its carry chain, whose gallons sprayed by every active pass (acres x carrier rate) plus its recorded leftover
@@ -1714,7 +1791,8 @@ AS $function$
   )
   SELECT EXISTS(SELECT 1 FROM public.field_loads l LEFT JOIN used u ON u.load_id=l.id
     WHERE l.id IN (SELECT id FROM tanks)
-      AND (COALESCE(u.unrated,false) OR COALESCE(l.leftover_gallons,0)+COALESCE(u.sprayed,0) > l.finished_gallons+l.carried_in_gallons))
+      -- Taha review MED 1 (Mason "Up to 5%"): calibration drift up to 5% over what the tank held is accepted.
+      AND (COALESCE(u.unrated,false) OR COALESCE(l.leftover_gallons,0)+COALESCE(u.sprayed,0) > (l.finished_gallons+l.carried_in_gallons)*1.05))
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_load_overdrawn(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -1740,7 +1818,7 @@ AS $function$
      GROUP BY s.load_id
   )
   SELECT EXISTS(SELECT 1 FROM public.field_loads l JOIN filed fi ON fi.id=l.id LEFT JOIN used u ON u.load_id=l.id
-    WHERE COALESCE(u.unrated,false) OR COALESCE(l.leftover_gallons,0)+COALESCE(u.sprayed,0) > l.finished_gallons+l.carried_in_gallons)
+    WHERE COALESCE(u.unrated,false) OR COALESCE(l.leftover_gallons,0)+COALESCE(u.sprayed,0) > (l.finished_gallons+l.carried_in_gallons)*1.05)
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_filed_tank_overdrawn(uuid[]) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -1786,16 +1864,11 @@ AS $function$
      WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0 AND c.amount>0
        AND pa.carrier_rate_gpa>0 AND l.finished_gallons+l.carried_in_gallons>0
   ), shared AS (
-    -- Taha review HIGH 1 and the pre-approval review: 2.1 keeps one input line per originating job, warehouse and source.
-    -- Measured lines are real shares and add up. The recipe-rate fallback is the product's whole rate per acre, so each
-    -- fallback line gets only its share of it (by stock amount, or equal shares when a line has no stock amount), whatever
-    -- vendor or customer-supplied group it lands in. Any unknown dose stays NULL.
+    -- Taha review HIGH 1: 2.1 keeps one input line per originating job, warehouse and source; measured lines are real
+    -- shares and add up. Taha review LOW 5: with no recipe-rate fallback (Sol r13) an unmeasured dose is simply NULL.
     SELECT segment_id,product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,source_customer_supplied,
-           is_rup,epa_registration,product_form,applied_acres,
-           CASE WHEN measured THEN input_rate
-                WHEN count(stock_amount) OVER w = count(*) OVER w THEN input_rate*stock_amount/NULLIF(sum(stock_amount) OVER w,0)
-                ELSE input_rate/count(*) OVER w END AS input_rate
-      FROM per_input WINDOW w AS (PARTITION BY segment_id,product_id,measured)
+           is_rup,epa_registration,product_form,applied_acres,input_rate
+      FROM per_input
   ), per_segment AS (
     SELECT product_id,product_name,input_unit,rate_unit,source_vendor_id,source_vendor_name,source_customer_supplied,
            is_rup,epa_registration,product_form,applied_acres,
@@ -1918,9 +1991,13 @@ BEGIN
         AND (f.field_id IS NULL OR NOT EXISTS(SELECT 1 FROM public.job_applied_record_segments s WHERE s.record_field_id=f.id))) THEN
     RAISE EXCEPTION 'FIELD_JOB_CLOSE_SEGMENTS_REQUIRED: Every positive-acre pass needs a field and at least one load segment.';
   END IF;
+  IF public._field_work_history_too_long(p_job_id) THEN
+    RAISE EXCEPTION 'FIELD_JOB_CLOSE_HISTORY_TOO_LONG: A sprayed tank has more than 100 carried-in tanks or corrections behind it, so its dose cannot be filed yet.';
+  END IF;
   -- Sol r16 HIGH 2: an unreviewed possible duplicate (same field and date, both with acres) would file its acres twice.
   IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
           JOIN public.job_applied_records o ON o.job_id=r.job_id AND o.id<>r.id AND o.review_decision IS DISTINCT FROM 'removed'
+            AND (o.review_decision IS NULL OR o.review_at<r.created_at)
           JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=o.id AND ofl.field_id=f.field_id
         WHERE r.job_id=p_job_id AND r.review_decision IS NULL AND f.applied_acres>0 AND ofl.applied_acres>0
           AND COALESCE(o.spray_date,o.application_date)=COALESCE(r.spray_date,r.application_date)) THEN
@@ -1945,7 +2022,9 @@ BEGIN
   IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
         WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
-          AND public._field_work_carried_unconverted(s.load_id)) THEN
+          -- Taha review LOW 3: a customer-supplied input draws no stock; upstream chains are checked above.
+          AND EXISTS(SELECT 1 FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
+            WHERE l.id=s.load_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false))) THEN
     RAISE EXCEPTION 'FIELD_JOB_CLOSE_STOCK_UNIT: A load this job sprayed holds a product with no stock-unit conversion, so no stock was taken. Correct that load first.';
   END IF;
   IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
@@ -2075,13 +2154,15 @@ BEGIN
     COALESCE(j.total_acres,(SELECT sum(public._field_work_planned_acres(jf.job_id,jf.field_id)) FROM public.job_fields jf WHERE jf.job_id=j.id),0),
     COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
        WHERE r.job_id=j.id AND r.review_decision IS DISTINCT FROM 'removed'),0),
+    -- Astra r3 #7: field by field, each planned field's sprayed plus closed acres count up to its planned acres only, so a
+    -- late pass on a closed field or spraying on an unplanned extra never reduces what the other planned fields still need.
     GREATEST(0,COALESCE(j.total_acres,(SELECT sum(public._field_work_planned_acres(jf.job_id,jf.field_id)) FROM public.job_fields jf WHERE jf.job_id=j.id),0)
-       -COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-          WHERE r.job_id=j.id AND r.review_decision IS DISTINCT FROM 'removed'),0)
-       -COALESCE((SELECT sum(latest.acres_closed) FROM (SELECT DISTINCT ON(c.field_id) c.field_id,c.acres_closed
-          FROM public.field_job_acre_closures c WHERE c.job_id=j.id
-            AND c.field_id IN (SELECT jf.field_id FROM public.job_fields jf WHERE jf.job_id=j.id) -- Astra r2: planned fields only
-          ORDER BY c.field_id,c.closed_at DESC,c.id DESC) latest),0)),
+       -COALESCE((SELECT sum(LEAST(public._field_work_planned_acres(jf.job_id,jf.field_id),
+            COALESCE((SELECT sum(f.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+              WHERE r.job_id=j.id AND f.field_id=jf.field_id AND r.review_decision IS DISTINCT FROM 'removed'),0)
+           +COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=j.id AND c.field_id=jf.field_id
+              ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)))
+          FROM public.job_fields jf WHERE jf.job_id=j.id),0)),
     COALESCE((SELECT jsonb_agg(jsonb_build_object('product_id',i.product_id,'product_name',i.product_name,'rate_per_acre',i.rate_per_acre,
       'rate_unit',i.rate_unit,'amount',i.input_amount,'unit',i.input_unit,'source_vendor_id',i.source_vendor_id,
       'source_vendor_name',i.source_vendor_name,'source_label',CASE WHEN i.source_customer_supplied THEN '(customer)' ELSE i.source_vendor_name END,
@@ -2202,7 +2283,8 @@ BEGIN
           ORDER BY r.start_at DESC NULLS LAST,r.id DESC LIMIT 1),0) AS reported_left
        FROM (SELECT jf.field_id FROM public.job_fields jf WHERE jf.job_id=v_job.id UNION
              SELECT DISTINCT f.field_id FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-              WHERE r.job_id=v_job.id AND f.field_id IS NOT NULL AND f.extra_field AND r.review_decision IS DISTINCT FROM 'removed') scope
+              -- Astra r3 #12: any field with an active pass, so a field that left the plan still shows its reported acres.
+              WHERE r.job_id=v_job.id AND f.field_id IS NOT NULL AND r.review_decision IS DISTINCT FROM 'removed') scope
        JOIN public.fields f ON f.id=scope.field_id LEFT JOIN public.job_fields jf ON jf.job_id=v_job.id AND jf.field_id=scope.field_id
     ) x),'[]'::jsonb),
     'passes',COALESCE((SELECT jsonb_agg(jsonb_build_object('record_id',r.id,'applicator_id',r.applicator_id,'vehicle_id',r.vehicle_id,
@@ -2221,9 +2303,11 @@ BEGIN
       r.review_decision IS NULL AND
       EXISTS(SELECT 1 FROM public.job_applied_records other JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=other.id
         JOIN public.job_applied_record_fields thisf ON thisf.application_record_id=r.id
-        -- Sol r16 HIGH 2: a late copy of an already-kept pass stays flagged until the office keeps or removes it.
+        -- Sol r16 HIGH 2 / Astra r3 #15: a late copy of an already-kept pass (entered after that review) stays flagged until
+        -- the office keeps or removes it; a pair the office already reviewed is not. Same rule close applies.
         WHERE other.job_id=v_job.id AND other.id<>r.id AND other.review_decision IS DISTINCT FROM 'removed'
-          AND ofl.field_id=thisf.field_id
+          AND (other.review_decision IS NULL OR other.review_at<r.created_at)
+          AND thisf.applied_acres>0 AND ofl.applied_acres>0 AND ofl.field_id=thisf.field_id
           AND COALESCE(other.spray_date,other.application_date)=COALESCE(r.spray_date,r.application_date)),
       'field',jsonb_build_object('field_id',f.field_id,'extra_field',f.extra_field,'extra_field_note',f.extra_field_note,
         'extra_added_under_customer_id',f.extra_added_under_customer_id,'acres_left',f.acres_left,'resume_note',f.resume_note,
@@ -2268,7 +2352,8 @@ BEGIN
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
-          AND public._field_work_carried_unconverted(s.load_id))
+          AND EXISTS(SELECT 1 FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
+            WHERE l.id=s.load_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false)))
         THEN 'A load holds a product with no stock-unit conversion, so no stock was taken: correct that load first.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
         JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
@@ -2277,10 +2362,13 @@ BEGIN
         THEN 'A pass sprayed a load that had product added mid-tank: closing such a job is not supported yet.' END),
       (CASE WHEN EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
           JOIN public.job_applied_records o ON o.job_id=r.job_id AND o.id<>r.id AND o.review_decision IS DISTINCT FROM 'removed'
+            AND (o.review_decision IS NULL OR o.review_at<r.created_at)
           JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=o.id AND ofl.field_id=f.field_id
         WHERE r.job_id=v_job.id AND r.review_decision IS NULL AND f.applied_acres>0 AND ofl.applied_acres>0
           AND COALESCE(o.spray_date,o.application_date)=COALESCE(r.spray_date,r.application_date))
         THEN 'A pass may duplicate another on the same field and date: keep or remove it first.' END),
+      (CASE WHEN public._field_work_history_too_long(v_job.id)
+        THEN 'A sprayed tank has more than 100 carried-in tanks or corrections behind it, so its dose cannot be filed yet.' END),
       (CASE WHEN public._field_work_dose_unmeasured(v_job.id)
         THEN 'Every pass needs a carrier rate and every load it sprayed needs its tank gallons: set the job carrier rate and re-save the pass, or correct the load.' END),
       (CASE WHEN public._field_work_load_overdrawn(v_job.id)

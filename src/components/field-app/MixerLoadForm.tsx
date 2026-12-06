@@ -112,7 +112,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
       <MixerInputRows rows={rows} onChange={setRows} products={props.products} warehouses={props.warehouses} jobLabel={jobLabel} disabled={saving} />
 
       <div className="grid gap-4 md:grid-cols-2">
-        <MixerField label="Finished gallons (whole tank)" numeric value={finished} onChange={setFinished} disabled={saving} />
+        <MixerField label="Gallons mixed now (not counting carry-in)" numeric value={finished} onChange={setFinished} disabled={saving} />
         <MixerField label="Water gallons" numeric value={water} onChange={setWater} disabled={saving} />
       </div>
 

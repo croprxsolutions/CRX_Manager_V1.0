@@ -36,7 +36,7 @@ export default function MixerInputRows({ rows, onChange, products, warehouses, j
                 </span>
                 {flagged && (
                   <span className="text-amber-800">
-                    {row.substitute_for ? 'Substitute: the office prices it' : 'Added product: the office reviews it'}
+                    {row.substitute_for ? 'Substitute: the office prices it' : 'Added product: not on the plan'}
                   </span>
                 )}
               </div>

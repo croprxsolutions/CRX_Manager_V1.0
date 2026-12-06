@@ -112,7 +112,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await expect(amounts.nth(1)).toHaveValue('4');
   await expect(page.getByText('Source: (customer)')).toBeVisible();
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
-  await page.getByLabel('Finished gallons (whole tank)').fill('300');
+  await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('300');
   await page.getByLabel('Water gallons').fill('286');
   await shot(page, info, '02-confirm-form');
   await page.getByRole('button', { name: 'Confirm load' }).click();
@@ -147,7 +147,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.goto('/mixer');
   await expect(page.getByText(`${job1} · Invented Mixer Farm ${tag}`)).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText(`${job2} · Invented Mixer Farm ${tag}`)).toBeVisible();
-  await page.getByRole('button', { name: 'Latest load' }).first().click();
+  await page.getByRole('listitem').filter({ hasText: `${job1} · ` }).getByRole('button', { name: 'Latest load' }).click();
   await page.getByRole('button', { name: 'Correct load' }).click();
   await page.getByLabel('Reason for the correction').fill('Trying someone else\'s load');
   await page.getByRole('button', { name: 'Save correction' }).click();
@@ -162,7 +162,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
     .toEqual(['10', '4']);
   await expect(page.getByText(/20 gal carried in from its last load/)).toBeVisible();
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
-  await page.getByLabel('Finished gallons (whole tank)').fill('300');
+  await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('300');
   await page.getByLabel('Water gallons').fill('266');
   await page.getByRole('button', { name: 'Confirm load' }).click();
   await expect(page.getByText('20 gal carried in')).toBeVisible({ timeout: 20_000 });
@@ -185,7 +185,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   const fillDryLoad = async () => {
     await pick(page, 'Rig', rig);
     await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
-    await page.getByLabel('Finished gallons (whole tank)').fill('0');
+    await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('0');
     await page.getByLabel('Water gallons').fill('0');
     await page.getByRole('button', { name: 'None (dry load)' }).click();
   };
@@ -199,8 +199,9 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   }, { times: 1 });
   await page.getByRole('button', { name: 'Confirm load' }).click();
   await expect(page.getByText(/The load may not have been confirmed/)).toBeVisible({ timeout: 20_000 });
-  await page.getByRole('button', { name: 'Back to jobs' }).click();
-  await page.getByLabel(`Mix for ${job2}`).check();
+  // Sol r1 HIGH 3: the tablet is reloaded before trying again; the pending load id must survive that.
+  await page.reload();
+  await page.getByLabel(`Mix for ${job2}`).check({ timeout: 20_000 });
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
   await expect(page.getByLabel('Tank amount').nth(0)).toHaveValue('500');
   expect(lateSave).not.toBeNull();

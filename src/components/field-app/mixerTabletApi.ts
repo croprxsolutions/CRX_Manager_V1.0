@@ -247,6 +247,7 @@ const REFUSALS: Record<string, string> = {
   RAN_DRY_REQUIRES_ZERO_GALLONS: 'Ran dry means 0 gallons left.',
   LEFTOVER_GALLONS_REQUIRED: 'Enter how many gallons were left.',
   FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE: 'You can only change a load you confirmed or one on your own job. Ask the office.',
+  IDEMPOTENCY_INTENT_MISMATCH: 'Your earlier Confirm load may still be saving. Go back to the job list and open the latest load for the job.',
   IDEMPOTENCY_ARGUMENT_MISMATCH: 'Your earlier Confirm load may still be saving. Go back to the job list and open the latest load for the job.',
   FIELD_LOAD_NOT_FOUND: 'That load was not found. Refresh the job list.',
   FIELD_LOAD_WAREHOUSE_INVALID: 'Pick an active warehouse for every product.',
@@ -268,7 +269,7 @@ export function mixerErrorMessage(error: unknown, fallback: string): string {
   if (!match) return raw.trim();
   const [, code, detail] = match;
   // These two mean an earlier save may exist, so never add "Nothing was saved" to them (Luna r3 MED).
-  if (REFUSALS[code]) return code === 'IDEMPOTENCY_ARGUMENT_MISMATCH' || code === 'FIELD_LOAD_ID_REQUEST_MISMATCH'
+  if (REFUSALS[code]) return ['IDEMPOTENCY_INTENT_MISMATCH', 'IDEMPOTENCY_ARGUMENT_MISMATCH', 'FIELD_LOAD_ID_REQUEST_MISMATCH'].includes(code)
     ? REFUSALS[code] : `${REFUSALS[code]} Nothing was saved.`;
   if (detail && /\s/.test(detail)) return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
   return `${fallback} (${code})`;

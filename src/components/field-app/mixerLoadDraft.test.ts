@@ -29,6 +29,12 @@ describe('draftFromRecipe', () => {
     expect(row.source_label).toBe('(customer)');
     expect(row.warehouse_id).toBe('w-main');
   });
+
+  it('leaves a planned warehouse that is no longer active blank for the mixer to pick', () => {
+    const [row] = draftFromRecipe([line({ warehouse: 'Closed Barn' })], 10, warehouses);
+    expect(row.warehouse_id).toBe('');
+    expect(draftProblems([row], false)).toEqual(['Herbicide: pick the warehouse it came from.']);
+  });
 });
 
 describe('changeProduct', () => {

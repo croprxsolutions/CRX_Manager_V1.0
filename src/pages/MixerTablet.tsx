@@ -11,6 +11,7 @@ import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
 import { proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
+import { useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
 import {
   confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadMixableJobs, loadMixerNames, loadProducts, loadRecipe,
   loadRigs, loadWarehouses, mixerErrorMessage, recordLeftover,
@@ -44,9 +45,8 @@ export default function MixerTablet() {
   const [view, setView] = useState<View>({ kind: 'list' });
   const [saving, setSaving] = useState(false);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
-  // A confirm whose reply never came may still have saved. Until a lookup settles it, no new load starts, so going
-  // back and mixing again can never take the same tank's stock twice under a second load id.
-  const [unsettledLoadId, setUnsettledLoadId] = useState<string | null>(null);
+  const [unsettledLoadId, setUnsettledLoadId] = useUnsettledLoadId(profile?.id);
+
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -169,6 +169,8 @@ export default function MixerTablet() {
     void refresh();
   }
 
+  // Who may correct is the database's rule from the approved contract (CONTRACT-batch-stock.md, Who may act): admin,
+  // sales reps with Jobs and applicators while no work entry links the load, then admin only. The screen adds no rule.
   async function correct(load: FieldLoad, reason: string, inputs: LoadInputRequest[]) {
     const scope = `${load.load_id}:${load.current_revision_id}`;
     setSaving(true);

@@ -35,10 +35,9 @@ export function tankUnit(rateUnit: string | null): string {
 const proposed = (value: number) => String(Number(value.toPrecision(4)));
 
 function warehouseIdFor(name: string | null, warehouses: Choice[]): string {
+  // A planned warehouse that is no longer active is left blank for the mixer to pick, never swapped for Main (Sol r1 MED).
   const wanted = (name ?? '').trim().toLowerCase() || 'main warehouse';
-  return warehouses.find((w) => w.name.trim().toLowerCase() === wanted)?.id
-    ?? warehouses.find((w) => w.name.trim().toLowerCase() === 'main warehouse')?.id
-    ?? '';
+  return warehouses.find((w) => w.name.trim().toLowerCase() === wanted)?.id ?? '';
 }
 
 /** The proposal from each job's planned lines, sized to the acres this tank covers. */

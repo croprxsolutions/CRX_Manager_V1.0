@@ -492,6 +492,16 @@ export function pushContextIsAmbiguous(cmd) {
     /(?:\$env:|\benv\s+|\bset\s+|^|[;&|\r\n][^\S\r\n]*)(?:GIT_DIR|GIT_WORK_TREE)\s*=/i.test(text);
 }
 
+// The ready-to-paste form for the one shape agents keep sending (2026-12-06 usage
+// review: ~150 refusals in two weeks, many retried unchanged): `cd <dir> && git push …`
+// and nothing else. `;` is left out on purpose: after a failed `cd` the shell runs the
+// push in the original folder, so the two are not the same command (Sol, 2026-12-06).
+// Anything with quotes inside, variables, or more commands gets no hint.
+export function pushRewriteHint(cmd) {
+  const m = String(cmd || "").match(/^\s*cd\s+("[^"$`\\]*"|'[^']*'|[^\s;&|$`"'\\()<>]+)\s*&&\s*git\s+push((?:\s+[^\s;&|$`"'\\()<>]+)*)\s*$/);
+  return m ? ` Ready to use: git -C ${m[1]} push${m[2]}` : "";
+}
+
 export function reviewProofPathMentioned(value) {
   const text = String(value || "").replace(/\\/g, "/");
   // Match both full paths and bare basenames. The latter matters when a shell

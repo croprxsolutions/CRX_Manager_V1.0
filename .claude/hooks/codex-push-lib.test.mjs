@@ -2733,4 +2733,18 @@ assert.equal(pushDestinationToken("git push"), null);
   assert.match(why([at(head, { verdict: "blockers", timestamp: old }), at(head)]), /^NOT ACCEPTED/, "a newer clean review outranks an older failed one");
 }
 
+// The ready-to-paste hint: only the plain `cd <dir> && git push …` shape (2026-12-06).
+{
+  const { pushRewriteHint } = await import("./codex-push-lib.mjs");
+  assert.equal(pushRewriteHint("cd C:/CRX_wt/x && git push -u origin feat/y"), " Ready to use: git -C C:/CRX_wt/x push -u origin feat/y");
+  assert.equal(pushRewriteHint('cd "C:/My Repo" && git push'), ' Ready to use: git -C "C:/My Repo" push');
+  for (const cmd of [
+    "cd C:/CRX_wt/x; git push",               // `;` runs the push even when cd fails
+    "cd $W && git push",                      // unreadable folder
+    "cd C:/a && git push && echo done",       // more than one command
+    "cd C:/a && git push origin $(git branch --show-current)",
+    "git -C C:/a push",
+  ]) assert.equal(pushRewriteHint(cmd), "", cmd);
+}
+
 console.log("OK - codex push shared library checks passed.");

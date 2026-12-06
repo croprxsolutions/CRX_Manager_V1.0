@@ -1,0 +1,114 @@
+import { describe, expect, it } from 'vitest';
+import { changeProduct, draftFromInputs, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, resizeRows, tankUnit, toRequest } from './mixerLoadDraft';
+import { mixerErrorMessage, type MixInput, type MixableJob, type RecipeLine } from './mixerTabletApi';
+
+const warehouses = [{ id: 'w-main', name: 'Main Warehouse' }, { id: 'w-east', name: 'East Shed' }];
+const line = (patch: Partial<RecipeLine> = {}): RecipeLine => ({
+  id: 'line-1', job_id: 'job-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac',
+  warehouse: 'East Shed', source_label: null, customer_supplied: false, ...patch,
+});
+
+describe('tankUnit', () => {
+  it('turns a per-acre rate unit into the tank total unit', () => {
+    expect(tankUnit('fl oz/ac')).toBe('fl oz');
+    expect(tankUnit('gal per acre')).toBe('gal');
+    expect(tankUnit('GPA')).toBe('gal');
+    expect(tankUnit('lb / A')).toBe('lb');
+    expect(tankUnit('oz')).toBe('oz');
+  });
+});
+
+describe('draftFromRecipe', () => {
+  it('sizes each planned line to the acres and keeps its line id and warehouse', () => {
+    const [row] = draftFromRecipe([line()], 40, warehouses);
+    expect(row).toMatchObject({ amount: '1280', unit: 'fl oz', job_id: 'job-1', job_chemical_id: 'line-1', warehouse_id: 'w-east' });
+  });
+
+  it('marks a Customer-supplied line and falls back to Main Warehouse', () => {
+    const [row] = draftFromRecipe([line({ customer_supplied: true, warehouse: null })], 10, warehouses);
+    expect(row.source_label).toBe('(customer)');
+    expect(row.warehouse_id).toBe('w-main');
+  });
+});
+
+describe('changeProduct', () => {
+  it('makes a swapped planned product a substitute for its line, and undoes it', () => {
+    const [row] = draftFromRecipe([line({ customer_supplied: true })], 10, warehouses);
+    const swapped = changeProduct(row, { id: 'p-2', name: 'Other' });
+    expect(swapped).toMatchObject({ product_id: 'p-2', job_chemical_id: null, substitute_for: 'line-1', source_label: null });
+    const back = changeProduct(swapped, { id: 'p-1', name: 'Herbicide' });
+    expect(back).toMatchObject({ product_id: 'p-1', job_chemical_id: 'line-1', substitute_for: null, source_label: '(customer)' });
+  });
+});
+
+describe('draftFromInputs', () => {
+  const input = (patch: Partial<MixInput> = {}): MixInput => ({
+    product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 1, rate_unit: 'pt/ac', amount: 3, unit: 'gal',
+    source_label: null, customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main',
+    originating_job_id: 'job-1', originating_job_chemical_id: 'line-1', substitute_for: null, ...patch,
+  });
+
+  it('keeps only the asked jobs and re-sizes in the rate unit, not the old amount unit', () => {
+    const rows = draftFromInputs([input(), input({ originating_job_id: 'job-2' })], warehouses, ['job-1'], 20);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ amount: '20', unit: 'pt', job_chemical_id: 'line-1' });
+  });
+
+  it('copies a load as it is for a correction, a substitute keeping its line as substitute_for', () => {
+    const [row] = draftFromInputs([input({ substitute_for: 'line-1', originating_job_chemical_id: 'line-1' })], warehouses);
+    expect(row).toMatchObject({ amount: '3', unit: 'gal', job_chemical_id: null, substitute_for: 'line-1' });
+    expect(toRequest([row])[0]).toEqual({
+      product_id: 'p-1', amount: 3, unit: 'gal', warehouse_id: 'w-main', job_id: 'job-1', substitute_for: 'line-1', rate_per_acre: 1, rate_unit: 'pt/ac',
+    });
+  });
+});
+
+describe('checks before sending', () => {
+  it('needs a positive amount to confirm but allows 0 in a correction', () => {
+    const [row] = draftFromRecipe([line()], 10, warehouses);
+    expect(draftProblems([{ ...row, amount: '0' }], false)).toEqual(['Herbicide: enter the amount put in the tank (more than 0).']);
+    expect(draftProblems([{ ...row, amount: '0' }], true)).toEqual([]);
+  });
+
+  it('refuses a per-acre unit for a tank amount', () => {
+    const [row] = draftFromRecipe([line()], 10, warehouses);
+    expect(draftProblems([{ ...row, unit: 'gal/ac' }], false)).toEqual(['Herbicide: enter the tank total unit, not a per-acre rate.']);
+  });
+
+  it('re-sizes only rows with a rate', () => {
+    const rows = resizeRows([...draftFromRecipe([line()], 10, warehouses), { ...draftFromRecipe([line({ rate_per_acre: null })], 10, warehouses)[0], amount: '5' }], 2);
+    expect(rows.map((r) => r.amount)).toEqual(['64', '5']);
+  });
+
+  it('leftover: ran dry and none send 0; carried and to tote need gallons', () => {
+    expect(leftoverProblem('ran_dry', '')).toBeNull();
+    expect(leftoverGallons('ran_dry', '12')).toBe(0);
+    expect(leftoverProblem('carried', '')).toBe('Enter how many gallons were left.');
+    expect(leftoverProblem('to_tote', '0')).toBe('Enter how many gallons were left.');
+    expect(leftoverGallons('to_tote', '12.5')).toBe(12.5);
+  });
+});
+
+describe('mixerErrorMessage', () => {
+  it('shows the database words when it wrote some, and plain words for a bare code', () => {
+    expect(mixerErrorMessage({ message: 'FIELD_LOAD_ADD_BLOCKED: Product cannot be added to a mixed tank. Mix a new tank instead; its leftover carries in.' }, 'x'))
+      .toBe('Product cannot be added to a mixed tank. Mix a new tank instead; its leftover carries in.');
+    expect(mixerErrorMessage({ message: 'INSUFFICIENT_ROLE' }, 'x')).toBe('Your login cannot mix loads. Ask the office. Nothing was saved.');
+    expect(mixerErrorMessage({ message: 'This load has changed since you opened it' }, 'x')).toBe('This load has changed since you opened it');
+    expect(mixerErrorMessage({ message: 'SOMETHING_NEW' }, 'Not saved.')).toBe('Not saved. (SOMETHING_NEW)');
+    expect(mixerErrorMessage(null, 'Not saved.')).toBe('Not saved.');
+  });
+});
+
+describe('proposeRows', () => {
+  const job = (patch: Partial<MixableJob> = {}): MixableJob => ({
+    job_id: 'job-1', job_number: 'J-1', customer_name: 'Farm', field_names: [], rig_id: null, rig_name: null, planned_acres: 10,
+    acres_sprayed_to_date: 0, acres_left: 10, latest_mix: [], rig_last_load: null, carried_leftover_gallons: null, ...patch,
+  });
+
+  it('uses the plan when readable and names a job with no plan and no load', () => {
+    const { rows, noPlan } = proposeRows([job(), job({ job_id: 'job-2', job_number: 'J-2' })], [line()], warehouses);
+    expect(rows.map((r) => r.job_chemical_id)).toEqual(['line-1']);
+    expect(noPlan).toEqual(['J-2']);
+  });
+});

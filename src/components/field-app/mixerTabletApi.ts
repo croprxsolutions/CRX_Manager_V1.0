@@ -1,0 +1,270 @@
+// Mixer tablet data layer: reads and writes only through the field-load database functions
+// (20270413210000_field_loads_and_stock, get_mixable_jobs re-emitted by 20270417120000_field_work_entries).
+// shortcut: these RPCs are not in the generated Database types yet (types come from staging later); upgrade to
+// typed rpc calls once src/types/supabase.ts is regenerated from staging.
+import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
+
+export type LeftoverDisposition = 'ran_dry' | 'carried' | 'to_tote' | 'none';
+
+export interface MixInput {
+  product_id: string;
+  product_name: string;
+  rate_per_acre: number | null;
+  rate_unit: string | null;
+  amount: number;
+  unit: string;
+  source_label: string | null;
+  customer_supplied: boolean;
+  warehouse: string | null;
+  warehouse_id?: string | null;
+  originating_job_id?: string | null;
+  originating_job_chemical_id?: string | null;
+  substitute_for?: string | null;
+  conversion_missing?: boolean;
+}
+
+export interface LoadRevision {
+  revision_id: string;
+  revision_number: number;
+  kind: 'confirm' | 'add' | 'correct';
+  reason: string | null;
+  created_at: string;
+  inputs: MixInput[];
+}
+
+export interface FieldLoad {
+  load_id: string;
+  vehicle_id: string;
+  vehicle_name: string;
+  mixed_by_name: string;
+  confirmed_at: string;
+  finished_gallons: number;
+  water_gallons: number;
+  carried_in_gallons: number;
+  leftover_gallons: number | null;
+  leftover_disposition: LeftoverDisposition | null;
+  current_revision_id: string;
+  requires_review: boolean;
+  review_flags: string[];
+  jobs: { job_id: string; job_number: string; customer_name: string; field_names: string[] }[];
+  revisions: LoadRevision[];
+  carried_in_mix: MixInput[];
+}
+
+export interface MixableJob {
+  job_id: string;
+  job_number: string;
+  customer_name: string;
+  field_names: string[];
+  rig_id: string | null;
+  rig_name: string | null;
+  planned_acres: number;
+  acres_sprayed_to_date: number;
+  acres_left: number;
+  latest_mix: MixInput[];
+  rig_last_load: FieldLoad | null;
+  carried_leftover_gallons: number | null;
+}
+
+/** One planned product line of a job, read from the crew-safe view (no price or cost). */
+export interface RecipeLine {
+  id: string;
+  job_id: string;
+  product_id: string;
+  product_name: string;
+  rate_per_acre: number | null;
+  rate_unit: string | null;
+  warehouse: string | null;
+  source_label: string | null;
+  customer_supplied: boolean;
+}
+
+export interface Choice { id: string; name: string }
+
+/** What the mixer sends for one product in the tank. Source is never sent: the database derives it from the line. */
+export interface LoadInputRequest {
+  product_id: string;
+  amount: number;
+  unit: string;
+  job_id?: string;
+  job_chemical_id?: string;
+  substitute_for?: string;
+  rate_per_acre?: number;
+  rate_unit?: string;
+  warehouse_id?: string;
+}
+
+export interface ConfirmLoadRequest {
+  loadId: string;
+  vehicleId: string;
+  mixedByName: string;
+  finishedGallons: number;
+  waterGallons: number;
+  leftoverGallons: number | null;
+  leftoverDisposition: LeftoverDisposition | null;
+  jobIds: string[];
+  inputs: LoadInputRequest[];
+}
+
+export async function loadMixableJobs(): Promise<MixableJob[]> {
+  const { data, error } = await supabaseUntyped.rpc('get_mixable_jobs');
+  if (error) throw error;
+  return assertRpcResult<MixableJob[]>(data, 'get_mixable_jobs');
+}
+
+export async function loadFieldLoad(loadId: string): Promise<FieldLoad> {
+  const { data, error } = await supabaseUntyped.rpc('get_field_load', { p_load_id: loadId });
+  if (error) throw error;
+  return assertRpcResult<FieldLoad>(data, 'get_field_load');
+}
+
+export interface JobLoadSummary { load_id: string; confirmed_at: string }
+
+/** Loads on one job, newest first. Office or the job's own crew only; the database refuses anyone else. */
+export async function loadJobLoads(jobId: string): Promise<JobLoadSummary[]> {
+  const { data, error } = await supabaseUntyped.rpc('get_job_field_loads', { p_job_id: jobId });
+  if (error) throw error;
+  const loads = assertRpcResult<JobLoadSummary[]>(data, 'get_job_field_loads');
+  return loads.map(({ load_id, confirmed_at }) => ({ load_id, confirmed_at })).reverse();
+}
+
+export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
+  if (jobIds.length === 0) return [];
+  const { data, error } = await supabaseUntyped
+    .from('job_chemicals_crew')
+    .select('id, job_id, product_id, rate_per_acre, rate_unit, warehouse, source_label, customer_supplied, sort_order')
+    .in('job_id', jobIds)
+    .order('sort_order');
+  if (error) throw error;
+  const rows = (data ?? []) as Omit<RecipeLine, 'product_name'>[];
+  const names = await loadProductNames(rows.map((row) => row.product_id));
+  return rows.map((row) => ({ ...row, customer_supplied: row.customer_supplied === true, product_name: names.get(row.product_id) ?? 'Product' }));
+}
+
+async function loadProductNames(ids: string[]): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { data, error } = await supabase.from('products').select('id, product_name').in('id', [...new Set(ids)]);
+  if (error) throw error;
+  return new Map((data ?? []).map((row) => [row.id, row.product_name]));
+}
+
+export async function loadProducts(): Promise<Choice[]> {
+  const { data, error } = await supabase.from('products').select('id, product_name').eq('is_active', true).order('product_name');
+  if (error) throw error;
+  return (data ?? []).map((row) => ({ id: row.id, name: row.product_name }));
+}
+
+export async function loadRigs(): Promise<Choice[]> {
+  const { data, error } = await supabase.from('vehicles').select('id, vehicle_name').eq('status', 'active').order('vehicle_name');
+  if (error) throw error;
+  return (data ?? []).map((row) => ({ id: row.id, name: row.vehicle_name }));
+}
+
+export async function loadWarehouses(): Promise<Choice[]> {
+  const { data, error } = await supabase.from('warehouses').select('id, name').eq('is_active', true).order('name');
+  if (error) throw error;
+  return (data ?? []).map((row) => ({ id: row.id, name: row.name }));
+}
+
+/**
+ * Who can be named as the mixer: active crew members on active crews, plus active applicators (the rule the database
+ * checks). An applicator login reads only its own profile, so it sees the crew names plus itself; the office sees all.
+ */
+export async function loadMixerNames(): Promise<string[]> {
+  const [crew, applicators] = await Promise.all([
+    supabaseUntyped.from('ground_crew_members').select('name, ground_crews!inner(is_active)').eq('is_active', true).eq('ground_crews.is_active', true),
+    supabase.from('profiles').select('full_name').eq('role', 'applicator').eq('is_active', true),
+  ]);
+  if (crew.error) throw crew.error;
+  if (applicators.error) throw applicators.error;
+  const names = [
+    ...((crew.data ?? []) as { name: string | null }[]).map((row) => row.name),
+    ...(applicators.data ?? []).map((row) => row.full_name),
+  ].map((name) => name?.trim() ?? '').filter(Boolean);
+  return [...new Set(names)].sort((a, b) => a.localeCompare(b));
+}
+
+export async function confirmLoad(request: ConfirmLoadRequest, idempotencyKey: string): Promise<FieldLoad> {
+  const { data, error } = await supabaseUntyped.rpc('confirm_field_load', {
+    p_load_id: request.loadId,
+    p_vehicle_id: request.vehicleId,
+    p_mixed_by_name: request.mixedByName,
+    p_finished_gallons: request.finishedGallons,
+    p_water_gallons: request.waterGallons,
+    p_leftover_gallons: request.leftoverGallons,
+    p_leftover_disposition: request.leftoverDisposition,
+    p_job_ids: request.jobIds,
+    p_inputs: request.inputs,
+    p_idempotency_key: idempotencyKey,
+  });
+  if (error) throw error;
+  return assertRpcResult<FieldLoad>(data, 'confirm_field_load');
+}
+
+export async function correctLoad(
+  loadId: string, expectedRevisionId: string, reason: string, inputs: LoadInputRequest[], idempotencyKey: string,
+): Promise<FieldLoad> {
+  const { data, error } = await supabaseUntyped.rpc('correct_field_load', {
+    p_load_id: loadId,
+    p_expected_revision_id: expectedRevisionId,
+    p_reason: reason,
+    p_inputs: inputs,
+    p_idempotency_key: idempotencyKey,
+  });
+  if (error) throw error;
+  return assertRpcResult<FieldLoad>(data, 'correct_field_load');
+}
+
+export async function recordLeftover(
+  loadId: string, expectedRevisionId: string, gallons: number, disposition: LeftoverDisposition, idempotencyKey: string,
+): Promise<unknown> {
+  const { data, error } = await supabaseUntyped.rpc('record_field_load_leftover', {
+    p_load_id: loadId,
+    p_expected_revision_id: expectedRevisionId,
+    p_leftover_gallons: gallons,
+    p_disposition: disposition,
+    p_idempotency_key: idempotencyKey,
+  });
+  if (error) throw error;
+  return assertRpcResult<unknown>(data, 'record_field_load_leftover');
+}
+
+// The database's refusal codes, said plainly. A message the database already wrote for people (after the code)
+// is shown as is; a bare code falls back to this list.
+const REFUSALS: Record<string, string> = {
+  INSUFFICIENT_ROLE: 'Your login cannot mix loads. Ask the office.',
+  AUTH_REQUIRED: 'You are signed out. Sign in again.',
+  FIELD_LOAD_JOB_NOT_OPEN_BATCH: 'A job on this load is no longer open for mixing. Refresh the job list.',
+  FIELD_LOAD_ALREADY_INVOICED: 'A job on this load is already billed, so the load cannot change.',
+  FIELD_LOAD_RIG_INVALID: 'Pick an active rig.',
+  FIELD_LOAD_MIXER_INVALID: 'Pick the mixer from the name list.',
+  FIELD_LOAD_WATER_INVALID: 'Water cannot be more than the finished gallons.',
+  FIELD_LOAD_GALLONS_INVALID: 'Enter the finished and water gallons as numbers.',
+  FIELD_LOAD_REQUEST_INVALID: 'Pick a rig, the mixer, at least one job, and enter finished and water gallons.',
+  FIELD_LOAD_INPUT_AMOUNT_INVALID: 'Every product needs an amount above zero.',
+  FIELD_LOAD_LEFTOVER_INVALID: 'Pick what happened to the leftover and enter its gallons.',
+  LEFTOVER_NONE_REQUIRES_DRY_LOAD: '"None" is only for a dry load with no water. Pick ran dry, carried or to tote.',
+  RAN_DRY_REQUIRES_ZERO_GALLONS: 'Ran dry means 0 gallons left.',
+  LEFTOVER_GALLONS_REQUIRED: 'Enter how many gallons were left.',
+  FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE: 'You can only change a load you confirmed or one on your own job. Ask the office.',
+  FIELD_LOAD_NOT_FOUND: 'That load was not found. Refresh the job list.',
+  FIELD_LOAD_WAREHOUSE_INVALID: 'Pick an active warehouse for every product.',
+  FIELD_LOAD_PRODUCT_NOT_FOUND: 'A product on this load was not found. Pick it again.',
+  FIELD_LOAD_DUPLICATE_INPUT: 'A product is listed twice from the same line and warehouse. Combine them into one row.',
+  FIELD_LOAD_INPUTS_INVALID: 'Add at least one product.',
+  FIELD_LOAD_ID_REQUEST_MISMATCH: 'This load was already saved with different details. Refresh to see it.',
+  FIELD_LOAD_CORRECTION_INVALID: 'Enter a reason and at least one product.',
+  JOB_NOT_FOUND: 'That job was not found. Refresh the job list.',
+};
+
+/** Plain text for a refusal: the database's own words when it gave any, otherwise our wording for its code. */
+export function mixerErrorMessage(error: unknown, fallback: string): string {
+  const raw = (error as { message?: unknown } | null)?.message;
+  if (typeof raw !== 'string' || raw.trim() === '') return fallback;
+  const match = /^([A-Z][A-Z0-9_]+)(?::\s*(.*))?$/s.exec(raw.trim());
+  if (!match) return raw.trim();
+  const [, code, detail] = match;
+  if (REFUSALS[code]) return `${REFUSALS[code]} Nothing was saved.`;
+  if (detail && /\s/.test(detail)) return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
+  return `${fallback} (${code})`;
+}

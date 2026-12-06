@@ -129,7 +129,8 @@ BEGIN
   -- Mason 2026-12-06 ("fix it", Sol gate HIGH 1): a sales rep may edit any job, but only the job's own rep
   -- (jobs.created_by, as 2.2's review step uses) or an admin changes its service, which moves its billing copy
   -- and can fill its rig. System sessions (no auth.uid()) and inserts are not checked.
-  IF TG_OP = 'UPDATE' AND auth.uid() IS NOT NULL AND NOT public.is_admin() AND public.is_sales_rep()
+  -- Any signed-in non-admin who is not the job's creator is refused, whatever the role (Luna HIGH).
+  IF TG_OP = 'UPDATE' AND auth.uid() IS NOT NULL AND NOT public.is_admin()
      AND OLD.created_by IS DISTINCT FROM auth.uid() THEN
     RAISE EXCEPTION 'APPLICATION_SERVICE_OWNER_ONLY: only the job''s rep or an admin can change its application service'
       USING ERRCODE = 'insufficient_privilege';

@@ -167,3 +167,7 @@ The repo is public: one-line summaries only, no customer data, and no exploit de
 | 2.3 (PR) | Sol gate r5 | MED: a rig retired while a save assigns it can end up on the job | Narrow race (rig retired in the same instant as a save); the office sees the rig on the job and can change it | Deferred: PR Follow-ups (lock the rig row on fill) |
 | 2.3 (PR) | Sol gate r5 | MED: older entries show no products in the season report | Older entries have no 2.2 load segments, so no tank record exists to read | Deferred: PR Follow-ups (label "no tank record") |
 | 2.3 (PR) | Sol gate r5 | LOW: rollback leaves rigs the trigger already filled | Those rigs are ordinary job data the office can change | Noted in follow-ups |
+| 2.3 (PR) | Taha review at bfa6fd309, 2026-12-06 | LOW 1: rig fill applies to quote and booking jobs and shows on invoice headers; LOW 2: no one-transaction guard around the trigger pause; LOW 3: heavy locks at apply | Real | LOW 1 and 3 stated in the PR text; LOW 2 fixed (guard, checked by the proof) |
+| 2.3 (PR) | Luna r7 (after Mason's answers), head 0b096150d | HIGH: the owner check only covered sales reps, so another signed-in role could change a job's service | Real | Fixed: any signed-in non-admin who did not create the job is refused (proof R26 adds an applicator) |
+| 2.3 (PR) | same run | MED: blend report could list an unconfirmed load | `field_loads.confirmed_at` is NOT NULL, so every load is confirmed | Refuted |
+| 2.3 (PR) | same run | MED: create retry key; load across two seasons | Same as earlier rows | Deferred (same) |

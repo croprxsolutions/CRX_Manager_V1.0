@@ -367,6 +367,10 @@ const CASES = [
     ${expect("t LIKE 'APPLICATION_SERVICE_OWNER_ONLY%'", 't')}
     ${asDefiner(`UPDATE public.jobs SET notes = 'rep edit', application_service_id = '${X.svcBilled}' WHERE id = '${X.jobOld}';`)}
     ${expect("t = 'NOT REFUSED'", 't')}
+    ${signIn(USERS.applicator)}
+    ${asDefiner(`UPDATE public.jobs SET application_service_id = '${X.svcNoRig}' WHERE id = '${X.jobOld}';`)}
+    ${expect("t LIKE 'APPLICATION_SERVICE_OWNER_ONLY%'", 't')}
+    ${signIn(USERS.rep)}
     UPDATE public.jobs SET created_by = '${USERS.rep}' WHERE id = '${X.jobOld}';
     ${asDefiner(`UPDATE public.jobs SET application_service_id = '${X.svcNoRig}' WHERE id = '${X.jobOld}';`)}
     ${expect("t = 'NOT REFUSED'", 't')}

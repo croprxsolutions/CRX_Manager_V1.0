@@ -917,7 +917,7 @@ export default function SettingsPage() {
     ...(editRole !== editingUser.role && { new_role: editRole }),
     ...(editName !== editingUser.full_name && { new_full_name: editName }),
     // The form opens trimmed, so a stored phone of only spaces shows blank and Save clears it (#2980).
-    ...((editPhone.trim() !== (editingUser.phone || '').trim() || (editPhone === '' && Boolean(editingUser.phone)))
+    ...((editPhone.trim() !== (editingUser.phone || '').trim() || (editPhone.trim() === '' && Boolean(editingUser.phone)))
       && { new_phone: editPhone.trim() }),
     ...(editIsActive !== editingUser.is_active && { new_is_active: editIsActive }),
     ...((editRole !== editingUser.role || JSON.stringify(changedDeniedPages) !== JSON.stringify(originalDeniedPages))

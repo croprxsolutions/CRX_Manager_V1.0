@@ -3,18 +3,18 @@ import { localSql } from './local-db';
 
 // #2980 proof: a phone stored as only spaces clears in one save. Uses the local test admin only.
 const email = () => process.env.LOCAL_TEST_EMAIL!.replace(/'/g, "''");
-const phoneSql = () => `SELECT coalesce(p.phone, '<null>') FROM public.profiles p JOIN auth.users u ON u.id = p.id WHERE u.email = '${email()}';`;
+const me = () => `(SELECT id FROM auth.users WHERE email = '${email()}')`;
+// quote_nullable gives a ready SQL literal: NULL, or the quoted value.
+const phoneSql = () => `SELECT quote_nullable(phone) FROM public.profiles WHERE id = ${me()};`;
 let original: string | null = null;
 
 test.afterAll(() => {
-  if (original === null) return;
-  const value = original === '<null>' ? 'NULL' : `'${original.replace(/'/g, "''")}'`;
-  localSql(`UPDATE public.profiles SET phone = ${value} WHERE id = (SELECT id FROM auth.users WHERE email = '${email()}');`);
+  if (original !== null) localSql(`UPDATE public.profiles SET phone = ${original} WHERE id = ${me()};`);
 });
 
 test('#2980 clearing a spaces-only phone saves and stores no phone', async ({ page }) => {
   original = localSql(phoneSql());
-  localSql(`UPDATE public.profiles SET phone = '   ' WHERE id = (SELECT id FROM auth.users WHERE email = '${email()}');`);
+  localSql(`UPDATE public.profiles SET phone = '   ' WHERE id = ${me()};`);
 
   await page.goto('/login');
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
@@ -23,23 +23,25 @@ test('#2980 clearing a spaces-only phone saves and stores no phone', async ({ pa
   await expect(page).not.toHaveURL(/login/);
 
   await page.goto('/settings');
-  const fullName = localSql(`SELECT full_name FROM public.profiles WHERE id = (SELECT id FROM auth.users WHERE email = '${email()}');`);
-  await page.getByRole('button', { name: `Edit ${fullName}` }).first().click();
+  const editMe = page.getByRole('row').filter({ hasText: process.env.LOCAL_TEST_EMAIL! }).getByRole('button', { name: /^Edit / });
+  await editMe.click();
   const dialog = page.getByRole('dialog').filter({ hasText: 'Save Changes' });
   const phone = dialog.getByLabel('Phone');
-  // The admin sees a blank phone; Save stores exactly that.
-  await expect(phone).toHaveValue('');
   const save = dialog.getByRole('button', { name: 'Save Changes' });
+  // The admin sees a blank phone; Save stores exactly that, even if spaces are typed back in.
+  await expect(phone).toHaveValue('');
+  await expect(save).toBeEnabled();
+  await phone.fill('  ');
   await expect(save).toBeEnabled();
   await save.click();
   await expect(page.getByText('User updated successfully')).toBeVisible();
-  expect(localSql(phoneSql())).toBe('<null>');
+  expect(localSql(phoneSql())).toBe('NULL');
   await page.screenshot({ path: test.info().outputPath('2980-phone-cleared.png') });
 
   // A real phone opens unchanged: Save stays off until something is edited.
-  localSql(`UPDATE public.profiles SET phone = '555-0100' WHERE id = (SELECT id FROM auth.users WHERE email = '${email()}');`);
+  localSql(`UPDATE public.profiles SET phone = '555-0100' WHERE id = ${me()};`);
   await page.reload();
-  await page.getByRole('button', { name: `Edit ${fullName}` }).first().click();
+  await editMe.click();
   await expect(phone).toHaveValue('555-0100');
   await expect(save).toBeDisabled();
 });

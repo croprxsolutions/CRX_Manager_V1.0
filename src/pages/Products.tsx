@@ -68,14 +68,9 @@ import {
 } from '../lib/productPricingSupplierEvidenceWorkbook';
 import { getSupplierMarketEvidence } from '../lib/supplierPricing';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
-import {
-  DEFAULT_STALE_COST_AGE_DAYS,
-  costAgeDays,
-  costAsOfDate,
-  formatCostAsOfCSV,
-  isCostStale,
-} from '../lib/costFreshness';
-import { parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
+import { formatCostAsOfCSV } from '../lib/costFreshness';
+import { CostAgeBadge, CostAgeDot } from '../components/products/CostAgeDot';
+import { todayInBusinessTz } from '../lib/dateUtils';
 import {
   fetchMarginFloors,
   formatMarginFloorPercent,
@@ -315,8 +310,6 @@ export default function Products() {
   const [exporting, setExporting] = useState(false);
   const [showSensitive, setShowSensitive] = useState(false);
   const [showCompliance, setShowCompliance] = useState(false);
-  // Once per render, not per row: the "Cost as of" column dates every product against it.
-  const costFreshnessToday = todayInBusinessTz();
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [salesSheetFormat, setSalesSheetFormat] = useState<SalesSheetFormat | null>(null);
   const [pricingPreview, setPricingPreview] = useState<PricingPreviewResult | null>(null);
@@ -1164,6 +1157,14 @@ export default function Products() {
       header: 'Vendor',
       sortable: true,
     },
+    // The cost-age dot for staff who do not see the admin cost columns (Mason, 2026-12-06).
+    ...(!(isAdmin && showSensitive)
+      ? [{
+          key: 'cost_age',
+          header: 'Cost as of',
+          render: (row: Product) => <CostAgeDot productId={row.id} />,
+        } satisfies EditableColumn<Product>]
+      : []),
     ...(isAdmin && showSensitive
       ? [
           {
@@ -1186,20 +1187,7 @@ export default function Products() {
             key: 'cost_updated_date',
             header: 'Cost as of',
             sortable: true,
-            render: (row: Product) => {
-              const asOf = costAsOfDate(row.cost_updated_date);
-              const stale = isCostStale(costAgeDays(asOf, costFreshnessToday), DEFAULT_STALE_COST_AGE_DAYS);
-              const note = !asOf
-                ? 'No cost change date is recorded for this product'
-                : stale ? `No cost change in the last ${DEFAULT_STALE_COST_AGE_DAYS} days` : undefined;
-              return (
-                <span className={`text-sm ${stale ? 'text-amber-700' : 'text-secondary'}`} title={note}>
-                  {asOf ? parseLocalDate(asOf).toLocaleDateString() : 'Unknown'}
-                  {asOf && stale && <span aria-hidden="true"> (old)</span>}
-                  {note && <span className="sr-only">. {note}</span>}
-                </span>
-              );
-            },
+            render: (row: Product) => <CostAgeBadge costUpdatedDate={row.cost_updated_date ?? null} />,
           } satisfies EditableColumn<Product>,
           {
             key: MARGIN_FLOOR_FIELD,

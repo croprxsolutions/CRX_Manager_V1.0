@@ -279,17 +279,29 @@ export default function Compliance() {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
-    if (tab === 'licenses') {
-      await fetchLicenses();
-    } else if (tab === 'rup_products') {
-      await fetchRUPProducts();
-    } else if (tab === 'rup_sales') {
-      await fetchRUPSales();
-    } else if (tab === 'field_listing') {
-      await fetchFieldListings();
+    try {
+      if (tab === 'licenses') {
+        await fetchLicenses();
+      } else if (tab === 'rup_products') {
+        await fetchRUPProducts();
+      } else if (tab === 'rup_sales') {
+        await fetchRUPSales();
+      } else if (tab === 'field_listing') {
+        await fetchFieldListings();
+      }
+    } catch (err) {
+      // A read that throws (for example a register reply in an unexpected shape) shows the tab's
+      // Try again state, never a spinner that never clears or an empty list that looks complete.
+      Sentry.captureException(err);
+      toast('error', 'Failed to load this tab. Try again.');
+      if (tab === 'licenses') setLicensesFailed(true);
+      else if (tab === 'rup_products') setRupProductsFailed(true);
+      else if (tab === 'rup_sales') { setRupLoading(false); setRupFailed(true); }
+      else if (tab === 'field_listing') setFieldsFailed(true);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-  }, [tab, fetchLicenses, fetchRUPProducts, fetchRUPSales, fetchFieldListings]);
+  }, [tab, fetchLicenses, fetchRUPProducts, fetchRUPSales, fetchFieldListings, toast]);
 
   useEffect(() => {
     fetchData();

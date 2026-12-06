@@ -15,7 +15,7 @@ import {
 } from './undo-paths/harness.mjs';
 import { run as proveDeliveryUndo } from './undo-paths/deliveries.mjs';
 
-const CANDIDATE = '20270414050000_driver_lookup_completion_recorded_at.sql';
+const CANDIDATE = '20270418130000_driver_lookup_completion_recorded_at.sql';
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
 const { admin, rep, driver, applicator } = USERS;
 const driver2 = id('2395d2');

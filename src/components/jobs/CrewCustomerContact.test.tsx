@@ -10,9 +10,9 @@ const source = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n
 
 describe('CrewCustomerContact', () => {
   it('shows the contact name, phone and shipping address', () => {
-    render(<CrewCustomerContact customer={{ contact_name: 'Pat Miller', phone: '555-0100', shipping_address: '12 County Rd 4\nAmes, IA' }} />);
+    render(<CrewCustomerContact customer={{ contact_name: 'Pat Miller', phone: '(515) 555-0100', shipping_address: '12 County Rd 4\nAmes, IA' }} />);
     expect(screen.getByText('Pat Miller')).toBeTruthy();
-    expect(screen.getByRole('link').getAttribute('href')).toBe('tel:555-0100');
+    expect(screen.getByRole('link').getAttribute('href')).toBe('tel:5155550100');
     expect(screen.getByText(/12 County Rd 4/)).toBeTruthy();
   });
 

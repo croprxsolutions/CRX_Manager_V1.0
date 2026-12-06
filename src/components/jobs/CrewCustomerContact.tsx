@@ -24,7 +24,7 @@ export default function CrewCustomerContact({ customer }: { customer: CrewCustom
       {phone && (
         <p className="flex items-start gap-1.5">
           <Phone className="mt-0.5 h-4 w-4 shrink-0 text-secondary" aria-hidden="true" />
-          <a href={`tel:${phone.replace(/[^d+]/g, "")}`} className="text-crx-green hover:underline"><span className="sr-only">Phone: </span>{phone}</a>
+          <a href={`tel:${phone.replace(/[^\d+]/g, '')}`} className="text-crx-green hover:underline"><span className="sr-only">Phone: </span>{phone}</a>
         </p>
       )}
       {address && (

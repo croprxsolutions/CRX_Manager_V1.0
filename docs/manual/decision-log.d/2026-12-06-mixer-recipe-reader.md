@@ -1,0 +1,5 @@
+## 2026-12-06 — Any active applicator may read an open batch job's tank recipe
+
+**Decision (Mason, 2026-12-06):** Asked "Let any active applicator see a job's tank recipe (no prices) for mixing?", Mason answered "Yes, add it".
+**Why:** Every active applicator already sees every open batch job in the mixer's "jobs to mix for" list (Mason, 2026-12-06, "Any active applicator"), but the planned products (`job_chemicals_crew`) are shown only to the job's own crew. An unassigned mixer could not propose a first load, and a hand-typed load would treat a Customer-supplied product as CRX stock.
+**What this forbids/implies:** `get_mixable_job_recipe(p_job_id)` (migration `20270417200000`) returns the planned lines of an open batch job (the jobs `get_mixable_jobs` lists) to an active admin, jobs-page sales rep or applicator: product, rate, unit, diluent, stock location and source (CRX stock, vendor, or Customer-supplied). It returns no price, cost, margin, note, memo, commission or customer credit. Spraying and saving passes stay limited to the assigned crew; `job_chemicals_crew` is unchanged.

@@ -30,3 +30,14 @@ Facts read from `20270306170000_brand_document_links.sql` (staging, unchanged si
 
 ## Open business decisions
 None. Refusing (rather than silently re-adding) a hidden address is the recorded intent of #2552.
+
+## Cold challenge (Astra) dispositions
+- Old-receipt timing, both directions (findings 2, 3, 12): accepted and narrow. It affects only receipts written before this change, which expire within 24 hours. The missed-hide direction is today's behavior; a false refusal asks the admin to reload and re-add with a fresh key, which always works. Named in the migration record.
+- Mixed batch (4): a replayed batch holding a create is refused as a whole by design. Product Detail sends one change per request; the workbook asks for a fresh preview and download before saving again.
+- Hide history (7): the save, report, hide and dismiss actions have no restore path (checked in the function), so a hidden row stays hidden and its ID is stable evidence.
+- Concurrent retries (5) and a hide during a receipt hit (6): lock behavior is unchanged; a hide committed after the replay read is a later event.
+- Screen recovery (9, 10, 13, 14): both screens recognise the message, reset the key and reload (screen tests). Old screens against the new function show the generic error and nothing is written. A same-key retry stays refused after someone else re-adds; the reload shows the current link.
+- Rollback (15): restoring the old body restores the old behavior; accepted.
+- Replay authorization (11) and URL spellings (8): unchanged from the existing function; the check reuses the helper's own URL normalizer.
+- Smaller design (17): rejected; the stored hidden-ID list is already the smaller design (no new table or lock).
+- Proof (16): the real-schema Docker proof passes. Two-connection ordering tests not added; lock ordering is unchanged from the existing function.

@@ -112,6 +112,14 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await fillByHint(page, '0.25 gal/ac × 40 ac = 10 gal', '10');
   await fillByHint(page, '0.1 gal/ac × 40 ac = 4 gal', '4');
   await expect(page.getByText('Source: (customer)')).toBeVisible();
+  // Sol r4 HIGH 2: a product cleared from its row is really cleared; Confirm asks for one instead of sending it.
+  const herbRow = page.getByRole('listitem').filter({ hasText: '0.25 gal/ac × 40 ac = 10 gal' });
+  await herbRow.getByRole('combobox', { name: 'Product' }).fill('');
+  await page.getByRole('button', { name: 'Confirm load' }).click();
+  await expect(page.getByText(/pick a product/)).toBeVisible();
+  await herbRow.getByRole('combobox', { name: 'Product' }).fill(`Invented Herbicide ${tag}`);
+  await page.getByRole('option', { name: `Invented Herbicide ${tag}` }).click();
+  await expect(page.getByText(/pick a product/)).toHaveCount(0);
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
   await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('300');
   await page.getByLabel('Water gallons').fill('286');

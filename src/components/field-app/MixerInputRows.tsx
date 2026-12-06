@@ -52,7 +52,8 @@ export default function MixerInputRows({ rows, onChange, products, warehouses, j
                     value={row.product_id}
                     onChange={(id) => {
                       const product = products.find((p) => p.id === id);
-                      if (product) update(row.key, (r) => changeProduct(r, product));
+                      // A cleared product is really cleared, so it can never be sent and take stock (Sol r4 HIGH 2).
+                      update(row.key, (r) => (product ? changeProduct(r, product) : { ...r, product_id: '', product_name: '' }));
                     }}
                     disabled={disabled}
                   />

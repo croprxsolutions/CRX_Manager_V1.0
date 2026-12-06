@@ -28,6 +28,25 @@
 
 SET LOCAL lock_timeout = '5s';
 
+-- Taha LOW 2 + MED: refuse unless the whole file runs as one transaction, so the jobs updated_at trigger
+-- pause below can never be left on. An ON COMMIT DROP marker holding this transaction's id works both for
+-- psql -1 and for the apply script's single BEGIN ... COMMIT message (the pattern of 20270417180000);
+-- under autocommit the marker is already gone, so this refuses before any change.
+CREATE TEMP TABLE field_application_services_tx ON COMMIT DROP AS
+SELECT pg_current_xact_id()::text AS transaction_id;
+
+DO $one_transaction$
+BEGIN
+  -- Two checks, not one OR: the second reads the marker, which must exist before it is planned.
+  IF to_regclass('pg_temp.field_application_services_tx') IS NULL THEN
+    RAISE EXCEPTION 'FIELD_APPLICATION_SERVICES_ONE_TRANSACTION: apply this migration as a single transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.field_application_services_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'FIELD_APPLICATION_SERVICES_ONE_TRANSACTION: apply this migration as a single transaction';
+  END IF;
+END
+$one_transaction$;
+
 DO $preflight$
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
@@ -96,15 +115,7 @@ GRANT REFERENCES (application_service_bills_customer, application_service_vendor
 -- One-time copy for jobs that already have a service. Every existing service bills (the new column's
 -- default) and has no outside company, so the copy is a constant. Only the jobs updated_at trigger is
 -- paused: no other value on these rows changes, and the copy must not look like an edit to open screens.
--- Taha LOW 2: refuse to pause it outside one transaction, so a failed copy can never leave it disabled
--- (earlier statements ran in this transaction, so its start is before this statement's).
-DO $one_transaction$
-BEGIN
-  IF transaction_timestamp() = statement_timestamp() THEN
-    RAISE EXCEPTION 'FIELD_APPLICATION_SERVICES_ONE_TRANSACTION: apply this migration as a single transaction';
-  END IF;
-END
-$one_transaction$;
+-- The one-transaction guard at the top of this file means a failed copy can never leave it disabled.
 ALTER TABLE public.jobs DISABLE TRIGGER set_jobs_updated_at;
 UPDATE public.jobs SET application_service_bills_customer = true
  WHERE application_service_id IS NOT NULL;

@@ -7,7 +7,8 @@
  * UNDO_PATHS_CONTAINER=<name> to reuse an already-built container (it is then left running).
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   asUser, attempt, buildContainer, docker, id, NAME, psql, refuse, removeContainer, ROOT, scalar, seedUsers, signIn, USERS,
@@ -441,14 +442,24 @@ try {
   seedFixtures();
   assert.ok(Number(scalar('SELECT count(*) FROM public.products;')) >= 2, 'two products are needed');
 
-  // Taha LOW 2: the trigger pause refuses to run on its own (autocommit), and runs after earlier statements.
+  // Taha LOW 2 + MED: the file refuses to run outside one transaction (autocommit), and passes both when
+  // psql sends it statement by statement and when it arrives as one message, as apply-migration-file.mjs sends it.
+  const marker = SQL.match(/CREATE TEMP TABLE field_application_services_tx[\s\S]*?;/)?.[0];
   const guard = SQL.match(/DO \$one_transaction\$[\s\S]*?\$one_transaction\$;/)?.[0];
-  assert.ok(guard, 'the one-transaction guard must be in the migration');
-  const alone = psql(guard, { allowFailure: true });
-  assert.match(`${alone.stdout}${alone.stderr}`, /FIELD_APPLICATION_SERVICES_ONE_TRANSACTION/, 'the guard must refuse a statement run on its own');
-  psql(`BEGIN; SELECT pg_sleep(0.01); ${guard} ROLLBACK;`);
+  assert.ok(marker && guard, 'the one-transaction marker and guard must be in the migration');
+  const alone = psql(`${marker}\n${guard}`, { allowFailure: true });
+  assert.match(`${alone.stdout}${alone.stderr}`, /FIELD_APPLICATION_SERVICES_ONE_TRANSACTION/, 'the guard must refuse under autocommit');
+  psql(`BEGIN;\n${marker}\n${guard}\nROLLBACK;`);
+  const oneMessage = (sql, options = {}) => {
+    const staged = path.join(tmpdir(), `${NAME}-one-message.sql`);
+    writeFileSync(staged, sql, 'utf8');
+    try { docker(['cp', staged, `${NAME}:/tmp/one-message.sql`]); } finally { unlinkSync(staged); }
+    // psql -c sends the whole string as ONE simple-query message, so every statement shares one statement_timestamp().
+    return docker(['exec', NAME, 'sh', '-c', 'psql -U postgres -d postgres -X -q -v ON_ERROR_STOP=1 -c "$(cat /tmp/one-message.sql)"'], options);
+  };
   const before = runCases('before');
-  psql(`BEGIN;\n${SQL}\nCOMMIT;`);
+  // Applied exactly as apply-migration-file.mjs sends it: BEGIN; <file> ; COMMIT; in one message.
+  oneMessage(`BEGIN;\n${SQL}\n;\nCOMMIT;`);
   const after = runCases('after');
 
   for (const c of CASES) {

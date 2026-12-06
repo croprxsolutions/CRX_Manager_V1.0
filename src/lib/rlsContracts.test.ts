@@ -112,8 +112,9 @@ const RLS_ACCESS_MATRIX: TableRLSContract[] = [
       admin:     { SELECT: 'all', INSERT: 'none', UPDATE: 'none', DELETE: 'none' },
       sales_rep: { SELECT: 'all', INSERT: 'none', UPDATE: 'none', DELETE: 'none' },
       driver:    { SELECT: 'scoped', INSERT: 'none', UPDATE: 'none', DELETE: 'none' },
+      applicator: { SELECT: 'none', INSERT: 'none', UPDATE: 'none', DELETE: 'none' },
     },
-    notes: 'An address is readable exactly when its customer is (20261217100000, To-Do 11.7): drivers see the addresses of their delivery customers only. Writes are RPC-only through save_customer since 20260730201230.',
+    notes: 'Admin, office and sales reps read every address; anyone else reads only the address of a delivery assigned to them, any status or date (20270417140000, To-Do 11.7). Writes are RPC-only through save_customer since 20260730201230.',
   },
 
   // ─── Quotes ─────────────────────────────────────────────────────────

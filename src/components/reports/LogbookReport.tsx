@@ -13,6 +13,7 @@ import { supabase, assertRpcResult } from '../../lib/db';
 import { useToast } from '../ui/Toast';
 import { exportToCSV, fmtDateCSV } from '../../lib/csvExport';
 import { fetchAllRows } from '../../lib/pagedRead';
+import { Sentry } from '../../lib/sentry';
 import { downloadReportPdf, type ReportPdfColumn } from '../../lib/reportPdf';
 import type { LogbookRow, FAALogbookRow, ApplicationProduct } from '../../types';
 
@@ -181,10 +182,14 @@ export default function LogbookReport() {
   // A thrown read (not just a returned error) must not leave the table spinning.
   const reloadLogbook = useCallback(() => {
     const seq = logbookLoadSeq.current + 1; // the fetch below takes this number
-    (tab === 'faa' ? fetchFAA() : fetchLogbook()).catch(() => {
-      if (seq === logbookLoadSeq.current) setLoad({ selectionKey, failed: true });
+    (tab === 'faa' ? fetchFAA() : fetchLogbook()).catch((err: unknown) => {
+      if (seq !== logbookLoadSeq.current) return;
+      // Same as a returned error: a toast and a Sentry report, not only the Try again state (#3022).
+      Sentry.captureException(err);
+      toast('error', 'Failed to load logbook. Try again.');
+      setLoad({ selectionKey, failed: true });
     });
-  }, [tab, fetchFAA, fetchLogbook, selectionKey]);
+  }, [tab, fetchFAA, fetchLogbook, selectionKey, toast]);
 
   useEffect(() => {
     if (!canLoad) return;

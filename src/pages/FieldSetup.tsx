@@ -817,6 +817,10 @@ function FieldSetupPage() {
       const { customer, ...fieldRow } = data;
       savedField = fieldRow as Partial<Field>;
       setOwnerName(customer?.farm_name ?? '');
+      // Another user may have changed the owner (or name); check duplicates against what the re-read returned (#3096).
+      if (savedField.customer_id !== field.customer_id || savedField.field_name !== field.field_name) {
+        void checkDuplicate(savedField.field_name || '', savedField.customer_id || '');
+      }
       toast('success', 'Field updated');
     } catch (readError) {
       if (saveSeq !== fieldLoadSeqRef.current) return;

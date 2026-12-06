@@ -242,8 +242,8 @@ function FieldMapReadWarning({ jobsFailed, fieldsFailed, mapAssignmentFailed, sa
 
 // Whole-job assignments for FieldView's legacy tail; crew read the price-free view.
 function selectLegacyAssignedJobs(office: boolean) {
-  const columns = 'id, job_number, job_date, status, total_acres, applied_acres, customer_id, customer:customers(farm_name)';
-  return office ? supabase.from('jobs').select(columns) : supabase.from('jobs_crew').select(columns);
+  const columns = (customers: string) => `id, job_number, job_date, status, total_acres, applied_acres, customer_id, customer:${customers}(farm_name)`;
+  return office ? supabase.from('jobs').select(columns('customers')) : supabase.from('jobs_crew').select(columns('customers_crew'));
 }
 
 export default function FieldView() {

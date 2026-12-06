@@ -625,7 +625,7 @@ async function customerNamesById(customerIds: string[], signal: AbortSignal): Pr
   if (customerIds.length === 0) return names;
   try {
     const { data, error } = await supabase
-      .from('customers')
+      .from('customers_crew')
       .select('id, farm_name')
       .in('id', customerIds)
       .abortSignal(signal);

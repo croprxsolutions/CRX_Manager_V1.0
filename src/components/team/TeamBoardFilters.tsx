@@ -35,6 +35,9 @@ export default function TeamBoardFilters({ filters, onChange, onClear }: TeamBoa
   const [tags, setTags] = useState<NoteTag[]>([]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [showFilters, setShowFilters] = useState(false);
+  // #2715: a failed read says so, instead of "No tags available" or a list with only "Unassigned".
+  const [tagsFailed, setTagsFailed] = useState(false);
+  const [profilesFailed, setProfilesFailed] = useState(false);
 
   const fetchTags = async () => {
     try {
@@ -44,11 +47,14 @@ export default function TeamBoardFilters({ filters, onChange, onClear }: TeamBoa
         .order('name');
       if (error) {
         Sentry.captureException(new Error(`Failed to load tags: ${error.message}`));
+        setTagsFailed(true);
         return;
       }
       setTags((data || []) as NoteTag[]);
+      setTagsFailed(false);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err));
+      setTagsFailed(true);
     }
   };
 
@@ -67,11 +73,14 @@ export default function TeamBoardFilters({ filters, onChange, onClear }: TeamBoa
         .order('full_name');
       if (error) {
         Sentry.captureException(new Error(`Failed to load profiles: ${error.message}`));
+        setProfilesFailed(true);
         return;
       }
       setProfiles((data || []) as Profile[]);
+      setProfilesFailed(false);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err));
+      setProfilesFailed(true);
     }
   };
 
@@ -156,7 +165,9 @@ export default function TeamBoardFilters({ filters, onChange, onClear }: TeamBoa
               <HelpTip text="Color-coded tags help organize notes. Filter by tag to see only what's relevant — like 'Urgent' or 'Follow-up'." className="ml-1" />
             </div>
             <div className="flex flex-wrap gap-2">
-              {tags.length === 0 ? (
+              {tagsFailed ? (
+                <LoadFailedLine what="Tags" onRetry={() => void fetchTags()} />
+              ) : tags.length === 0 ? (
                 <p className="text-sm text-secondary">No tags available</p>
               ) : (
                 tags.map(tag => {
@@ -202,6 +213,7 @@ export default function TeamBoardFilters({ filters, onChange, onClear }: TeamBoa
               >
                 Unassigned
               </button>
+              {profilesFailed && <LoadFailedLine what="Team members" onRetry={() => void fetchProfiles()} />}
               {profiles.map(profile => {
                 const isSelected = filters.assignees.includes(profile.id);
                 return (
@@ -273,5 +285,16 @@ export default function TeamBoardFilters({ filters, onChange, onClear }: TeamBoa
         </div>
       )}
     </div>
+  );
+}
+
+function LoadFailedLine({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-amber-700">
+      {what} could not be loaded.
+      <button type="button" onClick={onRetry} className="min-h-11 md:min-h-0 font-medium text-crx-green underline underline-offset-2 hover:text-crx-green-dark">
+        Try again
+      </button>
+    </p>
   );
 }

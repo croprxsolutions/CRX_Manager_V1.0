@@ -6,7 +6,12 @@ import ResetPasswordPage from './ResetPasswordPage';
 const recovery = vi.hoisted(() => ({ snapshot: { state: 'none' } as { state: string }, update: vi.fn() }));
 vi.mock('../../lib/passwordRecovery', () => ({ subscribe: () => () => {}, getSnapshot: () => recovery.snapshot, markRecoveryPageMounted: () => () => {}, updateRecoveryPassword: recovery.update }));
 
-beforeEach(() => { recovery.snapshot = { state: 'ready' }; recovery.update.mockReset(); });
+const auth = vi.hoisted(() => ({ email: null as string | null, signOut: vi.fn(async () => {}) }));
+vi.mock('../../contexts/AuthContext', () => ({
+  useAuth: () => ({ session: auth.email ? { user: { email: auth.email } } : null, signOut: auth.signOut }),
+}));
+
+beforeEach(() => { recovery.snapshot = { state: 'ready' }; recovery.update.mockReset(); auth.email = null; auth.signOut.mockClear(); });
 function show() { render(<MemoryRouter><ResetPasswordPage /></MemoryRouter>); }
 function fill() {
   fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'password1' } });
@@ -33,5 +38,14 @@ describe('ResetPasswordPage', () => {
     recovery.update.mockResolvedValue({ kind });
     show(); fill(); fireEvent.submit(screen.getByRole('button', { name: 'Update Password' }).closest('form')!);
     await waitFor(() => expect(screen.getByText((text) => text.includes(message))).toBeInTheDocument());
+  });
+  it('names the account that Sign out will sign out on the check screen (#3060)', async () => {
+    auth.email = 'pat@example.com';
+    recovery.update.mockResolvedValue({ kind: 'unknown' });
+    show(); fill(); fireEvent.submit(screen.getByRole('button', { name: 'Update Password' }).closest('form')!);
+    expect(await screen.findByText('pat@example.com')).toBeInTheDocument();
+    expect(screen.getByText(/Signed in on this device as/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out pat@example.com' }));
+    await waitFor(() => expect(auth.signOut).toHaveBeenCalledTimes(1));
   });
 });

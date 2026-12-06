@@ -2560,7 +2560,7 @@ export default function CustomerDetail() {
       />
 
       {!isNew && id && profile && (
-        <LogInteractionModal open={logInteractionOpen} onClose={() => setLogInteractionOpen(false)} customerId={id} userId={profile.id} customerName={customer.farm_name || 'customer'} onLogged={() => { setInteractionRefresh((k) => k + 1); if (openSections.has('timeline')) void fetchTabData('timeline'); }} />
+        <LogInteractionModal open={logInteractionOpen} onClose={() => setLogInteractionOpen(false)} customerId={id} userId={profile.id} customerName={customer.farm_name || 'customer'} callOnly={profile.role === 'office'} onLogged={() => { setInteractionRefresh((k) => k + 1); if (openSections.has('timeline')) void fetchTabData('timeline'); }} />
       )}
 
       {!isNew && id && (

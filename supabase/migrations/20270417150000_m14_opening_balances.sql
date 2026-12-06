@@ -412,8 +412,8 @@ BEGIN
     'period_start', p_period_start,
     'period_end', p_period_end,
     'invoices', jsonb_build_object(
-      'posted_count', (SELECT count(*) FROM public.invoices WHERE invoice_date BETWEEN p_period_start AND p_period_end AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL AND invoice_type <> 'opening_balance'),
-      'total_amount_cents', COALESCE((SELECT sum(total_amount_cents - public._invoice_sales_tax_cents_20270109(id)) FROM public.invoices WHERE invoice_date BETWEEN p_period_start AND p_period_end AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL AND invoice_type <> 'opening_balance'), 0),
+      'posted_count', (SELECT count(*) FROM public.invoices WHERE invoice_date BETWEEN p_period_start AND p_period_end AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL AND invoice_type IS DISTINCT FROM 'opening_balance'),
+      'total_amount_cents', COALESCE((SELECT sum(total_amount_cents - public._invoice_sales_tax_cents_20270109(id)) FROM public.invoices WHERE invoice_date BETWEEN p_period_start AND p_period_end AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL AND invoice_type IS DISTINCT FROM 'opening_balance'), 0),
       'total_cost_cents', COALESCE((SELECT sum(CASE
         WHEN inv.invoice_type = 'credit_memo'
          AND EXISTS (SELECT 1 FROM public.returns r WHERE r.credit_invoice_id = inv.id)
@@ -422,9 +422,9 @@ BEGIN
         ELSE (SELECT COALESCE(sum(CASE WHEN ii.is_application_fee THEN ii.cost_cents
                                        ELSE ROUND(ii.cost_cents * ii.quantity)::bigint END), 0)
               FROM public.invoice_items ii WHERE ii.invoice_id = inv.id)
-      END) FROM public.invoices inv WHERE inv.invoice_date BETWEEN p_period_start AND p_period_end AND inv.status IN ('posted', 'overdue', 'paid') AND inv.deleted_at IS NULL AND inv.invoice_type <> 'opening_balance'), 0),
-      'draft_count', (SELECT count(*) FROM public.invoices WHERE invoice_date BETWEEN p_period_start AND p_period_end AND status IN ('draft', 'unposted') AND deleted_at IS NULL AND invoice_type <> 'opening_balance'),
-      'voided_count', (SELECT count(*) FROM public.invoices WHERE invoice_date BETWEEN p_period_start AND p_period_end AND status = 'voided' AND deleted_at IS NULL AND invoice_type <> 'opening_balance')
+      END) FROM public.invoices inv WHERE inv.invoice_date BETWEEN p_period_start AND p_period_end AND inv.status IN ('posted', 'overdue', 'paid') AND inv.deleted_at IS NULL AND inv.invoice_type IS DISTINCT FROM 'opening_balance'), 0),
+      'draft_count', (SELECT count(*) FROM public.invoices WHERE invoice_date BETWEEN p_period_start AND p_period_end AND status IN ('draft', 'unposted') AND deleted_at IS NULL AND invoice_type IS DISTINCT FROM 'opening_balance'),
+      'voided_count', (SELECT count(*) FROM public.invoices WHERE invoice_date BETWEEN p_period_start AND p_period_end AND status = 'voided' AND deleted_at IS NULL AND invoice_type IS DISTINCT FROM 'opening_balance')
     ),
     -- M14: opening balances carried over from Chem Man, kept out of sales above. Owed = posted opening-balance invoices
     -- dated in the period (voided ones left out); credit = opening-balance prepay credits dated in the period.
@@ -459,11 +459,11 @@ BEGIN
       'invoices_posted', (
         SELECT count(*) FROM public.invoices
          WHERE invoice_date BETWEEN p_period_start AND p_period_end
-           AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL AND invoice_type <> 'opening_balance'),
+           AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL AND invoice_type IS DISTINCT FROM 'opening_balance'),
       'total_invoiced_cents', COALESCE((
         SELECT sum(total_amount_cents) FROM public.invoices
          WHERE invoice_date BETWEEN p_period_start AND p_period_end
-           AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL AND invoice_type <> 'opening_balance'), 0),
+           AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL AND invoice_type IS DISTINCT FROM 'opening_balance'), 0),
       'payments_received_cents', v_payments.total_cents,
       'refunds_paid_cents', COALESCE((SELECT sum(mr.amount_cents) FROM public.money_reversals mr
          WHERE mr.kind = 'outside_refund' AND mr.entry_date BETWEEN p_period_start AND p_period_end), 0),
@@ -511,7 +511,7 @@ BEGIN
     AND i.invoice_date >= p_start_date
     AND i.invoice_date <= p_end_date
     AND i.deleted_at IS NULL
-    AND i.invoice_type <> 'opening_balance';  -- M14: an opening balance is not a sale
+    AND i.invoice_type IS DISTINCT FROM 'opening_balance';  -- M14: an opening balance is not a sale
 
   v_gross_profit := v_revenue - v_cogs;
   -- (KI-125) commission matched to the share of its sale billed in this period
@@ -1161,11 +1161,11 @@ BEGIN
   v_season_end := public.season_end_date(p_season);
 
   SELECT jsonb_build_object(
-    'total_invoiced_cents', COALESCE(SUM(total_amount_cents) FILTER (WHERE invoice_type <> 'opening_balance'), 0),
+    'total_invoiced_cents', COALESCE(SUM(total_amount_cents) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance'), 0),
     'total_paid_cents', COALESCE(SUM(paid_amount_cents), 0),
     'prepay_applied_cents', COALESCE(SUM(prepay_applied_cents), 0),
     'outstanding_balance_cents', COALESCE(SUM(balance_cents), 0),
-    'invoice_count', COUNT(*) FILTER (WHERE invoice_type <> 'opening_balance')
+    'invoice_count', COUNT(*) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance')
   ) INTO v_financial
   FROM public.invoices
   WHERE customer_id = p_customer_id AND season = p_season
@@ -1192,7 +1192,7 @@ BEGIN
     LEFT JOIN public.products p ON p.id = ii.product_id
     WHERE i.customer_id = p_customer_id AND i.season = p_season
       AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL
-      AND i.invoice_type <> 'opening_balance'
+      AND i.invoice_type IS DISTINCT FROM 'opening_balance'
     GROUP BY COALESCE(p.category, 'Uncategorized'), COALESCE(p.product_name, ii.description),
       COALESCE(public._epa_norm(ii.epa_registration), public._epa_norm(p.epa_registration)), ii.is_application_fee
   ) t;
@@ -1222,7 +1222,17 @@ BEGIN
   INTO v_invoices
   FROM public.invoices i
   WHERE i.customer_id = p_customer_id AND i.season = p_season
-    AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL;
+    AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL
+    -- M14: an opening balance is listed for a rep only on a customer whose commission split names them (the X8 rule
+    -- of get_customer_opening_balances); admins and Office see it.
+    AND (i.invoice_type IS DISTINCT FROM 'opening_balance'
+         OR NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = auth.uid() AND pr.role = 'sales_rep')
+         OR EXISTS (SELECT 1 FROM public.customers c
+                     CROSS JOIN LATERAL jsonb_array_elements(
+                             CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
+                                  THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS sp(elem)
+                     WHERE c.id = p_customer_id AND jsonb_typeof(sp.elem) = 'object'
+                       AND lower(btrim(sp.elem ->> 'recipient_user_id')) = auth.uid()::text));
 
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
     'invoice_number', i.invoice_number, 'field_names', i.field_names,
@@ -1236,8 +1246,8 @@ BEGIN
     AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL;
 
   SELECT CASE WHEN COUNT(*) > 0 THEN jsonb_build_object(
-    'total_invoiced_cents', COALESCE(SUM(total_amount_cents) FILTER (WHERE invoice_type <> 'opening_balance'), 0),
-    'total_paid_cents', COALESCE(SUM(paid_amount_cents), 0), 'invoice_count', COUNT(*) FILTER (WHERE invoice_type <> 'opening_balance'),
+    'total_invoiced_cents', COALESCE(SUM(total_amount_cents) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance'), 0),
+    'total_paid_cents', COALESCE(SUM(paid_amount_cents), 0), 'invoice_count', COUNT(*) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance'),
     'total_acres', COALESCE((
       SELECT SUM(total_acres) FROM public.invoices
       WHERE customer_id = p_customer_id AND season = p_season - 1 AND invoice_type = 'field_application'
@@ -1266,8 +1276,8 @@ DECLARE v_bad text;
 BEGIN
   SELECT string_agg(f.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public._month_close_figures_20270208(date,date)', 'eda96aeff9a92af333da8d46a5ebd40b'),
-      ('public._get_bottom_line_pnl_cost_impl_20261019(date,date)', 'c4ba135be8bdfd0bbaecd70f111f79ca'),
+      ('public._month_close_figures_20270208(date,date)', '8d698eb5f3222da4c32012d2fc7d100e'),
+      ('public._get_bottom_line_pnl_cost_impl_20261019(date,date)', 'cf05a76e104972709bd905f9cf871557'),
       ('public._m9_check_records_20270225(uuid,uuid,uuid[],uuid[],uuid[],bigint)', '35adadca56bf928cd603cb868a5c2523')) AS f(sig, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure(f.sig)) IS DISTINCT FROM f.md5;
   IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'M14_POSTFLIGHT: not the expected body: %', v_bad; END IF;
@@ -1277,7 +1287,7 @@ BEGIN
       ('get_rep_customer_purchase_flags', 'ebbb1aa6c4480bcfcf02f57dc65058aa'),
       ('get_call_list_prepay_prospects', '0d8bc694b00c8002f33873987dd3df2a'),
       ('get_customer_prep_card', '8aa2dd657b556be915c28ea5784983d9'),
-      ('get_customer_year_end_summary', '6231178fa913a9b5a63edc4ed1be6e05')) AS f(name, md5)
+      ('get_customer_year_end_summary', 'e0fb9fa6e183681199d1c0af58b9a159')) AS f(name, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = f.name) IS DISTINCT FROM f.md5;
   IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'M14_POSTFLIGHT: purchase read not the expected body: %', v_bad; END IF;
   IF (SELECT array_agg(g.who ORDER BY g.who) FROM (

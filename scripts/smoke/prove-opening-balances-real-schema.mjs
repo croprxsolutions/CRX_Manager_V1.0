@@ -32,6 +32,7 @@
  *      prospects) are unchanged by an opening balance; year-end outstanding includes it.
  *  19) get_customer_opening_balances: admin sees names; a rep sees an own customer only, without names; Office any; driver
  *      refused.
+ *  20) The year-end summary lists an opening balance for a rep only on an own customer (X8 split rule).
  *  17) Guards: a line edit (any column, notes too), a total change, a direct insert of the type and a type change are
  *      refused; bad inputs are refused.
  *
@@ -293,6 +294,13 @@ const CASES = [
     ${signIn(DRIVER)} ${refuse(`PERFORM public.get_customer_opening_balances('${C.c5}');`)}
     v := concat_ws('|', f2, t2, f0 ~ 'CUSTOMER_SCOPE_DENIED', f1, t ~ 'INSUFFICIENT_ROLE');`,
     '2:2|2:0:31500|true|2:0|true'],
+  ['20 year-end summary lists an opening balance for a rep only on an own customer (Sol r4)', ADMIN, `
+    ${ob(C.c5, 'owed', 30000, TODAY)} ${ob(C.c1, 'owed', 20000, TODAY)}
+    ${signIn(REP)}
+    ${asUser(`v := concat_ws('|',
+      (SELECT count(*) FROM jsonb_array_elements(public.get_customer_year_end_summary('${C.c5}', public.compute_season(${TODAY})) -> 'invoices') x WHERE x ->> 'invoice_type' = 'opening_balance'),
+      (SELECT count(*) FROM jsonb_array_elements(public.get_customer_year_end_summary('${C.c1}', public.compute_season(${TODAY})) -> 'invoices') x WHERE x ->> 'invoice_type' = 'opening_balance'));`)}`,
+    '1|0'],
 ];
 
 function runCases(stage) {

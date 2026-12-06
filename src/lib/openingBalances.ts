@@ -95,7 +95,7 @@ export async function loadOpeningBalances(customerId: string): Promise<OpeningBa
 /** The customer's earliest posted (not voided) CRX invoice date, opening balances left out; null if none. */
 export async function loadFirstInvoiceDay(customerId: string): Promise<string | null> {
   const { data, error } = await supabase.from('invoices').select('invoice_date')
-    .eq('customer_id', customerId).neq('invoice_type', 'opening_balance').in('status', ['posted', 'overdue', 'paid'])
+    .eq('customer_id', customerId).or('invoice_type.is.null,invoice_type.neq.opening_balance').in('status', ['posted', 'overdue', 'paid'])
     .is('deleted_at', null).order('invoice_date', { ascending: true }).limit(1);
   if (error) throw new Error(error.message);
   return (data?.[0] as { invoice_date?: string } | undefined)?.invoice_date ?? null;

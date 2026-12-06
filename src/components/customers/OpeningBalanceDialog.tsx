@@ -61,7 +61,7 @@ function fixLine(errors: OpeningErrors, kind: OpeningKind): string {
 }
 
 type SendParams = { p_customer_id: string; p_kind: OpeningKind; p_amount_cents: number; p_as_of: string; p_due_date?: string; p_note?: string; p_idempotency_key: string; p_allow_duplicate: boolean };
-type SendResult = { kind: 'ok'; invoiceNumber: string | null } | { kind: 'duplicate' } | { kind: 'refused'; text: string };
+type SendResult = { kind: 'ok'; invoiceNumber: string | null } | { kind: 'duplicate' } | { kind: 'refused'; text: string; unknown: boolean };
 /** One save: the database's answer sorted into recorded, "already recorded" (the tick), or a refusal banner. */
 async function sendOpeningBalance(params: SendParams): Promise<SendResult> {
   const { data, error } = await supabase.rpc('record_opening_balance', params);
@@ -72,7 +72,7 @@ async function sendOpeningBalance(params: SendParams): Promise<SendResult> {
   if (DUPLICATE.test(msg)) return { kind: 'duplicate' };
   const expected = EXPECTED_REFUSAL.test(msg);
   if (!expected) Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'record_opening_balance' } });
-  return { kind: 'refused', text: refusalText(error, params.p_as_of, expected) };
+  return { kind: 'refused', text: refusalText(error, params.p_as_of, expected), unknown: !expected };
 }
 
 const recordLabel = (saving: boolean, secondOk: boolean, hasEarlier: boolean) =>
@@ -115,6 +115,9 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
   const entryId = JSON.stringify([customerId, kind, amountCents, asOf]);
   const [duplicateFor, setDuplicateFor] = useState<string | null>(null);
   const [secondOkFor, setSecondOkFor] = useState<string | null>(null);
+  // A send whose outcome is unknown may have saved: the form stays as sent (Record again replays it, or Cancel) so an
+  // edited resend can never record a second balance; closing reloads the Financials so a landed save shows.
+  const [uncertain, setUncertain] = useState(false);
   // A changed entry starts clean: no tick and no refusal carried over from other values.
   useEffect(() => { setSecondOkFor(null); setRefused(null); }, [entryId]);
   // A reply that lands after this dialog is gone (another customer opened on the page) never acts on the new screen.
@@ -126,8 +129,8 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
   // check covers a resend from a reopened dialog.
   const key = useIdempotencyKey('record_opening_balance', profile?.id || '', JSON.stringify([entryId, dueSent, note.trim(), secondOk]));
 
-  const reset = () => { setKind('owed'); setAmount(''); setAsOf(today); setDue(null); setNote(''); setTried(false); setRefused(null); setDuplicateFor(null); setSecondOkFor(null); };
-  const close = () => { if (saving) return; reset(); onClose(); };
+  const reset = () => { setKind('owed'); setAmount(''); setAsOf(today); setDue(null); setNote(''); setTried(false); setRefused(null); setDuplicateFor(null); setSecondOkFor(null); setUncertain(false); };
+  const close = () => { if (saving) return; if (uncertain) onRecorded(); reset(); onClose(); };
 
   const record = async () => {
     setTried(true);
@@ -137,9 +140,9 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
       p_due_date: dueSent ?? undefined, p_note: note.trim() || undefined, p_idempotency_key: key.getKey(), p_allow_duplicate: secondOk };
     const result = await runCriticalAction({
       action: async () => {
-        const r = await sendOpeningBalance(params);
+        const r = await sendOpeningBalance(params).catch((e: unknown) => { setUncertain(true); throw e; });
         if (r.kind === 'duplicate') setDuplicateFor(entryId);
-        if (r.kind === 'refused') setRefused(r.text);
+        if (r.kind === 'refused') { setRefused(r.text); setUncertain(r.unknown); }
         if (r.kind !== 'ok') throw new CriticalActionHandledError(r.kind);
         return r;
       },
@@ -178,7 +181,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
       <div className="flex flex-col gap-3.5">
         <Notices refused={refused} latest={latest} duplicate={duplicate} amountCents={amountCents} asOf={asOf} kind={kind}
           secondOk={secondOk} onSecondOk={(v) => setSecondOkFor(v ? entryId : null)} saving={saving} />
-        <fieldset disabled={saving} className="m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0">
+        <fieldset disabled={saving || uncertain} className="m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0">
         <OpeningFields kind={kind} setKind={setKind} amount={amount} setAmount={setAmount} asOf={asOf} setAsOf={setAsOf}
           due={due} setDue={setDue} dueSent={dueSent} note={note} setNote={setNote} err={err} closed={closed} today={today}
           earlier={earlier} preview={previewText(kind, farmName, amountCents)} />

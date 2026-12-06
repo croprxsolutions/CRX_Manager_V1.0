@@ -501,7 +501,8 @@ export function pushContextIsAmbiguous(cmd) {
 // would not go (Terra, 2026-12-06), so only an absolute path is offered.
 export function pushRewriteHint(cmd) {
   const m = String(cmd || "").match(/^\s*cd\s+("[^"$`\\]*"|'[^']*'|[^\s;&|$`"'\\()<>]+)\s*&&\s*git\s+push((?:\s+[^\s;&|$`"'\\()<>]+)*)\s*$/);
-  if (!m || !/^["']?(?:[A-Za-z]:[\\/]|\/)/.test(m[1])) return "";
+  // A `.`/`..` step is resolved logically by cd but through symlinks by git (Terra round 3).
+  if (!m || !/^["']?(?:[A-Za-z]:[\\/]|\/)/.test(m[1]) || /(?:^|[\\/])\.{1,2}(?:[\\/]|["']?$)/.test(m[1])) return "";
   return ` Ready to use: git -C ${m[1]} push${m[2]}`;
 }
 

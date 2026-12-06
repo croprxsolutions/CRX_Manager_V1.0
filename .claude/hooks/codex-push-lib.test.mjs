@@ -2747,6 +2747,7 @@ assert.equal(pushDestinationToken("git push"), null);
     "cd - && git push",                       // `cd -` is the previous folder, not a folder named `-` (Terra)
     'cd "-x" && git push',
     "cd project && git push",                 // relative: CDPATH may send cd elsewhere (Terra round 2)
+    "cd /work/link/.. && git push",           // cd resolves `..` logically, git through the link (Terra round 3)
   ]) assert.equal(pushRewriteHint(cmd), "", cmd);
 }
 

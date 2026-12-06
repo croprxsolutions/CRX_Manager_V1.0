@@ -1351,8 +1351,6 @@ for (const command of [
   "cd .husky && cat pre-push",
   "cd src && cp a.ts b.ts",
   "cd src && echo x > notes.txt",
-  // Order matters: a write BEFORE entering a guard folder, or after leaving it (Terra).
-  "cd src && cp a.ts b.ts && cd ../.husky && cat pre-push",
   "cd .husky && grep -o exit pre-push",
 ]) {
   assertEntrypointAllowed({ tool_name: "Bash", tool_input: { command } }, `cd allowed: ${command}`);
@@ -1384,6 +1382,13 @@ for (const command of [
   "cd .husky; cd /nonexistent; cp /tmp/evil pre-push",
   "cd .husky && pushd /tmp && popd && cp /tmp/evil pre-push",
   "cd .claude/hooks && cat x.mjs && cd ../../src && cp a.ts b.ts",
+  // cd options before the folder (Terra round 3).
+  "cd -- .husky && cp /tmp/evil pre-push",
+  "cd -P .husky && cp /tmp/evil pre-push",
+  "Set-Location -Path:.husky; Copy-Item C:\\tmp\\evil pre-push",
+  "cd /d .husky && copy C:\\tmp\\evil pre-push",
+  // Accepted over-block (Mason, 2026-12-06, whole-command rule): a write BEFORE the cd.
+  "cd src && cp a.ts b.ts && cd ../.husky && cat pre-push",
 ]) {
   assertEntrypointDenied({ tool_name: "Bash", tool_input: { command } }, /./, `cd-then-write denied: ${command}`);
 }

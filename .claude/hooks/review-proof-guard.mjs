@@ -1223,40 +1223,18 @@ if (shellTool) {
       return relativeTarget(tokens[i + 1]);
     });
   };
-  const CD_SEGMENT_RE = /^(?:cd|chdir|pushd|set-location|push-location|sl)(?:\s+\/d)?(?:\s+-(?:Path|LiteralPath)\b)?\s+("[^"]*"|'[^']*'|\S+)/i;
-  // Walk each view's segments IN ORDER, so a write BEFORE the command enters a guard
-  // folder is not denied (Terra, 2026-12-06). Once it has entered one, every later
-  // write counts, whatever cd, pushd or popd follows: a cd can fail and leave the shell
-  // where it was, and popd returns without naming the folder (Terra round 2), so
-  // leaving is never trusted. An unreadable target counts as entering when the
-  // command names a guarded path anywhere (fail closed). A cd form this walk cannot
-  // read, but the full cd scan above saw entering a guard folder, judges every
-  // segment, as before.
-  const writesInsideGuardFolder = (v) => {
-    let where = "";
-    let entered = false;
-    let sawCd = false;
-    for (const seg of enforcementSegments(v)) {
-      const cd = seg.match(CD_SEGMENT_RE);
-      if (cd) {
-        sawCd = true;
-        const target = cd[1].replace(/["']/g, "").replace(/\\/g, "/");
-        if (UNREADABLE_RE.test(target)) entered ||= destructiveViews.some(namesEnforcementSurface);
-        else {
-          where = resolveDotSegments(isAbsolute(target) || !where ? target : `${where}/${target}`);
-          entered ||= isGuardFolder(where);
-        }
-        continue;
-      }
-      // A writer counts even with an absolute target once inside (`cp x.mjs /tmp/b`
-      // is an accepted over-block); writesRelative covers redirects and output flags.
-      if (entered && writesRelative(seg)) return true;
-    }
-    const scanSawGuard = cdEntersRepoClaude || cdTargetsSeen.some((t) => isGuardFolder(t.replace(/["']/g, "")));
-    return !sawCd && scanSawGuard && enforcementSegments(v).some(writesRelative);
-  };
-  if (destructiveViews.some(writesInsideGuardFolder)) {
-    deny("REVIEW PROOF GUARD: a write after cd into a guard folder (.claude, .husky, .github, .codex) is blocked — the guard cannot see which file it lands on. Run it from the repo root with the full path, or change the file with Edit/Write. Reading there (ls, cat, grep, node --test) stays allowed.");
+  // WHOLE-COMMAND, not step by step (Mason, 2026-12-06): an ordered walk that tracked
+  // the working folder drew a new Terra HIGH in each of three rounds (a failed cd,
+  // popd, `cd --`/`cd -P`), so it was replaced by the rule the `.claude` rm/mv check
+  // above already uses. If the hardened cd scan saw the command enter a guard folder
+  // anywhere (or an unreadable cd in a command naming a guarded path), any write in
+  // the command is denied. Accepted over-block: a write that runs BEFORE the cd, or a
+  // writer with an absolute target (`cp x.mjs /tmp/b`); split such a command in two.
+  const entersGuardFolder = cdEntersRepoClaude ||
+    cdTargetsSeen.some((t) => isGuardFolder(t.replace(/["']/g, "").replace(/\\/g, "/"))) ||
+    (cdTargetsSeen.some((t) => UNREADABLE_RE.test(t)) && destructiveViews.some(namesEnforcementSurface));
+  if (entersGuardFolder && destructiveViews.some((v) => enforcementSegments(v).some(writesRelative))) {
+    deny("REVIEW PROOF GUARD: a command that cds into a guard folder (.claude, .husky, .github, .codex) may not also write anything — the guard cannot see which file a write lands on. Run the write from the repo root with the full path as its own command, or change the file with Edit/Write. Reading there (ls, cat, grep, node --test) stays allowed.");
   }
   if (!plainRead && destructiveViews.some((v) =>
     ((REDEFINES_COMMANDS_RE.test(v) || NESTED_EXECUTION_RE.test(v) || COMMAND_RESOLUTION_RE.test(v)) &&

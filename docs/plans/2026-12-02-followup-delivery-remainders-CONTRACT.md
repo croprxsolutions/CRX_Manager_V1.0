@@ -32,3 +32,4 @@ Proof cases: "When the original trip is voided while its follow-up is scheduled,
 
 - HIGH fixed: when another open load covers part of a queue row, scheduling now keeps that covered part as its own pending row (same source delivery, age and reminder stamps), capped at what the line still owes. If the covering load is cancelled, the queue still holds the owed units. Prover `differentLine` (covered 3 and 4) cancels the covering load and schedules exactly the leftover.
 - LOW deferred: the all-stale `NO_PENDING_REMAINDERS` message, logged in `docs/manual/known-issues.d/2026-12-06-followup-all-stale-remainders-message.md`.
+- Luna round 2 (head 0fe961fab): MED fixed, cancel now checks the caller's active admin/sales-rep role before replaying a saved receipt (also Codex risk 64). LOW repeat of the all-stale message, deferred as above.

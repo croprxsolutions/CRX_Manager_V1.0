@@ -12,7 +12,7 @@ BEGIN
   FOR v_fn IN
     SELECT e.signature, e.body_md5, e.is_definer, p.*
     FROM (VALUES
-        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '632549e10263c5f4ed9b7b486c7ee5cd', true),
+        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', 'a040f62acaf3b5b72ddc4e03cdad6ca0', true),
         ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '500b76b41f57ab1d74d6079e5ed98678', true),
         ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '73bd6e02ada14add72ef5d248855c989', true),
         ('public._followup_reversal_quantities(uuid,uuid,text)', '93ec95a5ccfadf7fc129982cce21082f', false)

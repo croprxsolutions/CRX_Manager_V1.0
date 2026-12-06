@@ -127,12 +127,13 @@ BEGIN
   IF p_performed_by IS NOT NULL AND auth.uid() IS DISTINCT FROM p_performed_by THEN RAISE EXCEPTION 'ACTOR_MISMATCH: actor mismatch'; END IF;
   v_actor := COALESCE(p_performed_by, auth.uid());
 
+  -- Check the role before replaying a saved receipt, so a key alone never returns another user's result.
+  IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep')) THEN RAISE EXCEPTION 'Not authorized to cancel deliveries'; END IF;
+
   IF p_idempotency_key IS NOT NULL THEN
     DECLARE v_cached jsonb;
     BEGIN v_cached := check_idempotency(p_idempotency_key, 'cancel_delivery'); IF v_cached IS NOT NULL THEN RETURN v_cached; END IF; END;
   END IF;
-
-  IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep')) THEN RAISE EXCEPTION 'Not authorized to cancel deliveries'; END IF;
 
   -- A soft-deleted delivery is hidden everywhere else, so it is never reversed here.
   SELECT * INTO v_delivery FROM deliveries WHERE id = p_delivery_id AND deleted_at IS NULL FOR UPDATE;
@@ -940,7 +941,7 @@ BEGIN
   FOR v_fn IN
     SELECT e.signature, e.body_md5, e.is_definer, p.*
     FROM (VALUES
-        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '632549e10263c5f4ed9b7b486c7ee5cd', true),
+        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', 'a040f62acaf3b5b72ddc4e03cdad6ca0', true),
         ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '500b76b41f57ab1d74d6079e5ed98678', true),
         ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '73bd6e02ada14add72ef5d248855c989', true),
         ('public._followup_reversal_quantities(uuid,uuid,text)', '93ec95a5ccfadf7fc129982cce21082f', false)

@@ -2744,6 +2744,8 @@ assert.equal(pushDestinationToken("git push"), null);
     "cd C:/a && git push && echo done",       // more than one command
     "cd C:/a && git push origin $(git branch --show-current)",
     "git -C C:/a push",
+    "cd - && git push",                       // `cd -` is the previous folder, not a folder named `-` (Terra)
+    'cd "-x" && git push',
   ]) assert.equal(pushRewriteHint(cmd), "", cmd);
 }
 

@@ -498,7 +498,7 @@ export function pushContextIsAmbiguous(cmd) {
 // push in the original folder, so the two are not the same command (Sol, 2026-12-06).
 // Anything with quotes inside, variables, or more commands gets no hint.
 export function pushRewriteHint(cmd) {
-  const m = String(cmd || "").match(/^\s*cd\s+("[^"$`\\]*"|'[^']*'|[^\s;&|$`"'\\()<>]+)\s*&&\s*git\s+push((?:\s+[^\s;&|$`"'\\()<>]+)*)\s*$/);
+  const m = String(cmd || "").match(/^\s*cd\s+("[^-"$`\\][^"$`\\]*"|'[^-'][^']*'|[^-\s;&|$`"'\\()<>][^\s;&|$`"'\\()<>]*)\s*&&\s*git\s+push((?:\s+[^\s;&|$`"'\\()<>]+)*)\s*$/);
   return m ? ` Ready to use: git -C ${m[1]} push${m[2]}` : "";
 }
 

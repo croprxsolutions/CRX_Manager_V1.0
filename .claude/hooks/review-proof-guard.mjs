@@ -1198,15 +1198,60 @@ if (shellTool) {
   // protection for every obvious writer; an unreadable target counts when the command
   // names a guarded path anywhere (fail closed, as the rule above does).
   const GUARD_PARENT_RE = /(?:^|[/\\])\.(?:husky|github|codex)(?:[/\\]|$)/i;
-  const cdEntersGuardFolder = cdEntersRepoClaude ||
-    cdTargetsSeen.some((t) => namesEnforcementSurface(t) || GUARD_PARENT_RE.test(t.replace(/["']/g, ""))) ||
-    (cdTargetsSeen.some((t) => /[$%`*?[\]{}]/.test(t)) && destructiveViews.some(namesEnforcementSurface));
-  // A redirect to an ABSOLUTE path (`> /tmp/out.txt`) is already judged by name above;
-  // only a relative target lands inside the folder the cd entered.
-  const redirectsRelative = (v) => [...v.matchAll(/>>?\|?\s*("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g)]
-    .some((m) => !/^(?:&\d*|nul|\$null|~|[/\\]|[A-Za-z]:[/\\])/i.test(m[1].replace(/["']/g, "")));
-  if (cdEntersGuardFolder && destructiveViews.some((v) => redirectsRelative(v) ||
-    enforcementSegments(v).some((seg) => segmentObviouslyWrites(seg)))) {
+  const UNREADABLE_RE = /[$%`*?[\]{}]/;
+  const isGuardFolder = (p) => namesRepoClaude(p) || namesEnforcementSurface(p) || GUARD_PARENT_RE.test(p);
+  const isAbsolute = (p) => /^(?:~|[/\\]|[A-Za-z]:[/\\])/.test(p);
+  // A relative output target: an absolute one (`> /tmp/out.txt`) is already judged by
+  // name above; only a relative one lands inside the folder the cd entered.
+  const relativeTarget = (raw) => {
+    const p = String(raw || "").replace(/["']/g, "");
+    return Boolean(p) && !isAbsolute(p) && !/^(?:&\d*|nul|\$null)$/i.test(p);
+  };
+  const OUTPUT_FLAG_RE = /^(?:-o|-O|--output|--output-file|--out-file|--out|--dest|--destination|--to|--write-to)$/i;
+  // Does this segment write somewhere relative: a writer program, a redirect, or an
+  // output flag (`sort -o pre-push`, `git diff --output=pre-push`; Terra, 2026-12-06)?
+  const writesRelative = (seg) => {
+    if (segmentObviouslyWrites(seg)) return true;
+    if ([...seg.matchAll(/>>?\|?\s*("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g)].some((m) => relativeTarget(m[1]))) return true;
+    const tokens = seg.match(/(?:"[^"]*"|'[^']*'|\S)+/g) || [];
+    const oIsValueless = MATCH_ONLY_O_HEADS.has(segmentHead(seg));
+    return tokens.some((token, i) => {
+      const t = token.replace(/["']/g, "");
+      const inline = t.match(/^(--?[\w-]+)=(.*)$/);
+      if (inline) return OUTPUT_FLAG_RE.test(inline[1]) && relativeTarget(inline[2]);
+      if (!OUTPUT_FLAG_RE.test(t) || (oIsValueless && t === "-o")) return false;
+      return relativeTarget(tokens[i + 1]);
+    });
+  };
+  const CD_SEGMENT_RE = /^(?:cd|chdir|pushd|set-location|push-location|sl)(?:\s+\/d)?(?:\s+-(?:Path|LiteralPath)\b)?\s+("[^"]*"|'[^']*'|\S+)/i;
+  // Walk each view's segments IN ORDER, following the working folder, so only a write
+  // that runs while inside a guard folder counts (Terra, 2026-12-06: a write before a
+  // later cd into one was denied). An unreadable target counts as inside when the
+  // command names a guarded path anywhere (fail closed). A cd form this walk cannot
+  // read, but the full cd scan above saw entering a guard folder, judges every
+  // segment, as before.
+  const writesInsideGuardFolder = (v) => {
+    let where = "";
+    let inside = false;
+    let sawCd = false;
+    for (const seg of enforcementSegments(v)) {
+      const cd = seg.match(CD_SEGMENT_RE);
+      if (cd) {
+        sawCd = true;
+        const target = cd[1].replace(/["']/g, "").replace(/\\/g, "/");
+        if (UNREADABLE_RE.test(target)) inside = destructiveViews.some(namesEnforcementSurface) || inside;
+        else {
+          where = resolveDotSegments(isAbsolute(target) || !where ? target : `${where}/${target}`);
+          inside = isGuardFolder(where);
+        }
+        continue;
+      }
+      if (inside && writesRelative(seg)) return true;
+    }
+    const scanSawGuard = cdEntersRepoClaude || cdTargetsSeen.some((t) => isGuardFolder(t.replace(/["']/g, "")));
+    return !sawCd && scanSawGuard && enforcementSegments(v).some(writesRelative);
+  };
+  if (destructiveViews.some(writesInsideGuardFolder)) {
     deny("REVIEW PROOF GUARD: a write after cd into a guard folder (.claude, .husky, .github, .codex) is blocked — the guard cannot see which file it lands on. Run it from the repo root with the full path, or change the file with Edit/Write. Reading there (ls, cat, grep, node --test) stays allowed.");
   }
   if (!plainRead && destructiveViews.some((v) =>

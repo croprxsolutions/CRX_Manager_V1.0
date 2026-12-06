@@ -398,6 +398,11 @@ async function prove() {
   }
   applySql(SQL, `2.2 migration ${CANDIDATE}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
+  // Local follow-up migrations to 2.2 (for example 20270417150000) apply after it.
+  for (const name of chain.filter((x) => x > CANDIDATE)) {
+    applySql(readFileSync(path.join(ROOT, 'supabase', 'migrations', name), 'utf8').replaceAll('\r\n', '\n'), `2.2 follow-up ${name}`);
+    say(`FOLLOWUP_APPLY_OK ${name}`);
+  }
   setupUsersAndData();
   for (const field of [X.fieldA, X.fieldB, X.fieldC]) {
     const singlePayer = [{ customer_id: X.customer, product_share_micro_pct: 100000000, application_share_micro_pct: 100000000 }];
@@ -1048,6 +1053,15 @@ async function prove() {
     'get_field_job_work lists the restricted-use product blocker; a crew save naming an archived eligible extra refuses FIELD_EXTRA_NOT_ELIGIBLE',
     `rup_blocker=${rupReaderBlocker.slice(0, 200)}; archived_extra=${archivedExtra.slice(0, 200)}`,
     rupReaderBlocker === 'ok|true' && archivedExtra.includes('FIELD_EXTRA_NOT_ELIGIBLE'));
+  // 20270417150000: a closure that committed on the field after this save began (stamped later than the save's transaction
+  // start) makes the save refuse, so the retry sorts after the closure (rolled back).
+  const closureRace = attempt(USERS.admin, `INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by,closed_at)
+      VALUES ('${X.correction}','${X.fieldCorrection}',0.1,'race probe','${USERS.admin}',now()+interval '1 second');
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 0 }), 'fw22-closure-race')} INTO r;`)} v:=r::text;`);
+  caseResult('22s', 'a pass save racing an office acre closure on its field refuses once',
+    'a save behind a closure stamped after its transaction start refuses FIELD_PASS_CHANGED',
+    `closure_race=${closureRace.slice(0, 200)}`,
+    closureRace.includes('FIELD_PASS_CHANGED: The office just closed acres'));
   // An unplanned extra shows no planned acres on the work reader.
   const extraPlanned = extraCloseState.find((f) => f.field_id === X.fieldExtraEligible)?.planned_acres;
   // A closure cannot exceed the field's planned acres less its sprayed acres.

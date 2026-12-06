@@ -4,7 +4,7 @@
 
 ### What changed
 - Removing a saved delivery address that a delivery still uses, then saving, used to say "Customer updated" while the server quietly kept the address, so it came back with no explanation.
-- The page now re-reads the addresses after the save and, when a removed one is still there, says: `Customer updated, but the address "East Farm" was kept because a delivery uses it. Change the delivery's address first to remove it.`
+- The page now re-reads the addresses after the save and, when a removed one is still there, says: `Customer updated, but the address "East Farm" was kept because a delivery uses it.` (no advice to change the delivery: that would move a live delivery to another address)
 - The address remove button now has a name for screen readers ("Remove address 1").
 - No database change; the server rule that keeps such addresses is unchanged.
 

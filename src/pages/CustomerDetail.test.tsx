@@ -1873,7 +1873,7 @@ describe('CustomerDetail removing an address a delivery uses (#3099)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning',
-      'Customer updated, but the address "East Farm" was kept because a delivery uses it. Change the delivery\'s address first to remove it.'));
+      'Customer updated, but the address "East Farm" was kept because a delivery uses it.'));
     expect(mockToast).not.toHaveBeenCalledWith('success', 'Customer updated');
     expect(await screen.findByDisplayValue('East Farm')).toBeInTheDocument();
   });

@@ -152,7 +152,7 @@ function keptAddresses(removed: Partial<CustomerAddress>[], reread: Partial<Cust
 function keptAddressesMessage(kept: Partial<CustomerAddress>[]) {
   const one = kept.length === 1;
   const names = kept.map((addr) => `"${addr.label?.trim() || addr.address_line?.trim() || 'Unnamed address'}"`).join(', ');
-  return `Customer updated, but ${one ? `the address ${names} was` : `the addresses ${names} were`} kept because a delivery uses ${one ? 'it' : 'them'}. Change the delivery's address first to remove ${one ? 'it' : 'them'}.`;
+  return `Customer updated, but ${one ? `the address ${names} was` : `the addresses ${names} were`} kept because a delivery uses ${one ? 'it' : 'them'}.`;
 }
 
 function scrollToSection(section: CustomerSection | 'info') {

@@ -922,6 +922,9 @@ export default function SettingsPage() {
       && { new_denied_pages: editRole === 'admin' ? [] : changedDeniedPages }),
   } : {};
   const editChanged = Object.keys(editChanges).length > 0;
+  // A blank full name is refused before saving: the user list and every record that names them would show nothing (#3064).
+  // Only a name being changed is checked, so an old blank name never blocks other edits to that user.
+  const editNameBlank = editingUser !== null && editName !== editingUser.full_name && !(editName ?? '').trim();
 
   // Changes that take access away or hand it out are confirmed before they are saved.
   const pagesGranted = editingUser && editRole !== 'admin'
@@ -946,7 +949,7 @@ export default function SettingsPage() {
   ].filter((w): w is string => Boolean(w)) : [];
 
   const handleEditUser = async () => {
-    if (!editingUser || !editChanged) return;
+    if (!editingUser || !editChanged || editNameBlank) return;
     if (editWarnings.length > 0) {
       setEditConfirmOpen(true);
       return;
@@ -955,7 +958,7 @@ export default function SettingsPage() {
   };
 
   const executeEditUser = async () => {
-    if (!editingUser || !editingUser.updated_at || !editChanged || editConflict || savingUser) return;
+    if (!editingUser || !editingUser.updated_at || !editChanged || editNameBlank || editConflict || savingUser) return;
     setEditConfirmOpen(false);
     setSavingUser(true);
     try {
@@ -1645,7 +1648,8 @@ export default function SettingsPage() {
             </p>
           )}
           {editConflict && <p role="alert" className="text-sm text-red-700">{editConflict}</p>}
-          <Input label="Full Name" value={editName} onChange={(e) => setEditName(e.target.value)} autoComplete="off" />
+          <Input label="Full Name" value={editName} onChange={(e) => setEditName(e.target.value)} autoComplete="off"
+            aria-invalid={editNameBlank} error={editNameBlank ? 'Enter a full name.' : undefined} />
           <div>
             <label htmlFor="edit-user-role" className="block text-sm font-medium text-secondary mb-1">Role</label>
             <select
@@ -1695,7 +1699,7 @@ export default function SettingsPage() {
             </div>
             <div className="flex gap-2">
               <Button variant="secondary" onClick={() => setEditModalOpen(false)} disabled={savingUser}>Cancel</Button>
-              <Button onClick={handleEditUser} loading={savingUser} disabled={!editChanged || !!editConflict || !editingUser?.updated_at}>Save Changes</Button>
+              <Button onClick={handleEditUser} loading={savingUser} disabled={!editChanged || editNameBlank || !!editConflict || !editingUser?.updated_at}>Save Changes</Button>
             </div>
           </div>
         </fieldset>

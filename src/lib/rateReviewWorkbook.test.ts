@@ -436,4 +436,13 @@ describe('rate review workbook', () => {
       .toBe('ABOVE label: EPA 1-2 max 1 qt (needs a reason)');
     expect(labelCheckText({ status: 'not_checked', why: 'no_registration' })).toBe('label maximum not checked (no registration)');
   });
+
+  it('names the product size that supplied the label maximum', () => {
+    // The RPC can return a size entry while the shared type still describes EPA entries.
+    const check = {
+      status: 'above', above: [{ product_id: P1, product_name: 'Atrazine 4L 2.5 gal',
+        max_label_rate: 1, max_label_rate_unit: 'qt/acre' }], not_checked: [], reason_missing: true,
+    } as unknown as Rate['label_check'];
+    expect(labelCheckText(check)).toBe('ABOVE label: Product size Atrazine 4L 2.5 gal max 1 qt/acre (needs a reason)');
+  });
 });

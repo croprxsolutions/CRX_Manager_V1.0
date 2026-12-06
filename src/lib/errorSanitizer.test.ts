@@ -933,4 +933,10 @@ describe('M9 refund and returned-check refusals', () => {
     expect(sanitizeError({ message: 'RETURNED_BEFORE_RECEIVED: the check was received on 2026-09-15; the bank cannot have returned it before that' }))
       .toBe('Nothing was saved. The check was received on 2026-09-15; the bank cannot have returned it before that.');
   });
+  it('keeps the rollover Send check and close refusals, without control characters (B7)', () => {
+    expect(sanitizeError({ message: "ROLLOVER_SOURCE_CHANGED: Check Atra\u202Ezine\n4L: last season's booking was drawn on since you rolled it over and has 70 gal Firm left, but this booking still holds the 100 it copied. Change the Firm quantity, then send." }))
+      .toBe("Check Atrazine 4L: last season's booking was drawn on since you rolled it over and has 70 gal Firm left, but this booking still holds the 100 it copied. Change the Firm quantity, then send.");
+    expect(sanitizeError({ message: 'ROLLOVER_FIRM_NEEDS_DATE: Pre-plant has no need date. Give each Firm section a need date before sending.' }))
+      .toBe('Pre-plant has no need date. Give each Firm section a need date before sending.');
+  });
 });

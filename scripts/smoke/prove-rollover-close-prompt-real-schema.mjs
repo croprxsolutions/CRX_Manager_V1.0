@@ -1,0 +1,312 @@
+#!/usr/bin/env node
+/**
+ * Real-schema proof for 20270417170000_rollover_close_prompt (B7 close prompt; Taha 2026-12-06).
+ * Builds the production baseline plus every replayable migration before the candidate (so 20270417160000,
+ * roll over keeps levels, is in), makes bookings through the screens' RPCs, then checks:
+ *   before            the four gaps accepted until B7 are real: a stale copied Firm level sends; draws come off a
+ *                     Maybe line first so the Firm remainder is too large; an undated Firm section sends; a sent
+ *                     successor deleted lets the booking roll over again.
+ *   close             close_rolled_over_source closes the old booking's rest (holds released) once the new one is
+ *                     sent; a retry replays; it needs a key; refused before Send, for a booking that was not
+ *                     rolled over, for a driver, and while the old booking has an open order or an active job.
+ *   state             get_rollover_close_state: none before Send, ready, blocked (naming the order and job), the
+ *                     old booking's "replaced" line, none once closed.
+ *   send check        ROLLOVER_FIRM_NEEDS_DATE; ROLLOVER_SOURCE_CHANGED per product (also for a Firm section
+ *                     re-created under a new id, and editing another product does not clear it); a changed
+ *                     quantity or level sends.
+ *   draw order        draws come off Firm lines first.
+ *   one successor     a sent successor deleted, a draft successor rolled over again and deleted, and a fulfilled
+ *                     successor deleted all stay refused; a never-sent draft deleted can be redone.
+ *   apply / rollback  refused in autocommit; a second apply refused; the rollback drops the close and restores
+ *                     20270417160000's body but keeps the Send check (a stale booking rolled over before it is
+ *                     still refused); a second rollback refused; the candidate re-applies.
+ *
+ * Run: node scripts/smoke/prove-rollover-close-prompt-real-schema.mjs   (needs Docker)
+ * Prints ROLLOVER_CLOSE_PROMPT_PROOF_PASS. CRX_PROVER_REUSE=1 with UNDO_PATHS_CONTAINER=<kept container built
+ * without the candidate> skips the build and keeps the container.
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const REUSE = process.env.CRX_PROVER_REUSE === '1';
+process.env.UNDO_PATHS_CONTAINER ||= `crx-rollclose-${process.pid}-${Date.now().toString(36)}`;
+const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT } =
+  await import('./undo-paths/harness.mjs');
+
+const CANDIDATE = '20270417170000_rollover_close_prompt.sql';
+const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
+const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'rollover-close-prompt-reverse.sql');
+const IMPL = 'public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)';
+const M1_MD5 = '4c5a52c759756d300b4f1ee3fdfcea90';
+const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
+const RUN = Date.now().toString(36);
+const lit = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
+const as = (uid) => `BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated;`;
+
+function applyText(name, text) {
+  const local = path.join(tmpdir(), `rclose-${RUN}-${name}`);
+  writeFileSync(local, text);
+  docker(['cp', local, `${NAME}:/tmp/rclose-${RUN}-${name}`]);
+  unlinkSync(local);
+  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+    ...(name.startsWith('auto') ? [] : ['-1']), '-f', `/tmp/rclose-${RUN}-${name}`], { allowFailure: true });
+  return { status: r.status, output: `${r.stdout}\n${r.stderr}` };
+}
+const implMd5 = () => scalar(`SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = '${IMPL}'::regprocedure;`);
+
+const P = {};
+function seedProducts() {
+  for (const tag of ['atz', 'ams']) {
+    P[tag] = randomUUID();
+    psql(`BEGIN; ALTER TABLE public.products DISABLE TRIGGER trigger_y_require_governed_product_pricing;
+      INSERT INTO public.products (id, product_name, unit_size, current_cost, tier1_price, inventory_unit, product_form)
+        VALUES ('${P[tag]}', '[RC ${RUN}] ${tag}', 'gal', 3.00, 12.00, 'Gal', 'liquid');
+      ALTER TABLE public.products ENABLE TRIGGER trigger_y_require_governed_product_pricing; COMMIT;`);
+  }
+}
+
+function rpc(uid, call) {
+  const r = psql(`${as(uid)} SELECT ${call}; COMMIT;`, { allowFailure: true });
+  const row = r.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('{')).at(-1);
+  return { ok: r.status === 0, out: `${r.stdout}\n${r.stderr}`, json: r.status === 0 && row ? JSON.parse(row) : null };
+}
+function must(res, what) { assert.ok(res.ok, `${what} failed:\n${res.out}`); return res.json; }
+function refused(res, re, what) { assert.ok(!res.ok && re.test(res.out), `${what} must be refused with ${re}:\n${res.out}`); }
+let keyN = 0;
+const key = (t) => `rclose-${RUN}-${t}-${(keyN += 1)}`;
+const status = (q) => scalar(`SELECT status FROM public.quotes WHERE id = '${q}';`);
+const trySend = (q) => rpc(REP, `public.create_quote_version('${q}', '${REP}', 'presented', '${key('send')}',
+    (SELECT row_version FROM public.quotes WHERE id = '${q}'))`);
+function send(q) { must(trySend(q), 'send'); assert.equal(status(q), 'sent'); }
+const asAdmin = (sql) => psql(`SET session_replication_role = replica; ${sql} RESET session_replication_role;`, { user: 'supabase_admin' });
+const setStatus = (q, s) => asAdmin(`UPDATE public.quotes SET status = '${s}' WHERE id = '${q}';`);
+const draw = (q, prod, n) => psql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn)
+    VALUES ('${q}', '${P[prod]}', ${n}) ON CONFLICT (quote_id, product_id) DO UPDATE SET quantity_drawn = quote_product_draws.quantity_drawn + ${n};`);
+
+/** A booking made on the screen: sections [{name, conf, needed, items: [[prod, qty], ...]}]; sent unless draft. */
+function book(tag, sections, { draft = false } = {}) {
+  const farm = randomUUID();
+  psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${farm}', '[RC ${RUN}] ${tag} Farm');`);
+  const quote = { quote_number: `QRC-${RUN}-${tag}`, status: 'draft', tier: 1, commission_split: { splits: [] },
+    customer_id: farm, is_planned: true, section_ids_v1: true };
+  const secs = sections.map((s, i) => ({ section_name: s.name, sort_order: i, needed_by_date: s.needed ?? null,
+    ...(s.conf ? { confidence: s.conf } : {}),
+    items: s.items.map(([prod, qty], j) => ({ product_id: P[prod], sort_order: j, calc_mode: 'units_direct', total_units_needed: qty, unit_size: 'gal' })) }));
+  const q = must(rpc(REP, `public.save_quote(NULL, ${lit(quote)}, ${lit(secs)}, '${REP}', '${key(tag)}')`), `create ${tag}`).quote_id;
+  if (!draft) send(q);
+  return q;
+}
+const firm = (qty, prod = 'atz', needed = '2027-03-15') => ({ name: 'F', conf: 'firm', needed, items: [[prod, qty]] });
+const tryRoll = (q, season = 2028, k = key('roll')) => rpc(REP, `public.rollover_quote_to_season('${q}', ${season}, '${REP}', '${k}')`);
+const roll = (q, season = 2028) => must(tryRoll(q, season), 'rollover');
+const holds = (q) => scalar(`SELECT COALESCE(string_agg(trim_scale(quantity)::text, ',' ORDER BY quantity), '')
+  FROM public.inventory_holds WHERE is_active AND hold_type = 'crop_program' AND source_id = '${q}';`);
+/** name=level|qty per section of a booking, in order. */
+const sections = (q) => scalar(`SELECT string_agg(s.section_name || '=' || COALESCE(s.confidence, '') || '|'
+    || COALESCE((SELECT trim_scale(SUM(i.total_units_needed))::text FROM public.quote_items i WHERE i.section_id = s.id), '0'),
+    ',' ORDER BY s.sort_order) FROM public.quote_sections s WHERE s.quote_id = '${q}';`);
+const setFirmQty = (q, prod, qty) => psql(`UPDATE public.quote_items i SET total_units_needed = ${qty}
+  FROM public.quote_sections s WHERE s.id = i.section_id AND s.quote_id = '${q}' AND s.confidence = 'firm' AND i.product_id = '${P[prod]}';`);
+const state = (uid, q) => must(rpc(uid, `public.get_rollover_close_state('${q}')`), 'state');
+const close = (uid, q, k) => rpc(uid, `public.close_rolled_over_source('${q}', '${uid}', ${k === null ? 'NULL' : `'${k}'`})`);
+function openOrder(src) {
+  const n = `ORC-${RUN}-${(keyN += 1)}`;
+  asAdmin(`INSERT INTO public.orders (order_number, customer_id, quote_id, status)
+    SELECT '${n}', customer_id, id, 'confirmed' FROM public.quotes WHERE id = '${src}';`);
+  return n;
+}
+function activeJob(src) {
+  const n = `JRC-${RUN}-${(keyN += 1)}`;
+  asAdmin(`INSERT INTO public.jobs (job_number, customer_id, job_date, quote_id, status)
+    SELECT '${n}', customer_id, DATE '2027-03-14', id, 'scheduled' FROM public.quotes WHERE id = '${src}';`);
+  return n;
+}
+
+/** The four gaps, read back as facts (true = the gap is closed). */
+function gaps(tag) {
+  const out = {};
+  // Stale level: copied Firm 100, then the old booking draws 30 more.
+  const s1 = book(`${tag}-stale`, [firm(100)]);
+  const n1 = roll(s1).quote_id;
+  draw(s1, 'atz', 30);
+  out.stale = !trySend(n1).ok;
+  // Draw order: Maybe first, Firm second, 100 drawn against the Firm commitment.
+  const s2 = book(`${tag}-order`, [{ name: 'M', conf: 'maybe', needed: '2027-05-01', items: [['atz', 100]] }, { ...firm(100), name: 'F' }]);
+  draw(s2, 'atz', 100);
+  const n2 = roll(s2).quote_id;
+  out.order = sections(n2) === 'M=maybe|100,F=firm|0';
+  out.orderSections = sections(n2);
+  // Undated Firm.
+  const s3 = book(`${tag}-undated`, [firm(40, 'atz', null)]);
+  const n3 = roll(s3).quote_id;
+  out.undated = !trySend(n3).ok;
+  // Sent successor deleted.
+  const s4 = book(`${tag}-deleted`, [firm(10)]);
+  const n4 = roll(s4).quote_id;
+  send(n4);
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${n4}';`);
+  out.deleted = !tryRoll(s4).ok;
+  return out;
+}
+
+try {
+  if (!REUSE) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
+  assert.equal(implMd5(), M1_MD5, 'the rollover body must start as 20270417160000\'s');
+  seedProducts();
+
+  // ---- BEFORE: the four gaps accepted until B7 are real.
+  const before = gaps('before');
+  assert.deepEqual([before.stale, before.order, before.undated, before.deleted], [false, false, false, false],
+    `BEFORE every gap must be open: ${JSON.stringify(before)}`);
+  assert.equal(before.orderSections, 'M=maybe|0,F=firm|100', 'BEFORE draws come off the Maybe line first');
+  console.log('[close] BEFORE: a stale level sends, the Firm remainder is too large, an undated Firm sends, a deleted sent successor rolls again');
+
+  // ---- The candidate.
+  const text = readFileSync(CANDIDATE_PATH, 'utf8');
+  const auto = applyText('auto.sql', text);
+  assert.notEqual(auto.status, 0, 'autocommit must be refused');
+  assert.match(auto.output, /apply this file as one transaction/);
+  const ok = applyText('cand.sql', text);
+  assert.equal(ok.status, 0, ok.output);
+  const newMd5 = implMd5();
+  assert.notEqual(newMd5, M1_MD5);
+  const again = applyText('again.sql', text);
+  assert.notEqual(again.status, 0);
+  assert.match(again.output, /ROLLOVER_CLOSE_PROMPT_PREFLIGHT/);
+  console.log(`[close] candidate: refused in autocommit; applied (body ${newMd5}); a second apply refused`);
+
+  // ---- AFTER: the four gaps are closed.
+  const after = gaps('after');
+  assert.deepEqual([after.stale, after.order, after.undated, after.deleted], [true, true, true, true],
+    `AFTER every gap must be closed: ${JSON.stringify(after)}`);
+
+  // ---- Close the rest.
+  const src = book('ready', [firm(150), { name: 'M', conf: 'maybe', needed: '2027-05-01', items: [['ams', 80]] }]);
+  draw(src, 'atz', 50);
+  assert.equal(holds(src), '100', 'the old booking holds its Firm remainder');
+  const nb = roll(src).quote_id;
+  assert.equal(state(REP, nb).state, 'none', 'nothing to prompt before the new booking is sent');
+  refused(close(REP, nb, key('close')), /ROLLOVER_CLOSE_NOT_SENT/, 'a close before Send');
+  send(nb);
+  const ready = state(REP, nb);
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.source.id, src);
+  assert.ok(ready.open_since, 'open since the Send');
+  const atz = ready.lines.find((l) => l.product_id === P.atz);
+  assert.deepEqual([atz.booked, atz.drawn, atz.held, atz.unit], [150, 50, 100, 'Gal']);
+  assert.deepEqual(state(ADMIN, src), { role: 'source', state: 'replaced',
+    successor: { id: nb, quote_number: scalar(`SELECT quote_number FROM public.quotes WHERE id = '${nb}';`) } });
+  assert.equal(holds(src) + '|' + holds(nb), '100|100', 'both hold until the rest is closed');
+  refused(close(REP, nb, null), /IDEMPOTENCY_KEY_REQUIRED/, 'a close with no key');
+  refused(close(DRIVER, nb, key('close')), /INSUFFICIENT_ROLE/, 'a driver');
+  refused(rpc(DRIVER, `public.get_rollover_close_state('${nb}')`), /INSUFFICIENT_ROLE/, 'a driver reading the state');
+  refused(close(REP, src, key('close')), /ROLLOVER_CLOSE_NOT_ROLLED/, 'a close from a booking that was not rolled over');
+  const k = key('close');
+  const done = must(close(REP, nb, k), 'close the rest');
+  assert.equal(done.status, 'closed_short');
+  assert.equal(status(src), 'closed_short');
+  assert.equal(holds(src), '', 'the old booking\'s hold is released');
+  assert.equal(holds(nb), '100', 'the new booking keeps its own hold');
+  const replay = must(close(REP, nb, k), 'replay');
+  assert.equal(replay.status, 'closed_short', 'a retry with the same key replays');
+  assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE event_type = 'quote_closed_short' AND related_entity_id = '${src}';`), '1',
+    'one close, one activity row');
+  assert.equal(state(REP, nb).state, 'none', 'nothing to prompt once closed');
+  console.log('[close] close: refused before Send, keyless, for a driver and from a booking not rolled over; releases the old hold once; a retry replays');
+
+  // ---- Blocked by open work.
+  const busy = book('busy', [firm(100)]);
+  const nBusy = roll(busy).quote_id;
+  send(nBusy);
+  const ord = openOrder(busy);
+  const job = activeJob(busy);
+  const blocked = state(REP, nBusy);
+  assert.equal(blocked.state, 'blocked');
+  assert.deepEqual(blocked.blockers.map((b) => `${b.kind}:${b.number}:${b.status}`), [`job:${job}:scheduled`, `order:${ord}:confirmed`]);
+  const r1 = close(REP, nBusy, key('close'));
+  refused(r1, /ROLLOVER_SOURCE_HAS_OPEN_WORK/, 'a close with an open order and job');
+  assert.ok(r1.out.includes(ord) && r1.out.includes(job), 'the refusal names each blocker');
+  asAdmin(`UPDATE public.jobs SET status = 'cancelled' WHERE job_number = '${job}';`);
+  refused(close(REP, nBusy, key('close')), /ROLLOVER_SOURCE_HAS_OPEN_WORK/, 'a close with an open order only (Close short alone would allow it)');
+  asAdmin(`UPDATE public.orders SET status = 'fulfilled' WHERE order_number = '${ord}';`);
+  must(close(REP, nBusy, key('close')), 'close once the work is done');
+  assert.equal(status(busy), 'closed_short');
+  console.log('[close] blocked: an open order or an active job stops the close, each named; done work lets it through');
+
+  // ---- Send check details.
+  const s5 = book('recreate', [firm(100)]);
+  const n5 = roll(s5).quote_id;
+  draw(s5, 'atz', 30);
+  psql(`BEGIN; DELETE FROM public.quote_items WHERE quote_id = '${n5}'; DELETE FROM public.quote_sections WHERE quote_id = '${n5}';
+    WITH s AS (INSERT INTO public.quote_sections (quote_id, section_name, sort_order, needed_by_date, confidence)
+               VALUES ('${n5}', 'F2', 0, '2028-03-15', 'firm') RETURNING id)
+    INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, calc_mode, total_units_needed, price_per_unit, current_cost)
+      SELECT '${n5}', s.id, '${P.atz}', 0, 'units_direct', 100, 12.00, 3.00 FROM s; COMMIT;`);
+  const r5 = trySend(n5);
+  refused(r5, /ROLLOVER_SOURCE_CHANGED/, 'a Firm section re-created under a new id with the copied quantity');
+  assert.match(r5.out, /has 70 Gal Firm left, but this booking still holds the 100 it copied/);
+  setFirmQty(n5, 'atz', 70);
+  send(n5);
+
+  const s6 = book('two', [{ name: 'F', conf: 'firm', needed: '2027-03-15', items: [['atz', 100], ['ams', 50]] }]);
+  const n6 = roll(s6).quote_id;
+  draw(s6, 'atz', 30);
+  setFirmQty(n6, 'ams', 60);
+  refused(trySend(n6), /ROLLOVER_SOURCE_CHANGED: Check \[RC [^\]]+\] atz/, 'editing another product does not clear the stale one');
+  psql(`UPDATE public.quote_sections SET confidence = 'maybe' WHERE quote_id = '${n6}';`);
+  send(n6);
+
+  const s7 = book('dated', [firm(40, 'atz', null)]);
+  const n7 = roll(s7).quote_id;
+  refused(trySend(n7), /ROLLOVER_FIRM_NEEDS_DATE: F has no need date/, 'an undated Firm section');
+  psql(`UPDATE public.quote_sections SET needed_by_date = '2028-03-15' WHERE quote_id = '${n7}';`);
+  send(n7);
+  console.log('[close] send check: per product across sections (re-created id), another product does not clear it, a changed quantity or level sends; Firm needs a date');
+
+  // ---- One successor, ever.
+  const a = book('chain', [firm(20)]);
+  const b = roll(a).quote_id;
+  const c = roll(b, 2029).quote_id;
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${b}';`);
+  refused(tryRoll(a), /ROLLOVER_ALREADY_ROLLED/, 'A -> B (draft) -> C, B deleted: C still carries A');
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${c}';`);
+  must(tryRoll(a), 'A -> B -> C, both never sent and deleted: A rolls over again');
+
+  const f = book('fulfilled', [firm(20)]);
+  const g = roll(f).quote_id;
+  send(g);
+  draw(g, 'atz', 20);
+  setStatus(g, 'accepted');
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${g}';`);
+  refused(tryRoll(f), /ROLLOVER_ALREADY_ROLLED/, 'a fulfilled successor deleted');
+  console.log('[close] one successor: sent, fulfilled or carried-on successors keep it refused after a delete; never-sent drafts can be redone');
+
+  // ---- Rollback keeps the Send check; then re-apply.
+  const s8 = book('preback', [firm(100)]);
+  const n8 = roll(s8).quote_id;
+  draw(s8, 'atz', 10);
+  const back = applyText('reverse.sql', readFileSync(REVERSE, 'utf8'));
+  assert.equal(back.status, 0, back.output);
+  assert.equal(implMd5(), M1_MD5, 'the rollback restores 20270417160000\'s body');
+  assert.equal(scalar(`SELECT to_regprocedure('public.close_rolled_over_source(uuid,uuid,text)') IS NULL;`), 't');
+  refused(trySend(n8), /ROLLOVER_SOURCE_CHANGED/, 'after the rollback, a stale booking rolled over before it');
+  const s9 = book('postback', [firm(30, 'atz', null)]);
+  const n9 = roll(s9).quote_id;
+  refused(trySend(n9), /ROLLOVER_FIRM_NEEDS_DATE/, 'after the rollback, an undated Firm section');
+  const backAgain = applyText('reverse-again.sql', readFileSync(REVERSE, 'utf8'));
+  assert.notEqual(backAgain.status, 0, 'a second rollback is refused');
+  const reapply = applyText('reapply.sql', text);
+  assert.equal(reapply.status, 0, reapply.output);
+  assert.equal(implMd5(), newMd5);
+  refused(trySend(n8), /ROLLOVER_SOURCE_CHANGED/, 'after the re-apply, the same booking');
+  const re = gaps('reapply');
+  assert.deepEqual([re.stale, re.order, re.undated, re.deleted], [true, true, true, true], JSON.stringify(re));
+  console.log('[close] rollback drops the close, restores the body, keeps the Send check; a second one refused; the candidate re-applies');
+
+  console.log('ROLLOVER_CLOSE_PROMPT_PROOF_PASS');
+} finally {
+  if (!REUSE) removeContainer();
+}

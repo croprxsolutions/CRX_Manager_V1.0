@@ -113,8 +113,10 @@ export const RpcErrorCodes = {
   BOOKING_PARTIALLY_DRAWN: 'BOOKING_PARTIALLY_DRAWN',
   BOOKING_FULLY_DRAWN: 'BOOKING_FULLY_DRAWN',
   BOOKING_DRAW_ORDER_LOCKED: 'BOOKING_DRAW_ORDER_LOCKED',
-  // 20270416200000: a booking that already has a rolled-over booking (not deleted)
+  // 20270417160000: a booking that already has a rolled-over booking (not deleted)
   ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED',
+  // 20270417170000 (B7): the rollover close finds open work on the old booking.
+  ROLLOVER_SOURCE_HAS_OPEN_WORK: 'ROLLOVER_SOURCE_HAS_OPEN_WORK',
   EMPTY_DRAW: 'EMPTY_DRAW',
   // restore_quote_version, once 20260816120000 is applied. A version restore
   // mints brand-new quote_items ids, so it cannot carry the per-line billing

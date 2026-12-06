@@ -2984,6 +2984,9 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   // 20270323130000 (week 4 item 5, local candidate): admin-only setter of a sale's rep; check_idempotency_intent,
   // save_idempotency and the replay receipt. Prune once the generated types carry it.
   'set_order_salesman',
+  // 20270417170000 (B7 close prompt, local candidate): closes the rest of a rolled-over source through
+  // close_quote_as_short under a derived key. Prune once the generated types carry it.
+  'close_rolled_over_source',
 ]);
 
 /**

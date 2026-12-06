@@ -504,6 +504,12 @@ export function sanitizeError(error: unknown): string {
         ? 'A chemical on this job is priced below its cost. Nothing was invoiced; its price must be corrected before this job can be invoiced.'
         : "A chemical on this job can't be invoiced as recorded. Nothing was invoiced; check its quantity, unit and cost.");
   }
+  // B7 (20270417170000): the Send check and the rollover close name the product, section or open work and what to do.
+  const rollover = /^(ROLLOVER_(?:SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED)):\s*(.+)$/s.exec(message)?.[2];
+  if (rollover) {
+    // Product and section names are typed by users: fold line breaks and drop direction and invisible characters.
+    return rollover.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  }
   // #2063 (20270224130000): the server names only invoices the caller may read and what to do; keep it whole.
   if (/^BLEND_TICKET_ALREADY_BILLED:/.test(message)) {
     return message.slice('BLEND_TICKET_ALREADY_BILLED:'.length)

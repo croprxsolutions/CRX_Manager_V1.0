@@ -1,0 +1,298 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AlertTriangle, ArrowRight, Package } from 'lucide-react';
+import Modal, { ALERT_BUTTON } from '../ui/Modal';
+import Button from '../ui/Button';
+import { useToast } from '../ui/Toast';
+import { assertRpcResult, hasRpcCode, RpcErrorCodes, sanitizeError, supabaseUntyped } from '../../lib/db';
+import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { getIdempotencyBindingRejection } from '../../lib/idempotency';
+import { Sentry } from '../../lib/sentry';
+
+/** What get_rollover_close_state returns (20270417170000). */
+export interface RolloverLine { product_id: string; product_name: string; unit: string | null; booked: number; drawn: number; held: number }
+export interface RolloverBlocker { kind: 'order' | 'job'; id: string; number: string; status: string; date?: string | null }
+export type RolloverCloseState =
+  | { role: 'none' | 'successor'; state: 'none' }
+  | { role: 'successor'; state: 'ready' | 'blocked'; source: { id: string; quote_number: string; season: number | null; status: string; farm_name: string | null };
+      open_since: string | null; lines: RolloverLine[]; blockers: RolloverBlocker[] }
+  | { role: 'source'; state: 'replaced'; successor: { id: string; quote_number: string } };
+type OpenState = Extract<RolloverCloseState, { state: 'ready' | 'blocked' }>;
+
+const qty = (n: number, unit: string | null) => `${Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 })}${unit ? ` ${unit.toLowerCase()}` : ''}`;
+const heldTotal = (lines: RolloverLine[]) => lines.filter((l) => l.held > 0).map((l) => qty(l.held, l.unit)).join(' and ');
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const shortDate = (iso: string | null | undefined) =>
+  iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : null;
+const blockerWhat = (b: RolloverBlocker) => b.kind === 'order'
+  ? `Order · ${b.status.replace('_', ' ')}, not delivered`
+  : `Job · ${b.status.replace('_', ' ')}${b.date ? ` ${shortDate(b.date)}` : ''}`;
+const sourceLabel = (s: OpenState) => `${s.source.quote_number}${s.source.farm_name || s.source.season
+  ? ` (${[s.source.farm_name, s.source.season].filter(Boolean).join(', ')})` : ''}`;
+
+interface Props {
+  quoteId: string | undefined;
+  quoteNumber: string;
+  status: string;
+  userId: string;
+}
+
+/**
+ * B7 close prompt (design approved 2026-12-06): after a rolled-over booking is sent, offer to close the rest of the
+ * booking it came from; a reminder stays on the new booking until that one closes. On the old booking, a line says
+ * which booking replaced it.
+ */
+export default function RolloverClosePrompt({ quoteId, quoteNumber, status, userId }: Props) {
+  const { toast } = useToast();
+  const navigate = useNavigate();
+  const [data, setData] = useState<RolloverCloseState | null>(null);
+  const [open, setOpen] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const idem = useIdempotencyKey('close_rolled_over_source', userId);
+  const isOpenStatus = status === 'sent' || status === 'revised';
+  // The dialog opens by itself only when this screen saw the booking go from unsent to sent.
+  const prevStatus = useRef(status);
+  const promptOnLoad = useRef(false);
+
+  const load = useCallback(async () => {
+    if (!quoteId) return null;
+    const { data: raw, error } = await supabaseUntyped.rpc('get_rollover_close_state', { p_quote_id: quoteId });
+    if (error) {
+      // The reminder is advisory: a failed read shows nothing rather than blocking the booking.
+      Sentry.captureException(error, { tags: { source: 'read', action: 'get_rollover_close_state' } });
+      setData(null);
+      return null;
+    }
+    const next = assertRpcResult<RolloverCloseState>(raw, 'get_rollover_close_state');
+    setData(next);
+    return next;
+  }, [quoteId]);
+
+  useEffect(() => {
+    const was = prevStatus.current;
+    prevStatus.current = status;
+    if (!quoteId || !isOpenStatus) { setData(null); return; }
+    promptOnLoad.current = was !== status && was !== 'sent' && was !== 'revised';
+    let live = true;
+    void load().then((next) => {
+      if (live && next && promptOnLoad.current && (next.state === 'ready' || next.state === 'blocked')) setOpen(true);
+      promptOnLoad.current = false;
+    });
+    return () => { live = false; };
+  }, [quoteId, status, isOpenStatus, load]);
+
+  if (!data || !quoteId) return null;
+  if (data.role === 'source' && data.state === 'replaced') return <ReplacedLine successor={data.successor} />;
+  if (data.state !== 'ready' && data.state !== 'blocked') return null;
+  const s = data;
+  const old = s.source.quote_number;
+  const held = heldTotal(s.lines);
+
+  const closeRest = async () => {
+    setClosing(true);
+    try {
+      const { data: raw, error } = await supabaseUntyped.rpc('close_rolled_over_source', {
+        p_new_quote_id: quoteId, p_performed_by: userId, p_idempotency_key: idem.getKeyFor(quoteId),
+      });
+      if (error) {
+        const binding = getIdempotencyBindingRejection(error);
+        if (binding === 'intent' || binding === 'actor') idem.resetKeyFor(quoteId);
+        throw error;
+      }
+      assertRpcResult<{ status: string }>(raw, 'close_rolled_over_source');
+      idem.resetKeyFor(quoteId);
+      setOpen(false);
+      toast('success', held ? `${old} closed. ${held} released.` : `${old} closed.`);
+    } catch (err) {
+      // New work appeared since the dialog opened: the reload shows what is still open.
+      if (!hasRpcCode(err, RpcErrorCodes.ROLLOVER_SOURCE_HAS_OPEN_WORK)) {
+        Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'mutation', action: 'close_rolled_over_source' } });
+        toast('error', sanitizeError(err));
+        setOpen(false);
+      }
+    } finally {
+      setClosing(false);
+      await load();
+    }
+  };
+
+  return (
+    <>
+      <RolloverBanner s={s} held={held} onOpen={() => setOpen(true)} />
+      <CloseDialog s={s} held={held} quoteNumber={quoteNumber} open={open} closing={closing}
+        onClose={() => { if (!closing) setOpen(false); }} onCloseRest={closeRest}
+        onOpenSource={() => navigate(`/quotes/${s.source.id}/edit`)} />
+    </>
+  );
+}
+
+function ReplacedLine({ successor }: { successor: { id: string; quote_number: string } }) {
+  return (
+    <p className="flex flex-wrap items-center gap-1.5 text-sm text-secondary" data-testid="rollover-replaced">
+      Replaced by{' '}
+      <Link to={`/quotes/${successor.id}/edit`} className="font-semibold text-crx-green underline-offset-2 hover:underline">
+        {successor.quote_number}
+      </Link>
+      <span aria-hidden="true">·</span> still holding stock until you close the rest.
+    </p>
+  );
+}
+
+function bannerText(s: OpenState, held: string) {
+  const old = s.source.quote_number;
+  if (s.state === 'ready') {
+    return { lead: `${old} is still open.`, rest: held ? `It holds ${held} from last season until you close the rest.` : 'It stays open until you close the rest.' };
+  }
+  const orders = s.blockers.filter((b) => b.kind === 'order').length;
+  const jobs = s.blockers.filter((b) => b.kind === 'job').length;
+  const waiting = [orders && plural(orders, 'order'), jobs && plural(jobs, 'job')].filter(Boolean).join(' and ');
+  return {
+    lead: `${old} is waiting on ${waiting}.`,
+    rest: held ? `It holds up to ${held} from last season until those are done and you close the rest.` : 'It stays open until those are done and you close the rest.',
+  };
+}
+
+function RolloverBanner({ s, held, onOpen }: { s: OpenState; held: string; onOpen: () => void }) {
+  const { lead, rest } = bannerText(s, held);
+  const since = shortDate(s.open_since);
+  return (
+    <section
+      aria-labelledby="rollover-banner-lead"
+      className="flex flex-col gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-sm leading-snug text-amber-900 md:flex-row md:items-center md:justify-between"
+      data-testid="rollover-banner"
+    >
+      <div className="flex gap-2.5">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <p className="m-0">
+          <b id="rollover-banner-lead">{lead}</b> {rest}{since && ` Open since ${since}.`}
+        </p>
+      </div>
+      <Button variant="secondary" onClick={onOpen} className="min-h-11 w-full shrink-0 md:w-auto">
+        {s.state === 'ready' ? `Close the rest of ${s.source.quote_number}…` : `View open work on ${s.source.quote_number}`}
+      </Button>
+    </section>
+  );
+}
+
+interface DialogProps {
+  s: OpenState; held: string; quoteNumber: string; open: boolean; closing: boolean;
+  onClose: () => void; onCloseRest: () => void; onOpenSource: () => void;
+}
+
+function CloseDialog({ s, held, quoteNumber, open, closing, onClose, onCloseRest, onOpenSource }: DialogProps) {
+  const ready = s.state === 'ready';
+  const old = s.source.quote_number;
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      closeDisabled={closing}
+      size="alert"
+      maxWidth="md:max-w-[620px] lg:max-w-[672px]"
+      icon={ready ? Package : AlertTriangle}
+      iconClassName={ready ? 'bg-crx-green-light text-crx-green' : 'bg-amber-50 text-amber-800'}
+      title={ready ? 'Close the rest of last season’s booking?' : 'Last season’s booking can’t close yet'}
+      footer={ready ? (
+        <>
+          <p className="m-0 text-center text-[13px] leading-snug text-secondary max-md:order-last md:mr-auto md:max-w-[300px] md:text-left">
+            Not now keeps {old} open and holding stock. A reminder stays on {quoteNumber}.
+          </p>
+          <Button variant="secondary" onClick={onClose} disabled={closing} className={ALERT_BUTTON}>Not now</Button>
+          <Button onClick={onCloseRest} loading={closing} className={ALERT_BUTTON}>Close the rest</Button>
+        </>
+      ) : (
+        <>
+          <Button variant="secondary" onClick={onOpenSource} className={ALERT_BUTTON}>Open {old}</Button>
+          <Button onClick={onClose} className={ALERT_BUTTON} data-autofocus>Got it</Button>
+        </>
+      )}
+    >
+      <div className="flex flex-col gap-4 pt-1 text-sm text-nav-dark">
+        <p className="m-0 text-secondary">
+          {quoteNumber} is sent. {sourceLabel(s)} {ready ? 'is still open and still holds stock.' : 'has work still open, so it stays open.'}
+        </p>
+        {ready ? <ReadyBody s={s} /> : <BlockedBody s={s} held={held} quoteNumber={quoteNumber} />}
+      </div>
+    </Modal>
+  );
+}
+
+function ReadyBody({ s }: { s: OpenState }) {
+  const old = s.source.quote_number;
+  return (
+    <>
+      <table className="w-full border-collapse max-md:hidden">
+        <caption className="sr-only">What’s left on {old}</caption>
+        <thead>
+          <tr className="text-xs text-secondary">
+            <th scope="col" className="pb-1.5 pr-3 text-left font-semibold">Product</th>
+            <th scope="col" className="w-[180px] pb-1.5 pr-3 text-left font-semibold">On {old}</th>
+            <th scope="col" className="w-[110px] pb-1.5 text-right font-semibold">Released</th>
+          </tr>
+        </thead>
+        <tbody>
+          {s.lines.map((l) => (
+            <tr key={l.product_id} className="border-t border-cream-dark">
+              <th scope="row" className="break-words py-2.5 pr-3 text-left font-medium">{l.product_name}</th>
+              <td className="py-2.5 pr-3 text-[13px] text-secondary">{qty(l.drawn, null)} of {qty(l.booked, l.unit)} drawn</td>
+              <td className={`whitespace-nowrap py-2.5 text-right ${l.held > 0 ? 'text-base font-semibold text-crx-green' : 'text-secondary'}`}>
+                {l.held > 0 ? qty(l.held, l.unit) : 'Nothing left'}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <ul aria-label={`What’s left on ${old}`} className="m-0 list-none p-0 md:hidden">
+        {s.lines.map((l) => (
+          <li key={l.product_id} className="flex items-center justify-between gap-3 border-t border-cream-dark py-2.5">
+            <span className="flex min-w-0 flex-col gap-0.5 break-words">
+              <span className="font-medium">{l.product_name}</span>
+              <span className="text-[13px] text-secondary">{qty(l.drawn, null)} of {qty(l.booked, l.unit)} drawn</span>
+            </span>
+            {l.held > 0 ? (
+              <span className="flex flex-col items-end">
+                <span className="text-xs text-secondary">Released</span>
+                <span className="whitespace-nowrap text-base font-semibold text-crx-green">{qty(l.held, l.unit)}</span>
+              </span>
+            ) : <span className="whitespace-nowrap text-secondary">Nothing left</span>}
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-col gap-1">
+        <p className="m-0">Released product goes back to free stock. Product already drawn was billed on its orders, so nothing bills again.</p>
+        <p className="m-0 text-[13px] text-secondary">This can’t be undone.</p>
+      </div>
+    </>
+  );
+}
+
+function BlockedBody({ s, held, quoteNumber }: { s: OpenState; held: string; quoteNumber: string }) {
+  const old = s.source.quote_number;
+  return (
+    <>
+      <section aria-labelledby="rollover-open-h" className="flex flex-col">
+        <h3 id="rollover-open-h" className="m-0 pb-1.5 text-xs font-semibold text-secondary">Still open on {old}</h3>
+        <ul className="m-0 list-none p-0">
+          {s.blockers.map((b) => (
+            <li key={`${b.kind}-${b.id}`} className="flex items-center justify-between gap-3 border-t border-cream-dark py-2">
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="font-semibold">{b.number}</span>
+                <span className="text-[13px] text-secondary">{blockerWhat(b)}</span>
+              </span>
+              <Link
+                to={b.kind === 'order' ? `/orders/${b.id}` : `/jobs/${b.id}`}
+                aria-label={`View ${b.kind} ${b.number}`}
+                className="inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap font-semibold text-crx-green"
+              >
+                View {b.kind} <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <p className="m-0">
+        Finish or cancel these, then close the rest from here.{held ? ` Until then it holds up to ${held}, and a reminder stays on ${quoteNumber}.` : ` A reminder stays on ${quoteNumber}.`}
+      </p>
+    </>
+  );
+}

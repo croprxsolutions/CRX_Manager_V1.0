@@ -72,6 +72,7 @@ import { PRODUCT_COLUMNS, QUOTE_COLUMNS, QUOTE_ITEM_COLUMNS, fetchAdminCostField
 import { formatUSD, formatCents } from '../lib/money';
 import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
+import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, validateCommissionSplits } from '../lib/quoteCalc';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
@@ -5016,6 +5017,10 @@ export default function QuoteBuilder() {
         <Notice tone="warn" icon={<Lock className="h-4.5 w-4.5" aria-hidden="true" />}>
           <span>{DRAFT_EDIT_PERMISSION_MESSAGE} You can still use available job actions.</span>
         </Notice>
+      )}
+
+      {isEditing && quoteId && (
+        <RolloverClosePrompt quoteId={quoteId} quoteNumber={quoteNumber} status={currentStatus} userId={profile?.id || ''} />
       )}
 
       {isEditing && !canEdit && !draftEditLocked && currentStatus !== 'sent' && (

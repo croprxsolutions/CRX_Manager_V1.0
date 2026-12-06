@@ -2562,7 +2562,7 @@ describe('QuoteBuilder', () => {
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({ p_quote_id: fixture.quote.id })));
     });
 
-    it('says which booking it was already rolled over to when Roll over is refused (20270416200000)', async () => {
+    it('says which booking it was already rolled over to when Roll over is refused (20270417160000)', async () => {
       const fixture = levelSetup({ confidence: 'firm' }, 'sent');
       mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'rollover_quote_to_season'
         ? { data: null, error: { message: 'ROLLOVER_ALREADY_ROLLED: This booking was already rolled over to Q-2028-0001. Open that booking, or delete it before rolling over again.', code: 'P0001' } }

@@ -149,7 +149,7 @@ const CASES = [
     r3 := public._month_close_figures_20270208(DATE '2026-11-01', DATE '2026-11-30');
     v := concat_ws('|', (r3 -> 'invoices') = (r2 -> 'invoices'), (r3 -> 'close_receipt') = (r2 -> 'close_receipt'),
       (r3 -> 'payments') = (r2 -> 'payments'), (r3 -> 'opening_balances')::text);`,
-    'true|true|true|{"owed_cents": 80000, "owed_count": 1, "credit_cents": 0, "credit_count": 0}'],
+    'true|true|true|{"owed_cents": 80000, "owed_count": 1, "credit_cents": 15000, "credit_count": 1}'],
   ['4 P&L leaves it out of revenue', ADMIN, `
     t := (SELECT amount::text FROM public._get_bottom_line_pnl_cost_impl_20261019(DATE '2026-11-01', DATE '2026-11-30') WHERE line_item = 'Revenue');
     ${ob(C.c1, 'owed', 80000, NOV)}

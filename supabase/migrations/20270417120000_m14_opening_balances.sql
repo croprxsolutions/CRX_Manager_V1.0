@@ -98,13 +98,15 @@ CREATE FUNCTION public._guard_opening_balance_invoice_20270416()
 AS $function$
 BEGIN
   IF TG_OP = 'INSERT' THEN
+    -- Only record_opening_balance creates one: it runs as its owner (postgres) and marks the customer for this insert.
     IF NEW.invoice_type = 'opening_balance'
-       AND current_setting('crx.m14_opening_balance_insert', true) IS DISTINCT FROM NEW.customer_id::text THEN
+       AND (current_user <> 'postgres'
+            OR current_setting('crx.m14_opening_balance_insert', true) IS DISTINCT FROM NEW.customer_id::text) THEN
       RAISE EXCEPTION 'OPENING_BALANCE_RECORD_ONLY: an opening balance is entered with Opening balance on the customer''s Financials';
     END IF;
     RETURN NEW;
   END IF;
-  IF (OLD.invoice_type = 'opening_balance') IS DISTINCT FROM (NEW.invoice_type = 'opening_balance') THEN
+  IF (OLD.invoice_type IS NOT DISTINCT FROM 'opening_balance') <> (NEW.invoice_type IS NOT DISTINCT FROM 'opening_balance') THEN
     RAISE EXCEPTION 'OPENING_BALANCE_TYPE_LOCKED: an invoice cannot become, or stop being, an opening balance';
   END IF;
   -- Posted (or later): never back to draft or unposted; its customer, date and amount are the ones entered and it is
@@ -160,12 +162,13 @@ AS $function$
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.source_type = 'opening_balance'
-       AND current_setting('crx.m14_opening_balance_insert', true) IS DISTINCT FROM NEW.customer_id::text THEN
+       AND (current_user <> 'postgres'
+            OR current_setting('crx.m14_opening_balance_insert', true) IS DISTINCT FROM NEW.customer_id::text) THEN
       RAISE EXCEPTION 'OPENING_BALANCE_RECORD_ONLY: an opening balance is entered with Opening balance on the customer''s Financials';
     END IF;
     RETURN NEW;
   END IF;
-  IF (OLD.source_type = 'opening_balance') IS DISTINCT FROM (NEW.source_type = 'opening_balance') THEN
+  IF (OLD.source_type IS NOT DISTINCT FROM 'opening_balance') <> (NEW.source_type IS NOT DISTINCT FROM 'opening_balance') THEN
     RAISE EXCEPTION 'OPENING_BALANCE_TYPE_LOCKED: a prepay credit cannot become, or stop being, an opening balance';
   END IF;
   IF OLD.source_type = 'opening_balance'
@@ -296,7 +299,7 @@ BEGIN
                                        source_type, bucket_label, notes, created_by, created_at)
     VALUES (p_customer_id, p_amount_cents, p_amount_cents, public.compute_season(p_as_of), 'opening_balance',
             'opening_balance', 'Opening balance', v_label, v_actor,
-            -- Recorded when entered, as the owed invoice is posted when entered; its as-of date is in the audit row.
+            -- Recorded when entered (as-of reads see it from then); Month-End counts it in its as-of month from the audit row.
             now())
     RETURNING id INTO v_credit_id;
     PERFORM set_config('crx.m14_opening_balance_insert', '', true);
@@ -414,8 +417,13 @@ BEGIN
     'opening_balances', jsonb_build_object(
       'owed_count', (SELECT count(*) FROM public.invoices WHERE invoice_type = 'opening_balance' AND invoice_date BETWEEN p_period_start AND p_period_end AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL),
       'owed_cents', COALESCE((SELECT sum(total_amount_cents) FROM public.invoices WHERE invoice_type = 'opening_balance' AND invoice_date BETWEEN p_period_start AND p_period_end AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL), 0),
-      'credit_count', (SELECT count(*) FROM public.prepay_credits WHERE source_type = 'opening_balance' AND original_amount_cents > 0 AND (created_at AT TIME ZONE 'America/Chicago')::date BETWEEN p_period_start AND p_period_end),
-      'credit_cents', COALESCE((SELECT sum(original_amount_cents) FROM public.prepay_credits WHERE source_type = 'opening_balance' AND original_amount_cents > 0 AND (created_at AT TIME ZONE 'America/Chicago')::date BETWEEN p_period_start AND p_period_end), 0)
+      -- A credit counts in its as-of month (its creation audit row), as an owed balance counts by its invoice date.
+      'credit_count', (SELECT count(*) FROM public.financial_audit_log f JOIN public.prepay_credits pc ON pc.id = (f.new_values -> 'credit_ids' ->> 0)::uuid
+                        WHERE f.operation_type = 'opening_balance_recorded' AND f.new_values ->> 'kind' = 'credit'
+                          AND (f.new_values ->> 'as_of')::date BETWEEN p_period_start AND p_period_end AND pc.original_amount_cents > 0),
+      'credit_cents', COALESCE((SELECT sum(pc.original_amount_cents) FROM public.financial_audit_log f JOIN public.prepay_credits pc ON pc.id = (f.new_values -> 'credit_ids' ->> 0)::uuid
+                        WHERE f.operation_type = 'opening_balance_recorded' AND f.new_values ->> 'kind' = 'credit'
+                          AND (f.new_values ->> 'as_of')::date BETWEEN p_period_start AND p_period_end AND pc.original_amount_cents > 0), 0)
     ),
     -- (KI-129) money received: Record Payment, prepayment checks and live legacy rows
     'payments', jsonb_build_object('count', v_payments.payment_count, 'total_cents', v_payments.total_cents),
@@ -1244,7 +1252,7 @@ DECLARE v_bad text;
 BEGIN
   SELECT string_agg(f.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public._month_close_figures_20270208(date,date)', '9af53bb7c6aecfcf3a13a7b52d40afdb'),
+      ('public._month_close_figures_20270208(date,date)', 'eda96aeff9a92af333da8d46a5ebd40b'),
       ('public._get_bottom_line_pnl_cost_impl_20261019(date,date)', 'c4ba135be8bdfd0bbaecd70f111f79ca'),
       ('public._m9_check_records_20270225(uuid,uuid,uuid[],uuid[],uuid[],bigint)', '35adadca56bf928cd603cb868a5c2523')) AS f(sig, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure(f.sig)) IS DISTINCT FROM f.md5;

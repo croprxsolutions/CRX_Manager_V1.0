@@ -8,4 +8,4 @@
 
 **Decision (Taha, 2026-12-05):** a resend of the same opening balance (same admin, customer, kind, amount, dates, note) replays and is recorded once, even after closing the dialog or reloading. A deliberate second entry with the same kind, amount and as-of date is recorded only after the admin ticks "The same opening balance is already recorded… record a second one", which gives it its own retry key.
 **Why:** blocking identical entries would stop a real second balance; the tick shows the earlier one first. Accepted residual risk (Luna round 4): if a save lands but its reply is lost, the admin cancels, reopens, sees the recorded balance and ticks anyway, a second one is recorded; Void (open month) or Write off fixes it, both logged.
-**What this forbids/implies:** no server-side block on identical entries; the dialog keeps the tick.
+**What this forbids/implies (updated Taha 6 Dec):** the database refuses a second active entry with the same kind, amount and as-of date (OPENING_BALANCE_DUPLICATE) unless the save says the admin ticked it (`p_allow_duplicate`); the dialog shows the tick when the database refuses.

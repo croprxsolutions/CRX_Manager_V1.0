@@ -46,7 +46,7 @@ export function openingErrors(i: { amountCents: number | null; asOf: string | nu
 
 /** The due-date help: how far past due the typed date is, as of today. */
 export function dueHelp(due: string | null, asOf: string | null, today: string): string {
-  if (!due || due === asOf) return 'Leave it as the as-of date to age it from today. Type Chem Man\'s oldest unpaid date to keep its age.';
+  if (!due || due === asOf) return 'Leave it as the as-of date to age it from that date. Type Chem Man\'s oldest unpaid date to keep its age.';
   const late = daysBetween(due, today);
   return late > 0
     ? `${late} day${late === 1 ? '' : 's'} past due. Past due may draw a finance charge if this customer has them on.`

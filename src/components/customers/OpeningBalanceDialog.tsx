@@ -5,7 +5,7 @@
  * shows at the top with "Nothing was saved". The same balance again (kind, amount, as-of date) is refused by the database
  * until the admin confirms a second one, as M9 does for a repeated refund reference (Taha 6 Dec).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, CircleX, FilePlus2, Wallet } from 'lucide-react';
@@ -115,6 +115,11 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
   const entryId = JSON.stringify([customerId, kind, amountCents, asOf]);
   const [duplicateFor, setDuplicateFor] = useState<string | null>(null);
   const [secondOkFor, setSecondOkFor] = useState<string | null>(null);
+  // A changed entry starts clean: no tick and no refusal carried over from other values.
+  useEffect(() => { setSecondOkFor(null); setRefused(null); }, [entryId]);
+  // A reply that lands after this dialog is gone (another customer opened on the page) never acts on the new screen.
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
   const duplicate = duplicateFor === entryId;
   const secondOk = duplicate && secondOkFor === entryId;
   // One retry key per exact send: a double click or a resend after a lost reply replays it; the database's duplicate
@@ -142,7 +147,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
       setLoading: setSaving,
       sentryTag: 'record_opening_balance',
     });
-    if (!result) return;
+    if (!result || !alive.current) return;
     key.resetKey();
     toast('success', `Opening balance recorded${result.invoiceNumber ? ` · ${result.invoiceNumber}` : ''}`);
     onRecorded();

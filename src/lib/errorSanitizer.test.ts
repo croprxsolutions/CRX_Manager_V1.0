@@ -938,5 +938,7 @@ describe('M9 refund and returned-check refusals', () => {
       .toBe("Check Atrazine 4L: last season's booking was drawn on since you rolled it over and has 70 gal Firm left, but this booking still holds the 100 it copied. Change the Firm quantity, then send.");
     expect(sanitizeError({ message: 'ROLLOVER_FIRM_NEEDS_DATE: Pre-plant has no need date. Give each Firm section a need date before sending.' }))
       .toBe('Pre-plant has no need date. Give each Firm section a need date before sending.');
+    expect(sanitizeError({ message: "ROLLOVER_ALREADY_ROLLED: last season's booking was also rolled over to Q-2027-0042. Delete one of the two, then send." }))
+      .toBe("Last season's booking was also rolled over to Q-2027-0042. Delete one of the two, then send.");
   });
 });

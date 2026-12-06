@@ -107,6 +107,30 @@ describe('RolloverClosePrompt', () => {
     expect(H.toast).not.toHaveBeenCalled();
   });
 
+  it('shows only the booking on screen when an older read answers last', async () => {
+    let releaseA: (v: unknown) => void = () => undefined;
+    const OTHER: RolloverCloseState = { ...READY, source: { ...SOURCE, id: 'src-b', quote_number: 'Q-2026-0999' } };
+    H.rpc.mockImplementation((name: string, args: { p_quote_id: string }) => {
+      if (name !== 'get_rollover_close_state') throw new Error(`unexpected rpc ${name}`);
+      if (args.p_quote_id === 'new-1') return new Promise((r) => { releaseA = r; });
+      return Promise.resolve({ data: OTHER, error: null });
+    });
+    const { rerender } = view('sent');
+    rerender(<MemoryRouter><RolloverClosePrompt quoteId="new-2" quoteNumber="Q-2027-0043" status="sent" userId="u1" /></MemoryRouter>);
+    expect((await screen.findByTestId('rollover-banner')).textContent).toContain('Q-2026-0999 is still open.');
+    releaseA({ data: READY, error: null });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByTestId('rollover-banner').textContent).toContain('Q-2026-0999 is still open.');
+    expect(screen.getByTestId('rollover-banner').textContent).not.toContain('Q-2026-0118');
+  });
+
+  it('keeps the reminder on a new booking drawn on in full, without opening the dialog by itself', async () => {
+    server([READY]);
+    view('accepted');
+    expect((await screen.findByTestId('rollover-banner')).textContent).toContain('Q-2026-0118 is still open.');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
   it('shows the old booking what replaced it', async () => {
     server([{ role: 'source', state: 'replaced', successor: { id: 'new-9', quote_number: 'Q-2027-0042' } }]);
     view('sent');

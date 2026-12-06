@@ -6,13 +6,15 @@
 -- keeps levels) and closes the four gaps accepted until B7 (docs/manual/known-issues.d/2026-12-04-rollover-*.md).
 --
 -- WHAT:
---   1. Send check (trigger a1_rollover_send_guard_20270417 on quotes, first Send of a rolled-over booking):
+--   1. Send check (trigger a1_rollover_send_guard_20270417 on quotes, first Send of a rolled-over booking: never sent
+--      before, sent_at empty; a later return to sent is not checked again):
 --      a. ROLLOVER_FIRM_NEEDS_DATE: a Firm section with no need date is refused (undated-firm gap).
 --      b. ROLLOVER_SOURCE_CHANGED: per product, refused while the new booking's Firm quantity is still exactly
 --         what the rollover copied and that is more than the old booking's Firm remainder now (draws since the
 --         copy). Compared per product across all Firm sections, so a section re-created under a new id still
 --         counts (Sol round 4 HIGH 1). Any change to that product's Firm quantity or level is the rep's own
---         call and clears it (levels-stale gap).
+--         call and clears it (levels-stale gap). A product no longer Firm on the old booking counts as 0 left.
+--      c. ROLLOVER_ALREADY_ROLLED: refused while another live booking was rolled over from the same old one.
 --   2. Rollover body (re-emitted from 20270417160000, three changes):
 --      a. draws come off Firm lines first, then document order, so a copied Firm remainder is never larger
 --         than what is left (draw-order gap);
@@ -21,9 +23,10 @@
 --      c. records the copied Firm quantity per product (quote_rollover_sources.copied_firm) for 1b.
 --   3. close_rolled_over_source(new booking, performed_by, key): closes the rest of the old booking from the
 --      new one, through close_quote_as_short (same release, activity row and receipt). Only once the new
---      booking is sent, only its own source, and refused while the old booking has an open order or a
+--      booking was sent (still sent, or since accepted or closed), only its own source, and refused while the old booking has an open order or a
 --      scheduled or in-progress job (ROLLOVER_SOURCE_HAS_OPEN_WORK). Ordinary Close short is unchanged.
---   4. get_rollover_close_state(booking): what the dialog, banner and old booking's "Replaced by" line show.
+--   4. get_rollover_close_state(booking): what the dialog, banner and old booking's "Replaced by" line show. The
+--      prompt goes only to readers who may close the old booking (its own rep or an admin).
 --
 -- HOLDS: a close releases the old booking's crop_program holds through close_quote_as_short's status trigger,
 --   exactly as Close short does (old-booking-keeps-hold gap). Nothing else changes holds.
@@ -124,6 +127,7 @@ DECLARE
   v_src quote_rollover_sources%ROWTYPE;
   v_section text;
   v_bad record;
+  v_other text;
 BEGIN
   SELECT * INTO v_src FROM quote_rollover_sources WHERE quote_id = NEW.id;
   IF NOT FOUND THEN
@@ -141,18 +145,32 @@ BEGIN
       USING ERRCODE = 'P0001';
   END IF;
 
+  -- One live successor per old booking (attack MED): a deleted draft brought back through the API must not let two
+  -- rolled-over bookings hold the same remainder.
+  SELECT q.quote_number INTO v_other
+    FROM quote_rollover_sources r
+    JOIN quotes q ON q.id = r.quote_id
+   WHERE r.source_quote_id = v_src.source_quote_id AND r.quote_id <> NEW.id AND q.deleted_at IS NULL
+   ORDER BY q.quote_number
+   LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'ROLLOVER_ALREADY_ROLLED: last season''s booking was also rolled over to %. Delete one of the two, then send.', v_other
+      USING ERRCODE = 'P0001';
+  END IF;
+
   -- b. Nothing was carried (a finished source, or a rollover from before this check): nothing to compare.
   IF v_src.copied_firm IS NULL THEN
     RETURN NEW;
   END IF;
   -- Draw writers lock the old booking's row: wait for one in flight before reading its draws.
   PERFORM 1 FROM quotes WHERE id = v_src.source_quote_id FOR SHARE;
-  SELECT p.product_name, COALESCE(p.inventory_unit, '') AS unit, c.value::numeric AS copied, r.value::numeric AS left_now
+  SELECT p.product_name, COALESCE(p.inventory_unit, '') AS unit, c.value::numeric AS copied, COALESCE(r.value::numeric, 0) AS left_now
     INTO v_bad
     FROM jsonb_each_text(v_src.copied_firm) c
-    JOIN jsonb_each_text(public._rollover_firm_remainder_20270417(v_src.source_quote_id)) r ON r.key = c.key
+    -- LEFT JOIN: a product no longer Firm on the old booking (section removed or moved to Maybe) has 0 Firm left.
+    LEFT JOIN jsonb_each_text(public._rollover_firm_remainder_20270417(v_src.source_quote_id)) r ON r.key = c.key
     JOIN products p ON p.id::text = c.key
-   WHERE c.value::numeric > r.value::numeric
+   WHERE c.value::numeric > COALESCE(r.value::numeric, 0)
      AND (public._rollover_firm_qty_20270417(NEW.id)->>c.key)::numeric IS NOT DISTINCT FROM c.value::numeric
    ORDER BY p.product_name
    LIMIT 1;
@@ -168,12 +186,13 @@ $function$;
 REVOKE ALL ON FUNCTION public._rollover_firm_qty_20270417(uuid), public._rollover_firm_remainder_20270417(uuid),
   public._rollover_send_guard_20270417() FROM PUBLIC, anon, authenticated, service_role;
 
--- First Send only (any status that does not hold becoming sent or revised).
+-- First Send only: a booking never sent before (sent_at empty) becoming sent or revised. A booking that goes back to
+-- sent later (an order cancelled or voided, a status reverted) is not checked again (attack HIGH 1).
 DROP TRIGGER IF EXISTS a1_rollover_send_guard_20270417 ON public.quotes;
 CREATE TRIGGER a1_rollover_send_guard_20270417
   BEFORE UPDATE OF status ON public.quotes
   FOR EACH ROW
-  WHEN (OLD.status NOT IN ('sent', 'revised') AND NEW.status IN ('sent', 'revised'))
+  WHEN (OLD.sent_at IS NULL AND OLD.status NOT IN ('sent', 'revised') AND NEW.status IN ('sent', 'revised'))
   EXECUTE FUNCTION public._rollover_send_guard_20270417();
 
 CREATE OR REPLACE FUNCTION public._rollover_quote_to_season_replay_impl_20261015(p_quote_id uuid, p_new_season integer, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
@@ -227,11 +246,11 @@ BEGIN
   -- was sent (or whose row is gone) may have held or delivered this remainder, so deleting it never reopens the
   -- rollover; a draft made by mistake can be deleted and redone. The source row lock above serializes two
   -- rollovers of one booking.
+  -- No depth cap: UNION over quote_id alone visits each booking once, so the walk ends on any chain.
   WITH RECURSIVE chain AS (
-    SELECT r.quote_id, 1 AS depth FROM quote_rollover_sources r WHERE r.source_quote_id = p_quote_id
+    SELECT r.quote_id FROM quote_rollover_sources r WHERE r.source_quote_id = p_quote_id
     UNION
-    SELECT r.quote_id, c.depth + 1 FROM quote_rollover_sources r JOIN chain c ON r.source_quote_id = c.quote_id
-     WHERE c.depth < 50
+    SELECT r.quote_id FROM quote_rollover_sources r JOIN chain c ON r.source_quote_id = c.quote_id
   )
   SELECT COALESCE(q.quote_number, 'a booking that was removed') INTO v_successor
     FROM chain c
@@ -241,7 +260,7 @@ BEGIN
       OR q.sent_at IS NOT NULL
       OR q.status NOT IN ('draft', 'cancelled')
       OR EXISTS (SELECT 1 FROM quote_versions v WHERE v.quote_id = q.id)
-   ORDER BY c.depth, q.quote_number
+   ORDER BY q.quote_number NULLS FIRST
    LIMIT 1;
   IF FOUND THEN
     RAISE EXCEPTION 'ROLLOVER_ALREADY_ROLLED: This booking was already rolled over to %. Open that booking instead; a rolled-over booking that was sent can''t be rolled over again.', v_successor
@@ -462,8 +481,12 @@ BEGIN
   IF FOUND THEN
     SELECT * INTO v_new FROM quotes WHERE id = p_quote_id AND deleted_at IS NULL;
     SELECT * INTO v_src FROM quotes WHERE id = v_link.source_quote_id AND deleted_at IS NULL;
-    IF v_new.id IS NULL OR v_src.id IS NULL OR v_new.status NOT IN ('sent', 'revised')
-       OR v_src.status NOT IN ('sent', 'revised') THEN
+    -- The new booking was sent (still sent, or since drawn on in full or closed); the old one is still open; and the
+    -- reader may close it (its own rep or an admin, as close_quote_as_short's BOOKING_NOT_YOURS rule allows).
+    IF v_new.id IS NULL OR v_src.id IS NULL OR NOT (v_new.sent_at IS NOT NULL AND v_new.status IN ('sent', 'revised', 'accepted', 'closed_short', 'closed_by_application'))
+       OR v_src.status NOT IN ('sent', 'revised')
+       OR (v_src.created_by IS DISTINCT FROM v_actor
+           AND NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND role = 'admin')) THEN
       RETURN jsonb_build_object('role', 'successor', 'state', 'none');
     END IF;
 
@@ -504,7 +527,8 @@ BEGIN
     FROM quote_rollover_sources r
     JOIN quotes q ON q.id = r.quote_id
     JOIN quotes s ON s.id = r.source_quote_id
-   WHERE r.source_quote_id = p_quote_id AND q.deleted_at IS NULL AND q.status IN ('sent', 'revised')
+   WHERE r.source_quote_id = p_quote_id AND q.deleted_at IS NULL AND q.sent_at IS NOT NULL
+     AND q.status IN ('sent', 'revised', 'accepted', 'closed_short', 'closed_by_application')
      AND s.deleted_at IS NULL AND s.status IN ('sent', 'revised')
    ORDER BY r.created_at
    LIMIT 1;
@@ -566,10 +590,11 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ROLLOVER_CLOSE_NOT_ROLLED: this booking was not rolled over from another one';
   END IF;
-  -- Old booking first (close_quote_as_short locks it the same way), then the new one.
-  SELECT * INTO v_src FROM quotes WHERE id = v_link.source_quote_id FOR UPDATE;
+  -- New booking first, then the old one: the same order as its first Send (the Send check locks the old booking
+  -- after the new one's row), so the two cannot deadlock.
   SELECT * INTO v_new FROM quotes WHERE id = p_new_quote_id FOR SHARE;
-  IF v_new.id IS NULL OR v_new.deleted_at IS NOT NULL OR v_new.status NOT IN ('sent', 'revised') THEN
+  SELECT * INTO v_src FROM quotes WHERE id = v_link.source_quote_id FOR UPDATE;
+  IF v_new.id IS NULL OR v_new.deleted_at IS NOT NULL OR NOT (v_new.sent_at IS NOT NULL AND v_new.status IN ('sent', 'revised', 'accepted', 'closed_short', 'closed_by_application')) THEN
     RAISE EXCEPTION 'ROLLOVER_CLOSE_NOT_SENT: send this booking before closing the rest of the one it came from';
   END IF;
   IF v_src.id IS NULL OR v_src.deleted_at IS NOT NULL THEN
@@ -610,7 +635,7 @@ BEGIN
   IF NOT EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
-          AND md5(replace(p.prosrc, chr(13), '')) = '1e8ea4be3091b644f0d3aa6aebce4205'
+          AND md5(replace(p.prosrc, chr(13), '')) = '731a6e2d19141ad66b8779343467f9a9'
           AND p.proowner = 'postgres'::regrole AND p.prosecdef
           AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
           AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END

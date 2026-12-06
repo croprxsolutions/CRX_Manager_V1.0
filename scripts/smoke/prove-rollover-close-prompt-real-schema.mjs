@@ -289,6 +289,49 @@ try {
   psql(`UPDATE public.quote_sections SET confidence = 'maybe' WHERE quote_id = '${n6}';`);
   send(n6);
 
+  // The old booking's Firm section moved to Maybe after the rollover: no Firm left there, so the unchanged copy is
+  // stale (Luna r1 HIGH: the remainder no longer lists the product at all).
+  const s6b = book('moved', [firm(100)]);
+  const n6b = roll(s6b).quote_id;
+  psql(`UPDATE public.quote_sections SET confidence = 'maybe' WHERE quote_id = '${s6b}';`);
+  const r6b = trySend(n6b);
+  refused(r6b, /ROLLOVER_SOURCE_CHANGED/, 'a copy whose source Firm section became Maybe');
+  assert.match(r6b.out, /has 0 Gal Firm left, but this booking still holds the 100 it copied/);
+  setFirmQty(n6b, 'atz', 0);
+  send(n6b);
+
+  // Attack run HIGH 1: only the first Send is checked. A new booking drawn on in full (accepted) that goes back to
+  // sent (order cancelled, status reverted) is not refused, even when the old booking was drawn on since.
+  const sRe = book('reopen', [firm(100)]);
+  const nRe = roll(sRe).quote_id;
+  send(nRe);
+  setStatus(nRe, 'accepted');
+  draw(sRe, 'atz', 30);
+  must(rpc(ADMIN, `public.revert_quote_status('${nRe}', 'prover reopen', '${ADMIN}', '${key('revert')}')`), 'accepted back to sent');
+  assert.equal(status(nRe), 'sent');
+  // The prompt stays on a new booking drawn on in full, and the old booking still says what replaced it.
+  setStatus(nRe, 'accepted');
+  assert.equal(state(REP, nRe).state, 'ready', 'an accepted new booking still offers the close');
+  assert.equal(state(REP, sRe).state, 'replaced');
+  // Attack run LOW 1: the prompt goes only to readers who may close the old booking (its rep or an admin).
+  const REP2 = randomUUID();
+  psql(`INSERT INTO auth.users (id, email, raw_user_meta_data)
+    VALUES ('${REP2}', 'rclose-rep2-${RUN}@example.invalid', '{"full_name":"[RC] Rep 2","role":"sales_rep"}'::jsonb);`);
+  asAdmin(`UPDATE public.profiles SET is_active = true, role = 'sales_rep' WHERE id = '${REP2}';`);
+  assert.equal(state(REP2, nRe).state, 'none', 'another rep is not offered a close they cannot make');
+  assert.equal(state(ADMIN, nRe).state, 'ready');
+  // Attack run MED: a deleted draft brought back through the API cannot make a second live successor send.
+  const sUd = book('undelete', [firm(40)]);
+  const nUd = roll(sUd).quote_id;
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${nUd}';`);
+  const nUd2 = roll(sUd).quote_id;
+  psql(`UPDATE public.quotes SET deleted_at = NULL WHERE id = '${nUd}';`);
+  refused(trySend(nUd2), /ROLLOVER_ALREADY_ROLLED: last season's booking was also rolled over to/, 'a second live successor');
+  refused(trySend(nUd), /ROLLOVER_ALREADY_ROLLED/, 'the brought-back draft too');
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${nUd}';`);
+  send(nUd2);
+  console.log('[close] attack fixes: a later return to sent is not re-checked; accepted keeps the prompt; only the owner rep or an admin is offered it; two live successors cannot send');
+
   const s7 = book('dated', [firm(40, 'atz', null)]);
   const n7 = roll(s7).quote_id;
   refused(trySend(n7), /ROLLOVER_FIRM_NEEDS_DATE: F has no need date/, 'an undated Firm section');

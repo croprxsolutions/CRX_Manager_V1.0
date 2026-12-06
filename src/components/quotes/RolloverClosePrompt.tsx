@@ -45,27 +45,33 @@ interface Props {
 export default function RolloverClosePrompt({ quoteId, quoteNumber, status, userId }: Props) {
   const { toast } = useToast();
   const navigate = useNavigate();
-  const [data, setData] = useState<RolloverCloseState | null>(null);
+  // Each read keeps the booking it was for; only the newest read for the booking on screen is shown (Luna r1).
+  const [data, setData] = useState<{ quoteId: string; state: RolloverCloseState } | null>(null);
+  const readSeq = useRef(0);
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const idem = useIdempotencyKey('close_rolled_over_source', userId);
   const isOpenStatus = status === 'sent' || status === 'revised';
+  // A sent booking keeps its prompt after it is drawn on in full or closed (the old one may still be open).
+  const reads = isOpenStatus || status === 'accepted' || status === 'closed_short' || status === 'closed_by_application';
   // The dialog opens by itself only when this screen saw the booking go from unsent to sent.
   const prevStatus = useRef(status);
   const promptOnLoad = useRef(false);
 
   const load = useCallback(async () => {
     if (!quoteId) return null;
+    const mine = (readSeq.current += 1);
     try {
       const { data: raw, error } = await supabaseUntyped.rpc('get_rollover_close_state', { p_quote_id: quoteId });
       if (error) throw error;
       const next = assertRpcResult<RolloverCloseState>(raw, 'get_rollover_close_state');
-      setData(next);
+      if (mine !== readSeq.current) return null;
+      setData({ quoteId, state: next });
       return next;
     } catch (err) {
       // The reminder is advisory: any failed or empty read shows nothing rather than blocking the booking.
       Sentry.captureException(err, { tags: { source: 'read', action: 'get_rollover_close_state' } });
-      setData(null);
+      if (mine === readSeq.current) setData(null);
       return null;
     }
   }, [quoteId]);
@@ -73,20 +79,21 @@ export default function RolloverClosePrompt({ quoteId, quoteNumber, status, user
   useEffect(() => {
     const was = prevStatus.current;
     prevStatus.current = status;
-    if (!quoteId || !isOpenStatus) { setData(null); return; }
-    promptOnLoad.current = was !== status && was !== 'sent' && was !== 'revised';
+    if (!quoteId || !reads) { readSeq.current += 1; setData(null); return; }
+    promptOnLoad.current = isOpenStatus && was !== status && was !== 'sent' && was !== 'revised';
     let live = true;
     void load().then((next) => {
       if (live && next && promptOnLoad.current && (next.state === 'ready' || next.state === 'blocked')) setOpen(true);
       promptOnLoad.current = false;
     });
     return () => { live = false; };
-  }, [quoteId, status, isOpenStatus, load]);
+  }, [quoteId, status, isOpenStatus, reads, load]);
 
-  if (!data || !quoteId) return null;
-  if (data.role === 'source' && data.state === 'replaced') return <ReplacedLine successor={data.successor} />;
-  if (data.state !== 'ready' && data.state !== 'blocked') return null;
-  const s = data;
+  const view = data && data.quoteId === quoteId ? data.state : null;
+  if (!view || !quoteId) return null;
+  if (view.role === 'source' && view.state === 'replaced') return <ReplacedLine successor={view.successor} />;
+  if (view.state !== 'ready' && view.state !== 'blocked') return null;
+  const s = view;
   const old = s.source.quote_number;
   const held = heldTotal(s.lines);
 
@@ -120,7 +127,7 @@ export default function RolloverClosePrompt({ quoteId, quoteNumber, status, user
 
   return (
     <>
-      <RolloverBanner s={s} held={held} onOpen={() => setOpen(true)} />
+      <RolloverBanner s={s} held={held} closing={closing} onOpen={() => setOpen(true)} />
       <CloseDialog s={s} held={held} quoteNumber={quoteNumber} open={open} closing={closing}
         onClose={() => { if (!closing) setOpen(false); }} onCloseRest={closeRest}
         onOpenSource={() => navigate(`/quotes/${s.source.id}`)} />
@@ -154,7 +161,7 @@ function bannerText(s: OpenState, held: string) {
   };
 }
 
-function RolloverBanner({ s, held, onOpen }: { s: OpenState; held: string; onOpen: () => void }) {
+function RolloverBanner({ s, held, closing, onOpen }: { s: OpenState; held: string; closing: boolean; onOpen: () => void }) {
   const { lead, rest } = bannerText(s, held);
   const since = shortDate(s.open_since);
   return (
@@ -169,7 +176,7 @@ function RolloverBanner({ s, held, onOpen }: { s: OpenState; held: string; onOpe
           <b id="rollover-banner-lead">{lead}</b> {rest}{since && ` Open since ${since}.`}
         </p>
       </div>
-      <Button variant="secondary" onClick={onOpen} className="min-h-11 w-full shrink-0 md:w-auto">
+      <Button variant="secondary" onClick={onOpen} disabled={closing} className="min-h-11 w-full shrink-0 md:w-auto">
         {s.state === 'ready' ? `Close the rest of ${s.source.quote_number}…` : `View open work on ${s.source.quote_number}`}
       </Button>
     </section>

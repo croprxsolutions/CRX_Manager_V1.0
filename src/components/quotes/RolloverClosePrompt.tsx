@@ -56,16 +56,18 @@ export default function RolloverClosePrompt({ quoteId, quoteNumber, status, user
 
   const load = useCallback(async () => {
     if (!quoteId) return null;
-    const { data: raw, error } = await supabaseUntyped.rpc('get_rollover_close_state', { p_quote_id: quoteId });
-    if (error) {
-      // The reminder is advisory: a failed read shows nothing rather than blocking the booking.
-      Sentry.captureException(error, { tags: { source: 'read', action: 'get_rollover_close_state' } });
+    try {
+      const { data: raw, error } = await supabaseUntyped.rpc('get_rollover_close_state', { p_quote_id: quoteId });
+      if (error) throw error;
+      const next = assertRpcResult<RolloverCloseState>(raw, 'get_rollover_close_state');
+      setData(next);
+      return next;
+    } catch (err) {
+      // The reminder is advisory: any failed or empty read shows nothing rather than blocking the booking.
+      Sentry.captureException(err, { tags: { source: 'read', action: 'get_rollover_close_state' } });
       setData(null);
       return null;
     }
-    const next = assertRpcResult<RolloverCloseState>(raw, 'get_rollover_close_state');
-    setData(next);
-    return next;
   }, [quoteId]);
 
   useEffect(() => {

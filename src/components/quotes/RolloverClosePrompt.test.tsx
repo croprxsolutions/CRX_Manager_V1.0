@@ -20,6 +20,7 @@ vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 
 import RolloverClosePrompt, { type RolloverCloseState } from './RolloverClosePrompt';
+import { Sentry } from '../../lib/sentry';
 
 const SOURCE = { id: 'src-1', quote_number: 'Q-2026-0118', season: 2026, status: 'sent', farm_name: 'Cedar Bend Farms' };
 const LINES = [
@@ -120,6 +121,14 @@ describe('RolloverClosePrompt', () => {
     H.rpc.mockResolvedValue({ data: null, error: { message: 'boom' } });
     view('sent');
     await waitFor(() => expect(H.rpc).toHaveBeenCalled());
+    expect(screen.queryByTestId('rollover-banner')).toBeNull();
+    // An empty reply (no error, no data) is caught too, not left as an unhandled rejection.
+    cleanup();
+    H.rpc.mockClear();
+    H.rpc.mockResolvedValue({ data: null, error: null });
+    view('sent');
+    await waitFor(() => expect(H.rpc).toHaveBeenCalled());
+    await waitFor(() => expect(Sentry.captureException).toHaveBeenCalled());
     expect(screen.queryByTestId('rollover-banner')).toBeNull();
   });
 });

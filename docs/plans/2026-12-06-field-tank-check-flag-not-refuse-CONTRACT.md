@@ -12,7 +12,7 @@ Read at `origin/staging` 24393dce9 (== this branch's base). Business source: Mas
 - New migration `20270418040000_field_tank_flag_not_refuse.sql` (sorts after #3145's 160000).
 - `save_field_work_pass`, `review_field_work_pass`: re-emitted from their 120000 bodies with only the `FIELD_LOAD_FILED_TANK_OVERDRAWN` refusal removed.
 - `_field_work_load_overdrawn(uuid)`: same name and signature, new meaning "this job has a tank mismatch nobody accepted". It is used by `close_field_job` (refuses `FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE`) and by `get_field_job_work`'s blocker list, so **`get_field_job_work` is not re-emitted** (avoids clobbering #3145's 160000 version). The blocker's wording stays the 120000 text until a follow-up.
-- `_field_work_filed_tank_overdrawn(uuid[])`: dropped (no remaining callers).
+- `_field_work_filed_tank_overdrawn(uuid[])`: kept but re-emitted as `SELECT false` (save and review still call it; removal is a follow-up when they are next edited).
 - New table `field_tank_mismatch_acceptances` (who/when/the numbers accepted). Reason it is new: nothing stores a per-job, per-tank, per-numbers acknowledgment; the load `requires_review` flag is per tank and is not job-scoped, and has no clear action.
 - New RPCs: `accept_field_tank_mismatch(job, load, idempotency key)` (office only) and `get_field_job_tank_flags(job)` (reader; works for open and closed jobs).
 - Prover `scripts/smoke/prove-field-work-entries-real-schema.mjs`, migration doc, changelog record.
@@ -43,7 +43,7 @@ Database change only, backward compatible with the deployed app, in one PR to `s
 5. When the office accepts the mismatch, then close succeeds; when acres, rate or leftover change afterwards, then the flag is back and close refuses again.
 6. When a non-office user (crew, other roles) calls accept, then it is refused; when the tank is not on the job or its carry chain, then refused; a repeat with the same key returns the first result.
 7. When leftover is not recorded yet, `used` counts leftover as 0 (same as today).
-8. A pass with no carrier rate is not a mismatch; close still refuses it for its own reason.
+8. A pass with no carrier rate IS a mismatch (see "Unrated" below); close also refuses it for its own reason.
 9. When used is 0 or negative and sprayed > 0, then flagged.
 10. Direct table access: authenticated users cannot write `field_tank_mismatch_acceptances` (RLS/grants), crew cannot read it.
 

@@ -77,8 +77,7 @@ AS $function$
            l.finished_gallons+l.carried_in_gallons-COALESCE(l.leftover_gallons,0) AS used_g,
            COALESCE(u.sprayed,0) AS sprayed_g, COALESCE(u.unrated,false) AS unrated_g,
            md5(concat_ws('|',trim_scale(l.finished_gallons)::text,trim_scale(l.carried_in_gallons)::text,COALESCE(l.carried_in_from_load_id::text,'-'),
-             COALESCE(trim_scale(l.leftover_gallons)::text,'-'),COALESCE(l.current_revision_id::text,'-'),
-             COALESCE(l.leftover_recorded_revision_id::text,'-'),COALESCE(u.sig,'-'))) AS h
+             COALESCE(trim_scale(l.leftover_gallons)::text,'-'),COALESCE(u.sig,'-'))) AS h
       FROM public.field_loads l LEFT JOIN used u ON u.id=l.id WHERE l.id IN (SELECT id FROM tanks)
   )
   SELECT c.id,c.held,c.carried,c.leftover,c.used_g,c.sprayed_g,c.unrated_g,c.h,

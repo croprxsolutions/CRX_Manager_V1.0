@@ -623,7 +623,7 @@ export default function TeamBoard() {
 
   const canLogCallback = (note: TeamNote) => {
     const denied = profile?.denied_pages ?? [];
-    return profile?.is_active === true && canComplete(note) && note.note_type === 'todo' && !note.is_completed
+    return profile?.is_active === true && (role === 'admin' || role === 'sales_rep') && canComplete(note) && note.note_type === 'todo' && !note.is_completed
       && !!note.linked_entity_id && hasPageAccess(role, denied, 'customers')
       && (note.linked_entity_type === 'customer' || (note.linked_entity_type === 'quote' && hasPageAccess(role, denied, 'quotes')));
   };

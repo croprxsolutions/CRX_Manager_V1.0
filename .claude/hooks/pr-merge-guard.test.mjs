@@ -379,6 +379,27 @@ for (const command of [
   ok(r.decision?.permissionDecision === "deny" && /not a plain word/.test(r.decision.permissionDecisionReason),
     `a non-literal gh pr subcommand is refused: ${command} -> ${r.decision?.permissionDecisionReason}`);
 }
+// Taha's review of #3080: a gh call inside "$(...)" or backticks, and a subcommand fed in by xargs.
+for (const command of [
+  "v=$'\\x6derge'; r=\"$(gh pr $v 5)\"",
+  'r="`gh pr $v 5`"',
+  "printf '\\x6derge 5' | xargs gh pr",
+  "printf 'pr \\x6derge 5' | xargs gh",
+  // Luna r1: a quoted `)` inside the substitution must not end it early; nested and bash -c forms too.
+  "r=\"$(printf ')'; gh pr $'\\x6derge' 999999)\"",
+  "r=\"$(echo \"$(gh pr $v 5)\")\"",
+  "bash -c 'r=\"$(gh pr $v 5)\"'",
+  // Luna r2: a `)` inside a comment does not end the substitution.
+  "r=\"$(# )\ngh pr $v 5)\"",
+]) {
+  r = runHook({ tool_name: "Bash", tool_input: { command } });
+  ok(r.decision?.permissionDecision === "deny" && /not a plain word/.test(r.decision.permissionDecisionReason),
+    `a hidden or piped-in gh subcommand is refused: ${command} -> ${r.decision?.permissionDecisionReason}`);
+}
+for (const command of ['r="$(gh pr view 5 --json state)"', "echo 5 | xargs -n1 gh pr view", "printf '%s\\n' 'literal $(gh pr $v 5)'"]) {
+  r = runHook({ tool_name: "Bash", tool_input: { command } });
+  ok(r.decision === null, `a literal gh subcommand, or single-quoted text, still passes: ${command} -> ${r.decision?.permissionDecisionReason}`);
+}
 for (const command of ["gh pr view $N --json state", 'gh pr list --search "$q"', "gh -R o/r pr view 5", 'gh pr comment 5 --body "$x"', "grep -rn gh $dir"]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
   ok(r.decision === null, `a literal gh pr subcommand with an expanded argument still passes: ${command} -> ${r.decision?.permissionDecisionReason}`);

@@ -2233,6 +2233,9 @@ export const GH_NON_LITERAL_SUBCOMMAND_REASON =
   "cannot tell what it does. Spell the gh subcommand out, e.g. `gh pr view 5`.";
 export function ghSubcommandNotLiteral(command) {
   const text = String(command || "");
+  // A gh call inside "$(…)" or backticks sits in quoted text the word split never opens, so
+  // each substitution body is read as a command of its own (Taha's review of #3080, MED 1).
+  for (const body of substitutionBodies(text)) if (ghSubcommandNotLiteral(body)) return true;
   if (!ghBinaryMentioned(text)) return false;
   const words = splitShellArgv(text);
   // Every gh word counts, behind any wrapper (`env -- gh`, `timeout 30 gh`), except
@@ -2251,8 +2254,53 @@ export function ghSubcommandNotLiteral(command) {
       picked.push(next);
       if (next.toLowerCase() !== "pr") break;
     }
+    // `gh pr` with nothing after it is a bare group word, and `xargs gh` with no command word takes it
+    // from stdin: either way the subcommand comes from elsewhere (Taha's review of #3080, MED 2).
+    // `xargs gh pr view` stays allowed: xargs only appends arguments after the literal subcommand.
+    if (picked.length === 1 && picked[0].toLowerCase() === "pr") return true;
+    if (!picked.length && words.slice(0, ghIndex).some((before) => /(?:^|[\\/])xargs(?:\.[^\s'".\\/]*)?$/i.test(before))) return true;
     return picked.some((next) => !/^[A-Za-z][A-Za-z0-9-]*$/.test(next));
   });
+}
+
+// The text inside each outermost `$(…)` and backtick pair outside single quotes (single-quoted
+// text is literal). Inside a body, quoted parens do not count; nested bodies are found when the
+// caller reads each body in turn.
+// shortcut: an unclosed body reads to the end of the text; over-reading only refuses more.
+function substitutionBodies(text) {
+  const bodies = [];
+  let quote = "";
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at];
+    if (char === "\\" && quote !== "'") { at += 1; continue; }
+    if (quote === "'") { if (char === "'") quote = ""; continue; }
+    if (char === "'" && !quote) { quote = "'"; continue; }
+    if (char === '"') { quote = quote ? "" : '"'; continue; }
+    if (char === "`") {
+      const end = text.indexOf("`", at + 1);
+      bodies.push(text.slice(at + 1, end < 0 ? text.length : end));
+      at = end < 0 ? text.length : end;
+    } else if (char === "$" && text[at + 1] === "(") {
+      let depth = 1, inner = "", end = at + 2;
+      for (; end < text.length; end += 1) {
+        const c = text[end];
+        if (c === "\\" && inner !== "'") { end += 1; continue; }
+        if (inner) { if (c === inner) inner = ""; continue; }
+        if (c === "'" || c === '"') { inner = c; continue; }
+        // A `#` starting a word comments to the line end, so a `)` there does not close the body (Luna r2).
+        if (c === "#" && (end === at + 2 || /[\s;&|(]/.test(text[end - 1]))) {
+          const newline = text.indexOf("\n", end);
+          end = newline < 0 ? text.length : newline;
+          continue;
+        }
+        if (c === "(") depth += 1;
+        if (c === ")" && !(depth -= 1)) break;
+      }
+      bodies.push(text.slice(at + 2, end));
+      at = end;
+    }
+  }
+  return bodies;
 }
 
 // `gh pr merge` with global flags possibly between words (`gh -R o/r pr merge`).

@@ -190,7 +190,7 @@ const INVOICE_WRITER_RE = new RegExp(`^_?(?:${TAHA_INVOICE_WRITERS.join("|")})(?
 const isLaneFunction = (name) => TAHA_LANE_FUNCTIONS_RE.test(name) || INVOICE_WRITER_RE.test(name) || isLaneName(name);
 /** The listed invoice writers this migration SQL creates, replaces, alters, drops or grants on, comments ignored (the commit-time warning). */
 export const tahaInvoiceWritersIn = (sql) =>
-  [...new Set(functionNames(withoutComments(String(sql ?? ""))).filter((n) => INVOICE_WRITER_RE.test(n)).map((n) => n.toLowerCase()))];
+  [...new Set((() => { const t = withoutComments(String(sql ?? "")); return [...functionNames(t), ...functionNames(t.replace(/'\s*\|\|\s*'/g, ""))]; })().filter((n) => INVOICE_WRITER_RE.test(n)).map((n) => n.toLowerCase()))];
 
 // A migration is Taha's when its SQL writes to, locks or changes one of these tables, or creates,
 // replaces, alters or drops a function whose name is in his lane (Taha in Slack, 2026-11-23: #2331
@@ -400,8 +400,11 @@ export function isTahaLaneSql(sql, { fieldBilling = false, productUnits = false 
   if (text.split(";").some((statement) => ROW_LOCK_RE.test(statement) && read.test(statement))) return true;
   if ([text, joined].some((t) => t.split(";").some((statement) =>
     BELOW_COST_APPROVAL_TRIGGER_RE.test(statement) || BELOW_COST_APPROVAL_ALL_TRIGGERS_RE.test(statement)))) return true;
-  return functionNames(text).some(isLaneFunction);
+  // Names built from string pieces count too, and function DDL whose name is a format() placeholder
+  // (%I / %s / %L) cannot be read, so it counts on sight (Taha's review of #3100, MED 1).
+  return [text, joined].some((t) => functionNames(t).some(isLaneFunction) || DYNAMIC_FUNCTION_NAME_RE.test(t));
 }
+const DYNAMIC_FUNCTION_NAME_RE = /\b(?:create(?:\s+or\s+replace)?|alter|drop|on)\s+(?:function|procedure|routine)\s+(?:if\s+exists\s+)?[\w".]*%(?:\d+\$)?[-\d*$]*[IsL]/i; // %I, %1$I, %-10s, %*s
 
 // The trigger that keeps recorded below-cost approvals unchangeable is Taha's (Mason, 2026-12-01, #2804 LOW 2):
 // creating, replacing, altering, dropping, enabling or disabling it counts; reading pg_trigger does not.

@@ -202,7 +202,7 @@ for (const command of ["gh pr review 5 --approve", "gh api repos/o/r/pulls/5/rev
 }
 assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "gh pr review 5 --comment -b note" } }).blocked, false);
 // #3030: a gh pr subcommand the shell builds at run time is refused, nested or not.
-for (const command of ["gh pr $'\\x6derge' 999999", "v=merge; gh pr $v 999999", "gh $p merge 999999", "bash -c 'gh pr $v 999999'"]) {
+for (const command of ["gh pr $'\\x6derge' 999999", "v=merge; gh pr $v 999999", "gh $p merge 999999", "bash -c 'gh pr $v 999999'", "r=\"$(gh pr $v 5)\"", "printf 'x 5' | xargs gh pr"]) {
   const r = evaluateProductionAction({ toolName: "Bash", toolInput: { command } });
   assert.equal(r.blocked, true, command);
   assert.match(r.reason, /not a plain word/, command);

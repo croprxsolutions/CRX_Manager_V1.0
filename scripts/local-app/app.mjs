@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, PROJECT, Refused, TEST_EMAIL,
   IS_SALES_GAUNTLET, IS_DOC_BYTES, IS_SCREEN_WALK, PROFILE_NAME, STATE_FOLDER, REP_EMAIL, OTHER_REP_EMAIL,
-  assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, portIsOpen, sameComposePath,
+  assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, allTcpListeners, portIsOpen, sameComposePath,
 } from './target.mjs';
 import { schemaFingerprint as computeSchemaFingerprint } from './schema-fingerprint.mjs';
 import { acquireLaneLock, runWalkthroughCommand } from './lane-lock.mjs';
@@ -134,7 +134,7 @@ function assertExistingStackIsOurs() {
 }
 
 // `-p tcp` hides IPv6 listeners on Windows, so both families are read.
-const allListeners = () => ['tcp', 'tcpv6'].map((family) => text(run('netstat', ['-ano', '-p', family]))).join('\n');
+const allListeners = () => allTcpListeners((family) => text(run('netstat', ['-ano', '-p', family])));
 
 function assertNewScreenWalkLaneIsEmpty() {
   if (!IS_SCREEN_WALK) return;

@@ -104,6 +104,17 @@ beforeEach(() => {
   ));
 });
 
+describe('FieldStop: main button', () => {
+  it('uses the shared pinned main button, pinned on a phone and in the page on a desktop-width screen (#2657)', async () => {
+    render(<MemoryRouter><FieldStop /></MemoryRouter>);
+    const start = await screen.findByRole('button', { name: /Start Delivery/ });
+    const pinned = start.closest('[data-pinned-action]');
+    expect(pinned).not.toBeNull();
+    expect(pinned).toHaveClass('sticky', 'md:static', 'md:bg-transparent');
+    expect(start).toHaveClass('h-14');
+  });
+});
+
 describe('FieldStop: where to go', () => {
   it('shows the farm address for the office when the delivery has no address of its own, with Call and Navigate', async () => {
     env.role = 'admin';

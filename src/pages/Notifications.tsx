@@ -15,6 +15,7 @@ import { withSenderNames } from '../lib/activityLogger';
 import { useRealtimeSubscription } from '../hooks/useRealtimeSubscription';
 import type { Notification as NotificationType } from '../types';
 import { toSentryError } from '../lib/sentryError';
+import { notificationRoute } from '../lib/notificationRoutes';
 
 const REALTIME_DEBOUNCE_MS = 150;
 const REALTIME_MAX_WAIT_MS = 1000;
@@ -277,30 +278,8 @@ export default function Notifications() {
         toast('error', sanitizeError(err));
       }
     }
-    if (notification.related_entity_type && notification.related_entity_id) {
-      // Team notes live on the board behind a query param, not a /:id route
-      // (mirrors NotificationsPanel — covers 'mention' and 'task_assigned').
-      if (notification.related_entity_type === 'team_note') {
-        navigate(`/team-board?note=${notification.related_entity_id}`);
-        return;
-      }
-      const routes: Record<string, string> = {
-        quote: '/quotes',
-        order: '/orders',
-        delivery: '/deliveries',
-        purchase_order: '/purchase-orders',
-        invoice: '/invoices',
-        payment: '/payments',
-        return: '/returns',
-        job: '/jobs',
-        product: '/products',
-        customer: '/customers',
-        commission: '/commission-payments',
-        blend_ticket: '/blend-tickets',
-      };
-      const base = routes[notification.related_entity_type];
-      if (base) navigate(`${base}/${notification.related_entity_id}`);
-    }
+    const route = notificationRoute(notification.related_entity_type, notification.related_entity_id);
+    if (route) navigate(route);
   };
 
   const markAllRead = async () => {

@@ -37,13 +37,13 @@ export function CostAgeDot({ productId }: { productId: string }) {
   const { profile } = useAuth();
   const userId = profile?.is_active ? profile.id : null;
   const allowed = !!userId && CAN_SEE.has(profile?.role ?? '');
-  const [state, setState] = useState<{ id: string; value: string | null | undefined } | null>(null);
+  const [state, setState] = useState<{ user: string; id: string; value: string | null | undefined } | null>(null);
   useEffect(() => {
     if (!allowed || !userId || !productId) return;
     let live = true;
-    void loadCostDate(userId, productId).then((value) => { if (live) setState({ id: productId, value }); });
+    void loadCostDate(userId, productId).then((value) => { if (live) setState({ user: userId, id: productId, value }); });
     return () => { live = false; };
   }, [allowed, userId, productId]);
-  if (!allowed || !state || state.id !== productId || state.value === undefined) return null;
+  if (!allowed || !state || state.user !== userId || state.id !== productId || state.value === undefined) return null;
   return <CostAgeBadge costUpdatedDate={state.value} />;
 }

@@ -62,6 +62,18 @@ describe('CostAgeDot', () => {
     expect(container.textContent).toBe('');
   });
 
+  it('drops the last user date when the next user read fails', async () => {
+    rpc.mockResolvedValueOnce({ data: { [A]: '2026-11-01' }, error: null });
+    const view = render(<CostAgeDot productId={A} />);
+    await screen.findByText(/Cost last changed/);
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'boom' } });
+    auth.profile = { id: 'office-2', role: 'office', is_active: true };
+    view.rerender(<CostAgeDot productId={A} />);
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(view.container.textContent).toBe('');
+  });
+
   it('does not reuse one user\'s dates for the next user', async () => {
     rpc.mockResolvedValue({ data: { [A]: '2026-11-01' }, error: null });
     const first = render(<CostAgeDot productId={A} />);

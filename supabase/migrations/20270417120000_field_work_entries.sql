@@ -208,6 +208,27 @@ ALTER TABLE public.job_applied_record_reviews ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.field_job_acre_closures ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.field_job_price_snapshots ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.field_job_service_rate_snapshots ENABLE ROW LEVEL SECURITY;
+-- Mason 2026-12-06 ("Fix them first"): a new pass keeps its save key for good, so a phone retry after the shared
+-- 24-hour receipt expires returns the saved pass instead of creating a second one.
+CREATE TABLE public.field_work_pass_receipts (
+  actor_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  idempotency_key text NOT NULL CHECK (length(btrim(idempotency_key)) > 0),
+  fingerprint text NOT NULL,
+  record_id uuid NOT NULL REFERENCES public.job_applied_records(id) ON DELETE CASCADE,
+  result jsonb NOT NULL CHECK (jsonb_typeof(result) = 'object'),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (actor_id, idempotency_key)
+);
+CREATE INDEX field_work_pass_receipts_record_idx ON public.field_work_pass_receipts(record_id);
+ALTER TABLE public.field_work_pass_receipts ENABLE ROW LEVEL SECURITY;
+CREATE POLICY field_work_pass_receipts_admin_select ON public.field_work_pass_receipts
+  FOR SELECT TO authenticated USING ((SELECT public.is_admin()));
+REVOKE ALL ON TABLE public.field_work_pass_receipts FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON TABLE public.field_work_pass_receipts TO authenticated;
+CREATE TRIGGER set_field_work_pass_receipts_updated_at BEFORE UPDATE ON public.field_work_pass_receipts
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+
 ALTER TABLE public.restricted_use_state_prompts ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY job_applied_record_segments_office_select ON public.job_applied_record_segments
@@ -505,6 +526,34 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_extra_payer(uuid,uuid,date) FROM PUBLIC,anon,authenticated,service_role;
 
+-- Mason 2026-12-06 ("Spray-day price"): a pass is priced at the catalog in force on its spray day. cost_history already
+-- records every tier-price change (prices change only through the governed pricing path, which writes it, with a
+-- starting snapshot per product, 20261026140000), so the price in force at the end of a Central-time day is the latest
+-- recorded change before then; before the first recorded change, that change's old prices; with no history at all, the
+-- current catalog price.
+CREATE FUNCTION public._field_work_price_on(p_product_id uuid, p_on date)
+RETURNS TABLE(tier1_price numeric, tier2_price numeric, tier3_price numeric)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  WITH h AS (
+    SELECT ch.* FROM public.cost_history ch
+     WHERE ch.product_id = p_product_id
+       AND (ch.new_tier1_price IS NOT NULL OR ch.new_tier2_price IS NOT NULL OR ch.new_tier3_price IS NOT NULL
+            OR ch.old_tier1_price IS NOT NULL OR ch.old_tier2_price IS NOT NULL OR ch.old_tier3_price IS NOT NULL)
+  )
+  SELECT x.tier1_price, x.tier2_price, x.tier3_price FROM (
+    SELECT h.new_tier1_price AS tier1_price, h.new_tier2_price AS tier2_price, h.new_tier3_price AS tier3_price,
+           0 AS pick, h.changed_at AS at, h.id FROM h
+     WHERE h.changed_at < ((p_on + 1)::timestamp AT TIME ZONE 'America/Chicago')
+    UNION ALL
+    (SELECT h.old_tier1_price, h.old_tier2_price, h.old_tier3_price, 1, h.changed_at, h.id FROM h
+      ORDER BY h.changed_at, h.id LIMIT 1)
+    UNION ALL
+    SELECT p.tier1_price, p.tier2_price, p.tier3_price, 2, NULL, NULL FROM public.products p WHERE p.id = p_product_id
+  ) x ORDER BY x.pick, x.at DESC, x.id DESC LIMIT 1
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_price_on(uuid,date) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE FUNCTION public._field_work_price_cents(p_price numeric)
 RETURNS bigint LANGUAGE plpgsql IMMUTABLE STRICT SET search_path = pg_catalog
 AS $function$
@@ -531,16 +580,15 @@ BEGIN
   INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
     tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
   SELECT v_job.id, p.id,
-         CASE WHEN p.tier1_price=round(p.tier1_price,2) THEN (p.tier1_price*100)::bigint END,
-         CASE WHEN p.tier2_price=round(p.tier2_price,2) THEN (p.tier2_price*100)::bigint END,
-         CASE WHEN p.tier3_price=round(p.tier3_price,2) THEN (p.tier3_price*100)::bigint END,
+         CASE WHEN pp.tier1_price=round(pp.tier1_price,2) THEN (pp.tier1_price*100)::bigint END,
+         CASE WHEN pp.tier2_price=round(pp.tier2_price,2) THEN (pp.tier2_price*100)::bigint END,
+         CASE WHEN pp.tier3_price=round(pp.tier3_price,2) THEN (pp.tier3_price*100)::bigint END,
          v_tier,
-         CASE v_tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
-                     WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
-                     ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END END,
-         -- Luna r19 HIGH: the catalog price is read today, so the row is dated today; a late paper pass no longer labels
-         -- today's price as the spray day's. The job's first-spray date stays in jobs.field_price_captured_on.
-         (now() AT TIME ZONE 'America/Chicago')::date, p_source
+         CASE v_tier WHEN 1 THEN CASE WHEN pp.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier1_price) END
+                     WHEN 2 THEN CASE WHEN pp.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier2_price) END
+                     ELSE CASE WHEN pp.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier3_price) END END,
+         -- Luna r19 HIGH / Mason 2026-12-06: the price is the catalog in force on the spray day, so the row carries that day.
+         p_capture_date, p_source
     -- Codex App P2: the recipe plus every product actually on the job's loads, so a loaded product the office later
     -- removed from the recipe still gets its price frozen.
     FROM (SELECT jc.product_id FROM public.job_chemicals jc WHERE jc.job_id = v_job.id
@@ -549,6 +597,7 @@ BEGIN
             JOIN public.field_load_inputs i ON i.revision_id = l.current_revision_id
            WHERE lj.job_id = v_job.id AND i.input_amount > 0) src
     JOIN public.products p ON p.id = src.product_id
+    CROSS JOIN LATERAL public._field_work_price_on(p.id, p_capture_date) pp
   ON CONFLICT (job_id, product_id) DO NOTHING;
   END IF;
   -- Astra r2: a service added after the first spray still gets its rate frozen, dated to the first spray.
@@ -589,14 +638,15 @@ BEGIN
     INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
       tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
     SELECT v_job.id, p.id,
-      CASE WHEN p.tier1_price=round(p.tier1_price,2) THEN (p.tier1_price*100)::bigint END,
-      CASE WHEN p.tier2_price=round(p.tier2_price,2) THEN (p.tier2_price*100)::bigint END,
-      CASE WHEN p.tier3_price=round(p.tier3_price,2) THEN (p.tier3_price*100)::bigint END,
+      CASE WHEN pp.tier1_price=round(pp.tier1_price,2) THEN (pp.tier1_price*100)::bigint END,
+      CASE WHEN pp.tier2_price=round(pp.tier2_price,2) THEN (pp.tier2_price*100)::bigint END,
+      CASE WHEN pp.tier3_price=round(pp.tier3_price,2) THEN (pp.tier3_price*100)::bigint END,
       v_customer_tier,
-      CASE v_customer_tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
-                           WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
-                           ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END END,
-      v_capture_date, 'load_add' FROM public.products p WHERE p.id = NEW.product_id
+      CASE v_customer_tier WHEN 1 THEN CASE WHEN pp.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier1_price) END
+                           WHEN 2 THEN CASE WHEN pp.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier2_price) END
+                           ELSE CASE WHEN pp.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier3_price) END END,
+      v_capture_date, 'load_add' FROM public.products p
+      CROSS JOIN LATERAL public._field_work_price_on(p.id, v_capture_date) pp WHERE p.id = NEW.product_id
     ON CONFLICT (job_id, product_id) DO NOTHING;
   END LOOP;
   RETURN NEW;
@@ -955,9 +1005,19 @@ BEGIN
                 WHERE rx.job_id=p_job_id AND rfx.field_id=f.id AND rfx.extra_field AND rx.review_decision IS DISTINCT FROM 'removed'))
           AND (
           p_customer_id IS NULL OR EXISTS(SELECT 1 FROM public.job_field_shares jfs WHERE jfs.job_id=p_job_id AND jfs.field_id=f.id AND jfs.customer_id=p_customer_id)
+          -- Mason 2026-12-06 ("Fix them first"): the payer is the split in force on each active pass's spray date (the
+          -- job date before any pass), not today's billing defaults, so a later split change cannot move sprayed acres.
           OR (NOT EXISTS(SELECT 1 FROM public.job_field_shares jfs2 WHERE jfs2.job_id=p_job_id AND jfs2.field_id=f.id)
-            AND (EXISTS(SELECT 1 FROM public.field_billing_defaults fbd WHERE fbd.field_id=f.id AND fbd.customer_id=p_customer_id)
-              OR (NOT EXISTS(SELECT 1 FROM public.field_billing_defaults fbd2 WHERE fbd2.field_id=f.id) AND p_customer_id=v_primary_customer_id)))
+            AND EXISTS(SELECT 1 FROM (
+                SELECT DISTINCT COALESCE(sr.spray_date,sr.application_date) AS d FROM public.job_applied_records sr
+                  JOIN public.job_applied_record_fields srf ON srf.application_record_id=sr.id
+                 WHERE sr.job_id=p_job_id AND srf.field_id=f.id AND sr.review_decision IS DISTINCT FROM 'removed'
+                UNION ALL
+                SELECT COALESCE(v_job.job_date,current_date) WHERE NOT COALESCE(passes.any_pass,false)) dd
+              CROSS JOIN LATERAL (SELECT public._field_split_in_force_20270303(f.id,dd.d) AS vid) sv
+              WHERE (sv.vid IS NOT NULL AND EXISTS(SELECT 1 FROM public.field_billing_split_payers sp WHERE sp.version_id=sv.vid
+                       AND sp.customer_id=p_customer_id AND (sp.product_share_micro_pct>0 OR sp.application_share_micro_pct>0)))
+                 OR (sv.vid IS NULL AND p_customer_id=v_primary_customer_id)))
         )
         UNION ALL
         SELECT f.id,f.field_name,f.county,f.state,greatest(sum(rf.applied_acres),0),'applied',
@@ -1053,7 +1113,7 @@ DECLARE
   v_current_field uuid; v_current_date date; v_current_acres numeric;
   v_member_id uuid; v_member record; v_gauge jsonb; v_gauge_load public.field_loads%ROWTYPE;
   v_exceeds boolean; v_lock_count integer; v_review_reset boolean; v_rate numeric;
-  v_rup jsonb; v_rup_count bigint;
+  v_rup jsonb; v_rup_count bigint; v_receipt public.field_work_pass_receipts%ROWTYPE;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before saving field work.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
@@ -1123,6 +1183,13 @@ BEGIN
     IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY_RESULT: Saved retry result is invalid.'; END IF;
     RETURN v_replay->'result';
   END IF;
+  SELECT * INTO v_receipt FROM public.field_work_pass_receipts WHERE actor_id=v_actor AND idempotency_key=p_idempotency_key;
+  IF FOUND THEN
+    IF v_receipt.fingerprint IS DISTINCT FROM v_fingerprint THEN
+      RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY_REUSED: This retry key was already used for different work.';
+    END IF;
+    RETURN v_receipt.result;
+  END IF;
 
   -- Codex App P2: a gauge takes the gauge load's rig lock first, like record_field_load_leftover and confirm_field_load
   -- (rig, then jobs, then loads), so a 'carried' gauge and the rig's next load confirm serialize.
@@ -1141,6 +1208,13 @@ BEGIN
   v_job := public._field_work_assert_access(p_job_id,v_actor,false);
   v_replay := public.check_idempotency_intent(p_idempotency_key,'save_field_work_pass',v_actor,v_fingerprint);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  SELECT * INTO v_receipt FROM public.field_work_pass_receipts WHERE actor_id=v_actor AND idempotency_key=p_idempotency_key;
+  IF FOUND THEN
+    IF v_receipt.fingerprint IS DISTINCT FROM v_fingerprint THEN
+      RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY_REUSED: This retry key was already used for different work.';
+    END IF;
+    RETURN v_receipt.result;
+  END IF;
   v_job := public._field_work_assert_access(p_job_id,v_actor,true);
   -- Astra r3 #11 / Luna r18 MED: applicator and rig are checked after the replay lookup and the lock wait, so a
   -- retry of a committed save still gets its receipt after either is deactivated.
@@ -1410,19 +1484,20 @@ BEGIN
     INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
       tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
     SELECT DISTINCT ON (p.id) p_job_id, p.id,
-      CASE WHEN p.tier1_price=round(p.tier1_price,2) THEN (p.tier1_price*100)::bigint END,
-      CASE WHEN p.tier2_price=round(p.tier2_price,2) THEN (p.tier2_price*100)::bigint END,
-      CASE WHEN p.tier3_price=round(p.tier3_price,2) THEN (p.tier3_price*100)::bigint END,
+      CASE WHEN pp.tier1_price=round(pp.tier1_price,2) THEN (pp.tier1_price*100)::bigint END,
+      CASE WHEN pp.tier2_price=round(pp.tier2_price,2) THEN (pp.tier2_price*100)::bigint END,
+      CASE WHEN pp.tier3_price=round(pp.tier3_price,2) THEN (pp.tier3_price*100)::bigint END,
       t.tier,
-      CASE t.tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
-                  WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
-                  ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END END,
+      CASE t.tier WHEN 1 THEN CASE WHEN pp.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier1_price) END
+                  WHEN 2 THEN CASE WHEN pp.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier2_price) END
+                  ELSE CASE WHEN pp.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier3_price) END END,
       (l.confirmed_at AT TIME ZONE 'America/Chicago')::date, 'load_add'
       FROM public.job_applied_record_fields f
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
       JOIN public.field_loads l ON l.id=s.load_id
       CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons)) AS c(product_id uuid)
       JOIN public.products p ON p.id=c.product_id
+      CROSS JOIN LATERAL public._field_work_price_on(p.id,(l.confirmed_at AT TIME ZONE 'America/Chicago')::date) pp
       CROSS JOIN LATERAL (SELECT COALESCE((SELECT cu.assigned_tier FROM public.jobs j JOIN public.customers cu ON cu.id=j.customer_id
                                             WHERE j.id=p_job_id),1) AS tier) t
      WHERE f.application_record_id=v_record_id AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
@@ -1439,6 +1514,10 @@ BEGIN
         AND f.field_id=v_field_id AND COALESCE(r.spray_date,r.application_date)=v_spray_date)) INTO v_result;
   PERFORM public.save_idempotency(p_idempotency_key,'save_field_work_pass',v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'save_field_work_pass',v_fingerprint);
+  IF p_record_id IS NULL THEN
+    INSERT INTO public.field_work_pass_receipts(actor_id,idempotency_key,fingerprint,record_id,result)
+      VALUES (v_actor,p_idempotency_key,v_fingerprint,v_record_id,v_result);
+  END IF;
   RETURN v_result;
 END;
 $function$;
@@ -2130,19 +2209,20 @@ BEGIN
   INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
     tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
   SELECT DISTINCT ON (p.id) p_job_id, p.id,
-    CASE WHEN p.tier1_price=round(p.tier1_price,2) THEN (p.tier1_price*100)::bigint END,
-    CASE WHEN p.tier2_price=round(p.tier2_price,2) THEN (p.tier2_price*100)::bigint END,
-    CASE WHEN p.tier3_price=round(p.tier3_price,2) THEN (p.tier3_price*100)::bigint END,
+    CASE WHEN pp.tier1_price=round(pp.tier1_price,2) THEN (pp.tier1_price*100)::bigint END,
+    CASE WHEN pp.tier2_price=round(pp.tier2_price,2) THEN (pp.tier2_price*100)::bigint END,
+    CASE WHEN pp.tier3_price=round(pp.tier3_price,2) THEN (pp.tier3_price*100)::bigint END,
     t.tier,
-    CASE t.tier WHEN 1 THEN CASE WHEN p.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier1_price) END
-                WHEN 2 THEN CASE WHEN p.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier2_price) END
-                ELSE CASE WHEN p.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(p.tier3_price) END END,
+    CASE t.tier WHEN 1 THEN CASE WHEN pp.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier1_price) END
+                WHEN 2 THEN CASE WHEN pp.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier2_price) END
+                ELSE CASE WHEN pp.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier3_price) END END,
     (l.confirmed_at AT TIME ZONE 'America/Chicago')::date, 'load_add'
     FROM public.job_applied_record_fields f
     JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
     JOIN public.field_loads l ON l.id=s.load_id
     CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons)) AS c(product_id uuid)
     JOIN public.products p ON p.id=c.product_id
+    CROSS JOIN LATERAL public._field_work_price_on(p.id,(l.confirmed_at AT TIME ZONE 'America/Chicago')::date) pp
     CROSS JOIN LATERAL (SELECT COALESCE((SELECT cu.assigned_tier FROM public.jobs j JOIN public.customers cu ON cu.id=j.customer_id
                                           WHERE j.id=p_job_id),1) AS tier) t
     JOIN public.job_applied_records r ON r.id=f.application_record_id
@@ -2284,8 +2364,9 @@ BEGIN
            OR public._is_job_applicator(visible_lj.job_id) OR public._is_dispatched_to_me(visible_lj.job_id))))
       ORDER BY ll.confirmed_at DESC,ll.id DESC LIMIT 1)
   FROM public.jobs j JOIN public.customers c ON c.id=j.customer_id LEFT JOIN public.vehicles v ON v.id=j.vehicle_id
+  -- Mason 2026-12-06 ("Any active applicator"): every active applicator may mix for any open batch job, so the list is
+  -- not narrowed to the caller's own assignments (the role check above admits only active staff).
   WHERE j.stock_path='batch' AND j.status IN ('scheduled','in_progress') AND j.deleted_at IS NULL AND j.invoice_id IS NULL
-    AND (public._field_work_is_office(auth.uid()) OR public._is_job_applicator(j.id) OR public._is_dispatched_to_me(j.id))
   ORDER BY j.job_date,j.job_number;
 END;
 $function$;

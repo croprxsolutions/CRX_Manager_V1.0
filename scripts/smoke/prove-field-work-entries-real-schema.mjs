@@ -1196,6 +1196,25 @@ async function prove() {
   // Security review: a crew member who neither confirmed the load nor holds its job cannot correct it; the job's applicator can.
   const crewCorrect = (actor) => attempt(actor, `UPDATE public.field_loads SET work_ever_linked_at=NULL WHERE id='${X.loadCorrection}';
     ${asUser(`SELECT public.correct_field_load('${X.loadCorrection}'::uuid,'${revision(X.loadCorrection)}'::uuid,'crew scope',${q(JSON.stringify([c(X.productX, 3, 'gal', X.correction)]))}::jsonb,'fw22-crew-correct-${actor}') INTO r;`)} v:='corrected';`);
+  // Mason 2026-12-06 ("Spray-day price"): a snapshot uses the catalog in force on the spray day, not a later change.
+  // (cost_history is the governed pricing path's change log; a change made today leaves yesterday's spray at the old price.)
+  const sprayDayPrice = attempt(USERS.admin, `INSERT INTO public.cost_history(product_id,changed_by,change_source,old_tier2_price,new_tier2_price,changed_at)
+      VALUES ('${X.productX}','${USERS.admin}','product_page',23.45,99.99,now());
+    v:=public._field_work_price_cents((SELECT tier2_price FROM public._field_work_price_on('${X.productX}',current_date-1)))::text
+      ||'|'||public._field_work_price_cents((SELECT tier2_price FROM public._field_work_price_on('${X.productX}',current_date)))::text;`);
+  assert.ok(sprayDayPrice === 'ok|2345|9999', `spray_day_price=${sprayDayPrice}`);
+  // Mason 2026-12-06: a retry after the shared 24-hour receipt is gone returns the same pass, not a second one.
+  const lateRetry = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
+    UPDATE public.job_applied_records SET review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 0.1, segments: [saveSegment(X.loadCorrection, 0.1)] }), 'fw22-late-retry')} INTO r;`)}
+    n:=(SELECT count(*) FROM public.job_applied_records WHERE job_id='${X.correction}');
+    DELETE FROM public.idempotency_keys WHERE idempotency_key='fw22-late-retry';
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 0.1, segments: [saveSegment(X.loadCorrection, 0.1)] }), 'fw22-late-retry')} INTO r2;`)}
+    v:=((r->>'record_id')=(r2->>'record_id'))::text||'|'||((SELECT count(*) FROM public.job_applied_records WHERE job_id='${X.correction}')=n)::text;`);
+  assert.ok(lateRetry === 'ok|true|true', `late_retry=${lateRetry.slice(0, 300)}`);
+  // Mason 2026-12-06: an active applicator with no assignment on the job still sees it in the mixer list.
+  const mixerUnassigned = attempt(X.applicator2, `${asUser(`SELECT EXISTS(SELECT 1 FROM public.get_mixable_jobs() WHERE job_id='${X.correction}')::text INTO v;`)}`);
+  assert.ok(mixerUnassigned === 'ok|true', `mixer_unassigned=${mixerUnassigned.slice(0, 300)}`);
   const crewCorrectOther = crewCorrect(X.applicator2);
   const crewCorrectOwn = crewCorrect(FIELD_APP);
   caseResult('9g', 'Taha review fixes: 5% overdraw tolerance, a pre-spray top-up does not block close, a customer-supplied input needs no stock unit, crew correction scope',

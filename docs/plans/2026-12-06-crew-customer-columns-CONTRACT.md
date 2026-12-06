@@ -109,6 +109,6 @@ Definer RPCs (dispatch board, billed customers, team board) run as owner and are
 1. **Which customer fields crew see.** ANSWERED (Mason, 2026-12-06): farm name, account number, phone, and also the
    shipping address and contact name ("crew needs to see their shipping address as well and contact names"). No crew
    screen shows contact name or shipping address yet; this change makes them readable, showing them is a screen follow-up.
-2. **Rollout window.** Not answered yet; proceeding on the recommendation (Mason can redirect). Recommended: one PR, so the lock goes live with the next release; for the few minutes between the
+2. **Rollout window.** ANSWERED (Mason, 2026-12-06): "Yes, one PR". One PR, so the lock goes live with the next release; for the few minutes between the
    database change and the new app on release night (quiet hours), crew on the old app see blank farm names (nothing saved
    or billed wrong). Alternative: two PRs, no window, and the lock goes live one release later.

@@ -1088,7 +1088,8 @@ async function prove() {
     ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 2, segments: [saveSegment(X.loadCorrection, 2, correctionSprayed)] }),
       'fw22-sol15-zero-repair', correctionRec, `(SELECT entry_version FROM public.job_applied_records WHERE id='${correctionRec}')`)} INTO r;`)}
     v:=(SELECT carrier_rate_gpa::text FROM public.job_applied_records WHERE id='${correctionRec}');`);
-  // HIGH 4: once closed job Clean took carry from the correction tank, adding to that tank is refused; without the link it adds.
+  // HIGH 4: once closed job Clean took carry from the correction tank, adding to that tank is refused FIELD_LOAD_CARRY_FILED;
+  // without the link the Taha MED 2 guard still refuses it, because a pass already sprayed this tank.
   const addAfterFiled = (link) => attempt(USERS.admin, `${link ? carryFromCorrection : ''}
     ${asUser(`SELECT public.add_to_field_load('${X.loadCorrection}'::uuid,'${revision(X.loadCorrection)}'::uuid,${q(JSON.stringify([c(X.productY, 1, 'gal', X.correction)]))}::jsonb,'fw22-sol15-add-filed') INTO r;`)} v:='added';`);
   const addFiledRefused = addAfterFiled(true);
@@ -1096,10 +1097,10 @@ async function prove() {
   // MED: a per-acre unit hidden by an invisible character is still refused.
   const hiddenPerAcre = unitCorrection('gal p​er acre');
   caseResult('9d', 'Sol r15 fixes: late pass keeps its own rate, zero rate repaired on re-save, no addition to a tank a closed job took carry from, hidden per-acre unit',
-    'a pass sent with 10 gal/ac files 10 while the job says 8; a zero-rate pass re-saved takes the job rate 5; an addition to the correction tank is refused once closed Clean took its carry and accepted without the link; gal p<zero-width>er acre is refused',
+    'a pass sent with 10 gal/ac files 10 while the job says 8; a zero-rate pass re-saved takes the job rate 5; an addition to the correction tank is refused FIELD_LOAD_CARRY_FILED once closed Clean took its carry, and FIELD_LOAD_ADD_AFTER_SPRAY without the link (already sprayed); gal p<zero-width>er acre is refused',
     `late_rate=${lateRate.slice(0, 160)}; zero_repair=${zeroRepair.slice(0, 160)}; add_filed=${addFiledRefused.slice(0, 200)}; add_control=${addFiledControl.slice(0, 160)}; hidden_per_acre=${hiddenPerAcre.slice(0, 160)}`,
     lateRate === 'ok|true' && /^ok\|5(\.0+)?$/.test(zeroRepair) && addFiledRefused.includes('FIELD_LOAD_CARRY_FILED')
-      && addFiledControl === 'ok|added' && hiddenPerAcre.includes('FIELD_LOAD_INPUT_UNIT_TOTAL'));
+      && addFiledControl.includes('FIELD_LOAD_ADD_AFTER_SPRAY') && hiddenPerAcre.includes('FIELD_LOAD_INPUT_UNIT_TOTAL'));
   // Sol r16 HIGH 1: a crew sent to one field of a split job (not the job's applicator) writes only that field, only
   // while the assignment is open, and marks the job ready only when every planned field was theirs (all rolled back).
   const splitDispatch = (status, both = false) => `INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${X.correction}','${X.fieldExtraIneligible}',15,9);

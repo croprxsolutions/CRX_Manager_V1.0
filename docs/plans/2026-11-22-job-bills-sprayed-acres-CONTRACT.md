@@ -45,7 +45,7 @@ Mason's recorded answers below are unchanged. What moved since 2026-11-22:
   acres = planned quantity × sprayed/planned. A line with no rate is a flat quantity.
 - F8. Live, read-only 2026-11-22: 1 completed/invoiced job (its unposted draft); its application record differs from the
   plan; 0 `job_applied_records` rows; 0 jobs with `applied_acres` set.
-- F9. Probe `scripts/smoke/probe-job-sprayed-acres-real-schema.mjs` (Docker, all post-baseline migrations): results in
+- F9. Probe (since replaced by `scripts/smoke/prove-job-sprayed-acres-real-schema.mjs`, whose BEFORE section shows the bug) (Docker, all post-baseline migrations): results in
   "Probe results" below.
 - F10. PR #2239 (open) adds constraints that make `field_billing_defaults.price_override_cents` always NULL, so the
   per-acre override branches in F3 become unreachable once it lands.

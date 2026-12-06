@@ -17,8 +17,8 @@
 --      was sprayed.
 --   2. _complete_job_replay_impl_20261015 (re-emitted from 20270410150000, md5 pinned):
 --      * field_acres entries are validated: a list; each entry names a field on the job (field_id; a field is on a job
---        once); acres a plain number of 0 or more; no unknown or repeated field; once a list is sent, every field on the
---        job must be in it. A bad list refuses the completion (FIELD_ACRES_*). A call with no field_acres (the office
+--        once); acres a plain number of 0 or more; no unknown or repeated field. A job field not in the list keeps the plan, as
+--        today (the phone sends [] for a whole-job card and only the fields its card shows). A bad list refuses the completion (FIELD_ACRES_*). A call with no field_acres (the office
 --        Complete today) keeps the plan, as before.
 --      * a job with 0 acres sprayed on every field is refused (NOTHING_SPRAYED; Mason answer 4: cancel it instead).
 --      * the record header is always the sum of its field rows as stored (Astra #11); quantities are scaled from that
@@ -43,6 +43,11 @@
 --        payers, splits, checks and locks unchanged. A field whose planned acres were blank now bills the acres on its
 --        spray record (completion already recorded the field's acres for it).
 --      A job completed before this migration (record without sprayed_revision) bills exactly as before.
+--   3b. Booking draws (Mason, 2026-12-06: "Fix it in this PR"; Taha's booking calculation, flagged for his review):
+--      _sync_quote_job_reservations (re-emitted from 20270309090000, md5 pinned) reads a completed job's demand as
+--      its sprayed quantities, and completion rebuilds the job's draw after the record keeps them (the status trigger
+--      drew the plan first). A booking-backed job sprayed 80 of 100 draws 80; the unused 20 stay on the customer's
+--      booking and its hold. Active jobs and jobs completed before this migration draw exactly as before.
 --   4. Seven private helpers (owner postgres, no API grant): _job_sprayed_qty_20270418, _job_sprayed_record_20270418,
 --      _job_sprayed_total_20270418, _job_field_sprayed_20270418, _job_line_sprayed_qty_20270418,
 --      _job_sprayed_shares_20270418, _job_sprayed_check_20270418.
@@ -64,6 +69,7 @@
 -- actor-binding-check: exempt (no new caller-facing function; both bodies keep their p_performed_by = auth.uid() checks)
 -- caller-analysis: _complete_job_replay_impl_20261015 :: called only by complete_job (grants unchanged, revoked from API roles)
 -- caller-analysis: _transfer_job_to_invoice_intent_impl_20260908 :: called only by transfer_job_to_invoice (grants unchanged)
+-- caller-analysis: _sync_quote_job_reservations :: _sync_job_holds, the booking writers and now completion (grants unchanged)
 -- caller-analysis: application_records / application_record_fields writes :: no src/ or supabase/functions/ writer;
 --   definer functions and the service role keep writing
 -- auth: unchanged; the helpers are owner-only (EXECUTE revoked from PUBLIC, anon, authenticated, service_role).
@@ -72,7 +78,8 @@
 -- ROLLBACK (its own reviewed migration): re-emit the completion body from 20270410150000 (md5 0fc4e07bd31e23a56c37ca7bf8c9301b) only. Keep this
 --   transfer body and its helpers while any record has sprayed_revision: such a job's stock was taken for the sprayed
 --   quantity, and a void can make it billable again, so the old transfer would bill the plan. Re-emit the old transfer
---   body (md5 4a5bbfc89bd4a5324dbbf0aab9394a9d) only when no record has sprayed_revision. Re-granting direct writes is not part of a rollback.
+--   body (md5 4a5bbfc89bd4a5324dbbf0aab9394a9d) only when no record has sprayed_revision. Keep the booking calculation while any record has
+--   sprayed_revision (the old one would count those jobs' planned demand again on the next re-sync). Re-granting direct writes is not part of a rollback.
 --
 -- ORDERING: after 20270410150000, 20270413210000 and 20270416213000 (whose bodies this pins).
 -- Proof: node scripts/smoke/prove-job-sprayed-acres-real-schema.mjs (JOB_SPRAYED_ACRES_PROOF_PASS).
@@ -91,7 +98,8 @@ BEGIN
     SELECT x.sig, x.md5, p.oid, p.prosrc, p.prosecdef, p.proconfig
       FROM (VALUES
         ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '0fc4e07bd31e23a56c37ca7bf8c9301b'),
-        ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '4a5bbfc89bd4a5324dbbf0aab9394a9d')
+        ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '4a5bbfc89bd4a5324dbbf0aab9394a9d'),
+        ('public._sync_quote_job_reservations(uuid, uuid)', 'dceb55c5ff8556ac974a97a7e85d11b1')
       ) AS x(sig, md5)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(x.sig)
   LOOP
@@ -113,7 +121,8 @@ $preflight$;
 CREATE TEMP TABLE _ki185_acl ON COMMIT DROP AS
   SELECT p.oid, p.proacl, p.proowner FROM pg_proc p
    WHERE p.oid IN ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)'::regprocedure,
-                   'public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)'::regprocedure);
+                   'public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)'::regprocedure,
+                   'public._sync_quote_job_reservations(uuid, uuid)'::regprocedure);
 
 ALTER TABLE public.application_records
   ADD COLUMN sprayed_revision integer CHECK (sprayed_revision IS NULL OR sprayed_revision > 0),
@@ -424,7 +433,8 @@ BEGIN
   END IF;
 
   -- KI-185: the acres sprayed on each job field, by its master field (a field is on a job once:
-  -- job_fields_job_id_field_id_key). A job field not listed keeps today's fallback (planned acres). A bad entry refuses
+  -- job_fields_job_id_field_id_key). A job field not listed keeps today's fallback (planned acres): the phone sends [] for a whole-job card and only
+  -- the fields its card shows. A bad entry refuses
   -- the completion; nothing is clamped or guessed.
   IF p_applied_info ? 'field_acres' THEN
     IF jsonb_typeof(p_applied_info->'field_acres') IS DISTINCT FROM 'array' THEN
@@ -447,13 +457,6 @@ BEGIN
       END IF;
       v_given := v_given || jsonb_build_object(v_match::text, v_acres_txt::numeric);
     END LOOP;
-    -- Every field on the job needs its acres sprayed once a list is sent (a missing one is never taken as the plan).
-    SELECT string_agg(f.field_name, ', ' ORDER BY f.field_name) INTO v_acres_txt
-      FROM job_fields jf JOIN fields f ON f.id = jf.field_id
-     WHERE jf.job_id = p_job_id AND NOT v_given ? jf.field_id::text;
-    IF v_acres_txt IS NOT NULL THEN
-      RAISE EXCEPTION 'FIELD_ACRES_MISSING: enter the acres sprayed for % (0 if it was not sprayed). Nothing was completed.', v_acres_txt USING ERRCODE = '22023';
-    END IF;
   END IF;
 
   -- Fires A4's jobs lifecycle trigger → _sync_job_holds releases this job's hold
@@ -650,6 +653,15 @@ BEGIN
                   ORDER BY ord)
              FROM jsonb_array_elements(ar.product_data) WITH ORDINALITY x(e, ord)), '[]'::jsonb)
    WHERE ar.id = v_record_id AND v_field_count > 0;
+
+  -- KI-185 (Mason, 2026-12-06: "Fix it in this PR"): a booking-backed job draws only what was sprayed; the unused
+  -- booked quantity stays on the customer's booking. The status trigger above drew the plan; rebuild this job's draw now
+  -- that the record holds the sprayed quantities (the trigger's own completing mark, cleared the same way).
+  IF v_job.quote_id IS NOT NULL AND v_field_count > 0 AND v_acres_sum IS DISTINCT FROM v_planned THEN
+    PERFORM set_config('crx.job_completing', p_job_id::text, true);
+    PERFORM public._sync_quote_job_reservations(v_job.quote_id, auth.uid());
+    PERFORM set_config('crx.job_completing', '', true);
+  END IF;
 
   -- U12 (Codex R2 P2): when the caller sent per-field applied-acres overrides,
   -- the record HEADER must reflect what was actually recorded, not the planned
@@ -1727,6 +1739,330 @@ BEGIN
 END;
 $function$;
 
+-- _sync_quote_job_reservations (TAHA'S BOOKING CALCULATION, re-emitted from 20270309090000, md5 pinned): every job
+-- demand it reads is a line's sprayed quantity once the job's spray record keeps it (_job_line_sprayed_qty_20270418),
+-- else the line's quantity exactly as before. Only the seven demand expressions change.
+CREATE OR REPLACE FUNCTION public._sync_quote_job_reservations(p_quote_id uuid, p_actor uuid)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_quote quotes%ROWTYPE;
+  v_planned_open boolean := false;
+  v_actor uuid;
+  v_row RECORD;
+  v_prev_product uuid;
+  v_booking numeric;
+  v_order_drawn numeric;
+  v_consumed_drawn numeric;
+  v_crop_pool numeric := 0;
+  v_completed_demand numeric := 0; -- JOB_DRAW_HUNDREDTHS
+  v_completing uuid; -- JOB_DRAW_HUNDREDTHS
+  v_pending uuid[]; -- JOB_DRAW_HUNDREDTHS
+  v_own_drawn numeric; -- JOB_DRAW_HUNDREDTHS
+  v_pending_drawn numeric; -- JOB_DRAW_HUNDREDTHS
+  v_pending_demand numeric; -- JOB_DRAW_HUNDREDTHS
+  v_counted_drawn numeric := 0; -- JOB_DRAW_HUNDREDTHS
+  v_draw numeric;
+  v_hold numeric;
+  v_job_draws_before text; -- JOB_DRAW_BUMPS_BOOKING_VERSION
+BEGIN
+  v_actor := COALESCE(p_actor, auth.uid());
+  -- JOB_DRAW_HUNDREDTHS<<< A signed-in caller can only act as itself; every caller passes auth.uid(),
+  -- and system calls (no auth.uid()) keep their explicit actor (RLS reviewer, 2026-11-05).
+  IF p_actor IS NOT NULL AND auth.uid() IS NOT NULL AND p_actor IS DISTINCT FROM auth.uid() THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+  -- The job whose completion fired this sync, if any, and the jobs completed by
+  -- the same statement whose own completion sync has not run yet. Only the jobs triggers set them
+  -- (transaction-local; each completion clears its own entries after its sync).
+  v_completing := NULLIF(current_setting('crx.job_completing', true), '')::uuid;
+  v_pending := string_to_array(NULLIF(current_setting('crx.jobs_completing_pending', true), ''), ',')::uuid[];
+  -- >>>JOB_DRAW_HUNDREDTHS
+
+  -- Lock the parent quote (same rule the per-job engine used: 'accepted' still
+  -- counts as open; only declined/expired/cancelled do not). This lock also
+  -- serializes concurrent job syncs on the same quote AND the save_quote unplan
+  -- guard (both take the quote FOR UPDATE first).
+  SELECT * INTO v_quote FROM quotes
+  WHERE id = p_quote_id AND deleted_at IS NULL
+  FOR UPDATE;
+  -- LAYER2<<< 'closed_by_application' (a booking fulfilled by us applying it) is
+  -- a terminal, NOT-open booking too — exclude it so a stray later job event
+  -- can't re-draw against the closed booking's balance. (owner 2026-07-03)
+  -- U5<<< 'closed_short' (a booking the customer abandoned) is likewise terminal
+  -- and NOT-open — exclude it so a stray later job event can't re-draw. (#1)
+  v_planned_open := FOUND
+    AND v_quote.is_planned
+    AND v_quote.status NOT IN ('declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short');
+  -- >>>U5 >>>LAYER2
+
+  -- JOB_DRAW_BUMPS_BOOKING_VERSION<<< (audit 2026-11-26 on #2318) Partial Order refuses a booking whose
+  -- quotes.row_version moved since the rep opened it. The job draws rebuilt below change what is left
+  -- to order, so note each product's job draws now (under the quote lock) and bump the version at the
+  -- end if they moved.
+  v_job_draws_before := (SELECT string_agg(s.product_id::text || ':' || trim_scale(s.drawn)::text, ',' ORDER BY s.product_id)
+         FROM (SELECT d.product_id, SUM(d.quantity_drawn) AS drawn
+                 FROM job_product_draws d
+                WHERE d.quote_id = p_quote_id
+                GROUP BY d.product_id
+               HAVING SUM(d.quantity_drawn) > 0) s);
+  -- >>>JOB_DRAW_BUMPS_BOOKING_VERSION
+
+  -- Clean slate for this quote's job reservations:
+  --   * drop every 'job' hold for jobs on this quote (the loop re-adds one per
+  --     ACTIVE job);
+  --   * drop draws for every NON-consumed job (ACTIVE -> rebuilt below;
+  --     cancelled / soft-deleted-while-active -> stay gone). KEEP completed /
+  --     invoiced job draws: that chemical was physically applied (complete_job
+  --     already deducted the stock), so its draw permanently consumes the booking.
+  DELETE FROM inventory_holds
+   WHERE hold_type = 'job'
+     AND source_id IN (SELECT id FROM jobs WHERE quote_id = p_quote_id);
+
+  DELETE FROM job_product_draws jpd
+   USING jobs j
+   WHERE jpd.job_id = j.id
+     AND jpd.quote_id = p_quote_id
+     AND j.status NOT IN ('completed', 'invoiced');
+
+  -- Coordinated allocation across ACTIVE sibling jobs, product by product.
+  -- crop_pool = booking - order_drawn - consumed_job_drawn = the booking balance
+  -- still open to draw. Active jobs draw from it FIFO (by job creation) so their
+  -- DRAWS never exceed the booking (no double-BILL, and a cancelled sibling frees
+  -- crop the next re-sync re-draws — push-gate #2). But the job HOLD is the FULL
+  -- application demand: chemical-sale (order) stock is a SEPARATE channel — delivered
+  -- to the customer, not available for us to apply — so it must NOT offset the shed
+  -- reservation (owner 2026-07-03, push-gate #A). The drawn portion shrinks the crop
+  -- hold (net-zero within the booking); demand beyond the drawable booking is real
+  -- extra shed need. For a lone job this yields hold = demand (draw + undrawn excess).
+  v_prev_product := NULL;
+  FOR v_row IN
+    SELECT j.id AS job_id, j.customer_id, j.job_number, j.created_by, j.created_at,
+           jc.product_id,
+           (j.id IS NOT DISTINCT FROM v_completing) AS completing, -- JOB_DRAW_HUNDREDTHS
+           -- D2 (U11 follow-up): normalize FIRST — 'pt/ac'-style units NULL out of the converter; mirrors complete_job.
+           SUM(COALESCE(field_app_priced_quantity(public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity), normalize_rate_unit(jc.unit), p.inventory_unit, p.product_form), public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity))) AS demand
+    FROM jobs j
+    JOIN job_chemicals jc ON jc.job_id = j.id
+    JOIN products p ON p.id = jc.product_id
+    WHERE j.quote_id = p_quote_id
+      AND j.deleted_at IS NULL
+      -- JOB_DRAW_HUNDREDTHS<<< plus the job completing now, rebuilt first for its product (below)
+      AND (j.status IN ('scheduled', 'in_progress')
+           OR (j.id IS NOT DISTINCT FROM v_completing AND j.status = 'completed'))
+      -- >>>JOB_DRAW_HUNDREDTHS
+      AND jc.product_id IS NOT NULL
+      -- U4<<< a grower-supplied line demands nothing from our shed — it must not
+      -- draw the booking nor add a 'job' hold. (#102)
+      AND jc.customer_supplied = false
+      -- >>>U4
+    GROUP BY j.id, j.customer_id, j.job_number, j.created_by, j.created_at, jc.product_id
+    HAVING SUM(COALESCE(field_app_priced_quantity(public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity), normalize_rate_unit(jc.unit), p.inventory_unit, p.product_form), public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity))) > 0
+    ORDER BY jc.product_id, (j.id IS NOT DISTINCT FROM v_completing) DESC, j.created_at NULLS LAST, j.id
+  LOOP
+    IF v_row.product_id IS DISTINCT FROM v_prev_product THEN
+      -- New product: lock its inventory row (serialize concurrent same-product
+      -- reserves; lock order quote -> inventory matches draw_down_quote), then
+      -- (re)compute the drawable crop pool.
+      PERFORM 1 FROM inventory
+      WHERE product_id = v_row.product_id AND location = 'Main Warehouse'
+      FOR UPDATE;
+
+      IF v_planned_open THEN
+        SELECT COALESCE(SUM(qi.total_units_needed), 0) INTO v_booking
+        FROM quote_items qi
+        WHERE qi.quote_id = p_quote_id AND qi.product_id = v_row.product_id;
+
+        SELECT COALESCE(quantity_drawn, 0) INTO v_order_drawn
+        FROM quote_product_draws
+        WHERE quote_id = p_quote_id AND product_id = v_row.product_id;
+        v_order_drawn := COALESCE(v_order_drawn, 0);
+
+        -- After the DELETE above, the only job_product_draws rows left for this
+        -- quote+product belong to completed/invoiced (consumed) jobs -- their
+        -- chemical was applied, so it permanently consumes the booking.
+        SELECT COALESCE(SUM(quantity_drawn), 0) INTO v_consumed_drawn
+        FROM job_product_draws
+        WHERE quote_id = p_quote_id AND product_id = v_row.product_id;
+
+        v_crop_pool := GREATEST(v_booking - v_order_drawn - v_consumed_drawn, 0);
+        -- JOB_DRAW_HUNDREDTHS<<< (20261107070000, KI-100) A booking and its Partial Orders are in whole
+        -- hundredths (20261106110000), so the booking's job draws are too: an unrounded unit conversion
+        -- (1 fl oz = 0.0078125 gal) would leave a remainder no Partial Order can take. Each active job
+        -- draws against the booking's completed and invoiced job demand only, rounded to 0.01, so many
+        -- small jobs never keep more (or less) than half a hundredth off what was applied.
+        SELECT COALESCE(SUM(COALESCE(field_app_priced_quantity(public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity), normalize_rate_unit(jc.unit), p.inventory_unit, p.product_form), public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity))), 0)
+          INTO v_completed_demand
+          FROM jobs j
+          JOIN job_chemicals jc ON jc.job_id = j.id
+          JOIN products p ON p.id = jc.product_id
+         WHERE j.quote_id = p_quote_id
+           AND jc.product_id = v_row.product_id
+           AND jc.customer_supplied = false
+           AND j.status IN ('completed', 'invoiced');
+        -- Each kept draw counts at most its job's current demand rounded up, so a completed job
+        -- edited down later never hides later jobs' demand (Sol HIGH and Codex P2, 2026-11-05).
+        SELECT COALESCE(SUM(LEAST(d.quantity_drawn, ROUND(CEIL(COALESCE(jd.demand, 0) * 100) / 100, 2))), 0)
+          INTO v_counted_drawn
+          FROM job_product_draws d
+          LEFT JOIN LATERAL (
+            SELECT SUM(COALESCE(field_app_priced_quantity(public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity), normalize_rate_unit(jc.unit), p.inventory_unit, p.product_form), public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity))) AS demand
+              FROM job_chemicals jc
+              JOIN products p ON p.id = jc.product_id
+             WHERE jc.job_id = d.job_id AND jc.product_id = d.product_id AND jc.customer_supplied = false
+          ) jd ON true
+         WHERE d.quote_id = p_quote_id AND d.product_id = v_row.product_id
+           AND NOT (d.job_id = ANY (ARRAY[]::uuid[]));
+        v_crop_pool := ROUND(FLOOR(v_crop_pool * 100) / 100, 2);
+        -- >>>JOB_DRAW_HUNDREDTHS
+      ELSE
+        v_crop_pool := 0;
+      END IF;
+
+      v_prev_product := v_row.product_id;
+    END IF;
+
+    -- JOB_DRAW_HUNDREDTHS<<< The job completing now keeps a draw rebuilt as its own standalone step:
+    -- what it alone adds to the other completed jobs' rounded demand, against the booking less the
+    -- order and the other kept draws. Active siblings' provisional draws (deleted above) never starve
+    -- it, so a later job completing first keeps its real step, not the 0 FIFO left it while active.
+    -- Jobs completed by the same statement and not yet rebuilt are left out of that base (their
+    -- provisional draws too); each is rebuilt by its own row in turn, so one statement completing
+    -- several jobs keeps what completing them one at a time would.
+    IF v_row.completing THEN
+      IF v_planned_open THEN
+        SELECT COALESCE(SUM(quantity_drawn) FILTER (WHERE job_id = v_row.job_id), 0),
+               COALESCE(SUM(quantity_drawn) FILTER (WHERE job_id <> v_row.job_id AND job_id = ANY (COALESCE(v_pending, ARRAY[]::uuid[]))), 0)
+          INTO v_own_drawn, v_pending_drawn
+          FROM job_product_draws
+         WHERE quote_id = p_quote_id AND product_id = v_row.product_id;
+        SELECT COALESCE(SUM(COALESCE(field_app_priced_quantity(public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity), normalize_rate_unit(jc.unit), p.inventory_unit, p.product_form), public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity))), 0)
+          INTO v_pending_demand
+          FROM jobs j
+          JOIN job_chemicals jc ON jc.job_id = j.id
+          JOIN products p ON p.id = jc.product_id
+         WHERE j.quote_id = p_quote_id
+           AND jc.product_id = v_row.product_id
+           AND jc.customer_supplied = false
+           AND j.status IN ('completed', 'invoiced')
+           AND j.id <> v_row.job_id
+           AND j.id = ANY (COALESCE(v_pending, ARRAY[]::uuid[]));
+        v_completed_demand := v_completed_demand - v_row.demand - v_pending_demand;
+        v_consumed_drawn := v_consumed_drawn - v_own_drawn - v_pending_drawn;
+        -- Each kept draw counts at most its job's current demand rounded up, so a completed job
+        -- edited down later never hides later jobs' demand (Sol HIGH and Codex P2, 2026-11-05).
+        SELECT COALESCE(SUM(LEAST(d.quantity_drawn, ROUND(CEIL(COALESCE(jd.demand, 0) * 100) / 100, 2))), 0)
+          INTO v_counted_drawn
+          FROM job_product_draws d
+          LEFT JOIN LATERAL (
+            SELECT SUM(COALESCE(field_app_priced_quantity(public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity), normalize_rate_unit(jc.unit), p.inventory_unit, p.product_form), public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity))) AS demand
+              FROM job_chemicals jc
+              JOIN products p ON p.id = jc.product_id
+             WHERE jc.job_id = d.job_id AND jc.product_id = d.product_id AND jc.customer_supplied = false
+          ) jd ON true
+         WHERE d.quote_id = p_quote_id AND d.product_id = v_row.product_id
+           AND NOT (d.job_id = ANY (v_row.job_id || COALESCE(v_pending, ARRAY[]::uuid[])));
+        -- The first kept job draw on a booking is at least 0.01, so the booking guards that look for a
+        -- positive job draw (convert, delete, close) still see product already applied (Sol, 2026-11-05).
+        v_draw := LEAST(GREATEST(ROUND(v_completed_demand + v_row.demand, 2) - GREATEST(ROUND(v_completed_demand, 2), v_counted_drawn),
+                                 CASE WHEN v_consumed_drawn = 0 AND v_row.demand > 0 THEN 0.01 ELSE 0 END),
+                        ROUND(CEIL(v_row.demand * 100) / 100, 2),
+                        ROUND(FLOOR(GREATEST(v_booking - v_order_drawn - v_consumed_drawn, 0) * 100) / 100, 2));
+        DELETE FROM job_product_draws WHERE job_id = v_row.job_id AND product_id = v_row.product_id;
+        IF v_draw > 0 THEN
+          INSERT INTO job_product_draws (job_id, quote_id, product_id, quantity_drawn)
+          VALUES (v_row.job_id, p_quote_id, v_row.product_id, v_draw);
+        END IF;
+        v_completed_demand := v_completed_demand + v_row.demand + v_pending_demand;
+        v_consumed_drawn := v_consumed_drawn + v_draw + v_pending_drawn;
+        -- Each kept draw counts at most its job's current demand rounded up, so a completed job
+        -- edited down later never hides later jobs' demand (Sol HIGH and Codex P2, 2026-11-05).
+        SELECT COALESCE(SUM(LEAST(d.quantity_drawn, ROUND(CEIL(COALESCE(jd.demand, 0) * 100) / 100, 2))), 0)
+          INTO v_counted_drawn
+          FROM job_product_draws d
+          LEFT JOIN LATERAL (
+            SELECT SUM(COALESCE(field_app_priced_quantity(public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity), normalize_rate_unit(jc.unit), p.inventory_unit, p.product_form), public._job_line_sprayed_qty_20270418(jc.job_id, jc.quantity))) AS demand
+              FROM job_chemicals jc
+              JOIN products p ON p.id = jc.product_id
+             WHERE jc.job_id = d.job_id AND jc.product_id = d.product_id AND jc.customer_supplied = false
+          ) jd ON true
+         WHERE d.quote_id = p_quote_id AND d.product_id = v_row.product_id
+           AND NOT (d.job_id = ANY (ARRAY[]::uuid[]));
+        v_crop_pool := ROUND(FLOOR(GREATEST(v_booking - v_order_drawn - v_consumed_drawn, 0) * 100) / 100, 2);
+      END IF;
+      CONTINUE; -- a completed job holds no shed stock
+    END IF;
+    -- >>>JOB_DRAW_HUNDREDTHS
+
+    -- Draw from the open booking balance (for billing / no double-bill), FIFO.
+    -- JOB_DRAW_HUNDREDTHS<<< Each active job draws the step it alone would add to the booking's rounded
+    -- completed demand: ROUND(completed demand + its own demand) less the larger of ROUND(completed
+    -- demand) and the kept draws. It never counts an active sibling, so a sibling cancelled later leaves
+    -- no borrowed rounding behind. A completed job's shortfall (kept draws below the rounded completed
+    -- demand, e.g. it outran an older, smaller booking) is never caught up, by one job or by many small
+    -- ones each rounding up; kept draws above it are absorbed by later steps, but each kept draw counts
+    -- at most its job's current demand rounded up (v_counted_drawn), so a completed job edited down
+    -- later never hides later jobs' demand (Sol HIGH and Codex P2, 2026-11-05). Active siblings may
+    -- briefly over-reserve together; each completion re-syncs the rest (complete_job's status update
+    -- fires _sync_job_holds in the same transaction), so the kept draws move by ROUND(completed demand).
+    -- Never more than the job's own demand rounded up. An active job with any demand draws at least
+    -- 0.01 while the booking has it: every booking guard (convert, delete, close, rollover) treats a
+    -- positive job draw as the sign an active job is using the booking, so it must never round to
+    -- nothing. Its completion rebuild (above) has no such floor, so the kept draws still track ROUND.
+    v_draw := LEAST(GREATEST(ROUND(v_completed_demand + v_row.demand, 2) - GREATEST(ROUND(v_completed_demand, 2), v_counted_drawn), 0.01), ROUND(CEIL(v_row.demand * 100) / 100, 2), v_crop_pool);
+    -- >>>JOB_DRAW_HUNDREDTHS
+    v_crop_pool := v_crop_pool - v_draw;
+    -- Hold the FULL application demand in the shed (channels don't offset, #A).
+    -- JOB_DRAW_HUNDREDTHS<<< A draw rounded up takes more from the booking hold than the demand; hold
+    -- at least the draw so the shed never holds less than the booking gave up.
+    v_hold := GREATEST(v_row.demand, v_draw);
+    -- >>>JOB_DRAW_HUNDREDTHS
+
+    IF v_draw > 0 THEN
+      INSERT INTO job_product_draws (job_id, quote_id, product_id, quantity_drawn)
+      VALUES (v_row.job_id, p_quote_id, v_row.product_id, v_draw)
+      ON CONFLICT (job_id, product_id)
+      DO UPDATE SET quantity_drawn = EXCLUDED.quantity_drawn,
+                    quote_id       = EXCLUDED.quote_id,
+                    updated_at     = now();
+    END IF;
+
+    -- status-enum-check: exempt (writes the 'job' hold_type added by A1 20260702170000)
+    IF v_hold > 0 THEN
+      INSERT INTO inventory_holds (
+        product_id, customer_id, quantity, hold_type, source_id,
+        notes, created_by, expires_at, is_active
+      ) VALUES (
+        v_row.product_id, v_row.customer_id, v_hold, 'job', v_row.job_id,
+        'Job reservation for ' || COALESCE(v_row.job_number, v_row.job_id::text),
+        COALESCE(v_actor, v_row.created_by), NULL, true
+      );
+    END IF;
+  END LOOP;
+
+  -- JOB_DRAW_BUMPS_BOOKING_VERSION<<< The quote row is already locked FOR UPDATE above, so this takes no
+  -- new lock. Same touch as a Partial Order (updated_at; quotes_bump_row_version moves the version).
+  IF v_quote.id IS NOT NULL
+     AND v_job_draws_before IS DISTINCT FROM (SELECT string_agg(s.product_id::text || ':' || trim_scale(s.drawn)::text, ',' ORDER BY s.product_id)
+         FROM (SELECT d.product_id, SUM(d.quantity_drawn) AS drawn
+                 FROM job_product_draws d
+                WHERE d.quote_id = p_quote_id
+                GROUP BY d.product_id
+               HAVING SUM(d.quantity_drawn) > 0) s) THEN
+    UPDATE quotes SET updated_at = now() WHERE id = p_quote_id;
+  END IF;
+  -- >>>JOB_DRAW_BUMPS_BOOKING_VERSION
+
+  -- Resync the parent quote's crop_program holds to reflect the new job draws
+  -- (A2 made _sync_planned_holds job-draw-aware). Self-guards on a missing /
+  -- deleted quote, so calling it unconditionally is safe.
+  PERFORM _sync_planned_holds(p_quote_id, v_actor);
+END;
+$function$;
+
 -- Close direct writes to the spray record tables (table and column privileges, and the write policies).
 DO $close$
 DECLARE
@@ -1753,8 +2089,9 @@ BEGIN
   FOR v_fn IN
     SELECT x.sig, x.md5, p.oid, p.prosrc, p.prosecdef, p.proconfig, p.proacl, p.proowner, a.proacl AS old_acl, a.proowner AS old_owner
       FROM (VALUES
-        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '2dbd8f4d0c1433cc4444b67b58d8094b'),
-        ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '2143a1c64bb1d604114510640219d4a3')
+        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', 'a9b514a3235852ec33fb2f38760e4816'),
+        ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '2143a1c64bb1d604114510640219d4a3'),
+        ('public._sync_quote_job_reservations(uuid, uuid)', '0fbb6908970bde486a3256406ab09376')
       ) AS x(sig, md5)
       JOIN pg_proc p ON p.oid = to_regprocedure(x.sig)
       JOIN _ki185_acl a ON a.oid = p.oid

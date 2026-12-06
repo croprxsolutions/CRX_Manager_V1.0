@@ -39,14 +39,14 @@ const key = () => `ki185-${(k += 1)}`;
 let jn = 0;
 
 /** A started job: fields [[fieldId, plannedAcres]], one line at 1 Gal/acre of the planned total. Returns { job, jf: [ids] }. */
-function job(fields, { service = false, supplied = false, qty } = {}) {
+function job(fields, { service = false, supplied = false, qty, quote = null } = {}) {
   jn += 1;
   const j = id(`d${jn.toString(16).padStart(3, '0')}`);
   const planned = qty ?? fields.reduce((s, [, a]) => s + a, 0);
   const jf = fields.map((_, i) => id(`e${jn.toString(16).padStart(3, '0')}${i}`));
-  seed(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, total_price_cents, total_cost_cents, application_service_id, stock_path)
+  seed(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, total_price_cents, total_cost_cents, application_service_id, stock_path, quote_id)
       VALUES ('${j}', 'KI185-J${jn}', '${CUST_A}', current_date, 'in_progress', '${USERS.admin}', ${planned}, ${planned * 1500}, ${planned * 500},
-              ${service ? `'${SVC}'` : 'NULL'}, 'at_completion');
+              ${service ? `'${SVC}'` : 'NULL'}, 'at_completion', ${quote ? `'${quote}'` : 'NULL'});
     ${fields.map(([f, a], i) => `INSERT INTO public.job_fields (id, job_id, field_id, acres_to_treat, sort_order) VALUES ('${jf[i]}', '${j}', '${f}', ${a}, ${i + 1});`).join('\n')}
     INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied)
       VALUES ('${j}', '${PROD}', ${planned}, 'Gal', 1, 'Gal', ${supplied ? 0 : 1500}, ${supplied ? 0 : 500}, 1, ${supplied});`);
@@ -123,6 +123,28 @@ const lineQty = (j) => scalar(`SELECT string_agg(format('%s %s (%s) %sc', x.quan
       coalesce(x.total_applied::numeric::float8 || ' ' || x.total_applied_unit, '-'), x.extended_cents), ', ' ORDER BY x.quantity)
     FROM public.invoice_items x JOIN public.invoices i ON i.id = x.invoice_id WHERE i.job_id = '${j}' AND NOT x.is_application_fee;`);
 
+let qn = 0;
+/** A sent booking for customer A: 100 Gal of the product, firm. */
+function booking() {
+  qn += 1;
+  const q = id(`9a${qn}`), sec = id(`9b${qn}`);
+  seed(`INSERT INTO public.quotes (id, quote_number, customer_id, created_by, salesman_id, status, is_planned, commission_split, expires_at)
+      VALUES ('${q}', 'KI185-Q${qn}', '${CUST_A}', '${USERS.admin}', '${USERS.admin}', 'sent', true, '{"splits": []}'::jsonb, current_date + 60);
+    INSERT INTO public.quote_sections (id, quote_id, section_name, sort_order, confidence) VALUES ('${sec}', '${q}', 'Field A', 0, 'firm');
+    INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, current_cost, total_units_needed, unit_size)
+      VALUES ('${q}', '${sec}', '${PROD}', 0, 15, 5, 100, 'Gal');`);
+  return q;
+}
+/** A booking-backed job planned at 100 acres (100 Gal), sprayed 80: what it drew from the booking and what the booking still holds. */
+function bookingRun() {
+  const q = booking();
+  const { job: j } = job([[FA, 100]], { quote: q });
+  complete(j, [{ field_id: FA, acres_applied: 80 }]);
+  const drawn = scalar(`SELECT coalesce(sum(quantity_drawn), 0)::numeric::float8 FROM public.job_product_draws WHERE job_id = '${j}';`);
+  const held = scalar(`SELECT coalesce(sum(quantity), 0)::numeric::float8 FROM public.inventory_holds WHERE source_id = '${q}' AND hold_type = 'crop_program' AND is_active;`);
+  return `drawn ${drawn}, booking still holds ${held}, stock ${taken(j)}`;
+}
+
 function stageAndApply() {
   const staged = path.join(tmpdir(), `${NAME}-candidate.sql`);
   writeFileSync(staged, readFileSync(CANDIDATE, 'utf8').replaceAll('\r\n', '\n'), 'utf8');
@@ -148,6 +170,8 @@ async function main() {
   complete(legacy.job, [{ field_id: FA, acres_applied: 80 }]);
   const legacyStock = taken(legacy.job);
   const fieldlessBefore = fieldlessRun();
+  const bookingBefore = bookingRun();
+  console.log(`[before] booking of 100, job sprayed 80 of 100: ${bookingBefore}`);
   console.log(`[before] job with no fields: ${fieldlessBefore}`);
 
   const applied = stageAndApply();
@@ -206,7 +230,6 @@ async function main() {
     ['unknown field', [[FA, 100]], () => [{ field_id: FB, acres_applied: 10 }], /FIELD_ACRES_UNKNOWN_FIELD/],
     ['repeated field', [[FA, 100]], () => [{ field_id: FA, acres_applied: 10 }, { field_id: FA, acres_applied: '10' }], /FIELD_ACRES_DUPLICATE/],
     ['all zero', [[FA, 60], [FB, 40]], () => [{ field_id: FA, acres_applied: 0 }, { field_id: FB, acres_applied: '0' }], /NOTHING_SPRAYED/],
-    ['a field left out', [[FA, 60], [FB, 40]], () => [{ field_id: FA, acres_applied: 30 }], /FIELD_ACRES_MISSING/],
   ]) {
     const { job: j, jf } = job(fields);
     const before = stockOut();
@@ -214,7 +237,7 @@ async function main() {
     assert.equal(scalar(`SELECT status || '/' || (SELECT count(*) FROM public.application_records WHERE source_id = '${j}') FROM public.jobs WHERE id = '${j}';`), 'in_progress/0', `${what}: nothing written`);
     assert.equal(stockOut(), before, `${what}: no stock moved`);
   }
-  console.log('[case 8] refused at completion with nothing written: negative, text, missing acres; not a list; unknown field; repeated; all zero; a field left out');
+  console.log('[case 8] refused at completion with nothing written: negative, text, missing acres; not a list; unknown field; repeated; all zero');
 
   // 9. A job completed before the migration bills its plan, as its stock was taken.
   transfer(legacy.job);
@@ -284,6 +307,21 @@ async function main() {
   assert.equal(recordAcres(rp.job), '80 total 80');
   assert.equal(taken(rp.job), 80);
   console.log('[case 16] same key with different acres refused; same acres replays; one record of 80, stock 80');
+
+  // 17. The phone's whole-job card sends [] and a partial card lists only its fields: unlisted fields keep the plan.
+  const empty = scenario([[FA, 60], [FB, 40]], [], { service: true });
+  assert.equal(empty.bills, sameTwo.bills, 'an empty list bills the plan, as before');
+  assert.equal(empty.stock, 100);
+  const partial = scenario([[FA, 60], [FB, 40]], [{ field_id: FA, acres_applied: 30 }], { service: true });
+  assert.equal(partial.record, '30/40 total 70');
+  assert.equal(partial.bills, two.bills, 'a field left out keeps its planned 40');
+  assert.equal(partial.stock, 70);
+  console.log(`[case 17] empty list: ${empty.bills}; one field listed (30), other planned 40: ${partial.bills}; stock ${partial.stock}`);
+
+  // 18. A booking-backed job sprayed 80 of 100 draws 80; the unused 20 stay on the customer's booking.
+  const bookingAfter = bookingRun();
+  assert.equal(bookingAfter, 'drawn 80, booking still holds 20, stock 80', bookingAfter);
+  console.log(`[case 18] booking of 100, job sprayed 80 of 100: ${bookingAfter} (before: ${bookingBefore})`);
 
   console.log('JOB_SPRAYED_ACRES_PROOF_PASS');
 }

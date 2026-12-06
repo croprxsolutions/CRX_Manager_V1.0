@@ -11791,6 +11791,7 @@ export type Database = {
           manufacturer: string | null
           max_label_rate: number | null
           max_label_rate_unit: string | null
+          msrp_cents: number | null
           notes: string | null
           packaging_variant: string | null
           phi_days: number | null
@@ -11844,6 +11845,7 @@ export type Database = {
           manufacturer?: string | null
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
+          msrp_cents?: number | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null
@@ -11897,6 +11899,7 @@ export type Database = {
           manufacturer?: string | null
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
+          msrp_cents?: number | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null

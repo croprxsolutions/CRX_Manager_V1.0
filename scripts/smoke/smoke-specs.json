@@ -2442,6 +2442,12 @@
       "description": "X3/X7 (migration 20270412120000): Payment History and Month-End count one database list. For each of the last 14 months Month-End's payments figure equals the list's count and sum, and get_payments_received (as an active admin) returns exactly the list's rows; with no signed-in user it is refused. Chain: a check recorded and returned today adds 1 to this month's count and leaves its total unchanged, with a + counted payment row and a - uncounted Returned check row. Full cases (closed October unchanged, Prepay Credits checks, year boundary, void vs returned, Office = admin, rollback) run in scripts/smoke/prove-payments-received-one-list-real-schema.mjs. Self-contained fixtures and terminal rollback.",
       "covers": ["get_payments_received", "_payments_received_rows_20270410", "_month_payments_received_20270208"],
       "area": ["billing"]
+    },
+    "get_epa_sales_to_check": {
+      "chain": "smoke-sales-to-check-dash.sql",
+      "description": "#3033 (migration 20270417110000): Sales to check answers an active admin, refuses no signed-in user, and lists no line as not reviewed whose only number is a saved dash. Posted-line cases run in scripts/smoke/prove-job-invoice-kept-no-epa-real-schema.mjs. Reads only; terminal rollback.",
+      "covers": ["get_epa_sales_to_check"],
+      "area": ["regression"]
     }
   }
 }

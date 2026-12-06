@@ -329,7 +329,7 @@ describe('Team Board office workflow', () => {
       fireEvent.click(dialog.getByRole('button', { name: /save|update/i }));
     }
     function enterEntityLink(dialog: ReturnType<typeof within>, id: string) {
-      fireEvent.change(dialog.getAllByRole('combobox').at(-1)!, { target: { value: 'customer' } });
+      fireEvent.change(dialog.getByRole('combobox', { name: /Link to Entity/ }), { target: { value: 'customer' } });
       fireEvent.change(dialog.getByPlaceholderText('Paste entity UUID'), { target: { value: id } });
     }
 
@@ -369,6 +369,56 @@ describe('Team Board office workflow', () => {
       // The board is read again so the deleted task drops off behind the form.
       const saveAt = requests.findIndex(request => request.update.mock.calls.length > 0);
       if (change) await vi.waitFor(() => expect(requests.slice(saveAt + 1).some(r => r.table === 'team_notes' && r.paged)).toBe(true));
+    });
+
+    describe('closing the form', () => {
+      // The form starts tracking edits one animation frame after it opens.
+      const formReady = () => act(async () => { await new Promise(resolve => requestAnimationFrame(() => resolve(null))); });
+      const editForm = () => within(screen.getAllByRole('dialog').find(d => within(d).queryByLabelText('Title'))!);
+
+      it.each(['Cancel', 'Escape'] as const)('asks before %s drops typed edits after the task was deleted, and keeps them on Keep editing', async how => {
+        mockEdit({ data: [], error: null }, { ...opened, deleted_at: '2026-10-21T00:00:00Z' });
+        const dialog = await openEditDialog();
+        await formReady();
+        fireEvent.change(dialog.getByLabelText('Title'), { target: { value: 'Fix the gate' } });
+        fireEvent.click(dialog.getByRole('button', { name: /save|update/i }));
+        await vi.waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', expect.stringContaining('deleted by someone else')));
+        if (how === 'Cancel') fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+        else fireEvent.keyDown(document, { key: 'Escape' });
+        fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+        expect(screen.queryByRole('button', { name: 'Discard' })).not.toBeInTheDocument();
+        expect(editForm().getByLabelText('Title')).toHaveValue('Fix the gate');
+      });
+
+      it('closes the form only after Discard is pressed', async () => {
+        mockEdit({ data: [{ id: 'Fix gate' }], error: null });
+        const dialog = await openEditDialog();
+        await formReady();
+        fireEvent.change(dialog.getByLabelText('Title'), { target: { value: 'Fix the gate' } });
+        fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+        expect(editForm().getByLabelText('Title')).toHaveValue('Fix the gate');
+        fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+        await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      });
+
+      it('closes an unchanged form straight away', async () => {
+        mockEdit({ data: [{ id: 'Fix gate' }], error: null });
+        const dialog = await openEditDialog();
+        await formReady();
+        fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+        await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(screen.queryByRole('button', { name: 'Keep editing' })).not.toBeInTheDocument();
+      });
+
+      it('asks before closing a new task with a typed title', async () => {
+        mockQueries([]);
+        mount();
+        fireEvent.click(await screen.findByRole('button', { name: 'Add Task' }));
+        await formReady();
+        fireEvent.change(editForm().getByLabelText('Title'), { target: { value: 'Call Oak' } });
+        fireEvent.click(editForm().getByRole('button', { name: 'Cancel' }));
+        expect(await screen.findByText('Discard this draft?')).toBeInTheDocument();
+      });
     });
 
     it.each(['create', 'edit'] as const)('normalizes a pasted UUID when saving a %s', async action => {

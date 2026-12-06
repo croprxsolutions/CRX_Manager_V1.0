@@ -342,9 +342,11 @@ CodeRabbit review was submitted. Say so rather than treating green as clean. Cur
 2026-10-19, narrowed 2026-10-21): CodeRabbit makes no automatic reviews, reviews only when an
 agent requests one, and only comments; the merge gates and GitHub's `protect-main` ruleset no longer require its approval. If no
 review has arrived by the time checks are green and Sol is clean, merge without it — never post
-`@coderabbitai review` to buy one. Exception (Mason, 2026-10-21): a money or Mason-named PR needs a
-clean CodeRabbit review of its current head, and the agent posts `@coderabbitai full review` once
-for it (`docs/reference/coderabbit-native-review.md`). (From 2026-09-26 to 2026-10-19 the merge gates required
+`@coderabbitai review` to buy one. Exception: only a PR labelled `needs-coderabbit` (added when Mason
+asks) needs one completed CodeRabbit review, requested once with `@coderabbitai full review`; never
+post `@coderabbitai` commands on an unlabelled PR, money PRs included (`.claude/commands/ship.md`
+Step 8, `docs/reference/coderabbit-native-review.md`). The 2026-10-21 money-or-Mason-named rule is
+superseded (`docs/manual/DECISION_LOG.md`). (From 2026-09-26 to 2026-10-19 the merge gates required
 CodeRabbit's APPROVED verdict on the exact head, the ruleset required one approving review, and
 agents posted `@coderabbitai review` once for a skipped or rate-limited head.) The
 `ready-for-coderabbit` label no longer triggers a review — the rest of this paragraph describes that

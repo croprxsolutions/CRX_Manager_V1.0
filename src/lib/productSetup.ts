@@ -10,7 +10,7 @@ const PRODUCT_DETAIL_FIELDS = [
   'notes', 'epa_registration', 'product_form', 'inventory_unit',
   'container_unit', 'container_type', 'is_rup', 'signal_word', 'internal_notes',
   'quoting_notes', 'rei_hours', 'phi_days', 'rei_not_applicable', 'phi_not_applicable',
-  'max_label_rate', 'max_label_rate_unit', 'use_timings',
+  'max_label_rate', 'max_label_rate_unit', 'use_timings', 'msrp_cents',
 ] as const satisfies ReadonlyArray<keyof Product>;
 
 type ProductDetailField = (typeof PRODUCT_DETAIL_FIELDS)[number];
@@ -266,7 +266,7 @@ type ProductSetupFilterable<Q> = IntervalFilterable<Q> & {
 
 const PRODUCT_DETAIL_IDENTITY_FIELDS = [
   'product_name', 'sku', 'manufacturer', 'category', 'vendor', 'container_type', 'unit_size',
-  'product_form', 'inventory_unit', 'container_unit', 'signal_word', 'is_rup',
+  'product_form', 'inventory_unit', 'container_unit', 'signal_word', 'is_rup', 'msrp_cents',
 ] as const satisfies ReadonlyArray<keyof Product>;
 
 function matchReadValue<Q extends IntervalFilterable<Q>>(query: Q, field: string, value: unknown): Q {
@@ -292,6 +292,10 @@ export function matchReadProductSetup<Q extends ProductSetupFilterable<Q>>(
   let filtered = query;
   for (const field of PRODUCT_DETAIL_IDENTITY_FIELDS) {
     if (field in payload) filtered = matchReadValue(filtered, field, read[field]);
+  }
+  // MSRP is per inventory unit, so it saves only over the unit this page showed.
+  if ('msrp_cents' in payload && !('inventory_unit' in payload)) {
+    filtered = matchReadValue(filtered, 'inventory_unit', read.inventory_unit);
   }
   if ('use_timings' in payload) {
     const timings = read.use_timings ?? [];

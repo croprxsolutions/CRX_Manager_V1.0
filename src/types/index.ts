@@ -107,6 +107,8 @@ export interface Product {
   container_type: ContainerType | null;
   current_cost?: number | null;
   cost_updated_date?: string | null;
+  /** Supplier MSRP in whole cents per inventory unit. Some projections omit it. */
+  msrp_cents?: number | null;
   tier1_price: number | null;
   tier1_margin?: number | null;
   tier1_gross_margin?: number | null;

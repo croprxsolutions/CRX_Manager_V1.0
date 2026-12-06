@@ -16,12 +16,20 @@ const screenLane = process.env.CRX_LOCAL_APP_LANE;
 if (IS_SCREEN_WALK && !/^[a-f0-9]{8}$/.test(screenLane ?? '')) throw new Error('LOCAL_APP_REFUSED: Invalid screen-walk lane.');
 // Keep feature lanes clear of common low service ports; 10,000 slots make accidental collisions rare.
 const laneOffset = IS_SCREEN_WALK ? Number.parseInt(screenLane, 16) % 10000 : 0;
+// WHATWG Fetch "bad ports" (Node's undici list): fetch and browsers refuse them, so a lane never gets one.
+// Lanes use 10000-19999, 24000-33999 and 34000-43999; only app port 10080 is listed. It moves up 10,000 into
+// the unused 20000-23999 band (20080), so it never lands on another lane's port. A test checks every lane.
+const FETCH_BAD_PORTS = new Set([1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+  101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513,
+  514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049,
+  3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
+export const fetchSafePort = (port) => (FETCH_BAD_PORTS.has(port) ? fetchSafePort(port + 10000) : port);
 const pick = (normal, sales, docBytes, screenWalk) => (IS_SALES_GAUNTLET ? sales : IS_DOC_BYTES ? docBytes : IS_SCREEN_WALK ? screenWalk : normal);
 export const STATE_FOLDER = pick('.state', '.state/sales-gauntlet', '.state/doc-bytes', '.state/screen-walk');
 export const PROJECT = IS_SCREEN_WALK ? `crx-screen-${screenLane}` : pick('crx-local-app', 'crx-sales-gauntlet', 'crx-doc-bytes-proof', '');
-export const API_PORT = pick(54721, 54821, 54831, 24000 + laneOffset);
-export const DB_PORT = pick(54722, 54822, 54832, 34000 + laneOffset);
-export const APP_PORT = pick(5199, 5209, 5219, 10000 + laneOffset);
+export const API_PORT = pick(54721, 54821, 54831, fetchSafePort(24000 + laneOffset));
+export const DB_PORT = pick(54722, 54822, 54832, fetchSafePort(34000 + laneOffset));
+export const APP_PORT = pick(5199, 5209, 5219, fetchSafePort(10000 + laneOffset));
 export const API_URL = `http://127.0.0.1:${API_PORT}`;
 export const APP_URL = `http://127.0.0.1:${APP_PORT}`;
 export const DB_URL_PREFIX = `postgresql://postgres:`;

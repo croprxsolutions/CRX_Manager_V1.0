@@ -218,6 +218,30 @@ describe('Fields — the refresh contract the bulk import depends on', () => {
     expect(screen.getByText(/select a top-level field as the parent/i)).toBeVisible();
   });
 
+  it('locks the parent choice and Cancel while a grouping request is in flight', async () => {
+    const [parent] = groupedFields();
+    const other = { ...parent, id: 'other', field_name: 'West Forty', child_count: 0 };
+    let finish!: (v: { data: null; error: null }) => void;
+    rpc
+      .mockResolvedValueOnce({ data: [{ ...parent, child_count: 0 }, other], error: null })
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValue({ data: [], error: null });
+    render(<MemoryRouter><Fields /></MemoryRouter>);
+
+    for (const name of ['North Forty', 'West Forty']) {
+      const row = (await screen.findByText(name)).closest('tr')!;
+      fireEvent.click(within(row).getByRole('checkbox'));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Group Fields' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Group Fields' }));
+
+    await waitFor(() => expect(dialog.getByRole('radio', { name: /West Forty/ })).toBeDisabled());
+    expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    finish({ data: null, error: null });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Grouped 1')));
+  });
+
   it('keeps a legacy nested field reachable by expanding both of its parents', async () => {
     const [parent, child] = groupedFields();
     const grandchild = { ...child, id: 'grandchild', field_name: 'East corner strip', parent_field_id: child.id };

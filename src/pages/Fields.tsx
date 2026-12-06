@@ -608,12 +608,13 @@ export default function Fields() {
       />
 
       {/* Group Fields Modal */}
-      <Modal open={groupModalOpen} onClose={() => setGroupModalOpen(false)} title="Group Fields as Sub-fields">
+      <Modal open={groupModalOpen} onClose={() => { if (!grouping) setGroupModalOpen(false); }} title="Group Fields as Sub-fields">
         <div className="space-y-4">
           <p className="text-sm text-secondary">
             Select which field becomes the parent. The other {selectedCount - 1} field(s) will become its sub-fields.
           </p>
-          <div className="space-y-2">
+          {/* The parent is fixed once the request is sent; changing it mid-request would not change what is saved. */}
+          <fieldset className="space-y-2" disabled={grouping}>
             {groupParentOptions.map((f) => (
               <label key={f.id} className="flex items-center gap-2 p-2 rounded-lg border border-gray-100 hover:bg-gray-50 cursor-pointer">
                 <input
@@ -627,9 +628,9 @@ export default function Fields() {
                 <span className="text-xs text-secondary ml-auto">{f.customer_name}</span>
               </label>
             ))}
-          </div>
+          </fieldset>
           <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setGroupModalOpen(false)}>Cancel</Button>
+            <Button variant="ghost" onClick={() => setGroupModalOpen(false)} disabled={grouping}>Cancel</Button>
             <Button onClick={handleGroupFields} loading={grouping} disabled={!canGroup}>
               <Link className="w-4 h-4 mr-1" /> Group Fields
             </Button>

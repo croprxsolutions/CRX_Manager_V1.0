@@ -28,3 +28,8 @@ recorded later; when it is not recorded and the rig's next tank is confirmed, th
 The screen cannot see the rig's previous load for an applicator, so a separate small database PR will flag the next
 tank for office review whenever the rig's previous tank has no leftover recorded. Field loading stays off until then.
 PR #3169.
+
+## 2026-12-06 — Sol rounds 5-8 on PR #3169
+
+**Decision (Mason, 2026-12-06, "yes run up to 8"):** Sol may run rounds 5 through 8 on PR #3169. Round 4's own bug
+(a cleared product still sent) is fixed; its other two findings are the mt-a and mt-d decisions above.

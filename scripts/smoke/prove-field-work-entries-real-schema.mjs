@@ -17,6 +17,9 @@ import {
 
 const BASE = '20270413210000_field_loads_and_stock.sql';
 const CANDIDATE = '20270417120000_field_work_entries.sql';
+// Tank-flag follow-up (Mason 2026-12-06): applied after 2.2. PROVE_WITHOUT_TANK_FLAG=1 skips it, to show the new cases fail on 2.2 alone.
+const TANK_FLAG = '20270418040000_field_tank_flag_not_refuse.sql';
+const WITH_TANK_FLAG = process.env.PROVE_WITHOUT_TANK_FLAG !== '1';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = 'C:\\CRX_wt\\field-db-proof\\2.2';
 const LOG_PATH = path.join(PROOF_DIR, 'full.log');
@@ -398,6 +401,10 @@ async function prove() {
   }
   applySql(SQL, `2.2 migration ${CANDIDATE}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
+  if (WITH_TANK_FLAG) {
+    applySql(readFileSync(path.join(ROOT, 'supabase', 'migrations', TANK_FLAG), 'utf8').replaceAll('\r\n', '\n'), `tank flag migration ${TANK_FLAG}`);
+    say(`TANK_FLAG_APPLY_OK ${TANK_FLAG}`);
+  }
   setupUsersAndData();
   for (const field of [X.fieldA, X.fieldB, X.fieldC]) {
     const singlePayer = [{ customer_id: X.customer, product_share_micro_pct: 100000000, application_share_micro_pct: 100000000 }];
@@ -916,6 +923,22 @@ async function prove() {
     UPDATE public.field_loads SET leftover_gallons=finished_gallons+carried_in_gallons+1 WHERE id='${X.loadExtras}';
     v:=(public.close_field_job('${X.clean}'::uuid,'fw22-upstream-overdraw'))::text;`);
   assert.ok(upstreamOverdraw.includes('FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE'), `upstream_overdraw=${upstreamOverdraw.slice(0, 300)}`);
+  // Tank flag (Mason 2026-12-06): helpers and the close probes run here, while job Clean is still open.
+  const tankRow = `(SELECT mismatch::text||':'||round(used_gallons,3)::text||':'||round(sprayed_gallons,3)::text FROM public._field_work_tank_state('${X.clean}'::uuid) WHERE load_id='${X.loadClean}')`;
+  const setTank = (rate, left) => `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
+    UPDATE public.job_applied_records SET carrier_rate_gpa=${rate} WHERE id='${cleanPass.result.record_id}';
+    UPDATE public.field_loads SET leftover_gallons=${left} WHERE id='${X.loadClean}';`;
+  const tankProbe = (rate, left) => attempt(USERS.admin, `${setTank(rate, left)} v:=${tankRow};`);
+  const hashSql = `SELECT state_hash INTO t FROM public._field_work_tank_state('${X.clean}'::uuid) WHERE load_id='${X.loadClean}';`;
+  const acceptSql = (key, hash = 't', load = X.loadClean) => asUser(`SELECT public.accept_field_tank_mismatch('${X.clean}'::uuid,'${load}'::uuid,${hash},'${key}') INTO r;`);
+  const overdrawnSql = `public._field_work_load_overdrawn('${X.clean}'::uuid)::text`;
+  const tankCloseAfterAccept = attempt(USERS.admin, `${setTank('1000', '0')} ${hashSql} ${acceptSql('fw22-tank-accept-11')}
+    ${asUser(`SELECT public.close_field_job('${X.clean}'::uuid,'fw22-tank-close-after-accept') INTO r;`)} v:='closed';`);
+  const tankCloseBeforeAccept = attempt(USERS.admin, `${setTank('1000', '0')}
+    ${asUser(`SELECT public.close_field_job('${X.clean}'::uuid,'fw22-tank-close-before-accept') INTO r;`)} v:='closed';`);
+  assert.ok(!tankCloseAfterAccept.includes('FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE'), `tank_close_after_accept=${tankCloseAfterAccept.slice(0, 300)}`);
+  assert.ok(tankCloseBeforeAccept.includes('FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE'), `tank_close_before_accept=${tankCloseBeforeAccept.slice(0, 300)}`);
+
   // Sol r10 HIGH 3: a sprayed extra field is filed under its stored payer, not the job's customer (rolled back).
   const extraPayerRecord = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.clean}',true);
     UPDATE public.job_applied_record_fields SET extra_field=true,extra_added_under_customer_id='${X.otherCustomer}'
@@ -949,14 +972,14 @@ async function prove() {
   const bigPass = savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 2, segments: [saveSegment(X.loadCorrection, 2)] }), 'fw22-astra-filed-tank');
   const filedTankSave = (link) => attempt(USERS.admin, `${link ? carryFromCorrection : ''}
     UPDATE public.jobs SET carrier_rate_gpa=1000 WHERE id='${X.correction}';
-    ${asUser(`SELECT ${bigPass} INTO r;`)} v:='saved';`);
+    ${asUser(`SELECT ${bigPass} INTO r;`)} v:='saved|'||COALESCE((public.get_field_job_tank_flags('${X.clean}'::uuid)->0->>'load_id'),'none');`);
   const filedTankSaveRefused = filedTankSave(true);
   const filedTankSaveControl = filedTankSave(false);
   // Astra r2 #1: a pass with no carrier rate on that tank is refused too, as close would refuse it (rolled back).
   const unratedPass = savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 1, segments: [saveSegment(X.loadCorrection, 1)] }), 'fw22-astra-unrated');
   const filedTankUnrated = (link) => attempt(USERS.admin, `${link ? carryFromCorrection : ''}
     UPDATE public.jobs SET carrier_rate_gpa=NULL WHERE id='${X.correction}';
-    ${asUser(`SELECT ${unratedPass} INTO r;`)} v:='saved';`);
+    ${asUser(`SELECT ${unratedPass} INTO r;`)} v:='saved|'||COALESCE((public.get_field_job_tank_flags('${X.clean}'::uuid)->0->>'load_id'),'none');`);
   const filedTankUnratedRefused = filedTankUnrated(true);
   const filedTankUnratedControl = filedTankUnrated(false);
   const filedTankRestore = attempt(USERS.admin, `${carryFromCorrection}
@@ -989,14 +1012,58 @@ async function prove() {
     const q = Number(before.split(':')[2]); const [, unit, qty] = after.split(':');
     return Math.abs(Number(qty) - (unit === 'gal' ? 2 * q : 256 * q)) < 1e-3;
   };
-  caseResult('9b', 'Astra r1 fixes: filed-tank overdraw, blank rig, one line per product, removed-note link, clear Job done',
-    'a save or restore that overdraws, or leaves unrated, a tank a closed job took carry from is refused (the same saves without the carry link succeed); a segmented pass with no rig is refused; gal + fl oz of one product file as one line; linking a removed note is refused; clearing Job done leaves a scheduled job scheduled; a sprayed load input that drew no stock blocks close',
+  caseResult('9b', 'Astra r1 fixes: filed-tank overdraw is flagged not refused, blank rig, one line per product, removed-note link, clear Job done',
+    'a save or restore that overdraws, or leaves unrated, a tank a closed job took carry from now succeeds and the closed job lists that tank as a flag (no flag without the carry link); a segmented pass with no rig is refused; gal + fl oz of one product file as one line; linking a removed note is refused; clearing Job done leaves a scheduled job scheduled; a sprayed load input that drew no stock blocks close',
     `filed_tank_save=${filedTankSaveRefused.slice(0, 160)}; filed_tank_control=${filedTankSaveControl.slice(0, 160)}; filed_tank_unrated=${filedTankUnratedRefused.slice(0, 160)}; filed_tank_unrated_control=${filedTankUnratedControl.slice(0, 160)}; filed_tank_restore=${filedTankRestore.slice(0, 160)}; blank_rig=${blankRig.slice(0, 160)}; unit_split=${unitSplit}; link_removed=${linkRemoved.slice(0, 160)}; clear_done=${clearDoneScheduled}; fresh_unconverted=${freshUnconverted.slice(0, 160)}`,
-    filedTankSaveRefused.includes('FIELD_LOAD_FILED_TANK_OVERDRAWN') && filedTankSaveControl === 'ok|saved'
-      && filedTankUnratedRefused.includes('FIELD_LOAD_FILED_TANK_OVERDRAWN') && filedTankUnratedControl === 'ok|saved'
-      && filedTankRestore.includes('FIELD_LOAD_FILED_TANK_OVERDRAWN') && blankRig.includes('FIELD_PASS_RIG_MISMATCH')
+    filedTankSaveRefused === `ok|saved|${X.loadCorrection}` && filedTankSaveControl === 'ok|saved|none'
+      && filedTankUnratedRefused === `ok|saved|${X.loadCorrection}` && filedTankUnratedControl === 'ok|saved|none'
+      && filedTankRestore === 'ok|restored' && blankRig.includes('FIELD_PASS_RIG_MISMATCH')
       && unitParts.length === 2 && unitParts[1].startsWith('1:') && unitDoseSummed(unitParts) && linkRemoved.includes('FIELD_PASS_REMOVED')
       && clearDoneScheduled === 'ok|scheduled' && freshUnconverted.includes('FIELD_JOB_CLOSE_STOCK_UNIT'));
+
+  // Mason 2026-12-06 (flag, never refuse; 10% of gallons used; office accepts before close; closed jobs flag). All probes roll back.
+  const tankAt100 = tankProbe('0.5', '5');
+  const tankAtExactly110 = tankProbe('0.55', '5');
+  const tankAbove110 = tankProbe('0.56', '5');
+  const tankBigLeftoverOk = tankProbe('0.22', '8');
+  const tankBigLeftoverOver = tankProbe('0.23', '8');
+  const tankUnrated = tankProbe('NULL', '5');
+  const tankNoSprayUpstream = attempt(USERS.admin, `${setTank('0.5', '5')}
+    u:=(SELECT l.id FROM public.field_loads l WHERE l.id<>'${X.loadClean}' AND NOT EXISTS(SELECT 1 FROM public.job_applied_record_segments s WHERE s.load_id=l.id) ORDER BY l.id LIMIT 1);
+    UPDATE public.field_loads SET carried_in_from_load_id=u,carried_in_gallons=5 WHERE id='${X.loadClean}';
+    UPDATE public.field_loads SET leftover_gallons=finished_gallons+carried_in_gallons+1 WHERE id=u;
+    v:=(SELECT mismatch::text FROM public._field_work_tank_state('${X.clean}'::uuid) WHERE load_id=u);`);
+  const tankAccepted = attempt(USERS.admin, `${setTank('1000', '0')} ${hashSql}
+    v:=${overdrawnSql}; ${acceptSql('fw22-tank-accept-1')}
+    v:=v||'|'||${overdrawnSql}||'|'||(public.get_field_job_tank_flags('${X.clean}'::uuid)->0->>'accepted');`);
+  const tankRateChangedAfter = attempt(USERS.admin, `${setTank('1000', '0')} ${hashSql} ${acceptSql('fw22-tank-accept-2')}
+    UPDATE public.job_applied_records SET carrier_rate_gpa=999 WHERE id='${cleanPass.result.record_id}'; v:=${overdrawnSql};`);
+  // Different inputs, identical totals (a bigger tank and a bigger leftover): the old acceptance no longer counts.
+  const tankSameTotalsOtherInputs = attempt(USERS.admin, `${setTank('1000', '0')} ${hashSql} ${acceptSql('fw22-tank-accept-3')}
+    UPDATE public.field_loads SET finished_gallons=finished_gallons+2,leftover_gallons=leftover_gallons+2 WHERE id='${X.loadClean}'; v:=${overdrawnSql};`);
+  const tankStaleHash = attempt(USERS.admin, `${setTank('1000', '0')} ${hashSql}
+    UPDATE public.job_applied_records SET carrier_rate_gpa=999 WHERE id='${cleanPass.result.record_id}'; ${acceptSql('fw22-tank-accept-4')} v:='accepted';`);
+  const tankNothingToAccept = attempt(USERS.admin, `${setTank('0.5', '5')} ${hashSql} ${acceptSql('fw22-tank-accept-5')} v:='accepted';`);
+  const tankNotOnJob = attempt(USERS.admin, `${setTank('1000', '0')} ${hashSql} ${acceptSql('fw22-tank-accept-6', 't', X.loadRaceCorrect)} v:='accepted';`);
+  const tankRetrySameKey = attempt(USERS.admin, `${setTank('1000', '0')} ${hashSql} ${acceptSql('fw22-tank-accept-7')}
+    r2:=r; ${acceptSql('fw22-tank-accept-7')} v:=(r=r2)::text||'|'||(SELECT count(*) FROM public.field_tank_mismatch_acceptances WHERE job_id='${X.clean}');`);
+  const tankSecondReviewer = attempt(USERS.admin, `${setTank('1000', '0')} ${hashSql} ${acceptSql('fw22-tank-accept-8')}
+    r2:=r; ${acceptSql('fw22-tank-accept-9')} v:=(r2->>'accepted_at'=r->>'accepted_at')::text||'|'||(SELECT count(*) FROM public.field_tank_mismatch_acceptances WHERE job_id='${X.clean}');`);
+  const tankCrewAccept = attempt(FIELD_APP, `${setTank('1000', '0')} ${hashSql} ${acceptSql('fw22-tank-accept-10')} v:='accepted';`);
+  const tankCrewReader = attempt(FIELD_APP, `${asUser(`SELECT public.get_field_job_tank_flags('${X.clean}'::uuid) INTO r;`)} v:='read';`);
+  const tankDirectWrite = attempt(USERS.admin, `${setTank('1000', '0')} ${hashSql}
+    ${asUser(`INSERT INTO public.field_tank_mismatch_acceptances(job_id,load_id,state_hash,used_gallons,sprayed_gallons,unrated,accepted_by)
+      VALUES('${X.clean}','${X.loadClean}','x',1,1,false,'${USERS.admin}');`)} v:='inserted';`);
+  caseResult('9c', 'Tank check flags a mismatch instead of refusing (Mason 2026-12-06: 10% of gallons used, office accepts before close)',
+    'sprayed at 100% and at exactly 110% of gallons used is no mismatch, 111% is (also with a big leftover: 2.2 of 2 used ok, 2.3 flagged); an unrated pass is a mismatch; an upstream tank nothing sprayed from is not; accepting clears the close block and shows accepted; a changed rate or a changed tank with identical totals brings it back; a stale hash, a tank with nothing to accept and a tank not on the job are refused; a same-key retry returns the same receipt; a second reviewer sees the first one\'s acceptance and no second row; crew cannot accept or read flags; clients cannot write the table; close refuses before the acceptance and no longer refuses for the tank after it',
+    `at100=${tankAt100}; at110=${tankAtExactly110}; above110=${tankAbove110}; bigok=${tankBigLeftoverOk}; bigover=${tankBigLeftoverOver}; unrated=${tankUnrated}; upstream=${tankNoSprayUpstream}; accepted=${tankAccepted}; rate_changed=${tankRateChangedAfter}; same_totals=${tankSameTotalsOtherInputs}; stale=${tankStaleHash.slice(0, 90)}; nothing=${tankNothingToAccept.slice(0, 90)}; not_on_job=${tankNotOnJob.slice(0, 90)}; retry=${tankRetrySameKey}; second=${tankSecondReviewer}; crew_accept=${tankCrewAccept.slice(0, 90)}; crew_read=${tankCrewReader.slice(0, 90)}; direct=${tankDirectWrite.slice(0, 90)}; close_after=${tankCloseAfterAccept.slice(0, 120)}; close_before=${tankCloseBeforeAccept.slice(0, 90)}`,
+    tankAt100 === 'ok|false:5.000:5.000' && tankAtExactly110 === 'ok|false:5.000:5.500' && tankAbove110 === 'ok|true:5.000:5.600'
+      && tankBigLeftoverOk === 'ok|false:2.000:2.200' && tankBigLeftoverOver === 'ok|true:2.000:2.300' && tankUnrated.startsWith('ok|true:')
+      && tankNoSprayUpstream === 'ok|false' && tankAccepted === 'ok|true|false|true' && tankRateChangedAfter === 'ok|true'
+      && tankSameTotalsOtherInputs === 'ok|true' && tankStaleHash.includes('FIELD_TANK_STATE_CHANGED') && tankNothingToAccept.includes('FIELD_TANK_NOTHING_TO_ACCEPT')
+      && tankNotOnJob.includes('FIELD_TANK_NOT_ON_JOB') && tankRetrySameKey === 'ok|true|1' && tankSecondReviewer === 'ok|true|1'
+      && tankCrewAccept.includes('FIELD_WORK_OFFICE_ONLY') && tankCrewReader.includes('FIELD_WORK_OFFICE_ONLY') && tankDirectWrite.includes('permission denied')
+      && !tankCloseAfterAccept.includes('FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE') && tankCloseBeforeAccept.includes('FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE'));
 
   // Astra r2 fixes (all rolled back). #4: a per-acre unit on a load input is refused; a tank-total unit is accepted.
   const unitCorrection = (unit) => attempt(USERS.admin, `v:=(public.correct_field_load('${X.loadCorrection}'::uuid,'${revision(X.loadCorrection)}'::uuid,'astra2 unit',${q(JSON.stringify([c(X.productX, 3, unit, X.correction)]))}::jsonb,${q(`fw22-astra2-unit-${unit}`)}))::text;`);
@@ -1197,13 +1264,13 @@ async function prove() {
   // Taha review fixes (all rolled back). MED 1 (Mason "Up to 5%"): sprayed plus leftover at 104% of the tank closes; 106% does not.
   const tolerance = (pct) => attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
     UPDATE public.job_applied_records SET review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';
-    UPDATE public.field_loads l SET leftover_gallons=(l.finished_gallons+l.carried_in_gallons)*${pct}
+    UPDATE public.field_loads l SET leftover_gallons=(l.finished_gallons+l.carried_in_gallons)
       -COALESCE((SELECT sum(s.applied_acres*r.carrier_rate_gpa) FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id=s.record_field_id
-        JOIN public.job_applied_records r ON r.id=f.application_record_id WHERE s.load_id=l.id AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0),0)
+        JOIN public.job_applied_records r ON r.id=f.application_record_id WHERE s.load_id=l.id AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres>0),0)/${pct}
      WHERE l.id='${X.loadCorrection}';
     v:=public._field_work_load_overdrawn('${X.correction}'::uuid)::text;`);
-  const tolerance104 = tolerance('1.04');
-  const tolerance106 = tolerance('1.06');
+  const tolerance104 = tolerance('1.09'); // sprayed at 109% of gallons used: not a mismatch
+  const tolerance106 = tolerance('1.11'); // 111%: a mismatch
   // MED 2: a top-up before any pass sprayed the tank does not block close; one after a pass sprayed it does.
   const topUp = (removeFirst) => attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);
     UPDATE public.job_applied_records SET review_decision=NULL,review_by=NULL,review_at=NULL,review_reason=NULL WHERE id='${correctionRec}';

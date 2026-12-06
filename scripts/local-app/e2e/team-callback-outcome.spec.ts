@@ -37,6 +37,8 @@ test('logging a callback outcome completes the task, writes history and schedule
   await page.getByRole('heading', { level: 4, name: title }).first().click();
   await page.getByRole('button', { name: 'Log callback outcome' }).click();
   const form = page.getByRole('dialog').filter({ hasText: 'Record callback outcome' });
+  const farm = localSql(`SELECT farm_name FROM public.customers WHERE id = ${customer};`);
+  await expect(form.getByText(`Call is filed under ${farm}.`)).toBeVisible();
   await form.getByLabel('Outcome').selectOption('left_voicemail');
   await form.getByLabel('Call notes (optional)').fill('Invented callback note');
   await form.getByLabel('Next follow-up date (optional)').fill(next);
@@ -46,9 +48,9 @@ test('logging a callback outcome completes the task, writes history and schedule
   await expect(form).toBeHidden();
 
   // Saved in the database: one call linked to the task, task completed, one new open task for the same customer.
-  expect(localSql(`SELECT outcome || '|' || interaction_type || '|' || direction || '|' || summary
-    FROM public.customer_interactions WHERE callback_note_id = '${noteId}';`))
-    .toBe(`left_voicemail|call|outbound|Invented callback note\nNext follow-up scheduled for ${next}.`);
+  expect(localSql(`SELECT (customer_id = ${customer}) || '|' || outcome || '|' || interaction_type || '|' || direction
+    || '|' || summary FROM public.customer_interactions WHERE callback_note_id = '${noteId}';`))
+    .toBe(`true|left_voicemail|call|outbound|Invented callback note\nNext follow-up scheduled for ${next}.`);
   expect(localSql(`SELECT is_completed FROM public.team_notes WHERE id = '${noteId}';`)).toBe('t');
   expect(localSql(`SELECT count(*) || '|' || min(due_date)::text || '|' || bool_and(linked_entity_id = ${customer})
     FROM public.team_notes WHERE title = '${title}' AND id <> '${noteId}' AND NOT is_completed AND deleted_at IS NULL;`))

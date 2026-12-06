@@ -4,13 +4,15 @@
 -- ----------------------------------------------------------------------------
 -- Proves the Team Board callback loop end to end, rolled back by design:
 --   auth probes (no-auth, anon) -> field role and unrelated rep refused ->
---   rep denied Customers refused -> past date refused -> stale snapshot refused
+--   assigned rep denied Customers refused -> past date refused -> stale snapshot
+--   (task text, customer) refused
 --   -> assigned rep saves a customer callback with a next date (call in history
 --   linked to the task, task completed, ONE new task carrying the rep) -> exact
 --   replay returns the same receipt and writes nothing -> edited replay refused
 --   -> reopened task cannot log a second outcome -> admin saves with no date
 --   (default summary, no new task) -> browser role cannot attach or move the
---   link -> grants.
+--   link -> quote task: assigned rep denied Quotes refused, quote moved to another
+--   customer refused as changed, deleted quote refused -> grants.
 -- P4 (forged actor) is dropped: the function has no actor parameter.
 -- Synthetic auth users are rollback-only; no real teammate is changed.
 -- ============================================================================
@@ -26,6 +28,9 @@ DECLARE
   v_suffix   text := substr(md5(random()::text), 1, 8);
   v_note     uuid;
   v_note2    uuid;
+  v_note_d   uuid;
+  v_quote    uuid;
+  v_customer2 uuid;
   v_snap     jsonb;
   v_snap2    jsonb;
   v_res      jsonb;
@@ -54,9 +59,13 @@ BEGIN
   INSERT INTO team_notes (title, note_type, priority, created_by, assigned_to, due_date, linked_entity_type, linked_entity_id)
   VALUES ('[SMOKE] callback ' || v_suffix, 'todo', 'high', v_admin, v_rep, v_today, 'customer', v_customer)
   RETURNING id INTO v_note;
-  v_snap := jsonb_build_object('title', '[SMOKE] callback ' || v_suffix, 'priority', 'high',
+  v_snap := jsonb_build_object('title', '[SMOKE] callback ' || v_suffix, 'content', NULL::text, 'priority', 'high',
     'due_date', to_char(v_today, 'YYYY-MM-DD'), 'assigned_to', v_rep,
-    'linked_entity_type', 'customer', 'linked_entity_id', v_customer);
+    'linked_entity_type', 'customer', 'linked_entity_id', v_customer, 'customer_id', v_customer);
+  -- The same task assigned to the rep denied Customers, so only the page check can refuse it.
+  INSERT INTO team_notes (title, note_type, priority, created_by, assigned_to, due_date, linked_entity_type, linked_entity_id)
+  VALUES ('[SMOKE] callback ' || v_suffix, 'todo', 'high', v_admin, v_denied, v_today, 'customer', v_customer)
+  RETURNING id INTO v_note_d;
 
   -- P1/P2: no auth, anon
   FOREACH v_res IN ARRAY ARRAY['""'::jsonb, '{"role":"anon"}'::jsonb] LOOP
@@ -70,8 +79,8 @@ BEGIN
     END;
   END LOOP;
 
-  -- P3: driver, unrelated rep, rep denied Customers
-  FOREACH v_rep IN ARRAY ARRAY[v_driver, v_other, v_denied] LOOP
+  -- P3: driver, unrelated rep
+  FOREACH v_rep IN ARRAY ARRAY[v_driver, v_other] LOOP
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
     BEGIN
       PERFORM record_team_callback_outcome(v_note, v_snap, 'connected', NULL, NULL, NULL);
@@ -81,6 +90,14 @@ BEGIN
       IF SQLERRM NOT LIKE 'CALLBACK_ACCESS_DENIED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: % expected CALLBACK_ACCESS_DENIED, got: %', v_rep, SQLERRM; END IF;
     END;
   END LOOP;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_denied, 'role', 'authenticated')::text, true);
+  BEGIN
+    PERFORM record_team_callback_outcome(v_note_d, v_snap || jsonb_build_object('assigned_to', v_denied), 'connected', NULL, NULL, NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: assigned rep denied Customers was ALLOWED';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'CALLBACK_ACCESS_DENIED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: denied rep expected CALLBACK_ACCESS_DENIED, got: %', SQLERRM; END IF;
+  END;
   v_rep := (v_snap->>'assigned_to')::uuid;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
 
@@ -92,13 +109,16 @@ BEGIN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
     IF SQLERRM NOT LIKE 'CALLBACK_DATE_IN_PAST%' THEN RAISE EXCEPTION 'SMOKE_FAIL: expected CALLBACK_DATE_IN_PAST, got: %', SQLERRM; END IF;
   END;
-  BEGIN
-    PERFORM record_team_callback_outcome(v_note, v_snap || '{"priority":"low"}', 'connected', NULL, NULL, NULL);
-    RAISE EXCEPTION 'SMOKE_FAIL: stale snapshot was ALLOWED';
-  EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-    IF SQLERRM NOT LIKE 'CALLBACK_TASK_CHANGED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: expected CALLBACK_TASK_CHANGED, got: %', SQLERRM; END IF;
-  END;
+  FOREACH v_snap2 IN ARRAY ARRAY[v_snap || '{"priority":"low"}', v_snap || '{"content":"edited"}',
+                                 v_snap || jsonb_build_object('customer_id', gen_random_uuid())] LOOP
+    BEGIN
+      PERFORM record_team_callback_outcome(v_note, v_snap2, 'connected', NULL, NULL, NULL);
+      RAISE EXCEPTION 'SMOKE_FAIL: stale snapshot % was ALLOWED', v_snap2;
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+      IF SQLERRM NOT LIKE 'CALLBACK_TASK_CHANGED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: expected CALLBACK_TASK_CHANGED, got: %', SQLERRM; END IF;
+    END;
+  END LOOP;
   SELECT count(*) INTO v_n FROM customer_interactions WHERE callback_note_id = v_note;
   IF v_n <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: refused calls wrote % interactions', v_n; END IF;
 
@@ -169,6 +189,49 @@ BEGIN
     END IF;
   END;
   RESET ROLE;
+
+  -- Quote task: Quotes page check, quote moved to another customer, deleted quote
+  SELECT id INTO v_customer2 FROM customers WHERE id <> v_customer ORDER BY created_at LIMIT 1;
+  IF v_customer2 IS NULL THEN
+    INSERT INTO customers (farm_name) VALUES ('[SMOKE] Second farm ' || v_suffix) RETURNING id INTO v_customer2;
+  END IF;
+  INSERT INTO quotes (quote_number, customer_id, created_by, status, commission_split)
+  VALUES ('[SMOKE] CBO-' || v_suffix, v_customer, v_admin, 'draft', '{"splits": []}'::jsonb)
+  RETURNING id INTO v_quote;
+  UPDATE profiles SET denied_pages = ARRAY['quotes'] WHERE id = v_denied;
+  INSERT INTO team_notes (title, note_type, priority, created_by, assigned_to, due_date, linked_entity_type, linked_entity_id)
+  VALUES ('[SMOKE] quote callback ' || v_suffix, 'todo', 'high', v_admin, v_denied, v_today, 'quote', v_quote)
+  RETURNING id INTO v_note_d;
+  v_snap2 := jsonb_build_object('title', '[SMOKE] quote callback ' || v_suffix, 'content', NULL::text, 'priority', 'high',
+    'due_date', to_char(v_today, 'YYYY-MM-DD'), 'assigned_to', v_denied,
+    'linked_entity_type', 'quote', 'linked_entity_id', v_quote, 'customer_id', v_customer);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_denied, 'role', 'authenticated')::text, true);
+  BEGIN
+    PERFORM record_team_callback_outcome(v_note_d, v_snap2, 'connected', NULL, NULL, NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: assigned rep denied Quotes was ALLOWED';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'CALLBACK_ACCESS_DENIED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: Quotes-denied rep expected CALLBACK_ACCESS_DENIED, got: %', SQLERRM; END IF;
+  END;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  UPDATE quotes SET customer_id = v_customer2 WHERE id = v_quote;
+  BEGIN
+    PERFORM record_team_callback_outcome(v_note_d, v_snap2, 'connected', NULL, NULL, NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: quote moved to another customer was ALLOWED';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'CALLBACK_TASK_CHANGED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: moved quote expected CALLBACK_TASK_CHANGED, got: %', SQLERRM; END IF;
+  END;
+  UPDATE quotes SET deleted_at = now() WHERE id = v_quote;
+  BEGIN
+    PERFORM record_team_callback_outcome(v_note_d, v_snap2 || jsonb_build_object('customer_id', v_customer2), 'connected', NULL, NULL, NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: deleted quote was ALLOWED';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'CALLBACK_TASK_UNAVAILABLE%' THEN RAISE EXCEPTION 'SMOKE_FAIL: deleted quote expected CALLBACK_TASK_UNAVAILABLE, got: %', SQLERRM; END IF;
+  END;
+  SELECT count(*) INTO v_n FROM customer_interactions WHERE callback_note_id = v_note_d;
+  IF v_n <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: refused quote calls wrote % interactions', v_n; END IF;
 
   -- Grants
   IF has_function_privilege('anon', 'public.record_team_callback_outcome(uuid,jsonb,text,text,date,text)', 'EXECUTE') THEN

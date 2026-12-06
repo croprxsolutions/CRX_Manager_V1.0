@@ -109,10 +109,22 @@ BEGIN
      OR v_task.linked_entity_type IS NULL OR v_task.linked_entity_type NOT IN ('customer', 'quote') THEN
     RAISE EXCEPTION 'CALLBACK_TASK_UNAVAILABLE';
   END IF;
+  -- The customer the screen showed is part of the snapshot: a quote moved to another customer, or a deleted
+  -- quote, refuses the save instead of filing the call elsewhere (Sol HIGHs, 2026-12-06).
+  IF v_task.linked_entity_type = 'quote' THEN
+    SELECT customer_id INTO v_customer_id FROM public.quotes
+    WHERE id = v_task.linked_entity_id AND deleted_at IS NULL;
+  ELSE
+    SELECT id INTO v_customer_id FROM public.customers WHERE id = v_task.linked_entity_id;
+  END IF;
+  IF v_customer_id IS NULL THEN
+    RAISE EXCEPTION 'CALLBACK_TASK_UNAVAILABLE';
+  END IF;
   IF p_expected_task IS DISTINCT FROM jsonb_build_object(
-    'title', v_task.title, 'priority', v_task.priority, 'due_date', to_char(v_task.due_date, 'YYYY-MM-DD'),
+    'title', v_task.title, 'content', v_task.content, 'priority', v_task.priority,
+    'due_date', to_char(v_task.due_date, 'YYYY-MM-DD'),
     'assigned_to', v_task.assigned_to, 'linked_entity_type', v_task.linked_entity_type,
-    'linked_entity_id', v_task.linked_entity_id
+    'linked_entity_id', v_task.linked_entity_id, 'customer_id', v_customer_id
   ) THEN
     RAISE EXCEPTION 'CALLBACK_TASK_CHANGED';
   END IF;
@@ -128,15 +140,6 @@ BEGIN
     NOT isfinite(p_next_follow_up) OR p_next_follow_up < (now() AT TIME ZONE 'America/Chicago')::date
   ) THEN
     RAISE EXCEPTION 'CALLBACK_DATE_IN_PAST';
-  END IF;
-
-  IF v_task.linked_entity_type = 'quote' THEN
-    SELECT customer_id INTO v_customer_id FROM public.quotes WHERE id = v_task.linked_entity_id;
-  ELSE
-    SELECT id INTO v_customer_id FROM public.customers WHERE id = v_task.linked_entity_id;
-  END IF;
-  IF v_customer_id IS NULL THEN
-    RAISE EXCEPTION 'CALLBACK_TASK_UNAVAILABLE';
   END IF;
 
   v_summary := concat_ws(E'\n', v_call_notes,

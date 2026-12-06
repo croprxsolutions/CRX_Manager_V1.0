@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { logActivity } from '../../lib/activityLogger';
 import { localToday } from '../../lib/dateUtils';
@@ -34,6 +34,36 @@ interface CallbackReceipt {
   follow_up_note_id: string | null;
 }
 
+type Target =
+  | { state: 'loading' }
+  | { state: 'ready'; customerId: string; customerName: string }
+  | { state: 'blocked'; message: string };
+
+// The customer the call will be filed under, shown before saving and sent back so the database refuses a change.
+async function loadTarget(task: TeamNote): Promise<Target> {
+  let customerId: string | null = null;
+  if (task.linked_entity_type === 'quote' && task.linked_entity_id) {
+    const { data, error } = await supabase.from('quotes').select('customer_id')
+      .eq('id', task.linked_entity_id).is('deleted_at', null).maybeSingle();
+    if (error) throw error;
+    customerId = data?.customer_id ?? null;
+  } else if (task.linked_entity_type === 'customer') {
+    customerId = task.linked_entity_id ?? null;
+  }
+  if (!customerId) return { state: 'blocked', message: "This task's customer or quote is no longer available." };
+  const [customer, recorded] = await Promise.all([
+    supabase.from('customers').select('farm_name').eq('id', customerId).maybeSingle(),
+    supabase.from('customer_interactions').select('id').eq('callback_note_id', task.id).limit(1),
+  ]);
+  if (customer.error) throw customer.error;
+  if (recorded.error) throw recorded.error;
+  if (!customer.data) return { state: 'blocked', message: "This task's customer or quote is no longer available." };
+  if (recorded.data.length > 0) {
+    return { state: 'blocked', message: 'An outcome is already in customer history. Use the next task or create a new one for another call.' };
+  }
+  return { state: 'ready', customerId, customerName: customer.data.farm_name };
+}
+
 const closedProblems = [
   [RpcErrorCodes.CALLBACK_TASK_CHANGED, 'This task changed. Reopen it on Team Board to see the latest details.'],
   [RpcErrorCodes.CALLBACK_TASK_UNAVAILABLE, 'This task can no longer be closed with a callback outcome.'],
@@ -50,18 +80,28 @@ export default function CallbackOutcomeModal({ task, userId, onClose }: Callback
   const [notes, setNotes] = useState('');
   const [nextDate, setNextDate] = useState('');
   const [saving, setSaving] = useState(false);
+  const [target, setTarget] = useState<Target>({ state: 'loading' });
+
+  useEffect(() => {
+    let current = true;
+    loadTarget(task).then((next) => { if (current) setTarget(next); }).catch((error: unknown) => {
+      Sentry.captureException(toSentryError(error), { tags: { action: 'record_team_callback_outcome_load' } });
+      if (current) setTarget({ state: 'blocked', message: sanitizeError(error) });
+    });
+    return () => { current = false; };
+  }, [task]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!outcome || saving) return;
+    if (!outcome || saving || target.state !== 'ready') return;
     setSaving(true);
     try {
       const { data, error } = await supabase.rpc('record_team_callback_outcome', {
         p_note_id: task.id,
         p_expected_task: {
-          title: task.title, priority: task.priority, due_date: task.due_date ?? null,
+          title: task.title, content: task.content ?? null, priority: task.priority, due_date: task.due_date ?? null,
           assigned_to: task.assigned_to ?? null, linked_entity_type: task.linked_entity_type ?? null,
-          linked_entity_id: task.linked_entity_id ?? null,
+          linked_entity_id: task.linked_entity_id ?? null, customer_id: target.customerId,
         },
         p_outcome: outcome,
         p_call_notes: notes.trim() || undefined,
@@ -93,7 +133,12 @@ export default function CallbackOutcomeModal({ task, userId, onClose }: Callback
   return (
     <Modal open closeDisabled={saving} onClose={onClose} title="Record callback outcome" subtitle={task.title}>
       <form onSubmit={(event) => void save(event)}>
-        <fieldset disabled={saving} className="space-y-4">
+        <fieldset disabled={saving || target.state !== 'ready'} className="space-y-4">
+          <p className="text-sm text-secondary" role={target.state === 'blocked' ? 'alert' : undefined}>
+            {target.state === 'loading' && 'Loading customer…'}
+            {target.state === 'ready' && <>Call is filed under <span className="font-medium text-nav-dark">{target.customerName}</span>.</>}
+            {target.state === 'blocked' && target.message}
+          </p>
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary" htmlFor={`${id}-outcome`}>Outcome</label>
             <select id={`${id}-outcome`} required value={outcome}

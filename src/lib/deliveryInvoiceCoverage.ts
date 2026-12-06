@@ -147,6 +147,41 @@ export async function fetchDeliveryBillingRemainders(deliveryIds: string[]) {
 }
 
 /**
+ * Audit 3 Dec on #2782: the completed deliveries every unit of which was returned before any of it was billed (some
+ * units returned, none left unbilled). Nothing is left to bill, so they leave the Unbilled list, and Bill the rest
+ * refuses them (UNBILLED_ALL_RETURNED). The server's test, _deliveries_all_returned_unbilled_20270416() (dashboard and
+ * Month-End), on the same view. Units are compared at the view's 4 decimals.
+ */
+export async function fetchAllReturnedDeliveryIds(deliveryIds: string[]) {
+  const seen = new Map<string, { returned: boolean; unbilled: boolean }>();
+  for (const idChunk of chunkIds([...new Set(deliveryIds)], INVOICE_COVERAGE_ID_CHUNK_SIZE)) {
+    for (let from = 0; ;) {
+      const { data, error } = await supabaseUntyped
+        .from('delivery_billing_remainders')
+        .select('delivery_id, order_item_id, product_id, delivered_qty, billed_qty, unbilled_qty')
+        .in('delivery_id', idChunk)
+        .order('delivery_id', { ascending: true })
+        .order('order_item_id', { ascending: true })
+        .order('product_id', { ascending: true })
+        .range(from, from + INVOICE_COVERAGE_PAGE_SIZE - 1);
+      if (error) return { data: null, error };
+      if (!data) return { data: null, error: { message: PAGE_RETURNED_NO_LIST } };
+      const page = data as Array<{ delivery_id: string; delivered_qty: number; billed_qty: number; unbilled_qty: number }>;
+      if (page.length === 0) break;
+      for (const row of page) {
+        const s = seen.get(row.delivery_id) ?? { returned: false, unbilled: false };
+        const units = (n: number) => Math.round(Number(n) * 1e4);
+        if (units(row.delivered_qty) - units(row.billed_qty) - units(row.unbilled_qty) > 0) s.returned = true;
+        if (units(row.unbilled_qty) > 0) s.unbilled = true;
+        seen.set(row.delivery_id, s);
+      }
+      from += page.length;
+    }
+  }
+  return { data: new Set([...seen].filter(([, s]) => s.returned && !s.unbilled).map(([id]) => id)), error: null };
+}
+
+/**
  * A4: everything an order's whole-order invoice leaves unbilled, over all its completed deliveries; null on a failed
  * read. Its cents are the order's rest priced as the server drafts it (order_rest_cents), not the per-delivery sum.
  */

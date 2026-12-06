@@ -11,6 +11,7 @@ interface ApplicatorPhoneViewProps {
   selectedJob: ApplicatorPhoneJob | null;
   selectedField: ApplicatorPhoneField | null;
   markingDoneJobId: string | null;
+  savingEntry: boolean;
   onRetry: () => void;
   onMarkJobDone: (job: ApplicatorPhoneJob) => void;
   onOpenJob: (jobId: string) => void;
@@ -18,6 +19,7 @@ interface ApplicatorPhoneViewProps {
   onBackToJobs: () => void;
   onBackToFields: () => void;
   onSaved: (fieldId: string) => void;
+  onSavingChange: (saving: boolean) => void;
 }
 
 function acresLabel(value: number | null, label: string): string {
@@ -159,20 +161,21 @@ function FieldList({ fields, onOpenField }: {
   );
 }
 
-function SelectedJobContent({ job, field, markingDoneJobId, onMarkJobDone, onOpenField, onSaved }: {
+function SelectedJobContent({ job, field, markingDoneJobId, onMarkJobDone, onOpenField, onSaved, onSavingChange }: {
   job: ApplicatorPhoneJob;
   field: ApplicatorPhoneField | null;
   markingDoneJobId: string | null;
   onMarkJobDone: (job: ApplicatorPhoneJob) => void;
   onOpenField: (field: ApplicatorPhoneField) => void;
   onSaved: (fieldId: string) => void;
+  onSavingChange: (saving: boolean) => void;
 }) {
   return (
     <>
       {/* Job done only from the field list, never beside an open (possibly saving) work entry. */}
       <JobSummary job={job} showJobDone={!field} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} />
       {field ? (
-        <ApplicatorWorkEntryForm key={`${job.id}:${field.fieldId}`} job={job} field={field} onSaved={onSaved} />
+        <ApplicatorWorkEntryForm key={`${job.id}:${field.fieldId}`} job={job} field={field} onSaved={onSaved} onSavingChange={onSavingChange} />
       ) : (
         <FieldList fields={job.fields} onOpenField={onOpenField} />
       )}
@@ -192,12 +195,13 @@ function ApplicatorPhoneBody({
   onOpenJob,
   onOpenField,
   onSaved,
-}: Pick<ApplicatorPhoneViewProps, 'jobs' | 'loading' | 'loadError' | 'selectedJob' | 'selectedField' | 'markingDoneJobId' | 'onRetry' | 'onMarkJobDone' | 'onOpenJob' | 'onOpenField' | 'onSaved'>) {
+  onSavingChange,
+}: Pick<ApplicatorPhoneViewProps, 'jobs' | 'loading' | 'loadError' | 'selectedJob' | 'selectedField' | 'markingDoneJobId' | 'onRetry' | 'onMarkJobDone' | 'onOpenJob' | 'onOpenField' | 'onSaved' | 'onSavingChange'>) {
   // A refresh keeps the screen (and any open draft); only the first read shows the skeleton.
   if (loading && jobs.length === 0) return <LoadingFieldWork />;
   if (loadError) return <FailedFieldWork onRetry={onRetry} />;
   if (selectedJob) {
-    return <SelectedJobContent job={selectedJob} field={selectedField} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} onOpenField={onOpenField} onSaved={onSaved} />;
+    return <SelectedJobContent job={selectedJob} field={selectedField} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} onOpenField={onOpenField} onSaved={onSaved} onSavingChange={onSavingChange} />;
   }
   if (jobs.length === 0) return <NoOpenFieldWork />;
   return <JobList jobs={jobs} onOpenJob={onOpenJob} />;
@@ -207,7 +211,8 @@ export default function ApplicatorPhoneView(props: ApplicatorPhoneViewProps) {
   const { selectedJob, selectedField } = props;
   const pageTitle = selectedField?.fieldName ?? selectedJob?.jobNumber ?? 'My field work';
   const eyebrow = selectedJob ? `${selectedJob.jobNumber ?? 'Job'} · ${statusLabel(selectedJob)}` : new Date().toLocaleDateString();
-  const backAction = selectedField
+  // No way back while a pass is saving, so Job done cannot overtake it.
+  const backAction = props.savingEntry ? undefined : selectedField
     ? { label: 'Fields', onClick: props.onBackToFields }
     : selectedJob
       ? { label: 'Jobs', onClick: props.onBackToJobs }

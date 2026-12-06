@@ -69,10 +69,12 @@ export default function ApplicatorWorkEntryForm({
   job,
   field,
   onSaved,
+  onSavingChange,
 }: {
   job: ApplicatorPhoneJob;
   field: ApplicatorPhoneField;
   onSaved: (fieldId: string) => void;
+  onSavingChange: (saving: boolean) => void;
 }) {
   const { profile } = useAuth();
   const { toast } = useToast();
@@ -116,7 +118,6 @@ export default function ApplicatorWorkEntryForm({
     && isPauseReady(pauseField, acresLeft)
     && Boolean(profile?.id)
     && !saving;
-  const keyScope = `${job.id}:${field.fieldId}:${sprayDate ?? 'unknown-day'}`;
 
   function setSegmentValue(index: number, patch: Partial<SegmentInput>) {
     setSegments((current) => current.map((segment, segmentIndex) => segmentIndex === index ? { ...segment, ...patch } : segment));
@@ -124,22 +125,27 @@ export default function ApplicatorWorkEntryForm({
 
   async function saveEntry() {
     if (!canSave || !profile?.id) return;
+    const draft = {
+      jobId: job.id,
+      fieldId: field.fieldId,
+      applicatorId: profile.id,
+      startedAt,
+      finishedAt,
+      segments: getSegmentDrafts(segments, loadChoices),
+      gauge: isGaugeDisposition(gaugeOutcome) ? { disposition: gaugeOutcome, gallonsLeft } : null,
+      weather,
+      restrictedUseValues,
+      notes,
+      pause: pauseField ? { acresLeft, resumeNote } : null,
+    };
+    // One retry key per exact entry: a retry of the same entry replays safely, an edited entry gets a new key
+    // (the database refuses a reused key with different contents).
+    const keyScope = JSON.stringify(draft);
     const idempotencyKey = getKeyFor(keyScope);
     setSaving(true);
+    onSavingChange(true);
     try {
-      const result = await saveApplicatorWorkEntry({
-        jobId: job.id,
-        fieldId: field.fieldId,
-        applicatorId: profile.id,
-        startedAt,
-        finishedAt,
-        segments: getSegmentDrafts(segments, loadChoices),
-        gauge: isGaugeDisposition(gaugeOutcome) ? { disposition: gaugeOutcome, gallonsLeft } : null,
-        weather,
-        restrictedUseValues,
-        notes,
-        pause: pauseField ? { acresLeft, resumeNote } : null,
-      }, idempotencyKey);
+      const result = await saveApplicatorWorkEntry(draft, idempotencyKey);
       resetKeyFor(keyScope);
       if (result.duplicate) {
         toast('warning', 'Work entry saved. Another entry exists for this field today, so the office will review both.');
@@ -151,6 +157,7 @@ export default function ApplicatorWorkEntryForm({
       toast('warning', applicatorErrorMessage(error, 'Work entry could not be saved. Nothing was saved.'));
     } finally {
       setSaving(false);
+      onSavingChange(false);
     }
   }
 

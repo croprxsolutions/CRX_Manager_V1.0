@@ -130,8 +130,38 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save work entry' }));
     await waitFor(() => expect(screen.getAllByLabelText('Acres')[0]).toBeDisabled());
     expect(screen.getByLabelText('Certification number')).toBeDisabled();
+    // No way back to the job (and its Job done) until the save answers.
+    expect(screen.queryByRole('button', { name: /Fields/ })).not.toBeInTheDocument();
     finish({ recordId: 'pass-1', duplicate: false });
     expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
+  });
+
+  it('retries the same entry with the same key and an edited entry with a new key', async () => {
+    mocks.saveApplicatorWorkEntry.mockRejectedValue(new Error('network dropped'));
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.change(screen.getAllByLabelText('Acres')[0], { target: { value: '19' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(3));
+    const keys = mocks.saveApplicatorWorkEntry.mock.calls.map((call) => call[1]);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it('reads a job\'s field work again when a job that failed to load is reopened', async () => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValueOnce([{ ...job, fields: null }]).mockResolvedValue([job]);
+    renderPhone();
+    fireEvent.click(await screen.findByRole('button', { name: /J-101/ }));
+    expect(await screen.findByRole('button', { name: /North 40/ })).toBeInTheDocument();
+    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2);
   });
 
   it('keeps saving closed while a paused field has no acres left', async () => {

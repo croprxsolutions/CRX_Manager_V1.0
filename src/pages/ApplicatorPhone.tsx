@@ -21,6 +21,7 @@ export default function ApplicatorPhone() {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
   const [markingDoneJobId, setMarkingDoneJobId] = useState<string | null>(null);
+  const [savingEntry, setSavingEntry] = useState(false);
   // Only the newest list read may update the screen; an older reply that lands late is dropped.
   const latestRead = useRef(0);
 
@@ -70,6 +71,8 @@ export default function ApplicatorPhone() {
   function openJob(jobId: string) {
     setSelectedJobId(jobId);
     setSelectedFieldId(null);
+    // A job whose field work failed to load is read again when it is opened.
+    if (jobs.find((job) => job.id === jobId)?.fields === null) void reloadJobs();
   }
 
   function openField(field: ApplicatorPhoneField) {
@@ -84,6 +87,8 @@ export default function ApplicatorPhone() {
       selectedJob={selectedJob}
       selectedField={selectedField}
       markingDoneJobId={markingDoneJobId}
+      savingEntry={savingEntry}
+      onSavingChange={setSavingEntry}
       onRetry={() => void reloadJobs()}
       onMarkJobDone={(job) => void markJobDone(job)}
       onOpenJob={openJob}

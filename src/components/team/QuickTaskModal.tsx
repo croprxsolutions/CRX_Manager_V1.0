@@ -35,6 +35,15 @@ const entityDisplayNames: Record<LinkedEntityType, string> = {
   product: 'Product',
 };
 
+// True when the form differs from how it opened (the prefill plus the default type, priority and no due date).
+function formHasChanges(
+  current: { title: string; content: string; assignedTo: string; noteType: NoteType; priority: NotePriority; dueDate: string },
+  opened: { title: string; content: string; assignedTo: string },
+) {
+  return current.title !== opened.title || current.content !== opened.content || current.assignedTo !== opened.assignedTo
+    || current.noteType !== 'todo' || current.priority !== 'medium' || current.dueDate !== '';
+}
+
 export default function QuickTaskModal({
   open,
   onClose,
@@ -81,8 +90,10 @@ export default function QuickTaskModal({
   }, [open, prefillTitle, prefillContent, prefillAssignee]);
 
   // Anything changed since the form opened. Closing then asks first, so typed text is never dropped by accident (#2715).
-  const isDirty = title !== prefillTitle || content !== prefillContent || assignedTo !== prefillAssignee
-    || noteType !== 'todo' || priority !== 'medium' || dueDate !== '';
+  const isDirty = formHasChanges(
+    { title, content, assignedTo, noteType, priority, dueDate },
+    { title: prefillTitle, content: prefillContent, assignedTo: prefillAssignee },
+  );
   const requestClose = () => {
     if (saving) return;
     if (isDirty) setConfirmDiscard(true);

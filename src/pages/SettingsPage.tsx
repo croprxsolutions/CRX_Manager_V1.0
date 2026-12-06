@@ -894,7 +894,7 @@ export default function SettingsPage() {
     setEditingUser(user);
     setEditName(user.full_name);
     setEditRole(user.role);
-    setEditPhone(user.phone || '');
+    setEditPhone((user.phone || '').trim());
     setEditIsActive(user.is_active);
     setEditDeniedPages(user.denied_pages || []);
     setEditModalOpen(true);
@@ -916,7 +916,9 @@ export default function SettingsPage() {
   const editChanges = editingUser ? {
     ...(editRole !== editingUser.role && { new_role: editRole }),
     ...(editName !== editingUser.full_name && { new_full_name: editName }),
-    ...(editPhone.trim() !== (editingUser.phone || '').trim() && { new_phone: editPhone.trim() }),
+    // The form opens trimmed, so a stored phone of only spaces shows blank and Save clears it (#2980).
+    ...((editPhone.trim() !== (editingUser.phone || '').trim() || (editPhone.trim() === '' && Boolean(editingUser.phone)))
+      && { new_phone: editPhone.trim() }),
     ...(editIsActive !== editingUser.is_active && { new_is_active: editIsActive }),
     ...((editRole !== editingUser.role || JSON.stringify(changedDeniedPages) !== JSON.stringify(originalDeniedPages))
       && { new_denied_pages: editRole === 'admin' ? [] : changedDeniedPages }),

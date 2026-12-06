@@ -436,9 +436,11 @@ ok(!/from\s+["'](?!node:)/.test(source) && !/import\s*\(/.test(source),
   ok(line.ms === 6600 && line.tool === "Bash" && line.mergeShaped === true && line.outcome === "deny", "timing line records ms, tool, merge shape and outcome");
   ok(!JSON.stringify(line).includes("secret-ish-text"), "timing line leaves out the command text");
   const quiet = JSON.parse(timingLine({ ms: 5, nowMs: 5, input: null, stdout: "" }));
-  ok(quiet.tool === "?" && quiet.mergeShaped === false && quiet.outcome === "allow", "an unreadable call still logs safely");
+  ok(quiet.tool === "?" && quiet.mergeShaped === null && quiet.outcome === "allow", "an unreadable call still logs safely");
   const huge = timingLine({ ms: 1, nowMs: 1, input: JSON.stringify({ tool_name: "x".repeat(3_000_000), tool_input: {} }), stdout: "" });
-  ok(huge.length < 400, "a huge tool name cannot grow the log line");
+  ok(huge.length < 400 && JSON.parse(huge).mergeShaped === null, "a huge call is logged unscanned and cannot grow the log line");
+  const longName = JSON.parse(timingLine({ ms: 1, nowMs: 1, input: JSON.stringify({ tool_name: "y".repeat(500), tool_input: {} }), stdout: "" }));
+  ok(longName.tool.length === 80, "a long tool name is capped");
 }
 
 rmSync(tmp, { recursive: true, force: true });

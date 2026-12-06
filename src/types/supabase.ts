@@ -2648,6 +2648,7 @@ export type Database = {
       }
       customer_interactions: {
         Row: {
+          callback_note_id: string | null
           contact_id: string | null
           created_at: string
           created_by: string | null
@@ -2666,6 +2667,7 @@ export type Database = {
           updated_at: string
         }
         Insert: {
+          callback_note_id?: string | null
           contact_id?: string | null
           created_at?: string
           created_by?: string | null
@@ -2684,6 +2686,7 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          callback_note_id?: string | null
           contact_id?: string | null
           created_at?: string
           created_by?: string | null
@@ -2702,6 +2705,13 @@ export type Database = {
           updated_at?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "customer_interactions_callback_note_id_fkey"
+            columns: ["callback_note_id"]
+            isOneToOne: true
+            referencedRelation: "team_notes"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "customer_interactions_created_by_fkey"
             columns: ["created_by"]
@@ -22147,6 +22157,17 @@ export type Database = {
           p_performed_by?: string
           p_reason: string
           p_returned_date: string
+        }
+        Returns: Json
+      }
+      record_team_callback_outcome: {
+        Args: {
+          p_call_notes?: string
+          p_expected_task: Json
+          p_idempotency_key?: string
+          p_next_follow_up?: string
+          p_note_id: string
+          p_outcome: string
         }
         Returns: Json
       }

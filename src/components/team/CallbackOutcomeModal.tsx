@@ -1,0 +1,122 @@
+import { useId, useState, type FormEvent } from 'react';
+import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { logActivity } from '../../lib/activityLogger';
+import { localToday } from '../../lib/dateUtils';
+import { assertRpcResult, hasRpcCode, RpcErrorCodes, sanitizeError, supabase } from '../../lib/db';
+import { Sentry } from '../../lib/sentry';
+import { toSentryError } from '../../lib/sentryError';
+import type { InteractionOutcome, TeamNote } from '../../types';
+import Button from '../ui/Button';
+import Input from '../ui/Input';
+import Modal from '../ui/Modal';
+import { useToast } from '../ui/Toast';
+
+const labels: Record<InteractionOutcome, string> = {
+  connected: 'Spoke with customer',
+  left_voicemail: 'Left voicemail',
+  no_answer: 'No answer',
+  busy: 'Busy',
+  follow_up_needed: 'Follow-up needed',
+  order_placed: 'Order placed',
+  resolved: 'Resolved',
+  other: 'Other',
+};
+
+interface CallbackOutcomeModalProps {
+  task: TeamNote;
+  userId: string;
+  onClose: () => void;
+}
+
+interface CallbackReceipt {
+  interaction_id: string;
+  customer_id: string;
+  follow_up_note_id: string | null;
+}
+
+const closedProblems = [
+  [RpcErrorCodes.CALLBACK_TASK_CHANGED, 'This task changed. Reopen it on Team Board to see the latest details.'],
+  [RpcErrorCodes.CALLBACK_TASK_UNAVAILABLE, 'This task can no longer be closed with a callback outcome.'],
+  [RpcErrorCodes.CALLBACK_ALREADY_RECORDED, 'An outcome is already in customer history. Use the next task or create a new one for another call.'],
+  [RpcErrorCodes.CALLBACK_ACCESS_DENIED, 'You no longer have access to log an outcome for this task.'],
+  [RpcErrorCodes.CALLBACK_REPLAY_PAYLOAD_MISMATCH, 'Your earlier attempt already saved. Check customer history for what was recorded.'],
+] as const;
+
+export default function CallbackOutcomeModal({ task, userId, onClose }: CallbackOutcomeModalProps) {
+  const id = useId();
+  const { toast } = useToast();
+  const { getKey } = useIdempotencyKey('record_team_callback_outcome', userId);
+  const [outcome, setOutcome] = useState<InteractionOutcome | ''>('');
+  const [notes, setNotes] = useState('');
+  const [nextDate, setNextDate] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!outcome || saving) return;
+    setSaving(true);
+    try {
+      const { data, error } = await supabase.rpc('record_team_callback_outcome', {
+        p_note_id: task.id,
+        p_expected_task: {
+          title: task.title, priority: task.priority, due_date: task.due_date ?? null,
+          assigned_to: task.assigned_to ?? null, linked_entity_type: task.linked_entity_type ?? null,
+          linked_entity_id: task.linked_entity_id ?? null,
+        },
+        p_outcome: outcome,
+        p_call_notes: notes.trim() || undefined,
+        p_next_follow_up: nextDate || undefined,
+        p_idempotency_key: getKey(),
+      });
+      if (error) throw error;
+      const receipt = assertRpcResult<CallbackReceipt>(data, 'record_team_callback_outcome');
+      void logActivity({ event: 'call_logged', description: 'Logged a Team Board callback', performedBy: userId,
+        entityType: 'customer_interaction', entityId: receipt.interaction_id, customerId: receipt.customer_id });
+      toast('success', receipt.follow_up_note_id ? 'Outcome saved and follow-up scheduled' : 'Outcome saved');
+      onClose();
+    } catch (error: unknown) {
+      const closedProblem = closedProblems.find(([code]) => hasRpcCode(error, code));
+      if (closedProblem) {
+        toast('warning', closedProblem[1]);
+        onClose();
+      } else if (hasRpcCode(error, RpcErrorCodes.CALLBACK_DATE_IN_PAST)) {
+        toast('error', 'Choose today or a future follow-up date.');
+      } else {
+        Sentry.captureException(toSentryError(error), { tags: { action: 'record_team_callback_outcome' } });
+        toast('error', sanitizeError(error));
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal open closeDisabled={saving} onClose={onClose} title="Record callback outcome" subtitle={task.title}>
+      <form onSubmit={(event) => void save(event)}>
+        <fieldset disabled={saving} className="space-y-4">
+          <div>
+            <label className="mb-1 block text-sm font-medium text-secondary" htmlFor={`${id}-outcome`}>Outcome</label>
+            <select id={`${id}-outcome`} required value={outcome}
+              onChange={(event) => setOutcome(event.target.value as InteractionOutcome | '')}
+              className="min-h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-base text-nav-dark focus-visible:ring-2 focus-visible:ring-crx-green">
+              <option value="">Select an outcome</option>
+              {Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-sm font-medium text-secondary" htmlFor={`${id}-notes`}>Call notes (optional)</label>
+            <textarea id={`${id}-notes`} value={notes} onChange={(event) => setNotes(event.target.value)} rows={3} maxLength={2000}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-base text-nav-dark focus-visible:ring-2 focus-visible:ring-crx-green" />
+          </div>
+          <Input id={`${id}-next-date`} label="Next follow-up date (optional)" type="date" min={localToday()}
+            value={nextDate} onChange={(event) => setNextDate(event.target.value)} className="min-h-11 !text-base" />
+          <p className="text-sm text-secondary">Saving completes this task. Adding a date creates a new Team Board task.</p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="secondary" className="min-h-11" onClick={onClose}>Cancel</Button>
+            <Button type="submit" className="min-h-11" loading={saving}>Save outcome</Button>
+          </div>
+        </fieldset>
+      </form>
+    </Modal>
+  );
+}

@@ -1,4 +1,4 @@
--- 20270417105000: batch-path work entries, field review, legal records and price snapshots.
+-- 20270417120000: batch-path work entries, field review, legal records and price snapshots.
 -- Contract: docs/plans/2026-11-29-field-work-entries-CONTRACT.md (including Re-check settlements v3).
 -- ROLLBACK: stop creating batch-path jobs by leaving field_batch_stock_enabled off. Existing batch
 -- jobs must finish through these RPCs; removing this migration would lose the only safe close path.
@@ -837,6 +837,13 @@ BEGIN
   IF NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active
       AND (p.role='admin' OR (p.role='sales_rep' AND NOT coalesce('jobs'=ANY(p.denied_pages),false)) OR p.role='applicator')) THEN
     RAISE EXCEPTION 'INSUFFICIENT_ROLE';
+  END IF;
+  -- Security review (2.1 gap): a crew member corrects only a load they confirmed or one on a job they hold now (job
+  -- applicator, or an open dispatch); the office may correct any.
+  IF NOT public._field_work_is_office(v_actor) AND NOT EXISTS(SELECT 1 FROM public.field_loads l WHERE l.id=p_load_id AND l.confirmed_by=v_actor)
+     AND NOT EXISTS(SELECT 1 FROM public.field_load_jobs lj WHERE lj.load_id=p_load_id
+       AND (public._is_job_applicator(lj.job_id) OR public._field_work_my_dispatch(lj.job_id,NULL,true))) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE';
   END IF;
   SELECT l.work_ever_linked_at IS NOT NULL INTO v_linked FROM public.field_loads l WHERE l.id=p_load_id;
   IF v_linked AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.role='admin' AND p.is_active) THEN

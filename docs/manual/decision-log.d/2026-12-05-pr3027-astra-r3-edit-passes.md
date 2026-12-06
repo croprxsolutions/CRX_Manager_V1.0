@@ -8,3 +8,5 @@
 
 - Taha's other MED 1 point (no way to correct a pass's rate) was already fixed in Sol round 15: each pass stores its own gallons per acre and the office can change it on re-save.
 - Mason will ask Taha for a fresh Approve himself; agents do not post in Slack for this.
+
+**Decision (Mason, 2026-12-05):** Sol may run up to round 22 on PR #3027 (five more than the round 17 cap) and Astra up to round 8 (five more after round 3) to reach a clean review. Mason, in the Field 2.2 session: "I approve 5x more Astra and 5x more sol if needed to get clean". The contract's early stops still apply: the same HIGH surviving two fix rounds, a mechanism producing new HIGHs in three rounds, or a finding whose answer is a business choice goes back to Mason.

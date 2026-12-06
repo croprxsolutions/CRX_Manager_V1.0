@@ -2955,7 +2955,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'add_to_field_load',
   'correct_field_load',
   'record_field_load_leftover',
-  // 20270417105000 (field work entries, local candidate): keyed work-entry RPCs are not in generated live types yet.
+  // 20270417120000 (field work entries, local candidate): keyed work-entry RPCs are not in generated live types yet.
   // Prune each entry once the generated types cover its current signature.
   'close_field_job',
   'close_field_remaining_acres',
@@ -2993,7 +2993,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
-  // 20270417105000 field-work helpers: private capture/status triggers execute only within protected work RPCs;
+  // 20270417120000 field-work helpers: private capture/status triggers execute only within protected work RPCs;
   // each helper's API-role EXECUTE is revoked in the candidate migration.
   _field_work_advance_on_load_link:
     'private first-load status trigger called by the protected load-link insert; API-role EXECUTE is revoked',

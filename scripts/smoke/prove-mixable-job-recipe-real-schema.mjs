@@ -20,7 +20,7 @@ const X = {
   unassigned: id('b01'), inactive: id('b02'), deniedRep: id('b03'),
   customer: id('b10'), vehicle: id('b11'), vendor: id('b12'),
   crx: id('b20'), cust: id('b21'), vend: id('b22'),
-  open: id('b30'), closed: id('b31'), oldPath: id('b32'), deleted: id('b33'),
+  open: id('b30'), closed: id('b31'), oldPath: id('b32'), deleted: id('b33'), invoiced: id('b34'), invoiceRef: id('b35'),
   lineCrx: id('b40'), lineCust: id('b41'), lineVend: id('b42'), lineClosed: id('b43'), lineOld: id('b44'), lineDeleted: id('b45'),
   load: id('b50'),
 };
@@ -70,7 +70,8 @@ function fixtures() {
   INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, applicator_id, vehicle_id, total_acres, created_by) VALUES
     ('${X.open}', 'RCP-OPEN', '${X.customer}', current_date, 'scheduled', '${USERS.applicator}', '${X.vehicle}', 10, '${USERS.admin}'),
     ('${X.closed}', 'RCP-CLOSED', '${X.customer}', current_date, 'scheduled', '${USERS.applicator}', '${X.vehicle}', 10, '${USERS.admin}'),
-    ('${X.deleted}', 'RCP-DELETED', '${X.customer}', current_date, 'scheduled', '${USERS.applicator}', '${X.vehicle}', 10, '${USERS.admin}');
+    ('${X.deleted}', 'RCP-DELETED', '${X.customer}', current_date, 'scheduled', '${USERS.applicator}', '${X.vehicle}', 10, '${USERS.admin}'),
+    ('${X.invoiced}', 'RCP-INVOICED', '${X.customer}', current_date, 'scheduled', '${USERS.applicator}', '${X.vehicle}', 10, '${USERS.admin}');
   INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, diluent_rate,
       customer_supplied, source_vendor_id, cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse) VALUES
     ('${X.lineCrx}', '${X.open}', '${X.crx}', 10, 'gal', 1, 'gal', 15, false, NULL, 2500, 5000, 0, '${MAIN}'),
@@ -82,6 +83,10 @@ function fixtures() {
     ('${X.lineOld}', '${X.oldPath}', '${X.crx}', 10, 'gal', 1, 'gal', 15, false, NULL, 2500, 5000, 0, '${MAIN}');
   UPDATE public.jobs SET status = 'cancelled' WHERE id = '${X.closed}';
   UPDATE public.jobs SET deleted_at = now() WHERE id = '${X.deleted}';
+  COMMIT;
+  -- An invoice link on a job whose status still reads scheduled: set directly (triggers off) to isolate the invoice_id test.
+  BEGIN; SET LOCAL session_replication_role = replica;
+  UPDATE public.jobs SET invoice_id = '${X.invoiceRef}' WHERE id = '${X.invoiced}';
   COMMIT;`);
   assert.equal(scalar(`SELECT string_agg(job_number || '=' || stock_path || '/' || status || '/' || (deleted_at IS NULL), ',' ORDER BY job_number)
     FROM public.jobs WHERE id IN ('${X.open}','${X.closed}','${X.oldPath}','${X.deleted}');`),
@@ -121,6 +126,7 @@ function cases() {
   check('11 at-completion (non-batch) job refused', 'JOB_NOT_MIXABLE', refused(read(X.unassigned, X.oldPath)));
   check('12 unknown job refused (same answer)', 'JOB_NOT_MIXABLE', refused(read(USERS.admin, id('bff'))));
   check('13 admin is refused a closed job too', 'JOB_NOT_MIXABLE', refused(read(USERS.admin, X.closed)));
+  check('13b scheduled job with an invoice link refused', 'JOB_NOT_MIXABLE', refused(read(X.unassigned, X.invoiced)));
 
   const keys = (() => {
     const raw = read(X.unassigned, X.open);
@@ -143,7 +149,7 @@ function cases() {
   // 17: the unassigned mixer proposes a load from the recipe it read; the Customer-supplied line draws no CRX stock.
   const confirm = attempt(X.unassigned, `
     ${asUser(`SELECT jsonb_agg(jsonb_build_object('job_chemical_id', x.job_chemical_id, 'job_id', x.job_id, 'product_id', x.product_id,
-        'amount', x.rate_per_acre * 10, 'unit', 'gal') ORDER BY x.sort_order) INTO r FROM public.get_mixable_job_recipe('${X.open}') x;
+        'amount', x.rate_per_acre * 10, 'unit', x.rate_unit) ORDER BY x.sort_order) INTO r FROM public.get_mixable_job_recipe('${X.open}') x;
       SELECT public.confirm_field_load('${X.load}', '${X.vehicle}', '[UNDO] Unassigned Mixer', 300, 265, NULL, NULL,
         ARRAY['${X.open}']::uuid[], r, 'recipe-proof-load') INTO r2;`)}
     SELECT string_agg(p.product_name || '=' || i.quantity_available::float8, ',' ORDER BY p.product_name) INTO t
@@ -191,7 +197,7 @@ try {
   say(`MIXABLE_JOB_RECIPE_PROOF_PASS (${after.length} cases, fail-before for ${before.length})`);
   status = 0;
 } finally {
-  writeFileSync(path.join(PROOF_DIR, 'full.log'), `${OUT.join('\n')}\n`);
   removeContainer();
+  try { writeFileSync(path.join(PROOF_DIR, 'full.log'), `${OUT.join('\n')}\n`); } catch (e) { console.error(`log not written: ${e.message}`); }
   process.exitCode = status;
 }

@@ -361,7 +361,7 @@ BEGIN
 
   -- ============================================ 17) PER-LOCATION ASSIGNEE READS customer (Codex re-review-4 P2)
   -- v_jf_c is dispatched to v_crew; v_app1 is a member. The board embeds
-  -- the job's customer — confirm v_app1 can read the job's customer row. After 20270417130000 crew read it through
+  -- the job's customer — confirm v_app1 can read the job's customer row. After 20270417190000 crew read it through
   -- customers_crew (EXECUTE: the view does not exist on older replays) and the base customers table gives them nothing.
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', v_app1, 'role', 'authenticated')::text, true);

@@ -15278,7 +15278,7 @@ export type Database = {
         }
         Relationships: []
       }
-      // Source-verified pending 20270417130000 overlay; retain until live type regeneration.
+      // Source-verified pending 20270417190000 overlay; retain until live type regeneration.
       customers_crew: {
         Row: {
           account_number: string | null

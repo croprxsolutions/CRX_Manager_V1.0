@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270417130000_crew_customer_columns.sql (contract: docs/plans/2026-12-06-crew-customer-columns-CONTRACT.md §3).
+ * Real-schema proof for 20270417190000_crew_customer_columns.sql (contract: docs/plans/2026-12-06-crew-customer-columns-CONTRACT.md §3).
  * Builds a network-disabled Postgres from the migrations up to (not including) the candidate, seeds the crew read-path
  * fixture (applicator A on jobs A and E, applicator D dispatched to B, driver K on crew dispatched to C) plus an
  * applicator job 30 days old (customer O), then compares, per user, every customer row and column read before and after.
@@ -22,7 +22,7 @@ import { attempt, buildContainer, docker, id, NAME, psql, removeContainer, ROOT,
 const OFFICE = id('0f1');
 const ACTORS = { ...CREW_PATH_ACTORS, office: OFFICE };
 
-const CANDIDATE = '20270417130000_crew_customer_columns.sql';
+const CANDIDATE = '20270417190000_crew_customer_columns.sql';
 const read = (file) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
 const candidate = read(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverseSql = read(path.join(ROOT, 'scripts', 'smoke', 'crew-customer-columns-reverse.sql'));

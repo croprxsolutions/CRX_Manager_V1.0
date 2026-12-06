@@ -1,6 +1,6 @@
 -- Migration: crew customer columns
 -- STATUS: NOT APPLIED
--- Record: docs/reference/migrations.d/20270417130000_crew_customer_columns.md
+-- Record: docs/reference/migrations.d/20270417190000_crew_customer_columns.md
 -- Contract: docs/plans/2026-12-06-crew-customer-columns-CONTRACT.md (closes known-issues.d/2026-11-30-crew-customer-columns-database.md).
 --
 -- WHAT: field crew (applicators and dispatched crew) stop receiving private customer columns.
@@ -92,7 +92,7 @@ SELECT customers.id, customers.farm_name, customers.account_number, customers.ph
 ALTER VIEW public.customers_crew OWNER TO postgres;
 REVOKE ALL ON public.customers_crew FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON public.customers_crew TO authenticated, service_role;
-COMMENT ON VIEW public.customers_crew IS 'Crew read path (2026-12-06): customers id, farm_name, account_number, phone, contact_name, shipping_address, is_active; rows = the customers read rules before 20270417130000.';
+COMMENT ON VIEW public.customers_crew IS 'Crew read path (2026-12-06): customers id, farm_name, account_number, phone, contact_name, shipping_address, is_active; rows = the customers read rules before 20270417190000.';
 
 -- 2. The base table is office-only for reads.
 ALTER POLICY customers_select ON public.customers

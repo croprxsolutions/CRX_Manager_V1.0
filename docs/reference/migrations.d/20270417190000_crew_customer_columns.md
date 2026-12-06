@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270417130000_crew_customer_columns.sql` (LF-normalized SQL sha256: `2bf0c2d1c38a48e21e4e62a363cd4e74c9cec67693962297988f87f0295dd815`). Crew customer columns (contract `docs/plans/2026-12-06-crew-customer-columns-CONTRACT.md`; closes Taha's #2802 MED 1).
+**LOCAL CANDIDATE — NOT APPLIED.** `20270417190000_crew_customer_columns.sql` (LF-normalized SQL sha256: `3e6f74ba8d6ec53f867be63dc2e5c90c30528069ea37639440ad4435980afb43`). Crew customer columns (contract `docs/plans/2026-12-06-crew-customer-columns-CONTRACT.md`; closes Taha's #2802 MED 1).
 
 ## What changes
 

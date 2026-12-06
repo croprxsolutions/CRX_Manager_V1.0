@@ -1,4 +1,4 @@
--- Reverse of 20270417130000_crew_customer_columns.sql (run only as its own reviewed corrective migration, as one
+-- Reverse of 20270417190000_crew_customer_columns.sql (run only as its own reviewed corrective migration, as one
 -- transaction). Restores the two customers read rules it replaced and removes customers_crew. This re-opens every
 -- customer column to applicators and dispatched crew, and breaks crew customer names on any app that reads customers_crew.
 SET LOCAL lock_timeout = '1s';
@@ -21,7 +21,7 @@ BEGIN
      OR (SELECT qual FROM pg_catalog.pg_policies
           WHERE schemaname = 'public' AND tablename = 'customers' AND policyname = 'customers_select')
         IS DISTINCT FROM '(is_admin() OR is_office() OR is_sales_rep())' THEN
-    RAISE EXCEPTION 'REVERSE_FAIL: customers is not in the state 20270417130000 left it in';
+    RAISE EXCEPTION 'REVERSE_FAIL: customers is not in the state 20270417190000 left it in';
   END IF;
 END
 $reverse_preflight$;

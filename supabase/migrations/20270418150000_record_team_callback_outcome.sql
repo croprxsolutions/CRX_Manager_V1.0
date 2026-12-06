@@ -9,6 +9,8 @@
 -- ROLLBACK (its own reviewed forward migration): revert the Team Board button first, then
 -- DROP FUNCTION public.record_team_callback_outcome(uuid, jsonb, text, text, date, text). Keep the column and guard so
 -- logged history keeps its source task.
+SET LOCAL lock_timeout = '5s';
+
 ALTER TABLE public.customer_interactions
   ADD COLUMN callback_note_id uuid UNIQUE REFERENCES public.team_notes(id) ON DELETE SET NULL;
 

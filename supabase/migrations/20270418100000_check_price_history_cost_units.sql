@@ -79,7 +79,8 @@ BEGIN
       COALESCE(v.name, basis_purchase_vendor.name),
       b.cost_cents,
       CASE
-        WHEN basis_unit.recorded_unit = selected_product.inventory_unit THEN b.cost_cents
+        WHEN basis_unit.recorded_unit = selected_product.inventory_unit
+          THEN CASE WHEN b.cost_cents <= 9007199254740991 THEN b.cost_cents ELSE NULL END
         -- Leave a converted value out if it cannot reach the browser as exact JSON integer cents.
         WHEN converted.cents <= 9007199254740991::numeric THEN converted.cents::bigint
         ELSE NULL

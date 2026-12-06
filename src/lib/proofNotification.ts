@@ -39,7 +39,7 @@ export interface ProofField {
   state: string | null;
   /** Effective acres (override > measured > total), already resolved server-side. */
   acres: number | null;
-  acres_source: 'applied' | 'override' | 'measured' | 'total' | null;
+  acres_source: 'applied' | 'closed' | 'unsprayed' | 'override' | 'measured' | 'total' | null;
   /** GeoJSON Point string, or null when the field has no centroid. */
   centroid_geojson: string | null;
   /** GeoJSON (Multi)Polygon string, or null when the field has no drawn boundary. */

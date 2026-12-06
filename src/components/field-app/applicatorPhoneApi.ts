@@ -81,7 +81,6 @@ export interface ApplicatorWorkEntryDraft {
   /** datetime-local value (phone time). */
   startedAt: string;
   finishedAt: string;
-  acresSprayed: string;
   segments: WorkEntrySegmentDraft[];
   gauge: WorkEntryGaugeDraft | null;
   weather: WorkEntryWeatherDraft;
@@ -324,7 +323,7 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
     field_id: draft.fieldId,
     start_at: isoFromLocal(draft.startedAt, 'start time'),
     end_at: draft.finishedAt ? isoFromLocal(draft.finishedAt, 'finish time') : null,
-    applied_acres: trimmedOrNull(draft.acresSprayed),
+    // Omitted on purpose: with segments the database stores their total as the pass's acres.
     acres_left: draft.pause ? trimmedOrNull(draft.pause.acresLeft) : null,
     resume_note: draft.pause ? trimmedOrNull(draft.pause.resumeNote) : null,
     notes: trimmedOrNull(draft.notes),

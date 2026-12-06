@@ -14,20 +14,16 @@ export function WorkEntryTimingSection({
   field,
   startedAt,
   finishedAt,
-  acresSprayed,
   onStartedAtChange,
   onFinishedAtChange,
-  onAcresSprayedChange,
   onStartedAtNow,
   onFinishedAtNow,
 }: {
   field: ApplicatorPhoneField;
   startedAt: string;
   finishedAt: string;
-  acresSprayed: string;
   onStartedAtChange: (value: string) => void;
   onFinishedAtChange: (value: string) => void;
-  onAcresSprayedChange: (value: string) => void;
   onStartedAtNow: () => void;
   onFinishedAtNow: () => void;
 }) {
@@ -52,15 +48,6 @@ export function WorkEntryTimingSection({
           <Input label="Finish time" type="datetime-local" value={finishedAt} onChange={(event) => onFinishedAtChange(event.target.value)} className="h-11 text-base" />
           <Button variant="secondary" className="h-11 min-w-16" onClick={onFinishedAtNow}>Now</Button>
         </div>
-        <Input
-          label="Acres sprayed"
-          type="number"
-          inputMode="decimal"
-          step="any"
-          value={acresSprayed}
-          onChange={(event) => onAcresSprayedChange(event.target.value)}
-          className="h-12 text-lg font-semibold tabular-nums"
-        />
       </div>
     </section>
   );
@@ -115,7 +102,7 @@ export function LoadSegmentsSection({
           </div>
         ))}
       </div>
-      {segmentAcresDisplay && <p className="border-t border-gray-100 px-4 py-3 text-sm text-secondary">Segment acres total (display only): <strong className="tabular-nums text-nav-dark">{segmentAcresDisplay}</strong></p>}
+      {segmentAcresDisplay && <p className="border-t border-gray-100 px-4 py-3 text-sm text-secondary">Acres sprayed (total of the loads above): <strong className="tabular-nums text-nav-dark">{segmentAcresDisplay}</strong></p>}
       {loadsState !== 'ready' && <p className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">{helperFor(loadsState, '', 'Load and revision choices are not available yet. Entries stay unsaved until they can be linked.', 'Load and revision choices could not be loaded. Retry after the connection is restored.')}</p>}
     </section>
   );

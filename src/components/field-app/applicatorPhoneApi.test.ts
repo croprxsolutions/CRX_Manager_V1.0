@@ -65,7 +65,6 @@ const draft: ApplicatorWorkEntryDraft = {
   applicatorId: 'applicator-1',
   startedAt: '2026-11-25T08:00',
   finishedAt: '',
-  acresSprayed: '18',
   segments: [{ loadId: 'load-1', revisionId: 'rev-1', vehicleId: 'rig-1', acres: '18' }],
   gauge: { disposition: 'carried', gallonsLeft: ' 40 ' },
   weather: { windSpeedMph: '6', windDirection: 'NW', temperatureF: '', humidityPercent: '' },
@@ -152,7 +151,6 @@ describe('applicatorPhoneApi', () => {
       field_id: 'field-1',
       start_at: new Date('2026-11-25T08:00').toISOString(),
       end_at: null,
-      applied_acres: '18',
       acres_left: '22',
       resume_note: 'Start on the north edge.',
       notes: null,
@@ -160,6 +158,8 @@ describe('applicatorPhoneApi', () => {
       rup_values: [{ prompt_id: 'prompt-1', value: 'IA-123' }],
       start_weather: { time: '08:00', wind_mph: '6', wind_direction: 'NW', temp_f: null, humidity_pct: null, source: 'manual' },
     });
+    // With segments the database stores their total as the pass's acres, so the phone sends none of its own.
+    expect(pass).not.toHaveProperty('applied_acres');
     // The database's start-time check needs an explicit UTC offset.
     expect(pass.start_at).toMatch(/Z$/);
     expect(loadFinished).toEqual({ load_id: 'load-1', observed_revision_id: 'rev-1', leftover_gallons: '40', disposition: 'carried' });

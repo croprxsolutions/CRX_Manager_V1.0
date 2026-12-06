@@ -120,6 +120,30 @@ describe('ApplicatorPhone', () => {
     expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
   });
 
+  it('locks the form and hides Job done while a save is in flight', async () => {
+    let finish: (value: { recordId: string; duplicate: boolean }) => void = () => {};
+    mocks.saveApplicatorWorkEntry.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    renderPhone();
+    await openField();
+    expect(screen.queryByRole('button', { name: 'Job done' })).not.toBeInTheDocument();
+    await chooseLoad();
+    fireEvent.click(screen.getByRole('button', { name: 'Save work entry' }));
+    await waitFor(() => expect(screen.getAllByLabelText('Acres')[0]).toBeDisabled());
+    expect(screen.getByLabelText('Certification number')).toBeDisabled();
+    finish({ recordId: 'pass-1', duplicate: false });
+    expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
+  });
+
+  it('keeps saving closed while a paused field has no acres left', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Acres left'), { target: { value: '0' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save work entry' })).not.toBeDisabled());
+  });
+
   it('shows the database refusal sentence when a save is refused', async () => {
     mocks.saveApplicatorWorkEntry.mockRejectedValue({ message: 'FIELD_LOAD_CHANGED: This load changed. Reload its current mix before saving.' });
     renderPhone();

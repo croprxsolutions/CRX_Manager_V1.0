@@ -90,8 +90,9 @@ function JobList({ jobs, onOpenJob }: { jobs: ApplicatorPhoneJob[]; onOpenJob: (
   );
 }
 
-function JobSummary({ job, markingDoneJobId, onMarkJobDone }: {
+function JobSummary({ job, showJobDone, markingDoneJobId, onMarkJobDone }: {
   job: ApplicatorPhoneJob;
+  showJobDone: boolean;
   markingDoneJobId: string | null;
   onMarkJobDone: (job: ApplicatorPhoneJob) => void;
 }) {
@@ -110,7 +111,7 @@ function JobSummary({ job, markingDoneJobId, onMarkJobDone }: {
         </div>
         <span className="shrink-0 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-semibold text-nav-dark">{statusLabel(job)}</span>
       </div>
-      {!job.readyForReview && (
+      {showJobDone && !job.readyForReview && (
         <Button
           variant="secondary"
           className="mt-4 min-h-11 w-full"
@@ -168,7 +169,8 @@ function SelectedJobContent({ job, field, markingDoneJobId, onMarkJobDone, onOpe
 }) {
   return (
     <>
-      <JobSummary job={job} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} />
+      {/* Job done only from the field list, never beside an open (possibly saving) work entry. */}
+      <JobSummary job={job} showJobDone={!field} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} />
       {field ? (
         <ApplicatorWorkEntryForm key={`${job.id}:${field.fieldId}`} job={job} field={field} onSaved={onSaved} />
       ) : (

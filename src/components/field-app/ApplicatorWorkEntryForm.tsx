@@ -44,6 +44,12 @@ function isGaugeReady(outcome: string, gallonsLeft: string): boolean {
   return outcome === '' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && Number(gallonsLeft) > 0);
 }
 
+// A paused field must say how many acres are left (zero or more).
+function isPauseReady(paused: boolean, acresLeft: string): boolean {
+  const acres = Number(acresLeft);
+  return !paused || (acresLeft.trim() !== '' && Number.isFinite(acres) && acres >= 0);
+}
+
 // A pause typed now wins over the proposal from earlier passes.
 function proposalText(field: ApplicatorPhoneField, saved: NextLoadProposal | null, pause: { acresLeft: string; resumeNote: string } | null) {
   if (pause) {
@@ -73,7 +79,6 @@ export default function ApplicatorWorkEntryForm({
   const { getKeyFor, resetKeyFor } = useIdempotencyKey('field_app_work_entry', profile?.id ?? 'signed-out');
   const [startedAt, setStartedAt] = useState(() => localDateTimeValue(new Date()));
   const [finishedAt, setFinishedAt] = useState('');
-  const [acresSprayed, setAcresSprayed] = useState(field.plannedAcres === null ? '' : String(field.plannedAcres));
   const [segments, setSegments] = useState<SegmentInput[]>([{ choiceIndex: '', acres: '' }]);
   const [gaugeOutcome, setGaugeOutcome] = useState('');
   const [gallonsLeft, setGallonsLeft] = useState('');
@@ -108,6 +113,7 @@ export default function ApplicatorWorkEntryForm({
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
     && isGaugeReady(gaugeOutcome, gallonsLeft)
+    && isPauseReady(pauseField, acresLeft)
     && Boolean(profile?.id)
     && !saving;
   const keyScope = `${job.id}:${field.fieldId}:${sprayDate ?? 'unknown-day'}`;
@@ -127,7 +133,6 @@ export default function ApplicatorWorkEntryForm({
         applicatorId: profile.id,
         startedAt,
         finishedAt,
-        acresSprayed,
         segments: getSegmentDrafts(segments, loadChoices),
         gauge: isGaugeDisposition(gaugeOutcome) ? { disposition: gaugeOutcome, gallonsLeft } : null,
         weather,
@@ -150,15 +155,15 @@ export default function ApplicatorWorkEntryForm({
   }
 
   return (
-    <div className="space-y-4 pb-28">
+    <div className="pb-28">
+      {/* Locked while a save is in flight, so what was sent is what the screen shows. */}
+      <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 border-0 p-0">
       <WorkEntryTimingSection
         field={field}
         startedAt={startedAt}
         finishedAt={finishedAt}
-        acresSprayed={acresSprayed}
         onStartedAtChange={setStartedAt}
         onFinishedAtChange={setFinishedAt}
-        onAcresSprayedChange={setAcresSprayed}
         onStartedAtNow={() => setStartedAt(localDateTimeValue(new Date()))}
         onFinishedAtNow={() => setFinishedAt(localDateTimeValue(new Date()))}
       />
@@ -193,6 +198,7 @@ export default function ApplicatorWorkEntryForm({
       />
       <NextLoadProposalSection proposalLabel={proposalLabel} proposalNote={proposalNote} />
       <SavedWorkEntriesSection entries={savedEntries} matchingEntries={matchingEntries} sprayDate={sprayDate} />
+      </fieldset>
       <div className="fixed inset-x-0 bottom-14 z-20 border-t border-gray-200 bg-white p-3 md:static md:border-0 md:bg-transparent md:p-0">
         <Button
           className="h-14 w-full font-heading text-lg font-bold"
@@ -201,7 +207,7 @@ export default function ApplicatorWorkEntryForm({
           disabled={!canSave}
           onClick={() => void saveEntry()}
         >Save work entry</Button>
-        {!canSave && !saving && <p className="mt-1 text-center text-xs text-secondary">Choose a load and its acres to save. Saving also needs this field's restricted-use questions to load.</p>}
+        {!canSave && !saving && <p className="mt-1 text-center text-xs text-secondary">Choose a load and its acres to save. A paused field needs its acres left, and a gauge reading with gallons left needs the gallons.</p>}
       </div>
     </div>
   );

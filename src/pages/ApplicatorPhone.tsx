@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useToast } from '../components/ui/Toast';
@@ -21,43 +21,33 @@ export default function ApplicatorPhone() {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
   const [markingDoneJobId, setMarkingDoneJobId] = useState<string | null>(null);
+  // Only the newest list read may update the screen; an older reply that lands late is dropped.
+  const latestRead = useRef(0);
 
   const reloadJobs = useCallback(async () => {
+    const read = ++latestRead.current;
     setLoading(true);
     setLoadError(false);
     try {
       const rows = await loadApplicatorPhoneJobs();
+      if (read !== latestRead.current) return;
       setJobs(rows);
       setSelectedJobId((current) => current && rows.some((job) => job.id === current) ? current : null);
       setSelectedFieldId(null);
     } catch {
+      if (read !== latestRead.current) return;
       setLoadError(true);
       toast('error', 'Could not load your field work. Try again.');
     } finally {
-      setLoading(false);
+      if (read === latestRead.current) setLoading(false);
     }
   }, [toast]);
 
   useEffect(() => {
-    let active = true;
-    async function load() {
-      setLoading(true);
-      setLoadError(false);
-      try {
-        const rows = await loadApplicatorPhoneJobs();
-        if (!active) return;
-        setJobs(rows);
-      } catch {
-        if (!active) return;
-        setLoadError(true);
-        toast('error', 'Could not load your field work. Try again.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-    void load();
-    return () => { active = false; };
-  }, [toast]);
+    void reloadJobs();
+    // Unmounting makes any reply in flight stale.
+    return () => { latestRead.current += 1; };
+  }, [reloadJobs]);
 
   const selectedJob = jobs.find((job) => job.id === selectedJobId) ?? null;
   const selectedField = selectedJob?.fields?.find((field) => field.fieldId === selectedFieldId) ?? null;

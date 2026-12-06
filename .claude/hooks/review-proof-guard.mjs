@@ -1238,7 +1238,11 @@ if (shellTool) {
   const entersGuardFolder = cdEntersRepoClaude ||
     cdTargetsSeen.some((t) => isGuardFolder(t.replace(/["']/g, "").replace(/\\/g, "/"))) ||
     (cdTargetsSeen.some((t) => UNREADABLE_RE.test(t)) && destructiveViews.some(namesEnforcementSurface));
-  if (entersGuardFolder && (redirectsRelative || destructiveViews.some((v) => enforcementSegments(v).some(writesRelative)))) {
+  // A command the quote-aware plain-read check vouches for (every segment a listed
+  // reader, double quotes only) cannot write, so a quoted `|` in a search pattern
+  // (`grep -nE "echo|tee"`) is not read as a pipe into `tee` (Codex App, PR #3134).
+  if (entersGuardFolder && (redirectsRelative ||
+    (!plainRead && destructiveViews.some((v) => enforcementSegments(v).some(writesRelative))))) {
     deny("REVIEW PROOF GUARD: a command that cds into a guard folder (.claude, .husky, .github, .codex) may not also write anything — the guard cannot see which file a write lands on. Run the write from the repo root with the full path as its own command, or change the file with Edit/Write. Reading there (ls, cat, grep, node --test) stays allowed.");
   }
   if (!plainRead && destructiveViews.some((v) =>

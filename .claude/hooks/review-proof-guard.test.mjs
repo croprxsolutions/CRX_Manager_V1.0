@@ -1355,6 +1355,8 @@ for (const command of [
   // A quoted `>` in a search pattern is not a redirect (Codex App, PR #3134).
   "cd .claude/hooks && grep -n \"=>\" review-proof-guard.mjs",
   "cd .claude/hooks && grep -n '>>' review-proof-guard.mjs",
+  // A quoted `|` in a search pattern is not a pipe into a writer (Codex App, PR #3134).
+  "cd .husky && grep -nE \"echo|tee\" pre-push",
 ]) {
   assertEntrypointAllowed({ tool_name: "Bash", tool_input: { command } }, `cd allowed: ${command}`);
 }
@@ -1369,6 +1371,7 @@ for (const command of [
   "cd .husky && cp /tmp/evil pre-push",
   "cd .husky; echo exit 0 > pre-push",
   "cd .husky && echo \"a>b\" > \"pre-push\"",
+  "cd .husky && grep -n x pre-push | tee pre-push.bak",
   "cd .github/workflows && cp /tmp/evil.yml ci.yml",
   "cd .github && cp /tmp/evil.yml workflows/ci.yml",
   "cd .codex && cp /tmp/evil.json hooks.json",

@@ -50,6 +50,9 @@ expectRefused("pg_cron schedule", "perform cron.schedule('x','* * * * *','select
 expectRefused("network call", "perform net.http_post('http://x');", "banned word");
 expectRefused("unicode-escaped identifier", 'perform U&"d\\0062link_exec"(1);', "banned word");
 expectRefused("commit", "commit;", "banned word");
+// Terra round 4: sequences do not roll back, so a dry run must not touch them.
+expectRefused("setval", "perform setval('invoice_number_seq', 100);", "banned word");
+expectRefused("nextval", "perform nextval('s');", "banned word");
 
 const okDry = dry("create temp table t(x int);");
 const good = `{"_tag":"Error","error":{"code":"LegacyDbQueryExecError","message":"failed to execute query: error: ONE_TIME_DRY_RUN_OK: {}"}}\n`;
@@ -71,6 +74,25 @@ assert.equal(r.status, 5, r.out); pass++;
 // A dry run that did not fail at all (nothing rolled back) is not OK.
 r = run("local-dryrun", "d.sql", okDry, { out: "{}\n", rc: 0 });
 assert.equal(r.status, 5, r.out); pass++;
+
+// Terra round 4: reconcile is read-only. A data-modifying CTE, a sequence call or any unlisted function is refused before sending.
+const verdictOut = `{"rows":[{"verdict":"COMMITTED"}]}
+`;
+const rec = (sql, fake) => run("local-reconcile", "c.sql", sql, fake);
+for (const [label, sql] of [
+  ["data-modifying CTE", "with u as (update t set x = 1 returning 1) select 'COMMITTED' as verdict from u"],
+  ["sequence call", "select nextval('s'), 'COMMITTED' as verdict"],
+  ["unlisted function", "select some_mutating_rpc() as verdict"],
+  ["two statements", "select 'COMMITTED' as verdict; delete from t"],
+  ["quoted function name", 'select "some_fn"() as verdict'],
+]) {
+  r = rec(sql, { out: verdictOut });
+  assert.equal(r.status, 3, `${label}: ${r.out}`); pass++;
+  assert.match(r.out, /not a plain read-only query/, label); pass++;
+}
+r = rec("select case when count(*) = 3 then 'COMMITTED' else 'NOT_YET' end as verdict from t;", { out: verdictOut });
+assert.equal(r.status, 0, r.out); pass++;
+assert.match(r.out, /VERDICT COMMITTED/); pass++;
 
 // MED: the run folder is owner-only (POSIX only; Windows has no mode bits).
 r = run("local-dryrun", "d.sql", okDry, { out: good, rc: 1 });

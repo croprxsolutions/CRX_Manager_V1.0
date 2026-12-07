@@ -27,6 +27,8 @@
 #     supabase/.temp holding only the production project-ref.
 #   * Every run writes runs/<time>-<pid>-<file>.out with the file hash, project, CLI version and the CLI's output.
 #   * local-* modes rehearse against a 127.0.0.1 database only (dry runs and checks, never apply).
+# Known, accepted: a dry run that inserts into a table with a serial or identity column consumes numbers (gaps in a
+# sequence), because sequences do not roll back. Reconcile files are checked to be one plain read-only query.
 # Dry-run safety: the file is checked BEFORE it is sent. It must be one DO block with no commit/rollback/savepoint/copy,
 # no dblink/FDW/background/cron/http, and no way to build a command from pieces (execute, ||, format, concat, chr, decode,
 # replace, U&"..."), so a banned word cannot be hidden. The log proof reads the CLI's one error object: the sentinel must be
@@ -67,13 +69,37 @@ check_dry_file() {
   # Transaction control, other connections or the network (dblink, FDW, pg_background, pg_cron, pg_net), and every way to
   # BUILD a command from pieces (execute, ||, format, concat, chr, decode, convert_from, U&"..."). With no way to
   # assemble a name, none of the banned words can be hidden, so the dry run stays inside its one rolled-back block.
-  [ "$(lines_of "$f" '(^|[^a-z_])(commit|rollback|savepoint|copy|execute|format|concat|concat_ws|chr|decode|convert_from|replace|translate|overlay|lpad|rpad|repeat|reverse)([^a-z_]|$)|dblink|fdw|foreign|background|cron|http|pg_net|\|\||U&')" = 0 ] \
+  [ "$(lines_of "$f" '(^|[^a-z_])(commit|rollback|savepoint|copy|execute|format|concat|concat_ws|chr|decode|convert_from|replace|translate|overlay|lpad|rpad|repeat|reverse|nextval|setval|lastval|sequence)([^a-z_]|$)|pg_(advisory|terminate|cancel|reload|create|drop|replication|switch|rotate)|dblink|fdw|foreign|background|cron|http|pg_net|\|\||U&')" = 0 ] \
     || refuse "$f uses a banned word or string-building (commit, rollback, execute, ||, format, dblink, fdw, cron, http ...); a dry run must stay one rolled-back block" 3
   grep -qiE '^[[:space:]]*do[[:space:]]+\$[a-z_]*\$' "$tmp/$f" || refuse "$f must be one DO block" 3
   local after; after="$(sed -n '/ONE_TIME_DRY_RUN_OK/,$p' "$tmp/$f" | tail -n +2 | grep -vE '^[[:space:]]*$' || true)"
   [ "$(printf '%s
 ' "$after" | grep -ciE '^[[:space:]]*end[[:space:]]*\$[a-z_]*\$;[[:space:]]*$')" = 1 ] && [ "$(printf '%s
 ' "$after" | wc -l)" = 1 ]     || refuse "$f: only the closing end \$\$; may follow the sentinel line" 3
+}
+
+# A reconcile file is one plain read-only SELECT/WITH: no writes, no quoting tricks, and only allow-listed function names
+# (any other function could write). Terra round 4: reconcile must not be a back door past the apply gates.
+check_reconcile_file() {
+  python -I - "$tmp/$1" <<'PY' || refuse "$1 is not a plain read-only query (one SELECT or WITH; no writes; only plain aggregate/format functions)" 3
+import re, sys
+t = open(sys.argv[1], encoding='utf-8').read()
+t = re.sub(r'/\*.*?\*/', ' ', t, flags=re.S)
+t = re.sub(r'--[^\n]*', ' ', t)
+assert not re.search('["$' + chr(92) * 2 + ']', t)  # no quoted names, dollar quoting or backslashes
+t = t.strip()
+t = t[:-1] if t.endswith(';') else t
+assert ';' not in t and re.match(r'(?is)(select|with)\b', t)
+# strip string literals so words inside them are not mistaken for SQL
+q = re.sub(r"'(?:[^']|'')*'", "''", t)
+assert "'" not in q.replace("''", "")
+WORDS = 'insert update delete merge truncate create alter drop grant revoke call do execute copy set reset into lock listen notify unlisten refresh vacuum analyze cluster reindex comment prepare declare fetch move discard begin commit rollback savepoint release'
+assert not re.search(r'(?i)\b(' + WORDS.replace(' ', '|') + r')\b', q)
+assert not re.search(r'(?i)\bfor\s+(update|share|no\s+key|key)\b', q)
+OK = set('count sum min max avg coalesce nullif lower upper length to_char round trunc abs least greatest bool_and bool_or array_agg string_agg jsonb_agg json_agg jsonb_build_object json_build_object now date_trunc extract btrim trim substr substring concat concat_ws format left right md5 cast row exists any all in and or not as on from where join values when then else case select with over filter distinct union intersect except by having using between like ilike is lateral limit offset order group'.split())
+for m in re.finditer(r'([A-Za-z_][A-Za-z0-9_.]*)\s*\(', q):
+    assert m.group(1).lower() in OK, m.group(1)
+PY
 }
 
 DRY=""
@@ -123,6 +149,7 @@ PY
 }
 
 [[ "$mode" == *dryrun ]] && check_dry_file "$file"
+[[ "$mode" == *reconcile ]] && check_reconcile_file "$file"
 if [[ "$mode" == local-* ]]; then
   url="${LOCAL_DB_URL:-}"
   [[ "$url" =~ ^postgres(ql)?://[^@/]*@(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?/[A-Za-z0-9_]+(\?sslmode=disable)?$ ]] \

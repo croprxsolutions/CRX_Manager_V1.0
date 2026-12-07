@@ -1,0 +1,6 @@
+## 2026-12-06 - merge gate: quoted here-document text no longer trips the merge-plus-parenthesis rule
+
+- `mergeNearNestedCommand` (`codex-push-lib.mjs`, used by `pr-merge-guard.mjs` and the Codex `production-action-guard.mjs`) now drops the body of a quoted here-document (`<<'EOF'`, `<<"EOF"`, `<<-'EOF'`) before looking for a merge word and a parenthesis or backtick (`withoutQuotedHeredocBodies`). The body is plain text bash never expands or runs, so a note or PR body that mentions a merge no longer needs a retry through `--body-file` (Mason, 2026-12-06).
+- Unchanged and still refused: a merge mention beside `$(…)` or a backtick on the command line; unquoted here-documents; a body fed to an interpreter; an operator inside a quote or comment; two here-documents on one line; a continued operator line; a missing closing line; CRLF text; a parenthesis or backtick on the operator line. In each of those the whole text is read as before.
+- Still enforcing: the merge gate's own checks on real `gh pr merge` commands and GitHub branch protection. No other gate changed.
+- Known limit: a quoted body written to a file and run later by a separate command (`bash script.sh`) is not read by this rule, as before for any file written with the Write tool.

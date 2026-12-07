@@ -17,6 +17,7 @@ const load = randomUUID();
 const crew = randomUUID();
 const mixer = `Invented Lane A Mixer ${run}`;
 const laterArchived = randomUUID(); // a vendor archived after it is put on a line
+const otherRep = randomUUID(); // an invented second sales rep who owns the admin-made job in the rep case
 // Batch jobs made by earlier tests, oldest first (a failed test restarts the worker, so not kept in memory).
 const batchJobs = () => sql(`SELECT string_agg(id::text, ',' ORDER BY created_at) FROM public.jobs
   WHERE customer_id = '${customer}' AND stock_path = 'batch';`).split(',').filter(Boolean);
@@ -147,6 +148,8 @@ test.afterAll(() => {
     DELETE FROM public.ground_crew_members WHERE crew_id = '${crew}';
     DELETE FROM public.ground_crews WHERE id = '${crew}';
     DELETE FROM public.vendors WHERE id = '${laterArchived}';
+    DELETE FROM public.profiles WHERE id = '${otherRep}';
+    DELETE FROM auth.users WHERE id = '${otherRep}';
     COMMIT;`);
 });
 
@@ -189,9 +192,13 @@ for (const role of ['admin', 'sales_rep'] as const) {
     if (role === 'sales_rep') {
       // Mason 2026-12-07: a rep may change any line's supplier, including on a job another user created.
       const adminJob = batchJobs()[0];
-      // Made by the admin run: stamp another creator so this is truly another user's job.
+      // Made by the admin run: give it to another invented rep so this is truly another rep's job.
       sql(`BEGIN; SET LOCAL session_replication_role = replica;
-        UPDATE public.jobs SET created_by = NULL WHERE id = '${adminJob}'; COMMIT;`);
+        INSERT INTO auth.users (id, email) VALUES ('${otherRep}', '${otherRep}@fixture.example.test') ON CONFLICT DO NOTHING;
+        INSERT INTO public.profiles (id, email, full_name, role, is_active)
+          VALUES ('${otherRep}', '${otherRep}@fixture.example.test', 'Invented Other Rep', 'sales_rep', true) ON CONFLICT DO NOTHING;
+        UPDATE public.jobs SET created_by = '${otherRep}' WHERE id = '${adminJob}'; COMMIT;`);
+      expect(sql(`SELECT created_by::text FROM public.jobs WHERE id = '${adminJob}';`)).toBe(otherRep);
       await page.goto(`/jobs/${adminJob}?tab=chemicals`);
       await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual(sources);
       await lineWithSource(page, '').getByLabel('Sourced from', { exact: true }).selectOption(customerVendor);

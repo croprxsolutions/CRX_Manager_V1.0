@@ -144,8 +144,16 @@ describe('NewVendorBill PO-overage handling', { timeout: 30_000 }, () => {
     expect(mockRpc.mock.calls[1][1]).toEqual(first);
   });
 
-  it('lets the admin continue without a PO after a bad purchaseOrder link (#3256)', async () => {
-    mockSearch.value = 'purchaseOrder=not-a-real-po';
+  it.each([
+    ['malformed', 'not-a-real-po'],
+    ['missing or ineligible', '00000000-0000-4000-8000-000000000000'],
+  ])('lets the admin continue without a PO after a %s purchaseOrder link (#3256)', async (_kind, poId) => {
+    mockSearch.value = `purchaseOrder=${poId}`;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = buildChain({ data: table === 'vendors' ? VENDORS : [], error: null });
+      chain.maybeSingle = () => Promise.resolve({ data: null, error: null });
+      return chain;
+    });
     mockRpc.mockResolvedValue({ data: 'bill-no-po', error: null });
     render(<NewVendorBill />);
     await screen.findByText(/purchase order could not be linked/i);

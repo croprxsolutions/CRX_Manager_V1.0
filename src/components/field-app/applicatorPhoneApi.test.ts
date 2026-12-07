@@ -121,6 +121,22 @@ describe('applicatorPhoneApi', () => {
     expect(JSON.stringify(jobs[0])).not.toMatch(/price|cost|memo|commission|split_pct/i);
   });
 
+  it('numbers choices that would otherwise look identical', async () => {
+    const twin = { ...fieldWork.fields[0], field_id: 'field-2' };
+    mocks.untypedRpc.mockResolvedValueOnce({ data: { ...fieldWork, fields: [{ ...fieldWork.fields[0], field_id: 'field-3' }, twin] }, error: null });
+    const fields = (await loadApplicatorPhoneJobs('applicator-1'))[0].fields ?? [];
+    expect(fields.map((field) => field.detail)).toEqual(['1 of 2', '2 of 2']);
+
+    const crew = new MockQueryBuilder({ data: [
+      { id: 'a', name: 'Jose', ground_crews: { name: 'North Crew' } },
+      { id: 'b', name: 'Jose', ground_crews: { name: 'North Crew' } },
+      { id: 'c', name: 'Jose', ground_crews: { name: 'South Crew' } },
+    ], error: null });
+    Object.assign(crew, { eq: vi.fn(() => crew) });
+    mocks.from.mockReturnValue(crew);
+    expect((await loadCrewMemberChoices()).map((member) => member.detail)).toEqual(['North Crew · 1 of 2', 'North Crew · 2 of 2', 'South Crew']);
+  });
+
   it('still lists the fields when their county and FSA numbers cannot be read', async () => {
     const jobsCrew = mocks.from('jobs_crew');
     mocks.from.mockImplementation((table: string) => (table === 'fields' ? new MockQueryBuilder({ data: null, error: new Error('denied') }) : jobsCrew));
@@ -147,7 +163,7 @@ describe('applicatorPhoneApi', () => {
     const eq = vi.fn(() => crew);
     Object.assign(crew, { eq });
     mocks.from.mockReturnValue(crew);
-    await expect(loadCrewMemberChoices()).resolves.toEqual([{ id: 'member-1', name: 'Sam Helper', crewName: 'North Crew' }]);
+    await expect(loadCrewMemberChoices()).resolves.toEqual([{ id: 'member-1', name: 'Sam Helper', detail: 'North Crew' }]);
     expect(mocks.from).toHaveBeenCalledWith('ground_crew_members');
     expect(eq).toHaveBeenCalledWith('is_active', true);
     expect(eq).toHaveBeenCalledWith('ground_crews.is_active', true);

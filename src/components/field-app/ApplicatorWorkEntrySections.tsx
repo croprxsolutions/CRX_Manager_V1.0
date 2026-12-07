@@ -144,7 +144,7 @@ export function CrewSection({ choices, selected, onToggle }: {
             <li key={member.id}>
               <label className="flex min-h-11 cursor-pointer items-center gap-3">
                 <input type="checkbox" checked={selected.includes(member.id)} onChange={() => onToggle(member.id)} className="h-6 w-6 shrink-0 accent-crx-green" />
-                <span className="text-base text-nav-dark">{member.name}{member.crewName && <span className="text-sm text-secondary"> · {member.crewName}</span>}</span>
+                <span className="text-base text-nav-dark">{member.name}{member.detail && <span className="text-sm text-secondary"> · {member.detail}</span>}</span>
               </label>
             </li>
           ))}

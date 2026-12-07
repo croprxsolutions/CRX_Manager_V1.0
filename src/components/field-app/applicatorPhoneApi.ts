@@ -108,8 +108,8 @@ export interface ApplicatorWorkEntryDraft {
 export interface CrewMemberChoice {
   id: string;
   name: string;
-  /** The member's ground crew, shown with the name so two people with one name are told apart. */
-  crewName: string | null;
+  /** The member's ground crew (plus "1 of 2" when still identical), shown so two people with one name are told apart. */
+  detail: string | null;
 }
 
 /** Active members of active ground crews, the people a pass can name as its crew. */
@@ -123,9 +123,23 @@ export async function loadCrewMemberChoices(): Promise<CrewMemberChoice[]> {
   if (error) throw error;
   return rowsFrom(data).flatMap((row) => (
     typeof row.id === 'string' && nullableString(row.name)
-      ? [{ id: row.id, name: (row.name as string).trim(), crewName: isRow(row.ground_crews) ? nullableString(row.ground_crews.name) : null }]
+      ? [{ id: row.id, name: (row.name as string).trim(), detail: isRow(row.ground_crews) ? nullableString(row.ground_crews.name) : null }]
       : []
-  ));
+  )).map((member, _index, members) => ({
+    ...member,
+    detail: withRepeatTag(member.detail, members.map((other) => `${other.name}|${other.detail}`), `${member.name}|${member.detail}`, members.indexOf(member)),
+  }));
+}
+
+/**
+ * Adds "1 of 2" to a choice whose visible label repeats another's, so the crew never faces two identical
+ * choices that would file the wrong field or person on the legal spray record.
+ */
+function withRepeatTag(detail: string | null, labels: string[], label: string, index: number): string | null {
+  const matches = labels.flatMap((other, at) => (other === label ? [at] : []));
+  if (matches.length < 2) return detail;
+  const tag = `${matches.indexOf(index) + 1} of ${matches.length}`;
+  return detail ? `${detail} · ${tag}` : tag;
 }
 
 export interface NextLoadProposal {
@@ -276,7 +290,6 @@ async function loadBilledCustomerNames(jobIds: string[]): Promise<Map<string, st
   return names;
 }
 
-/** The signed-in applicator's own scheduled and in-progress jobs. */
 /** County and FSA farm/tract/field numbers per field; a failed read only loses the extra detail. */
 async function loadFieldDetails(fieldIds: string[]): Promise<Map<string, string>> {
   if (fieldIds.length === 0) return new Map();
@@ -296,6 +309,13 @@ async function loadFieldDetails(fieldIds: string[]): Promise<Map<string, string>
   }));
 }
 
+function withFieldDetails(fields: ApplicatorPhoneField[], details: Map<string, string>): ApplicatorPhoneField[] {
+  const withDetail = fields.map((field) => ({ ...field, detail: details.get(field.fieldId) ?? null }));
+  const labels = withDetail.map((field) => `${field.fieldName}|${field.state}|${field.plannedAcres}|${field.detail}`);
+  return withDetail.map((field, index) => ({ ...field, detail: withRepeatTag(field.detail, labels, labels[index], index) }));
+}
+
+/** The signed-in applicator's own scheduled and in-progress jobs. */
 export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<ApplicatorPhoneJob[]> {
   // "Ready for review" is in_progress plus field_work_done_at (2.2 contract D5c), not a stored status.
   const { data, error } = await supabaseUntyped
@@ -332,7 +352,7 @@ export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<App
       remainingAcres: job.remaining_acres,
       carrierRateGpa: job.carrier_rate_gpa,
       billedCustomerNames: namesByJob.get(job.id) ?? [],
-      fields: work?.fields.map((field) => ({ ...field, detail: details.get(field.fieldId) ?? null })) ?? null,
+      fields: work ? withFieldDetails(work.fields, details) : null,
       entries: work?.entries ?? [],
     };
   });

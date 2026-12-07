@@ -76,7 +76,7 @@ describe('ApplicatorPhone', () => {
   beforeEach(() => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([job]);
     mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' }]);
-    mocks.loadCrewMemberChoices.mockResolvedValue([{ id: 'member-1', name: 'Sam Helper', crewName: 'North Crew' }]);
+    mocks.loadCrewMemberChoices.mockResolvedValue([{ id: 'member-1', name: 'Sam Helper', detail: 'North Crew' }]);
     mocks.saveApplicatorWorkEntry.mockResolvedValue({ recordId: 'pass-1', duplicate: false });
     mocks.markApplicatorJobDone.mockResolvedValue(undefined);
   });

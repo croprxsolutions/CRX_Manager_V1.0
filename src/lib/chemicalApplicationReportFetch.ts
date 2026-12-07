@@ -111,7 +111,7 @@ export async function fetchChemicalApplicationReportData(
     `)
     : supabase.from('jobs_crew').select(`
       id, job_number, job_date, scheduled_time, applicator_id, loader_comment,
-      customer:customers(farm_name, account_number),
+      customer:customers_crew(farm_name, account_number),
       vehicle:vehicles(vehicle_name),
       job_fields(field_id, acres_to_treat, crop, pests, sort_order,
         field:fields(field_name, county, state, crop_type))

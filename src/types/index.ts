@@ -786,6 +786,7 @@ export type RecordingConsentStatus = 'granted' | 'announced' | 'declined' | 'not
 
 export interface CustomerInteraction {
   id: string;
+  callback_note_id: string | null;
   customer_id: string;
   contact_id: string | null;
   interaction_type: InteractionType;
@@ -2534,13 +2535,16 @@ export interface ProductRate {
   updated_at: string;
 }
 
-/** One linked registration a label check could not compare, or one whose maximum the rate exceeds. */
-export interface ProductRateLabelEntry {
-  epa_registration: string;
+interface ProductRateLabelLimit {
   why?: 'registration_missing' | 'no_label_max' | 'max_basis_differs' | 'max_unit_not_comparable';
   max_label_rate?: number;
   max_label_rate_unit?: string;
 }
+/** One linked registration, or one active product size's saved maximum (#2428), that a label check could not
+ *  compare, or whose maximum the rate exceeds. */
+export type ProductRateLabelEntry =
+  | (ProductRateLabelLimit & { epa_registration: string })
+  | (ProductRateLabelLimit & { product_id: string; product_name: string });
 
 /** The label-maximum check (house rows only; warns, never blocks once a reason is saved). */
 export type ProductRateLabelCheck =
@@ -3850,6 +3854,8 @@ export interface Vehicle {
   registration: string | null;
   status: VehicleStatus;
   notes: string | null;
+  /** The rig's normal finished gallons per acre; prefills a new job's carrier_rate_gpa (20270419180000). */
+  default_carrier_gpa?: number | null; // admin_vehicle_register does not return it
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -3873,6 +3879,10 @@ export interface ApplicationService {
   default_rate_per_acre_cents: number;
   is_active: boolean;
   sort_order: number;
+  /** Whether CRX bills the customer for this service; written only by admin_save_application_service. */
+  bills_customer: boolean;
+  /** Outside company (vendor) for a custom applicator service. */
+  outside_vendor_id: string | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -4133,6 +4143,9 @@ export interface Job {
   commission_split: CommissionSplit | null;
   /** Phase 4 (2026-04-30): drives per-acre service fee on transfer_job_to_invoice. */
   application_service_id: string | null;
+  /** Copied from the service when it was picked (20270419180000); NULL with no service. */
+  application_service_bills_customer: boolean | null;
+  application_service_vendor_id: string | null;
   // Field-app parity #1 (2026-06-24): ChemMan scheduling + memo fields.
   call_date: string | null;
   date_proposed: string | null;
@@ -4638,6 +4651,9 @@ export interface FieldWorkJobFieldSummary {
   closed_acres: number;
   acres_left: number;
   reported_acres_left: number;
+  /** The field's state and its active restricted-use questions, so a first pass can answer them. */
+  state: string | null;
+  rup_prompts: Array<{ prompt_id: string; field_key: string; label: string }>;
 }
 
 export interface FieldWorkJobPassSummary {
@@ -4697,6 +4713,9 @@ export interface FieldExtraFieldChoice {
   field_id: string;
   field_name: string;
   acres: number;
+  /** The field's state and its active restricted-use questions, so a first pass can answer them. */
+  state: string | null;
+  rup_prompts: Array<{ prompt_id: string; field_key: string; label: string }>;
 }
 
 export interface FieldSprayRecord {

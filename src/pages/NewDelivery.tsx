@@ -415,20 +415,33 @@ export default function NewDelivery() {
       return;
     }
 
-    // Check for duplicate deliveries on same order
-    const { data: existingDels, error: dupCheckErr } = await supabase
-      .from('deliveries')
-      .select('delivery_number, status')
-      .eq('order_id', selectedOrderId)
-      .in('status', ['scheduled', 'in_progress']);
+    // Lock the form before the duplicate check (#2925): on a slow connection an edit typed during
+    // the check would otherwise be shown on screen but not saved, and a second click would check twice.
+    setSaving(true);
 
-    if (dupCheckErr) {
+    // Check for duplicate deliveries on same order
+    let existingDels: { delivery_number: string; status: string }[] | null = null;
+    try {
+      const { data, error: dupCheckErr } = await supabase
+        .from('deliveries')
+        .select('delivery_number, status')
+        .eq('order_id', selectedOrderId)
+        .in('status', ['scheduled', 'in_progress'])
+        // The form is locked while this runs: a stalled read must fail and unlock it, not hang.
+        .abortSignal(AbortSignal.timeout(15_000));
+      if (dupCheckErr) throw dupCheckErr;
+      // A missing result is not "no duplicates": only an array (even empty) clears the check.
+      if (!Array.isArray(data)) throw new Error('Duplicate check returned no result');
+      existingDels = data;
+    } catch {
       toast('error', 'Failed to check for existing deliveries');
+      setSaving(false);
       return;
     }
 
     if (existingDels && existingDels.length > 0) {
       const delList = existingDels.map(d => `${d.delivery_number} (${d.status.replace('_', ' ')})`).join(', ');
+      setSaving(false);
       setDuplicateWarning(
         `This order already has ${existingDels.length} active delivery(ies): ${delList}. Create another delivery for this order?`
       );

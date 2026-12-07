@@ -3,7 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   Plus, CheckSquare, Square, Pin, Clock, Pencil, Trash2,
   MessageCircle, Activity, LayoutGrid, User, Users, History, ListChecks,
-  AlertTriangle, Timer,
+  AlertTriangle, PhoneCall, Timer,
 } from 'lucide-react';
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -29,7 +29,9 @@ import NoteCard from '../components/team/NoteCard';
 import EntityBadge from '../components/team/EntityBadge';
 import NoteAttachments from '../components/team/NoteAttachments';
 import NotePhotoUpload from '../components/team/NotePhotoUpload';
+import CallbackOutcomeModal from '../components/team/CallbackOutcomeModal';
 import { canUseTeamNotePhotos } from '../lib/privatePhotos';
+import { hasPageAccess } from '../lib/pagePermissions';
 import EmptyState, { LoadFailedState } from '../components/ui/EmptyState';
 import HelpTip from '../components/ui/HelpTip';
 import TodaysDeliveries from '../components/team/TodaysDeliveries';
@@ -86,6 +88,7 @@ export default function TeamBoard() {
   const [modalOpen, setModalOpen] = useState(false);
   const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [selectedNote, setSelectedNote] = useState<ExtendedTeamNote | null>(null);
+  const [callbackTask, setCallbackTask] = useState<TeamNote | null>(null);
   const [editingNote, setEditingNote] = useState<TeamNote | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -618,6 +621,13 @@ export default function TeamBoard() {
   const canComplete = (note: TeamNote) =>
     isAdmin || note.created_by === profile?.id || note.assigned_to === profile?.id;
 
+  const canLogCallback = (note: TeamNote) => {
+    const denied = profile?.denied_pages ?? [];
+    return profile?.is_active === true && (role === 'admin' || role === 'sales_rep') && canComplete(note) && note.note_type === 'todo' && !note.is_completed
+      // Customer-linked tasks only (Mason, 2026-12-06); quote callbacks keep the checkbox until quote support ships.
+      && note.linked_entity_type === 'customer' && !!note.linked_entity_id && hasPageAccess(role, denied, 'customers');
+  };
+
   // ── Filtering ──
   const applyFilters = (notesList: ExtendedTeamNote[]): ExtendedTeamNote[] => {
     return notesList.filter(note => {
@@ -708,6 +718,14 @@ export default function TeamBoard() {
   const handleNoteClick = useCallback((note: ExtendedTeamNote) => {
     setSelectedNote(note);
     setDetailModalOpen(true);
+  }, []);
+
+  // Keep the board's comment count in step with the open task's comments after a post or delete (#2715).
+  const updateCommentCount = useCallback((noteId: string, count: number) => {
+    setNotes((prev) => (prev.some((n) => n.id === noteId && n.comment_count !== count)
+      ? prev.map((n) => (n.id === noteId ? { ...n, comment_count: count } : n))
+      : prev));
+    setSelectedNote((prev) => (prev && prev.id === noteId && prev.comment_count !== count ? { ...prev, comment_count: count } : prev));
   }, []);
 
   const handleDeleteNote = useCallback((noteId: string) => {
@@ -1516,6 +1534,17 @@ export default function TeamBoard() {
                   />
                 )}
               </div>
+
+              {canLogCallback(selectedNote) && (
+                <Button variant="secondary" className="min-h-11" icon={<PhoneCall className="h-4 w-4" />}
+                  onClick={() => {
+                    setCallbackTask(selectedNote);
+                    setDetailModalOpen(false);
+                    setSelectedNote(null);
+                  }}>
+                  Log callback outcome
+                </Button>
+              )}
               {selectedNote.content && (
                 <p className="text-sm text-secondary whitespace-pre-wrap">{selectedNote.content}</p>
               )}
@@ -1598,7 +1627,7 @@ export default function TeamBoard() {
               </div>
               <div className="mt-4">
                 {activeTab === 'comments' ? (
-                  <CommentsSection noteId={selectedNote.id} noteTitle={selectedNote.title} />
+                  <CommentsSection noteId={selectedNote.id} noteTitle={selectedNote.title} onCountChange={updateCommentCount} />
                 ) : (
                   <ActivityFeed noteId={selectedNote.id} />
                 )}
@@ -1607,6 +1636,13 @@ export default function TeamBoard() {
           </div>
         )}
       </Modal>
+
+      {callbackTask && profile && (
+        <CallbackOutcomeModal task={callbackTask} userId={profile.id} onClose={() => {
+          setCallbackTask(null);
+          void fetchNotes();
+        }} />
+      )}
 
       <ConfirmModal
         open={confirmDiscardNote}

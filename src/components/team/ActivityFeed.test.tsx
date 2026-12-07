@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 // ── Chainable supabase query mock ──────────────────────────────────────────
 // ActivityFeed calls supabase.from(...).select(...).order(...).limit(...) with
@@ -11,7 +11,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 // supabase.from('profile_public_view').select(...).in(...) for actor names
 // (PR-07 follow-up). Every chain method returns the same builder; the resolved
 // value is keyed by the last table name passed to `from()`.
-let tableData: Record<string, { data: unknown[] | null; error: null }> = {
+let tableData: Record<string, { data: unknown[] | null; error: { message: string } | null }> = {
   note_activity_log: { data: [], error: null },
   profile_public_view: { data: [], error: null },
 };
@@ -131,6 +131,29 @@ describe('ActivityFeed', () => {
     render(<ActivityFeed noteId={null} />);
     await waitFor(() => {
       expect(screen.getByText('No activity yet')).toBeInTheDocument();
+    });
+  });
+
+  describe('a failed read (#2715)', () => {
+    it('shows Try again instead of "No activity yet" when the read returns an error', async () => {
+      tableData.note_activity_log = { data: null, error: { message: 'offline' } };
+      render(<ActivityFeed noteId="note-1" />);
+      expect(await screen.findByText('Activity could not be loaded')).toBeInTheDocument();
+      expect(screen.queryByText('No activity yet')).toBeNull();
+
+      tableData.note_activity_log = { data: [], error: null };
+      fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+      expect(await screen.findByText('No activity yet')).toBeInTheDocument();
+      expect(screen.queryByText('Activity could not be loaded')).toBeNull();
+    });
+
+    it('stops loading and shows Try again when the read throws', async () => {
+      (queryBuilder.then as ReturnType<typeof vi.fn>).mockImplementation(
+        (_resolve: (v: unknown) => void, reject: (e: unknown) => void) => { reject(new Error('network down')); },
+      );
+      render(<ActivityFeed noteId="note-1" />);
+      // Used to stay on the loading skeleton for good.
+      expect(await screen.findByText('Activity could not be loaded')).toBeInTheDocument();
     });
   });
 });

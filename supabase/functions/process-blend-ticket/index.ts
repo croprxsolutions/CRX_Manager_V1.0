@@ -27,6 +27,8 @@ function assertRpcResult<T>(data: unknown, rpcName: string): T {
 const OCR_NETWORK_TIMEOUT_MS = 45_000;
 const OCR_LEASE_STALE_MS = 2 * 60 * 1000;
 const OCR_LEASE_HEARTBEAT_INTERVAL_MS = 30_000;
+// #2563 item 1: hand tickets are entered manually.
+const BLEND_TICKET_OCR_ENABLED = false;
 
 function bytesToBase64(bytes: Uint8Array): string {
   const chunkSize = 0x8000;
@@ -788,6 +790,13 @@ warnIfSentryMisconfigured("process-blend-ticket");
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return preflightResponse(req);
+  }
+
+  if (!BLEND_TICKET_OCR_ENABLED) {
+    return jsonResponse({
+      code: "BLEND_TICKET_OCR_DISABLED",
+      error: "Blend ticket OCR is disabled. Create blend tickets manually.",
+    }, 410);
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;

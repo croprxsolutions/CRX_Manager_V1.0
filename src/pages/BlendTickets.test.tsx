@@ -7,14 +7,14 @@ import type { BlendTicket } from '../types';
 
 const {
   mockFrom,
+  mockInvoke,
   mockToast,
   mockCheckMutationResult,
-  mockOcrEnabled,
   mockDownloadReportPdf,
   selectedTicket,
 } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
-  mockOcrEnabled: vi.fn(),
+  mockInvoke: vi.fn(),
   mockDownloadReportPdf: vi.fn(),
   mockToast: vi.fn(),
   mockCheckMutationResult: vi.fn(),
@@ -77,7 +77,7 @@ function ticketTable(rows: unknown[], mutation: QueryChain): QueryChain {
 }
 
 vi.mock('../lib/db', () => ({
-  supabase: { from: mockFrom, rpc: vi.fn() },
+  supabase: { from: mockFrom, rpc: vi.fn(), functions: { invoke: mockInvoke } },
   checkMutationResult: mockCheckMutationResult,
   assertRpcResult: vi.fn((data) => data),
 }));
@@ -88,13 +88,6 @@ vi.mock('../contexts/AuthContext', () => ({
 
 vi.mock('../components/ui/Toast', () => ({
   useToast: () => ({ toast: mockToast }),
-}));
-
-vi.mock('../hooks/useOCRProcessor', () => ({
-  useOCRProcessor: (enabled: boolean) => {
-    mockOcrEnabled(enabled);
-    return { isProcessing: false, processedCount: 0 };
-  },
 }));
 
 vi.mock('../hooks/useOCRThresholds', () => ({
@@ -128,7 +121,6 @@ vi.mock('../components/ui/BulkDeleteConfirmModal', () => ({
     ? <button onClick={onConfirm}>Confirm bulk delete</button>
     : null,
 }));
-vi.mock('../components/blendtickets/BulkTicketUpload', () => ({ BulkTicketUpload: () => null }));
 vi.mock('../components/blendtickets/ManualTicketCreate', () => ({
   ManualTicketCreate: ({ customers }: { customers: unknown[] }) => <div>manual create: {customers.length} customers</div>,
 }));
@@ -307,7 +299,7 @@ describe('BlendTickets list reads every row', () => {
   }, 30000);
 });
 
-describe('BlendTickets scanned-ticket upload is hidden', () => {
+describe('BlendTickets manual entry', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -320,13 +312,12 @@ describe('BlendTickets scanned-ticket upload is hidden', () => {
     expect(await screen.findByText('No blend tickets found')).toBeInTheDocument();
     expect(screen.getByText('Create your first blend ticket to get started')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Upload Tickets/ })).not.toBeInTheDocument();
-    // The OCR queue poll is off while upload is hidden (Taha, #2543).
-    expect(mockOcrEnabled).toHaveBeenCalledWith(false);
-    expect(mockOcrEnabled).not.toHaveBeenCalledWith(true);
+    expect(mockFrom).not.toHaveBeenCalledWith('ocr_processing_queue');
     expect(screen.getAllByRole('button', { name: /Create Manual/ })).toHaveLength(2);
     // The empty-state button opens the manual form.
     fireEvent.click(screen.getAllByRole('button', { name: /Create Manual/ })[1]);
     expect(await screen.findByText(/manual create:/)).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalled();
   });
 });
 

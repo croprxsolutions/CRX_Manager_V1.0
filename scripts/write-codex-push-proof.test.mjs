@@ -2180,6 +2180,13 @@ not json
     assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: "", today }).refuse, true, "round stop: an unreadable decision log refuses");
     assert.match(solRoundGate({ round: 5, prNumber: null, decisionLog: named, today }).message, /open the PR/, "round stop: no PR yet says open it first");
     assert.deepEqual(solRoundGate({ round: 4, prNumber: 1653, decisionLog: "", today }), { refuse: false, message: null }, "round stop: round 4 proceeds");
+    // #3150: lines appended under an older entry did not count, and the stop did not say so.
+    assert.match(r5.message, /under an older entry.*does not count/, "round stop: says appending to an older entry does not count");
+    assert.match(r5.message, /docs\/manual\/decision-log\.d\/2026-11-09-pr1653-sol-round5\.md/, "round stop: names the new file");
+    const template = r5.message.match(/^## [\s\S]*?^\*\*What this forbids[^\n]*$/m)?.[0];
+    assert.match(template ?? "", /^\*\*Decision \(Mason, 2026-11-09\):\*\* /m, "round stop: gives the template");
+    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: template, today }).refuse, true, "round stop: the unfilled template does not count");
+    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: template.replace(/<[^>\n]*>/g, "keep it"), today }).refuse, false, "round stop: the filled template counts");
     const dry = solRoundGate({ round: 5, prNumber: 1653, decisionLog: "", today, dryRun: true });
     assert.equal(dry.refuse, false, "round stop: --dry-run never refuses");
     assert.match(dry.message, /Sol round 5/, "round stop: --dry-run still reports the stop");

@@ -341,7 +341,7 @@ export default function CropPrograms() {
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-1">
           <SplitHeading title="Crop" accent="Programs" />
-          <HelpTip text="Reusable product templates for common crop programs (e.g. '2026 Corn Program'). When building a quote, use 'Apply Program' to auto-fill sections and items with pre-set products and rates." />
+          <HelpTip text="Reusable product templates for common crop programs (e.g. '2026 Corn Program'). On a job, use 'Load Program' to add its products and rates. Quotes can't load a program yet." />
         </span>
         {/* Saving rewrites the whole program list, so it must never start from a list that failed to load.
             (Until a read finishes, the page renders only the loading skeleton above, so no save can start early.) */}
@@ -364,7 +364,7 @@ export default function CropPrograms() {
             {isAdmin && (
               <>
                 <p className="text-xs text-gray-400 mt-1">
-                  Create a program template to quickly build quotes for common crop applications
+                  Create a program template to quickly fill in jobs for common crop applications
                 </p>
                 <Button className="mt-4" icon={<Plus className="w-4 h-4" />} onClick={openNew} disabled={writeBusy}>
                   Create First Program

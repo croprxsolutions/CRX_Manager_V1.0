@@ -7,6 +7,13 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "get_driver_customers": {
+      "chain": "smoke-driver-farm-lookup-chain.sql",
+      "container_prover": "prove-driver-lookup-completion-recorded-at-real-schema.mjs",
+      "area": ["regression", "security"],
+      "description": "REQUIRES 20270418130000. Read-only driver farm contacts smoke. Checks the exact contact response, Chicago yesterday in two session time zones, trigger enablement, grants, and refusal for an admin.",
+      "covers": ["get_driver_customers"]
+    },
     "set_application_record_lots": {
       "chain": "smoke-application-record-lots-stale-write.sql",
       "container_only": true,
@@ -373,6 +380,20 @@
         "security",
         "idempotency",
         "regression"
+      ]
+    },
+    "record_team_callback_outcome": {
+      "chain": "smoke-record-team-callback-outcome-chain.sql",
+      "description": "Team Board callback outcome chain (migration 20270418150000): no-auth, anon, a driver, an unrelated rep and a rep denied Customers are refused CALLBACK_ACCESS_DENIED; a past date and a stale task snapshot are refused with nothing written; the assigned rep saves a customer callback with a next date, writing one outbound call linked to the task, completing it and creating one new task that keeps title, priority, link and the rep; an exact replay returns the same receipt and writes nothing; an edited replay raises CALLBACK_REPLAY_PAYLOAD_MISMATCH; a reopened task refuses a second outcome and keeps its customer link (CALLBACK_SOURCE_TASK_LOCKED); an admin save with no note or date writes the default summary and no task; the browser role cannot move the link; a quote-linked task is refused CALLBACK_TASK_UNAVAILABLE with nothing written; anon has no EXECUTE and client roles cannot EXECUTE the guard trigger. Terminal rollback.",
+      "covers": [
+        "record_team_callback_outcome",
+        "guard_callback_note_link",
+        "guard_callback_source_task_link"
+      ],
+      "area": [
+        "lifecycle",
+        "security",
+        "idempotency"
       ]
     },
     "complete_team_note": {

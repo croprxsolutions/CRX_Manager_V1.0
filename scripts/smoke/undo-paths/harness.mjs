@@ -187,6 +187,29 @@ export function replay({ stopBefore } = {}) {
   psql(LIVE_UID, { user: 'supabase_admin' });
   console.log(`[undo-paths] replayed ${replayed} post-baseline migrations into ${NAME}`);
 }
+/**
+ * Applies a candidate migration the way scripts/apply-migration-file.mjs sends it to Postgres: the whole
+ * file (LF-normalized) plus its ledger row as ONE `BEGIN; ... COMMIT;` message, not statement by statement.
+ * psql's \gexec sends its text as a single simple-query message, so every statement shares one
+ * statement_timestamp() exactly as on the live apply; `psql -f` / `-1` do not, which is how a
+ * transaction_timestamp() = statement_timestamp() guard once passed a proof and would have failed live
+ * (#3150). New provers use this for the candidate file. Returns the docker result; pass allowFailure to
+ * inspect a refusal. Keep the wrapper in step with `wrapped` in apply-migration-file.mjs.
+ */
+export function applyAsOneMessage(file, { allowFailure = false } = {}) {
+  const sql = lf(file);
+  const stem = path.basename(file, '.sql');
+  const tag = `crx_apply_${Date.now().toString(36)}`;
+  assert.ok(!sql.includes(`$${tag}$`), 'dollar-quote tag collides with the file');
+  const wrapped = `BEGIN;\n${sql}\n;\n`
+    + 'INSERT INTO supabase_migrations.schema_migrations (version, name, statements)\n'
+    + `VALUES ('${stem.slice(0, 14)}', '${stem}', ARRAY[$${tag}$${sql}$${tag}$]);\nCOMMIT;`;
+  stageText('one-message.sql', wrapped);
+  // psql reads the file itself and \gexec runs the text as ONE simple-query message, with no process-argument
+  // size limit (a 300 KB migration would break `psql -c "$(cat ...)"`).
+  const script = "\\set wrapped `cat /tmp/one-message.sql`\nSELECT :'wrapped' \\gexec\n";
+  return docker(psqlArgs(), { input: script, allowFailure });
+}
 export function removeContainer() { if (created) docker(['rm', '-f', NAME], { allowFailure: true }); }
 
 /** Deterministic fixture ids: `id('a1')` → 7c7a0000-…-0000000000a1. */

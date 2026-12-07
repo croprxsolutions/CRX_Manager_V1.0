@@ -590,6 +590,8 @@ describe('JobDetail cross-record binding', () => {
     await screen.findByRole('option', { name: /Current Service/ });
     fireEvent.change(servicePicker, { target: { value: 'service-2' } });
     await waitFor(() => expect(mockLoadApplicationServiceBilling).toHaveBeenCalledWith('service-2'));
+    // Save waits for the picked service's rig lookup (Sol early #4).
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
 
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_job', expect.objectContaining({

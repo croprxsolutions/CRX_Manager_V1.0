@@ -26,7 +26,7 @@ import { useRowSelection, createCheckboxColumn } from '../hooks/useRowSelection'
 import { exportToCSV, formatProductMoneyCSV } from '../lib/csvExport';
 import { formatUSD as fmt } from '../lib/money';
 import { formatMsrp } from '../lib/productMsrp';
-import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
+import { fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { BUSINESS_TIMEZONE } from '../lib/dateUtils';
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { SkeletonTable } from '../components/ui/Skeleton';
@@ -183,10 +183,10 @@ async function readProductList(isAdmin: boolean, isCurrent: () => boolean): Prom
 }
 
 /** Product id → the newest time it was turned off. Products turned off before the history began have no entry. */
-async function readTurnedOffDates(): Promise<Map<string, string>> {
-  const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase.from('product_change_history')
+async function readTurnedOffDates(inactiveIds: string[]): Promise<Map<string, string>> {
+  const { data, error } = await fetchAllRowsForIds(inactiveIds, (idChunk, from, to) => pageWithList(supabase.from('product_change_history')
     .select('id, product_id, changed_at', { count: 'exact' })
-    .eq('field_name', 'is_active').eq('new_value', 'false')
+    .in('product_id', idChunk).eq('field_name', 'is_active').eq('new_value', 'false')
     .order('changed_at', { ascending: false }).order('id', { ascending: false })
     .range(from, to)));
   if (error) throw error;
@@ -239,6 +239,7 @@ export default function Products() {
   const canBulkAction = role === 'admin' || role === 'sales_rep';
   const isAdmin = role === 'admin';
 
+  const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
   // The page's reads. A failed one says so with Try again; an action that needs it stays off until it loads.
   // The key names the role, so a role change never keeps rows read without (or with) cost.
   const productsRead = useLoad(`products:${isAdmin ? 'admin' : 'staff'}`,
@@ -253,8 +254,10 @@ export default function Products() {
     { refreshToken: parentsReload, report: { extra: { context: 'get_product_parents' } } });
   // Generics keep their EPA numbers on their brands; until this loads, the badge checks the product's own number only.
   const brandEpaRead = useLoad('product-brand-epa-owners', fetchBrandEpaOwners, { report: { extra: { context: 'brand_epa_owners' } } });
-  // Turn-off dates only label rows: a failed read leaves the column blank. Re-read with every list read.
-  const turnedOffRead = useLoad('product-turned-off-dates', readTurnedOffDates,
+  // Turn-off dates only label rows: a failed read leaves the column blank. Read only while inactive products are
+  // listed, for those products, again with every list read.
+  const turnedOffRead = useLoad(statusFilter === 'active' ? null : 'product-turned-off-dates',
+    () => readTurnedOffDates((productsRead.status === 'loaded' ? productsRead.data : []).filter((p) => !p.is_active).map((p) => p.id)),
     { refreshToken: productsRead.status === 'loaded' ? productsRead.data : null, report: { extra: { context: 'product_turned_off_dates' } } });
 
   const loadError = productsRead.status === 'failed';
@@ -322,7 +325,6 @@ export default function Products() {
   const [rateLock, setRateLock] = useState<ProductRateLock | null>(null);
   const [categoryFilter, setCategoryFilter] = useState('');
   const [vendorFilter, setVendorFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
   const [setupFilter, setSetupFilter] = useState<SetupFilter>('');
   // The table owns its search box; it reports the text so the price sheet can match what the table shows.
   const [tableSearch, setTableSearch] = useState('');

@@ -21,6 +21,7 @@ import {
   resolveNpmScriptChain,
   readPackageScripts,
   checkPrBase,
+  codexExecStdinWarning,
 } from "./bash-safety-lib.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -90,6 +91,22 @@ ok(checkDangerousCommand("git push --force origin main"), "force push blocked");
 ok(checkDangerousCommand("git push -f origin main"), "force push -f blocked");
 ok(checkDangerousCommand("git reset --hard HEAD~1"), "hard reset blocked");
 ok(checkDangerousCommand("git checkout ."), "discard-all checkout blocked");
+// codex exec with stdin left open hangs forever (2026-12-02 retro). ADVISORY only (Mason, 2026-12-03).
+{
+  const bare = 'codex exec -m gpt-6-luna "$(cat prompt.md)" > out.txt 2>&1';
+  eq(checkCommandDeep(bare), null, "codex exec with open stdin is never blocked");
+  ok(codexExecStdinWarning(bare), "codex exec with open stdin warns");
+  ok(codexExecStdinWarning('CODEX_HOME=/tmp /c/npm/codex.exe exec "x"'), "codex exec via path with env prefix warns");
+  for (const fed of [
+    "codex exec -m gpt-6-luna - < prompt.md > out.txt 2>&1",
+    "cat prompt.md | codex exec -",
+    'codex exec "x" < /dev/null',
+    "codex exec - <<'EOF'\nreview this\nEOF",
+    'grep -rn "codex exec" .claude',
+    'echo "codex exec"',
+    "codex --version",
+  ]) eq(codexExecStdinWarning(fed), null, `no warning: ${fed}`);
+}
 ok(checkDangerousCommand("git clean -fd"), "git clean -f blocked");
 ok(checkDangerousCommand("npm test -- --no-verify"), "--no-verify blocked");
 // The flag is blocked anywhere and in any spelling the shell turns back into it;
@@ -766,6 +783,11 @@ ok(!r.stdout.includes('"permissionDecision":"deny"'), "bash-safety.mjs allows np
 r = runHook({ tool_name: "Bash", tool_input: { command: "git push --force origin main" } });
 eq(r.status, 0, "bash-safety.mjs exits 0 on dangerous command");
 ok(r.stdout.includes('"permissionDecision":"deny"'), "bash-safety.mjs denies a force push");
+
+r = runHook({ tool_name: "Bash", tool_input: { command: 'codex exec "review" > out.txt 2>&1' } });
+eq(r.status, 0, "bash-safety.mjs exits 0 on a bare codex exec");
+ok(!r.stdout.includes("permissionDecision"), "bash-safety.mjs never blocks or asks on a bare codex exec");
+ok(JSON.parse(r.stdout).systemMessage.includes("codex exec"), "bash-safety.mjs warns on a bare codex exec");
 
 // The shapes that used to be refused with a misleading "maintenance producer"
 // message pass the LIVE hook too, not only the library predicate.

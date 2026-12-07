@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  clearSplitSaveKey, evenMicroShares, payerNoteChanges, microToPctText, staleNoteIds, pctTextToMicro, splitProblem, splitSaveErrorMessage, splitSaveKey,
+  clearSplitSaveKey, evenMicroShares, savedStateMoved, payerNoteChanges, microToPctText, staleNoteIds, pctTextToMicro, splitProblem, splitSaveErrorMessage, splitSaveKey,
 } from './fieldSplit';
 
 describe('field split shares (micro-percent)', () => {
@@ -75,5 +75,22 @@ describe('split save retry key (contract rule 3)', () => {
     expect(splitSaveKey('user-1', 'field-1', 'request-B')).not.toBe(second);
     // After a confirmed save, going back to A is a new change: it must not replay A's old reply.
     expect(splitSaveKey('user-1', 'field-1', 'request-A')).not.toBe(first);
+  });
+
+  it('keeps the key across retries when browser storage is full', () => {
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+    try {
+      const key = splitSaveKey('user-9', 'field-9', 'request-X');
+      expect(splitSaveKey('user-9', 'field-9', 'request-X')).toBe(key);
+    } finally {
+      spy.mockRestore();
+      clearSplitSaveKey('user-9', 'field-9');
+    }
+  });
+
+  it('knows when the saved split or a note moved since the screen loaded', () => {
+    expect(savedStateMoved('v1', { a: 'x' }, 'v1', { a: 'x' })).toBe(false);
+    expect(savedStateMoved('v1', { a: 'x' }, 'v2', { a: 'x' })).toBe(true);
+    expect(savedStateMoved('v1', { a: 'x' }, 'v1', { a: 'y' })).toBe(true);
   });
 });

@@ -12,10 +12,6 @@ const productName = `Below Cost Retry ${run} (invented)`;
 const farm = `Below Cost Retry Farm ${run}`;
 
 async function signIn(page: Page) {
-  await page.addLocatorHandler(
-    page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /What's new/i }) }),
-    async (dialog) => { await dialog.getByRole('button', { name: 'Close' }).click(); },
-  );
   await page.goto('/login');
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
@@ -124,7 +120,7 @@ test('a new order approval is bound to the list shown and kept out of the notes,
 
   const sent: Array<{ key: string; notes: string; reason: string }> = [];
   page.on('request', (request) => {
-    if (request.url().endsWith('/rpc/create_direct_order') && request.method() === 'POST') {
+    if (request.url().endsWith('/rpc/create_direct_order_with_credit_notice') && request.method() === 'POST') {
       const body = request.postDataJSON() ?? {};
       sent.push({ key: String(body.p_idempotency_key ?? ''), notes: String(body.p_notes ?? ''), reason: String(body.p_below_cost_reason ?? '') });
     }

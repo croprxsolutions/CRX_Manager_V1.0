@@ -103,8 +103,11 @@ const codex = resolveCodex()
 const args = [
   'exec', '--ephemeral', '--ignore-user-config',
   '--model', reviewModel, '-c', `model_reasoning_effort="${reviewEffort}"`,
-  '--sandbox', 'read-only', '-C', repoRoot,
+  '--sandbox', 'read-only', '-c', 'approval_policy=never', '-C', repoRoot,
 ]
+// On Windows the read-only sandbox needs the elevated native backend or every command is
+// 'blocked by policy'; it stays read-only (same backend as the push-proof reviewer).
+if (process.platform === 'win32') args.splice(args.indexOf('-C'), 0, '-c', 'windows.sandbox="elevated"')
 
 const res = spawnSync(codex, args, {
   input: prompt, // prompt via stdin — a large diff would blow the Windows ~32K argv cap

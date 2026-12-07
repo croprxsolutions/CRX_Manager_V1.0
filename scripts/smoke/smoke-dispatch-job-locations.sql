@@ -55,8 +55,15 @@ DECLARE
   v_seen     int;
   -- jobs_crew after 20270308040000; older replays (historical proof runners) read the base table instead.
   v_has_crew_view boolean := to_regclass('public.jobs_crew') IS NOT NULL;
+  -- Table the crew-side reads go through; the lockdown makes this jobs_crew, never the base table.
+  v_read_rel text := 'jobs';
   v_crew_member uuid;  -- a profile that is a member of v_crew (for crew RLS read)
 BEGIN
+  IF v_has_crew_view THEN v_read_rel := 'jobs_crew'; END IF;
+  -- Lockdown is on (a sibling crew view exists) but jobs_crew is gone: refuse rather than quietly read the base table.
+  IF NOT v_has_crew_view AND (to_regclass('public.job_chemicals_crew') IS NOT NULL OR to_regclass('public.job_field_shares_crew') IS NOT NULL OR to_regclass('public.field_billing_defaults_crew') IS NOT NULL) THEN
+    RAISE EXCEPTION 'FAIL 0: crew lockdown is on but jobs_crew is missing; this smoke would read the base jobs table';
+  END IF;
   -- ----------------------------------------------------------------- actor
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true
    ORDER BY created_at LIMIT 1;
@@ -292,7 +299,7 @@ BEGIN
   IF v_seen <> 1 THEN RAISE EXCEPTION 'FAIL 12: crew member cannot read crew dispatch row (saw %)', v_seen; END IF;
   -- crew member can also read the PARENT job (else their work is invisible on the board)
   IF v_has_crew_view THEN SELECT count(*) INTO v_seen FROM jobs_crew WHERE id = v_job; ELSE SELECT count(*) INTO v_seen FROM jobs WHERE id = v_job; END IF;
-  IF v_seen <> 1 THEN RAISE EXCEPTION 'FAIL 12: crew member cannot read parent job via jobs_crew'; END IF;
+  IF v_seen <> 1 THEN RAISE EXCEPTION 'FAIL 12: crew member cannot read parent job via %', v_read_rel; END IF;
   RESET role;
 
   -- ============================================ 13) PER-LOCATION APPLICATOR READS PARENT JOB (Codex re-review P1)
@@ -302,7 +309,7 @@ BEGIN
     json_build_object('sub', v_app2, 'role', 'authenticated')::text, true);
   PERFORM set_config('role', 'authenticated', true);
   IF v_has_crew_view THEN SELECT count(*) INTO v_seen FROM jobs_crew WHERE id = v_job; ELSE SELECT count(*) INTO v_seen FROM jobs WHERE id = v_job; END IF;
-  IF v_seen <> 1 THEN RAISE EXCEPTION 'FAIL 13: per-location applicator cannot read parent job (RLS)'; END IF;
+  IF v_seen <> 1 THEN RAISE EXCEPTION 'FAIL 13: per-location applicator cannot read parent job via %', v_read_rel; END IF;
   RESET role;
 
   -- ============================================ 13b) DEACTIVATED ASSIGNEE LOSES VISIBILITY (Codex re-review-6 P2)
@@ -317,7 +324,7 @@ BEGIN
   SELECT count(*) INTO v_seen FROM job_location_dispatches WHERE job_field_id = v_jf_b;
   IF v_seen <> 0 THEN RAISE EXCEPTION 'FAIL 13b: deactivated assignee still reads dispatch row (saw %)', v_seen; END IF;
   IF v_has_crew_view THEN SELECT count(*) INTO v_seen FROM jobs_crew WHERE id = v_job; ELSE SELECT count(*) INTO v_seen FROM jobs WHERE id = v_job; END IF;
-  IF v_seen <> 0 THEN RAISE EXCEPTION 'FAIL 13b: deactivated assignee still reads parent job (saw %)', v_seen; END IF;
+  IF v_seen <> 0 THEN RAISE EXCEPTION 'FAIL 13b: deactivated assignee still reads parent job via % (saw %)', v_read_rel, v_seen; END IF;
   RESET role;
   -- reactivate for the remaining steps
   PERFORM set_config('request.jwt.claims',
@@ -338,7 +345,7 @@ BEGIN
   -- v_app2 no longer reads the parent job EITHER (no other live dispatch to them).
   -- (v_jf_a is dispatched to v_app1, not v_app2, so v_app2 has no live grant.)
   IF v_has_crew_view THEN SELECT count(*) INTO v_seen FROM jobs_crew WHERE id = v_job; ELSE SELECT count(*) INTO v_seen FROM jobs WHERE id = v_job; END IF;
-  IF v_seen <> 0 THEN RAISE EXCEPTION 'FAIL 14: former assignee still reads parent job after cancel (saw %)', v_seen; END IF;
+  IF v_seen <> 0 THEN RAISE EXCEPTION 'FAIL 14: former assignee still reads parent job via % after cancel (saw %)', v_read_rel, v_seen; END IF;
   RESET role;
 
   -- ============================================ 15) PER-LOCATION ASSIGNEE READS job_fields (Codex re-review-3 P2)
@@ -354,12 +361,20 @@ BEGIN
 
   -- ============================================ 17) PER-LOCATION ASSIGNEE READS customer (Codex re-review-4 P2)
   -- v_jf_c is dispatched to v_crew; v_app1 is a member. The board embeds
-  -- customer:customers(farm_name) — confirm v_app1 can read the job's customer row.
+  -- the job's customer — confirm v_app1 can read the job's customer row. After 20270417190000 crew read it through
+  -- customers_crew (EXECUTE: the view does not exist on older replays) and the base customers table gives them nothing.
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', v_app1, 'role', 'authenticated')::text, true);
   PERFORM set_config('role', 'authenticated', true);
-  SELECT count(*) INTO v_seen FROM customers WHERE id = v_cust;
-  IF v_seen <> 1 THEN RAISE EXCEPTION 'FAIL 17: per-location assignee cannot read the job customer (saw %)', v_seen; END IF;
+  IF to_regclass('public.customers_crew') IS NOT NULL THEN
+    EXECUTE 'SELECT count(*) FROM public.customers_crew WHERE id = $1' INTO v_seen USING v_cust;
+    IF v_seen <> 1 THEN RAISE EXCEPTION 'FAIL 17: per-location assignee cannot read the job customer via customers_crew (saw %)', v_seen; END IF;
+    SELECT count(*) INTO v_seen FROM customers WHERE id = v_cust;
+    IF v_seen <> 0 THEN RAISE EXCEPTION 'FAIL 17: per-location assignee still reads the customers base table (saw %)', v_seen; END IF;
+  ELSE
+    SELECT count(*) INTO v_seen FROM customers WHERE id = v_cust;
+    IF v_seen <> 1 THEN RAISE EXCEPTION 'FAIL 17: per-location assignee cannot read the job customer (saw %)', v_seen; END IF;
+  END IF;
   RESET role;
 
   -- ============================================ 19) DEACTIVATED CREW LOSES VISIBILITY (Codex re-review-9 P2)

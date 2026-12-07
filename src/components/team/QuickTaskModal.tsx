@@ -7,8 +7,10 @@ import { useToast } from '../ui/Toast';
 import Modal from '../ui/Modal';
 import Input from '../ui/Input';
 import Button from '../ui/Button';
+import ConfirmModal from '../ui/ConfirmModal';
 import type { LinkedEntityType, NoteType, NotePriority, Profile } from '../../types';
 import { toSentryError } from '../../lib/sentryError';
+import { createTeamNote, TEAM_NOTES_CHANGED_EVENT, type TeamNotesChanged } from './saveTeamNote';
 
 interface QuickTaskModalProps {
   open: boolean;
@@ -33,32 +35,13 @@ const entityDisplayNames: Record<LinkedEntityType, string> = {
   product: 'Product',
 };
 
-type TaskFields = {
-  title: string;
-  content: string | null;
-  note_type: NoteType;
-  priority: NotePriority;
-  assigned_to: string | null;
-  due_date: string | null;
-  created_by: string;
-  linked_entity_type: LinkedEntityType;
-  linked_entity_id: string;
-};
-
-async function saveQuickTask(fields: TaskFields, callbackId: string | null) {
-  const input: TaskFields & { id?: string } = callbackId ? { id: callbackId, ...fields } : fields;
-  const { error } = await supabase.from('team_notes').insert(input);
-  if (!error) return true;
-  if (!callbackId || error.code !== '23505') throw error;
-
-  // A lost save response can leave this same callback in Team Board already.
-  const prior = await supabase.from('team_notes')
-    .select('title, content, note_type, priority, assigned_to, due_date, created_by, linked_entity_type, linked_entity_id, deleted_at')
-    .eq('id', callbackId).eq('created_by', fields.created_by).maybeSingle();
-  if (prior.error || !prior.data) throw prior.error ?? error;
-  if (prior.data.deleted_at) throw new Error('This callback was saved and then deleted on Team Board. Close this form to schedule a new one.');
-  const saved = prior.data;
-  return Object.keys(fields).every((key) => saved[key as keyof TaskFields] === fields[key as keyof TaskFields]);
+// True when the form differs from how it opened (the prefill plus the default type, priority and no due date).
+function formHasChanges(
+  current: { title: string; content: string; assignedTo: string; noteType: NoteType; priority: NotePriority; dueDate: string },
+  opened: { title: string; content: string; assignedTo: string },
+) {
+  return current.title !== opened.title || current.content !== opened.content || current.assignedTo !== opened.assignedTo
+    || current.noteType !== 'todo' || current.priority !== 'medium' || current.dueDate !== '';
 }
 
 export default function QuickTaskModal({
@@ -86,11 +69,12 @@ export default function QuickTaskModal({
   const [assigneeStatus, setAssigneeStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [assigneeRetry, setAssigneeRetry] = useState(0);
   const [saving, setSaving] = useState(false);
-  const callbackIdRef = useRef<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const noteIdRef = useRef<string | null>(null);
   const waitingForAssignee = callbackOnly && !!assignedTo && assigneeStatus !== 'ready';
   const callbackAssigneeUnavailable = callbackOnly && !!assignedTo && !profiles.some((person) => person.id === assignedTo);
 
-  useEffect(() => { callbackIdRef.current = null; }, [open, entityId]);
+  useEffect(() => { noteIdRef.current = null; }, [open, entityId]);
 
   // Reset form when modal opens with new prefill values
   useEffect(() => {
@@ -101,8 +85,20 @@ export default function QuickTaskModal({
       setNoteType('todo');
       setPriority('medium');
       setDueDate('');
+      setConfirmDiscard(false);
     }
   }, [open, prefillTitle, prefillContent, prefillAssignee]);
+
+  // Anything changed since the form opened. Closing then asks first, so typed text is never dropped by accident (#2715).
+  const isDirty = formHasChanges(
+    { title, content, assignedTo, noteType, priority, dueDate },
+    { title: prefillTitle, content: prefillContent, assignedTo: prefillAssignee },
+  );
+  const requestClose = () => {
+    if (saving) return;
+    if (isDirty) setConfirmDiscard(true);
+    else onClose();
+  };
 
   // Load profiles for the assign-to dropdown
   useEffect(() => {
@@ -142,8 +138,9 @@ export default function QuickTaskModal({
 
     setSaving(true);
     try {
-      if (callbackOnly && !callbackIdRef.current) callbackIdRef.current = crypto.randomUUID();
-      const matches = await saveQuickTask({
+      // One id per opened form: a retried save cannot create a second task (#2714).
+      noteIdRef.current ??= crypto.randomUUID();
+      const matches = await createTeamNote(noteIdRef.current, {
         title: title.trim(),
         content: content.trim() || null,
         note_type: callbackOnly ? 'todo' : noteType,
@@ -153,11 +150,12 @@ export default function QuickTaskModal({
         created_by: profile.id,
         linked_entity_type: entityType,
         linked_entity_id: entityId,
-      }, callbackOnly ? callbackIdRef.current : null);
+      });
 
       onCreated?.();
+      window.dispatchEvent(new CustomEvent<TeamNotesChanged>(TEAM_NOTES_CHANGED_EVENT, { detail: { entityType, entityId } }));
       if (matches) toast('success', callbackOnly ? 'Callback saved' : 'Task created successfully');
-      else toast('error', 'The earlier callback was already saved. Open it on Team Board to make changes.');
+      else toast('error', `The earlier ${callbackOnly ? 'callback' : 'task'} was already saved. Open it on Team Board to make changes.`);
       onClose(true);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'QuickTaskModal.handleSave' } });
@@ -172,81 +170,93 @@ export default function QuickTaskModal({
     'w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green';
 
   return (
-    <Modal open={open} onClose={() => { if (!saving) onClose(); }} title={callbackOnly ? 'Schedule callback' : 'Quick Task'} accent={callbackOnly ? undefined : 'Note'}>
-      <fieldset className="space-y-4" disabled={saving}>
-        {/* Entity badge */}
-        <div className="flex items-center gap-2 px-3 py-2 bg-gray-50 rounded-lg text-sm text-secondary">
-          <LinkIcon className="w-4 h-4 shrink-0" />
-          <span>Linked to: {entityDisplayNames[entityType]}</span>
-        </div>
-
-        <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
-
-        <div>
-          <label htmlFor={`${fieldId}-content`} className="block text-sm font-medium text-secondary mb-1">Content</label>
-          <textarea
-            id={`${fieldId}-content`}
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-            rows={3}
-            aria-describedby={`${fieldId}-audience`}
-            className={selectClass}
-          />
-          {/* Team Board is readable by every staff role, drivers included (Sol r4 on #2729). */}
-          <p id={`${fieldId}-audience`} className="mt-1 text-xs text-secondary">
-            Team Board is visible to all staff. Keep prices and quote details on the quote.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {!callbackOnly && <div>
-            <label htmlFor={`${fieldId}-type`} className="block text-sm font-medium text-secondary mb-1">Type</label>
-            <select id={`${fieldId}-type`} value={noteType} onChange={(e) => setNoteType(e.target.value as NoteType)} className={selectClass}>
-              <option value="note">Note</option>
-              <option value="todo">To-Do</option>
-              <option value="announcement">Announcement</option>
-            </select>
-          </div>}
-          <div>
-            <label htmlFor={`${fieldId}-priority`} className="block text-sm font-medium text-secondary mb-1">Priority</label>
-            <select id={`${fieldId}-priority`} value={priority} onChange={(e) => setPriority(e.target.value as NotePriority)} className={selectClass}>
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-              <option value="urgent">Urgent</option>
-            </select>
+    <>
+      <Modal open={open} closeDisabled={saving || confirmDiscard} onClose={requestClose} title={callbackOnly ? 'Schedule callback' : 'Quick Task'} accent={callbackOnly ? undefined : 'Note'}>
+        <fieldset className="space-y-4" disabled={saving}>
+          {/* Entity badge */}
+          <div className="flex items-center gap-2 px-3 py-2 bg-gray-50 rounded-lg text-sm text-secondary">
+            <LinkIcon className="w-4 h-4 shrink-0" />
+            <span>Linked to: {entityDisplayNames[entityType]}</span>
           </div>
-        </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
+
           <div>
-            <label htmlFor={`${fieldId}-assignee`} className="block text-sm font-medium text-secondary mb-1">Assign To</label>
-            <select id={`${fieldId}-assignee`} value={assignedTo} onChange={(e) => setAssignedTo(e.target.value)} className={selectClass}>
-              <option value="">Unassigned</option>
-              {callbackAssigneeUnavailable && (
-                <option value={assignedTo}>{assigneeStatus === 'loading' ? 'Loading assigned rep…' : 'Selected assignee unavailable'}</option>
+            <label htmlFor={`${fieldId}-content`} className="block text-sm font-medium text-secondary mb-1">Content</label>
+            <textarea
+              id={`${fieldId}-content`}
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              rows={3}
+              aria-describedby={`${fieldId}-audience`}
+              className={selectClass}
+            />
+            {/* Team Board is readable by every staff role, drivers included (Sol r4 on #2729). */}
+            <p id={`${fieldId}-audience`} className="mt-1 text-xs text-secondary">
+              Team Board is visible to all staff. Keep prices and quote details on the quote.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {!callbackOnly && <div>
+              <label htmlFor={`${fieldId}-type`} className="block text-sm font-medium text-secondary mb-1">Type</label>
+              <select id={`${fieldId}-type`} value={noteType} onChange={(e) => setNoteType(e.target.value as NoteType)} className={selectClass}>
+                <option value="note">Note</option>
+                <option value="todo">To-Do</option>
+                <option value="announcement">Announcement</option>
+              </select>
+            </div>}
+            <div>
+              <label htmlFor={`${fieldId}-priority`} className="block text-sm font-medium text-secondary mb-1">Priority</label>
+              <select id={`${fieldId}-priority`} value={priority} onChange={(e) => setPriority(e.target.value as NotePriority)} className={selectClass}>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor={`${fieldId}-assignee`} className="block text-sm font-medium text-secondary mb-1">Assign To</label>
+              <select id={`${fieldId}-assignee`} value={assignedTo} onChange={(e) => setAssignedTo(e.target.value)} className={selectClass}>
+                <option value="">Unassigned</option>
+                {callbackAssigneeUnavailable && (
+                  <option value={assignedTo}>{assigneeStatus === 'loading' ? 'Loading assigned rep…' : 'Selected assignee unavailable'}</option>
+                )}
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>{p.full_name?.trim() || 'Name unavailable'}</option>
+                ))}
+              </select>
+              {callbackOnly && assigneeStatus === 'failed' && (
+                <Button size="sm" variant="ghost" className="min-h-11" onClick={() => {
+                  setAssigneeStatus('loading');
+                  setAssigneeRetry((attempt) => attempt + 1);
+                }}>Retry loading assignees</Button>
               )}
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>{p.full_name?.trim() || 'Name unavailable'}</option>
-              ))}
-            </select>
-            {callbackOnly && assigneeStatus === 'failed' && (
-              <Button size="sm" variant="ghost" className="min-h-11" onClick={() => {
-                setAssigneeStatus('loading');
-                setAssigneeRetry((attempt) => attempt + 1);
-              }}>Retry loading assignees</Button>
-            )}
+            </div>
+            <Input label="Due Date" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
           </div>
-          <Input label="Due Date" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-        </div>
 
-        <div className="flex justify-end gap-2 pt-2">
-          <Button variant="secondary" onClick={() => onClose()} disabled={saving}>Cancel</Button>
-          <Button onClick={handleSave} loading={saving} disabled={waitingForAssignee}>
-            {callbackOnly ? 'Save callback' : 'Create Task'}
-          </Button>
-        </div>
-      </fieldset>
-    </Modal>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" onClick={requestClose} disabled={saving}>Cancel</Button>
+            <Button onClick={handleSave} loading={saving} disabled={waitingForAssignee}>
+              {callbackOnly ? 'Save callback' : 'Create Task'}
+            </Button>
+          </div>
+        </fieldset>
+      </Modal>
+      <ConfirmModal
+        open={open && confirmDiscard}
+        onClose={() => setConfirmDiscard(false)}
+        onConfirm={() => { setConfirmDiscard(false); onClose(); }}
+        title={callbackOnly ? 'Discard this callback?' : 'Discard this task?'}
+        message="What you typed in this form is not saved."
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        variant="warning"
+      />
+    </>
   );
 }

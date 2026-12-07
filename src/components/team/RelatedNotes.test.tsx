@@ -35,6 +35,7 @@ vi.mock('../../lib/sentry', () => ({
 
 import { ToastProvider } from '../ui/Toast';
 import RelatedNotes from './RelatedNotes';
+import { TEAM_NOTES_CHANGED_EVENT } from './saveTeamNote';
 
 // The REAL ToastProvider, deliberately: an identity-unstable `useToast` stub is
 // what produced the load-fail → toast → reload loop that Toast.loopguard.test
@@ -136,5 +137,34 @@ describe('RelatedNotes load failures', () => {
 
     await waitFor(() => expect(screen.getByText('Call the grower')).toBeInTheDocument());
     expect(screen.queryByTestId('related-notes-error')).not.toBeInTheDocument();
+  });
+});
+
+describe('RelatedNotes refresh after a linked task saves (#2715)', () => {
+  it('reloads only when the saved task belongs to this record', async () => {
+    rpc.mockReset();
+    rpc.mockResolvedValue({ data: [], error: null });
+    renderCard();
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new CustomEvent(TEAM_NOTES_CHANGED_EVENT, { detail: { entityType: 'job', entityId: 'job-2' } }));
+    window.dispatchEvent(new CustomEvent(TEAM_NOTES_CHANGED_EVENT, { detail: { entityType: 'customer', entityId: 'job-1' } }));
+    expect(rpc).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new CustomEvent(TEAM_NOTES_CHANGED_EVENT, { detail: { entityType: 'job', entityId: 'job-1' } }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('RelatedNotes keeps the employee expand choice on a save-triggered reload', () => {
+  it('stays collapsed after a linked task saves', async () => {
+    rpc.mockReset();
+    rpc.mockResolvedValue({ data: [{ id: 'n1', title: 'Existing', priority: 'low', is_completed: false, created_at: '2026-12-01T00:00:00Z' }], error: null });
+    renderCard();
+    const toggle = await screen.findByRole('button', { name: /team notes/i });
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'true'));
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    window.dispatchEvent(new CustomEvent(TEAM_NOTES_CHANGED_EVENT, { detail: { entityType: 'job', entityId: 'job-1' } }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('button', { name: /team notes/i })).toHaveAttribute('aria-expanded', 'false');
   });
 });

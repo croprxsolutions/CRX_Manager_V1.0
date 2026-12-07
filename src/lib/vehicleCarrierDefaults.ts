@@ -41,6 +41,36 @@ export async function loadVehicleCarrierDefault(vehicleId: string): Promise<Vehi
   }
 }
 
+/** The rig linked to an application service, or null when none, unreadable, or not loaded. */
+export async function loadApplicationServiceRigId(serviceId: string): Promise<string | null> {
+  try {
+    const { data, error } = await supabaseUntyped
+      .from('application_services')
+      .select('vehicle_id, is_active')
+      .eq('id', serviceId)
+      .maybeSingle();
+    const row = record(data);
+    // A retired service fills no rig, as in the database trigger.
+    return !error && row && row.is_active === true && typeof row.vehicle_id === 'string' ? row.vehicle_id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mirrors the database rule (20270419180000 a0_copy_job_application_service): picking a service
+ * fills the job's rig only when the job has none and the service's rig is active. The screen fills
+ * it too so the rig's carrier default is offered before the save.
+ */
+export function serviceRigToFill(
+  currentVehicleId: string,
+  serviceRigId: string | null,
+  activeVehicleIds: readonly string[],
+): string | null {
+  if (currentVehicleId || !serviceRigId || !activeVehicleIds.includes(serviceRigId)) return null;
+  return serviceRigId;
+}
+
 export function applyRigCarrierDefault(
   currentValue: string,
   wasAutoFilled: boolean,
@@ -60,11 +90,7 @@ export function applyRigCarrierDefault(
 export function carrierRateSourceLabel(
   value: string,
   origin: CarrierRateOrigin,
-  defaultGpa: number | null,
-): '(rig default)' | '(changed for this job)' | null {
+): '(rig default)' | "(this job's rate)" | null {
   if (!value.trim()) return null;
-  if (origin === 'rig_default' || (
-    origin === 'loaded' && defaultGpa != null && Number(value) === defaultGpa
-  )) return '(rig default)';
-  return '(changed for this job)';
+  return origin === 'rig_default' ? '(rig default)' : "(this job's rate)";
 }

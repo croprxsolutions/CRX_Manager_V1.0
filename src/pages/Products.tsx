@@ -25,6 +25,8 @@ import { logActivity } from '../lib/activityLogger';
 import { useRowSelection, createCheckboxColumn } from '../hooks/useRowSelection';
 import { exportToCSV, formatProductMoneyCSV } from '../lib/csvExport';
 import { formatUSD as fmt } from '../lib/money';
+import { formatMsrp } from '../lib/productMsrp';
+import { fetchAllRowsForIds } from '../lib/pagedRead';
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { SkeletonTable } from '../components/ui/Skeleton';
 import HelpTip from '../components/ui/HelpTip';
@@ -66,14 +68,9 @@ import {
 } from '../lib/productPricingSupplierEvidenceWorkbook';
 import { getSupplierMarketEvidence } from '../lib/supplierPricing';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
-import {
-  DEFAULT_STALE_COST_AGE_DAYS,
-  costAgeDays,
-  costAsOfDate,
-  formatCostAsOfCSV,
-  isCostStale,
-} from '../lib/costFreshness';
-import { parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
+import { formatCostAsOfCSV } from '../lib/costFreshness';
+import { CostAgeBadge, CostAgeDot } from '../components/products/CostAgeDot';
+import { todayInBusinessTz } from '../lib/dateUtils';
 import {
   fetchMarginFloors,
   formatMarginFloorPercent,
@@ -91,6 +88,8 @@ import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { matchesProductSearch } from '../lib/productSearch';
 import { getProductParents, type ParentSearchIndex, type ProductParent } from '../lib/productParents';
 import { useLoad, type LoadState } from '../hooks/useLoad';
+
+const formatInternalMsrp = (value: unknown) => typeof value === 'number' ? formatMsrp(value) : '-';
 
 const INLINE_PRICING_FIELDS = new Set([
   'pricing_mode',
@@ -311,8 +310,6 @@ export default function Products() {
   const [exporting, setExporting] = useState(false);
   const [showSensitive, setShowSensitive] = useState(false);
   const [showCompliance, setShowCompliance] = useState(false);
-  // Once per render, not per row: the "Cost as of" column dates every product against it.
-  const costFreshnessToday = todayInBusinessTz();
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [salesSheetFormat, setSalesSheetFormat] = useState<SalesSheetFormat | null>(null);
   const [pricingPreview, setPricingPreview] = useState<PricingPreviewResult | null>(null);
@@ -489,6 +486,7 @@ export default function Products() {
     const fmtMargin = (v: unknown) => v != null ? `${(Number(v) * 100).toFixed(1)}%` : '';
     const priceCols = [
       { key: 'current_cost', header: 'Cost', format: formatProductMoneyCSV },
+      { key: 'msrp_cents', header: 'MSRP', format: formatInternalMsrp, blankAsDash: true },
       { key: 'cost_updated_date', header: 'Cost As Of', format: formatCostAsOfCSV },
       { key: 'tier1_price', header: 'T1 Price', format: formatProductMoneyCSV },
       { key: 'tier1_margin', header: 'T1 Margin %', format: fmtMargin },
@@ -528,6 +526,7 @@ export default function Products() {
       ];
       const pricePdfCols: ReportPdfColumn[] = [
         { header: 'Cost', key: 'current_cost', align: 'right', format: (v) => v != null ? fmt(Number(v)) : '-' },
+        { header: 'MSRP', key: 'msrp_cents', align: 'right', format: formatInternalMsrp },
         { header: 'T1 Price', key: 'tier1_price', align: 'right', format: (v) => v != null ? fmt(Number(v)) : '-' },
         { header: 'T1 Margin', key: '_t1_margin_str', align: 'right', format: fmtMarginPdf },
         { header: 'T2 Price', key: 'tier2_price', align: 'right', format: (v) => v != null ? fmt(Number(v)) : '-' },
@@ -975,11 +974,21 @@ export default function Products() {
         performedBy: profile.id,
         idempotencyKey: exportPricingIdem.getKeyFor(exportIntent),
       });
+      const { data: msrpRows, error: msrpError } = await fetchAllRowsForIds(
+        pricingExport.rows.map((row) => row.product_id),
+        (ids, from, to) => supabase.from('products')
+          .select('id, msrp_cents', { count: 'exact' })
+          .in('id', ids)
+          .order('id')
+          .range(from, to),
+      );
+      if (msrpError) throw msrpError;
+      const msrpByProduct = new Map((msrpRows ?? []).map((row) => [row.id, row.msrp_cents]));
       const supplierEvidence = await getSupplierMarketEvidence(productIds);
       const blob = await generateProductPricingWorkbookWithSupplierEvidence(
         pricingExport,
         supplierEvidence,
-        { groupedParents: groupedParentNames },
+        { groupedParents: groupedParentNames, msrpByProduct },
       );
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -1148,6 +1157,14 @@ export default function Products() {
       header: 'Vendor',
       sortable: true,
     },
+    // The cost-age dot for staff who do not see the admin cost columns (Mason, 2026-12-06).
+    ...(!(isAdmin && showSensitive)
+      ? [{
+          key: 'cost_age',
+          header: 'Cost as of',
+          render: (row: Product) => <CostAgeDot productId={row.id} />,
+        } satisfies EditableColumn<Product>]
+      : []),
     ...(isAdmin && showSensitive
       ? [
           {
@@ -1170,20 +1187,7 @@ export default function Products() {
             key: 'cost_updated_date',
             header: 'Cost as of',
             sortable: true,
-            render: (row: Product) => {
-              const asOf = costAsOfDate(row.cost_updated_date);
-              const stale = isCostStale(costAgeDays(asOf, costFreshnessToday), DEFAULT_STALE_COST_AGE_DAYS);
-              const note = !asOf
-                ? 'No cost change date is recorded for this product'
-                : stale ? `No cost change in the last ${DEFAULT_STALE_COST_AGE_DAYS} days` : undefined;
-              return (
-                <span className={`text-sm ${stale ? 'text-amber-700' : 'text-secondary'}`} title={note}>
-                  {asOf ? parseLocalDate(asOf).toLocaleDateString() : 'Unknown'}
-                  {asOf && stale && <span aria-hidden="true"> (old)</span>}
-                  {note && <span className="sr-only">. {note}</span>}
-                </span>
-              );
-            },
+            render: (row: Product) => <CostAgeBadge costUpdatedDate={row.cost_updated_date ?? null} />,
           } satisfies EditableColumn<Product>,
           {
             key: MARGIN_FLOOR_FIELD,

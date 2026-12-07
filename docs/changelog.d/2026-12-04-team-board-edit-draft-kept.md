@@ -1,0 +1,3 @@
+## 2026-12-04 - Team Board: a deleted task keeps your edit draft; pasted Entity IDs are normalized (#3048)
+
+When someone deletes a task while you have its edit form open, Save still writes nothing, but the form and your typed text now stay open so you can copy them; the board refreshes behind it. A pasted Entity ID in another accepted spelling (braces, no hyphens, capitals) is saved in standard form, so a retried save no longer reports a false conflict; an invalid ID is refused before anything is sent. The local edit-stamp proof now checks it is talking to this checkout's own stack, cannot leave test accounts behind when setup fails, and waits for the real row lock instead of a fixed delay; the Team Board edit tests check each request on its own.

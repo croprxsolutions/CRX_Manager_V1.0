@@ -10,7 +10,17 @@ import { dayParam, firstOfBusinessMonth, isDayInRange, paymentBusinessDate } fro
 
 type Row = Record<string, unknown>;
 
-const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, toast: vi.fn() }));
+const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, extra: [] as Row[], toast: vi.fn() }));
+
+// get_payments_received: what the database list returns for these fixtures (active payments by payment date, plus
+// any extra rows a test adds, e.g. Prepay Credits checks).
+const received = () => [
+  ...(H.tables.allocation_sets ?? []).filter((s) => s.is_active && s.payment_date).map((s) => ({
+    kind: 'payment', day: s.payment_date, customer_id: s.customer_id, farm_name: 'Big Farm', reference: s.check_number,
+    cents: s.total_payment_cents, counts: true, payment_id: s.id, credit_id: null, paid_on: s.payment_date, bank_returned_on: null,
+  })),
+  ...H.extra,
+];
 
 vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
@@ -18,7 +28,7 @@ vi.mock('../lib/db', async () => {
     ...actual,
     supabase: {
       from: (table: string) => buildInMemoryQuery(H.tables[table] ?? []),
-      rpc: vi.fn(),
+      rpc: vi.fn(async () => ({ data: received(), error: null })),
     },
   };
 });
@@ -30,13 +40,12 @@ vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) 
 vi.mock('../hooks/useIdempotencyKey', () => ({ useIdempotencyKey: () => ({ getKey: () => 'idem', resetKey: vi.fn() }) }));
 
 import PaymentHistory from './PaymentHistory';
-import { groupPrepayChecks } from '../lib/prepayChecks';
 
 // 9:30 PM Chicago on Nov 24 is already Nov 25 in UTC: "Today" must still be Nov 24.
 const NOW = new Date('2026-11-25T03:30:00Z');
 
 const payment = (id: string, cents: number, extra: Partial<Row>): Row => ({
-  id, customer_id: 'c1', total_payment_cents: cents, total_allocated_cents: cents, payment_method: 'check',
+  id, entity_type: 'payment', customer_id: 'c1', total_payment_cents: cents, total_allocated_cents: cents, payment_method: 'check',
   check_number: `CHK-${id}`, reference_number: null, payment_date: null, season: 2027, is_active: true, notes: null,
   created_at: '2026-01-01T12:00:00Z', customers: { farm_name: 'Big Farm' }, ...extra,
 });
@@ -44,11 +53,12 @@ const payment = (id: string, cents: number, extra: Partial<Row>): Row => ({
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
+  H.extra = [];
   H.tables = {
     allocation_sets: [
       payment('today', 10000, { payment_date: '2026-11-24', created_at: '2026-11-24T15:00:00Z' }),
-      // No payment date: entered 8 PM Chicago Nov 24 (Nov 25 in UTC) — counts as today.
-      payment('evening', 5000, { created_at: '2026-11-25T02:00:00Z' }),
+      // Entered 8 PM Chicago Nov 24 (Nov 25 in UTC), dated Nov 24: today.
+      payment('evening', 5000, { payment_date: '2026-11-24', created_at: '2026-11-25T02:00:00Z' }),
       payment('voided', 99900, { payment_date: '2026-11-24', is_active: false, created_at: '2026-11-24T16:00:00Z' }),
       payment('early', 2500, { payment_date: '2026-11-03', created_at: '2026-11-03T15:00:00Z' }),
       payment('october', 100000, { payment_date: '2026-10-30', created_at: '2026-10-30T15:00:00Z' }),
@@ -60,18 +70,18 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const activeTotal = () => screen.getByText('Active Payments').closest('div')!.parentElement!;
+const activeTotal = () => screen.getByText('Payments Received').closest('div')!.parentElement!;
 
 describe('Payment History date filter', () => {
   it('starts on all dates, and Today / This month total only the payments in those days', async () => {
     render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
     expect(await screen.findByText('CHK-october')).toBeInTheDocument();
     expect(activeTotal()).toHaveTextContent('$1,175.00');
-    expect(activeTotal()).toHaveTextContent('4 payment(s) all time');
+    expect(activeTotal()).toHaveTextContent(/4 payments\s*all time/);
 
     fireEvent.click(screen.getByRole('button', { name: 'Today' }));
     expect(activeTotal()).toHaveTextContent('$150.00');
-    expect(activeTotal()).toHaveTextContent('2 payment(s) today');
+    expect(activeTotal()).toHaveTextContent(/2 payments\s*today/);
     expect(screen.getByText('CHK-evening')).toBeInTheDocument();
     expect(screen.queryByText('CHK-early')).not.toBeInTheDocument();
     expect(screen.queryByText('CHK-october')).not.toBeInTheDocument();
@@ -87,57 +97,22 @@ describe('Payment History date filter', () => {
 });
 
 describe('Payment History counts checks entered on Prepay Credits (KI-207)', () => {
-  const credit = (id: string, cents: number, extra: Partial<Row>): Row => ({
-    id, customer_id: 'c1', source_type: 'check', allocation_set_id: null, original_amount_cents: cents,
-    source_reference: 'PRE-1', created_at: '2026-11-24T18:00:00Z', customers: { farm_name: 'Big Farm' }, ...extra,
+  // The database groups each check's buckets into one row on the Chicago day it was entered (prover case 3).
+  const check = (day: string, cents: number, reference: string): Row => ({
+    kind: 'prepay_check', day, customer_id: 'c1', farm_name: 'Big Farm', reference, cents, counts: true,
+    payment_id: null, credit_id: null, paid_on: day, bank_returned_on: null,
   });
 
-  it('adds them to the totals as one check per entry, like Month-End Close', async () => {
-    H.tables.prepay_credits = [
-      // One $300 check split across two buckets: same customer, time and reference.
-      credit('p1', 20000, {}),
-      credit('p2', 10000, {}),
-      // Left over from a Record Payments overpayment: already in allocation_sets, never counted twice.
-      credit('p3', 7000, { allocation_set_id: 'today' }),
-      // Not a check.
-      credit('p4', 4000, { source_type: 'manual_adjustment', source_reference: 'ADJ' }),
-      // Last month.
-      credit('p5', 9900, { created_at: '2026-10-15T18:00:00Z', source_reference: 'PRE-OCT' }),
-    ];
+  it('adds them to the totals, one per check, like Month-End Close', async () => {
+    H.extra = [check('2026-11-24', 30000, 'PRE-1'), check('2026-10-15', 9900, 'PRE-OCT')];
     render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
     expect(await screen.findByText('CHK-october')).toBeInTheDocument();
     expect(activeTotal()).toHaveTextContent('$1,574.00');
 
     fireEvent.click(screen.getByRole('button', { name: 'Today' }));
     expect(activeTotal()).toHaveTextContent('$450.00');
-    expect(activeTotal()).toHaveTextContent('3 payment(s) today');
+    expect(activeTotal()).toHaveTextContent(/3 payments\s*today/);
     expect(screen.getByText(/include 1 check\(s\) entered on Prepay Credits \(\$300\.00\)/)).toHaveTextContent('Export CSV lists each one');
-  });
-
-  it('counts a check entered after 6 PM Chicago on the Chicago day, not the UTC one', async () => {
-    // 8 PM Chicago on Nov 24 is Nov 25 in UTC.
-    H.tables.prepay_credits = [credit('p1', 4000, { created_at: '2026-11-25T02:00:00Z' })];
-    render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
-    expect(await screen.findByText('CHK-october')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Today' }));
-    expect(activeTotal()).toHaveTextContent('$190.00');
-  });
-});
-
-describe('Prepay Credits check grouping', () => {
-  const row = (id: string, cents: number, reference_number: string | null) => ({
-    customer_id: 'c1', created_at: '2026-11-24T18:00:00Z', source_reference: '104', reference_number,
-    original_amount_cents: cents, customers: { farm_name: 'Big Farm' }, id,
-  });
-
-  it('labels a check with its corrected number, not the one first entered', () => {
-    const [check] = groupPrepayChecks([row('p1', 40000, '140'), row('p2', 20000, '140')]);
-    expect(check).toMatchObject({ reference: '140', cents: 60000 });
-  });
-
-  it('falls back to the entered number, and shows both if only one split was corrected', () => {
-    expect(groupPrepayChecks([row('p1', 100, null)])[0].reference).toBe('104');
-    expect(groupPrepayChecks([row('p1', 100, '140'), row('p2', 100, null)])[0].reference).toBe('140, 104');
   });
 });
 

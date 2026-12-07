@@ -1,7 +1,8 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useRef, useSyncExternalStore, type FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
+import { useAuth } from '../../contexts/AuthContext';
 import { ArrowLeft, CheckCircle, Loader2 } from 'lucide-react';
-import { supabase } from '../../lib/db';
+import { subscribe, getSnapshot, markRecoveryPageMounted, updateRecoveryPassword } from '../../lib/passwordRecovery';
 import logoWhite from '../../assets/logo_3-01_(3).png';
 import logoDark from '../../assets/logo_3-02_(2).png';
 
@@ -12,17 +13,25 @@ export default function ResetPasswordPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
-  const [hasSession, setHasSession] = useState<boolean | null>(null);
+  const [unknown, setUnknown] = useState(false);
+  const recovery = useSyncExternalStore(subscribe, getSnapshot);
+  const submitting = useRef(false);
+  const mounted = useRef(true);
+  const redirectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Check if the user arrived here via a valid reset link (Supabase sets the session automatically)
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setHasSession(!!session);
-    });
+    mounted.current = true;
+    const unmountRecovery = markRecoveryPageMounted();
+    return () => {
+      unmountRecovery();
+      mounted.current = false;
+      if (redirectTimer.current) clearTimeout(redirectTimer.current);
+    };
   }, []);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting.current) return;
     setError('');
 
     if (password.length < 8) {
@@ -35,65 +44,23 @@ export default function ResetPasswordPage() {
       return;
     }
 
+    submitting.current = true;
     setLoading(true);
-
-    const { error: err } = await supabase.auth.updateUser({ password });
-
+    const result = await updateRecoveryPassword(password);
+    if (!mounted.current) return;
     setLoading(false);
-
-    if (err) {
-      setError(err.message);
-      return;
-    }
-
+    submitting.current = false;
+    if (result.kind === 'busy') return;
+    if (result.kind === 'rejected') { setError(result.message); return; }
+    if (result.kind === 'unknown') { setUnknown(true); return; }
+    if (result.kind === 'expired') return;
     setSuccess(true);
-
-    // Redirect to the app after a short delay
-    setTimeout(() => navigate('/', { replace: true }), 2000);
+    redirectTimer.current = setTimeout(() => navigate('/', { replace: true }), 2000);
   };
 
-  // Still checking session
-  if (hasSession === null) {
-    return (
-      <div className="min-h-screen bg-cream flex items-center justify-center">
-        <Loader2 className="w-8 h-8 text-crx-green animate-spin" />
-      </div>
-    );
-  }
-
-  // No session = invalid or expired link
-  if (!hasSession) {
-    return (
-      <div className="min-h-screen bg-cream flex items-center justify-center px-6">
-        <div className="w-full max-w-sm text-center">
-          <img src={logoDark} alt="Crop RX Solutions" className="h-12 w-auto mb-8 mx-auto" />
-          <h2 className="text-2xl font-semibold font-heading text-nav-dark mb-2">
-            Link Expired
-          </h2>
-          <p className="text-secondary text-sm mb-6">
-            This password reset link is invalid or has expired. Please request a new one.
-          </p>
-          <Link
-            to="/forgot-password"
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5
-              bg-crx-green text-white font-medium rounded-lg
-              hover:bg-crx-green-hover transition-all duration-150 shadow-sm"
-          >
-            Request New Link
-          </Link>
-          <p className="mt-4">
-            <Link
-              to="/login"
-              className="inline-flex items-center gap-2 text-sm text-crx-green hover:text-crx-green-hover font-medium"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              Back to Sign In
-            </Link>
-          </p>
-        </div>
-      </div>
-    );
-  }
+  if (!success && !unknown && recovery.state === 'waiting') return <RecoveryWaiting />;
+  if (!success && !unknown && recovery.state === 'none') return <RecoveryExpired />;
+  if (unknown) return <RecoveryUnknown />;
 
   return (
     <div className="min-h-screen bg-cream flex">
@@ -143,7 +110,7 @@ export default function ResetPasswordPage() {
 
               <form onSubmit={handleSubmit} className="space-y-4">
                 {error && (
-                  <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
+                  <div role="alert" className="px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
                     {error}
                   </div>
                 )}
@@ -202,6 +169,81 @@ export default function ResetPasswordPage() {
             </>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function RecoveryWaiting() {
+  return (
+    <div role="status" aria-label="Checking your reset link" className="min-h-screen bg-cream flex items-center justify-center">
+      <Loader2 className="w-8 h-8 text-crx-green animate-spin" />
+    </div>
+  );
+}
+
+function RecoveryExpired() {
+  return (
+    <div className="min-h-screen bg-cream flex items-center justify-center px-6">
+      <div className="w-full max-w-sm text-center">
+        <img src={logoDark} alt="Crop RX Solutions" className="h-12 w-auto mb-8 mx-auto" />
+        <h2 className="text-2xl font-semibold font-heading text-nav-dark mb-2">
+          Link Expired
+        </h2>
+        <p className="text-secondary text-sm mb-6">
+          This password reset link is invalid or has expired. Please request a new one.
+        </p>
+        <Link
+          to="/forgot-password"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5
+            bg-crx-green text-white font-medium rounded-lg
+            hover:bg-crx-green-hover transition-all duration-150 shadow-sm"
+        >
+          Request New Link
+        </Link>
+        <p className="mt-4">
+          <Link
+            to="/login"
+            className="inline-flex items-center gap-2 text-sm text-crx-green hover:text-crx-green-hover font-medium"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Back to Sign In
+          </Link>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function RecoveryUnknown() {
+  const { session, signOut } = useAuth();
+  const navigate = useNavigate();
+  // Sign out acts on whoever is signed in on this device now, which another tab can change, so name them (#3060).
+  const signedInEmail = session?.user?.email;
+  const signOutAndCheck = async () => {
+    await signOut();
+    navigate('/login', { replace: true });
+  };
+  return (
+    <div className="min-h-screen bg-cream flex items-center justify-center px-6">
+      <div className="w-full max-w-sm text-center">
+        <img src={logoDark} alt="Crop RX Solutions" className="h-12 w-auto mb-8 mx-auto" />
+        <h2 className="text-2xl font-semibold font-heading text-nav-dark mb-2">Check your new password</h2>
+        <p className="text-secondary text-sm mb-6">We couldn't confirm whether your password changed. Sign out and sign in with your new password to check. If that fails, request a new link.</p>
+        {signedInEmail && (
+          <p className="text-sm text-nav-dark mb-4">Signed in on this device as <span className="font-medium break-all">{signedInEmail}</span>.</p>
+        )}
+        <button
+          type="button"
+          onClick={() => void signOutAndCheck()}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5
+            bg-crx-green text-white font-medium rounded-lg
+            hover:bg-crx-green-hover transition-all duration-150 shadow-sm"
+          aria-label={signedInEmail ? `Sign out ${signedInEmail}` : undefined}
+        >
+          Sign out
+        </button>
+        <p className="mt-4"><Link to="/forgot-password" className="text-sm text-crx-green hover:text-crx-green-hover font-medium">Request New Link</Link></p>
       </div>
     </div>
   );

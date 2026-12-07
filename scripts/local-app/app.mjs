@@ -2,7 +2,7 @@
 // Runs the private test copy of the app. Usage and rules: scripts/local-app/README.md
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { connect } from 'node:net';
 import path from 'node:path';
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, PROJECT, Refused, TEST_EMAIL,
   IS_SALES_GAUNTLET, IS_DOC_BYTES, IS_SCREEN_WALK, PROFILE_NAME, STATE_FOLDER, REP_EMAIL, OTHER_REP_EMAIL,
-  assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, portIsOpen, sameComposePath,
+  assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, allTcpListeners, portIsOpen, sameComposePath,
 } from './target.mjs';
 import { schemaFingerprint as computeSchemaFingerprint } from './schema-fingerprint.mjs';
 import { acquireLaneLock, runWalkthroughCommand } from './lane-lock.mjs';
@@ -134,7 +134,7 @@ function assertExistingStackIsOurs() {
 }
 
 // `-p tcp` hides IPv6 listeners on Windows, so both families are read.
-const allListeners = () => ['tcp', 'tcpv6'].map((family) => text(run('netstat', ['-ano', '-p', family]))).join('\n');
+const allListeners = () => allTcpListeners((family) => text(run('netstat', ['-ano', '-p', family])));
 
 function assertNewScreenWalkLaneIsEmpty() {
   if (!IS_SCREEN_WALK) return;
@@ -490,8 +490,14 @@ function describeBuild(build) {
   return `${source}: ${build.migrations.length} migrations, ${build.ledgerRows} ledger rows`;
 }
 
-function testedRevision() {
-  return checkoutRevision(ROOT, (args) => run('git', args).stdout);
+const checkoutGit = (runCommand = run) => (args) => {
+  const result = runCommand('git', args, { allowFailure: true });
+  if (result.error || result.status !== 0) throw new Refused(`Could not snapshot the checkout (git ${args[0]} failed). Run the browser test again.`);
+  return result.stdout;
+};
+
+export function testedRevision(runCommand = run) {
+  return checkoutRevision(ROOT, checkoutGit(runCommand));
 }
 
 function schemaFingerprint(migrations) {
@@ -600,51 +606,62 @@ function runWalkthroughBrowser(args, env) {
   });
 }
 
-async function test() {
-  const spec = process.argv[3];
+async function runBrowserTest(spec) {
   const state = await preflight();
   const build = requireFinishedBuild();
   const startedAt = new Date().toISOString();
   const runId = `${startedAt.replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}`;
-  const monitor = IS_SCREEN_WALK ? watchCheckout(ROOT, ignoredCheckoutPaths) : null;
-  let record = null;
-  let result = 'failed';
+  await startDatabase(state);
+  await startServices(state);
+  // Playwright then finds Vite already running and never launches its own.
+  if (IS_SCREEN_WALK) await ensureFrontend(state);
+  if (IS_SALES_GAUNTLET) run(process.execPath, ['scripts/local-app/sales-checks.mjs'], { stdio: 'inherit' });
+  const args = ['node_modules/@playwright/test/cli.js', 'test', '--config', 'scripts/local-app/playwright.config.ts', ...(spec ? [`scripts/local-app/e2e/${spec}`] : [])];
+  if (!IS_SCREEN_WALK) {
+    run(process.execPath, args, { stdio: 'inherit' });
+    return;
+  }
+  await runWalkthroughBrowser(args, childEnv({
+    CRX_LOCAL_APP_TEST_RUN: runId,
+    ...(mapSwapFakeMapboxToken() ? { CRX_MAP_SWAP_FAKE_MAPBOX_TOKEN: mapSwapFakeMapboxToken() } : {}),
+  }));
+  const artifacts = `scripts/local-app/${STATE_FOLDER}/test-results/${runId}`;
+  const report = JSON.parse(readFileSync(path.join(ROOT, artifacts, 'playwright.json'), 'utf8'));
+  if (!hasPassingBrowserTest(report.suites)) throw new Refused('No browser test passed. A skipped or expected-failure run is not walkthrough proof.');
+  return { build, startedAt, artifacts };
+}
+
+export async function test(spec = process.argv[3], {
+  recordFile = TEST_RECORD_FILE,
+  startMonitor = IS_SCREEN_WALK ? () => watchCheckout(ROOT, ignoredCheckoutPaths, checkoutGit()) : null,
+  snapshot = testedRevision,
+  browserTest = runBrowserTest,
+} = {}) {
+  // Never leave an old success behind when a new proof attempt fails.
+  if (startMonitor) rmSync(recordFile, { force: true });
+  const monitor = startMonitor?.();
   try {
-    if (monitor) {
-      record = {
-        ...testedRevision(), spec, databaseCommit: build.commit, databaseBuiltAt: build.builtAt,
-        databaseFingerprint: build.schemaFingerprint, startedAt, artifacts: `scripts/local-app/${STATE_FOLDER}/test-results/${runId}`,
-      };
-      writeFileSync(TEST_RECORD_FILE, JSON.stringify({ ...record, result: 'running' }, null, 2));
-    }
-    await startDatabase(state);
-    await startServices(state);
-    // Playwright then finds Vite already running and never launches its own.
-    if (IS_SCREEN_WALK) await ensureFrontend(state);
-    if (IS_SALES_GAUNTLET) run(process.execPath, ['scripts/local-app/sales-checks.mjs'], { stdio: 'inherit' });
-    const args = ['node_modules/@playwright/test/cli.js', 'test', '--config', 'scripts/local-app/playwright.config.ts', ...(spec ? [`scripts/local-app/e2e/${spec}`] : [])];
-    if (monitor) {
-      await runWalkthroughBrowser(args, childEnv({
-        CRX_LOCAL_APP_TEST_RUN: runId,
-        ...(mapSwapFakeMapboxToken() ? { CRX_MAP_SWAP_FAKE_MAPBOX_TOKEN: mapSwapFakeMapboxToken() } : {}),
-      }));
-    } else run(process.execPath, args, { stdio: 'inherit' });
-    if (record) {
-      const report = JSON.parse(readFileSync(path.join(ROOT, record.artifacts, 'playwright.json'), 'utf8'));
-      if (!hasPassingBrowserTest(report.suites)) throw new Refused('No browser test passed. A skipped or expected-failure run is not walkthrough proof.');
-      const after = testedRevision();
-      monitor.assertUnchanged();
-      if (after.commit !== record.commit || after.workingTreeFingerprint !== record.workingTreeFingerprint) {
+    const before = monitor ? snapshot() : null;
+    const evidence = await browserTest(spec);
+    if (before) {
+      const after = snapshot();
+      if (after.commit !== before.commit || after.workingTreeFingerprint !== before.workingTreeFingerprint) {
         throw new Refused('This checkout changed during the browser test. Run it again to record proof for this version.');
       }
+      // Give the OS watcher time to deliver events from the last moments of the run (an edit-then-restore leaves the fingerprint unchanged).
+      // shortcut: a fixed 500 ms settle window, not a guarantee; add a watcher flush/sequence marker if a slower filesystem still slips through.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      monitor.assertUnchanged(before);
+      const { build, startedAt, artifacts } = evidence;
+      const record = {
+        ...before, spec, databaseCommit: build.commit, databaseBuiltAt: build.builtAt,
+        databaseFingerprint: build.schemaFingerprint, startedAt, artifacts, result: 'passed', finishedAt: new Date().toISOString(),
+      };
+      writeFileSync(recordFile, JSON.stringify(record, null, 2));
+      console.log(`Browser test passed: ${spec} at ${before.commit}${before.uncommittedChanges ? ' plus uncommitted changes' : ''}. Record: ${recordFile}`);
     }
-    result = 'passed';
   } finally {
     monitor?.close();
-    if (record) {
-      writeFileSync(TEST_RECORD_FILE, JSON.stringify({ ...record, result, finishedAt: new Date().toISOString() }, null, 2));
-      console.log(`Browser test ${result}: ${spec} at ${record.commit}${record.uncommittedChanges ? ' plus uncommitted changes' : ''}. Record: ${TEST_RECORD_FILE}`);
-    }
   }
 }
 
@@ -658,9 +675,8 @@ async function status() {
   }
   if (IS_SCREEN_WALK && existsSync(TEST_RECORD_FILE)) {
     const proof = JSON.parse(readFileSync(TEST_RECORD_FILE, 'utf8'));
-    const result = proof.result === 'running' ? 'incomplete (interrupted)' : proof.result;
     const database = build?.builtAt === proof.databaseBuiltAt ? 'current database build' : `previous database build ${proof.databaseCommit} from ${proof.databaseBuiltAt}`;
-    console.log(`Last browser test: ${result}, ${proof.spec}, ${proof.commit}${proof.uncommittedChanges ? ' plus uncommitted changes' : ''}, started ${proof.startedAt}, on ${database}. Evidence: ${proof.artifacts}`);
+    console.log(`Last browser test: ${proof.result}, ${proof.spec}, ${proof.commit}${proof.uncommittedChanges ? ' plus uncommitted changes' : ''}, started ${proof.startedAt}, on ${database}. Evidence: ${proof.artifacts}`);
   }
 }
 
@@ -668,6 +684,22 @@ async function stop() {
   await preflight();
   stopFrontend();
   compose(['stop']);
+  if (IS_SCREEN_WALK) await waitForWalkthroughFrontendStop();
+}
+
+export async function waitForWalkthroughFrontendStop(isPortOpen = portIsOpen, timeoutMs = 5000) {
+  const deadline = performance.now() + timeoutMs;
+  while (await isPortOpen(APP_PORT)) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new Error('The walkthrough app port is still in use.');
+    await wait(Math.min(250, remaining));
+  }
+}
+
+export async function walkthroughStackIsRunning({ runCommand = run, isPortOpen = portIsOpen } = {}) {
+  if (await isPortOpen(APP_PORT)) return true;
+  assertLocalDockerEndpoint(text(runCommand('docker', ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'])));
+  return Boolean(text(runCommand('docker', ['ps', '-q', '--filter', `label=com.docker.compose.project=${PROJECT}`])));
 }
 
 const COMMANDS = {
@@ -684,11 +716,11 @@ const COMMANDS = {
   },
 };
 
-const extra = process.argv.slice(3);
-const validArguments = extra.length === 0
-  || (process.argv[2] === 'frontend' && extra.length === 2 && extra[0] === '--port')
-  || (IS_SCREEN_WALK && process.argv[2] === 'test' && extra.length === 1 && /^[\w-]+\.spec\.ts$/.test(extra[0]));
-(async () => {
+async function main() {
+  const extra = process.argv.slice(3);
+  const validArguments = extra.length === 0
+    || (process.argv[2] === 'frontend' && extra.length === 2 && extra[0] === '--port')
+    || (IS_SCREEN_WALK && process.argv[2] === 'test' && extra.length === 1 && /^[\w-]+\.spec\.ts$/.test(extra[0]));
   if (!validArguments) throw new Refused('Unsupported test-app arguments. Use sales.mjs for the sales gauntlet.');
   const command = COMMANDS[process.argv[2]];
   if (!command) throw new Error(`Use one of: ${Object.keys(COMMANDS).join(', ')}`);
@@ -699,10 +731,26 @@ const validArguments = extra.length === 0
     assertStateDirAllowed();
     mkdirSync(path.dirname(FIRST_START_LOCK), { recursive: true });
     const release = acquireLaneLock(FIRST_START_LOCK);
-    try { await runWalkthroughCommand(MANUAL_WALKTHROUGH, process.argv[2], command); } finally { release(); }
+    try { await runWalkthroughCommand(MANUAL_WALKTHROUGH, process.argv[2], command, walkthroughStackIsRunning); } finally { release(); }
   } else await command();
-})().catch((error) => {
-  console.error(error.message);
+}
+
+export async function commandExitCode(command) {
+  try {
+    await command();
+    return 0;
+  } catch (error) {
+    console.error(error.message);
+    return error instanceof Refused ? 3 : 1;
+  }
+}
+
+const launchers = ['app.mjs', 'doc-bytes.mjs', 'sales.mjs', 'walkthrough.mjs'];
+const entryPath = process.argv[1] ? realpathSync.native(process.argv[1]) : null;
+if (entryPath && launchers.some((file) => sameComposePath(entryPath, realpathSync.native(path.join(HERE, file))))) {
   // Not process.exit(): on Windows it can crash Node while a fetch is still closing.
-  process.exitCode = error instanceof Refused ? 3 : 1;
-});
+  process.exitCode = await commandExitCode(main);
+} else if (!entryPath || !sameComposePath(entryPath, path.join(realpathSync.native(HERE), 'target.test.mjs'))) {
+  console.error(`Use a local app launcher directly (${launchers.join(', ')}).`);
+  process.exitCode = 1;
+}

@@ -93,7 +93,7 @@ import { usesOfficeJobReads } from '../lib/costFields';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useQueuedJobCompletions } from '../hooks/useQueuedJobCompletions';
-import { getIdempotencyBindingRejection } from '../lib/idempotency';
+import { getIdempotencyBindingRejection, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { getOfflineStorageErrorMessage, queueAction } from '../lib/offlineQueue';
 import { supabase, assertRpcResult, sanitizeError } from '../lib/db';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
@@ -107,7 +107,6 @@ import {
   groupFieldViewCards,
   maxLabelReiPhi,
   isTerminalJobStatus,
-  resolveFieldToJob,
   chunkIds,
   cardDetailCacheKey,
   type DispatchedListRow,
@@ -117,7 +116,9 @@ import {
 import type { Field, Profile } from '../types';
 import { saveTodaySnapshot, savedCopyAfterFailure } from '../lib/todaySnapshot';
 import { isNetworkFailure } from '../lib/deliveryEvidence';
+import { withMapReadDeadline } from '../lib/mapReadDeadline';
 import SavedCopyBanner from '../components/route/SavedCopyBanner';
+import CrewCustomerContact, { type CrewCustomerContactInfo } from '../components/jobs/CrewCustomerContact';
 
 // The Supabase Data API caps a single response at ~1000 rows; page get_dispatched_list
 // via .range() until a short page ends the scan (same pattern as the DispatchBoard's
@@ -130,6 +131,8 @@ interface CardDetail {
    *  snapshot for a queued Complete (mirrors FieldStop's syncAfterArrive pattern:
    *  the value must be captured while ONLINE, before a Complete might be queued). */
   jobUpdatedAt: string | null;
+  /** Who to call and where the farm ships to (contact name, phone, shipping address). */
+  customer: CrewCustomerContactInfo | null;
   /** Every location on the job — name + crop (Locations + Crops card sections). */
   fields: { id: string; field_name: string | null; crop: string | null; acres_to_treat: number | null }[];
   /** Every chemical on the job (rate/quantity only — no pricing on this screen). */
@@ -164,18 +167,40 @@ function emptyCompleteForm(): CompleteForm {
   };
 }
 
+function readAppliedAcres(card: FieldViewJobCard, fieldAcres: CompleteForm['fieldAcres']) {
+  const fields = [];
+  for (const location of card.locations) {
+    // The RPC can only override acreage for locations linked to a master field.
+    if (!location.field_id) continue;
+    const entered = fieldAcres[location.job_field_id]?.trim();
+    const acres = Number(entered);
+    if (!entered || !Number.isFinite(acres) || acres < 0) {
+      return { error: `Enter applied acres for ${location.field_name || 'this field'}.` };
+    }
+    fields.push({ field_id: location.field_id, acres_applied: acres });
+  }
+  return { fields };
+}
+
+function shouldQueueCompletion(error: unknown, replyStatus: number | undefined): boolean {
+  const noServerReply = replyStatus === 0 || (replyStatus === undefined && isNetworkFailure(error));
+  return noServerReply && !isDefinitiveRpcRejection(error);
+}
+
 type ViewMode = 'list' | 'map';
 
-function crewMarkerScope(profile: Profile | null, loading: boolean, assignmentsChecked: boolean,
-  { savedCopyAt, isOnline, mapAssignmentFailed, mapReadFailed }: { savedCopyAt: string | null; isOnline: boolean; mapAssignmentFailed: boolean; mapReadFailed: boolean }) {
-  const mapChecking = loading || !assignmentsChecked;
+function crewMarkerScope(profile: Profile | null, jobLoad: ViewMode | null, assignmentsChecked: boolean,
+  { savedCopyAt, isOnline, mapAssignmentFailed: assignmentReadFailed, mapReadFailed }: { savedCopyAt: string | null; isOnline: boolean; mapAssignmentFailed: boolean; mapReadFailed: boolean }) {
+  const mapChecking = jobLoad === 'map' || !assignmentsChecked;
+  // A background list reload can wait for signal. Keep pins read-only and let crews recheck from the map.
+  const mapAssignmentFailed = assignmentReadFailed || jobLoad === 'list';
   const markerUser = {
     actorId: profile?.id ?? '',
     office: profile?.role === 'admin' || profile?.role === 'sales_rep',
     // A failed boundary read leaves outlines possibly stale, so new pins wait for a clean recheck.
     placementAllowed: isOnline && !(mapChecking || savedCopyAt || mapAssignmentFailed || mapReadFailed),
   };
-  return { mapChecking, markerUser };
+  return { mapChecking, mapAssignmentFailed, markerUser };
 }
 
 /** Sign-in or permission refusals: the crew member may have lost access, so a loaded list must not survive them. */
@@ -186,10 +211,10 @@ function isAccessRefusal(error: unknown): boolean {
     || (typeof code === 'string' && (code === '42501' || /^PGRST30[1-3]$/.test(code.trim().toUpperCase())));
 }
 
-function jobLoadFallback(error: unknown, actorId: string | undefined, forMap: boolean) {
+function jobLoadFallback(error: unknown, actorId: string | undefined, keepCurrentJobs: boolean) {
   const lostSignal = isNetworkFailure(error);
   // A map recheck keeps the loaded list through any temporary failure; the map-check warning still blocks new pins.
-  if (forMap && !isAccessRefusal(error)) return { kind: 'keep-current' } as const;
+  if (keepCurrentJobs && !isAccessRefusal(error)) return { kind: 'keep-current' } as const;
   const saved = savedCopyAfterFailure<FieldViewJobCard[]>(MY_DAY_SNAPSHOT, actorId, lostSignal);
   return saved && Array.isArray(saved.data) ? { kind: 'saved', saved } as const : { kind: 'unavailable' } as const;
 }
@@ -220,8 +245,8 @@ function FieldMapReadWarning({ jobsFailed, fieldsFailed, mapAssignmentFailed, sa
 
 // Whole-job assignments for FieldView's legacy tail; crew read the price-free view.
 function selectLegacyAssignedJobs(office: boolean) {
-  const columns = 'id, job_number, job_date, status, total_acres, applied_acres, customer_id, customer:customers(farm_name)';
-  return office ? supabase.from('jobs').select(columns) : supabase.from('jobs_crew').select(columns);
+  const columns = (customers: string) => `id, job_number, job_date, status, total_acres, applied_acres, customer_id, customer:${customers}(farm_name)`;
+  return office ? supabase.from('jobs').select(columns('customers')) : supabase.from('jobs_crew').select(columns('customers_crew'));
 }
 
 export default function FieldView() {
@@ -234,7 +259,8 @@ export default function FieldView() {
   const completeIdem = useIdempotencyKey('complete_job', profile?.id || '');
   const today = useMemo(() => localToday(), []);
 
-  const [loading, setLoading] = useState(true);
+  const [jobLoad, setJobLoad] = useState<ViewMode | null>('list');
+  const loading = jobLoad !== null;
   const [fetchError, setFetchError] = useState(false);
   const [mapAssignmentFailed, setMapAssignmentFailed] = useState(false);
   // When the job list failed to load and today's saved copy is shown instead (read-only): when it was loaded.
@@ -256,9 +282,13 @@ export default function FieldView() {
 
   // Complete Job (queues offline — mirrors FieldStop's Complete step).
   const [completeFormOpenFor, setCompleteFormOpenFor] = useState<string | null>(null);
+  // Which job's form is open now, for replies that land after the operator moved to another job.
+  const completeFormOpenForRef = useRef<string | null>(null);
+  completeFormOpenForRef.current = completeFormOpenFor;
   const [completeForm, setCompleteForm] = useState<CompleteForm>(emptyCompleteForm());
   const [completeConfirmFor, setCompleteConfirmFor] = useState<FieldViewJobCard | null>(null);
   const [completing, setCompleting] = useState(false);
+  const completionInFlight = useRef(false);
   // Jobs whose completion is saved on this phone and still waiting to send: no second
   // Complete for them until it sends, needs attention, or is discarded.
   const { queuedJobIds, markQueued } = useQueuedJobCompletions(profile);
@@ -268,12 +298,13 @@ export default function FieldView() {
   const [mapActorId, setMapActorId] = useState<string>();
   const [mapReadFailed, setMapReadFailed] = useState(false);
   const [mapCheckedCards, setMapCheckedCards] = useState(cards);
-  const { mapChecking, markerUser } = crewMarkerScope(profile, loading, cards === mapCheckedCards, {
+  const { mapChecking, mapAssignmentFailed: mapNeedsRecheck, markerUser } = crewMarkerScope(profile, jobLoad, cards === mapCheckedCards, {
     savedCopyAt, isOnline, mapAssignmentFailed, mapReadFailed,
   });
   const mapRef = useRef<MapRef | null>(null);
   const [jobsByField, setJobsByField] = useState<Map<string, string[]>>(() => new Map());
   const jobLoadSequence = useRef(0);
+  const hasJobResult = useRef(false);
 
   // --- Load "my jobs" (the dispatched-location rows for the caller) -----------------
   const fetchCards = useCallback(async (forMap = false) => {
@@ -281,13 +312,13 @@ export default function FieldView() {
     const applyLatest = (update: () => void) => {
       if (sequence === jobLoadSequence.current) update();
     };
-    setLoading(true);
+    setJobLoad(forMap ? 'map' : 'list');
     try {
       const all: DispatchedListRow[] = [];
       for (let from = 0; ; from += PAGE) {
-        const { data, error } = await supabase
+        const { data, error } = await withMapReadDeadline(supabase
           .rpc('get_dispatched_list')
-          .range(from, from + PAGE - 1);
+          .range(from, from + PAGE - 1), forMap);
         if (error) throw error;
         const page = assertRpcResult<DispatchedListRow[]>(data, 'get_dispatched_list');
         const rows = Array.isArray(page) ? page : [];
@@ -317,10 +348,11 @@ export default function FieldView() {
       // linger for legacy jobs is harmless.
       if (profile?.id) {
         const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-        const legacyRes = await selectLegacyAssignedJobs(office)
+        const query = selectLegacyAssignedJobs(office)
           .eq('applicator_id', profile.id)
           .is('deleted_at', null)
           .or(`status.in.(scheduled,in_progress),and(status.in.(completed,invoiced),updated_at.gte.${sevenDaysAgoIso})`);
+        const legacyRes = await withMapReadDeadline(query, forMap);
         if (legacyRes.error) throw legacyRes.error;
         const covered = new Set(grouped.map((c) => c.job_id));
         const legacyRows = (legacyRes.data || []) as unknown as Array<{
@@ -356,10 +388,11 @@ export default function FieldView() {
     } catch (err) {
       applyLatest(() => {
         Sentry.captureException(err, { tags: { source: 'fetch', action: 'field_view_my_jobs' } });
-        const fallback = jobLoadFallback(err, profile?.id, forMap);
+        setMapAssignmentFailed(forMap);
+        // If the map superseded the initial load, there is no list result to preserve yet.
+        const fallback = jobLoadFallback(err, profile?.id, forMap && hasJobResult.current);
         if (fallback.kind === 'keep-current') {
           // Checking pins must not turn an already loaded job into a read-only copy.
-          setMapAssignmentFailed(true);
           return;
         }
         if (fallback.kind === 'saved') {
@@ -379,11 +412,15 @@ export default function FieldView() {
         }
       });
     } finally {
-      applyLatest(() => setLoading(false));
+      applyLatest(() => {
+        hasJobResult.current = true;
+        setJobLoad(null);
+      });
     }
   }, [toast, profile?.id, office]);
 
   useEffect(() => {
+    hasJobResult.current = false;
     void fetchCards();
     return () => { jobLoadSequence.current += 1; };
   }, [fetchCards]);
@@ -427,18 +464,18 @@ export default function FieldView() {
         const myJobFieldIds = cards.flatMap((c) => c.locations.map((l) => l.job_field_id));
         const jfRows: { id: string; job_id: string; field_id: string | null }[] = [];
         for (const chunk of chunkIds(myJobFieldIds)) {
-          const jfRes = await supabase
+          const jfRes = await withMapReadDeadline(supabase
             .from('job_fields')
             .select('id, job_id, field_id')
-            .in('id', chunk);
+            .in('id', chunk));
           if (jfRes.error) throw jfRes.error;
           jfRows.push(...(jfRes.data ?? []));
         }
         // Read by job ID only for whole-job cards. A split job can include fields dispatched to another crew.
         const wholeJobIds = cards.filter((card) => card.locations.length === 0).map((card) => card.job_id);
-        const wholeJobFields = await fetchAllRowsForIds(wholeJobIds, (jobIds, from, to) => pageWithList(supabase
+        const wholeJobFields = await fetchAllRowsForIds(wholeJobIds, (jobIds, from, to) => pageWithList(withMapReadDeadline(supabase
           .from('job_fields').select('id, job_id, field_id', { count: 'exact' })
-          .in('job_id', jobIds).order('id').range(from, to)));
+          .in('job_id', jobIds).order('id').range(from, to))));
         if (wholeJobFields.error) throw wholeJobFields.error;
         for (const row of wholeJobFields.data ?? []) jfRows.push(row);
         const mappedJobs = new Map<string, string[]>();
@@ -453,9 +490,9 @@ export default function FieldView() {
         // Every requested field, page by page (one reply stopped at the server's row cap, Goal 4 N8).
         // A page with neither rows nor an error is a silent denial: reported, not read as "no fields".
         const { data: geoData, error: geoErr } = fieldIds.length === 0 ? { data: [], error: null } : await fetchAllRows(async (from, to) => {
-          const page = await supabase
+          const page = await withMapReadDeadline(supabase
             .rpc('get_fields_geojson_by_ids', { p_field_ids: fieldIds }, { count: 'exact' })
-            .order('field_name').order('id').range(from, to);
+            .order('field_name').order('id').range(from, to));
           if (!page.error && (page.data === null || page.data === undefined)) {
             return { data: null, error: { message: 'get_fields_geojson_by_ids returned no data' }, count: null };
           }
@@ -509,23 +546,35 @@ export default function FieldView() {
   }, [view]);
 
   const visibleCards = useMemo(() => filterFieldViewCards(cards, search), [cards, search]);
-  const { active: activeCards, done: doneCards } = useMemo(
-    () => groupFieldViewCards(visibleCards, today),
-    [visibleCards, today]
+  const { active: allActiveCards, done: allDoneCards } = useMemo(
+    () => groupFieldViewCards(cards, today),
+    [cards, today]
   );
+  const { activeCards, doneCards } = useMemo(() => {
+    const visible = new Set(visibleCards);
+    return {
+      activeCards: allActiveCards.filter((card) => visible.has(card)),
+      doneCards: allDoneCards.filter((card) => visible.has(card)),
+    };
+  }, [visibleCards, allActiveCards, allDoneCards]);
 
-  const fieldToJob = useMemo(() => {
+  const { fieldToJob, fieldJobCards } = useMemo(() => {
     const visibleFieldJobs = new Map<string, string>();
-    if (mapActorId !== markerUser.actorId) return visibleFieldJobs;
-    const currentJobs = new Map(cards.map((card) => [card.job_id, card.locations]));
+    const fieldJobCards = new Map<string, FieldViewJobCard[]>();
+    if (mapActorId !== markerUser.actorId) return { fieldToJob: visibleFieldJobs, fieldJobCards };
+    const currentJobs = new Map(cards.map((card) => [card.job_id, card]));
     for (const [fieldId, jobIds] of jobsByField) {
-      const jobId = [...jobIds].sort().find((id) => {
-        const locations = currentJobs.get(id);
-        return locations && (locations.length === 0 || locations.some((location) => location.field_id === fieldId));
+      const candidates = [...jobIds].sort().flatMap((id) => {
+        const card = currentJobs.get(id);
+        return card && (card.locations.length === 0 || card.locations.some((location) => location.field_id === fieldId))
+          ? [card] : [];
       });
-      if (jobId) visibleFieldJobs.set(fieldId, jobId);
+      if (candidates.length === 0) continue;
+      // Keep the marker's job scope stable when the list search changes.
+      visibleFieldJobs.set(fieldId, candidates[0].job_id);
+      fieldJobCards.set(fieldId, candidates);
     }
-    return visibleFieldJobs;
+    return { fieldToJob: visibleFieldJobs, fieldJobCards };
   }, [cards, jobsByField, mapActorId, markerUser.actorId]);
   const visibleMapFields = useMemo(() => distinctFieldNames(
     mapFields.filter((field) => fieldToJob.has(field.id)),
@@ -542,9 +591,10 @@ export default function FieldView() {
     try {
       // updated_at is the offline-conflict snapshot for a queued Complete — must be
       // captured HERE (while online) so a later offline Complete has a value to send.
+      // The customer embed carries who to call and where the farm ships to (crew read it through customers_crew).
       const jobQuery = office
-        ? supabase.from('jobs').select('job_date, updated_at')
-        : supabase.from('jobs_crew').select('job_date, updated_at');
+        ? supabase.from('jobs').select('job_date, updated_at, customer:customers(contact_name, phone, shipping_address)')
+        : supabase.from('jobs_crew').select('job_date, updated_at, customer:customers_crew(contact_name, phone, shipping_address)');
       const jobRes = await jobQuery
         .eq('id', card.job_id)
         .maybeSingle();
@@ -586,8 +636,10 @@ export default function FieldView() {
         .order('sort_order', { ascending: true, nullsFirst: false });
       if (chemRes.error) throw chemRes.error;
 
+      const jobRow = jobRes.data as { updated_at?: string; customer?: CrewCustomerContactInfo | null } | null;
       const detail: CardDetail = {
-        jobUpdatedAt: (jobRes.data as { updated_at?: string } | null)?.updated_at ?? null,
+        jobUpdatedAt: jobRow?.updated_at ?? null,
+        customer: jobRow?.customer ?? null,
         fields: jfRaw.map((jf) => ({
           id: jf.id,
           field_name: jf.field?.field_name ?? null,
@@ -717,27 +769,27 @@ export default function FieldView() {
     setCompleteConfirmFor(card);
   };
 
+  // A reply closes and clears only its own job's form: another job's form opened meanwhile keeps its draft.
+  const closeCompleteFormFor = (jobId: string) => {
+    if (completeFormOpenForRef.current !== jobId) return;
+    completeFormOpenForRef.current = null;
+    setCompleteFormOpenFor(null);
+    setCompleteForm(emptyCompleteForm());
+  };
+
   const handleComplete = async () => {
+    if (completionInFlight.current) return;
     const card = completeConfirmFor;
     if (!card || !profile) return;
     const detail = details[cardDetailCacheKey(card)];
     setCompleteConfirmFor(null); // close confirm immediately
     // A completion for this job is already saved on this phone: a second one is never queued or sent.
     if (queuedJobIds.has(card.job_id)) return;
-    setCompleting(true);
-
-    // field_id comes from get_dispatched_list (U12 Codex P1 — the RPC now returns
-    // job_fields.field_id per row, threaded through DispatchedListRow → card
-    // locations). complete_job's field_acres override is keyed by the master
-    // fields.id, so a location with no linked master field (null) is skipped —
-    // it can't be addressed by the override and falls back to planned acres.
-    const fieldAcresPayload = card.locations
-      .filter((l) => l.field_id)
-      .map((l) => ({
-        field_id: l.field_id,
-        acres_applied: Number(completeForm.fieldAcres[l.job_field_id] ?? l.location_acres ?? 0),
-      }))
-      .filter((f) => Number.isFinite(f.acres_applied));
+    const acreage = readAppliedAcres(card, completeForm.fieldAcres);
+    if (acreage.error) {
+      toast('error', acreage.error);
+      return;
+    }
 
     const appliedInfo = {
       wind_speed: completeForm.wind_speed || null,
@@ -746,18 +798,17 @@ export default function FieldView() {
       humidity: completeForm.humidity || null,
       actual_gallons_applied: completeForm.actual_gallons_applied || null,
       notes: completeForm.notes || null,
-      field_acres: fieldAcresPayload,
+      field_acres: acreage.fields,
     };
+    const completeScope = card.job_id;
     const rpcParams = {
       p_job_id: card.job_id,
       p_applied_info: appliedInfo as unknown as Json,
       p_performed_by: profile.id,
-      p_idempotency_key: completeIdem.getKey(),
+      p_idempotency_key: completeIdem.getKeyFor(completeScope),
     };
 
-    // OFFLINE — requires the card's detail to have been fetched ONLINE already (so
-    // jobUpdatedAt exists as the conflict snapshot). Mirrors FieldStop's pattern.
-    if (!isOnline) {
+    const saveOffline = async () => {
       try {
         await queueAction({
           operation: 'complete_job',
@@ -770,35 +821,44 @@ export default function FieldView() {
           entityId: card.job_id,
           snapshotAt: detail?.jobUpdatedAt ?? undefined,
         });
-        completeIdem.resetKey();
+        completeIdem.resetKeyFor(completeScope);
         markQueued(card.job_id);
         toast('success', `Job ${card.job_number} saved offline — it will retry when connected and remain saved if it needs attention`);
-        setCompleteFormOpenFor(null);
-        setCompleteForm(emptyCompleteForm());
+        closeCompleteFormFor(card.job_id);
       } catch (error) {
         toast('error', getOfflineStorageErrorMessage(error));
       }
-      setCompleting(false);
-      return;
-    }
+    };
 
+    completionInFlight.current = true;
+    setCompleting(true);
+    let replyStatus: number | undefined;
     try {
-      const { data, error } = await supabase.rpc('complete_job', rpcParams);
+      if (!isOnline) {
+        await saveOffline();
+        return;
+      }
+
+      const { data, error, status } = await supabase.rpc('complete_job', rpcParams);
+      replyStatus = status;
       if (error) throw error;
       const result = assertRpcResult<{ record_number?: string }>(data, 'complete_job');
-      completeIdem.resetKey();
+      completeIdem.resetKeyFor(completeScope);
       toast('success', `Job ${card.job_number} completed${result.record_number ? ` — record ${result.record_number}` : ''}`);
-      setCompleteFormOpenFor(null);
-      setCompleteForm(emptyCompleteForm());
+      closeCompleteFormFor(card.job_id);
       await fetchCards();
     } catch (err) {
+      if (shouldQueueCompletion(err, replyStatus)) {
+        await saveOffline();
+        return;
+      }
       // Any replay-binding refusal (another request's or person's key, or a receipt that can never be
       // used) retires the key; nothing ran for THIS request. Safe for a completion even if an earlier
       // attempt committed: the next try runs fresh and the body refuses a record no longer in_progress.
       // Close the form and reload so a completion an earlier attempt already committed shows; the
       // typed values stay in completeForm if the job is still open and the form is reopened.
       if (getIdempotencyBindingRejection(err)) {
-        completeIdem.resetKey();
+        completeIdem.resetKeyFor(completeScope);
         // Only this job's form: another job's form opened meanwhile keeps its draft.
         setCompleteFormOpenFor((open) => (open === card.job_id ? null : open));
         fetchCards();
@@ -814,8 +874,10 @@ export default function FieldView() {
       toast('error', msg.includes('Not authorized to complete this job')
         ? 'This job is split with another applicator or crew — the office will complete and close it.'
         : msg);
+    } finally {
+      completionInFlight.current = false;
+      setCompleting(false);
     }
-    setCompleting(false);
   };
 
   const canSubmitComplete = !completing;
@@ -926,6 +988,7 @@ export default function FieldView() {
               <>
                 <Section icon={<Users className="w-4 h-4" />} title="Customer">
                   <p className="text-base text-nav-dark font-medium">{card.customer_name || 'Unknown'}</p>
+                  <CrewCustomerContact customer={detail.customer} />
                 </Section>
 
                 <Section icon={<MapPin className="w-4 h-4" />} title="Locations">
@@ -1094,7 +1157,8 @@ export default function FieldView() {
             <button
               onClick={() => {
                 if (view === 'map') return;
-                if (mapOpenCount > 0 && !mapChecking && isOnline) void fetchCards(true);
+                // A map recheck can supersede a list read that is still waiting for signal.
+                if (isOnline && (mapOpenCount === 0 || jobLoad === 'list' || !mapChecking)) void fetchCards(true);
                 setMapOpenCount((count) => count + 1);
                 setView('map');
               }}
@@ -1137,7 +1201,7 @@ export default function FieldView() {
         what="your jobs"
         savedAt={savedCopyAt}
         blocked="You can't start or complete jobs until signal returns."
-        onRetry={() => void fetchCards()}
+        onRetry={() => void fetchCards(view === 'map')}
         retrying={loading}
         className="m-3 sm:mx-4 mb-0"
       />
@@ -1146,7 +1210,7 @@ export default function FieldView() {
       {/* Preserve the marker draft and retry ID when someone checks their job list. */}
       {mapOpenCount > 0 && (
         <div hidden={view !== 'map'} className="m-3 rounded-xl border border-gray-200">
-          <FieldMapReadWarning jobsFailed={fetchError} fieldsFailed={mapReadFailed} mapAssignmentFailed={mapAssignmentFailed}
+          <FieldMapReadWarning jobsFailed={fetchError} fieldsFailed={mapReadFailed} mapAssignmentFailed={mapNeedsRecheck}
             savedCopyAt={savedCopyAt} offline={!isOnline} loading={mapChecking} retry={() => void fetchCards(true)} />
           <ErrorBoundary inline>
             <CrewFieldMarkerMap
@@ -1158,14 +1222,15 @@ export default function FieldView() {
               {...markerUser}
               onMapLoad={(map) => { mapRef.current = map; }}
               onFieldClick={(fieldId) => {
-                const jobId = resolveFieldToJob(fieldToJob, fieldId);
-                if (!jobId) return;
-                const card = cards.find((c) => c.job_id === jobId);
-                if (card) {
-                  if (!visibleCards.some((visible) => visible.job_id === jobId)) setSearch('');
-                  setView('list');
-                  setExpandedId(card.job_id);
-                }
+                const candidates = fieldJobCards.get(fieldId);
+                if (!candidates?.length) return;
+                const matchesField = (card: FieldViewJobCard) => candidates.includes(card);
+                const visibleMatch = activeCards.find(matchesField) ?? doneCards.find(matchesField);
+                const card = visibleMatch ?? allActiveCards.find(matchesField) ?? allDoneCards.find(matchesField);
+                if (!card) return;
+                if (!visibleMatch) setSearch('');
+                setView('list');
+                setExpandedId(card.job_id);
               }}
             />
           </ErrorBoundary>

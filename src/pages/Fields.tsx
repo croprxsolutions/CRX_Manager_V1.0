@@ -17,6 +17,7 @@ import { Sentry } from '../lib/sentry';
 import { exportToCSV } from '../lib/csvExport';
 import { downloadReportPdf } from '../lib/reportPdf';
 import { billableAcres } from '../lib/fieldGeometry';
+import { invalidateFieldsGeojsonCache } from '../lib/fieldsGeojsonCache';
 import type { Field } from '../types';
 import CRXMap from '../components/map/CRXMap';
 import FieldBoundaryLayer from '../components/map/FieldBoundaryLayer';
@@ -28,14 +29,14 @@ import Modal from '../components/ui/Modal';
 import { computeBounds } from '../hooks/useFitBounds';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 
-type FieldWithCustomer = Field & { customer_name: string; parent_field_id?: string | null; child_count?: number; billable_acres?: number | null };
+type FieldWithCustomer = Field & { customer_name: string; parent_field_id?: string | null; child_count?: number; billable_acres?: number | null; _depth?: number; _isParent?: boolean };
 
 const FIELD_SEARCH_KEYS = ['field_name', 'customer_name', 'county', 'legal_description', 'crop_type'];
 
 export default function Fields() {
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { role } = useAuth();
+  const { profile, role } = useAuth();
   const [fields, setFields] = useState<FieldWithCustomer[]>([]);
   const [loading, setLoading] = useState(true);
   const [cropFilter, setCropFilter] = useState('');
@@ -58,7 +59,7 @@ export default function Fields() {
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
 
   const canBulkAction = role === 'admin' || role === 'sales_rep';
-  const { profile } = useAuth();
+  const canDeleteFields = role === 'admin' && profile?.is_active === true;
   const groupIdem = useIdempotencyKey('link_fields', profile?.id || '');
 
   // Collect unique values for filter dropdowns
@@ -187,21 +188,17 @@ export default function Fields() {
       }
     }
 
-    const rows: (FieldWithCustomer & { _isChild?: boolean; _isParent?: boolean })[] = [];
+    const rows: FieldWithCustomer[] = [];
+    const appendRow = (field: FieldWithCustomer, depth: number) => {
+      const children = childMap.get(field.id);
+      rows.push({ ...field, _depth: depth, _isParent: !!children });
+      if (children && expandedParents.has(field.id)) {
+        for (const child of children) appendRow(child, depth + 1);
+      }
+    };
     for (const f of matchingFields) {
       if (f.parent_field_id && fieldIds.has(f.parent_field_id)) continue;
-      const hasChildren = childMap.has(f.id);
-      if (hasChildren) {
-        rows.push({ ...f, _isParent: true });
-        if (expandedParents.has(f.id)) {
-          const children = childMap.get(f.id) || [];
-          for (const c of children) {
-            rows.push({ ...c, _isChild: true });
-          }
-        }
-      } else {
-        rows.push(f);
-      }
+      appendRow(f, 0);
     }
     return rows;
   }, [matchingFields, expandedParents, searchTerm]);
@@ -216,6 +213,11 @@ export default function Fields() {
 
   const { selected, toggleSelect, toggleAll, clearSelection, selectedCount, selectedRows, allSelected } =
     useRowSelection({ data: displayRows, getId: (f) => f.id });
+  const selectedParents = selectedRows.filter((f) => (f.child_count ?? 0) > 0);
+  const groupParentOptions = selectedRows.filter((f) => !f.parent_field_id &&
+    (selectedParents.length === 0 || (selectedParents.length === 1 && selectedParents[0].id === f.id)));
+  const hasGroupSelection = selectedRows.length >= 2;
+  const canGroup = hasGroupSelection && groupParentOptions.some((f) => f.id === groupParentId);
 
   const checkboxCol = useMemo(
     () => createCheckboxColumn<FieldWithCustomer>(selected, toggleSelect, (f) => f.id),
@@ -274,17 +276,19 @@ export default function Fields() {
       const code = (err as { code?: string } | null)?.code;
       const msg = (err as { message?: string } | null)?.message ?? '';
       if (code === '23503' || /update or delete on table .* violates foreign key/i.test(msg)) {
-        toast('error', 'Cannot delete: one or more selected fields are still in use by jobs, application records, blend tickets, or other records. Remove those references first.');
+        toast('error', 'Cannot delete: one or more selected fields are still in use by jobs, application records, blend tickets, who-pays history, or other records. None of the selected fields were deleted. Mark a field Inactive instead, or deselect it and delete the rest.');
       } else {
         toast('error', sanitizeError(err));
       }
+    } finally {
+      invalidateFieldsGeojsonCache();
     }
     setDeleting(false);
     setDeleteModalOpen(false);
   };
 
   const handleGroupFields = async () => {
-    if (!groupParentId || selectedRows.length < 2) return;
+    if (!canGroup) return;
     setGrouping(true);
     try {
       const childIds = selectedRows.filter((f) => f.id !== groupParentId).map((f) => f.id);
@@ -302,16 +306,25 @@ export default function Fields() {
       setGroupModalOpen(false);
       fetchFields();
     } catch (err: unknown) {
-      toast('error', sanitizeError(err));
+      if ((err as { message?: string } | null)?.message === 'FIELD_GROUP_CHILD_HAS_SUBFIELDS') {
+        groupIdem.resetKey();
+        toast('error', 'A selected field already has sub-fields. Choose it as the parent or deselect it.');
+        setGroupModalOpen(false);
+        await fetchFields();
+      } else {
+        toast('error', sanitizeError(err));
+      }
+    } finally {
+      // A failed refresh after a refusal must not leave Group Fields stuck loading.
+      setGrouping(false);
     }
-    setGrouping(false);
   };
 
   const bulkActions = [
     { key: 'csv', label: 'Export CSV', icon: <Download className="w-4 h-4" />, onClick: handleExportCSV },
     { key: 'pdf', label: 'Download PDF', icon: <FileText className="w-4 h-4" />, onClick: handleExportPDF, loading: exporting },
-    ...(selectedCount >= 2 ? [{ key: 'group', label: 'Group Fields', icon: <Link className="w-4 h-4" />, onClick: () => { setGroupParentId(selectedRows[0]?.id || ''); setGroupModalOpen(true); } }] : []),
-    { key: 'delete', label: 'Delete', icon: <Trash2 className="w-4 h-4" />, onClick: () => setDeleteModalOpen(true), variant: 'danger' as const },
+    ...(hasGroupSelection && groupParentOptions.length > 0 ? [{ key: 'group', label: 'Group Fields', icon: <Link className="w-4 h-4" />, onClick: () => { setGroupParentId(groupParentOptions[0].id); setGroupModalOpen(true); } }] : []),
+    ...(canDeleteFields ? [{ key: 'delete', label: 'Delete', icon: <Trash2 className="w-4 h-4" />, onClick: () => setDeleteModalOpen(true), variant: 'danger' as const }] : []),
   ];
 
   const dataColumns: Column<FieldWithCustomer>[] = [
@@ -320,8 +333,8 @@ export default function Fields() {
       header: 'Field Name',
       sortable: true,
       render: (row) => (
-        <div className="flex items-center gap-2">
-          {(row as FieldWithCustomer & { _isParent?: boolean })._isParent ? (
+        <div className="flex items-center gap-2" style={row._depth ? { paddingInlineStart: `${row._depth * 0.5}rem` } : undefined}>
+          {row._isParent ? (
             <button
               onClick={(e) => { e.stopPropagation(); toggleExpand(row.id); }}
               onKeyDown={(e) => e.stopPropagation()}
@@ -334,13 +347,13 @@ export default function Fields() {
                 : <ChevronRight className="w-4 h-4 text-secondary" />
               }
             </button>
-          ) : (row as FieldWithCustomer & { _isChild?: boolean })._isChild ? (
-            <span className="w-5 ml-2 border-l-2 border-gray-200 h-4" />
+          ) : row._depth ? (
+            <span className="w-5 border-l-2 border-gray-200 h-4" />
           ) : (
             <MapPin className="w-4 h-4 text-crx-green shrink-0" />
           )}
           <span className="font-medium text-nav-dark">{row.field_name}</span>
-          {(row as FieldWithCustomer & { _isParent?: boolean })._isParent && row.child_count != null && row.child_count > 0 && (
+          {row._isParent && row.child_count != null && row.child_count > 0 && (
             <Badge variant="info" className="text-[10px]">{row.child_count} sub-fields</Badge>
           )}
         </div>
@@ -445,7 +458,14 @@ export default function Fields() {
           </div>
           {/* Bulk actions act on the selection, so they wait while the rows are hidden by a failed load. */}
           {canBulkAction && !loading && !loadError && viewMode === 'list' && (
-            <BulkActionBar selectedCount={selectedCount} actions={bulkActions} onDeselectAll={clearSelection} />
+            <>
+              <BulkActionBar selectedCount={selectedCount} actions={bulkActions} onDeselectAll={clearSelection} />
+              {hasGroupSelection && groupParentOptions.length === 0 && (
+                <p className="text-sm text-secondary" role="status">
+                  To group fields, select a top-level field as the parent and deselect any other fields with sub-fields.
+                </p>
+              )}
+            </>
           )}
         </div>
 
@@ -579,7 +599,7 @@ export default function Fields() {
       />
 
       <BulkDeleteConfirmModal
-        open={deleteModalOpen}
+        open={canDeleteFields && deleteModalOpen}
         onClose={() => setDeleteModalOpen(false)}
         count={selectedCount}
         entityName="field"
@@ -588,13 +608,14 @@ export default function Fields() {
       />
 
       {/* Group Fields Modal */}
-      <Modal open={groupModalOpen} onClose={() => setGroupModalOpen(false)} title="Group Fields as Sub-fields">
+      <Modal open={groupModalOpen} onClose={() => { if (!grouping) setGroupModalOpen(false); }} title="Group Fields as Sub-fields">
         <div className="space-y-4">
           <p className="text-sm text-secondary">
             Select which field becomes the parent. The other {selectedCount - 1} field(s) will become its sub-fields.
           </p>
-          <div className="space-y-2">
-            {selectedRows.map((f) => (
+          {/* The parent is fixed once the request is sent; changing it mid-request would not change what is saved. */}
+          <fieldset className="space-y-2" disabled={grouping}>
+            {groupParentOptions.map((f) => (
               <label key={f.id} className="flex items-center gap-2 p-2 rounded-lg border border-gray-100 hover:bg-gray-50 cursor-pointer">
                 <input
                   type="radio"
@@ -607,10 +628,10 @@ export default function Fields() {
                 <span className="text-xs text-secondary ml-auto">{f.customer_name}</span>
               </label>
             ))}
-          </div>
+          </fieldset>
           <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setGroupModalOpen(false)}>Cancel</Button>
-            <Button onClick={handleGroupFields} loading={grouping} disabled={!groupParentId}>
+            <Button variant="ghost" onClick={() => setGroupModalOpen(false)} disabled={grouping}>Cancel</Button>
+            <Button onClick={handleGroupFields} loading={grouping} disabled={!canGroup}>
               <Link className="w-4 h-4 mr-1" /> Group Fields
             </Button>
           </div>

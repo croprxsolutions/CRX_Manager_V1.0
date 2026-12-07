@@ -1142,8 +1142,10 @@ const SHOWN = `Approve this ONE change ...\nTo approve, reply: I approve\n(Refer
     writeFileSync(path.join(dir, promptHookSeenName(OTHER_SID)), JSON.stringify({ sessionId: SID }));
     ok(promptHookSeen({ dirs: [dir], sessionId: OTHER_SID }) === false, "a marker naming a different session inside is not counted");
     const msg = hooklessSessionRefusal({ checkout: root, sessionId: SID });
-    ok(msg.startsWith("NOTE") && !msg.includes("REFUSED") && msg.includes(root) && msg.includes("SendMessage") && msg.includes("Never send Mason to a terminal"),
-      "the note says his reply may not be heard here and to show the summary where he is talking, never a terminal (2026-11-23)");
+    ok(msg.startsWith("NOTE") && !msg.includes("REFUSED") && msg.includes(root) && msg.includes("use_worktree: false") && msg.includes("user_asked") && !msg.includes("send it there") && msg.includes("Never send Mason to a terminal"),
+      "the note says his reply may not be heard here and to open a helper session in this checkout, never the Desk or a terminal (2026-12-04)");
+    ok(msg.includes("put your own session id") && msg.includes("SendMessage") && msg.includes("never the approval"),
+      "the note has the helper tell the opener once his reply is recorded, as a notice only (2026-12-07, #2620)");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

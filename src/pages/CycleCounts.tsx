@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useId, useRef, type RefObject } from 'react';
 import { Plus, CheckCircle, XCircle } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -59,6 +59,118 @@ interface CountItemDbRow {
 // count cannot block completing another. Cycle-count ids are UUIDs and never
 // contain ':', so this prefix is unambiguous.
 const failedItemWriteKey = (cycleCountId: string, itemId: string) => `${cycleCountId}:${itemId}`;
+
+const COUNT_QUANTITY_SAVE_DELAY_MS = 600;
+const COMPLETE_COUNT_QUANTITY = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+function parseCountQuantity(text: string): number | null | undefined {
+  if (text === '') return null;
+  const trimmed = text.trim();
+  const decimal = trimmed.endsWith('.') ? trimmed.slice(0, -1) : trimmed;
+  if (!COMPLETE_COUNT_QUANTITY.test(decimal)) return undefined;
+  const quantity = Number(decimal);
+  return Number.isFinite(quantity) ? quantity : undefined;
+}
+
+type CountQuantityDraft = {
+  timer: ReturnType<typeof setTimeout>;
+  flush: (reason?: 'pause' | 'blur' | 'unmount' | 'complete') => boolean;
+};
+
+function CountQuantityInput({ itemId, productName, quantity, disabled, drafts, onSave }: {
+  itemId: string;
+  productName: string;
+  quantity: number | null;
+  disabled: boolean;
+  drafts: RefObject<Map<string, CountQuantityDraft>>;
+  onSave: (quantity: number | null) => Promise<boolean>;
+}) {
+  const { toast } = useToast();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const problemId = useId();
+  const invalid = problem !== null;
+
+  useEffect(() => {
+    const itemDrafts = drafts.current;
+    return () => {
+      const edit = itemDrafts.get(itemId);
+      itemDrafts.delete(itemId);
+      edit?.flush('unmount');
+    };
+  }, [drafts, itemId]);
+
+  const changeDraft = (text: string) => {
+    const itemDrafts = drafts.current;
+    clearTimeout(itemDrafts.get(itemId)?.timer);
+    setDraft(text);
+    setProblem(null);
+
+    let write: Promise<boolean> | null = null;
+    let saveFailed = false;
+    const flush: CountQuantityDraft['flush'] = (reason) => {
+      const next = parseCountQuantity(text);
+      if (next === undefined) {
+        if (reason) clearTimeout(edit.timer);
+        if (reason === 'unmount') toast('error', `Count for ${productName} was not saved: not a number`);
+        if (reason === 'pause' || reason === 'blur' || reason === 'complete') setProblem('Enter a number');
+        return false;
+      }
+      clearTimeout(edit.timer);
+      if (reason === 'pause' && text.trimEnd().endsWith('.')) return true;
+      if (saveFailed && reason === 'unmount') toast('error', `Count for ${productName} was not saved: re-enter it`);
+      if (saveFailed && reason !== 'blur') return true;
+
+      // The keystroke-time onSave must use refs for changing state and the original item ID.
+      write ??= onSave(next).then((saved) => {
+        saveFailed = !saved;
+        if (!saved) {
+          write = null;
+          if (itemDrafts.get(itemId) === edit) setProblem('Not saved — re-enter');
+        }
+        return saved;
+      });
+      // A saved draft must not cover the quantities refreshed by Complete.
+      if (reason === 'blur' || reason === 'complete') {
+        void write.then((saved) => {
+          if (saved && itemDrafts.get(itemId) === edit) {
+            itemDrafts.delete(itemId);
+            setDraft(null);
+            setProblem(null);
+          }
+        });
+      }
+      return true;
+    };
+    const edit: CountQuantityDraft = {
+      timer: setTimeout(() => { flush('pause'); }, COUNT_QUANTITY_SAVE_DELAY_MS),
+      flush,
+    };
+    itemDrafts.set(itemId, edit);
+  };
+
+  return (
+    <span className="inline-flex w-24 flex-col">
+      <input
+        type="text"
+        inputMode="decimal"
+        autoComplete="off"
+        aria-label={`Counted quantity for ${productName}`}
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? problemId : undefined}
+        value={draft ?? quantity ?? ''}
+        disabled={disabled}
+        onChange={(e) => changeDraft(e.target.value)}
+        onBlur={() => { drafts.current.get(itemId)?.flush('blur'); }}
+        className={`w-full px-2 py-1 text-right text-sm border rounded focus:outline-none focus:ring-1 focus:ring-crx-green ${invalid ? 'border-red-500' : 'border-gray-200'}`}
+        placeholder="Count..."
+      />
+      <span id={problemId} aria-live="polite" className="min-h-4 text-xs text-red-600">
+        {problem}
+      </span>
+    </span>
+  );
+}
 
 export default function CycleCounts() {
   const { profile, role } = useAuth();
@@ -137,27 +249,32 @@ export default function CycleCounts() {
   };
   // Covers the apply step too: executeComplete always runs inside this bracket.
   const preparingCompletion = !!activeCount && completingCountIds.has(activeCount.id);
-  const itemWriteQueuesRef = useRef(new Map<string, Promise<void>>());
+  const countQuantityDraftsRef = useRef(new Map<string, CountQuantityDraft>());
+  useEffect(() => {
+    const flushPendingDrafts = () => {
+      for (const draft of countQuantityDraftsRef.current.values()) draft.flush();
+    };
+    const flushWhenHidden = () => {
+      if (document.visibilityState === 'hidden') flushPendingDrafts();
+    };
+    window.addEventListener('pagehide', flushPendingDrafts);
+    document.addEventListener('visibilitychange', flushWhenHidden);
+    return () => {
+      window.removeEventListener('pagehide', flushPendingDrafts);
+      document.removeEventListener('visibilitychange', flushWhenHidden);
+    };
+  }, []);
+  const itemWriteQueuesRef = useRef(new Map<string, Promise<boolean>>());
   // Each pending write carries its own cycle_count_id. Completion may only wait
   // on writes belonging to the count being completed — see
   // waitForAuthoritativeCountItems.
-  const pendingItemWritesRef = useRef(new Set<{ cycleCountId: string; promise: Promise<void> }>());
+  const pendingItemWritesRef = useRef(new Set<{ cycleCountId: string; promise: Promise<boolean> }>());
   const failedItemWritesRef = useRef(new Set<string>());
   const itemWriteIntentsRef = useRef(new Map<string, CycleCountWriteIntent>());
-  // Latest item_revision this client has SEEN ACKNOWLEDGED per cycle count.
-  //
-  // A successful update_cycle_count_item only SCHEDULES setActiveCount, and the
-  // completion handler reads its captured `activeCount` after awaiting the pending
-  // writes — so the operator's own just-saved edit left `reviewedRevision` on the
-  // pre-write value while the server had already advanced. The revision check then
-  // reported the operator's OWN edit as "someone else changed this" and made them
-  // review and click again. A ref updates synchronously and is not subject to React
-  // batching or to a stale closure, so it survives the await that state does not.
-  //
-  // Keyed by cycle count for the same reason the pending/failed write sets are:
-  // this component outlives the detail modal, so an unkeyed value would let count A's
-  // revision decide count B's completion.
+  // Completion awaits pending saves, so it needs the synchronous baseline even if
+  // its captured activeCount predates those saves.
   const latestItemRevisionRef = useRef(new Map<string, number>());
+  const acknowledgedItemRevisionsRef = useRef(new Set<number>());
   // Identifies the current DETAIL SESSION: which count is open, and which visit to
   // it. Bumped by openDetail, so both a switch (A -> B) and a reopen (A -> A)
   // supersede anything still in flight — an id comparison catches only the switch.
@@ -357,6 +474,8 @@ export default function CycleCounts() {
     const session = detailSessionRef.current + 1;
     detailSessionRef.current = session;
     const isCurrentSession = () => detailSessionRef.current === session;
+    latestItemRevisionRef.current.delete(count.id);
+    acknowledgedItemRevisionsRef.current.clear();
 
     closeAllConfirms();
     shownCountIdRef.current = count.id;
@@ -378,23 +497,9 @@ export default function CycleCounts() {
       .select('item_revision')
       .eq('id', count.id)
       .single();
-    // The ref is seeded HERE too, not just activeCount. It outranks state when
-    // completion reads the reviewed baseline, so an entry left over from an earlier
-    // visit to this same count would survive a reopen and outrank the revision just
-    // loaded from the server — reporting a change the operator is already looking at.
-    // Every place that establishes a reviewed baseline has to move BOTH, or the one
-    // that is read silently wins with the older value.
     if (revisionError) {
       Sentry.captureException(revisionError);
-      // Could not confirm a revision: drop any stale entry rather than let an
-      // unconfirmed leftover outrank the row actually loaded. The read then falls
-      // back to activeCount, which the fail-closed check downstream already handles.
-      if (isCurrentSession()) latestItemRevisionRef.current.delete(count.id);
     } else if (typeof revisionRow?.item_revision === 'number' && isCurrentSession()) {
-      // Deliberately overwrites a newer value an in-flight write may have just
-      // recorded. That is the same fail-safe ordering the comment above describes for
-      // activeCount: seeding the OLDER revision makes completion warn rather than
-      // silently adopt a change the operator has not seen.
       latestItemRevisionRef.current.set(count.id, revisionRow.item_revision);
       setActiveCount((previousCount) =>
         previousCount && previousCount.id === count.id
@@ -473,21 +578,21 @@ export default function CycleCounts() {
   };
 
   // Update a single item's counted quantity (via RPC — server validates parent.status='in_progress').
-  // Queue writes per item so a slow earlier keystroke cannot arrive after a newer value and overwrite it.
+  // Queue writes per item so a slow earlier save cannot overwrite a newer value.
   const updateCountedQty = async (itemId: string, countedQty: number | null) => {
     const item = countItems.find((i) => i.id === itemId);
-    if (!item || !profile || completingCountIdsRef.current.has(item.cycle_count_id)) return;
+    if (!item || !profile || completingCountIdsRef.current.has(item.cycle_count_id)) return false;
 
-    // Reject non-finite quantities before they reach the write intent. A
-    // type="number" box accepts "1e309", which parseFloat turns into Infinity,
-    // and JSON.stringify canonicalizes Infinity/NaN to null. That made a garbage
+    // Reject non-finite quantities before they reach the write intent.
+    // Parsing "1e309" produces Infinity, and JSON.stringify canonicalizes
+    // Infinity/NaN to null. That made a garbage
     // entry produce byte-identical valueKey/scope to a deliberate "clear this
     // count" (JSON.stringify([null, null])) — so it both collided with that
     // intent and sent null to the server, silently CLEARING the counted quantity
     // instead of reporting bad input.
     if (countedQty !== null && !Number.isFinite(countedQty)) {
       toast('error', 'Enter a valid count quantity.');
-      return;
+      return false;
     }
 
     // Retain one key for an uncertain same-value retry, but advance the local
@@ -503,6 +608,7 @@ export default function CycleCounts() {
     itemWriteIntentsRef.current.set(itemId, resolvedIntent.intent);
     const intentScope = resolvedIntent.intent.scope;
     const idempotencyKey = updateCycleCountItemIdem.getKeyFor(intentScope);
+    const session = detailSessionRef.current;
 
     const previous = itemWriteQueuesRef.current.get(itemId) ?? Promise.resolve();
     const write = previous.catch(() => undefined).then(async () => {
@@ -518,10 +624,10 @@ export default function CycleCounts() {
         failedItemWritesRef.current.add(failedItemWriteKey(item.cycle_count_id, itemId));
         Sentry.captureException(error);
         toast('error', sanitizeError(error) || 'Failed to update count');
-        return;
+        return false;
       }
       const result = assertRpcResult<{
-        item_revision: number;
+        item_revision?: number;
         expected_qty?: number | null;
         variance: number | null;
         variance_pct: number | null;
@@ -540,16 +646,25 @@ export default function CycleCounts() {
         itemWriteIntentsRef.current.delete(itemId);
       }
       failedItemWritesRef.current.delete(failedItemWriteKey(item.cycle_count_id, itemId));
-      // Record the acknowledged revision SYNCHRONOUSLY, before the setActiveCount
-      // below only schedules the same value. The completion handler reads this ref
-      // after awaiting pending writes, when the scheduled state update may not have
-      // been applied to its captured `activeCount` yet.
-      latestItemRevisionRef.current.set(item.cycle_count_id, result.item_revision);
-      setActiveCount((previousCount) =>
-        previousCount && previousCount.id === item.cycle_count_id
-          ? { ...previousCount, item_revision: result.item_revision }
-          : previousCount
-      );
+      if (detailSessionRef.current !== session) return true;
+
+      const savedRevision = result.item_revision;
+      let reviewedRevision = latestItemRevisionRef.current.get(item.cycle_count_id);
+      if (reviewedRevision !== undefined && typeof savedRevision === 'number' && Number.isSafeInteger(savedRevision)) {
+        if (savedRevision < reviewedRevision) {
+          // A replay of an older save predates the rows already shown: someone changed this line since,
+          // so the value just entered was NOT written. The key is reset, so re-entering really writes.
+          failedItemWritesRef.current.add(failedItemWriteKey(item.cycle_count_id, itemId));
+          toast('error', 'This line was changed somewhere else, so we could not confirm your entry was saved. Re-enter the quantity.');
+          return false;
+        }
+        // The single-row trigger bumps the locked count once. Keep gaps until
+        // earlier local replies fill them or Complete refreshes the lines.
+        const acknowledgedRevisions = acknowledgedItemRevisionsRef.current;
+        if (savedRevision > reviewedRevision) acknowledgedRevisions.add(savedRevision);
+        while (acknowledgedRevisions.delete(reviewedRevision + 1)) reviewedRevision += 1;
+        latestItemRevisionRef.current.set(item.cycle_count_id, reviewedRevision);
+      }
 
       setCountItems((prev) =>
         prev.map((i) =>
@@ -567,6 +682,7 @@ export default function CycleCounts() {
             : i
         )
       );
+      return true;
       } catch (writeErr) {
         // A transport rejection or an assertRpcResult contract failure has to be
         // recorded exactly like a returned { error }. It used to escape this
@@ -579,17 +695,29 @@ export default function CycleCounts() {
         failedItemWritesRef.current.add(failedItemWriteKey(item.cycle_count_id, itemId));
         Sentry.captureException(writeErr);
         toast('error', 'Failed to save this count. Re-enter the quantity before completing.');
+        return false;
       }
     });
     itemWriteQueuesRef.current.set(itemId, write);
     const pendingEntry = { cycleCountId: item.cycle_count_id, promise: write };
     pendingItemWritesRef.current.add(pendingEntry);
     try {
-      await write;
+      return await write;
     } finally {
       pendingItemWritesRef.current.delete(pendingEntry);
       if (itemWriteQueuesRef.current.get(itemId) === write) itemWriteQueuesRef.current.delete(itemId);
     }
+  };
+
+  const flushCountQuantityDrafts = () => {
+    for (const item of countItems) {
+      const draft = countQuantityDraftsRef.current.get(item.id);
+      if (draft && !draft.flush('complete')) {
+        toast('error', 'Enter a number for each count with an error.');
+        return false;
+      }
+    }
+    return true;
   };
 
   // Complete the cycle count
@@ -689,16 +817,8 @@ export default function CycleCounts() {
       return null;
     }
 
-    // Capture what the operator has actually reviewed BEFORE the refresh below
-    // overwrites it, so a mismatch here means ANOTHER client changed an item.
-    //
-    // Prefer the ref over the captured `activeCount`: own edits acknowledge their
-    // revision into the ref synchronously, whereas setActiveCount only SCHEDULES it
-    // and this function has already awaited the pending writes above — its
-    // `activeCount` can still hold the pre-write value. Reading state here reported
-    // the operator's own just-saved edit as a foreign change. Falls back to state
-    // when this client has acknowledged no write for the count (nothing edited this
-    // session), which is the case the ref cannot know about.
+    // Compare the last contiguous revision the operator has seen with the server's
+    // revision before adopting the refreshed rows and their new baseline.
     const reviewedRevision =
       latestItemRevisionRef.current.get(activeCount.id) ?? activeCount.item_revision;
 
@@ -714,6 +834,7 @@ export default function CycleCounts() {
     // setActiveCount above on purpose: the two are one operation, and separating them
     // is exactly how this went wrong.
     latestItemRevisionRef.current.set(activeCount.id, countState.item_revision);
+    acknowledgedItemRevisionsRef.current.clear();
     // Why it matters: because the completion read prefers the ref, leaving it behind
     // here pinned this client to a superseded revision permanently. After another
     // client's edit the refresh adopts the new revision into state, but every later
@@ -729,7 +850,7 @@ export default function CycleCounts() {
     // completion committed an inventory adjustment for 100 that the operator
     // never saw. The refresh above has put the real numbers on screen; require a
     // second, explicit click now that they are visible. The next click matches,
-    // because setActiveCount has advanced the reviewed baseline.
+    // because the stored revision (latestItemRevisionRef) has advanced.
     // Fail CLOSED when the reviewed baseline is missing, not open. item_revision
     // is optional on the type and the openDetail seed read can fail, and an
     // earlier version skipped the comparison in that case — which silently
@@ -753,6 +874,8 @@ export default function CycleCounts() {
     if (!activeCount || !profile) return;
     const completingCount = activeCount;
     if (completingCountIdsRef.current.has(completingCount.id)) return;
+    // The completion wait can only see writes that have already entered the queue.
+    if (!flushCountQuantityDrafts()) return;
     // Capture the detail session HERE, synchronously with the operator's click, and
     // carry it through every await below. Capturing further down would read the
     // session as it is after a switch has already happened, which is the value that
@@ -819,6 +942,7 @@ export default function CycleCounts() {
       }
       const completingCountId = activeCount.id;
       if (completingCountIdsRef.current.has(completingCountId)) return;
+      if (!flushCountQuantityDrafts()) return;
       markCompleting(completingCountId, true);
       try {
         const refreshedSnapshot = await waitForAuthoritativeCountItems(stillCurrentSession);
@@ -1233,17 +1357,13 @@ export default function CycleCounts() {
                         <td className="py-2 px-3 text-right text-gray-600">{item.expected_qty}</td>
                         <td className="py-2 px-3 text-right">
                           {activeCount.status === 'in_progress' ? (
-                            <input
-                              type="number"
-                              step="0.01"
-                              value={item.counted_qty ?? ''}
+                            <CountQuantityInput
+                              itemId={item.id}
+                              productName={item.product_name}
+                              quantity={item.counted_qty}
                               disabled={preparingCompletion}
-                              onChange={(e) => {
-                                const val = e.target.value === '' ? null : parseFloat(e.target.value);
-                                updateCountedQty(item.id, val);
-                              }}
-                              className="w-24 px-2 py-1 text-right text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green"
-                              placeholder="Count..."
+                              drafts={countQuantityDraftsRef}
+                              onSave={(quantity) => updateCountedQty(item.id, quantity)}
                             />
                           ) : (
                             <span>{item.counted_qty ?? '-'}</span>

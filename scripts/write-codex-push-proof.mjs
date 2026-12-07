@@ -101,6 +101,8 @@ import {
   SOL_FINDING_TOKEN,
   solAcceptFileName,
 } from "../.claude/hooks/sol-accept-lib.mjs";
+import { appendCodexUsage, codexUsageRecord } from "./lib/codex-usage-log.mjs";
+import { collect as collectStamps, staleStampWarning } from "./next-migration-stamp.mjs";
 
 const SCRIPT_DIR = path.resolve(fileURLToPath(new URL(".", import.meta.url)));
 const FALLBACK_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -671,8 +673,16 @@ export function runCodexWithSandboxFallback({
   spawn = spawnSync,
   resolveFallback = () => fallbackCodexExecutable({ platform }),
   notify = (message) => process.stderr.write(`${message}\n`),
+  usage = null,
+  logUsage = (record) => appendCodexUsage(record),
 }) {
+  // Logged after each result is fixed; `usage` ({ role, target, rerunReason }) opts a caller in.
+  const log = (result, rerunReason) => {
+    if (!usage) return;
+    try { logUsage(codexUsageRecord({ usage, args, result, rerunReason })); } catch { /* never affects the review */ }
+  };
   const primary = spawn(primaryBin, args, spawnOptions);
+  log(primary);
   if (!isCodexSandboxStartupFailure(primary)) {
     return { result: primary, codexBin: primaryBin, fallbackUsed: false, primaryResult: null };
   }
@@ -694,6 +704,7 @@ export function runCodexWithSandboxFallback({
     `re-running the same review once with the installed Codex at ${fallbackBin}.`,
   );
   const fallback = spawn(fallbackBin, args, spawnOptions);
+  log(fallback, "sandbox startup failed on the first Codex; same review re-run on the installed fallback");
   return { result: fallback, codexBin: fallbackBin, fallbackUsed: true, primaryResult: primary };
 }
 
@@ -967,16 +978,36 @@ export function codexPushProofPath(root, headSha) {
   return path.join(root, ".claude", "session-state", `codex-review-${headSha}.json`);
 }
 
-function writeCodexPushProof({ root, headSha, baseSha, verdict, appliedHistory = [], reviewRef, releaseRules }) {
-  const proofPath = codexPushProofPath(root, headSha);
-  mkdirSync(path.dirname(proofPath), { recursive: true });
+// Every place this head's proof is kept: this checkout, plus the main checkout when this is a linked worktree.
+// The main checkout's session-state is searched by every gate already (proofSearchDirs lists it first) and no
+// session archive deletes it, so the copy outlives the worktree (2026-12-03: four clean Sols lost to archiving).
+// The copy is the same bytes, so every gate validates it exactly as the original.
+export function proofCopyPaths(root, headSha) {
+  const primary = /^worktree\s+(.+)$/m.exec(runGit(["worktree", "list", "--porcelain"], { cwd: root }))?.[1].trim();
+  const key = (p) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  return [codexPushProofPath(root, headSha), ...(primary && key(primary) !== key(root) ? [codexPushProofPath(primary, headSha)] : [])];
+}
+
+// Writes the proof to every place above; the copy is best effort, as this checkout's proof is already written.
+export function writeProofFile(root, headSha, proof) {
   // Node write → clean UTF-8, no BOM (a BOM breaks the guard's JSON.parse).
-  writeFileSync(
-    proofPath,
-    `${JSON.stringify(buildCodexPushProof({ headSha, baseSha, verdict, appliedHistory, reviewRef, releaseRules }), null, 2)}\n`,
-    "utf8",
-  );
+  const body = `${JSON.stringify(proof, null, 2)}\n`;
+  const [proofPath, ...copies] = proofCopyPaths(root, headSha);
+  mkdirSync(path.dirname(proofPath), { recursive: true });
+  writeFileSync(proofPath, body, "utf8");
+  for (const copy of copies) {
+    try {
+      mkdirSync(path.dirname(copy), { recursive: true });
+      writeFileSync(copy, body, "utf8");
+    } catch (error) {
+      process.stderr.write(`WARNING: no copy of the proof was kept in the main checkout (${copy}): ${error.message}. Archiving this worktree before the merge would lose the proof.\n`);
+    }
+  }
   return proofPath;
+}
+
+function writeCodexPushProof({ root, headSha, baseSha, verdict, appliedHistory = [], reviewRef, releaseRules }) {
+  return writeProofFile(root, headSha, buildCodexPushProof({ headSha, baseSha, verdict, appliedHistory, reviewRef, releaseRules }));
 }
 
 // ── applied history (Mason, 2026-11-08) ─────────────────────────────────────
@@ -1066,13 +1097,13 @@ export function findAppliedHistory(root, baseSha, headSha, { target, readLedger 
   });
 }
 
-function clearCodexPushProof({ root, headSha }) {
+export function clearCodexPushProof({ root, headSha }) {
   // Only remove the proof for THIS head, never other shas' proofs and never the
   // differently-shaped migration proofs (codex-review-mig-<name>.json); a 40-hex
   // git sha can't collide with those.
   if (!headSha) return;
-  const proofPath = codexPushProofPath(root, headSha);
-  if (existsSync(proofPath)) unlinkSync(proofPath);
+  // The main checkout's copy too, or an earlier clean run would outlive this one.
+  for (const proofPath of proofCopyPaths(root, headSha)) if (existsSync(proofPath)) unlinkSync(proofPath);
   // An earlier run's findings never outlive a later run on the same head.
   rmSync(path.join(root, ".claude", "session-state", blockersRecordName(headSha)), { force: true });
 }
@@ -1954,6 +1985,8 @@ export function solRoundLine(round, prNumber) {
 // (Central) or later that names the PR.
 // --dry-run reports the refusal but still exits 0; carries never count rounds.
 export const SOL_ROUND_HARD_STOP = 5;
+// The stop prints a fill-in template; pasted unfilled it must not unlock the round.
+const DECISION_PLACEHOLDER = "<what Mason decided>";
 
 export function centralDate(now = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(now);
@@ -1970,7 +2003,7 @@ export function decisionLogNamesPr(decisionLog, prNumber, today) {
   return [decisionLog].flat().flatMap((text) => String(text || "").split(/^## /m).slice(1)).some((entry) => {
     const heading = entry.split(/\r?\n/, 1)[0];
     return (heading.match(/\d{4}-\d{2}-\d{2}/g) || []).some((date) => date >= today && realDate(date))
-      && /^\*\*Decision\b[^\n]*\bMason\b/m.test(entry) && names.test(entry);
+      && /^\*\*Decision\b[^\n]*\bMason\b/m.test(entry) && names.test(entry) && !entry.includes(DECISION_PLACEHOLDER);
   });
 }
 
@@ -1985,7 +2018,14 @@ export function solRoundGate({ round, prNumber, decisionLog, today, dryRun = fal
     (pr
       ? `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, that names ${pr}), commit it, then re-run this command.`
       : `open the PR, record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated today or later, with a '**Decision (Mason, …)' line, that names the PR as #<number>), commit it, then re-run this command.`) +
-    " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808).";
+    " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808)." +
+    "\nAdding lines under an older entry does not count: the entry's own \"## <date>\" heading must be dated today or later and name the PR." +
+    `\nNew file: ${DECISION_LOG_DIR}/${today}-pr${prNumber ?? "<number>"}-sol-round${round}.md\n\n` +
+    `## ${today} — PR ${pr ?? "#<number>"} Sol round ${round}\n\n` +
+    `**Decision (Mason, ${today}):** ${DECISION_PLACEHOLDER}\n` +
+    "**Why:** <plain English>\n" +
+    "**What this forbids/implies:** <the rule to follow>\n\n" +
+    "Before pushing: commit it, then check with node scripts/write-codex-push-proof.mjs --dry-run";
   return { refuse: !dryRun, message };
 }
 
@@ -2057,6 +2097,32 @@ function solRound(root, headSha, baseSha) {
   try { text = readFileSync(ledger, "utf8"); } catch { /* no runs recorded yet */ }
   const commits = runGit(["rev-list", `${baseSha}..${headSha}`], { cwd: root }).split(/\s+/).filter(Boolean);
   return { ledger, round: nextSolRound(text, commits, headSha) };
+}
+
+// Warn only (Mason, 2026-12-07): a staging catch-up can leave the branch's migration behind a landed one (#3150).
+// Feature branches only; hotfix and release stamps follow other rules. Any failed read just says so.
+function warnStaleStamp(root, prNumber) {
+  try {
+    const target = currentSolTarget(root);
+    if (target === GUARDED_BASE) return;
+    const added = runGit(["diff", "--no-renames", "--diff-filter=A", "--name-only", `${target}...HEAD`, "--", "supabase/migrations/"], { cwd: root })
+      .split(/\r?\n/).filter(Boolean);
+    if (!added.length) return;
+    const warning = staleStampWarning({ added, seen: collectStamps({ fetch: false, cwd: root }).seen, prNumber: prNumber ?? branchPrNumber(root) });
+    if (warning) process.stderr.write(`${warning}\n`);
+  } catch (error) {
+    process.stderr.write(`Migration stamp check not run: ${error.message}\n`);
+  }
+}
+
+// An unpushed commit matches no PR by head, so ask for the branch's PR. Naming only: never used to allow a run.
+function branchPrNumber(root) {
+  try {
+    const pr = JSON.parse(preflightGh(root, ["pr", "view", "--json", "number,state"]));
+    return pr.state === "OPEN" ? pr.number : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function recordSolRound(ledger, headSha, prNumber) {
@@ -2566,12 +2632,10 @@ function runCarryForward(root, options) {
       process.stderr.write(`Carry-forward refused at write time: ${writeProblem}. No proof written — run the full review.\n`);
       return 1;
     }
-    const proofPath = codexPushProofPath(root, facts.headSha);
-    mkdirSync(path.dirname(proofPath), { recursive: true });
     const proof = buildCarryForwardProof({
       headSha: facts.headSha, baseSha: facts.baseSha, source: facts.source, mode: plan.mode, overlap: plan.overlap,
     });
-    writeFileSync(proofPath, `${JSON.stringify(proof, null, 2)}\n`, "utf8");
+    const proofPath = writeProofFile(root, facts.headSha, proof);
     process.stdout.write(`Carried Sol proof written to ${proofPath} (mode: ${plan.mode}).\n`);
     askTahaAfterCleanSol(root, facts.headSha);
     return 0;
@@ -2675,6 +2739,7 @@ function runFocusedSolCheck(root, options, { baseRef, baseSha, headSha, prompt, 
       },
       spawn: spawnSync,
       resolveFallback: () => fallbackCodexExecutable(),
+      usage: { role: "sol-focused", target: headSha },
     });
   } catch (error) {
     process.stderr.write(`Could not build or run the ${label}: ${error.message}\n`);
@@ -2925,13 +2990,11 @@ function mintSingleCommitCarry(root, options, facts, mode, carryExtra = {}) {
     process.stderr.write(`Carry refused at write time: ${writeProblem}. No proof written — run the full review.\n`);
     return 1;
   }
-  const proofPath = codexPushProofPath(root, facts.headSha);
-  mkdirSync(path.dirname(proofPath), { recursive: true });
   const proof = buildCarryForwardProof({
     headSha: facts.headSha, baseSha: facts.source.base_sha, source: facts.source, mode,
   });
   Object.assign(proof.carry, carryExtra);
-  writeFileSync(proofPath, `${JSON.stringify(proof, null, 2)}\n`, "utf8");
+  const proofPath = writeProofFile(root, facts.headSha, proof);
   process.stdout.write(`Carried Sol proof written to ${proofPath} (mode: ${mode}).\n`);
   askTahaAfterCleanSol(root, facts.headSha);
   return 0;
@@ -3422,9 +3485,7 @@ function runCarryOwnerAccepted(root, options) {
     accepted_at: a.approvedAt,
     ref: a.payload.nonce,
   }));
-  const proofPath = codexPushProofPath(root, headSha);
-  mkdirSync(path.dirname(proofPath), { recursive: true });
-  writeFileSync(proofPath, `${JSON.stringify(proof, null, 2)}\n`, "utf8");
+  const proofPath = writeProofFile(root, headSha, proof);
   process.stdout.write(`Carried Sol proof written to ${proofPath} (mode: ${proof.carry.mode}).\n`);
   return 0;
 }
@@ -3449,7 +3510,10 @@ export function run(argv = process.argv.slice(2)) {
   if ([options.carryForward, options.carryRestamp, options.carryPostApply, options.carryOwnerAccepted].filter(Boolean).length > 1) {
     throw new Error("Use only one of --carry-forward, --carry-restamp, --carry-post-apply and --carry-owner-accepted.");
   }
-  if (options.carryForward) return runCarryForward(root, options);
+  if (options.carryForward) {
+    warnStaleStamp(root); // the usual catch-up path
+    return runCarryForward(root, options);
+  }
   if (options.carryRestamp) return runCarryRestamp(root, options);
   if (options.carryPostApply) return runCarryPostApply(root, options);
   if (options.carryOwnerAccepted) return runCarryOwnerAccepted(root, options);
@@ -3487,11 +3551,13 @@ export function run(argv = process.argv.slice(2)) {
     const { round } = solRound(root, head, reviewBase);
     const decisionLog = decisionLogAt(root, head);
     const today = centralDate();
-    process.stdout.write(`[dry-run] ${solRoundStatusLine({ round, prNumber: preflight.facts?.pr?.number, decisionLog, today })}\n`);
-    process.stdout.write(`[dry-run] Would be: ${solRoundLine(round, preflight.facts?.pr?.number)}\n`);
+    const prNumber = preflight.facts?.pr?.number ?? branchPrNumber(root);
+    warnStaleStamp(root, prNumber);
+    process.stdout.write(`[dry-run] ${solRoundStatusLine({ round, prNumber, decisionLog, today })}\n`);
+    process.stdout.write(`[dry-run] Would be: ${solRoundLine(round, prNumber)}\n`);
     const lateDates = futureDecisionLogDates(runGit(["diff", "-U0", reviewBase, head, "--", DECISION_LOG_PATH, `${DECISION_LOG_DIR}/`], { cwd: root }), today);
     if (lateDates) process.stdout.write(`[dry-run] Would REFUSE: ${lateDates}\n`);
-    const gate = solRoundGate({ round, prNumber: preflight.facts?.pr?.number, decisionLog, today, dryRun: true });
+    const gate = solRoundGate({ round, prNumber, decisionLog, today, dryRun: true });
     if (gate.message) process.stdout.write(`[dry-run] Would REFUSE: ${gate.message}\n`);
     return 0;
   }
@@ -3516,6 +3582,7 @@ export function run(argv = process.argv.slice(2)) {
   // CodeRabbit has not finished with (see "Sol pre-flight" above). An existing
   // proof is left alone: this refusal says "not yet", not "the review failed".
   const preflight = solPreflight(root, headBefore, baseBefore, target);
+  warnStaleStamp(root, preflight.facts?.pr?.number);
   const { ledger, round } = solRound(root, headBefore, baseBefore);
   const decisionLog = decisionLogAt(root, headBefore);
   const today = centralDate();
@@ -3617,6 +3684,7 @@ export function run(argv = process.argv.slice(2)) {
       },
       spawn: spawnSync,
       resolveFallback: () => fallbackCodexExecutable(),
+      usage: { role: "sol", target: headBefore },
     });
     result = codexRun.result;
   } catch (error) {

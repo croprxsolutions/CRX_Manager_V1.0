@@ -1580,6 +1580,26 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     fireEvent.change(screen.getByPlaceholderText('Add notes...'), { target: { value: 'edited after a failed reload' } });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled());
   });
+
+  it('says scanned-ticket OCR is turned off when re-process is refused with 410', async () => {
+    const ocrTicket = { ...baseTicket, source: 'ocr', review_status: 'unreviewed' };
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return buildChain({ data: ocrTicket, error: null });
+      if (table === 'blend_ticket_images') return buildChain({ data: [{ id: 'img-1' }], error: null });
+      if (table === 'unit_conversions') return buildChain({ data: unitConversions, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    mockInvoke.mockResolvedValue({ data: null, error: { message: 'non-2xx', context: { status: 410 } } });
+
+    renderTicket();
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect(approve).toBeEnabled());
+    await waitForEditTracking();
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-process OCR/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Re-process' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Scanned-ticket OCR is turned off. Fix the fields on this ticket directly; do not create a second ticket for the same application.'));
+  });
 });
 
 describe('BlendTicketDetail — stale load guard', () => {

@@ -27,6 +27,7 @@
  * THROWS so the caller aborts and never stamps printed_at (#11 compliance fix).
  */
 import { supabase } from './db';
+import { readCrewJobsUnchanged } from './crewJobSnapshot';
 import { asProductForm } from './units';
 import type { ProductForm } from '../types';
 import { resolveBilledCustomers } from './billedCustomersResolver';
@@ -110,23 +111,28 @@ export async function fetchChemicalApplicationReportData(
     `)
     : supabase.from('jobs_crew').select(`
       id, job_number, job_date, scheduled_time, applicator_id, loader_comment,
-      customer:customers(farm_name, account_number),
+      customer:customers_crew(farm_name, account_number),
       vehicle:vehicles(vehicle_name),
       job_fields(field_id, acres_to_treat, crop, pests, sort_order,
         field:fields(field_name, county, state, crop_type))
     `);
-  const { data, error } = await query.eq('id', jobId).maybeSingle();
-  if (error) throw error;
-  if (!data) return null;
-  const r = data as unknown as ReportJobRow;
-  if (!office) {
-    const { data: chemicals, error: chemicalError } = await supabase
-      .from('job_chemicals_crew')
-      .select('product_id, quantity, unit, rate_per_acre, rate_unit, rei_hours, phi_days, sort_order, product:products(product_name)')
-      .eq('job_id', jobId);
-    if (chemicalError) throw chemicalError;
-    r.job_chemicals = chemicals;
-  }
+  const readJob = async () => {
+    const { data, error } = await query.eq('id', jobId).maybeSingle();
+    if (error) throw error;
+    if (!data) return null;
+    const row = data as unknown as ReportJobRow;
+    if (!office) {
+      const { data: chemicals, error: chemicalError } = await supabase
+        .from('job_chemicals_crew')
+        .select('product_id, quantity, unit, rate_per_acre, rate_unit, rei_hours, phi_days, sort_order, product:products(product_name)')
+        .eq('job_id', jobId);
+      if (chemicalError) throw chemicalError;
+      row.job_chemicals = chemicals;
+    }
+    return row;
+  };
+  const r = office ? await readJob() : await readCrewJobsUnchanged([jobId], readJob);
+  if (!r) return null;
 
   // Applicator name via the public profile view (never a profiles embed).
   let applicatorName: string | null = null;

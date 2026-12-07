@@ -1,13 +1,12 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { FileText, Upload, Search, CheckCircle, Clock, AlertCircle, XCircle, X, Plus, Download, Trash2 } from 'lucide-react';
+import { FileText, Search, CheckCircle, Clock, AlertCircle, XCircle, X, Plus, Download, Trash2 } from 'lucide-react';
 import { supabase, checkMutationResult, assertRpcResult } from '../lib/db';
 import { fetchAllRows, fetchAllRowsForIds } from '../lib/pagedRead';
 import { useAuth } from '../contexts/AuthContext';
 import { logActivity } from '../lib/activityLogger';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import ConfirmModal from '../components/ui/ConfirmModal';
-import { useOCRProcessor } from '../hooks/useOCRProcessor';
 import Button from '../components/ui/Button';
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
@@ -16,12 +15,7 @@ import EmptyState, { LoadFailedState } from '../components/ui/EmptyState';
 import Skeleton from '../components/ui/Skeleton';
 import BulkActionBar from '../components/ui/BulkActionBar';
 import BulkDeleteConfirmModal from '../components/ui/BulkDeleteConfirmModal';
-import { BulkTicketUpload } from '../components/blendtickets/BulkTicketUpload';
 import { ManualTicketCreate } from '../components/blendtickets/ManualTicketCreate';
-
-// Scanned (OCR) ticket upload is hidden: hand tickets are entered manually (Mason, 2026-11-25).
-// Set to true to bring the Upload Tickets button back.
-const SCAN_UPLOAD_ENABLED = false;
 import DataTable, { type Column } from '../components/ui/DataTable';
 import PageHeader from '../components/ui/PageHeader';
 import { usePageMeta } from '../hooks/usePageMeta';
@@ -36,6 +30,8 @@ import { useOCRThresholds } from '../hooks/useOCRThresholds';
 import type { BlendTicket, Customer } from '../types';
 
 type QuickFilter = 'needsReview' | 'lowConfidence' | 'duplicates';
+
+const getTicketId = (ticket: BlendTicket) => ticket.id;
 
 function matchesSearch(ticket: BlendTicket, query: string) {
   return !query || [
@@ -56,9 +52,10 @@ export function BlendTickets() {
   const [tickets, setTickets] = useState<BlendTicket[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
-  const [showUpload, setShowUpload] = useState(false);
+  const [uploaderLookupFailed, setUploaderLookupFailed] = useState(false);
   const [showManualCreate, setShowManualCreate] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [resultAnnouncement, setResultAnnouncement] = useState('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [reviewFilter, setReviewFilter] = useState<string>('all');
@@ -75,11 +72,7 @@ export function BlendTickets() {
   const batchRejectIdem = useIdempotencyKey('batch_reject_blend_tickets', profile?.id || '');
 
   const canBulkAction = role === 'admin' || role === 'sales_rep';
-  // With upload hidden, stop the 30s queue poll that sends scans to OCR; Re-process OCR calls the function directly.
-  const { isProcessing, processedCount } = useOCRProcessor(SCAN_UPLOAD_ENABLED);
-
-  // Each OCR completion and every refresh re-reads both lists page by page; an
-  // older, slower load must not overwrite a newer one, so only the latest may set state.
+  // Only the latest load may set state when paged refreshes overlap.
   const fetchSeq = useRef(0);
   const loadData = useCallback(async () => {
     const seq = ++fetchSeq.current;
@@ -132,16 +125,23 @@ export function BlendTickets() {
         ...ticketRows.map((t) => t.salesman_id),
       ].filter(Boolean) as string[])];
       const profMap: Record<string, { id: string; full_name: string }> = {};
+      let profileLookupFailed = false;
       if (profIds.length > 0) {
-        const { data: profRows } = await fetchAllRowsForIds(profIds, (idChunk, from, to) => supabase
-          .from('profile_public_view')
-          .select('id, full_name', { count: 'exact' })
-          .in('id', idChunk)
-          .order('id')
-          .range(from, to));
-        ((profRows || []) as { id: string; full_name: string }[]).forEach((p) => {
-          profMap[p.id] = p;
-        });
+        try {
+          const { data: profRows, error } = await fetchAllRowsForIds(profIds, (idChunk, from, to) => supabase
+            .from('profile_public_view')
+            .select('id, full_name', { count: 'exact' })
+            .in('id', idChunk)
+            .order('id')
+            .range(from, to));
+          if (error) throw error;
+          ((profRows || []) as { id: string; full_name: string }[]).forEach((p) => {
+            profMap[p.id] = p;
+          });
+        } catch (error) {
+          profileLookupFailed = true;
+          Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_blend_ticket_profiles' } });
+        }
       }
       const enriched: BlendTicket[] = ticketRows.map((t) => ({
         ...t,
@@ -153,6 +153,7 @@ export function BlendTickets() {
       if (seq !== fetchSeq.current) return;
       setTickets(enriched);
       setCustomers((customersResult.data || []) as Customer[]);
+      setUploaderLookupFailed(profileLookupFailed);
       setLoadState('ready');
     } catch (error) {
       if (seq !== fetchSeq.current) return;
@@ -163,7 +164,7 @@ export function BlendTickets() {
 
   useEffect(() => {
     loadData();
-  }, [processedCount, loadData]);
+  }, [loadData]);
 
   const duplicateTicketNumbers = useMemo(() => {
     const seen = new Set<string>();
@@ -190,6 +191,13 @@ export function BlendTickets() {
     (paymentFilter === 'all' || ticket.payment_status === paymentFilter)
   ), [quickFilter, queues, tickets, query, statusFilter, reviewFilter, paymentFilter]);
 
+  const resultCountText = `Showing ${filteredTickets.length} of ${tickets.length} tickets`;
+  useEffect(() => {
+    if (loadState !== 'ready' || showManualCreate) return;
+    const timeout = window.setTimeout(() => setResultAnnouncement(resultCountText), 300);
+    return () => window.clearTimeout(timeout);
+  }, [searchTerm, resultCountText, loadState, showManualCreate]);
+
   function resetFilters(next: QuickFilter | null = null) {
     setSearchTerm('');
     setStatusFilter('all');
@@ -204,11 +212,12 @@ export function BlendTickets() {
   const { selected, toggleSelect, toggleAll, clearSelection, selectedCount, selectedRows, allSelected } =
     useRowSelection({
       data: filteredTickets,
-      getId: (t) => t.id,
+      getId: getTicketId,
+      pruneTo: tickets,
     });
 
   const checkboxCol = useMemo(
-    () => createCheckboxColumn<BlendTicket>(selected, toggleSelect, (t) => t.id, undefined, {
+    () => createCheckboxColumn<BlendTicket>(selected, toggleSelect, getTicketId, undefined, {
       getLabel: (t) => `Select ticket ${t.ticket_number}`,
     }),
     [selected, toggleSelect]
@@ -268,7 +277,7 @@ export function BlendTickets() {
       ticket.status === 'processing'
     );
     if (lifecycleLocked.length > 0) {
-      toast('error', 'Unbill and finish OCR before deleting the selected blend tickets.');
+      toast('error', 'Linked, billed, pending, or processing blend tickets cannot be deleted.');
       setDeleteModalOpen(false);
       return;
     }
@@ -292,12 +301,29 @@ export function BlendTickets() {
 
       const result = await supabase
         .from('blend_tickets')
-        .update({ deleted_at: new Date().toISOString() })
+        .update({ deleted_at: new Date().toISOString() }, { count: 'exact' })
         .in('id', ids)
         .select();
-      checkMutationResult(result, 'Delete blend tickets');
-      toast('success', `Deleted ${ids.length} ticket(s)`);
-      clearSelection();
+      const deleted = result.count ?? result.data?.length;
+      const partialMessage = deleted === undefined ? null :
+        `Deleted ${deleted} of ${ids.length}; ${ids.length - deleted} could not be deleted`;
+      try {
+        checkMutationResult(result, 'Delete blend tickets');
+      } catch (error) {
+        if (result.error || deleted !== 0 || !partialMessage) throw error;
+        toast('error', partialMessage);
+        return;
+      }
+      if (deleted !== ids.length && partialMessage) {
+        toast('warning', partialMessage);
+        // Remove confirmed rows now. The refreshed list also prunes selection if
+        // the server capped the number of IDs returned by the update.
+        const deletedIds = new Set(result.data?.map(ticket => ticket.id));
+        setTickets(current => current.filter(ticket => !deletedIds.has(ticket.id)));
+      } else {
+        toast('success', `Deleted ${deleted} ticket(s)`);
+        clearSelection();
+      }
       loadData();
     } catch (err) {
       toast('error', sanitizeError(err));
@@ -556,7 +582,9 @@ export function BlendTickets() {
       key: 'uploaded_by',
       header: 'Uploaded By',
       render: (ticket: BlendTicket) => (
-        <span className="text-sm">{ticket.uploader?.full_name || '-'}</span>
+        <span className="text-sm">
+          {ticket.uploaded_by && uploaderLookupFailed ? 'Uploader name could not be loaded' : ticket.uploader?.full_name || '-'}
+        </span>
       ),
     },
   ];
@@ -591,58 +619,26 @@ export function BlendTickets() {
       <PageHeader
         title="Blend"
         accent="Tickets"
-        subtitle={SCAN_UPLOAD_ENABLED ? "Upload and manage blend ticket images with automatic OCR processing" : "Create and manage blend tickets"}
+        subtitle="Create and manage blend tickets"
         actions={(
           <>
-          {canBulkAction && (
-            <BulkActionBar
-              selectedCount={selectedCount}
-              actions={bulkActions}
-              onDeselectAll={clearSelection}
-            />
-          )}
-          <div className="flex items-center gap-3">
-          {isProcessing && (
-            <div className="flex items-center gap-2 text-sm text-blue-600 bg-blue-50 px-3 py-2 rounded-lg">
-              <Clock className="h-4 w-4 animate-spin" />
-              Processing tickets...
-            </div>
-          )}
-          <Button
-            variant="secondary"
-            onClick={() => {
-              setShowManualCreate(!showManualCreate);
-              if (!showManualCreate) setShowUpload(false);
-            }}
-          >
-            <Plus className="h-4 w-4" />
-            {showManualCreate ? 'Hide Manual' : 'Create Manual'}
-          </Button>
-          {SCAN_UPLOAD_ENABLED && (
-          <Button
-            onClick={() => {
-              setShowUpload(!showUpload);
-              if (!showUpload) setShowManualCreate(false);
-            }}
-          >
-            <Upload className="h-4 w-4" />
-            {showUpload ? 'Hide Upload' : 'Upload Tickets'}
-          </Button>
-          )}
-          </div>
+            {canBulkAction && (
+              <BulkActionBar
+                selectedCount={selectedCount}
+                actions={bulkActions}
+                onDeselectAll={clearSelection}
+              />
+            )}
+            <Button
+              variant="secondary"
+              onClick={() => setShowManualCreate((show) => !show)}
+            >
+              <Plus className="h-4 w-4" />
+              {showManualCreate ? 'Hide Manual' : 'Create Manual'}
+            </Button>
           </>
         )}
       />
-
-      {SCAN_UPLOAD_ENABLED && showUpload && (
-        <BulkTicketUpload
-          customers={customers}
-          onUploadComplete={() => {
-            setShowUpload(false);
-            loadData();
-          }}
-        />
-      )}
 
       {showManualCreate && (
         <ManualTicketCreate
@@ -761,9 +757,8 @@ export function BlendTickets() {
               </button>
             )}
           </div>
-          <p className="text-sm text-secondary" role="status">
-            Showing {filteredTickets.length} of {tickets.length} tickets
-          </p>
+          <p className="text-sm text-secondary" aria-hidden="true">{resultCountText}</p>
+          <p className="sr-only" role="status">{resultAnnouncement}</p>
         </div>
 
         {filteredTickets.length === 0 ? (
@@ -772,22 +767,15 @@ export function BlendTickets() {
             title="No blend tickets found"
             description={
               tickets.length === 0
-                ? (SCAN_UPLOAD_ENABLED ? "Upload your first blend ticket to get started" : "Create your first blend ticket to get started")
+                ? "Create your first blend ticket to get started"
                 : "No tickets match your current filters"
             }
             action={
               tickets.length === 0 ? (
-                SCAN_UPLOAD_ENABLED ? (
-                  <Button onClick={() => setShowUpload(true)}>
-                    <Upload className="h-4 w-4" />
-                    Upload Tickets
-                  </Button>
-                ) : (
-                  <Button onClick={() => setShowManualCreate(true)}>
-                    <Plus className="h-4 w-4" />
-                    Create Manual
-                  </Button>
-                )
+                <Button onClick={() => setShowManualCreate(true)}>
+                  <Plus className="h-4 w-4" />
+                  Create Manual
+                </Button>
               ) : undefined
             }
           />

@@ -311,6 +311,32 @@ describe('Sales follow-ups', () => {
     if (edited) expect(db.toast).toHaveBeenCalledWith('error', 'The earlier callback was already saved. Open it on Team Board to make changes.');
   });
 
+  it('a plain Quick Task retry reuses its id, so a lost reply cannot create a duplicate (#2714)', async () => {
+    const insert = vi.fn()
+      .mockResolvedValueOnce({ error: new Error('Lost save response') })
+      .mockResolvedValueOnce({ error: { code: '23505' } });
+    const existing = read(null);
+    const select = existing.select.mockReturnValue({ eq: existing.eq });
+    const maybeSingle = vi.fn().mockImplementation(async () => ({ data: { ...insert.mock.calls[0][0], deleted_at: null }, error: null }));
+    existing.eq.mockReturnValue({ eq: existing.eq, maybeSingle });
+    db.from.mockImplementation((table) => table === 'team_notes' ? { insert, select } : read(names));
+    const changed = vi.fn();
+    window.addEventListener('crx:team-notes-changed', changed);
+    render(<QuickTaskModal open entityType="customer" entityId="farm" prefillTitle="Check stock" onClose={vi.fn()} />);
+    const save = screen.getByRole('button', { name: 'Create Task' });
+    fireEvent.click(save);
+    await waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', 'Lost save response'));
+    expect(changed).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    await waitFor(() => expect(db.toast).toHaveBeenCalledWith('success', 'Task created successfully'));
+    window.removeEventListener('crx:team-notes-changed', changed);
+    expect(insert).toHaveBeenCalledTimes(2);
+    expect(insert.mock.calls[0][0].id).toEqual(expect.any(String));
+    expect(insert.mock.calls[1][0].id).toBe(insert.mock.calls[0][0].id);
+    expect(changed).toHaveBeenCalledOnce();
+    expect((changed.mock.calls[0][0] as CustomEvent).detail).toEqual({ entityType: 'customer', entityId: 'farm' });
+  });
+
   it('does not treat a deleted earlier callback as saved after a lost response', async () => {
     const fields = {
       title: 'Call Oak', content: null, note_type: 'todo', priority: 'medium', assigned_to: null,
@@ -330,7 +356,7 @@ describe('Sales follow-ups', () => {
     fireEvent.click(save);
     await waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', 'Lost save response'));
     fireEvent.click(save);
-    await waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', 'This callback was saved and then deleted on Team Board. Close this form to schedule a new one.'));
+    await waitFor(() => expect(db.toast).toHaveBeenCalledWith('error', 'This task was saved and then deleted on Team Board. Close this form to start a new one.'));
     expect(onCreated).not.toHaveBeenCalled();
   });
 });

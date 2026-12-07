@@ -12,6 +12,7 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, sanitizeError, assertRpcResult, hasRpcCode, rpcCodeDetail, RpcErrorCodes } from '../lib/db';
 import { asProductForm } from '../lib/units';
+import { exactDecimalSum, fieldAppPricedQuantity, fieldAppRoundedPricedQuantity, type ExactDecimal } from '../lib/chemCalculator';
 import { assertInvoiceLifecycleSendable, assertInvoiceSendable } from '../lib/invoiceSendDisposition';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
@@ -21,7 +22,7 @@ import { createdInvoiceAddressSearch, createdInvoiceIdFromAddress } from '../lib
 import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { logActivity } from '../lib/activityLogger';
 import { Sentry } from '../lib/sentry';
-import { formatCents as fmt } from '../lib/money';
+import { centsTimesQuantity, formatCents as fmt } from '../lib/money';
 import { DISCOUNT_EARNED_INPUT_MESSAGE, parseDiscountEarnedCents } from '../lib/parseCents';
 import { invoiceDateTooFarProblem, latestInvoiceDate, todayInBusinessTz } from '../lib/dateUtils';
 import { RECEIPT_TERMS, dueDateFromTerms } from '../lib/paymentTerms';
@@ -242,6 +243,59 @@ const TABS: { key: TabKey; label: string; icon: React.ReactNode }[] = [
   { key: 'notifications', label: 'Notifications', icon: <Bell className="w-4 h-4" /> },
 ];
 
+// Dry ounces per metric unit, matching the standalone invoice writer's seeded factors.
+const METRIC_DRY_OZ = new Map([
+  ['g', 0.03527396], ['gram', 0.03527396], ['grams', 0.03527396],
+  ['mg', 0.00003527396], ['milligram', 0.00003527396], ['milligrams', 0.00003527396],
+]);
+
+/** Dry-ounce factors for a product line that Save prices through gram or milligram units, else null. */
+function metricLineFactors(line: ChemicalLine): { rateFactor: number; soldFactor: number } | null {
+  if (line.product_form !== 'dry' || !line.product_id || (line.rate_per_acre ?? 0) <= 0) return null;
+  const rateUnit = line.rate_unit.replace(/^ +| +$/g, '').toLowerCase();
+  const soldUnit = (line.unit || line.rate_unit).replace(/^ +| +$/g, '').toLowerCase();
+  if (rateUnit === soldUnit || (!METRIC_DRY_OZ.has(rateUnit) && !METRIC_DRY_OZ.has(soldUnit))) return null;
+  const rateFactor = METRIC_DRY_OZ.get(rateUnit) ?? fieldAppPricedQuantity(1, rateUnit, 'oz', 'dry');
+  const soldFactor = METRIC_DRY_OZ.get(soldUnit) ?? fieldAppPricedQuantity(1, soldUnit, 'oz', 'dry');
+  return rateFactor == null || soldFactor == null ? null : { rateFactor, soldFactor };
+}
+
+function estimateMetricLine(line: ChemicalLine, appliedAcres: ExactDecimal | null): number | null {
+  const factors = metricLineFactors(line);
+  if (!factors) return null;
+  // No applied acres means nothing is billed yet; never leave the previous acreage's estimate showing.
+  if (!appliedAcres || appliedAcres.coefficient <= 0n) return 0;
+  const { rateFactor, soldFactor } = factors;
+  const rate = line.rate_per_acre ?? 0;
+
+  // A loaded line's quantity can already be in the sold unit. Save starts from rate × acres.
+  const roundedQty = fieldAppRoundedPricedQuantity(rate, appliedAcres, rateFactor, soldFactor);
+  if (roundedQty == null) return null;
+  const cents = centsTimesQuantity(line.unit_price_cents, roundedQty);
+  return Number.isFinite(cents) ? cents : null;
+}
+
+function withMetricLineEstimate(line: ChemicalLine, appliedAcres: ExactDecimal | null): ChemicalLine {
+  const estimate = estimateMetricLine(line, appliedAcres);
+  return estimate == null || estimate === line.extended_cents ? line : { ...line, extended_cents: estimate };
+}
+
+// Preview's shared converter has no gram factors, so it shows $0 for every line Save prices through grams.
+function countPreviewMetricOmissions(chemicals: ChemicalLine[], appliedAcres: number): number {
+  if (appliedAcres <= 0) return 0;
+  return chemicals.filter((line) => metricLineFactors(line) != null).length;
+}
+
+function fieldAppPricingError(err: unknown): string | null {
+  const message = typeof err === 'object' && err !== null && 'message' in err
+    ? String(err.message)
+    : String(err ?? '');
+  const detail = message.match(/^FIELD_APP_(?:UNIT_UNCONVERTIBLE|UNIT_AMOUNT_TOO_SMALL|QUANTITY_TOO_LARGE|RATE_PRECISION):\s*(.+)$/s)?.[1];
+  if (!detail) return null;
+  const clean = detail.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').trim();
+  return clean ? `Nothing was saved. ${clean.charAt(0).toUpperCase()}${clean.slice(1)}` : null;
+}
+
 // Translate the field-app server error codes into plain, actionable sentences for
 // non-technical staff (the page surfaces raw codes like ZERO_APPLIED_ACRES otherwise).
 // Falls back to sanitizeError for anything unrecognized.
@@ -255,7 +309,7 @@ function fieldAppError(err: unknown): string {
   if (hasRpcCode(err, RpcErrorCodes.JOB_BILLED_AS_GROUP)) return 'This job was invoiced as a multi-owner split. To return it to scheduling, void each owner’s invoice — voiding the last one reopens the job.';
   // check_period_open() raises a plain-English sentence ("Date X falls in closed
   // accounting period (...)"), which sanitizeError passes through readably — no token to match.
-  return sanitizeError(err);
+  return fieldAppPricingError(err) ?? sanitizeError(err);
 }
 
 export default function FieldApplicationInvoice() {
@@ -817,6 +871,7 @@ export default function FieldApplicationInvoice() {
     () => locations.reduce((sum, l) => sum + (l.applied_acres || 0), 0),
     [locations]
   );
+  const previewMetricOmissionCount = previewData ? countPreviewMetricOmissions(chemicals, totalAppliedAcres) : 0;
 
   // #2: the diluent rate parsed from the input (null when blank/non-numeric),
   // whether the RAW input is a valid save value, and the derived total diluent
@@ -1397,7 +1452,9 @@ export default function FieldApplicationInvoice() {
       }
     }
     setChemicals(
-      (items as Array<Record<string, unknown>>).map((it, idx) => {
+      // The application fee and fuel surcharge lines (both is_application_fee) are rebuilt by
+      // every save. Loaded as chemicals, the fee's cents-per-acre would be billed as a rate.
+      (items as Array<Record<string, unknown>>).filter((it) => it.is_application_fee !== true).map((it, idx) => {
         const pid = it.product_id as string | null;
         const label = pid ? (labelByProduct.get(pid) ?? null) : null;
         // #1983: a product line saved with no sold unit shows the product's sold unit (the unit its
@@ -1411,7 +1468,11 @@ export default function FieldApplicationInvoice() {
           product_name: (it.description as string) || '',
           rate_per_acre: it.rate_per_acre as number | null,
           rate_unit: (it.rate_unit as string) || 'oz',
-          quantity: (it.quantity as number) || 0,
+          // Total Applied is in the rate unit. A converted line stores its quantity in the sold unit, so read
+          // the applied amount the writer stored in the rate unit (Sol round 1: grams shown as ounces).
+          quantity: (it.total_applied != null && typeof it.total_applied_unit === 'string'
+            && it.total_applied_unit.trim().toLowerCase() === ((it.rate_unit as string) || 'oz').trim().toLowerCase()
+            ? Number(it.total_applied) : (it.quantity as number)) || 0,
           unit: (it.unit_size as string) || soldUnit,
           unit_price_cents: (it.unit_price_cents as number) || 0,
           price_unit: (it.unit_size as string) || soldUnit,
@@ -1633,6 +1694,20 @@ export default function FieldApplicationInvoice() {
     }
   }, [toast, invalidatePreview]);
 
+  const applyLocationChanges = useCallback((newLocations: FieldLocation[]) => {
+    // Save gets each location's decimal acreage separately, so sum those values exactly.
+    const appliedAcres = exactDecimalSum(newLocations.map((l) => l.applied_acres ?? 0));
+    setLocations(newLocations);
+    setChemicals((previous) => previous.map((line) => withMetricLineEstimate(line, appliedAcres)));
+    setDirty(true);
+
+    const acresMap: Record<string, number> = {};
+    newLocations.forEach((l) => {
+      acresMap[l.field_id] = l.applied_acres || 0;
+    });
+    deriveShares(newLocations.map((l) => l.field_id), acresMap);
+  }, [deriveShares]);
+
   const handleLocationsSelected = useCallback((selectedFields: (Field & { customer_name?: string })[]) => {
     const newLocations: FieldLocation[] = selectedFields.map((f, idx) => {
       // Default applied acres to the field's BILLABLE acreage (override ?? measured ?? legacy
@@ -1652,32 +1727,21 @@ export default function FieldApplicationInvoice() {
         customer_name: f.customer_name,
       };
     });
-    setLocations(newLocations);
-    setDirty(true);
-
-    const fieldIds = newLocations.map((l) => l.field_id);
-    const acresMap: Record<string, number> = {};
-    newLocations.forEach((l) => {
-      acresMap[l.field_id] = l.applied_acres || 0;
-    });
-    deriveShares(fieldIds, acresMap);
-  }, [deriveShares]);
+    applyLocationChanges(newLocations);
+  }, [applyLocationChanges]);
 
   const updateLocationAcres = (fieldId: string, acres: number) => {
-    setLocations((prev) =>
-      prev.map((l) => (l.field_id === fieldId ? { ...l, applied_acres: acres } : l))
+    applyLocationChanges(
+      locations.map((l) => (l.field_id === fieldId ? { ...l, applied_acres: acres } : l))
     );
-    setDirty(true);
-
-    const acresMap: Record<string, number> = {};
-    locations.forEach((l) => {
-      acresMap[l.field_id] = l.field_id === fieldId ? acres : (l.applied_acres || 0);
-    });
-    deriveShares(locations.map((l) => l.field_id), acresMap);
   };
 
   const handleChemicalsChange = (updated: ChemicalLine[]) => {
-    setChemicals(updated);
+    const appliedAcres = exactDecimalSum(locations.map((l) => l.applied_acres ?? 0));
+    setChemicals((previous) => {
+      const existing = new Set(previous);
+      return updated.map((line) => existing.has(line) ? line : withMetricLineEstimate(line, appliedAcres));
+    });
     setDirty(true);
     invalidatePreview();
   };
@@ -3553,8 +3617,13 @@ export default function FieldApplicationInvoice() {
           <div className="p-4">
             {!previewData && shares.length > 0 && (
               <div className="mb-4 px-3 py-2 bg-amber-50 border-l-4 border-amber-300 text-xs text-amber-800 rounded">
-                Click <strong>Preview</strong> to see exact per-customer amounts (server-computed with tier and service fees applied).
+                Click <strong>Preview</strong> to see per-customer amounts with tier pricing and service fees applied.
               </div>
+            )}
+            {previewMetricOmissionCount > 0 && (
+              <p role="status" className="mb-4 px-3 py-2 bg-amber-50 border-l-4 border-amber-300 text-sm text-amber-800 rounded">
+                {previewMetricOmissionCount} {previewMetricOmissionCount === 1 ? 'line' : 'lines'} in g/mg will be priced on Save.
+              </p>
             )}
             <CustomerSharesTable
               shares={shares}

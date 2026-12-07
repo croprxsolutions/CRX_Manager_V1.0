@@ -1,5 +1,7 @@
 # Product Master Stage 4: RT-1 build sheet (the `product_rates` table, filled as an unapproved draft)
 
+**Status (2026-12-02):** BUILT — `20261229110000_product_rates_draft` is live in the ledger; PR #1705 is released. The text below is the original plan.
+
 **Status (2026-11-08):** this is a plan only. No code and no migration have been written. It was written on 2026-11-08 against `main` (`4504e3e6a`) and the live database, using read-only SQL only. For building, this sheet replaces the RT-1 outline in `docs/plans/2026-10-29-product-GRAND-PLAN.md` Stage 4. Where the two differ, this sheet wins, and section 2 lists each difference. A reference like "overlap 11" points to the grand plan's section 4.
 
 **Why this package is careful.** Stage 4 is the highest-risk stage: a wrong rate puts a wrong quantity on a customer's quote, job or applicator sheet. RT-1 is the safe first step. It builds the new rate table and fills it with **drafts** that nothing in the app reads. **It changes no reader and no old rate column.** Every quote, job, field-app screen and PDF keeps reading `products.rate_per_acre` and `products.rate_unit` exactly as today. Drafts become live only in RT-4, after Mason's review (RT-3).

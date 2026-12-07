@@ -43,7 +43,7 @@ const SHARED_FILES = [
   'lib/marginFloors.ts',
   'lib/ordersPage.ts',
   'lib/paymentDuplicate.ts',
-  'lib/prepayChecks.ts',
+  'lib/paymentsReceived.ts',
   'lib/productParentProposals.ts',
   'lib/productSetupChemistry.ts',
   'lib/reconciliation.ts',
@@ -62,6 +62,7 @@ const COMPONENT_FILES = [
   'dashboard/SalesFollowUps.tsx',
   'deliveries/QuickDeliveryModal.tsx',
   'field-app/SelectLocationsModal.tsx',
+  'field-app/mixerTabletApi.ts',
   'field-invoices/FieldInvoicesListPanel.tsx',
   'field-invoices/FieldInvoicesPostedPanel.tsx',
   'field-invoices/FieldInvoicesUnpostedPanel.tsx',
@@ -77,6 +78,7 @@ const COMPONENT_FILES = [
   'prepay/PrepaymentManagerPanel.tsx',
   'prepay/PrepayWorkspacePanel.tsx',
   'purchase-orders/BulkPOImport.tsx',
+  'purchase-orders/PurchaseOrderVendorBills.tsx',
   'quotes/BulkQuoteImport.tsx',
   'receiving/QuickReceivePanel.tsx',
   'receiving/ReceivingHubPanel.tsx',
@@ -180,8 +182,8 @@ const REGISTRY_COLUMNS: Record<string, string[]> = JSON.parse(
 
 // The registry lists tables. Use the migration's explicit projections for the
 // crew views so their paged selects and sort keys are checked as well.
-const crewViewsSql = readFileSync(join(__dirname, '..', '..', 'supabase', 'migrations',
-  '20270308040000_applicator_crew_read_path.sql'), 'utf8');
+const crewViewsSql = ['20270308040000_applicator_crew_read_path.sql', '20270417190000_crew_customer_columns.sql']
+  .map((file) => readFileSync(join(__dirname, '..', '..', 'supabase', 'migrations', file), 'utf8')).join('\n');
 const CREW_VIEW_COLUMNS = Object.fromEntries(
   [...crewViewsSql.matchAll(/CREATE VIEW public\.(\w+_crew) [^\r\n]+\r?\nSELECT ([^\r\n]+)/g)]
     .map(([, view, projection]) => [view, projection.split(', ').map((column) => column.split('.')[1])]),

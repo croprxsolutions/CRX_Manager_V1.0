@@ -5,6 +5,14 @@
  */
 
 const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
+  [/^REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH\b/, 'Choose a customer billed on the selected order'],
+  [/^REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH\b/, 'The selected product does not match this rebate program. Choose the product named in the program'],
+  [/^REBATE_CLAIM_ORDER_DELETED\b/, 'The selected order was deleted. Choose another order'],
+  [/^REBATE_CLAIM_LINKS_CHANGED_RETRY\b/, 'Nothing was saved. Refresh Rebates and select the claim details again'],
+  [/^CLAIM_AMOUNT_INVALID\b/, 'Claim amount must be more than $0.00'],
+  [/^PAGE_ACCESS_DENIED: customers$/, 'You do not have access to Customers. Ask an administrator if you need access'],
+  // _require_page_access raises 'PAGE_ACCESS_DENIED: <page>' (one or more page keys).
+  [/^PAGE_ACCESS_DENIED(?::\s*[a-z, -]+)?$/, 'You do not have access to this page. Ask an administrator if you need access'],
   [/^PRODUCT_WEIGHT_REVIEW_NOT_OPEN\b/, 'Nothing was saved. Weight review changed. Check the current Weight card before trying again'],
   // M9 (20270301180000): a Prepayment Manager check's amount is locked; a check with an application is not deleted.
   [/^PREPAY_CHECK_AMOUNT_LOCKED\b/, "Nothing was saved. A prepayment check's amount cannot be edited. To correct a mistyped check, delete the whole check and enter it again"],
@@ -123,6 +131,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // Reps work with any customer (2026-10-13, migration 20261013220000) with these exceptions.
   [/^REP_CANNOT_REASSIGN\b/i,
    'Only an admin can change which sales rep a customer is assigned to'],
+  [/^OFFICE_CANNOT_ASSIGN_REP\b/i,
+   'Office can create the customer without a sales rep. Ask an admin to assign a rep'],
   // Mason 2026-11-25 (20270309010000): no commission payout batch is created or paid until M16 is live.
   [/^COMMISSION_PAYOUTS_OFF_UNTIL_M16\b/,
    'Nothing was created or paid. Commission payouts are switched off until commission-on-payment (M16) is live. Voiding an existing payment still works'],
@@ -134,6 +144,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    "Only an admin can set or change a customer's price tier"],
   [/^CREDIT_LIMIT_ADMIN_ONLY\b/i,
    "Only an admin can set or change a customer's credit limit"],
+  [/^FINANCE_CHARGE_NEGATIVE\b/,
+   'Nothing was saved. Finance-charge grace days cannot be negative, and the rate must be zero or a positive number'],
   [/^QUOTE_TIER_PLANNED_VIA_SAVE_QUOTE\b/i,
    "A booking's tier and planned flag change only by saving the quote"],
   [/^SALESMAN_SCOPE_DENIED\b/i,
@@ -353,6 +365,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was saved. This order line is already on the delivery'],
   [/duplicate key value violates unique constraint "[^"]+"/i,
    'A record with this information already exists'],
+  [/violates foreign key constraint "job_payer_program_links_saved_split_fk"/i,
+   'Nothing was saved. Ask the rep responsible for this job or an admin to remove the paying farm’s plan link before removing that farm from the split'],
   [/violates foreign key constraint "[^"]+"/i,
    'This record references data that does not exist or has been removed'],
   [/violates check constraint "[^"]+"/i,
@@ -391,6 +405,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // operator intact.
   [/permission denied for \S/i,
    'You do not have permission to perform this action'],
+  [/^new row violates row-level security policy (?:\(USING expression\) )?for table "(?:customers|customer_addresses|customer_contacts)"$/,
+   'You do not have permission to save these customer changes'],
   // PostgREST schema-cache misses name the function, table, column or
   // relationship it could not resolve — e.g. `Could not find the function
   // public.save_job(p_a, p_b) in the schema cache`. Same region approach.
@@ -442,10 +458,16 @@ export function sanitizeError(error: unknown): string {
         ? (error as Record<string, unknown>).message as string
         : 'An unexpected error occurred';
 
+  // 20270418150000: a task with a recorded callback outcome keeps its customer or quote.
+  if (/^CALLBACK_SOURCE_TASK_LOCKED(?::|$)/.test(message)) {
+    return "Nothing was saved. A callback outcome is recorded on this task, so its customer can't change. Make a new task instead.";
+  }
   if (/^PRODUCT_INACTIVE(?::|$)/.test(message)) {
     return message.slice('PRODUCT_INACTIVE'.length).replace(/^:\s*/, '').trim()
       || 'This product is turned off. Ask an admin to reactivate it.';
   }
+  // #3211: the database refuses a label maximum unit the rate check cannot read; its text names the unit and the fix.
+  if (/^PRODUCT_LABEL_MAX_UNIT_UNREADABLE:/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
   if (/^BRAND_(?:DOCUMENT_)?CHANGED:/.test(message)) return 'This brand or link changed. Review it and try again.';
   if (/^BRAND_DOCUMENT_(?:URL_INVALID|URL_BLOCKED|REASON_REQUIRED|GROUP_CONFLICT|MOVE_CONFLICT|IDENTITY_CHANGED):/.test(message)) {
     return message.slice(message.indexOf(':') + 1).replace(/\p{Cc}+/gu, ' ').trim();
@@ -501,7 +523,7 @@ export function sanitizeError(error: unknown): string {
   }
   // Setup save and import (20261107080000, 20261107130000): a table check refused one product; name it, then explain the check.
   const refusedRow = message.match(/^PRODUCT_SETUP_ROW_REFUSED:\s*(.+?):\s+(.+)$/s);
-  if (refusedRow) return `Nothing was saved. ${refusedRow[1]}: ${sanitizeError(refusedRow[2])}`;
+  if (refusedRow) return `Nothing was saved. ${refusedRow[1]}: ${sanitizeError(refusedRow[2]).replace(/^Nothing was saved\.\s*/, '')}`;
   const setupRefusal = message.match(/^(?:PRODUCT_SETUP_STALE|PRODUCT_SETUP_INVALID|PRODUCT_SETUP_DUPLICATE_PRODUCT|PRODUCT_SETUP_ROW_SHAPE_INVALID|PRODUCT_SETUP_DUPLICATE|PRODUCT_SETUP_ROWS_REQUIRED):\s*(.+)$/s)?.[1];
   if (setupRefusal && !CONSTRAINT_PATTERNS.some(([pattern]) => pattern.test(message))) {
     return `Nothing was saved. ${setupRefusal.charAt(0).toUpperCase()}${setupRefusal.slice(1)}`;

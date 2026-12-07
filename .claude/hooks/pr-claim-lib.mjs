@@ -127,3 +127,34 @@ export function releaseClaim(file, branch) {
     return true;
   }) ?? false;
 }
+
+// A READY hand-off names a PR: the word READY (any case) and a PR number (#3169,
+// "PR 3169", "pr #3169"). shortcut: a READY message with no PR number gets no
+// warning, and the PR number is not matched to the claimed branch, so EVERY
+// branch this session still holds is named. Upgrade only if READY messages slip
+// past in practice (CRX PR #3006 lesson: do not chase full parsing).
+export const READY_MESSAGE_RE = /\bREADY\b/i;
+export const PR_NUMBER_RE = /(?:#|\bPR\s*#?\s*)\d{2,}/i;
+
+// Warning (never a refusal) for a session about to send READY while it still
+// holds a fresh landing claim, which makes the merge captain's merge be refused
+// (#3142, #3169). "" = nothing to say. Fails silent on any error.
+export function readyClaimWarning({ file, sessionId, message, now = Date.now() }) {
+  try {
+    const text = String(message || "");
+    const session = String(sessionId || "").trim();
+    if (!file || !session || !READY_MESSAGE_RE.test(text) || !PR_NUMBER_RE.test(text)) return "";
+    const held = Object.entries(readClaims(file))
+      .filter(([, claim]) => claim.session === session && claimIsFresh(claim, now))
+      .map(([name]) => name);
+    if (held.length === 0) return "";
+    const commands = held.map((name) => `\`node scripts/pr-claim.mjs release ${/^[\w./-]+$/.test(name) ? name : "<branch>"}\``);
+    return (
+      `LANDING CLAIM STILL HELD: this session is sending READY but still holds the landing claim on ` +
+      `${held.map((name) => `"${name}"`).join(", ")}. If that is the READY PR's branch, the merge captain's merge will be refused: ` +
+      `release it first: ${commands.join(", ")}. Keep a claim on a branch you are still working on. (Warning only; the message still goes through.)`
+    );
+  } catch {
+    return "";
+  }
+}

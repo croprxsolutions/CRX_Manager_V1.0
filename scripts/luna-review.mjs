@@ -37,6 +37,7 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -315,6 +316,8 @@ export function runLunaReview({
   spawn = spawnSync,
   resolveCodex = codexExecutable,
   notify = (message) => process.stderr.write(`${message}\n`),
+  usage = null,
+  logUsage,
 }) {
   const canary = `CRXDIFF-${Date.now()}-${randomBytes(4).toString("hex")}`;
   const workDir = mkdtempSync(path.join(tmpdir(), "crx-luna-review-"));
@@ -335,6 +338,8 @@ export function runLunaReview({
       },
       spawn,
       notify,
+      usage,
+      ...(logUsage ? { logUsage } : {}),
     });
     const finalText = existsSync(finalPath) ? readFileSync(finalPath, "utf8") : "";
     return { ...classifyLunaRun({ ...result, finalText, canary, model }), stderr: result.stderr ?? "" };
@@ -659,11 +664,28 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     const diffLines = frozen.diff.split("\n").length;
     const files = frozen.diff.match(/^diff --git /gm)?.length ?? 0;
     console.error(`[luna-review] ${model} at ${effort} reviewing ${frozen.label}: ${files} file(s), ${diffLines} diff lines.`);
-    const run = runLunaReview({ diff: frozen.diff, settled, model, effort, ...codexDeps });
+    // A stubbed spawn is a test, not a paid review, so it writes no cost line.
+    const usage = codexDeps.spawn ? null : {
+      role: opts.sol ? "sol-advisory" : opts.terra ? "terra" : "luna",
+      target: frozen.ref ?? frozen.label,
+      // A fixed label: the free-text --reason could name a customer or carry a secret.
+      rerunReason: opts.sol ? "advisory Sol escalation" : null,
+    };
+    const run = runLunaReview({ diff: frozen.diff, settled, model, effort, usage, ...codexDeps });
     // Only a round that reached a verdict counts; a broken run is retried for free.
     if (run.outcome !== "void") {
       if (guardChange) rounds.recordGuard();
       if (lunaCapped) rounds.recordLuna();
+    }
+    // Whole-branch Luna rounds leave a head receipt so Codex's push guard can warn when one is missing.
+    // A stubbed spawn is a test: it must not record a review of the real head.
+    if (run.outcome !== "void" && wholeBranch && !opts.terra && !codexDeps.spawn) {
+      try {
+        const commonDir = path.resolve(rootDir, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim());
+        recordReviewReceipt({ dir: receiptDirFor(commonDir), kind: "luna", head: frozen.ref, verdict: run.outcome });
+      } catch (error) {
+        console.error(`[luna-review] WARNING: review receipt not saved (${error.message}).`);
+      }
     }
     if (run.kind === "output-limit") run.advice = oversizedAdvice(git, frozen);
     const dirty = gitOutput(git, ["status", "--porcelain"]).trim() !== "";

@@ -157,6 +157,35 @@ function createZipWithForgedSmallExpandedSize(actualSize: number): ArrayBuffer {
 }
 
 describe('product pricing workbook', () => {
+  it('appends locked MSRP by product id and excludes edited MSRP cells from the pricing payload', async () => {
+    const oldBuffer = await blobToArrayBuffer(await generateProductPricingWorkbook(pricingExport));
+    const old = await parseProductPricingWorkbook(oldBuffer);
+    const { workbook, buffer } = await loadGeneratedWorkbook({
+      msrpByProduct: new Map([[pricingExport.rows[1].product_id, null], [pricingExport.rows[0].product_id, 123456]]),
+    });
+    const sheet = workbook.getWorksheet(PRICING_WORKBOOK_SHEET)!;
+    const column = PRICING_WORKBOOK_HEADERS.length + 1;
+    expect(sheet.getRow(1).cellCount).toBe(column);
+    expect(sheet.getCell(1, column).value).toBe('msrp (read-only)');
+    expect(sheet.getCell(2, column).value).toBe('$1,234.56');
+    expect(sheet.getCell(2, column).protection?.locked).not.toBe(false);
+    expect(sheet.getCell(3, column).value).toBe('');
+    expect(await parseProductPricingWorkbook(buffer)).toEqual(old);
+
+    sheet.getCell(2, column).value = '99999.99';
+    sheet.getCell(4, column).value = 'value outside the downloaded rows';
+    expect(await parseProductPricingWorkbook(await writeWorkbook(workbook))).toEqual(old);
+
+    sheet.getCell(1, column).value = 'msrp';
+    await expect(parseProductPricingWorkbook(await writeWorkbook(workbook))).rejects.toThrow(/headers do not match/);
+  });
+
+  it('refuses to export if any product MSRP row is missing', async () => {
+    await expect(generateProductPricingWorkbook(pricingExport, {
+      msrpByProduct: new Map([[pricingExport.rows[0].product_id, null]]),
+    })).rejects.toThrow(/could not load MSRP for every exported product/i);
+  });
+
   it('has an editable source column after the reason, and reads what the admin typed into both', async () => {
     const reasonIndex = PRICING_WORKBOOK_HEADERS.indexOf('change_reason');
     expect(PRICING_WORKBOOK_HEADERS[reasonIndex + 1]).toBe('price_source');

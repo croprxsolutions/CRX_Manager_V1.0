@@ -341,7 +341,7 @@ export default function GettingStarted() {
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <SectionCard
             title="Quotes"
-            description="Build quotes, mark as planned to reserve inventory, or send to customers."
+            description="Build quotes, set committed sections to Firm, and send them to customers."
             buttonLabel="Go to Quotes"
             path="/quotes"
           />
@@ -394,10 +394,10 @@ export default function GettingStarted() {
             <p>Quotes are organized into <strong>sections</strong> (e.g. &quot;Pre-Emerge&quot;, &quot;Post-Emerge&quot;). Each section can have a &quot;Needed By&quot; date and header notes that appear on the PDF. Add products to each section — quantities, rates, and prices are per-item.</p>
           </GuideStep>
           <GuideStep num={3} title="Use crop programs (optional)">
-            <p>Click <strong>&quot;Apply Program&quot;</strong> to auto-fill a section from a saved crop program template. This saves time for common product mixes like &quot;2026 Corn Program&quot;. Build templates under <strong>Crop Programs</strong> in the sidebar.</p>
+            <p>Saved crop programs load into <strong>jobs</strong> today: on a job, click <strong>&quot;Load Program&quot;</strong> to add a program&apos;s products and rates. Quotes can&apos;t load a program yet. Build programs like &quot;2026 Corn Program&quot; under <strong>Crop Programs</strong> in the sidebar.</p>
           </GuideStep>
-          <GuideStep num={4} title="Save as Planned Program (optional)">
-            <p>Toggle <strong>&quot;Planned Program&quot;</strong> to reserve inventory via holds. This tells the system the customer is likely to buy — their products are set aside. Planned quotes show a special badge in the customer&apos;s quote list.</p>
+          <GuideStep num={4} title="Set each section's booking level">
+            <p>Each section has a booking level. <strong>Firm</strong> holds stock for the grower once the quote is sent (nothing is held while it is a draft). <strong>Maybe</strong> counts in the Maybe planning total on Purchasing but never holds or buys. <strong>Just quoting</strong> is price only. The <strong>&quot;Planned program&quot;</strong> switch is only needed to schedule spray jobs from the booking; it does not hold stock.</p>
           </GuideStep>
           <GuideStep num={5} title="Send to customer">
             <p>Click <strong>&quot;Send Quote&quot;</strong>. This generates a PDF, emails it to the customer (if they have an email on file), and changes the status to &quot;Booked&quot;. You can revise and resend as many times as needed.</p>
@@ -414,18 +414,18 @@ export default function GettingStarted() {
       {!isDriver && (
         <GuideSection
           icon={<Sprout className="w-5 h-5" />}
-          title="Planned Programs & Inventory Holds"
+          title="Firm Bookings & Inventory Holds"
           subtitle="Reserving inventory for customers before they formally order"
         >
-          <p>A <strong>Planned Program</strong> is a quote that&apos;s been flagged as &quot;likely to convert.&quot; When you mark a quote as planned:</p>
+          <p>Stock is held by <strong>Firm</strong> sections of a <strong>sent</strong> booking. Maybe and Just quoting sections never hold stock, and the &quot;Planned program&quot; switch only enables scheduling spray jobs. When a Firm booking is sent:</p>
           <ul className="list-disc pl-5 space-y-1">
-            <li><strong>Inventory holds</strong> are automatically created for each product in the quote</li>
+            <li><strong>Inventory holds</strong> are automatically created for each product in its Firm sections</li>
             <li>The held quantities are subtracted from &quot;Net Free&quot; inventory so other quotes don&apos;t over-promise</li>
             <li>Holds show in the inventory page as a separate column</li>
             <li>Each section can have a <strong>&quot;Needed By&quot;</strong> date — holds that expire trigger alerts</li>
           </ul>
-          <GuideStep num={1} title="Mark a quote as Planned">
-            <p>In the quote builder, toggle the <strong>&quot;Planned Program&quot;</strong> switch at the top. Save the quote.</p>
+          <GuideStep num={1} title="Set sections to Firm and send">
+            <p>In the quote builder, set the booking level of each section the customer has committed to as <strong>Firm</strong>, then send the quote.</p>
           </GuideStep>
           <GuideStep num={2} title="Monitor holds in inventory">
             <p>On the <strong>Inventory</strong> page, the &quot;Planned Holds&quot; column shows how much is reserved by planned quotes. &quot;Net Free&quot; = Available − Prebooked − Planned Holds.</p>
@@ -597,7 +597,7 @@ export default function GettingStarted() {
               </li>
               <li className="flex gap-2">
                 <span className="text-red-500 font-bold shrink-0">✕</span>
-                <span><strong>Not using Planned Programs.</strong> If a customer is likely to buy, mark the quote as planned. Otherwise, another quote could promise the same inventory.</span>
+                <span><strong>Leaving committed sections as Maybe.</strong> If a customer has committed, set those sections to Firm and send the quote. Otherwise, another quote could promise the same inventory.</span>
               </li>
             </>
           )}

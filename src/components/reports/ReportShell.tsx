@@ -46,6 +46,7 @@ export interface ReportShellProps {
   onExportCSV?: () => void;
   onExportPDF?: () => void;
   showDateRange?: boolean;
+  showAllTime?: boolean;
   extraControls?: ReactNode;
   children: ReactNode;
 }
@@ -55,6 +56,7 @@ export default function ReportShell({
   onExportCSV,
   onExportPDF,
   showDateRange = true,
+  showAllTime = true,
   extraControls,
   children,
 }: ReportShellProps) {
@@ -119,7 +121,7 @@ export default function ReportShell({
               />
             </div>
             <div className="flex gap-1.5">
-              {presets.map((p) => (
+              {presets.filter((p) => showAllTime || p.key !== 'all').map((p) => (
                 <button
                   key={p.key}
                   onClick={() => applyPreset(p.key)}

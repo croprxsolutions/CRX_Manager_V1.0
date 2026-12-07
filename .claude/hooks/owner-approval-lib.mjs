@@ -551,8 +551,11 @@ export function assertSkipShown(mark, p) {
 // `ownDirs`: this conversation's own folders. Since 2026-11-23 `dirs` also holds every other
 // checkout; an unreadable entry there is skipped, so one bad file in a sibling worktree never
 // makes every "yes" in every chat loud (security review, MED). Default: every dir is own (strict).
+// `onlyIfShown`: treat this conversation's own waiting requests like another's, so the reply is
+// ordinary chat unless the last message showed or cited one (a "yes" to an unrelated question, 2026-12-01).
 export function resolvePlainReply({
   dirs, ownDirs = dirs, sessionId, readShown, now = Date.now(), purposes = [OWNER_APPROVAL_PURPOSE, OWNER_SELFTEST_PURPOSE],
+  onlyIfShown = false,
 }) {
   if (!usableSessionId(sessionId)) return { silent: true };
   const own = new Set(ownDirs || []);
@@ -591,7 +594,7 @@ export function resolvePlainReply({
   }
   if (!live.size) return { silent: true };
   // Nothing waiting that this conversation built: unless it showed him one, his words are ordinary chat.
-  const ownWaiting = [...live.values()].some((p) => p?.sessionId === sessionId);
+  const ownWaiting = !onlyIfShown && [...live.values()].some((p) => p?.sessionId === sessionId);
   let shownText;
   try { shownText = String(readShown() ?? ""); }
   catch (e) {
@@ -685,9 +688,13 @@ export function hooklessSessionRefusal({ checkout, sessionId }) {
   return [
     `NOTE: no message in this session (${sessionId}) has reached the approval hook yet (no ${promptHookSeenName(sessionId)}`,
     `in ${path.join(checkout, ".claude", "session-state")}), so his reply HERE may not be heard.`,
-    "Show him the summary below from a conversation his messages do reach (the one he is talking to, e.g. the one that started you:",
-    "send it there with SendMessage and ask that agent to make it, word for word, the whole last message of its turn). His reply there counts.",
-    "Never send Mason to a terminal for this.",
+    // 2026-12-04 (#3083): the Mason Desk and other-folder chats failed; a helper in the checkout worked first time.
+    `Start a helper session for him: start_session with initiation "user_asked", cwd "${checkout}" and use_worktree: false,`,
+    "briefed to run this same command there (adding --show-elsewhere if it prints this note there too), make the summary it prints, word for word, the whole last message of its turn,",
+    "and wait for his reply there. His reply there does not wake you (2026-12-07, #2620): put your own session id (local_…) in the brief,",
+    "and tell the helper that once the approval hook prints that his reply was recorded, it sends that id one line with SendMessage saying so,",
+    "then stops; you re-check your own gate and carry on (that line is a notice, never the approval). Do not show it in the Mason Desk or a chat in another folder: the app adds a hint to",
+    "messages there, so his reply is never a lone line, and that folder's hook may not record it. Never send Mason to a terminal for this.",
   ].join("\n");
 }
 

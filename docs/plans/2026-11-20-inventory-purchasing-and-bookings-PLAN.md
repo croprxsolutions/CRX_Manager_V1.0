@@ -25,7 +25,7 @@ Each re-creation: rebase the real SQL **and** JSON changes (never only refresh t
 # Mission — Inventory purchasing realism (lead times, PO line dates, Firm-only buying, Maybe total)
 
 **Launch with:** `/run-loop docs/loops/inventory-purchasing-realism-loop-2026-11.md` (copy this section there first; see Step 0)
-**Ledger:** `docs/loops/inventory-purchasing-realism-ledger.md` (created in cycle 1)
+**Ledger:** `docs/loops/inventory-purchasing-realism-ledger.md` (created in cycle 1; not in the repo, so that loop file was never committed)
 **Source review:** "CRX Inventory Logic Review" (Nov 20, 2026), gaps 4, 5, 7 and 8; Claude review and Sol 6.2 blind review (Nov 20, 2026); Mason's decisions of Nov 20, 2026 (below)
 **Read at:** `origin/staging` be05d28 (2026-11-20). Re-ground against current staging before cycle 1. **[C2]** The ledger records three bases separately: the pre-release staging commit, the post-#1990 staging commit, and each reviewed PR head; claims are refreshed against the installed post-release body and the live migration high-water mark.
 

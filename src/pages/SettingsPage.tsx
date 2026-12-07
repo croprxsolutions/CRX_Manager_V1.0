@@ -248,6 +248,40 @@ const GROUP_KEYS = {
 } as const;
 type SettingsGroup = keyof typeof GROUP_KEYS;
 
+const isUniqueViolation = (err: unknown) =>
+  typeof err === 'object' && err !== null && 'code' in err && err.code === '23505';
+
+/**
+ * Writes one company setting only if it still holds `stored` (undefined = no row yet), so a stale screen never
+ * overwrites another admin's change (#2979). Returns 'conflict' when someone else changed or added it; throws on
+ * any other failure, including a refusal (no row updated while the row still holds `stored`).
+ */
+async function writeCompanySetting(key: string, value: string, stored: string | undefined): Promise<'saved' | 'conflict'> {
+  const updatedAt = new Date().toISOString();
+  if (stored === undefined) {
+    const result = await supabase
+      .from('app_settings')
+      .insert({ setting_key: key, setting_value: value, updated_at: updatedAt })
+      .select();
+    if (isUniqueViolation(result.error)) return 'conflict';
+    checkMutationResult(result, `Save setting: ${key}`);
+    return 'saved';
+  }
+  const result = await supabase
+    .from('app_settings')
+    .update({ setting_value: value, updated_at: updatedAt })
+    .eq('setting_key', key)
+    .eq('setting_value', stored)
+    .select();
+  if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
+    // No row matched: a conflict only if the row is visible and holds another value; else a refusal.
+    const now = await supabase.from('app_settings').select('setting_value').eq('setting_key', key);
+    if (!now.error && Array.isArray(now.data) && now.data.length === 1 && now.data[0].setting_value !== stored) return 'conflict';
+  }
+  checkMutationResult(result, `Save setting: ${key}`);
+  return 'saved';
+}
+
 // --- Permissions Panel ---
 
 function UserPermissionsPanel({
@@ -398,6 +432,7 @@ export default function SettingsPage() {
   const [editDeniedPages, setEditDeniedPages] = useState<string[]>([]);
   const [savingUser, setSavingUser] = useState(false);
   const [editConfirmOpen, setEditConfirmOpen] = useState(false);
+  const [editConflict, setEditConflict] = useState('');
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [passwordTarget, setPasswordTarget] = useState<Profile | null>(null);
   const [adminSetPassword, setAdminSetPassword] = useState('');
@@ -413,6 +448,9 @@ export default function SettingsPage() {
   // True once a settings read has succeeded: until then the forms hold defaults, not saved values.
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const settingsLoadSeqRef = useRef(0);
+  // Each company setting's stored value as last read or written (absent = no row); saves match on it so a
+  // stale screen never overwrites another admin's change (#2979).
+  const [companyStored, setCompanyStored] = useState<ReadonlyMap<string, string>>(new Map());
   // What each setting held when it was loaded or last saved; null until a read succeeds.
   const [savedValues, setSavedValues] = useState<Record<string, string> | null>(null);
 
@@ -441,6 +479,11 @@ export default function SettingsPage() {
     const settings = (data || []) as AppSetting[];
     const map: Record<string, string> = {};
     settings.forEach((s) => { map[s.setting_key] = s.setting_value; });
+    setCompanyStored(new Map(
+      settings
+        .filter((setting) => (GROUP_KEYS.company as readonly string[]).includes(setting.setting_key))
+        .map((setting) => [setting.setting_key, setting.setting_value])
+    ));
     const loaded: SettingsForm = {
       companyName: map['company_name'] || '',
       companyPhone: map['company_phone'] || '',
@@ -527,19 +570,45 @@ export default function SettingsPage() {
   const saveCompanyInfo = async () => {
     setSavingCompany(true);
     try {
-      await Promise.all([
-        saveSetting('company_name', companyName),
-        saveSetting('company_phone', companyPhone),
-        saveSetting('company_email', companyEmail),
-        saveSetting('company_address', companyAddress),
-      ]);
-      markSaved(GROUP_KEYS.company);
-      toast('success', 'Company info saved');
-      if (profile) logActivity({ event: 'settings_updated', description: 'Company info updated', performedBy: profile.id });
+      if (settingsLoadError || !settingsLoaded) throw new Error('Settings did not load. Press Try again before saving.');
+
+      const written = new Map<string, string>();
+      let conflict = false;
+      let failed = false;
+      let failure: unknown;
+      for (const key of changedKeys('company')) {
+        try {
+          if ((await writeCompanySetting(key, values[key], companyStored.get(key))) === 'conflict') conflict = true;
+          else written.set(key, values[key]);
+        } catch (err: unknown) {
+          failed = true;
+          failure = err;
+          break;
+        }
+      }
+
+      const savedKeys = [...written.keys()];
+      const fields = savedKeys.map((key) => key.replace('company_', '')).join(', ');
+      if (savedKeys.length > 0) {
+        setCompanyStored((prev) => new Map([...prev, ...written]));
+        markSaved(savedKeys);
+        if (profile) logActivity({ event: 'settings_updated', description: `Company info updated (${fields})`, performedBy: profile.id });
+      }
+      if (failed || conflict) {
+        const parts = [
+          failed ? sanitizeError(failure) : '',
+          conflict ? 'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again.' : '',
+          savedKeys.length > 0 ? `Saved: ${fields}.` : '',
+        ];
+        toast('error', parts.filter(Boolean).join(' '));
+      } else if (savedKeys.length > 0) {
+        toast('success', 'Company info saved');
+      }
     } catch (err: unknown) {
       toast('error', sanitizeError(err));
+    } finally {
+      setSavingCompany(false);
     }
-    setSavingCompany(false);
   };
 
   const saveDefaults = async () => {
@@ -821,10 +890,11 @@ export default function SettingsPage() {
   };
 
   const openEditModal = (user: Profile) => {
+    setEditConflict('');
     setEditingUser(user);
     setEditName(user.full_name);
     setEditRole(user.role);
-    setEditPhone(user.phone || '');
+    setEditPhone((user.phone || '').trim());
     setEditIsActive(user.is_active);
     setEditDeniedPages(user.denied_pages || []);
     setEditModalOpen(true);
@@ -841,13 +911,22 @@ export default function SettingsPage() {
     }
   }, []);
 
-  const editChanged = editingUser !== null && (
-    editName !== editingUser.full_name
-    || editRole !== editingUser.role
-    || editPhone !== (editingUser.phone || '')
-    || editIsActive !== editingUser.is_active
-    || [...editDeniedPages].sort().join('|') !== [...(editingUser.denied_pages || [])].sort().join('|')
-  );
+  const originalDeniedPages = [...(editingUser?.denied_pages || [])].sort();
+  const changedDeniedPages = [...editDeniedPages].sort();
+  const editChanges = editingUser ? {
+    ...(editRole !== editingUser.role && { new_role: editRole }),
+    ...(editName !== editingUser.full_name && { new_full_name: editName }),
+    // The form opens trimmed, so a stored phone of only spaces shows blank and Save clears it (#2980).
+    ...((editPhone.trim() !== (editingUser.phone || '').trim() || (editPhone.trim() === '' && Boolean(editingUser.phone)))
+      && { new_phone: editPhone.trim() }),
+    ...(editIsActive !== editingUser.is_active && { new_is_active: editIsActive }),
+    ...((editRole !== editingUser.role || JSON.stringify(changedDeniedPages) !== JSON.stringify(originalDeniedPages))
+      && { new_denied_pages: editRole === 'admin' ? [] : changedDeniedPages }),
+  } : {};
+  const editChanged = Object.keys(editChanges).length > 0;
+  // A blank full name is refused before saving: the user list and every record that names them would show nothing (#3064).
+  // Only a name being changed is checked, so an old blank name never blocks other edits to that user.
+  const editNameBlank = editingUser !== null && editName !== editingUser.full_name && !(editName ?? '').trim();
 
   // Changes that take access away or hand it out are confirmed before they are saved.
   const pagesGranted = editingUser && editRole !== 'admin'
@@ -872,7 +951,7 @@ export default function SettingsPage() {
   ].filter((w): w is string => Boolean(w)) : [];
 
   const handleEditUser = async () => {
-    if (!editingUser || !editChanged) return;
+    if (!editingUser || !editChanged || editNameBlank) return;
     if (editWarnings.length > 0) {
       setEditConfirmOpen(true);
       return;
@@ -881,19 +960,19 @@ export default function SettingsPage() {
   };
 
   const executeEditUser = async () => {
-    if (!editingUser) return;
+    if (!editingUser || !editingUser.updated_at || !editChanged || editNameBlank || editConflict || savingUser) return;
     setEditConfirmOpen(false);
     setSavingUser(true);
     try {
-      const idemKey = adminUpdateIdem.getKey();
-      const { data, error } = await supabase.rpc('admin_update_profile', {
+      const request = {
         target_user_id: editingUser.id,
-        new_role: editRole,
-        new_full_name: editName,
-        new_phone: editPhone || undefined,
-        new_is_active: editIsActive,
-        new_denied_pages: editRole === 'admin' ? [] : editDeniedPages,
-        p_idempotency_key: idemKey,
+        p_expected_updated_at: editingUser.updated_at,
+        ...editChanges,
+      };
+      const intent = JSON.stringify(request);
+      const { data, error } = await supabase.rpc('admin_update_profile', {
+        ...request,
+        p_idempotency_key: adminUpdateIdem.getKeyFor(intent),
       });
       if (error) {
         // trg_guard_last_active_admin refuses to deactivate the last active admin,
@@ -902,11 +981,14 @@ export default function SettingsPage() {
           ? 'You cannot remove or deactivate the only active admin. Make someone else an active admin first.'
           : sanitizeError(error));
       } else {
-        const updateResult = assertRpcResult<{ error?: string }>(data, 'admin_update_profile');
-        if (updateResult?.error) {
-          toast('error', updateResult.error);
+        const updateResult = assertRpcResult<{ code?: string; error?: string; success?: boolean }>(data, 'admin_update_profile');
+        if (updateResult.code === 'PROFILE_CHANGED_SINCE_LOADED' && updateResult.error) {
+          setEditConflict(updateResult.error);
+          void fetchUsers();
+        } else if (updateResult.error || updateResult.success !== true) {
+          toast('error', updateResult.error || 'Failed to update user');
         } else {
-          adminUpdateIdem.resetKey();
+          adminUpdateIdem.resetKeyFor(intent);
           toast('success', 'User updated successfully');
           if (profile) logActivity({ event: 'user_updated', description: `User ${editName} updated (role: ${editRole}, active: ${editIsActive})`, performedBy: profile.id });
           setEditModalOpen(false);
@@ -1559,15 +1641,17 @@ export default function SettingsPage() {
         </div>
       </Modal>
 
-      <Modal open={editModalOpen} onClose={() => setEditModalOpen(false)} title="Edit" accent="User" size="large">
-        <div className="space-y-4">
+      <Modal open={editModalOpen} onClose={() => { if (!savingUser) setEditModalOpen(false); }} closeDisabled={savingUser} title="Edit" accent="User" size="large">
+        <fieldset disabled={savingUser} className="m-0 min-w-0 space-y-4 border-0 p-0">
           {editingUser && (
             <p className="text-sm text-secondary">
               {editingUser.email}
               {editingUser.id === profile?.id && <span className="font-semibold text-nav-dark"> (you)</span>}
             </p>
           )}
-          <Input label="Full Name" value={editName} onChange={(e) => setEditName(e.target.value)} autoComplete="off" />
+          {editConflict && <p role="alert" className="text-sm text-red-700">{editConflict}</p>}
+          <Input label="Full Name" value={editName} onChange={(e) => setEditName(e.target.value)} autoComplete="off"
+            aria-invalid={editNameBlank} error={editNameBlank ? 'Enter a full name.' : undefined} />
           <div>
             <label htmlFor="edit-user-role" className="block text-sm font-medium text-secondary mb-1">Role</label>
             <select
@@ -1616,11 +1700,11 @@ export default function SettingsPage() {
               )}
             </div>
             <div className="flex gap-2">
-              <Button variant="secondary" onClick={() => setEditModalOpen(false)}>Cancel</Button>
-              <Button onClick={handleEditUser} loading={savingUser} disabled={!editChanged}>Save Changes</Button>
+              <Button variant="secondary" onClick={() => setEditModalOpen(false)} disabled={savingUser}>Cancel</Button>
+              <Button onClick={handleEditUser} loading={savingUser} disabled={!editChanged || editNameBlank || !!editConflict || !editingUser?.updated_at}>Save Changes</Button>
             </div>
           </div>
-        </div>
+        </fieldset>
       </Modal>
 
       <ConfirmModal

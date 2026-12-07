@@ -210,7 +210,7 @@ Current functions, one line each:
 | `create-user` | Admin-only: provisions a new staff login (auth user + profile row) using the service-role key, then activates it with the chosen name and role through `admin_update_profile`, called as the requesting admin (reply field `activated`). |
 | `customer-document-files` | The only byte path for customer documents: issues single-path upload tokens, and streams downloads after re-checking the document row (removed documents, and any path not in the server-issued shape, are refused). Admins and sales reps reach every customer (2026-10-13, matching `20261013220000`; live since the v2 deploy on 2026-10-14 UTC, after that migration applied). First deployed live as v1 on 2026-09-22 UTC with Mason's approval; the customer Documents tab calls it (merged in PR #764, 2026-09-22), and migration `20260914100700` (applied 2026-09-26) removed every browser Storage policy on the bucket. |
 | `epa-lookup` | Looks up an EPA pesticide registration number against the public EPA registry and normalizes/caches the result (added 2026-07 for label data quality). |
-| `process-blend-ticket` | OCR/text parsing of a photographed blend ticket into structured fields (date, customer, driver, acres, rate, etc.). |
+| `process-blend-ticket` | Legacy blend-ticket scanner. The #2563 item 1 candidate returns `410 BLEND_TICKET_OCR_DISABLED` before contacting the OCR provider. The live change requires Mason's release approval and a redeploy. |
 | `process-document` | Parses supported invoices, POs, customer lists, and quote lists into structured import data. In production it fails closed on supplier price-list/product-list requests before OCR, with JWT verification enabled. |
 | `reset-user-password` | Admin-triggered password reset for another user (service-role privileged action, not self-service). |
 | `send-email` | Sends transactional email; hardened to an allowlist of email types per role and validates the recipient server-side rather than trusting the caller's `to` address. |
@@ -272,9 +272,11 @@ Quote --> Order --> Delivery / Blend Ticket / Job --> Invoice --> Payment / Cred
   - **Delivery** (`deliveries`) — physical product shipped to a customer;
     two-step lifecycle (`confirm_delivery` then `complete_delivery`) that
     deducts inventory and updates the order.
-  - **Blend ticket** (`blend_tickets`) — a driver/applicator's field mixing
-    ticket, OCR'd via the `process-blend-ticket` edge function, reviewed,
-    and turned into an invoice.
+  - **Blend ticket** (`blend_tickets`) — a manually entered field mixing
+    ticket that can be reviewed and turned into an invoice. Older scanned tickets
+    keep their images and scan results. The #2563 item 1 candidate stops new OCR
+    jobs through a database migration and a `process-blend-ticket` redeploy. Both
+    live steps require Mason's yes at release.
   - **Job** (`jobs`) — a scheduled field application (spraying, etc.)
     tracked through to an **applied record** and, for job-based billing, an
     invoice.

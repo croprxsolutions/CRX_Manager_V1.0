@@ -18,7 +18,7 @@ import ParentRatesModal from './ParentRatesModal';
 import ParentRateCutoverModal from './ParentRateCutoverModal';
 import ParentIdentityModal from './ParentIdentityModal';
 import MoveProductSizeModal from './MoveProductSizeModal';
-import StagingStockSplit from './StagingStockSplit';
+import ProductStockSplit from './ProductStockSplit';
 
 export function ReasonField({ id, label, value, onChange, maxLength = 1000 }: {
   id: string; label: string; value: string; onChange: (value: string) => void; maxLength?: number;
@@ -223,12 +223,14 @@ function useParentRateSource(parent: ProductParent) {
 }
 
 export default function ProductParentPanel({
-  parent, productId, isAdmin, profileId, ratesLocked, categoryOptions, timingOptions, cropOptions = [], rateUnitOptions, busy, onChanged,
-  onStockChanged,
+  parent, productId, isAdmin, canSplitStock = false, profileId, ratesLocked, categoryOptions, timingOptions, cropOptions = [], rateUnitOptions, busy,
+  onChanged, onStockChanged,
 }: {
   parent: ProductParent;
   productId: string;
   isAdmin: boolean;
+  /** Admins and Office (Mason, 2026-12-01); the database checks the role again. */
+  canSplitStock?: boolean;
   profileId: string;
   ratesLocked: boolean | null;
   categoryOptions: ProductCategory[];
@@ -283,8 +285,8 @@ export default function ProductParentPanel({
             {parent.sizes.map((size) => (
               <SizeRow key={size.product_id} size={size} isThisSize={size.product_id === productId} isAdmin={isAdmin} busy={busy}
                 blocked={blocked} onMove={() => setOpen({ move: size.product_id })}
-                splitAction={isAdmin && size.product_id === productId ? (
-                  <StagingStockSplit key={productId} disabled={busy} productId={productId}
+                splitAction={canSplitStock && size.product_id === productId ? (
+                  <ProductStockSplit key={productId} disabled={busy} productId={productId}
                     productName={size.product_name} profileId={profileId} disabledReason={blocked} onStockChanged={onStockChanged} />
                 ) : undefined} />
             ))}

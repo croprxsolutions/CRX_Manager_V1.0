@@ -11,17 +11,26 @@ production, and nothing outside this computer can reach it. The rules are in the
 
 Run `node scripts/local-app/walkthrough.mjs start` from a feature checkout that includes the runner. On first use
 it creates that worktree's isolated Docker database, login and storage. Open the printed URL in your browser.
-Later starts reuse that checkout's saved database. Each worktree gets a stable Docker project and three loopback ports derived
-from its path (10,000 lane slots), so different feature branches can walk through screens side by side. The
-launcher checks for port conflicts before changing anything and refuses any API/database listener not bound by
-that checkout's gateway. If its saved credentials are missing but Docker data remains, it preserves that data
-and recommends a different uniquely named checkout path to request a fresh lane. If the new path still collides,
-choose another name. Do not run `docker compose down -v` to recover another checkout. Keep one owner per
-walkthrough checkout until the owner runs `stop`. A successful `start` reserves the lane for the manual browser check. Stop it before running `test`, `seed` or `rebuild` in that checkout. `rebuild` also refuses
-while the walkthrough frontend is running. With the frontend stopped, it checks the Supabase CLI pair before
-resetting the verified test database and regenerates the gateway settings from the current checkout. Stop the lane
-before retiring its checkout. If a checkout was moved, use a fresh, uniquely named worktree. Its old settings
-still belong to the lane at the original path, where Docker keeps the saved data.
+Later starts reuse that checkout's saved database.
+
+Each worktree gets a stable Docker project and three loopback ports derived from its path (10,000 lane slots),
+so different feature branches can walk through screens side by side. A lane port on the Fetch "bad ports" list
+(such as 10080), which Node's fetch and browsers refuse, moves up 10,000 into an unused band (10080 becomes 20080). The launcher checks for port conflicts
+before changing anything and accepts only API/database listeners bound by that checkout's gateway. If its
+saved credentials are missing but Docker data remains, it preserves that data and recommends a fresh lane
+in a uniquely named checkout. If the new path still collides, choose another name. Do not run
+`docker compose down -v` to recover another checkout.
+
+Keep one owner per walkthrough checkout until the owner runs `stop`. A successful `start` reserves the lane
+for the manual browser check. Refusals show when the reservation started and the process ID of the completed
+`start` command. Stop the lane before running `test`, `seed` or `rebuild` in that checkout. `rebuild` also refuses while
+the walkthrough frontend is running. `status` can clear a stale reservation with a notice once the frontend
+and all containers for the lane have stopped.
+
+With the frontend stopped, `rebuild` checks the Supabase CLI pair before resetting the verified test database
+and regenerates the gateway settings from the current checkout. Stop the lane before retiring its checkout.
+If a checkout was moved, use a fresh, uniquely named worktree. Its old settings still belong to the lane at
+the original path, where Docker keeps the saved data.
 
 After migrations it also loads `walkthrough-payment-fixtures.sql`: an invented farm, "Test Payment Farm (invented)",
 with two open invoices ($300 and $200), so Record Payments has something to pay. Rows that already exist, even if paid
@@ -32,16 +41,37 @@ Run the focused localhost-only feature proof with, for example,
 `*.spec.ts` file from `scripts/local-app/e2e/` and checks the checkout's recorded migrations match its test DB.
 After a stop, it restarts the saved database, services and frontend. It refuses the sales-only scenario. The product unit proof signs in, creates a liquid product with a gallon
 inventory unit, and verifies those choices after reloading it. Close the app with
-`node scripts/local-app/walkthrough.mjs stop`. `status` shows the database build and the last browser test separately.
+`node scripts/local-app/walkthrough.mjs stop`. `status` shows the database build and any saved browser proof separately.
 The shared `app.mjs` copy, sales gauntlet and document-proof stack retain their existing names, ports, volumes and state.
 Each walkthrough's generated login, local keys and browser evidence stay under its ignored
-`scripts/local-app/.state/screen-walk/` folder. `last-test.json` records the spec, tested commit, whether there
-were uncommitted changes, a fingerprint of the staged, unstaged and untracked changes, the database build, result and the checkout-relative path to the run's evidence folder. The test refuses proof if the commit or fingerprint changes during the run.
+`scripts/local-app/.state/screen-walk/` folder. Each test attempt that starts clears the old proof
+(`last-test.json`) before it takes a snapshot. A passing run writes a new record with the spec, tested commit,
+whether there were uncommitted changes, a fingerprint of the staged, unstaged and untracked changes, the database
+build, result and the checkout-relative path to the run's evidence folder. If the commit or fingerprint changes
+during the run, the command exits with an error and leaves no proof record. The Playwright output is still
+available for diagnosis.
 Keep the checkout unchanged for the entire run. The runner watches for file changes and compares snapshots before and after the test.
 At least one browser test must actually pass for the run to count. Use a passed record from a clean checkout
 at the candidate commit for PR proof. Keep credentials out of the handoff.
 
 The map-swap proof can opt into one fixed, non-secret Mapbox fixture string without editing any `.env` file: set `CRX_MAP_SWAP_FAKE_MAPBOX_TOKEN=pk.test-not-a-real-token` for the walkthrough `start`, `test`, and `stop` commands. The runner accepts this exact value only in the screen-walk lane, and the browser proof must route `api.mapbox.com` to its local PNG fixture. Unset it afterward. Normal local runs still set the token empty.
+
+#### Docker regression proof for walkthrough reservations and edited checkouts
+
+Use Windows PowerShell 5.1 or PowerShell 7 from the root of an idle, task-owned checkout. The script needs
+Docker running on the Windows host, the checkout's dependencies, Playwright Chromium and the matching
+Supabase CLI pair described below. Allow about 15 minutes for a first rebuild when needed. Run the script with
+
+```powershell
+& .\scripts\local-app\prove-walkthrough-binding.ps1
+```
+
+The script refuses a reserved lane or a running app. It uses an invented file and a temporary browser spec
+to check that `test` exits with code 3 and names `stop` after a manual `start`. After `stop`, the spec opens
+the login page and edits the already-untracked file. Playwright passes, and the runner exits with code 3
+and leaves no `last-test.json`. The offline unit test covers fingerprint changes. Once the proof attempts a
+start, its cleanup tries to stop the lane whether the checks pass or fail. The script prints `PASS` after the
+checks and cleanup succeed.
 
 ### Customer-document byte proof (separate test copy, KI-113)
 
@@ -91,8 +121,10 @@ be running. Confirm the original CLI job and its subprocesses for this checkout 
 `first-start.lock` to a dated `.stale` name. If you cannot establish that, use a fresh checkout and leave the old
 lane intact. After clearing a stale lock, run `status` and try `start` when resuming the walkthrough. The launcher
 requires `rebuild` only if the build record is missing or mismatched. If its frontend is still running, have the
-owner run `stop` first. If `stop` cannot pass preflight, verify the checkout's walkthrough and commands have ended before
-renaming only its `manual-walkthrough` marker in the same state folder to a dated `.stale` name. If ownership is
+owner run `stop` first. A successful `stop` clears the `manual-walkthrough` marker. If `stop` fails or is refused,
+it clears the marker only after confirming the app port is free and the lane's containers have stopped. If an
+unrelated process is listening on the app port, the reservation stays until that process exits. Then run
+`status` to clear it once the containers have also stopped. If ownership is
 uncertain, leave the old lane intact and use a fresh checkout. A malformed lock is left intact for inspection. A brand-new checkout is
 safe only in a new, uniquely named folder: its lane (and Docker project) is derived from the folder path, so it has
 its own lock and resources. If the same folder was deleted and recreated while its Docker resources remain, use a new

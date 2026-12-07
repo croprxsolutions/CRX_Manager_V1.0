@@ -81,7 +81,7 @@ reviews:
 
   # NO automatic reviews (Mason, 2026-10-21, "Yes turn off auto review").
   # CodeRabbit reviews a PR only when an agent posts `@coderabbitai full review`,
-  # which it does once per head on a money or Mason-named PR
+  # which it does once per head only on a PR labelled `needs-coderabbit`
   # (docs/reference/coderabbit-native-review.md). We get about one review an
   # hour, and the automatic review on every PR marked ready spent those slots on
   # documentation and tooling PRs that the money PRs needed. CodeRabbit's docs:

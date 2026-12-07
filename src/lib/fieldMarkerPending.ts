@@ -70,17 +70,51 @@ async function changeStore<T>(work: (
   }
 }
 
+/** Outstanding cleanup entries (key → value), or undefined when storage is unreadable. */
 function cleanupToken() {
-  try { return localStorage.getItem(CLEAR_REQUIRED_KEY); } catch { return undefined; }
-}
-
-function requestCleanup() {
-  try { localStorage.setItem(CLEAR_REQUIRED_KEY, crypto.randomUUID()); } catch { /* Try the IndexedDB clear anyway. */ }
-}
-
-function finishCleanup(token: string | null | undefined) {
   try {
-    if (token && cleanupToken() === token) localStorage.removeItem(CLEAR_REQUIRED_KEY);
+    const entries: Record<string, string> = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      const value = key?.startsWith(CLEAR_REQUIRED_KEY) ? localStorage.getItem(key) : null;
+      if (key && value !== null) entries[key] = value;
+    }
+    return entries;
+  } catch { return undefined; }
+}
+
+/** The sign-ins the legacy shared token names; empty means every sign-in. */
+function cleanupScope(token: string) {
+  return token.includes(':') ? token.slice(0, token.indexOf(':')).split(',').filter(Boolean) : [];
+}
+
+// Each ended sign-in gets its own entry, so a late sign-out in an old tab spares a newer sign-in's saves (#2624),
+// and two tabs signing out at once never overwrite each other's entry (no read-then-write).
+function requestCleanup(ended: LocalSession) {
+  try {
+    localStorage.setItem(`${CLEAR_REQUIRED_KEY}:${ended.id}`, crypto.randomUUID());
+    // shortcut: tabs still on the previous app version read only the shared key, so keep it too (best effort,
+    // it can lose an entry in a simultaneous sign-out); drop once no tab can run a pre-#2624 bundle.
+    const legacy = localStorage.getItem(CLEAR_REQUIRED_KEY);
+    const scope = legacy !== null && !cleanupScope(legacy).length ? [] : [...new Set([...cleanupScope(legacy ?? ''), ended.id])];
+    localStorage.setItem(CLEAR_REQUIRED_KEY, `${scope.join(',')}:${crypto.randomUUID()}`);
+  } catch { /* Try the IndexedDB clear anyway. */ }
+}
+
+/** True when the outstanding cleanup entries require clearing this sign-in's saves. */
+function cleanupClears(entries: Record<string, string> | undefined, session: LocalSession | null | undefined) {
+  if (!entries || !session) return false;
+  // The bare key is a shared token from an older app version still open in another tab.
+  const legacy = entries[CLEAR_REQUIRED_KEY];
+  const scope = legacy === undefined ? undefined : cleanupScope(legacy);
+  return `${CLEAR_REQUIRED_KEY}:${session.id}` in entries || (scope !== undefined && (!scope.length || scope.includes(session.id)));
+}
+
+function finishCleanup(entries: Record<string, string> | undefined) {
+  try {
+    for (const [key, value] of Object.entries(entries ?? {})) {
+      if (localStorage.getItem(key) === value) localStorage.removeItem(key);
+    }
   } catch { /* A later sign-in will retry the clear. */ }
 }
 
@@ -89,7 +123,15 @@ export function syncPendingMarkerSession(session: Session | null) {
   if (current && sameSession(current.session, owner)) return current.ready;
   const previous = current;
   previous?.writes.abort();
-  if (!owner) requestCleanup();
+  const ended = previous?.session;
+  if (!owner) {
+    if (!ended) {
+      // This tab never held a sign-in, so it ended none; another tab's sign-in may still be live (#2624).
+      current = { session: null, ready: Promise.resolve(true), writes: new AbortController() };
+      return current.ready;
+    }
+    requestCleanup(ended);
+  }
   const next = { session: owner, ready: Promise.resolve(false), writes: new AbortController() };
   current = next;
   next.ready = (async () => {
@@ -100,7 +142,12 @@ export function syncPendingMarkerSession(session: Session | null) {
       request.onsuccess = () => {
         required = cleanupToken();
         if (current !== next || (owner && required === undefined)) { done(false); return; }
-        if (!owner || required || !sameSession(request.result, owner)) {
+        const stored = request.result as LocalSession | undefined;
+        // Saves belong to the stored sign-in; any other sign-in's saves were already cleared when it was stored.
+        const clear = owner
+          ? !sameSession(stored, owner) || cleanupClears(required, stored)
+          : !stored || sameSession(stored, ended ?? null) || cleanupClears(required, stored);
+        if (clear) {
           store.clear();
           if (owner) store.add(owner, SESSION_KEY);
         }
@@ -157,7 +204,8 @@ async function withPending<T>(
       }
       const request = store.get(key);
       request.onsuccess = () => {
-        if (current !== active || cleanupToken() !== null) { sessionChanged(); return; }
+        const token = cleanupToken();
+        if (current !== active || token === undefined || cleanupClears(token, owner)) { sessionChanged(); return; }
         try {
           const placement = request.result === undefined ? null : pendingPlacement(request.result, fieldId);
           act(store, key, placement, done);
@@ -173,10 +221,14 @@ export function readPendingMarker(actorId: string, fieldId: string) {
   return withPending<MarkerPlacement | null>(actorId, fieldId, (_store, _key, placement, done) => done(placement));
 }
 
-export function reservePendingMarker(actorId: string, placement: MarkerPlacement) {
-  return withPending<MarkerPlacement>(actorId, placement.field_id, (store, key, existing, done) => {
-    if (!existing) store.add({ version: 1, placement }, key);
-    done(existing ?? placement);
+/** With `resume`, only an existing slot is returned: a retry never re-adds a save another tab finished or discarded (#2623). */
+export function reservePendingMarker(actorId: string, placement: MarkerPlacement, resume?: false): Promise<MarkerPlacement>;
+export function reservePendingMarker(actorId: string, placement: MarkerPlacement, resume: boolean): Promise<MarkerPlacement | null>;
+export function reservePendingMarker(actorId: string, placement: MarkerPlacement, resume = false) {
+  return withPending<MarkerPlacement | null>(actorId, placement.field_id, (store, key, existing, done) => {
+    if (existing || resume) { done(existing); return; }
+    store.add({ version: 1, placement }, key);
+    done(placement);
   });
 }
 

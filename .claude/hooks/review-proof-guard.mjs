@@ -5,7 +5,7 @@
 // both agents. The wrappers write internally and never name the proof path in
 // their tool command, so legitimate proof creation still works.
 
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -209,7 +209,64 @@ function shellCommandViews(cmd) {
 // Shell reads of a proof file stay refused (2026-11-23: a read-only-chain exemption
 // was tried and reverted after three review rounds found writes it let through);
 // read proofs with the Read/Grep/Glob tools, which pass above.
-if (shellCommandViews(command).some((v) => reviewProofPathMentioned(v))) {
+// One exception (Mason, 2026-12-04: workers W1-W3 were refused copying their proofs
+// into C:/Claude/crx-ci-watch/proofs/ at closeout): the WHOLE command is one plain
+// `cat`/`head`/`Get-Content` of a file in `.claude/session-state`, or one plain
+// `cp`/`Copy-Item` of such a file to an absolute folder outside every `.claude`.
+// No chaining, redirect, flag, quote but plain double quotes, `$`, glob or `..`
+// fits the token shape, so nothing else can ride along (unlike the 11-23 chains).
+const SAFE_TOKEN = String.raw`(?:"[\w.:/\\-]+"|[\w.:/\\-]+)`;
+const PROOF_READ_RE = new RegExp(String.raw`^(?:cat|head(?:\s+-n\s+\d+|\s+-\d+)?|get-content|gc)(?:\s+-(?:literal)?path)?\s+(${SAFE_TOKEN})$`, "i");
+const PROOF_COPY_RE = new RegExp(String.raw`^(?:cp|copy-item)(?:\s+-(?:literal)?path)?\s+(${SAFE_TOKEN})(?:\s+-destination)?\s+(${SAFE_TOKEN})$`, "i");
+function plainProofCopyOut(cmd) {
+  const text = String(cmd).trim();
+  const match = text.match(PROOF_READ_RE) || text.match(PROOF_COPY_RE);
+  if (!match) return false;
+  // The named parameters are PowerShell's; in Bash `cp -path` is `-p -a -t h`.
+  const powerShell = toolName === "PowerShell";
+  if (!powerShell && /\s-(?:literalpath|path|destination)\s/i.test(text)) return false;
+  const [src, dest] = match.slice(1).map((t) => t && { quoted: t.startsWith('"'), path: t.replace(/"/g, "") });
+  // Bash drops an unquoted backslash, so only PowerShell may leave one unquoted.
+  if ([src, dest].some((t) => t && !t.quoted && t.path.includes("\\") && !powerShell)) return false;
+  const norm = (p) => p.replace(/\\/g, "/");
+  const parts = (p) => norm(p).split("/");
+  if (parts(src.path).some((s) => s.startsWith("-") || s === "..") || !/(?:^|\/)\.claude\/session-state\/[^/]+$/i.test(norm(src.path))) return false;
+  if (!dest) return true;
+  // An absolute folder (`C:/…`, `/c/…`) outside every `.claude`, never a state dir.
+  if (!/^(?:[A-Za-z]:\/|\/)/.test(norm(dest.path)) ||
+      parts(dest.path).some((s) => /^(?:\.claude|session-state|\.\.?)$/i.test(s))) return false;
+  // Name a folder (trailing slash) or keep the proof's own file name, so a copy can
+  // never rename one proof into another's name.
+  const destName = parts(dest.path).pop();
+  const srcName = parts(src.path).pop();
+  if (destName !== "" && destName.toLowerCase() !== srcName.toLowerCase()) return false;
+  return freshCopyTarget(norm(dest.path), destName === "" ? srcName : "");
+}
+// The text can hide a link (Terra HIGH, 2026-12-04): the target file must not exist
+// yet (no overwrite, no hard or symbolic link already there), and the real folder
+// it lands in, links resolved, must sit outside every `.claude` and state folder.
+// A second process swapping the folder between this check and the copy is the
+// deliberate-hiding residual every command-text rule here has (see the honest scope).
+function freshCopyTarget(dest, appendName) {
+  let p = dest;
+  if (process.platform === "win32" && p.startsWith("/")) {
+    const drive = p.match(/^\/([A-Za-z])(\/.*)?$/);  // Git Bash `/c/…`
+    if (!drive) return false;
+    p = `${drive[1]}:${drive[2] || "/"}`;
+  }
+  const file = appendName ? path.join(p, appendName) : p;
+  try { lstatSync(file); return false; } catch (error) { if (error?.code !== "ENOENT") return false; }
+  let dir = path.dirname(file);
+  for (;;) {
+    try { dir = realpathSync(dir); break; } catch (error) {
+      const up = path.dirname(dir);
+      if (error?.code !== "ENOENT" || up === dir) return false;
+      dir = up;
+    }
+  }
+  return !dir.replace(/\\/g, "/").split("/").some((s) => /^(?:\.claude|session-state)$/i.test(s));
+}
+if (shellCommandViews(command).some((v) => reviewProofPathMentioned(v)) && !plainProofCopyOut(rawCommand)) {
   deny("REVIEW PROOF GUARD: direct shell access to Claude/Codex review proof JSON is blocked. Run the real review wrapper instead.");
 }
 
@@ -878,8 +935,14 @@ if (shellTool) {
     if (flagValueNamesEnforcementSurface(segment)) return false;
     return true;
   };
+  // `grep`/`rg` `-o` means "print only the match" and takes no value, so the token
+  // after it is the search PATTERN, not an output file. `grep -o '.claude/hooks/[a-z]+'`
+  // was denied 2026-11 to 12 as a write (Opus review 2026-12-06). Only these readers;
+  // `sort -o`, `curl -o`, `git grep -O` (runs a pager) keep the output-flag reading.
+  const MATCH_ONLY_O_HEADS = new Set(["grep", "egrep", "fgrep", "rg"]);
   const flagValueNamesEnforcementSurface = (segment) => {
     const tokens = String(segment).match(/(?:"[^"]*"|'[^']*'|\S)+/g) || [];
+    const oIsValueless = MATCH_ONLY_O_HEADS.has(segmentHead(segment));
     for (let i = 0; i < tokens.length; i += 1) {
       const token = tokens[i].replace(/["']/g, "");
       if (!token.startsWith("-")) continue;
@@ -896,6 +959,7 @@ if (shellTool) {
       // flag on an unlisted head is already refused by the head check.
       // @proven-by review-proof-guard.test.mjs (the "git diff --output" deny cases
       // and the "git diff --stat"/"grep -o" allow cases pin both directions).
+      if (oIsValueless && token === "-o") continue;
       if (/^(?:-o|-O|--output|--output-file|--out-file|--out|--dest|--destination|--to|--write-to)$/i.test(token)) {
         const next = tokens[i + 1];
         if (next && namesEnforcementSurface(next.replace(/["']/g, ""))) return true;
@@ -1057,9 +1121,11 @@ if (shellTool) {
     }
     return tokens.slice(i).join(" ");
   };
+  const segmentHead = (segment) =>
+    ((unwrapCommand(segment).match(/^([\w.:\\/-]+)/) || [])[1] || "").replace(/^.*[/\\]/, "").toLowerCase();
   const segmentObviouslyWrites = (segment) => {
     const s = unwrapCommand(segment);
-    const head = ((s.match(/^([\w.:\\/-]+)/) || [])[1] || "").replace(/^.*[/\\]/, "").toLowerCase();
+    const head = segmentHead(segment);
     if (WRITER_HEADS.has(head)) return true;
     if ((head === "sed" || head === "perl") && /(?:^|\s)(?:-[A-Za-z]*i|--in-place)/.test(s)) return true;
     if (head === "find" && /(?:^|\s)-(?:delete|exec|execdir|ok|okdir)\b/.test(s)) return true;
@@ -1124,6 +1190,60 @@ if (shellTool) {
     (!plainRead && enforcementSegments(v).some((seg) => namesEnforcementSurface(seg) &&
       (segmentObviouslyWrites(seg) || flagValueNamesEnforcementSurface(seg)))))) {
     deny("REVIEW PROOF GUARD: shell commands that WRITE to .husky, .github/workflows, .claude/hooks, .codex/hooks, or .coderabbit.yaml are blocked — these decide whether the commit, push, CI, and review gates run at all. Reading them is always allowed. Change one deliberately through Edit/Write.");
+  }
+  // A WRITE after cd into a guard folder (Opus review 2026-12-06). The cd rule above
+  // covers rm/mv-class verbs in `.claude` only, so `cd .claude/hooks && cp /tmp/x y.mjs`,
+  // a redirect, `tee` or `sed -i` there named no protected path and passed, and the
+  // folders outside `.claude` had no cd rule at all. The cd target now carries the
+  // protection for every obvious writer; an unreadable target counts when the command
+  // names a guarded path anywhere (fail closed, as the rule above does).
+  const GUARD_PARENT_RE = /(?:^|[/\\])\.(?:husky|github|codex)(?:[/\\]|$)/i;
+  const UNREADABLE_RE = /[$%`*?[\]{}]/;
+  const isGuardFolder = (p) => namesRepoClaude(p) || namesEnforcementSurface(p) || GUARD_PARENT_RE.test(p);
+  const isAbsolute = (p) => /^(?:~|[/\\]|[A-Za-z]:[/\\])/.test(p);
+  // A relative output target: an absolute one (`> /tmp/out.txt`) is already judged by
+  // name above; only a relative one lands inside the folder the cd entered.
+  const relativeTarget = (raw) => {
+    const p = String(raw || "").replace(/["']/g, "");
+    return Boolean(p) && !isAbsolute(p) && !/^(?:&\d*|nul|\$null)$/i.test(p);
+  };
+  const OUTPUT_FLAG_RE = /^(?:-o|-O|--output|--output-file|--out-file|--out|--dest|--destination|--to|--write-to)$/i;
+  // Does this segment write somewhere relative: a writer program, a redirect, or an
+  // output flag (`sort -o pre-push`, `git diff --output=pre-push`; Terra, 2026-12-06)?
+  // Quoted text is consumed first, so a `>` inside a search pattern (`grep -n "=>"`)
+  // is not a redirect (Codex App, PR #3134); a quoted redirect TARGET still counts.
+  // Judged on the command as written: the quote-stripped views would turn that `>`
+  // back into a redirect.
+  const redirectsRelative = [...String(command).matchAll(/"[^"]*"|'[^']*'|>>?\|?\s*("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g)]
+    .some((m) => m[1] !== undefined && relativeTarget(m[1]));
+  const writesRelative = (seg) => {
+    if (segmentObviouslyWrites(seg)) return true;
+    const tokens = seg.match(/(?:"[^"]*"|'[^']*'|\S)+/g) || [];
+    const oIsValueless = MATCH_ONLY_O_HEADS.has(segmentHead(seg));
+    return tokens.some((token, i) => {
+      const t = token.replace(/["']/g, "");
+      const inline = t.match(/^(--?[\w-]+)=(.*)$/);
+      if (inline) return OUTPUT_FLAG_RE.test(inline[1]) && relativeTarget(inline[2]);
+      if (!OUTPUT_FLAG_RE.test(t) || (oIsValueless && t === "-o")) return false;
+      return relativeTarget(tokens[i + 1]);
+    });
+  };
+  // WHOLE-COMMAND, not step by step (Mason, 2026-12-06): an ordered walk that tracked
+  // the working folder drew a new Terra HIGH in each of three rounds (a failed cd,
+  // popd, `cd --`/`cd -P`), so it was replaced by the rule the `.claude` rm/mv check
+  // above already uses. If the hardened cd scan saw the command enter a guard folder
+  // anywhere (or an unreadable cd in a command naming a guarded path), any write in
+  // the command is denied. Accepted over-block: a write that runs BEFORE the cd, or a
+  // writer with an absolute target (`cp x.mjs /tmp/b`); split such a command in two.
+  const entersGuardFolder = cdEntersRepoClaude ||
+    cdTargetsSeen.some((t) => isGuardFolder(t.replace(/["']/g, "").replace(/\\/g, "/"))) ||
+    (cdTargetsSeen.some((t) => UNREADABLE_RE.test(t)) && destructiveViews.some(namesEnforcementSurface));
+  // A command the quote-aware plain-read check vouches for (every segment a listed
+  // reader, double quotes only) cannot write, so a quoted `|` in a search pattern
+  // (`grep -nE "echo|tee"`) is not read as a pipe into `tee` (Codex App, PR #3134).
+  if (entersGuardFolder && (redirectsRelative ||
+    (!plainRead && destructiveViews.some((v) => enforcementSegments(v).some(writesRelative))))) {
+    deny("REVIEW PROOF GUARD: a command that cds into a guard folder (.claude, .husky, .github, .codex) may not also write anything — the guard cannot see which file a write lands on. Run the write from the repo root with the full path as its own command, or change the file with Edit/Write. Reading there (ls, cat, grep, node --test) stays allowed.");
   }
   if (!plainRead && destructiveViews.some((v) =>
     ((REDEFINES_COMMANDS_RE.test(v) || NESTED_EXECUTION_RE.test(v) || COMMAND_RESOLUTION_RE.test(v)) &&

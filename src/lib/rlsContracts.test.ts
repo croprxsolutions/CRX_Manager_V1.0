@@ -112,8 +112,9 @@ const RLS_ACCESS_MATRIX: TableRLSContract[] = [
       admin:     { SELECT: 'all', INSERT: 'none', UPDATE: 'none', DELETE: 'none' },
       sales_rep: { SELECT: 'all', INSERT: 'none', UPDATE: 'none', DELETE: 'none' },
       driver:    { SELECT: 'scoped', INSERT: 'none', UPDATE: 'none', DELETE: 'none' },
+      applicator: { SELECT: 'none', INSERT: 'none', UPDATE: 'none', DELETE: 'none' },
     },
-    notes: 'An address is readable exactly when its customer is (20261217100000, To-Do 11.7): drivers see the addresses of their delivery customers only. Writes are RPC-only through save_customer since 20260730201230.',
+    notes: 'Admin, office and sales reps read every address; anyone else reads only the address of a delivery assigned to them, any status or date (20270417180000, To-Do 11.7). Writes are RPC-only through save_customer since 20260730201230.',
   },
 
   // ─── Quotes ─────────────────────────────────────────────────────────
@@ -313,7 +314,7 @@ const RLS_ACCESS_MATRIX: TableRLSContract[] = [
       sales_rep: { SELECT: 'all', INSERT: 'own', UPDATE: 'none', DELETE: 'none' },
       driver:    { SELECT: 'all', INSERT: 'own', UPDATE: 'none', DELETE: 'none' },
     },
-    notes: 'Activity feed is append-only; everyone can read',
+    notes: 'Activity feed is append-only. Live reads (20270413160000): admin, sales rep and office only, because invoice and payment rows carry dollar amounts; driver SELECT all above is NOT the live behavior: the model cannot express write-only (its invariant forbids INSERT own with SELECT none), and the real-schema prover (prove-activity-feed-office-roles-only-real-schema.mjs) shows drivers read 0 rows.',
   },
   {
     table: 'notifications',

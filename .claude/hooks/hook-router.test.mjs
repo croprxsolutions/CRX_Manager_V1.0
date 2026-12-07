@@ -152,20 +152,22 @@ for (const surface of ["claude", "codex"]) {
   ok(!claudeSettings.includes("hold-latch-guard.mjs") && !codexHooks.includes("hold-latch-guard.mjs"),
     "the hold-latch guard is wired in neither manifest");
 }
-eq(postToolModulesFor({ tool_name: "Edit" }, "claude"), ["./posttooluse-migration.mjs", "./eslint-autofix.mjs", "./session-heartbeat.mjs"], "write/edit path is explicit");
+eq(postToolModulesFor({ tool_name: "Edit" }, "claude"), ["./posttooluse-migration.mjs", "./dollar-quote-warn.mjs", "./eslint-autofix.mjs","./session-heartbeat.mjs"], "write/edit path is explicit");
 eq(postToolModulesFor({ tool_name: "mcp__supabase__apply_migration" }, "codex"), ["./registry-freshness.mjs", "./applied-snapshot-invalidate.mjs"], "Codex apply path is explicit");
 eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "git -C C:/x push origin HEAD" } }, "codex"), ["./post-push-dirty-warning.mjs", "./taha-ready-after-sol.mjs"], "a push routes the DIRTY-PR warning and the Taha label check");
 eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "gh pr create --base staging --fill" } }, "codex"), ["./taha-ready-after-sol.mjs"], "opening a PR routes the Taha label check");
 eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "gh pr ready 12" } }, "codex"), ["./taha-ready-after-sol.mjs"], "marking a PR ready routes the Taha label check");
 eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "git status" } }, "codex"), [], "a non-push command does not");
 {
-  // Warning only: DIRTY warns, UNKNOWN is retried once, anything else (or a gh failure) is silent.
+  // Warning only: a closed/merged PR warns, DIRTY warns, UNKNOWN is retried once, anything else (or a gh failure) is silent.
   const views = (...answers) => async () => { const a = answers.shift(); if (a instanceof Error) throw a; return a; };
   const warn = (...answers) => dirtyWarning("x", { view: views(...answers), delayMs: 0 });
   eq(await warn({ number: 7, state: "OPEN", mergeStateStatus: "DIRTY" }), "⚠️ PR #7 conflicts with its base; GitHub runs no full CI until you merge the base in.", "DIRTY PR warns");
   eq(await warn({ state: "OPEN", mergeStateStatus: "UNKNOWN" }, { number: 8, state: "OPEN", mergeStateStatus: "DIRTY" }), "⚠️ PR #8 conflicts with its base; GitHub runs no full CI until you merge the base in.", "UNKNOWN is retried once");
   eq(await warn({ number: 9, state: "OPEN", mergeStateStatus: "CLEAN" }), "", "clean PR is silent");
-  eq(await warn({ number: 9, state: "MERGED", mergeStateStatus: "DIRTY" }), "", "closed PR is silent");
+  eq(await warn({ number: 9, state: "MERGED", mergeStateStatus: "DIRTY" }), "⚠️ PR #9 is merged; this push reaches no open PR. Open a new PR for these commits.", "merged PR's branch warns");
+  eq(await warn({ number: 2853, state: "CLOSED", mergeStateStatus: "UNKNOWN" }), "⚠️ PR #2853 is closed; this push reaches no open PR. Open a new PR for these commits.", "closed PR's branch warns without a retry");
+  eq(await warn({ state: "OPEN", mergeStateStatus: "UNKNOWN" }, { number: 10, state: "CLOSED", mergeStateStatus: "UNKNOWN" }), "⚠️ PR #10 is closed; this push reaches no open PR. Open a new PR for these commits.", "a PR closed between the first look and the retry still warns (Terra MED)");
   eq(await warn(new Error("ETIMEDOUT")), "", "gh error or timeout is silent");
   // Expected values go through path.resolve: CI runs on Linux, where "C:/a b" is a relative path.
   eq(pushDir('git -C "C:/a b" push', "C:/cwd"), path.resolve("C:/cwd", "C:/a b"), "git -C folder wins");

@@ -61,6 +61,12 @@ function comparison(column: string, op: string, raw: string): Predicate {
       const values = raw.slice(1, -1).split(',').map((v) => v.trim().replace(/^"|"$/g, ''));
       return (r) => values.includes(cell(r, column) ?? '');
     }
+    case 'not': {
+      const dot = raw.indexOf('.');
+      if (dot < 0) throw new Error(`inMemoryQuery: bad not.${raw}`);
+      const inner = comparison(column, raw.slice(0, dot), raw.slice(dot + 1));
+      return (r) => !inner(r);
+    }
     default:
       throw new Error(`inMemoryQuery: unsupported operator ${op}`);
   }

@@ -253,7 +253,7 @@ export type RateCutoverPreview =
 // Each maximum comes as exact text (the server sends it so; a JSON number could be rounded).
 export interface CutoverLabelCheck {
   status: string;
-  above?: { epa_registration: string; max_label_rate: string; max_label_rate_unit: string }[] | null;
+  above?: { epa_registration?: string; product_name?: string; max_label_rate: string; max_label_rate_unit: string; why?: string }[] | null;
 }
 
 export interface RateCutoverReceipt {

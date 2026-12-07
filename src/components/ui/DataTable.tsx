@@ -49,6 +49,8 @@ interface DataTableProps<T> {
    * tap targets; search, filters, empty and failed states stay shared with the table.
    */
   mobileRow?: (row: T) => ReactNode;
+  /** Extra classes for one desktop/tablet row (e.g. Payment History's returned-check tint). */
+  rowClassName?: (row: T) => string;
   /** The rows arrive already searched and sorted (a database page): show them as given. */
   serverSide?: boolean;
   /** false: the page renders its own phone sort control (with controlled sortState), so the table shows no sort select. */
@@ -124,6 +126,7 @@ export default function DataTable<T extends Record<string, any>>({
   sortState,
   onSortChange,
   mobileRow,
+  rowClassName,
   serverSide,
   phoneSort = true,
 }: DataTableProps<T>) {
@@ -256,6 +259,7 @@ export default function DataTable<T extends Record<string, any>>({
                   className={`
                     border-b border-gray-100 transition-colors even:bg-gray-50/50
                     ${onRowClick ? 'cursor-pointer hover:bg-crx-green-tint focus:outline-none focus:ring-2 focus:ring-crx-green/30' : ''}
+                    ${rowClassName?.(row) ?? ''}
                   `}
                 >
                   {columns.map((col) => (

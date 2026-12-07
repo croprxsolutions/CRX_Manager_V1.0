@@ -439,6 +439,21 @@ export function checkDangerousCommand(cmd) {
   return checkDestructiveSql(text);
 }
 
+// ADVISORY ONLY (Mason, 2026-12-03: "Make it a warning"): `codex exec` with an open stdin
+// waits forever on "Reading additional input from stdin..." (lost ~2h on 2026-12-02).
+// Warns when a line STARTS with a bare `codex exec` (optionally after env assignments or a
+// path) and the line has no `<` or `|` anywhere. Never blocks.
+// Known gaps, accepted because it only warns: launches after `;`/`&&`/`timeout`, inside
+// `$(...)`, or on a line that has an unrelated `<` or `|` are not warned; a heredoc body line
+// starting with `codex exec`, or a background `&` launch (which gets /dev/null), may warn.
+const CODEX_EXEC_LINE_RE = /^\s*(?:\w+=\S*\s+)*(?:\S*[\\/])?codex(?:\.exe|\.cmd)?\s(?:.*\s)?exec\b/i;
+export function codexExecStdinWarning(cmd) {
+  const open = String(cmd || "").split(/\r?\n/).some((line) => CODEX_EXEC_LINE_RE.test(line) && !/[<|]/.test(line));
+  return open
+    ? "Warning: `codex exec` here may be left reading stdin and hang on \"Reading additional input from stdin...\". Pass the prompt as `codex exec ... - < prompt.md`, or add `< /dev/null`."
+    : null;
+}
+
 // Bash-based modification of an EXISTING file under supabase/migrations/ (via
 // output redirect, or sed/perl/awk -i). Returns a reason or null. Verbatim
 // extraction of the original bash-safety.mjs logic.

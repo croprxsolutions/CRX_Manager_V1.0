@@ -8,7 +8,7 @@ corrections (parent EPA correction refuses open work, #2579). **Status:** ACCEPT
 The correction refuses while a size has open jobs, unbilled or unrecorded blend tickets, or draft/unposted invoices.
 These cases are not caught, and each can leave an earlier spray showing the corrected number:
 
-- A blend ticket whose scanned (OCR) line is not yet matched to a product does not block.
+- A historically scanned blend ticket with a line still unmatched to a product does not block.
 - A completed job counts as billed once any live invoice is linked to it or its blend ticket, even if that invoice
   has no line for the size; a line added afterwards takes the corrected number (Mason, 2026-11-25, "Ship, name the gap").
 - An application record made from a ticket after its job was invoiced, and a service-only split draft that later gets

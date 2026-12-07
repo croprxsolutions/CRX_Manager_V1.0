@@ -22,6 +22,8 @@ const deliveryRanges: Array<[number, number]> = [];
 let cappedEmptyScan = false;
 // A4: delivery_billing_remainders rows (units an active invoice leaves unbilled).
 let shortRows: unknown[] = [];
+// #2782: every row of the view (the all-returned read selects billed_qty and filters nothing).
+let viewRows: unknown[] = [];
 const makeBilledPage = (from: number) => Array.from({ length: 50 }, (_, i) => ({
   id: `billed-${from + i}`,
   delivery_number: `DEL-B${from + i}`,
@@ -34,10 +36,12 @@ function query(table: string) {
   const builder: Record<string, unknown> = {};
   let range: [number, number] | null = null;
   let requestedDeliveryIds: string[] = [];
+  let columns = '';
   const self = () => builder;
-  for (const method of ['select', 'eq', 'is', 'order', 'limit', 'gte', 'lte', 'lt', 'gt', 'not']) {
+  for (const method of ['eq', 'is', 'order', 'limit', 'gte', 'lte', 'lt', 'gt', 'not']) {
     builder[method] = vi.fn(self);
   }
+  builder.select = vi.fn((c: string) => { columns = c; return builder; });
   builder.in = vi.fn((column: string, values: string[]) => {
     if (table === 'delivery_external_billings' && column === 'delivery_id') requestedDeliveryIds = values;
     return builder;
@@ -53,7 +57,7 @@ function query(table: string) {
       if (cappedEmptyScan) data = makeBilledPage(range[0]);
       else data = range[0] === 0 ? BILLED_PAGE : range[0] === 50 ? OLDER_PAGE : [];
     }
-    if (table === 'delivery_billing_remainders') data = range && range[0] > 0 ? [] : shortRows;
+    if (table === 'delivery_billing_remainders') data = range && range[0] > 0 ? [] : /\bbilled_qty/.test(columns) ? viewRows : shortRows;
     if (table === 'delivery_external_billings') {
       data = requestedDeliveryIds.filter((id) => id.startsWith('billed-')).map((delivery_id) => ({ delivery_id }));
     }
@@ -133,6 +137,20 @@ describe('OfficeCockpit "Delivered, not invoiced"', () => {
     expect(screen.queryByText('All clear!')).toBeNull();
     expect(deliveryRanges).toHaveLength(20);
     expect(deliveryRanges[deliveryRanges.length - 1]).toEqual([950, 999]);
+  });
+
+  // Audit 3 Dec on #2782: the draft deleted (no invoice) and all 5 units returned: nothing is left to bill.
+  it('drops a delivery every unit of which was returned before it was billed; keeps a partly returned one', async () => {
+    cappedEmptyScan = false;
+    viewRows = [{ delivery_id: 'unbilled-1', delivered_qty: 5, billed_qty: 0, unbilled_qty: 0 }];
+    const { unmount } = render(<OfficeCockpit />);
+    expect(await screen.findByText('No completed deliveries need invoicing.', {}, { timeout: 5000 })).toBeTruthy();
+    expect(screen.queryByText('#DEL-UNBILLED')).toBeNull();
+    unmount();
+    viewRows = [{ delivery_id: 'unbilled-1', delivered_qty: 5, billed_qty: 0, unbilled_qty: 3 }];
+    render(<OfficeCockpit />);
+    expect(await screen.findByText('#DEL-UNBILLED', {}, { timeout: 5000 })).toBeTruthy();
+    viewRows = [];
   });
 
   it('A4: keeps a delivery an invoice bills only in part, with what is left to bill', async () => {

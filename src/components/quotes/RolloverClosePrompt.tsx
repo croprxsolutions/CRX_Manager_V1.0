@@ -62,7 +62,8 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
   const isOpenStatus = status === 'sent' || status === 'revised';
   // A sent booking keeps its prompt after it is drawn on in full or closed (the old one may still be open).
   const reads = isOpenStatus || status === 'accepted' || status === 'closed_short' || status === 'closed_by_application';
-  // The dialog opens by itself only when this screen saw the booking go from unsent to sent.
+  // The dialog opens by itself only when this screen saw the booking's first Send (draft to sent). A later return to
+  // sent (accepted, then an order cancelled) keeps the reminder but does not pop the dialog (Luna r5).
   const prevStatus = useRef(status);
   const promptOnLoad = useRef(false);
 
@@ -87,8 +88,8 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
   useEffect(() => {
     const was = prevStatus.current;
     prevStatus.current = status;
-    if (!quoteId || !reads) { readSeq.current += 1; setData(null); return; }
-    promptOnLoad.current = isOpenStatus && was !== status && was !== 'sent' && was !== 'revised';
+    if (!quoteId || !reads) { readSeq.current += 1; setData(null); setOpen(false); return; }
+    promptOnLoad.current = isOpenStatus && was === 'draft';
     let live = true;
     void load().then((next) => {
       if (live && next && promptOnLoad.current && (next.state === 'ready' || next.state === 'blocked')) setOpen(true);
@@ -153,7 +154,7 @@ function ReplacedLine({ successor }: { successor: { id: string; quote_number: st
       <Link to={`/quotes/${successor.id}`} className="font-semibold text-crx-green underline-offset-2 hover:underline">
         {successor.quote_number}
       </Link>
-      <span aria-hidden="true">·</span> still holding stock until you close the rest.
+      <span aria-hidden="true">·</span> still open until you close the rest.
     </p>
   );
 }

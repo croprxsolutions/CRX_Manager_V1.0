@@ -124,6 +124,29 @@ describe('RolloverClosePrompt', () => {
     expect(screen.getByTestId('rollover-banner').textContent).not.toContain('Q-2026-0118');
   });
 
+  it('does not open the dialog by itself when a booking drawn on in full goes back to sent', async () => {
+    server([READY]);
+    const { rerender } = view('accepted');
+    await screen.findByTestId('rollover-banner');
+    rerender(<MemoryRouter><RolloverClosePrompt quoteId="new-1" quoteNumber="Q-2027-0042" status="sent" userId="u1" /></MemoryRouter>);
+    await waitFor(() => expect(H.rpc.mock.calls.filter(([n]) => n === 'get_rollover_close_state').length).toBe(2));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('drops an open dialog when the booking goes back to draft, so it does not come back with the next read', async () => {
+    server([READY]);
+    const { rerender } = view('sent');
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' }));
+    await screen.findByRole('alertdialog');
+    rerender(<MemoryRouter><RolloverClosePrompt quoteId="new-1" quoteNumber="Q-2027-0042" status="draft" userId="u1" /></MemoryRouter>);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    rerender(<MemoryRouter><RolloverClosePrompt quoteId="new-1" quoteNumber="Q-2027-0042" status="accepted" userId="u1" /></MemoryRouter>);
+    expect((await screen.findByTestId('rollover-banner')).textContent).toContain('Q-2026-0118 is still open.');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
   it('does not open the dialog by itself when the screen moves from a draft to another, sent booking', async () => {
     server([READY]);
     const { rerender } = view('draft');

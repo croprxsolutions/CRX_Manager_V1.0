@@ -102,6 +102,7 @@ import {
   solAcceptFileName,
 } from "../.claude/hooks/sol-accept-lib.mjs";
 import { appendCodexUsage, codexUsageRecord } from "./lib/codex-usage-log.mjs";
+import { collect as collectStamps, staleStampWarning } from "./next-migration-stamp.mjs";
 
 const SCRIPT_DIR = path.resolve(fileURLToPath(new URL(".", import.meta.url)));
 const FALLBACK_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -1984,6 +1985,8 @@ export function solRoundLine(round, prNumber) {
 // (Central) or later that names the PR.
 // --dry-run reports the refusal but still exits 0; carries never count rounds.
 export const SOL_ROUND_HARD_STOP = 5;
+// The stop prints a fill-in template; pasted unfilled it must not unlock the round.
+const DECISION_PLACEHOLDER = "<what Mason decided>";
 
 export function centralDate(now = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(now);
@@ -2000,7 +2003,7 @@ export function decisionLogNamesPr(decisionLog, prNumber, today) {
   return [decisionLog].flat().flatMap((text) => String(text || "").split(/^## /m).slice(1)).some((entry) => {
     const heading = entry.split(/\r?\n/, 1)[0];
     return (heading.match(/\d{4}-\d{2}-\d{2}/g) || []).some((date) => date >= today && realDate(date))
-      && /^\*\*Decision\b[^\n]*\bMason\b/m.test(entry) && names.test(entry);
+      && /^\*\*Decision\b[^\n]*\bMason\b/m.test(entry) && names.test(entry) && !entry.includes(DECISION_PLACEHOLDER);
   });
 }
 
@@ -2015,7 +2018,14 @@ export function solRoundGate({ round, prNumber, decisionLog, today, dryRun = fal
     (pr
       ? `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, that names ${pr}), commit it, then re-run this command.`
       : `open the PR, record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated today or later, with a '**Decision (Mason, …)' line, that names the PR as #<number>), commit it, then re-run this command.`) +
-    " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808).";
+    " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808)." +
+    "\nAdding lines under an older entry does not count: the entry's own \"## <date>\" heading must be dated today or later and name the PR." +
+    `\nNew file: ${DECISION_LOG_DIR}/${today}-pr${prNumber ?? "<number>"}-sol-round${round}.md\n\n` +
+    `## ${today} — PR ${pr ?? "#<number>"} Sol round ${round}\n\n` +
+    `**Decision (Mason, ${today}):** ${DECISION_PLACEHOLDER}\n` +
+    "**Why:** <plain English>\n" +
+    "**What this forbids/implies:** <the rule to follow>\n\n" +
+    "Before pushing: commit it, then check with node scripts/write-codex-push-proof.mjs --dry-run";
   return { refuse: !dryRun, message };
 }
 
@@ -2087,6 +2097,32 @@ function solRound(root, headSha, baseSha) {
   try { text = readFileSync(ledger, "utf8"); } catch { /* no runs recorded yet */ }
   const commits = runGit(["rev-list", `${baseSha}..${headSha}`], { cwd: root }).split(/\s+/).filter(Boolean);
   return { ledger, round: nextSolRound(text, commits, headSha) };
+}
+
+// Warn only (Mason, 2026-12-07): a staging catch-up can leave the branch's migration behind a landed one (#3150).
+// Feature branches only; hotfix and release stamps follow other rules. Any failed read just says so.
+function warnStaleStamp(root, prNumber) {
+  try {
+    const target = currentSolTarget(root);
+    if (target === GUARDED_BASE) return;
+    const added = runGit(["diff", "--no-renames", "--diff-filter=A", "--name-only", `${target}...HEAD`, "--", "supabase/migrations/"], { cwd: root })
+      .split(/\r?\n/).filter(Boolean);
+    if (!added.length) return;
+    const warning = staleStampWarning({ added, seen: collectStamps({ fetch: false, cwd: root }).seen, prNumber: prNumber ?? branchPrNumber(root) });
+    if (warning) process.stderr.write(`${warning}\n`);
+  } catch (error) {
+    process.stderr.write(`Migration stamp check not run: ${error.message}\n`);
+  }
+}
+
+// An unpushed commit matches no PR by head, so ask for the branch's PR. Naming only: never used to allow a run.
+function branchPrNumber(root) {
+  try {
+    const pr = JSON.parse(preflightGh(root, ["pr", "view", "--json", "number,state"]));
+    return pr.state === "OPEN" ? pr.number : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function recordSolRound(ledger, headSha, prNumber) {
@@ -3474,7 +3510,10 @@ export function run(argv = process.argv.slice(2)) {
   if ([options.carryForward, options.carryRestamp, options.carryPostApply, options.carryOwnerAccepted].filter(Boolean).length > 1) {
     throw new Error("Use only one of --carry-forward, --carry-restamp, --carry-post-apply and --carry-owner-accepted.");
   }
-  if (options.carryForward) return runCarryForward(root, options);
+  if (options.carryForward) {
+    warnStaleStamp(root); // the usual catch-up path
+    return runCarryForward(root, options);
+  }
   if (options.carryRestamp) return runCarryRestamp(root, options);
   if (options.carryPostApply) return runCarryPostApply(root, options);
   if (options.carryOwnerAccepted) return runCarryOwnerAccepted(root, options);
@@ -3512,11 +3551,13 @@ export function run(argv = process.argv.slice(2)) {
     const { round } = solRound(root, head, reviewBase);
     const decisionLog = decisionLogAt(root, head);
     const today = centralDate();
-    process.stdout.write(`[dry-run] ${solRoundStatusLine({ round, prNumber: preflight.facts?.pr?.number, decisionLog, today })}\n`);
-    process.stdout.write(`[dry-run] Would be: ${solRoundLine(round, preflight.facts?.pr?.number)}\n`);
+    const prNumber = preflight.facts?.pr?.number ?? branchPrNumber(root);
+    warnStaleStamp(root, prNumber);
+    process.stdout.write(`[dry-run] ${solRoundStatusLine({ round, prNumber, decisionLog, today })}\n`);
+    process.stdout.write(`[dry-run] Would be: ${solRoundLine(round, prNumber)}\n`);
     const lateDates = futureDecisionLogDates(runGit(["diff", "-U0", reviewBase, head, "--", DECISION_LOG_PATH, `${DECISION_LOG_DIR}/`], { cwd: root }), today);
     if (lateDates) process.stdout.write(`[dry-run] Would REFUSE: ${lateDates}\n`);
-    const gate = solRoundGate({ round, prNumber: preflight.facts?.pr?.number, decisionLog, today, dryRun: true });
+    const gate = solRoundGate({ round, prNumber, decisionLog, today, dryRun: true });
     if (gate.message) process.stdout.write(`[dry-run] Would REFUSE: ${gate.message}\n`);
     return 0;
   }
@@ -3541,6 +3582,7 @@ export function run(argv = process.argv.slice(2)) {
   // CodeRabbit has not finished with (see "Sol pre-flight" above). An existing
   // proof is left alone: this refusal says "not yet", not "the review failed".
   const preflight = solPreflight(root, headBefore, baseBefore, target);
+  warnStaleStamp(root, preflight.facts?.pr?.number);
   const { ledger, round } = solRound(root, headBefore, baseBefore);
   const decisionLog = decisionLogAt(root, headBefore);
   const today = centralDate();

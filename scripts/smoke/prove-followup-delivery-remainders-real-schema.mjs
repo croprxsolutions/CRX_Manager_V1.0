@@ -101,6 +101,14 @@ function remainderStatus(source, line, status, link = 'NULL') {
   `expected one ${status} remainder with the expected link`);
 }
 
+// Two pending rows on one line can both feed one load (row order follows random ids), so check the total.
+function scheduledTotal(source, line, link, quantity) {
+  return expect(`(SELECT count(*) >= 1 AND sum(quantity_remaining) = ${quantity} FROM public.delivery_remainders
+    WHERE original_delivery_id = ${source} AND order_item_id = '${line}'
+      AND status = 'scheduled' AND followup_delivery_id = ${link})`,
+  `expected ${quantity} scheduled on the replacement for this line`);
+}
+
 function items(delivery, count, line, quantity) {
   return expect(`(SELECT count(*) = ${count}
       AND COALESCE(sum(quantity) FILTER (WHERE order_item_id = '${line}'), 0) = ${quantity}
@@ -195,7 +203,7 @@ function completedVoid({ before = false, partial = false, successorScheduled = f
       ${expect(`(SELECT quantity_remaining = 4 FROM public.order_items WHERE id = '${lines[0]}')`,
         'same-key void changed the order quantity twice')}
       ${partial ? pending(order, null, 1, 2) : pending(order, null, 0, 0)}
-      ${remainderStatus(origin, lines[0], 'scheduled', replacementId)}
+      ${partial ? scheduledTotal(origin, lines[0], replacementId, 4) : remainderStatus(origin, lines[0], 'scheduled', replacementId)}
     ` : ''}
     ${!before && successorScheduled ? `
       ${items('u', 1, lines[0], 2)}

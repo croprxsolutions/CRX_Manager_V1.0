@@ -8,10 +8,8 @@
  */
 import { BUSINESS_TIMEZONE, todayInBusinessTz } from './dateUtils';
 
-// Built once: the Products list dates every row on each render.
-const businessDateFormat = new Intl.DateTimeFormat('en-CA', {
-  timeZone: BUSINESS_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit',
-});
+// Built once, on first use: the Products list dates every row on each render.
+let businessDateFormat: Intl.DateTimeFormat | undefined;
 
 /** The ages an admin can pick on the stale-cost report, in days. */
 export const STALE_COST_AGE_OPTIONS = [30, 90, 180, 365] as const;
@@ -29,6 +27,9 @@ export function costAsOfDate(costUpdatedDate: string | null | undefined): string
   const at = new Date(costUpdatedDate);
   if (Number.isNaN(at.getTime())) return null;
   // Assembled from parts, as todayInBusinessTz does: the locale's own layout is not relied on.
+  businessDateFormat ??= new Intl.DateTimeFormat('en-CA', {
+    timeZone: BUSINESS_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+  });
   const parts = businessDateFormat.formatToParts(at);
   const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value;
   const year = part('year');
@@ -94,4 +95,14 @@ export function staleCostRows<T extends {
       }
       return a.product_name.localeCompare(b.product_name);
     });
+}
+
+/** The cost-age dot's colour (Mason, 2026-12-06): 0-20 days green, 21-40 yellow, 41-60 orange, older or undated red. */
+export type CostAgeTone = 'green' | 'yellow' | 'orange' | 'red';
+export function costAgeTone(ageDays: number | null): CostAgeTone {
+  if (ageDays === null) return 'red';
+  if (ageDays <= 20) return 'green';
+  if (ageDays <= 40) return 'yellow';
+  if (ageDays <= 60) return 'orange';
+  return 'red';
 }

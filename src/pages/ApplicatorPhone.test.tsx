@@ -309,7 +309,7 @@ describe('ApplicatorPhone', () => {
     fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '20' } });
     expect(screen.getByRole('alert')).toHaveTextContent('200 gallons from this tank are not accounted for.');
     expect(save).toBeDisabled();
-    const confirm = screen.getByRole('checkbox', { name: 'The gallons left are right; this tank also sprayed another job.' });
+    const confirm = screen.getByRole('checkbox', { name: 'The gallons left are right; this tank also sprayed work not saved here.' });
     fireEvent.click(confirm);
     await waitFor(() => expect(save).not.toBeDisabled());
     // A changed reading asks again, even one that rounds to the same warning.

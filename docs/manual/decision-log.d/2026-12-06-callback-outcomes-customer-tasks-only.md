@@ -1,6 +1,6 @@
 ## 2026-12-06 — Team Board callback outcomes ship for customer tasks only (#3181)
 
-**Decisions (Mason, chat replies relayed through the parent session, 2026-12-06).**
+**Decision (Mason, chat replies relayed through the parent session, 2026-12-06).**
 1. "A: Stay with the farm": a callback's next follow-up is tied to the customer (farm) the call was filed under.
 2. "C: Customer tasks only now": "Log callback outcome" ships for customer-linked Team Board to-dos only. Quote-linked to-dos keep today's flow: tick the checkbox and log the call on the customer page. Quote support is a planned follow-up.
 

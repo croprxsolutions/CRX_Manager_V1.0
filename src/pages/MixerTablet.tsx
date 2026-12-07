@@ -16,12 +16,12 @@ import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
   confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadRecipe,
   mixerErrorMessage, recordLeftover,
-  type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob,
+  type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob, type RecipeLine,
 } from '../components/field-app/mixerTabletApi';
 
 type View =
   | { kind: 'list' }
-  | { kind: 'mix'; loadId: string; jobs: MixableJob[]; rows: DraftInput[]; note: string | null }
+  | { kind: 'mix'; loadId: string; jobs: MixableJob[]; rows: DraftInput[]; recipe: RecipeLine[]; note: string | null }
   | { kind: 'load'; load: FieldLoad };
 
 /**
@@ -58,9 +58,9 @@ export default function MixerTablet() {
       if (earlier === 'shown') return;
       const recipe = await loadRecipe(picked.map((job) => job.job_id));
       const { rows, noPlan } = proposeRows(picked, recipe, choices.warehouses);
-      // A first load needs the plan; the office or the job's own applicator enters it (Luna r3 MED).
+      // A first load needs the plan (Luna r3 MED); every mixer can now read it, so an empty plan is the office's to fill.
       if (noPlan.length > 0) {
-        toast('error', `No plan is visible to you for ${noPlan.join(', ')}. Its first load must be entered by the office or the job's own applicator.`);
+        toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);
         return;
       }
       const note = 'Enter what really went in the tank. The plan for the acres left is shown under each product.';
@@ -68,7 +68,7 @@ export default function MixerTablet() {
       // A saved tank that can no longer be opened is retired, so this tank gets a fresh id (Codex App P2).
       const tankId = earlier === 'free' && unsettledLoadId ? unsettledLoadId : crypto.randomUUID();
       setUnsettledLoadId(tankId);
-      setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, note });
+      setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, recipe, note });
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not load the job plans. Try again.'));
     } finally {
@@ -199,6 +199,7 @@ export default function MixerTablet() {
           jobs={view.jobs}
           allJobs={jobs}
           initialRows={view.rows}
+          recipe={view.recipe}
           proposalNote={view.note}
           rigs={choices.rigs}
           mixerNames={choices.mixerNames}

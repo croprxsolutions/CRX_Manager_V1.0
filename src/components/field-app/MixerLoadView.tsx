@@ -54,8 +54,9 @@ export default function MixerLoadView({ load, products, warehouses, saving, onBa
     setCorrecting(true);
     // A substitute's own line is not in the saved input; the plan names it, so picking the planned product again
     // restores the line and its source (Codex App P2). A plan this login cannot read leaves the rows as they are.
-    loadRecipe(load.jobs.map((job) => job.job_id))
-      .then((lines) => setRows((current) => current.map((row) => withPlannedProduct(row, lines))))
+    // One job at a time: a load's job that has closed since is refused (JOB_NOT_MIXABLE) without hiding the others' plans.
+    Promise.all(load.jobs.map((job) => loadRecipe([job.job_id]).catch(() => [])))
+      .then((perJob) => setRows((current) => current.map((row) => withPlannedProduct(row, perJob.flat()))))
       .catch(() => undefined);
   }
 

@@ -34,7 +34,13 @@ export function tankUnit(rateUnit: string | null): string {
 }
 
 /** Rounds a plan amount to 4 significant digits for reading: a small dose never shows as 0 (Luna r2 MED 3). */
-const readable = (value: number) => String(Number(value.toPrecision(4)));
+export const readable = (value: number) => String(Number(value.toPrecision(4)));
+
+/** The plan's tank total for some acres, as "1280 fl oz"; null when the rate, unit or acres are missing. */
+export function planTotal(rate: number | null, rateUnit: string | null, acres: number): string | null {
+  if (rate == null || !rateUnit || !(acres > 0)) return null;
+  return `${readable(rate * acres)} ${tankUnit(rateUnit)}`;
+}
 
 /**
  * The plan for one product on this job, as a hint only. Amount boxes start blank and the mixer types what really went
@@ -42,8 +48,8 @@ const readable = (value: number) => String(Number(value.toPrecision(4)));
  * removed, or a part tank, so it could take the wrong stock.
  */
 function planHint(rate: number | null, rateUnit: string | null, acres: number): string | null {
-  if (rate == null || !rateUnit || !(acres > 0)) return null;
-  return `Plan: ${rate} ${rateUnit} × ${readable(acres)} ac = ${readable(rate * acres)} ${tankUnit(rateUnit)}`;
+  const total = planTotal(rate, rateUnit, acres);
+  return total && `Plan: ${rate} ${rateUnit} × ${readable(acres)} ac = ${total}`;
 }
 
 function warehouseIdFor(name: string | null, warehouses: Choice[]): string {

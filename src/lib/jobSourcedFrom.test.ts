@@ -10,6 +10,7 @@ vi.mock('./db', () => ({
 }));
 
 import {
+  legacyCustomerSuppliedLocked,
   BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING,
   BATCH_APP_RECORD_NO_LOAD_WARNING,
   batchAppRecordLoadWarning,
@@ -287,5 +288,15 @@ describe('batch application-record load warning (Mason 2026-11-30, Sol r4)', () 
     await expect(batchAppRecordLoadWarning('job-1')).resolves.toBe(BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING);
     byTable({ data: { stock_path: 'batch' }, error: null }, { data: null, error: { message: 'boom' } });
     await expect(batchAppRecordLoadWarning('job-1')).resolves.toBe(BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING);
+  });
+});
+
+describe('legacyCustomerSuppliedLocked (lane A Sol MED)', () => {
+  it('locks the tick on an unknown or batch office path and frees it on at_completion, for crews, or with the feature off', () => {
+    expect(legacyCustomerSuppliedLocked(true, true, { available: false, path: null })).toBe(true);
+    expect(legacyCustomerSuppliedLocked(true, true, { available: true, path: 'batch' })).toBe(true);
+    expect(legacyCustomerSuppliedLocked(true, true, { available: true, path: 'at_completion' })).toBe(false);
+    expect(legacyCustomerSuppliedLocked(true, false, { available: false, path: null })).toBe(false);
+    expect(legacyCustomerSuppliedLocked(false, true, { available: false, path: null })).toBe(false);
   });
 });

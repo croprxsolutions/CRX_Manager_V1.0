@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 const { mockFrom, mockRpc, mockToast, sourceReadiness } = vi.hoisted(() => ({
@@ -284,6 +284,19 @@ describe('JobDetail office job sourcing', () => {
     expect(args.p_chemicals).toHaveLength(1);
     expect(Object.prototype.hasOwnProperty.call(args.p_chemicals[0], 'source_vendor_id')).toBe(false);
     expect(args.p_chemicals[0]).toMatchObject({ product_id: CHEMICAL.product_id, customer_supplied: true });
+  });
+
+  it('locks the legacy Customer supplied tick until the stock path is known, then frees it on an at-completion job (lane A Sol MED)', async () => {
+    sourceReadiness.stockPath = { available: false, path: null };
+    sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': null } };
+    mountJob();
+    const locked = await screen.findByRole('checkbox', { name: /Customer supplied/i }) as HTMLInputElement;
+    expect(locked).toBeDisabled();
+    cleanup();
+    sourceReadiness.stockPath = { available: true, path: 'at_completion' };
+    mountJob();
+    const free = await screen.findByRole('checkbox', { name: /Customer supplied/i }) as HTMLInputElement;
+    await waitFor(() => expect(free).toBeEnabled());
   });
 
   async function expectSaveBlocked() {

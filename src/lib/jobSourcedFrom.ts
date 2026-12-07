@@ -93,6 +93,16 @@ export function jobSupportsVendorSourcing(
   return featureReady && isOffice && stockPath.available && stockPath.path === 'batch';
 }
 
+// The legacy "Customer supplied" tick: batch jobs use Sourced from, and an unknown office path locks it
+// so a tick cannot be dropped when the path turns out batch (lane A Sol MED).
+export function legacyCustomerSuppliedLocked(
+  featureReady: boolean,
+  isOffice: boolean,
+  stockPath: JobStockPathRead,
+): boolean {
+  return featureReady && isOffice && (!stockPath.available || stockPath.path === 'batch');
+}
+
 export function sourceReadBlocksJobSave(
   featureReady: boolean,
   isOffice: boolean,

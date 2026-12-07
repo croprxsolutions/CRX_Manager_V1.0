@@ -90,6 +90,7 @@ import {
   jobSaveErrorMessage,
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
+  legacyCustomerSuppliedLocked,
   loadActiveJobSourceVendors,
   loadJobChemicalSources,
   loadJobVendorDisplayData,
@@ -2027,6 +2028,7 @@ export default function JobDetail() {
     return [...byId.values()];
   }, [activeSourceVendors, savedSourceVendors]);
   const vendorSourcingOn = jobSupportsVendorSourcing(FIELD_SOURCED_FROM_DB_READY, !isCrew, jobStockPath);
+  const legacySupplyLocked = legacyCustomerSuppliedLocked(FIELD_SOURCED_FROM_DB_READY, !isCrew, jobStockPath);
   // The rows as they bill: on a batch job the vendor, not the checkbox, decides customer supplied.
   // Until the line sources are read the saved ticks stand (the database set them from the vendor).
   const billedChemRows = useMemo(
@@ -5556,7 +5558,7 @@ export default function JobDetail() {
                         id={`cust-supp-${i}`}
                         checked={billedChemRows[i].customer_supplied}
                         onChange={() => toggleChemSupplied(i)}
-                        disabled={!canEdit || vendorSourcingOn}
+                        disabled={!canEdit || legacySupplyLocked}
                         className="h-4 w-4 rounded border-gray-300 text-crx-green focus:ring-crx-green disabled:opacity-50"
                       />
                       <label htmlFor={`cust-supp-${i}`} className="text-xs font-medium text-secondary select-none">

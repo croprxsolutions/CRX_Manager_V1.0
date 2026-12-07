@@ -222,6 +222,8 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(mocks.loadApplicatorLoadChoices).toHaveBeenCalledTimes(2));
     // The old pick may point at a changed tank, so it must be chosen again before saving.
     await waitFor(() => expect(save).toBeDisabled());
+    // Its acres go with it, so re-picking tanks in another order cannot carry acres onto the wrong tank.
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(null);
     await chooseLoad();
     await waitFor(() => expect(save).not.toBeDisabled());
   });

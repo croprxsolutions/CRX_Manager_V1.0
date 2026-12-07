@@ -133,9 +133,9 @@ export default function ApplicatorWorkEntryForm({
     crewChoices,
   } = useApplicatorWorkEntryResources(job, field);
 
-  // A re-read list can order or change its choices, so every load pick (and the gauge on the last one) is chosen again.
+  // A re-read list can order or change its choices, so every load line (tank and its acres) and the gauge are entered again.
   useEffect(() => {
-    setSegments((current) => current.map((segment) => ({ ...segment, choiceKey: '' })));
+    setSegments((current) => current.map(() => ({ choiceKey: '', acres: '' })));
     clearGauge();
   }, [loadChoices]);
 

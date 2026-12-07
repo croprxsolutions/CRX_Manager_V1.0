@@ -160,6 +160,7 @@ describe('NewVendorBill PO-overage handling', { timeout: 30_000 }, () => {
     expect(screen.getByRole('button', { name: /Create Bill/i })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /continue without a purchase order/i }));
     expect(screen.queryByText(/purchase order could not be linked/i)).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Vendor *')));
     await fillAndSave();
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/accounts-payable/bills/bill-no-po'));
     expect((mockRpc.mock.calls[0][1] as { p_purchase_order_id?: string }).p_purchase_order_id).toBeUndefined();

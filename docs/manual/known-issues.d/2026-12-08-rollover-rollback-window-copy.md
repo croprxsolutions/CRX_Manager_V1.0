@@ -1,0 +1,7 @@
+## 2026-12-08 — A draft rolled over while the B7 close is rolled back is checked only for need dates if sent before the re-apply
+
+**Severity:** LOW (Sol round 1 M14). **Area:** Bookings / stock holds. **Status:** OPEN, accepted. **Owner:** Taha. **Tracked:** B7 (`20270417170000_rollover_close_prompt`).
+
+The rollback (`scripts/smoke/rollover-close-prompt-reverse.sql`) restores 20270417160000's rollover body, which records no copied Firm quantity. The Send check stays in place, but a booking rolled over and sent inside that window has no copy to compare, so only its need dates are checked. Re-applying B7 backfills the copy for drafts of open sources that were not sent yet.
+
+**Workaround:** a rollback is operator-run and short. If one is needed, re-apply B7 before reps roll over again, or check any booking rolled over and sent in between against its old booking's remaining Firm.

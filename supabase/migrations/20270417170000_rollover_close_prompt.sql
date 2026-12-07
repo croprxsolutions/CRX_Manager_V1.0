@@ -93,7 +93,7 @@ COMMENT ON COLUMN public.quote_rollover_sources.copied_firm IS
 -- The first-Send mark (Sol B7 HIGH 4): set by the Send check itself, so a re-entry into sent is told apart from a
 -- first Send without trusting quotes.sent_at, which a rep may write on their own quote. The table denies every
 -- client (RLS deny_all); only the SECURITY DEFINER check writes it. A booking already sent before B7 counts as
--- checked. IF NOT EXISTS: the rollback keeps the column.
+-- checked, judged by its status only: a draft with a sent_at (which a rep can set) is still checked (Luna r7 HIGH). IF NOT EXISTS: the rollback keeps the column.
 ALTER TABLE public.quote_rollover_sources ADD COLUMN IF NOT EXISTS send_checked_at timestamptz NULL;
 COMMENT ON COLUMN public.quote_rollover_sources.send_checked_at IS
   'When the Send check passed this rolled-over booking''s first Send (20270417170000). NULL: never sent through the check.';
@@ -101,7 +101,7 @@ UPDATE public.quote_rollover_sources r
    SET send_checked_at = COALESCE(q.sent_at, now())
   FROM public.quotes q
  WHERE q.id = r.quote_id AND r.send_checked_at IS NULL
-   AND (q.sent_at IS NOT NULL OR q.status NOT IN ('draft', 'cancelled'));
+   AND q.status NOT IN ('draft', 'cancelled');
 
 -- Firm quantity of a booking, per product (product id -> sum of total_units_needed over Firm sections).
 CREATE OR REPLACE FUNCTION public._rollover_firm_qty_20270417(p_quote_id uuid)

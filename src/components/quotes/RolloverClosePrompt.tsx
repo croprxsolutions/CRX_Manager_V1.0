@@ -68,6 +68,8 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
   const readSeq = useRef(0);
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
+  // Opening from the banner re-reads first; Close the rest waits for that read (Luna r7 LOW).
+  const [refreshing, setRefreshing] = useState(false);
   const idem = useIdempotencyKey('close_rolled_over_source', userId);
   const isOpenStatus = status === 'sent' || status === 'revised';
   // A sent booking keeps its prompt after it is drawn on in full or closed (the old one may still be open).
@@ -165,8 +167,12 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
     <>
       {s.replaced_by && <ReplacedLine successor={s.replaced_by} />}
       {/* Opening re-reads, so work finished elsewhere shows up without a reload (Sol B7 MED 8). */}
-      <RolloverBanner s={s} held={held} closing={closing} onOpen={() => { setOpen(true); void load(); }} />
-      <CloseDialog s={s} held={held} quoteNumber={quoteNumber} open={open} closing={closing}
+      <RolloverBanner s={s} held={held} closing={closing} onOpen={() => {
+        setOpen(true);
+        setRefreshing(true);
+        void load().finally(() => { if (mounted.current) setRefreshing(false); });
+      }} />
+      <CloseDialog s={s} held={held} quoteNumber={quoteNumber} open={open} closing={closing} refreshing={refreshing}
         onClose={() => { if (!closing) setOpen(false); }} onCloseRest={closeRest}
         onOpenSource={() => navigate(`/quotes/${s.source.id}`)} />
     </>
@@ -222,11 +228,11 @@ function RolloverBanner({ s, held, closing, onOpen }: { s: OpenState; held: stri
 }
 
 interface DialogProps {
-  s: OpenState; held: string; quoteNumber: string; open: boolean; closing: boolean;
+  s: OpenState; held: string; quoteNumber: string; open: boolean; closing: boolean; refreshing: boolean;
   onClose: () => void; onCloseRest: () => void; onOpenSource: () => void;
 }
 
-function CloseDialog({ s, held, quoteNumber, open, closing, onClose, onCloseRest, onOpenSource }: DialogProps) {
+function CloseDialog({ s, held, quoteNumber, open, closing, refreshing, onClose, onCloseRest, onOpenSource }: DialogProps) {
   const ready = s.state === 'ready';
   const old = s.source.quote_number;
   return (
@@ -245,7 +251,7 @@ function CloseDialog({ s, held, quoteNumber, open, closing, onClose, onCloseRest
             Not now keeps {old} open{held ? ' and holding stock' : ''}. A reminder stays on {quoteNumber}.
           </p>
           <Button variant="secondary" onClick={onClose} disabled={closing} className={ALERT_BUTTON}>Not now</Button>
-          <Button onClick={onCloseRest} loading={closing} className={ALERT_BUTTON}>Close the rest</Button>
+          <Button onClick={onCloseRest} loading={closing} disabled={refreshing} className={ALERT_BUTTON}>Close the rest</Button>
         </>
       ) : (
         <>

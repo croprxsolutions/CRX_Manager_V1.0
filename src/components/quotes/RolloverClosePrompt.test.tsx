@@ -228,13 +228,29 @@ describe('RolloverClosePrompt', () => {
     expect(await screen.findByRole('alertdialog', { name: 'Close the rest of last season’s booking?' })).toBeTruthy();
   });
 
+  it('holds Close the rest until the re-read on open answers', async () => {
+    let finishRead: (v: unknown) => void = () => undefined;
+    let n = 0;
+    H.rpc.mockImplementation(() => {
+      n += 1;
+      return n === 1 ? Promise.resolve({ data: READY, error: null }) : new Promise((r) => { finishRead = r; });
+    });
+    view('sent');
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect((within(dialog).getByRole('button', { name: 'Close the rest' }) as HTMLButtonElement).disabled).toBe(true);
+    finishRead({ data: READY, error: null });
+    await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Close the rest' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
   it('keeps the controls busy until the refresh after a close lands', async () => {
     let finishRead: (v: unknown) => void = () => undefined;
     let n = 0;
     H.rpc.mockImplementation((name: string) => {
       if (name === 'close_rolled_over_source') return Promise.resolve({ data: CLOSED, error: null });
       n += 1;
-      return n === 1 ? Promise.resolve({ data: READY, error: null }) : new Promise((r) => { finishRead = r; });
+      // The load and the re-read on open answer ready; the refresh after the close waits.
+      return n <= 2 ? Promise.resolve({ data: READY, error: null }) : new Promise((r) => { finishRead = r; });
     });
     view('sent');
     fireEvent.click(await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' }));

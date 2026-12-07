@@ -192,6 +192,14 @@ try {
   assert.equal(before.mixed, false);
   console.log('[close] BEFORE: a stale level sends, the Firm remainder is too large, an undated Firm sends, a deleted sent successor rolls again');
 
+  // Luna r7 HIGH: made before B7, a draft with a rep-set sent_at and a booking really sent.
+  const sForge = book('forged', [firm(100)]);
+  const nForge = roll(sForge).quote_id;
+  assert.ok(sqlAs(REP, `UPDATE public.quotes SET sent_at = now() WHERE id = '${nForge}';`).ok, 'a rep sets sent_at on a draft');
+  const sPre = book('presend', [firm(100)]);
+  const nPre = roll(sPre).quote_id;
+  send(nPre);
+
   // ---- The candidate.
   const text = readFileSync(CANDIDATE_PATH, 'utf8');
   const auto = applyText('auto.sql', text);
@@ -204,7 +212,13 @@ try {
   const again = applyText('again.sql', text);
   assert.notEqual(again.status, 0);
   assert.match(again.output, /ROLLOVER_CLOSE_PROMPT_PREFLIGHT/);
-  console.log(`[close] candidate: refused in autocommit; applied (body ${newMd5}); a second apply refused`);
+  assert.equal(scalar(`SELECT (send_checked_at IS NULL)::text || '|' || (copied_firm IS NOT NULL)::text
+    FROM public.quote_rollover_sources WHERE quote_id = '${nForge}';`), 'true|true', 'a forged sent_at is not a Send; its copy is backfilled');
+  assert.equal(scalar(`SELECT send_checked_at IS NOT NULL FROM public.quote_rollover_sources WHERE quote_id = '${nPre}';`), 't',
+    'a booking sent before B7 counts as checked');
+  draw(sForge, 'atz', 30);
+  refused(trySend(nForge), /ROLLOVER_SOURCE_CHANGED/, 'a draft with a forged sent_at, made before B7');
+  console.log(`[close] candidate: refused in autocommit; applied (body ${newMd5}); a second apply refused; the backfill trusts status, not sent_at`);
 
   // ---- AFTER: the four gaps are closed.
   const after = gaps('after');

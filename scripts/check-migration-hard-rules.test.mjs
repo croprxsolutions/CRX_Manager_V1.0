@@ -159,6 +159,7 @@ eq(comparesStatementWithTransactionTimestamp('IF statement_timestamp() = transac
 eq(comparesStatementWithTransactionTimestamp('IF transaction_timestamp() <> statement_timestamp() THEN NULL; END IF;'), true, 'either order warns');
 eq(comparesStatementWithTransactionTimestamp('-- statement_timestamp() = transaction_timestamp()\nSELECT 1;'), false, 'DENY canary: comment does not warn');
 eq(comparesStatementWithTransactionTimestamp('SELECT transaction_timestamp(), transaction_timestamp();'), false, 'DENY canary: one function alone does not warn');
+eq(comparesStatementWithTransactionTimestamp('SELECT statement_timestamp(), statement_timestamp(); IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF;'), true, 'an earlier same-function pair does not hide a later comparison');
 eq(comparesStatementWithTransactionTimestamp('SELECT pg_current_xact_id()::text;'), false, 'marker pattern does not warn');
 
 // ---------------------------------------------------------------------------

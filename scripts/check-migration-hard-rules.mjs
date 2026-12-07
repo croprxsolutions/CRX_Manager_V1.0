@@ -167,11 +167,12 @@ export function analyzeMigrationSql(sql) {
 // is the "am I inside one transaction" test that passes when SQL is piped statement by statement but fails
 // on the real single-transaction apply (the #3150 bug). The two calls within 300 characters of each other,
 // in either order, is the heuristic; comments are stripped first.
-const TIMESTAMP_COMPARE_RE = /(?:statement|transaction)_timestamp\s*\(\s*\)[\s\S]{0,300}?(?:statement|transaction)_timestamp\s*\(\s*\)/i;
+const TIMESTAMP_COMPARE_RES = [['statement', 'transaction'], ['transaction', 'statement']].map(
+  ([x, y]) => new RegExp(String.raw`\b${x}_timestamp\s*\(\s*\)[\s\S]{0,300}?\b${y}_timestamp\s*\(\s*\)`, 'i'),
+);
 export function comparesStatementWithTransactionTimestamp(sql) {
-  const m = stripSqlComments(sql).match(TIMESTAMP_COMPARE_RE);
-  if (!m) return false;
-  return /statement_timestamp/i.test(m[0]) && /transaction_timestamp/i.test(m[0]);
+  const text = stripSqlComments(sql);
+  return TIMESTAMP_COMPARE_RES.some((re) => re.test(text));
 }
 
 // ---------------------------------------------------------------------------

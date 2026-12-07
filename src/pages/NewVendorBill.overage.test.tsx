@@ -17,17 +17,18 @@ import { Sentry } from '../lib/sentry';
  * wire. That is the payload the stale-`useState` read used to strip.
  */
 
-const { mockFrom, mockRpc, mockToast, mockNavigate } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, mockNavigate, mockSearch } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockToast: vi.fn(),
   mockNavigate: vi.fn(),
+  mockSearch: { value: '' },
 }));
 
 function buildChain(result: { data: unknown; error: unknown }): Record<string, unknown> {
   const chain: Record<string, unknown> = {};
   const method = (..._args: unknown[]) => chain;
-  for (const name of ['select', 'eq', 'is', 'in', 'order', 'limit']) chain[name] = method;
+  for (const name of ['select', 'eq', 'is', 'in', 'order', 'limit', 'range']) chain[name] = method;
   const promise = Promise.resolve(result);
   chain.then = promise.then.bind(promise);
   chain.catch = promise.catch.bind(promise);
@@ -52,14 +53,19 @@ vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   return {
     ...actual,
-    supabase: { from: mockFrom, rpc: mockRpc },
+    supabase: { from: mockFrom, rpc: mockRpc, auth: {
+      getSession: () => Promise.resolve({ data: { session: { user: { id: 'actor-overage' } } } }),
+    } },
   };
 });
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'actor-overage' }, role: 'admin' }),
+  useAuth: () => ({ profile: { id: 'actor-overage', role: 'admin' }, role: 'admin' }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => mockNavigate,
+  useSearchParams: () => [new URLSearchParams(mockSearch.value)],
+}));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 import NewVendorBill from './NewVendorBill';
@@ -79,6 +85,7 @@ const VENDORS = [
 // timed out at 5000ms on PR #1017 (run 39692337251). Raise the per-test ceiling.
 describe('NewVendorBill PO-overage handling', { timeout: 30_000 }, () => {
   beforeEach(() => {
+    mockSearch.value = '';
     window.localStorage.clear();
     window.sessionStorage.clear();
     globalThis.indexedDB = new IDBFactory();
@@ -135,6 +142,28 @@ describe('NewVendorBill PO-overage handling', { timeout: 30_000 }, () => {
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/accounts-payable/bills/committed-bill'));
     expect(mockRpc).toHaveBeenCalledTimes(2);
     expect(mockRpc.mock.calls[1][1]).toEqual(first);
+  });
+
+  it.each([
+    ['malformed', 'not-a-real-po'],
+    ['missing or ineligible', '00000000-0000-4000-8000-000000000000'],
+  ])('lets the admin continue without a PO after a %s purchaseOrder link (#3256)', async (_kind, poId) => {
+    mockSearch.value = `purchaseOrder=${poId}`;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = buildChain({ data: table === 'vendors' ? VENDORS : [], error: null });
+      chain.maybeSingle = () => Promise.resolve({ data: null, error: null });
+      return chain;
+    });
+    mockRpc.mockResolvedValue({ data: 'bill-no-po', error: null });
+    render(<NewVendorBill />);
+    await screen.findByText(/purchase order could not be linked/i);
+    expect(screen.getByRole('button', { name: /Create Bill/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /continue without a purchase order/i }));
+    expect(screen.queryByText(/purchase order could not be linked/i)).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Vendor *')));
+    await fillAndSave();
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/accounts-payable/bills/bill-no-po'));
+    expect((mockRpc.mock.calls[0][1] as { p_purchase_order_id?: string }).p_purchase_order_id).toBeUndefined();
   });
 
   it('prompts for a reason on an ordinary overage and sends the confirmation on retry', async () => {

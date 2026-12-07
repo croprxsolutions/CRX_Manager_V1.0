@@ -33,6 +33,10 @@ export const CLAUDE_ONLY_HOOKS = new Set([
   // the direct manifest reference below remains for Claude SessionStart.
   "worktree-cleanup.mjs",
   "session-heartbeat.mjs",
+  // READY-with-claim warning: it fires on Claude's cross-session message tools
+  // (SendMessage, the app's send_message), which Codex does not have. Codex
+  // sessions take no Sol claim, only merge claims, and never merge.
+  "ready-claim-warning.mjs",
 ]);
 
 // Deliberately Codex-only shared hooks (in .codex/hooks.json but NOT settings.json).

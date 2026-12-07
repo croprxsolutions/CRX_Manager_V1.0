@@ -99,7 +99,11 @@ export function labelCheckText(check: ProductRateLabelCheck | undefined): string
   switch (check.status) {
     case 'within': return 'within label';
     case 'not_applicable': return 'label row (not checked)';
-    case 'above': return `ABOVE label: ${check.above.map((a) => `EPA ${a.epa_registration} max ${a.max_label_rate ?? '?'} ${a.max_label_rate_unit ?? ''}`.trim()).join('; ')}`
+    case 'above': return `ABOVE label: ${check.above.map((a) => {
+      const source = 'product_name' in a ? `Product size ${a.product_name}` : `EPA ${a.epa_registration}`;
+      const max = `${source} max ${a.max_label_rate ?? '?'} ${a.max_label_rate_unit ?? ''}`.trim();
+      return a.why ? `${max} cannot be compared` : max;
+    }).join('; ')}`
       + (check.reason_missing ? ' (needs a reason)' : '');
     default: return `label maximum not checked (${(check.why ?? '').replace(/_/g, ' ')})`;
   }

@@ -34,6 +34,7 @@ import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } 
 import QuickTaskModal from '../components/team/QuickTaskModal';
 import RelatedNotes from '../components/team/RelatedNotes';
 import HelpTip from '../components/ui/HelpTip';
+import PurchaseOrderVendorBills from '../components/purchase-orders/PurchaseOrderVendorBills';
 import type { PurchaseOrder, PurchaseOrderItem, PurchaseOrderItemCostChange, PurchaseOrderCostChangeSource, POStatus, ReceivingRecord, ReceivingCondition, LinkedEntityType, Vendor } from '../types';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import { buildPurchaseOrderEmailPayload, purchaseOrderEmailBlocker, sendEmail } from '../lib/emailService';
@@ -1797,6 +1798,8 @@ export default function PurchaseOrderDetail() {
         entityId={id!}
         onCreateTask={() => setQuickTaskOpen(true)}
       />
+
+      {isAdmin && po.status !== 'draft' && <PurchaseOrderVendorBills poId={po.id} status={po.status} />}
 
       {/* Receiving History */}
       <Card padding={false}>

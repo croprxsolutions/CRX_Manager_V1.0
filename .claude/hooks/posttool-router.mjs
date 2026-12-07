@@ -13,7 +13,7 @@ export function postToolModulesFor(payload, surface = process.env.CRX_AGENT_SURF
   const toolName = String(payload?.tool_name || "");
 
   if (/^(Write|Edit)$/i.test(toolName)) {
-    modules.push("./posttooluse-migration.mjs", "./eslint-autofix.mjs");
+    modules.push("./posttooluse-migration.mjs", "./dollar-quote-warn.mjs", "./eslint-autofix.mjs");
   }
   if (/apply_migration/i.test(toolName)) {
     modules.push("./registry-freshness.mjs", "./applied-snapshot-invalidate.mjs");

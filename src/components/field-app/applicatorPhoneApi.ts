@@ -16,7 +16,10 @@ export interface ApplicatorPhoneField {
   state: string | null;
   plannedAcres: number | null;
   /** The latest pass's reported acres left on this field. */
-  acresToFinish: number;
+  /** The latest pass's reported acres left, when above 0 (the reader returns 0 also when nothing was reported). */
+  reportedAcresLeft: number | null;
+  /** Planned acres not yet sprayed or closed (closure-aware). */
+  plannedAcresLeft: number;
   /** Null when the reader does not return the field's restricted-use questions (before #3145). */
   restrictedUsePrompts: RestrictedUseFieldDefinition[] | null;
 }
@@ -122,7 +125,8 @@ export async function loadCrewMemberChoices(): Promise<CrewMemberChoice[]> {
 export interface NextLoadProposal {
   fieldId: string;
   fieldName: string;
-  acresToFinish: number;
+  reportedAcresLeft: number | null;
+  plannedAcresLeft: number;
   resumeNote: string | null;
 }
 
@@ -197,12 +201,15 @@ function parsePrompts(value: unknown): RestrictedUseFieldDefinition[] | null {
 }
 
 /**
- * Planned acres not yet sprayed or closed, as the reader computes them. The reader's reported acres left are not
- * used: it returns 0 both for a reported 0 and for no report, and cannot say whether an office closure came before
- * or after the report, so only this closure-aware count is shown.
+ * Both acre figures are shown side by side and the crew decides (Mason, 2026-12-06): the reader cannot tell a
+ * reported 0 from no report, nor whether an office closure came before or after the report.
  */
-function acresToFinishFor(field: Record<string, unknown>): number {
-  return Math.max(0, nullableNumber(field.acres_left) ?? 0);
+function acreFiguresFor(field: Record<string, unknown>): { reportedAcresLeft: number | null; plannedAcresLeft: number } {
+  const reported = nullableNumber(field.reported_acres_left);
+  return {
+    reportedAcresLeft: reported !== null && reported > 0 ? reported : null,
+    plannedAcresLeft: Math.max(0, nullableNumber(field.acres_left) ?? 0),
+  };
 }
 
 /** Parses get_field_job_work's jsonb (same shape as FieldWorkJobView, plus #3145's per-field state and prompts). */
@@ -214,7 +221,7 @@ function parseFieldJobWork(value: unknown): FieldJobWork {
       fieldName: nullableString(field.field_name) ?? 'Unnamed field',
       state: nullableString(field.state),
       plannedAcres: nullableNumber(field.planned_acres),
-      acresToFinish: acresToFinishFor(field),
+      ...acreFiguresFor(field),
       restrictedUsePrompts: parsePrompts(field.rup_prompts),
     }] : []
   ));
@@ -357,12 +364,18 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
 }
 
 export function nextLoadProposalFor(job: ApplicatorPhoneJob, field: ApplicatorPhoneField): NextLoadProposal | null {
-  if (field.acresToFinish <= 0) return null;
+  if (field.plannedAcresLeft <= 0 && field.reportedAcresLeft === null) return null;
   const latest = job.entries
     .filter((entry) => entry.fieldId === field.fieldId)
     .sort((a, b) => (a.startAt ?? '').localeCompare(b.startAt ?? ''))
     .slice(-1)[0];
-  return { fieldId: field.fieldId, fieldName: field.fieldName, acresToFinish: field.acresToFinish, resumeNote: latest?.resumeNote ?? null };
+  return {
+    fieldId: field.fieldId,
+    fieldName: field.fieldName,
+    reportedAcresLeft: field.reportedAcresLeft,
+    plannedAcresLeft: field.plannedAcresLeft,
+    resumeNote: latest?.resumeNote ?? null,
+  };
 }
 
 function isoFromLocal(value: string, label: string): string {

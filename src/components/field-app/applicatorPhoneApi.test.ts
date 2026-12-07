@@ -106,7 +106,7 @@ describe('applicatorPhoneApi', () => {
       billedCustomerNames: ['Acme Farm'],
       readyForReview: false,
       fields: [{
-        fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, acresToFinish: 22,
+        fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 22, plannedAcresLeft: 22,
         restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
       }],
     });
@@ -115,14 +115,18 @@ describe('applicatorPhoneApi', () => {
     expect(JSON.stringify(jobs[0])).not.toMatch(/price|cost|memo|commission|split_pct/i);
   });
 
-  it('proposes the closure-aware planned acres left, never the ambiguous reported acres left', async () => {
+  it('keeps the reported and the planned acres left as two separate figures', async () => {
     const withField = (extra: Record<string, unknown>) => ({ data: { ...fieldWork, fields: [{ ...fieldWork.fields[0], ...extra }] }, error: null });
-    // Reported 20 left, then the office closed those 20: nothing is proposed.
+    const figures = async () => {
+      const field = (await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0];
+      return [field?.reportedAcresLeft, field?.plannedAcresLeft];
+    };
+    // Reported 20 left, then the office closed those 20: both facts are kept.
     mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 20, sprayed_acres: 20, closed_acres: 20, acres_left: 0 }));
-    expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(0);
-    // A 0 from the reader (also returned when nothing was reported) does not hide unsprayed acres.
+    expect(await figures()).toEqual([20, 0]);
+    // A 0 from the reader (also returned when nothing was reported) is not shown as a report.
     mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 0, sprayed_acres: 15, closed_acres: 0, acres_left: 25 }));
-    expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(25);
+    expect(await figures()).toEqual([null, 25]);
   });
 
   it('lists active ground crew members as crew choices', async () => {
@@ -242,8 +246,8 @@ describe('applicatorPhoneApi', () => {
     expect(applicatorErrorMessage(new Error('permission denied for table jobs'), 'fallback')).toBe('fallback');
   });
 
-  it('proposes the reported acres left with the latest pass note', () => {
-    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, acresToFinish: 22, restrictedUsePrompts: [] };
+  it('proposes both acre figures with the latest pass note', () => {
+    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 12, plannedAcresLeft: 22, restrictedUsePrompts: [] };
     const job = {
       id: 'job-1', jobNumber: 'J-101', status: 'in_progress', readyForReview: false, jobDate: null, scheduledTime: null,
       plannedAcres: 40, appliedAcres: 18, remainingAcres: 22, carrierRateGpa: 10, billedCustomerNames: [], fields: [field],
@@ -252,7 +256,7 @@ describe('applicatorPhoneApi', () => {
         { id: 'b', fieldId: 'field-1', sprayDateCentral: '2026-11-25', startAt: '2026-11-25T14:00:00Z', acresSprayed: 9, resumeNote: 'newest' },
       ],
     };
-    expect(nextLoadProposalFor(job, field)).toEqual({ fieldId: 'field-1', fieldName: 'North 40', acresToFinish: 22, resumeNote: 'newest' });
-    expect(nextLoadProposalFor(job, { ...field, acresToFinish: 0 })).toBeNull();
+    expect(nextLoadProposalFor(job, field)).toEqual({ fieldId: 'field-1', fieldName: 'North 40', reportedAcresLeft: 12, plannedAcresLeft: 22, resumeNote: 'newest' });
+    expect(nextLoadProposalFor(job, { ...field, reportedAcresLeft: null, plannedAcresLeft: 0 })).toBeNull();
   });
 });

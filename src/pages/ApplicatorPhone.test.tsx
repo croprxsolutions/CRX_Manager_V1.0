@@ -33,7 +33,7 @@ function todayInCentralTime(): string {
 }
 
 const field = {
-  fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, acresToFinish: 0,
+  fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: null, plannedAcresLeft: 0,
   restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
 };
 
@@ -218,6 +218,21 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).not.toBeDisabled());
   });
 
+  it('clears the gallons left with the gauge when the tank changes', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    const gauge = screen.getByLabelText('When this load finished');
+    fireEvent.click(gauge);
+    fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, staying in the tank' }));
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '20' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add segment' }));
+    fireEvent.click(screen.getByLabelText('When this load finished'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, staying in the tank' }));
+    // The old tank's 20 gallons are not carried onto the new last tank.
+    expect(screen.getByLabelText('Gallons left')).toHaveValue(null);
+  });
+
   it('clears the gauge reading when another load becomes the last one', async () => {
     renderPhone();
     await openField();
@@ -348,13 +363,13 @@ describe('ApplicatorPhone', () => {
   it('warns about a same-field, same-day entry and shows the next-load proposal with its resume note', async () => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([{
       ...job,
-      fields: [{ ...field, acresToFinish: 22 }],
+      fields: [{ ...field, reportedAcresLeft: 12, plannedAcresLeft: 22 }],
       entries: [{ id: 'entry-1', fieldId: 'field-1', sprayDateCentral: todayInCentralTime(), startAt: null, acresSprayed: 18, resumeNote: 'Start on the north edge.' }],
     }]);
     renderPhone();
     await openField();
     expect(await screen.findByRole('alert')).toHaveTextContent(`A work entry already exists for this field on ${todayInCentralTime()}.`);
-    expect(screen.getByText('22 planned acres not yet sprayed or closed on field North 40')).toBeInTheDocument();
+    expect(screen.getByText('You reported 12 acres left · Plan: 22 acres not sprayed or closed on field North 40')).toBeInTheDocument();
     expect(screen.getAllByText('Resume note: Start on the north edge.').length).toBeGreaterThan(0);
   });
 

@@ -3,6 +3,7 @@
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
+import { tankCode } from './tankCode';
 
 export interface RestrictedUseFieldDefinition {
   promptId: string;
@@ -393,12 +394,18 @@ async function loadRigNames(vehicleIds: string[]): Promise<Map<string, string>> 
   return new Map((data ?? []).map((vehicle) => [vehicle.id, vehicle.vehicle_name]));
 }
 
+// The amount actually mixed tells two same-recipe tanks apart; the per-acre rate is the plan.
 function productWithRate(input: Record<string, unknown>): string | null {
   const name = nullableString(input.product_name);
   const rate = nullableNumber(input.rate_per_acre);
   const unit = nullableString(input.rate_unit);
+  const amount = nullableNumber(input.amount);
+  const amountUnit = nullableString(input.unit);
   if (!name) return null;
-  return rate === null ? name : `${name} ${rate}${unit ? ` ${unit}` : ''}/ac`;
+  const mixed = amount === null ? null : `${amount}${amountUnit ? ` ${amountUnit}` : ''} mixed`;
+  const planned = rate === null ? null : `${rate}${unit ? ` ${unit}` : ''}/ac`;
+  const details = [mixed, planned].filter(Boolean).join(', ');
+  return details ? `${name} ${details}` : name;
 }
 
 export async function loadApplicatorLoadChoices(jobId: string): Promise<ApplicatorLoadChoice[]> {
@@ -406,7 +413,7 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
   if (error) throw error;
   const loads = rowsFrom(assertRpcResult<unknown>(data, 'get_job_field_loads'));
   const rigNames = await loadRigNames(loads.map((load) => nullableString(load.vehicle_id)).filter((id): id is string => id !== null));
-  return loads.flatMap((load, index) => {
+  return loads.flatMap((load) => {
     const currentRevisionId = nullableString(load.current_revision_id);
     if (typeof load.load_id !== 'string' || !currentRevisionId) return [];
     const loadId = load.load_id;
@@ -418,7 +425,7 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
       const vehicleId = nullableString(load.vehicle_id);
       const label = [
         vehicleId ? rigNames.get(vehicleId) ?? 'Unnamed rig' : 'No rig',
-        `Load ${index + 1}`,
+        tankCode(loadId),
         shortTime(load.confirmed_at),
         revisions.length > 1 ? `mix ${revisionNumber ?? '?'}${revision.revision_id === currentRevisionId ? ' (current)' : ' (earlier)'}` : null,
         products || null,

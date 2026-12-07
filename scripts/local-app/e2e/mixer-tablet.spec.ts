@@ -140,7 +140,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByLabel('Water gallons').fill('286');
   await shot(page, info, '02-confirm-form');
   await page.getByRole('button', { name: 'Confirm load' }).click();
-  await expect(page.getByText(`Load on ${rig}`)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(new RegExp(`^Tank [0-9A-F]{4} on ${rig}$`))).toBeVisible({ timeout: 20_000 });
   await shot(page, info, '03-load-confirmed');
   // Stock left once, from the confirmed amount; the Customer-supplied line took none.
   expect(stockRows()).toBe(`Invented Herbicide ${tag} Main Warehouse 10.00`);
@@ -214,7 +214,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('0');
   await page.getByLabel('Water gallons').fill('0');
   await page.getByRole('button', { name: 'Confirm load' }).click();
-  await expect(page.getByText(`Load on ${rig}`)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(new RegExp(`^Tank [0-9A-F]{4} on ${rig}$`))).toBeVisible({ timeout: 20_000 });
   await shot(page, info, '07a-unassigned-first-load-saved');
   expect(localSql(`SELECT count(*) || ':' || bool_and(l.confirmed_by = '${mixerAnn.id}') FROM public.field_loads l
     JOIN public.field_load_jobs lj ON lj.load_id = l.id WHERE lj.job_id = ${id('j4')}`)).toBe('1:true');

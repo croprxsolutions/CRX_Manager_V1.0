@@ -1,3 +1,5 @@
 ## 2026-12-07 — PR #2620: applicator phone, Sol round 10
 
 **Decision (Mason, 2026-12-07):** Sol rounds 2 to 9 on PR #2620 (applicator phone screens) each found a different problem, and each was fixed. Round 9's finding was that one tank could be picked on two lines of one work entry; the phone now refuses that, along with two revisions of one load, loads from two rigs in one entry, and a finish time before the start time. Mason was asked whether to run Sol a tenth time on the fixed head and chose "Yes, run Sol again (Recommended)" over pausing the PR.
+
+**Decision (Mason, 2026-12-07):** Sol round 10 and 11 found that two tanks mixed back-to-back on one rig could look the same on the applicator phone. Each tank now shows a short code taken from its load id (for example "Tank 3F2A") on both the mixer tablet, which tells the mixer to mark it on the tank, and the applicator phone's load picker; the phone's label also shows the amounts actually mixed. Mason chose "Add tank number" over showing the amounts only.

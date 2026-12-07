@@ -194,10 +194,10 @@ describe('applicatorPhoneApi', () => {
   it('offers every revision of each linked load, each observing the current one', async () => {
     mocks.untypedRpc.mockResolvedValue({
       data: [
-        { load_id: 'load-1', vehicle_id: 'rig-1', confirmed_at: '2026-11-25T13:00:00Z', current_revision_id: 'rev-2',
+        { load_id: '3f2a9c1e-0000-4000-8000-000000000001', vehicle_id: 'rig-1', confirmed_at: '2026-11-25T13:00:00Z', current_revision_id: 'rev-2',
           revisions: [
             { revision_id: 'rev-1', revision_number: 1, inputs: [] },
-            { revision_id: 'rev-2', revision_number: 2, inputs: [{ product_name: 'Roundup', rate_per_acre: 32, rate_unit: 'oz' }, { product_name: 'AMS' }] },
+            { revision_id: 'rev-2', revision_number: 2, inputs: [{ product_name: 'Roundup', rate_per_acre: 32, rate_unit: 'oz', amount: 10.4, unit: 'gal' }, { product_name: 'AMS' }] },
           ] },
         { load_id: 'load-unconfirmed', vehicle_id: 'rig-1', current_revision_id: null, revisions: [] },
       ],
@@ -215,9 +215,9 @@ describe('applicatorPhoneApi', () => {
     ]);
     expect(choices[0].label).toContain('mix 1 (earlier)');
     expect(choices[1].label).toContain('mix 2 (current)');
-    // The rig name and per-acre rates tell same-product loads on different rigs apart.
-    expect(choices[1].label).toMatch(/^Sprayer 3 · Load 1/);
-    expect(choices[1].label).toContain('Roundup 32 oz/ac, AMS');
+    // The rig, the tank code the mixer tablet also shows, and the amounts actually mixed tell look-alike tanks apart.
+    expect(choices[1].label).toMatch(/^Sprayer 3 · Tank 3F2A/);
+    expect(choices[1].label).toContain('Roundup 10.4 gal mixed, 32 oz/ac, AMS');
   });
 
   it('builds the save_field_work_pass payload the database checks', () => {

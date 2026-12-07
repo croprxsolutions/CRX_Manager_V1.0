@@ -46,13 +46,13 @@ export default function NewVendorBillPage() {
   const { profile } = useAuth();
   const userId = profile?.id ?? '';
   const saveFlight = useBillSaveFlight(userId);
-  return <NewVendorBill key={JSON.stringify([userId, requestedPo])} requestedPo={requestedPo} saveFlight={saveFlight} userId={userId} />;
+  return <NewVendorBill key={JSON.stringify([userId, requestedPo, saveFlight.lateResults])} requestedPo={requestedPo} saveFlight={saveFlight} userId={userId} />;
 }
 
 function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: string | null; saveFlight: ReturnType<typeof useBillSaveFlight>; userId: string }) {
   const navigate = useNavigate();
   const { profile } = useAuth();
-  const { openAfterSave, toast } = useBillSaveFeedback(userId);
+  const { openAfterSave, toast, isReplaced } = useBillSaveFeedback(userId);
   const isAdmin = profile?.role === 'admin';
   const createBillIntent = useUncertainMutationIntent<{
     args: {
@@ -302,6 +302,11 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
           );
           return;
         }
+        if (isReplaced()) {
+          // No dialog can open on a replaced form, so say that nothing was saved.
+          toast('warning', 'The earlier vendor bill was not saved: it needs a purchase order overage reason. Open its purchase order and create the bill again.');
+          return;
+        }
         if (purchaseOrderClosed) {
           // A reason cannot help: the closed-PO guard refuses any bill past the received value.
           toast('error', 'This purchase order was closed short, so its bills cannot total more than what was received. Lower the bill amount, or record the extra without linking this PO.');
@@ -337,7 +342,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
     } catch (err) {
       toast('error', sanitizeError(err), 'An earlier vendor bill save could not be confirmed. Check Vendor Bills or retry the exact request.');
     } finally {
-      saveFlight.end();
+      saveFlight.end(isReplaced());
     }
   };
 
@@ -385,6 +390,11 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
           // The button disappears with the warning, so hand keyboard focus to the next field (#3258).
           requestAnimationFrame(() => document.getElementById('new-vendor-bill-vendor')?.focus());
         }} />
+        {prefill.linkHeld && purchaseOrderId !== requestedPo && (
+          <p role="status" className="mt-2 text-sm text-amber-900">
+            This form holds an earlier bill, so the purchase order from the link you opened was not applied. Finish this bill, then open that link again.
+          </p>
+        )}
         <p className="text-xs text-secondary mt-1">
           Linking a PO fills in its vendor. Enter the amount from the vendor&apos;s bill; billing more than was received or ordered on the PO (plus 5%) needs a reason; before anything arrives, the ordered total is the limit.
         </p>
@@ -553,7 +563,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
           void handleSave(true, reason);
         }}
         title="Confirm PO billing overage"
-        message={overageMessage || ''}
+        message={overageMessage ? `Purchase order ${purchaseOrderLabel}. ${overageMessage}` : ''}
         confirmLabel="Create Bill"
         variant="warning"
         loading={saveFlight.saving}
@@ -567,6 +577,8 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
 const EMPTY_VENDORS: Vendor[] = [];
 const activeBillSaves = new Set<string>();
 const billSaveListeners = new Set<() => void>();
+// Saves that finished after their form was replaced; each one restarts the shown form from the stored record (#3237).
+const lateBillResults = new Map<string, number>();
 
 function updateBillSaveActive(userId: string, active: boolean) {
   if (active) activeBillSaves.add(userId);
@@ -581,14 +593,19 @@ function subscribeToBillSave(listener: () => void) {
 
 function useBillSaveFlight(userId: string) {
   const saving = useSyncExternalStore(subscribeToBillSave, () => activeBillSaves.has(userId));
+  const lateResults = useSyncExternalStore(subscribeToBillSave, () => lateBillResults.get(userId) ?? 0);
   return {
     saving,
+    lateResults,
     begin: () => {
       if (!userId || activeBillSaves.has(userId)) return false;
       updateBillSaveActive(userId, true);
       return true;
     },
-    end: () => updateBillSaveActive(userId, false),
+    end: (replaced: boolean) => {
+      if (replaced) lateBillResults.set(userId, (lateBillResults.get(userId) ?? 0) + 1);
+      updateBillSaveActive(userId, false);
+    },
   };
 }
 
@@ -611,6 +628,7 @@ function useBillSaveFeedback(userId: string) {
   };
   return {
     toast,
+    isReplaced: () => !mounted.current,
     openAfterSave: (path: string, variant: 'success' | 'warning', message: string) => {
       const earlier = variant === 'warning'
         ? 'The earlier vendor bill was already recorded. Check Vendor Bills before creating another.'

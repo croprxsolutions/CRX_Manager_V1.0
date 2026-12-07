@@ -384,6 +384,59 @@ try {
   refused(tryRoll(f), /ROLLOVER_ALREADY_ROLLED/, 'a fulfilled successor deleted');
   console.log('[close] one successor: sent, fulfilled or carried-on successors keep it refused after a delete; never-sent drafts can be redone');
 
+  // ---- Sol round 1 fixes.
+  // H1: a booking rolled over from an unsent rollover can't send first; a deleted unsent parent names the redo.
+  const h1a = book('h1-a', [firm(60)]);
+  const h1b = roll(h1a).quote_id;
+  const h1c = roll(h1b, 2029).quote_id;
+  refused(trySend(h1c), /ROLLOVER_SOURCE_NOT_SENT: [^ ]+ \(the booking this was rolled over from\) hasn't been sent yet/, 'C sent before B');
+  send(h1b);
+  send(h1c);
+  const h1d = book('h1-d', [firm(60)]);
+  const h1e = roll(h1d).quote_id;
+  const h1f = roll(h1e, 2029).quote_id;
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${h1e}';`);
+  refused(trySend(h1f), /ROLLOVER_SOURCE_NOT_SENT: [^ ]+ \(the booking this was rolled over from\) was deleted before it was sent/, 'C after B was deleted unsent');
+  // H2: a deleted draft that was drawn on (booking or job draw) still counts as the one successor.
+  for (const how of ['booking', 'job']) {
+    const h2a = book(`h2-${how}`, [firm(50)]);
+    const h2b = roll(h2a).quote_id;
+    if (how === 'booking') draw(h2b, 'atz', 5); else jobDraw(h2b, 'atz', 5, 'completed');
+    psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${h2b}';`);
+    refused(tryRoll(h2a), /ROLLOVER_ALREADY_ROLLED/, `a drawn-on (${how}) deleted draft`);
+  }
+  // H4: a sent_at a rep sets on the draft does not skip the first-Send check.
+  const h4a = book('h4', [firm(100)]);
+  const h4b = roll(h4a).quote_id;
+  const pre = sqlAs(REP, `UPDATE public.quotes SET sent_at = now() WHERE id = '${h4b}';`);
+  assert.ok(pre.ok, `the rep may set sent_at (column grant):\n${pre.out}`);
+  draw(h4a, 'atz', 30);
+  refused(trySend(h4b), /ROLLOVER_SOURCE_CHANGED/, 'a preset sent_at on the draft');
+  assert.equal(scalar(`SELECT send_checked_at IS NULL FROM public.quote_rollover_sources WHERE quote_id = '${h4b}';`), 't',
+    'a refused Send marks nothing');
+  // M15: no season, no rollover.
+  refused(tryRoll(h4a, 'NULL'), /ROLLOVER_SEASON_REQUIRED/, 'a rollover with no season');
+  // M12: the middle of A -> B -> C (A still open) offers the close and says what replaced it.
+  const m12a = book('m12', [firm(40)]);
+  const m12b = roll(m12a).quote_id;
+  send(m12b);
+  const m12c = roll(m12b, 2029).quote_id;
+  send(m12c);
+  const mid = state(REP, m12b);
+  assert.equal(mid.state, 'ready', JSON.stringify(mid));
+  assert.equal(mid.source.id, m12a);
+  assert.deepEqual(mid.replaced_by, { id: m12c, quote_number: scalar(`SELECT quote_number FROM public.quotes WHERE id = '${m12c}';`) });
+  // M11: once closed, a retry replays and another key answers already_closed, even after the new booking is deleted.
+  const m11a = book('m11', [firm(40)]);
+  const m11b = roll(m11a).quote_id;
+  send(m11b);
+  const k11 = key('close');
+  must(close(REP, m11b, k11), 'close');
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${m11b}';`);
+  assert.equal(must(close(REP, m11b, k11), 'replay after the delete').status, 'closed_short');
+  assert.equal(must(close(REP, m11b, key('close')), 'new key after the delete').already_closed, true);
+  console.log('[close] Sol fixes: a rollover of an unsent rollover waits for (or names) its parent; a drawn-on deleted draft blocks a re-roll; a preset sent_at is still checked; no season refused; the middle booking says what replaced it; a closed source replays after its successor is deleted');
+
   // ---- Rollback keeps the Send check; then re-apply.
   const s8 = book('preback', [firm(100)]);
   const n8 = roll(s8).quote_id;
@@ -398,13 +451,25 @@ try {
   refused(trySend(n9), /ROLLOVER_FIRM_NEEDS_DATE/, 'after the rollback, an undated Firm section');
   const backAgain = applyText('reverse-again.sql', readFileSync(REVERSE, 'utf8'));
   assert.notEqual(backAgain.status, 0, 'a second rollback is refused');
+  // H3: a draft rolled over while the close was rolled back records no copy; the re-apply backfills it.
+  const s10 = book('backfill', [firm(100)]);
+  const n10 = roll(s10).quote_id;
+  assert.equal(scalar(`SELECT copied_firm IS NULL FROM public.quote_rollover_sources WHERE quote_id = '${n10}';`), 't');
+  // M13: a same-name overload stops the apply.
+  psql(`CREATE FUNCTION public.close_rolled_over_source(text) RETURNS int LANGUAGE sql AS 'SELECT 1';`);
+  const overload = applyText('overload.sql', text);
+  assert.notEqual(overload.status, 0, 'an overload of close_rolled_over_source refuses the apply');
+  psql(`DROP FUNCTION public.close_rolled_over_source(text);`);
   const reapply = applyText('reapply.sql', text);
   assert.equal(reapply.status, 0, reapply.output);
   assert.equal(implMd5(), newMd5);
   refused(trySend(n8), /ROLLOVER_SOURCE_CHANGED/, 'after the re-apply, the same booking');
+  assert.equal(scalar(`SELECT copied_firm IS NOT NULL FROM public.quote_rollover_sources WHERE quote_id = '${n10}';`), 't', 'backfilled');
+  draw(s10, 'atz', 30);
+  refused(trySend(n10), /ROLLOVER_SOURCE_CHANGED/, 'a backfilled draft is checked');
   const re = gaps('reapply');
   assert.deepEqual([re.stale, re.order, re.undated, re.deleted], [true, true, true, true], JSON.stringify(re));
-  console.log('[close] rollback drops the close, restores the body, keeps the Send check; a second one refused; the candidate re-applies');
+  console.log('[close] rollback drops the close, restores the body, keeps the Send check; a second one refused; an overload stops the apply; the candidate re-applies and backfills the copy');
 
   console.log('ROLLOVER_CLOSE_PROMPT_PROOF_PASS');
 } finally {

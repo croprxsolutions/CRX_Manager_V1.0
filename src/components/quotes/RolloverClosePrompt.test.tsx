@@ -35,7 +35,9 @@ const BLOCKED: RolloverCloseState = { ...READY, state: 'blocked', blockers: [
 ] };
 const NONE: RolloverCloseState = { role: 'successor', state: 'none' };
 
-function server(states: RolloverCloseState[], close: () => { data: unknown; error: unknown } = () => ({ data: { status: 'closed_short' }, error: null })) {
+// The close reports what it released (here less than the dialog read: a draw landed in between).
+const CLOSED = { status: 'closed_short', released_lines: [{ product_id: 'p1', released_qty: 120 }, { product_id: 'p2', released_qty: 800 }] };
+function server(states: RolloverCloseState[], close: () => { data: unknown; error: unknown } = () => ({ data: CLOSED, error: null })) {
   let n = 0;
   H.rpc.mockImplementation(async (name: string) => {
     if (name === 'get_rollover_close_state') return { data: states[Math.min(n++, states.length - 1)], error: null };
@@ -62,7 +64,7 @@ describe('RolloverClosePrompt', () => {
     expect(within(dialog).getAllByText('Nothing left').length).toBeGreaterThan(0);
     expect(within(dialog).getByText('This can’t be undone.')).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close the rest' }));
-    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Q-2026-0118 closed. 150 gal and 800 lb released.'));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Q-2026-0118 closed. 120 gal and 800 lb released.'));
     const call = H.rpc.mock.calls.find(([n]) => n === 'close_rolled_over_source');
     expect(call?.[1]).toMatchObject({ p_new_quote_id: 'new-1', p_performed_by: 'u1' });
     expect(typeof call?.[1].p_idempotency_key).toBe('string');
@@ -99,7 +101,8 @@ describe('RolloverClosePrompt', () => {
   });
 
   it('switches to the blocked view when new work appears as the rep closes', async () => {
-    server([READY, BLOCKED], () => ({ data: null, error: { message: 'ROLLOVER_SOURCE_HAS_OPEN_WORK: Q-2026-0118 still has open work: ORD-2026-0311 (order, confirmed). Finish or cancel it, then close the rest.' } }));
+    // Load, then the re-read on open: both ready; the reload after the refused close finds the new work.
+    server([READY, READY, BLOCKED], () => ({ data: null, error: { message: 'ROLLOVER_SOURCE_HAS_OPEN_WORK: Q-2026-0118 still has open work: ORD-2026-0311 (order, confirmed). Finish or cancel it, then close the rest.' } }));
     view('sent');
     fireEvent.click(await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Close the rest' }));
@@ -197,8 +200,9 @@ describe('RolloverClosePrompt', () => {
     const reads = H.rpc.mock.calls.filter(([n]) => n === 'get_rollover_close_state').length;
     finishClose({ data: { status: 'closed_short' }, error: null });
     await new Promise((r) => setTimeout(r, 0));
-    // The old booking's close finished: no reload for it, and the banner still shows the booking on screen.
+    // The old booking's close finished: no reload and no toast for it, and the banner still shows the booking on screen.
     expect(H.rpc.mock.calls.filter(([n]) => n === 'get_rollover_close_state').length).toBe(reads);
+    expect(H.toast).not.toHaveBeenCalled();
     expect(screen.getByTestId('rollover-banner').textContent).toContain('Q-2026-0999 is still open.');
   });
 
@@ -207,6 +211,52 @@ describe('RolloverClosePrompt', () => {
     view('accepted');
     expect((await screen.findByTestId('rollover-banner')).textContent).toContain('Q-2026-0118 is still open.');
     expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('shows nothing until the signed-in user is known', async () => {
+    server([READY]);
+    render(<MemoryRouter><RolloverClosePrompt quoteId="new-1" quoteNumber="Q-2027-0042" status="sent" userId="" /></MemoryRouter>);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(H.rpc).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('rollover-banner')).toBeNull();
+  });
+
+  it('re-reads when the banner is opened, so work finished elsewhere shows the close', async () => {
+    server([BLOCKED, READY]);
+    view('sent');
+    fireEvent.click(await screen.findByRole('button', { name: 'View open work on Q-2026-0118' }));
+    expect(await screen.findByRole('alertdialog', { name: 'Close the rest of last season’s booking?' })).toBeTruthy();
+  });
+
+  it('keeps the controls busy until the refresh after a close lands', async () => {
+    let finishRead: (v: unknown) => void = () => undefined;
+    let n = 0;
+    H.rpc.mockImplementation((name: string) => {
+      if (name === 'close_rolled_over_source') return Promise.resolve({ data: CLOSED, error: null });
+      n += 1;
+      return n === 1 ? Promise.resolve({ data: READY, error: null }) : new Promise((r) => { finishRead = r; });
+    });
+    view('sent');
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Close the rest' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalled());
+    expect((screen.getByRole('button', { name: 'Close the rest of Q-2026-0118…' }) as HTMLButtonElement).disabled).toBe(true);
+    finishRead({ data: NONE, error: null });
+    await waitFor(() => expect(screen.queryByTestId('rollover-banner')).toBeNull());
+  });
+
+  it('on a booking in the middle of a chain, shows both what replaced it and the close for the one before', async () => {
+    server([{ ...READY, replaced_by: { id: 'new-9', quote_number: 'Q-2028-0007' } }]);
+    view('sent');
+    expect(await screen.findByTestId('rollover-banner')).toBeTruthy();
+    expect(within(screen.getByTestId('rollover-replaced')).getByRole('link', { name: 'Q-2028-0007' }).getAttribute('href')).toBe('/quotes/new-9');
+  });
+
+  it('shows a job date as its calendar day', async () => {
+    server([{ ...BLOCKED, blockers: [{ kind: 'job', id: 'j1', number: 'JOB-1', status: 'scheduled', date: '2027-03-14' }] }]);
+    view('sent');
+    fireEvent.click(await screen.findByRole('button', { name: 'View open work on Q-2026-0118' }));
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('Mar 14');
   });
 
   it('shows the old booking what replaced it', async () => {

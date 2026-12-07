@@ -15,17 +15,24 @@ export interface RolloverBlocker { kind: 'order' | 'job'; id: string; number: st
 export type RolloverCloseState =
   | { role: 'none' | 'successor'; state: 'none' }
   | { role: 'successor'; state: 'ready' | 'blocked'; source: { id: string; quote_number: string; season: number | null; status: string; farm_name: string | null };
-      open_since: string | null; lines: RolloverLine[]; blockers: RolloverBlocker[] }
+      open_since: string | null; lines: RolloverLine[]; blockers: RolloverBlocker[];
+      /** Set when this booking was itself rolled over and replaced (the middle of a chain). */
+      replaced_by?: { id: string; quote_number: string } | null }
   | { role: 'source'; state: 'replaced'; successor: { id: string; quote_number: string } };
 type OpenState = Extract<RolloverCloseState, { state: 'ready' | 'blocked' }>;
 
 const qty = (n: number, unit: string | null) => `${Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 })}${unit ? ` ${unit.toLowerCase()}` : ''}`;
 const heldTotal = (lines: RolloverLine[]) => lines.filter((l) => l.held > 0).map((l) => qty(l.held, l.unit)).join(' and ');
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
-const shortDate = (iso: string | null | undefined) =>
-  iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : null;
+const shortDate = (iso: string | null | undefined) => {
+  if (!iso) return null;
+  // A date-only value (a job date) is a calendar day; parsed as UTC midnight it shows a day early west of UTC.
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  const d = day ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])) : new Date(iso);
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+};
 const blockerWhat = (b: RolloverBlocker) => b.kind === 'order'
-  ? `Order · ${b.status.replace('_', ' ')}, not delivered`
+  ? `Order · ${b.status === 'partially_fulfilled' ? 'partly delivered' : `${b.status.replace('_', ' ')}, not delivered`}`
   : `Job · ${b.status.replace('_', ' ')}${b.date ? ` ${shortDate(b.date)}` : ''}`;
 const sourceLabel = (s: OpenState) => `${s.source.quote_number}${s.source.farm_name || s.source.season
   ? ` (${[s.source.farm_name, s.source.season].filter(Boolean).join(', ')})` : ''}`;
@@ -45,7 +52,10 @@ interface Props {
 export default function RolloverClosePrompt(props: Props) {
   // A fresh prompt per booking (Luna r2): moving to another booking drops the open dialog, the status this screen saw
   // and any close still running, so neither a late reload nor a status change from the last booking reaches this one.
-  return <RolloverClosePromptFor key={props.quoteId ?? ''} {...props} />;
+  // Per signed-in user too (Sol B7 MED 6): a read made for one user never shows to the next, and nothing shows before
+  // the user is known.
+  if (!props.userId) return null;
+  return <RolloverClosePromptFor key={`${props.quoteId ?? ''}:${props.userId}`} {...props} />;
 }
 
 function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props) {
@@ -120,30 +130,42 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
         if (binding === 'intent' || binding === 'actor') idem.resetKeyFor(quoteId);
         throw error;
       }
-      assertRpcResult<{ status: string }>(raw, 'close_rolled_over_source');
+      const done = assertRpcResult<{ status: string; already_closed?: boolean; released_lines?: { product_id: string; released_qty: number }[] }>(raw, 'close_rolled_over_source');
       idem.resetKeyFor(quoteId);
-      setOpen(false);
-      toast('success', held ? `${old} closed. ${held} released.` : `${old} closed.`);
+      // What this close released (Sol B7 MED 10), not what the dialog read earlier; units from the dialog's lines.
+      const unitOf = new Map(s.lines.map((l) => [l.product_id, l.unit]));
+      const released = (done.released_lines ?? []).filter((l) => l.released_qty > 0)
+        .map((l) => qty(l.released_qty, unitOf.get(l.product_id) ?? null)).join(' and ');
+      // A close reply after the user moved to another booking shows no toast there (Sol B7 MED 9).
+      if (mounted.current) {
+        setOpen(false);
+        toast('success', done.already_closed ? `${old} was already closed.` : released ? `${old} closed. ${released} released.` : `${old} closed.`);
+      }
     } catch (err) {
       // New work appeared since the dialog opened: the reload shows what is still open.
       if (!hasRpcCode(err, RpcErrorCodes.ROLLOVER_SOURCE_HAS_OPEN_WORK)) {
         Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'mutation', action: 'close_rolled_over_source' } });
-        toast('error', sanitizeError(err));
-        setOpen(false);
+        if (mounted.current) {
+          toast('error', sanitizeError(err));
+          setOpen(false);
+        }
       }
     } finally {
       // Moved to another booking meanwhile: that screen reads its own state; nothing to reload here. A booking that left
       // the readable statuses (back to draft) shows nothing, so nothing to reload either.
+      // The controls stay busy until the refresh lands, so a second click can't act on the old state (Sol B7 MED 7).
       if (mounted.current) {
-        setClosing(false);
         if (readsNow.current) await load();
+        if (mounted.current) setClosing(false);
       }
     }
   };
 
   return (
     <>
-      <RolloverBanner s={s} held={held} closing={closing} onOpen={() => setOpen(true)} />
+      {s.replaced_by && <ReplacedLine successor={s.replaced_by} />}
+      {/* Opening re-reads, so work finished elsewhere shows up without a reload (Sol B7 MED 8). */}
+      <RolloverBanner s={s} held={held} closing={closing} onOpen={() => { setOpen(true); void load(); }} />
       <CloseDialog s={s} held={held} quoteNumber={quoteNumber} open={open} closing={closing}
         onClose={() => { if (!closing) setOpen(false); }} onCloseRest={closeRest}
         onOpenSource={() => navigate(`/quotes/${s.source.id}`)} />
@@ -234,7 +256,7 @@ function CloseDialog({ s, held, quoteNumber, open, closing, onClose, onCloseRest
     >
       <div className="flex flex-col gap-4 pt-1 text-sm text-nav-dark">
         <p className="m-0 text-secondary">
-          {quoteNumber} is sent. {sourceLabel(s)} {ready ? (held ? 'is still open and still holds stock.' : 'is still open.') : 'has work still open, so it stays open.'}
+          {quoteNumber} was sent. {sourceLabel(s)} {ready ? (held ? 'is still open and still holds stock.' : 'is still open.') : 'has work still open, so it stays open.'}
         </p>
         {ready ? <ReadyBody s={s} /> : <BlockedBody s={s} held={held} quoteNumber={quoteNumber} />}
       </div>

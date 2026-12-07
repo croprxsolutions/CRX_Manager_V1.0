@@ -17,7 +17,8 @@
 --      was sprayed.
 --   2. _complete_job_replay_impl_20261015 (re-emitted from 20270410150000, md5 pinned):
 --      * field_acres entries are validated: a list; each entry names a field on the job (field_id; a field is on a job
---        once); acres a plain number of 0 or more; no unknown or repeated field. A job field not in the list keeps the plan, as
+--        once); acres a plain number of 0 or more and no more than the field's recorded size (Mason 2026-12-06,
+--        FIELD_ACRES_TOO_LARGE; overspray up to that size is allowed); no unknown or repeated field. A job field not in the list keeps the plan, as
 --        today (the phone sends [] for a whole-job card and only the fields its card shows). A bad list refuses the completion (FIELD_ACRES_*). A call with no field_acres (the office
 --        Complete today) keeps the plan, as before.
 --      * a job with 0 acres sprayed on every field is refused (NOTHING_SPRAYED; Mason answer 4: cancel it instead).
@@ -326,6 +327,8 @@ DECLARE
   v_elem           jsonb;
   v_acres_txt      text;
   v_match          uuid;
+  v_field_name     text;
+  v_field_size     numeric;
   v_given          jsonb := '{}'::jsonb;
   v_planned        numeric := 0;
   v_line_qty       numeric;
@@ -460,6 +463,13 @@ BEGIN
         RAISE EXCEPTION 'FIELD_ACRES_UNKNOWN_FIELD: acres sprayed were sent for a field that is not on this job. Reload the job and try again. Nothing was completed.' USING ERRCODE = '22023';
       ELSIF v_given ? v_match::text THEN
         RAISE EXCEPTION 'FIELD_ACRES_DUPLICATE: acres sprayed were sent twice for one field. Reload the job and try again. Nothing was completed.' USING ERRCODE = '22023';
+      END IF;
+      -- Mason, 2026-12-06 ("guard"): a field cannot be sprayed on more acres than the field has (a typo like 800 for 80);
+      -- overspray up to the field's recorded size is allowed. A field with no recorded size is not checked.
+      SELECT f.field_name, f.total_acres INTO v_field_name, v_field_size FROM fields f WHERE f.id = v_match;
+      IF v_field_size > 0 AND v_acres_txt::numeric > v_field_size THEN
+        RAISE EXCEPTION 'FIELD_ACRES_TOO_LARGE: % acres sprayed is more than field % has (% acres). Check the number. Nothing was completed.',
+          v_acres_txt::numeric, v_field_name, v_field_size USING ERRCODE = '22023';
       END IF;
       v_given := v_given || jsonb_build_object(v_match::text, v_acres_txt::numeric);
     END LOOP;
@@ -1616,7 +1626,7 @@ BEGIN
   IF v_job.application_service_id IS NOT NULL AND v_total_acres > 0 THEN
     FOR v_share IN
       SELECT id, customer_id,
-             CASE WHEN count(*) OVER () = 1 THEN v_total_acres ELSE COALESCE(acres, 0) END AS acres,  -- KI-185: unrounded
+             CASE WHEN count(*) OVER () = 1 AND public._job_sprayed_record_20270418(p_job_id) IS NOT NULL THEN v_total_acres ELSE COALESCE(acres, 0) END AS acres,  -- KI-185: unrounded
              price_per_acre_cents
       FROM invoice_shares WHERE invoice_id = v_invoice_id
     LOOP
@@ -2097,8 +2107,8 @@ BEGIN
   FOR v_fn IN
     SELECT x.sig, x.md5, p.oid, p.prosrc, p.prosecdef, p.proconfig, p.proacl, p.proowner, a.proacl AS old_acl, a.proowner AS old_owner
       FROM (VALUES
-        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', 'a9b514a3235852ec33fb2f38760e4816'),
-        ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '78403bad3aa870792c67096f18b61984'),
+        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '6043a9b8b1bd20ac3deb0f56ce994bf5'),
+        ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '48235b24409328ff4a6c7cf864f9cb87'),
         ('public._sync_quote_job_reservations(uuid, uuid)', '0fbb6908970bde486a3256406ab09376')
       ) AS x(sig, md5)
       JOIN pg_proc p ON p.oid = to_regprocedure(x.sig)

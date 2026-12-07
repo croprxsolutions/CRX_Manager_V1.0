@@ -212,10 +212,11 @@ async function main() {
   assert.equal(pd, '80/100/80/80/Gal/100/1', 'the record keeps the sprayed and planned quantities and the stock claim');
   console.log(`[case 4] planned 100 sprayed 80: ${one.bills}; stock ${one.stock}; record line ${pd}`);
   // 5. Over the plan.
-  const over = scenario([[FA, 100]], [{ field_id: FA, acres_applied: 110 }]);
-  assert.equal(over.bills, 'A|110|110|165000|0|0|110|165000', over.bills);
-  assert.equal(over.stock, 110);
-  console.log(`[case 5] sprayed 110 of 100: ${over.bills}; stock ${over.stock}`);
+  // 5. Over the plan, up to the field's size (field A has 100 acres; planned 90, sprayed 100).
+  const over = scenario([[FA, 90]], [{ field_id: FA, acres_applied: 100 }]);
+  assert.equal(over.bills, 'A|100|100|150000|0|0|100|150000', over.bills);
+  assert.equal(over.stock, 100);
+  console.log(`[case 5] sprayed 100 of 90 planned on a 100-acre field: ${over.bills}; stock ${over.stock}`);
   // 6. A grower with 0 sprayed acres gets no invoice.
   const zeroA = scenario([[FA, 60], [FB, 40]], byField(0, 40));
   assert.equal(zeroA.bills, 'B|40|40|60000|0|0|40|60000', zeroA.bills);
@@ -228,6 +229,7 @@ async function main() {
     ['missing acres', [[FA, 100]], () => [{ field_id: FA }], /FIELD_ACRES_INVALID/],
     ['not a list', [[FA, 100]], () => ({ field_id: FA, acres_applied: 1 }), /FIELD_ACRES_INVALID/],
     ['unknown field', [[FA, 100]], () => [{ field_id: FB, acres_applied: 10 }], /FIELD_ACRES_UNKNOWN_FIELD/],
+    ['more acres than the field has (a typo)', [[FA, 100]], () => [{ field_id: FA, acres_applied: 800 }], /FIELD_ACRES_TOO_LARGE/],
     ['repeated field', [[FA, 100]], () => [{ field_id: FA, acres_applied: 10 }, { field_id: FA, acres_applied: '10' }], /FIELD_ACRES_DUPLICATE/],
     ['all zero', [[FA, 60], [FB, 40]], () => [{ field_id: FA, acres_applied: 0 }, { field_id: FB, acres_applied: '0' }], /NOTHING_SPRAYED/],
   ]) {
@@ -237,7 +239,7 @@ async function main() {
     assert.equal(scalar(`SELECT status || '/' || (SELECT count(*) FROM public.application_records WHERE source_id = '${j}') FROM public.jobs WHERE id = '${j}';`), 'in_progress/0', `${what}: nothing written`);
     assert.equal(stockOut(), before, `${what}: no stock moved`);
   }
-  console.log('[case 8] refused at completion with nothing written: negative, text, missing acres; not a list; unknown field; repeated; all zero');
+  console.log('[case 8] refused at completion with nothing written: negative, text, missing acres; not a list; unknown field; more acres than the field has; repeated; all zero');
 
   // 9. A job completed before the migration bills its plan, as its stock was taken.
   transfer(legacy.job);

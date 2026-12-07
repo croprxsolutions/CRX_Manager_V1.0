@@ -133,6 +133,14 @@ export default function ApplicatorWorkEntryForm({
     crewChoices,
   } = useApplicatorWorkEntryResources(job, field);
 
+  // A refreshed crew list can drop someone the office deactivated; their hidden id would block every save.
+  useEffect(() => {
+    const active = new Set(crewChoices.map((member) => member.id));
+    if (crewMemberIds.every((id) => active.has(id))) return;
+    setCrewMemberIds(crewMemberIds.filter((id) => active.has(id)));
+    toast('warning', 'A checked crew member is no longer active and was unchecked. Tell the office if they worked this pass.');
+  }, [crewChoices, crewMemberIds, toast]);
+
   // A re-read list can order or change its choices, so every load line (tank and its acres) and the gauge are entered again.
   useEffect(() => {
     setSegments((current) => current.map(() => ({ choiceKey: '', acres: '' })));

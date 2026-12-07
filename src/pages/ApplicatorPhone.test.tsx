@@ -207,6 +207,29 @@ describe('ApplicatorPhone', () => {
     expect(await screen.findByText('The list could not be refreshed. What you entered is kept.')).toBeInTheDocument();
   });
 
+  it('unchecks a crew member the office deactivated when the lists reload', async () => {
+    mocks.loadCrewMemberChoices
+      .mockResolvedValueOnce([{ id: 'member-1', name: 'Sam Helper', detail: 'North Crew' }])
+      .mockResolvedValue([]);
+    // Each read returns a fresh list, as the database call does.
+    mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([
+      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' },
+    ]));
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Sam Helper/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reload loads' }));
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: /Sam Helper/ })).not.toBeInTheDocument());
+    // The reload cleared the load lines too: pick again and save; the hidden id must not ride along.
+    await chooseLoad();
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ crewMemberIds: [] }), expect.any(String)));
+  });
+
   it('reloads the load list on request and asks for the load again', async () => {
     // Each read returns a fresh list, as the database call does.
     mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([

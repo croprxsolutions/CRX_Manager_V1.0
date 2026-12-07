@@ -126,8 +126,11 @@ function stagingTailMigrations(stagingHead) {
   const missingPrefix = tail.map((x) => path.basename(x)).filter((x) => x < BASE);
   assert.ok(missingPrefix.every((x) => !latestLocal || x > latestLocal),
     `staging has a missing pre-2.1 migration that cannot follow local prefix: ${missingPrefix.join(', ')}`);
+  // While 2.2 itself is branch-only, nothing on staging may sort after it (staging would apply 2.2 last).
+  // Once 2.2 is on staging, staging-only migrations after it replay before the branch's own follow-ups (see
+  // prove()), so a branch need not merge staging, or restamp, just to run this proof (restamps are the captain's job).
   const afterCandidate = tail.map((x) => path.basename(x)).filter((x) => x > CANDIDATE);
-  assert.equal(afterCandidate.length, 0,
+  assert.ok(afterCandidate.length === 0 || remote.some((x) => path.basename(x) === CANDIDATE),
     `origin/staging has migration(s) after ${CANDIDATE}; restamp 2.2 after the current staging tail: ${afterCandidate.join(', ')}`);
   const branchDelta = git(['diff', '--name-status', 'HEAD', stagingHead, '--', 'supabase/migrations'])
     // Branch-only migrations (2.1, 2.2) show as D from HEAD to staging; only staging-side changes must equal the tail.
@@ -394,7 +397,7 @@ async function prove() {
   // Sol r12 LOW: replay every migration between 2.1 and 2.2 in order, local ones too, not only staging-only files.
   const between = [
     ...chain.filter((x) => x > BASE && x < CANDIDATE).map((name) => ({ name, local: true })),
-    ...tail.filter((x) => path.basename(x) > BASE).map((file) => ({ name: path.basename(file), file })),
+    ...tail.filter((x) => path.basename(x) > BASE && path.basename(x) < CANDIDATE).map((file) => ({ name: path.basename(file), file })),
   ].sort((x, y) => (x.name < y.name ? -1 : 1));
   for (const m of between) {
     const sql = m.local ? readFileSync(path.join(ROOT, 'supabase', 'migrations', m.name), 'utf8') : git(['show', `${stagingHead}:${m.file}`]);
@@ -403,10 +406,24 @@ async function prove() {
   }
   applySql(SQL, `2.2 migration ${CANDIDATE}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
-  // Local follow-up migrations to 2.2 (for example 20270418020000) apply after it; the tank-flag one is applied last, on its own switch.
-  for (const name of chain.filter((x) => x > CANDIDATE && x !== TANK_FLAG)) {
-    applySql(readFileSync(path.join(ROOT, 'supabase', 'migrations', name), 'utf8').replace(/\r\n/g, '\n'), `2.2 follow-up ${name}`);
-    say(`FOLLOWUP_APPLY_OK ${name}`);
+  // After 2.2, in the order staging applies them: every migration already on staging (local copies and
+  // staging-only files) in stamp order, then the branch's own new follow-ups, which land after all of those.
+  const onStaging = new Set(git(['ls-tree', '--name-only', stagingHead, 'supabase/migrations/']).split(/\r?\n/).map((x) => path.basename(x)));
+  const rank = (m) => (m.local && !onStaging.has(m.name) ? 1 : 0);
+  const after = [
+    // The tank-flag migration is applied last, on its own switch (PROVE_WITHOUT_TANK_FLAG=1 skips it).
+    ...chain.filter((x) => x > CANDIDATE && x !== TANK_FLAG).map((name) => ({ name, local: true })),
+    ...tail.filter((x) => path.basename(x) > CANDIDATE).map((file) => ({ name: path.basename(file), file })),
+  ].sort((x, y) => rank(x) - rank(y) || (x.name < y.name ? -1 : 1));
+  // A branch-only follow-up stamped below a staging migration replays in a different order on staging (it lands
+  // last) than on a fresh install (stamp order). CI's "Migration stamps" check refuses such a PR until the merge
+  // captain restamps it, which makes the two orders agree; until then this run follows staging's order and says so.
+  const staleStamps = after.filter((m) => rank(m) === 1 && after.some((s) => rank(s) === 0 && s.name > m.name));
+  if (staleStamps.length) say(`FOLLOWUP_ORDER_WARNING staging order used; stamped below a staging migration (captain restamps at merge): ${staleStamps.map((m) => m.name).join(', ')}`);
+  for (const m of after) {
+    const sql = m.local ? readFileSync(path.join(ROOT, 'supabase', 'migrations', m.name), 'utf8') : git(['show', `${stagingHead}:${m.file}`]);
+    applySql(sql.replaceAll('\r\n', '\n'), `2.2 follow-up ${m.local ? 'local' : 'staging'} ${m.name}`);
+    say(`FOLLOWUP_APPLY_OK ${m.local ? 'LOCAL' : 'STAGING'} ${m.name}`);
   }
   if (WITH_TANK_FLAG) {
     applySql(readFileSync(path.join(ROOT, 'supabase', 'migrations', TANK_FLAG), 'utf8').replace(/\r\n/g, '\n'), `tank flag migration ${TANK_FLAG}`);
@@ -1342,8 +1359,9 @@ async function prove() {
   // (cost_history is the governed pricing path's change log; a change made today leaves yesterday's spray at the old price.)
   const sprayDayPrice = attempt(USERS.admin, `INSERT INTO public.cost_history(product_id,changed_by,change_source,old_tier2_price,new_tier2_price,changed_at)
       VALUES ('${X.productX}','${USERS.admin}','product_page',23.45,99.99,now());
-    v:=public._field_work_price_cents((SELECT tier2_price FROM public._field_work_price_on('${X.productX}',current_date-1)))::text
-      ||'|'||public._field_work_price_cents((SELECT tier2_price FROM public._field_work_price_on('${X.productX}',current_date)))::text;`);
+    v:=public._field_work_price_cents((SELECT tier2_price FROM public._field_work_price_on('${X.productX}',(now() AT TIME ZONE 'America/Chicago')::date-1)))::text
+      ||'|'||public._field_work_price_cents((SELECT tier2_price FROM public._field_work_price_on('${X.productX}',(now() AT TIME ZONE 'America/Chicago')::date)))::text;`);
+  // _field_work_price_on counts Central business days; current_date (UTC) made this fail every evening after 18:00 Central.
   assert.ok(sprayDayPrice === 'ok|2345|9999', `spray_day_price=${sprayDayPrice}`);
   // Mason 2026-12-06: a retry after the shared 24-hour receipt is gone returns the same pass, not a second one.
   const lateRetry = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);

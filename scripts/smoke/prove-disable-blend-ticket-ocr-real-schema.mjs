@@ -11,7 +11,7 @@ import {
   ROOT, USERS, asUser, attempt, buildContainer, id, psql, removeContainer, seed, seedUsers,
 } from './undo-paths/harness.mjs';
 
-const candidate = '20270418010000_disable_blend_ticket_ocr_enqueue.sql';
+const candidate = '20270419140000_disable_blend_ticket_ocr_enqueue.sql';
 const existingTicket = id('256301');
 const refusedTicket = id('256302');
 const manualTicket = id('256303');

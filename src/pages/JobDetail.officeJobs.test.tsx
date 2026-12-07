@@ -272,7 +272,7 @@ describe('JobDetail office job sourcing', () => {
     // The wire form: one line, its saved supplier as a real value (undefined would vanish in JSON).
     const wire = JSON.parse(JSON.stringify(args.p_chemicals)) as Array<Record<string, unknown>>;
     expect(wire).toHaveLength(1);
-    expect(wire[0]).toMatchObject({ product_id: CHEMICAL.product_id, source_vendor_id: 'vendor-1' });
+    expect(wire[0]).toMatchObject({ id: 'jc-1', product_id: CHEMICAL.product_id, source_vendor_id: 'vendor-1' });
   });
 
   it('sends neither the marker nor line suppliers on an at-completion job, and keeps a legacy customer-supplied tick', async () => {
@@ -283,6 +283,7 @@ describe('JobDetail office job sourcing', () => {
     expect(Object.prototype.hasOwnProperty.call(args.p_job_payload, 'chemicals_source_aware')).toBe(false);
     expect(args.p_chemicals).toHaveLength(1);
     expect(Object.prototype.hasOwnProperty.call(args.p_chemicals[0], 'source_vendor_id')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(args.p_chemicals[0], 'id')).toBe(false);
     expect(args.p_chemicals[0]).toMatchObject({ product_id: CHEMICAL.product_id, customer_supplied: true });
   });
 

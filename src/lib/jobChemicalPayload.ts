@@ -15,6 +15,8 @@ export interface JobChemicalPayloadSource {
   warehouse: string;
   vendor: string;
   customer_supplied: boolean;
+  /** The saved job_chemicals id; a batch save sends it so the line keeps its id (lane A). */
+  id?: string;
   source_vendor_id?: string | null;
   /** F06: which field the operator typed ('rate' | 'qty'); undefined = unknown. */
   driver?: 'rate' | 'qty';
@@ -61,6 +63,12 @@ export function calculateJobChemicalTotals(
   }, { totalCostCents: 0, totalPriceCents: 0 });
 }
 
+// A source-aware batch save sends each line's supplier, and its saved id so the line keeps it (lane A).
+function sourceAwareLineFields(row: JobChemicalPayloadSource) {
+  const supplier = { source_vendor_id: row.source_vendor_id || null };
+  return row.id ? { ...supplier, id: row.id } : supplier;
+}
+
 export function buildJobChemicalsPayload(
   rows: JobChemicalPayloadSource[],
   // Opt-in: only a source-aware batch save sends line suppliers (the caller decides; lane A).
@@ -89,7 +97,7 @@ export function buildJobChemicalsPayload(
     // client leaves exactly as saved. save_job refuses any other string
     // (CHEM_DRIVER_INVALID), so this narrowing is what keeps a stale tab from being refused.
     driver: row.driver === 'rate' || row.driver === 'qty' ? row.driver : null,
-    ...(includeSourceVendor ? { source_vendor_id: row.source_vendor_id || null } : {}),
+    ...(includeSourceVendor ? sourceAwareLineFields(row) : {}),
     };
   });
 }

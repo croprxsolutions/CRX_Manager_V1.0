@@ -14,6 +14,8 @@ const farmField = randomUUID();
 const fieldName = `Invented Lane A Field ${run}`;
 const vehicle = randomUUID();
 const load = randomUUID();
+const load2 = randomUUID(); // the second tank, mixed after an office save
+const otherCustomer = randomUUID(); // a second invented farm for the customer-lock case
 const crew = randomUUID();
 const mixer = `Invented Lane A Mixer ${run}`;
 const laterArchived = randomUUID(); // a vendor archived after it is put on a line
@@ -123,7 +125,8 @@ test.beforeAll(() => {
       VALUES ('${vehicle}', 'Invented Lane A Rig ${run}', 'ground', 'Sprayer', 300, 'gal', 'active');
     INSERT INTO public.vendors (id, name) VALUES ('${laterArchived}', 'Invented Lane A Supplier ${run}');
     INSERT INTO public.ground_crews (id, name) VALUES ('${crew}', 'Invented Lane A Crew ${run}');
-    INSERT INTO public.ground_crew_members (crew_id, name) VALUES ('${crew}', '${mixer}');`);
+    INSERT INTO public.ground_crew_members (crew_id, name) VALUES ('${crew}', '${mixer}');
+    INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${otherCustomer}', 'Invented Lane A Other Farm ${run}', 1);`);
 });
 
 test.afterAll(() => {
@@ -132,18 +135,18 @@ test.afterAll(() => {
   const ids = `SELECT id FROM public.jobs WHERE customer_id = '${customer}'`;
   // Invented test rows only, in the local test database.
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
-    DELETE FROM public.inventory_transactions WHERE field_load_id = '${load}';
-    DELETE FROM public.field_load_inputs WHERE load_id = '${load}';
-    DELETE FROM public.field_load_revisions WHERE load_id = '${load}';
-    DELETE FROM public.field_load_jobs WHERE load_id = '${load}';
-    DELETE FROM public.field_loads WHERE id = '${load}';
+    DELETE FROM public.inventory_transactions WHERE field_load_id IN ('${load}', '${load2}');
+    DELETE FROM public.field_load_inputs WHERE load_id IN ('${load}', '${load2}');
+    DELETE FROM public.field_load_revisions WHERE load_id IN ('${load}', '${load2}');
+    DELETE FROM public.field_load_jobs WHERE load_id IN ('${load}', '${load2}');
+    DELETE FROM public.field_loads WHERE id IN ('${load}', '${load2}');
     DELETE FROM public.idempotency_keys WHERE (result->>'job_id')::uuid IN (${ids});
     DELETE FROM public.activity_feed WHERE related_entity_id IN (${ids});
     DELETE FROM public.job_chemicals WHERE job_id IN (${ids});
     DELETE FROM public.job_fields WHERE job_id IN (${ids});
     DELETE FROM public.jobs WHERE customer_id = '${customer}';
     DELETE FROM public.fields WHERE id = '${farmField}';
-    DELETE FROM public.customers WHERE id = '${customer}';
+    DELETE FROM public.customers WHERE id IN ('${customer}', '${otherCustomer}');
     DELETE FROM public.vehicles WHERE id = '${vehicle}';
     DELETE FROM public.ground_crew_members WHERE crew_id = '${crew}';
     DELETE FROM public.ground_crews WHERE id = '${crew}';
@@ -354,6 +357,20 @@ test('switch flips between opening a new job and its first save: refused or save
   expect(lines(job)).toBe('crx|f|2000');
 });
 
+// Signed-in REST headers, captured from the app's own requests (to call the mixer's RPC as that user).
+function captureApi(page: Page) {
+  const api: { origin?: string; headers?: Record<string, string> } = {};
+  page.on('request', (r) => {
+    const url = new URL(r.url());
+    const h = r.headers();
+    if (!api.origin && url.pathname.startsWith('/rest/v1/') && h.authorization && h.authorization !== `Bearer ${h.apikey}`) {
+      api.origin = url.origin;
+      api.headers = { apikey: h.apikey, authorization: h.authorization, 'content-type': 'application/json' };
+    }
+  });
+  return api;
+}
+
 test('supplier change after a confirmed tank load: the line changes, the load and its stock rows do not', async ({ page }) => {
   setRole('admin');
   setSwitch(true);
@@ -417,6 +434,72 @@ test('supplier change after a confirmed tank load: the line changes, the load an
   expect(save2.res.ok(), await save2.res.text()).toBe(true);
   expect(lines(job)).toBe([`${customerVendor}|t|0`, `${OTHER_VENDOR}|f|2100`, 'crx|f|2000'].sort().join(','));
   expect(loadRows()).toBe(loadBefore);
+});
+
+test('database fix: an office save keeps line ids so the next tank confirms, costs stay with their supplier, a tanked job keeps its customer', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  const job = batchJobs()[1]; // the job case 8 mixed a tank for
+  const ids = () => sql(`SELECT string_agg(id::text, ',' ORDER BY id) FROM public.job_chemicals WHERE job_id = '${job}';`);
+  const costOf = (source: string) => sql(`SELECT string_agg(cost_per_unit_cents::text, ',') FROM public.job_chemicals
+    WHERE job_id = '${job}' AND coalesce(source_vendor_id::text, 'crx') = '${source}';`);
+  // Distinct hidden costs per supplier on the same herbicide: CRX $10, the other vendor $16.
+  sql(`UPDATE public.job_chemicals SET cost_per_unit_cents = CASE WHEN source_vendor_id IS NULL THEN 1000 ELSE 1600 END
+    WHERE job_id = '${job}' AND (source_vendor_id IS NULL OR source_vendor_id = '${OTHER_VENDOR}');`);
+  const idsBefore = ids();
+  expect(idsBefore.split(',')).toHaveLength(3);
+
+  await signIn(page);
+  const api = captureApi(page);
+  await page.goto(`/jobs/${job}`);
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
+  await page.getByPlaceholder('Job notes...').fill(`Ids kept ${run}`);
+  const notes = await save(page, /Save Changes/);
+  expect(notes.res.ok(), await notes.res.text()).toBe(true);
+  expect(ids()).toBe(idsBefore);
+  expect(costOf(OTHER_VENDOR)).toBe('1600');
+
+  // The mixer's next tank names a line by its id: it confirms because the id still exists.
+  const vendorLine = sql(`SELECT id FROM public.job_chemicals WHERE job_id = '${job}' AND source_vendor_id = '${OTHER_VENDOR}';`);
+  const second = await page.request.post(`${api.origin}/rest/v1/rpc/confirm_field_load`, {
+    headers: api.headers,
+    data: {
+      p_load_id: load2, p_vehicle_id: vehicle, p_mixed_by_name: mixer, p_finished_gallons: 100, p_water_gallons: 90,
+      p_leftover_gallons: 0, p_leftover_disposition: 'ran_dry', p_job_ids: [job],
+      p_inputs: [{ product_id: PRODUCT, amount: 10, unit: 'gal', job_chemical_id: vendorLine }], p_idempotency_key: `lane-a-load2-${run}`,
+    },
+  });
+  expect(second.ok(), await second.text()).toBe(true);
+  expect(sql(`SELECT coalesce(source_vendor_id::text, 'crx') FROM public.field_load_inputs WHERE load_id = '${load2}';`)).toBe(OTHER_VENDOR);
+
+  // A different customer on a job a tank already names: refused, nothing changes.
+  await page.reload();
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
+  await page.route('**/rest/v1/rpc/save_job', async (route) => {
+    const body = route.request().postDataJSON();
+    body.p_job_payload.customer_id = otherCustomer;
+    await route.continue({ postData: JSON.stringify(body) });
+  });
+  await page.getByPlaceholder('Job notes...').fill(`Customer swap ${run}`);
+  const swap = await save(page, /Save Changes/);
+  expect(swap.res.ok()).toBe(false);
+  expect(await swap.res.text()).toContain('JOB_CUSTOMER_LOCKED_BY_TANK');
+  await page.unrouteAll();
+  expect(sql(`SELECT customer_id::text || '|' || coalesce(notes, '') FROM public.jobs WHERE id = '${job}';`)).toBe(`${customer}|Ids kept ${run}`);
+  expect(ids()).toBe(idsBefore);
+
+  // A sales rep removes the CRX line: the vendor line keeps its own $16, not the removed line's $10.
+  setRole('sales_rep');
+  const crxLine = sql(`SELECT id FROM public.job_chemicals WHERE job_id = '${job}' AND source_vendor_id IS NULL;`);
+  await page.goto(`/jobs/${job}`);
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
+  await lineWithSource(page, '').getByTitle('Remove chemical').click();
+  await expect.poll(() => shownSources(page)).not.toContain('');
+  const removed = await save(page, /Save Changes/);
+  expect(removed.res.ok(), await removed.res.text()).toBe(true);
+  expect(costOf('crx')).toBe('');
+  expect(costOf(OTHER_VENDOR)).toBe('1600');
+  expect(ids()).toBe(idsBefore.split(',').filter((id) => id !== crxLine).join(','));
 });
 
 test('a completed batch job keeps its suppliers: a change is refused or not offered', async ({ page }) => {

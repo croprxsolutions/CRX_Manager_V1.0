@@ -1615,7 +1615,9 @@ BEGIN
   -- customer's fee to their share, emit one is_application_fee line, fold into the header.
   IF v_job.application_service_id IS NOT NULL AND v_total_acres > 0 THEN
     FOR v_share IN
-      SELECT id, customer_id, COALESCE(acres, 0) AS acres, price_per_acre_cents
+      SELECT id, customer_id,
+             CASE WHEN count(*) OVER () = 1 THEN v_total_acres ELSE COALESCE(acres, 0) END AS acres,  -- KI-185: unrounded
+             price_per_acre_cents
       FROM invoice_shares WHERE invoice_id = v_invoice_id
     LOOP
       -- A grower on a price_override (all-inclusive $/acre) does NOT also pay the per-acre
@@ -2096,7 +2098,7 @@ BEGIN
     SELECT x.sig, x.md5, p.oid, p.prosrc, p.prosecdef, p.proconfig, p.proacl, p.proowner, a.proacl AS old_acl, a.proowner AS old_owner
       FROM (VALUES
         ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', 'a9b514a3235852ec33fb2f38760e4816'),
-        ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '2143a1c64bb1d604114510640219d4a3'),
+        ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '78403bad3aa870792c67096f18b61984'),
         ('public._sync_quote_job_reservations(uuid, uuid)', '0fbb6908970bde486a3256406ab09376')
       ) AS x(sig, md5)
       JOIN pg_proc p ON p.oid = to_regprocedure(x.sig)

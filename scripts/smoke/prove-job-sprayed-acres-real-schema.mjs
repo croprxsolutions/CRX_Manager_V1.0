@@ -337,6 +337,16 @@ async function main() {
   refused(USERS.admin, `SELECT public.transfer_job_to_invoice('${twice.job}', '${USERS.admin}', '${key()}');`, /JOB_CHANGED_AFTER_COMPLETION/);
   assert.equal(bills(gap.job) + ' / ' + bills(twice.job), 'none / none');
   console.log('[case 19] a record missing a field row, or a second sprayed record, stops Transfer; nothing billed');
+  // 20. A single payer's per-acre fee is priced on the acres sprayed as entered (79.125), not a 2-decimal copy.
+  const fine = scenario([[FA, 100]], [{ field_id: FA, acres_applied: '79.125' }], { service: true });
+  const feeNow = scalar(`SELECT coalesce(sum(x.extended_cents), 0) FROM public.invoice_items x JOIN public.invoices i ON i.id = x.invoice_id
+     WHERE i.job_id = '${fine.j}' AND x.is_application_fee;`);
+  // The fee function is owner-only; ask it as the database owner with the admin's sign-in set.
+  const feeExact = scalar(`SELECT set_config('request.jwt.claims', '{"sub":"${USERS.admin}","role":"authenticated"}', false);
+    SELECT set_config('request.jwt.claim.sub', '${USERS.admin}', false); SELECT public.compute_application_service_fee('${SVC}', '${CUST_A}', 79.125, j.season)->>'total_fee_cents'
+     FROM public.jobs j WHERE j.id = '${fine.j}';`).split(/\r?\n/).at(-1);
+  assert.equal(feeNow, feeExact, `fee ${feeNow} is not the fee on 79.125 acres (${feeExact})`);
+  console.log(`[case 20] one payer, 79.125 acres sprayed: fee ${feeNow} cents = the fee on 79.125 acres; ${fine.bills}`);
 
   console.log('JOB_SPRAYED_ACRES_PROOF_PASS');
 }

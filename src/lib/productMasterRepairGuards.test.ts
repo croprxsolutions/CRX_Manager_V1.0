@@ -53,7 +53,8 @@ describe('Product Master repair fixes stay in place', () => {
   // Prover: scripts/smoke/prove-grower-share-cost-unit-real-schema.mjs
   it('KI-156: a grower-share chemical is costed in its sold unit', () => {
     const body = latestBody('_save_field_app_invoice_impl_20260714');
-    expect(body).toMatch(/v_qa_qty\s*:=\s*field_app_priced_quantity\(v_chem_qty_a,/);
+    // #1933: the writer converts through its private converter, which wraps field_app_priced_quantity.
+    expect(body).toMatch(/v_qa_qty\s*:=\s*public\._field_app_invoice_priced_quantity\(v_chem_qty_a,/);
     expect(body).toMatch(/v_invoice_cost\s*:=\s*v_invoice_cost\s*\+\s*safe_cents_qty\(v_qa_unit_cost,\s*v_qa_qty\)/);
   });
 

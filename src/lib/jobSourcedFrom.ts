@@ -30,10 +30,13 @@ function hasErrorCodePrefix(error: unknown, prefix: string): boolean {
   return message === prefix || message.startsWith(`${prefix}:`) || message.startsWith(`${prefix} `);
 }
 
+// 20270419210200: a batch job's customer is fixed once a tank has been mixed for it.
+const JOB_CUSTOMER_LOCKED_BY_TANK_MESSAGE = "A tank has already been mixed for this job, so its customer can't be changed. Nothing was saved.";
+
 export function jobSaveErrorMessage(error: unknown): string | null {
-  return hasErrorCodePrefix(error, FIELD_PLAN_FIELD_HAS_WORK_PREFIX)
-    ? FIELD_PLAN_FIELD_HAS_WORK_MESSAGE
-    : null;
+  if (hasErrorCodePrefix(error, FIELD_PLAN_FIELD_HAS_WORK_PREFIX)) return FIELD_PLAN_FIELD_HAS_WORK_MESSAGE;
+  if (hasErrorCodePrefix(error, 'JOB_CUSTOMER_LOCKED_BY_TANK')) return JOB_CUSTOMER_LOCKED_BY_TANK_MESSAGE;
+  return null;
 }
 
 export type JobStockPath = 'at_completion' | 'batch';

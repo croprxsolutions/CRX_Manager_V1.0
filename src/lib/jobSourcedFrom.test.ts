@@ -263,6 +263,11 @@ describe('job sourced-from readiness', () => {
       .toBe("Spraying is already recorded on this field, so it can't be taken off the job yet. Remove that pass in field review first.");
     expect(jobSaveErrorMessage({ message: 'OTHER_SAVE_ERROR: keep the normal error' })).toBeNull();
   });
+
+  it('maps the customer lock on a tanked batch job to a plain message (20270419210200)', () => {
+    expect(jobSaveErrorMessage({ message: 'JOB_CUSTOMER_LOCKED_BY_TANK: A tank has already been mixed for this job' }))
+      .toBe("A tank has already been mixed for this job, so its customer can't be changed. Nothing was saved.");
+  });
 });
 
 describe('batch application-record load warning (Mason 2026-11-30, Sol r4)', () => {

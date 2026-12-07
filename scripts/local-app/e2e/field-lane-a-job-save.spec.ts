@@ -484,6 +484,7 @@ test('database fix: an office save keeps line ids so the next tank confirms, cos
   const swap = await save(page, /Save Changes/);
   expect(swap.res.ok()).toBe(false);
   expect(await swap.res.text()).toContain('JOB_CUSTOMER_LOCKED_BY_TANK');
+  await expect(page.getByText("A tank has already been mixed for this job, so its customer can't be changed.", { exact: false })).toBeVisible();
   await page.unrouteAll();
   expect(sql(`SELECT customer_id::text || '|' || coalesce(notes, '') FROM public.jobs WHERE id = '${job}';`)).toBe(`${customer}|Ids kept ${run}`);
   expect(ids()).toBe(idsBefore);

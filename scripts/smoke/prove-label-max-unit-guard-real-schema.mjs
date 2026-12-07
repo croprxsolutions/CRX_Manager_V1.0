@@ -61,11 +61,12 @@ try {
   ok(setMax(size, '0', 'nonsense'));
 
   // The guard runs on the RPC paths too, not only on a direct update.
-  const viaRpc = call(`public.create_product_with_parent(${json({ name: '[LMU] Rpc', product_form: 'liquid' })},
-    ${json({ product_name: '[LMU] Rpc 1 Gal', sku: 'LMU-Rpc', inventory_unit: 'Gal', max_label_rate: 2, max_label_rate_unit: 'L/acre' })}, 'lmu-rpc')`);
+  // Count inside the same transaction, before it rolls back (Sol LOW).
+  const viaRpc = attempt(ADMIN, `${asUser(`r := public.create_product_with_parent(${json({ name: '[LMU] Rpc', product_form: 'liquid' })},
+    ${json({ product_name: '[LMU] Rpc 1 Gal', sku: 'LMU-Rpc', inventory_unit: 'Gal', max_label_rate: 2, max_label_rate_unit: 'L/acre' })}, 'lmu-rpc');`)}
+    v := (SELECT count(*) FROM public.products WHERE sku = 'LMU-Rpc' AND max_label_rate_unit = 'L/acre')::text;`);
   if (!/^ok\|/.test(viaRpc)) refusedUnit(viaRpc, 'L/acre');
-  else assert.equal(scalar(`SELECT count(*) FROM public.products WHERE sku = 'LMU-Rpc' AND max_label_rate_unit = 'L/acre';`), '0',
-    'create_product_with_parent stored an unreadable label maximum unit');
+  else assert.equal(viaRpc, 'ok|0', 'create_product_with_parent stored an unreadable label maximum unit');
 
   // A size that already holds an unreadable unit stays editable on other fields, and can be fixed.
   ok(asAdmin(`UPDATE public.products SET notes = 'edited', max_label_rate = max_label_rate, max_label_rate_unit = max_label_rate_unit

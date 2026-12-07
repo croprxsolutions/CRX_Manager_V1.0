@@ -2,8 +2,8 @@
 
 ## Behavior contract
 
-- A product size's label maximum (`products.max_label_rate` above zero) may be saved only with a unit the rate check can read: `_product_rate_max_unit(unit_fold_invisible(unit), kind)` must give a per-area or per-100-gal basis and a `product_rate_units` unit for at least one rate kind (volume, weight or each). Litres, hectares, typos and a missing unit are refused with `PRODUCT_LABEL_MAX_UNIT_UNREADABLE`, and the screen shows "Nothing was saved. The maximum label rate unit "…" cannot be read. Use a unit such as …".
-- A readable unit of another kind (lb on a liquid) is still allowed; the rate check asks for an over-label reason for it (#3187).
+- A product size's label maximum (`products.max_label_rate` above zero) may be saved only with a unit the rate check can read: `_product_rate_max_unit(unit_fold_invisible(unit), kind)` must give a recognized basis (per acre, per 100 gal, per cwt seed or per seed unit) and a `product_rate_units` unit for at least one rate kind (volume, weight or each). Litres, hectares, typos and a missing unit are refused with `PRODUCT_LABEL_MAX_UNIT_UNREADABLE`, and the screen shows "Nothing was saved. The maximum label rate unit "…" cannot be read. Use a unit such as …".
+- A readable unit of another kind (lb on a liquid) is still allowed. Once #3187 is applied, the rate check asks for an over-label reason for it; before that it reads `not_checked`. This guard covers product-size maxima only; EPA registry maxima are not changed.
 - Enforced by a BEFORE INSERT/UPDATE trigger on `products`, so Product Setup, the setup workbook, bulk import and the product RPCs are all covered.
 - Existing rows are not changed. The trigger fires only when the maximum or its unit changes, so other edits to a size that already holds an unreadable unit still save, and fixing the unit works. #3187's reason requirement stays for those rows.
 - No maximum, or a zero one, needs no unit.

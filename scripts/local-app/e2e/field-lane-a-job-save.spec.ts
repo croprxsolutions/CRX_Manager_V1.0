@@ -587,8 +587,8 @@ test('an archived vendor already on a line stays on it through a save, and is no
   const kept = await save(page, /Save Changes/);
   expect(kept.res.ok(), await kept.res.text()).toBe(true);
   expect(sql(`SELECT string_agg(coalesce(source_vendor_id::text, 'crx'), ',') FROM public.job_chemicals WHERE job_id = '${job}';`)).toBe(laterArchived);
-  // On another job the archived vendor is listed but cannot be picked.
-  await page.goto(`/jobs/${batchJobs()[1]}`);
+  // On another job the archived vendor is listed but cannot be picked (job 0 keeps a vendor line; case 9 moved job 1's to Customer).
+  await page.goto(`/jobs/${batchJobs()[0]}`);
   await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
   await expect(lineWithSource(page, OTHER_VENDOR).locator(`option[value="${laterArchived}"]`)).toHaveCount(0);
 });

@@ -9,6 +9,7 @@ import {
   applicatorErrorMessage,
   saveApplicatorWorkEntry,
   tankOverdrawMessage,
+  tankShortMessage,
   type ApplicatorPhoneField,
   type ApplicatorPhoneJob,
   type CrewMemberChoice,
@@ -29,6 +30,7 @@ import {
   WeatherSection,
   WorkEntryTimingSection,
   EntryProblemNotice,
+  ShortTankCheck,
 } from './ApplicatorWorkEntrySections';
 import useApplicatorWorkEntryResources from './useApplicatorWorkEntryResources';
 import {
@@ -36,8 +38,8 @@ import {
   centralSprayDate,
   choiceKey,
   getSegmentDrafts,
-  isFinishBeforeStart,
   localDateTimeValue,
+  timingProblem,
   type SegmentInput,
 } from './applicatorPhoneFormUtils';
 
@@ -55,13 +57,19 @@ function isPositiveAmount(value: string): boolean {
   return Number.isFinite(amount) && amount > 0;
 }
 
-function isTimingReady(startedAt: string, finishBeforeStart: boolean): boolean {
-  return startedAt !== '' && !finishBeforeStart;
+function isTimingReady(startedAt: string, problem: string | null): boolean {
+  return startedAt !== '' && problem === null;
 }
 
-function overTankMessage(tank: WorkEntrySegmentDraft | undefined, rate: string, outcome: string, gallonsLeft: string): string | null {
-  if (!tank) return null;
-  return tankOverdrawMessage(tank, rate, isGaugeDisposition(outcome) ? { disposition: outcome, gallonsLeft } : null);
+function isTankReady(overTank: string | null, shortTank: string | null, shortConfirmedFor: string | null): boolean {
+  return overTank === null && (shortTank === null || shortTank === shortConfirmedFor);
+}
+
+// Over the tank refuses the save; well short of it needs the applicator's confirmation.
+function tankMessages(tank: WorkEntrySegmentDraft | undefined, rate: string, outcome: string, gallonsLeft: string) {
+  if (!tank) return { overTank: null, shortTank: null };
+  const gauge = isGaugeDisposition(outcome) ? { disposition: outcome, gallonsLeft } : null;
+  return { overTank: tankOverdrawMessage(tank, rate, gauge), shortTank: tankShortMessage(tank, rate, gauge) };
 }
 
 // A paused field must say how many acres are left (zero or more).
@@ -142,6 +150,8 @@ export default function ApplicatorWorkEntryForm({
   const [resumeNote, setResumeNote] = useState('');
   const [restrictedUseValues, setRestrictedUseValues] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  // The confirmation holds the exact warning it answered, so any change to the numbers asks again.
+  const [shortConfirmedFor, setShortConfirmedFor] = useState<string | null>(null);
   const {
     savedEntries,
     loadChoices,
@@ -171,16 +181,16 @@ export default function ApplicatorWorkEntryForm({
     [savedEntries, sprayDate],
   );
   const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
-  const finishBeforeStart = isFinishBeforeStart(startedAt, finishedAt);
-  const overTank = overTankMessage(getSegmentDrafts(segments, loadChoices)[0], carrierRateGpa, gaugeOutcome, gallonsLeft);
+  const timing = timingProblem(startedAt, finishedAt);
+  const { overTank, shortTank } = tankMessages(getSegmentDrafts(segments, loadChoices)[0], carrierRateGpa, gaugeOutcome, gallonsLeft);
   const canSave = loadsState === 'ready'
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
     && isGaugeReady(gaugeOutcome, gallonsLeft)
     && isPositiveAmount(carrierRateGpa)
     && oneRateConfirmed
-    && isTimingReady(startedAt, finishBeforeStart)
-    && overTank === null
+    && isTimingReady(startedAt, timing)
+    && isTankReady(overTank, shortTank, shortConfirmedFor)
     && isPauseReady(pauseField, acresLeft)
     && Boolean(profile?.id)
     && !saving;
@@ -255,7 +265,7 @@ export default function ApplicatorWorkEntryForm({
         onRetryLoads={retryLoads}
         onSegmentChange={setSegmentValue}
       />
-      <EntryProblemNotice message={finishBeforeStart ? 'The finish time is before the start time.' : null} />
+      <EntryProblemNotice message={timing} />
       <CrewSection
         choices={crewChoices}
         selected={crewMemberIds}
@@ -273,6 +283,11 @@ export default function ApplicatorWorkEntryForm({
         onOneRateConfirmedChange={setOneRateConfirmed}
       />
       <EntryProblemNotice message={overTank} />
+      <ShortTankCheck
+        message={shortTank}
+        confirmedFor={shortConfirmedFor}
+        onConfirmedChange={(checked) => setShortConfirmedFor(checked ? shortTank : null)}
+      />
       <WeatherSection
         weather={weather}
         onWeatherChange={(weatherField, value) => setWeather((current) => ({ ...current, [weatherField]: value }))}

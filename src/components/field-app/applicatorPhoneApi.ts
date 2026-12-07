@@ -4,6 +4,7 @@ import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
 import { loadFieldLoad } from './mixerTabletApi';
+import { FUTURE_TIME_MESSAGE, isFutureTime } from './applicatorPhoneFormUtils';
 import { tankCode } from './tankCode';
 
 export interface RestrictedUseFieldDefinition {
@@ -492,13 +493,28 @@ class ApplicatorEntryInvalidError extends Error {
   }
 }
 
-// shortcut: checks this entry alone, not earlier entries from the same tank; the office's close review catches those.
-export function tankOverdrawMessage(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null): string | null {
-  if (segment.tankGallons === null) return null;
+// Mason "Up to 5%": the close check accepts calibration drift within 5% of what the tank held.
+const TANK_TOLERANCE = 0.05;
+
+function tankGallonsUsed(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null) {
   const sprayed = Number(segment.acres) * Number(carrierRateGpa);
   const left = gauge && gauge.disposition !== 'ran_dry' ? Number(gauge.gallonsLeft) : 0;
-  if (!Number.isFinite(sprayed) || !Number.isFinite(left) || sprayed + left <= segment.tankGallons) return null;
-  return `${segment.acres.trim()} acres at ${carrierRateGpa.trim()} gal/ac is ${Math.round(sprayed)} gallons${left > 0 ? ` plus ${left} left` : ''}, but this tank held ${segment.tankGallons} gallons. Check the acres, rate, or gallons left.`;
+  return Number.isFinite(sprayed) && Number.isFinite(left) ? { sprayed, left } : null;
+}
+
+// shortcut: checks this entry alone, not earlier entries from the same tank; the office's close review catches those.
+export function tankOverdrawMessage(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null): string | null {
+  const used = tankGallonsUsed(segment, carrierRateGpa, gauge);
+  if (segment.tankGallons === null || !used || used.sprayed + used.left <= segment.tankGallons * (1 + TANK_TOLERANCE)) return null;
+  return `${segment.acres.trim()} acres at ${carrierRateGpa.trim()} gal/ac is ${Math.round(used.sprayed)} gallons${used.left > 0 ? ` plus ${used.left} left` : ''}, but this tank held ${segment.tankGallons} gallons. Check the acres, rate, or gallons left.`;
+}
+
+// A finished tank whose gallons fall well short may hide a mistyped reading; the same tank can also have sprayed
+// another field, so the applicator confirms instead of being refused (Mason 2026-12-07).
+export function tankShortMessage(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null): string | null {
+  const used = tankGallonsUsed(segment, carrierRateGpa, gauge);
+  if (segment.tankGallons === null || !gauge || !used || used.sprayed + used.left >= segment.tankGallons * (1 - TANK_TOLERANCE)) return null;
+  return `${Math.round(segment.tankGallons - used.sprayed - used.left)} gallons from this tank are not accounted for. Check the gallons left.`;
 }
 
 export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
@@ -509,6 +525,7 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
   const gaugeSegment = draft.segments[draft.segments.length - 1];
   const overTank = tankOverdrawMessage(gaugeSegment, draft.carrierRateGpa, draft.gauge);
   if (overTank) throw new ApplicatorEntryInvalidError(overTank);
+  if (isFutureTime(draft.startedAt) || isFutureTime(draft.finishedAt)) throw new ApplicatorEntryInvalidError(FUTURE_TIME_MESSAGE);
   const weather = draft.weather;
   const hasWeather = [weather.windSpeedMph, weather.windDirection, weather.temperatureF, weather.humidityPercent].some((v) => v.trim() !== '');
   const pass = {

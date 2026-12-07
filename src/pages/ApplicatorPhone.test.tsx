@@ -293,6 +293,41 @@ describe('ApplicatorPhone', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('asks the applicator to confirm a finished tank whose gallons fall well short', async () => {
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 400 }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    // 18 acres at 10 gal/ac with 20 left (meant 200) leaves 200 gallons unaccounted for.
+    fireEvent.click(screen.getByLabelText('When this load finished'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, staying in the tank' }));
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '20' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('200 gallons from this tank are not accounted for.');
+    expect(save).toBeDisabled();
+    const confirm = screen.getByRole('checkbox', { name: 'The gallons left are right; this tank also sprayed another field.' });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(save).not.toBeDisabled());
+    // A changed reading asks again.
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '30' } });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '220' } });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('refuses a start time in the future', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2999-01-01T08:00' } });
+    expect(screen.getByText('The start or finish time is in the future. Enter when you sprayed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
+  });
+
   it('refuses a finish time before the start time', async () => {
     renderPhone();
     await openField();

@@ -55,6 +55,18 @@ export function isFinishBeforeStart(startedAt: string, finishedAt: string): bool
   return startedAt !== '' && finishedAt !== '' && finishedAt < startedAt;
 }
 
+export const FUTURE_TIME_MESSAGE = 'The start or finish time is in the future. Enter when you sprayed.';
+
+// Work is logged after it happens; five minutes covers a phone clock running a little fast.
+export function isFutureTime(value: string, now = new Date()): boolean {
+  return value !== '' && value > localDateTimeValue(new Date(now.getTime() + 5 * 60_000));
+}
+
+export function timingProblem(startedAt: string, finishedAt: string): string | null {
+  if (isFinishBeforeStart(startedAt, finishedAt)) return 'The finish time is before the start time.';
+  return isFutureTime(startedAt) || isFutureTime(finishedAt) ? FUTURE_TIME_MESSAGE : null;
+}
+
 export function areSegmentsReady(segments: SegmentInput[], loadChoices: ApplicatorLoadChoice[]): boolean {
   // One tank per entry (Mason 2026-12-07).
   return segments.length === 1 && segments.every((segment) => {

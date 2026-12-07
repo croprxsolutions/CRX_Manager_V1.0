@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applicatorErrorMessage,
   buildWorkPassPayload,
+  tankShortMessage,
   loadApplicatorLoadChoices,
   loadApplicatorPhoneJobs,
   loadCrewMemberChoices,
@@ -257,8 +258,20 @@ describe('applicatorPhoneApi', () => {
     // 40 acres at 12 gal/ac is 480 gallons, more than a 400-gallon tank.
     expect(() => buildWorkPassPayload({ ...draft, carrierRateGpa: '12', gauge: { disposition: 'ran_dry', gallonsLeft: '' },
       segments: [{ ...draft.segments[0], acres: '40' }] })).toThrow('but this tank held 400 gallons');
-    // 18 acres at 10 gal/ac with 240 left is 420 gallons from a 400-gallon tank.
-    expect(() => buildWorkPassPayload({ ...draft, gauge: { disposition: 'carried', gallonsLeft: '240' } })).toThrow('plus 240 left');
+    // 18 acres at 10 gal/ac with 300 left is 480 gallons from a 400-gallon tank.
+    expect(() => buildWorkPassPayload({ ...draft, gauge: { disposition: 'carried', gallonsLeft: '300' } })).toThrow('plus 300 left');
+    // Within the 5% calibration drift the close check accepts: 41 acres at 10 gal/ac from 400 gallons.
+    expect(() => buildWorkPassPayload({ ...draft, gauge: { disposition: 'ran_dry', gallonsLeft: '' }, segments: [{ ...draft.segments[0], acres: '41' }] })).not.toThrow();
+    expect(() => buildWorkPassPayload({ ...draft, startedAt: '2999-01-01T08:00' })).toThrow('in the future');
+    expect(() => buildWorkPassPayload({ ...draft, finishedAt: '2999-01-01T08:00' })).toThrow('in the future');
+  });
+
+  it('flags a finished tank whose gallons fall well short, but not an unfinished one', () => {
+    const tank = { ...draft.segments[0], acres: '20', tankGallons: 400 };
+    // 20 acres at 10 gal/ac with 20 left (meant 200) leaves 180 gallons unaccounted for.
+    expect(tankShortMessage(tank, '10', { disposition: 'carried', gallonsLeft: '20' })).toBe('180 gallons from this tank are not accounted for. Check the gallons left.');
+    expect(tankShortMessage(tank, '10', { disposition: 'carried', gallonsLeft: '200' })).toBeNull();
+    expect(tankShortMessage(tank, '10', null)).toBeNull();
   });
 
   it('saves a new pass with its retry key and reports a duplicate', async () => {

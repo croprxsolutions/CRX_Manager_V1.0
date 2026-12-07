@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -888,6 +888,33 @@ it('a watcher that lost track rechecks the checkout instead of refusing outright
       assert.throws(() => monitor.assertUnchanged(before), changed);
     }
   }
+});
+
+it('watcher ignores change events that only reading a file or folder caused, not edits', (t) => {
+  const root = scratch(t);
+  const git = (args) => (args[0] === 'ls-files' ? Buffer.from('src/kept ') : Buffer.alloc(0));
+  mkdirSync(path.join(root, 'src'));
+  const kept = path.join(root, 'src/kept');
+  writeFileSync(kept, 'kept');
+  const old = new Date(Date.now() - 86_400_000);
+  utimesSync(kept, old, old);
+  let listener;
+  const start = () => watchCheckout(root, () => new Set(), git,
+    (_, __, onChange) => { listener = onChange; return Object.assign(new EventEmitter(), { close() {} }); });
+  // Windows sends these when a read refreshes a last-access time.
+  let monitor = start();
+  listener('change', 'src');
+  listener('change', path.join('src', 'kept'));
+  monitor.assertUnchanged();
+  const changed = /checkout changed during the browser test \(file watcher saw: src\/kept\)/;
+  writeFileSync(kept, 'edited');
+  listener('change', path.join('src', 'kept'));
+  assert.throws(() => monitor.assertUnchanged(), changed);
+  // A rename event (added, removed or replaced) counts even when the time matches.
+  monitor = start();
+  listener('rename', path.join('src', 'kept'));
+  listener('change', path.join('src', 'kept'));
+  assert.throws(() => monitor.assertUnchanged(), changed);
 });
 
 it('watcher rejects a file edit that is restored before the final snapshot', async (t) => {

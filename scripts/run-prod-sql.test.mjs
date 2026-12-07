@@ -66,6 +66,7 @@ expectNotAllowed("unlisted app function", "perform create_customer(1);");
 expectNotAllowed("function in FROM", "insert into t select * from lo_export(1,'x');");
 expectNotAllowed("comment markers inside strings hide a call (Terra r9)", "perform length('/*') + lo_export(123, '/tmp/x') + length('*/');");
 expectNotAllowed("line comment opener inside a string hides a call", "perform length('--') + lo_export(123, 'x');");
+expectNotAllowed("schema-qualified never-allowed name listed (Terra r10)", "-- ONE_TIME_ALLOW: pg_catalog.lo_export\nperform pg_catalog.lo_export(123, '/tmp/x');");
 expectNotAllowed("never-allowed name even when listed", "-- ONE_TIME_ALLOW: lo_export\nperform lo_export(123, '/tmp/x');");
 const listed = run("local-dryrun", "d.sql", dry("-- ONE_TIME_ALLOW: create_customer\nperform create_customer(1);"), { out: `{"_tag":"Error","error":{"code":"X","message":"failed to execute query: error: ONE_TIME_DRY_RUN_OK: {}"}}\n`, rc: 1 });
 assert.equal(listed.status, 0, `a function named on the reviewed ALLOW line is accepted: ${listed.out}`); pass++;

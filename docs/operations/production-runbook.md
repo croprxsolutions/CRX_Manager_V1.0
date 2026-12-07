@@ -64,7 +64,7 @@ change in a new `docs/changelog.d/<YYYY-MM-DD>-<slug>.md` entry and in its
 Use `scripts/run-prod-sql.sh` and nothing else: a dry run that rolls back, then the apply (only after a
 complete production dry run of the same file hash, a typed project ref, and Mason's approved hash), then
 a reconcile. It keeps a proof log of every run in `runs/`, refuses environment overrides, and never lets
-an apply run twice. Rehearse first with `local` mode against a throwaway local database. The file
+an approved file apply twice from the same computer (the claim is kept per user and machine, so do not apply from a second machine). Rehearse first with `local` mode against a throwaway local database. The file
 conventions and every guard are in the header of the script. Mason's approval and the Sol rules for the
 SQL itself still come from `.claude/commands/ship.md`.
 

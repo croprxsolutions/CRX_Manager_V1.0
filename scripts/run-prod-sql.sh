@@ -79,7 +79,7 @@ extra = set()
 for m in re.finditer(r'(?m)^[ \t]*--[ \t]*ONE_TIME_ALLOW:(.*)$', t):
     extra |= set(m.group(1).lower().split())
 NEVER = r'^(lo_|pg_|set_config$|nextval$|setval$|lastval$|dblink|http|net\.|cron\.|.*(fdw|background)|query_to_xml|xpath|dump|file)'
-assert all(re.fullmatch(r'[a-z_][a-z0-9_.]*', n) and not re.match(NEVER, n) for n in extra), extra
+assert all(re.fullmatch(r'[a-z_][a-z0-9_]*', n) and not re.match(NEVER, n) for n in extra), extra  # plain names only: a schema prefix (pg_catalog.lo_export) would dodge the deny list
 # Comments are not parsed (a /* or -- inside a string would hide code): no block comments; a -- may only start a whole line that has no quote in it.
 assert '/*' not in t
 assert all(re.match(r"[ \t]*--[^'\"$]*$", l) for l in t.split(chr(10)) if '--' in l)

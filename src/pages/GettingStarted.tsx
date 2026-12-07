@@ -419,7 +419,7 @@ export default function GettingStarted() {
         >
           <p>Stock is held by <strong>Firm</strong> sections of a <strong>sent</strong> booking. Maybe and Just quoting sections never hold stock, and the &quot;Planned program&quot; switch only enables scheduling spray jobs. When a Firm booking is sent:</p>
           <ul className="list-disc pl-5 space-y-1">
-            <li><strong>Inventory holds</strong> are automatically created for each product in the quote</li>
+            <li><strong>Inventory holds</strong> are automatically created for each product in its Firm sections</li>
             <li>The held quantities are subtracted from &quot;Net Free&quot; inventory so other quotes don&apos;t over-promise</li>
             <li>Holds show in the inventory page as a separate column</li>
             <li>Each section can have a <strong>&quot;Needed By&quot;</strong> date — holds that expire trigger alerts</li>

@@ -49,15 +49,17 @@ test('tank mismatch flags list on the job, Accept is admin-only and is recorded'
     await flags.screenshot({ path: `${shots}/1-admin-open-job.png` });
 
     // Sales rep (office, not admin): sees the flag, no Accept.
-    localSql(`UPDATE public.profiles SET role = 'sales_rep' WHERE id = '${actor}';`);
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.profiles SET role = 'sales_rep' WHERE id = '${actor}'; COMMIT;`);
     await page.reload();
     await expect(flags.getByText('Sprayed 15% more than left the tank (over the 10% allowance).')).toBeVisible();
     await expect(accept).toHaveCount(0);
     await flags.screenshot({ path: `${shots}/2-sales-rep-no-accept.png` });
 
     // Admin again, job closed: the flag still shows; accept it.
-    localSql(`UPDATE public.profiles SET role = 'admin' WHERE id = '${actor}';
-      UPDATE public.jobs SET status = 'completed', completed_at = now() WHERE id = '${job}';`);
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.profiles SET role = 'admin' WHERE id = '${actor}';
+      UPDATE public.jobs SET status = 'completed', completed_at = now() WHERE id = '${job}'; COMMIT;`);
     await page.reload();
     await expect(accept).toBeVisible();
     await accept.click();

@@ -410,6 +410,14 @@ describe('buildInvoicePdfDataFromRow — M5 early-pay discount', () => {
     expect(data.discount_earned_cents).toBe(0);
   });
 
+  it('prints no offer the database has ruled out, and reads one passed on the row itself (Sol H6, LOW 28)', async () => {
+    installFromMock({ invoice_items: [ONE_LINE], invoices: {} });
+    mockRpc.mockResolvedValue({ data: [{ offer_cents: 2474, discount_date: '2099-12-11', taken_cents: 0, taken_on: null, blocked: 'write_off' }], error: null });
+    const data = await buildInvoicePdfDataFromRow(listRow({ ...chem, discount_earned_cents: 2474 }));
+    expect(mockRpc).toHaveBeenCalledWith('get_invoice_early_pay', { p_invoice_ids: ['inv-1'] });
+    expect(data.early_pay_note).toBeNull();
+  });
+
   it('prints the discount taken as its own row', async () => {
     installFromMock({ invoice_items: [ONE_LINE], invoices: { discount_earned_cents: 2474, discount_date: '2026-12-11' } });
     mockRpc.mockResolvedValue({ data: [{ offer_cents: 2474, discount_date: '2026-12-11', taken_cents: 2474, taken_on: '2026-12-09' }], error: null });
@@ -423,7 +431,10 @@ describe('buildInvoicePdfDataFromRow — M5 early-pay discount', () => {
     mockRpc.mockResolvedValue({ data: null, error: { code: 'XX000', message: 'boom' } });
     await expect(buildInvoicePdfDataFromRow(listRow(chem))).rejects.toBeInstanceOf(InvoiceDetailsUnavailableError);
     mockRpc.mockResolvedValue({ data: null, error: { code: 'PGRST202', message: 'not found' } });
-    expect((await buildInvoicePdfDataFromRow(listRow(chem))).early_pay_note).toBeNull();
+    const missing = await buildInvoicePdfDataFromRow(listRow(chem));
+    expect(missing.early_pay_note).toBeNull();
+    // Without the M5 read (not applied or rolled back) the stored offer prints its pre-M5 line (Sol MED 13).
+    expect(missing.discount_earned_cents).toBe(2474);
     mockRpc.mockClear();
     installFromMock({ invoice_items: [ONE_LINE], invoices: {} });
     await buildInvoicePdfDataFromRow(listRow(chem));

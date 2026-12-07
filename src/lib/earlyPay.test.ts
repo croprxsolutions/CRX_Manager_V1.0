@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { earlyPayLine, earlyPayMatch, earlyPayPdfLines, earlyPayTotal, formatEarlyPayDate } from './earlyPay';
+import { earlyPayBlockedWhy, earlyPayLine, earlyPayMatch, earlyPayPdfLines, earlyPayTotal, formatEarlyPayDate, prepayFullCents } from './earlyPay';
 
 // CS-2026-0037: $1,237.00 owed, $24.74 off if paid in full by Dec 11, 2026 (M5, the approved mockup).
 const base = { invoiceType: 'chemical_sale', balanceCents: 123700, offerCents: 2474, discountDate: '2026-12-11', paymentDate: '2026-12-09' };
@@ -18,7 +18,7 @@ describe('earlyPayLine (Record Payment, one line per invoice)', () => {
   });
   it('warns on a near miss and on paying the full price', () => {
     expect(earlyPayLine({ ...base, allocatedCents: 123000, unallocatedCents: 0 }))
-      .toEqual({ kind: 'near_miss', offerCents: 2474, owingCents: 700, fillCents: 121226, toPrepayCents: 1774 });
+      .toEqual({ kind: 'near_miss', offerCents: 2474, owingCents: 700, fillCents: 121226, toPrepayCents: 1774, canFill: true });
     expect(earlyPayLine({ ...base, allocatedCents: 123700, unallocatedCents: 0 }))
       .toMatchObject({ kind: 'near_miss', owingCents: 0, toPrepayCents: 2474 });
   });
@@ -78,5 +78,32 @@ describe('PDF wording', () => {
   });
   it('formats dates for screens', () => {
     expect(formatEarlyPayDate('2026-12-11')).toBe('Dec 11, 2026');
+  });
+});
+
+// 8 Dec (Sol MED 20 / Mason LOW 13; Mason MED 4; Sol H1/H2).
+describe('8 Dec fixes', () => {
+  it('a near-miss Fill is off when the check cannot fund it, and the prepay share is what is left after Fill', () => {
+    // $1,000.00 check, $1,230.00 allocated: after Fill $1,212.26 the check is still $212.26 short.
+    expect(earlyPayLine({ ...base, allocatedCents: 123000, unallocatedCents: -23000 })).toMatchObject({ kind: 'near_miss', canFill: false, toPrepayCents: 0 });
+    // $1,220.00 check, $1,230.00 allocated: Fill leaves $7.74 for prepay.
+    expect(earlyPayLine({ ...base, allocatedCents: 123000, unallocatedCents: -1000 })).toMatchObject({ kind: 'near_miss', canFill: true, toPrepayCents: 774 });
+  });
+  it('prepay Full pays in full with the discount while the offer is open and the bucket covers it', () => {
+    const offer = { offerCents: 2474, discountDate: '2026-12-11' };
+    expect(prepayFullCents({ balanceCents: 123700, pendingCents: 0, bucketCents: 300000 }, offer, '2026-12-09')).toEqual({ cents: 121226, discountCents: 2474 });
+    expect(prepayFullCents({ balanceCents: 123700, pendingCents: 50000, bucketCents: 300000 }, offer, '2026-12-11')).toEqual({ cents: 71226, discountCents: 2474 });
+    // Too little in the bucket, the date passed, or no offer: the whole rest, as before.
+    expect(prepayFullCents({ balanceCents: 123700, pendingCents: 0, bucketCents: 100000 }, offer, '2026-12-09')).toEqual({ cents: 100000, discountCents: 0 });
+    expect(prepayFullCents({ balanceCents: 123700, pendingCents: 0, bucketCents: 300000 }, offer, '2026-12-12')).toEqual({ cents: 123700, discountCents: 0 });
+    expect(prepayFullCents({ balanceCents: 123700, pendingCents: 0, bucketCents: 300000 }, null, '2026-12-09')).toEqual({ cents: 123700, discountCents: 0 });
+  });
+  it('names the new reasons an offer is blocked', () => {
+    expect(earlyPayBlockedWhy('late_credit', '2026-12-11')).toBe('a credit was applied to this invoice after Dec 11, 2026');
+    expect(earlyPayBlockedWhy('month_closed', '2026-12-11')).toBe("today's accounting month is closed");
+  });
+  it('the PDF prints no offer the database has ruled out (Sol H6, Mason MED 1)', () => {
+    expect(earlyPayPdfLines({ offerCents: 2474, discountDate: '2026-12-11', balanceCents: 113700, takenCents: 0, takenOn: null, blocked: 'write_off' }, '2026-12-09'))
+      .toEqual({ note: null, row: null });
   });
 });

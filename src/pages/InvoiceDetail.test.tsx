@@ -3160,3 +3160,84 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
     expect(saveCalls()).toHaveLength(1);
   });
 });
+
+// M5, 8 Dec (Mason's review MED 2; Sol MED 8, 18, 19): the invoice page's own Print, the write-off list and the
+// payment form with an early-pay offer.
+describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
+  const posted = {
+    id: 'inv-123', invoice_number: 'CS-0037', status: 'posted', invoice_type: 'chemical_sale',
+    customer_id: 'cust-1', order_id: 'ord-1', total_amount_cents: 123700, balance_cents: 123700,
+    paid_amount_cents: 0, prepay_applied_cents: 0, write_off_cents: 0, invoice_date: '2026-11-20', due_date: null,
+    created_at: '2026-11-20T00:00:00Z', invoice_group_id: null, invoice_post_version: 'v1:loaded',
+    discount_earned_cents: 2474, discount_date: '2099-12-11',
+  };
+  const lines = [{ id: 'it-1', order_item_id: 'oi-1', product_id: 'p-1', product: { product_name: 'Herbicide' }, description: 'Herbicide', quantity: 100, unit_price_cents: 1237, extended_cents: 123700, sort_order: 0, charge_type: null }];
+  const offer = { invoice_id: 'inv-123', offer_cents: 2474, discount_date: '2099-12-11', base_cents: 123700, rate_pct: 2, taken_cents: 0, taken_on: null, paid_on: null, blocked: null };
+
+  function load(invoice: Record<string, unknown>, writeOffs: unknown[] = []) {
+    let reads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'invoices') return buildChain({ data: ++reads <= 2 ? invoice : [], error: null });
+      if (table === 'invoice_items') return buildChain({ data: lines, error: null });
+      if (table === 'write_offs') return buildChain({ data: writeOffs, error: null });
+      return buildChain({ data: [], error: null });
+    });
+  }
+  function earlyPayRead(answer: { data: unknown; error: unknown }) {
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'get_invoice_early_pay' ? answer : { data: null, error: null }));
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    intentKeys.clear();
+    nextIntentKey.value = 0;
+    authRole.value = 'admin';
+  });
+
+  it('Print carries the early-pay offer the emailed PDF prints (Mason MED 2)', async () => {
+    const { downloadInvoicePdf } = await import('../lib/invoicePdf');
+    load(posted);
+    earlyPayRead({ data: [offer], error: null });
+    renderInvoiceDetail();
+    await screen.findByText(/off if paid in full by/);
+    fireEvent.click(screen.getByRole('button', { name: 'Print…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Print with defaults' }));
+    await waitFor(() => expect(downloadInvoicePdf).toHaveBeenCalledWith(expect.objectContaining({
+      early_pay_note: 'Early-pay discount: $24.74 if paid in full by 12/11/2099 (pay $1,212.26).', early_pay_row: null,
+    })));
+  });
+
+  it('a failed early-pay read still opens the invoice, without the discount block (Sol MED 19)', async () => {
+    load(posted);
+    earlyPayRead({ data: null, error: { code: 'XX000', message: 'boom' } });
+    renderInvoiceDetail();
+    expect(await screen.findByRole('button', { name: 'Record payment' })).toBeInTheDocument();
+    expect(screen.queryByText(/off if paid in full by/)).not.toBeInTheDocument();
+  });
+
+  it('offers no hand Reverse on an early-pay discount row (Sol MED 8)', async () => {
+    load({ ...posted, status: 'paid', balance_cents: 0, paid_amount_cents: 121226, write_off_cents: 3474 }, [
+      { id: 'wo-1', amount_cents: 1000, reason: 'Damaged', created_at: '2026-11-25T00:00:00Z', reversed_at: null, kind: 'write_off' },
+      { id: 'wo-2', amount_cents: 2474, reason: 'Early-pay discount: paid in full by 12/11/2099', created_at: '2026-11-26T00:00:00Z', reversed_at: null, kind: 'early_pay_discount' },
+    ]);
+    earlyPayRead({ data: [{ ...offer, taken_cents: 2474, taken_on: '2026-11-26' }], error: null });
+    renderInvoiceDetail();
+    await screen.findByText('Early-pay discount: paid in full by 12/11/2099');
+    expect(screen.getAllByRole('button', { name: /Reverse/ })).toHaveLength(1);
+  });
+
+  it('the payment form offers Undo only right after a Fill (Sol MED 18)', async () => {
+    load(posted);
+    earlyPayRead({ data: [offer], error: null });
+    renderInvoiceDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const amount = await screen.findByRole('spinbutton');
+    fireEvent.change(amount, { target: { value: '1212.26' } });
+    expect(await screen.findByText(/filled: pays in full with the early-pay discount/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Undo the fill/ })).not.toBeInTheDocument();
+    fireEvent.change(amount, { target: { value: '1230' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Undo the fill/ }));
+    expect(amount).toHaveValue(1230);
+  });
+});

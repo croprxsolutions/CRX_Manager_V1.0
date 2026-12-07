@@ -9,7 +9,7 @@ export type EarlyPayLineState =
   | { kind: 'none' }
   | { kind: 'offer'; offerCents: number; discountDate: string; fillCents: number; canFill: boolean }
   | { kind: 'filled'; offerCents: number; filledCents: number }
-  | { kind: 'near_miss'; offerCents: number; owingCents: number; fillCents: number; toPrepayCents: number }
+  | { kind: 'near_miss'; offerCents: number; owingCents: number; fillCents: number; toPrepayCents: number; canFill: boolean }
   | { kind: 'part'; restCents: number; discountDate: string }
   | { kind: 'ended'; discountDate: string; paymentDate: string }
   /** The database says the offer can no longer be earned (get_invoice_early_pay's blocked reason). */
@@ -43,9 +43,11 @@ export function earlyPayLine(r: EarlyPayRowInput & { unallocatedCents: number })
   const a = r.allocatedCents;
   if (a === fillCents) return { kind: 'filled', offerCents: r.offerCents, filledCents: fillCents };
   if (a > fillCents) {
-    // What Fill frees goes to prepay only if the check covers what is allocated now.
-    const toPrepayCents = r.unallocatedCents >= 0 ? a - fillCents : 0;
-    return { kind: 'near_miss', offerCents: r.offerCents, owingCents: Math.max(r.balanceCents - a, 0), fillCents, toPrepayCents };
+    // After Fill the check has unallocatedCents + (a - fillCents) left: Fill is offered only when that covers what is
+    // allocated (Sol MED 20 / Mason LOW 13), and that remainder is what goes to prepay.
+    const leftAfterFill = r.unallocatedCents + (a - fillCents);
+    return { kind: 'near_miss', offerCents: r.offerCents, owingCents: Math.max(r.balanceCents - a, 0), fillCents,
+      toPrepayCents: Math.max(leftAfterFill, 0), canFill: leftAfterFill >= 0 };
   }
   if (a > 0) return { kind: 'part', restCents: fillCents - a, discountDate: r.discountDate };
   return { kind: 'offer', offerCents: r.offerCents, discountDate: r.discountDate, fillCents, canFill: r.unallocatedCents + a >= fillCents };
@@ -70,6 +72,33 @@ export function earlyPayTotal(rows: EarlyPayRowInput[]): number {
     const line = earlyPayLine({ ...r, unallocatedCents: 0 });
     return s + (line.kind === 'filled' ? line.offerCents : 0);
   }, 0);
+}
+
+/**
+ * Prepay "apply full" (Mason's review MED 4; Q2: prepay applied by the date counts, as of the day it is applied):
+ * with an offer still open today, the amount that pays the invoice in full with its discount, when the bucket covers
+ * it; otherwise the whole rest (min of bucket and rest), as before. offer = null when there is none to take.
+ */
+export function prepayFullCents(
+  r: { balanceCents: number; pendingCents: number; bucketCents: number },
+  offer: { offerCents: number; discountDate: string } | null,
+  today: string,
+): { cents: number; discountCents: number } {
+  const rest = r.balanceCents - r.pendingCents;
+  const withDiscount = offer && today <= offer.discountDate ? rest - offer.offerCents : 0;
+  if (offer && withDiscount > 0 && r.bucketCents >= withDiscount) return { cents: withDiscount, discountCents: offer.offerCents };
+  return { cents: Math.max(Math.min(r.bucketCents, rest), 0), discountCents: 0 };
+}
+
+/** Why an offer can no longer be earned (get_invoice_early_pay's blocked), in plain words for the screens. */
+export function earlyPayBlockedWhy(reason: string, discountDate: string): string {
+  switch (reason) {
+    case 'late': return `an earlier payment on this invoice was dated after ${formatEarlyPayDate(discountDate)}`;
+    case 'late_credit': return `a credit was applied to this invoice after ${formatEarlyPayDate(discountDate)}`;
+    case 'write_off': return 'part of this invoice was written off';
+    case 'month_closed': return "today's accounting month is closed";
+    default: return 'this invoice has money the discount cannot count';
+  }
 }
 
 /** "Dec 11, 2026" on screens. */

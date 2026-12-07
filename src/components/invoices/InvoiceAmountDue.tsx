@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import Card from '../ui/Card';
 import { formatCentsMinus as fmt } from '../../lib/money';
-import { formatEarlyPayDate } from '../../lib/earlyPay';
+import { earlyPayBlockedWhy, formatEarlyPayDate } from '../../lib/earlyPay';
 import type { InvoiceBreakdown } from '../../lib/invoiceChargeLines';
 
 interface Props {
@@ -59,8 +59,7 @@ function EarlyPayBlock({ view, balanceCents, action }: { view: EarlyPayView; bal
       <p className="text-secondary">Not taken: paid without the discount.</p>
     ) : blocked ? (
       <p className="text-secondary">
-        {formatEarlyPayDate(discountDate)} offer can no longer be taken: {blocked === 'late' ? 'an earlier payment was dated after it'
-          : blocked === 'write_off' ? 'part of this invoice was written off' : 'this invoice has money the discount cannot count'}.
+        {formatEarlyPayDate(discountDate)} offer can no longer be taken: {earlyPayBlockedWhy(blocked, discountDate)}.
       </p>
     ) : today > discountDate ? (
       <p className="text-secondary">Ended {formatEarlyPayDate(discountDate)}: not paid in full by then.</p>

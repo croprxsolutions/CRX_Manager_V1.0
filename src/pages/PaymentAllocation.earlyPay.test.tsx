@@ -86,7 +86,10 @@ const inv = (id: string, number: string, balance: number, offer: number, date: s
   total_amount_cents: balance, balance_cents: balance, discount_earned_cents: offer, discount_date: date,
 });
 
+// The invoices on screen, so the early-pay read answers with each one's offer and date unless a test says otherwise.
+let listed: Array<{ id: string; discount_earned_cents: number; discount_date: string | null }> = [];
 function tables(invoices: unknown[]) {
+  listed = invoices as typeof listed;
   mockFrom.mockImplementation((table: string) => buildChain(
     table === 'customers' ? { data: [customer], error: null }
       : table === 'invoices' ? { data: invoices, error: null, count: invoices.length } as { data: unknown; error: unknown }
@@ -101,8 +104,11 @@ async function pickCustomer() {
 }
 
 // get_invoice_early_pay as the database answers it on load: offers still open unless a test says otherwise.
-function earlyPayRead(overrides: Record<string, { blocked?: string | null; taken_cents?: number }> = {}) {
-  return (ids: string[]) => ({ data: ids.map((id) => ({ invoice_id: id, blocked: null, taken_cents: 0, ...(overrides[id] ?? {}) })), error: null });
+function earlyPayRead(overrides: Record<string, { blocked?: string | null; taken_cents?: number; offer_cents?: number; discount_date?: string | null }> = {}) {
+  return (ids: string[]) => ({ data: ids.map((id) => {
+    const row = listed.find((i) => i.id === id);
+    return { invoice_id: id, offer_cents: row?.discount_earned_cents ?? 0, discount_date: row?.discount_date ?? null, blocked: null, taken_cents: 0, ...(overrides[id] ?? {}) };
+  }), error: null });
 }
 
 describe('Record Payment: early-pay discount (M5)', () => {
@@ -141,6 +147,29 @@ describe('Record Payment: early-pay discount (M5)', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' }));
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('1230.00');
+  });
+
+  it('uses the offer and date from the database read, not the list (Sol H4)', async () => {
+    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    const read = earlyPayRead({ 'i-37': { offer_cents: 1000, discount_date: '2099-12-20' } });
+    mockRpc.mockImplementation((name: string, args?: { p_invoice_ids?: string[] }) => Promise.resolve(name === 'get_invoice_early_pay'
+      ? read(args?.p_invoice_ids ?? []) : { data: null, error: null }));
+    await pickCustomer();
+    expect(await screen.findByText('$10.00')).toBeInTheDocument();
+    expect(screen.getByText('Dec 20, 2099')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Fill \$1,227\.00 on CS-2026-0037/ })).toBeInTheDocument();
+  });
+
+  it('Undo on one invoice puts back only what its own Fill changed (Sol H5)', async () => {
+    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11'), inv('i-41', 'CS-2026-0041', 85620, 1712, '2099-12-11')]);
+    await pickCustomer();
+    await screen.findAllByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '5000' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26 on CS-2026-0037/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Fill \$839\.08 on CS-2026-0041/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' }));
+    expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('');
+    expect(screen.getByLabelText('Allocate to CS-2026-0041')).toHaveValue('839.08');
   });
 
   it('never offers a discount the database has ruled out or already took (Sol r1)', async () => {
@@ -202,7 +231,7 @@ describe('Record Payment: early-pay discount (M5)', () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'allocate_payment'
       ? { data: { success: true, allocation_set_id: 'set-1', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 1 }, error: null }
-      : name === 'get_invoice_early_pay' ? { data: [{ invoice_id: 'i-37', taken_cents: mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? 2474 : 0, blocked: null }], error: null }
+      : name === 'get_invoice_early_pay' ? { data: [{ invoice_id: 'i-37', offer_cents: 2474, discount_date: '2099-12-11', taken_cents: mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? 2474 : 0, blocked: null }], error: null }
         : { data: null, error: null }));
     await pickCustomer();
     await screen.findByText(/Early-pay discount/);

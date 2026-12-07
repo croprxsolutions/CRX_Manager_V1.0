@@ -10,6 +10,8 @@ export interface EarlyPayPdfInput {
   balanceCents: number;
   takenCents: number;
   takenOn: string | null;
+  /** get_invoice_early_pay's reason the offer can no longer be earned: no offer is printed then (Sol H6, Mason MED 1). */
+  blocked?: string | null;
 }
 
 /** "12/11/2026" and "12/9" from a YYYY-MM-DD day, with no time zone shift. */
@@ -30,7 +32,7 @@ export function earlyPayPdfLines(d: EarlyPayPdfInput, today: string): { note: st
     const when = [d.takenOn && `paid ${md(d.takenOn)}`, d.discountDate && `by ${md(d.discountDate)}`].filter(Boolean).join(", ");
     return { note: null, row: { label: when ? `Early-pay discount (${when})` : "Early-pay discount", cents: d.takenCents } };
   }
-  if (!(d.offerCents > 0) || !d.discountDate || d.balanceCents <= 0) return { note: null, row: null };
+  if (!(d.offerCents > 0) || !d.discountDate || d.balanceCents <= 0 || d.blocked) return { note: null, row: null };
   if (today > d.discountDate) return { note: `Early-pay discount ended ${mdy(d.discountDate)}.`, row: null };
   const pay = d.balanceCents - d.offerCents;
   if (pay <= 0) return { note: null, row: null };

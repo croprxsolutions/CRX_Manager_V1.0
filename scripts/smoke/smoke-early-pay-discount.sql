@@ -59,13 +59,13 @@ BEGIN
 
   -- A
   SELECT status || '|' || balance_cents || '|' || write_off_cents INTO v_state FROM invoices WHERE id = v_inv1;
-  IF v_state <> 'paid|0|2474'
+  IF v_state IS DISTINCT FROM 'paid|0|2474'
      OR (SELECT count(*) FROM write_offs WHERE invoice_id = v_inv1 AND kind = 'early_pay_discount' AND reversed_at IS NULL) <> 1 THEN
     v_fails := v_fails || format(' A: %s (want paid|0|2474 and one early-pay row);', v_state);
   END IF;
   -- B
   SELECT status || '|' || balance_cents || '|' || write_off_cents INTO v_state FROM invoices WHERE id = v_inv2;
-  IF v_state <> 'posted|73700|0' THEN
+  IF v_state IS DISTINCT FROM 'posted|73700|0' THEN
     v_fails := v_fails || format(' B: %s (want posted|73700|0);', v_state);
   END IF;
   -- C
@@ -75,7 +75,7 @@ BEGIN
   SET CONSTRAINTS ALL IMMEDIATE;
   SET CONSTRAINTS ALL DEFERRED;
   SELECT status || '|' || balance_cents || '|' || write_off_cents INTO v_state FROM invoices WHERE id = v_inv1;
-  IF v_state <> 'posted|123700|0'
+  IF v_state IS DISTINCT FROM 'posted|123700|0'
      OR (SELECT count(*) FROM write_offs WHERE invoice_id = v_inv1 AND kind = 'early_pay_discount' AND reversed_at IS NOT NULL) <> 1 THEN
     v_fails := v_fails || format(' C: %s (want posted|123700|0, the row reversed);', v_state);
   END IF;

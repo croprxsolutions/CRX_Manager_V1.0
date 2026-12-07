@@ -613,16 +613,18 @@ export async function buildInvoicePdfDataFromRow(
   // M5: a chemical sale's early-pay offer is a real discount now; read it only when there can be one (an offer, or a
   // write-off that may be the discount taken). Before the migration is applied the read does not exist: no line.
   let earlyPay: ReturnType<typeof earlyPayPdfLines> = { note: null, row: null };
-  if (inv.invoice_type === 'chemical_sale' && ((billingRow?.discount_earned_cents ?? 0) > 0 || (inv.write_off_cents ?? 0) > 0)) {
+  // Without the M5 read (not applied, or rolled back) a chemical sale's offer prints the pre-M5 "Discount Earned" line.
+  let earlyPayMissing = false;
+  if (inv.invoice_type === 'chemical_sale' && ((pickDiscount ?? 0) > 0 || (inv.write_off_cents ?? 0) > 0)) {
     const { data: ep, error: epError } = await db.rpc('get_invoice_early_pay', { p_invoice_ids: [inv.id] })
       .then((r) => r, () => ({ data: null, error: { code: 'fetch' } }));
-    const missing = (epError as { code?: string } | null)?.code === 'PGRST202';
-    if ((epError && !missing) || (!epError && !Array.isArray(ep))) throw new InvoiceDetailsUnavailableError();
-    const row = Array.isArray(ep) ? ep[0] as { offer_cents: number; discount_date: string | null; taken_cents: number; taken_on: string | null; paid_on?: string | null } | undefined : undefined;
+    earlyPayMissing = (epError as { code?: string } | null)?.code === 'PGRST202';
+    if ((epError && !earlyPayMissing) || (!epError && !Array.isArray(ep))) throw new InvoiceDetailsUnavailableError();
+    const row = Array.isArray(ep) ? ep[0] as { offer_cents: number; discount_date: string | null; taken_cents: number; taken_on: string | null; paid_on?: string | null; blocked?: string | null } | undefined : undefined;
     if (row) {
       // "paid 12/9": the last payment date counted, not the day the discount was booked (Sol r1).
       earlyPay = earlyPayPdfLines({ offerCents: row.offer_cents, discountDate: row.discount_date, balanceCents: inv.balance_cents || 0,
-        takenCents: row.taken_cents, takenOn: row.paid_on ?? row.taken_on }, chicagoToday());
+        takenCents: row.taken_cents, takenOn: row.paid_on ?? row.taken_on, blocked: row.blocked ?? null }, chicagoToday());
     }
   }
   // #2: diluent rate. Caller-supplied (in-editor live form) wins; a list caller omits
@@ -703,7 +705,7 @@ export async function buildInvoicePdfDataFromRow(
     credit_applied_cents: (inv.credit_applied_cents !== undefined ? inv.credit_applied_cents : billingRow?.credit_applied_cents) || 0,
     balance_cents: inv.balance_cents || 0,
     // #33: informational Discount Earned line (does NOT change total/balance). A chemical sale prints M5's words.
-    discount_earned_cents: inv.invoice_type === 'chemical_sale' ? 0 : pickDiscount || 0,
+    discount_earned_cents: inv.invoice_type === 'chemical_sale' && !earlyPayMissing ? 0 : pickDiscount || 0,
     early_pay_row: earlyPay.row,
     early_pay_note: earlyPay.note,
     options,

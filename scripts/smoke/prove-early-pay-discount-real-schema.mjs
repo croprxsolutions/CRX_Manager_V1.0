@@ -14,7 +14,7 @@
  *                 $1,212.26 paid by the date) leaves $24.74 owed (rolled back).
  *   APPLY:  refused under autocommit and while a chemical sale already carries an offer; then POSTFLIGHT_OK; a second
  *           apply is refused.
- *   AFTER (green): the plan's 18 cases (Plans/2026-12-01 M5 early-pay discount plan.md, section 9), each printed.
+ *   AFTER (green): the plan's 18 cases (Plans/2026-12-01 M5 early-pay discount plan.md, section 9) and the 8 Dec cases 19-22 (Sol H1, H2, H6; unpost clears the offer), each printed. M5_COLLECT=1 runs 19-22 to the end and lists every red one.
  *   ROLLBACK: scripts/smoke/early-pay-discount-reverse.sql is refused while early-pay rows exist; on a second clean
  *             copy it restores the old schema and the migration then applies again.
  *
@@ -72,7 +72,7 @@ function copyDb(name) {
 }
 
 // Customers and invoices (fresh ids per run).
-const C = Object.fromEntries(['A', 'B', 'Cc', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X']
+const C = Object.fromEntries(['A', 'B', 'Cc', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'Ab', 'Ac']
   .map((k) => [k, randomUUID()]));
 const I = {};
 let T; // Chicago today, YYYY-MM-DD
@@ -439,6 +439,79 @@ try {
   fixture(`UPDATE public.invoices SET invoice_date = DATE '${lastMonth}' + 3 WHERE id = '${I.m7b}';`);
   assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.m7b}', 2, ${day(5)}, 'm5-m7b-${RUN}')`), /closed accounting period/);
   console.log('[18] M7: an invoice of a closed month paid on time this month takes its discount (closed-month invoice money fields only); setting an offer on a closed-month invoice is refused');
+
+  // ---------------------------------------------------------------- 8 Dec fixes (Taha's triage of the final Sol and
+  // Mason's 2 Dec review). M5_COLLECT=1 prints each failure and carries on, so one run shows every red case.
+  fixture(`DELETE FROM public.accounting_periods WHERE period_start = DATE '${lastMonth}';`); // case 18 closed it
+  const collected = [];
+  const fix = (label, fn) => {
+    try { fn(); } catch (e) {
+      if (process.env.M5_COLLECT !== '1') throw e;
+      collected.push(label);
+      console.log(`[red] ${label}: ${String(e.message).split('\n').slice(0, 6).join(' / ')}`);
+    }
+  };
+
+  // 19 (Sol H1): today's month closed, a check dated in an open month: the payment saves, no discount, the read says why.
+  fix('19', () => {
+    const lm = val(`SELECT (date_trunc('month', DATE '${T}') - interval '1 month')::date;`);
+    const thisMonth = val(`SELECT date_trunc('month', DATE '${T}')::date;`);
+    I.h1 = randomUUID();
+    fixture(`INSERT INTO public.invoices (id, customer_id, invoice_number, invoice_type, status, total_amount_cents, created_by,
+        invoice_date, due_date, posted_by, posted_at)
+      VALUES ('${I.h1}', '${C.Y}', '[M5] h1 ${RUN}', 'chemical_sale', 'posted', 123700, '${ADMIN}', DATE '${lm}' + 1, DATE '${lm}' + 31, '${ADMIN}', now());`);
+    as(ADMIN, `public.set_invoice_early_pay_discount('${I.h1}', 2, DATE '${lm}' + 25, 'm5-h1-set-${RUN}')`);
+    fixture(`INSERT INTO public.accounting_periods (period_start, period_end, status) VALUES (DATE '${thisMonth}', (DATE '${thisMonth}' + interval '1 month - 1 day')::date, 'closed');`);
+    try {
+      const r = sql(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated;
+        SELECT public.allocate_payment('${C.Y}', 121226, 'check', 'M5-h1', 'M5-h1', DATE '${lm}' + 20, 'm5',
+          '[{"invoice_id":"${I.h1}","amount_cents":121226}]'::jsonb, '${ADMIN}', 'm5-pay-h1-${RUN}');
+        COMMIT;`, { allowFailure: true });
+      assert.equal(r.status, 0, `the timely payment must save: ${r.stderr}`);
+      assert.equal(state('h1'), 'posted|2474|0|0|0');
+      assert.equal(JSON.parse(as(ADMIN, `public.get_invoice_early_pay(ARRAY['${I.h1}']::uuid[])`))[0].blocked, 'month_closed');
+    } finally {
+      fixture(`DELETE FROM public.accounting_periods WHERE period_start = DATE '${thisMonth}';`);
+    }
+  });
+  console.log('[19] today\'s month closed, a $1,212.26 check dated in last (open) month by the date: the payment saves, no discount ($24.74 owed), the read says month_closed (Sol H1)');
+
+  // 20 (Sol H2; Taha 2026-12-08): a credit counts only if applied on or before the discount date.
+  fix('20', () => {
+    fixture(invoice('lc', 'Z', 123700, { invDay: -10 }) + invoice('lcMemo', 'Z', -21226, { type: 'credit_memo' })
+      + invoice('okc', 'Ab', 123700) + invoice('okcMemo', 'Ab', -21226, { type: 'credit_memo' }));
+    setOffer('lc', 2, -1, 'lc');
+    as(ADMIN, `public.apply_credit_memo_to_invoice('${I.lcMemo}', '${I.lc}', 21226, '${ADMIN}', 'm5-lc-cm-${RUN}')`);
+    pay('Z', 100000, 'lc', 'lc', -2);
+    assert.equal(state('lc'), 'posted|2474|0|0|0', 'a credit applied after the date: no discount');
+    assert.equal(JSON.parse(as(ADMIN, `public.get_invoice_early_pay(ARRAY['${I.lc}']::uuid[])`))[0].blocked, 'late_credit');
+    setOffer('okc', 2, 5, 'okc');
+    as(ADMIN, `public.apply_credit_memo_to_invoice('${I.okcMemo}', '${I.okc}', 21226, '${ADMIN}', 'm5-okc-cm-${RUN}')`);
+    pay('Ab', 100000, 'okc', 'okc');
+    assert.equal(state('okc'), 'paid|0|2474|1|0', 'a credit applied by the date still counts');
+  });
+  console.log('[20] a $212.26 credit applied after the discount date plus a $1,000.00 check dated before it: no discount, the read says late_credit; the same credit applied by the date: taken (Sol H2, Taha 8 Dec)');
+
+  // 21 (Sol H6 / Mason MED 1): an offer nothing can earn is refused at any amount, so no PDF promises it.
+  fix('21', () => {
+    fixture(invoice('woSet', 'Ac', 123700));
+    as(ADMIN, `public.apply_write_off('${I.woSet}', 10000, 'damaged', '${ADMIN}', 'm5-woset-${RUN}')`);
+    assert.match(refusedAs(ADMIN, `public.set_invoice_early_pay_discount('${I.woSet}', 2, ${day(5)}, 'm5-woset-set-${RUN}')`),
+      /EARLY_PAY_NOT_EARNED: .*written off/);
+    assert.equal(val(`SELECT COALESCE(discount_earned_cents, 0) || '|' || COALESCE(discount_date::text, '-') FROM public.invoices WHERE id = '${I.woSet}';`), '0|-');
+  });
+  console.log('[21] a $100.00 write-off, then the admin sets 2%: refused (EARLY_PAY_NOT_EARNED, part written off), no offer kept (Sol H6, Mason MED 1)');
+
+  // 22 (Mason MED 3): unpost clears the offer, so an edited and reposted invoice never takes the old cents.
+  fix('22', () => {
+    fixture(invoice('unp', 'Ac', 123700));
+    setOffer('unp', 2, 5, 'unp');
+    as(ADMIN, `public.unpost_invoice('${I.unp}', '${ADMIN}', 'm5-unp-${RUN}')`);
+    assert.equal(val(`SELECT status || '|' || COALESCE(discount_earned_cents, 0) || '|' || COALESCE(discount_date::text, '-') FROM public.invoices WHERE id = '${I.unp}';`), 'unposted|0|-');
+    assert.equal(val(`SELECT count(*) FROM public.financial_audit_log WHERE entity_id = '${I.unp}' AND new_values ->> 'reason' = 'unposted';`), '1');
+  });
+  console.log('[22] an invoice with a 2% offer is unposted: the offer is cleared (one audit row), so a repost starts with none (Mason MED 3)');
+  if (collected.length) throw new Error(`red cases: ${collected.join(', ')}`);
 
   // ---------------------------------------------------------------- ROLLBACK
   const busy = applyFile(REVERSE, 'reverse.sql');

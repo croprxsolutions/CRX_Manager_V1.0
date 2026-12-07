@@ -3072,6 +3072,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   // M5 early-pay discount (local candidate 20270420140000): trigger function and its rule helper, never RPCs.
   _early_pay_discount_sync_20270410:
     'helper of the invoices money trigger and set_invoice_early_pay_discount: takes the early-pay discount only while none is active (one active row per invoice, a partial unique index) and gives it back only while one is active, so a replay of the money writer finds nothing to do; every API-role EXECUTE is revoked',
+  _early_pay_offer_cleared_on_unpost_20270410:
+    'BEFORE UPDATE OF status trigger on invoices (a posted or overdue chemical sale with an offer moving to any status but posted, overdue or paid): clears the untaken offer on the row being written and writes one audit row; nothing to repeat on a replay; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _early_pay_discount_on_money_20270410:
     'DEFERRABLE INITIALLY DEFERRED constraint trigger on invoices (UPDATE OF paid_amount_cents, prepay_applied_cents, credit_applied_cents), chemical sales: calls _early_pay_discount_sync_20270410, a no-op when the discount is already right; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // M4b standing discount (local candidate 20270109100100): trigger functions and their recompute helper, never RPCs.

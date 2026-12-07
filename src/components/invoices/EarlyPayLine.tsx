@@ -2,7 +2,7 @@ import { forwardRef } from 'react';
 import { AlertCircle, Check, Tag } from 'lucide-react';
 import Button from '../ui/Button';
 import { formatCents as fmt } from '../../lib/money';
-import { formatEarlyPayDate, type EarlyPayLineState } from '../../lib/earlyPay';
+import { earlyPayBlockedWhy, formatEarlyPayDate, type EarlyPayLineState } from '../../lib/earlyPay';
 
 interface Props {
   id: string;
@@ -34,9 +34,7 @@ const EarlyPayLine = forwardRef<HTMLButtonElement, Props>(function EarlyPayLine(
   const tag = <Tag aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-crx-green" />;
 
   if (state.kind === 'blocked') {
-    const why = state.reason === 'late' ? `an earlier payment on this invoice was dated after ${formatEarlyPayDate(state.discountDate)}`
-      : state.reason === 'write_off' ? 'part of this invoice was written off'
-        : 'this invoice has money the discount cannot count';
+    const why = earlyPayBlockedWhy(state.reason, state.discountDate);
     return (
       <div id={id} className={row}>
         <span className={text}>
@@ -94,11 +92,13 @@ const EarlyPayLine = forwardRef<HTMLButtonElement, Props>(function EarlyPayLine(
             Fill {fmt(state.fillCents)} to take {fmt(state.offerCents)}{showPrepay && state.toPrepayCents > 0 ? ` (${fmt(state.toPrepayCents)} of the check goes to prepay)` : ''}.
           </span>
         </span>
-        <Button ref={ref} variant="secondary" size="sm" showChevron={false} className={btn} disabled={disabled}
+        <Button ref={ref} variant="secondary" size="sm" showChevron={false} className={btn} disabled={disabled || !state.canFill}
           aria-label={`Fill ${fmt(state.fillCents)} on ${invoiceNumber} to take the ${fmt(state.offerCents)} discount`}
+          aria-describedby={state.canFill ? undefined : `${id}-why`}
           onClick={() => onFill(state.fillCents)}>
           Fill {fmt(state.fillCents)}
         </Button>
+        {!state.canFill && <span id={`${id}-why`} className="text-xs text-secondary">The check does not cover it</span>}
       </div>
     );
   }

@@ -108,7 +108,7 @@ function items(delivery, count, line, quantity) {
   `expected ${count} load items with ${quantity} on chosen order line`);
 }
 
-function replacement({ order, origin, lines }, quantity, key) {
+function replacement({ order, origin, lines }, quantity, key, left = [0, 0]) {
   const call = createFollowup(origin, key);
   return `
     ${asUser(`r2 := ${call};`)}
@@ -120,11 +120,14 @@ function replacement({ order, origin, lines }, quantity, key) {
     ${expect("t = 'NO_PENDING_REMAINDERS'", 'second request could schedule a duplicate replacement')}
     ${expect(`(SELECT count(*) = 1 FROM public.deliveries
       WHERE order_id = '${order}' AND status IN ('scheduled', 'in_progress'))`, 'expected exactly one active replacement')}
-    ${pending(order, null, 0, 0)}`;
+    ${pending(order, null, ...left)}`;
 }
 
+let keepGoingFailures = 0;
 function check(name, sql) {
   const result = attempt(ADMIN, `${sql}\nv := 'pass';`);
+  // Diagnosis only: list every failing case, then still fail before the pass line.
+  if (process.env.PROVER_KEEP_GOING && result !== 'ok|pass') { console.log(`[followup] FAIL ${name}: ${result}`); keepGoingFailures += 1; return; }
   assert.equal(result, 'ok|pass', `${name}: ${result}`);
   console.log(`[followup] PASS ${name}`);
 }
@@ -183,15 +186,15 @@ function completedVoid({ before = false, partial = false, successorScheduled = f
         ${cancel('u', tag + '-cancel-successor')}
         ${pending(order, null, 0, 0)}
       ` : ''}
-    ` : successorScheduled ? '' : pending(order, null, 1, 4)}
+    ` : successorScheduled ? '' : partial ? pending(order, null, 2, 6) : pending(order, null, 1, 4)}
     ${!before && !successorScheduled ? `
       f0 := r3::text;
-      ${replacement(data, 4, tag + '-replacement')}
+      ${replacement(data, 4, tag + '-replacement', partial ? [1, 2] : [0, 0])}
       ${voidDelivery(followupId, tag + '-reverse')}
       ${expect('r3::text = f0', 'same-key void did not replay the original receipt')}
       ${expect(`(SELECT quantity_remaining = 4 FROM public.order_items WHERE id = '${lines[0]}')`,
         'same-key void changed the order quantity twice')}
-      ${pending(order, null, 0, 0)}
+      ${partial ? pending(order, null, 1, 2) : pending(order, null, 0, 0)}
       ${remainderStatus(origin, lines[0], 'scheduled', replacementId)}
     ` : ''}
     ${!before && successorScheduled ? `
@@ -201,8 +204,8 @@ function completedVoid({ before = false, partial = false, successorScheduled = f
       ${pending(order, followupId, 1, 2)}
       ${voidDelivery(followupId, tag + '-reverse-after-successor')}
       ${expect(`(SELECT quantity_remaining = 4 FROM public.order_items WHERE id = '${lines[0]}')`, 'void did not restore the order quantity')}
-      ${pending(order, null, 1, 4)}
-      ${remainderStatus(origin, lines[0], 'pending')}
+      ${pending(order, origin, 2, 6)}
+      ${pending(order, null, 2, 6)}
     ` : ''}`);
 }
 
@@ -468,7 +471,7 @@ function editedFollowupVoid() {
     ${pending(order, followupId, 1, 4)}
     ${voidDelivery(followupId, 'edited-void')}
     ${expect(`(SELECT quantity_remaining = 7 FROM public.order_items WHERE id = '${line}')`, 'expected 7 owed after the void')}
-    ${pending(order, null, 1, 7)}
+    ${pending(order, origin, 2, 11)}
     ${asUser(`r2 := ${createFollowup(origin, 'edited-replacement')};`)}
     ${items(replacementId, 1, line, 7)}`);
 }
@@ -487,7 +490,7 @@ function addedLineVoid() {
     ${pending(order, followupId, 1, 3)}
     ${voidDelivery(followupId, 'added-void')}
     ${expect(`(SELECT quantity_remaining = 5 FROM public.order_items WHERE id = '${lineB}')`, 'expected 5 of B owed after the void')}
-    ${pending(order, origin, 2, 7)}
+    ${pending(order, origin, 3, 10)}
     ${asUser(`r2 := ${createFollowup(origin, 'added-replacement')};`)}
     ${items(replacementId, 2, lineB, 5)}
     ${items(replacementId, 2, lineA, 2)}`);
@@ -509,8 +512,26 @@ function newerTripAddedLineVoid() {
     ${cancel(replacementId, 'newer-cancel')}
     ${pending(order, followupId, 2, 6)}
     ${voidDelivery(followupId, 'newer-void')}
+    ${pending(order, origin, 3, 8)}
+    ${pending(order, null, 3, 8)}`);
+}
+
+function firstTripVoidWarns() {
+  const { order, origin, lines: [lineA, lineB], seed } = fixture('first-trip-warn', 2, 10, 5);
+  check('voiding a first trip clears its list and warns that the order still owes those items (Mason option A)', `
+    ${seed}
+    ${complete(origin, { [lineA]: 3, [lineB]: 5 }, 'warn-original')}
+    ${asUser(`r := ${createFollowup(origin, 'warn-followup')};`)}
+    ${asUser(`r3 := public.edit_delivery(p_delivery_id => ${followupId},
+      p_items => jsonb_build_array(${loadItem(lineA, 2)}, ${loadItem(lineB, 5)}),
+      p_performed_by => '${ADMIN}', p_idempotency_key => 'warn-edit');`)}
+    ${cancel(followupId, 'warn-cancel')}
     ${pending(order, origin, 2, 7)}
-    ${pending(order, null, 2, 7)}`);
+    ${voidDelivery(origin, 'warn-void')}
+    ${pending(order, null, 0, 0)}
+    ${expect(`(SELECT quantity_remaining = 10 FROM public.order_items WHERE id = '${lineB}')`, 'expected all 10 of B owed after voiding the first trip')}
+    ${expect(`EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = ${origin} AND event_type = 'delivery_voided'
+      AND description LIKE '%2 item(s) left Delivery Remainders; the order still owes them%')`, 'void did not warn about removed items')}`);
 }
 
 function cancelRemainingThenVoid() {
@@ -693,6 +714,7 @@ try {
   editedFollowupVoid();
   addedLineVoid();
   newerTripAddedLineVoid();
+  firstTripVoidWarns();
   await busyOrderLine();
 
   const reverse = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'followup-delivery-remainders-reverse.sql'), 'utf8');
@@ -700,7 +722,8 @@ try {
   assert.equal(security(), beforeSecurity, 'rollback changed the prior functions’ security contracts');
   scheduledCancel(true);
   differentLine({ before: true });
-  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 21 corrected cases incl. newest-first, 5 migration checks, 3 rollback checks)');
+  if (keepGoingFailures) throw new Error(`${keepGoingFailures} case(s) failed`);
+  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 22 corrected cases incl. newest-first, 5 migration checks, 3 rollback checks)');
 } finally {
   removeContainer();
 }

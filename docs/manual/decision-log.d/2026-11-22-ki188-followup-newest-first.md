@@ -5,3 +5,7 @@
 
 ## 2026-12-06 — #2179/#2273: unsure short items stay on Delivery Remainders
 **Decision (Mason, 2026-12-06, in the job 10 session: "Yes, keep them listed").** When the app is not sure a short item is still owed (another load covers it for now, or a later change shrank the order), the Delivery Remainders queue keeps it listed rather than trimming it. The list can show more than is really owed; scheduling re-checks each line and never sends more than was ordered. Rows leave the queue only when scheduled or when certainly dead (order closed, product changed).
+
+## 2026-12-06: void keeps and warns (Mason, option A)
+
+Voiding a follow-up moves its Delivery Remainders items to the trip before it rather than deleting them; voiding a first trip still clears its items and the activity entry warns that the order still owes them. Chosen after Sol rounds 2-4 kept finding lost-item cases in the deletion path. Built, not yet live.

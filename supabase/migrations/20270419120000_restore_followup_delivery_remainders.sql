@@ -397,6 +397,7 @@ DECLARE
   v_delivery      record;
   v_item          record;
   v_posted_invoices_exist boolean := false;
+  v_list_removed  integer := 0;
   v_order_confirmed boolean;
   v_order_fulfilled boolean;
   v_new_order_status text;
@@ -616,52 +617,37 @@ BEGIN
     WHERE id = v_item.order_item_id;
   END LOOP;
 
-  -- Sol r3: a cancelled newer trip can return more to this follow-up's queue than undoing this follow-up lists
-  -- again (a line Edit Delivery added on that newer trip). Move the excess to this follow-up's source delivery
-  -- instead of deleting it, so a void never drops an owed item. Ordinary deliveries have no source: no-op.
-  WITH src AS (SELECT dr.original_delivery_id FROM public.delivery_remainders dr
-                WHERE dr.followup_delivery_id = p_delivery_id AND dr.order_id = v_delivery.order_id
-                  AND dr.status = 'fulfilled' ORDER BY dr.created_at, dr.id LIMIT 1),
-  restored AS (SELECT dr.order_item_id, sum(q.restored_quantity) AS quantity
-                 FROM public._followup_reversal_quantities(p_delivery_id, v_delivery.order_id, 'fulfilled') q
-                 JOIN public.delivery_remainders dr ON dr.id = q.remainder_id
-                GROUP BY dr.order_item_id),
-  planned AS (SELECT di.order_item_id, sum(di.quantity) AS quantity FROM public.delivery_items di
-               WHERE di.delivery_id = p_delivery_id GROUP BY di.order_item_id),
-  kids AS (SELECT c.id, c.order_item_id,
-                  row_number() OVER (PARTITION BY c.order_item_id ORDER BY c.created_at, c.id) AS rn,
-                  sum(c.quantity_remaining) OVER (PARTITION BY c.order_item_id) AS total
-             FROM public.delivery_remainders c
-             JOIN public.order_items oi ON oi.id = c.order_item_id AND oi.order_id = v_delivery.order_id
-                                       AND oi.product_id = c.product_id
-            WHERE c.original_delivery_id = p_delivery_id AND c.order_id = v_delivery.order_id
-              AND c.status = 'pending')
+  -- Mason 2026-12-06 (option A, keep and warn): voiding a follow-up never deletes its Delivery Remainders items;
+  -- they all move to the trip before it. The list may show more than is owed; scheduling re-checks the order line
+  -- and never sends more than was ordered. A closed order's items are dead and are deleted below as before.
   UPDATE public.delivery_remainders c
-     SET original_delivery_id = src.original_delivery_id,
-         quantity_remaining = k.total - COALESCE(r.quantity, p.quantity, 0),
-         updated_at = now()
-    FROM kids k
-    CROSS JOIN src
-    JOIN public.orders o ON o.id = v_delivery.order_id AND o.deleted_at IS NULL
-                        AND o.status NOT IN ('cancelled', 'voided')
-    LEFT JOIN restored r ON r.order_item_id = k.order_item_id
-    LEFT JOIN planned p ON p.order_item_id = k.order_item_id
-   WHERE c.id = k.id AND k.rn = 1 AND k.total - COALESCE(r.quantity, p.quantity, 0) > 0;
+     SET original_delivery_id = src.original_delivery_id, updated_at = now()
+    FROM (SELECT dr.original_delivery_id FROM public.delivery_remainders dr
+           WHERE dr.followup_delivery_id = p_delivery_id AND dr.order_id = v_delivery.order_id
+             AND dr.status = 'fulfilled' ORDER BY dr.created_at, dr.id LIMIT 1) src
+   WHERE c.original_delivery_id = p_delivery_id AND c.order_id = v_delivery.order_id AND c.status = 'pending'
+     AND EXISTS (SELECT 1 FROM public.orders o WHERE o.id = v_delivery.order_id AND o.deleted_at IS NULL
+                   AND o.status NOT IN ('cancelled', 'voided'));
 
-  -- When voiding a follow-up, the parent's restored quantity absorbs this
-  -- load's pending shortfall. A linked successor keeps its link for reversal.
-  -- Voiding an ordinary delivery retains the legacy deletion of all its child rows.
-  DELETE FROM delivery_remainders child
-   WHERE child.original_delivery_id = p_delivery_id
-     AND (
-       child.status = 'pending' OR child.followup_delivery_id IS NULL
-       OR NOT EXISTS (
-         SELECT 1 FROM delivery_remainders parent
-          WHERE parent.followup_delivery_id = p_delivery_id
-            AND parent.order_id = v_delivery.order_id
-            AND parent.status = 'fulfilled'
+  -- A linked successor keeps its link for reversal. Voiding a first trip keeps the legacy deletion of its
+  -- items (the whole trip is undone); the activity entry below warns when the order still owes them.
+  WITH gone AS (
+    DELETE FROM delivery_remainders child
+     WHERE child.original_delivery_id = p_delivery_id
+       AND (
+         child.status = 'pending' OR child.followup_delivery_id IS NULL
+         OR NOT EXISTS (
+           SELECT 1 FROM delivery_remainders parent
+            WHERE parent.followup_delivery_id = p_delivery_id
+              AND parent.order_id = v_delivery.order_id
+              AND parent.status = 'fulfilled'
+         )
        )
-     );
+    RETURNING child.status
+  )
+  SELECT count(*) FILTER (WHERE gone.status = 'pending') INTO v_list_removed FROM gone
+   WHERE EXISTS (SELECT 1 FROM public.orders o WHERE o.id = v_delivery.order_id AND o.deleted_at IS NULL
+                   AND o.status NOT IN ('cancelled', 'voided'));
 
   SELECT NOT EXISTS (
     SELECT 1 FROM order_items
@@ -774,7 +760,9 @@ BEGIN
     related_entity_type, related_entity_id, customer_id
   ) VALUES (
     'delivery_voided',
-    'Delivery ' || v_delivery.delivery_number || ' voided: ' || p_reason,
+    'Delivery ' || v_delivery.delivery_number || ' voided: ' || p_reason
+      || CASE WHEN v_list_removed > 0 THEN '. ' || v_list_removed
+           || ' item(s) left Delivery Remainders; the order still owes them, schedule from the order.' ELSE '' END,
     v_actor, 'delivery', p_delivery_id, v_delivery.customer_id
   );
 
@@ -1013,7 +1001,7 @@ BEGIN
     SELECT e.signature, e.body_md5, e.is_definer, p.*
     FROM (VALUES
         ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '837db9eafbea4f5e10ecf5f194afe79a', true),
-        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '2d172bb7228260b733a707c6a03b3895', true),
+        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', 'a3674a56a13fab91c2468a6a41bf12f2', true),
         ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', 'f855d0af02d8e32438d28f100b565837', true),
         ('public._followup_reversal_quantities(uuid,uuid,text)', '70d3454cc1bd0ea34353e4771c042990', false)
     ) AS e(signature, body_md5, is_definer)

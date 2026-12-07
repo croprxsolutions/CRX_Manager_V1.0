@@ -348,7 +348,11 @@ describe('ApplicatorPhone', () => {
     renderPhone();
     await openField();
     await chooseLoad(/Tank LOAD1/);
+    fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '20' } });
     fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.click(screen.getByLabelText('When this load finished'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, staying in the tank' }));
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '20' } });
 
     expect(mocks.untypedRpc).toHaveBeenCalledWith('get_field_load', { p_load_id: 'load-1' });
     expect(screen.getByRole('alert')).toHaveTextContent("A job on this tank is already billed, so its size can't be checked here. Ask the office.");

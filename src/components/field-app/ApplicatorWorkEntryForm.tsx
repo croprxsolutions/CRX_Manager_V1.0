@@ -12,6 +12,7 @@ import {
   saveApplicatorWorkEntry,
   tankOverdrawMessage,
   tankShortMessage,
+  type ApplicatorLoadChoice,
   type ApplicatorPhoneField,
   type ApplicatorPhoneJob,
   type CrewMemberChoice,
@@ -120,32 +121,16 @@ function useActiveCrewSelection(crewChoices: CrewMemberChoice[], toast: ReturnTy
   return [crewMemberIds, setCrewMemberIds] as const;
 }
 
-export default function ApplicatorWorkEntryForm({
-  job,
-  otherJobs,
-  field,
-  onSaved,
-  onSavingChange,
-}: {
-  job: ApplicatorPhoneJob;
-  /** The applicator's other open jobs: one tank can spray several of them (Mason 2026-12-07). */
-  otherJobs: ApplicatorPhoneJob[];
-  field: ApplicatorPhoneField;
-  onSaved: (fieldId: string) => void;
-  onSavingChange: (saving: boolean) => void;
-}) {
-  const { profile } = useAuth();
-  const { toast } = useToast();
-  const { getKeyFor, resetKeyFor } = useIdempotencyKey('field_app_work_entry', profile?.id ?? 'signed-out');
-  // Blank until the applicator taps Now or types it: a pass logged after spraying must not file the time the form opened.
-  const [startedAt, setStartedAt] = useState('');
-  const [finishedAt, setFinishedAt] = useState('');
+function useWorkEntryTank(job: ApplicatorPhoneJob, otherJobs: ApplicatorPhoneJob[], loadChoices: ApplicatorLoadChoice[]) {
   const [segments, setSegments] = useState<SegmentInput[]>([{ choiceKey: '', acres: '' }]);
   const [gaugeOutcome, setGaugeOutcome] = useState('');
   const [carrierRateGpa, setCarrierRateGpa] = useState(job.carrierRateGpa === null ? '' : String(job.carrierRateGpa));
   // One pass files one rate; with several loads the applicator confirms they all ran at it.
   const [oneRateConfirmed, setOneRateConfirmed] = useState(false);
   const [gallonsLeft, setGallonsLeft] = useState('');
+  // The confirmation holds the exact tank and readings it answered, so any change asks again.
+  const [shortConfirmedFor, setShortConfirmedFor] = useState<string | null>(null);
+
   // The gauge reading (outcome and gallons) belongs to one tank; it is cleared together whenever that tank changes.
   // The one-rate confirmation covers one set of loads, so it is cleared with them.
   function clearGauge() {
@@ -153,26 +138,6 @@ export default function ApplicatorWorkEntryForm({
     setGallonsLeft('');
     setOneRateConfirmed(false);
   }
-  const [weather, setWeather] = useState<WorkEntryWeatherDraft>({ windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' });
-  const [notes, setNotes] = useState('');
-  const [pauseField, setPauseField] = useState(false);
-  const [acresLeft, setAcresLeft] = useState('');
-  const [resumeNote, setResumeNote] = useState('');
-  const [restrictedUseValues, setRestrictedUseValues] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState(false);
-  // The confirmation holds the exact tank and readings it answered, so any change asks again.
-  const [shortConfirmedFor, setShortConfirmedFor] = useState<string | null>(null);
-  const {
-    savedEntries,
-    loadChoices,
-    restrictedFields,
-    nextLoadProposal,
-    loadsState,
-    restrictedState,
-    retryLoads,
-    crewChoices,
-  } = useApplicatorWorkEntryResources(job, field);
-  const [crewMemberIds, setCrewMemberIds] = useActiveCrewSelection(crewChoices, toast);
 
   const [previousLoadChoices, setPreviousLoadChoices] = useState(loadChoices);
   if (previousLoadChoices !== loadChoices) {
@@ -196,6 +161,101 @@ export default function ApplicatorWorkEntryForm({
     })),
     [loadChoices],
   );
+  const pickedTank = getSegmentDrafts(segments, loadChoices)[0];
+  const tankSizeProblem = getTankSizeProblem(pickedTank);
+  const { overTank, shortTank } = tankMessages(pickedTank, [job, ...otherJobs], carrierRateGpa, gaugeOutcome, gallonsLeft);
+  const shortKey = shortTank === null ? null : JSON.stringify([shortTank, segments, carrierRateGpa, gaugeOutcome, gallonsLeft]);
+
+  function setSegmentValue(index: number, patch: Partial<SegmentInput>) {
+    if (patch.choiceKey !== undefined && patch.choiceKey !== segments[index].choiceKey) setOneRateConfirmed(false);
+    // The gauge reading belongs to the last load; changing which load that is must not move it onto another tank.
+    if (index === segments.length - 1 && patch.choiceKey !== undefined && patch.choiceKey !== segments[index].choiceKey) {
+      clearGauge();
+    }
+    setSegments((current) => current.map((segment, segmentIndex) => segmentIndex === index ? { ...segment, ...patch } : segment));
+  }
+
+  return {
+    segments,
+    setSegmentValue,
+    loadOptions,
+    pickedTank,
+    tankSizeProblem,
+    overTank,
+    shortTank,
+    gaugeOutcome,
+    setGaugeOutcome,
+    gallonsLeft,
+    setGallonsLeft,
+    carrierRateGpa,
+    setCarrierRateGpa,
+    oneRateConfirmed,
+    setOneRateConfirmed,
+    shortKey,
+    shortConfirmedFor,
+    setShortConfirmedFor,
+  };
+}
+
+export default function ApplicatorWorkEntryForm({
+  job,
+  otherJobs,
+  field,
+  onSaved,
+  onSavingChange,
+}: {
+  job: ApplicatorPhoneJob;
+  /** The applicator's other open jobs: one tank can spray several of them (Mason 2026-12-07). */
+  otherJobs: ApplicatorPhoneJob[];
+  field: ApplicatorPhoneField;
+  onSaved: (fieldId: string) => void;
+  onSavingChange: (saving: boolean) => void;
+}) {
+  const { profile } = useAuth();
+  const { toast } = useToast();
+  const { getKeyFor, resetKeyFor } = useIdempotencyKey('field_app_work_entry', profile?.id ?? 'signed-out');
+  // Blank until the applicator taps Now or types it: a pass logged after spraying must not file the time the form opened.
+  const [startedAt, setStartedAt] = useState('');
+  const [finishedAt, setFinishedAt] = useState('');
+  const [weather, setWeather] = useState<WorkEntryWeatherDraft>({ windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' });
+  const [notes, setNotes] = useState('');
+  const [pauseField, setPauseField] = useState(false);
+  const [acresLeft, setAcresLeft] = useState('');
+  const [resumeNote, setResumeNote] = useState('');
+  const [restrictedUseValues, setRestrictedUseValues] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const {
+    savedEntries,
+    loadChoices,
+    restrictedFields,
+    nextLoadProposal,
+    loadsState,
+    restrictedState,
+    retryLoads,
+    crewChoices,
+  } = useApplicatorWorkEntryResources(job, field);
+  const [crewMemberIds, setCrewMemberIds] = useActiveCrewSelection(crewChoices, toast);
+  const {
+    segments,
+    setSegmentValue,
+    loadOptions,
+    pickedTank,
+    tankSizeProblem,
+    overTank,
+    shortTank,
+    gaugeOutcome,
+    setGaugeOutcome,
+    gallonsLeft,
+    setGallonsLeft,
+    carrierRateGpa,
+    setCarrierRateGpa,
+    oneRateConfirmed,
+    setOneRateConfirmed,
+    shortKey,
+    shortConfirmedFor,
+    setShortConfirmedFor,
+  } = useWorkEntryTank(job, otherJobs, loadChoices);
+
   // Until a start time is entered, the same-day warning checks today.
   const sprayDate = centralSprayDate(startedAt || localDateTimeValue(new Date()));
   const matchingEntries = useMemo(
@@ -203,11 +263,7 @@ export default function ApplicatorWorkEntryForm({
     [savedEntries, sprayDate],
   );
   const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
-  const pickedTank = getSegmentDrafts(segments, loadChoices)[0];
-  const tankSizeProblem = getTankSizeProblem(pickedTank);
   const timing = timingProblem(startedAt, finishedAt, mixedAtOf(pickedTank));
-  const { overTank, shortTank } = tankMessages(pickedTank, [job, ...otherJobs], carrierRateGpa, gaugeOutcome, gallonsLeft);
-  const shortKey = shortTank === null ? null : JSON.stringify([shortTank, segments, carrierRateGpa, gaugeOutcome, gallonsLeft]);
   const canSave = loadsState === 'ready'
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
@@ -220,15 +276,6 @@ export default function ApplicatorWorkEntryForm({
     && isPauseReady(pauseField, acresLeft)
     && Boolean(profile?.id)
     && !saving;
-
-  function setSegmentValue(index: number, patch: Partial<SegmentInput>) {
-    if (patch.choiceKey !== undefined && patch.choiceKey !== segments[index].choiceKey) setOneRateConfirmed(false);
-    // The gauge reading belongs to the last load; changing which load that is must not move it onto another tank.
-    if (index === segments.length - 1 && patch.choiceKey !== undefined && patch.choiceKey !== segments[index].choiceKey) {
-      clearGauge();
-    }
-    setSegments((current) => current.map((segment, segmentIndex) => segmentIndex === index ? { ...segment, ...patch } : segment));
-  }
 
   async function saveEntry() {
     if (!canSave || !profile?.id) return;

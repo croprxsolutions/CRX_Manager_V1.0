@@ -52,6 +52,16 @@ describe('chemical sale history helpers', () => {
     expect(saleHistoryCsvColumns(true).map((c) => c.header)).toContain('Line Total (before standing discount and sales tax)');
   });
 
+  it('writes CSV cents exactly, with no float rounding', () => {
+    const total = saleHistoryCsvColumns(true).find((c) => c.key === 'total_cents')!;
+    const fmt = (v: unknown) => total.format!(v, row({}));
+    expect(fmt(7036874417766401)).toBe('70368744177664.01');
+    expect(fmt(-2250)).toBe('-22.50');
+    expect(fmt(5)).toBe('0.05');
+    expect(fmt('1999')).toBe('19.99');
+    expect(fmt(null)).toBe('');
+  });
+
   it('gives a rep no cost, margin or no-charge cost', () => {
     const t = saleTotals([row({ total_cents: 0 }), row({ total_cents: 2250 })], false);
     expect(t).toMatchObject({ totalCents: 2250, costCents: null, marginPct: null, noChargeLines: 0 });

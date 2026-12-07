@@ -115,7 +115,12 @@ export function splitLabel(r: ChemicalSaleHistoryRow): string | null {
 
 export const isNoCharge = (r: ChemicalSaleHistoryRow) => Number(r.total_cents) === 0;
 
-const centsCSV = (v: unknown) => (v == null ? '' : (Number(v) / 100).toFixed(2));
+// Whole-cent integer arithmetic (no dividing to a float dollar), so every safe-integer cent value exports exactly.
+const centsCSV = (v: unknown) => {
+  if (v == null) return '';
+  const c = Math.abs(Number(v));
+  return `${Number(v) < 0 ? '-' : ''}${(c - (c % 100)) / 100}.${String(c % 100).padStart(2, '0')}`;
+};
 
 /** CSV columns in screen order; a rep's CSV has no cost or margin columns at all. */
 export function saleHistoryCsvColumns(isAdmin: boolean) {

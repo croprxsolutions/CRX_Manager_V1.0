@@ -451,7 +451,7 @@ describe('Customer Balance with a customer that cannot be shown as of the date',
     fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
     // A two-button switch (aria-pressed), not a tablist: no arrow-key tab semantics to promise.
     expect(await screen.findByRole('button', { name: 'Sales', pressed: true })).toBeInTheDocument();
-    expect(screen.getByText(/from posted chemical-sale invoices by invoice date/)).toBeInTheDocument();
+    expect(screen.getByText(/from billed \(posted, overdue or paid\) chemical-sale invoices by invoice date/)).toBeInTheDocument();
     expect(H.rpcCalls.map((c) => c.name)).not.toContain('get_chemical_history');
 
     fireEvent.click(screen.getByRole('button', { name: 'Purchases', pressed: false }));

@@ -1,4 +1,4 @@
-// M15: Reports › Operational › Chemical History, Sales view. What was billed: posted chemical-sale invoice lines,
+// M15: Reports › Operational › Chemical History, Sales view. What was billed: posted, overdue and paid chemical-sale invoice lines,
 // one row per payer (get_chemical_sale_history, 20270420100000). Cost and margin are admin-only; the database
 // already returns them empty for a sales rep, and the columns are not drawn either.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -422,7 +422,7 @@ function useFilterSheet(isPhone: boolean, apply: (d: SheetDraft) => void) {
 }
 
 function emptyFor(datesReady: boolean, bothDates: boolean, action: ReactNode) {
-  if (datesReady) return { title: 'No billed chemical sales match these filters', description: 'Only posted chemical-sale invoices count. Try a wider date range or clear a filter.', action };
+  if (datesReady) return { title: 'No billed chemical sales match these filters', description: 'Only billed (posted, overdue or paid) chemical-sale invoices count. Try a wider date range or clear a filter.', action };
   if (bothDates) return { title: 'The start date is after the end date', description: 'Swap the dates or pick a preset.' };
   return { title: 'Pick a start and end date', description: 'Billed chemical sales are listed for a date range.' };
 }
@@ -476,7 +476,7 @@ export default function ChemicalSaleHistory({ isAdmin, startDate, endDate, onDat
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-secondary"><span className="font-semibold text-nav-dark">What was billed</span>, from posted chemical-sale invoices by invoice date.</p>
+      <p className="text-sm text-secondary"><span className="font-semibold text-nav-dark">What was billed</span>, from billed (posted, overdue or paid) chemical-sale invoices by invoice date.</p>
       {isPhone ? (
         <PhoneFilterBar count={count} filters={filters} actions={actions} onClear={setFilter}
           dateText={datesReady ? `${fmtDate(startDate)} – ${fmtDate(endDate)}` : 'No dates'}

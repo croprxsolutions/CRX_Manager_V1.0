@@ -134,7 +134,7 @@ Sol round 4 numbers in brackets. This section wins over the older sections where
 - **Two `NOT_APPLIED` before a late commit (6)**: a request cannot commit twice. A second apply is refused by the advisory and table locks, then by `PRODUCT_EXISTS` and `RECEIPT_EXISTS`. L8 sends anything unclear to a manual check.
 - **Unrelated session named like the load (7)**: it gives `WAIT`, which stops the run: fail-safe.
 - **CLI temporary login (11)**: the production probes showed the CLI login role unchanged afterwards.
-- **Effective reader permissions (18)**: covered by the reader proof in the app as a sales user on the same `main` baseline (picker, unpriced line refused by the database, priced tote quote saved and reloaded at $4,400.88, search).
+- **Effective reader permissions (18)**: covered by the reader proof in the app as a sales user on the same `main` baseline (picker, unpriced line refused by the database, priced tote quote (test price) saved and reloaded, search).
 - **Reader and pricing proofs (4, 5)**: done; see the operation record.
 
 ## v6 changes (2026-12-06, after Sol round 3: 2 BLOCKER, 12 HIGH, 19 MED/LOW)

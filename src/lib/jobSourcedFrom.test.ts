@@ -42,8 +42,8 @@ function resultChain(result: { data: unknown; error: unknown }) {
 }
 
 describe('job sourced-from readiness', () => {
-  it('keeps the feature disabled until the database lane is ready', () => {
-    expect(FIELD_SOURCED_FROM_DB_READY).toBe(false);
+  it('is on now that the 2.1 database (20270413210000) is in staging', () => {
+    expect(FIELD_SOURCED_FROM_DB_READY).toBe(true);
   });
 
   it('keeps batch, at-completion, and unknown paths distinct', () => {
@@ -161,13 +161,14 @@ describe('job sourced-from readiness', () => {
       vendorListAvailable: false,
       hasSourceVendorLine: true,
     })).toBe(true);
+    // Lane A R1: an all-CRX existing job with an unknown path is blocked too (it may be a batch job).
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: false,
       chemicalSourcesAvailable: true,
       stockPath: { available: false, path: null },
-      vendorListAvailable: false,
+      vendorListAvailable: true,
       hasSourceVendorLine: false,
-    })).toBe(false);
+    })).toBe(true);
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: true,
       chemicalSourcesAvailable: false,

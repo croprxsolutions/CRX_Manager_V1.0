@@ -131,6 +131,13 @@ Release dependency from settlement 25: `field_batch_stock_enabled` remains off i
 |---|---|---|---|
 | Mixer tablet (`/mixer`) | MERGED (#3155 recipe read 2026-12-06; #3169 screens and #3202 recipe on the tablet 2026-12-07) | Local browser proof `scripts/local-app/e2e/mixer-tablet.spec.ts` (applicator on the job, applicator not on the job, admin office entry, inactive applicator) | Calls only the 2.1/2.2 load functions; no migration. No menu link. Switching field loading off stops new batch jobs; batch jobs already open stay on the list and can still be mixed. Add to a load is not offered: the database refuses every add since Mason's 2026-12-06 "Block adds after mixing" (mix a new tank; its leftover carries in). Gap sent to the orchestrator: a mixer not on a job cannot read that job's plan, so a first load for such a job needs the office or the job's applicator (later loads reuse the last load) |
 
+## Slice 2 · lane A (job editor save fix)
+
+| Item | State | Note |
+|---|---|---|
+| `JobDetail.tsx` lease | HELD by lane A (taken 2026-12-07) | Released when the lane A PR merges into staging |
+| Send `chemicals_source_aware`; `FIELD_SOURCED_FROM_DB_READY` on | IN PROGRESS | Contract `docs/plans/2026-12-07-field-lane-a-job-save-CONTRACT.md`. No migration; `20270413210000` must be live and verified before this reaches `main` |
+
 ## Needs another lane
 
 | Asked by | Owning lane | What | Done? |

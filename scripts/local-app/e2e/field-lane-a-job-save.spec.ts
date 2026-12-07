@@ -1,0 +1,460 @@
+import { randomUUID } from 'node:crypto';
+import { expect, test, type Page, type Request } from '@playwright/test';
+import { localSql } from './local-db';
+
+// Lane A (docs/plans/2026-12-07-field-lane-a-job-save-CONTRACT.md): with field loading on, the office job
+// screen creates and edits batch jobs whose lines keep their supplier (CRX stock, Customer, another vendor).
+// Only the Customer line is $0. A failed lookup blocks the save; it never falls back to CRX.
+const email = process.env.LOCAL_TEST_EMAIL!;
+const PRODUCT = 'c0ca1000-0000-4000-8000-000000000002'; // seed.sql: Test Herbicide (invented)
+const OTHER_VENDOR = 'c0ca1000-0000-4000-8000-000000000001'; // seed.sql: Test Vendor (invented)
+const run = randomUUID().slice(0, 8);
+const customer = randomUUID();
+const farmField = randomUUID();
+const fieldName = `Invented Lane A Field ${run}`;
+const vehicle = randomUUID();
+const load = randomUUID();
+const crew = randomUUID();
+const mixer = `Invented Lane A Mixer ${run}`;
+const laterArchived = randomUUID(); // a vendor archived after it is put on a line
+// Batch jobs made by earlier tests, oldest first (a failed test restarts the worker, so not kept in memory).
+const batchJobs = () => sql(`SELECT string_agg(id::text, ',' ORDER BY created_at) FROM public.jobs
+  WHERE customer_id = '${customer}' AND stock_path = 'batch';`).split(',').filter(Boolean);
+let actor = '';
+let customerVendor = '';
+
+const sql = (text: string) => localSql(text);
+const setSwitch = (on: boolean) => sql(`UPDATE public.app_settings SET setting_value = '${on}' WHERE setting_key = 'field_batch_stock_enabled';`);
+const setRole = (role: 'admin' | 'sales_rep') => sql(`BEGIN; SET LOCAL session_replication_role = replica;
+  UPDATE public.profiles SET role = '${role}' WHERE id = '${actor}';
+  UPDATE public.profile_public_directory SET role = '${role}' WHERE id = '${actor}';
+  COMMIT;`);
+const lines = (job: string) => sql(`SELECT string_agg(l, ',' ORDER BY l COLLATE "C") FROM (
+  SELECT concat_ws('|', coalesce(source_vendor_id::text, 'crx'), customer_supplied, price_per_unit_cents) AS l
+  FROM public.job_chemicals WHERE job_id = '${job}') x;`);
+
+async function signIn(page: Page) {
+  // Keeps the text of short-lived toasts so a refused save can say why.
+  await page.addInitScript(() => {
+    const added: string[] = [];
+    (window as unknown as { __added: string[] }).__added = added;
+    new MutationObserver((records) => records.forEach((r) => r.addedNodes.forEach((n) => {
+      const text = (n as HTMLElement).innerText?.trim();
+      if (text && text.length < 400) added.push(text);
+    }))).observe(document, { childList: true, subtree: true });
+  });
+  await page.goto('/login');
+  await page.locator('#email').fill(email);
+  await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);
+  await page.getByRole('button', { name: /sign in/i }).click();
+  await expect(page).not.toHaveURL(/login/);
+}
+
+function saveJobRequests(page: Page): Request[] {
+  const seen: Request[] = [];
+  page.on('request', (r) => { if (new URL(r.url()).pathname.endsWith('/rpc/save_job')) seen.push(r); });
+  return seen;
+}
+
+async function save(page: Page, button: RegExp) {
+  const response = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/save_job'), { timeout: 10_000 });
+  await page.getByRole('button', { name: button }).click();
+  const res = await response.catch(async () => {
+    // Say why the screen did not send it (a refusal toast or a confirm dialog).
+    const shown = await page.evaluate(() => (window as unknown as { __added?: string[] }).__added?.slice(-15) ?? []);
+    throw new Error(`save_job was not sent. On screen: ${JSON.stringify(shown)}`);
+  });
+  return { res, body: res.request().postDataJSON() as { p_job_payload: Record<string, unknown>; p_chemicals: Array<Record<string, unknown>> } };
+}
+
+// A new job for the invented farm with its one 10-acre field, so a rate per acre prices each line.
+async function newJob(page: Page) {
+  await page.goto(`/jobs/new?customer_id=${customer}`);
+  await expect(page.getByRole('heading', { name: /New Job/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Add Field' }).click();
+  await page.getByPlaceholder('Select field...').fill(fieldName);
+  await page.getByRole('option', { name: fieldName }).click();
+  await page.locator('div:has(> label:text-is("Acres")) input').first().fill('10');
+}
+
+// Supplier picked on each line as shown, sorted: a reopened job's lines are not shown in saved order (pre-existing).
+const shownSources = async (page: Page) => (await page.getByLabel('Sourced from', { exact: true }).evaluateAll(
+  (els) => els.map((el) => (el as HTMLSelectElement).value))).sort();
+const lineWithSource = (page: Page, value: string) =>
+  page.locator('div.space-y-3 > div.border.rounded-lg').filter({ has: page.locator(`select[aria-label="Sourced from"]`) })
+    .filter({ has: page.locator(`select[aria-label="Sourced from"] option:checked[value="${value}"]`) }).first();
+
+const chemRow = (page: Page, i: number) => page.locator('div.space-y-3 > div.border.rounded-lg').nth(i);
+const field = (page: Page, i: number, label: string) => chemRow(page, i).locator(`div:has(> label:text-is("${label}")) input`);
+
+async function addLine(page: Page, i: number, source: string | null) {
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  const picker = chemRow(page, i).getByPlaceholder('Select product...');
+  await picker.fill('Test Herbicide (invented)');
+  await page.getByRole('option', { name: /Test Herbicide \(invented\)/ }).first().click();
+  const sourced = chemRow(page, i).getByLabel('Sourced from', { exact: true });
+  await expect(sourced).toBeEnabled();
+  await sourced.selectOption(source ?? '');
+  await field(page, i, 'Rate/ac').fill('1');
+  await chemRow(page, i).locator('div:has(> label:text-is("Unit")) select').selectOption('Gal');
+  await chemRow(page, i).locator('div:has(> label:text-is("Rate Unit")) select').selectOption('Gal');
+  // The product pick prices the line asynchronously; type the price after it settles and check it held.
+  const price = field(page, i, 'Price ¢/unit');
+  if (source !== customerVendor) {
+    await expect(async () => {
+      await price.fill('2000');
+      await expect(price).toHaveValue('2000', { timeout: 1000 });
+    }).toPass({ timeout: 10_000 });
+  }
+}
+
+// One invented farm per run, shared by the steps in order: a failure stops the rest.
+test.describe.configure({ mode: 'serial' });
+
+test.beforeAll(() => {
+  actor = sql(`SELECT id FROM public.profiles WHERE email = '${email.replaceAll("'", "''")}';`);
+  expect(actor).toMatch(/^[0-9a-f-]{36}$/i);
+  customerVendor = sql('SELECT id FROM public.vendors WHERE is_customer_source;');
+  expect(customerVendor).toMatch(/^[0-9a-f-]{36}$/i);
+  sql(`INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${customer}', 'Invented Lane A Farm ${run}', 1);
+    INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES ('${farmField}', '${customer}', '${fieldName}', 10);
+    INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, category, capacity_gallons, capacity_unit, status)
+      VALUES ('${vehicle}', 'Invented Lane A Rig ${run}', 'ground', 'Sprayer', 300, 'gal', 'active');
+    INSERT INTO public.vendors (id, name) VALUES ('${laterArchived}', 'Invented Lane A Supplier ${run}');
+    INSERT INTO public.ground_crews (id, name) VALUES ('${crew}', 'Invented Lane A Crew ${run}');
+    INSERT INTO public.ground_crew_members (crew_id, name) VALUES ('${crew}', '${mixer}');`);
+});
+
+test.afterAll(() => {
+  setSwitch(false);
+  setRole('admin');
+  const ids = `SELECT id FROM public.jobs WHERE customer_id = '${customer}'`;
+  // Invented test rows only, in the local test database.
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    DELETE FROM public.inventory_transactions WHERE field_load_id = '${load}';
+    DELETE FROM public.field_load_inputs WHERE load_id = '${load}';
+    DELETE FROM public.field_load_revisions WHERE load_id = '${load}';
+    DELETE FROM public.field_load_jobs WHERE load_id = '${load}';
+    DELETE FROM public.field_loads WHERE id = '${load}';
+    DELETE FROM public.idempotency_keys WHERE (result->>'job_id')::uuid IN (${ids});
+    DELETE FROM public.activity_feed WHERE related_entity_id IN (${ids});
+    DELETE FROM public.job_chemicals WHERE job_id IN (${ids});
+    DELETE FROM public.job_fields WHERE job_id IN (${ids});
+    DELETE FROM public.jobs WHERE customer_id = '${customer}';
+    DELETE FROM public.fields WHERE id = '${farmField}';
+    DELETE FROM public.customers WHERE id = '${customer}';
+    DELETE FROM public.vehicles WHERE id = '${vehicle}';
+    DELETE FROM public.ground_crew_members WHERE crew_id = '${crew}';
+    DELETE FROM public.ground_crews WHERE id = '${crew}';
+    DELETE FROM public.vendors WHERE id = '${laterArchived}';
+    COMMIT;`);
+});
+
+for (const role of ['admin', 'sales_rep'] as const) {
+  test(`${role}: CRX, Customer and vendor lines survive create, reopen, edit, save, reopen`, async ({ page }) => {
+    setRole(role);
+    setSwitch(true);
+    await signIn(page);
+    const requests = saveJobRequests(page);
+
+    await newJob(page);
+    await addLine(page, 0, null);
+    await addLine(page, 1, customerVendor);
+    await addLine(page, 2, OTHER_VENDOR);
+    const create = await save(page, /Save Job/);
+    expect(create.res.ok(), await create.res.text()).toBe(true);
+    expect(create.body.p_job_payload.chemicals_source_aware).toBe(true);
+    expect(create.body.p_chemicals.map((l) => l.source_vendor_id)).toEqual([null, customerVendor, OTHER_VENDOR]);
+    await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+    const job = page.url().split('/').at(-1)!;
+    expect(sql(`SELECT stock_path FROM public.jobs WHERE id = '${job}';`)).toBe('batch');
+    const expected = [`crx|f|2000`, `${customerVendor}|t|0`, `${OTHER_VENDOR}|f|2000`].sort().join(',');
+    const sources = ['', customerVendor, OTHER_VENDOR].sort();
+    expect(lines(job)).toBe(expected);
+
+    // Reopen, unrelated edit, save, reopen. The rep edit runs on a job the admin run created too (below).
+    await page.reload();
+    await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual(sources);
+    await page.getByPlaceholder('Job notes...').fill(`Lane A edit ${run} ${role}`);
+    const edit = await save(page, /Save Changes/);
+    expect(edit.res.ok(), await edit.res.text()).toBe(true);
+    expect(edit.body.p_job_payload.chemicals_source_aware).toBe(true);
+    expect(edit.body.p_job_payload.expected_version).toBeTruthy();
+    expect(lines(job)).toBe(expected);
+    await page.reload();
+    await expect(page.getByPlaceholder('Job notes...')).toHaveValue(`Lane A edit ${run} ${role}`, { timeout: 20_000 });
+    await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual(sources);
+    expect(requests).toHaveLength(2);
+
+    if (role === 'sales_rep') {
+      // Mason 2026-12-07: a rep may change any line's supplier, including on a job another user created.
+      const adminJob = batchJobs()[0];
+      // Made by the admin run: stamp another creator so this is truly another user's job.
+      sql(`BEGIN; SET LOCAL session_replication_role = replica;
+        UPDATE public.jobs SET created_by = NULL WHERE id = '${adminJob}'; COMMIT;`);
+      await page.goto(`/jobs/${adminJob}?tab=chemicals`);
+      await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual(sources);
+      await lineWithSource(page, '').getByLabel('Sourced from', { exact: true }).selectOption(customerVendor);
+      const switchToCustomer = await save(page, /Save Changes/);
+      expect(switchToCustomer.res.ok(), await switchToCustomer.res.text()).toBe(true);
+      expect(lines(adminJob)).toBe([`${customerVendor}|t|0`, `${customerVendor}|t|0`, `${OTHER_VENDOR}|f|2000`].sort().join(','));
+    }
+  });
+}
+
+test('a failed stock-path or line-source lookup blocks the save, with no save_job call', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  const job = batchJobs()[0];
+  expect(job).toBeTruthy();
+  await signIn(page);
+  const requests = saveJobRequests(page);
+  // The two reads jobSourcedFrom.ts makes: the job's stock path, and its lines' suppliers.
+  for (const blocked of ['stock_path', 'id,source_vendor_id']) {
+    await page.route((url) => /\/rest\/v1\/(jobs|job_chemicals)$/.test(url.pathname) && url.searchParams.get('select') === blocked,
+      (route) => route.abort());
+    await page.goto(`/jobs/${job}`);
+    await page.getByPlaceholder('Job notes...').fill(`Blocked ${blocked}`, { timeout: 20_000 });
+    await page.getByRole('button', { name: /Save Changes/ }).click();
+    await expect(page.getByText(/sourcing details could not be loaded/)).toBeVisible();
+    await page.unrouteAll();
+  }
+  expect(requests).toHaveLength(0);
+  // Recovery: a reload with the lookups answering saves normally.
+  await page.goto(`/jobs/${job}`);
+  await page.getByPlaceholder('Job notes...').fill(`Recovered ${run}`, { timeout: 20_000 });
+  const ok = await save(page, /Save Changes/);
+  expect(ok.res.ok(), await ok.res.text()).toBe(true);
+});
+
+test('switch off: an ordinary job creates without the marker, and an existing batch job still saves', async ({ page }) => {
+  setRole('admin');
+  setSwitch(false);
+  await signIn(page);
+  await newJob(page);
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  await chemRow(page, 0).getByPlaceholder('Select product...').fill('Test Herbicide (invented)');
+  await page.getByRole('option', { name: /Test Herbicide \(invented\)/ }).first().click();
+  await field(page, 0, 'Rate/ac').fill('0.5');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select').selectOption('Gal');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Rate Unit")) select').selectOption('Gal');
+  await expect(async () => {
+    await field(page, 0, 'Price ¢/unit').fill('1500');
+    await expect(field(page, 0, 'Price ¢/unit')).toHaveValue('1500', { timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
+  await expect(chemRow(page, 0).getByLabel('Sourced from', { exact: true })).toHaveCount(0);
+  const create = await save(page, /Save Job/);
+  expect(create.res.ok(), await create.res.text()).toBe(true);
+  expect('chemicals_source_aware' in create.body.p_job_payload).toBe(false);
+  expect(create.body.p_chemicals.some((l) => 'source_vendor_id' in l)).toBe(false);
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+  const ordinary = page.url().split('/').at(-1)!;
+  expect(sql(`SELECT stock_path FROM public.jobs WHERE id = '${ordinary}';`)).toBe('at_completion');
+
+  const batchJob = batchJobs()[1];
+  const before = lines(batchJob);
+  await page.goto(`/jobs/${batchJob}`);
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
+  await page.getByPlaceholder('Job notes...').fill(`Switch off edit ${run}`);
+  const edit = await save(page, /Save Changes/);
+  expect(edit.res.ok(), await edit.res.text()).toBe(true);
+  expect(edit.body.p_job_payload.chemicals_source_aware).toBe(true);
+  expect(lines(batchJob)).toBe(before);
+});
+
+test('stale second editor is refused and the first editor\'s change is kept', async ({ browser }) => {
+  setRole('admin');
+  setSwitch(true);
+  const job = batchJobs()[1];
+  const [a, b] = [await browser.newPage(), await browser.newPage()];
+  for (const page of [a, b]) {
+    await signIn(page);
+    await page.goto(`/jobs/${job}`);
+    await expect(chemRow(page, 0).getByLabel('Sourced from', { exact: true })).toBeEnabled({ timeout: 20_000 });
+  }
+  await a.getByPlaceholder('Job notes...').fill(`Winner ${run}`);
+  expect((await save(a, /Save Changes/)).res.ok()).toBe(true);
+  await b.getByPlaceholder('Job notes...').fill(`Loser ${run}`);
+  const stale = await save(b, /Save Changes/);
+  expect(stale.res.ok()).toBe(false);
+  expect(await stale.res.text()).toContain('JOB_CHANGED_SINCE_LOADED');
+  expect(sql(`SELECT notes FROM public.jobs WHERE id = '${job}';`)).toBe(`Winner ${run}`);
+});
+
+test('a lost reply after a real commit, then the switch flipped: the retry keeps one job on its first path', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  await signIn(page);
+  const requests = saveJobRequests(page);
+  await newJob(page);
+  await addLine(page, 0, customerVendor);
+  const before = sql(`SELECT count(*) FROM public.jobs WHERE customer_id = '${customer}';`);
+  // The first save reaches the database and commits; the browser never gets the reply.
+  await page.route('**/rest/v1/rpc/save_job', async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
+  await page.getByRole('button', { name: /Save Job/ }).click();
+  await expect.poll(() => sql(`SELECT count(*) FROM public.jobs WHERE customer_id = '${customer}';`)).toBe(String(Number(before) + 1));
+  setSwitch(false);
+  const retry = await save(page, /Save Job/);
+  expect(retry.res.ok(), await retry.res.text()).toBe(true);
+  expect((await retry.res.json()).replayed).toBe(true);
+  expect(requests).toHaveLength(2);
+  expect(requests[1].postDataJSON().p_idempotency_key).toBe(requests[0].postDataJSON().p_idempotency_key);
+  expect(sql(`SELECT count(*) FROM public.jobs WHERE customer_id = '${customer}';`)).toBe(String(Number(before) + 1));
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+  const job = page.url().split('/').at(-1)!;
+  expect(sql(`SELECT stock_path FROM public.jobs WHERE id = '${job}';`)).toBe('batch');
+  expect(lines(job)).toBe(`${customerVendor}|t|0`);
+});
+
+// The two first-save switch races (Astra 20): the form read one path, the database inserts on the other.
+test('switch flips between opening a new job and its first save: refused or saved on the new path, never a CRX fallback', async ({ page }) => {
+  setRole('admin');
+  setSwitch(false);
+  await signIn(page);
+  const count = () => sql(`SELECT count(*) FROM public.jobs WHERE customer_id = '${customer}';`);
+  const before = count();
+  await newJob(page);
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  await chemRow(page, 0).getByPlaceholder('Select product...').fill('Test Herbicide (invented)');
+  await page.getByRole('option', { name: /Test Herbicide \(invented\)/ }).first().click();
+  await field(page, 0, 'Rate/ac').fill('1');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select').selectOption('Gal');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Rate Unit")) select').selectOption('Gal');
+  await expect(async () => {
+    await field(page, 0, 'Price ¢/unit').fill('2000');
+    await expect(field(page, 0, 'Price ¢/unit')).toHaveValue('2000', { timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
+  setSwitch(true); // form read at_completion; the insert would be batch
+  const onRace = await save(page, /Save Job/);
+  expect(onRace.res.ok()).toBe(false);
+  expect(await onRace.res.text()).toContain('BATCH_SOURCE_AWARE_SAVE_REQUIRED');
+  await expect(page.getByText(/reload this batch job/i).first()).toBeVisible();
+  expect(count()).toBe(before);
+
+  await newJob(page); // form reads batch now
+  await addLine(page, 0, OTHER_VENDOR);
+  setSwitch(false); // the insert would be at_completion
+  const offRace = await save(page, /Save Job/);
+  expect(offRace.res.ok()).toBe(false);
+  expect(await offRace.res.text()).toContain('FIELD_VENDOR_OLD_PATH_NOT_ALLOWED');
+  expect(count()).toBe(before);
+  await chemRow(page, 0).getByLabel('Sourced from', { exact: true }).selectOption('');
+  const allCrx = await save(page, /Save Job/);
+  expect(allCrx.res.ok(), await allCrx.res.text()).toBe(true);
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+  const job = page.url().split('/').at(-1)!;
+  expect(sql(`SELECT stock_path FROM public.jobs WHERE id = '${job}';`)).toBe('at_completion');
+  expect(lines(job)).toBe('crx|f|2000');
+});
+
+test('supplier change after a confirmed tank load: the line changes, the load and its stock rows do not', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  const job = batchJobs()[1];
+  await signIn(page);
+  let api: { origin: string; headers: Record<string, string> } | undefined;
+  page.on('request', (r) => {
+    const url = new URL(r.url());
+    const h = r.headers();
+    if (!api && url.pathname.startsWith('/rest/v1/') && h.authorization && h.authorization !== `Bearer ${h.apikey}`) {
+      api = { origin: url.origin, headers: { apikey: h.apikey, authorization: h.authorization, 'content-type': 'application/json' } };
+    }
+  });
+  await page.goto(`/jobs/${job}`);
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
+  expect(api).toBeTruthy();
+  // Confirm a tank load for this job as the signed-in admin, through the RPC the mixer tablet calls.
+  const confirm = await page.request.post(`${api!.origin}/rest/v1/rpc/confirm_field_load`, {
+    headers: api!.headers,
+    data: {
+      p_load_id: load, p_vehicle_id: vehicle, p_mixed_by_name: mixer, p_finished_gallons: 100, p_water_gallons: 90,
+      p_leftover_gallons: 0, p_leftover_disposition: 'ran_dry', p_job_ids: [job],
+      p_inputs: [{ product_id: PRODUCT, amount: 10, unit: 'gal' }], p_idempotency_key: `lane-a-load-${run}`,
+    },
+  });
+  expect(confirm.ok(), await confirm.text()).toBe(true);
+  const loadRows = () => sql(`SELECT (SELECT count(*) FROM public.field_load_revisions WHERE load_id = '${load}') || '/' ||
+    (SELECT string_agg(concat_ws('|', product_id, input_amount, input_unit, stock_amount, coalesce(source_vendor_id::text, 'crx'), source_customer_supplied), ',' ORDER BY id) FROM public.field_load_inputs WHERE load_id = '${load}') || '/' ||
+    (SELECT count(*) || ':' || coalesce(sum(quantity), 0) FROM public.inventory_transactions WHERE field_load_id = '${load}');`);
+  const loadBefore = loadRows();
+
+  // Switch the vendor line to Customer: $0 on screen; switching back before Save restores the typed price.
+  await page.reload();
+  const line = page.locator('div.space-y-3 > div.border.rounded-lg').filter({ has: page.locator(`option:checked[value="${OTHER_VENDOR}"]`) });
+  await expect(line).toHaveCount(1, { timeout: 20_000 });
+  const lineIndex = await line.evaluate((el) => [...el.parentElement!.children].indexOf(el));
+  const picker = chemRow(page, lineIndex).getByLabel('Sourced from', { exact: true });
+  const price = field(page, lineIndex, 'Price ¢/unit');
+  // Settled 2026-12-02: the box keeps the typed price while the line bills $0, so switching back restores it.
+  await picker.selectOption(customerVendor);
+  await picker.selectOption(OTHER_VENDOR);
+  await expect(price).toHaveValue('2000');
+  await picker.selectOption(customerVendor);
+  const save1 = await save(page, /Save Changes/);
+  const saveText = await save1.res.text();
+  expect(save1.res.ok(), saveText).toBe(true);
+  expect(lines(job)).toBe([`${customerVendor}|t|0`, `${customerVendor}|t|0`, 'crx|f|2000'].sort().join(','));
+  expect(loadRows()).toBe(loadBefore);
+  // Customer back to a chargeable source: the line bills again once priced.
+  await page.reload();
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor, customerVendor, ''].sort());
+  const back = lineWithSource(page, customerVendor);
+  await back.getByLabel('Sourced from', { exact: true }).selectOption(OTHER_VENDOR);
+  const backLine = lineWithSource(page, OTHER_VENDOR);
+  const backPrice = backLine.locator('div:has(> label:text-is("Price ¢/unit")) input');
+  await expect(async () => {
+    await backPrice.fill('2100');
+    await expect(backPrice).toHaveValue('2100', { timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
+  const save2 = await save(page, /Save Changes/);
+  expect(save2.res.ok(), await save2.res.text()).toBe(true);
+  expect(lines(job)).toBe([`${customerVendor}|t|0`, `${OTHER_VENDOR}|f|2100`, 'crx|f|2000'].sort().join(','));
+  expect(loadRows()).toBe(loadBefore);
+});
+
+test('a completed batch job keeps its suppliers: a change is refused or not offered', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  const job = batchJobs()[0];
+  const before = lines(job);
+  sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.jobs SET status = 'completed' WHERE id = '${job}'; COMMIT;`);
+  await signIn(page);
+  await page.goto(`/jobs/${job}`);
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
+  const picker = lineWithSource(page, OTHER_VENDOR).getByLabel('Sourced from', { exact: true });
+  if (await picker.isEnabled()) {
+    await picker.selectOption('');
+    const refused = await save(page, /Save Changes/);
+    expect(refused.res.ok()).toBe(false);
+    expect(await refused.res.text()).toContain('JOB_COMPLETED_CHEMICALS_LOCKED');
+  }
+  expect(lines(job)).toBe(before);
+});
+
+test('an archived vendor already on a line stays on it through a save, and is not offered for new picks', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  const job = batchJobs()[2];
+  await signIn(page);
+  await page.goto(`/jobs/${job}`);
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor]);
+  await lineWithSource(page, customerVendor).getByLabel('Sourced from', { exact: true }).selectOption(laterArchived);
+  // A Customer line was $0; a chargeable source needs a price before it saves.
+  const archivedPrice = lineWithSource(page, laterArchived).locator('div:has(> label:text-is("Price ¢/unit")) input');
+  await expect(async () => {
+    await archivedPrice.fill('2000');
+    await expect(archivedPrice).toHaveValue('2000', { timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
+  expect((await save(page, /Save Changes/)).res.ok()).toBe(true);
+  sql(`UPDATE public.vendors SET deleted_at = now() WHERE id = '${laterArchived}';`);
+  await page.reload();
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([laterArchived]);
+  await page.getByPlaceholder('Job notes...').fill(`Archived kept ${run}`);
+  const kept = await save(page, /Save Changes/);
+  expect(kept.res.ok(), await kept.res.text()).toBe(true);
+  expect(sql(`SELECT string_agg(coalesce(source_vendor_id::text, 'crx'), ',') FROM public.job_chemicals WHERE job_id = '${job}';`)).toBe(laterArchived);
+  // On another job the archived vendor is listed but cannot be picked.
+  await page.goto(`/jobs/${batchJobs()[1]}`);
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
+  await expect(lineWithSource(page, OTHER_VENDOR).locator(`option[value="${laterArchived}"]`)).toHaveCount(0);
+});

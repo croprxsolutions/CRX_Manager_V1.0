@@ -1,4 +1,4 @@
-import { customerSuppliedFromSourceVendor, FIELD_SOURCED_FROM_DB_READY, type JobSourceVendor } from './jobSourcedFrom';
+import { customerSuppliedFromSourceVendor, type JobSourceVendor } from './jobSourcedFrom';
 import { centsTimesQuantity } from './money';
 
 export interface JobChemicalPayloadSource {
@@ -63,7 +63,8 @@ export function calculateJobChemicalTotals(
 
 export function buildJobChemicalsPayload(
   rows: JobChemicalPayloadSource[],
-  includeSourceVendor = FIELD_SOURCED_FROM_DB_READY,
+  // Opt-in: only a source-aware batch save sends line suppliers (the caller decides; lane A).
+  includeSourceVendor = false,
 ) {
   return rows.map((row, index) => {
     const parsedRatePerAcre = Number.parseFloat(row.rate_per_acre);

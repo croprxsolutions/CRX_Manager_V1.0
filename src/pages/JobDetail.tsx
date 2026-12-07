@@ -507,8 +507,19 @@ function sourceReadCoversJobChemicalRows(
   job: JobDbRow,
 ): boolean {
   if (!featureReady || isCrew) return true;
-  return sourceRead.available
-    && (job.job_chemicals || []).every((chemical) => Object.prototype.hasOwnProperty.call(sourceRead.sourcesByChemicalId, chemical.id));
+  // Both ways: a source row the job read lacks means the two reads saw different lines (lane A R2).
+  if (!sourceRead.available || !Array.isArray(job.job_chemicals)) return false;
+  const sourceIds = Object.keys(sourceRead.sourcesByChemicalId);
+  return sourceIds.length === job.job_chemicals.length
+    && job.job_chemicals.every((chemical) => Object.prototype.hasOwnProperty.call(sourceRead.sourcesByChemicalId, chemical.id));
+}
+
+// A saved vendor the screen could not name is not "read" either (lane A R3); true when there are none.
+function chemicalSourcesFullyRead(
+  sourceReadCoversRows: boolean,
+  vendorDisplay: { sourceVendorIds: string[]; available: boolean },
+): boolean {
+  return sourceReadCoversRows && (vendorDisplay.sourceVendorIds.length === 0 || vendorDisplay.available);
 }
 
 async function fetchJobDetailSupplementalReads(
@@ -546,6 +557,7 @@ async function fetchJobDetailSupplementalReads(
     defaultsError: sharesRead.defaultsError,
     sourceRead,
     sourceReadCoversRows,
+    chemicalSourcesRead: chemicalSourcesFullyRead(sourceReadCoversRows, vendorDisplay),
     vendorDisplay,
     savedApplicationServiceBilling,
     applicationServiceBillingLoadFailed: APPLICATION_SERVICE_BILLING_DB_READY && !isCrew && !!job.application_service_id
@@ -2722,7 +2734,7 @@ export default function JobDetail() {
     // Adding an await here re-opens the partial-install window described above; put any
     // new round trip in phase 1, above the last isCurrentLoad() check.
     setJobNumber(j.job_number);
-    setChemicalSourceRead({ jobKey: id!, available: sourceReadCoversRows });
+    setChemicalSourceRead({ jobKey: id!, available: detailReads.chemicalSourcesRead });
     setSavedSourceVendors(vendorDisplay.sourceVendors);
     setSavedSourceVendorIds(vendorDisplay.sourceVendorIds);
     setSavedApplicationServiceBillingSnapshot({
@@ -3571,9 +3583,12 @@ export default function JobDetail() {
 
     setSaving(true);
     try {
+      // One decision for the marker and the line sources: batch save_job refuses a batch save without both.
+      const sourceAwareSave = vendorSourcingOn && chemicalSourceDataAvailable;
       const payload = {
         // save_job refuses JOB_CHANGED_SINCE_LOADED when the job no longer matches this (20270302160000).
         ...(versionAtSave ? { expected_version: versionAtSave } : {}),
+        ...(sourceAwareSave ? { chemicals_source_aware: true } : {}),
         customer_id: customerId,
         job_date: jobDate,
         scheduled_time: scheduledTime || null,
@@ -3617,10 +3632,7 @@ export default function JobDetail() {
         sort_order: i,
       }));
 
-      const chemsPayload = buildJobChemicalsPayload(
-        billedChemRows,
-        vendorSourcingOn && chemicalSourceDataAvailable,
-      );
+      const chemsPayload = buildJobChemicalsPayload(billedChemRows, sourceAwareSave);
 
       const newAssigneeIsApplicator = applicators.some((p) => p.id === applicatorId && p.role === 'applicator');
       // Mirrors the trigger's role='applicator' + active guard; the picker is active-only, so we never notify about a displacement that didn't happen.

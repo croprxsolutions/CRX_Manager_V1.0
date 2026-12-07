@@ -7,46 +7,56 @@
 -- commission row, and the profit reports kept the returned sale's commission cost. 100 gal at $10, cost $6, 60/40,
 -- 60 billed, 20 returned and credited: the rows stayed $240 / $160 on $400 and the P&L kept earning $240.
 --
--- WHAT (plan: vault Plans/2026-12-08 Commission follows credited returns plan; Taha "go commission", 8 Dec):
+-- WHAT (plan: vault Plans/2026-12-08 Commission follows credited returns plan; Taha "go commission", 8 Dec; Sol r2
+-- decisions, Taha 8 Dec: "H2 invoice price, H3 fix, H7 fix"):
 --   1. _order_returned_cents_20270420(sale | NULL for all): per sale and credit-memo date, what each posted return
---      credit takes back, valued at the sale's booked price: the exact posted sale line the credit reverses (A2,
---      invoice_items.return_credit_source_item_id), its order line's booked cents per unit × the units credited (a line
---      with no order line: its own product cents per unit), and only lines the P&L counts as billed (product line, no
---      fee, on the sale's posted chemical-sale or misc-charge invoice). A credit's own cents carry tax and discount and
---      are never used (KI-184's Sol findings). Booked, like the share it is taken of, so billing more later, or at
---      another price, never changes what an earlier return took (Sol r1 HIGH 1, MED 10).
+--      credit takes back, valued at the price of the invoice line it credits, as A2 credits it: the exact posted sale
+--      line the credit reverses (A2, invoice_items.return_credit_source_item_id), its product cents per unit × the units
+--      credited, and only lines the P&L counts as billed (product line, no fee, on the sale's posted chemical-sale or
+--      misc-charge invoice). Billing is earned at the invoice price, so the return is taken back at the same price (Sol r2
+--      HIGH 2: 60 billed at $12 on a $10 booking, 20 back: the P&L earns $288 and takes back $96, not $80). A credit's own
+--      cents carry tax and discount and are never used (KI-184's Sol findings).
 --   2. _settle_order_commission_20270306 (M4's settle; every commission writer and posting trigger ends there):
---      base = M4's base × (1 − returned ÷ booked). 60 of 100 billed, 20 returned: $400 × (1 − 20/100) = $320 →
---      $192 / $128; Cancel Remaining then (booked 60): $240 × (1 − 20/60) = $160. A whole pending set: each row its
---      share of the base before returns less its share of what returns took, both by largest remainder (exact, never
---      below zero; Sol r1 MED 8). Rows it moves carry commissions.returned_cents = what the returns took off the row,
---      and are marked as M4 marks them, so a voided credit puts them back. Paid or batched rows never move (M4).
---   3. Triggers: a return credit memo now settles its sale when its lines are inserted (it is born posted; also the
+--      base = M4's base × (1 − returned ÷ booked). 60 of 100 billed at $10, 20 returned: $400 × (1 − 200/1000) = $320
+--      → $192 / $128; Cancel Remaining then (booked 60): $240 × (1 − 200/600) = $160. A whole pending set: each row its
+--      share of the base before returns less its part of what the returns took off the set (largest remainder, in
+--      proportion to each row's own share, so exact and never below zero; Sol r1 MED 8, r2 HIGH 1 and MED 11). Rows it
+--      moves carry commissions.returned_cents = what the returns took off the row, and are marked as M4 marks them, so a
+--      voided credit puts them back. Paid or batched rows never move (M4).
+--   3. commission_return_takebacks: the dated take-back ledger the reports read (Sol r2 HIGH 3; Mason, M7: "The closed
+--      month's numbers should never change; the correction lands in the open month"). Each settle brings every counted
+--      order commission row of the sale (paid or batched ones too) to its take-back: its row before returns
+--      (commission_amount + returned_cents) × returned ÷ booked, in whole cents, and writes any change as a new row dated
+--      today (America/Chicago). A credit takes back in its own month; a later Cancel Remaining, discount or void that
+--      changes what is taken back lands in the month it happens, never in a closed one.
+--   4. Triggers: a return credit memo now settles its sale when its lines are inserted (it is born posted; also the
 --      sale its source line is on, Sol r1 MED 11), and when it is voided, deleted or otherwise leaves the posted set
 --      (M4's two trigger rules, credit_memo added).
---   4. _report_commission_cents_20270203 (Bottom Line P&L, Monthly Summary, the Close receipt): an order commission
---      earns   billed share × G  −  returned share to date × G,   G = commission_amount + returned_cents (the row
---      before returns), the returned share being returned cents on credits dated through the day ÷ booked, as the
---      settle takes it. The take-back lands in each credit memo's month (credits are dated today; a closed month can't
---      get one, M7). A paid or batched row is taken back too: the reports follow the rule, recovering the money from
---      the rep is M16's (Luna r1 HIGH, Sol r1 HIGH 5). Fully settled, a row's figure is its amount within the reports'
---      per-row rounding (a cent at most).
---   5. Sales that already have a credited return are settled once below. The apply stops by name if any return credit
---      is dated in a closed month (the reports recompute, so that month would change; Sol r1 HIGH 3).
+--   5. _report_commission_cents_20270203 (Bottom Line P&L, Monthly Summary, the Close receipt): an order commission
+--      earns   billed share × G  −  its take-backs dated in the period,   G = commission_amount + returned_cents (the
+--      row before returns). A paid or batched row is taken back too: the reports follow the rule, recovering the money
+--      from the rep is M16's (Luna r1 HIGH, Sol r1 HIGH 5).
+--   6. Sales that already have a credited return are settled once below, their take-backs written on each credit's own
+--      date. The apply stops by name if such a credit is dated in a closed month on a sale with commission (Sol r1
+--      HIGH 3, r2 MED 17). It locks the orders table with the invoice tables before it writes, so an order writer
+--      already in flight finishes first and none can deadlock the backfill (Sol r2 HIGH 7): apply at a quiet time.
 --
 -- NOT CHANGED: return, credit and invoice functions; field-job commission (application invoices carry no returns);
 -- office-typed credit memos (no source line, not a return); units returned before billing (X9: $0, no memo, so the
 -- P&L, which only ever earned billed units, is unchanged); commission payouts (off until M16).
 -- KNOWN LIMITS: a row paid or batched before its sale's return keeps its amount (taking it back from a paid rep is
--- M16's; payouts are off until then). A voided credit leaves the month it was dated in, as a voided sale invoice
--- leaves its month in the same reports (Sol r1 HIGH 2; M7 refuses voids in a closed month). A legacy credit naming no
--- source line, or a return of units billed on a legacy invoice with no sale on its header, takes nothing back. Lines
--- with different margins are prorated by revenue, as M4 and the P&L already do (Sol r6 H5, accepted). A row an older
--- writer left off its sale's base is moved onto it by a return, as M4 moves it on a discount (Sol r1 HIGH 4).
+-- M16's; payouts are off until then). The billed share itself still recomputes from today's booked total and base, as
+-- it has since 20270206110000: on a sale whose lines have different margins, Cancel Remaining still moves a closed
+-- month's billed share (follow-up, known-issues.d 2026-12-08). A legacy credit naming no source line, or a return of
+-- units billed on a legacy invoice with no sale on its header, takes nothing back. Lines with different margins are
+-- prorated by revenue, as M4 and the P&L already do (Sol r6 H5, accepted). A row an older writer left off its sale's
+-- base is moved onto it by a return, as M4 moves it on a discount (Sol r1 HIGH 4). The reports round each row's
+-- take-back to the cent, as they round its billed share (Sol r2 MED 12).
 --
 -- ROLLBACK (its own reviewed migration; scripts/smoke/commission-follows-credited-returns-reverse.sql, proven by the
 --   prover): re-create the two triggers and re-emit the three functions pinned below from 20270308140000 and
---   20270206110000, settle every sale with a credited return, drop the two new helpers and commissions.returned_cents.
+--   20270206110000, settle every sale with a credited return, drop the three new helpers, the take-back ledger and
+--   commissions.returned_cents. It stops by name if a take-back is dated in a closed month.
 --
 -- ORDERING: after 20270308140000_commission_settles_on_posting and 20270409110000_return_credit_invoice_line.
 
@@ -55,10 +65,15 @@ SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE commission_follows_credited_returns_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
 
--- Month closes, then invoice writers (the invoice, its lines, then commission rows in the settle) wait from here, in
--- that order, so a post in flight finishes first, none starts until this commits (Sol r1 HIGH 6), and no month closes
--- between the closed-month check below and the commit (Sol r2 HIGH 4).
-LOCK TABLE public.accounting_periods, public.invoices, public.invoice_items, public.commissions IN SHARE ROW EXCLUSIVE MODE;
+-- Month closes, then invoice writers (the invoice, its lines), then the sales (the settle's sale lock), then commission
+-- rows wait from here, in the writers' own order, so a post or order write in flight finishes first, none starts until
+-- this commits (Sol r1 HIGH 6), no month closes between the closed-month check below and the commit (Sol r2 HIGH 4),
+-- and the backfill never waits for a sale a writer holds while it holds the commission rows that writer needs next
+-- (Sol r2 HIGH 7: EXCLUSIVE, so a writer's row lock on a sale waits too; plain reads go on). Apply at a quiet time:
+-- a writer that holds a lock for more than 5 s stops this apply (lock_timeout), with nothing written.
+LOCK TABLE public.accounting_periods, public.invoices, public.invoice_items IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE public.orders IN EXCLUSIVE MODE;
+LOCK TABLE public.commissions IN SHARE ROW EXCLUSIVE MODE;
 
 DO $preflight$
 DECLARE
@@ -74,6 +89,7 @@ BEGIN
   END IF;
   IF to_regprocedure('public._order_returned_cents_20270420(uuid)') IS NOT NULL
      OR to_regprocedure('public._commission_largest_remainder_20270420(bigint,uuid[],numeric[])') IS NOT NULL
+     OR to_regclass('public.commission_return_takebacks') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.commissions'::regclass
                    AND attname = 'returned_cents' AND NOT attisdropped) THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_PREFLIGHT: already applied';
@@ -118,13 +134,18 @@ BEGIN
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_PREFLIGHT: M4''s triggers are not as 20270308140000 made them: %', v_bad;
   END IF;
-  -- A return credit dated in a closed month would change that month's commission in the reports (they recompute) and
-  -- leave its close receipt stale (Sol r1 HIGH 3): stop by name, for Taha to review before the apply.
+  -- A return credit dated in a closed month on a sale with commission would write a take-back into that month (the
+  -- backfill dates each on its credit) and leave its close receipt stale (Sol r1 HIGH 3): stop by name, for Taha to
+  -- review before the apply. A sale with no order commission row takes nothing back (Sol r2 MED 17).
   SELECT string_agg(DISTINCT ci.invoice_number || ' (' || ci.invoice_date || ')', ', ') INTO v_bad
     FROM public.invoices ci
     JOIN public.invoice_items cl ON cl.invoice_id = ci.id AND cl.return_credit_source_item_id IS NOT NULL
+    JOIN public.invoice_items s ON s.id = cl.return_credit_source_item_id
+    JOIN public.invoices si ON si.id = s.invoice_id
     JOIN public.accounting_periods ap ON ap.status = 'closed' AND ci.invoice_date BETWEEN ap.period_start AND ap.period_end
-   WHERE ci.invoice_type = 'credit_memo' AND ci.status IN ('posted', 'overdue', 'paid') AND ci.deleted_at IS NULL;
+   WHERE ci.invoice_type = 'credit_memo' AND ci.status IN ('posted', 'overdue', 'paid') AND ci.deleted_at IS NULL
+     AND EXISTS (SELECT 1 FROM public.commissions c WHERE c.order_id = si.order_id AND c.invoice_id IS NULL
+                   AND c.deleted_at IS NULL);
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_CLOSED_MONTH: these return credits are dated in a closed month: %', v_bad;
   END IF;
@@ -146,19 +167,16 @@ CREATE FUNCTION public._order_returned_cents_20270420(p_order_id uuid)
  STABLE
  SET search_path TO 'public', 'pg_temp'
 AS $function$
-  -- Each posted return credit line, on the exact posted sale line it reverses (A2), valued at the sale's booked price
-  -- for the units it credits back (its order line's booked cents per unit; a line with no order line: its own product
-  -- cents per unit), never the credit's own cents (tax, discount; KI-184). Only lines the P&L counts as billed.
-  -- Booked, like the share it is taken of, so later billing at another price never changes it (Sol r1 HIGH 1, MED 10).
-  -- p_order_id NULL: every sale (the P&L).
-  SELECT si.order_id, ci.invoice_date,
-         sum(CASE WHEN oi.total_units_needed > 0 THEN oi.total_price * 100 / oi.total_units_needed
-                  ELSE s.extended_cents::numeric / s.quantity END * (-cl.quantity))
+  -- Each posted return credit line, on the exact posted sale line it reverses (A2), valued at that line's own price
+  -- (its product cents per unit) for the units it credits back, as the P&L earned it and A2 credits it (Taha, 8 Dec:
+  -- "H2 invoice price"), never the credit's own cents (tax, discount; KI-184). Only lines the P&L counts as billed. A
+  -- return's value is fixed by its line, so later billing never changes it (Sol r1 HIGH 1).
+  -- p_order_id NULL: every sale.
+  SELECT si.order_id, ci.invoice_date, sum(s.extended_cents::numeric * (-cl.quantity) / s.quantity)
     FROM public.invoice_items cl
     JOIN public.invoices ci ON ci.id = cl.invoice_id
     JOIN public.invoice_items s ON s.id = cl.return_credit_source_item_id
     JOIN public.invoices si ON si.id = s.invoice_id
-    LEFT JOIN public.order_items oi ON oi.id = s.order_item_id AND oi.order_id = si.order_id
    WHERE cl.quantity < 0
      AND ci.invoice_type = 'credit_memo' AND ci.status IN ('posted', 'overdue', 'paid') AND ci.deleted_at IS NULL
      AND s.quantity > 0 AND s.product_id IS NOT NULL AND s.charge_type IS NULL AND s.is_application_fee IS NOT TRUE
@@ -188,6 +206,56 @@ AS $function$
                     FROM unnest(p_ids, p_pcts) WITH ORDINALITY AS x(id, pct, ord)) u) r
 $function$;
 REVOKE ALL ON FUNCTION public._commission_largest_remainder_20270420(bigint, uuid[], numeric[]) FROM PUBLIC, anon, authenticated, service_role;
+
+-- 3. The dated take-back ledger the reports read (Sol r2 HIGH 3; here, before the settle that writes it) -------------
+CREATE TABLE public.commission_return_takebacks (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  commission_id uuid NOT NULL REFERENCES public.commissions(id) ON DELETE CASCADE,
+  recognized_on date NOT NULL,
+  cents bigint NOT NULL CHECK (cents <> 0),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+COMMENT ON TABLE public.commission_return_takebacks IS
+  'Commission follows credited returns (Mason 3 Dec; M7 closed months): each change to what credited returns take back from an order commission row, in cents, dated the day it happened (America/Chicago; at apply, each credit''s own date). Written only by _commission_return_ledger_20270420 from the settle; the profit reports sum it by date, so a closed month''s take-back never moves.';
+CREATE INDEX commission_return_takebacks_commission_day ON public.commission_return_takebacks (commission_id, recognized_on);
+CREATE INDEX commission_return_takebacks_day ON public.commission_return_takebacks (recognized_on);
+ALTER TABLE public.commission_return_takebacks ENABLE ROW LEVEL SECURITY;
+CREATE POLICY commission_return_takebacks_admin_select ON public.commission_return_takebacks
+  FOR SELECT TO authenticated USING (EXISTS (
+    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND p.is_active AND p.role = 'admin'));
+REVOKE ALL ON TABLE public.commission_return_takebacks FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON TABLE public.commission_return_takebacks TO authenticated, service_role;  -- service_role: the report runs as its caller
+CREATE TRIGGER commission_return_takebacks_no_truncate BEFORE TRUNCATE ON public.commission_return_takebacks
+  FOR EACH STATEMENT EXECUTE FUNCTION public._refuse_financial_truncate();
+
+-- Brings each counted order commission row of the sale (paid or batched too) to its take-back on the credits dated
+-- through p_through (NULL: all), writing the change dated p_day. Run under the settle's sale lock.
+CREATE FUNCTION public._commission_return_ledger_20270420(p_order_id uuid, p_day date, p_through date)
+ RETURNS void
+ LANGUAGE sql
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  INSERT INTO public.commission_return_takebacks (commission_id, recognized_on, cents)
+  SELECT c.id, p_day, (x.target - COALESCE(l.done, 0))::bigint
+    FROM public.commissions c
+    CROSS JOIN (SELECT CASE WHEN o.total_price < 1e15 THEN round(o.total_price * 100) END AS booked
+                  FROM public.orders o WHERE o.id = p_order_id) b
+    CROSS JOIN (SELECT COALESCE(sum(r.returned_cents), 0) AS returned
+                  FROM public._order_returned_cents_20270420(p_order_id) r
+                 WHERE p_through IS NULL OR r.credit_date <= p_through) rt
+    -- the same share and rounding the reports use for the billed part (a sale booked at $0 or less: nothing)
+    CROSS JOIN LATERAL (SELECT CASE WHEN b.booked > 0 THEN public._report_billed_part_cents_20270203(
+                                 c.commission_amount * 100 + c.returned_cents, rt.returned, b.booked) ELSE 0 END AS target) x
+    LEFT JOIN LATERAL (SELECT sum(t.cents) AS done FROM public.commission_return_takebacks t
+                        WHERE t.commission_id = c.id) l ON true
+   WHERE c.order_id = p_order_id AND c.invoice_id IS NULL AND c.deleted_at IS NULL
+     AND c.commission_amount > -1e13 AND c.commission_amount < 1e13  -- a non-finite legacy amount is left alone
+     -- the rows the reports count (a cancelled row still counts unless a row replaced it)
+     AND (c.status <> 'cancelled' OR NOT EXISTS (SELECT 1 FROM public.commissions r WHERE r.replaces_commission_id = c.id))
+     AND x.target IS DISTINCT FROM COALESCE(l.done, 0)
+   ORDER BY c.id
+$function$;
+REVOKE ALL ON FUNCTION public._commission_return_ledger_20270420(uuid, date, date) FROM PUBLIC, anon, authenticated, service_role;
 
 -- 2. The settle (20270308140000's body; the hunks marked (returns) are new) ----------------------------------------
 CREATE OR REPLACE FUNCTION public._settle_order_commission_20270306(p_order_id uuid)
@@ -257,6 +325,7 @@ BEGIN
        -- moved belong to their writers, whatever base they sit on (Sol posting r3 MED 10).
        AND (v_discounted OR c.discount_settled_at IS NOT NULL);
     IF v_ids IS NULL THEN
+      PERFORM public._commission_return_ledger_20270420(p_order_id, (now() AT TIME ZONE 'America/Chicago')::date, NULL);  -- (returns)
       RETURN 0;
     END IF;
     v_whole := NOT EXISTS (SELECT 1 FROM commissions c
@@ -269,8 +338,9 @@ BEGIN
       -- remainder, so the set is exact and no row's take is below zero; Sol r1 MED 8).
       IF v_returned > 0 THEN
         v_gross_new := public._commission_largest_remainder_20270420(round(GREATEST(v_gross, 0) * 100)::bigint, v_ids, v_pcts);
-        -- the take, in cents, split in proportion to each row's own gross cents, so no row's take is above its gross (no
-        -- row goes below zero; Sol r2 HIGH 1), the set exact by largest remainder
+        -- the take, in cents: the set's gross less the set's own share of the base after returns (its percentages may
+        -- add up to less than 100 when a row is cancelled; Sol r2 MED 11), split in proportion to each row's own gross
+        -- cents, so no row's take is above its gross (no row goes below zero; Sol r2 HIGH 1), exact by largest remainder
         SELECT array_agg((floor(r.raw) + CASE WHEN r.rk <= r.extra THEN 1 ELSE 0 END)::bigint ORDER BY r.o) INTO v_ret
           FROM (SELECT u.o, u.raw, row_number() OVER (ORDER BY u.raw - floor(u.raw) DESC, u.id) AS rk,
                        u.pool - sum(floor(u.raw)) OVER () AS extra
@@ -278,7 +348,9 @@ BEGIN
                                CASE WHEN t.total > 0 THEN t.pool * round(x.g * 100) / t.total ELSE 0 END AS raw
                           FROM unnest(v_ids, v_gross_new) WITH ORDINALITY AS x(id, g, o),
                                (SELECT sum(round(y.g * 100)) AS total,
-                                       LEAST(GREATEST(sum(round(y.g * 100)) - v_base_cents, 0), sum(round(y.g * 100))) AS pool
+                                       LEAST(GREATEST(sum(round(y.g * 100))
+                                                      - round(v_base_cents * (SELECT sum(z) FROM unnest(v_pcts) AS z) / 100), 0),
+                                             sum(round(y.g * 100))) AS pool
                                   FROM unnest(v_gross_new) AS y(g)) t) u) r;
         SELECT array_agg(g - r / 100.0 ORDER BY o) INTO v_new
           FROM unnest(v_gross_new, v_ret) WITH ORDINALITY AS x(g, r, o);
@@ -350,6 +422,7 @@ BEGIN
         FROM unnest(v_pcts, v_new) WITH ORDINALITY AS x(pct, amount, o);
     END IF;
     IF v_moving IS NULL THEN
+      PERFORM public._commission_return_ledger_20270420(p_order_id, (now() AT TIME ZONE 'America/Chicago')::date, NULL);  -- (returns)
       RETURN 0;
     END IF;
     EXIT WHEN v_moving <@ v_locked;
@@ -366,11 +439,14 @@ BEGIN
     FROM unnest(v_ids, v_new, v_ret) AS r(id, amount, ret)
    WHERE c.id = r.id AND c.id = ANY (v_moving);
   GET DIAGNOSTICS v_count = ROW_COUNT;
+  -- (returns) every counted row of the sale, moved or not (paid and batched too), to its take-back, dated today, so a
+  -- change lands in the month it happens (Sol r2 HIGH 3)
+  PERFORM public._commission_return_ledger_20270420(p_order_id, (now() AT TIME ZONE 'America/Chicago')::date, NULL);
   RETURN v_count;
 END
 $function$;
 
--- 3. A return credit memo settles its sale ----------------------------------------------------------------------
+-- 4. A return credit memo settles its sale ----------------------------------------------------------------------
 -- Lines added to an invoice that already counts settle every sale they touch, once per statement (Sol posting r5 HIGH
 -- 4). (returns) A return credit memo is born posted and gets its lines right after, so it is counted too.
 CREATE OR REPLACE FUNCTION public._invoice_lines_settle_commission_20270306()
@@ -421,17 +497,18 @@ CREATE TRIGGER invoices_delete_settle_commission_20270306
   WHEN (OLD.invoice_type IN ('chemical_sale', 'misc_charge', 'credit_memo') AND OLD.status IN ('posted', 'overdue', 'paid') AND OLD.deleted_at IS NULL)
   EXECUTE FUNCTION public._invoice_settles_commission_20270306();
 
--- 4. The profit reports take the return back in its credit's month (20270206110000's body; (returns) hunks new) ------
+-- 5. The profit reports take the return back in the month it happens (20270206110000's body; (returns) hunks new) ---
 CREATE OR REPLACE FUNCTION public._report_commission_cents_20270203(p_start date, p_end date)
  RETURNS TABLE(earned_cents bigint, paid_count bigint)
  LANGUAGE sql
  STABLE
  SET search_path TO 'public', 'pg_temp'
 AS $function$
-  -- Per commission: recognized(d) = its billed part through day d, less (returns) the returned share through day d
-  -- (returned ÷ booked, as the settle takes it) of its amount before returns (commission_amount + returned_cents),
-  -- paid or not (a paid rep's take-back is M16's; the reports follow the rule), in whole cents; the period gets recognized(end) - recognized(start - 1), so consecutive periods add up exactly to the
-  -- whole range. A period with a return credit can be negative: that is the commission the return takes back.
+  -- Per commission: recognized(d) = its billed part through day d of its amount before returns (commission_amount +
+  -- returned_cents), less (returns) its take-backs dated through day d (commission_return_takebacks, written by the
+  -- settle; paid rows too: a paid rep's take-back is M16's, the reports follow the rule), in whole cents; the period
+  -- gets recognized(end) - recognized(start - 1), so consecutive periods add up exactly to the whole range. A period
+  -- with a return can be negative: that is the commission the return takes back.
   WITH daily AS (
     -- product-line cents on each order's recognized sale invoices (chemical sale, or misc charge, which a draft may
     -- switch to and keep its order lines), per invoice day.
@@ -457,13 +534,15 @@ AS $function$
            max(c.cum_sale_cents) AS through_cents
       FROM cumulative c
      GROUP BY c.order_id
-  ), returned AS (
-    -- (returns) each order's returned cents (at the booked price) on credits dated before the period and through it
-    SELECT r.order_id,
-           sum(r.returned_cents) FILTER (WHERE r.credit_date < p_start) AS before_cents,
-           sum(r.returned_cents) FILTER (WHERE r.credit_date <= p_end) AS through_cents
-      FROM public._order_returned_cents_20270420(NULL) r
-     GROUP BY r.order_id
+  ), taken AS (
+    -- (returns) each row's take-backs dated before the period and through it (a range ending before it starts has
+    -- none: both sums stop at its end; Sol r2 MED 15)
+    SELECT t.commission_id,
+           sum(t.cents) FILTER (WHERE t.recognized_on < p_start) AS before_cents,
+           sum(t.cents) AS through_cents
+      FROM public.commission_return_takebacks t
+     WHERE t.recognized_on <= p_end
+     GROUP BY t.commission_id
   ), parts AS (
     SELECT c.status,
            CASE
@@ -472,8 +551,7 @@ AS $function$
                  WHERE ci.id = c.invoice_id AND ci.status IN ('posted', 'overdue', 'paid') AND ci.deleted_at IS NULL
                    AND ci.invoice_date <= p_end)
              ELSE public._report_billed_part_cents_20270203(c.commission_amount * 100 + c.returned_cents, b.before_cents, o.booked_cents)
-                  - CASE WHEN o.booked_cents > 0 THEN public._report_billed_part_cents_20270203(  -- (returns)
-                      c.commission_amount * 100 + c.returned_cents, rt.before_cents, o.booked_cents) ELSE 0 END
+                  - COALESCE(tk.before_cents, 0)  -- (returns)
            END AS part_before,
            CASE
              WHEN c.invoice_id IS NOT NULL THEN
@@ -481,15 +559,14 @@ AS $function$
                  WHERE ci.id = c.invoice_id AND ci.status IN ('posted', 'overdue', 'paid') AND ci.deleted_at IS NULL
                    AND ci.invoice_date <= p_end)
              ELSE public._report_billed_part_cents_20270203(c.commission_amount * 100 + c.returned_cents, b.through_cents, o.booked_cents)
-                  - CASE WHEN o.booked_cents > 0 THEN public._report_billed_part_cents_20270203(  -- (returns)
-                      c.commission_amount * 100 + c.returned_cents, rt.through_cents, o.booked_cents) ELSE 0 END
+                  - COALESCE(tk.through_cents, 0)  -- (returns)
            END AS part_through
       FROM public.commissions c
       -- booked total in cents; a non-finite legacy value (NaN and Infinity sort above 1e15) is unusable (NULL)
       LEFT JOIN LATERAL (SELECT CASE WHEN ord.total_price < 1e15 THEN ROUND(ord.total_price * 100) END AS booked_cents
                            FROM public.orders ord WHERE ord.id = c.order_id) o ON true
       LEFT JOIN billed b ON b.order_id = c.order_id
-      LEFT JOIN returned rt ON rt.order_id = c.order_id
+      LEFT JOIN taken tk ON tk.commission_id = c.id
      -- A cancelled commission still counts unless a row replaced it (Fix Delivery re-creates the order's commission),
      -- deleted or not, as before: a deleted middle copy in A -> B -> C must not bring A back.
      WHERE c.deleted_at IS NULL
@@ -506,13 +583,20 @@ AS $function$
    WHERE p_start IS NOT NULL AND p_end IS NOT NULL;
 $function$;
 
--- 5. Sales that already have a credited return (settled once, in sale order) -------------------------------------
+-- 6. Sales that already have a credited return (take-backs on each credit's date, then settled once, in sale order) --
 DO $existing$
 DECLARE
   v_order uuid;
+  v_day date;
   v_moved int := 0;
 BEGIN
   FOR v_order IN SELECT DISTINCT r.order_id FROM public._order_returned_cents_20270420(NULL) r ORDER BY 1 LOOP
+    -- each credit's take-back on its own date, from the rows as they stand (before returns), so the reports show each
+    -- month as they would have; then the settle moves the pending rows (and dates any rebase today)
+    PERFORM 1 FROM public.orders WHERE id = v_order FOR NO KEY UPDATE;
+    FOR v_day IN SELECT DISTINCT r.credit_date FROM public._order_returned_cents_20270420(v_order) r ORDER BY 1 LOOP
+      PERFORM public._commission_return_ledger_20270420(v_order, v_day, v_day);
+    END LOOP;
     v_moved := v_moved + public._settle_order_commission_20270306(v_order);
   END LOOP;
   RAISE NOTICE 'COMMISSION_FOLLOWS_RETURNS: % pending commission row(s) settled after credited returns', v_moved;
@@ -529,15 +613,21 @@ BEGIN
          AND position('credit_memo' IN pg_get_triggerdef(oid)) > 0) <> 2
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid IN ('public._settle_order_commission_20270306(uuid)'::regprocedure,
                     'public._invoice_lines_settle_commission_20270306()'::regprocedure,
-                    'public._commission_largest_remainder_20270420(bigint,uuid[],numeric[])'::regprocedure)
+                    'public._commission_largest_remainder_20270420(bigint,uuid[],numeric[])'::regprocedure,
+                    'public._commission_return_ledger_20270420(uuid,date,date)'::regprocedure)
                   AND p.proacl IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[])
+     OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.commission_return_takebacks'::regclass)
+     OR has_table_privilege('anon', 'public.commission_return_takebacks', 'SELECT')
+     OR has_table_privilege('authenticated', 'public.commission_return_takebacks', 'INSERT,UPDATE,DELETE')
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid IN ('public._report_commission_cents_20270203(date,date)'::regprocedure,
                     'public._order_returned_cents_20270420(uuid)'::regprocedure)
                   AND p.proacl IS DISTINCT FROM ARRAY['postgres=X/postgres', 'service_role=X/postgres']::aclitem[])
      OR position('_order_returned_cents_20270420' IN
                  (SELECT prosrc FROM pg_proc WHERE oid = 'public._settle_order_commission_20270306(uuid)'::regprocedure)) = 0
-     OR position('_order_returned_cents_20270420' IN
-                 (SELECT prosrc FROM pg_proc WHERE oid = 'public._report_commission_cents_20270203(date,date)'::regprocedure)) = 0 THEN
+     OR position('commission_return_takebacks' IN
+                 (SELECT prosrc FROM pg_proc WHERE oid = 'public._report_commission_cents_20270203(date,date)'::regprocedure)) = 0
+     OR position('_commission_return_ledger_20270420' IN
+                 (SELECT prosrc FROM pg_proc WHERE oid = 'public._settle_order_commission_20270306(uuid)'::regprocedure)) = 0 THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_POSTFLIGHT: a trigger, grant or re-emitted body is not as written';
   END IF;
   RAISE NOTICE 'POSTFLIGHT_OK';

@@ -22,9 +22,14 @@
 --      on $400.00
 --   J  Replay: the same issue_return_credit retry key again changes nothing
 --   K  Control: a sale with no return is never touched (no row history)
---   L  Billed at $12 over the $10 booked, 20 of 100 returned: a fifth comes off ($192.00 / $128.00 on $320.00)
+--   L  Invoice price (Taha, 8 Dec, Sol r2 HIGH 2): 60 billed at $12 on the $10 booking, 20 returned: the P&L earned
+--      $288.00 ($720 of $1,000) and takes back $96.00 ($240 of $1,000) at the same price: $192.00; the rows drop by
+--      the same $240 of $1,000: $182.40 / $121.60 on $304.00
 --   M  The 60% row paid before 20 of 100 come back: it keeps $240.00, the other goes to $128.00; the P&L earns $320.00
 --   N  Cents: 5 gal at $6.01 (5¢ profit) split 56/33/11, 4 returned: 1¢ left, no row below zero
+--   O  A report range that ends before it starts earns nothing (Sol r2 MED 15)
+--   Q  The 40% row cancelled (the live set is 60%), 100 billed, 50 returned: the 60% row goes to $120.00, its own share
+--      of the $200.00 left (Sol r2 MED 11)
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -393,10 +398,11 @@ BEGIN
     v_fails := v_fails || ' (K) setup failed: ' || SQLERRM || ';';
   END;
 
-  -- L: the invoice billed at $12 (over the $10 booked): 20 of 100 back is a fifth of what was billed, so a fifth comes off.
+  -- L: 60 billed at $12 on the $10 booking, 20 back: billing and the return at the same (invoice) price.
   BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
     v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 'l-' || v_suffix);
-    PERFORM pg_temp.cr_deliver(v_admin, v_order, 100, 'l-' || v_suffix);
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 60, 'l-' || v_suffix);
     v_inv := pg_temp.cr_draft(v_order);
     PERFORM save_invoice(
       (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type) FROM invoices i WHERE i.id = v_inv),
@@ -410,9 +416,9 @@ BEGIN
     PERFORM pg_temp.cr_post(v_inv, 'l-' || v_suffix);
     v_got := pg_temp.cr_return(v_admin, v_customer, v_order, 20, 'l-' || v_suffix);
     IF v_got IS DISTINCT FROM 'credited/24000/memo' THEN RAISE EXCEPTION 'setup: the return closed %', v_got; END IF;
-    v_got := pg_temp.cr_rows(v_order);
-    IF v_got IS DISTINCT FROM '192.00/128.00|320.00' THEN
-      v_fails := v_fails || ' (L) billed at $12, 20 of 100 returned: want 192.00/128.00|320.00, got ' || v_got || ';';
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '182.40/121.60|304.00 earned 19200' THEN
+      v_fails := v_fails || ' (L) 60 billed at $12, 20 returned: want 182.40/121.60|304.00 earned 19200, got ' || v_got || ';';
     END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (L) setup failed: ' || SQLERRM || ';';
@@ -462,9 +468,37 @@ BEGIN
     v_fails := v_fails || ' (N) setup failed: ' || SQLERRM || ';';
   END;
 
+  -- O: a range that ends before it starts (the month after this one, ending last month) earns nothing.
+  BEGIN
+    v_n := (SELECT earned_cents FROM public._report_commission_cents_20270203((v_month + interval '1 month')::date, v_month - 1));
+    IF v_n IS DISTINCT FROM 0 THEN
+      v_fails := v_fails || ' (O) a range ending before it starts: want 0, got ' || COALESCE(v_n::text, 'NULL') || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (O) setup failed: ' || SQLERRM || ';';
+  END;
+
+  -- Q: the 40% row cancelled before billing (fixture), so the sale's live set is the 60% row alone; 100 billed, 50 back.
+  BEGIN
+    v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 'q-' || v_suffix);
+    UPDATE commissions SET status = 'cancelled' WHERE order_id = v_order AND split_percentage = 40;  -- fixture
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 100, 'q-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 'q-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order);
+    IF v_got IS DISTINCT FROM '240.00|400.00' THEN RAISE EXCEPTION 'setup: 100 posted reads %', v_got; END IF;
+    v_got := pg_temp.cr_return(v_admin, v_customer, v_order, 50, 'q-' || v_suffix);
+    IF v_got IS DISTINCT FROM 'credited/50000/memo' THEN RAISE EXCEPTION 'setup: the return closed %', v_got; END IF;
+    v_got := pg_temp.cr_rows(v_order);
+    IF v_got IS DISTINCT FROM '120.00|200.00' THEN
+      v_fails := v_fails || ' (Q) the 60% row alone, 50 of 100 returned: want 120.00|200.00, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (Q) setup failed: ' || SQLERRM || ';';
+  END;
+
   IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL (Sol r1 MED 16), never a pass
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-N)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-Q)';
 END
 $smoke$;

@@ -71,3 +71,10 @@ Open decisions passed to the orchestrator: 35 (customer lock, pending Mason) and
 - Sol DB R1 MED "an added customer-supplied gallon makes a tank uncorrectable": fixed by the same supplier rule; the switched line gets a new id, so the revision never holds two sources under one line id.
 - Sol DB R1 MED "retry fingerprint ignores the order of rows sharing an id": declined (see Luna DB R1 above); the screen never sends one saved id on two rows.
 - Sol DB R1 LOW "the cited proof is outside the packet; the field-loads smoke case sends no id": the field-loads real-schema proof is bound to `20270413210000` alone and refuses other migration changes, so it cannot carry this proof. Its case R6 sends no id and still holds after this migration (a line without an id gets a new one). This migration's proof is the local browser spec on the screen branch, run on a database rebuilt from every migration including this one.
+
+## Sol round 2 (gpt-6.2-sol high, head 39491b51a, CLEAN) — MED and LOW dispositions
+
+- MED 1, 2 (catalogue fallback in a unit it cannot convert, or rounding a small per-unit cost to zero): deferred. The catalogue fallback and conversion are byte-identical to `20270413210000`; this change only sends more supplier switches to it instead of borrowing another supplier's line cost. Follow-up: refuse or flag a rep's batch line whose catalogue cost cannot be converted to the line unit, and keep sub-cent unit costs from rounding to $0.
+- MED 3, 4 (an open mixer draft confirmed after an office rate or customer edit, before any tank exists): deferred to the mixer follow-up already named above (a tank draft bound to the recipe version it was opened on). Before this change any office save happened to break such drafts by renaming every line; that was the bug this migration fixes, not a designed guard.
+- MED 5, 6 (one saved id on two payload rows: cost consumption, retry fingerprint order): declined. Only a caller sending one saved id on two rows reaches either; the office screen sends each loaded row's own id once.
+- LOW 7 (browser proof outside the packet): as Sol DB R1 LOW above.

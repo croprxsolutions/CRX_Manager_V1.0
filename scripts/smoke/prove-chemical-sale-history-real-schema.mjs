@@ -35,6 +35,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 const REUSE = process.env.CRX_M15_CONTAINER || null;
+// Reuse only a container this prover kept (the harness names them crx-undo-paths-*): its reset drops the database.
+if (REUSE && !/^crx-undo-paths-[\w-]+$/.test(REUSE)) throw new Error(`CRX_M15_CONTAINER must be a kept crx-undo-paths-* proof container, not ${REUSE}`);
 if (REUSE) process.env.UNDO_PATHS_CONTAINER = REUSE;
 const H = await import('./undo-paths/harness.mjs');
 const { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, psql, scalar, id, attempt, asUser, refuse, signIn, applyAsOneMessage } = H;
@@ -95,7 +97,7 @@ function seed() {
       ('${P.gly}', '[M15] Glyphosate 4 Plus', 'Loveland', 'Nutrien Ag', 'Herbicide', '34704-890', false, 'gal', 'liquid', 'gal'),
       ('${P.dual}', '[M15] Dual II Magnum', 'Syngenta', 'Helena Agri', 'Herbicide', '100-818', true, 'gal', 'liquid', 'gal'),
       ('${P.headline}', '[M15] Headline AMP', 'BASF', 'CHS', 'Fungicide', '7969-289', false, 'gal', 'liquid', 'gal'),
-      ('${P.ams}', '[M15] Spray-grade AMS', 'WinField', 'CHS', 'Adjuvant', NULL, false, 'lb', 'dry', 'lb');
+      ('${P.ams}', '[M15] Spray-grade AMS', 'WinField', 'CHS', 'Adjuvant ', NULL, false, 'lb', 'dry', 'lb');
     INSERT INTO public.orders (id, order_number, customer_id) VALUES ('${ORDER}', 'M15-ORD-SPLIT', '${C.farmer}');
     INSERT INTO public.order_items (id, order_id, product_id) VALUES ('${OITEM}', '${ORDER}', '${P.gly}');
     INSERT INTO public.order_shares (order_id, customer_id, customer_name, split_percentage, amount_cents)
@@ -141,9 +143,13 @@ function seed() {
       ('${S.regLine}', '${S.i5}', '${P.gly}', 'Product line', 1, 'gal', 1000, 1000, 500, 1, false, '352-999', NULL),
       (gen_random_uuid(), '${S.i5}', '${P.gly}', 'Product line', 1, 'gal', 1000, 1000, 500, 2, false, NULL, NULL),
       (gen_random_uuid(), '${S.i5}', '${P.gly}', 'Application fee', 1, 'gal', 4000, 4000, 0, 3, true, NULL, NULL),
+      (gen_random_uuid(), '${S.i5}', '${P.gly}', 'Product line', 2, NULL, 1000, 2000, 500, 4, false, NULL, NULL),
       (gen_random_uuid(), '${S.i6a}', '${P.gly}', 'Product line', 3, 'gal', 1000, 3000, 500, 0, false, NULL, '${S.oitem}'),
       (gen_random_uuid(), '${S.i6b}', '${P.gly}', 'Product line', 1, 'gal', 1000, 1000, 500, 0, false, NULL, '${S.oitem}');
     INSERT INTO public.epa_registrations (epa_registration, rup_status, source, created_by, updated_by) VALUES ('352-999', 'yes', 'M15 proof (invented)', '${ADMIN}', '${ADMIN}')
+      ON CONFLICT (epa_registration) DO UPDATE SET rup_status = 'yes';
+    -- Headline's catalog EPA reg is RUP in the registry today, but no line kept it: its old lines stay not RUP.
+    INSERT INTO public.epa_registrations (epa_registration, rup_status, source, created_by, updated_by) VALUES ('7969-289', 'yes', 'M15 proof (invented)', '${ADMIN}', '${ADMIN}')
       ON CONFLICT (epa_registration) DO UPDATE SET rup_status = 'yes';
     INSERT INTO public.rup_sales_records (customer_id, product_id, sale_date, product_name, quantity, unit, buyer_name, invoice_id, invoice_item_id)
       VALUES ('${C.one}', '${P.headline}', DATE '2026-09-15', '[M15] Headline AMP', 1, 'gal', '[M15] One Farm', '${S.i5}', '${S.rupLine}');
@@ -170,7 +176,8 @@ const CASES = [
   ['5b customer filter is the payer, not the sale\'s customer', ADMIN, reportAs(`${NOV}, NULL, '${C.landlord}'`, NUMS), 'M15-I2B:1.2500:2250'],
   ['5c manufacturer contains, any case; a % is literal', ADMIN, `${reportAs(`${NOV}, NULL, NULL, NULL, 'LOVE'`, ['invoice_number'])}
     v := v || '|' || ${report(`${NOV}, NULL, NULL, NULL, '%'`, ['invoice_number'])};`, 'M15-I1,M15-I2A,M15-I2B|'],
-  ['5d category', ADMIN, reportAs(`${NOV}, NULL, NULL, NULL, NULL, 'Fungicide'`, ['invoice_number']), 'M15-I3'],
+  ['5d category; a stored trailing space still matches', ADMIN, `${reportAs(`${NOV}, NULL, NULL, NULL, NULL, 'Fungicide'`, ['invoice_number'])}
+    v := v || '|' || ${report(`${NOV}, NULL, NULL, NULL, NULL, 'Adjuvant'`, ['invoice_number'])};`, 'M15-I3|M15-I4'],
   ['5e every filter together', ADMIN, reportAs(`${NOV}, '${P.gly}', '${C.landlord}', ' nutrien ag ', 'loveland', 'Herbicide'`, NUMS), 'M15-I2B:1.2500:2250'],
   ['5f dates inclusive on both ends; one day', ADMIN, `${reportAs("DATE '2026-11-30', DATE '2026-11-30'", ['invoice_number'])}
     v := v || '|' || ${report("DATE '2026-10-31', DATE '2026-12-01'", ['invoice_number'])};`,
@@ -207,9 +214,9 @@ const CASES = [
     ${refuse('PERFORM * FROM public.get_chemical_sale_history(DATE \'2026-11-30\', DATE \'2026-11-01\');')}
     v := (f0 ~ 'CHEMICAL_SALE_HISTORY_DATES_INVALID')::text || '|' || (t ~ 'CHEMICAL_SALE_HISTORY_DATES_INVALID')::text;`, 'true|true'],
   ['14 RUP from the sale-time RUP record or the line registry status; a fee line with a product is left out', ADMIN,
-    reportAs(SEP, ['invoice_number', 'line_order', 'is_rup']), 'M15-I5:0:true,M15-I5:1:true,M15-I5:2:false,M15-I6A:0:false,M15-I6B:0:false'],
+    reportAs(SEP, ['invoice_number', 'line_order', 'is_rup', 'unit']), 'M15-I5:0:true:gal,M15-I5:1:true:gal,M15-I5:2:false:gal,M15-I5:4:false:-,M15-I6A:0:false:gal,M15-I6B:0:false:gal'],
   ['15 a line own split share wins over the card (75/25, not 50/50)', ADMIN,
-    reportAs(SEP + ", '" + P.gly + "'", ['invoice_number', 'quantity', 'split_pct::numeric(5,2)']), 'M15-I5:1.0000:-,M15-I5:1.0000:-,M15-I6A:3.0000:75.00,M15-I6B:1.0000:25.00'],
+    reportAs(SEP + ", '" + P.gly + "'", ['invoice_number', 'quantity', 'split_pct::numeric(5,2)']), 'M15-I5:1.0000:-,M15-I5:1.0000:-,M15-I5:2.0000:-,M15-I6A:3.0000:75.00,M15-I6B:1.0000:25.00'],
   ['13 grants: authenticated and service_role only; owner postgres, definer, pinned search_path', ADMIN, `
     v := (SELECT concat_ws('|', has_function_privilege('anon', p.oid, 'EXECUTE'), has_function_privilege('authenticated', p.oid, 'EXECUTE'),
             has_function_privilege('service_role', p.oid, 'EXECUTE'), pg_get_userbyid(p.proowner), p.prosecdef, array_to_string(p.proconfig, ';'),
@@ -228,7 +235,8 @@ function runCases(stage) {
   return failed;
 }
 const oldReportMd5 = () => scalar(`SELECT string_agg(md5(p.oid::regprocedure::text || prosrc || coalesce(array_to_string(proacl, ','), '')
-    || prosecdef::text || provolatile::text || coalesce(array_to_string(proconfig, ';'), '') || pg_get_userbyid(proowner)), ',' ORDER BY p.oid::regprocedure::text)
+    || prosecdef::text || provolatile::text || coalesce(array_to_string(proconfig, ';'), '') || pg_get_userbyid(proowner)
+    || pg_get_function_arguments(p.oid) || pg_get_function_result(p.oid)), ',' ORDER BY p.oid::regprocedure::text)
   FROM pg_proc p WHERE p.proname IN ('get_chemical_history', '_get_chemical_history_cost_step2_impl');`);
 
 let exitCode = 0;

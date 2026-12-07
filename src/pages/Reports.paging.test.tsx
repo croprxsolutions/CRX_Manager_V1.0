@@ -381,6 +381,22 @@ describe('Customer Balance with a customer that cannot be shown as of the date',
   });
 
   // M15: Chemical History opens on Sales (the billed report); Purchases is today's report, purchase rows only.
+  it('starts the Sales report over, with no earlier rows, when a different user signs in on the same screen', async () => {
+    H.auth.role = 'sales_rep';
+    H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
+    const view = render(<MemoryRouter><Reports /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
+    await screen.findByRole('button', { name: 'Sales', pressed: true });
+    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-11-30' } });
+    const calls = () => H.rpcCalls.filter((c) => c.name === 'get_chemical_sale_history').length;
+    await waitFor(() => expect(calls()).toBeGreaterThan(0));
+    const before = calls();
+    H.auth.profile = { id: 'rep-2', role: 'sales_rep' };
+    view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
+    await waitFor(() => expect(calls()).toBe(before + 1));
+  });
+
   it('opens Chemical History on Sales and shows only purchase rows under Purchases', async () => {
     H.auth.role = 'sales_rep';
     H.auth.profile = { id: 'rep-1', role: 'sales_rep' };

@@ -42,9 +42,9 @@ it('reads the billed report for the dates and shows one row per payer with tags,
   expect(rpc).toHaveBeenCalledWith('get_chemical_sale_history', expect.objectContaining({ p_start_date: '2026-11-01', p_end_date: '2026-12-14' }), { count: 'exact' });
   expect(screen.getByText('Split · 50%')).toBeInTheDocument();
   expect(screen.getByText('No charge')).toBeInTheDocument();
-  // The screen table and the print copy both carry cost and margin for an admin.
-  expect(screen.getAllByRole('columnheader', { name: /Cost/ })).toHaveLength(2);
-  expect(screen.getAllByRole('columnheader', { name: /Margin/ })).toHaveLength(2);
+  // The screen table carries cost and margin for an admin (the print copy too: below, once printing).
+  expect(screen.getAllByRole('columnheader', { name: /Cost/ })).toHaveLength(1);
+  expect(screen.getAllByRole('columnheader', { name: /Margin/ })).toHaveLength(1);
   const totals = screen.getByLabelText('Totals');
   expect(totals).toHaveTextContent('2 rows');
   expect(totals).toHaveTextContent('3.75 gal');
@@ -53,10 +53,12 @@ it('reads the billed report for the dates and shows one row per payer with tags,
   expect(totals).toHaveTextContent('Margin includes $220.00 cost on 1 no-charge line (31.1% without it)');
   expect(screen.getByRole('link', { name: 'INV-0101' })).toHaveAttribute('href', '/invoices/inv-a');
   expect(screen.queryByText(/warehouse/i)).not.toBeInTheDocument();
+  act(() => { window.dispatchEvent(new Event('beforeprint')); });
   // The print copy carries EPA reg and crop / acres like the screen table.
   expect(screen.getByRole('columnheader', { name: 'EPA Reg' })).toBeInTheDocument();
   expect(screen.getByRole('columnheader', { name: 'Crop / Acres' })).toBeInTheDocument();
   expect(screen.getByRole('columnheader', { name: 'Unit cost' })).toBeInTheDocument();
+  expect(screen.getAllByRole('columnheader', { name: /^Cost$/ })).toHaveLength(2);
 });
 
 it('says the range is reversed when the start date is after the end date', async () => {
@@ -71,6 +73,9 @@ it('draws no cost or margin for a rep, on screen, in print or in the CSV', async
   await screen.findByText('Hollow Creek LLC');
   expect(screen.queryByRole('columnheader', { name: /Cost|Margin/ })).not.toBeInTheDocument();
   expect(screen.getByLabelText('Totals')).not.toHaveTextContent(/Cost|Margin/);
+  act(() => { window.dispatchEvent(new Event('beforeprint')); });
+  expect(screen.getByRole('columnheader', { name: 'EPA Reg' })).toBeInTheDocument();
+  expect(screen.queryByRole('columnheader', { name: /Cost|Margin/ })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
   const headers = (exportToCSV.mock.lastCall?.[1] as { header: string }[]).map((c) => c.header);
   expect(headers.some((h) => /cost|margin/i.test(h))).toBe(false);
@@ -115,6 +120,41 @@ it('never shows the last range\'s rows or allows Export once the dates change', 
   view.rerender(<MemoryRouter><ChemicalSaleHistory isAdmin {...props} endDate="2026-12-31" /></MemoryRouter>);
   expect(screen.queryByText('Hollow Creek LLC')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
+});
+
+it('never shows an earlier read of the same range while a fresh read of it is pending', async () => {
+  const view = show(true);
+  await screen.findByText('Hollow Creek LLC');
+  rpc.mockImplementation(() => new Promise(() => {}));
+  view.rerender(<MemoryRouter><ChemicalSaleHistory isAdmin {...props} endDate="2026-12-31" /></MemoryRouter>);
+  view.rerender(<MemoryRouter><ChemicalSaleHistory isAdmin {...props} /></MemoryRouter>);
+  expect(screen.queryByText('Hollow Creek LLC')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
+});
+
+it('builds the print copy only when printing', async () => {
+  show(true);
+  await screen.findByText('Hollow Creek LLC');
+  expect(screen.queryByRole('columnheader', { name: 'EPA Reg' })).not.toBeInTheDocument();
+  act(() => { window.dispatchEvent(new Event('beforeprint')); });
+  expect(screen.getByRole('columnheader', { name: 'EPA Reg' })).toBeInTheDocument();
+  act(() => { window.dispatchEvent(new Event('afterprint')); });
+  expect(screen.queryByRole('columnheader', { name: 'EPA Reg' })).not.toBeInTheDocument();
+});
+
+it('keeps the phone sheet open, with no report call, when its dates are reversed', async () => {
+  phone.on = true;
+  show(true);
+  await screen.findByText('Hollow Creek LLC');
+  const calls = rpc.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+  const sheet = screen.getByRole('dialog', { name: 'Filters' });
+  fireEvent.change(within(sheet).getByLabelText('Start Date'), { target: { value: '2026-12-31' } });
+  fireEvent.change(within(sheet).getByLabelText('End Date'), { target: { value: '2026-12-01' } });
+  fireEvent.click(within(sheet).getByRole('button', { name: 'Apply filters' }));
+  expect(screen.getByRole('dialog', { name: 'Filters' })).toHaveTextContent('The start date is after the end date');
+  expect(props.onDates).not.toHaveBeenCalled();
+  expect(rpc.mock.calls.length).toBe(calls);
 });
 
 it('shows the failure, with Retry, when the read throws instead of answering', async () => {

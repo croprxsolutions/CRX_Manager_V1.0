@@ -1806,7 +1806,8 @@ export default function Reports() {
           )}
 
           {operationalTab === 'chemical_history' && chemView === 'sales' ? (
-            <ChemicalSaleHistory isAdmin={isAdmin} startDate={startDate} endDate={endDate}
+            // Keyed by the signed-in user: a different user on the same screen starts with nothing of the last one's.
+            <ChemicalSaleHistory key={profile?.id ?? 'signed-out'} isAdmin={isAdmin} startDate={startDate} endDate={endDate}
               onDates={(start, end) => { setStartDate(start); setEndDate(end); }} onPreset={applyPreset}
               activePreset={activePreset} presetDates={getPresetDates} />
           ) : (<>

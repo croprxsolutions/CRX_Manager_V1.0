@@ -13,9 +13,11 @@
 --   - Filters: dates (required, inclusive), product, customer (the payer), vendor (case-insensitive, equal),
 --     manufacturer (contains, case-insensitive, literal text), category. Everything else optional.
 --   - Vendor: the line's own vendor (M3) when set, else the product's.
---   - RUP: the product is RUP, or the line has a sale-time RUP sales record (not voided), or the line's EPA reg is
---     RUP in the registry (epa_registrations.rup_status 'yes', normalized as _normalize_epa_registration). EPA reg
---     is the line's own when kept. Manufacturer and category are the product's current values (no line copy).
+--   - RUP: the product is RUP, or the line has a sale-time RUP sales record (not voided), or the EPA reg kept on the
+--     line is RUP in the registry (epa_registrations.rup_status 'yes', keyed by _normalize_epa_registration). The
+--     EPA reg column shows the line's own, else the product's; the registry check uses only the line's own.
+--     Unit is the line's own (NULL when the line has none, never today's product unit). Manufacturer and category
+--     are the product's current values (lines keep no copy).
 --   - Cost: unit cost is the line's cost_cents; total cost ROUND(cost_cents x quantity), the P&L rule; margin % to
 --     one decimal of the line total, NULL on a $0.00 line.
 --   - Split: split_group_id (invoices.invoice_group_id) and split_pct, the payer's share of that line on the sale's
@@ -58,7 +60,9 @@ BEGIN
               ('invoice_items', 'cost_cents'), ('invoice_items', 'unit_size'), ('invoices', 'crop_type'),
               ('invoices', 'invoice_group_id'), ('invoices', 'deleted_at'), ('products', 'manufacturer'),
               ('products', 'is_rup'), ('products', 'vendor'), ('customers', 'account_number'),
-              ('customers', 'default_commission_split'))) <> 15 THEN
+              ('customers', 'default_commission_split'), ('rup_sales_records', 'invoice_id'),
+              ('rup_sales_records', 'invoice_item_id'), ('rup_sales_records', 'voided_at'),
+              ('epa_registrations', 'epa_registration'), ('epa_registrations', 'rup_status'))) <> 20 THEN
     RAISE EXCEPTION 'M15_PREFLIGHT: a column the report reads is missing';
   END IF;
 END
@@ -107,8 +111,9 @@ BEGIN
                        WHERE rs.invoice_id = i.id AND rs.invoice_item_id = ii.id AND rs.voided_at IS NULL)
            -- The registry is keyed by the normalized number (as the RUP sales check joins it).
            OR EXISTS (SELECT 1 FROM public.epa_registrations er
-                       WHERE er.epa_registration = public._normalize_epa_registration(l.epa) AND er.rup_status = 'yes'),
-         i.crop_type, ii.acres, ii.quantity, COALESCE(NULLIF(btrim(ii.unit_size), ''), p.unit_size),
+                       WHERE er.epa_registration = public._normalize_epa_registration(NULLIF(btrim(ii.epa_registration), ''))
+                         AND er.rup_status = 'yes'),
+         i.crop_type, ii.acres, ii.quantity, NULLIF(btrim(ii.unit_size), ''),
          ii.unit_price_cents, ii.extended_cents,
          -- Cost, total cost and margin are admin-only (Mason, 2026-10-15).
          CASE WHEN v_admin THEN ii.cost_cents END,
@@ -151,7 +156,7 @@ BEGIN
      AND (p_customer_id IS NULL OR i.customer_id = p_customer_id)
      AND (v_vendor IS NULL OR lower(l.vendor) = v_vendor)
      AND (v_mfg IS NULL OR strpos(lower(COALESCE(p.manufacturer, '')), v_mfg) > 0)
-     AND (v_category IS NULL OR p.category = v_category)
+     AND (v_category IS NULL OR btrim(p.category) = v_category)
      -- A sales rep: only their own customers (a recipient in the payer's commission split; X8, 20270320110000).
      AND (v_admin OR EXISTS (
            SELECT 1

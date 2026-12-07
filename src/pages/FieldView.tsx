@@ -118,6 +118,7 @@ import { saveTodaySnapshot, savedCopyAfterFailure } from '../lib/todaySnapshot';
 import { isNetworkFailure } from '../lib/deliveryEvidence';
 import { withMapReadDeadline } from '../lib/mapReadDeadline';
 import SavedCopyBanner from '../components/route/SavedCopyBanner';
+import CrewCustomerContact, { type CrewCustomerContactInfo } from '../components/jobs/CrewCustomerContact';
 
 // The Supabase Data API caps a single response at ~1000 rows; page get_dispatched_list
 // via .range() until a short page ends the scan (same pattern as the DispatchBoard's
@@ -130,6 +131,8 @@ interface CardDetail {
    *  snapshot for a queued Complete (mirrors FieldStop's syncAfterArrive pattern:
    *  the value must be captured while ONLINE, before a Complete might be queued). */
   jobUpdatedAt: string | null;
+  /** Who to call and where the farm ships to (contact name, phone, shipping address). */
+  customer: CrewCustomerContactInfo | null;
   /** Every location on the job — name + crop (Locations + Crops card sections). */
   fields: { id: string; field_name: string | null; crop: string | null; acres_to_treat: number | null }[];
   /** Every chemical on the job (rate/quantity only — no pricing on this screen). */
@@ -588,9 +591,10 @@ export default function FieldView() {
     try {
       // updated_at is the offline-conflict snapshot for a queued Complete — must be
       // captured HERE (while online) so a later offline Complete has a value to send.
+      // The customer embed carries who to call and where the farm ships to (crew read it through customers_crew).
       const jobQuery = office
-        ? supabase.from('jobs').select('job_date, updated_at')
-        : supabase.from('jobs_crew').select('job_date, updated_at');
+        ? supabase.from('jobs').select('job_date, updated_at, customer:customers(contact_name, phone, shipping_address)')
+        : supabase.from('jobs_crew').select('job_date, updated_at, customer:customers_crew(contact_name, phone, shipping_address)');
       const jobRes = await jobQuery
         .eq('id', card.job_id)
         .maybeSingle();
@@ -632,8 +636,10 @@ export default function FieldView() {
         .order('sort_order', { ascending: true, nullsFirst: false });
       if (chemRes.error) throw chemRes.error;
 
+      const jobRow = jobRes.data as { updated_at?: string; customer?: CrewCustomerContactInfo | null } | null;
       const detail: CardDetail = {
-        jobUpdatedAt: (jobRes.data as { updated_at?: string } | null)?.updated_at ?? null,
+        jobUpdatedAt: jobRow?.updated_at ?? null,
+        customer: jobRow?.customer ?? null,
         fields: jfRaw.map((jf) => ({
           id: jf.id,
           field_name: jf.field?.field_name ?? null,
@@ -982,6 +988,7 @@ export default function FieldView() {
               <>
                 <Section icon={<Users className="w-4 h-4" />} title="Customer">
                   <p className="text-base text-nav-dark font-medium">{card.customer_name || 'Unknown'}</p>
+                  <CrewCustomerContact customer={detail.customer} />
                 </Section>
 
                 <Section icon={<MapPin className="w-4 h-4" />} title="Locations">

@@ -3008,6 +3008,7 @@ export type Database = {
           completion_no_proof_at: string | null
           completion_no_proof_by: string | null
           completion_no_proof_by_name: string | null
+          completion_recorded_at: string | null
           created_at: string
           created_by: string
           customer_id: string
@@ -3045,6 +3046,7 @@ export type Database = {
           completion_no_proof_at?: string | null
           completion_no_proof_by?: string | null
           completion_no_proof_by_name?: string | null
+          completion_recorded_at?: string | null
           created_at?: string
           created_by: string
           customer_id: string
@@ -3082,6 +3084,7 @@ export type Database = {
           completion_no_proof_at?: string | null
           completion_no_proof_by?: string | null
           completion_no_proof_by_name?: string | null
+          completion_recorded_at?: string | null
           created_at?: string
           created_by?: string
           customer_id?: string

@@ -18,6 +18,7 @@ import { tempDir } from './lib/test-temp-dir.mjs';
 import {
   analyzeMigrationSql,
   classifyMigrationChanges,
+  comparesStatementWithTransactionTimestamp,
   migrationVersion,
   normalizeRelationName,
   parseNameStatus,
@@ -153,6 +154,12 @@ const MARKER_OUTSIDE_COMMENT = `
 CREATE TABLE public.counters (id int); rls-check: exempt
 `;
 eq(analyzeMigrationSql(MARKER_OUTSIDE_COMMENT).violations.length, 1, 'DENY canary: marker must be a -- comment');
+
+eq(comparesStatementWithTransactionTimestamp('IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF;'), true, 'timestamp comparison warns');
+eq(comparesStatementWithTransactionTimestamp('IF transaction_timestamp() <> statement_timestamp() THEN NULL; END IF;'), true, 'either order warns');
+eq(comparesStatementWithTransactionTimestamp('-- statement_timestamp() = transaction_timestamp()\nSELECT 1;'), false, 'DENY canary: comment does not warn');
+eq(comparesStatementWithTransactionTimestamp('SELECT transaction_timestamp(), transaction_timestamp();'), false, 'DENY canary: one function alone does not warn');
+eq(comparesStatementWithTransactionTimestamp('SELECT pg_current_xact_id()::text;'), false, 'marker pattern does not warn');
 
 // ---------------------------------------------------------------------------
 // Pure: change classification

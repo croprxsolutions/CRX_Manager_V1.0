@@ -1,4 +1,4 @@
--- Restore the function preceding 20270415210100_field_maps_read_full_boundary.sql.
+-- Restore the function preceding 20270418100100_field_maps_read_full_boundary.sql.
 -- Run as one transaction on the reviewed schema.
 
 BEGIN;

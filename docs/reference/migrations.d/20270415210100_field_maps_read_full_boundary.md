@@ -1,3 +1,0 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270415210100_field_maps_read_full_boundary.sql` (SQL sha256: `cc26db62d20214e7183cf99ba4528ec871495688a9618728e595c9821f1b2559`) returns the canonical full boundary from `get_fields_with_geojson` for issue #2931. Fields & Maps and the job location picker can draw every part. The query uses the legacy boundary when the canonical one is missing. The postflight checks the narrower `public, pg_temp` search path.
-
-Proof and reversal are in [the real-schema prover](../../../scripts/smoke/prove-field-setup-db-fixes-real-schema.mjs) and [the reverse script](../../../scripts/smoke/field-maps-read-full-boundary-reverse.sql).

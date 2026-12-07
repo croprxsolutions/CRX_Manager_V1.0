@@ -70,7 +70,7 @@ Copy that shape: a pinned `search_path` and the `is_active = true` check are bot
 **PostGIS exception (KI-07, recorded 2026-11-05).** The rule is `SET search_path = public, pg_temp`, or an
 exactly empty path with fully-qualified names. Some field-map `SECURITY DEFINER` functions use
 `public, extensions, pg_temp`, because their PostGIS calls (`ST_*`, `geography`, `geometry`) live in the
-`extensions` schema. Migration `20270415210100` qualifies the PostGIS calls in
+`extensions` schema. Migration `20270418100100` qualifies the PostGIS calls in
 `get_fields_with_geojson` and moves it to the standard `public, pg_temp` path.
 The other functions listed in the 2026-11-05 live check are
 `fields_acre_authority_guard`, `find_overlapping_fields`, `get_field_dashboard`, `get_field_geojson`,

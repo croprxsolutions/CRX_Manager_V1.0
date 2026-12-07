@@ -10,7 +10,7 @@ import { asUser, attempt, buildContainer, docker, id, NAME, psql, refuse, remove
 const scalarAll = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-A', '-t'], { input: sql }).stdout.trim();
 
 const changes = [
-  ['20270415210100_field_maps_read_full_boundary.sql', 'field-maps-read-full-boundary-reverse.sql'],
+  ['20270418100100_field_maps_read_full_boundary.sql', 'field-maps-read-full-boundary-reverse.sql'],
   ['20270418100200_field_group_refuses_nested_parents.sql', 'field-group-refuses-nested-parents-reverse.sql'],
 ];
 const ownerA = id('c11');

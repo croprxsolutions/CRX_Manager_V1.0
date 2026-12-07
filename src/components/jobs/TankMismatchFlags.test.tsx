@@ -1,0 +1,78 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+
+const rpc = vi.fn();
+const toast = vi.fn();
+vi.mock('../../lib/db', () => ({
+  supabaseUntyped: { rpc: (...args: unknown[]) => rpc(...args) },
+  assertRpcResult: (data: unknown) => data,
+  sanitizeError: () => 'Something went wrong.',
+}));
+vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
+
+import TankMismatchFlags, { type TankFlag } from './TankMismatchFlags';
+
+const flag = (over: Partial<TankFlag> = {}): TankFlag => ({
+  load_id: 'L1', held_gallons: 100, carried_in_gallons: 0, leftover_gallons: 0, used_gallons: 100, sprayed_gallons: 115,
+  percent_over: 15, unrated: false, state_hash: 'h1', confirmed_at: '2026-12-01T15:00:00Z', vehicle_id: 'v1',
+  accepted: false, accepted_at: null, ...over,
+});
+const show = (isAdmin: boolean) => render(
+  <TankMismatchFlags jobId="J1" actorId="u1" isAdmin={isAdmin}
+    vehicles={[{ id: 'v1', vehicle_name: 'Sprayer 3' } as never]} />,
+);
+
+describe('TankMismatchFlags', () => {
+  beforeEach(() => { rpc.mockReset(); toast.mockReset(); });
+
+  it('lists a flag with its numbers; a non-admin sees no Accept button', async () => {
+    rpc.mockResolvedValueOnce({ data: [flag()], error: null });
+    show(false);
+    expect(await screen.findByText(/Sprayed 15% more than left the tank/)).toBeInTheDocument();
+    expect(screen.getByText(/Sprayer 3/)).toBeInTheDocument();
+    expect(rpc).toHaveBeenCalledWith('get_field_job_tank_flags', { p_job_id: 'J1' });
+    expect(screen.queryByRole('button', { name: /Accept mismatch/ })).not.toBeInTheDocument();
+  });
+
+  it('shows nothing when the job has no flags', async () => {
+    rpc.mockResolvedValueOnce({ data: [], error: null });
+    const { container } = show(true);
+    await waitFor(() => expect(rpc).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('an admin accepts the exact state shown, with a retry key, after confirming, then reloads', async () => {
+    rpc.mockResolvedValueOnce({ data: [flag()], error: null })
+      .mockResolvedValueOnce({ data: { success: true }, error: null })
+      .mockResolvedValueOnce({ data: [flag({ accepted: true, accepted_at: '2026-12-02T15:00:00Z' })], error: null });
+    show(true);
+    fireEvent.click(await screen.findByRole('button', { name: /Accept mismatch/ }));
+    expect(rpc).toHaveBeenCalledTimes(1); // asks first
+    await screen.findByText('Accept this tank mismatch?');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Accept mismatch' }).at(-1)!);
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
+    expect(rpc.mock.calls[1][0]).toBe('accept_field_tank_mismatch');
+    expect(rpc.mock.calls[1][1]).toMatchObject({ p_job_id: 'J1', p_load_id: 'L1', p_state_hash: 'h1' });
+    expect(rpc.mock.calls[1][1].p_idempotency_key).toEqual(expect.any(String));
+    expect(toast).toHaveBeenCalledWith('success', 'Tank mismatch accepted.');
+    expect(await screen.findByText(/^Accepted/)).toBeInTheDocument();
+  });
+
+  it('a changed tank shows the database reason and reloads', async () => {
+    rpc.mockResolvedValueOnce({ data: [flag()], error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'FIELD_TANK_STATE_CHANGED: This tank changed after you opened it.' } })
+      .mockResolvedValueOnce({ data: [flag({ state_hash: 'h2' })], error: null });
+    show(true);
+    fireEvent.click(await screen.findByRole('button', { name: /Accept mismatch/ }));
+    await screen.findByText('Accept this tank mismatch?');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Accept mismatch' }).at(-1)!);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This tank changed after you opened it.'));
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
+  });
+
+  it('says why the list could not load, in the database words', async () => {
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_OFFICE_ONLY: Only the office can view tank flags.' } });
+    show(false);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Tank flags could not load: Only the office can view tank flags.');
+  });
+});

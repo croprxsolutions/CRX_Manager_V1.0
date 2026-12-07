@@ -72,6 +72,7 @@ import { programItemToChemRowSeed, parseCropPrograms, orderProgramsForJob, type 
 import { moveItem, moveUp, moveDown } from '../lib/routeOrder';
 import { billableAcres } from '../lib/fieldGeometry';
 import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
+import TankMismatchFlags from '../components/jobs/TankMismatchFlags';
 import CrewCustomerContact from '../components/jobs/CrewCustomerContact';
 import type { JobFieldPickerSelection } from '../components/jobs/jobFieldPicker';
 import ApplicationServicePicker from '../components/field-app/ApplicationServicePicker';
@@ -5821,6 +5822,13 @@ export default function JobDetail() {
               />
             )}
           </div>
+
+          {/* #3206: tank mismatch flags for the office on open and closed jobs; the database decides who may read and accept. */}
+          {!isNew && id && profile && isEditable && (
+            <div className="border-t border-gray-100 p-4 sm:p-5 empty:hidden">
+              <TankMismatchFlags jobId={id} actorId={profile.id} isAdmin={isAdmin} vehicles={vehicles} />
+            </div>
+          )}
 
           {/* Completion weather snapshot (legacy job_applied_info, 1:1) — set by
               Complete Job. Distinct from the per-pass as-applied entries above. */}

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { asUser, attempt, buildContainer, id, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
 
 const CANDIDATE = '20270414030000_field_app_pricing_unit_gaps.sql';
+const YEAR_END = '20270418153000_year_end_usage_per_unit.sql';
 const RETIRE_PER_ACRE = '20270224110000_retire_per_acre_field_pricing.sql';
 const CONVERTER = 'public.field_app_priced_quantity(numeric,text,text,text)';
 const PRIVATE_CONVERTER = 'public._field_app_invoice_priced_quantity(numeric,text,text,text)';
@@ -132,8 +133,31 @@ function compareSaves(field) {
   psql(`BEGIN;\n${candidate}\nCOMMIT;`);
   assert.equal(routineShape(), shape, 'the wrapper and shared converter are identical, and the writer retains its settings');
   for (const product of products) assertPriced(field, product);
-  assert.match(save(field, { ...productLine(products[1]), rate_per_acre: 3527.395999999 }),
-    /^P0001\|FIELD_APP_QUANTITY_TOO_LARGE:/, 'a converted mg quantity that rounds up past the limit is refused');
+  assert.match(save(field, { ...productLine(products[1]), rate_per_acre: 3527.396 }),
+    /^P0001\|FIELD_APP_QUANTITY_TOO_LARGE:/, 'a converted mg quantity that reaches the limit is refused');
+}
+
+function yearEndUsage() {
+  // Two posted field invoices record the same gram product in grams and in dry ounces.
+  return attempt(USERS.admin, `
+    ${asUser(`r := ${saveCall(BILLED, { ...productLine(products[0]), rate_unit: 'g', rate_per_acre: 600 })};
+      r2 := ${saveCall(BILLED, { ...productLine(products[0]), rate_per_acre: 16 })};`)}
+    UPDATE public.invoices SET status = 'posted', posted_at = now()
+     WHERE id IN ((r->'invoice_ids'->>0)::uuid, (r2->'invoice_ids'->>0)::uuid);
+    SELECT season INTO STRICT n FROM public.invoices WHERE id = (r->'invoice_ids'->>0)::uuid;
+    ${asUser(`r3 := public.get_customer_year_end_summary('${FARM}', n::integer);`)}
+    SELECT string_agg(concat_ws('|', (pu->>'total_applied')::numeric, pu->>'total_applied_unit',
+             (pu->>'total_quantity')::numeric, pu->>'unit_size', pu->>'total_cost_cents'), ';' ORDER BY pu->>'total_applied_unit')
+      INTO v FROM jsonb_array_elements(r3->'product_usage') pu WHERE pu->>'product_name' = 'Proof g';`);
+}
+
+function assertYearEndPerUnit() {
+  const before = yearEndUsage();
+  assert.match(before, /^ok\|616\.0000\|[^;]*$/, `before the fix the report adds 600 g and 16 oz into one row: ${before}`);
+  const fix = readFileSync(path.join(ROOT, 'supabase', 'migrations', YEAR_END), 'utf8').replaceAll('\r\n', '\n');
+  psql(`BEGIN;\n${fix}\nCOMMIT;`);
+  assert.equal(yearEndUsage(), 'ok|600.0000|g|600.0000|g|241200;16.0000|oz|453.5924|g|182344',
+    'the year-end report lists the grams and the dry ounces on their own rows');
 }
 
 const manual = { manual_override: true, unit_price_cents: 20, cost_cents: 17 };
@@ -150,23 +174,26 @@ try {
   assert.equal(save(BILLED, { ...productLine(products[1]), rate_per_acre: 3527.3959 }),
     'ok|99999997.1650|MG|3|299999991|2|3527.3959|oz|199999994|299999991',
     'a converted quantity just below the limit still saves');
-  // Sol round 1: a metric line bills from the rate as stored (four places), so reopening and saving
-  // cannot change its charge. A rate that rounds up to the limit is refused.
-  assert.match(save(BILLED, { ...productLine(products[1]), rate_per_acre: 3527.39599999 }),
-    /^P0001\|FIELD_APP_QUANTITY_TOO_LARGE:/, 'a metric rate that rounds up to the limit is refused');
-  assert.equal(save(BILLED, { ...productLine(products[1]), rate_per_acre: 0.02525 }),
-    save(BILLED, { ...productLine(products[1]), rate_per_acre: 0.0253 }),
-    'a five-place metric rate bills exactly what its stored four-place rate bills on a re-save');
-  assert.equal(save(BILLED, { ...productLine(products[2]), rate_unit: 'g', rate_per_acre: 0.02525 }),
-    save(BILLED, { ...productLine(products[2]), rate_unit: 'g', rate_per_acre: 0.0253 }),
-    'a gram rate on a product sold in pounds also bills from its stored four-place rate');
+  // Mason, 2026-12-06 (Sol round 3): a metric line's rate must fit the four places the line stores, so Save
+  // never rounds it, drops it, or changes its charge on a re-save. A longer rate is refused in plain words.
+  const precision = /^P0001\|FIELD_APP_RATE_PRECISION: The rate for "Proof chemical" has more than 4 decimal places\./;
+  assert.match(save(BILLED, { ...productLine(products[1]), rate_per_acre: 3527.39599999 }), precision,
+    'a metric rate just under the limit with extra places is refused, not rounded up');
+  assert.match(save(BILLED, { ...productLine(products[1]), rate_per_acre: 0.02525 }), precision,
+    'a five-place rate on a product sold in mg is refused');
+  assert.match(save(BILLED, { ...productLine(products[2]), rate_unit: 'g', rate_per_acre: 0.02525 }), precision,
+    'a five-place gram rate on a product sold in pounds is refused');
+  assert.match(save(BILLED, { ...productLine(products[1]), rate_per_acre: 0.0253 }), /^ok\|/,
+    'a four-place metric rate still saves');
+  assert.equal(save(BILLED, { ...productLine(products[2]), rate_per_acre: 0.02525 }),
+    'ok|0.0016|Lb|2600|4|1200|0.0253|oz|2|4',
+    'a five-place oz rate on a product sold in pounds is unchanged by the metric rule');
   assert.match(save(BILLED, { ...productLine(products[2]), rate_unit: 'MG', rate_per_acre: 100000000 }),
     /^P0001\|FIELD_APP_QUANTITY_TOO_LARGE: The applied amount for "Proof chemical" is too large to record in MG\./,
     'an applied amount that cannot be stored is refused in plain words, not a numeric overflow');
   // Sol round 2: a positive rate or sold quantity that would round to zero is refused, never dropped or billed at $0.
-  assert.match(save(BILLED, { ...productLine(products[1]), rate_per_acre: 0.00004 }),
-    /^P0001\|FIELD_APP_UNIT_AMOUNT_TOO_SMALL: The rate for "Proof chemical" is too small to record/,
-    'a positive metric rate that rounds to zero is refused, not silently dropped');
+  assert.match(save(BILLED, { ...productLine(products[1]), rate_per_acre: 0.00004 }), precision,
+    'a positive metric rate that would round to zero is refused, not silently dropped');
   assert.match(save(BILLED, { ...productLine(products[2]), rate_unit: 'MG', rate_per_acre: 20 }),
     /^P0001\|FIELD_APP_UNIT_AMOUNT_TOO_SMALL: The quantity for "Proof chemical" is too small to record in /,
     'a positive applied amount that rounds to zero in the sold unit is refused, not billed at $0');
@@ -194,6 +221,7 @@ try {
     AND NOT has_function_privilege('authenticated', '${PRIVATE_CONVERTER}', 'EXECUTE')
     AND NOT has_function_privilege('service_role', '${PRIVATE_CONVERTER}', 'EXECUTE')`), 't',
   'the converter is private to the writer owner');
+  assertYearEndPerUnit();
   console.log('[current schema] Preview omissions, distinct billed saves, sub-cent refusals, quantity limit, manual cost and private converter passed');
 } finally {
   removeContainer();

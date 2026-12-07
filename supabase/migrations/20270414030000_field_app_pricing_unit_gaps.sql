@@ -416,16 +416,15 @@ BEGIN
             FROM products p WHERE p.id = (v_chem->>'product_id')::uuid
            FOR SHARE;
         END IF;
-        -- Sol round 1: a product line with a gram or milligram rate or sold unit bills from the rate as stored
-        -- (four places), so reopening and saving the draft cannot change its charge. Other lines keep their behavior.
+        -- A product line with a gram or milligram rate or sold unit bills from the rate exactly as stored (four places),
+        -- so reopening and saving the draft cannot change its charge. Other lines keep their behavior.
         IF (v_chem->>'product_id') IS NOT NULL
            AND (lower(btrim(COALESCE(v_inv_unit, ''))) IN ('g', 'gram', 'grams', 'mg', 'milligram', 'milligrams')
              OR lower(btrim(COALESCE(v_ta_unit, ''))) IN ('g', 'gram', 'grams', 'mg', 'milligram', 'milligrams')) THEN
-          -- Sol round 2: a positive rate that the four-place rounding would erase is refused, never dropped.
-          IF v_rate > 0 AND ROUND(v_rate, 4) = 0 THEN
-            RAISE EXCEPTION 'FIELD_APP_UNIT_AMOUNT_TOO_SMALL: The rate for "%" is too small to record at four decimal places. Enter it in a smaller unit.', v_line_name;
+          -- Mason, 2026-12-06 (Sol round 3): a rate the line cannot store exactly is refused, never rounded or dropped.
+          IF v_rate <> ROUND(v_rate, 4) THEN
+            RAISE EXCEPTION 'FIELD_APP_RATE_PRECISION: The rate for "%" has more than 4 decimal places. Enter it with at most 4 decimal places, or in a smaller unit.', v_line_name;
           END IF;
-          v_rate := ROUND(v_rate, 4);
         END IF;
 
         FOR v_share_row IN
@@ -846,7 +845,7 @@ DECLARE
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
        WHERE p.oid = to_regprocedure('public._save_field_app_invoice_impl_20260714(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)'))
-     IS DISTINCT FROM 'c17cefe9ab2ec5bb611dc05cd6683ed6' THEN
+     IS DISTINCT FROM '282f308e1ca1b7e7391ae9f7cd7416c9' THEN
     RAISE EXCEPTION 'FIELD_APP_UNIT_GAPS_POSTFLIGHT: the installed field application invoice writer does not match the reviewed body';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_helper_oid)

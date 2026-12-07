@@ -325,6 +325,7 @@ describe('FieldApplicationInvoice — new invoice (no id)', () => {
     ['FIELD_APP_UNIT_UNCONVERTIBLE', 'Set the unit for "Dry product" before saving its cost.'],
     ['FIELD_APP_UNIT_AMOUNT_TOO_SMALL', 'The price per unit for "Dry product" rounds to zero cents.'],
     ['FIELD_APP_QUANTITY_TOO_LARGE', 'The quantity for "Dry product" is too large to fit on an invoice line in MG.'],
+    ['FIELD_APP_RATE_PRECISION', 'The rate for "Dry product" has more than 4 decimal places. Enter it with at most 4 decimal places, or in a smaller unit.'],
   ])('shows the field invoice save refusal %s in plain English', async (code, detail) => {
     mockRpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: `${code}: ${detail}` } });
     await renderPage();
@@ -1216,7 +1217,7 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     const [rate] = within(row).getAllByRole('spinbutton');
     fireEvent.change(rate, { target: { value: '0.0253' } });
     const stored = within(row).getByText(/^\$[\d,]+\.\d\d$/).textContent;
-    fireEvent.change(rate, { target: { value: '0.02525' } }); // rounds half away from zero to 0.0253, as Save does
+    fireEvent.change(rate, { target: { value: '0.02525' } }); // Save refuses this rate; the estimate shows the four-place charge
     expect(within(row).getByText(stored!)).toBeInTheDocument();
     fireEvent.change(rate, { target: { value: '0.02524' } });
     expect(within(row).queryByText(stored!)).not.toBeInTheDocument();

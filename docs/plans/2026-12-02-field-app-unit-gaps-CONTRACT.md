@@ -8,6 +8,8 @@ Existing authority, locks, retries, and historical invoices follow the current r
 
 Run the disposable prover as an authenticated admin through the public Preview and Save calls. Check the unchanged Preview charges, stored ounces, priced quantities and cents, a same-key retry, different stored quantities and charges for two inputs saved in the same transaction, a pound control, the shared converter's gram and milligram refusals, and the private converter's grants. Check sub-cent price and cost, oversized quantities, and the unitless manual-cost rule. Exercise grower-share costing on the schema before per-acre pricing was retired and billed saves on the current schema. Run the field invoice page tests for the chemical entry estimate and the Preview note.
 
+Decisions (Mason, 2026-12-06, after Sol round 3): a gram or milligram product line's rate must have at most four decimal places; Save refuses a longer rate (`FIELD_APP_RATE_PRECISION`) instead of rounding it. Save also refuses a positive quantity that rounds to zero in the sold unit. The customer year-end summary lists a product once per unit (`20270418153000_year_end_usage_per_unit.sql`), so different units are never added together.
+
 ## Settled for Luna
 
 - Luna round 1 MED (a metric line keeps its old estimate when the rate becomes 0): refuted. The chemical editor recalculates `extended_cents` with the shared converter, which has no gram factor, so the line is already $0 before `withMetricLineEstimate` runs; the test "estimates an edited dry-ounce rate for a product sold in g" changes 0.025 to 0 and asserts `$0.00`.

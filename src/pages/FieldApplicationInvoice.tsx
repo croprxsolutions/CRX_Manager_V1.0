@@ -290,7 +290,7 @@ function fieldAppPricingError(err: unknown): string | null {
   const message = typeof err === 'object' && err !== null && 'message' in err
     ? String(err.message)
     : String(err ?? '');
-  const detail = message.match(/^FIELD_APP_(?:UNIT_UNCONVERTIBLE|UNIT_AMOUNT_TOO_SMALL|QUANTITY_TOO_LARGE):\s*(.+)$/s)?.[1];
+  const detail = message.match(/^FIELD_APP_(?:UNIT_UNCONVERTIBLE|UNIT_AMOUNT_TOO_SMALL|QUANTITY_TOO_LARGE|RATE_PRECISION):\s*(.+)$/s)?.[1];
   if (!detail) return null;
   const clean = detail.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').trim();
   return clean ? `Nothing was saved. ${clean.charAt(0).toUpperCase()}${clean.slice(1)}` : null;

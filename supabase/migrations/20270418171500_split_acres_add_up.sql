@@ -71,12 +71,20 @@ BEGIN
   -- #2917 / #1933 (Mason, 2026-12-06): each field's payer acres add up to the field's applied acres at two places.
   -- Every payer gets its share rounded down to the hundredth; the leftover hundredths go one each to the largest
   -- remainders (primary payer first, then customer id, on a tie), so a split never bills more acres than were treated.
-  shares AS (
+  -- A split whose percentages total 99.99 to 100.01 (the allowed tolerance, e.g. three 33.33% shares) bills the whole
+  -- field: each share is scaled by the field's percentage total instead of 100.
+  pct AS (
     SELECT cr.*,
-      cr.applied_acres * cr.split_pct / 100.0 AS raw_acres,
-      floor(cr.applied_acres * cr.split_pct) / 100.0 AS floor_acres,
-      cr.applied_acres * cr.split_pct - floor(cr.applied_acres * cr.split_pct) AS remainder
+      CASE WHEN SUM(cr.split_pct) OVER (PARTITION BY cr.field_id) BETWEEN 99.99 AND 100.01
+           THEN SUM(cr.split_pct) OVER (PARTITION BY cr.field_id) ELSE 100.0 END AS pct_total
     FROM combined_raw cr
+  ),
+  shares AS (
+    SELECT p.*,
+      p.applied_acres * p.split_pct / p.pct_total AS raw_acres,
+      floor(p.applied_acres * p.split_pct * 100 / p.pct_total) / 100.0 AS floor_acres,
+      p.applied_acres * p.split_pct * 100 / p.pct_total - floor(p.applied_acres * p.split_pct * 100 / p.pct_total) AS remainder
+    FROM pct p
   ),
   ranked AS (
     SELECT s.*,
@@ -147,7 +155,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public.derive_customer_shares_from_fields(uuid[],jsonb)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = '55bfa55be53104f5094d5324bcedcce4'
+                    AND md5(replace(p.prosrc, chr(13), '')) = '8f495102fc081a1d423910035ecac1cc'
                     AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 's'
                     AND p.proconfig = ARRAY['search_path=public, pg_temp']
                     AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')

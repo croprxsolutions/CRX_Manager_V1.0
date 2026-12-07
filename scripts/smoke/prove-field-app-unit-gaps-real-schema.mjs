@@ -20,6 +20,8 @@ const FARM = id('c1');
 const GROWER = id('f1');
 const BILLED = id('f2');
 const SPLIT = id('f3');
+const THIRDS = id('f4');
+const THIRD_PAYER = id('c3');
 const SECOND_PAYER = id('c2');
 const products = [
   // 402 cents per gram makes the order of rounding observable by one cent.
@@ -199,6 +201,24 @@ function assertSplitAcresAddUp() {
   psql(`BEGIN;\n${fix}\nCOMMIT;`);
   assert.equal(splitShares(), 'ok|50.01|50.00|50.01|50.00', 'the payer acres add up to the 100.01 acres treated');
   assert.equal(splitSaveGrams(), 'ok|100.0100|40204', 'the two invoices together bill the 100.01 g applied');
+  // Sol round 5: a legacy three-way 33.33% split (99.99% in total, inside the allowed tolerance) still bills the whole field.
+  psql(`INSERT INTO public.customers (id, farm_name, assigned_tier, is_active) VALUES ('${THIRD_PAYER}', '[PROVER] #1933 payer 3', 1, true);
+    INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active)
+      VALUES ('${THIRDS}', '${FARM}', 'Proof thirds field', 2000, true);
+    INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, price_override_cents) VALUES
+      ('${THIRDS}', '${FARM}', 33.33, true, NULL), ('${THIRDS}', '${SECOND_PAYER}', 33.33, false, NULL),
+      ('${THIRDS}', '${THIRD_PAYER}', 33.33, false, NULL);`);
+  assert.equal(thirdsShares(80.01), 'ok|80.01|26.67,26.67,26.67|80.01', 'three 33.33% payers bill the 80.01 acres treated');
+  assert.equal(thirdsShares(1000), 'ok|1000.00|333.34,333.33,333.33|1000.00', 'and the 1,000 acres treated');
+}
+
+function thirdsShares(acres) {
+  return attempt(USERS.admin, `
+    ${asUser(`r := public.derive_customer_shares_from_fields(ARRAY['${THIRDS}']::uuid[], ${json({ [THIRDS]: acres })});`)}
+    SELECT concat_ws('|', sum((sr->>'share_acres')::numeric),
+             string_agg(sr->>'share_acres', ',' ORDER BY (sr->>'share_acres')::numeric DESC),
+             (SELECT sum((sc->>'total_share_acres')::numeric) FROM jsonb_array_elements(r->'customers') sc))
+      INTO v FROM jsonb_array_elements(r->'rows') sr;`);
 }
 
 const manual = { manual_override: true, unit_price_cents: 20, cost_cents: 17 };

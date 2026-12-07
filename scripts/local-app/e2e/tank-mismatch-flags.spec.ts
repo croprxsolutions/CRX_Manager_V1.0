@@ -19,8 +19,8 @@ test('tank mismatch flags list on the job, Accept is admin-only and is recorded'
       INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES ('${vehicle}', 'Invented Sprayer ${suffix}', 'ground', 'active');
       INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${customer}', 'Invented Tank Farm ${suffix}', true);
       INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active, state) VALUES ('${field}', '${customer}', 'Invented Field ${suffix}', 11.5, true, 'IA');
-      INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, vehicle_id, total_acres, carrier_rate_gpa, created_by, season)
-        VALUES ('${job}', 'TANK-${suffix}', '${customer}', current_date, 'in_progress', '${vehicle}', 11.5, 10, '${actor}', 2026);
+      INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, vehicle_id, total_acres, carrier_rate_gpa, created_by, season, stock_path)
+        VALUES ('${job}', 'TANK-${suffix}', '${customer}', current_date, 'in_progress', '${vehicle}', 11.5, 10, '${actor}', 2026, 'batch');
       INSERT INTO public.field_loads (id, vehicle_id, mixed_by_name, confirmed_by, finished_gallons, leftover_gallons, leftover_disposition, confirmation_fingerprint)
         VALUES ('${load}', '${vehicle}', 'Invented Mixer', '${actor}', 100, 0, 'ran_dry', 'invented');
       INSERT INTO public.field_load_revisions (id, load_id, revision_number, kind, performed_by) VALUES ('${revision}', '${load}', 1, 'confirm', '${actor}');

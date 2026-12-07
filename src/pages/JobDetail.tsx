@@ -5823,8 +5823,9 @@ export default function JobDetail() {
             )}
           </div>
 
-          {/* #3206: tank mismatch flags for the office on open and closed jobs; the database decides who may read and accept. */}
-          {!isNew && id && profile && isEditable && (
+          {/* #3206: tank mismatch flags for the office on open and closed batch jobs (the only jobs with field passes);
+              the database decides who may read and accept. */}
+          {!isNew && id && profile && isEditable && jobStockPathRead?.jobKey === id && jobStockPathRead.read.path === 'batch' && (
             <div className="border-t border-gray-100 p-4 sm:p-5 empty:hidden">
               <TankMismatchFlags key={id} jobId={id} actorId={profile.id} isAdmin={isAdmin} vehicles={vehicles} />
             </div>

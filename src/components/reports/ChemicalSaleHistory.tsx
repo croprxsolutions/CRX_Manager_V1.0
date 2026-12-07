@@ -1,0 +1,481 @@
+// M15: Reports › Operational › Chemical History, Sales view. What was billed: posted chemical-sale invoice lines,
+// one row per payer (get_chemical_sale_history, 20270420100000). Cost and margin are admin-only; the database
+// already returns them empty for a sales rep, and the columns are not drawn either.
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
+import { Download, Printer, SlidersHorizontal, X } from 'lucide-react';
+import Card from '../ui/Card';
+import Button from '../ui/Button';
+import DataTable, { type Column } from '../ui/DataTable';
+import EmptyState, { LoadFailedState } from '../ui/EmptyState';
+import ProductSearchPicker from '../products/ProductSearchPicker';
+import CustomerSearchPicker from '../customers/CustomerSearchPicker';
+import { supabase, assertRpcResult } from '../../lib/db';
+import { fetchAllRows } from '../../lib/pagedRead';
+import { listProductCategories } from '../../lib/productSetup';
+import { exportToCSV } from '../../lib/csvExport';
+import { formatCents } from '../../lib/money';
+import { parseLocalDate } from '../../lib/dateUtils';
+import { applyTableSearchSort, type SortDir } from '../../lib/tableSearchSort';
+import { useIsPhone, useIsBelowXl, useIsBelowLg } from '../../hooks/useIsPhone';
+import {
+  DATE_PRESETS, NO_SALE_FILTERS, activeFilterCount, fmtQuantity, isNoCharge, saleHistoryArgs, saleHistoryCsvColumns, saleTotals,
+  splitLabel, totalsNote, type ChemicalSaleFilters, type SaleTotals,
+} from '../../lib/chemicalSaleHistory';
+import type { ChemicalSaleHistoryRow } from '../../types';
+
+
+interface Props {
+  isAdmin: boolean;
+  startDate: string;
+  endDate: string;
+  onDates: (start: string, end: string) => void;
+  onPreset: (key: string) => void;
+  activePreset: string | null;
+  /** The preset's dates, for the phone sheet's draft (applied only on Apply filters). */
+  presetDates: (key: string) => { start: string; end: string };
+}
+
+const inputClass = 'w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green';
+const label = 'block text-xs font-medium text-secondary mb-1';
+const fmtDate = (d: string) => parseLocalDate(d).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
+const at = (cents: number | null, unit: string | null) => (cents == null ? '' : `@ ${formatCents(cents)}/${unit || 'unit'}`);
+const NO_ROWS: ChemicalSaleHistoryRow[] = [];
+
+function Tag({ children, tone = 'gray' }: { children: ReactNode; tone?: 'gray' | 'red' | 'blue' }) {
+  const tones = { gray: 'bg-gray-100 text-gray-700', red: 'bg-red-50 text-red-700', blue: 'bg-blue-50 text-blue-700' };
+  return <span className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-semibold leading-none ${tones[tone]}`}>{children}</span>;
+}
+const Rup = () => <Tag tone="red"><abbr title="Restricted-use pesticide">RUP</abbr></Tag>;
+const rowTags = (r: ChemicalSaleHistoryRow) => (
+  <>
+    {splitLabel(r) && <Tag tone="blue">{splitLabel(r)}</Tag>}
+    {isNoCharge(r) && <Tag>No charge</Tag>}
+  </>
+);
+const chemicalMeta = (r: ChemicalSaleHistoryRow) => [r.manufacturer, r.epa_registration ? `EPA ${r.epa_registration}` : 'no EPA reg'].filter(Boolean).join(' · ');
+const invoiceLink = (r: ChemicalSaleHistoryRow) => (
+  <Link to={`/invoices/${r.invoice_id}`} className="font-mono text-xs text-crx-green underline hover:text-crx-green-hover">{r.invoice_number}</Link>
+);
+const qty = (r: ChemicalSaleHistoryRow) => `${fmtQuantity(Number(r.quantity))} ${r.unit ?? ''}`.trim();
+const marginText = (v: number | null) => (v == null ? '—' : `${Number(v).toFixed(1)}%`);
+
+/** The filters form, shared by the desktop card and the phone sheet. */
+function FilterFields({ f, set, vendors, categories, mfg, setMfg }: {
+  f: ChemicalSaleFilters;
+  set: (patch: Partial<ChemicalSaleFilters>) => void;
+  vendors: string[];
+  categories: string[];
+  mfg: string;
+  setMfg: (v: string) => void;
+}) {
+  return (
+    <>
+      <div>
+        <label className={label}>Product</label>
+        <ProductSearchPicker value={f.productId} selectedLabel={f.productName} ariaLabel="Product"
+          onSelect={(p) => set({ productId: p?.id ?? '', productName: p?.product_name ?? '' })} className="w-full" />
+      </div>
+      <div>
+        <label className={label}>Customer (payer)</label>
+        <CustomerSearchPicker value={f.customerId} selectedLabel={f.customerName} ariaLabel="Customer (payer)" activeOnly={false}
+          placeholder="All customers" onSelect={(c) => set({ customerId: c?.id ?? '', customerName: c?.farm_name ?? '' })} className="w-full" />
+      </div>
+      <div>
+        <label className={label} htmlFor="csh-vendor">Vendor</label>
+        <select id="csh-vendor" value={f.vendor} onChange={(e) => set({ vendor: e.target.value })} className={inputClass}>
+          <option value="">All vendors</option>
+          {vendors.map((v) => <option key={v} value={v}>{v}</option>)}
+        </select>
+      </div>
+      <div>
+        <label className={label} htmlFor="csh-mfg">Manufacturer contains</label>
+        <input id="csh-mfg" type="text" value={mfg} onChange={(e) => setMfg(e.target.value)} placeholder="e.g. Bayer" className={inputClass} />
+      </div>
+      <div>
+        <label className={label} htmlFor="csh-category">Category</label>
+        <select id="csh-category" value={f.category} onChange={(e) => set({ category: e.target.value })} className={inputClass}>
+          <option value="">All categories</option>
+          {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+      </div>
+    </>
+  );
+}
+
+function DateFields({ start, end, onStart, onEnd, preset, onPreset }: {
+  start: string; end: string; onStart: (v: string) => void; onEnd: (v: string) => void;
+  preset: string | null; onPreset: (key: string) => void;
+}) {
+  return (
+    <>
+      <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 sm:flex sm:gap-3">
+        <div>
+          <label className={label} htmlFor="csh-start">Start Date</label>
+          <input id="csh-start" type="date" value={start} onChange={(e) => onStart(e.target.value)} className={inputClass} />
+        </div>
+        <div>
+          <label className={label} htmlFor="csh-end">End Date</label>
+          <input id="csh-end" type="date" value={end} onChange={(e) => onEnd(e.target.value)} className={inputClass} />
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Date range">
+        {DATE_PRESETS.map((p) => (
+          <button key={p.key} type="button" aria-pressed={preset === p.key} onClick={() => onPreset(p.key)}
+            className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors ${preset === p.key ? 'border-crx-green bg-crx-green-tint text-crx-green' : 'border-gray-200 hover:bg-crx-green-tint hover:border-crx-green hover:text-crx-green'}`}>
+            {p.label}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function TotalsBar({ t, isAdmin, phone }: { t: SaleTotals; isAdmin: boolean; phone: boolean }) {
+  return (
+    <div className="sticky bottom-0 z-10 rounded-b-xl border-t border-gray-200 bg-gray-50 px-5 py-3 text-sm print:static" aria-label="Totals">
+      <div className="flex flex-wrap gap-x-5 gap-y-1">
+        <span><span className="font-semibold">{t.rows}</span> {t.rows === 1 ? 'row' : 'rows'}</span>
+        {t.quantity && <span className="font-semibold">{t.quantity}</span>}
+        <span>Total <span className="font-mono font-semibold">{formatCents(t.totalCents)}</span></span>
+        {isAdmin && t.costCents !== null && <>
+          <span>Cost <span className="font-mono font-semibold">{formatCents(t.costCents)}</span></span>
+          <span>Margin <span className="font-semibold">{marginText(t.marginPct)}</span></span>
+        </>}
+      </div>
+      {!phone && <p className="mt-1 text-xs text-secondary">{totalsNote(t)}</p>}
+    </div>
+  );
+}
+
+function SaleCard({ r, isAdmin }: { r: ChemicalSaleHistoryRow; isAdmin: boolean }) {
+  return (
+    <li className="rounded-xl border border-gray-200 bg-white p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="font-semibold text-nav-dark break-words">{r.product_name} {r.is_rup && <Rup />}</p>
+          <p className="text-sm text-secondary break-words">{r.customer_name}</p>
+        </div>
+        <div className="shrink-0 text-right">
+          <p className="font-mono font-semibold">{formatCents(Number(r.total_cents))}</p>
+          <p className="text-xs text-secondary">{at(r.unit_price_cents, r.unit)}</p>
+        </div>
+      </div>
+      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+        <div><dt className="inline text-secondary">Acct </dt><dd className="inline">{r.account_number ?? '—'}</dd></div>
+        <div><dt className="inline text-secondary">Qty </dt><dd className="inline">{qty(r)}</dd></div>
+        <div><dt className="inline text-secondary">Vendor </dt><dd className="inline">{r.vendor ?? '—'}</dd></div>
+        <div><dt className="inline text-secondary">Mfg </dt><dd className="inline">{r.manufacturer ?? '—'}</dd></div>
+        {(r.crop || r.acres != null) && <div className="col-span-2"><dt className="inline text-secondary">Crop </dt><dd className="inline">{[r.crop, r.acres != null ? `${r.acres} ac` : null].filter(Boolean).join(' · ')}</dd></div>}
+      </dl>
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+        {invoiceLink(r)} <span className="text-secondary">{fmtDate(r.invoice_date)}</span> {rowTags(r)}
+      </div>
+      {isAdmin && (
+        <p className="mt-2 border-t border-gray-100 pt-2 text-xs text-secondary">
+          Cost <span className="font-mono text-nav-dark">{r.total_cost_cents == null ? '—' : formatCents(Number(r.total_cost_cents))}</span>
+          {' '}{at(r.unit_cost_cents, r.unit)} · Margin <span className="font-semibold text-nav-dark">{marginText(r.margin_pct)}</span>
+        </p>
+      )}
+    </li>
+  );
+}
+
+/** Print copy (board F): only the report, landscape, header row repeated, role-correct columns. */
+function PrintReport({ rows, t, isAdmin, filterLine }: { rows: ChemicalSaleHistoryRow[]; t: SaleTotals; isAdmin: boolean; filterLine: string }) {
+  return createPortal(
+    <div className="crx-print-report hidden print:block text-[10px] text-black">
+      <div className="mb-2 flex justify-between border-b border-black pb-1">
+        <strong className="text-sm">Chemical history · Sales (billed)</strong>
+        <span>Crop Rx Solutions · printed {new Date().toLocaleDateString('en-US')}</span>
+      </div>
+      <p className="mb-2">{filterLine}</p>
+      <table className="w-full border-collapse">
+        <thead>
+          <tr className="border-b border-black text-left">
+            <th>Date</th><th>Invoice</th><th>Customer</th><th>Chemical</th><th>Mfg</th><th>Vendor</th>
+            <th className="text-right">Qty</th><th className="text-right">Unit price</th><th className="text-right">Total</th>
+            {isAdmin && <><th className="text-right">Cost</th><th className="text-right">Margin</th></>}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.invoice_item_id} className="border-b border-gray-300 align-top">
+              <td>{fmtDate(r.invoice_date)}</td>
+              <td>{r.invoice_number}{splitLabel(r) ? ` (${splitLabel(r)})` : ''}</td>
+              <td>{r.customer_name}{r.account_number ? ` (${r.account_number})` : ''}</td>
+              <td>{r.product_name}{r.is_rup ? ' · RUP' : ''}</td>
+              <td>{r.manufacturer}</td><td>{r.vendor}</td>
+              <td className="text-right">{qty(r)}</td>
+              <td className="text-right">{formatCents(Number(r.unit_price_cents))}</td>
+              <td className="text-right">{formatCents(Number(r.total_cents))}</td>
+              {isAdmin && <><td className="text-right">{r.total_cost_cents == null ? '' : formatCents(Number(r.total_cost_cents))}</td><td className="text-right">{marginText(r.margin_pct)}</td></>}
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="border-t border-black font-semibold">
+            <td colSpan={6}>{t.rows} rows</td><td className="text-right">{t.quantity}</td><td />
+            <td className="text-right">{formatCents(t.totalCents)}</td>
+            {isAdmin && <><td className="text-right">{t.costCents == null ? '' : formatCents(t.costCents)}</td><td className="text-right">{marginText(t.marginPct)}</td></>}
+          </tr>
+        </tfoot>
+      </table>
+      <p className="mt-2">{totalsNote(t)}</p>
+    </div>,
+    document.body,
+  );
+}
+
+/** Vendor and category choices for the filters; a failed read leaves just "All". */
+function useFilterOptions() {
+  const [vendors, setVendors] = useState<string[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    fetchAllRows<{ name: string }>((from, to) => supabase.from('vendors').select('name', { count: 'exact' })
+      .is('deleted_at', null).order('name').order('id').range(from, to))
+      .then(({ data }) => { if (live) setVendors([...new Set((data ?? []).map((v) => v.name.trim()).filter(Boolean))]); });
+    listProductCategories().then((c) => { if (live) setCategories(c.filter((x) => x.is_active).map((x) => x.name)); }, () => {});
+    return () => { live = false; };
+  }, []);
+  return { vendors, categories };
+}
+
+/** The report's rows for the dates and filters; only the newest request may set them. */
+function useSaleRows(startDate: string, endDate: string, filters: ChemicalSaleFilters, isAdmin: boolean) {
+  const [rows, setRows] = useState<ChemicalSaleHistoryRow[]>(NO_ROWS);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const seq = useRef(0);
+  const datesReady = Boolean(startDate && endDate && startDate <= endDate);
+  useEffect(() => {
+    const mine = ++seq.current;
+    setRows(NO_ROWS);
+    setFailed(false);
+    setLoading(datesReady);
+    if (!datesReady) return;
+    const args = saleHistoryArgs(startDate, endDate, filters);
+    (async () => {
+      const { data, error } = await fetchAllRows<ChemicalSaleHistoryRow>((from, to) => supabase.rpc('get_chemical_sale_history', args, { count: 'exact' })
+        .order('invoice_date').order('invoice_number').order('line_order').order('invoice_item_id')
+        .range(from, to));
+      if (mine !== seq.current) return;
+      setLoading(false);
+      if (error) { setFailed(true); return; }
+      setRows(assertRpcResult<ChemicalSaleHistoryRow[]>(data, 'get_chemical_sale_history'));
+    })();
+  }, [startDate, endDate, filters, datesReady, isAdmin, retry]);
+  return { rows, loading, failed, datesReady, retry: () => setRetry((n) => n + 1) };
+}
+
+const cropAcres = (r: ChemicalSaleHistoryRow) => [r.crop, r.acres != null ? `${r.acres} ac` : null].filter(Boolean).join(' · ') || '—';
+
+/** Table columns. From 1024 to 1279 px an admin's date sits under the invoice, vendor under the chemical, margin under cost. */
+function saleColumns(isAdmin: boolean, stacked: boolean, showCropAcres: boolean): Column<ChemicalSaleHistoryRow>[] {
+  const stack = stacked && isAdmin;
+  const cols: (Column<ChemicalSaleHistoryRow> | false)[] = [
+    !stack && { key: 'invoice_date', header: 'Date', sortable: true, render: (r) => fmtDate(r.invoice_date) },
+    { key: 'invoice_number', header: 'Invoice', render: (r) => (
+      <div className="space-y-1">{invoiceLink(r)}{stack && <div className="text-xs text-secondary">{fmtDate(r.invoice_date)}</div>}<div className="flex flex-wrap gap-1">{rowTags(r)}</div></div>) },
+    { key: 'customer_name', header: 'Customer', sortable: true, render: (r) => (
+      <div><div className="font-medium text-nav-dark">{r.customer_name}</div>{r.account_number && <div className="text-xs text-secondary">Acct {r.account_number}</div>}</div>) },
+    { key: 'product_name', header: 'Chemical', sortable: true, render: (r) => (
+      <div><div className="font-medium text-nav-dark">{r.product_name} {r.is_rup && <Rup />}</div>
+        <div className="text-xs text-secondary">{chemicalMeta(r)}</div>
+        {stack && r.vendor && <div className="text-xs text-secondary">Vendor {r.vendor}</div>}</div>) },
+    !stack && { key: 'vendor', header: 'Vendor', sortable: true, render: (r) => r.vendor ?? '—' },
+    showCropAcres && { key: 'crop', header: 'Crop / Acres', render: cropAcres },
+    { key: 'quantity', header: 'Qty', className: 'text-right', render: (r) => <span className="whitespace-nowrap">{qty(r)}</span> },
+    { key: 'total_cents', header: 'Total', sortable: true, className: 'text-right', render: (r) => (
+      <div className="text-right"><div className="font-mono font-semibold">{formatCents(Number(r.total_cents))}</div><div className="text-xs text-secondary whitespace-nowrap">{at(r.unit_price_cents, r.unit)}</div></div>) },
+    isAdmin && { key: 'total_cost_cents', header: 'Cost', className: 'text-right', render: (r) => (
+      <div className="text-right"><div className="font-mono">{r.total_cost_cents == null ? '—' : formatCents(Number(r.total_cost_cents))}</div>
+        <div className="text-xs text-secondary whitespace-nowrap">{at(r.unit_cost_cents, r.unit)}</div>
+        {stacked && <div className="text-xs font-semibold">{marginText(r.margin_pct)}</div>}</div>) },
+    isAdmin && !stacked && { key: 'margin_pct', header: 'Margin', sortable: true, className: 'text-right', render: (r) => <span className="font-semibold">{marginText(r.margin_pct)}</span> },
+  ];
+  return cols.filter((c): c is Column<ChemicalSaleHistoryRow> => Boolean(c));
+}
+
+function describeFilters(startDate: string, endDate: string, datesReady: boolean, f: ChemicalSaleFilters): string {
+  return [
+    datesReady ? `${fmtDate(startDate)} – ${fmtDate(endDate)}` : '',
+    f.productName || 'all products', f.customerName || 'all customers', f.vendor || 'all vendors',
+    f.manufacturer ? `manufacturer contains "${f.manufacturer}"` : '', f.category || 'all categories',
+    'before standing discount and sales tax',
+  ].filter(Boolean).join(' · ');
+}
+
+/** Phone: one Filters button with a count, Print and CSV, then a date chip and a chip per filter with × to clear it. */
+function PhoneFilterBar({ count, filters, dateText, actions, onOpen, onClear }: {
+  count: number; filters: ChemicalSaleFilters; dateText: string; actions: ReactNode; onOpen: () => void;
+  onClear: (patch: Partial<ChemicalSaleFilters>) => void;
+}) {
+  const chips: [string, string, Partial<ChemicalSaleFilters>][] = [
+    ['product', filters.productName, { productId: '', productName: '' }],
+    ['customer', filters.customerName, { customerId: '', customerName: '' }],
+    ['vendor', filters.vendor, { vendor: '' }],
+    ['manufacturer', filters.manufacturer && `Mfg: ${filters.manufacturer}`, { manufacturer: '' }],
+    ['category', filters.category, { category: '' }],
+  ];
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="secondary" size="sm" showChevron={false} icon={<SlidersHorizontal className="w-4 h-4" />} onClick={onOpen}>
+          {count ? `Filters (${count})` : 'Filters'}
+        </Button>
+        <div className="ml-auto flex gap-2">{actions}</div>
+      </div>
+      <div className="flex flex-wrap gap-1.5 text-xs">
+        <span className="rounded-full bg-gray-100 px-2.5 py-1">{dateText}</span>
+        {chips.filter(([, text]) => text).map(([key, text, clear]) => (
+          <span key={key} className="inline-flex items-center gap-1 rounded-full bg-crx-green-tint px-2.5 py-1 text-crx-green">
+            {text}
+            <button type="button" aria-label={`Clear ${text}`} className="min-h-6 min-w-6" onClick={() => onClear(clear)}><X className="w-3.5 h-3.5" /></button>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+interface SheetDraft { f: ChemicalSaleFilters; start: string; end: string; preset: string | null }
+
+/** Phone: the full-screen Filters sheet edits a draft; Apply filters commits it in one report call. */
+function FilterSheet({ draft, setDraft, presetDates, vendors, categories, onApply, onClose }: {
+  draft: SheetDraft; setDraft: (d: SheetDraft) => void; presetDates: Props['presetDates'];
+  vendors: string[]; categories: string[]; onApply: () => void; onClose: () => void;
+}) {
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Filters" className="fixed inset-0 z-50 overflow-y-auto bg-white p-4">
+      <div className="mb-4 flex items-center justify-between">
+        <div><h2 className="text-lg font-semibold text-nav-dark">Filters</h2><p className="text-xs text-secondary">Billed chemical sales</p></div>
+        <button type="button" aria-label="Close filters" className="min-h-11 min-w-11" onClick={onClose}><X className="w-5 h-5" /></button>
+      </div>
+      <div className="space-y-3">
+        <DateFields start={draft.start} end={draft.end} preset={draft.preset}
+          onStart={(v) => setDraft({ ...draft, start: v, preset: null })} onEnd={(v) => setDraft({ ...draft, end: v, preset: null })}
+          onPreset={(key) => { const d = presetDates(key); setDraft({ ...draft, start: d.start, end: d.end, preset: key }); }} />
+        <FilterFields f={draft.f} set={(patch) => setDraft({ ...draft, f: { ...draft.f, ...patch } })} vendors={vendors} categories={categories}
+          mfg={draft.f.manufacturer} setMfg={(v) => setDraft({ ...draft, f: { ...draft.f, manufacturer: v } })} />
+      </div>
+      <div className="sticky bottom-0 mt-6 flex flex-col gap-2 bg-white py-3">
+        <Button size="lg" showChevron={false} onClick={onApply}>Apply filters</Button>
+        <Button variant="ghost" showChevron={false} onClick={() => setDraft({ ...draft, f: NO_SALE_FILTERS })}>Clear all</Button>
+      </div>
+    </div>
+  );
+}
+
+function ResultsCard({ cards, loading, shown, isAdmin, columns, sort, setSort, empty, emptyText, totalsBar }: {
+  cards: boolean; loading: boolean; shown: ChemicalSaleHistoryRow[]; isAdmin: boolean; columns: Column<ChemicalSaleHistoryRow>[];
+  sort: { key: string | null; dir: SortDir }; setSort: (s: { key: string | null; dir: SortDir }) => void;
+  empty: { title: string; description: string; action?: ReactNode }; emptyText: ReactNode; totalsBar: ReactNode;
+}) {
+  const list = loading ? <p className="py-8 text-center text-sm text-secondary">Loading…</p>
+    : shown.length === 0 ? emptyText
+      : <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">{shown.map((r) => <SaleCard key={r.invoice_item_id} r={r} isAdmin={isAdmin} />)}</ul>;
+  return (
+    <Card padding={false}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2 px-5 pt-4">
+        <h3 className="text-sm font-semibold text-nav-dark">Billed chemical <span className="text-crx-green">sales</span></h3>
+        <span className="text-xs text-secondary">Oldest first · one row per payer · sort by a column header</span>
+      </div>
+      <div className="p-5 pt-3">
+        {cards ? list : (
+          <DataTable data={shown} columns={columns as unknown as Column<Record<string, unknown>>[]} loading={loading}
+            sortState={sort} onSortChange={setSort} emptyTitle={empty.title} emptyDescription={empty.description} emptyAction={empty.action} />
+        )}
+      </div>
+      {totalsBar}
+    </Card>
+  );
+}
+
+export default function ChemicalSaleHistory({ isAdmin, startDate, endDate, onDates, onPreset, activePreset, presetDates }: Props) {
+  const isPhone = useIsPhone();
+  const cards = useIsBelowLg();
+  const stacked = useIsBelowXl();
+  const [filters, setFilters] = useState<ChemicalSaleFilters>(NO_SALE_FILTERS);
+  // Manufacturer is typed: it reaches the report after a short pause, not on every key.
+  const [mfg, setMfg] = useState('');
+  useEffect(() => {
+    const id = setTimeout(() => setFilters((f) => (f.manufacturer === mfg ? f : { ...f, manufacturer: mfg })), 350);
+    return () => clearTimeout(id);
+  }, [mfg]);
+  const setFilter = useCallback((patch: Partial<ChemicalSaleFilters>) => {
+    setFilters((f) => ({ ...f, ...patch }));
+    if (patch.manufacturer !== undefined) setMfg(patch.manufacturer);
+  }, []);
+  const clearFilters = () => setFilter(NO_SALE_FILTERS);
+  const { vendors, categories } = useFilterOptions();
+  const { rows, loading, failed, datesReady, retry } = useSaleRows(startDate, endDate, filters, isAdmin);
+
+  const [sort, setSort] = useState<{ key: string | null; dir: SortDir }>({ key: null, dir: 'asc' });
+  const shown = useMemo(() => applyTableSearchSort(rows, [], '', sort.key, sort.dir), [rows, sort]);
+  const totals = useMemo(() => saleTotals(shown, isAdmin), [shown, isAdmin]);
+  const hasRows = datesReady && !loading && !failed && rows.length > 0;
+  const columns = saleColumns(isAdmin, stacked, rows.some((r) => r.crop || r.acres != null));
+
+  const [sheet, setSheet] = useState<SheetDraft | null>(null);
+  const applySheet = (d: SheetDraft) => { setFilter(d.f); onDates(d.start, d.end); setSheet(null); };
+  const count = activeFilterCount(filters);
+  const clearButton = datesReady && count > 0 ? <Button variant="secondary" size="sm" showChevron={false} onClick={clearFilters}>Clear filters</Button> : undefined;
+  const empty = datesReady
+    ? { title: 'No billed chemical sales match these filters', description: 'Only posted chemical-sale invoices count. Try a wider date range or clear a filter.', action: clearButton }
+    : { title: 'Pick a start and end date', description: 'Billed chemical sales are listed for a date range.' };
+  const actions = (
+    <>
+      <Button variant="secondary" size="sm" showChevron={false} icon={<Printer className="w-4 h-4" />} disabled={!hasRows} onClick={() => window.print()}>Print</Button>
+      <Button variant="secondary" size="sm" showChevron={false} icon={<Download className="w-4 h-4" />} disabled={!hasRows}
+        onClick={() => exportToCSV(shown, saleHistoryCsvColumns(isAdmin), 'chemical_sale_history')}>{isPhone ? 'CSV' : 'Export CSV'}</Button>
+    </>
+  );
+  const totalsBar = hasRows && (
+    <>
+      <TotalsBar t={totals} isAdmin={isAdmin} phone={isPhone} />
+      {isPhone && <p className="px-5 pb-4 text-xs text-secondary">{totalsNote(totals)}</p>}
+    </>
+  );
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-secondary"><span className="font-semibold text-nav-dark">What was billed</span>, from posted chemical-sale invoices by invoice date.</p>
+      {isPhone ? (
+        <PhoneFilterBar count={count} filters={filters} actions={actions} onClear={setFilter}
+          dateText={datesReady ? `${fmtDate(startDate)} – ${fmtDate(endDate)}` : 'No dates'}
+          onOpen={() => setSheet({ f: { ...filters, manufacturer: mfg }, start: startDate, end: endDate, preset: activePreset })} />
+      ) : (
+        <Card>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <DateFields start={startDate} end={endDate} onStart={(v) => onDates(v, endDate)} onEnd={(v) => onDates(startDate, v)} preset={activePreset} onPreset={onPreset} />
+            </div>
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+              <FilterFields f={filters} set={setFilter} vendors={vendors} categories={categories} mfg={mfg} setMfg={setMfg} />
+            </div>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="ghost" size="sm" showChevron={false} disabled={count === 0} onClick={clearFilters}>Clear filters</Button>
+              {actions}
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {failed ? (
+        <Card><LoadFailedState title="Chemical history could not be loaded. Nothing is shown, and Export and Print are off until it loads." onRetry={retry} /></Card>
+      ) : (
+        <ResultsCard cards={cards} loading={loading} shown={shown} isAdmin={isAdmin} columns={columns} sort={sort} setSort={setSort}
+          empty={empty} emptyText={<EmptyState {...empty} />} totalsBar={totalsBar} />
+      )}
+
+      {hasRows && <PrintReport rows={shown} t={totals} isAdmin={isAdmin} filterLine={describeFilters(startDate, endDate, datesReady, filters)} />}
+
+      {sheet && <FilterSheet draft={sheet} setDraft={setSheet} presetDates={presetDates} vendors={vendors} categories={categories}
+        onApply={() => applySheet(sheet)} onClose={() => setSheet(null)} />}
+    </div>
+  );
+}

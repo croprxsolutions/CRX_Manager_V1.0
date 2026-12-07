@@ -97,6 +97,12 @@ vi.mock('../lib/csvExport', () => ({
 vi.mock('../lib/yearEndSummaryPdf', () => ({ downloadYearEndSummaryPdf: vi.fn(), downloadBatchYearEndSummaries: vi.fn() }));
 vi.mock('../components/reports/LogbookReport', () => ({ default: () => <div>Logbook</div> }));
 vi.mock('../components/reports/YearEndSummaryDialog', () => ({ default: () => null }));
+// M15: the Purchases view's product picker picks one product on click.
+vi.mock('../components/products/ProductSearchPicker', () => ({
+  default: ({ onSelect }: { onSelect: (p: { id: string; product_name: string }) => void }) => (
+    <button type="button" onClick={() => onSelect({ id: 'gly', product_name: 'Glyphosate' })}>pick product</button>),
+}))
+;
 // Drawing thousands of real table rows is slow; each table only reports the rows it was given.
 vi.mock('../components/ui/DataTable', () => ({
   default: ({ data, emptyTitle }: { data: unknown[]; emptyTitle?: string }) => (
@@ -372,5 +378,30 @@ describe('Customer Balance with a customer that cannot be shown as of the date',
     expect(await screen.findByRole('alert')).toHaveTextContent('2 customers cannot be shown as of this date');
     expect(screen.getByTestId('rows:No balances can be shown for this date')).toHaveTextContent('0');
     expect(screen.queryByTestId('rows:No outstanding balances')).not.toBeInTheDocument();
+  });
+
+  // M15: Chemical History opens on Sales (the billed report); Purchases is today's report, purchase rows only.
+  it('opens Chemical History on Sales and shows only purchase rows under Purchases', async () => {
+    H.auth.role = 'sales_rep';
+    H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
+    H.functions.get_chemical_history = [
+      { transaction_date: '2026-11-05', transaction_type: 'Purchase', reference_number: 'PO-1', customer_name: 'Nutrien Ag', quantity: 120, unit: 'gal', unit_price: null, total_amount: null, notes: null },
+      { transaction_date: '2026-11-06', transaction_type: 'Sale', reference_number: 'ORD-1', customer_name: 'Farm', quantity: 2, unit: 'gal', unit_price: 20, total_amount: 40, notes: null },
+    ];
+    render(<MemoryRouter><Reports /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
+    expect(await screen.findByRole('tab', { name: 'Sales' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText(/from posted chemical-sale invoices by invoice date/)).toBeInTheDocument();
+    expect(H.rpcCalls.map((c) => c.name)).not.toContain('get_chemical_history');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Purchases' }));
+    expect(await screen.findByTestId('rows:Pick a product to see its purchases')).toHaveTextContent('0');
+    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-11-30' } });
+    fireEvent.click(screen.getByRole('button', { name: 'pick product' }));
+    const rows = await screen.findByTestId('rows:No purchases in this range');
+    await waitFor(() => expect(rows).toHaveTextContent('1'));
+    expect(JSON.parse(rows.getAttribute('data-last') ?? 'null')).toMatchObject({ transaction_type: 'Purchase', reference_number: 'PO-1' });
+    expect(H.rpcCalls.find((c) => c.name === 'get_chemical_history')?.args).toMatchObject({ p_product_id: 'gly' });
   });
 });

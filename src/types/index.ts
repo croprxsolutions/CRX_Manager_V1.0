@@ -5007,6 +5007,38 @@ export interface ChemicalHistoryRow {
   notes: string | null;
 }
 
+/** M15 (20270420100000): one billed chemical-sale product line per payer, from get_chemical_sale_history. */
+export interface ChemicalSaleHistoryRow {
+  [k: string]: unknown;
+  invoice_date: string;
+  invoice_id: string;
+  invoice_number: string;
+  invoice_item_id: string;
+  line_order: number;
+  customer_id: string;
+  customer_name: string;
+  account_number: string | null;
+  product_id: string;
+  product_name: string;
+  epa_registration: string | null;
+  manufacturer: string | null;
+  vendor: string | null;
+  category: string | null;
+  is_rup: boolean;
+  crop: string | null;
+  acres: number | null;
+  quantity: number;
+  unit: string | null;
+  unit_price_cents: number;
+  total_cents: number;
+  // NULL for sales reps: cost and margin are admin-only.
+  unit_cost_cents: number | null;
+  total_cost_cents: number | null;
+  margin_pct: number | null;
+  split_group_id: string | null;
+  split_pct: number | null;
+}
+
 export interface SalesDetailRow {
   [k: string]: unknown;
   order_date: string;

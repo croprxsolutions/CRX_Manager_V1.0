@@ -40,6 +40,8 @@ export interface ApplicatorPhoneJob {
   plannedAcres: number | null;
   appliedAcres: number | null;
   remainingAcres: number | null;
+  /** The job's planned carrier rate (gallons per acre), the default for a pass's actual rate. */
+  carrierRateGpa: number | null;
   billedCustomerNames: string[];
   /** Null when the job's field work could not be read. */
   fields: ApplicatorPhoneField[] | null;
@@ -92,6 +94,8 @@ export interface ApplicatorWorkEntryDraft {
   restrictedUseValues: Record<string, string>;
   notes: string;
   pause: { acresLeft: string; resumeNote: string } | null;
+  /** Gallons per acre actually sprayed; the database files spray volume and dose from it. */
+  carrierRateGpa: string;
 }
 
 export interface NextLoadProposal {
@@ -110,6 +114,7 @@ interface CrewJobRow {
   total_acres: number | null;
   applied_acres: number | null;
   remaining_acres: number | null;
+  carrier_rate_gpa: number | null;
 }
 
 interface BilledCustomerRpcRow {
@@ -155,6 +160,7 @@ function parseCrewJob(value: Row): CrewJobRow | null {
     total_acres: nullableNumber(value.total_acres),
     applied_acres: nullableNumber(value.applied_acres),
     remaining_acres: nullableNumber(value.remaining_acres),
+    carrier_rate_gpa: nullableNumber(value.carrier_rate_gpa),
   };
 }
 
@@ -170,13 +176,13 @@ function parsePrompts(value: unknown): RestrictedUseFieldDefinition[] | null {
 }
 
 /**
- * Acres the crew still has to spray: the applicator's latest reported acres left less what the office closed (the
- * same rule job close checks), or, with no report, the planned acres less sprayed and closed acres.
+ * Acres the crew still has to spray. The reader returns 0 both for a pause that reported 0 and for a latest pass
+ * that reported nothing, so a 0 cannot mean "finished": it falls back to the planned acres less sprayed and closed
+ * acres. A positive report is the applicator's own measure and wins.
  */
 function acresToFinishFor(field: Record<string, unknown>): number {
-  const reported = nullableNumber(field.reported_acres_left);
-  if (reported === null) return Math.max(0, nullableNumber(field.acres_left) ?? 0);
-  return Math.max(0, reported - (nullableNumber(field.closed_acres) ?? 0));
+  const reported = nullableNumber(field.reported_acres_left) ?? 0;
+  return reported > 0 ? reported : Math.max(0, nullableNumber(field.acres_left) ?? 0);
 }
 
 /** Parses get_field_job_work's jsonb (same shape as FieldWorkJobView, plus #3145's per-field state and prompts). */
@@ -241,7 +247,7 @@ export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<App
   // "Ready for review" is in_progress plus field_work_done_at (2.2 contract D5c), not a stored status.
   const { data, error } = await supabaseUntyped
     .from('jobs_crew')
-    .select('id, job_number, status, job_date, scheduled_time, total_acres, applied_acres, remaining_acres')
+    .select('id, job_number, status, job_date, scheduled_time, total_acres, applied_acres, remaining_acres, carrier_rate_gpa')
     .in('status', ['scheduled', 'in_progress'])
     // The view also shows admins every job and crews the jobs they are dispatched to; this phone saves only as the job's applicator.
     .eq('applicator_id', applicatorId)
@@ -269,6 +275,7 @@ export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<App
       plannedAcres: job.total_acres,
       appliedAcres: job.applied_acres,
       remainingAcres: job.remaining_acres,
+      carrierRateGpa: job.carrier_rate_gpa,
       billedCustomerNames: namesByJob.get(job.id) ?? [],
       fields: work?.fields ?? null,
       entries: work?.entries ?? [],
@@ -362,6 +369,7 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
   if (new Set(draft.segments.map((segment) => segment.vehicleId)).size > 1) {
     throw new ApplicatorEntryInvalidError('One work entry is one rig. Save loads from another rig as their own entry.');
   }
+  if (!(Number(draft.carrierRateGpa) > 0)) throw new ApplicatorEntryInvalidError('Enter the gallons per acre you sprayed.');
   const gaugeSegment = draft.segments[draft.segments.length - 1];
   const weather = draft.weather;
   const hasWeather = [weather.windSpeedMph, weather.windDirection, weather.temperatureF, weather.humidityPercent].some((v) => v.trim() !== '');
@@ -376,6 +384,7 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
     acres_left: draft.pause ? trimmedOrNull(draft.pause.acresLeft) : null,
     resume_note: draft.pause ? trimmedOrNull(draft.pause.resumeNote) : null,
     notes: trimmedOrNull(draft.notes),
+    carrier_rate_gpa: draft.carrierRateGpa.trim(),
     segments: draft.segments.map((segment) => ({
       load_id: segment.loadId,
       sprayed_revision_id: segment.revisionId,

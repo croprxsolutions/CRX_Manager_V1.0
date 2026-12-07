@@ -83,6 +83,7 @@ export default function ApplicatorWorkEntryForm({
   const [finishedAt, setFinishedAt] = useState('');
   const [segments, setSegments] = useState<SegmentInput[]>([{ choiceIndex: '', acres: '' }]);
   const [gaugeOutcome, setGaugeOutcome] = useState('');
+  const [carrierRateGpa, setCarrierRateGpa] = useState(job.carrierRateGpa === null ? '' : String(job.carrierRateGpa));
   const [gallonsLeft, setGallonsLeft] = useState('');
   const [weather, setWeather] = useState<WorkEntryWeatherDraft>({ windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' });
   const [notes, setNotes] = useState('');
@@ -116,6 +117,7 @@ export default function ApplicatorWorkEntryForm({
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
     && isGaugeReady(gaugeOutcome, gallonsLeft)
+    && Number(carrierRateGpa) > 0
     && isPauseReady(pauseField, acresLeft)
     && Boolean(profile?.id)
     && !saving;
@@ -138,6 +140,7 @@ export default function ApplicatorWorkEntryForm({
       restrictedUseValues,
       notes,
       pause: pauseField ? { acresLeft, resumeNote } : null,
+      carrierRateGpa,
     };
     // One retry key per exact entry: a retry of the same entry replays safely, an edited entry gets a new key
     // (the database refuses a reused key with different contents).
@@ -181,11 +184,15 @@ export default function ApplicatorWorkEntryForm({
         loadsState={loadsState}
         segmentAcresDisplay={segmentAcresDisplay}
         onAddSegment={() => setSegments((current) => [...current, { choiceIndex: '', acres: '' }])}
-        onRemoveSegment={(index) => setSegments((current) => current.filter((_, segmentIndex) => segmentIndex !== index))}
+        onRemoveSegment={(index) => {
+          // The gauge reading belongs to the last load; removing that load must not move it onto another tank.
+          if (index === segments.length - 1) setGaugeOutcome('');
+          setSegments((current) => current.filter((_, segmentIndex) => segmentIndex !== index));
+        }}
         onRetryLoads={retryLoads}
         onSegmentChange={setSegmentValue}
       />
-      <GaugeSection gaugeOutcome={gaugeOutcome} gallonsLeft={gallonsLeft} onGaugeOutcomeChange={setGaugeOutcome} onGallonsLeftChange={setGallonsLeft} />
+      <GaugeSection gaugeOutcome={gaugeOutcome} gallonsLeft={gallonsLeft} carrierRateGpa={carrierRateGpa} plannedRateGpa={job.carrierRateGpa} onGaugeOutcomeChange={setGaugeOutcome} onGallonsLeftChange={setGallonsLeft} onCarrierRateChange={setCarrierRateGpa} />
       <WeatherSection
         weather={weather}
         onWeatherChange={(weatherField, value) => setWeather((current) => ({ ...current, [weatherField]: value }))}

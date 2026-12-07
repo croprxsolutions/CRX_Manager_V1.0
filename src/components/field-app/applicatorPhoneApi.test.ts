@@ -72,6 +72,7 @@ const draft: ApplicatorWorkEntryDraft = {
   restrictedUseValues: { 'prompt-1': ' IA-123 ', 'prompt-2': '  ' },
   notes: '',
   pause: { acresLeft: '22', resumeNote: 'Start on the north edge.' },
+  carrierRateGpa: '10',
 };
 
 describe('applicatorPhoneApi', () => {
@@ -112,12 +113,15 @@ describe('applicatorPhoneApi', () => {
     expect(JSON.stringify(jobs[0])).not.toMatch(/price|cost|memo|commission|split_pct/i);
   });
 
-  it('proposes acres from the latest report less closed acres, or the unsprayed acres with no report', async () => {
+  it('proposes the latest reported acres left, or the unsprayed acres when the report is zero or missing', async () => {
     const withField = (extra: Record<string, unknown>) => ({ data: { ...fieldWork, fields: [{ ...fieldWork.fields[0], ...extra }] }, error: null });
-    mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 25, closed_acres: 25, acres_left: 0 }));
-    expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(0);
-    mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: null, sprayed_acres: 15, closed_acres: 0, acres_left: 25 }));
+    // The reader returns 0 when the latest pass reported nothing: that must not read as a finished field.
+    mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 0, sprayed_acres: 15, closed_acres: 0, acres_left: 25 }));
     expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(25);
+    mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 12, sprayed_acres: 28, closed_acres: 0, acres_left: 12 }));
+    expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(12);
+    mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 0, sprayed_acres: 15, closed_acres: 25, acres_left: 0 }));
+    expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(0);
   });
 
   it('keeps restricted-use prompts null when the reader predates the per-field prompts, so saving stays closed', async () => {
@@ -181,6 +185,7 @@ describe('applicatorPhoneApi', () => {
       acres_left: '22',
       resume_note: 'Start on the north edge.',
       notes: null,
+      carrier_rate_gpa: '10',
       segments: [{ load_id: 'load-1', sprayed_revision_id: 'rev-1', observed_revision_id: 'rev-2', applied_acres: '18' }],
       rup_values: [{ prompt_id: 'prompt-1', value: 'IA-123' }],
       start_weather: { time: '08:00', wind_mph: '6', wind_direction: 'NW', temp_f: null, humidity_pct: null, source: 'manual' },
@@ -199,6 +204,7 @@ describe('applicatorPhoneApi', () => {
   it('refuses a draft with no load or no valid start time before calling the database', () => {
     expect(() => buildWorkPassPayload({ ...draft, segments: [] })).toThrow('Choose the load you sprayed.');
     expect(() => buildWorkPassPayload({ ...draft, startedAt: '' })).toThrow('Enter a valid start time.');
+    expect(() => buildWorkPassPayload({ ...draft, carrierRateGpa: ' ' })).toThrow('Enter the gallons per acre you sprayed.');
     expect(() => buildWorkPassPayload({ ...draft, segments: [...draft.segments, { ...draft.segments[0], loadId: 'load-2', vehicleId: 'rig-2' }] }))
       .toThrow('One work entry is one rig.');
   });
@@ -227,7 +233,7 @@ describe('applicatorPhoneApi', () => {
     const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, acresToFinish: 22, restrictedUsePrompts: [] };
     const job = {
       id: 'job-1', jobNumber: 'J-101', status: 'in_progress', readyForReview: false, jobDate: null, scheduledTime: null,
-      plannedAcres: 40, appliedAcres: 18, remainingAcres: 22, billedCustomerNames: [], fields: [field],
+      plannedAcres: 40, appliedAcres: 18, remainingAcres: 22, carrierRateGpa: 10, billedCustomerNames: [], fields: [field],
       entries: [
         { id: 'a', fieldId: 'field-1', sprayDateCentral: '2026-11-24', startAt: '2026-11-24T14:00:00Z', acresSprayed: 9, resumeNote: 'old' },
         { id: 'b', fieldId: 'field-1', sprayDateCentral: '2026-11-25', startAt: '2026-11-25T14:00:00Z', acresSprayed: 9, resumeNote: 'newest' },

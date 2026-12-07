@@ -122,15 +122,31 @@ export function LoadSegmentsSection({
   );
 }
 
-export function GaugeSection({ gaugeOutcome, gallonsLeft, onGaugeOutcomeChange, onGallonsLeftChange }: {
+export function GaugeSection({ gaugeOutcome, gallonsLeft, carrierRateGpa, plannedRateGpa, onGaugeOutcomeChange, onGallonsLeftChange, onCarrierRateChange }: {
   gaugeOutcome: string;
   gallonsLeft: string;
+  carrierRateGpa: string;
+  plannedRateGpa: number | null;
   onGaugeOutcomeChange: (value: string) => void;
   onGallonsLeftChange: (value: string) => void;
+  onCarrierRateChange: (value: string) => void;
 }) {
   return (
     <section className="rounded-xl border border-gray-200 bg-white p-4" aria-labelledby="gauge-heading">
       <h2 id="gauge-heading" className="mb-3 font-heading text-xl font-bold text-nav-dark">Gauge reading</h2>
+      <Input
+        label="Gallons per acre sprayed"
+        type="number"
+        inputMode="decimal"
+        step="any"
+        value={carrierRateGpa}
+        onChange={(event) => onCarrierRateChange(event.target.value)}
+        aria-describedby="carrier-rate-help"
+        className="h-11 text-base tabular-nums"
+      />
+      <p id="carrier-rate-help" className="mb-3 mt-1 text-xs text-gray-500">
+        {plannedRateGpa === null ? 'No planned rate on this job: enter the rate you sprayed.' : `Planned rate ${plannedRateGpa} gal/acre. Change it if you sprayed a different rate.`}
+      </p>
       <Dropdown
         label="When this load finished"
         value={gaugeOutcome || null}

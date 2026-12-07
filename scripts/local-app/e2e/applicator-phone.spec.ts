@@ -66,6 +66,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
     await page.getByLabel('Load and revision 1').click();
     await page.getByRole('option', { name: /Load 1/ }).click();
     await page.getByLabel('Acres for load 1', { exact: true }).fill('40');
+    await page.getByLabel('Gallons per acre sprayed', { exact: true }).fill('12');
     await page.getByLabel('When this load finished').click();
     await page.getByRole('option', { name: 'Ran dry' }).click();
     await page.getByLabel('Wind speed (mph)').fill('6');
@@ -75,11 +76,12 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
     await expect(page.getByText('Work entry saved.')).toBeVisible();
 
     // Saved in the database with the answer, the load segment and the gauge.
-    const saved = localSql(`SELECT f.applied_acres::text || '|' || (f.rup_values->0->>'value') || '|' || s.load_id::text || '|' || l.leftover_disposition
+    const saved = localSql(`SELECT f.applied_acres::text || '|' || (f.rup_values->0->>'value') || '|' || s.load_id::text || '|' || l.leftover_disposition || '|' || r.carrier_rate_gpa::text
       FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
       WHERE r.job_id='${id.job}';`);
-    expect(saved).toBe(`40|${answer}|${id.load}|ran_dry`);
+    // The applicator's actual rate (12), not the job's planned 10.
+    expect(saved).toBe(`40|${answer}|${id.load}|ran_dry|12`);
 
     // Reopen after a reload: the pass shows under the field's saved entries.
     await page.reload();

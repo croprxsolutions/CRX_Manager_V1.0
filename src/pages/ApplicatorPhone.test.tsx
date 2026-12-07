@@ -45,6 +45,7 @@ const job = {
   plannedAcres: 40,
   appliedAcres: 0,
   remainingAcres: 40,
+  carrierRateGpa: 10,
   billedCustomerNames: ['Acme Farm'],
   fields: [field],
   entries: [],
@@ -116,6 +117,8 @@ describe('ApplicatorPhone', () => {
       segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', acres: '18' }],
       restrictedUseValues: { 'prompt-1': 'IA-123' },
       gauge: null,
+      // The job's planned rate is the default actual rate.
+      carrierRateGpa: '10',
     }), expect.any(String));
     expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
   });
@@ -132,6 +135,22 @@ describe('ApplicatorPhone', () => {
     expect((screen.getByLabelText('Certification number') as HTMLInputElement).value).toBe('IA-123');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save work entry' })).not.toBeDisabled());
     expect(mocks.loadApplicatorLoadChoices).toHaveBeenCalledTimes(2);
+  });
+
+  it('needs the gallons per acre sprayed before saving and sends what the applicator entered', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    const rate = screen.getByLabelText('Gallons per acre sprayed');
+    expect(rate).toHaveValue(10);
+    fireEvent.change(rate, { target: { value: '' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    expect(save).toBeDisabled();
+    fireEvent.change(rate, { target: { value: '12' } });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ carrierRateGpa: '12' }), expect.any(String)));
   });
 
   it('lets a chosen gauge outcome be cleared so the pass saves without one', async () => {

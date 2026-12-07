@@ -169,7 +169,8 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
     intentLocked: createBillIntent.isIntentLocked, selectPurchaseOrder });
   const handlePOSelect = (po: BillPurchaseOrder | null) => {
     const accepted = selectPurchaseOrder(po);
-    if (po && accepted) prefill.confirmSelection();
+    // Clearing is a choice too: a bill with no PO must not stay blocked by a bad ?purchaseOrder= link (#3256).
+    if (accepted) prefill.confirmSelection();
     return accepted;
   };
 
@@ -379,7 +380,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
           placeholder="No linked PO. Search by PO # or vendor..."
           ariaLabel="Link to Purchase Order"
         />
-        <PurchaseOrderPrefillNotice prefill={prefill} vendorLoad={vendorLoad} />
+        <PurchaseOrderPrefillNotice prefill={prefill} vendorLoad={vendorLoad} onContinueWithoutPo={() => handlePOSelect(null)} />
         <p className="text-xs text-secondary mt-1">
           Linking a PO fills in its vendor. Enter the amount from the vendor&apos;s bill; billing more than was received or ordered on the PO (plus 5%) needs a reason; before anything arrives, the ordered total is the limit.
         </p>
@@ -640,9 +641,10 @@ function useBillVendors(isAdmin: boolean) {
   return { vendorLoad, vendors: vendorLoad.status === 'loaded' ? vendorLoad.data : EMPTY_VENDORS, vendorsReady: vendorLoad.status === 'loaded' };
 }
 
-function PurchaseOrderPrefillNotice({ prefill, vendorLoad }: {
+function PurchaseOrderPrefillNotice({ prefill, vendorLoad, onContinueWithoutPo }: {
   prefill: ReturnType<typeof useVendorBillPurchaseOrderPrefill>;
   vendorLoad: ReturnType<typeof useLoad<Vendor[]>>;
+  onContinueWithoutPo: () => void;
 }) {
   if (vendorLoad.status === 'failed') return (
     <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-red-700">
@@ -656,7 +658,10 @@ function PurchaseOrderPrefillNotice({ prefill, vendorLoad }: {
   );
   if (prefill.status === 'pending') return <p role="status" className="mt-2 text-sm text-secondary">Loading the linked purchase order…</p>;
   if (prefill.status === 'unavailable') return (
-    <p role="alert" className="mt-2 text-sm text-red-700">The purchase order could not be linked. Check the link or select an eligible purchase order above before saving.</p>
+    <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-red-700">
+      The purchase order could not be linked. Check the link, select an eligible purchase order above, or continue without one.
+      <Button size="sm" variant="ghost" onClick={onContinueWithoutPo}>Continue without a purchase order</Button>
+    </div>
   );
   return null;
 }

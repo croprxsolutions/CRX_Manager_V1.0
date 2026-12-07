@@ -184,6 +184,21 @@ describe('ApplicatorPhone', () => {
     expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
   });
 
+  it('keeps the open draft when only the job field work fails to refresh', async () => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValueOnce([job]).mockResolvedValue([{ ...job, fields: null }]);
+    mocks.saveApplicatorWorkEntry.mockRejectedValue(new Error('network dropped'));
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2));
+    expect(screen.getByLabelText('Certification number')).toHaveValue('IA-123');
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+  });
+
   it('reloads the load list on request and asks for the load again', async () => {
     // Each read returns a fresh list, as the database call does.
     mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([

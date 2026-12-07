@@ -33,7 +33,8 @@ export default function ApplicatorPhone() {
     try {
       const rows = await loadApplicatorPhoneJobs(profile.id);
       if (read !== latestRead.current) return;
-      setJobs(rows);
+      // A job whose field work could not be re-read keeps its last good copy, so an open form (and its draft) stays.
+      setJobs((current) => rows.map((row) => row.fields === null ? current.find((job) => job.id === row.id && job.fields !== null) ?? row : row));
       setSelectedJobId((current) => current && rows.some((job) => job.id === current) ? current : null);
     } catch {
       if (read !== latestRead.current) return;

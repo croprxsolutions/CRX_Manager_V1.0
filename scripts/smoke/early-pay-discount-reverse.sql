@@ -1,4 +1,4 @@
--- ROLLBACK for 20270412140000_early_pay_discount_at_payment.sql (M5 early-pay discount at payment).
+-- ROLLBACK for 20270420140000_early_pay_discount_at_payment.sql (M5 early-pay discount at payment).
 -- Shipped as its own reviewed migration only if needed. Apply as ONE transaction.
 -- Refused while any early-pay discount row exists (taken or given back): dropping write_offs.kind would turn those
 -- rows into plain write-offs and change what statements and screens call them. Offers already set on chemical-sale
@@ -18,7 +18,7 @@ BEGIN
     RAISE EXCEPTION 'M5_EARLY_PAY_REVERSE: apply this file as ONE transaction';
   END IF;
   IF to_regprocedure('public._early_pay_discount_sync_20270410(uuid,boolean)') IS NULL THEN
-    RAISE EXCEPTION 'M5_EARLY_PAY_REVERSE: 20270412140000 is not applied';
+    RAISE EXCEPTION 'M5_EARLY_PAY_REVERSE: 20270420140000 is not applied';
   END IF;
   LOCK TABLE public.write_offs IN SHARE ROW EXCLUSIVE MODE;
   IF EXISTS (SELECT 1 FROM public.write_offs WHERE kind = 'early_pay_discount') THEN

@@ -1,5 +1,5 @@
 -- Written 2026-12-01. STATUS: NOT APPLIED (local candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270412140000_early_pay_discount_at_payment.md.
+-- docs/reference/migrations.d/20270420140000_early_pay_discount_at_payment.md.
 --
 -- WHY (billing plan M5; Mason 2026-11-04 "Terms and early-pay discount: default from the customer, editable on each
 -- sale"; the 4 Nov plan: "taken only when the invoice is paid in full by the discount date", not prorated; Mason

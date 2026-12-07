@@ -3069,7 +3069,7 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'AFTER UPDATE OF status, deleted_at row trigger on chemical-sale invoices entering or leaving the posted set: calls _settle_order_commission_20270306, a no-op when the rows are right, so a replay writes nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _invoice_lines_settle_commission_20270306:
     'AFTER INSERT statement trigger on invoice_items: for lines added to a posted chemical-sale or misc-charge invoice, calls _settle_order_commission_20270306, a no-op when the rows are right, so a replay writes nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
-  // M5 early-pay discount (local candidate 20270412140000): trigger function and its rule helper, never RPCs.
+  // M5 early-pay discount (local candidate 20270420140000): trigger function and its rule helper, never RPCs.
   _early_pay_discount_sync_20270410:
     'helper of the invoices money trigger and set_invoice_early_pay_discount: takes the early-pay discount only while none is active (one active row per invoice, a partial unique index) and gives it back only while one is active, so a replay of the money writer finds nothing to do; every API-role EXECUTE is revoked',
   _early_pay_discount_on_money_20270410:

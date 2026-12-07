@@ -25,6 +25,7 @@ import {
   SavedWorkEntriesSection,
   WeatherSection,
   WorkEntryTimingSection,
+  EntryProblemNotices,
 } from './ApplicatorWorkEntrySections';
 import useApplicatorWorkEntryResources from './useApplicatorWorkEntryResources';
 import {
@@ -33,7 +34,9 @@ import {
   formatSegmentAcres,
   choiceKey,
   getSegmentDrafts,
+  hasMixedRigs,
   hasRepeatedLoad,
+  isFinishBeforeStart,
   localDateTimeValue,
   type SegmentInput,
 } from './applicatorPhoneFormUtils';
@@ -148,6 +151,7 @@ export default function ApplicatorWorkEntryForm({
   );
   const segmentAcresDisplay = useMemo(() => formatSegmentAcres(segments), [segments]);
   const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
+  const finishBeforeStart = isFinishBeforeStart(startedAt, finishedAt);
   const canSave = loadsState === 'ready'
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
@@ -155,6 +159,7 @@ export default function ApplicatorWorkEntryForm({
     && isPositiveAmount(carrierRateGpa)
     && oneRateConfirmed
     && startedAt !== ''
+    && !finishBeforeStart
     && isPauseReady(pauseField, acresLeft)
     && Boolean(profile?.id)
     && !saving;
@@ -240,9 +245,7 @@ export default function ApplicatorWorkEntryForm({
         onRetryLoads={retryLoads}
         onSegmentChange={setSegmentValue}
       />
-      {hasRepeatedLoad(segments) && (
-        <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">The same load is picked twice. Pick each tank once and put all its acres on that one line.</p>
-      )}
+      <EntryProblemNotices repeatedLoad={hasRepeatedLoad(segments)} mixedRigs={hasMixedRigs(segments, loadChoices)} finishBeforeStart={finishBeforeStart} />
       <CrewSection
         choices={crewChoices}
         selected={crewMemberIds}

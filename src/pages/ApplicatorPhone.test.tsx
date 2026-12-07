@@ -241,6 +241,20 @@ describe('ApplicatorPhone', () => {
     expect(screen.getByLabelText('Gallons left')).toHaveValue(null);
   });
 
+  it('refuses a finish time before the start time', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-25T17:00' } });
+    fireEvent.change(screen.getByLabelText('Finish time'), { target: { value: '2026-11-25T15:00' } });
+    expect(screen.getByText('The finish time is before the start time.')).toBeInTheDocument();
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Finish time'), { target: { value: '2026-11-25T18:00' } });
+    await waitFor(() => expect(save).not.toBeDisabled());
+  });
+
   it('leaves the start time blank until it is entered, and saving waits for it', async () => {
     renderPhone();
     await openField();

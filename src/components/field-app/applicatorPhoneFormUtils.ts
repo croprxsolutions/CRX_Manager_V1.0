@@ -59,12 +59,27 @@ function pickedChoice(segment: SegmentInput, loadChoices: ApplicatorLoadChoice[]
 
 /** One tank can appear only once per entry, or its gallons and mix could be filed for another tank's acres. */
 export function hasRepeatedLoad(segments: SegmentInput[]): boolean {
-  const picked = segments.map((segment) => segment.choiceKey).filter((key) => key !== '');
+  // choiceKey starts with the load id, so two revisions of one physical load also count as a repeat.
+  const picked = segments.map((segment) => segment.choiceKey.split(':')[0]).filter((loadId) => loadId !== '');
   return new Set(picked).size !== picked.length;
 }
 
+/** One work entry is one rig (the save refuses a mix), so the form says so before Save. */
+export function hasMixedRigs(segments: SegmentInput[], loadChoices: ApplicatorLoadChoice[]): boolean {
+  const rigs = segments.flatMap((segment) => {
+    const choice = pickedChoice(segment, loadChoices);
+    return choice ? [choice.vehicleId] : [];
+  });
+  return new Set(rigs).size > 1;
+}
+
+// Both are local datetime-input values (same format), so they compare as text.
+export function isFinishBeforeStart(startedAt: string, finishedAt: string): boolean {
+  return startedAt !== '' && finishedAt !== '' && finishedAt <= startedAt;
+}
+
 export function areSegmentsReady(segments: SegmentInput[], loadChoices: ApplicatorLoadChoice[]): boolean {
-  return segments.length > 0 && !hasRepeatedLoad(segments) && segments.every((segment) => {
+  return segments.length > 0 && !hasRepeatedLoad(segments) && !hasMixedRigs(segments, loadChoices) && segments.every((segment) => {
     const acres = Number(segment.acres);
     return Boolean(pickedChoice(segment, loadChoices))
       && segment.acres.trim() !== '' && Number.isFinite(acres) && acres > 0;

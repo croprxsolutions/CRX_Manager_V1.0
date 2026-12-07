@@ -155,6 +155,15 @@ export function CrewSection({ choices, selected, onToggle }: {
   );
 }
 
+export function EntryProblemNotices({ repeatedLoad, mixedRigs, finishBeforeStart }: { repeatedLoad: boolean; mixedRigs: boolean; finishBeforeStart: boolean }) {
+  const problems = [
+    repeatedLoad && 'The same load is picked twice. Pick each tank once and put all its acres on that one line.',
+    mixedRigs && "These loads are on different rigs. Save each rig's work as its own entry.",
+    finishBeforeStart && 'The finish time is before the start time.',
+  ].filter((problem): problem is string => Boolean(problem));
+  return <>{problems.map((problem) => <p key={problem} role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{problem}</p>)}</>;
+}
+
 function LookAlikeWarning() {
   return <p className="mt-1 text-sm font-medium text-amber-800">Looks the same as another field on this job. Check with the office which one you sprayed.</p>;
 }

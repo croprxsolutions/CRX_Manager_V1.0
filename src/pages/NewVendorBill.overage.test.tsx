@@ -1,4 +1,4 @@
-import { configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { Sentry } from '../lib/sentry';
@@ -196,6 +196,8 @@ describe('NewVendorBill PO-overage handling', { timeout: 30_000 }, () => {
     const retryArgs = mockRpc.mock.calls[mockRpc.mock.calls.length - 1][1];
     expect(retryArgs.p_confirm_po_overage).toBe(true);
     expect(retryArgs.p_po_overage_reason).toBe(reason);
+    // Let the save finish before the next test: a save that outlives its form restarts the next one (#3237).
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/accounts-payable/bills/bill-1'));
   });
 
   it('shows a blocking banner and opens no reason prompt when the pending record survives', async () => {
@@ -236,6 +238,100 @@ describe('NewVendorBill PO-overage handling', { timeout: 30_000 }, () => {
       expect(mockToast.mock.calls.some(([level]) => level === 'error')).toBe(true);
     });
     expect(mockToast.mock.calls.some(([, message]) => message === 'Vendor bill created')).toBe(false);
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  const PO_A = '00000000-0000-4000-8000-00000000000a';
+  const PO_B = '00000000-0000-4000-8000-00000000000b';
+  const LINKED: Record<string, object> = {
+    [PO_A]: { id: PO_A, po_number: 'PO-A', vendor: 'Acme Chemical', vendor_id: 'v-1', status: 'sent' },
+    [PO_B]: { id: PO_B, po_number: 'PO-B', vendor: 'Beta Supply', vendor_id: 'v-2', status: 'sent' },
+  };
+  const OVERAGE = { data: null, error: { code: 'P0001', message: 'PO_CUMULATIVE_BILLING_CONFIRMATION_REQUIRED: over' } };
+  const poField = () => screen.getByRole('combobox', { name: 'Link to Purchase Order' });
+
+  async function saveLinkedBillA() {
+    mockSearch.value = `purchaseOrder=${PO_A}`;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = buildChain({ data: table === 'vendors' ? [...VENDORS, { ...VENDORS[0], id: 'v-2', name: 'Beta Supply' }] : [], error: null });
+      let id = '';
+      chain.eq = (column: string, value: string) => { if (column === 'id') id = value; return chain; };
+      chain.maybeSingle = () => Promise.resolve({ data: LINKED[id] ?? null, error: null });
+      return chain;
+    });
+    const view = render(<NewVendorBill />);
+    await waitFor(() => expect(poField()).toHaveValue('PO-A — Acme Chemical'));
+    fireEvent.change(screen.getByPlaceholderText("Vendor's invoice/bill #"), { target: { value: 'VB-A' } });
+    fireEvent.change(screen.getAllByPlaceholderText('0.00')[0], { target: { value: '1000.00' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Create Bill$/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(1));
+    return () => { mockSearch.value = `purchaseOrder=${PO_B}`; view.rerender(<NewVendorBill />); };
+  }
+
+  it('does not move a held bill onto a newly opened PO link, and names the PO in the overage prompt (#3236)', async () => {
+    mockRpc.mockResolvedValue({ data: null, error: { message: 'Failed to fetch' } });
+    const openLinkB = await saveLinkedBillA();
+    await screen.findByRole('button', { name: /retry exact bill/i });
+    openLinkB();
+    await screen.findByText(/purchase order from the link you opened was not applied/i);
+    mockRpc.mockResolvedValue(OVERAGE);
+    await waitFor(() => expect(screen.getByRole('button', { name: /retry exact bill/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /retry exact bill/i }));
+    await screen.findByText(/Purchase order PO-A — Acme Chemical\./);
+    // The lock has cleared; give a (wrong) late prefill of PO B the chance to run before checking.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(poField()).toHaveValue('PO-A — Acme Chemical');
+    expect(screen.getByLabelText('Vendor *')).toHaveValue('v-1');
+    expect(screen.getByPlaceholderText("Vendor's invoice/bill #")).toHaveValue('VB-A');
+  });
+
+  it("renames the linked PO when another tab's unconfirmed bill takes over the form (#3236)", async () => {
+    mockRpc.mockResolvedValue({ data: null, error: { message: 'Failed to fetch' } });
+    const openLinkB = await saveLinkedBillA();
+    await screen.findByRole('button', { name: /retry exact bill/i });
+    const key = Object.keys(window.localStorage).find(k => k.startsWith('crx:uncertain-mutation:v4:'))!;
+    const record = window.localStorage.getItem(key)!;
+    window.localStorage.removeItem(key);
+    window.sessionStorage.clear();
+    openLinkB();
+    await waitFor(() => expect(poField()).toHaveValue('PO-B — Beta Supply'));
+    window.localStorage.setItem(key, record);
+    fireEvent(window, new StorageEvent('storage', { key, storageArea: window.localStorage }));
+    await waitFor(() => expect(poField()).toHaveValue('PO-A — Acme Chemical'));
+  });
+
+  it("keeps a held bill's PO when the newly opened link is malformed (#3236)", async () => {
+    mockRpc.mockResolvedValue({ data: null, error: { message: 'Failed to fetch' } });
+    await saveLinkedBillA();
+    await screen.findByRole('button', { name: /retry exact bill/i });
+    cleanup();
+    mockSearch.value = 'purchaseOrder=abc';
+    render(<NewVendorBill />);
+    mockRpc.mockResolvedValue(OVERAGE);
+    await waitFor(() => expect(screen.getByRole('button', { name: /retry exact bill/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /retry exact bill/i }));
+    await screen.findByText(/Purchase order PO-A — Acme Chemical\./);
+    expect(screen.queryByText(/purchase order could not be linked/i)).toBeNull();
+  });
+
+  it.each([
+    ['saved', { data: 'bill-a', error: null }, /earlier vendor bill was saved/i],
+    ['refused for overage', OVERAGE, /earlier vendor bill was not saved/i],
+  ])('gives the newer PO form a clean start when the earlier save is %s late (#3237)', async (_kind, result, notice) => {
+    let finish!: (value: unknown) => void;
+    mockRpc.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const openLinkB = await saveLinkedBillA();
+    openLinkB();
+    await screen.findByRole('button', { name: /retry exact bill/i });
+    // Nothing can be typed while the earlier save is pending, so restarting this form loses no draft.
+    expect(screen.getByPlaceholderText("Vendor's invoice/bill #")).toBeDisabled();
+    expect(screen.getAllByPlaceholderText('0.00')[0]).toBeDisabled();
+    finish(result);
+    await waitFor(() => expect(poField()).toHaveValue('PO-B — Beta Supply'));
+    expect(screen.queryByRole('button', { name: /retry exact bill/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Create Bill$/ })).toBeEnabled();
+    expect(screen.getByPlaceholderText("Vendor's invoice/bill #")).toHaveValue('');
+    expect(mockToast).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(notice));
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 });

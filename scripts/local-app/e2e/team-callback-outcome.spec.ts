@@ -13,6 +13,8 @@ const asAdmin = () => `SELECT set_config('request.jwt.claims', json_build_object
 test.afterAll(() => {
   localSql(`BEGIN;
     SET LOCAL session_replication_role = replica;
+    DELETE FROM public.activity_feed WHERE related_entity_type = 'customer_interaction'
+      AND related_entity_id IN (SELECT id FROM public.customer_interactions WHERE callback_note_id = '${noteId}');
     DELETE FROM public.customer_interactions WHERE callback_note_id = '${noteId}';
     DELETE FROM public.note_activity_log WHERE note_id IN (SELECT id FROM public.team_notes WHERE title = '${title}');
     DELETE FROM public.notifications WHERE related_entity_id IN (SELECT id FROM public.team_notes WHERE title = '${title}');

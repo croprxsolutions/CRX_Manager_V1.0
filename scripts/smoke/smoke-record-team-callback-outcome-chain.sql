@@ -124,20 +124,21 @@ BEGIN
 
   -- Positive: assigned rep logs the call with a next date
   v_res := record_team_callback_outcome(v_note, v_snap, 'left_voicemail', '  Left a message  ', v_today + 2, v_key);
-  IF (v_res->>'success')::boolean IS DISTINCT FROM true OR (v_res->>'customer_id')::uuid IS DISTINCT FROM v_customer THEN
+  IF (v_res->>'success')::boolean IS DISTINCT FROM true OR (v_res->>'customer_id')::uuid IS DISTINCT FROM v_customer
+     OR (v_res->>'follow_up_assigned_to')::uuid IS DISTINCT FROM v_rep THEN
     RAISE EXCEPTION 'SMOKE_FAIL: save returned %', v_res;
   END IF;
   SELECT * INTO v_row FROM customer_interactions WHERE id = (v_res->>'interaction_id')::uuid;
-  IF v_row.callback_note_id IS DISTINCT FROM v_note OR v_row.outcome <> 'left_voicemail' OR v_row.interaction_type <> 'call'
-     OR v_row.direction <> 'outbound' OR v_row.created_by IS DISTINCT FROM v_rep
-     OR v_row.summary <> 'Left a message' || E'\n' || 'Next follow-up scheduled for ' || to_char(v_today + 2, 'YYYY-MM-DD') || '.' THEN
+  IF v_row.callback_note_id IS DISTINCT FROM v_note OR v_row.outcome IS DISTINCT FROM 'left_voicemail' OR v_row.interaction_type IS DISTINCT FROM 'call'
+     OR v_row.direction IS DISTINCT FROM 'outbound' OR v_row.created_by IS DISTINCT FROM v_rep
+     OR v_row.summary IS DISTINCT FROM 'Left a message' || E'\n' || 'Next follow-up scheduled for ' || to_char(v_today + 2, 'YYYY-MM-DD') || '.' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: interaction row wrong: %', to_jsonb(v_row);
   END IF;
   IF NOT (SELECT is_completed FROM team_notes WHERE id = v_note) THEN RAISE EXCEPTION 'SMOKE_FAIL: source task not completed'; END IF;
   SELECT * INTO v_row FROM team_notes WHERE id = (v_res->>'follow_up_note_id')::uuid;
-  IF v_row.id IS NULL OR v_row.is_completed OR v_row.due_date <> v_today + 2 OR v_row.assigned_to IS DISTINCT FROM v_rep
-     OR v_row.created_by IS DISTINCT FROM v_rep OR v_row.priority <> 'high' OR v_row.linked_entity_id IS DISTINCT FROM v_customer
-     OR v_row.title <> '[SMOKE] callback ' || v_suffix THEN
+  IF v_row.id IS NULL OR v_row.is_completed IS DISTINCT FROM false OR v_row.due_date IS DISTINCT FROM v_today + 2 OR v_row.assigned_to IS DISTINCT FROM v_rep
+     OR v_row.created_by IS DISTINCT FROM v_rep OR v_row.priority IS DISTINCT FROM 'high' OR v_row.linked_entity_id IS DISTINCT FROM v_customer
+     OR v_row.title IS DISTINCT FROM '[SMOKE] callback ' || v_suffix THEN
     RAISE EXCEPTION 'SMOKE_FAIL: follow-up task wrong: %', to_jsonb(v_row);
   END IF;
   v_note2 := v_row.id;
@@ -164,6 +165,18 @@ BEGIN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
     IF SQLERRM NOT LIKE 'CALLBACK_ALREADY_RECORDED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: expected CALLBACK_ALREADY_RECORDED, got: %', SQLERRM; END IF;
   END;
+
+  -- The source task keeps its customer once a call is filed against it (other edits still save)
+  BEGIN
+    UPDATE team_notes SET linked_entity_id = gen_random_uuid() WHERE id = v_note;
+    RAISE EXCEPTION 'SMOKE_FAIL: relinking a task with a recorded outcome was ALLOWED';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'CALLBACK_SOURCE_TASK_LOCKED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: expected CALLBACK_SOURCE_TASK_LOCKED, got: %', SQLERRM; END IF;
+  END;
+  UPDATE team_notes SET priority = priority, linked_entity_id = linked_entity_id WHERE id = v_note;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  IF v_n <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL: an unchanged-link edit was refused'; END IF;
 
   -- Admin logs the follow-up task with no date and no note
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
@@ -258,6 +271,10 @@ BEGIN
   IF has_function_privilege('anon', 'public.guard_callback_note_link()', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.guard_callback_note_link()', 'EXECUTE') THEN
     RAISE EXCEPTION 'SMOKE_FAIL: client role holds EXECUTE on guard_callback_note_link';
+  END IF;
+  IF has_function_privilege('anon', 'public.guard_callback_source_task_link()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.guard_callback_source_task_link()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: client role holds EXECUTE on guard_callback_source_task_link';
   END IF;
 
   -- Shape: one overload, SECURITY DEFINER, pinned search_path

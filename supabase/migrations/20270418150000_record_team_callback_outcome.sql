@@ -42,6 +42,31 @@ CREATE TRIGGER guard_callback_note_link
   BEFORE INSERT OR UPDATE OF callback_note_id, customer_id ON public.customer_interactions
   FOR EACH ROW EXECUTE FUNCTION public.guard_callback_note_link();
 
+-- Once a call is filed against a task, the task keeps its customer or quote, so the saved call never points at a
+-- task now shown under another farm. SECURITY DEFINER: the editor may not be able to read the call row under RLS.
+CREATE FUNCTION public.guard_callback_source_task_link()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.customer_interactions WHERE callback_note_id = OLD.id) THEN
+    RAISE EXCEPTION 'CALLBACK_SOURCE_TASK_LOCKED';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.guard_callback_source_task_link() FROM PUBLIC, anon, authenticated;
+
+CREATE TRIGGER guard_callback_source_task_link
+  BEFORE UPDATE OF linked_entity_type, linked_entity_id ON public.team_notes
+  FOR EACH ROW
+  WHEN (OLD.linked_entity_type IS DISTINCT FROM NEW.linked_entity_type
+     OR OLD.linked_entity_id IS DISTINCT FROM NEW.linked_entity_id)
+  EXECUTE FUNCTION public.guard_callback_source_task_link();
+
 CREATE FUNCTION public.record_team_callback_outcome(
   p_note_id uuid,
   p_expected_task jsonb,
@@ -189,7 +214,8 @@ BEGIN
   END IF;
   v_result := jsonb_build_object(
     'success', true, 'interaction_id', v_interaction_id, 'customer_id', v_customer_id,
-    'follow_up_note_id', v_follow_up_note_id, 'request_fingerprint', v_fingerprint
+    'follow_up_note_id', v_follow_up_note_id, 'follow_up_assigned_to', v_assignee,
+    'request_fingerprint', v_fingerprint
   );
   IF p_idempotency_key IS NOT NULL THEN
     PERFORM public.save_idempotency(p_idempotency_key, 'record_team_callback_outcome', v_result);

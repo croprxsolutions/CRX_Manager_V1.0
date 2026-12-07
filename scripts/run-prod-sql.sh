@@ -162,7 +162,7 @@ body = '\n'.join(lines[1:-1])
 assert body.count('ONE_TIME_DRY_RUN_OK') == 1  # a notice or data echoing the text makes it 2
 start = next(i for i, l in enumerate(lines) if l.startswith('{'))
 msg = json.loads('\n'.join(lines[start:-1]))['error']['message']  # the CLI's one error object, not the notices
-assert msg.count('ONE_TIME_DRY_RUN_OK') == 1 and re.search(r'(P0001:\s+|error:\s+)ONE_TIME_DRY_RUN_OK: ', msg)
+assert msg.count('ONE_TIME_DRY_RUN_OK') == 1 and re.match(r'(failed to execute query:\s+)?(P0001:\s+|error:\s+)ONE_TIME_DRY_RUN_OK: ', msg)  # anchored: another error quoting the text (a split-literal cast) fails
 PY
 }
 verdict() {

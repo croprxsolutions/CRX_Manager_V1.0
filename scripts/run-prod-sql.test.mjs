@@ -93,6 +93,11 @@ r = run("local-dryrun", "d.sql", okDry, { out: noticeThenBoom, rc: 1 });
 assert.equal(r.status, 5, r.out); pass++;
 assert.match(r.out, /DRY RUN NOT OK/); pass++;
 
+// Another error that merely quotes the sentinel text (split-literal cast) is not the sentinel.
+const quoted = `{"_tag":"Error","error":{"code":"X","message":"failed to execute query: error: invalid input syntax for type integer: \\"error: ONE_TIME_DRY_RUN_OK: \\""}}
+`;
+r = run("local-dryrun", "d.sql", okDry, { out: quoted, rc: 1 });
+assert.equal(r.status, 5, r.out); pass++;
 // Sentinel only in a notice and the error message itself is something else: not OK even with one occurrence.
 const onlyNotice = `NOTICE: error: ONE_TIME_DRY_RUN_OK: x\n{"_tag":"Error","error":{"code":"X","message":"permission denied"}}\n`;
 r = run("local-dryrun", "d.sql", okDry, { out: onlyNotice, rc: 1 });

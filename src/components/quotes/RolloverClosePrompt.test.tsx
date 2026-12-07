@@ -124,6 +124,32 @@ describe('RolloverClosePrompt', () => {
     expect(screen.getByTestId('rollover-banner').textContent).not.toContain('Q-2026-0118');
   });
 
+  it('does not reload the reminder when a close lands after the booking went back to draft', async () => {
+    let finishClose: (v: unknown) => void = () => undefined;
+    H.rpc.mockImplementation((name: string) => {
+      if (name === 'close_rolled_over_source') return new Promise((r) => { finishClose = r; });
+      return Promise.resolve({ data: READY, error: null });
+    });
+    const { rerender } = view('accepted');
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Close the rest' }));
+    rerender(<MemoryRouter><RolloverClosePrompt quoteId="new-1" quoteNumber="Q-2027-0042" status="draft" userId="u1" /></MemoryRouter>);
+    const reads = H.rpc.mock.calls.filter(([n]) => n === 'get_rollover_close_state').length;
+    finishClose({ data: { status: 'closed_short' }, error: null });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(H.rpc.mock.calls.filter(([n]) => n === 'get_rollover_close_state').length).toBe(reads);
+    expect(screen.queryByTestId('rollover-banner')).toBeNull();
+  });
+
+  it('does not claim the old booking holds stock when nothing is held', async () => {
+    server([{ ...READY, lines: LINES.map((l) => ({ ...l, held: 0 })) }]);
+    view('sent');
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('Q-2026-0118 (Cedar Bend Farms, 2026) is still open.');
+    expect(dialog.textContent).not.toMatch(/holds? stock|holding stock/);
+  });
+
   it('does not open the dialog by itself when a booking drawn on in full goes back to sent', async () => {
     server([READY]);
     const { rerender } = view('accepted');

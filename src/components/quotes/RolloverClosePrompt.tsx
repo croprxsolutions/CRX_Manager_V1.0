@@ -62,6 +62,9 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
   const isOpenStatus = status === 'sent' || status === 'revised';
   // A sent booking keeps its prompt after it is drawn on in full or closed (the old one may still be open).
   const reads = isOpenStatus || status === 'accepted' || status === 'closed_short' || status === 'closed_by_application';
+  // The status now, for a close reply that lands after the booking left the readable statuses (Luna r6).
+  const readsNow = useRef(reads);
+  useEffect(() => { readsNow.current = reads; }, [reads]);
   // The dialog opens by itself only when this screen saw the booking's first Send (draft to sent). A later return to
   // sent (accepted, then an order cancelled) keeps the reminder but does not pop the dialog (Luna r5).
   const prevStatus = useRef(status);
@@ -129,10 +132,11 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
         setOpen(false);
       }
     } finally {
-      // Moved to another booking meanwhile: that screen reads its own state; nothing to reload here.
+      // Moved to another booking meanwhile: that screen reads its own state; nothing to reload here. A booking that left
+      // the readable statuses (back to draft) shows nothing, so nothing to reload either.
       if (mounted.current) {
         setClosing(false);
-        await load();
+        if (readsNow.current) await load();
       }
     }
   };
@@ -216,7 +220,7 @@ function CloseDialog({ s, held, quoteNumber, open, closing, onClose, onCloseRest
       footer={ready ? (
         <>
           <p className="m-0 text-center text-[13px] leading-snug text-secondary max-md:order-last md:mr-auto md:max-w-[300px] md:text-left">
-            Not now keeps {old} open and holding stock. A reminder stays on {quoteNumber}.
+            Not now keeps {old} open{held ? ' and holding stock' : ''}. A reminder stays on {quoteNumber}.
           </p>
           <Button variant="secondary" onClick={onClose} disabled={closing} className={ALERT_BUTTON}>Not now</Button>
           <Button onClick={onCloseRest} loading={closing} className={ALERT_BUTTON}>Close the rest</Button>
@@ -230,7 +234,7 @@ function CloseDialog({ s, held, quoteNumber, open, closing, onClose, onCloseRest
     >
       <div className="flex flex-col gap-4 pt-1 text-sm text-nav-dark">
         <p className="m-0 text-secondary">
-          {quoteNumber} is sent. {sourceLabel(s)} {ready ? 'is still open and still holds stock.' : 'has work still open, so it stays open.'}
+          {quoteNumber} is sent. {sourceLabel(s)} {ready ? (held ? 'is still open and still holds stock.' : 'is still open.') : 'has work still open, so it stays open.'}
         </p>
         {ready ? <ReadyBody s={s} /> : <BlockedBody s={s} held={held} quoteNumber={quoteNumber} />}
       </div>
@@ -280,7 +284,7 @@ function ReadyBody({ s }: { s: OpenState }) {
         ))}
       </ul>
       <div className="flex flex-col gap-1">
-        <p className="m-0">Released product goes back to free stock. Product already drawn was billed on its orders, so nothing bills again.</p>
+        <p className="m-0">Released product goes back to free stock. Product already drawn stays on its orders and jobs, so nothing bills again.</p>
         <p className="m-0 text-[13px] text-secondary">This can’t be undone.</p>
       </div>
     </>

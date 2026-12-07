@@ -96,6 +96,27 @@ export interface ApplicatorWorkEntryDraft {
   pause: { acresLeft: string; resumeNote: string } | null;
   /** Gallons per acre actually sprayed; the database files spray volume and dose from it. */
   carrierRateGpa: string;
+  /** Ground crew members who worked this pass (filed on the spray record). */
+  crewMemberIds: string[];
+}
+
+export interface CrewMemberChoice {
+  id: string;
+  name: string;
+}
+
+/** Active members of active ground crews, the people a pass can name as its crew. */
+export async function loadCrewMemberChoices(): Promise<CrewMemberChoice[]> {
+  const { data, error } = await supabaseUntyped
+    .from('ground_crew_members')
+    .select('id, name, ground_crews!inner(is_active)')
+    .eq('is_active', true)
+    .eq('ground_crews.is_active', true)
+    .order('name');
+  if (error) throw error;
+  return rowsFrom(data).flatMap((row) => (
+    typeof row.id === 'string' && nullableString(row.name) ? [{ id: row.id, name: (row.name as string).trim() }] : []
+  ));
 }
 
 export interface NextLoadProposal {
@@ -176,13 +197,12 @@ function parsePrompts(value: unknown): RestrictedUseFieldDefinition[] | null {
 }
 
 /**
- * Acres the crew still has to spray. The reader returns 0 both for a pause that reported 0 and for a latest pass
- * that reported nothing, so a 0 cannot mean "finished": it falls back to the planned acres less sprayed and closed
- * acres. A positive report is the applicator's own measure and wins.
+ * Planned acres not yet sprayed or closed, as the reader computes them. The reader's reported acres left are not
+ * used: it returns 0 both for a reported 0 and for no report, and cannot say whether an office closure came before
+ * or after the report, so only this closure-aware count is shown.
  */
 function acresToFinishFor(field: Record<string, unknown>): number {
-  const reported = nullableNumber(field.reported_acres_left) ?? 0;
-  return reported > 0 ? reported : Math.max(0, nullableNumber(field.acres_left) ?? 0);
+  return Math.max(0, nullableNumber(field.acres_left) ?? 0);
 }
 
 /** Parses get_field_job_work's jsonb (same shape as FieldWorkJobView, plus #3145's per-field state and prompts). */
@@ -385,6 +405,7 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
     resume_note: draft.pause ? trimmedOrNull(draft.pause.resumeNote) : null,
     notes: trimmedOrNull(draft.notes),
     carrier_rate_gpa: draft.carrierRateGpa.trim(),
+    crew_member_ids: draft.crewMemberIds,
     segments: draft.segments.map((segment) => ({
       load_id: segment.loadId,
       sprayed_revision_id: segment.revisionId,

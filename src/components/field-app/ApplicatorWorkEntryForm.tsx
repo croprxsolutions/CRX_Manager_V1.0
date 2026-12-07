@@ -15,6 +15,7 @@ import {
   type WorkEntryWeatherDraft,
 } from './applicatorPhoneApi';
 import {
+  CrewSection,
   GaugeSection,
   LoadSegmentsSection,
   NextLoadProposalSection,
@@ -60,7 +61,7 @@ function proposalText(field: ApplicatorPhoneField, saved: NextLoadProposal | nul
     };
   }
   return {
-    proposalLabel: saved ? `${saved.acresToFinish} acres to finish on field ${saved.fieldName}` : null,
+    proposalLabel: saved ? `${saved.acresToFinish} planned acres not yet sprayed or closed on field ${saved.fieldName}` : null,
     proposalNote: saved?.resumeNote ?? null,
   };
 }
@@ -83,6 +84,7 @@ export default function ApplicatorWorkEntryForm({
   const [finishedAt, setFinishedAt] = useState('');
   const [segments, setSegments] = useState<SegmentInput[]>([{ choiceIndex: '', acres: '' }]);
   const [gaugeOutcome, setGaugeOutcome] = useState('');
+  const [crewMemberIds, setCrewMemberIds] = useState<string[]>([]);
   const [carrierRateGpa, setCarrierRateGpa] = useState(job.carrierRateGpa === null ? '' : String(job.carrierRateGpa));
   const [gallonsLeft, setGallonsLeft] = useState('');
   const [weather, setWeather] = useState<WorkEntryWeatherDraft>({ windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' });
@@ -100,6 +102,7 @@ export default function ApplicatorWorkEntryForm({
     loadsState,
     restrictedState,
     retryLoads,
+    crewChoices,
   } = useApplicatorWorkEntryResources(job, field);
 
   const loadOptions: DropdownOption[] = useMemo(
@@ -123,6 +126,10 @@ export default function ApplicatorWorkEntryForm({
     && !saving;
 
   function setSegmentValue(index: number, patch: Partial<SegmentInput>) {
+    // The gauge reading belongs to the last load; changing which load that is must not move it onto another tank.
+    if (index === segments.length - 1 && patch.choiceIndex !== undefined && patch.choiceIndex !== segments[index].choiceIndex) {
+      setGaugeOutcome('');
+    }
     setSegments((current) => current.map((segment, segmentIndex) => segmentIndex === index ? { ...segment, ...patch } : segment));
   }
 
@@ -141,6 +148,7 @@ export default function ApplicatorWorkEntryForm({
       notes,
       pause: pauseField ? { acresLeft, resumeNote } : null,
       carrierRateGpa,
+      crewMemberIds,
     };
     // One retry key per exact entry: a retry of the same entry replays safely, an edited entry gets a new key
     // (the database refuses a reused key with different contents).
@@ -183,7 +191,11 @@ export default function ApplicatorWorkEntryForm({
         loadOptions={loadOptions}
         loadsState={loadsState}
         segmentAcresDisplay={segmentAcresDisplay}
-        onAddSegment={() => setSegments((current) => [...current, { choiceIndex: '', acres: '' }])}
+        onAddSegment={() => {
+          // A new last load starts without the previous load's gauge reading.
+          setGaugeOutcome('');
+          setSegments((current) => [...current, { choiceIndex: '', acres: '' }]);
+        }}
         onRemoveSegment={(index) => {
           // The gauge reading belongs to the last load; removing that load must not move it onto another tank.
           if (index === segments.length - 1) setGaugeOutcome('');
@@ -191,6 +203,11 @@ export default function ApplicatorWorkEntryForm({
         }}
         onRetryLoads={retryLoads}
         onSegmentChange={setSegmentValue}
+      />
+      <CrewSection
+        choices={crewChoices}
+        selected={crewMemberIds}
+        onToggle={(id) => setCrewMemberIds((current) => current.includes(id) ? current.filter((memberId) => memberId !== id) : [...current, id])}
       />
       <GaugeSection gaugeOutcome={gaugeOutcome} gallonsLeft={gallonsLeft} carrierRateGpa={carrierRateGpa} plannedRateGpa={job.carrierRateGpa} onGaugeOutcomeChange={setGaugeOutcome} onGallonsLeftChange={setGallonsLeft} onCarrierRateChange={setCarrierRateGpa} />
       <WeatherSection

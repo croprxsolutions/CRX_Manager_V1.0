@@ -4,6 +4,7 @@ import Dropdown, { type DropdownOption } from '../ui/Dropdown';
 import Input from '../ui/Input';
 import type {
   ApplicatorPhoneField,
+  CrewMemberChoice,
   ApplicatorWorkEntrySummary,
   RestrictedUseFieldDefinition,
   WorkEntryWeatherDraft,
@@ -117,6 +118,33 @@ export function LoadSegmentsSection({
           <p className="text-sm text-amber-800">{helperFor(loadsState, '', 'Load and revision choices are not available yet. Entries stay unsaved until they can be linked.', 'Load and revision choices could not be loaded. Retry after the connection is restored.')}</p>
           {loadsState === 'failed' && <Button variant="secondary" className="min-h-11 shrink-0" onClick={onRetryLoads}>Retry</Button>}
         </div>
+      )}
+    </section>
+  );
+}
+
+export function CrewSection({ choices, selected, onToggle }: {
+  choices: CrewMemberChoice[];
+  selected: string[];
+  onToggle: (id: string) => void;
+}) {
+  return (
+    <section className="rounded-xl border border-gray-200 bg-white p-4" aria-labelledby="crew-heading">
+      <h2 id="crew-heading" className="mb-1 font-heading text-xl font-bold text-nav-dark">Crew on this pass</h2>
+      <p className="mb-3 text-sm text-secondary">Check everyone who worked this pass with you. They are filed on the spray record.</p>
+      {choices.length === 0 ? (
+        <p className="text-sm text-secondary">No ground crew members are set up.</p>
+      ) : (
+        <ul className="space-y-1">
+          {choices.map((member) => (
+            <li key={member.id}>
+              <label className="flex min-h-11 cursor-pointer items-center gap-3">
+                <input type="checkbox" checked={selected.includes(member.id)} onChange={() => onToggle(member.id)} className="h-6 w-6 shrink-0 accent-crx-green" />
+                <span className="text-base text-nav-dark">{member.name}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );

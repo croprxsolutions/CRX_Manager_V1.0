@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
   loadApplicatorLoadChoices,
+  loadCrewMemberChoices,
+  type CrewMemberChoice,
   nextLoadProposalFor,
   type ApplicatorLoadChoice,
   type ApplicatorPhoneField,
@@ -12,13 +14,16 @@ export default function useApplicatorWorkEntryResources(job: ApplicatorPhoneJob,
   const [loadChoices, setLoadChoices] = useState<ApplicatorLoadChoice[]>([]);
   const [loadsState, setLoadsState] = useState<ResourceState>('loading');
   const [loadsAttempt, setLoadsAttempt] = useState(0);
+  const [crewChoices, setCrewChoices] = useState<CrewMemberChoice[]>([]);
 
   useEffect(() => {
     let active = true;
     setLoadsState('loading');
-    loadApplicatorLoadChoices(job.id).then((choices) => {
+    // Crew choices load with the load choices: a form that cannot name its crew cannot save, like one without loads.
+    Promise.all([loadApplicatorLoadChoices(job.id), loadCrewMemberChoices()]).then(([choices, crew]) => {
       if (!active) return;
       setLoadChoices(choices);
+      setCrewChoices(crew);
       setLoadsState('ready');
     }, () => {
       if (active) setLoadsState('failed');
@@ -35,6 +40,7 @@ export default function useApplicatorWorkEntryResources(job: ApplicatorPhoneJob,
     nextLoadProposal: nextLoadProposalFor(job, field),
     loadChoices,
     loadsState,
+    crewChoices,
     // Re-reads the load choices without leaving the form, so a draft survives a dropped connection.
     retryLoads: () => setLoadsAttempt((attempt) => attempt + 1),
   };

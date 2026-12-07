@@ -67,6 +67,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
     await page.getByRole('option', { name: /Load 1/ }).click();
     await page.getByLabel('Acres for load 1', { exact: true }).fill('40');
     await page.getByLabel('Gallons per acre sprayed', { exact: true }).fill('12');
+    await page.getByRole('checkbox', { name: `Phone Test Mixer ${tag}` }).check();
     await page.getByLabel('When this load finished').click();
     await page.getByRole('option', { name: 'Ran dry' }).click();
     await page.getByLabel('Wind speed (mph)').fill('6');
@@ -82,6 +83,9 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
       WHERE r.job_id='${id.job}';`);
     // The applicator's actual rate (12), not the job's planned 10.
     expect(saved).toBe(`40|${answer}|${id.load}|ran_dry|12`);
+    // The checked crew member is on the pass.
+    expect(localSql(`SELECT c.member_name_snapshot FROM public.job_applied_record_crew c JOIN public.job_applied_records r ON r.id=c.application_record_id
+      WHERE r.job_id='${id.job}';`)).toBe(`Phone Test Mixer ${tag}`);
 
     // Reopen after a reload: the pass shows under the field's saved entries.
     await page.reload();

@@ -4,6 +4,7 @@ import {
   buildWorkPassPayload,
   loadApplicatorLoadChoices,
   loadApplicatorPhoneJobs,
+  loadCrewMemberChoices,
   markApplicatorJobDone,
   nextLoadProposalFor,
   saveApplicatorWorkEntry,
@@ -73,6 +74,7 @@ const draft: ApplicatorWorkEntryDraft = {
   notes: '',
   pause: { acresLeft: '22', resumeNote: 'Start on the north edge.' },
   carrierRateGpa: '10',
+  crewMemberIds: ['member-1'],
 };
 
 describe('applicatorPhoneApi', () => {
@@ -113,15 +115,25 @@ describe('applicatorPhoneApi', () => {
     expect(JSON.stringify(jobs[0])).not.toMatch(/price|cost|memo|commission|split_pct/i);
   });
 
-  it('proposes the latest reported acres left, or the unsprayed acres when the report is zero or missing', async () => {
+  it('proposes the closure-aware planned acres left, never the ambiguous reported acres left', async () => {
     const withField = (extra: Record<string, unknown>) => ({ data: { ...fieldWork, fields: [{ ...fieldWork.fields[0], ...extra }] }, error: null });
-    // The reader returns 0 when the latest pass reported nothing: that must not read as a finished field.
+    // Reported 20 left, then the office closed those 20: nothing is proposed.
+    mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 20, sprayed_acres: 20, closed_acres: 20, acres_left: 0 }));
+    expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(0);
+    // A 0 from the reader (also returned when nothing was reported) does not hide unsprayed acres.
     mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 0, sprayed_acres: 15, closed_acres: 0, acres_left: 25 }));
     expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(25);
-    mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 12, sprayed_acres: 28, closed_acres: 0, acres_left: 12 }));
-    expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(12);
-    mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 0, sprayed_acres: 15, closed_acres: 25, acres_left: 0 }));
-    expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(0);
+  });
+
+  it('lists active ground crew members as crew choices', async () => {
+    const crew = new MockQueryBuilder({ data: [{ id: 'member-1', name: ' Sam Helper ' }, { id: 'member-2', name: '' }], error: null });
+    const eq = vi.fn(() => crew);
+    Object.assign(crew, { eq });
+    mocks.from.mockReturnValue(crew);
+    await expect(loadCrewMemberChoices()).resolves.toEqual([{ id: 'member-1', name: 'Sam Helper' }]);
+    expect(mocks.from).toHaveBeenCalledWith('ground_crew_members');
+    expect(eq).toHaveBeenCalledWith('is_active', true);
+    expect(eq).toHaveBeenCalledWith('ground_crews.is_active', true);
   });
 
   it('keeps restricted-use prompts null when the reader predates the per-field prompts, so saving stays closed', async () => {
@@ -186,6 +198,7 @@ describe('applicatorPhoneApi', () => {
       resume_note: 'Start on the north edge.',
       notes: null,
       carrier_rate_gpa: '10',
+      crew_member_ids: ['member-1'],
       segments: [{ load_id: 'load-1', sprayed_revision_id: 'rev-1', observed_revision_id: 'rev-2', applied_acres: '18' }],
       rup_values: [{ prompt_id: 'prompt-1', value: 'IA-123' }],
       start_weather: { time: '08:00', wind_mph: '6', wind_direction: 'NW', temp_f: null, humidity_pct: null, source: 'manual' },

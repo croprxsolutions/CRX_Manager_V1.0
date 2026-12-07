@@ -6,6 +6,7 @@ import ApplicatorPhone from './ApplicatorPhone';
 const mocks = vi.hoisted(() => ({
   loadApplicatorPhoneJobs: vi.fn(),
   loadApplicatorLoadChoices: vi.fn(),
+  loadCrewMemberChoices: vi.fn(),
   saveApplicatorWorkEntry: vi.fn(),
   markApplicatorJobDone: vi.fn(),
 }));
@@ -18,6 +19,7 @@ vi.mock('../components/field-app/applicatorPhoneApi', async (importOriginal) => 
   ...(await importOriginal<typeof import('../components/field-app/applicatorPhoneApi')>()),
   loadApplicatorPhoneJobs: mocks.loadApplicatorPhoneJobs,
   loadApplicatorLoadChoices: mocks.loadApplicatorLoadChoices,
+  loadCrewMemberChoices: mocks.loadCrewMemberChoices,
   saveApplicatorWorkEntry: mocks.saveApplicatorWorkEntry,
   markApplicatorJobDone: mocks.markApplicatorJobDone,
 }));
@@ -72,6 +74,7 @@ describe('ApplicatorPhone', () => {
   beforeEach(() => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([job]);
     mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' }]);
+    mocks.loadCrewMemberChoices.mockResolvedValue([{ id: 'member-1', name: 'Sam Helper' }]);
     mocks.saveApplicatorWorkEntry.mockResolvedValue({ recordId: 'pass-1', duplicate: false });
     mocks.markApplicatorJobDone.mockResolvedValue(undefined);
   });
@@ -119,6 +122,7 @@ describe('ApplicatorPhone', () => {
       gauge: null,
       // The job's planned rate is the default actual rate.
       carrierRateGpa: '10',
+      crewMemberIds: [],
     }), expect.any(String));
     expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
   });
@@ -151,6 +155,30 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).not.toBeDisabled());
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ carrierRateGpa: '12' }), expect.any(String)));
+  });
+
+  it('sends the checked crew members with the pass', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Sam Helper' }));
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ crewMemberIds: ['member-1'] }), expect.any(String)));
+  });
+
+  it('clears the gauge reading when another load becomes the last one', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    const gauge = screen.getByLabelText('When this load finished');
+    fireEvent.click(gauge);
+    fireEvent.click(await screen.findByRole('option', { name: 'Ran dry' }));
+    expect(gauge).toHaveTextContent('Ran dry');
+    fireEvent.click(screen.getByRole('button', { name: 'Add segment' }));
+    expect(screen.getByLabelText('When this load finished')).not.toHaveTextContent('Ran dry');
   });
 
   it('lets a chosen gauge outcome be cleared so the pass saves without one', async () => {
@@ -277,7 +305,7 @@ describe('ApplicatorPhone', () => {
     renderPhone();
     await openField();
     expect(await screen.findByRole('alert')).toHaveTextContent(`A work entry already exists for this field on ${todayInCentralTime()}.`);
-    expect(screen.getByText('22 acres to finish on field North 40')).toBeInTheDocument();
+    expect(screen.getByText('22 planned acres not yet sprayed or closed on field North 40')).toBeInTheDocument();
     expect(screen.getAllByText('Resume note: Start on the north edge.').length).toBeGreaterThan(0);
   });
 

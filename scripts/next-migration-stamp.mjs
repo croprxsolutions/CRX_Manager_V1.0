@@ -66,7 +66,8 @@ export function laterStamps(seen, stamp) {
 }
 
 // Warning text when a branch's added migrations do not all sit above origin and the open PRs, else null (#3150).
-// Its own PR and local worktrees never count. Every added migration is restamped, in order, so their order holds.
+// Its own PR and local worktrees never count. Every added migration is restamped keeping their order; commands run
+// newest first, because restamp-migration refuses to move one past another on the same branch.
 export function staleStampWarning({ added, seen, prNumber, now = new Date() }) {
   const mine = added.map(stampOf).filter(Boolean).sort();
   if (!mine.length) return null;
@@ -79,7 +80,7 @@ export function staleStampWarning({ added, seen, prNumber, now = new Date() }) {
     const { stamp } = nextStamp(all, { now });
     all.push({ stamp, source: "this restamp" });
     return `  node scripts/restamp-migration.mjs ${old} --to ${stamp}`;
-  });
+  }).reverse();
   return `WARNING (migration stamp): ${mine[0]} is not newer than ${top.stamp} (${top.source}). ` +
     (landed
       ? "Staging or main already holds a later stamp, so restamp before any Sol run:"

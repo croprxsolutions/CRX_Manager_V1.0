@@ -62,8 +62,8 @@ assert.equal(hotfixStamp({ mainTop: "20270109100030", ceiling: "20270109100100" 
   const warn = staleStampWarning({ added, seen, prNumber: 7, now: NOW });
   assert.match(warn, /^WARNING \(migration stamp\)/);
   assert.match(warn, /20261102130000 \(origin\/staging\)/);
-  // Every added migration is restamped, oldest first, so their order is kept.
-  assert.match(warn, /restamp-migration\.mjs 20261102100000 --to 20261102140000\n.*restamp-migration\.mjs 20261102110000 --to 20261102150000/);
+  // Every added migration keeps its order, printed newest first: restamp-migration refuses to move one past another (#3283).
+  assert.match(warn, /restamp-migration\.mjs 20261102110000 --to 20261102150000\n.*restamp-migration\.mjs 20261102100000 --to 20261102140000/);
   assert.match(staleStampWarning({ added, seen: [{ stamp: "20261102130000", source: "open PR #9" }], prNumber: 7, now: NOW }), /only if that PR merges first/);
   // Its own PR and worktrees never count; neither does an older stamp.
   assert.equal(staleStampWarning({ added, seen: [...own, { stamp: "20261102130000", source: "worktree C:/y" }, { stamp: "20261101000000", source: "origin/staging" }], prNumber: 7, now: NOW }), null);

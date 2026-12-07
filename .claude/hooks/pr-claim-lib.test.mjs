@@ -5,7 +5,7 @@ import { spawnSync, execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, mkdirSync, existsSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLAIM_TTL_MS, claimOrRefuse, readClaims, releaseClaim } from "./pr-claim-lib.mjs";
+import { CLAIM_TTL_MS, claimOrRefuse, readClaims, readyClaimWarning, releaseClaim } from "./pr-claim-lib.mjs";
 import { pushDestinationBranches } from "./codex-push-lib.mjs";
 import { scratchHookEnvironment } from "./git-test-env.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
@@ -157,5 +157,33 @@ ok(!/codex-push-guard|pr-merge-guard|pr-claim/.test(codexHooks), "Codex sessions
 // The merge gate keys its claim on the PR's head branch (needs GitHub, so checked by source here).
 const mergeGuard = readFileSync(path.join(HERE, "pr-merge-guard.mjs"), "utf8");
 ok(/claimOrRefuse\(\{[\s\S]{0,200}branch: pr\.headRefName/.test(mergeGuard), "the merge gate checks the claim on the PR's head branch");
+
+// ── READY warning (ready-claim-warning.mjs; warning only, #3142, #3169) ────────
+function readyHook(message, sessionId, toolName = "SendMessage") {
+  const payload = { tool_name: toolName, tool_input: { to: "captain", message }, cwd: repo, session_id: sessionId };
+  const res = spawnSync(process.execPath, [path.join(HERE, "ready-claim-warning.mjs")], {
+    input: JSON.stringify(payload), encoding: "utf8", timeout: 20000, cwd: repo, env: scratchHookEnvironment(repo),
+  });
+  return { status: res.status, out: res.stdout ? JSON.parse(res.stdout) : null };
+}
+ok(readClaims(claimsPath)["feat/land"]?.session === "A", "setup: session A holds feat/land");
+const warned = readyHook("READY #3169: Sol clean, merge when green", "A");
+ok(warned.status === 0 && warned.out?.systemMessage.includes("node scripts/pr-claim.mjs release feat/land")
+  && warned.out.hookSpecificOutput.additionalContext === warned.out.systemMessage,
+  "the holder sending READY #N is warned with the release command");
+ok(!("permissionDecision" in warned.out.hookSpecificOutput) && !("decision" in warned.out), "the warning never blocks or pre-approves the message");
+ok(readyHook("PR 3169 is ready for the captain", "A", "mcp__ccd_session_mgmt__send_message").out !== null, "lower-case ready with 'PR 3169' on the app's send tool warns too");
+ok(readyHook("READY #3169", "B").out === null, "a session holding no claim gets no warning");
+ok(readyHook("status update on #3169, still running Luna", "A").out === null, "a message without READY gets no warning");
+ok(readyHook("READY to start on the next task", "A").out === null, "READY with no PR number gets no warning (known gap)");
+ok(readyHook("READY #3169").out === null, "no session id: no warning");
+ok(readyClaimWarning({ file: claimsPath, sessionId: "A", message: "READY #1" }) === "", "a one-digit number is not a PR");
+writeFileSync(claimsPath, "garbage");
+const corrupt = readyHook("READY #3169", "A");
+ok(corrupt.status === 0 && corrupt.out === null, "a corrupt claim file: silent, message goes through");
+const settings = JSON.parse(readFileSync(path.join(ROOT, ".claude", "settings.json"), "utf8"));
+const readyWiring = settings.hooks.PreToolUse.find((entry) => entry.hooks.some((h) => h.command.includes("ready-claim-warning.mjs")));
+ok(readyWiring && ["SendMessage", "mcp__ccd_session_mgmt__send_message"].every((tool) => new RegExp(`^(?:${readyWiring.matcher})$`).test(tool)),
+  "settings.json runs the warning before both message-sending tools");
 
 console.log(`pr-claim-lib: ${passed} checks passed`);

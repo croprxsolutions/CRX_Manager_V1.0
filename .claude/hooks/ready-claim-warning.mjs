@@ -54,7 +54,8 @@ function prSolProofWarning({ number, gh, readProof, now }) {
       `(.claude/session-state/codex-review-${head}.json) and ${why}; the PR touches the Sol list (${risk.reason}), ` +
       `so the merge captain will bounce it. If the commits after your Sol-reviewed head are notes-only, run the ` +
       `codex-review gate with \`--carry-post-apply\` (\`--carry-forward\` is only for staging merges); otherwise run Sol on this head. ` +
-      `Then release the landing claim LAST: \`node scripts/pr-claim.mjs release ${branch}\`. (Warning only; the message still goes through.)`
+      `Then, if this session holds its landing claim, release it LAST: \`node scripts/pr-claim.mjs release ${branch}\` ` +
+      `(\`node scripts/pr-claim.mjs list\` shows who holds it; never release another session's claim). (Warning only; the message still goes through.)`
     );
   } catch {
     return "";
@@ -93,9 +94,11 @@ if (process.argv[1] && self(process.argv[1]) === self(fileURLToPath(import.meta.
     const payload = JSON.parse(readFileSync(0, "utf8") || "{}");
     const cwd = payload.cwd || process.cwd();
     const message = payload.tool_input?.message;
+    let reader = null;
     const warnings = [
       readyClaimWarning({ file: claimsFileFor(cwd), sessionId: payload.session_id, message }),
-      readySolProofWarning({ message, gh: ghRunner(cwd), readProof: (sha) => proofReader(cwd)(sha) }),
+      // The worktree list is built once, on first need (up to 3 s), so the hook stays inside its 30 s timeout.
+      readySolProofWarning({ message, gh: ghRunner(cwd), readProof: (sha) => (reader ??= proofReader(cwd))(sha) }),
     ].filter(Boolean);
     if (warnings.length) {
       const warning = warnings.join("\n\n");

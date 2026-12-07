@@ -205,7 +205,8 @@ const solWarn = (extra) => readySolProofWarning({ message: "READY #3169, merge w
 const missing = solWarn();
 ok(/SOL PROOF MISSING/.test(missing) && missing.includes(`codex-review-${HEAD}.json`), "Sol-list PR with no proof on its exact head: warned with the proof path");
 ok(missing.includes("--carry-post-apply") && missing.includes("--carry-forward` is only for staging merges"), "the warning points at the notes-only carry");
-ok(missing.includes("node scripts/pr-claim.mjs release claude/feat") && /LAST/.test(missing), "the warning says to release the claim last");
+ok(missing.includes("node scripts/pr-claim.mjs release claude/feat") && /LAST/.test(missing)
+  && /if this session holds its landing claim/.test(missing), "the warning says to release the claim last, only if this session holds it (Luna round 2)");
 ok(/not a clean Sol/.test(solWarn({ readProof: () => solProof({ verdict: "findings" }) })), "a proof whose verdict is not clean: warned");
 ok(solWarn({ readProof: () => solProof({ model: "gpt-6-luna" }) }) !== "", "a Luna proof is not a Sol proof: warned");
 ok(solWarn({ readProof: (sha) => (sha === HEAD ? solProof() : null) }) === "", "a clean Sol proof of the exact head: no warning");

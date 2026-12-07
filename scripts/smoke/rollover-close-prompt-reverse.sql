@@ -2,7 +2,8 @@
 --   psql -X -v ON_ERROR_STOP=1 -1 -f scripts/smoke/rollover-close-prompt-reverse.sql
 -- Drops close_rolled_over_source and get_rollover_close_state (and its open-work helper) and restores the rollover
 -- body 20270417160000 installed. It refuses unless the body is the one 20270417170000 installed. It KEEPS the Send
--- check (trigger a1_rollover_send_guard_20270417, its helpers) and quote_rollover_sources.copied_firm, so a booking
+-- check (trigger a1_rollover_send_guard_20270417, its helpers), the restore guard (a1_rollover_restore_guard_20270417)
+-- and quote_rollover_sources.copied_firm, so a booking
 -- rolled over before the rollback is still checked when it is sent (Sol round 4 HIGH 2). New rollovers then record
 -- no copied_firm, so only the need-date part of the check applies to them.
 

@@ -15,6 +15,8 @@
 --         counts (Sol round 4 HIGH 1). Any change to that product's Firm quantity or level is the rep's own
 --         call and clears it (levels-stale gap). A product no longer Firm on the old booking counts as 0 left.
 --      c. ROLLOVER_ALREADY_ROLLED: refused while another live booking was rolled over from the same old one.
+--      d. ROLLOVER_RESTORE_REFUSED (trigger a1_rollover_restore_guard_20270417): a signed-in user can't bring back a
+--         deleted rolled-over booking, so a chain (A -> B -> C) can't grow a second live branch (Luna r4 HIGH).
 --   2. Rollover body (re-emitted from 20270417160000, three changes):
 --      a. draws come off Firm lines first, then document order, so a copied Firm remainder is never larger
 --         than what is left (draw-order gap);
@@ -194,6 +196,33 @@ CREATE TRIGGER a1_rollover_send_guard_20270417
   FOR EACH ROW
   WHEN (OLD.sent_at IS NULL AND OLD.status NOT IN ('sent', 'revised') AND NEW.status IN ('sent', 'revised'))
   EXECUTE FUNCTION public._rollover_send_guard_20270417();
+
+-- A deleted rolled-over booking can't be brought back by a signed-in user (Luna r4 HIGH). The app has no restore for
+-- quotes, but a rep may write their own quote rows: a restored draft, or one further down a chain (A -> B -> C), could
+-- otherwise sit beside a newer rollover and hold the same stock. Operators (no signed-in user) may still repair data.
+CREATE OR REPLACE FUNCTION public._rollover_restore_guard_20270417()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+  IF auth.uid() IS NOT NULL AND EXISTS (SELECT 1 FROM quote_rollover_sources WHERE quote_id = NEW.id) THEN
+    RAISE EXCEPTION 'ROLLOVER_RESTORE_REFUSED: % was rolled over from last season''s booking and was deleted, so it can''t be brought back.',
+      NEW.quote_number USING ERRCODE = 'P0001';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public._rollover_restore_guard_20270417() FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS a1_rollover_restore_guard_20270417 ON public.quotes;
+CREATE TRIGGER a1_rollover_restore_guard_20270417
+  BEFORE UPDATE OF deleted_at ON public.quotes
+  FOR EACH ROW
+  WHEN (OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL)
+  EXECUTE FUNCTION public._rollover_restore_guard_20270417();
 
 CREATE OR REPLACE FUNCTION public._rollover_quote_to_season_replay_impl_20261015(p_quote_id uuid, p_new_season integer, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
@@ -655,8 +684,10 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = 'public.quotes'::regclass AND t.tgname = 'a1_rollover_send_guard_20270417'
         AND t.tgenabled = 'O' AND t.tgfoid = to_regprocedure('public._rollover_send_guard_20270417()')) <> 1
+     OR (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = 'public.quotes'::regclass AND t.tgname = 'a1_rollover_restore_guard_20270417'
+           AND t.tgenabled = 'O' AND t.tgfoid = to_regprocedure('public._rollover_restore_guard_20270417()')) <> 1
      OR EXISTS (SELECT 1
-                  FROM unnest(ARRAY['public._rollover_send_guard_20270417()', 'public._rollover_firm_qty_20270417(uuid)',
+                  FROM unnest(ARRAY['public._rollover_send_guard_20270417()', 'public._rollover_restore_guard_20270417()', 'public._rollover_firm_qty_20270417(uuid)',
                                     'public._rollover_firm_remainder_20270417(uuid)', 'public._rollover_open_work_20270417(uuid)']) f(sig),
                        unnest(ARRAY['anon', 'authenticated', 'service_role']) r(role)
                  WHERE has_function_privilege(r.role, f.sig, 'EXECUTE'))

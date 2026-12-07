@@ -74,6 +74,10 @@ function rpc(uid, call) {
   const row = r.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('{')).at(-1);
   return { ok: r.status === 0, out: `${r.stdout}\n${r.stderr}`, json: r.status === 0 && row ? JSON.parse(row) : null };
 }
+function sqlAs(uid, q) {
+  const r = psql(`${as(uid)} ${q} COMMIT;`, { allowFailure: true });
+  return { ok: r.status === 0, out: `${r.stdout}\n${r.stderr}` };
+}
 function must(res, what) { assert.ok(res.ok, `${what} failed:\n${res.out}`); return res.json; }
 function refused(res, re, what) { assert.ok(!res.ok && re.test(res.out), `${what} must be refused with ${re}:\n${res.out}`); }
 let keyN = 0;
@@ -337,12 +341,23 @@ try {
   const nUd = roll(sUd).quote_id;
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${nUd}';`);
   const nUd2 = roll(sUd).quote_id;
+  // Luna r4 HIGH: a signed-in rep can't bring a deleted rolled-over booking back; operators still can (below).
+  refused(sqlAs(REP, `UPDATE public.quotes SET deleted_at = NULL WHERE id = '${nUd}';`), /ROLLOVER_RESTORE_REFUSED/, 'a rep restoring a deleted successor');
+  assert.notEqual(scalar(`SELECT deleted_at IS NULL FROM public.quotes WHERE id = '${nUd}';`), 't');
   psql(`UPDATE public.quotes SET deleted_at = NULL WHERE id = '${nUd}';`);
   refused(trySend(nUd2), /ROLLOVER_ALREADY_ROLLED: last season's booking was also rolled over to/, 'a second live successor');
   refused(trySend(nUd), /ROLLOVER_ALREADY_ROLLED/, 'the brought-back draft too');
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${nUd}';`);
   send(nUd2);
-  console.log('[close] attack fixes: a later return to sent is not re-checked; accepted keeps the prompt; only the owner rep or an admin is offered it or may close it; two live successors cannot send');
+  // The chain shape: A -> B -> C, B and C deleted unsent, A -> D. C can't come back beside D.
+  const sCh = book('restore-chain', [firm(40)]);
+  const bCh = roll(sCh).quote_id;
+  const cCh = roll(bCh, 2029).quote_id;
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id IN ('${bCh}', '${cCh}');`);
+  const dCh = roll(sCh).quote_id;
+  refused(sqlAs(REP, `UPDATE public.quotes SET deleted_at = NULL WHERE id = '${cCh}';`), /ROLLOVER_RESTORE_REFUSED/, 'a rep restoring a deleted grandchild');
+  send(dCh);
+  console.log('[close] attack fixes: a later return to sent is not re-checked; accepted keeps the prompt; only the owner rep or an admin is offered it or may close it; two live successors cannot send; a rep cannot restore a deleted rolled-over booking');
 
   const s7 = book('dated', [firm(40, 'atz', null)]);
   const n7 = roll(s7).quote_id;

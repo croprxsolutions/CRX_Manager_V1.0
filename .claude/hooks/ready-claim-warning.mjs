@@ -16,7 +16,8 @@
 //   3. A teammate comment (Taha's review) with no reply carrying its link (the merge gate's
 //      readTeammateComments). Added 2026-12-07: #1989, #3174 and #3179 each went to the captain
 //      without `pr-readiness`, and each bounced for this; the written rule failed three times.
-//      Gaps: same first-3-PRs limit and shared GitHub time budget; silent when unreadable or truncated.
+//      Gaps: same first-3-PRs limit; runs last on its own 7 s budget, so with slow GitHub a
+//      later PR may go unchecked; silent when unreadable or truncated.
 // @proven-by .claude/hooks/pr-claim-lib.test.mjs
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -29,6 +30,8 @@ import { readTeammateComments } from "./teammate-comments-lib.mjs";
 
 // Under the settings.json timeout (30 s): gh can take 5-7 s a call on this PC, and this makes two.
 const GH_BUDGET_MS = 20_000;
+// The teammate check runs after the Sol check: 20 s + 7 s stays under the 30 s timeout.
+const TEAMMATE_BUDGET_MS = 7_000;
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 /**
@@ -103,8 +106,8 @@ function proofReader(root) {
   });
 }
 
-function ghRunner(cwd) {
-  const deadline = Date.now() + GH_BUDGET_MS;
+function ghRunner(cwd, budgetMs = GH_BUDGET_MS) {
+  const deadline = Date.now() + budgetMs;
   return (args) => {
     const left = deadline - Date.now();
     if (left <= 0) throw new Error("ran out of time");
@@ -121,13 +124,12 @@ if (process.argv[1] && self(process.argv[1]) === self(fileURLToPath(import.meta.
     const cwd = payload.cwd || process.cwd();
     const message = payload.tool_input?.message;
     let reader = null;
-    const gh = ghRunner(cwd);
     const warnings = [
       readyClaimWarning({ file: claimsFileFor(cwd), sessionId: payload.session_id, message }),
-      // One GitHub call per PR, so it runs before the Sol check and keeps its share of the shared budget.
-      readyTeammateWarning({ message, gh }),
       // The worktree list is built once, on first need (up to 3 s), so the hook stays inside its 30 s timeout.
-      readySolProofWarning({ message, gh, readProof: (sha) => (reader ??= proofReader(cwd))(sha) }),
+      readySolProofWarning({ message, gh: ghRunner(cwd), readProof: (sha) => (reader ??= proofReader(cwd))(sha) }),
+      // Runs after the Sol check on its own budget, so a slow comment read never silences a Sol warning (Terra).
+      readyTeammateWarning({ message, gh: ghRunner(cwd, TEAMMATE_BUDGET_MS) }),
     ].filter(Boolean);
     if (warnings.length) {
       const warning = warnings.join("\n\n");

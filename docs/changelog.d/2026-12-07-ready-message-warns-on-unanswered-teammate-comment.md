@@ -4,6 +4,6 @@ What changed: the warning-only READY hook, `.claude/hooks/ready-claim-warning.mj
 
 Why: #1989, #3174 and #3179 each went to the merge captain without `pr-readiness`, and each came back for an unanswered Taha comment. A written rule and a brief that spelled the step out did not stop it. Mason approved a warning ("Yes, build it") in the 2026-12-07 retro.
 
-Known gaps (accepted): same as the hook's other checks. Only the first three PR numbers in a message are checked, all three checks share one GitHub time budget, a READY written only to an inbox file is not checked, and the check is silent when the comments cannot be read or are truncated.
+Known gaps (accepted): same as the hook's other checks. Only the first three PR numbers in a message are checked, the teammate check runs last on its own 7 s budget (a slow GitHub may leave a later PR unchecked), a READY written only to an inbox file is not checked, and the check is silent when the comments cannot be read or are truncated.
 
 Proof: `.claude/hooks/pr-claim-lib.test.mjs` adds five checks; the new one failed before the hook change and passes after (110 checks). A real run on 2026-12-07 against open PRs flagged #3204, #3195 and #3188 for one unanswered Taha comment each, matching `pr-readiness`, stayed silent on #3179 (answered), and took about 1.6 s.

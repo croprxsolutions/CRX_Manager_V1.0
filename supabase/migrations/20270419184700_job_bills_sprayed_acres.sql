@@ -5,7 +5,7 @@
 -- work; the PR re-creates Transfer to Invoice and waits for Taha's GitHub Approve; no agent merges it.
 --
 -- Written 2026-12-06. STATUS: NOT APPLIED (local candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270419100000_job_bills_sprayed_acres.md. Re-read the live ledger before applying.
+-- docs/reference/migrations.d/20270419184700_job_bills_sprayed_acres.md. Re-read the live ledger before applying.
 --
 -- WHY: completion wrote the acres sprayed per field on the spray record but took stock for the planned chemical quantities,
 --   and Transfer to Invoice (manual and office auto-draft) billed job_fields.acres_to_treat and the planned quantities.
@@ -26,7 +26,7 @@
 --        stored sum. A job with no fields is completed and billed as before (no sprayed_revision).
 --      * each line's sprayed quantity = planned quantity x sprayed total / planned total (planned total = the job
 --        fields' planned acres, acres_to_treat else the field's acres, the same fallback the record uses; when they sum
---        to 0 the planned quantity stands; when sprayed = planned it is exactly the planned quantity; rounded to 6
+--        to 0 the planned quantity stands; when sprayed = planned it is exactly the planned quantity; rounded to 4
 --        places otherwise). Mason answer 2: lines with and without a rate shrink alike.
 --      * stock is taken for the sprayed quantity (same unit conversion, count-once group and flags as before); the
 --        ledger note names the sprayed and planned acres when they differ.
@@ -331,7 +331,6 @@ DECLARE
   v_field_size     numeric;
   v_given          jsonb := '{}'::jsonb;
   v_planned        numeric := 0;
-  v_line_qty       numeric;
   v_applicator_id      uuid;
   v_applicator_name    text;
   v_applicator_license text;
@@ -655,7 +654,8 @@ BEGIN
   SELECT COALESCE(sum(arf.acres), 0) INTO v_acres_sum FROM application_record_fields arf WHERE arf.application_record_id = v_record_id;
 
   -- KI-185 (Mason, 2026-11-22, answer 4): a job with 0 acres sprayed on every field is not completed; the office cancels it.
-  IF v_field_count > 0 AND v_acres_sum = 0 THEN
+  -- A job planned at 0 (blank) acres on every field is not a short spray: it completes and bills its plan, as today (Taha, 2026-12-07).
+  IF v_field_count > 0 AND v_acres_sum = 0 AND v_planned > 0 THEN
     RAISE EXCEPTION 'NOTHING_SPRAYED: every field on this job has 0 acres sprayed. Nothing was completed; cancel the job instead.' USING ERRCODE = 'P0001';
   END IF;
 
@@ -671,7 +671,8 @@ BEGIN
                     'quantity', public._job_sprayed_qty_20270418((e->>'quantity')::numeric, v_planned, v_acres_sum))
                   ORDER BY ord)
              FROM jsonb_array_elements(ar.product_data) WITH ORDINALITY x(e, ord)), '[]'::jsonb)
-   WHERE ar.id = v_record_id AND v_field_count > 0;
+   WHERE ar.id = v_record_id AND v_field_count > 0
+     AND (v_planned > 0 OR v_acres_sum > 0);  -- all-blank job: no sprayed record, so it bills and draws the plan as today
 
   -- KI-185 (Mason, 2026-12-06: "Fix it in this PR"): a booking-backed job draws only what was sprayed; the unused
   -- booked quantity stays on the customer's booking. The status trigger above drew the plan; rebuild this job's draw now
@@ -2100,7 +2101,7 @@ BEGIN
   FOR v_fn IN
     SELECT x.sig, x.md5, p.oid, p.prosrc, p.prosecdef, p.proconfig, p.proacl, p.proowner, a.proacl AS old_acl, a.proowner AS old_owner
       FROM (VALUES
-        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '70da54b73e98c52521e79b1a5cd33119'),
+        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', 'c8e0d353ffcae81edf647ee226a4d525'),
         ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '48235b24409328ff4a6c7cf864f9cb87'),
         ('public._sync_quote_job_reservations(uuid, uuid)', '0fbb6908970bde486a3256406ab09376')
       ) AS x(sig, md5)

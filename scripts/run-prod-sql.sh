@@ -37,7 +37,8 @@
 # them on ONE reviewed line in the file: -- ONE_TIME_ALLOW: fn_a fn_b (lo_*, pg_*, nextval, dblink, http... can never be listed).
 # The script cannot look INSIDE a listed function: the reviewer must confirm each one only writes rows (no network, files, sequences).
 # Reconcile files must be one plain read-only query; views and functions already in the database are trusted (they come from
-# reviewed migrations). Tests: scripts/run-prod-sql.test.mjs. Never send a file nobody reviewed.
+# reviewed migrations), and so are triggers on the tables the file writes (the reviewer checks the target tables for triggers;
+# an app function or trigger that raises the sentinel text itself is likewise outside what the script can see). Tests: scripts/run-prod-sql.test.mjs. Never send a file nobody reviewed.
 # Set up by hand once: supabase login, and supabase link in the main checkout so supabase/.temp/pooler-url exists.
 set -euo pipefail
 umask 077   # run logs hold query output (real data): owner-only
@@ -144,7 +145,7 @@ if [ "$mode" = apply ]; then
   cp "$HERE/$DRY" "$tmp/$DRY"
   [ "$(sha "$DRY")" = "$dry_want" ] || refuse "$DRY is $(sha "$DRY"), the reviewed hash is $dry_want" 3
   check_dry_file "$DRY"
-  grep -qiE "^[[:space:]]*raise notice '[^']*';[[:space:]]*--[[:space:]]*ONE_TIME_COMMIT[[:space:]]*$" "$tmp/$file"     || refuse "$file: the commit marker must be one line: raise notice '...'; -- ONE_TIME_COMMIT" 3
+  grep -qiE "^[[:space:]]*raise notice '[^'%]*';[[:space:]]*--[[:space:]]*ONE_TIME_COMMIT[[:space:]]*$" "$tmp/$file"     || refuse "$file: the commit marker must be one line: raise notice '...'; -- ONE_TIME_COMMIT" 3
   [ "$(grep -c ONE_TIME_DRY_RUN_OK "$tmp/$DRY")" = 1 ] && [ "$(grep -c ONE_TIME_DRY_RUN_OK "$tmp/$file")" = 0 ]     && [ "$(grep -c ONE_TIME_COMMIT "$tmp/$file")" = 1 ] && [ "$(grep -c ONE_TIME_COMMIT "$tmp/$DRY")" = 0 ]     || refuse "markers wrong: dry needs exactly one ONE_TIME_DRY_RUN_OK line, apply exactly one ONE_TIME_COMMIT line, neither the other's" 3
   cmp -s <(grep -v ONE_TIME_DRY_RUN_OK "$tmp/$DRY") <(grep -v ONE_TIME_COMMIT "$tmp/$file")     || refuse "the dry run file and the apply file differ outside the two marker lines" 3
 fi

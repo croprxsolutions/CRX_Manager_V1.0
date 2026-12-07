@@ -1,3 +1,0 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270415210200_field_group_refuses_nested_parents.sql` (SQL sha256: `f33dc88e2e2d19331d772b894024293869827df5f00a7a8dfa54ebdf4ab2f933`) prevents `link_fields_to_parent` from moving a field with sub-fields under another parent in issue #2934. The whole selection is refused if any proposed child already has sub-fields. The row locks serialize simultaneous groupings that share a field, and an exact retry uses its existing receipt.
-
-Proof and reversal are in [the real-schema prover](../../../scripts/smoke/prove-field-setup-db-fixes-real-schema.mjs) and [the reverse script](../../../scripts/smoke/field-group-refuses-nested-parents-reverse.sql).

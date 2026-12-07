@@ -1,4 +1,4 @@
--- Restore the grouping wrapper that preceded 20270415210200_field_group_refuses_nested_parents.sql.
+-- Restore the grouping wrapper that preceded 20270418100200_field_group_refuses_nested_parents.sql.
 
 BEGIN;
 

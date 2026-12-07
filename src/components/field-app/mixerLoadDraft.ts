@@ -153,6 +153,14 @@ export function withPlannedProduct(row: DraftInput, lines: RecipeLine[]): DraftI
   return line ? { ...row, planned_product_id: line.product_id, planned_source_label: line.customer_supplied ? '(customer)' : line.source_label } : row;
 }
 
+/**
+ * Rows that are unsafe without the job's plan: a substitute from the last tank does not know its planned product, so
+ * picking the customer's own product again would be sent as a CRX substitute (Codex App P2 on #3202).
+ */
+export function needsPlan(rows: DraftInput[]): boolean {
+  return rows.some((row) => row.substitute_for != null && row.planned_product_id == null);
+}
+
 /** An empty row for a product nobody planned; it is CRX stock. */
 export function unplannedInput(warehouses: Choice[]): DraftInput {
   return {

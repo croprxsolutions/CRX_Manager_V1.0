@@ -9,7 +9,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import MixerJobList from '../components/field-app/MixerJobList';
 import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
-import { proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
+import { needsPlan, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
 import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
@@ -60,7 +60,7 @@ export default function MixerTablet() {
       let recipeError: unknown = null;
       const recipe = await loadRecipe(picked.map((job) => job.job_id)).catch((error: unknown) => { recipeError = error; return null; });
       const { rows, noPlan } = proposeRows(picked, recipe ?? [], choices.warehouses);
-      if (recipeError && noPlan.length > 0) throw recipeError;
+      if (recipeError && (noPlan.length > 0 || needsPlan(rows))) throw recipeError;
       // A first load needs the plan (Luna r3 MED); every mixer can now read it, so an empty plan is the office's to fill.
       if (noPlan.length > 0) {
         toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);

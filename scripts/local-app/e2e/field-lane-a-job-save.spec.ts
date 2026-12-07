@@ -7,6 +7,7 @@ import { localSql } from './local-db';
 // Only the Customer line is $0. A failed lookup blocks the save; it never falls back to CRX.
 const email = process.env.LOCAL_TEST_EMAIL!;
 const PRODUCT = 'c0ca1000-0000-4000-8000-000000000002'; // seed.sql: Test Herbicide (invented)
+const OTHER_PRODUCT = 'c0ca1000-0000-4000-8000-000000000003'; // Test Stocked Product (invented)
 const OTHER_VENDOR = 'c0ca1000-0000-4000-8000-000000000001'; // seed.sql: Test Vendor (invented)
 const run = randomUUID().slice(0, 8);
 const customer = randomUUID();
@@ -501,6 +502,27 @@ test('database fix: an office save keeps line ids so the next tank confirms, cos
   expect(costOf('crx')).toBe('');
   expect(costOf(OTHER_VENDOR)).toBe('1600');
   expect(ids()).toBe(idsBefore.split(',').filter((id) => id !== crxLine).join(','));
+
+  // A product swap on a line gives it a new id, so a tank's id never comes to mean another chemical.
+  setRole('admin');
+  const keptIds = ids();
+  const swapped = sql(`SELECT id FROM public.job_chemicals WHERE job_id = '${job}' AND source_vendor_id = '${OTHER_VENDOR}';`);
+  await page.goto(`/jobs/${job}`);
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
+  await page.route('**/rest/v1/rpc/save_job', async (route) => {
+    const body = route.request().postDataJSON();
+    for (const line of body.p_chemicals) if (line.id === swapped) line.product_id = OTHER_PRODUCT;
+    await route.continue({ postData: JSON.stringify(body) });
+  });
+  await page.getByPlaceholder('Job notes...').fill(`Product swap ${run}`);
+  const productSwap = await save(page, /Save Changes/);
+  expect(productSwap.res.ok(), await productSwap.res.text()).toBe(true);
+  await page.unrouteAll();
+  const after = ids().split(',');
+  expect(after).toHaveLength(2);
+  expect(after).not.toContain(swapped);
+  expect(after).toContain(keptIds.split(',').find((id) => id !== swapped));
+  expect(sql(`SELECT product_id::text FROM public.job_chemicals WHERE job_id = '${job}' AND source_vendor_id = '${OTHER_VENDOR}';`)).toBe(OTHER_PRODUCT);
 });
 
 test('a completed batch job keeps its suppliers: a change is refused or not offered', async ({ page }) => {

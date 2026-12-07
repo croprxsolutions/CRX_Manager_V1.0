@@ -27,8 +27,12 @@
 #     supabase/.temp holding only the production project-ref.
 #   * Every run writes runs/<time>-<pid>-<file>.out with the file hash, project, CLI version and the CLI's output.
 #   * local-* modes rehearse against a 127.0.0.1 database only (dry runs and checks, never apply).
+# Threat model: guards against ACCIDENTS in reviewed SQL (wrong file, wrong hash, a dry run that commits, a double apply),
+# not a hostile SQL author. The static dry-run checks are a net, not a proof (dynamic SQL can defeat them); the SQL review
+# (Luna, then Sol where ship.md requires it) is the barrier. Never send a file nobody reviewed.
 # Set up by hand once: supabase login, and supabase link in the main checkout so supabase/.temp/pooler-url exists.
 set -euo pipefail
+umask 077   # run logs hold query output (real data): owner-only
 
 PROJECT=rhyzpcqhnizqbxphqdkr   # production (public id, also in AGENTS.md)
 CLI_VERSION=2.109.1
@@ -50,7 +54,7 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 cp "$HERE/$file" "$tmp/$file"
 sha() { sha256sum "$tmp/$1" | cut -d' ' -f1; }
 [ "$(sha "$file")" = "$want" ] || refuse "$file is $(sha "$file"), the reviewed hash is $want" 3
-mkdir -p "$HERE/runs"
+mkdir -p "$HERE/runs"; chmod 700 "$HERE/runs"
 
 # Static checks BEFORE anything is sent (a dry run must not be able to commit): one DO block, no transaction control or
 # cross-connection tricks, and the sentinel is exactly one standalone raise exception line followed only by "end $$;".

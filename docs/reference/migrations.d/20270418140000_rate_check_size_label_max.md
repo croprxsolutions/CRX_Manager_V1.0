@@ -8,7 +8,7 @@
 - Rate Review continues to check the highest value in the draft. The switch continues to check the approved default's recommended value. Both keep the existing authorization and their existing action, retry and price logic. The switch still compares the current check with the preview before writing. Its over-label reason uses the same boundary trimming as Rate Review.
 - A previously approved rate can now fail the Rate Review outcome re-check if a size maximum puts it over the limit and it has no saved reason. Reopen the rate and save it with a reason, or lower it, then reapprove it and reconfirm the outcome. A switch to an above-limit approved default requires the switch's own reason.
 
-Claude can prove both action paths in the local Docker database with `node scripts/smoke/prove-rate-check-size-label-max-real-schema.mjs`. Success prints `RATE_CHECK_SIZE_LABEL_MAX_PROOF_PASS (27 cases)`.
+Claude can prove both action paths in the local Docker database with `node scripts/smoke/prove-rate-check-size-label-max-real-schema.mjs`. Success prints `RATE_CHECK_SIZE_LABEL_MAX_PROOF_PASS (28 cases)`.
 
 ## Proof cases
 
@@ -16,7 +16,7 @@ Each table case runs Rate Review preview and commit, then the switch preview and
 
 - When a size maximum is stricter than the registry, or the only maximum, then the draft needs a reason and the refusal names the product size (SizeOnly, SizeStricter, StrictestSizeWins).
 - When the registry maximum is stricter, then the refusal names the EPA number (EpaOnly, EpaStricter).
-- When a size maximum's unit or basis cannot be read or compared (lb on a liquid, dry oz on fl oz, L/acre, fl oz/hectare), then the result is `above` naming that size, and Rate Review and the switch need a reason (Incompatible, IncompatibleWithEpa, DryOuncesOnLiquid, LitreNotComparable, UnknownAreaUnit; Mason 2026-12-06 "2428-unit A"). A comparable registry maximum the rate exceeds comes first, the size second (IncompatibleSizeEpaAbove).
+- When a size maximum's unit or basis cannot be read or compared (lb on a liquid, dry oz on fl oz, L/acre, fl oz/hectare), then the result is `above` naming that size, and Rate Review and the switch need a reason (Incompatible, IncompatibleWithEpa, DryOuncesOnLiquid, LitreNotComparable, UnknownAreaUnit, LitrePer100Gal; Mason 2026-12-06 "2428-unit A"). A comparable registry maximum the rate exceeds comes first, the size second (IncompatibleSizeEpaAbove).
 - When a readable size maximum is on another basis (qt/100 gal against a per-acre rate), then the result stays `not_checked` and no reason is needed (OtherBasisReadable; Mason 2026-11-24).
 - When every active size has a comparable maximum and the rate is at or below each, then a registry gap does not stop `within` (EqualSizeMissingEpaMax, InactiveSizeIgnored, AllSizesCoverEpaGap).
 - When only some active sizes have a maximum, then the group reads `not_checked` if the parent has no registration, its number is not in the registry, or the registry has no maximum (PartialSizesNoEpa, PartialSizesEpaUnregistered, PartialSizesEpaNoMax), `within` only if the registry covers the rest (PartialSizesEpaCovers), and `above` if a checked size is exceeded (PartialSizesAbove).
@@ -85,7 +85,7 @@ SELECT count(DISTINCT r.id) AS approved_rates, count(DISTINCT r.parent_id) AS pa
  WHERE r.status = 'approved' AND r.source = 'house_standard' AND r.basis_confirmed AND r.basis <> 'per_unit'
    AND p.max_label_rate > 0 AND p.max_label_rate < 'Infinity'::numeric
    AND (mu.parsed->>'basis' IS NULL
-        OR (mu.parsed->>'basis' = r.basis AND NOT EXISTS (SELECT 1 FROM public.product_rate_units x WHERE x.code = mu.parsed->>'unit')));
+        OR NOT EXISTS (SELECT 1 FROM public.product_rate_units x WHERE x.code = mu.parsed->>'unit'));
 COMMIT;
 ```
 

@@ -4,4 +4,4 @@ Both checks now use label maxima saved on active product sizes, alongside the EP
 
 A stricter size maximum can cause an already-approved rate without a saved reason to fail the Rate Review outcome re-check. Reopen it, save a reason or lower the rate, then reapprove it and reconfirm the outcome. Switching to an above-limit approved default requires a separate reason for the switch. The switch counts the trimmed reason in Unicode code points, as PostgreSQL does.
 
-Size maximums replace the registry only when every active size in the group has a comparable one. If only some sizes have one, the sizes without one still depend on the registry, so a registry gap leaves the group "not checked" rather than "within". The migration is restamped `20270418140000` and proved with a 27-case disposable Docker run.
+Size maximums replace the registry only when every active size in the group has a comparable one. If only some sizes have one, the sizes without one still depend on the registry, so a registry gap leaves the group "not checked" rather than "within". The migration is restamped `20270418140000` and proved with a 28-case disposable Docker run.

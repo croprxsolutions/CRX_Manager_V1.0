@@ -88,7 +88,7 @@ BEGIN
     -- reason like an exceeded one
     -- (Mason, 2026-12-06, "2428-unit A"). A readable maximum on another basis, or an EPA entry, stays not_checked.
     IF v_limit.product_id IS NOT NULL AND (v_max->>'basis' IS NULL
-        OR (v_max->>'basis' = p_basis AND NOT EXISTS (SELECT 1 FROM public.product_rate_units u WHERE u.code = v_max->>'unit'))) THEN
+        OR NOT EXISTS (SELECT 1 FROM public.product_rate_units u WHERE u.code = v_max->>'unit')) THEN
       v_unreadable := v_unreadable || (v_entry || jsonb_build_object('why', 'max_unit_not_comparable'));
       CONTINUE;
     END IF;

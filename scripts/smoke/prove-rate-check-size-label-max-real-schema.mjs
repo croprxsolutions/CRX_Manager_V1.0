@@ -72,6 +72,8 @@ const CASES = [
   { name: 'FluidOuncesPerAcre', size: ['32', 'Fluid Ounces per acre'], status: 'above', winner: 'size' },
   { name: 'ZeroWidthInsideFloz', size: ['32', 'fl\u200boz/acre'], status: 'above', winner: 'size' },
   { name: 'LitreNotComparable', size: ['1', 'L/acre'], status: 'above', winner: 'unreadable' },
+  // An unreadable unit needs a reason even on a readable other basis (Luna refresh MED).
+  { name: 'LitrePer100Gal', size: ['1', 'L/100 gal'], status: 'above', winner: 'unreadable' },
   { name: 'AllSizesCoverEpaGap', size: ['48', 'fl oz/acre'], extraSize: ['1.5', 'qt/acre', true], epa: ['100-13', null], status: 'within' },
 ];
 

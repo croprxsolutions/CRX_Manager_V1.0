@@ -2641,6 +2641,9 @@ function segmentOneReading(text, { honorQuotes, honorEscapes }) {
 // or a here-document operator it cannot parse, an operator inside a quote or a comment, a
 // parenthesis, backtick or `$[` on the operator line or any line before it, a continued operator line, a missing closing
 // line, CRLF text, or a body fed to an interpreter (`bash <<'EOF'`, `… | bash`).
+// Any of these anywhere outside a body can open an expansion, substitution, arithmetic, subshell or group.
+const PLAIN_BREAKER = /[()`${}]/;
+
 export function withoutQuotedHeredocBodies(text) {
   if (!text.includes("<<") || text.includes("\r")) return text;
   const lines = text.split("\n");
@@ -2651,7 +2654,7 @@ export function withoutQuotedHeredocBodies(text) {
   for (let row = 0; row < lines.length; row += 1) {
     const line = lines[row];
     kept.push(line);
-    if (/[()`]|\$\[/.test(line)) grouped = true;
+    if (PLAIN_BREAKER.test(line)) grouped = true;
     let heredoc = null;
     for (let at = 0; at < line.length; at += 1) {
       const char = line[at];

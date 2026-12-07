@@ -461,6 +461,24 @@ ok(!mergeNearNestedCommand(`printf '%s' '/pulls/9/merge.json' '(draft)'`), "a me
     r = runHook({ tool_name: "Bash", tool_input: { command } });
     ok(r.decision?.permissionDecision === "deny", `(real hook) an enclosing ${label} context before a quoted heredoc is still refused`);
   }
+  // PR #3195 narrowing (Mason, 2026-12-07 "3195 narrow"): all three past holes, through the REAL hook.
+  const holes = [
+    ["a delimiter with an unquoted tail (<<'EOF'x)", "cat > f <<'EOF'x\nnote\nEOFx\ngh pr merge 1 --admin $(echo x)\nEOF\n"],
+    ["an enclosing arithmetic context", "echo $((1 +\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n"],
+    ["an enclosing backtick context", "x=`\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n"],
+    ["an enclosing subshell", "echo x; (\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n"],
+    ["a multi-line parameter expansion with a command substitution", "echo ${x:-$(\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n)}\n"],
+    ["a parameter expansion opened before the body", "echo ${x:-\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n}\n"],
+  ];
+  for (const [label, command] of holes) {
+    ok(mergeNearNestedCommand(command), `(narrow) ${label}: whole text stays scanned`);
+    r = runHook({ tool_name: "Bash", tool_input: { command } });
+    ok(r.decision?.permissionDecision === "deny", `(narrow, real hook) ${label} is refused`);
+  }
+  // Any grouping or expansion character outside the body, even AFTER it, keeps the whole text.
+  ok(mergeNearNestedCommand(`cat <<'EOF'\nnote\nEOF\necho $HOME; gh pr merge 1 (x)`), "(narrow) an expansion after the body keeps scanning");
+  r = runHook({ tool_name: "Bash", tool_input: { command: `cat > note.md <<'EOF'\n${hookNote}\nEOF\ngh pr create --body-file note.md` } });
+  ok(r.decision === null, "(narrow, real hook) the plain quoted note still passes");
   ok(mergeNearNestedCommand(`cat <<'EOF'\n(first note) gh pr merge 1\nEOF\ncat <<'EOF'\nsecond (note) gh pr merge 2\nEOF`) === false, "two clean quoted heredocs in a row both strip");
   ok(mergeNearNestedCommand(`cat <<'EOF' | cat\nnote\nEOF\ngh pr merge 1 (x)`), "text after the closing line is still scanned");
   ok(mergeNearNestedCommand(`cat <<<'x'\ngh pr merge 1 $(echo x)`), "a here-string is not a heredoc");

@@ -58,7 +58,7 @@ export async function loadApplicationServiceRigId(serviceId: string): Promise<st
 }
 
 /**
- * Mirrors the database rule (20270419110000 a0_copy_job_application_service): picking a service
+ * Mirrors the database rule (20270419180000 a0_copy_job_application_service): picking a service
  * fills the job's rig only when the job has none and the service's rig is active. The screen fills
  * it too so the rig's carrier default is offered before the save.
  */

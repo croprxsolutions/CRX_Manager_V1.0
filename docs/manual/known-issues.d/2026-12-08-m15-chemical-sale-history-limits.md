@@ -8,3 +8,5 @@
 3. **Returns are not subtracted** (same as Sales Detail). The full version shows credit memo lines as negative rows.
 4. **Chemical sales only.** Field application lines come with field invoicing (January).
 5. **The Split tag's share is read from the sale's current shares.** The shares freeze when the first delivery completes, so it matches the invoices; a share edited after a void and re-bill shows the new share on old rows.
+6. **Vendor choices come from the vendor list.** A line whose vendor text is not on the list cannot be picked in the Vendor filter; the row still shows. Vendors are picked from the list on invoices, so this is rare.
+7. **Purchases keeps today's export rule.** Its Export button is not turned off while a new range loads (unchanged from before M15).

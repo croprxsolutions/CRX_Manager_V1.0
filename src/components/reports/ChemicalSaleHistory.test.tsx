@@ -53,6 +53,15 @@ it('reads the billed report for the dates and shows one row per payer with tags,
   expect(totals).toHaveTextContent('Margin includes $220.00 cost on 1 no-charge line (31.1% without it)');
   expect(screen.getByRole('link', { name: 'INV-0101' })).toHaveAttribute('href', '/invoices/inv-a');
   expect(screen.queryByText(/warehouse/i)).not.toBeInTheDocument();
+  // The print copy carries EPA reg and crop / acres like the screen table.
+  expect(screen.getByRole('columnheader', { name: 'EPA Reg' })).toBeInTheDocument();
+  expect(screen.getByRole('columnheader', { name: 'Crop / Acres' })).toBeInTheDocument();
+});
+
+it('says the range is reversed when the start date is after the end date', async () => {
+  show(true, { startDate: '2026-12-14', endDate: '2026-11-01', activePreset: null as unknown as string });
+  expect(await screen.findByText('The start date is after the end date')).toBeInTheDocument();
+  expect(rpc).not.toHaveBeenCalled();
 });
 
 it('draws no cost or margin for a rep, on screen, in print or in the CSV', async () => {
@@ -102,6 +111,7 @@ it('shows cards and a Filters sheet on a phone; Apply filters makes one report c
   const card = (await screen.findByText('Hollow Creek LLC')).closest('li')!;
   expect(within(card).getByText('Glyphosate 4 Plus')).toBeInTheDocument();
   expect(within(card).getByText(/Margin/)).toBeInTheDocument();
+  expect(within(card).getByText('34704-890')).toBeInTheDocument();
   // The pinned totals sit above the phone's bottom nav (3.5rem + safe area), not under it.
   expect(screen.getAllByLabelText('Totals')[0].className).toContain('bottom-[calc(3.5rem+env(safe-area-inset-bottom))] md:bottom-0');
   const calls = rpc.mock.calls.length;

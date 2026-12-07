@@ -27,6 +27,13 @@ describe('chemical sale history helpers', () => {
     expect(totalsNote(t)).toBe('Before standing discount and sales tax. Returns not subtracted. Quantities are summed per unit. Margin includes $220.00 cost on 1 no-charge line (29.3% without it).');
   });
 
+  it('shows no admin cost or margin total when any row has no cost, rather than counting it as $0', () => {
+    const t = saleTotals([row({ total_cents: 10000, total_cost_cents: 6000 }), row({ total_cents: 10000, total_cost_cents: null })], true);
+    expect(t.costCents).toBeNull();
+    expect(t.marginPct).toBeNull();
+    expect(t.marginWithoutNoCharge).toBeNull();
+  });
+
   it('gives a rep no cost, margin or no-charge cost', () => {
     const t = saleTotals([row({ total_cents: 0 }), row({ total_cents: 2250 })], false);
     expect(t).toMatchObject({ totalCents: 2250, costCents: null, marginPct: null, noChargeLines: 0 });

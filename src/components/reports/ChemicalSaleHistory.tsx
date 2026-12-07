@@ -139,8 +139,8 @@ function TotalsBar({ t, isAdmin, phone }: { t: SaleTotals; isAdmin: boolean; pho
         <span><span className="font-semibold">{t.rows}</span> {t.rows === 1 ? 'row' : 'rows'}</span>
         {t.quantity && <span className="font-semibold">{t.quantity}</span>}
         <span>Total <span className="font-mono font-semibold">{formatCents(t.totalCents)}</span></span>
-        {isAdmin && t.costCents !== null && <>
-          <span>Cost <span className="font-mono font-semibold">{formatCents(t.costCents)}</span></span>
+        {isAdmin && <>
+          <span>Cost <span className="font-mono font-semibold">{t.costCents === null ? '—' : formatCents(t.costCents)}</span></span>
           <span>Margin <span className="font-semibold">{marginText(t.marginPct)}</span></span>
         </>}
       </div>
@@ -167,6 +167,7 @@ function SaleCard({ r, isAdmin }: { r: ChemicalSaleHistoryRow; isAdmin: boolean 
         <div><dt className="inline text-secondary">Qty </dt><dd className="inline">{qty(r)}</dd></div>
         <div><dt className="inline text-secondary">Vendor </dt><dd className="inline">{r.vendor ?? '—'}</dd></div>
         <div><dt className="inline text-secondary">Mfg </dt><dd className="inline">{r.manufacturer ?? '—'}</dd></div>
+        <div className="col-span-2"><dt className="inline text-secondary">EPA reg </dt><dd className="inline">{r.epa_registration ?? '—'}</dd></div>
         {(r.crop || r.acres != null) && <div className="col-span-2"><dt className="inline text-secondary">Crop </dt><dd className="inline">{[r.crop, r.acres != null ? `${r.acres} ac` : null].filter(Boolean).join(' · ')}</dd></div>}
       </dl>
       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
@@ -194,7 +195,7 @@ function PrintReport({ rows, t, isAdmin, filterLine }: { rows: ChemicalSaleHisto
       <table className="w-full border-collapse">
         <thead>
           <tr className="border-b border-black text-left">
-            <th>Date</th><th>Invoice</th><th>Customer</th><th>Chemical</th><th>Mfg</th><th>Vendor</th>
+            <th>Date</th><th>Invoice</th><th>Customer</th><th>Chemical</th><th>EPA Reg</th><th>Mfg</th><th>Vendor</th><th>Crop / Acres</th>
             <th className="text-right">Qty</th><th className="text-right">Unit price</th><th className="text-right">Total</th>
             {isAdmin && <><th className="text-right">Cost</th><th className="text-right">Margin</th></>}
           </tr>
@@ -206,7 +207,7 @@ function PrintReport({ rows, t, isAdmin, filterLine }: { rows: ChemicalSaleHisto
               <td>{r.invoice_number}{splitLabel(r) ? ` (${splitLabel(r)})` : ''}</td>
               <td>{r.customer_name}{r.account_number ? ` (${r.account_number})` : ''}</td>
               <td>{r.product_name}{r.is_rup ? ' · RUP' : ''}</td>
-              <td>{r.manufacturer}</td><td>{r.vendor}</td>
+              <td>{r.epa_registration}</td><td>{r.manufacturer}</td><td>{r.vendor}</td><td>{cropAcres(r)}</td>
               <td className="text-right">{qty(r)}</td>
               <td className="text-right">{formatCents(Number(r.unit_price_cents))}</td>
               <td className="text-right">{formatCents(Number(r.total_cents))}</td>
@@ -216,7 +217,7 @@ function PrintReport({ rows, t, isAdmin, filterLine }: { rows: ChemicalSaleHisto
         </tbody>
         <tfoot>
           <tr className="border-t border-black font-semibold">
-            <td colSpan={6}>{t.rows} rows</td><td className="text-right">{t.quantity}</td><td />
+            <td colSpan={8}>{t.rows} rows</td><td className="text-right">{t.quantity}</td><td />
             <td className="text-right">{formatCents(t.totalCents)}</td>
             {isAdmin && <><td className="text-right">{t.costCents == null ? '' : formatCents(t.costCents)}</td><td className="text-right">{marginText(t.marginPct)}</td></>}
           </tr>
@@ -426,7 +427,9 @@ export default function ChemicalSaleHistory({ isAdmin, startDate, endDate, onDat
   const clearButton = datesReady && count > 0 ? <Button variant="secondary" size="sm" showChevron={false} onClick={clearFilters}>Clear filters</Button> : undefined;
   const empty = datesReady
     ? { title: 'No billed chemical sales match these filters', description: 'Only posted chemical-sale invoices count. Try a wider date range or clear a filter.', action: clearButton }
-    : { title: 'Pick a start and end date', description: 'Billed chemical sales are listed for a date range.' };
+    : startDate && endDate
+      ? { title: 'The start date is after the end date', description: 'Swap the dates or pick a preset.' }
+      : { title: 'Pick a start and end date', description: 'Billed chemical sales are listed for a date range.' };
   const actions = (
     <>
       <Button variant="secondary" size="sm" showChevron={false} icon={<Printer className="w-4 h-4" />} disabled={!hasRows} onClick={() => window.print()}>Print</Button>

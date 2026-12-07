@@ -80,7 +80,9 @@ export interface SaleTotals {
 
 export function saleTotals(rows: readonly ChemicalSaleHistoryRow[], isAdmin: boolean): SaleTotals {
   const totalCents = rows.reduce((s, r) => s + Number(r.total_cents), 0);
-  const costCents = isAdmin ? rows.reduce((s, r) => s + Number(r.total_cost_cents ?? 0), 0) : null;
+  // A row with no cost makes the cost total unknown, not lower: no total and no margin then.
+  const costKnown = isAdmin && rows.every((r) => r.total_cost_cents != null);
+  const costCents = costKnown ? rows.reduce((s, r) => s + Number(r.total_cost_cents), 0) : null;
   const noCharge = rows.filter((r) => Number(r.total_cents) === 0 && Number(r.total_cost_cents ?? 0) > 0);
   const noChargeCostCents = isAdmin ? noCharge.reduce((s, r) => s + Number(r.total_cost_cents ?? 0), 0) : 0;
   return {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Save } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
@@ -104,6 +104,12 @@ export default function ApplicatorWorkEntryForm({
     retryLoads,
     crewChoices,
   } = useApplicatorWorkEntryResources(job, field);
+
+  // A re-read list can order or change its choices, so every load pick (and the gauge on the last one) is chosen again.
+  useEffect(() => {
+    setSegments((current) => current.map((segment) => ({ ...segment, choiceIndex: '' })));
+    setGaugeOutcome('');
+  }, [loadChoices]);
 
   const loadOptions: DropdownOption[] = useMemo(
     () => loadChoices.map((choice, index) => ({ value: String(index), label: choice.label })),

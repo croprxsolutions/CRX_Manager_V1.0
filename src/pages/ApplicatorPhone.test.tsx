@@ -169,6 +169,25 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ crewMemberIds: ['member-1'] }), expect.any(String)));
   });
 
+  it('reloads the load list on request and asks for the load again', async () => {
+    // Each read returns a fresh list, as the database call does.
+    mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([
+      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' },
+    ]));
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Reload loads' }));
+    await waitFor(() => expect(mocks.loadApplicatorLoadChoices).toHaveBeenCalledTimes(2));
+    // The old pick may point at a changed tank, so it must be chosen again before saving.
+    await waitFor(() => expect(save).toBeDisabled());
+    await chooseLoad();
+    await waitFor(() => expect(save).not.toBeDisabled());
+  });
+
   it('clears the gauge reading when another load becomes the last one', async () => {
     renderPhone();
     await openField();

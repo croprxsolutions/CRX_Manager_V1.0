@@ -80,7 +80,10 @@ export function LoadSegmentsSection({
           <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-crx-green text-white"><Gauge className="h-5 w-5" aria-hidden="true" /></span>
           <h2 id="segments-heading" className="font-heading text-xl font-bold text-nav-dark">Load segments</h2>
         </div>
-        <Button variant="secondary" className="min-h-11" icon={<Plus className="h-4 w-4" />} onClick={onAddSegment}>Add segment</Button>
+        <div className="flex flex-wrap justify-end gap-2">
+          {loadsState === 'ready' && <Button variant="secondary" className="min-h-11" onClick={onRetryLoads}>Reload loads</Button>}
+          <Button variant="secondary" className="min-h-11" icon={<Plus className="h-4 w-4" />} onClick={onAddSegment}>Add segment</Button>
+        </div>
       </div>
       <div className="divide-y divide-gray-100">
         {segments.map((segment, index) => (

@@ -10,3 +10,4 @@ Related, accepted with Mason's 2026-12-06 "keep them listed" decision: a row can
 Also open from Sol round 1 on the same PR (MED):
 - Fix Delivery's preview can offer to fix a completed trip that has a live follow-up; the save then refuses with `FOLLOWUP_STILL_OPEN` and rolls back. The preview should show the refusal up front.
 - The service-role maintenance restore of a cancelled delivery can bring back a cancelled follow-up without its remainder link, so newest-first cannot see it. Service-role only; no screen calls it.
+- Pre-existing (Luna round 5, MED): cancel, void and follow-up scheduling check the idempotency cache before taking the row lock, so a same-key request arriving while the first is still running errors instead of replaying the saved receipt. Nothing is applied twice. The prior bodies behave the same.

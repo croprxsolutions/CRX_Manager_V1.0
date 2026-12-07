@@ -390,11 +390,12 @@ describe('Customer Balance with a customer that cannot be shown as of the date',
     ];
     render(<MemoryRouter><Reports /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
-    expect(await screen.findByRole('tab', { name: 'Sales' })).toHaveAttribute('aria-selected', 'true');
+    // A two-button switch (aria-pressed), not a tablist: no arrow-key tab semantics to promise.
+    expect(await screen.findByRole('button', { name: 'Sales', pressed: true })).toBeInTheDocument();
     expect(screen.getByText(/from posted chemical-sale invoices by invoice date/)).toBeInTheDocument();
     expect(H.rpcCalls.map((c) => c.name)).not.toContain('get_chemical_history');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Purchases' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Purchases', pressed: false }));
     expect(await screen.findByTestId('rows:Pick a product to see its purchases')).toHaveTextContent('0');
     fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-11-01' } });
     fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-11-30' } });

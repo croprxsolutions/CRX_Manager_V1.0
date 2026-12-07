@@ -38,6 +38,20 @@ describe('chemical sale history helpers', () => {
     expect(saleTotals([row({ total_cents: 2000, total_cost_cents: 2001 })], true).marginPct).toBe(-0.1);
   });
 
+  it('keeps a line with no unit apart from one recorded as "units"', () => {
+    expect(quantityByUnit([row({ quantity: 5, unit: null as unknown as string }), row({ quantity: 10, unit: 'units' })])).toBe('5 (no unit) · 10 units');
+  });
+
+  it('names no-charge cost in the note only when there is a margin to qualify', () => {
+    const t = saleTotals([row({ total_cents: 0, total_cost_cents: 22000 })], true);
+    expect(t.marginPct).toBeNull();
+    expect(totalsNote(t)).not.toMatch(/Margin includes/);
+  });
+
+  it('labels the CSV amount as the line total before discount and tax', () => {
+    expect(saleHistoryCsvColumns(true).map((c) => c.header)).toContain('Line Total (before standing discount and sales tax)');
+  });
+
   it('gives a rep no cost, margin or no-charge cost', () => {
     const t = saleTotals([row({ total_cents: 0 }), row({ total_cents: 2250 })], false);
     expect(t).toMatchObject({ totalCents: 2250, costCents: null, marginPct: null, noChargeLines: 0 });

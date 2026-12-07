@@ -1795,9 +1795,9 @@ export default function Reports() {
           </div>
 
           {operationalTab === 'chemical_history' && (
-            <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit" role="tablist" aria-label="Chemical history view">
+            <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit" role="group" aria-label="Chemical history view">
               {([['sales', 'Sales'], ['purchases', 'Purchases']] as const).map(([key, text]) => (
-                <button key={key} type="button" role="tab" aria-selected={chemView === key} onClick={() => setChemView(key)}
+                <button key={key} type="button" aria-pressed={chemView === key} onClick={() => setChemView(key)}
                   className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-md border transition-colors ${chemView === key ? 'bg-crx-green-tint text-crx-green border-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
                   {chemView === key && <CheckCircle2 className="w-4 h-4" aria-hidden="true" />}{text}
                 </button>

@@ -53,7 +53,7 @@ const fmtQty = (n: number) => String(Math.round(n * Q) / Q);
 export function quantityByUnit(rows: readonly ChemicalSaleHistoryRow[]): string {
   const sums = new Map<string, number>();
   for (const r of rows) {
-    const unit = r.unit || 'units';
+    const unit = r.unit || '(no unit)';
     sums.set(unit, (sums.get(unit) ?? 0) + Math.round(Number(r.quantity) * Q));
   }
   return [...sums].map(([unit, q]) => `${fmtQty(q / Q)} ${unit}`).join(' · ');
@@ -101,7 +101,7 @@ export function saleTotals(rows: readonly ChemicalSaleHistoryRow[], isAdmin: boo
 
 export function totalsNote(t: SaleTotals): string {
   const base = 'Before standing discount and sales tax. Returns not subtracted. Quantities are summed per unit.';
-  if (!t.noChargeLines) return base;
+  if (!t.noChargeLines || t.marginPct === null) return base;
   const lines = t.noChargeLines === 1 ? '1 no-charge line' : `${t.noChargeLines} no-charge lines`;
   const without = t.marginWithoutNoCharge === null ? '' : ` (${t.marginWithoutNoCharge.toFixed(1)}% without it)`;
   return `${base} Margin includes ${formatCents(t.noChargeCostCents)} cost on ${lines}${without}.`;
@@ -135,7 +135,7 @@ export function saleHistoryCsvColumns(isAdmin: boolean) {
     { key: 'quantity', header: 'Qty', format: (v) => fmtQty(Number(v)) },
     { key: 'unit', header: 'Unit' },
     { key: 'unit_price_cents', header: 'Unit Price', format: centsCSV },
-    { key: 'total_cents', header: 'Total', format: centsCSV },
+    { key: 'total_cents', header: 'Line Total (before standing discount and sales tax)', format: centsCSV },
     { key: 'split_pct', header: 'Split', format: (_v, r) => splitLabel(r) ?? '' },
   ];
   if (!isAdmin) return cols;

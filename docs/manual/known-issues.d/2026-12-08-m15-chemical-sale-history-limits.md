@@ -10,3 +10,6 @@
 5. **The Split tag's share is read from the sale's current shares.** The shares freeze when the first delivery completes, so it matches the invoices; a share edited after a void and re-bill shows the new share on old rows.
 6. **Vendor choices come from the vendor list.** A line whose vendor text is not on the list cannot be picked in the Vendor filter; the row still shows. Vendors are picked from the list on invoices, so this is rare.
 7. **Purchases keeps today's export rule.** Its Export button is not turned off while a new range loads (unchanged from before M15).
+8. **Manufacturer and category are the product's current values.** Invoice lines keep no copy of them, so a catalog edit moves old rows (the RUP tag does use the sale-time RUP record and the line's EPA reg).
+9. **A very wide report is read in pages.** The report runs once per 1,000 rows and a second time to confirm the read; a season of tens of thousands of lines will be slow. A narrower date range is fast.
+10. **Filter choices are the current lists.** A deleted vendor or inactive category on old rows shows under All but cannot be picked; a failed choices read shows only All.

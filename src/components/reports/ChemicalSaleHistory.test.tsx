@@ -98,6 +98,50 @@ it('asks for dates instead of calling the report without them', async () => {
   expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
 });
 
+it('keeps Export and Print off while a typed manufacturer waits to reach the report', async () => {
+  show(true);
+  await screen.findByText('Hollow Creek LLC');
+  expect(screen.getByRole('button', { name: 'Export CSV' })).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('Manufacturer contains'), { target: { value: 'Bay' } });
+  expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Print' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Clear filters' })).toBeEnabled();
+});
+
+it('never shows the last range\'s rows or allows Export once the dates change', async () => {
+  const view = show(true);
+  await screen.findByText('Hollow Creek LLC');
+  rpc.mockImplementation(() => new Promise(() => {}));
+  view.rerender(<MemoryRouter><ChemicalSaleHistory isAdmin {...props} endDate="2026-12-31" /></MemoryRouter>);
+  expect(screen.queryByText('Hollow Creek LLC')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
+});
+
+it('shows the failure, with Retry, when the read throws instead of answering', async () => {
+  rpc.mockImplementation(() => { throw new Error('network down'); });
+  show(true);
+  expect(await screen.findByText(/Chemical history could not be loaded/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Retry|Try again/ })).toBeInTheDocument();
+});
+
+it('offers no All Time preset, since the report needs dates', async () => {
+  show(true);
+  await screen.findByText('Hollow Creek LLC');
+  expect(screen.queryByRole('button', { name: 'All Time' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'This Season' })).toBeInTheDocument();
+});
+
+it('closes the phone Filters sheet when the screen grows past phone width', async () => {
+  phone.on = true;
+  const view = show(true);
+  await screen.findByText('Hollow Creek LLC');
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+  expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument();
+  phone.on = false;
+  view.rerender(<MemoryRouter><ChemicalSaleHistory isAdmin {...props} /></MemoryRouter>);
+  expect(screen.queryByRole('dialog', { name: 'Filters' })).not.toBeInTheDocument();
+});
+
 it('says so when the report fails, with Export and Print off', async () => {
   rpc.mockImplementation(() => pagedRpcReply({ data: null, error: { message: 'boom' } }));
   show(true);

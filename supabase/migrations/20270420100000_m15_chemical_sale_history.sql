@@ -13,6 +13,9 @@
 --   - Filters: dates (required, inclusive), product, customer (the payer), vendor (case-insensitive, equal),
 --     manufacturer (contains, case-insensitive, literal text), category. Everything else optional.
 --   - Vendor: the line's own vendor (M3) when set, else the product's.
+--   - RUP: the product is RUP, or the line has a sale-time RUP sales record (not voided), or the line's EPA reg is
+--     RUP in the registry (epa_registrations.rup_status 'yes', normalized as _normalize_epa_registration). EPA reg
+--     is the line's own when kept. Manufacturer and category are the product's current values (no line copy).
 --   - Cost: unit cost is the line's cost_cents; total cost ROUND(cost_cents x quantity), the P&L rule; margin % to
 --     one decimal of the line total, NULL on a $0.00 line.
 --   - Split: split_group_id (invoices.invoice_group_id) and split_pct, the payer's share of that line on the sale's
@@ -40,6 +43,10 @@ BEGIN
   END IF;
   IF to_regprocedure('public._require_page_access(text)') IS NULL THEN
     RAISE EXCEPTION 'M15_PREFLIGHT: _require_page_access(text) missing (20270201100000)';
+  END IF;
+  IF to_regclass('public.rup_sales_records') IS NULL OR to_regclass('public.epa_registrations') IS NULL
+     OR to_regprocedure('public._normalize_epa_registration(text)') IS NULL THEN
+    RAISE EXCEPTION 'M15_PREFLIGHT: RUP record, EPA registry or _normalize_epa_registration missing';
   END IF;
   IF to_regclass('public.order_item_shares') IS NULL OR to_regclass('public.order_shares') IS NULL THEN
     RAISE EXCEPTION 'M15_PREFLIGHT: Bill Split share tables missing (20261215110000)';
@@ -93,8 +100,15 @@ BEGIN
   RETURN QUERY
   SELECT i.invoice_date, i.id, i.invoice_number, ii.id, ii.sort_order,
          i.customer_id, c.farm_name, c.account_number,
-         p.id, p.product_name, COALESCE(NULLIF(btrim(ii.epa_registration), ''), p.epa_registration), p.manufacturer, l.vendor,
-         p.category, p.is_rup, i.crop_type, ii.acres, ii.quantity, COALESCE(NULLIF(btrim(ii.unit_size), ''), p.unit_size),
+         p.id, p.product_name, l.epa, p.manufacturer, l.vendor,
+         p.category,
+         COALESCE(p.is_rup, false)
+           OR EXISTS (SELECT 1 FROM public.rup_sales_records rs
+                       WHERE rs.invoice_id = i.id AND rs.invoice_item_id = ii.id AND rs.voided_at IS NULL)
+           -- The registry is keyed by the normalized number (as the RUP sales check joins it).
+           OR EXISTS (SELECT 1 FROM public.epa_registrations er
+                       WHERE er.epa_registration = public._normalize_epa_registration(l.epa) AND er.rup_status = 'yes'),
+         i.crop_type, ii.acres, ii.quantity, COALESCE(NULLIF(btrim(ii.unit_size), ''), p.unit_size),
          ii.unit_price_cents, ii.extended_cents,
          -- Cost, total cost and margin are admin-only (Mason, 2026-10-15).
          CASE WHEN v_admin THEN ii.cost_cents END,
@@ -107,6 +121,7 @@ BEGIN
     JOIN public.customers c ON c.id = i.customer_id
     JOIN public.products p ON p.id = ii.product_id
    CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(btrim(ii.vendor), ''), NULLIF(btrim(p.vendor), '')) AS vendor,
+                              COALESCE(NULLIF(btrim(ii.epa_registration), ''), p.epa_registration) AS epa,
                               ROUND(ii.cost_cents * ii.quantity)::bigint AS cost) l
     -- The payer's share of this line on a Bill Split sale: the line's own shares, else the card; the main customer
     -- has the rest (the same shares _bill_split_line_shares bills by).
@@ -170,6 +185,11 @@ BEGIN
      OR NOT has_function_privilege('authenticated', v_fn.oid, 'EXECUTE')
      OR NOT has_function_privilege('service_role', v_fn.oid, 'EXECUTE') THEN
     RAISE EXCEPTION 'M15_POSTFLIGHT: grants';
+  END IF;
+  -- Exactly these grantees: a default privilege for another role would survive the REVOKE above.
+  IF EXISTS (SELECT 1 FROM aclexplode(v_fn.proacl) a
+              WHERE a.grantee = 0 OR pg_get_userbyid(a.grantee) NOT IN ('postgres', 'authenticated', 'service_role')) THEN
+    RAISE EXCEPTION 'M15_POSTFLIGHT: an unexpected role can run the report';
   END IF;
 END
 $postflight$;

@@ -122,7 +122,7 @@ function DateFields({ start, end, onStart, onEnd, preset, onPreset }: {
         </div>
       </div>
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="Date range">
-        {DATE_PRESETS.map((p) => (
+        {DATE_PRESETS.filter((p) => p.key !== 'all').map((p) => (
           <button key={p.key} type="button" aria-pressed={preset === p.key} onClick={() => onPreset(p.key)}
             className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors ${preset === p.key ? 'border-crx-green bg-crx-green-tint text-crx-green' : 'border-gray-200 hover:bg-crx-green-tint hover:border-crx-green hover:text-crx-green'}`}>
             {p.label}
@@ -216,13 +216,13 @@ function PrintReport({ rows, t, isAdmin, filterLine }: { rows: ChemicalSaleHisto
             </tr>
           ))}
         </tbody>
-        <tfoot>
+        <tbody>{/* grand total once, at the end: a tfoot can repeat on every printed page */}
           <tr className="border-t border-black font-semibold">
             <td colSpan={8}>{t.rows} rows</td><td className="text-right">{t.quantity}</td><td />
             <td className="text-right">{formatCents(t.totalCents)}</td>
             {isAdmin && <><td /><td className="text-right">{t.costCents == null ? '' : formatCents(t.costCents)}</td><td className="text-right">{marginText(t.marginPct)}</td></>}
           </tr>
-        </tfoot>
+        </tbody>
       </table>
       <p className="mt-2">{totalsNote(t)}</p>
     </div>,
@@ -247,30 +247,28 @@ function useFilterOptions() {
 
 /** The report's rows for the dates and filters; only the newest request may set them. */
 function useSaleRows(startDate: string, endDate: string, filters: ChemicalSaleFilters, isAdmin: boolean) {
-  const [rows, setRows] = useState<ChemicalSaleHistoryRow[]>(NO_ROWS);
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  // Rows belong to the exact request that read them: on the render where the dates or filters change, the
+  // old rows are already not "these" rows, so they never show or export under the new filters.
+  const key = JSON.stringify([startDate, endDate, filters, isAdmin, retry]);
+  const [done, setDone] = useState<{ key: string; rows: ChemicalSaleHistoryRow[]; failed: boolean } | null>(null);
   const seq = useRef(0);
   const datesReady = Boolean(startDate && endDate && startDate <= endDate);
   useEffect(() => {
     const mine = ++seq.current;
-    setRows(NO_ROWS);
-    setFailed(false);
-    setLoading(datesReady);
     if (!datesReady) return;
     const args = saleHistoryArgs(startDate, endDate, filters);
+    const finish = (rows: ChemicalSaleHistoryRow[], failed: boolean) => { if (mine === seq.current) setDone({ key, rows, failed }); };
     (async () => {
       const { data, error } = await fetchAllRows<ChemicalSaleHistoryRow>((from, to) => supabase.rpc('get_chemical_sale_history', args, { count: 'exact' })
         .order('invoice_date').order('invoice_number').order('line_order').order('invoice_item_id')
         .range(from, to));
-      if (mine !== seq.current) return;
-      setLoading(false);
-      if (error) { setFailed(true); return; }
-      setRows(assertRpcResult<ChemicalSaleHistoryRow[]>(data, 'get_chemical_sale_history'));
-    })();
-  }, [startDate, endDate, filters, datesReady, isAdmin, retry]);
-  return { rows, loading, failed, datesReady, retry: () => setRetry((n) => n + 1) };
+      if (error) finish(NO_ROWS, true);
+      else finish(assertRpcResult<ChemicalSaleHistoryRow[]>(data, 'get_chemical_sale_history'), false);
+    })().catch(() => finish(NO_ROWS, true));
+  }, [key, startDate, endDate, filters, datesReady]);
+  const mine = done?.key === key ? done : null;
+  return { rows: mine?.rows ?? NO_ROWS, loading: datesReady && !mine, failed: Boolean(mine?.failed), datesReady, retry: () => setRetry((n) => n + 1) };
 }
 
 const cropAcres = (r: ChemicalSaleHistoryRow) => [r.crop, r.acres != null ? `${r.acres} ac` : null].filter(Boolean).join(' · ') || '—';
@@ -380,7 +378,7 @@ function ResultsCard({ cards, loading, shown, isAdmin, columns, sort, setSort, e
     <Card padding={false}>
       <div className="flex flex-wrap items-baseline justify-between gap-2 px-5 pt-4">
         <h3 className="text-sm font-semibold text-nav-dark">Billed chemical <span className="text-crx-green">sales</span></h3>
-        <span className="text-xs text-secondary">Oldest first · one row per payer · sort by a column header</span>
+        <span className="text-xs text-secondary">One row per payer{cards ? '' : ' · sort by a column header'}</span>
       </div>
       <div className="p-5 pt-3">
         {cards ? list : (
@@ -415,12 +413,14 @@ export default function ChemicalSaleHistory({ isAdmin, startDate, endDate, onDat
   const [sort, setSort] = useState<{ key: string | null; dir: SortDir }>({ key: null, dir: 'asc' });
   const shown = useMemo(() => applyTableSearchSort(rows, [], '', sort.key, sort.dir), [rows, sort]);
   const totals = useMemo(() => saleTotals(shown, isAdmin), [shown, isAdmin]);
-  const hasRows = datesReady && !loading && !failed && rows.length > 0;
+  // A typed manufacturer still waiting to reach the report: the rows on screen are not for it yet.
+  const mfgPending = mfg !== filters.manufacturer;
+  const hasRows = datesReady && !loading && !failed && !mfgPending && rows.length > 0;
   const columns = saleColumns(isAdmin, stacked, rows.some((r) => r.crop || r.acres != null));
 
   const [sheet, setSheet] = useState<SheetDraft | null>(null);
   const applySheet = (d: SheetDraft) => { setFilter(d.f); onDates(d.start, d.end); setSheet(null); };
-  const count = activeFilterCount(filters);
+  const count = activeFilterCount({ ...filters, manufacturer: mfg });
   const clearButton = datesReady && count > 0 ? <Button variant="secondary" size="sm" showChevron={false} onClick={clearFilters}>Clear filters</Button> : undefined;
   const empty = datesReady
     ? { title: 'No billed chemical sales match these filters', description: 'Only posted chemical-sale invoices count. Try a wider date range or clear a filter.', action: clearButton }
@@ -474,7 +474,7 @@ export default function ChemicalSaleHistory({ isAdmin, startDate, endDate, onDat
 
       {hasRows && <PrintReport rows={shown} t={totals} isAdmin={isAdmin} filterLine={describeFilters(startDate, endDate, datesReady, filters)} />}
 
-      {sheet && <FilterSheet draft={sheet} setDraft={setSheet} presetDates={presetDates} vendors={vendors} categories={categories}
+      {sheet && isPhone && <FilterSheet draft={sheet} setDraft={setSheet} presetDates={presetDates} vendors={vendors} categories={categories}
         onApply={() => applySheet(sheet)} onClose={() => setSheet(null)} />}
     </div>
   );

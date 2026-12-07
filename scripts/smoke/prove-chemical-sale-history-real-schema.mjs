@@ -49,6 +49,9 @@ const C = { one: id('b1'), farmer: id('b2'), landlord: id('b3'), other: id('b4')
 const P = { gly: id('c1'), dual: id('c2'), headline: id('c3'), ams: id('c4') };
 const I = Object.fromEntries(['i1', 'i2a', 'i2b', 'i3', 'i4', 'draft', 'voided', 'deleted', 'credit', 'misc', 'oct', 'dec'].map((k, n) => [k, id(`d${n + 1}`)]));
 const ORDER = id('e1'), OITEM = id('e2'), GROUP = id('e3');
+// September fixtures (outside every November/5f range): RUP sources, a fee line with a product, a per-line split share.
+const S = { i5: id('f1'), i6a: id('f2'), i6b: id('f3'), order: id('f4'), oitem: id('f5'), group: id('f6'), rupLine: id('f7'), regLine: id('f8') };
+const SEP = "DATE '2026-09-01', DATE '2026-09-30'";
 const NOV = "DATE '2026-11-01', DATE '2026-11-30'";
 
 const sq = (s) => (s === null ? 'NULL' : `'${String(s).replaceAll("'", "''")}'`);
@@ -121,6 +124,29 @@ function seed() {
       ${line('i3', P.headline, 2.5, 'gal', 0, 8800, 0)},
       ${line('i4', P.ams, 40, 'lb', 85, 55, 0, { vendor: 'Helena Agri' })},
       ${['draft', 'voided', 'deleted', 'credit', 'misc', 'oct', 'dec'].map((k) => line(k, P.gly, 5, 'gal', 2000, 1500, 0)).join(',\n      ')};
+    -- September: I5 has a line with a sale-time RUP record (product not RUP), a line whose own EPA reg is RUP in the
+    -- registry, a plain line and an application-fee line that carries a product. I6a/I6b split a line 75/25 by its own
+    -- share while the card says 50/50.
+    INSERT INTO public.orders (id, order_number, customer_id) VALUES ('${S.order}', 'M15-ORD-SEP', '${C.farmer}');
+    INSERT INTO public.order_items (id, order_id, product_id) VALUES ('${S.oitem}', '${S.order}', '${P.gly}');
+    INSERT INTO public.order_shares (order_id, customer_id, customer_name, split_percentage, amount_cents)
+      VALUES ('${S.order}', '${C.landlord}', '[M15] Landlord', 50, 1000);
+    INSERT INTO public.order_item_shares (order_item_id, customer_id, split_percentage) VALUES ('${S.oitem}', '${C.landlord}', 25);
+    INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, season, created_by, order_id, invoice_group_id, posted_at) VALUES
+      ('${S.i5}', 'M15-I5', '${C.one}', 'chemical_sale', 'posted', DATE '2026-09-15', 2026, '${ADMIN}', NULL, NULL, now()),
+      ('${S.i6a}', 'M15-I6A', '${C.farmer}', 'chemical_sale', 'posted', DATE '2026-09-16', 2026, '${ADMIN}', '${S.order}', '${S.group}', now()),
+      ('${S.i6b}', 'M15-I6B', '${C.landlord}', 'chemical_sale', 'posted', DATE '2026-09-16', 2026, '${ADMIN}', '${S.order}', '${S.group}', now());
+    INSERT INTO public.invoice_items (id, invoice_id, product_id, description, quantity, unit_size, unit_price_cents, extended_cents, cost_cents, sort_order, is_application_fee, epa_registration, order_item_id) VALUES
+      ('${S.rupLine}', '${S.i5}', '${P.headline}', 'Product line', 1, 'gal', 1000, 1000, 500, 0, false, NULL, NULL),
+      ('${S.regLine}', '${S.i5}', '${P.gly}', 'Product line', 1, 'gal', 1000, 1000, 500, 1, false, '352-999', NULL),
+      (gen_random_uuid(), '${S.i5}', '${P.gly}', 'Product line', 1, 'gal', 1000, 1000, 500, 2, false, NULL, NULL),
+      (gen_random_uuid(), '${S.i5}', '${P.gly}', 'Application fee', 1, 'gal', 4000, 4000, 0, 3, true, NULL, NULL),
+      (gen_random_uuid(), '${S.i6a}', '${P.gly}', 'Product line', 3, 'gal', 1000, 3000, 500, 0, false, NULL, '${S.oitem}'),
+      (gen_random_uuid(), '${S.i6b}', '${P.gly}', 'Product line', 1, 'gal', 1000, 1000, 500, 0, false, NULL, '${S.oitem}');
+    INSERT INTO public.epa_registrations (epa_registration, rup_status, source, created_by, updated_by) VALUES ('352-999', 'yes', 'M15 proof (invented)', '${ADMIN}', '${ADMIN}')
+      ON CONFLICT (epa_registration) DO UPDATE SET rup_status = 'yes';
+    INSERT INTO public.rup_sales_records (customer_id, product_id, sale_date, product_name, quantity, unit, buyer_name, invoice_id, invoice_item_id)
+      VALUES ('${C.one}', '${P.headline}', DATE '2026-09-15', '[M15] Headline AMP', 1, 'gal', '[M15] One Farm', '${S.i5}', '${S.rupLine}');
     COMMIT;`);
 }
 
@@ -180,11 +206,16 @@ const CASES = [
     ${refuse('PERFORM * FROM public.get_chemical_sale_history(NULL, DATE \'2026-11-30\');')} f0 := t;
     ${refuse('PERFORM * FROM public.get_chemical_sale_history(DATE \'2026-11-30\', DATE \'2026-11-01\');')}
     v := (f0 ~ 'CHEMICAL_SALE_HISTORY_DATES_INVALID')::text || '|' || (t ~ 'CHEMICAL_SALE_HISTORY_DATES_INVALID')::text;`, 'true|true'],
+  ['14 RUP from the sale-time RUP record or the line registry status; a fee line with a product is left out', ADMIN,
+    reportAs(SEP, ['invoice_number', 'line_order', 'is_rup']), 'M15-I5:0:true,M15-I5:1:true,M15-I5:2:false,M15-I6A:0:false,M15-I6B:0:false'],
+  ['15 a line own split share wins over the card (75/25, not 50/50)', ADMIN,
+    reportAs(SEP + ", '" + P.gly + "'", ['invoice_number', 'quantity', 'split_pct::numeric(5,2)']), 'M15-I5:1.0000:-,M15-I5:1.0000:-,M15-I6A:3.0000:75.00,M15-I6B:1.0000:25.00'],
   ['13 grants: authenticated and service_role only; owner postgres, definer, pinned search_path', ADMIN, `
     v := (SELECT concat_ws('|', has_function_privilege('anon', p.oid, 'EXECUTE'), has_function_privilege('authenticated', p.oid, 'EXECUTE'),
-            has_function_privilege('service_role', p.oid, 'EXECUTE'), pg_get_userbyid(p.proowner), p.prosecdef, array_to_string(p.proconfig, ';'))
+            has_function_privilege('service_role', p.oid, 'EXECUTE'), pg_get_userbyid(p.proowner), p.prosecdef, array_to_string(p.proconfig, ';'),
+            (SELECT string_agg(DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, ',') FROM aclexplode(p.proacl) a))
             FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_chemical_sale_history(date,date,uuid,uuid,text,text,text)'));`,
-    'false|true|true|postgres|true|search_path=public, pg_temp'],
+    'false|true|true|postgres|true|search_path=public, pg_temp|authenticated,postgres,service_role'],
 ];
 
 function runCases(stage) {
@@ -196,7 +227,8 @@ function runCases(stage) {
   }
   return failed;
 }
-const oldReportMd5 = () => scalar(`SELECT string_agg(md5(p.oid::regprocedure::text || prosrc || coalesce(array_to_string(proacl, ','), '')), ',' ORDER BY p.oid::regprocedure::text)
+const oldReportMd5 = () => scalar(`SELECT string_agg(md5(p.oid::regprocedure::text || prosrc || coalesce(array_to_string(proacl, ','), '')
+    || prosecdef::text || provolatile::text || coalesce(array_to_string(proconfig, ';'), '') || pg_get_userbyid(proowner)), ',' ORDER BY p.oid::regprocedure::text)
   FROM pg_proc p WHERE p.proname IN ('get_chemical_history', '_get_chemical_history_cost_step2_impl');`);
 
 let exitCode = 0;

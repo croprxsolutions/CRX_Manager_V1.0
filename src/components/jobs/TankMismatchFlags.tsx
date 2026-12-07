@@ -106,10 +106,11 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
     } catch (error) {
       toast('error', tankFlagErrorMessage(error));
     } finally {
-      setAccepting(false);
       setConfirming(null);
       // Reload either way: a changed tank shows its new numbers and needs a fresh look before accepting.
+      // Buttons stay disabled until the fresh list is in, so a stale row cannot be accepted twice.
       await load((message) => toast('error', `Tank flags could not reload: ${message}`));
+      setAccepting(false);
     }
   };
 

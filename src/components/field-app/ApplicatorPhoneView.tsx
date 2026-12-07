@@ -56,6 +56,15 @@ function FailedFieldWork({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+function StaleFieldWorkNotice({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div role="status" className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+      <p className="text-sm text-amber-800">The list could not be refreshed. What you entered is kept.</p>
+      <Button variant="secondary" className="min-h-11 shrink-0" icon={<RefreshCw className="h-4 w-4" />} onClick={onRetry}>Try again</Button>
+    </div>
+  );
+}
+
 function NoOpenFieldWork() {
   return (
     <section className="rounded-xl border border-gray-200 bg-white p-6 text-center">
@@ -199,10 +208,17 @@ function ApplicatorPhoneBody({
 }: Pick<ApplicatorPhoneViewProps, 'jobs' | 'loading' | 'loadError' | 'selectedJob' | 'selectedField' | 'markingDoneJobId' | 'onRetry' | 'onMarkJobDone' | 'onOpenJob' | 'onOpenField' | 'onSaved' | 'onSavingChange'>) {
   // A refresh keeps the screen (and any open draft); only the first read shows the skeleton.
   if (loading && jobs.length === 0) return <LoadingFieldWork />;
-  if (loadError) return <FailedFieldWork onRetry={onRetry} />;
+  // Only a list that never loaded is replaced by the error; a failed refresh keeps the screen and any open draft.
+  if (loadError && jobs.length === 0) return <FailedFieldWork onRetry={onRetry} />;
   if (selectedJob) {
-    return <SelectedJobContent job={selectedJob} field={selectedField} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} onOpenField={onOpenField} onSaved={onSaved} onSavingChange={onSavingChange} />;
+    return (
+      <>
+        {loadError && <StaleFieldWorkNotice onRetry={onRetry} />}
+        <SelectedJobContent job={selectedJob} field={selectedField} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} onOpenField={onOpenField} onSaved={onSaved} onSavingChange={onSavingChange} />
+      </>
+    );
   }
+  if (loadError) return <><StaleFieldWorkNotice onRetry={onRetry} /><JobList jobs={jobs} onOpenJob={onOpenJob} /></>;
   if (jobs.length === 0) return <NoOpenFieldWork />;
   return <JobList jobs={jobs} onOpenJob={onOpenJob} />;
 }

@@ -114,7 +114,7 @@ Briefs (2026-11-25, from the merged slice 1 code): `docs/loops/field-app-s2-db.m
 | 2.2 follow-up: pass save vs office closure race, crew restricted-use questions | MERGED (#3145, 2026-12-07) | |
 | 2.2 tank check flags a mismatch instead of refusing work | MERGED (#3188, 2026-12-07, `20270419170000_field_tank_flag_not_refuse`) | Goes live only in the same release as #3286 or after it (Mason 2026-12-07); a release cut at or after `56f77d57a` satisfies it |
 | Gram/mg pricing, split acres add up (#1933) | MERGED (#3204, 2026-12-07, `20270419190000`, `20270419190100`, `20270419190200`) | |
-| 2.5 Review checks | NOT STARTED | Lane C writes its contract first (`NEXT-STEPS-2026-12-07.md`) |
+| 2.5 Review checks | WAITING ON MASON (contract) | Lane C contract `CONTRACT-review-checks.md` (2026-12-07): `field_job_usage`, review actions, close decision table, #3242 boundary. Four money questions to Mason at its end; database build (Codex Sol 6.2, Opus review, Sol gate) starts after his answers |
 | 2.6 FP-3 archive fields | PARKED (Mason 2026-11-27, orchestrator chat: "hold off on that work"; it edits Taha's writers, against the 11-22 promise to Taha) | Quote, blend-ticket and order writers (Taha) |
 | 2.7 Mixer account | NOT STARTED | Mason said yes 2026-11-25; created after loads and stock is on staging |
 | Office job screen on the 2.1 schema | MERGED (#3029, 2026-12-04; flags off) | |

@@ -14,6 +14,15 @@ BEGIN
      OR to_regclass('public.field_load_jobs') IS NULL THEN
     RAISE EXCEPTION 'FIELD_LANE_A_BATCH_SAVE_PREFLIGHT: apply 20270413210000 first';
   END IF;
+  -- Replace only the bodies 20270413210000 installed, so a later fix to either is never silently undone.
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc
+       WHERE oid = 'public._cost_step2_job_chemicals(uuid,jsonb,text)'::regprocedure)
+       IS DISTINCT FROM 'b49d29cba52d5625bf26945e996b831d'
+     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc
+          WHERE oid = 'public._save_job_cost_step2_batch_impl(uuid,jsonb,jsonb,jsonb,uuid,text)'::regprocedure)
+       IS DISTINCT FROM '4c4dc8fb15794c7dcc6e2fe81e9cd6ec' THEN
+    RAISE EXCEPTION 'FIELD_LANE_A_BATCH_SAVE_PREFLIGHT: a pinned function body changed; rebase and review';
+  END IF;
 END;
 $preflight$;
 
@@ -1288,7 +1297,7 @@ BEGIN
   -- keeps that id, so a tank naming it stays valid; anything else gets a new id.
   SELECT COALESCE(array_agg(jc.id), '{}') INTO v_kept_line_ids FROM job_chemicals jc WHERE jc.job_id = v_job_id;
   DELETE FROM job_chemicals WHERE job_id = v_job_id;
-  FOR v_chem IN SELECT * FROM jsonb_array_elements(p_chemicals) LOOP
+  FOR v_chem IN SELECT e.value FROM jsonb_array_elements(p_chemicals) WITH ORDINALITY AS e(value, ord) ORDER BY e.ord LOOP
     v_line_id := public._cost_step2_try_uuid(v_chem->>'id');
     IF v_line_id IS NULL OR NOT (v_line_id = ANY (v_kept_line_ids)) OR v_line_id = ANY (v_used_line_ids) THEN
       v_line_id := gen_random_uuid();
@@ -1362,7 +1371,7 @@ DECLARE
   v_fn record;
 BEGIN
   FOR v_fn IN
-    SELECT e.signature, p.oid, p.proowner, p.prosecdef, p.proconfig
+    SELECT e.signature, p.oid, p.prosecdef, p.proconfig
       FROM (VALUES ('public._cost_step2_job_chemicals(uuid,jsonb,text)'),
                    ('public._save_job_cost_step2_batch_impl(uuid,jsonb,jsonb,jsonb,uuid,text)')) AS e(signature)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)

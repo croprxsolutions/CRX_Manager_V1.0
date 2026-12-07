@@ -48,6 +48,7 @@ DECLARE
   v_found boolean;
   v_factor numeric;
   v_line_id uuid;
+  v_used_cost_ids uuid[] := '{}';
 BEGIN
   IF jsonb_typeof(p_chemicals) IS DISTINCT FROM 'array' THEN RETURN p_chemicals; END IF;
   v_batch := COALESCE(p_stock_path = 'batch', false);
@@ -71,7 +72,9 @@ BEGIN
         -- Lane A: the line's own cost first (same id, product, unit and supplier), then a line of the
         -- same supplier; never another supplier's line, whatever its position.
         v_line_id := public._cost_step2_try_uuid(v_chem->>'id');
-        IF v_line_id IS NOT NULL THEN
+        -- A repeated id costs only its first row, as only that row keeps the id.
+        IF v_line_id IS NOT NULL AND NOT (v_line_id = ANY (v_used_cost_ids)) THEN
+          v_used_cost_ids := v_used_cost_ids || v_line_id;
           SELECT jc.cost_per_unit_cents INTO v_cost FROM public.job_chemicals jc
            WHERE jc.id = v_line_id AND jc.job_id = p_job_id AND jc.product_id = v_product_id
              AND lower(btrim(COALESCE(jc.unit, ''))) = v_unit
@@ -1293,16 +1296,19 @@ BEGIN
 
   -- Replace chemicals (now incl. extras: diluent_rate, rei_hours, phi_days,
   -- warehouse, vendor)
-  -- Lane A: a line sent with its own id (one of this job's lines before the save, same product,
-  -- used once) keeps that id, so a tank naming it stays valid and still means the same chemical;
-  -- anything else, including a product swap on the line, gets a new id.
-  SELECT COALESCE(jsonb_object_agg(jc.id::text, jc.product_id::text), '{}') INTO v_kept_lines
-    FROM job_chemicals jc WHERE jc.job_id = v_job_id;
+  -- Lane A: a line sent with its own id (one of this job's lines before the save, same product and
+  -- same supplier, used once) keeps that id, so a tank naming it stays valid and still means the same
+  -- chemical from the same source; a product or supplier change gets a new id, so a mixer working
+  -- from an older tank is refused instead of drawing under the new source (Sol DB R1 HIGH).
+  SELECT COALESCE(jsonb_object_agg(jc.id::text, jc.product_id::text || '|' || COALESCE(jc.source_vendor_id::text, '')), '{}')
+    INTO v_kept_lines FROM job_chemicals jc WHERE jc.job_id = v_job_id;
   DELETE FROM job_chemicals WHERE job_id = v_job_id;
   FOR v_chem IN SELECT e.value FROM jsonb_array_elements(p_chemicals) WITH ORDINALITY AS e(value, ord) ORDER BY e.ord LOOP
     v_line_id := public._cost_step2_try_uuid(v_chem->>'id');
     IF v_line_id IS NULL OR v_line_id = ANY (v_used_line_ids)
-       OR (v_kept_lines ->> v_line_id::text) IS DISTINCT FROM public._cost_step2_try_uuid(v_chem->>'product_id')::text THEN
+       OR (v_kept_lines ->> v_line_id::text) IS DISTINCT FROM
+          public._cost_step2_try_uuid(v_chem->>'product_id')::text || '|'
+          || COALESCE(public._cost_step2_try_uuid(v_chem->>'source_vendor_id')::text, '') THEN
       v_line_id := gen_random_uuid();
     ELSE
       v_used_line_ids := v_used_line_ids || v_line_id;

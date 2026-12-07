@@ -1,11 +1,11 @@
 -- Team Board callback outcomes (Mason, 2026-11-27; ported to staging 2026-12-06).
 -- Contract: docs/plans/2026-11-27-callback-outcomes-CONTRACT.md. Record: docs/reference/migrations.d/20270418150000_record_team_callback_outcome.md
 -- WHAT: one save records an outbound call outcome in customer history (log_customer_interaction), completes the
--- Team Board task (complete_team_note) and, with a date, creates one new to-do for the same customer (always the customer, never the quote).
+-- Team Board task (complete_team_note) and, with a date, creates one new to-do for the same customer. Customer-linked
+-- tasks only: quote-linked tasks are refused and keep today's flow (Mason, 2026-12-06; quote support is a planned follow-up).
 -- Adds nullable unique customer_interactions.callback_note_id (source task; ON DELETE SET NULL) and a trigger that
 -- stops browser roles from setting or moving it. Existing rows are not written; no backfill.
--- WHO: active admin, or active sales rep who created or is assigned the task, with Customers (and Quotes for a
--- quote task) page access. Office is not included (its call logging, #2778, stays on the customer page).
+-- WHO: active admin, or active sales rep who created or is assigned the task, with Customers page access. Office is not included (its call logging, #2778, stays on the customer page).
 -- ROLLBACK (its own reviewed forward migration): revert the Team Board button first, then
 -- DROP FUNCTION public.record_team_callback_outcome(uuid, jsonb, text, text, date, text). Keep the column and guard so
 -- logged history keeps its source task.
@@ -42,7 +42,7 @@ CREATE TRIGGER guard_callback_note_link
   BEFORE INSERT OR UPDATE OF callback_note_id, customer_id ON public.customer_interactions
   FOR EACH ROW EXECUTE FUNCTION public.guard_callback_note_link();
 
--- Once a call is filed against a task, the task keeps its customer or quote, so the saved call never points at a
+-- Once a call is filed against a task, the task keeps its customer link, so the saved call never points at a
 -- task now shown under another farm. SECURITY DEFINER: the editor may not be able to read the call row under RLS.
 CREATE FUNCTION public.guard_callback_source_task_link()
 RETURNS trigger
@@ -109,7 +109,6 @@ BEGIN
   IF v_role = 'sales_rep' AND (
        (v_task.created_by IS DISTINCT FROM v_actor AND v_task.assigned_to IS DISTINCT FROM v_actor)
        OR COALESCE('customers' = ANY(v_denied_pages), false)
-       OR (v_task.linked_entity_type = 'quote' AND COALESCE('quotes' = ANY(v_denied_pages), false))
      ) THEN
     RAISE EXCEPTION 'CALLBACK_ACCESS_DENIED';
   END IF;
@@ -133,17 +132,11 @@ BEGIN
     RAISE EXCEPTION 'CALLBACK_ALREADY_RECORDED';
   END IF;
   IF v_task.is_completed OR v_task.note_type <> 'todo' OR v_task.linked_entity_id IS NULL
-     OR v_task.linked_entity_type IS NULL OR v_task.linked_entity_type NOT IN ('customer', 'quote') THEN
+     OR v_task.linked_entity_type IS DISTINCT FROM 'customer' THEN
     RAISE EXCEPTION 'CALLBACK_TASK_UNAVAILABLE';
   END IF;
-  -- The customer the screen showed is part of the snapshot: a quote moved to another customer, or a deleted
-  -- quote, refuses the save instead of filing the call elsewhere (Sol HIGHs, 2026-12-06).
-  IF v_task.linked_entity_type = 'quote' THEN
-    SELECT customer_id INTO v_customer_id FROM public.quotes
-    WHERE id = v_task.linked_entity_id AND deleted_at IS NULL FOR SHARE;
-  ELSE
-    SELECT id INTO v_customer_id FROM public.customers WHERE id = v_task.linked_entity_id FOR SHARE;
-  END IF;
+  -- The customer the screen showed is part of the snapshot (Sol HIGHs, 2026-12-06).
+  SELECT id INTO v_customer_id FROM public.customers WHERE id = v_task.linked_entity_id FOR SHARE;
   IF v_customer_id IS NULL THEN
     RAISE EXCEPTION 'CALLBACK_TASK_UNAVAILABLE';
   END IF;
@@ -192,8 +185,7 @@ BEGIN
     RAISE EXCEPTION 'CALLBACK_INTERACTION_NOT_SAVED';
   END IF;
 
-  -- The follow-up is always tied to the farm the call was filed under, never the quote, so a quote later moved to
-  -- another customer cannot carry the next call away from this farm (Mason, 2026-12-06).
+  -- The follow-up is tied to the farm the call was filed under (Mason, 2026-12-06).
   IF p_next_follow_up IS NOT NULL THEN
     SELECT id INTO v_assignee FROM public.profiles
     WHERE id = v_task.assigned_to AND is_active AND (
@@ -228,4 +220,4 @@ REVOKE ALL ON FUNCTION public.record_team_callback_outcome(uuid, jsonb, text, te
 GRANT EXECUTE ON FUNCTION public.record_team_callback_outcome(uuid, jsonb, text, text, date, text) TO authenticated;
 
 COMMENT ON FUNCTION public.record_team_callback_outcome(uuid, jsonb, text, text, date, text) IS
-  'Record one call outcome for a customer or quote task and complete it, optionally scheduling a fresh task in the same transaction. Actor and entity come from auth.uid() and the locked Team Board task.';
+  'Record one call outcome for a customer-linked task and complete it, optionally scheduling a fresh task in the same transaction. Actor and entity come from auth.uid() and the locked Team Board task.';

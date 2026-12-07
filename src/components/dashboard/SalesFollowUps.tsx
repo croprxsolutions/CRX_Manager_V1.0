@@ -41,7 +41,7 @@ async function readStaleQuotes() {
   const rows = page.rows.slice(0, PREVIEW_SIZE);
   const [directory, callbacks] = await Promise.all([
     readNames(rows.map((row) => row.assigned_sales_rep)),
-    readQuoteCallbacks(rows),
+    readQuoteCallbacks(rows.map((row) => row.quote_id)),
   ]);
   return {
     rows, total: page.total, names: directory.names, byQuote: callbacks.byQuote,
@@ -51,22 +51,18 @@ async function readStaleQuotes() {
   };
 }
 
-async function readQuoteCallbacks(quotes: StaleQuoteRow[]) {
+async function readQuoteCallbacks(quoteIds: string[]) {
   const byQuote = new Map<string, string>();
-  if (!quotes.length) return { byQuote, error: null };
-  // A quote can already have a callback owned by another rep or awaiting assignment, either on the quote or on its
-  // farm: a Team Board callback schedules its follow-up on the farm (Mason, 2026-12-06).
-  const entityIds = [...new Set(quotes.flatMap((row) => [row.quote_id, row.customer_id]))];
+  if (!quoteIds.length) return { byQuote, error: null };
+  // A quote can already have a callback owned by another rep or awaiting assignment.
   const result = await fetchAllRows((from, to) => pageWithList(supabase.from('team_notes')
-    .select('id, linked_entity_type, linked_entity_id', { count: 'exact' })
+    .select('id, linked_entity_id', { count: 'exact' })
     .eq('note_type', 'todo').eq('is_completed', false).is('deleted_at', null)
-    .in('linked_entity_type', ['quote', 'customer']).in('linked_entity_id', entityIds)
+    .eq('linked_entity_type', 'quote').in('linked_entity_id', quoteIds)
     .order('due_date', { nullsFirst: false }).order('id').range(from, to)));
   if (result.error || !result.data) return { byQuote, error: result.error ?? new Error('Missing quote callback list') };
-  const first = (type: string, id: string) => result.data?.find((row) => row.linked_entity_type === type && row.linked_entity_id === id)?.id;
-  for (const quote of quotes) {
-    const task = first('quote', quote.quote_id) ?? first('customer', quote.customer_id);
-    if (task) byQuote.set(quote.quote_id, task);
+  for (const row of result.data) {
+    if (row.linked_entity_id && !byQuote.has(row.linked_entity_id)) byQuote.set(row.linked_entity_id, row.id);
   }
   return { byQuote, error: null };
 }

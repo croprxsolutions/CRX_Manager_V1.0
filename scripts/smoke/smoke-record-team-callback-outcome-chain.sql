@@ -11,9 +11,7 @@
 --   replay returns the same receipt and writes nothing -> edited replay refused
 --   -> reopened task cannot log a second outcome -> admin saves with no date
 --   (default summary, no new task) -> browser role cannot attach or move the
---   link -> quote task: assigned rep denied Quotes refused, quote moved to another
---   customer refused as changed, deleted quote refused -> quote save files under the quote's customer
---   and its follow-up stays tied to that farm after the quote moves -> grants.
+--   link -> a quote-linked task is refused with nothing written -> grants.
 -- P4 (forged actor) is dropped: the function has no actor parameter.
 -- Synthetic auth users are rollback-only; no real teammate is changed.
 -- ============================================================================
@@ -31,7 +29,6 @@ DECLARE
   v_note2    uuid;
   v_note_d   uuid;
   v_quote    uuid;
-  v_customer2 uuid;
   v_snap     jsonb;
   v_snap2    jsonb;
   v_res      jsonb;
@@ -219,67 +216,27 @@ BEGIN
   END;
   RESET ROLE;
 
-  -- Quote task: Quotes page check, quote moved to another customer, deleted quote
-  SELECT id INTO v_customer2 FROM customers WHERE id <> v_customer ORDER BY created_at LIMIT 1;
-  IF v_customer2 IS NULL THEN
-    INSERT INTO customers (farm_name) VALUES ('[SMOKE] Second farm ' || v_suffix) RETURNING id INTO v_customer2;
-  END IF;
+  -- Quote-linked tasks are refused (customer tasks only, Mason 2026-12-06) and nothing is written
   INSERT INTO quotes (quote_number, customer_id, created_by, status, commission_split)
   VALUES ('[SMOKE] CBO-' || v_suffix, v_customer, v_admin, 'draft', '{"splits": []}'::jsonb)
   RETURNING id INTO v_quote;
-  UPDATE profiles SET denied_pages = ARRAY['quotes'] WHERE id = v_denied;
   INSERT INTO team_notes (title, note_type, priority, created_by, assigned_to, due_date, linked_entity_type, linked_entity_id)
-  VALUES ('[SMOKE] quote callback ' || v_suffix, 'todo', 'high', v_admin, v_denied, v_today, 'quote', v_quote)
+  VALUES ('[SMOKE] quote callback ' || v_suffix, 'todo', 'high', v_admin, v_admin, v_today, 'quote', v_quote)
   RETURNING id INTO v_note_d;
   v_snap2 := jsonb_build_object('title', '[SMOKE] quote callback ' || v_suffix, 'content', NULL::text, 'priority', 'high',
-    'due_date', to_char(v_today, 'YYYY-MM-DD'), 'assigned_to', v_denied,
+    'due_date', to_char(v_today, 'YYYY-MM-DD'), 'assigned_to', v_admin,
     'linked_entity_type', 'quote', 'linked_entity_id', v_quote, 'customer_id', v_customer);
-  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_denied, 'role', 'authenticated')::text, true);
-  BEGIN
-    PERFORM record_team_callback_outcome(v_note_d, v_snap2, 'connected', NULL, NULL, NULL);
-    RAISE EXCEPTION 'SMOKE_FAIL: assigned rep denied Quotes was ALLOWED';
-  EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-    IF SQLERRM NOT LIKE 'CALLBACK_ACCESS_DENIED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: Quotes-denied rep expected CALLBACK_ACCESS_DENIED, got: %', SQLERRM; END IF;
-  END;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
-  UPDATE quotes SET customer_id = v_customer2 WHERE id = v_quote;
   BEGIN
-    PERFORM record_team_callback_outcome(v_note_d, v_snap2, 'connected', NULL, NULL, NULL);
-    RAISE EXCEPTION 'SMOKE_FAIL: quote moved to another customer was ALLOWED';
+    PERFORM record_team_callback_outcome(v_note_d, v_snap2, 'connected', NULL, v_today + 1, NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: quote-linked task was ALLOWED';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-    IF SQLERRM NOT LIKE 'CALLBACK_TASK_CHANGED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: moved quote expected CALLBACK_TASK_CHANGED, got: %', SQLERRM; END IF;
-  END;
-  UPDATE quotes SET deleted_at = now() WHERE id = v_quote;
-  BEGIN
-    PERFORM record_team_callback_outcome(v_note_d, v_snap2 || jsonb_build_object('customer_id', v_customer2), 'connected', NULL, NULL, NULL);
-    RAISE EXCEPTION 'SMOKE_FAIL: deleted quote was ALLOWED';
-  EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-    IF SQLERRM NOT LIKE 'CALLBACK_TASK_UNAVAILABLE%' THEN RAISE EXCEPTION 'SMOKE_FAIL: deleted quote expected CALLBACK_TASK_UNAVAILABLE, got: %', SQLERRM; END IF;
+    IF SQLERRM NOT LIKE 'CALLBACK_TASK_UNAVAILABLE%' THEN RAISE EXCEPTION 'SMOKE_FAIL: quote task expected CALLBACK_TASK_UNAVAILABLE, got: %', SQLERRM; END IF;
   END;
   SELECT count(*) INTO v_n FROM customer_interactions WHERE callback_note_id = v_note_d;
-  IF v_n <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: refused quote calls wrote % interactions', v_n; END IF;
-
-  -- A quote callback files under the quote's customer; its follow-up is tied to that farm, not the quote, so
-  -- moving the quote later leaves the follow-up with the farm. The assignee needs only Customers access.
-  UPDATE quotes SET deleted_at = NULL WHERE id = v_quote;
-  v_res := record_team_callback_outcome(v_note_d, v_snap2 || jsonb_build_object('customer_id', v_customer2),
-    'connected', NULL, v_today + 1, NULL);
-  IF (v_res->>'customer_id')::uuid IS DISTINCT FROM v_customer2
-     OR (SELECT customer_id FROM customer_interactions WHERE id = (v_res->>'interaction_id')::uuid) IS DISTINCT FROM v_customer2 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: quote callback filed under the wrong customer: %', v_res;
-  END IF;
-  UPDATE quotes SET customer_id = v_customer WHERE id = v_quote;
-  SELECT * INTO v_row FROM team_notes WHERE id = (v_res->>'follow_up_note_id')::uuid;
-  IF v_row.linked_entity_type IS DISTINCT FROM 'customer' OR v_row.linked_entity_id IS DISTINCT FROM v_customer2
-     OR v_row.assigned_to IS DISTINCT FROM v_denied THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: quote follow-up not tied to the farm: %', to_jsonb(v_row);
-  END IF;
-  IF (SELECT linked_entity_type FROM team_notes WHERE id = v_note_d) IS DISTINCT FROM 'quote' THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the source quote task lost its quote link';
-  END IF;
+  IF v_n <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: refused quote call wrote % interactions', v_n; END IF;
+  IF (SELECT is_completed FROM team_notes WHERE id = v_note_d) THEN RAISE EXCEPTION 'SMOKE_FAIL: refused quote task was completed'; END IF;
 
   -- Grants
   IF has_function_privilege('anon', 'public.record_team_callback_outcome(uuid,jsonb,text,text,date,text)', 'EXECUTE') THEN

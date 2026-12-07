@@ -30,7 +30,7 @@ const callback = (id: string, title: string, dueDate: string, entityType = 'cust
   linked_entity_type: entityType, linked_entity_id: entityType === 'quote' ? 'quote-1' : 'farm',
 });
 const stale = (id: string, quoteNumber: string) => ({
-  quote_id: id, quote_number: quoteNumber, customer_id: `farm-${id}`, farm_name: 'Oak Farm', assigned_sales_rep: 'rep',
+  quote_id: id, quote_number: quoteNumber, farm_name: 'Oak Farm', assigned_sales_rep: 'rep',
   quote_age_days: 23, last_interaction_at: null,
 });
 
@@ -115,7 +115,7 @@ describe('Sales follow-ups', () => {
   });
 
   it('opens the existing exact callback and offers scheduling for a different quote', async () => {
-    const approvedQuoteTasks = read([{ id: 'task-id', linked_entity_type: 'quote', linked_entity_id: 'quote-1' }]);
+    const approvedQuoteTasks = read([{ id: 'task-id', linked_entity_id: 'quote-1' }]);
     const myTasks = read([]);
     db.from.mockImplementation((table) => {
       if (table === 'team_notes') return {
@@ -128,21 +128,8 @@ describe('Sales follow-ups', () => {
     expect(await screen.findByRole('link', { name: 'Open callback for quote Q-1' })).toHaveAttribute('href', '/team-board?note=task-id');
     expect(screen.getByRole('button', { name: 'Schedule callback for quote Q-2' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Schedule callback for quote Q-1' })).not.toBeInTheDocument();
-    expect(approvedQuoteTasks.in).toHaveBeenCalledWith('linked_entity_id', ['quote-1', 'farm-quote-1', 'quote-2', 'farm-quote-2']);
+    expect(approvedQuoteTasks.in).toHaveBeenCalledWith('linked_entity_id', ['quote-1', 'quote-2']);
     expect(approvedQuoteTasks.eq).not.toHaveBeenCalledWith('assigned_to', expect.anything());
-  });
-
-  it("treats an open callback on the quote's farm as the existing callback", async () => {
-    // A Team Board callback schedules its follow-up on the farm, not the quote (Mason, 2026-12-06).
-    const quoteTasks = read([{ id: 'farm-task', linked_entity_type: 'customer', linked_entity_id: 'farm-quote-2' }]);
-    db.from.mockImplementation((table) => {
-      if (table === 'team_notes') return { select: (columns: string) => columns.includes('title') ? read([]) : quoteTasks };
-      return read(names);
-    });
-    render(<MemoryRouter><SalesFollowUps profile={profile} deniedPages={[]} /></MemoryRouter>);
-    expect(await screen.findByRole('link', { name: 'Open callback for quote Q-2' })).toHaveAttribute('href', '/team-board?note=farm-task');
-    expect(screen.getByRole('button', { name: 'Schedule callback for quote Q-1' })).toBeVisible();
-    expect(quoteTasks.in).toHaveBeenCalledWith('linked_entity_type', ['quote', 'customer']);
   });
 
   it('reloads the first manager page when closing an assignment from a later page', async () => {
@@ -221,7 +208,7 @@ describe('Sales follow-ups', () => {
       if (table !== 'team_notes') return read(names);
       return {
         select: (columns: string) => read(columns.includes('title') || !someoneElseAddedTask
-          ? [] : [{ id: 'new-task', linked_entity_type: 'quote', linked_entity_id: 'quote-1' }]),
+          ? [] : [{ id: 'new-task', linked_entity_id: 'quote-1' }]),
       };
     });
     render(<MemoryRouter><SalesFollowUps profile={profile} deniedPages={[]} /></MemoryRouter>);

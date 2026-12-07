@@ -26,7 +26,7 @@ const task: TeamNote = {
   id: 'task', title: 'Call farm', content: null, note_type: 'todo', priority: 'high',
   is_pinned: false, is_completed: false, assigned_to: 'rep', due_date: null,
   completed_by: null, completed_at: null, deleted_at: null, deleted_by: null, last_escalated_at: null,
-  created_by: 'admin', linked_entity_type: 'quote', linked_entity_id: 'quote',
+  created_by: 'admin', linked_entity_type: 'customer', linked_entity_id: 'farm',
   created_at: '2026-11-27T00:00:00Z', updated_at: '2026-11-27T00:00:00Z',
 };
 
@@ -34,7 +34,6 @@ describe('Callback outcome form', () => {
   beforeEach(() => {
     rpc.mockReset();
     toast.mockReset();
-    rows.quotes = { customer_id: 'farm' };
     rows.customers = { farm_name: 'Invented Farm' };
     rows.customer_interactions = [];
   });
@@ -46,6 +45,12 @@ describe('Callback outcome form', () => {
     rows.customer_interactions = [{ id: 'earlier' }];
     render(<CallbackOutcomeModal task={task} userId="rep" onClose={vi.fn()} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('An outcome is already in customer history');
+    expect(screen.getByRole('button', { name: 'Save outcome' })).toBeDisabled();
+  });
+
+  it('blocks a quote-linked task: quote callbacks keep the checkbox for now', async () => {
+    render(<CallbackOutcomeModal task={{ ...task, linked_entity_type: 'quote', linked_entity_id: 'quote' }} userId="rep" onClose={vi.fn()} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent("This task's customer is no longer available.");
     expect(screen.getByRole('button', { name: 'Save outcome' })).toBeDisabled();
   });
 
@@ -69,7 +74,7 @@ describe('Callback outcome form', () => {
       p_note_id: task.id, p_outcome: 'no_answer', p_call_notes: 'Try after lunch',
       p_next_follow_up: '2099-12-01', p_idempotency_key: expect.any(String),
       p_expected_task: { title: task.title, content: null, priority: task.priority, due_date: null,
-        assigned_to: 'rep', linked_entity_type: 'quote', linked_entity_id: 'quote', customer_id: 'farm' },
+        assigned_to: 'rep', linked_entity_type: 'customer', linked_entity_id: 'farm', customer_id: 'farm' },
     });
     expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
     expect(logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ entityId: 'interaction', customerId: 'farm' }));

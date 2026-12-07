@@ -624,8 +624,8 @@ export default function TeamBoard() {
   const canLogCallback = (note: TeamNote) => {
     const denied = profile?.denied_pages ?? [];
     return profile?.is_active === true && (role === 'admin' || role === 'sales_rep') && canComplete(note) && note.note_type === 'todo' && !note.is_completed
-      && !!note.linked_entity_id && hasPageAccess(role, denied, 'customers')
-      && (note.linked_entity_type === 'customer' || (note.linked_entity_type === 'quote' && hasPageAccess(role, denied, 'quotes')));
+      // Customer-linked tasks only (Mason, 2026-12-06); quote callbacks keep the checkbox until quote support ships.
+      && note.linked_entity_type === 'customer' && !!note.linked_entity_id && hasPageAccess(role, denied, 'customers');
   };
 
   // ── Filtering ──

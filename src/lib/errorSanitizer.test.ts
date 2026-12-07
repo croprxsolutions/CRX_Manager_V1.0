@@ -80,7 +80,7 @@ describe('sanitizeError', () => {
 
   it('explains why a task with a recorded callback keeps its customer', () => {
     expect(sanitizeError({ message: 'CALLBACK_SOURCE_TASK_LOCKED' }))
-      .toBe("Nothing was saved. A callback outcome is recorded on this task, so its customer or quote can't change. Make a new task instead.");
+      .toBe("Nothing was saved. A callback outcome is recorded on this task, so its customer can't change. Make a new task instead.");
   });
 
   it('turns a crop + timing refusal into plain words (USE-1)', () => {

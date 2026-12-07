@@ -460,7 +460,7 @@ export function sanitizeError(error: unknown): string {
 
   // 20270418150000: a task with a recorded callback outcome keeps its customer or quote.
   if (/^CALLBACK_SOURCE_TASK_LOCKED(?::|$)/.test(message)) {
-    return "Nothing was saved. A callback outcome is recorded on this task, so its customer or quote can't change. Make a new task instead.";
+    return "Nothing was saved. A callback outcome is recorded on this task, so its customer can't change. Make a new task instead.";
   }
   if (/^PRODUCT_INACTIVE(?::|$)/.test(message)) {
     return message.slice('PRODUCT_INACTIVE'.length).replace(/^:\s*/, '').trim()

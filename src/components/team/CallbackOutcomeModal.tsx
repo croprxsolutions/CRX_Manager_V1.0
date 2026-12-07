@@ -41,24 +41,17 @@ type Target =
   | { state: 'blocked'; message: string };
 
 // The customer the call will be filed under, shown before saving and sent back so the database refuses a change.
+// Customer-linked tasks only (Mason, 2026-12-06): quote-linked tasks keep today's checkbox flow.
 async function loadTarget(task: TeamNote): Promise<Target> {
-  let customerId: string | null = null;
-  if (task.linked_entity_type === 'quote' && task.linked_entity_id) {
-    const { data, error } = await supabase.from('quotes').select('customer_id')
-      .eq('id', task.linked_entity_id).is('deleted_at', null).maybeSingle();
-    if (error) throw error;
-    customerId = data?.customer_id ?? null;
-  } else if (task.linked_entity_type === 'customer') {
-    customerId = task.linked_entity_id ?? null;
-  }
-  if (!customerId) return { state: 'blocked', message: "This task's customer or quote is no longer available." };
+  const customerId = task.linked_entity_type === 'customer' ? task.linked_entity_id ?? null : null;
+  if (!customerId) return { state: 'blocked', message: "This task's customer is no longer available." };
   const [customer, recorded] = await Promise.all([
     supabase.from('customers').select('farm_name').eq('id', customerId).maybeSingle(),
     supabase.from('customer_interactions').select('id').eq('callback_note_id', task.id).limit(1),
   ]);
   if (customer.error) throw customer.error;
   if (recorded.error) throw recorded.error;
-  if (!customer.data) return { state: 'blocked', message: "This task's customer or quote is no longer available." };
+  if (!customer.data) return { state: 'blocked', message: "This task's customer is no longer available." };
   if (recorded.data.length > 0) {
     return { state: 'blocked', message: 'An outcome is already in customer history. Use the next task or create a new one for another call.' };
   }

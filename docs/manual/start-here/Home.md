@@ -6,7 +6,9 @@ tags: [start-here]
 
 Welcome to the CRX Manager knowledge vault. This is the shared notebook for **Mason Wells** (owner) and **Taha** (developer). It holds where the app is going, why, and how the code is organized.
 
-> **This vault is the `docs/` folder of the CRX Manager code.** Every note here is a normal file in the repository. When Taha pulls the code he gets the same vault, and changes travel through Git like any other change.
+> **These notes are the `docs/` folder of the CRX Manager code**, which can be opened in Obsidian as a vault. Every note here is a normal file in the public repository; when Taha pulls the code he gets the same notes, and changes travel through Git like any other change.
+>
+> **Business context is not here.** Customers, suppliers, money and the "why" behind decisions live in Mason's separate Obsidian vaults outside this repository. See [knowledge-vaults.md](../../reference/knowledge-vaults.md).
 
 ## Start here
 

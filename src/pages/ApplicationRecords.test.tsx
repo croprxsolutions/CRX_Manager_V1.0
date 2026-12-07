@@ -42,7 +42,7 @@ const exportButton = () => screen.getByRole('button', { name: 'Export CSV' });
 
 beforeEach(() => {
   vi.clearAllMocks();
-  from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers' ? customers : records));
+  from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? customers : records));
 });
 
 afterEach(() => { from.mockReset(); });

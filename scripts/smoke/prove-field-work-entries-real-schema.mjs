@@ -123,8 +123,12 @@ function stagingTailMigrations(stagingHead) {
   const missingPrefix = tail.map((x) => path.basename(x)).filter((x) => x < BASE);
   assert.ok(missingPrefix.every((x) => !latestLocal || x > latestLocal),
     `staging has a missing pre-2.1 migration that cannot follow local prefix: ${missingPrefix.join(', ')}`);
-  // Staging-only migrations stamped after 2.2 are replayed in stamp order with the local follow-ups (see prove()),
-  // so a branch need not merge staging, or restamp, just to run this proof (restamps are the merge captain's job).
+  // While 2.2 itself is branch-only, nothing on staging may sort after it (staging would apply 2.2 last).
+  // Once 2.2 is on staging, staging-only migrations after it replay before the branch's own follow-ups (see
+  // prove()), so a branch need not merge staging, or restamp, just to run this proof (restamps are the captain's job).
+  const afterCandidate = tail.map((x) => path.basename(x)).filter((x) => x > CANDIDATE);
+  assert.ok(afterCandidate.length === 0 || remote.some((x) => path.basename(x) === CANDIDATE),
+    `origin/staging has migration(s) after ${CANDIDATE}; restamp 2.2 after the current staging tail: ${afterCandidate.join(', ')}`);
   const branchDelta = git(['diff', '--name-status', 'HEAD', stagingHead, '--', 'supabase/migrations'])
     // Branch-only migrations (2.1, 2.2) show as D from HEAD to staging; only staging-side changes must equal the tail.
     .split(/\r?\n/).filter(Boolean).filter((x) => !x.startsWith('D'));
@@ -399,12 +403,14 @@ async function prove() {
   }
   applySql(SQL, `2.2 migration ${CANDIDATE}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
-  // Local follow-up migrations to 2.2 (for example 20270418020000) and staging-only migrations stamped after 2.2
-  // apply after it, together in stamp (release) order.
+  // After 2.2, in the order staging applies them: every migration already on staging (local copies and
+  // staging-only files) in stamp order, then the branch's own new follow-ups, which land after all of those.
+  const onStaging = new Set(git(['ls-tree', '--name-only', stagingHead, 'supabase/migrations/']).split(/\r?\n/).map((x) => path.basename(x)));
+  const rank = (m) => (m.local && !onStaging.has(m.name) ? 1 : 0);
   const after = [
     ...chain.filter((x) => x > CANDIDATE).map((name) => ({ name, local: true })),
     ...tail.filter((x) => path.basename(x) > CANDIDATE).map((file) => ({ name: path.basename(file), file })),
-  ].sort((x, y) => (x.name < y.name ? -1 : 1));
+  ].sort((x, y) => rank(x) - rank(y) || (x.name < y.name ? -1 : 1));
   for (const m of after) {
     const sql = m.local ? readFileSync(path.join(ROOT, 'supabase', 'migrations', m.name), 'utf8') : git(['show', `${stagingHead}:${m.file}`]);
     applySql(sql.replaceAll('\r\n', '\n'), `2.2 follow-up ${m.local ? 'local' : 'staging'} ${m.name}`);

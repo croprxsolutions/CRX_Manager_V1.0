@@ -74,6 +74,7 @@ const RED = [
   ['H', /\(H\) closed month: want 192\.00\/128\.00\|320\.00 closed month 0 open month -8000, got 240\.00\/160\.00\|400\.00 closed month 0 open month 0/, 'closed month (M7)'],
   ['J', /\(J\) the credit replayed: want 192\.00\/128\.00\|320\.00 memos \d+, got 240\.00\/160\.00\|400\.00/, 'replay'],
   ['L', /\(L\) billed at \$12, 20 of 100 returned: want 192\.00\/128\.00\|320\.00, got 240\.00\/160\.00\|400\.00/, 'billed over the booked price'],
+  ['N', /\(N\) 5¢ at 56\/33\/11, 4 of 5 returned: want 0\.01\/0\.00\/0\.00\|0\.01 lowest 0\.00, got 0\.03\/0\.02\/0\.00\|0\.05 lowest 0\.00/, 'cents: no row below zero'],
   ['M', /\(M\) a row paid before the return: want 240\.00\/128\.00\|400\.00 earned 32000, got 240\.00\/160\.00\|400\.00 earned 40000/, 'a row paid before the return'],
 ];
 const GUARDS = [['I', 'a $0 return of unbilled units (X9) moves nothing'], ['K', 'a sale with no return is never touched']];
@@ -119,7 +120,7 @@ function expectBefore(phase) {
   const r = chain(NEW_CHAIN);
   assert.ok(!r.pass, `${phase}: the chain must fail before the candidate`);
   assert.match(r.fail, /^SMOKE_FAIL:/, `${phase}: the chain did not reach its cases: ${r.fail}`);
-  const broken = [...r.fail.matchAll(/\(([A-M])\) setup failed: [^;]*/g)].map((m) => m[0]);
+  const broken = [...r.fail.matchAll(/\(([A-N])\) setup failed: [^;]*/g)].map((m) => m[0]);
   assert.deepEqual(broken, [], `${phase}: a fixture failed, so its case proves nothing: ${broken.join(' | ')}`);
   for (const [label, words, what] of RED) {
     assert.match(r.fail, words, `${phase}: case ${label} (${what}) did not fail as expected: ${r.fail}`);
@@ -133,7 +134,7 @@ function expectBefore(phase) {
 
 // A covering chain's outcome without run-specific ids, numbers and suffixes, so BEFORE and AFTER compare as text.
 const norm = (t) => t.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>')
-  .replace(/\b(SMK|RMA|INV|CM|CRT)-[\w-]+/g, '<no>').replace(/\b[0-9a-f]{8}\b/g, '<sfx>');
+  .replace(/\b(SMK|RMA|INV|CM|CRT)-[\w-]+/g, '<no>').replace(/\b(?=[0-9]*[a-f])[0-9a-f]{8}\b/g, '<sfx>');  // a suffix has a letter; an amount never
 function covering(phase, before) {
   const seen = new Map();
   for (const [file, pre] of COVERING) {
@@ -233,17 +234,18 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 // fails fast rather than wait into a lock cycle); the office posts again. Only the credit-vs-post pairs may see it.
 const REFUSED_BY_DESIGN = /RETURN_CREDIT_SOURCE_CONCURRENT/;
 async function race(name, first, second, { postMayBeRefused = false } = {}) {
-  const a = session(`${first}\nSELECT pg_sleep(3);`);
+  const ended = (p) => p.then((r) => ({ ...r, at: Date.now() }));
+  const a = ended(session(`${first}\nSELECT pg_sleep(3);`));
   await pause(800);
   const started = Date.now();
-  const b = session(second);
+  const b = ended(session(second));
   const [ra, rb] = await Promise.all([a, b]);
-  const waited = Date.now() - started;
+  const waited = rb.at - started;
   assert.ok(!/deadlock detected/.test(ra.out + rb.out), `ATTACK (${name}): deadlock\n${ra.out}\n${rb.out}`);
   assert.equal(ra.status, 0, `ATTACK (${name}): the first session failed\n${ra.out}`);
   if (rb.status === 0) {
-    // (Sol r1 LOW 18) the second really met the first: it waited for the first's commit (held 3 s after its call)
-    assert.ok(waited >= 1500, `ATTACK (${name}): the second committed after ${waited} ms, so the two never met`);
+    // (Sol r1 LOW 18, r2 MED 19) the second really met the first: it ended only after the first committed
+    assert.ok(rb.at >= ra.at && waited >= 1500, `ATTACK (${name}): the second ended ${waited} ms in, before the first committed: the two never met`);
     return `both committed; the second waited ${Math.round(waited / 100) / 10} s for the first`;
   }
   assert.ok(postMayBeRefused, `ATTACK (${name}): the second session failed\n${rb.out}`);
@@ -306,6 +308,9 @@ async function main() {
     buildContainer({ stopBefore: CANDIDATE });
     seed();
   } else {
+    // (Sol r2 HIGH 8) only a container this prover built and seeded: its name and its seeded customer
+    assert.match(NAME, /^crx-/, `REUSE: ${NAME} is not a prover container`);
+    assert.equal(scalar(`SELECT count(*) FROM public.customers WHERE id = '${CUST}' AND farm_name IN ('[PROVER] CRT Farm', '[CRT] Farm');`), '1', `REUSE: ${NAME} was not seeded by this prover`);
     // A reused container an earlier run left applied (or reversed with its ledger row): put it back before the candidate.
     if (scalar("SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.commissions'::regclass AND attname = 'returned_cents' AND NOT attisdropped;") === '1') {
       docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/rev.sql'], { input: lf(path.join(SMOKE, REVERSE)) });
@@ -326,7 +331,7 @@ async function main() {
   docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/cand.sql'], { input: lf(CAND_PATH) });
   const auto = psqlFile('/tmp/cand.sql', []);
   assert.notEqual(auto.status, 0);
-  assert.match(`${auto.stdout}\n${auto.stderr}`, /COMMISSION_FOLLOWS_RETURNS_NOT_IN_TRANSACTION|"commission_follows_credited_returns_tx" does not exist/);
+  assert.match(`${auto.stdout}\n${auto.stderr}`, /COMMISSION_FOLLOWS_RETURNS_NOT_IN_TRANSACTION|"commission_follows_credited_returns_tx" does not exist|LOCK TABLE can only be used in transaction blocks/);
   assert.equal(bodies(), M4_BODIES, 'AUTOCOMMIT: a body changed');
   assert.equal(scalar("SELECT count(*) FROM information_schema.columns WHERE table_name = 'commissions' AND column_name = 'returned_cents';"), '0');
   console.log('[case] 2 AUTOCOMMIT: run statement by statement, the file stops at its preflight and changes nothing');
@@ -356,7 +361,7 @@ async function main() {
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every case passes (A-M): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, and a row paid before the return (kept, and taken back in the reports); the controls hold');
+  console.log('[case] 4a AFTER: every case passes (A-N): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, a row paid before the return (kept, and taken back in the reports) and cents (no row below zero); the controls hold');
   covering('AFTER', coveringBefore);
   console.log('[case] 4b AFTER: every covering chain shows exactly what it showed before');
   // 5. ROLES

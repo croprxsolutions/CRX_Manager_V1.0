@@ -24,6 +24,7 @@
 --   K  Control: a sale with no return is never touched (no row history)
 --   L  Billed at $12 over the $10 booked, 20 of 100 returned: a fifth comes off ($192.00 / $128.00 on $320.00)
 --   M  The 60% row paid before 20 of 100 come back: it keeps $240.00, the other goes to $128.00; the P&L earns $320.00
+--   N  Cents: 5 gal at $6.01 (5¢ profit) split 56/33/11, 4 returned: 1¢ left, no row below zero
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -435,9 +436,35 @@ BEGIN
     v_fails := v_fails || ' (M) setup failed: ' || SQLERRM || ';';
   END;
 
+  -- N: cents. 5 gal at $6.01 (5¢ profit), split 56/33/11, 4 returned: 1¢ left, and no row goes below zero (Sol r2 HIGH 1).
+  BEGIN
+    UPDATE customers SET default_commission_split = jsonb_build_object('splits', jsonb_build_array(
+        jsonb_build_object('recipient', (SELECT full_name FROM profiles WHERE id = v_rep1), 'recipient_user_id', v_rep1, 'percentage', 56),
+        jsonb_build_object('recipient', (SELECT full_name FROM profiles WHERE id = v_rep2), 'recipient_user_id', v_rep2, 'percentage', 33),
+        jsonb_build_object('recipient', (SELECT full_name FROM profiles WHERE id = v_admin), 'recipient_user_id', v_admin, 'percentage', 11)))
+     WHERE id = v_customer;
+    v_order := (create_direct_order(v_customer, (now() AT TIME ZONE 'America/Chicago')::date, '[SMOKE] CRT n-' || v_suffix, NULL,
+      jsonb_build_array(jsonb_build_object('product_id', v_product, 'product_name', '[SMOKE] Commission follows returns',
+        'quantity', 5, 'price_per_unit', 6.01, 'unit_cost', 6, 'unit_size', 'Gal')),
+      v_admin, 'smk-crt-order-n-' || v_suffix) ->> 'order_id')::uuid;
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 5, 'n-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 'n-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order);
+    IF v_got IS DISTINCT FROM '0.03/0.02/0.00|0.05' THEN RAISE EXCEPTION 'setup: 5 posted reads %', v_got; END IF;
+    v_got := pg_temp.cr_return(v_admin, v_customer, v_order, 4, 'n-' || v_suffix);
+    IF v_got IS DISTINCT FROM 'credited/2404/memo' THEN RAISE EXCEPTION 'setup: the return closed %', v_got; END IF;
+    v_got := pg_temp.cr_rows(v_order) || ' lowest ' || (SELECT min(commission_amount) FROM commissions WHERE order_id = v_order AND deleted_at IS NULL);
+    IF v_got IS DISTINCT FROM '0.01/0.00/0.00|0.01 lowest 0.00' THEN
+      v_fails := v_fails || ' (N) 5¢ at 56/33/11, 4 of 5 returned: want 0.01/0.00/0.00|0.01 lowest 0.00, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (N) setup failed: ' || SQLERRM || ';';
+  END;
+
   IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL (Sol r1 MED 16), never a pass
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-M)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-N)';
 END
 $smoke$;

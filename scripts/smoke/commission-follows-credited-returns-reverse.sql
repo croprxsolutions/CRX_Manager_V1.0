@@ -10,7 +10,13 @@ SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE commission_follows_credited_returns_reverse_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
 
+-- Month closes and invoice writes wait from here (the apply's order), so no return is credited between reading the sales
+-- below and the triggers going back (Sol r1 HIGH 7), and no month closes after the check below (Sol r2 HIGH 5).
+LOCK TABLE public.accounting_periods, public.invoices, public.invoice_items, public.commissions IN SHARE ROW EXCLUSIVE MODE;
+
 DO $preflight$
+DECLARE
+  v_bad text;
 BEGIN
   IF to_regclass('pg_temp.commission_follows_credited_returns_reverse_tx') IS NULL THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_NOT_IN_TRANSACTION: run this file as one transaction';
@@ -30,15 +36,20 @@ BEGIN
                      'public._report_commission_cents_20270203(date,date)'::regprocedure,
                      'public._order_returned_cents_20270420(uuid)'::regprocedure,
                      'public._commission_largest_remainder_20270420(bigint,uuid[],numeric[])'::regprocedure))
-     IS DISTINCT FROM '156a763f0bc9e7c0ffaa3475bb534b76,1e11d5ca18888e9cde2eb5b228eff23a,c927bea02d230e407de3eb8c37a08f1d,6af811b5a3c47fc9fe8ff95c55df0d2d,b5fdbd4aa4e4c0dd9c491b3a7661eac7' THEN
+     IS DISTINCT FROM '156a763f0bc9e7c0ffaa3475bb534b76,1e11d5ca18888e9cde2eb5b228eff23a,c927bea02d230e407de3eb8c37a08f1d,6af811b5a3c47fc9fe8ff95c55df0d2d,059adee37c0994ece3ac9ae007b76581' THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270420090000';
+  END IF;
+  -- A closed month with a return credit would get its commission back in the reports (they recompute): stop by name.
+  SELECT string_agg(DISTINCT ci.invoice_number || ' (' || ci.invoice_date || ')', ', ') INTO v_bad
+    FROM public.invoices ci
+    JOIN public.invoice_items cl ON cl.invoice_id = ci.id AND cl.return_credit_source_item_id IS NOT NULL
+    JOIN public.accounting_periods ap ON ap.status = 'closed' AND ci.invoice_date BETWEEN ap.period_start AND ap.period_end
+   WHERE ci.invoice_type = 'credit_memo' AND ci.status IN ('posted', 'overdue', 'paid') AND ci.deleted_at IS NULL;
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_CLOSED_MONTH: these return credits are dated in a closed month: %', v_bad;
   END IF;
 END
 $preflight$;
-
--- Invoice writes wait from here, so no return is credited between reading the sales below and the triggers going back
--- (Sol r1 HIGH 7); the apply's order: invoices, their lines, commission rows.
-LOCK TABLE public.invoices, public.invoice_items, public.commissions IN SHARE ROW EXCLUSIVE MODE;
 
 -- The sales to put back, read while the helper still exists.
 CREATE TEMP TABLE commission_follows_credited_returns_reverse_sales ON COMMIT DROP AS

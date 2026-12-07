@@ -55,6 +55,11 @@ SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE commission_follows_credited_returns_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
 
+-- Month closes, then invoice writers (the invoice, its lines, then commission rows in the settle) wait from here, in
+-- that order, so a post in flight finishes first, none starts until this commits (Sol r1 HIGH 6), and no month closes
+-- between the closed-month check below and the commit (Sol r2 HIGH 4).
+LOCK TABLE public.accounting_periods, public.invoices, public.invoice_items, public.commissions IN SHARE ROW EXCLUSIVE MODE;
+
 DO $preflight$
 DECLARE
   v_bad text;
@@ -126,9 +131,6 @@ BEGIN
 END
 $preflight$;
 
--- Invoice writers take the invoice, then its lines, then commission rows (the settle); take the same order here, before
--- the column and the triggers, so a post in flight finishes first and none starts until this commits (Sol r1 HIGH 6).
-LOCK TABLE public.invoices, public.invoice_items, public.commissions IN SHARE ROW EXCLUSIVE MODE;
 
 -- 1. What each credited return takes back ------------------------------------------------------------------------
 ALTER TABLE public.commissions ADD COLUMN returned_cents bigint NOT NULL DEFAULT 0;
@@ -267,9 +269,17 @@ BEGIN
       -- remainder, so the set is exact and no row's take is below zero; Sol r1 MED 8).
       IF v_returned > 0 THEN
         v_gross_new := public._commission_largest_remainder_20270420(round(GREATEST(v_gross, 0) * 100)::bigint, v_ids, v_pcts);
-        SELECT array_agg(round(t * 100)::bigint ORDER BY o) INTO v_ret
-          FROM unnest(public._commission_largest_remainder_20270420(
-                 GREATEST(round(GREATEST(v_gross, 0) * 100)::bigint - v_base_cents, 0), v_ids, v_pcts)) WITH ORDINALITY AS x(t, o);
+        -- the take, in cents, split in proportion to each row's own gross cents, so no row's take is above its gross (no
+        -- row goes below zero; Sol r2 HIGH 1), the set exact by largest remainder
+        SELECT array_agg((floor(r.raw) + CASE WHEN r.rk <= r.extra THEN 1 ELSE 0 END)::bigint ORDER BY r.o) INTO v_ret
+          FROM (SELECT u.o, u.raw, row_number() OVER (ORDER BY u.raw - floor(u.raw) DESC, u.id) AS rk,
+                       u.pool - sum(floor(u.raw)) OVER () AS extra
+                  FROM (SELECT x.o, x.id, t.pool,
+                               CASE WHEN t.total > 0 THEN t.pool * round(x.g * 100) / t.total ELSE 0 END AS raw
+                          FROM unnest(v_ids, v_gross_new) WITH ORDINALITY AS x(id, g, o),
+                               (SELECT sum(round(y.g * 100)) AS total,
+                                       LEAST(GREATEST(sum(round(y.g * 100)) - v_base_cents, 0), sum(round(y.g * 100))) AS pool
+                                  FROM unnest(v_gross_new) AS y(g)) t) u) r;
         SELECT array_agg(g - r / 100.0 ORDER BY o) INTO v_new
           FROM unnest(v_gross_new, v_ret) WITH ORDINALITY AS x(g, r, o);
       ELSE

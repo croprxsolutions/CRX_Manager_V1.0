@@ -35,6 +35,7 @@ function todayInCentralTime(): string {
 const field = {
   fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: null, plannedAcresLeft: 0,
   restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
+  detail: 'Story County · FSA Farm 1234 Tract 56 Field 7',
 };
 
 const job = {
@@ -75,7 +76,7 @@ describe('ApplicatorPhone', () => {
   beforeEach(() => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([job]);
     mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' }]);
-    mocks.loadCrewMemberChoices.mockResolvedValue([{ id: 'member-1', name: 'Sam Helper' }]);
+    mocks.loadCrewMemberChoices.mockResolvedValue([{ id: 'member-1', name: 'Sam Helper', crewName: 'North Crew' }]);
     mocks.saveApplicatorWorkEntry.mockResolvedValue({ recordId: 'pass-1', duplicate: false });
     mocks.markApplicatorJobDone.mockResolvedValue(undefined);
   });
@@ -163,7 +164,7 @@ describe('ApplicatorPhone', () => {
     await openField();
     await chooseLoad();
     fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Sam Helper' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Sam Helper\s*· North Crew/ }));
     const save = screen.getByRole('button', { name: 'Save work entry' });
     await waitFor(() => expect(save).not.toBeDisabled());
     fireEvent.click(save);
@@ -352,6 +353,8 @@ describe('ApplicatorPhone', () => {
     renderPhone();
     fireEvent.click(await screen.findByRole('button', { name: /J-101/ }));
     expect(await screen.findByRole('button', { name: /North 40/ })).toBeInTheDocument();
+    // County and FSA numbers tell look-alike fields apart.
+    expect(screen.getByRole('button', { name: /Story County · FSA Farm 1234 Tract 56 Field 7/ })).toBeInTheDocument();
     expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2);
   });
 

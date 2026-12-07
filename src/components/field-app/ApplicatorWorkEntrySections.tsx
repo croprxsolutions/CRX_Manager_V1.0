@@ -34,6 +34,7 @@ export function WorkEntryTimingSection({
         <div>
           <h2 id="today-entry-heading" className="font-heading text-xl font-bold text-nav-dark">Today's work entry</h2>
           <p className="mt-1 text-sm text-secondary">{field.fieldName}{field.state ? ` · ${field.state}` : ''}</p>
+          {field.detail && <p className="text-xs text-secondary">{field.detail}</p>}
         </div>
         <span className="rounded-full bg-gray-100 px-2.5 py-1 text-sm font-semibold tabular-nums text-nav-dark">
           {field.plannedAcres === null ? 'Acres not set' : `${field.plannedAcres} planned acres`}
@@ -143,7 +144,7 @@ export function CrewSection({ choices, selected, onToggle }: {
             <li key={member.id}>
               <label className="flex min-h-11 cursor-pointer items-center gap-3">
                 <input type="checkbox" checked={selected.includes(member.id)} onChange={() => onToggle(member.id)} className="h-6 w-6 shrink-0 accent-crx-green" />
-                <span className="text-base text-nav-dark">{member.name}</span>
+                <span className="text-base text-nav-dark">{member.name}{member.crewName && <span className="text-sm text-secondary"> · {member.crewName}</span>}</span>
               </label>
             </li>
           ))}

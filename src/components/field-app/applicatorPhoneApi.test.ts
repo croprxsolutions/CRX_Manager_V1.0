@@ -87,7 +87,11 @@ describe('applicatorPhoneApi', () => {
       }],
       error: null,
     });
-    mocks.from.mockReturnValue(jobsCrew);
+    const fields = new MockQueryBuilder({
+      data: [{ id: 'field-1', county: 'Story', fsa_farm_number: '1234', fsa_tract_number: '56', fsa_field_number: '7' }],
+      error: null,
+    });
+    mocks.from.mockImplementation((table: string) => (table === 'fields' ? fields : jobsCrew));
     mocks.rpc.mockResolvedValue({ data: [{ job_id: 'job-1', customer_id: 'cust-1', farm_name: 'Acme Farm', account_number: 'A-1', is_primary: true }], error: null });
     mocks.untypedRpc.mockResolvedValue({ data: fieldWork, error: null });
   });
@@ -98,7 +102,8 @@ describe('applicatorPhoneApi', () => {
     expect(mocks.from).toHaveBeenCalledWith('jobs_crew');
     // Only the signed-in applicator's own jobs, even for a user the view shows more.
     expect(mocks.from.mock.results[0].value.eq).toHaveBeenCalledWith('applicator_id', 'applicator-1');
-    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(mocks.from).toHaveBeenCalledWith('fields');
+    expect(mocks.from).toHaveBeenCalledTimes(2);
     expect(mocks.rpc).toHaveBeenCalledWith('get_jobs_billed_customers', { p_job_ids: ['job-1'] });
     expect(mocks.untypedRpc).toHaveBeenCalledWith('get_field_job_work', { p_job_id: 'job-1' });
     expect(jobs[0]).toMatchObject({
@@ -108,11 +113,19 @@ describe('applicatorPhoneApi', () => {
       fields: [{
         fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 22, plannedAcresLeft: 22,
         restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
+        detail: 'Story County · FSA Farm 1234 Tract 56 Field 7',
       }],
     });
     // A pass the office removed is not shown and does not trigger the duplicate warning.
     expect(jobs[0].entries.map((entry) => entry.id)).toEqual(['pass-1']);
     expect(JSON.stringify(jobs[0])).not.toMatch(/price|cost|memo|commission|split_pct/i);
+  });
+
+  it('still lists the fields when their county and FSA numbers cannot be read', async () => {
+    const jobsCrew = mocks.from('jobs_crew');
+    mocks.from.mockImplementation((table: string) => (table === 'fields' ? new MockQueryBuilder({ data: null, error: new Error('denied') }) : jobsCrew));
+    const jobs = await loadApplicatorPhoneJobs('applicator-1');
+    expect(jobs[0].fields?.[0]).toMatchObject({ fieldId: 'field-1', detail: null });
   });
 
   it('keeps the reported and the planned acres left as two separate figures', async () => {
@@ -130,11 +143,11 @@ describe('applicatorPhoneApi', () => {
   });
 
   it('lists active ground crew members as crew choices', async () => {
-    const crew = new MockQueryBuilder({ data: [{ id: 'member-1', name: ' Sam Helper ' }, { id: 'member-2', name: '' }], error: null });
+    const crew = new MockQueryBuilder({ data: [{ id: 'member-1', name: ' Sam Helper ', ground_crews: { is_active: true, name: 'North Crew' } }, { id: 'member-2', name: '' }], error: null });
     const eq = vi.fn(() => crew);
     Object.assign(crew, { eq });
     mocks.from.mockReturnValue(crew);
-    await expect(loadCrewMemberChoices()).resolves.toEqual([{ id: 'member-1', name: 'Sam Helper' }]);
+    await expect(loadCrewMemberChoices()).resolves.toEqual([{ id: 'member-1', name: 'Sam Helper', crewName: 'North Crew' }]);
     expect(mocks.from).toHaveBeenCalledWith('ground_crew_members');
     expect(eq).toHaveBeenCalledWith('is_active', true);
     expect(eq).toHaveBeenCalledWith('ground_crews.is_active', true);
@@ -247,7 +260,7 @@ describe('applicatorPhoneApi', () => {
   });
 
   it('proposes both acre figures with the latest pass note', () => {
-    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 12, plannedAcresLeft: 22, restrictedUsePrompts: [] };
+    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 12, plannedAcresLeft: 22, restrictedUsePrompts: [], detail: null };
     const job = {
       id: 'job-1', jobNumber: 'J-101', status: 'in_progress', readyForReview: false, jobDate: null, scheduledTime: null,
       plannedAcres: 40, appliedAcres: 18, remainingAcres: 22, carrierRateGpa: 10, billedCustomerNames: [], fields: [field],

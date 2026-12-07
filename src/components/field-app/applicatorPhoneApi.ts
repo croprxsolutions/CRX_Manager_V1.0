@@ -22,6 +22,8 @@ export interface ApplicatorPhoneField {
   plannedAcresLeft: number;
   /** Null when the reader does not return the field's restricted-use questions (before #3145). */
   restrictedUsePrompts: RestrictedUseFieldDefinition[] | null;
+  /** County and FSA numbers, which tell same-named fields apart; null when not on file or unreadable. */
+  detail: string | null;
 }
 
 export interface ApplicatorWorkEntrySummary {
@@ -106,19 +108,23 @@ export interface ApplicatorWorkEntryDraft {
 export interface CrewMemberChoice {
   id: string;
   name: string;
+  /** The member's ground crew, shown with the name so two people with one name are told apart. */
+  crewName: string | null;
 }
 
 /** Active members of active ground crews, the people a pass can name as its crew. */
 export async function loadCrewMemberChoices(): Promise<CrewMemberChoice[]> {
   const { data, error } = await supabaseUntyped
     .from('ground_crew_members')
-    .select('id, name, ground_crews!inner(is_active)')
+    .select('id, name, ground_crews!inner(is_active, name)')
     .eq('is_active', true)
     .eq('ground_crews.is_active', true)
     .order('name');
   if (error) throw error;
   return rowsFrom(data).flatMap((row) => (
-    typeof row.id === 'string' && nullableString(row.name) ? [{ id: row.id, name: (row.name as string).trim() }] : []
+    typeof row.id === 'string' && nullableString(row.name)
+      ? [{ id: row.id, name: (row.name as string).trim(), crewName: isRow(row.ground_crews) ? nullableString(row.ground_crews.name) : null }]
+      : []
   ));
 }
 
@@ -223,6 +229,7 @@ function parseFieldJobWork(value: unknown): FieldJobWork {
       plannedAcres: nullableNumber(field.planned_acres),
       ...acreFiguresFor(field),
       restrictedUsePrompts: parsePrompts(field.rup_prompts),
+      detail: null,
     }] : []
   ));
   const entries = rowsFrom(value.passes).flatMap((pass): ApplicatorWorkEntrySummary[] => {
@@ -270,6 +277,25 @@ async function loadBilledCustomerNames(jobIds: string[]): Promise<Map<string, st
 }
 
 /** The signed-in applicator's own scheduled and in-progress jobs. */
+/** County and FSA farm/tract/field numbers per field; a failed read only loses the extra detail. */
+async function loadFieldDetails(fieldIds: string[]): Promise<Map<string, string>> {
+  if (fieldIds.length === 0) return new Map();
+  const { data, error } = await supabase
+    .from('fields')
+    .select('id, county, fsa_farm_number, fsa_tract_number, fsa_field_number')
+    .in('id', [...new Set(fieldIds)]);
+  if (error) {
+    Sentry.captureException(error, { tags: { source: 'fetch', action: 'applicator_phone_field_details' } });
+    return new Map();
+  }
+  return new Map((data ?? []).flatMap((field) => {
+    const fsa = [field.fsa_farm_number && `Farm ${field.fsa_farm_number}`, field.fsa_tract_number && `Tract ${field.fsa_tract_number}`,
+      field.fsa_field_number && `Field ${field.fsa_field_number}`].filter(Boolean).join(' ');
+    const detail = [field.county && `${field.county} County`, fsa && `FSA ${fsa}`].filter(Boolean).join(' · ');
+    return detail ? [[field.id, detail] as const] : [];
+  }));
+}
+
 export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<ApplicatorPhoneJob[]> {
   // "Ready for review" is in_progress plus field_work_done_at (2.2 contract D5c), not a stored status.
   const { data, error } = await supabaseUntyped
@@ -286,6 +312,8 @@ export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<App
     loadBilledCustomerNames(jobs.map((job) => job.id)),
     Promise.allSettled(jobs.map((job) => loadFieldJobWork(job.id))),
   ]);
+  const fieldIds = workResults.flatMap((result) => result.status === 'fulfilled' ? result.value.fields.map((field) => field.fieldId) : []);
+  const details = await loadFieldDetails(fieldIds);
   return jobs.map((job, index) => {
     const result = workResults[index];
     const work = result?.status === 'fulfilled' ? result.value : null;
@@ -304,7 +332,7 @@ export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<App
       remainingAcres: job.remaining_acres,
       carrierRateGpa: job.carrier_rate_gpa,
       billedCustomerNames: namesByJob.get(job.id) ?? [],
-      fields: work?.fields ?? null,
+      fields: work?.fields.map((field) => ({ ...field, detail: details.get(field.fieldId) ?? null })) ?? null,
       entries: work?.entries ?? [],
     };
   });

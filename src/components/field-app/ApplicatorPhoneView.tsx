@@ -159,6 +159,7 @@ function FieldList({ fields, onOpenField }: {
                 <span className="min-w-0">
                   <span className="block truncate font-semibold text-nav-dark">{field.fieldName}</span>
                   <span className="mt-1 block text-sm text-secondary">{field.state ?? 'State not set'} · {acresLabel(field.plannedAcres, 'planned acres')}</span>
+                  {field.detail && <span className="block text-sm text-secondary">{field.detail}</span>}
                 </span>
                 <ChevronRight className="h-5 w-5 shrink-0 text-gray-500" aria-hidden="true" />
               </button>

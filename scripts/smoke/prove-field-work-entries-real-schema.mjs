@@ -1285,8 +1285,9 @@ async function prove() {
   // (cost_history is the governed pricing path's change log; a change made today leaves yesterday's spray at the old price.)
   const sprayDayPrice = attempt(USERS.admin, `INSERT INTO public.cost_history(product_id,changed_by,change_source,old_tier2_price,new_tier2_price,changed_at)
       VALUES ('${X.productX}','${USERS.admin}','product_page',23.45,99.99,now());
-    v:=public._field_work_price_cents((SELECT tier2_price FROM public._field_work_price_on('${X.productX}',current_date-1)))::text
-      ||'|'||public._field_work_price_cents((SELECT tier2_price FROM public._field_work_price_on('${X.productX}',current_date)))::text;`);
+    v:=public._field_work_price_cents((SELECT tier2_price FROM public._field_work_price_on('${X.productX}',(now() AT TIME ZONE 'America/Chicago')::date-1)))::text
+      ||'|'||public._field_work_price_cents((SELECT tier2_price FROM public._field_work_price_on('${X.productX}',(now() AT TIME ZONE 'America/Chicago')::date)))::text;`);
+  // _field_work_price_on counts Central business days; current_date (UTC) made this fail every evening after 18:00 Central.
   assert.ok(sprayDayPrice === 'ok|2345|9999', `spray_day_price=${sprayDayPrice}`);
   // Mason 2026-12-06: a retry after the shared 24-hour receipt is gone returns the same pass, not a second one.
   const lateRetry = attempt(USERS.admin, `PERFORM set_config('crx.field_work_entry','${X.correction}',true);

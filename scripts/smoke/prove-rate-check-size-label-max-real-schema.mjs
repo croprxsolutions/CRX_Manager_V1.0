@@ -47,7 +47,10 @@ const CASES = [
   { name: 'Incompatible', size: ['1', 'lb/acre'], status: 'above', winner: 'unreadable' },
   { name: 'IncompatibleWithEpa', size: ['1', 'lb/acre'], epa: ['100-6', '64'], status: 'above', winner: 'unreadable' },
   { name: 'EqualSizeMissingEpaMax', size: ['1.25', 'qt/acre'], epa: ['100-7', null], status: 'within' },
-  { name: 'InactiveSizeIgnored', size: ['48', 'fl oz/acre'], extraSize: ['12', 'fl oz/acre', false], status: 'within' },
+  // An inactive size still gets the switched rate, so its exceeded maximum counts (Sol r5); an unreadable one does not.
+  { name: 'InactiveSizeStricter', size: ['48', 'fl oz/acre'], extraSize: ['12', 'fl oz/acre', false], status: 'above', winner: 'extra' },
+  { name: 'InactiveSizeWithin', size: ['48', 'fl oz/acre'], extraSize: ['44', 'fl oz/acre', false], status: 'within' },
+  { name: 'InactiveUnreadableIgnored', size: ['48', 'fl oz/acre'], extraSize: ['1', 'lb/acre', false], status: 'within' },
   { name: 'ZeroMaxIgnored', size: ['0', 'fl oz/acre'], epa: ['100-8', '64'], status: 'within' },
   { name: 'NegativeMaxIgnored', size: ['-1', 'fl oz/acre'], epa: ['100-9', '64'], status: 'within' },
   { name: 'StrictestSizeWins', size: ['1', 'qt/acre'], extraSize: ['36', 'fl oz/acre', true], status: 'above', winner: 'size' },
@@ -110,7 +113,7 @@ function fixture(testCase) {
       'draft', 'manual', ${quote(ADMIN)}, ${quote(ADMIN)});`);
   const row = JSON.parse(scalar(`SELECT jsonb_build_object('rate_id', id, 'expected_row_version', row_version)
     FROM public.product_rates WHERE parent_id = ${quote(parent)};`));
-  return { ...testCase, parent, product, productName, row };
+  return { ...testCase, parent, product, productName, extraName: `[RSL] ${name} 2 Gal`, row };
 }
 
 function reviewRate(group, reason) {
@@ -159,6 +162,9 @@ function checkLabel(group, check, status = group.status) {
       assert.equal(winner.product_id, group.product);
       assert.equal(winner.why, 'max_unit_not_comparable');
       assert.equal(String(winner.max_label_rate), group.size[0]);
+    } else if (group.winner === 'extra') {
+      assert.equal(winner.product_name, group.extraName);
+      assert.equal(String(winner.max_label_rate), group.extraSize[0]);
     } else if (group.winner === 'size') {
       assert.equal(winner.product_id, group.product);
       assert.equal(winner.product_name, group.productName);
@@ -172,7 +178,8 @@ function checkLabel(group, check, status = group.status) {
 
 function proveGroup(group, priorPlan) {
   const above = group.status === 'above';
-  const source = group.winner === 'size' || group.winner === 'unreadable' ? `product size "${group.productName}"` : `EPA ${group.epa?.[0]}`;
+  const source = group.winner === 'extra' ? `product size "${group.extraName}"`
+    : group.winner === 'size' || group.winner === 'unreadable' ? `product size "${group.productName}"` : `EPA ${group.epa?.[0]}`;
   const review = ok(call(reviewRpc(group, null)));
   if (above) {
     assert.equal(review.rates[0].status, 'invalid');

@@ -59,13 +59,14 @@ BEGIN
 
   FOR v_limit IN
     SELECT n AS epa_number, r.epa_registration IS NOT NULL AS registered, NULL::uuid AS product_id,
-           NULL::text AS product_name, r.max_label_rate, r.max_label_rate_unit
+           NULL::text AS product_name, r.max_label_rate, r.max_label_rate_unit, NULL::boolean AS size_active
       FROM unnest(v_numbers) n LEFT JOIN public.epa_registrations r ON r.epa_registration = n
      WHERE v_seeded
     UNION ALL
-    SELECT NULL, false, p.id, p.product_name, p.max_label_rate, p.max_label_rate_unit
+    -- Inactive sizes too: the switch copies the rate to them and reactivation does not recheck it (Sol r5).
+    SELECT NULL, false, p.id, p.product_name, p.max_label_rate, p.max_label_rate_unit, p.is_active
       FROM public.product_parent_members m JOIN public.products p ON p.id = m.product_id
-     WHERE m.parent_id = p_parent_id AND p.is_active
+     WHERE m.parent_id = p_parent_id
        AND p.max_label_rate > 0 AND p.max_label_rate < 'Infinity'::numeric
     ORDER BY epa_number NULLS LAST, product_id
   LOOP
@@ -84,6 +85,11 @@ BEGIN
       'max_label_rate_unit', v_limit.max_label_rate_unit);
     -- Fold pasted invisible characters first, as Product Setup and the field app do (Sol r2).
     v_max := public._product_rate_max_unit(public.unit_fold_invisible(v_limit.max_label_rate_unit), v_unit.kind);
+    -- An inactive size counts only when its maximum is readable, on this basis and exceeded.
+    IF v_limit.product_id IS NOT NULL AND NOT v_limit.size_active AND (v_max->>'basis' IS DISTINCT FROM p_basis
+        OR NOT EXISTS (SELECT 1 FROM public.product_rate_units u WHERE u.code = v_max->>'unit')) THEN
+      CONTINUE;
+    END IF;
     -- A size maximum whose unit or per-area basis cannot be read or compared with the rate's unit needs an over-label
     -- reason like an exceeded one
     -- (Mason, 2026-12-06, "2428-unit A"). A readable maximum on another basis, or an EPA entry, stays not_checked.
@@ -104,7 +110,7 @@ BEGIN
 
     IF v_limit.product_id IS NOT NULL THEN
       v_size_checked := true;
-      v_sizes_checked := v_sizes_checked + 1;
+      IF v_limit.size_active THEN v_sizes_checked := v_sizes_checked + 1; END IF;
     END IF;
     -- Compare in the unit family's base unit using exact numeric factors. Equal is within.
     v_normalized_max := v_limit.max_label_rate * v_max_factor;

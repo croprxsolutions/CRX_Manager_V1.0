@@ -473,6 +473,26 @@ function editedFollowupVoid() {
     ${items(replacementId, 1, line, 7)}`);
 }
 
+function addedLineVoid() {
+  const { order, origin, lines: [lineA, lineB], seed } = fixture('added-line', 2, 10, 5);
+  check('voiding a follow-up lists the whole planned amount of a line Edit Delivery added (5 of B, not lost)', `
+    ${seed}
+    ${complete(origin, { [lineA]: 3, [lineB]: 5 }, 'added-original')}
+    ${pending(order, origin, 1, 2)}
+    ${asUser(`r := ${createFollowup(origin, 'added-followup')};`)}
+    ${asUser(`r3 := public.edit_delivery(p_delivery_id => ${followupId},
+      p_items => jsonb_build_array(${loadItem(lineA, 2)}, ${loadItem(lineB, 5)}),
+      p_performed_by => '${ADMIN}', p_idempotency_key => 'added-edit');`)}
+    ${complete(followupId, { [lineA]: 2, [lineB]: 2 }, 'added-complete')}
+    ${pending(order, followupId, 1, 3)}
+    ${voidDelivery(followupId, 'added-void')}
+    ${expect(`(SELECT quantity_remaining = 5 FROM public.order_items WHERE id = '${lineB}')`, 'expected 5 of B owed after the void')}
+    ${pending(order, origin, 2, 7)}
+    ${asUser(`r2 := ${createFollowup(origin, 'added-replacement')};`)}
+    ${items(replacementId, 2, lineB, 5)}
+    ${items(replacementId, 2, lineA, 2)}`);
+}
+
 function cancelRemainingThenVoid() {
   const { order, origin, lines, seed } = fixture('cancel-remaining');
   check('Cancel Remaining then void keeps the 6 listed (Mason: keep when unsure) and schedules only the 4 owed', `
@@ -610,8 +630,12 @@ try {
       VALUES ('${lostOrder}', 'PROOF-FU-BROKEN-ORDER', '${CUSTOMER}', 'confirmed');
     INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, status, scheduled_date, created_by, delivery_notes)
       VALUES (gen_random_uuid(), 'PROOF-FU-LOST', '${lostOrder}', '${CUSTOMER}', 'voided', ${TODAY}, '${ADMIN}', NULL),
-             (gen_random_uuid(), 'PROOF-FU-NOTE', '${lostOrder}', '${CUSTOMER}', 'scheduled', ${TODAY}, '${ADMIN}', 'Follow-up for the north field'),
+             (gen_random_uuid(), 'PROOF-FU-NOTE', '${lostOrder}', '${CUSTOMER}', 'scheduled', ${TODAY}, '${ADMIN}', 'Follow-up for PROOF-FU-LOST'),
              (gen_random_uuid(), 'PROOF-FU-BROKEN', '${lostOrder}', '${CUSTOMER}', 'scheduled', ${TODAY}, '${ADMIN}', 'Follow-up for PROOF-FU-LOST');
+    -- Only the scheduler's creation entry marks a follow-up; a dispatch note naming another trip does not.
+    INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
+      SELECT 'delivery_created', 'Follow-up delivery PROOF-FU-BROKEN created from PROOF-FU-LOST remainders (1 items)',
+        '${ADMIN}', 'delivery', id, '${CUSTOMER}' FROM public.deliveries WHERE delivery_number = 'PROOF-FU-BROKEN';
     ${migration}
     COMMIT;`, { allowFailure: true });
   assert.notEqual(brokenChain.status, 0, 'preflight accepted a live follow-up with no remainder link');
@@ -647,6 +671,7 @@ try {
   codexGuards();
   cancelRemainingThenVoid();
   editedFollowupVoid();
+  addedLineVoid();
   await busyOrderLine();
 
   const reverse = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'followup-delivery-remainders-reverse.sql'), 'utf8');
@@ -654,7 +679,7 @@ try {
   assert.equal(security(), beforeSecurity, 'rollback changed the prior functions’ security contracts');
   scheduledCancel(true);
   differentLine({ before: true });
-  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 19 corrected cases incl. newest-first, 5 migration checks, 3 rollback checks)');
+  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 20 corrected cases incl. newest-first, 5 migration checks, 3 rollback checks)');
 } finally {
   removeContainer();
 }

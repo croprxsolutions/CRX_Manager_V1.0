@@ -4,6 +4,7 @@
 -- Rollback: scripts/smoke/followup-delivery-remainders-reverse.sql.
 
 -- Both checks must run in the same transaction so a failed postflight rolls back the change.
+SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE followup_remainders_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
 
@@ -24,16 +25,13 @@ BEGIN
   -- Deliveries first: wait for any in-flight cancel or void (they hold delivery rows) before reading the links.
   LOCK TABLE public.deliveries IN SHARE ROW EXCLUSIVE MODE;
   LOCK TABLE public.delivery_remainders IN SHARE ROW EXCLUSIVE MODE;
-  -- A follow-up is one the scheduler wrote: its note names another delivery of the same order, or its creation entry says so.
+  -- A follow-up is one the scheduler wrote: only it records the creation entry below (notes are free text).
   v_broken := (
        SELECT string_agg(coalesce(nullif(btrim(g.delivery_number), ''), g.id::text), ', ') FROM public.deliveries g
         WHERE g.status NOT IN ('cancelled', 'voided') AND g.deleted_at IS NULL
-          AND (EXISTS (SELECT 1 FROM public.deliveries parent
-                        WHERE parent.order_id = g.order_id AND parent.id <> g.id
-                          AND g.delivery_notes = 'Follow-up for ' || parent.delivery_number)
-               OR EXISTS (SELECT 1 FROM public.activity_feed a
-                           WHERE a.event_type = 'delivery_created' AND a.related_entity_type = 'delivery'
-                             AND a.related_entity_id = g.id AND a.description LIKE 'Follow-up delivery % created from %'))
+          AND EXISTS (SELECT 1 FROM public.activity_feed a
+                       WHERE a.event_type = 'delivery_created' AND a.related_entity_type = 'delivery'
+                         AND a.related_entity_id = g.id AND a.description LIKE 'Follow-up delivery % created from %')
           AND NOT EXISTS (SELECT 1 FROM public.delivery_remainders dr WHERE dr.followup_delivery_id = g.id));
   IF v_broken IS NOT NULL THEN
     RAISE EXCEPTION 'FOLLOWUP_REMAINDERS_BROKEN_CHAIN: live follow-up deliveries with no remainder link: %; reconcile them before applying', v_broken;
@@ -103,7 +101,7 @@ AS $function$
     LEFT JOIN public.orders o ON o.id = p_order_id
     LEFT JOIN planned p ON p.order_item_id = l.order_item_id
   )
-  SELECT id, CASE WHEN quantity >= 0.01 THEN quantity ELSE 0 END FROM restored;
+  SELECT id, GREATEST(quantity, 0) FROM restored;
 $function$;
 ALTER FUNCTION public._followup_reversal_quantities(uuid, uuid, text) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._followup_reversal_quantities(uuid, uuid, text)
@@ -189,9 +187,10 @@ BEGIN
   v_newer_followups := (WITH RECURSIVE chain(id) AS (
           SELECT dr.followup_delivery_id FROM delivery_remainders dr
            WHERE dr.original_delivery_id = p_delivery_id AND dr.followup_delivery_id IS NOT NULL
+             AND dr.order_id = v_delivery.order_id
           UNION
           SELECT dr.followup_delivery_id FROM chain c JOIN delivery_remainders dr ON dr.original_delivery_id = c.id
-           WHERE dr.followup_delivery_id IS NOT NULL)
+           WHERE dr.followup_delivery_id IS NOT NULL AND dr.order_id = v_delivery.order_id)
         SELECT string_agg(DISTINCT coalesce(nullif(btrim(g.delivery_number), ''), g.id::text), ', ')
           FROM chain c JOIN deliveries g ON g.id = c.id
          WHERE g.id <> p_delivery_id AND g.status NOT IN ('cancelled', 'voided') AND g.deleted_at IS NULL);
@@ -317,6 +316,25 @@ BEGIN
   EXCEPTION WHEN lock_not_available THEN
     RAISE EXCEPTION 'DELIVERY_ORDER_BUSY_RETRY';
   END;
+
+  -- A line Edit Delivery added to this follow-up has no row linking to it: list its planned amount too, under the
+  -- same source delivery, unless the order is closed or the line's product changed.
+  INSERT INTO public.delivery_remainders (original_delivery_id, order_id, order_item_id, customer_id, product_id,
+    quantity_remaining, unit_size, status)
+  SELECT src.original_delivery_id, v_delivery.order_id, di.order_item_id, v_delivery.customer_id, di.product_id,
+    sum(di.quantity), max(di.unit_size), 'pending'
+    FROM public.delivery_items di
+    JOIN public.order_items oi ON oi.id = di.order_item_id AND oi.order_id = v_delivery.order_id AND oi.product_id = di.product_id
+    JOIN public.orders o ON o.id = v_delivery.order_id AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided')
+    CROSS JOIN LATERAL (SELECT dr.original_delivery_id FROM public.delivery_remainders dr
+                         WHERE dr.followup_delivery_id = p_delivery_id AND dr.order_id = v_delivery.order_id
+                           AND dr.status = 'scheduled' ORDER BY dr.created_at, dr.id LIMIT 1) src
+   WHERE di.delivery_id = p_delivery_id
+     AND NOT EXISTS (SELECT 1 FROM public.delivery_remainders dr
+                      WHERE dr.followup_delivery_id = p_delivery_id AND dr.order_id = v_delivery.order_id
+                        AND dr.status = 'scheduled' AND dr.order_item_id = di.order_item_id)
+   GROUP BY src.original_delivery_id, di.order_item_id, di.product_id
+  HAVING sum(di.quantity) > 0;
 
   UPDATE public.delivery_remainders dr
      SET status = CASE WHEN q.restored_quantity > 0 THEN 'pending' ELSE 'cancelled' END,
@@ -487,9 +505,10 @@ BEGIN
   v_newer_followups := (WITH RECURSIVE chain(id) AS (
           SELECT dr.followup_delivery_id FROM delivery_remainders dr
            WHERE dr.original_delivery_id = p_delivery_id AND dr.followup_delivery_id IS NOT NULL
+             AND dr.order_id = v_delivery.order_id
           UNION
           SELECT dr.followup_delivery_id FROM chain c JOIN delivery_remainders dr ON dr.original_delivery_id = c.id
-           WHERE dr.followup_delivery_id IS NOT NULL)
+           WHERE dr.followup_delivery_id IS NOT NULL AND dr.order_id = v_delivery.order_id)
         SELECT string_agg(DISTINCT coalesce(nullif(btrim(g.delivery_number), ''), g.id::text), ', ')
           FROM chain c JOIN deliveries g ON g.id = c.id
          WHERE g.id <> p_delivery_id AND g.status NOT IN ('cancelled', 'voided') AND g.deleted_at IS NULL);
@@ -679,6 +698,25 @@ BEGIN
     RAISE EXCEPTION 'DELIVERY_ORDER_BUSY_RETRY';
   END;
 
+  -- A line Edit Delivery added to this follow-up has no row linking to it: list its planned amount too, under the
+  -- same source delivery, unless the order is closed or the line's product changed.
+  INSERT INTO public.delivery_remainders (original_delivery_id, order_id, order_item_id, customer_id, product_id,
+    quantity_remaining, unit_size, status)
+  SELECT src.original_delivery_id, v_delivery.order_id, di.order_item_id, v_delivery.customer_id, di.product_id,
+    sum(di.quantity), max(di.unit_size), 'pending'
+    FROM public.delivery_items di
+    JOIN public.order_items oi ON oi.id = di.order_item_id AND oi.order_id = v_delivery.order_id AND oi.product_id = di.product_id
+    JOIN public.orders o ON o.id = v_delivery.order_id AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided')
+    CROSS JOIN LATERAL (SELECT dr.original_delivery_id FROM public.delivery_remainders dr
+                         WHERE dr.followup_delivery_id = p_delivery_id AND dr.order_id = v_delivery.order_id
+                           AND dr.status = 'fulfilled' ORDER BY dr.created_at, dr.id LIMIT 1) src
+   WHERE di.delivery_id = p_delivery_id
+     AND NOT EXISTS (SELECT 1 FROM public.delivery_remainders dr
+                      WHERE dr.followup_delivery_id = p_delivery_id AND dr.order_id = v_delivery.order_id
+                        AND dr.status = 'fulfilled' AND dr.order_item_id = di.order_item_id)
+   GROUP BY src.original_delivery_id, di.order_item_id, di.product_id
+  HAVING sum(di.quantity) > 0;
+
   UPDATE public.delivery_remainders dr
      SET status = CASE WHEN q.restored_quantity > 0 THEN 'pending' ELSE 'cancelled' END,
          quantity_remaining = CASE WHEN q.restored_quantity > 0 THEN q.restored_quantity ELSE dr.quantity_remaining END,
@@ -812,8 +850,8 @@ BEGIN
   LOOP
     -- Use a fresh open-load total each time. An earlier row in this same
     -- follow-up can already have used some of this order line's capacity.
-    -- Only a certainly dead row leaves the queue here: its line's product changed, or it is under 0.01.
-    IF v_rem.line_id IS NULL OR v_rem.quantity_remaining < 0.01 THEN
+    -- Only a certainly dead row leaves the queue here: its line's product changed.
+    IF v_rem.line_id IS NULL THEN
       UPDATE public.delivery_remainders SET status = 'cancelled', updated_at = now()
       WHERE id = v_rem.id;
       CONTINUE;
@@ -868,7 +906,7 @@ BEGIN
     END IF;
 
     -- The part that does not fit now stays in the queue (Mason 2026-12-06: keep it listed when unsure).
-    IF v_rem.quantity_remaining - v_quantity >= 0.01 THEN
+    IF v_rem.quantity_remaining - v_quantity > 0 THEN
       INSERT INTO public.delivery_remainders (original_delivery_id, order_id, order_item_id, customer_id, product_id,
         quantity_remaining, unit_size, status, notes, created_at, reminder_sent_at, escalation_sent_at)
       VALUES (v_rem.original_delivery_id, v_rem.order_id, v_rem.order_item_id, v_rem.customer_id, v_rem.product_id,
@@ -942,10 +980,10 @@ BEGIN
   FOR v_fn IN
     SELECT e.signature, e.body_md5, e.is_definer, p.*
     FROM (VALUES
-        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '0abb9cbac872c1e3d6b8ebb63abdfe19', true),
-        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', 'efb2ab59b8f530055638777fb4f3f71e', true),
-        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '2669f24a82f92cf8cbbc5502ffef674d', true),
-        ('public._followup_reversal_quantities(uuid,uuid,text)', 'dc80ba09bbb5de5c3315f4dd1826c1ea', false)
+        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '837db9eafbea4f5e10ecf5f194afe79a', true),
+        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '670608a4b74f09575e633cdddd41ac66', true),
+        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', 'f855d0af02d8e32438d28f100b565837', true),
+        ('public._followup_reversal_quantities(uuid,uuid,text)', '70d3454cc1bd0ea34353e4771c042990', false)
     ) AS e(signature, body_md5, is_definer)
     LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)
   LOOP

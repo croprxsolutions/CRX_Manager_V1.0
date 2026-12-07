@@ -1,7 +1,8 @@
 -- Reverse 20270419120000_restore_followup_delivery_remainders.sql.
 -- For the isolated prover. For live rollback, put this in a new reviewed forward migration
 -- without BEGIN/COMMIT and use the normal migration gates. The earlier behavior returns.
--- Deliveries and remainder changes already recorded by either version remain in place.
+-- Deliveries and remainder changes already recorded by either version remain in place, except that pending rows
+-- sharing a source delivery and order line are merged into the oldest (the prior scheduler takes one row per line).
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
@@ -12,10 +13,10 @@ BEGIN
   FOR v_fn IN
     SELECT e.signature, e.body_md5, e.is_definer, p.*
     FROM (VALUES
-        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '0abb9cbac872c1e3d6b8ebb63abdfe19', true),
-        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', 'efb2ab59b8f530055638777fb4f3f71e', true),
-        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '2669f24a82f92cf8cbbc5502ffef674d', true),
-        ('public._followup_reversal_quantities(uuid,uuid,text)', 'dc80ba09bbb5de5c3315f4dd1826c1ea', false)
+        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '837db9eafbea4f5e10ecf5f194afe79a', true),
+        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '670608a4b74f09575e633cdddd41ac66', true),
+        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', 'f855d0af02d8e32438d28f100b565837', true),
+        ('public._followup_reversal_quantities(uuid,uuid,text)', '70d3454cc1bd0ea34353e4771c042990', false)
     ) AS e(signature, body_md5, is_definer)
     LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)
   LOOP
@@ -687,6 +688,17 @@ END;
 $function$;
 
 DROP FUNCTION public._followup_reversal_quantities(uuid, uuid, text);
+
+CREATE TEMP TABLE followup_remainders_merge ON COMMIT DROP AS
+SELECT original_delivery_id, order_item_id, (array_agg(id ORDER BY created_at, id))[1] AS keep_id,
+  sum(quantity_remaining) AS total
+  FROM public.delivery_remainders WHERE status = 'pending'
+ GROUP BY original_delivery_id, order_item_id HAVING count(*) > 1;
+DELETE FROM public.delivery_remainders d USING pg_temp.followup_remainders_merge m
+ WHERE d.status = 'pending' AND d.original_delivery_id = m.original_delivery_id
+   AND d.order_item_id = m.order_item_id AND d.id <> m.keep_id;
+UPDATE public.delivery_remainders d SET quantity_remaining = m.total, updated_at = now()
+  FROM pg_temp.followup_remainders_merge m WHERE d.id = m.keep_id;
 
 DO $restored$
 DECLARE

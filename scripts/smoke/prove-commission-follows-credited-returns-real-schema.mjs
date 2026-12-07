@@ -74,6 +74,7 @@ const RED = [
   ['H', /\(H\) closed month: want 192\.00\/128\.00\|320\.00 closed month 0 open month -8000, got 240\.00\/160\.00\|400\.00 closed month 0 open month 0/, 'closed month (M7)'],
   ['J', /\(J\) the credit replayed: want 192\.00\/128\.00\|320\.00 memos \d+, got 240\.00\/160\.00\|400\.00/, 'replay'],
   ['L', /\(L\) billed at \$12, 20 of 100 returned: want 192\.00\/128\.00\|320\.00, got 240\.00\/160\.00\|400\.00/, 'billed over the booked price'],
+  ['M', /\(M\) a row paid before the return: want 240\.00\/128\.00\|400\.00 earned 32000, got 240\.00\/160\.00\|400\.00 earned 40000/, 'a row paid before the return'],
 ];
 const GUARDS = [['I', 'a $0 return of unbilled units (X9) moves nothing'], ['K', 'a sale with no return is never touched']];
 
@@ -118,7 +119,7 @@ function expectBefore(phase) {
   const r = chain(NEW_CHAIN);
   assert.ok(!r.pass, `${phase}: the chain must fail before the candidate`);
   assert.match(r.fail, /^SMOKE_FAIL:/, `${phase}: the chain did not reach its cases: ${r.fail}`);
-  const broken = [...r.fail.matchAll(/\(([A-L])\) setup failed: [^;]*/g)].map((m) => m[0]);
+  const broken = [...r.fail.matchAll(/\(([A-M])\) setup failed: [^;]*/g)].map((m) => m[0]);
   assert.deepEqual(broken, [], `${phase}: a fixture failed, so its case proves nothing: ${broken.join(' | ')}`);
   for (const [label, words, what] of RED) {
     assert.match(r.fail, words, `${phase}: case ${label} (${what}) did not fail as expected: ${r.fail}`);
@@ -229,16 +230,23 @@ function session(sql) {
 const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** Run `first`, holding its transaction 3 s after its call; `second` starts 0.8 s in, so it meets the held locks. */
 // A post that meets a credit in flight on the same order line is refused at once (A2's lineage guard, by design: it
-// fails fast rather than wait into a lock cycle); the office posts again. Nothing else may refuse.
+// fails fast rather than wait into a lock cycle); the office posts again. Only the credit-vs-post pairs may see it.
 const REFUSED_BY_DESIGN = /RETURN_CREDIT_SOURCE_CONCURRENT/;
-async function race(name, first, second) {
+async function race(name, first, second, { postMayBeRefused = false } = {}) {
   const a = session(`${first}\nSELECT pg_sleep(3);`);
   await pause(800);
+  const started = Date.now();
   const b = session(second);
   const [ra, rb] = await Promise.all([a, b]);
+  const waited = Date.now() - started;
   assert.ok(!/deadlock detected/.test(ra.out + rb.out), `ATTACK (${name}): deadlock\n${ra.out}\n${rb.out}`);
   assert.equal(ra.status, 0, `ATTACK (${name}): the first session failed\n${ra.out}`);
-  if (rb.status === 0) return 'both committed';
+  if (rb.status === 0) {
+    // (Sol r1 LOW 18) the second really met the first: it waited for the first's commit (held 3 s after its call)
+    assert.ok(waited >= 1500, `ATTACK (${name}): the second committed after ${waited} ms, so the two never met`);
+    return `both committed; the second waited ${Math.round(waited / 100) / 10} s for the first`;
+  }
+  assert.ok(postMayBeRefused, `ATTACK (${name}): the second session failed\n${rb.out}`);
   assert.match(rb.out, REFUSED_BY_DESIGN, `ATTACK (${name}): the second session failed\n${rb.out}`);
   const retry = await session(second);
   assert.equal(retry.status, 0, `ATTACK (${name}): the retry failed\n${retry.out}`);
@@ -257,7 +265,7 @@ async function attack() {
     const draft = deliver(order, 40, `${tag}-2`, { post: false });
     const credit = issue(r, `crt-atk-ic-${tag}`);
     const posting = post(draft, `crt-atk-post-${tag}`);
-    const how = await race(`credit vs post, ${label}`, creditFirst ? credit : posting, creditFirst ? posting : credit);
+    const how = await race(`credit vs post, ${label}`, creditFirst ? credit : posting, creditFirst ? posting : credit, { postMayBeRefused: creditFirst });
     assert.equal(rows(order), '192.00+4800/128.00+3200|320.00', `ATTACK (credit vs post, ${label}): rows`);
     console.log(`[case] 6a ATTACK credit vs post on the same sale (${label}): no deadlock (${how}); 100 billed, 20 back: $192.00/$128.00`);
   }
@@ -297,10 +305,12 @@ async function main() {
   if (!REUSE) {
     buildContainer({ stopBefore: CANDIDATE });
     seed();
-  } else if (scalar("SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.commissions'::regclass AND attname = 'returned_cents' AND NOT attisdropped;") === '1') {
-    // A reused container left applied by an earlier run: put it back before the candidate.
-    docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/rev.sql'], { input: lf(path.join(SMOKE, REVERSE)) });
-    assert.equal(psqlFile('/tmp/rev.sql', ['-1']).status, 0, 'REUSE: the reverse failed');
+  } else {
+    // A reused container an earlier run left applied (or reversed with its ledger row): put it back before the candidate.
+    if (scalar("SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.commissions'::regclass AND attname = 'returned_cents' AND NOT attisdropped;") === '1') {
+      docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/rev.sql'], { input: lf(path.join(SMOKE, REVERSE)) });
+      assert.equal(psqlFile('/tmp/rev.sql', ['-1']).status, 0, 'REUSE: the reverse failed');
+    }
     psql("DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270420090000';");
   }
   assert.equal(bodies(), M4_BODIES, 'the settle, line trigger and report bodies must be M4\'s (the candidate pins them)');
@@ -320,6 +330,22 @@ async function main() {
   assert.equal(bodies(), M4_BODIES, 'AUTOCOMMIT: a body changed');
   assert.equal(scalar("SELECT count(*) FROM information_schema.columns WHERE table_name = 'commissions' AND column_name = 'returned_cents';"), '0');
   console.log('[case] 2 AUTOCOMMIT: run statement by statement, the file stops at its preflight and changes nothing');
+  // 2b. CLOSED MONTH (Sol r1 HIGH 3): a return credit dated in a closed month stops the apply by name, changing nothing.
+  const memoNumber = scalar(`SELECT i.invoice_number FROM public.invoices i WHERE i.order_id = '${old}' AND i.invoice_type = 'credit_memo';`);
+  // (fixture: written past the close guards, which would ask for every draft of the month to be posted first)
+  psql(`SET session_replication_role = replica;
+    INSERT INTO public.accounting_periods (period_start, period_end, status)
+    SELECT date_trunc('month', invoice_date)::date, (date_trunc('month', invoice_date) + interval '1 month - 1 day')::date, 'closed'
+      FROM public.invoices WHERE invoice_number = '${memoNumber}'
+    ;`, { user: 'supabase_admin' });  // (the month has no period row yet: the chains close their own)
+  const stopped = applyAsOneMessage(CAND_PATH, { allowFailure: true });
+  assert.notEqual(stopped.status, 0, 'CLOSED MONTH: the apply must stop');
+  assert.match(stopped.stderr, new RegExp(`COMMISSION_FOLLOWS_RETURNS_CLOSED_MONTH: these return credits are dated in a closed month: .*${memoNumber} \\(`));
+  assert.equal(bodies(), M4_BODIES, 'CLOSED MONTH: a stopped apply changed a body');
+  psql(`SET session_replication_role = replica;
+    DELETE FROM public.accounting_periods WHERE period_start = (SELECT date_trunc('month', invoice_date)::date
+    FROM public.invoices WHERE invoice_number = '${memoNumber}');`, { user: 'supabase_admin' });
+  console.log(`[case] 2b CLOSED MONTH: a return credit dated in a closed month stops the apply by name (${memoNumber}), changing nothing`);
   // 3. APPLY
   const applied = applyAsOneMessage(CAND_PATH, { allowFailure: true });
   assert.equal(applied.status, 0, `${applied.stdout}\n${applied.stderr}`);
@@ -330,7 +356,7 @@ async function main() {
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every case passes (A-L): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay and a price over the booked one; the controls hold');
+  console.log('[case] 4a AFTER: every case passes (A-M): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, and a row paid before the return (kept, and taken back in the reports); the controls hold');
   covering('AFTER', coveringBefore);
   console.log('[case] 4b AFTER: every covering chain shows exactly what it showed before');
   // 5. ROLES

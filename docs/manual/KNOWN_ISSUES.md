@@ -909,7 +909,7 @@ can make old splits refuse to save (LOW-MED).
 ### KI-184 — Profit reports do not take commission back when product is returned
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-22 · #2149 (follow-up).
-> **2026-12-08:** fixed in candidate `20270420090000_commission_follows_credited_returns` (not applied): the returned share is measured on the credited sale line before tax and discount, against what was billed; the take-back lands in the credit's month.
+> **2026-12-08:** fixed in candidate `20270420090000_commission_follows_credited_returns` (not applied): the returned share is the credited units at the booked price over the booked total, read from the credited sale line (no tax or discount); the take-back lands in the credit's month.
 
 **MED · OPEN (follow-up to KI-125; Mason 2026-11-21 "ship without, log as a follow-up") · money/reports · found 2026-11-21 (#2149 Sol round 5)**
 After KI-125's fix, Bottom Line P&L and Month-End Close count an order's commission by the share of it billed, but a

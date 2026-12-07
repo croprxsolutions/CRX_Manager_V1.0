@@ -23,8 +23,22 @@ BEGIN
                      AND attname = 'returned_cents' AND NOT attisdropped) THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: 20270420090000 is not applied';
   END IF;
+  -- The five bodies exactly as 20270420090000 wrote them, so this never overwrites a later change (Sol r1 MED 14).
+  IF (SELECT string_agg(md5(replace(prosrc, chr(13), '')), ',' ORDER BY oid::regprocedure::text) FROM pg_proc
+       WHERE oid IN ('public._settle_order_commission_20270306(uuid)'::regprocedure,
+                     'public._invoice_lines_settle_commission_20270306()'::regprocedure,
+                     'public._report_commission_cents_20270203(date,date)'::regprocedure,
+                     'public._order_returned_cents_20270420(uuid)'::regprocedure,
+                     'public._commission_largest_remainder_20270420(bigint,uuid[],numeric[])'::regprocedure))
+     IS DISTINCT FROM '156a763f0bc9e7c0ffaa3475bb534b76,1e11d5ca18888e9cde2eb5b228eff23a,c927bea02d230e407de3eb8c37a08f1d,6af811b5a3c47fc9fe8ff95c55df0d2d,b5fdbd4aa4e4c0dd9c491b3a7661eac7' THEN
+    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270420090000';
+  END IF;
 END
 $preflight$;
+
+-- Invoice writes wait from here, so no return is credited between reading the sales below and the triggers going back
+-- (Sol r1 HIGH 7); the apply's order: invoices, their lines, commission rows.
+LOCK TABLE public.invoices, public.invoice_items, public.commissions IN SHARE ROW EXCLUSIVE MODE;
 
 -- The sales to put back, read while the helper still exists.
 CREATE TEMP TABLE commission_follows_credited_returns_reverse_sales ON COMMIT DROP AS

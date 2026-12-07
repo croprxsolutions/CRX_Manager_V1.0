@@ -23,6 +23,7 @@
 --   J  Replay: the same issue_return_credit retry key again changes nothing
 --   K  Control: a sale with no return is never touched (no row history)
 --   L  Billed at $12 over the $10 booked, 20 of 100 returned: a fifth comes off ($192.00 / $128.00 on $320.00)
+--   M  The 60% row paid before 20 of 100 come back: it keeps $240.00, the other goes to $128.00; the P&L earns $320.00
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -150,8 +151,8 @@ BEGIN
     END $b$;
     -- The sale's live commission rows: 'amount/amount|order_profit', largest share first.
     CREATE FUNCTION pg_temp.cr_rows(p_order uuid) RETURNS text LANGUAGE sql AS $b$
-      SELECT string_agg(to_char(commission_amount, 'FM999990.00'), '/' ORDER BY split_percentage DESC, recipient)
-             || '|' || to_char(max(order_profit), 'FM999990.00')
+      SELECT COALESCE(string_agg(to_char(commission_amount, 'FM999990.00'), '/' ORDER BY split_percentage DESC, recipient)
+             || '|' || to_char(max(order_profit), 'FM999990.00'), 'no rows')
         FROM commissions WHERE order_id = p_order AND deleted_at IS NULL AND status <> 'cancelled' $b$;
     -- What the profit reports earn (Bottom Line P&L, Monthly Summary, the Close receipt all read this) over a month.
     CREATE FUNCTION pg_temp.cr_pnl(p_month date) RETURNS bigint LANGUAGE sql AS $b$
@@ -416,9 +417,27 @@ BEGIN
     v_fails := v_fails || ' (L) setup failed: ' || SQLERRM || ';';
   END;
 
-  IF v_fails <> '' THEN
-    RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails;
+  -- M: a row paid before the return keeps its amount (M16 recovers it), and the profit reports take its share back too.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 'm-' || v_suffix);
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 100, 'm-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 'm-' || v_suffix);
+    UPDATE commissions SET status = 'paid'  -- fixture: paid before the return (payouts are off)
+     WHERE order_id = v_order AND split_percentage = 60;
+    v_got := pg_temp.cr_return(v_admin, v_customer, v_order, 20, 'm-' || v_suffix);
+    IF v_got IS DISTINCT FROM 'credited/20000/memo' THEN RAISE EXCEPTION 'setup: the return closed %', v_got; END IF;
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '240.00/128.00|400.00 earned 32000' THEN
+      v_fails := v_fails || ' (M) a row paid before the return: want 240.00/128.00|400.00 earned 32000, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (M) setup failed: ' || SQLERRM || ';';
+  END;
+
+  IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL (Sol r1 MED 16), never a pass
+    RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-L)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-M)';
 END
 $smoke$;

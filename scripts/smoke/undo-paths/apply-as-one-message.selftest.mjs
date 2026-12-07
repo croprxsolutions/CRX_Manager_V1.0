@@ -7,7 +7,7 @@
  * Run: node scripts/smoke/undo-paths/apply-as-one-message.selftest.mjs   Prints APPLY_AS_ONE_MESSAGE_SELFTEST_PASS.
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -51,4 +51,5 @@ try {
 } finally {
   h.docker(['rm', '-f', h.NAME], { allowFailure: true });
   for (const f of files) unlinkSync(f);
+  rmdirSync(dir);
 }

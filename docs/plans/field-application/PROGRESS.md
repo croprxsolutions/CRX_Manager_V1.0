@@ -2,6 +2,8 @@
 
 Each lane writes only its own section; a slice 2 or 3 lane adds its own section when it starts. The shared lines (lease, Mason batches, release state) are written by the database lane. States (`BUILD-PLAN.md` › Rules 5): NOT STARTED, IN PROGRESS, IN REVIEW (PR open), MERGED (in staging), VERIFIED (applied on staging, scenarios re-run there), READY FOR RELEASE, LIVE, PARKED (reason), BLOCKED (on what), WAITING ON MASON.
 
+**Current plan:** `NEXT-STEPS-2026-12-07.md` (lanes, pass criteria, build/review split, release checklist, 12-20 target).
+
 `JobDetail.tsx` lease: free. The paperwork lane released it 2026-11-24 when #2458 merged into staging.
 
 ## Kit
@@ -28,6 +30,7 @@ Every slice batch also asks, for its release: the merge into `main` (Taha or Mas
 | 2 | Go for slice 2's database work into staging | Yes | **Yes** (2026-11-25, "Yes, split it"): database work into `staging` only. Codex owns the Google Maps build (design steps 0–1, `docs/research/2026-11-24-google-maps-design.md`); slice 2's dispatch and phone map screens wait for that engine swap. No slice 2 migration merges until the applicator data-access fix (database half of #2574, Field Setup lane) is in staging |
 | 2 | Applicator extra-field permission; the mix-site account; Taha's reviews booked after 12-15 | Yes to each (asked 2026-11-25) | **Yes, all three** (Mason, 2026-11-25): extra field allowed (field name and acres only, flagged for the office); one applicator-role mix-site account; Taha's reviews of FP-4, FP-3 and the posting window booked for the week of 12-15. **Extra-field permission reconfirmed: "Yes, allow it" (2026-11-29).** |
 | 2 (at release) | `field_batch_stock_enabled` on in production; the `main` merge; each live apply; any production smoke write; who watches errors the first day | Asked at release, not before | |
+| 2 (2026-12-07) | Next-steps batch (`NEXT-STEPS-2026-12-07.md`) | Yes to each | **Mason 2026-12-07:** (1) a sales rep MAY change who supplied a product line on any job, no ownership check on line suppliers; (2) staging field loading on only in short test windows, with a Slack heads-up to Taha before each, switched off after ("yes, short windows and tell taha"); (3) #2620's "never merge" hold lifted for staging ("yes, lift the hold"); (4) thin staging test run target 2026-12-20 ("yes, keep december 20"); (5) every Codex build uses `gpt-6.2-sol`, with an Opus review of each ("use Sol 6.2 on all codex builds"); (6) #3188 goes live only in the same release as #3286 or after it ("Yes, go live together") |
 | 3 | Go for slice 3; Edge Function deploy; at release, in order: the billing switch-on date and the pilot job (chosen from the open-job list), the pilot draft checked by hand, posting on for the pilot set only, then (after the pilot is checked on statements) posting on for everyone | Yes to each, in that order | |
 
 ## Slice 0
@@ -102,16 +105,23 @@ Briefs (2026-11-25, from the merged slice 1 code): `docs/loops/field-app-s2-db.m
 
 | Item | State | Note |
 |---|---|---|
-| Start gate: applicator data-access fix (database half of #2574) | BLOCKED (Field Setup lane building it) | Only database writer until it merges into staging; every slice 2 applicator read follows its safe-column shape |
-| 2.1 Loads and stock | PR OPEN (draft, Sol clean 2026-11-30) | Can merge before 12-15 if `jobs.stock_path` is set by a `jobs` insert trigger (no quote or booking writer edited). Non-Customer vendor job lines stay `customer_supplied = false` and count as CRX demand; Customer lines derive true and are already skipped by existing holds, purchasing-plan and booking-draw paths, so no Taha skip change is needed for 2.1 job lines. Customer drop-off stock remains Part B and outside `inventory` (2026-11-29 #2738) |
+| Start gate: applicator data-access fix (database half of #2574) | MERGED | #2602 merged into staging 2026-11-26 (crew read views, step 1 of 3); every slice 2 applicator read follows its safe-column shape. The app half (#2574) and the step-3 lockdown are separate |
+| 2.1 Loads and stock | MERGED (#2769, 2026-12-03, `20270413210000_field_loads_and_stock`; switch off) | Must be live and verified before lane A's job editor fix reaches `main`. Merged on the rule that `jobs.stock_path` is set by a `jobs` insert trigger (no quote or booking writer edited). Non-Customer vendor job lines stay `customer_supplied = false` and count as CRX demand; Customer lines derive true and are already skipped by existing holds, purchasing-plan and booking-draw paths, so no Taha skip change is needed for 2.1 job lines. Customer drop-off stock remains Part B and outside `inventory` (2026-11-29 #2738) |
 | 2.2 Work entries and statuses | MERGED into staging (#3027, 2026-12-06) | Contract `docs/plans/2026-11-29-field-work-entries-CONTRACT.md`; D5c keeps stored status `in_progress` and uses `field_work_done_at` for “Ready for review”; no `ready_for_review` status. Extra-field permission: “Yes, allow it” (2026-11-29). |
-| 2.3 Application services | IN PROGRESS (2026-12-06, staging merged after #3027) | Must not change commission writers (Taha's #2525). Migration: service flag + outside company, rig carrier default, job copy trigger, office reports, including the parts that read 2.2's work-pass links (products in the tank per entry, each load's linked work, review-removed passes left out) |
+| 2.3 Application services | MERGED (#3150, 2026-12-07, `20270419180000_field_application_services`) | Must not change commission writers (Taha's #2525). Migration: service flag + outside company, rig carrier default, job copy trigger, office reports, including the parts that read 2.2's work-pass links (products in the tank per entry, each load's linked work, review-removed passes left out) |
 | Unbilled-service invoice fee (follow-up to 2.3) | PARKED (Mason, 2026-12-04: "Yes, park it") | Branch `claude/field-unbilled-service-fee` (`f2a40c6ce`), not a PR. Re-emits invoice writers in Taha's lane, so it waits until after 2026-12-15 and goes through Taha's review. Early Sol result and resume steps are in its contract `docs/plans/2026-12-04-unbilled-service-fee-CONTRACT.md`. Open Mason question: fuel surcharge when CRX does not bill the service |
 | 2.4 FP-4 jobs carry splits | PARKED (Mason 2026-11-27, orchestrator chat: "hold off on that work"; it edits Taha's writers, against the 11-22 promise to Taha) | Quote-to-job writer and `transfer_job_to_invoice` (Taha); needs FP-2 |
-| 2.5 Review checks | NOT STARTED | |
+| 2.2 follow-up: pass save vs office closure race, crew restricted-use questions | MERGED (#3145, 2026-12-07) | |
+| 2.2 tank check flags a mismatch instead of refusing work | MERGED (#3188, 2026-12-07, `20270419170000_field_tank_flag_not_refuse`) | Goes live only in the same release as #3286 or after it (Mason 2026-12-07); a release cut at or after `56f77d57a` satisfies it |
+| Gram/mg pricing, split acres add up (#1933) | MERGED (#3204, 2026-12-07, `20270419190000`, `20270419190100`, `20270419190200`) | |
+| 2.5 Review checks | NOT STARTED | Lane C writes its contract first (`NEXT-STEPS-2026-12-07.md`) |
 | 2.6 FP-3 archive fields | PARKED (Mason 2026-11-27, orchestrator chat: "hold off on that work"; it edits Taha's writers, against the 11-22 promise to Taha) | Quote, blend-ticket and order writers (Taha) |
 | 2.7 Mixer account | NOT STARTED | Mason said yes 2026-11-25; created after loads and stock is on staging |
-| Crew and office screens | NOT STARTED | Unblocked once the map engine swap (design step 1, engine part) merges into staging; Google pictures and search come in a later step and do not block these screens |
+| Office job screen on the 2.1 schema | MERGED (#3029, 2026-12-04; flags off) | |
+| Office tank mismatch flag list + admin Accept | MERGED (#3286, 2026-12-07) | For issue #3206 (the issue was still open on GitHub at this update) |
+| Office review/close screen; billing and rig controls; season reports | NOT STARTED | Planned in `NEXT-STEPS-2026-12-07.md`, after lane A |
+| Applicator phone screens | IN REVIEW (#2620) | Never-merge hold lifted for staging (Mason 2026-12-07); rebase and re-prove first |
+| Map screens (crew and office) | NOT STARTED | Unblocked once the map engine swap (design step 1, engine part) merges into staging; Google pictures and search come in a later step and do not block these screens |
 
 Release dependency from settlement 25: `field_batch_stock_enabled` remains off in production until slice 2.5 review checks, the slice 3 billing engine, and the corrections route are live.
 
@@ -119,7 +129,7 @@ Release dependency from settlement 25: `field_batch_stock_enabled` remains off i
 
 | Item | State | Proof / link | Note |
 |---|---|---|---|
-| Mixer tablet (`/mixer`) | IN PROGRESS (2026-12-06) | Local browser proof `scripts/local-app/e2e/mixer-tablet.spec.ts` (applicator on the job, applicator not on the job, admin office entry, inactive applicator) | Calls only the 2.1/2.2 load functions; no migration. No menu link. Switching field loading off stops new batch jobs; batch jobs already open stay on the list and can still be mixed. Add to a load is not offered: the database refuses every add since Mason's 2026-12-06 "Block adds after mixing" (mix a new tank; its leftover carries in). Gap sent to the orchestrator: a mixer not on a job cannot read that job's plan, so a first load for such a job needs the office or the job's applicator (later loads reuse the last load) |
+| Mixer tablet (`/mixer`) | MERGED (#3155 recipe read 2026-12-06; #3169 screens and #3202 recipe on the tablet 2026-12-07) | Local browser proof `scripts/local-app/e2e/mixer-tablet.spec.ts` (applicator on the job, applicator not on the job, admin office entry, inactive applicator) | Calls only the 2.1/2.2 load functions; no migration. No menu link. Switching field loading off stops new batch jobs; batch jobs already open stay on the list and can still be mixed. Add to a load is not offered: the database refuses every add since Mason's 2026-12-06 "Block adds after mixing" (mix a new tank; its leftover carries in). Gap sent to the orchestrator: a mixer not on a job cannot read that job's plan, so a first load for such a job needs the office or the job's applicator (later loads reuse the last load) |
 
 ## Needs another lane
 

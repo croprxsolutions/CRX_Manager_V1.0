@@ -64,6 +64,8 @@ const expectNotAllowed = (label, body) => {
 expectNotAllowed("lo_export", "perform lo_export(123, '/tmp/x');");
 expectNotAllowed("unlisted app function", "perform create_customer(1);");
 expectNotAllowed("function in FROM", "insert into t select * from lo_export(1,'x');");
+expectNotAllowed("comment markers inside strings hide a call (Terra r9)", "perform length('/*') + lo_export(123, '/tmp/x') + length('*/');");
+expectNotAllowed("line comment opener inside a string hides a call", "perform length('--') + lo_export(123, 'x');");
 expectNotAllowed("never-allowed name even when listed", "-- ONE_TIME_ALLOW: lo_export\nperform lo_export(123, '/tmp/x');");
 const listed = run("local-dryrun", "d.sql", dry("-- ONE_TIME_ALLOW: create_customer\nperform create_customer(1);"), { out: `{"_tag":"Error","error":{"code":"X","message":"failed to execute query: error: ONE_TIME_DRY_RUN_OK: {}"}}\n`, rc: 1 });
 assert.equal(listed.status, 0, `a function named on the reviewed ALLOW line is accepted: ${listed.out}`); pass++;
@@ -111,6 +113,10 @@ assert.equal(r.status, 5, r.out); pass++;
 const verdictOut = `{"rows":[{"verdict":"COMMITTED"}]}
 `;
 const rec = (sql, fake) => run("local-reconcile", "c.sql", sql, fake);
+{
+  const hide = rec("select '/*' as a, setval('s', 100), '*/' as b, 'COMMITTED' as verdict;", { out: verdictOut, rc: 0 });
+  assert.equal(hide.status, 3, hide.out); pass++;
+}
 for (const [label, sql] of [
   ["data-modifying CTE", "with u as (update t set x = 1 returning 1) select 'COMMITTED' as verdict from u"],
   ["sequence call", "select nextval('s'), 'COMMITTED' as verdict"],

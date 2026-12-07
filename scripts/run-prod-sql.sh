@@ -80,8 +80,10 @@ for m in re.finditer(r'(?m)^[ \t]*--[ \t]*ONE_TIME_ALLOW:(.*)$', t):
     extra |= set(m.group(1).lower().split())
 NEVER = r'^(lo_|pg_|set_config$|nextval$|setval$|lastval$|dblink|http|net\.|cron\.|.*(fdw|background)|query_to_xml|xpath|dump|file)'
 assert all(re.fullmatch(r'[a-z_][a-z0-9_.]*', n) and not re.match(NEVER, n) for n in extra), extra
-t = re.sub(r'/\*.*?\*/', ' ', t, flags=re.S)
-t = re.sub(r'--[^\n]*', ' ', t)
+# Comments are not parsed (a /* or -- inside a string would hide code): no block comments; a -- may only start a whole line that has no quote in it.
+assert '/*' not in t
+assert all(re.match(r"[ \t]*--[^'\"$]*$", l) for l in t.split(chr(10)) if '--' in l)
+t = chr(10).join(l for l in t.split(chr(10)) if '--' not in l)
 q = re.sub(r"'(?:[^']|'')*'", "''", t)
 assert '"' not in q and 'U&' not in q
 OK = extra | set('count sum min max avg coalesce nullif lower upper length round abs least greatest now date_trunc trim btrim substr substring to_char to_date to_number cast row exists any all in and or not on values when then else case if elsif while for loop return select from where as join over filter distinct union by having using between like ilike is limit offset order group numeric decimal varchar char character int integer bigint smallint text bool boolean date timestamp timestamptz time interval uuid jsonb json generate_series gen_random_uuid'.split())
@@ -115,8 +117,10 @@ check_reconcile_file() {
   python -I - "$tmp/$1" <<'PY' || refuse "$1 is not a plain read-only query (one SELECT or WITH; no writes; only plain aggregate/format functions)" 3
 import re, sys
 t = open(sys.argv[1], encoding='utf-8').read()
-t = re.sub(r'/\*.*?\*/', ' ', t, flags=re.S)
-t = re.sub(r'--[^\n]*', ' ', t)
+# Comments are not parsed (a /* or -- inside a string would hide code): no block comments; a -- may only start a whole line that has no quote in it.
+assert '/*' not in t
+assert all(re.match(r"[ \t]*--[^'\"$]*$", l) for l in t.split(chr(10)) if '--' in l)
+t = chr(10).join(l for l in t.split(chr(10)) if '--' not in l)
 assert not re.search('["$' + chr(92) * 2 + ']', t)  # no quoted names, dollar quoting or backslashes
 t = t.strip()
 t = t[:-1] if t.endswith(';') else t

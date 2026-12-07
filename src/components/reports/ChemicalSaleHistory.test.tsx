@@ -102,6 +102,8 @@ it('shows cards and a Filters sheet on a phone; Apply filters makes one report c
   const card = (await screen.findByText('Hollow Creek LLC')).closest('li')!;
   expect(within(card).getByText('Glyphosate 4 Plus')).toBeInTheDocument();
   expect(within(card).getByText(/Margin/)).toBeInTheDocument();
+  // The pinned totals sit above the phone's bottom nav (3.5rem + safe area), not under it.
+  expect(screen.getAllByLabelText('Totals')[0].className).toContain('bottom-[calc(3.5rem+env(safe-area-inset-bottom))] md:bottom-0');
   const calls = rpc.mock.calls.length;
   fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
   const sheet = screen.getByRole('dialog', { name: 'Filters' });

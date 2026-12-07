@@ -134,7 +134,7 @@ function DateFields({ start, end, onStart, onEnd, preset, onPreset }: {
 
 function TotalsBar({ t, isAdmin, phone }: { t: SaleTotals; isAdmin: boolean; phone: boolean }) {
   return (
-    <div className="sticky bottom-0 z-10 rounded-b-xl border-t border-gray-200 bg-gray-50 px-5 py-3 text-sm print:static" aria-label="Totals">
+    <div className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] md:bottom-0 z-10 rounded-b-xl border-t border-gray-200 bg-gray-50 px-5 py-3 text-sm print:static" aria-label="Totals">
       <div className="flex flex-wrap gap-x-5 gap-y-1">
         <span><span className="font-semibold">{t.rows}</span> {t.rows === 1 ? 'row' : 'rows'}</span>
         {t.quantity && <span className="font-semibold">{t.quantity}</span>}

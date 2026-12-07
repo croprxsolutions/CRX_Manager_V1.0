@@ -45,6 +45,11 @@ try {
   h.applyAsOneMessage(mig('20990101000002_marker_guard.sql', MARKER));
   assert.equal(h.scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20990101000002_marker_guard';"), '1');
 
+  // A 400 KB file (past the per-argument limit that broke the first `psql -c "$(cat ...)"` version).
+  h.applyAsOneMessage(mig('20990101000003_big_file.sql', `${MARKER.replace(/selftest_tx/g, 'selftest_tx3')}
+-- ${'x'.repeat(400000)}`));
+  assert.equal(h.scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20990101000003_big_file';"), '1');
+
   const alone = h.psql(`${MARKER}\nSELECT 1;`, { allowFailure: true });
   assert.match(alone.stderr, /ONE_TRANSACTION_REFUSED/, 'marker guard must still refuse under autocommit');
   console.log('APPLY_AS_ONE_MESSAGE_SELFTEST_PASS');

@@ -190,7 +190,7 @@ export function replay({ stopBefore } = {}) {
 /**
  * Applies a candidate migration the way scripts/apply-migration-file.mjs sends it to Postgres: the whole
  * file (LF-normalized) plus its ledger row as ONE `BEGIN; ... COMMIT;` message, not statement by statement.
- * psql -c sends its string as a single simple-query message, so every statement shares one
+ * psql's \gexec sends its text as a single simple-query message, so every statement shares one
  * statement_timestamp() exactly as on the live apply; `psql -f` / `-1` do not, which is how a
  * transaction_timestamp() = statement_timestamp() guard once passed a proof and would have failed live
  * (#3150). New provers use this for the candidate file. Returns the docker result; pass allowFailure to
@@ -205,7 +205,10 @@ export function applyAsOneMessage(file, { allowFailure = false } = {}) {
     + 'INSERT INTO supabase_migrations.schema_migrations (version, name, statements)\n'
     + `VALUES ('${stem.slice(0, 14)}', '${stem}', ARRAY[$${tag}$${sql}$${tag}$]);\nCOMMIT;`;
   stageText('one-message.sql', wrapped);
-  return docker(['exec', NAME, 'sh', '-c', 'psql -U postgres -d postgres -X -q -v ON_ERROR_STOP=1 -c "$(cat /tmp/one-message.sql)"'], { allowFailure });
+  // psql reads the file itself and \gexec runs the text as ONE simple-query message, with no process-argument
+  // size limit (a 300 KB migration would break `psql -c "$(cat ...)"`).
+  const script = "\\set wrapped `cat /tmp/one-message.sql`\nSELECT :'wrapped' \\gexec\n";
+  return docker(psqlArgs(), { input: script, allowFailure });
 }
 export function removeContainer() { if (created) docker(['rm', '-f', NAME], { allowFailure: true }); }
 

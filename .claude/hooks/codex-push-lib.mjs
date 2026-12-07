@@ -2669,7 +2669,7 @@ export function withoutQuotedHeredocBodies(text) {
       if (char === "#" && (at === 0 || /[\s;|&()]/.test(line[at - 1]))) break; // comment
       if (char !== "<" || line[at + 1] !== "<") continue;
       if (line[at + 2] === "<") { at += 2; continue; } // here-string, no body
-      const match = /^<<(-?)[ \t]*(?:'([A-Za-z0-9_]+)'|"([A-Za-z0-9_]+)")/.exec(line.slice(at));
+      const match = /^<<(-?)[ \t]*(?:'([A-Za-z0-9_]+)'|"([A-Za-z0-9_]+)")(?=$|[ \t;|&<>])/.exec(line.slice(at)); // the word must end: `<<'EOF'x` closes at `EOFx`
       if (!match || heredoc) return text;
       heredoc = { word: match[2] ?? match[3], tabs: match[1] === "-" };
       at += match[0].length - 1;

@@ -450,6 +450,8 @@ ok(!mergeNearNestedCommand(`printf '%s' '/pulls/9/merge.json' '(draft)'`), "a me
   ok(mergeNearNestedCommand(`cat <<'EOF'\ngh pr merge 1 $(echo x)`), "a heredoc with no closing line is not stripped");
   ok(mergeNearNestedCommand(`cat <<'EOF' <<'END'\ngh pr merge 1 $(echo x)\nEOF\nEND`), "two heredocs on one line are not stripped");
   ok(mergeNearNestedCommand(`cat <<'EOF' \\\nx\ngh pr merge 1 $(echo x)\nEOF`), "a continued operator line is not stripped");
+  ok(mergeNearNestedCommand(`cat <<'EOF'x\nnote\nEOFx\ngh pr merge 1 $(echo x)\nEOF`), "a delimiter with an unquoted tail (EOFx) is not stripped (Terra, 2026-12-06)");
+  ok(mergeNearNestedCommand(`cat <<x'EOF'\nnote\nxEOF\ngh pr merge 1 $(echo x)\nEOF`), "a delimiter with an unquoted head is not stripped");
   ok(mergeNearNestedCommand(`cat <<<'x'\ngh pr merge 1 $(echo x)`), "a here-string is not a heredoc");
   ok(mergeNearNestedCommand(`cat <<'EOF'\r\n${note} gh pr merge 1\r\nEOF`), "CRLF text is never stripped");
 }

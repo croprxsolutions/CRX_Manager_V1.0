@@ -1,0 +1,79 @@
+#!/usr/bin/env node
+// Tests for scripts/run-prod-sql.sh. No database: a fake `supabase` on PATH prints canned output.
+// Run: node scripts/run-prod-sql.test.mjs
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const script = fileURLToPath(new URL("./run-prod-sql.sh", import.meta.url));
+const work = mkdtempSync(join(tmpdir(), "run-prod-sql-test-"));
+const bin = join(work, "bin");
+mkdirSync(bin);
+writeFileSync(join(bin, "supabase"), '#!/usr/bin/env bash\n[ "$1" = "--version" ] && { echo 2.109.1; exit 0; }\ncat "$FAKE_OUT"\nexit "${FAKE_RC:-0}"\n');
+chmodSync(join(bin, "supabase"), 0o755);
+
+let pass = 0;
+const sha = (t) => createHash("sha256").update(t).digest("hex");
+const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(SUPABASE_|PG|DATABASE_URL)/i.test(k)));
+
+function run(mode, name, text, fake = {}) {
+  const dir = mkdtempSync(join(work, "case-"));
+  writeFileSync(join(dir, name), text);
+  if (fake.out !== undefined) writeFileSync(join(dir, "fake.out"), fake.out);
+  const r = spawnSync("bash", [script, mode, name, sha(text)], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...cleanEnv, PATH: bin + delimiter + process.env.PATH, CRX_REPO: work, LOCAL_DB_URL: "postgresql://u:p@127.0.0.1:5432/db", FAKE_OUT: join(dir, "fake.out"), FAKE_RC: String(fake.rc ?? 0) },
+  });
+  return { ...r, dir, out: r.stdout + r.stderr };
+}
+
+const dry = (body) => `do $$ begin\n${body}\nraise exception 'ONE_TIME_DRY_RUN_OK: {}';\nend $$;\n`;
+const expectRefused = (label, body, word) => {
+  const r = run("local-dryrun", "d.sql", dry(body));
+  assert.equal(r.status, 3, `${label}: exit 3, got ${r.status}: ${r.out}`);
+  assert.match(r.out, new RegExp(`REFUSED.*${word}`, "s"), label);
+  pass++;
+};
+
+// HIGH 1 (Terra round 3): a dry run must not be able to commit through another connection, even by building the name.
+expectRefused("dblink by name", "perform dblink_exec('x','insert');", "banned word");
+expectRefused("dblink built from pieces", "perform ('d' || 'blink_exec');", "banned word");
+expectRefused("dynamic execute", "execute 'select 1';", "banned word");
+expectRefused("format builds a command", "perform format('%s','x');", "banned word");
+expectRefused("pg_cron schedule", "perform cron.schedule('x','* * * * *','select 1');", "banned word");
+expectRefused("network call", "perform net.http_post('http://x');", "banned word");
+expectRefused("unicode-escaped identifier", 'perform U&"d\\0062link_exec"(1);', "banned word");
+expectRefused("commit", "commit;", "banned word");
+
+const okDry = dry("create temp table t(x int);");
+const good = `{"_tag":"Error","error":{"code":"LegacyDbQueryExecError","message":"failed to execute query: error: ONE_TIME_DRY_RUN_OK: {}"}}\n`;
+let r = run("local-dryrun", "d.sql", okDry, { out: good, rc: 1 });
+assert.equal(r.status, 0, r.out); pass++;
+assert.match(r.out, /DRY RUN OK/); pass++;
+
+// HIGH 2: the sentinel text in a notice, then an unrelated failure, is not a rolled-back dry run.
+const noticeThenBoom = `NOTICE: error: ONE_TIME_DRY_RUN_OK: x\n{"_tag":"Error","error":{"code":"X","message":"failed to execute query: error: boom"}}\n`;
+r = run("local-dryrun", "d.sql", okDry, { out: noticeThenBoom, rc: 1 });
+assert.equal(r.status, 5, r.out); pass++;
+assert.match(r.out, /DRY RUN NOT OK/); pass++;
+
+// Sentinel only in a notice and the error message itself is something else: not OK even with one occurrence.
+const onlyNotice = `NOTICE: error: ONE_TIME_DRY_RUN_OK: x\n{"_tag":"Error","error":{"code":"X","message":"permission denied"}}\n`;
+r = run("local-dryrun", "d.sql", okDry, { out: onlyNotice, rc: 1 });
+assert.equal(r.status, 5, r.out); pass++;
+
+// A dry run that did not fail at all (nothing rolled back) is not OK.
+r = run("local-dryrun", "d.sql", okDry, { out: "{}\n", rc: 0 });
+assert.equal(r.status, 5, r.out); pass++;
+
+// MED: the run folder is owner-only (POSIX only; Windows has no mode bits).
+r = run("local-dryrun", "d.sql", okDry, { out: good, rc: 1 });
+if (process.platform !== "win32") { assert.equal(statSync(join(r.dir, "runs")).mode & 0o077, 0, "runs/ is owner-only"); pass++; }
+
+console.log(`run-prod-sql.test.mjs: ${pass} checks passed`);

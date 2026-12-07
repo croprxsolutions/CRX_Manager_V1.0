@@ -12,7 +12,7 @@
 #   * dry.sql does the same work as apply.sql, then ends with ONE line RAISE EXCEPTION 'ONE_TIME_DRY_RUN_OK: {json}' so
 #     the transaction rolls back. In apply.sql that one line is replaced by ONE line carrying the text ONE_TIME_COMMIT.
 #     The apply marker line must be exactly:  raise notice '...'; -- ONE_TIME_COMMIT   and the files must otherwise
-#     be identical. Before sending, a dry file is checked to be one DO block with no commit/rollback/savepoint/dblink/copy.
+#     be identical. Before sending, a dry file is checked as described under Dry-run safety below.
 #     A dry run counts as OK only if the log shows that exception as the error, exactly once.
 #   * Keep each file ONE statement (a DO block for a dry run); the CLI refuses several commands in one file.
 #   * check.sql returns ONE row with a column "verdict"; the run exits 0 only when it is COMMITTED.
@@ -27,9 +27,10 @@
 #     supabase/.temp holding only the production project-ref.
 #   * Every run writes runs/<time>-<pid>-<file>.out with the file hash, project, CLI version and the CLI's output.
 #   * local-* modes rehearse against a 127.0.0.1 database only (dry runs and checks, never apply).
-# Threat model: guards against ACCIDENTS in reviewed SQL (wrong file, wrong hash, a dry run that commits, a double apply),
-# not a hostile SQL author. The static dry-run checks are a net, not a proof (dynamic SQL can defeat them); the SQL review
-# (Luna, then Sol where ship.md requires it) is the barrier. Never send a file nobody reviewed.
+# Dry-run safety: the file is checked BEFORE it is sent. It must be one DO block with no commit/rollback/savepoint/copy,
+# no dblink/FDW/background/cron/http, and no way to build a command from pieces (execute, ||, format, concat, chr, decode,
+# replace, U&"..."), so a banned word cannot be hidden. The log proof reads the CLI's one error object: the sentinel must be
+# that error and appear nowhere else. Tests: scripts/run-prod-sql.test.mjs. Never send a file nobody reviewed.
 # Set up by hand once: supabase login, and supabase link in the main checkout so supabase/.temp/pooler-url exists.
 set -euo pipefail
 umask 077   # run logs hold query output (real data): owner-only
@@ -63,7 +64,11 @@ check_dry_file() {
   local f="$1"
   [ "$(lines_of "$f" 'ONE_TIME_DRY_RUN_OK')" = 1 ] || refuse "$f needs exactly one ONE_TIME_DRY_RUN_OK line" 3
   grep -qiE "^[[:space:]]*raise exception 'ONE_TIME_DRY_RUN_OK: [^']*';[[:space:]]*$" "$tmp/$f" || refuse "$f: the sentinel must be a standalone raise exception line" 3
-  [ "$(lines_of "$f" '(^|[^a-z_])(commit|rollback|dblink|savepoint|copy)([^a-z_]|$)')" = 0 ]     || refuse "$f uses transaction control or a cross-connection command; a dry run must stay one rolled-back block" 3
+  # Transaction control, other connections or the network (dblink, FDW, pg_background, pg_cron, pg_net), and every way to
+  # BUILD a command from pieces (execute, ||, format, concat, chr, decode, convert_from, U&"..."). With no way to
+  # assemble a name, none of the banned words can be hidden, so the dry run stays inside its one rolled-back block.
+  [ "$(lines_of "$f" '(^|[^a-z_])(commit|rollback|savepoint|copy|execute|format|concat|concat_ws|chr|decode|convert_from|replace|translate|overlay|lpad|rpad|repeat|reverse)([^a-z_]|$)|dblink|fdw|foreign|background|cron|http|pg_net|\|\||U&')" = 0 ] \
+    || refuse "$f uses a banned word or string-building (commit, rollback, execute, ||, format, dblink, fdw, cron, http ...); a dry run must stay one rolled-back block" 3
   grep -qiE '^[[:space:]]*do[[:space:]]+\$[a-z_]*\$' "$tmp/$f" || refuse "$f must be one DO block" 3
   local after; after="$(sed -n '/ONE_TIME_DRY_RUN_OK/,$p' "$tmp/$f" | tail -n +2 | grep -vE '^[[:space:]]*$' || true)"
   [ "$(printf '%s
@@ -89,7 +94,7 @@ overrides="$(env | grep -iE '^(SUPABASE_[A-Z_]*|PG[A-Z]*|DATABASE_URL)=' | grep 
 # A dry-run log is complete only if: header names this file hash, exactly one sentinel, last line is a failing EXIT.
 check_dry() {
   python -I - "$1" "$2" "$proj_label" <<'PY'
-import re, sys
+import json, re, sys
 log, dry, proj = sys.argv[1:]
 lines = open(log, encoding='utf-8', errors='strict').read().split('\n')
 while lines and lines[-1] == '':
@@ -97,8 +102,10 @@ while lines and lines[-1] == '':
 assert lines[0].startswith(f'RUN {dry} sha256 ') and f' project {proj} ' in lines[0]
 assert re.fullmatch(r'EXIT [1-9][0-9]*', lines[-1])
 body = '\n'.join(lines[1:-1])
-assert body.count('ONE_TIME_DRY_RUN_OK') == 1
-assert re.search(r'(P0001: |error: )ONE_TIME_DRY_RUN_OK: ', body)  # the rollback exception, not a notice
+assert body.count('ONE_TIME_DRY_RUN_OK') == 1  # a notice or data echoing the text makes it 2
+start = next(i for i, l in enumerate(lines) if l.startswith('{'))
+msg = json.loads('\n'.join(lines[start:-1]))['error']['message']  # the CLI's one error object, not the notices
+assert msg.count('ONE_TIME_DRY_RUN_OK') == 1 and re.search(r'(P0001:\s+|error:\s+)ONE_TIME_DRY_RUN_OK: ', msg)
 PY
 }
 verdict() {

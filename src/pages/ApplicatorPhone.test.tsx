@@ -203,6 +203,8 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2));
     expect(screen.getByLabelText('Certification number')).toHaveValue('IA-123');
     expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+    // The kept old copy is flagged with Try again, so its saved entries are not taken as current.
+    expect(await screen.findByText('The list could not be refreshed. What you entered is kept.')).toBeInTheDocument();
   });
 
   it('reloads the load list on request and asks for the load again', async () => {

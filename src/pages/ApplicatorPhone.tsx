@@ -35,6 +35,8 @@ export default function ApplicatorPhone() {
       if (read !== latestRead.current) return;
       // A job whose field work could not be re-read keeps its last good copy, so an open form (and its draft) stays.
       setJobs((current) => rows.map((row) => row.fields === null ? current.find((job) => job.id === row.id && job.fields !== null) ?? row : row));
+      // An old copy kept on screen is flagged, with Try again, so stale saved entries are never shown as current.
+      if (rows.some((row) => row.fields === null)) setLoadError(true);
       setSelectedJobId((current) => current && rows.some((job) => job.id === current) ? current : null);
     } catch {
       if (read !== latestRead.current) return;

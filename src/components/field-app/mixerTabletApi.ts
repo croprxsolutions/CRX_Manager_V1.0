@@ -67,7 +67,7 @@ export interface MixableJob {
   carried_leftover_gallons: number | null;
 }
 
-/** One planned product line of a job, read from the crew-safe view (no price or cost). */
+/** One planned product line of a job, from get_mixable_job_recipe (no price or cost). */
 export interface RecipeLine {
   id: string;
   job_id: string;
@@ -129,24 +129,32 @@ export async function loadJobLoads(jobId: string): Promise<JobLoadSummary[]> {
   return loads.map(({ load_id, confirmed_at }) => ({ load_id, confirmed_at })).reverse();
 }
 
-export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
-  if (jobIds.length === 0) return [];
-  const { data, error } = await supabaseUntyped
-    .from('job_chemicals_crew')
-    .select('id, job_id, product_id, rate_per_acre, rate_unit, warehouse, source_label, customer_supplied, sort_order')
-    .in('job_id', jobIds)
-    .order('sort_order');
-  if (error) throw error;
-  const rows = (data ?? []) as Omit<RecipeLine, 'product_name'>[];
-  const names = await loadProductNames(rows.map((row) => row.product_id));
-  return rows.map((row) => ({ ...row, customer_supplied: row.customer_supplied === true, product_name: names.get(row.product_id) ?? 'Product' }));
+interface MixableRecipeRow {
+  job_chemical_id: string; job_id: string; product_id: string; product_name: string | null; rate_per_acre: number | null;
+  rate_unit: string | null; warehouse: string | null; source_label: string | null; customer_supplied: boolean | null;
 }
 
-async function loadProductNames(ids: string[]): Promise<Map<string, string>> {
-  if (ids.length === 0) return new Map();
-  const { data, error } = await supabase.from('products').select('id, product_name').in('id', [...new Set(ids)]);
-  if (error) throw error;
-  return new Map((data ?? []).map((row) => [row.id, row.product_name]));
+/**
+ * The planned lines of open batch jobs, one get_mixable_job_recipe call per job (20270417200000). Any mixer the job
+ * list shows may read them, not only the job's own crew; the database refuses a closed job with JOB_NOT_MIXABLE.
+ */
+export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
+  const perJob = await Promise.all([...new Set(jobIds)].map(async (jobId) => {
+    const { data, error } = await supabaseUntyped.rpc('get_mixable_job_recipe', { p_job_id: jobId });
+    if (error) throw error;
+    return assertRpcResult<MixableRecipeRow[]>(data, 'get_mixable_job_recipe');
+  }));
+  return perJob.flat().map((row) => ({
+    id: row.job_chemical_id,
+    job_id: row.job_id,
+    product_id: row.product_id,
+    product_name: row.product_name ?? 'Product',
+    rate_per_acre: row.rate_per_acre,
+    rate_unit: row.rate_unit,
+    warehouse: row.warehouse,
+    source_label: row.source_label,
+    customer_supplied: row.customer_supplied === true,
+  }));
 }
 
 export async function loadProducts(): Promise<Choice[]> {
@@ -261,6 +269,7 @@ const REFUSALS: Record<string, string> = {
   FIELD_LOAD_ID_REQUEST_MISMATCH: 'This load was already saved with different details. Refresh to see it.',
   FIELD_LOAD_CORRECTION_INVALID: 'Enter a reason and at least one product.',
   JOB_NOT_FOUND: 'That job was not found. Refresh the job list.',
+  JOB_NOT_MIXABLE: 'A ticked job is no longer open for mixing. Refresh the job list.',
 };
 
 /** Plain text for a refusal: the database's own words when it gave any, otherwise our wording for its code. */

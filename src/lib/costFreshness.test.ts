@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { costAgeDays, costAsOfDate, isCostStale, staleCostRows } from './costFreshness';
+import { costAgeDays, costAgeTone, costAsOfDate, isCostStale, staleCostRows } from './costFreshness';
 
 describe('cost freshness', () => {
   it('dates a cost by the Central business day it changed, not the UTC day', () => {
@@ -40,5 +40,19 @@ describe('cost freshness', () => {
       ['Old', 294],
     ]);
     expect(rows[1]).toMatchObject({ id: '3', current_cost: 9, cost_as_of: '2025-11-01', sku: null, vendor: null });
+  });
+});
+
+describe('cost-age dot colour (Mason, 2026-12-06)', () => {
+  it('is green to 20 days, yellow to 40, orange to 60, then red; no date is red', () => {
+    const cases: Array<[number | null, string]> = [
+      [0, 'green'], [10, 'green'], [20, 'green'], [21, 'yellow'], [30, 'yellow'], [40, 'yellow'],
+      [41, 'orange'], [50, 'orange'], [60, 'orange'], [61, 'red'], [400, 'red'], [null, 'red'],
+    ];
+    for (const [age, tone] of cases) expect(costAgeTone(age), `age ${age}`).toBe(tone);
+  });
+  it('counts days on Central business dates', () => {
+    expect(costAgeTone(costAgeDays('2026-11-16', '2026-12-06'))).toBe('green'); // 20 days
+    expect(costAgeTone(costAgeDays('2026-11-15', '2026-12-06'))).toBe('yellow'); // 21 days
   });
 });

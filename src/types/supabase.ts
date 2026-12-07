@@ -21107,6 +21107,10 @@ export type Database = {
         Args: { p_product_id: string }
         Returns: Json
       }
+      get_product_cost_dates: {
+        Args: { p_product_ids: string[] }
+        Returns: Json
+      }
       get_product_grouping_open: { Args: never; Returns: boolean }
       get_product_parents: { Args: { p_product_ids?: string[] }; Returns: Json }
       get_product_price_history: {

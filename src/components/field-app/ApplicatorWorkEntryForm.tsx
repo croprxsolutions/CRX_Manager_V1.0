@@ -31,6 +31,7 @@ import {
   areSegmentsReady,
   centralSprayDate,
   formatSegmentAcres,
+  choiceKey,
   getSegmentDrafts,
   localDateTimeValue,
   type SegmentInput,
@@ -86,7 +87,7 @@ export default function ApplicatorWorkEntryForm({
   // Blank until the applicator taps Now or types it: a pass logged after spraying must not file the time the form opened.
   const [startedAt, setStartedAt] = useState('');
   const [finishedAt, setFinishedAt] = useState('');
-  const [segments, setSegments] = useState<SegmentInput[]>([{ choiceIndex: '', acres: '' }]);
+  const [segments, setSegments] = useState<SegmentInput[]>([{ choiceKey: '', acres: '' }]);
   const [gaugeOutcome, setGaugeOutcome] = useState('');
   const [crewMemberIds, setCrewMemberIds] = useState<string[]>([]);
   const [carrierRateGpa, setCarrierRateGpa] = useState(job.carrierRateGpa === null ? '' : String(job.carrierRateGpa));
@@ -120,12 +121,12 @@ export default function ApplicatorWorkEntryForm({
 
   // A re-read list can order or change its choices, so every load pick (and the gauge on the last one) is chosen again.
   useEffect(() => {
-    setSegments((current) => current.map((segment) => ({ ...segment, choiceIndex: '' })));
+    setSegments((current) => current.map((segment) => ({ ...segment, choiceKey: '' })));
     clearGauge();
   }, [loadChoices]);
 
   const loadOptions: DropdownOption[] = useMemo(
-    () => loadChoices.map((choice, index) => ({ value: String(index), label: choice.label })),
+    () => loadChoices.map((choice) => ({ value: choiceKey(choice), label: choice.label })),
     [loadChoices],
   );
   // Until a start time is entered, the same-day warning checks today.
@@ -148,9 +149,9 @@ export default function ApplicatorWorkEntryForm({
     && !saving;
 
   function setSegmentValue(index: number, patch: Partial<SegmentInput>) {
-    if (patch.choiceIndex !== undefined && patch.choiceIndex !== segments[index].choiceIndex) setOneRateConfirmed(false);
+    if (patch.choiceKey !== undefined && patch.choiceKey !== segments[index].choiceKey) setOneRateConfirmed(false);
     // The gauge reading belongs to the last load; changing which load that is must not move it onto another tank.
-    if (index === segments.length - 1 && patch.choiceIndex !== undefined && patch.choiceIndex !== segments[index].choiceIndex) {
+    if (index === segments.length - 1 && patch.choiceKey !== undefined && patch.choiceKey !== segments[index].choiceKey) {
       clearGauge();
     }
     setSegments((current) => current.map((segment, segmentIndex) => segmentIndex === index ? { ...segment, ...patch } : segment));
@@ -217,7 +218,7 @@ export default function ApplicatorWorkEntryForm({
         onAddSegment={() => {
           // A new last load starts without the previous load's gauge reading.
           clearGauge();
-          setSegments((current) => [...current, { choiceIndex: '', acres: '' }]);
+          setSegments((current) => [...current, { choiceKey: '', acres: '' }]);
         }}
         onRemoveSegment={(index) => {
           // The gauge reading belongs to the last load; removing that load must not move it onto another tank.

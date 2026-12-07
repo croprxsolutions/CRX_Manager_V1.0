@@ -91,9 +91,9 @@ export function LoadSegmentsSection({
           <div key={`segment-${index + 1}`} className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-[1fr_8rem]">
             <Dropdown
               label={`Load and revision ${index + 1}`}
-              value={segment.choiceIndex || null}
+              value={segment.choiceKey || null}
               options={loadOptions}
-              onChange={(value) => onSegmentChange(index, { choiceIndex: value })}
+              onChange={(value) => onSegmentChange(index, { choiceKey: value })}
               disabled={loadsState !== 'ready' || loadOptions.length === 0}
               placeholder={loadsState === 'ready' ? 'No loads available' : 'Load choices unavailable'}
               helper={helperFor(loadsState, 'Select the load revision used on this field.', 'Load choices are not connected yet.', 'Load choices could not be loaded.')}

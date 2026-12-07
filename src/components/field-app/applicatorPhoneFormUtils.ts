@@ -4,7 +4,8 @@ import type {
 } from './applicatorPhoneApi';
 
 export interface SegmentInput {
-  choiceIndex: string;
+  /** choiceKey() of the picked load, never its list position: a re-read list can reorder. */
+  choiceKey: string;
   acres: string;
 }
 
@@ -47,18 +48,26 @@ export function formatSegmentAcres(segments: SegmentInput[]): string | null {
   return values.reduce((sum, value) => sum + value, 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
+/** Names one exact load choice (load, revision, observed revision, rig); a changed choice no longer matches. */
+export function choiceKey(choice: ApplicatorLoadChoice): string {
+  return [choice.loadId, choice.revisionId, choice.observedRevisionId, choice.vehicleId].join(':');
+}
+
+function pickedChoice(segment: SegmentInput, loadChoices: ApplicatorLoadChoice[]): ApplicatorLoadChoice | undefined {
+  return segment.choiceKey === '' ? undefined : loadChoices.find((choice) => choiceKey(choice) === segment.choiceKey);
+}
+
 export function areSegmentsReady(segments: SegmentInput[], loadChoices: ApplicatorLoadChoice[]): boolean {
   return segments.length > 0 && segments.every((segment) => {
-    const choiceIndex = Number(segment.choiceIndex);
     const acres = Number(segment.acres);
-    return segment.choiceIndex !== '' && Number.isInteger(choiceIndex) && Boolean(loadChoices[choiceIndex])
+    return Boolean(pickedChoice(segment, loadChoices))
       && segment.acres.trim() !== '' && Number.isFinite(acres) && acres > 0;
   });
 }
 
 export function getSegmentDrafts(segments: SegmentInput[], loadChoices: ApplicatorLoadChoice[]): WorkEntrySegmentDraft[] {
   return segments.flatMap((segment) => {
-    const choice = loadChoices[Number(segment.choiceIndex)];
+    const choice = pickedChoice(segment, loadChoices);
     return choice ? [{ loadId: choice.loadId, revisionId: choice.revisionId, observedRevisionId: choice.observedRevisionId,
       vehicleId: choice.vehicleId, acres: segment.acres }] : [];
   });

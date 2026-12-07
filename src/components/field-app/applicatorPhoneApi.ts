@@ -3,6 +3,7 @@
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
+import { loadFieldLoad } from './mixerTabletApi';
 import { tankCode } from './tankCode';
 
 export interface RestrictedUseFieldDefinition {
@@ -64,6 +65,8 @@ export interface ApplicatorLoadChoice {
   observedRevisionId: string;
   vehicleId: string | null;
   label: string;
+  /** Gallons the tank held (mixed plus carried in); null when the phone could not read it. */
+  tankGallons: number | null;
 }
 
 export interface WorkEntryWeatherDraft {
@@ -86,6 +89,7 @@ export interface WorkEntrySegmentDraft {
   observedRevisionId: string;
   vehicleId: string | null;
   acres: string;
+  tankGallons: number | null;
 }
 
 export interface ApplicatorWorkEntryDraft {
@@ -408,11 +412,29 @@ function productWithRate(input: Record<string, unknown>): string | null {
   return details ? `${name} ${details}` : name;
 }
 
+// A tank's size only sanity-checks the entry; an unreadable tank leaves the check to the office's close review.
+async function loadTankGallons(loadIds: string[]): Promise<Map<string, number>> {
+  const sizes = new Map<string, number>();
+  await Promise.all(loadIds.map(async (loadId) => {
+    try {
+      const load = await loadFieldLoad(loadId);
+      const gallons = Number(load.finished_gallons) + Number(load.carried_in_gallons);
+      if (Number.isFinite(gallons)) sizes.set(loadId, gallons);
+    } catch (error) {
+      Sentry.captureException(error, { tags: { source: 'fetch', action: 'applicator_phone_tank_gallons' } });
+    }
+  }));
+  return sizes;
+}
+
 export async function loadApplicatorLoadChoices(jobId: string): Promise<ApplicatorLoadChoice[]> {
   const { data, error } = await supabaseUntyped.rpc('get_job_field_loads', { p_job_id: jobId });
   if (error) throw error;
   const loads = rowsFrom(assertRpcResult<unknown>(data, 'get_job_field_loads'));
-  const rigNames = await loadRigNames(loads.map((load) => nullableString(load.vehicle_id)).filter((id): id is string => id !== null));
+  const [rigNames, tankGallons] = await Promise.all([
+    loadRigNames(loads.map((load) => nullableString(load.vehicle_id)).filter((id): id is string => id !== null)),
+    loadTankGallons(loads.map((load) => load.load_id).filter((id): id is string => typeof id === 'string')),
+  ]);
   return loads.flatMap((load) => {
     const currentRevisionId = nullableString(load.current_revision_id);
     if (typeof load.load_id !== 'string' || !currentRevisionId) return [];
@@ -431,7 +453,7 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
         products || null,
       ].filter(Boolean).join(' · ');
       return { loadId, revisionId: revision.revision_id as string, observedRevisionId: currentRevisionId,
-        vehicleId: nullableString(load.vehicle_id), label };
+        vehicleId: nullableString(load.vehicle_id), label, tankGallons: tankGallons.get(loadId) ?? null };
     });
   });
 }
@@ -470,12 +492,23 @@ class ApplicatorEntryInvalidError extends Error {
   }
 }
 
+// shortcut: checks this entry alone, not earlier entries from the same tank; the office's close review catches those.
+export function tankOverdrawMessage(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null): string | null {
+  if (segment.tankGallons === null) return null;
+  const sprayed = Number(segment.acres) * Number(carrierRateGpa);
+  const left = gauge && gauge.disposition !== 'ran_dry' ? Number(gauge.gallonsLeft) : 0;
+  if (!Number.isFinite(sprayed) || !Number.isFinite(left) || sprayed + left <= segment.tankGallons) return null;
+  return `${segment.acres.trim()} acres at ${carrierRateGpa.trim()} gal/ac is ${Math.round(sprayed)} gallons${left > 0 ? ` plus ${left} left` : ''}, but this tank held ${segment.tankGallons} gallons. Check the acres, rate, or gallons left.`;
+}
+
 export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
   if (draft.segments.length === 0) throw new ApplicatorEntryInvalidError('Choose the load you sprayed.');
   // One tank per entry (Mason 2026-12-07), so each tank's leftover reading is recorded.
   if (draft.segments.length > 1) throw new ApplicatorEntryInvalidError('Save each tank as its own entry.');
   if (!(Number(draft.carrierRateGpa) > 0)) throw new ApplicatorEntryInvalidError('Enter the gallons per acre you sprayed.');
   const gaugeSegment = draft.segments[draft.segments.length - 1];
+  const overTank = tankOverdrawMessage(gaugeSegment, draft.carrierRateGpa, draft.gauge);
+  if (overTank) throw new ApplicatorEntryInvalidError(overTank);
   const weather = draft.weather;
   const hasWeather = [weather.windSpeedMph, weather.windDirection, weather.temperatureF, weather.humidityPercent].some((v) => v.trim() !== '');
   const pass = {

@@ -77,7 +77,7 @@ async function chooseLoad() {
 describe('ApplicatorPhone', () => {
   beforeEach(() => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([job]);
-    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' }]);
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null }]);
     mocks.loadCrewMemberChoices.mockResolvedValue([{ id: 'member-1', name: 'Sam Helper', detail: 'North Crew' }]);
     mocks.saveApplicatorWorkEntry.mockResolvedValue({ recordId: 'pass-1', duplicate: false });
     mocks.markApplicatorJobDone.mockResolvedValue(undefined);
@@ -121,7 +121,7 @@ describe('ApplicatorPhone', () => {
       jobId: 'job-1',
       fieldId: 'field-1',
       applicatorId: 'applicator-1',
-      segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', acres: '18' }],
+      segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', acres: '18', tankGallons: null }],
       restrictedUseValues: { 'prompt-1': 'IA-123' },
       gauge: null,
       // The job's planned rate is the default actual rate.
@@ -214,7 +214,7 @@ describe('ApplicatorPhone', () => {
       .mockResolvedValue([]);
     // Each read returns a fresh list, as the database call does.
     mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([
-      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' },
+      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null },
     ]));
     renderPhone();
     await openField();
@@ -234,7 +234,7 @@ describe('ApplicatorPhone', () => {
   it('reloads the load list on request and asks for the load again', async () => {
     // Each read returns a fresh list, as the database call does.
     mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([
-      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' },
+      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null },
     ]));
     renderPhone();
     await openField();
@@ -261,8 +261,8 @@ describe('ApplicatorPhone', () => {
 
   it('clears the gallons left with the gauge when the tank changes', async () => {
     mocks.loadApplicatorLoadChoices.mockResolvedValue([
-      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' },
-      { loadId: 'load-2', revisionId: 'rev-2', observedRevisionId: 'rev-2', vehicleId: 'rig-1', label: 'Load 2 · Roundup' },
+      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null },
+      { loadId: 'load-2', revisionId: 'rev-2', observedRevisionId: 'rev-2', vehicleId: 'rig-1', label: 'Load 2 · Roundup', tankGallons: null },
     ]);
     renderPhone();
     await openField();
@@ -277,6 +277,20 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, staying in the tank' }));
     // The old tank's 20 gallons are not carried onto the newly picked tank.
     expect(screen.getByLabelText('Gallons left')).toHaveValue(null);
+  });
+
+  it('refuses more acres times rate than the tank held', async () => {
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 150 }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('18 acres at 10 gal/ac is 180 gallons, but this tank held 150 gallons.');
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '15' } });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('refuses a finish time before the start time', async () => {

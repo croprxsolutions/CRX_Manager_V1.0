@@ -67,7 +67,7 @@ const draft: ApplicatorWorkEntryDraft = {
   applicatorId: 'applicator-1',
   startedAt: '2026-11-25T08:00',
   finishedAt: '',
-  segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-2', vehicleId: 'rig-1', acres: '18' }],
+  segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-2', vehicleId: 'rig-1', acres: '18', tankGallons: 400 }],
   gauge: { disposition: 'carried', gallonsLeft: ' 40 ' },
   weather: { windSpeedMph: '6', windDirection: 'NW', temperatureF: '', humidityPercent: '' },
   restrictedUseValues: { 'prompt-1': ' IA-123 ', 'prompt-2': '  ' },
@@ -254,6 +254,11 @@ describe('applicatorPhoneApi', () => {
     expect(() => buildWorkPassPayload({ ...draft, carrierRateGpa: ' ' })).toThrow('Enter the gallons per acre you sprayed.');
     expect(() => buildWorkPassPayload({ ...draft, segments: [...draft.segments, { ...draft.segments[0], loadId: 'load-2' }] }))
       .toThrow('Save each tank as its own entry.');
+    // 40 acres at 12 gal/ac is 480 gallons, more than a 400-gallon tank.
+    expect(() => buildWorkPassPayload({ ...draft, carrierRateGpa: '12', gauge: { disposition: 'ran_dry', gallonsLeft: '' },
+      segments: [{ ...draft.segments[0], acres: '40' }] })).toThrow('but this tank held 400 gallons');
+    // 18 acres at 10 gal/ac with 240 left is 420 gallons from a 400-gallon tank.
+    expect(() => buildWorkPassPayload({ ...draft, gauge: { disposition: 'carried', gallonsLeft: '240' } })).toThrow('plus 240 left');
   });
 
   it('saves a new pass with its retry key and reports a duplicate', async () => {

@@ -144,8 +144,8 @@ export function CrewSection({ choices, selected, onToggle }: {
   );
 }
 
-export function FinishBeforeStartNotice({ show }: { show: boolean }) {
-  return show ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">The finish time is before the start time.</p> : null;
+export function EntryProblemNotice({ message }: { message: string | null }) {
+  return message ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{message}</p> : null;
 }
 
 function LookAlikeWarning() {

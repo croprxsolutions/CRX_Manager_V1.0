@@ -8,11 +8,13 @@ import { type DropdownOption } from '../ui/Dropdown';
 import {
   applicatorErrorMessage,
   saveApplicatorWorkEntry,
+  tankOverdrawMessage,
   type ApplicatorPhoneField,
   type ApplicatorPhoneJob,
   type CrewMemberChoice,
   type GaugeDisposition,
   type NextLoadProposal,
+  type WorkEntrySegmentDraft,
   type WorkEntryWeatherDraft,
 } from './applicatorPhoneApi';
 import {
@@ -26,7 +28,7 @@ import {
   SavedWorkEntriesSection,
   WeatherSection,
   WorkEntryTimingSection,
-  FinishBeforeStartNotice,
+  EntryProblemNotice,
 } from './ApplicatorWorkEntrySections';
 import useApplicatorWorkEntryResources from './useApplicatorWorkEntryResources';
 import {
@@ -51,6 +53,15 @@ function isGaugeReady(outcome: string, gallonsLeft: string): boolean {
 function isPositiveAmount(value: string): boolean {
   const amount = Number(value);
   return Number.isFinite(amount) && amount > 0;
+}
+
+function isTimingReady(startedAt: string, finishBeforeStart: boolean): boolean {
+  return startedAt !== '' && !finishBeforeStart;
+}
+
+function overTankMessage(tank: WorkEntrySegmentDraft | undefined, rate: string, outcome: string, gallonsLeft: string): string | null {
+  if (!tank) return null;
+  return tankOverdrawMessage(tank, rate, isGaugeDisposition(outcome) ? { disposition: outcome, gallonsLeft } : null);
 }
 
 // A paused field must say how many acres are left (zero or more).
@@ -161,14 +172,15 @@ export default function ApplicatorWorkEntryForm({
   );
   const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
   const finishBeforeStart = isFinishBeforeStart(startedAt, finishedAt);
+  const overTank = overTankMessage(getSegmentDrafts(segments, loadChoices)[0], carrierRateGpa, gaugeOutcome, gallonsLeft);
   const canSave = loadsState === 'ready'
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
     && isGaugeReady(gaugeOutcome, gallonsLeft)
     && isPositiveAmount(carrierRateGpa)
     && oneRateConfirmed
-    && startedAt !== ''
-    && !finishBeforeStart
+    && isTimingReady(startedAt, finishBeforeStart)
+    && overTank === null
     && isPauseReady(pauseField, acresLeft)
     && Boolean(profile?.id)
     && !saving;
@@ -243,7 +255,7 @@ export default function ApplicatorWorkEntryForm({
         onRetryLoads={retryLoads}
         onSegmentChange={setSegmentValue}
       />
-      <FinishBeforeStartNotice show={finishBeforeStart} />
+      <EntryProblemNotice message={finishBeforeStart ? 'The finish time is before the start time.' : null} />
       <CrewSection
         choices={crewChoices}
         selected={crewMemberIds}
@@ -260,6 +272,7 @@ export default function ApplicatorWorkEntryForm({
         onCarrierRateChange={(value) => { setCarrierRateGpa(value); setOneRateConfirmed(false); }}
         onOneRateConfirmedChange={setOneRateConfirmed}
       />
+      <EntryProblemNotice message={overTank} />
       <WeatherSection
         weather={weather}
         onWeatherChange={(weatherField, value) => setWeather((current) => ({ ...current, [weatherField]: value }))}

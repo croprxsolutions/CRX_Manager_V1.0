@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { areSegmentsReady, choiceKey, getSegmentDrafts, isFinishBeforeStart } from './applicatorPhoneFormUtils';
 
-const tankA = { loadId: 'load-a', revisionId: 'rev-a', observedRevisionId: 'rev-a', vehicleId: 'rig-1', label: 'Tank A' };
-const tankB = { loadId: 'load-b', revisionId: 'rev-b', observedRevisionId: 'rev-b', vehicleId: 'rig-1', label: 'Tank B' };
+const tankA = { loadId: 'load-a', revisionId: 'rev-a', observedRevisionId: 'rev-a', vehicleId: 'rig-1', label: 'Tank A', tankGallons: null };
+const tankB = { loadId: 'load-b', revisionId: 'rev-b', observedRevisionId: 'rev-b', vehicleId: 'rig-1', label: 'Tank B', tankGallons: null };
 
 describe('load picks', () => {
   it('keep naming the same tank when a re-read list reorders, and lapse when it is gone', () => {

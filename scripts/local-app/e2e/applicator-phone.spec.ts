@@ -67,7 +67,10 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
     // The same tank code the mixer tablet shows for this load.
     await page.getByRole('option', { name: new RegExp(`Tank ${id.load.replace(/-/g, '').slice(0, 6).toUpperCase()}`, 'i') }).click();
     await page.getByLabel('Acres for load 1', { exact: true }).fill('40');
+    // 40 acres at 12 gal/ac is 480 gallons: more than the 400-gallon tank, so the phone refuses it.
     await page.getByLabel('Gallons per acre sprayed', { exact: true }).fill('12');
+    await expect(page.getByRole('alert').filter({ hasText: 'but this tank held 400 gallons' })).toBeVisible();
+    await page.getByLabel('Gallons per acre sprayed', { exact: true }).fill('9.5');
     await page.getByRole('checkbox', { name: 'I sprayed at this rate.' }).check();
     await page.getByRole('button', { name: 'Now' }).first().click();
     await page.getByRole('checkbox', { name: `Phone Test Mixer ${tag}` }).check();
@@ -84,8 +87,8 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
       FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
       WHERE r.job_id='${id.job}';`);
-    // The applicator's actual rate (12), not the job's planned 10.
-    expect(saved).toBe(`40|${answer}|${id.load}|ran_dry|12`);
+    // The applicator's actual rate (9.5), not the job's planned 10.
+    expect(saved).toBe(`40|${answer}|${id.load}|ran_dry|9.5`);
     // The checked crew member is on the pass.
     expect(localSql(`SELECT c.member_name_snapshot FROM public.job_applied_record_crew c JOIN public.job_applied_records r ON r.id=c.application_record_id
       WHERE r.job_id='${id.job}';`)).toBe(`Phone Test Mixer ${tag}`);

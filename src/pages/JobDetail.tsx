@@ -72,6 +72,7 @@ import { programItemToChemRowSeed, parseCropPrograms, orderProgramsForJob, type 
 import { moveItem, moveUp, moveDown } from '../lib/routeOrder';
 import { billableAcres } from '../lib/fieldGeometry';
 import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
+import CrewCustomerContact from '../components/jobs/CrewCustomerContact';
 import type { JobFieldPickerSelection } from '../components/jobs/jobFieldPicker';
 import ApplicationServicePicker from '../components/field-app/ApplicationServicePicker';
 import { ApplicationServiceBillingSummary, RigCarrierSourceHint, SourcedFromControl } from '../components/jobs/JobDetailOfficeAdditions';
@@ -161,9 +162,12 @@ import {
 
 // Only the customer columns this page uses (Taha audit 30 Nov, MED 1). Crew read names from customers_crew, which has no
 // pricing tier or default service: crew never price or create jobs.
-const CREW_JOB_CUSTOMER_COLUMNS = 'id, farm_name, account_number';
+// Crew also see who to call and where the farm ships to (Mason, 2026-12-06): every column here must exist on the view.
+const CREW_JOB_CUSTOMER_COLUMNS = 'id, farm_name, account_number, phone, contact_name, shipping_address';
 const JOB_CUSTOMER_COLUMNS = 'id, farm_name, account_number, assigned_tier, default_application_service_id';
-type JobCustomer = Pick<Customer, 'id' | 'farm_name' | 'account_number' | 'assigned_tier' | 'default_application_service_id'>;
+// The contact fields come only from the crew read; office reads leave them off.
+type JobCustomer = Pick<Customer, 'id' | 'farm_name' | 'account_number' | 'assigned_tier' | 'default_application_service_id'>
+  & Partial<Pick<Customer, 'phone' | 'contact_name' | 'shipping_address'>>;
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 
@@ -4937,6 +4941,7 @@ export default function JobDetail() {
                 <option key={c.id} value={c.id}>{c.farm_name}</option>
               ))}
             </select>
+            {isCrew && <CrewCustomerContact customer={customers.find((c) => c.id === customerId)} />}
           </div>
           <Input
             label="Job Date *"

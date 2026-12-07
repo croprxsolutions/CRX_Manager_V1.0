@@ -4647,6 +4647,9 @@ export interface FieldWorkJobFieldSummary {
   closed_acres: number;
   acres_left: number;
   reported_acres_left: number;
+  /** The field's state and its active restricted-use questions, so a first pass can answer them. */
+  state: string | null;
+  rup_prompts: Array<{ prompt_id: string; field_key: string; label: string }>;
 }
 
 export interface FieldWorkJobPassSummary {
@@ -4706,6 +4709,9 @@ export interface FieldExtraFieldChoice {
   field_id: string;
   field_name: string;
   acres: number;
+  /** The field's state and its active restricted-use questions, so a first pass can answer them. */
+  state: string | null;
+  rup_prompts: Array<{ prompt_id: string; field_key: string; label: string }>;
 }
 
 export interface FieldSprayRecord {

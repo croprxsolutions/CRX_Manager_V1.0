@@ -151,8 +151,8 @@ export function readyClaimWarning({ file, sessionId, message, now = Date.now() }
     const commands = held.map((name) => `\`node scripts/pr-claim.mjs release ${/^[\w./-]+$/.test(name) ? name : "<branch>"}\``);
     return (
       `LANDING CLAIM STILL HELD: this session is sending READY but still holds the landing claim on ` +
-      `${held.map((name) => `"${name}"`).join(", ")}, so the merge captain's merge will be refused. ` +
-      `Release it first: ${commands.join(", ")}. (Warning only; the message still goes through.)`
+      `${held.map((name) => `"${name}"`).join(", ")}. If that is the READY PR's branch, the merge captain's merge will be refused: ` +
+      `release it first: ${commands.join(", ")}. Keep a claim on a branch you are still working on. (Warning only; the message still goes through.)`
     );
   } catch {
     return "";

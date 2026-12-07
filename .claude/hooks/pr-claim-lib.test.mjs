@@ -211,6 +211,9 @@ ok(solWarn({ readProof: () => solProof({ model: "gpt-6-luna" }) }) !== "", "a Lu
 ok(solWarn({ readProof: (sha) => (sha === HEAD ? solProof() : null) }) === "", "a clean Sol proof of the exact head: no warning");
 ok(solWarn({ gh: fakeGh(DOC_FILE) }) === "", "a PR off the Sol list needs no proof: no warning");
 ok(solWarn({ message: "status on #3169: Luna running" }) === "", "not a READY: no warning");
+let viewing = "";
+const twoPrs = (args) => { if (args[0] === "pr") viewing = args[2]; return fakeGh(viewing === "3200" ? SOL_FILE : DOC_FILE)(args); };
+ok(/PR #3200's head/.test(solWarn({ message: "READY #3169 and #3200", gh: twoPrs })), "a second PR named in the READY is checked too (Luna round 1)");
 ok(solWarn({ gh: fakeGh(SOL_FILE, { state: "MERGED" }) }) === "", "a closed or merged PR: no warning");
 ok(solWarn({ gh: () => { throw new Error("offline"); } }) === "", "GitHub unreachable for the PR: silent (named gap)");
 ok(/SOL PROOF MISSING/.test(solWarn({ gh: (args) => (args[0] === "pr" ? fakeGh(SOL_FILE)(args) : (() => { throw new Error("slow"); })()) })),

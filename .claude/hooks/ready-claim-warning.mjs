@@ -9,7 +9,7 @@
 //      gate's proofValid) for the PR's exact head, while the PR's diff touches the Sol list
 //      (the gate's solRiskOnGitHub). Asks GitHub for the PR and its diff.
 // Known gaps: a READY written to an inbox FILE (Write/Edit or a shell command) is not
-// checked; only the FIRST PR number in the message is checked for Sol proof; if GitHub
+// checked; only the first 3 PR numbers in the message are checked for Sol proof; if GitHub
 // cannot return the PR in time there is no Sol warning (silent); a Sol proof of an EARLIER
 // commit that the merge gate would still accept does not silence the warning (the captain's
 // readiness check wants the exact head). @proven-by .claude/hooks/pr-claim-lib.test.mjs
@@ -31,11 +31,15 @@ const SHA_RE = /^[0-9a-f]{40}$/;
  * proof or null. Fails silent on any error before the Sol-list check.
  */
 export function readySolProofWarning({ message, gh, readProof, now = Date.now() }) {
+  const text = String(message || "");
+  if (!READY_MESSAGE_RE.test(text)) return "";
+  const numbers = [...new Set([...text.matchAll(new RegExp(PR_NUMBER_RE.source, "gi"))].map((m) => /\d{2,}/.exec(m[0])[0]))];
+  // shortcut: at most 3 PRs per message (two GitHub calls each); a longer list is not checked past the third.
+  return numbers.slice(0, 3).map((number) => prSolProofWarning({ number, gh, readProof, now })).filter(Boolean).join("\n\n");
+}
+
+function prSolProofWarning({ number, gh, readProof, now }) {
   try {
-    const text = String(message || "");
-    if (!READY_MESSAGE_RE.test(text)) return "";
-    const number = /\d{2,}/.exec(PR_NUMBER_RE.exec(text)?.[0] ?? "")?.[0];
-    if (!number) return "";
     const pr = JSON.parse(String(gh(["pr", "view", number, "--json", "state,headRefOid,baseRefOid,headRefName"])));
     const head = String(pr?.headRefOid || "").toLowerCase();
     if (pr?.state !== "OPEN" || !SHA_RE.test(head)) return "";

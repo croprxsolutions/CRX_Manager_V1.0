@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import { renameDir, renamesMigration, renameWarning, WARNING } from "./migration-rename-warn.mjs";
+
+const mv = "git mv supabase/migrations/20270101000000_a.sql supabase/migrations/20270102000000_a.sql";
+assert.equal(renamesMigration(mv), true);
+assert.equal(renamesMigration("mv supabase/migrations/a.sql supabase\\migrations\\b.sql"), true);
+assert.equal(renamesMigration("git -C C:/x mv supabase/migrations/a.sql supabase/migrations/b.sql"), true);
+assert.equal(renamesMigration('Rename-Item "supabase\\migrations\\a.sql" b.sql'), true);
+assert.equal(renamesMigration('git -C "C:\\Users\\Mason Wells\\CRX Manager" mv supabase/migrations/a.sql supabase/migrations/b.sql'), true);
+assert.equal(renamesMigration("git -c core.quotePath=false mv supabase/migrations/a.sql supabase/migrations/b.sql"), true);
+assert.equal(renamesMigration("git --no-pager mv supabase/migrations/a.sql supabase/migrations/b.sql"), true);
+assert.equal(renamesMigration("echo mv supabase/migrations/a.sql"), false);
+assert.equal(renamesMigration("cd x && git mv supabase/migrations/a.sql supabase/migrations/b.sql"), true);
+assert.equal(renamesMigration("git mv src/a.ts src/b.ts"), false);
+assert.equal(renamesMigration("cat supabase/migrations/a.sql"), false);
+assert.equal(renamesMigration("git add supabase/migrations/a.sql"), false);
+assert.equal(renamesMigration("echo done; git status"), false);
+
+const open = async () => ({ number: 7, state: "OPEN" });
+assert.match(await renameWarning(mv, ".", { view: open }), /PR #7 is open\. Renumbering is the merge captain's job/);
+assert.ok((await renameWarning(mv, ".", { view: open })).includes(WARNING));
+assert.equal(await renameWarning(mv, ".", { view: async () => ({ number: 7, state: "MERGED" }) }), "");
+assert.equal(await renameWarning(mv, ".", { view: async () => { throw new Error("gh missing"); } }), "");
+let asked = false;
+assert.equal(await renameWarning("ls", ".", { view: async () => { asked = true; return { state: "OPEN" }; } }), "");
+assert.equal(asked, false, "no gh call unless a migration rename is spotted");
+// The PR lookup runs in the folder being renamed in, not the tool's cwd (Codex P2 on #3228).
+const home = path.resolve("/repo/main");
+const other = path.resolve("/wt/other");
+assert.equal(renameDir(mv, home), home);
+assert.equal(renameDir(`git -C ${other} mv supabase/migrations/a.sql supabase/migrations/b.sql`, home), other);
+assert.equal(renameDir(`git -C "${other}" -c core.quotePath=false mv supabase/migrations/a.sql supabase/migrations/b.sql`, home), other);
+assert.equal(renameDir(`cd ${other} && git mv supabase/migrations/a.sql supabase/migrations/b.sql`, home), other);
+assert.equal(renameDir(`Set-Location -Path '${other}'; Move-Item supabase\migrations\a.sql b.sql`, home), other);
+assert.equal(renameDir("cd sub && git -C nested mv supabase/migrations/a.sql supabase/migrations/b.sql", home), path.resolve(home, "sub", "nested"));
+assert.equal(renameDir(`git -C ${other} status; git mv supabase/migrations/a.sql supabase/migrations/b.sql`, home), home, "another command's -C is ignored");
+const lookedUp = [];
+const record = async (dir) => { lookedUp.push(dir); return { number: 9, state: "OPEN" }; };
+assert.match(await renameWarning(`cd ${other} && git mv supabase/migrations/a.sql supabase/migrations/b.sql`, home, { view: record }), /PR #9/);
+assert.deepEqual(lookedUp, [other]);
+console.log("migration-rename-warn tests passed");

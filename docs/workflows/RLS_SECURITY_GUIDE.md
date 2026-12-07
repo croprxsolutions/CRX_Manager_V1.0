@@ -68,11 +68,13 @@ $$;
 Copy that shape: a pinned `search_path` and the `is_active = true` check are both required.
 
 **PostGIS exception (KI-07, recorded 2026-11-05).** The rule is `SET search_path = public, pg_temp`, or an
-exactly empty path with fully-qualified names. Field-map `SECURITY DEFINER` functions instead use
+exactly empty path with fully-qualified names. Some field-map `SECURITY DEFINER` functions use
 `public, extensions, pg_temp`, because their PostGIS calls (`ST_*`, `geography`, `geometry`) live in the
-`extensions` schema. Live 2026-11-05 (read-only), sixteen: the twelve named in KI-07,
+`extensions` schema. Migration `20270418100100` qualifies the PostGIS calls in
+`get_fields_with_geojson` and moves it to the standard `public, pg_temp` path.
+The other functions listed in the 2026-11-05 live check are
 `fields_acre_authority_guard`, `find_overlapping_fields`, `get_field_dashboard`, `get_field_geojson`,
-`get_fields_geojson_by_ids`, `get_fields_with_geojson`, `get_job_fields_with_geojson`, `get_job_proof_data`,
+`get_fields_geojson_by_ids`, `get_job_fields_with_geojson`, `get_job_proof_data`,
 `save_field_geometry`, `save_field_polygons`, `set_field_boundary`, `set_field_override_acres`, plus the four
 internal helpers behind the last four, `_save_field_geometry_replay_impl_20261015`,
 `_save_field_polygons_replay_impl_20261015`, `_set_field_boundary_replay_impl_20261015` and

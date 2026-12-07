@@ -60,6 +60,7 @@ import { validateInventoryPositionShape } from '../lib/inventoryPositionValidato
 import { inventoryPositionByProduct } from '../lib/inventoryPositionLookup';
 import { activeInvoiceCoversOrder } from '../lib/deliveryInvoiceCoverage';
 import { billSplitLock, canEditBillSplit, cardLiveCents, sharesLeft, sharesOverHundred } from '../lib/billSplitLock';
+import { CostAgeDot } from '../components/products/CostAgeDot';
 import { ProductOptionDetails } from '../components/products/ProductOptionPresentation';
 import { INVOICE_COLUMNS, INVOICE_POST_VERSION_COLUMNS, INVOICES_POSTABLE, PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { Order, OrderItem, OrderShare, OrderItemFieldAllocation, Customer, Invoice, Delivery, Product, LinkedEntityType, InventoryPositionRow } from '../types';
@@ -2303,8 +2304,9 @@ export default function OrderDetail() {
                       : 'border-gray-200 hover:border-crx-green hover:bg-gray-50'
                   }`}
                 >
-                  <div className="font-medium text-nav-dark">
+                  <div className="flex flex-wrap items-center gap-x-2 font-medium text-nav-dark">
                     {product.product_name}
+                    <CostAgeDot productId={product.id} />
                     {alreadyInOrder && (
                       <span className="text-xs text-secondary ml-2">(already in order)</span>
                     )}

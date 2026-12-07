@@ -786,6 +786,7 @@ export type RecordingConsentStatus = 'granted' | 'announced' | 'declined' | 'not
 
 export interface CustomerInteraction {
   id: string;
+  callback_note_id: string | null;
   customer_id: string;
   contact_id: string | null;
   interaction_type: InteractionType;
@@ -2534,13 +2535,16 @@ export interface ProductRate {
   updated_at: string;
 }
 
-/** One linked registration a label check could not compare, or one whose maximum the rate exceeds. */
-export interface ProductRateLabelEntry {
-  epa_registration: string;
+interface ProductRateLabelLimit {
   why?: 'registration_missing' | 'no_label_max' | 'max_basis_differs' | 'max_unit_not_comparable';
   max_label_rate?: number;
   max_label_rate_unit?: string;
 }
+/** One linked registration, or one active product size's saved maximum (#2428), that a label check could not
+ *  compare, or whose maximum the rate exceeds. */
+export type ProductRateLabelEntry =
+  | (ProductRateLabelLimit & { epa_registration: string })
+  | (ProductRateLabelLimit & { product_id: string; product_name: string });
 
 /** The label-maximum check (house rows only; warns, never blocks once a reason is saved). */
 export type ProductRateLabelCheck =

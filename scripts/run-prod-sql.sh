@@ -11,7 +11,8 @@
 # File conventions (the SQL you write must follow them):
 #   * dry.sql does the same work as apply.sql, then ends with ONE line RAISE EXCEPTION 'ONE_TIME_DRY_RUN_OK: {json}' so
 #     the transaction rolls back. In apply.sql that one line is replaced by ONE line carrying the text ONE_TIME_COMMIT.
-#     The script refuses an apply unless the two files are otherwise identical (marker lines removed).
+#     The apply marker line must be exactly:  raise notice '...'; -- ONE_TIME_COMMIT   and the files must otherwise
+#     be identical. Before sending, a dry file is checked to be one DO block with no commit/rollback/savepoint/dblink/copy.
 #     A dry run counts as OK only if the log shows that exception as the error, exactly once.
 #   * Keep each file ONE statement (a DO block for a dry run); the CLI refuses several commands in one file.
 #   * check.sql returns ONE row with a column "verdict"; the run exits 0 only when it is COMMITTED.
@@ -51,12 +52,29 @@ sha() { sha256sum "$tmp/$1" | cut -d' ' -f1; }
 [ "$(sha "$file")" = "$want" ] || refuse "$file is $(sha "$file"), the reviewed hash is $want" 3
 mkdir -p "$HERE/runs"
 
+# Static checks BEFORE anything is sent (a dry run must not be able to commit): one DO block, no transaction control or
+# cross-connection tricks, and the sentinel is exactly one standalone raise exception line followed only by "end $$;".
+lines_of() { grep -ciE "$2" "$tmp/$1" || true; }
+check_dry_file() {
+  local f="$1"
+  [ "$(lines_of "$f" 'ONE_TIME_DRY_RUN_OK')" = 1 ] || refuse "$f needs exactly one ONE_TIME_DRY_RUN_OK line" 3
+  grep -qiE "^[[:space:]]*raise exception 'ONE_TIME_DRY_RUN_OK: [^']*';[[:space:]]*$" "$tmp/$f" || refuse "$f: the sentinel must be a standalone raise exception line" 3
+  [ "$(lines_of "$f" '(^|[^a-z_])(commit|rollback|dblink|savepoint|copy)([^a-z_]|$)')" = 0 ]     || refuse "$f uses transaction control or a cross-connection command; a dry run must stay one rolled-back block" 3
+  grep -qiE '^[[:space:]]*do[[:space:]]+\$[a-z_]*\$' "$tmp/$f" || refuse "$f must be one DO block" 3
+  local after; after="$(sed -n '/ONE_TIME_DRY_RUN_OK/,$p' "$tmp/$f" | tail -n +2 | grep -vE '^[[:space:]]*$' || true)"
+  [ "$(printf '%s
+' "$after" | grep -ciE '^[[:space:]]*end[[:space:]]*\$[a-z_]*\$;[[:space:]]*$')" = 1 ] && [ "$(printf '%s
+' "$after" | wc -l)" = 1 ]     || refuse "$f: only the closing end \$\$; may follow the sentinel line" 3
+}
+
 DRY=""
 if [ "$mode" = apply ]; then
   DRY="$4"; dry_want="$5"
   [ "$DRY" = "$(basename "$DRY")" ] && [ -f "$HERE/$DRY" ] || refuse "dry run file $DRY not found in the current folder"
   cp "$HERE/$DRY" "$tmp/$DRY"
   [ "$(sha "$DRY")" = "$dry_want" ] || refuse "$DRY is $(sha "$DRY"), the reviewed hash is $dry_want" 3
+  check_dry_file "$DRY"
+  grep -qiE "^[[:space:]]*raise notice '[^']*';[[:space:]]*--[[:space:]]*ONE_TIME_COMMIT[[:space:]]*$" "$tmp/$file"     || refuse "$file: the commit marker must be one line: raise notice '...'; -- ONE_TIME_COMMIT" 3
   [ "$(grep -c ONE_TIME_DRY_RUN_OK "$tmp/$DRY")" = 1 ] && [ "$(grep -c ONE_TIME_DRY_RUN_OK "$tmp/$file")" = 0 ]     && [ "$(grep -c ONE_TIME_COMMIT "$tmp/$file")" = 1 ] && [ "$(grep -c ONE_TIME_COMMIT "$tmp/$DRY")" = 0 ]     || refuse "markers wrong: dry needs exactly one ONE_TIME_DRY_RUN_OK line, apply exactly one ONE_TIME_COMMIT line, neither the other's" 3
   cmp -s <(grep -v ONE_TIME_DRY_RUN_OK "$tmp/$DRY") <(grep -v ONE_TIME_COMMIT "$tmp/$file")     || refuse "the dry run file and the apply file differ outside the two marker lines" 3
 fi
@@ -93,6 +111,7 @@ print(rows[0]['verdict'])
 PY
 }
 
+[[ "$mode" == *dryrun ]] && check_dry_file "$file"
 if [[ "$mode" == local-* ]]; then
   url="${LOCAL_DB_URL:-}"
   [[ "$url" =~ ^postgres(ql)?://[^@/]*@(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?/[A-Za-z0-9_]+(\?sslmode=disable)?$ ]] \

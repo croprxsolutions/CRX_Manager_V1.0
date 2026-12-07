@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# The ONLY way to run a reviewed one-time SQL file on production (a data load, a repair). Not for migrations:
+# those go through scripts/apply-migration-file.mjs and the ship.md apply gate.
+#
+# Usage (run from a folder that holds the reviewed set; logs go to ./runs/ beside the SQL file):
+#   bash scripts/run-prod-sql.sh dryrun    <dry.sql>   <dry.sql sha256>
+#   bash scripts/run-prod-sql.sh apply     <apply.sql> <apply.sql sha256 Mason approved> <dry.sql> <dry.sql sha256>
+#   bash scripts/run-prod-sql.sh reconcile <check.sql> <check.sql sha256>
+#   LOCAL_DB_URL=postgresql://...@127.0.0.1:PORT/db bash scripts/run-prod-sql.sh local <dry.sql|check.sql> <sha256>
+#
+# File conventions (the SQL you write must follow them):
+#   * dry.sql does the same work as apply.sql, then ends with RAISE EXCEPTION 'ONE_TIME_DRY_RUN_OK: {json}' so
+#     the transaction rolls back. The run counts as OK only if the log holds exactly one ONE_TIME_DRY_RUN_OK.
+#   * Keep each file ONE statement (a DO block for a dry run); the CLI refuses several commands in one file.
+#   * check.sql returns ONE row with a column "verdict"; the run exits 0 only when it is COMMITTED.
+# Guards (all kept from the Wells Ag one-time load, where they paid for themselves):
+#   * Each file is named by its sha256, copied to a private folder, re-hashed THERE, and only that copy is sent.
+#   * apply refuses unless a complete production dry-run log of the SAME dry.sql hash exists in runs/ and
+#     the person types the production project ref at a prompt. It claims runs/APPLY_DISPATCHED first (atomic
+#     mkdir): an apply is never re-run, even after a lost reply; run reconcile instead.
+#   * No SUPABASE_*, PG*, DATABASE_URL override in any letter case (except SUPABASE_ACCESS_TOKEN); the saved CLI
+#     profile must be the official "supabase"; one resolved CLI binary of the proven version; private
+#     supabase/.temp holding only the production project-ref.
+#   * Every run writes runs/<time>-<pid>-<file>.out with the file hash, project, CLI version and the CLI's output.
+#   * "local" mode rehearses against a 127.0.0.1 database only (dry runs and checks, never apply).
+# Set up by hand once: supabase login, and supabase link in the main checkout so supabase/.temp/pooler-url exists.
+set -euo pipefail
+
+PROJECT=rhyzpcqhnizqbxphqdkr   # production (public id, also in AGENTS.md)
+CLI_VERSION=2.109.1
+REPO="${CRX_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
+HERE="$PWD"
+
+mode="${1:-}"; file="${2:-}"; want="${3:-}"
+refuse() { echo "REFUSED: $1" >&2; exit "${2:-2}"; }
+case "$mode" in
+  dryrun|reconcile|local) [ $# -eq 3 ] || refuse "$mode needs <file.sql> <sha256>" ;;
+  apply) [ $# -eq 5 ] || refuse "apply needs <apply.sql> <approved sha256> <dry.sql> <dry sha256>" ;;
+  *) refuse "give dryrun, apply, reconcile or local" ;;
+esac
+case "$file" in *.sql) ;; *) refuse "first file must end in .sql" ;; esac
+[ -f "$HERE/$file" ] || refuse "no such file in $HERE: $file"
+[ "$file" = "$(basename "$file")" ] || refuse "give a file name in the current folder, not a path"
+
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+cp "$HERE/$file" "$tmp/$file"
+sha() { sha256sum "$tmp/$1" | cut -d' ' -f1; }
+[ "$(sha "$file")" = "$want" ] || refuse "$file is $(sha "$file"), the reviewed hash is $want" 3
+mkdir -p "$HERE/runs"
+
+DRY=""
+if [ "$mode" = apply ]; then
+  DRY="$4"; dry_want="$5"
+  [ "$DRY" = "$(basename "$DRY")" ] && [ -f "$HERE/$DRY" ] || refuse "dry run file $DRY not found in the current folder"
+  cp "$HERE/$DRY" "$tmp/$DRY"
+  [ "$(sha "$DRY")" = "$dry_want" ] || refuse "$DRY is $(sha "$DRY"), the reviewed hash is $dry_want" 3
+fi
+
+overrides="$(env | grep -iE '^(SUPABASE_[A-Z_]*|PG[A-Z]*|DATABASE_URL)=' | grep -v '^SUPABASE_ACCESS_TOKEN=' | cut -d= -f1 || true)"
+[ -z "$overrides" ] || refuse "environment overrides set: $overrides" 4
+
+# A dry-run log is complete only if: header names this file hash, exactly one sentinel, last line is a failing EXIT.
+check_dry() {
+  python -I - "$1" "$2" "$proj_label" <<'PY'
+import re, sys
+log, dry, proj = sys.argv[1:]
+lines = open(log, encoding='utf-8', errors='strict').read().split('\n')
+while lines and lines[-1] == '':
+    lines.pop()
+assert lines[0].startswith(f'RUN {dry} sha256 ') and f' project {proj} ' in lines[0]
+assert re.fullmatch(r'EXIT [1-9][0-9]*', lines[-1])
+assert '\n'.join(lines[1:-1]).count('ONE_TIME_DRY_RUN_OK') == 1
+PY
+}
+verdict() {
+  python -I - "$1" <<'PY' || true
+import json, re, sys
+lines = open(sys.argv[1], encoding='utf-8').read().split('\n')
+while lines and lines[-1] == '':
+    lines.pop()
+assert lines[-1] == 'EXIT 0'
+start = next(i for i, l in enumerate(lines) if l.startswith('{'))  # skip the CLI's own notices
+rows = json.loads(chr(10).join(lines[start:-1]))['rows']
+assert len(rows) == 1 and re.fullmatch(r'[A-Z_]+', rows[0]['verdict'])
+print(rows[0]['verdict'])
+PY
+}
+
+if [ "$mode" = local ]; then
+  url="${LOCAL_DB_URL:-}"
+  [[ "$url" =~ ^postgres(ql)?://[^@/]*@(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?/[A-Za-z0-9_]+(\?sslmode=disable)?$ ]] \
+    || refuse "LOCAL_DB_URL must be a postgresql:// address on 127.0.0.1, localhost or [::1]" 4
+  target=(--db-url "$url"); label="local"; proj_label=local
+else
+  [ ! -e "$HOME/.supabase/profile" ] || [ "$(tr -d '\r\n' < "$HOME/.supabase/profile")" = supabase ] || refuse "the saved Supabase CLI profile is not the official one" 4
+  grep -qxE "postgresql://postgres\.$PROJECT(:[^@/]*)?@aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com:(5432|6543)/postgres" "$REPO/supabase/.temp/pooler-url" \
+    || refuse "the saved pooler address does not name the production project" 4
+  mkdir -p "$tmp/supabase/.temp"
+  printf '%s' "$PROJECT" > "$tmp/supabase/.temp/project-ref"   # production, whatever the shared checkout says
+  cp "$REPO/supabase/.temp/pooler-url" "$tmp/supabase/.temp/pooler-url"
+  target=(--profile supabase db query --linked); label="production"; proj_label=$PROJECT
+fi
+SUPA="$(cd "$REPO" && command -v supabase)"
+case "$SUPA" in /*) ;; *) refuse "supabase CLI did not resolve to an absolute path ($SUPA)" 4 ;; esac
+ver="$("$SUPA" --version | tr -d '\r')"
+[ "$ver" = "$CLI_VERSION" ] || refuse "supabase CLI is $ver; only $CLI_VERSION is proven for this file" 4
+win() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
+
+if [ "$mode" = apply ]; then
+  dry_ok=""
+  for log in "$HERE"/runs/*-"$DRY".out; do
+    [ -f "$log" ] || continue
+    if check_dry "$log" "$(sha "$DRY")" 2>/dev/null; then dry_ok="$log"; break; fi
+  done
+  [ -n "$dry_ok" ] || refuse "no complete production dry run of this exact $DRY in runs/" 3
+  echo "About to run $file ($want) on PRODUCTION $PROJECT. Backed by dry run $dry_ok"
+  printf 'Type the project ref to continue: '; read -r typed
+  [ "$typed" = "$PROJECT" ] || refuse "project ref not typed; nothing sent" 3
+fi
+
+LAST_LOG=""
+run() {  # file in the private folder; sets LAST_LOG; never exits the script
+  LAST_LOG="$HERE/runs/$(date +%Y%m%d-%H%M%S)-$$-$RANDOM-$1.out"
+  local rc=0
+  echo "RUN $(sha "$1") sha256 $(sha "$1") file $1 project $proj_label cli $ver at $(date)" > "$LAST_LOG"
+  if [ "$mode" = local ]; then
+    (cd "$tmp" && "$SUPA" db query --db-url "$url" --output-format json -f "$(win "$tmp/$1")") >> "$LAST_LOG" 2>&1 || rc=$?
+  else
+    (cd "$tmp" && "$SUPA" "${target[@]}" --output-format json --workdir "$(win "$tmp")" -f "$(win "$tmp/$1")") >> "$LAST_LOG" 2>&1 || rc=$?
+  fi
+  echo "EXIT $rc" >> "$LAST_LOG"
+  cat "$LAST_LOG"
+  return $rc
+}
+rc=0
+case "$mode" in
+  apply)
+    mkdir "$HERE/runs/APPLY_DISPATCHED" 2>/dev/null || refuse "an apply was already dispatched (runs/APPLY_DISPATCHED). Lost-reply rule: never re-run; run reconcile." 3
+    echo "dispatched $(date) $file $want" > "$HERE/runs/APPLY_DISPATCHED/when"
+    run "$file" || rc=$?
+    echo "== apply exit $rc. Never re-run this apply; run reconcile.sql next."; exit "$rc" ;;
+  dryrun|local)
+    if [[ "$file" == *dry* ]]; then
+      run "$file" || rc=$?
+      if check_dry "$LAST_LOG" "$(sha "$file")"; then echo "== DRY RUN OK (rolled back, $label)$([ "$mode" = dryrun ] && echo ": this log can back the apply")"; exit 0; fi
+      echo "== DRY RUN NOT OK (exit $rc): see $LAST_LOG"; exit 5
+    fi
+    [ "$mode" = local ] || refuse "dryrun needs a file name containing 'dry'" 2
+    run "$file" || rc=$?; v="$(verdict "$LAST_LOG")"
+    echo "== VERDICT ${v:-none (exit $rc)}"; [ "$v" = COMMITTED ] && exit 0 || exit 5 ;;
+  reconcile)
+    run "$file" || rc=$?
+    v="$(verdict "$LAST_LOG")"
+    echo "== VERDICT ${v:-none (no complete result; transport exit $rc)}"
+    [ "$v" = COMMITTED ] && exit 0 || exit 5 ;;
+esac

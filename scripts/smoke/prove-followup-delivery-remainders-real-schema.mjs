@@ -493,6 +493,26 @@ function addedLineVoid() {
     ${items(replacementId, 2, lineA, 2)}`);
 }
 
+function newerTripAddedLineVoid() {
+  const { order, origin, lines: [lineA, lineB], seed } = fixture('newer-added-line', 2, 10, 5);
+  check('voiding an older follow-up keeps a line a cancelled newer trip added (5 of B stays listed)', `
+    ${seed}
+    ${complete(origin, { [lineA]: 3, [lineB]: 5 }, 'newer-original')}
+    ${asUser(`r := ${createFollowup(origin, 'newer-followup')};`)}
+    ${items(followupId, 1, lineA, 2)}
+    ${complete(followupId, 1, 'newer-complete')}
+    ${pending(order, followupId, 1, 1)}
+    ${asUser(`r2 := ${createFollowup(followupId, 'newer-second')};`)}
+    ${asUser(`r3 := public.edit_delivery(p_delivery_id => ${replacementId},
+      p_items => jsonb_build_array(${loadItem(lineA, 1)}, ${loadItem(lineB, 5)}),
+      p_performed_by => '${ADMIN}', p_idempotency_key => 'newer-edit');`)}
+    ${cancel(replacementId, 'newer-cancel')}
+    ${pending(order, followupId, 2, 6)}
+    ${voidDelivery(followupId, 'newer-void')}
+    ${pending(order, origin, 2, 7)}
+    ${pending(order, null, 2, 7)}`);
+}
+
 function cancelRemainingThenVoid() {
   const { order, origin, lines, seed } = fixture('cancel-remaining');
   check('Cancel Remaining then void keeps the 6 listed (Mason: keep when unsure) and schedules only the 4 owed', `
@@ -672,6 +692,7 @@ try {
   cancelRemainingThenVoid();
   editedFollowupVoid();
   addedLineVoid();
+  newerTripAddedLineVoid();
   await busyOrderLine();
 
   const reverse = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'followup-delivery-remainders-reverse.sql'), 'utf8');
@@ -679,7 +700,7 @@ try {
   assert.equal(security(), beforeSecurity, 'rollback changed the prior functions’ security contracts');
   scheduledCancel(true);
   differentLine({ before: true });
-  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 20 corrected cases incl. newest-first, 5 migration checks, 3 rollback checks)');
+  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 21 corrected cases incl. newest-first, 5 migration checks, 3 rollback checks)');
 } finally {
   removeContainer();
 }

@@ -35,6 +35,7 @@
 # that error and appear nowhere else. Every name followed by "(" must be a plain allow-listed function/type or a table name, so
 # files, sequences, other connections and the network cannot be reached. A load that must call the app's own functions names
 # them on ONE reviewed line in the file: -- ONE_TIME_ALLOW: fn_a fn_b (lo_*, pg_*, nextval, dblink, http... can never be listed).
+# The script cannot look INSIDE a listed function: the reviewer must confirm each one only writes rows (no network, files, sequences).
 # Reconcile files must be one plain read-only query; views and functions already in the database are trusted (they come from
 # reviewed migrations). Tests: scripts/run-prod-sql.test.mjs. Never send a file nobody reviewed.
 # Set up by hand once: supabase login, and supabase link in the main checkout so supabase/.temp/pooler-url exists.

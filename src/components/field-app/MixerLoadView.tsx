@@ -137,7 +137,7 @@ export default function MixerLoadView({ load, products, warehouses, saving, onBa
           )}
           <div className="flex flex-wrap gap-3">
             <Button variant="secondary" size="lg" onClick={() => setCorrecting(false)} disabled={saving}>Cancel correction</Button>
-            <Button size="lg" loading={saving} onClick={() => {
+            <Button size="lg" loading={saving} disabled={planLoading} onClick={() => {
               setTried('correct');
               if (correctionProblems.length === 0) onCorrect(reason.trim(), toRequest(rows));
             }}>

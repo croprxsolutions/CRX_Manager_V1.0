@@ -118,7 +118,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await fillByHint(page, '0.25 gal/ac × 40 ac = 10 gal', '10');
   await fillByHint(page, '0.1 gal/ac × 40 ac = 4 gal', '4');
   await expect(page.getByText('Source: (customer)')).toBeVisible();
-  // The job recipe, read-only above the tank rows: rate, total for the acres left, water rate, source. No prices.
+  // The job recipe, read-only above the tank rows: rate, total for the acres left, source. No prices, no water rate.
   const recipe = page.locator('#mixer-recipe');
   await expect(recipe.getByRole('heading', { name: 'Job recipe' })).toBeVisible();
   // Sol r1 HIGH: the lines' diluent field is never shown as the job's water rate.

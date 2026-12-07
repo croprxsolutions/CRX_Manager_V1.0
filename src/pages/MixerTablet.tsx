@@ -60,7 +60,9 @@ export default function MixerTablet() {
       let recipeError: unknown = null;
       const recipe = await loadRecipe(picked.map((job) => job.job_id)).catch((error: unknown) => { recipeError = error; return null; });
       const { rows, noPlan } = proposeRows(picked, recipe ?? [], choices.warehouses);
-      if (recipeError && (noPlan.length > 0 || needsPlan(rows))) throw recipeError;
+      // A ticked job the office closed is never mixed from its last tank: say so and refresh instead (Sol r3 MED).
+      const closed = String((recipeError as { message?: unknown } | null)?.message ?? '').startsWith('JOB_NOT_MIXABLE');
+      if (recipeError && (closed || noPlan.length > 0 || needsPlan(rows))) throw recipeError;
       // A first load needs the plan (Luna r3 MED); every mixer can now read it, so an empty plan is the office's to fill.
       if (noPlan.length > 0) {
         toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);

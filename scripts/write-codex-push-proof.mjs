@@ -2019,7 +2019,7 @@ export function solRoundGate({ round, prNumber, decisionLog, today, dryRun = fal
       ? `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, that names ${pr}), commit it, then re-run this command.`
       : `open the PR, record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated today or later, with a '**Decision (Mason, …)' line, that names the PR as #<number>), commit it, then re-run this command.`) +
     " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808)." +
-    "\nAdding lines under an older entry, or to an older day's file, does not count: the entry's own \"## <date>\" heading must be dated today or later and name the PR." +
+    "\nAdding lines under an older entry does not count: the entry's own \"## <date>\" heading must be dated today or later and name the PR." +
     `\nNew file: ${DECISION_LOG_DIR}/${today}-pr${prNumber ?? "<number>"}-sol-round${round}.md\n\n` +
     `## ${today} — PR ${pr ?? "#<number>"} Sol round ${round}\n\n` +
     `**Decision (Mason, ${today}):** ${DECISION_PLACEHOLDER}\n` +
@@ -2108,7 +2108,7 @@ function warnStaleStamp(root, prNumber) {
     const added = runGit(["diff", "--no-renames", "--diff-filter=A", "--name-only", `${target}...HEAD`, "--", "supabase/migrations/"], { cwd: root })
       .split(/\r?\n/).filter(Boolean);
     if (!added.length) return;
-    const warning = staleStampWarning({ added, seen: collectStamps({ fetch: false }).seen, prNumber: prNumber ?? branchPrNumber(root) });
+    const warning = staleStampWarning({ added, seen: collectStamps({ fetch: false, cwd: root }).seen, prNumber: prNumber ?? branchPrNumber(root) });
     if (warning) process.stderr.write(`${warning}\n`);
   } catch (error) {
     process.stderr.write(`Migration stamp check not run: ${error.message}\n`);

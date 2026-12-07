@@ -87,14 +87,15 @@ export function staleStampWarning({ added, seen, prNumber, now = new Date() }) {
     `\n${commands.join("\n")}`;
 }
 
-function run(cmd, args) {
-  const r = spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+function runIn(cwd, cmd, args) {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed: ${(r.stderr || r.stdout || r.error?.message || "").trim()}`);
   return r.stdout;
 }
 
 // fetch: false for the Sol proof writer, which pins its review base to the refs it already has.
-export function collect({ fetch = true } = {}) {
+export function collect({ fetch = true, cwd = process.cwd() } = {}) {
+  const run = (cmd, args) => runIn(cwd, cmd, args);
   const seen = [];
   const add = (path, source) => { const stamp = stampOf(path); if (stamp) seen.push({ stamp, source }); };
 

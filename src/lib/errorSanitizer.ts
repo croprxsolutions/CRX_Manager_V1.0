@@ -458,6 +458,10 @@ export function sanitizeError(error: unknown): string {
         ? (error as Record<string, unknown>).message as string
         : 'An unexpected error occurred';
 
+  // 20270418150000: a task with a recorded callback outcome keeps its customer or quote.
+  if (/^CALLBACK_SOURCE_TASK_LOCKED(?::|$)/.test(message)) {
+    return "Nothing was saved. A callback outcome is recorded on this task, so its customer can't change. Make a new task instead.";
+  }
   if (/^PRODUCT_INACTIVE(?::|$)/.test(message)) {
     return message.slice('PRODUCT_INACTIVE'.length).replace(/^:\s*/, '').trim()
       || 'This product is turned off. Ask an admin to reactivate it.';

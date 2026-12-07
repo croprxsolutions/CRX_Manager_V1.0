@@ -382,6 +382,20 @@
         "regression"
       ]
     },
+    "record_team_callback_outcome": {
+      "chain": "smoke-record-team-callback-outcome-chain.sql",
+      "description": "Team Board callback outcome chain (migration 20270418150000): no-auth, anon, a driver, an unrelated rep and a rep denied Customers are refused CALLBACK_ACCESS_DENIED; a past date and a stale task snapshot are refused with nothing written; the assigned rep saves a customer callback with a next date, writing one outbound call linked to the task, completing it and creating one new task that keeps title, priority, link and the rep; an exact replay returns the same receipt and writes nothing; an edited replay raises CALLBACK_REPLAY_PAYLOAD_MISMATCH; a reopened task refuses a second outcome and keeps its customer link (CALLBACK_SOURCE_TASK_LOCKED); an admin save with no note or date writes the default summary and no task; the browser role cannot move the link; a quote-linked task is refused CALLBACK_TASK_UNAVAILABLE with nothing written; anon has no EXECUTE and client roles cannot EXECUTE the guard trigger. Terminal rollback.",
+      "covers": [
+        "record_team_callback_outcome",
+        "guard_callback_note_link",
+        "guard_callback_source_task_link"
+      ],
+      "area": [
+        "lifecycle",
+        "security",
+        "idempotency"
+      ]
+    },
     "complete_team_note": {
       "chain": "smoke-complete-team-note-chain.sql",
       "description": "Team Board delegation chain (migrations 20260809130108 + 20260810010308): INSERT-with-assignee fires exactly one task_assigned notification; a rollback-only synthetic inactive auth/profile fixture proves inactive actors are rejected and inactive assignees stay silent without touching a real teammate's auth state; no-auth and anon calls raise AUTH_REQUIRED; an authenticated outsider (not creator/assignee/admin) is rejected; the non-admin ASSIGNEE completes a note they did not create with completed_by stamped from auth.uid(); exact idempotent replay returns the saved result without double activity logging; same-key different-payload raises COMPLETE_REPLAY_PAYLOAD_MISMATCH; the creator reopens; reassignment notifies only the new assignee; self-assignment and unchanged-assignee updates stay silent; a soft-deleted note raises NOTE_NOT_FOUND; anon EXECUTE is denied on the RPC and client roles cannot EXECUTE the trigger function. Terminal rollback.",

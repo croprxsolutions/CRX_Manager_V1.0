@@ -78,6 +78,11 @@ describe('sanitizeError', () => {
       .toBe('Atrazine 4L: order ORD-42; purchase order PO-9');
   });
 
+  it('explains why a task with a recorded callback keeps its customer', () => {
+    expect(sanitizeError({ message: 'CALLBACK_SOURCE_TASK_LOCKED' }))
+      .toBe("Nothing was saved. A callback outcome is recorded on this task, so its customer can't change. Make a new task instead.");
+  });
+
   it('turns a crop + timing refusal into plain words (USE-1)', () => {
     expect(sanitizeError({ message: 'USE_TIMING_PAIR_TWICE: "Post-Emerge Wheet" and "Post-Emerge Wheat" are the same crop and timing; keep one.' }))
       .toBe('Nothing was saved. "Post-Emerge Wheet" and "Post-Emerge Wheat" are the same crop and timing; keep one.');

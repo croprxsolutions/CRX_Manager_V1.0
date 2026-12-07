@@ -245,7 +245,12 @@ try {
   assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE event_type = 'quote_closed_short' AND related_entity_id = '${src}';`), '1',
     'one close, one activity row');
   assert.equal(state(REP, nb).state, 'none', 'nothing to prompt once closed');
-  console.log('[close] close: refused before Send, keyless, for a driver and from a booking not rolled over; releases the old hold once; a retry replays');
+  // Luna r3 LOW 4: a booking rolled over in turn (A -> B -> C) still says what replaced it once C is sent.
+  const nc = roll(nb, 2029).quote_id;
+  send(nc);
+  assert.deepEqual(state(REP, nb), { role: 'source', state: 'replaced',
+    successor: { id: nc, quote_number: scalar(`SELECT quote_number FROM public.quotes WHERE id = '${nc}';`) } });
+  console.log('[close] close: refused before Send, keyless, for a driver and from a booking not rolled over; releases the old hold once; a retry replays; a chain shows its own replacement');
 
   // ---- Blocked by open work.
   const busy = book('busy', [firm(100)]);

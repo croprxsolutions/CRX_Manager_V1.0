@@ -487,9 +487,11 @@ BEGIN
        OR v_src.status NOT IN ('sent', 'revised')
        OR (v_src.created_by IS DISTINCT FROM v_actor
            AND NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND role = 'admin')) THEN
-      RETURN jsonb_build_object('role', 'successor', 'state', 'none');
+      -- Nothing to close from here; the booking may itself have been replaced (A -> B -> C), checked below.
+      v_link := NULL;
     END IF;
-
+  END IF;
+  IF v_link.quote_id IS NOT NULL THEN
     -- Per product on the old booking: booked, drawn (orders + jobs), and what a close releases (its active
     -- crop_program holds, exactly what close_quote_as_short releases).
     SELECT COALESCE(jsonb_agg(jsonb_build_object(

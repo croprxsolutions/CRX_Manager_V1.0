@@ -187,6 +187,19 @@ export function replay({ stopBefore } = {}) {
   psql(LIVE_UID, { user: 'supabase_admin' });
   console.log(`[undo-paths] replayed ${replayed} post-baseline migrations into ${NAME}`);
 }
+/**
+ * Applies a candidate migration the way scripts/apply-migration-file.mjs sends it to live: ONE query
+ * message, `BEGIN; <sql> ; COMMIT;`. `psql -1 -f` sends each statement on its own, so inside it
+ * statement_timestamp() moves on and a guard can pass here yet refuse the real apply (#3150).
+ * Returns the docker result; pass `allowFailure: true` to inspect a refusal.
+ */
+export function applyLikeLive(sql, { allowFailure = false } = {}) {
+  const name = `apply-like-live-${Date.now().toString(36)}.sql`;
+  stageText(name, `BEGIN;\n${sql.replaceAll('\r\n', '\n')}\n;\nCOMMIT;`);
+  // psql -c sends its whole string as one simple-query message (no psql meta-commands allowed in it).
+  return docker(['exec', NAME, 'sh', '-c', `psql -U postgres -d postgres -X -q -v ON_ERROR_STOP=1 -c "$(cat /tmp/${name})"`],
+    { allowFailure });
+}
 export function removeContainer() { if (created) docker(['rm', '-f', NAME], { allowFailure: true }); }
 
 /** Deterministic fixture ids: `id('a1')` → 7c7a0000-…-0000000000a1. */

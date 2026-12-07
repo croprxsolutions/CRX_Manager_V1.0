@@ -138,7 +138,7 @@ Tender and sprayer balances, fill to full / partial fill / correct balance, any-
     - **Used more than 5% over held: refused** (the same 5% as the close check, stage 8).
     - **A finished tank more than 5% short: the screen shows the gallons not accounted for and the applicator ticks to confirm** the reading is right because the tank also sprayed another field.
     - **Both gallon checks count what every job on the applicator's phone already sprayed from that tank**, not only this job.
-    - **A start time before the tank was mixed is refused**, as is a finish time before the start time, or a start or finish time in the future (a few minutes of phone-clock drift allowed).
+    - **A start time before the tank was mixed is refused**, as is a finish time before the start time, or a start or finish time in the future (up to 5 minutes ahead is allowed for a fast phone clock).
     - **Accepted risk:** a tank shared with a job assigned to a different applicator is not counted by the phone; the office's close review covers it. Follow-up: a database-side check of each tank's total use.
     - **Not decided yet:** which jobs a screen other than the phone counts for these checks. Ask Mason before building that screen.
 6. Anything unusual (drift, wrong field, water-only top-up) is a **note** [Sol 20, 63].

@@ -1598,7 +1598,7 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Re-process OCR/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Re-process' }));
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Scanned-ticket OCR is turned off. Enter this ticket by hand.'));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Scanned-ticket OCR is turned off. Fix the fields on this ticket directly; do not create a second ticket for the same application.'));
   });
 });
 

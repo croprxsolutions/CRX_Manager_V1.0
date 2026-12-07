@@ -820,7 +820,7 @@ export function BlendTicketDetail() {
       if (resp.error) {
         // The function answers 410 once scanned-ticket OCR is turned off (#2563).
         if ((resp.error as { context?: { status?: number } }).context?.status === 410) {
-          toast('error', 'Scanned-ticket OCR is turned off. Enter this ticket by hand.');
+          toast('error', 'Scanned-ticket OCR is turned off. Fix the fields on this ticket directly; do not create a second ticket for the same application.');
           setReprocessing(false);
           return;
         }

@@ -1,6 +1,6 @@
 -- Full-gauntlet remediation functional proof.
 -- Run as postgres after the three 20260714230xxx migrations are present.
--- The OCR queue fixture needs the table owner once OCR enqueue is disabled.
+-- The OCR queue fixture needs a role allowed to set session_replication_role once OCR enqueue is disabled.
 -- Every fixture and business write is rolled back by SMOKE_PASS_ROLLBACK.
 
 DO $smoke$

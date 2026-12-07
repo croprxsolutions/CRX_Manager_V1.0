@@ -332,7 +332,7 @@ async function main() {
   const twice = job([[FA, 100]]);
   complete(twice.job, [{ field_id: FA, acres_applied: 80 }]);
   seed(`INSERT INTO public.application_records SELECT (jsonb_populate_record(NULL::public.application_records,
-      to_jsonb(ar) || jsonb_build_object('id', gen_random_uuid(), 'created_at', now()))).*
+      to_jsonb(ar) || jsonb_build_object('id', gen_random_uuid(), 'created_at', now(), 'record_number', ar.record_number || '-2'))).*
     FROM public.application_records ar WHERE ar.source_type = 'job' AND ar.source_id = '${twice.job}';`);
   refused(USERS.admin, `SELECT public.transfer_job_to_invoice('${twice.job}', '${USERS.admin}', '${key()}');`, /JOB_CHANGED_AFTER_COMPLETION/);
   assert.equal(bills(gap.job) + ' / ' + bills(twice.job), 'none / none');

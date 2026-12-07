@@ -380,7 +380,11 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
           placeholder="No linked PO. Search by PO # or vendor..."
           ariaLabel="Link to Purchase Order"
         />
-        <PurchaseOrderPrefillNotice prefill={prefill} vendorLoad={vendorLoad} onContinueWithoutPo={() => handlePOSelect(null)} />
+        <PurchaseOrderPrefillNotice prefill={prefill} vendorLoad={vendorLoad} onContinueWithoutPo={() => {
+          handlePOSelect(null);
+          // The button disappears with the warning, so hand keyboard focus to the next field (#3258).
+          requestAnimationFrame(() => document.getElementById('new-vendor-bill-vendor')?.focus());
+        }} />
         <p className="text-xs text-secondary mt-1">
           Linking a PO fills in its vendor. Enter the amount from the vendor&apos;s bill; billing more than was received or ordered on the PO (plus 5%) needs a reason; before anything arrives, the ordered total is the limit.
         </p>
@@ -391,8 +395,9 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
         <h3 className="text-sm font-semibold text-nav-dark mb-3">Bill Details</h3>
         <div className="space-y-4">
           <div>
-            <label className="text-sm font-medium text-nav-dark">Vendor *</label>
+            <label htmlFor="new-vendor-bill-vendor" className="text-sm font-medium text-nav-dark">Vendor *</label>
             <select
+              id="new-vendor-bill-vendor"
               value={vendorId}
               onChange={(e) => selectVendor(vendors.find(vendor => vendor.id === e.target.value))}
               disabled={createBillIntent.isIntentLocked || prefill.status === 'pending'}

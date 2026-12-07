@@ -66,6 +66,26 @@ describe('TankMismatchFlags', () => {
     expect(await screen.findByText(/^Accepted/)).toBeInTheDocument();
   });
 
+  it('a retry after an unclear failure replays the same key; a success without success:true is not reported as accepted', async () => {
+    rpc.mockResolvedValueOnce({ data: [flag()], error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } })
+      .mockResolvedValueOnce({ data: [flag()], error: null })
+      .mockResolvedValueOnce({ data: { success: false }, error: null })
+      .mockResolvedValueOnce({ data: [flag()], error: null });
+    show(true);
+    for (let round = 0; round < 2; round += 1) {
+      fireEvent.click(await screen.findByRole('button', { name: /^Accept mismatch for / }));
+      await screen.findByText('Accept this tank mismatch?');
+      fireEvent.click(screen.getByRole('button', { name: 'Accept mismatch' }));
+      await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3 + round * 2));
+    }
+    const keys = rpc.mock.calls.filter((c) => c[0] === 'accept_field_tank_mismatch').map((c) => c[1].p_idempotency_key);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(toast).not.toHaveBeenCalledWith('success', expect.anything());
+    expect(toast).toHaveBeenCalledWith('error', 'The acceptance was not recorded. Reload the job and try again.');
+  });
+
   it('a changed tank shows the database reason and reloads', async () => {
     rpc.mockResolvedValueOnce({ data: [flag()], error: null })
       .mockResolvedValueOnce({ data: null, error: { message: 'FIELD_TANK_STATE_CHANGED: This tank changed after you opened it.' } })

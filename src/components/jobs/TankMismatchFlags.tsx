@@ -2,7 +2,7 @@
 // 20270419170000_field_tank_flag_not_refuse: the database works out every number and who may accept.
 // shortcut: these RPCs are not in the generated Database types yet; switch to typed rpc calls once
 // src/types/supabase.ts is regenerated from staging.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check } from 'lucide-react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
@@ -61,11 +61,16 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<TankFlag | null>(null);
   const [accepting, setAccepting] = useState(false);
-  // One retry key per (tank, state the admin saw), so a retry replays and a changed tank gets a fresh key.
+  // One retry key per (tank, state the admin saw): the hook keeps each scope's key until resetKey, so reopening the
+  // same flag after an unclear failure replays it, and a changed tank (new state_hash) gets a fresh key.
   const acceptKey = useIdempotencyKey('accept_field_tank_mismatch', actorId, confirming ? `${confirming.load_id}:${confirming.state_hash}` : '');
 
+  // Only the newest read may set the list, so a slow earlier reply cannot undo a later one.
+  const latestLoad = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++latestLoad.current;
     const { data, error } = await supabaseUntyped.rpc('get_field_job_tank_flags', { p_job_id: jobId });
+    if (mine !== latestLoad.current) return;
     // Only batch jobs have field passes and tanks; the reader refuses every other job, which simply has no flags.
     if (error && /^FIELD_WORK_BATCH_ONLY(?::|$)/.test(String(error.message))) {
       setLoadError(null);
@@ -95,9 +100,12 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
         p_idempotency_key: acceptKey.getKey(),
       });
       if (error) throw error;
-      assertRpcResult<{ success: boolean }>(data, 'accept_field_tank_mismatch');
-      acceptKey.resetKey();
-      toast('success', 'Tank mismatch accepted.');
+      if (assertRpcResult<{ success?: boolean }>(data, 'accept_field_tank_mismatch').success === true) {
+        acceptKey.resetKey();
+        toast('success', 'Tank mismatch accepted.');
+      } else {
+        toast('error', 'The acceptance was not recorded. Reload the job and try again.');
+      }
     } catch (error) {
       toast('error', tankFlagErrorMessage(error));
     } finally {
@@ -142,7 +150,7 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
               {' '}used {gallons(flag.used_gallons)}, sprayed {gallons(flag.sprayed_gallons)}.
             </p>
             {isAdmin && !flag.accepted && (
-              <Button size="sm" variant="secondary" className="mt-2" aria-label={`Accept mismatch for ${tankLabel(flag)}`} onClick={() => setConfirming(flag)}>
+              <Button size="sm" variant="secondary" className="mt-2" disabled={accepting} aria-label={`Accept mismatch for ${tankLabel(flag)}`} onClick={() => setConfirming(flag)}>
                 <Check className="w-4 h-4 mr-1" aria-hidden="true" />
                 Accept mismatch
               </Button>

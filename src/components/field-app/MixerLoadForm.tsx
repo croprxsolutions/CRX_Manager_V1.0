@@ -7,8 +7,9 @@ import SectionCard from '../ui/SectionCard';
 import MixerField from './MixerField';
 import MixerInputRows from './MixerInputRows';
 import MixerLeftoverFields from './MixerLeftoverFields';
+import MixerRecipe from './MixerRecipe';
 import { draftProblems, leftoverGallons, leftoverProblem, toRequest, type DraftInput } from './mixerLoadDraft';
-import type { Choice, ConfirmLoadRequest, LeftoverDisposition, MixableJob } from './mixerTabletApi';
+import type { Choice, ConfirmLoadRequest, LeftoverDisposition, MixableJob, RecipeLine } from './mixerTabletApi';
 
 interface MixerLoadFormProps {
   loadId: string;
@@ -16,6 +17,8 @@ interface MixerLoadFormProps {
   /** Every open job, to find the carry-over on whichever rig is picked. */
   allJobs: MixableJob[];
   initialRows: DraftInput[];
+  /** The ticked jobs' planned lines, shown read-only above the tank rows. */
+  recipe: RecipeLine[] | null;
   proposalNote: string | null;
   rigs: Choice[];
   mixerNames: string[];
@@ -93,6 +96,8 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
           <RigNotes jobs={jobs} allJobs={props.allJobs} rigId={rigId} />
         </div>
       </SectionCard>
+
+      <MixerRecipe jobs={jobs} recipe={props.recipe} />
 
       <MixerInputRows rows={rows} onChange={setRows} products={props.products} warehouses={props.warehouses} jobLabel={jobLabel} disabled={saving} />
 

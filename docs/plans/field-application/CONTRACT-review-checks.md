@@ -1,6 +1,6 @@
 # Behavior contract: review checks and `field_job_usage` (slice 2.5)
 
-**Status: draft v3 for review (2026-12-07, lane C of `NEXT-STEPS-2026-12-07.md`). Docs only; nothing here authorizes building.** The money questions for Mason are at the end; the build waits for his answers. Design: `SPEC.md` stage 8 and section 8.1. Billing rules that consume this: `CONTRACT-field-billing.md` B1, B2, B3, B6, B12, B14. Loads: `CONTRACT-batch-stock.md`. Work entries and the close function: `docs/plans/2026-11-29-field-work-entries-CONTRACT.md` (2.2). Numbers: `SCENARIOS.md` S1, S5, S14–S17, S20, S24, S35. Made-up numbers only.
+**Status: draft v3, paused for Mason's answers (Questions 1–4) after three Astra rounds (see Review status) (2026-12-07, lane C of `NEXT-STEPS-2026-12-07.md`). Docs only; nothing here authorizes building.** The money questions for Mason are at the end; the build waits for his answers. Design: `SPEC.md` stage 8 and section 8.1. Billing rules that consume this: `CONTRACT-field-billing.md` B1, B2, B3, B6, B12, B14. Loads: `CONTRACT-batch-stock.md`. Work entries and the close function: `docs/plans/2026-11-29-field-work-entries-CONTRACT.md` (2.2). Numbers: `SCENARIOS.md` S1, S5, S14–S17, S20, S24, S35. Made-up numbers only.
 
 Read at `origin/staging` `fa847c88d`. When this file and `SPEC.md` disagree, `SPEC.md` wins, except where this file names the newer owner decision it follows (1.4).
 
@@ -241,6 +241,20 @@ The one new blocker (label note) is already "note needed to close" in `SPEC.md` 
    Recommended: **an admin, or the sales rep who created every job on that tank.** Both change what customers pay, and on a shared tank what other reps' customers pay. This matches the 2026-12-06 rule for changing a job's application service.
 3. **May the office raise a tank's billed amount above what the tank numbers show (for example a jug count says more went in than was typed)?**
    Recommended: **No.** Only lower, with a reason. If more really went in, the office corrects the load, which also takes the extra stock, so the bill and the stock never disagree.
+
+4. **Splitting a tank's product across jobs and fields often gives endless decimals (one third of a gallon). How exact must a customer's charge be?** (Astra round 3: the decimal approach has drawn a BLOCKER in every review round, so by the AGENTS.md stop rule this comes to you instead of another patch.)
+   - **A (recommended):** the database keeps each share as an exact fraction until the one rounding to the cent per job and product. Every charge is exactly right, as SPEC already says ("quantities are kept exact for pricing"). More database work for us; no extra step for anyone.
+   - **B:** round each share to 6 decimal places of a unit first. Simpler, but in a rare tie a job's line can be 1 cent off the exact amount.
+
+## Review status (Astra, gpt-6.2-astra high)
+
+| Round | Version | Verdict | Outcome |
+|---|---|---|---|
+| 1 | v1 | NEEDS-WORK 34 | v2 adopted carry capping, the usage key, bounded adjustments, the waste flag per SPEC, settlement fixes and wider invalidation |
+| 2 | v2 | NEEDS-WORK 44 (10 of 34 fixed) | v3 adopted claimed-carry precedence, job-level shares, separate physical vs billed reconciliation, per-segment label check, usage versions, engine integration list |
+| 3 | v3 | NEEDS-WORK 36 (most round-2 items fixed) | **Stopped (AGENTS.md three-round rule):** the share-precision mechanism (R1-3, V1, V2, V13) drew a BLOCKER in rounds 1, 2 and 3 → Question 4. Open, to fix in v4 after Mason's answers: V3 waste approval bound to the waste figures; V4 outgoing claimed gallons in the physical version and waste product at mixed concentration; V5 hand settlement and predicate use one definition; V6 the slice 3 refresh and post re-check settlement and finality under lock; V7/V8 corrections of a source tank or a closed shared tank route through slice 3 corrections; V9 measurements bound to their own key's inputs; V10 non-recursive version inputs; V11 incomparable units kept apart in rate and label checks; V12 per-load dollar view; V14 a zero-held source with a claimed carry; V15 `TRUNCATE` checked on audit tables; V16 one note across a field's passes; and the partly-fixed round-1/2 items in the round 3 text |
+
+Full review text: the lane notes folder (`lane-c-astra/round1–3.md`), not in the repo.
 
 ## Follow-ups (not 2.5)
 

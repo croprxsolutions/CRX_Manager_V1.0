@@ -33,7 +33,8 @@
 -- office-typed credit memos (no source line, not a return); units returned before billing (X9: $0, no memo, so the
 -- P&L, which only ever earned billed units, is unchanged); commission payouts (off until M16).
 -- KNOWN LIMITS: a row paid or batched before its sale's return keeps its amount (taking it back from a paid rep is
--- M16's; payouts are off until then), and the P&L then earns it as billed less the return. A legacy credit naming no
+-- M16's; payouts are off until then), and the P&L keeps earning it as paid (Luna r1 HIGH, to Taha: whether a
+-- return after payout is taken back is M16's rule). A legacy credit naming no
 -- source line, or a return of units billed on a legacy invoice with no sale on its header, takes nothing back. Lines
 -- with different margins are prorated by revenue, as M4 and the P&L already do (Sol r6 H5, accepted).
 --

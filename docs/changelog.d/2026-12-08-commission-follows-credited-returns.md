@@ -5,5 +5,5 @@
 - Voiding the credit memo puts the commission back. Cancel Remaining, partial returns, a return after payment, a standing discount (M4) and a Bill Split payer's return all follow the same rule. Returns of units never billed (X9) change nothing.
 - Bottom Line P&L, Monthly Summary and the Close receipt take the commission back in the credit memo's month; a closed month's figure never moves.
 - Each commission row now shows what returns took off it (`returned_cents`).
-- Not covered: a row already paid or batched keeps its amount (payouts are off until M16, which owns taking it back).
+- Not covered: a row already paid or batched keeps its amount, and the profit reports keep it too (payouts are off until M16, which owns taking it back).
 - Migration `20270420090000_commission_follows_credited_returns` (not applied). Proof: `node scripts/smoke/prove-commission-follows-credited-returns-real-schema.mjs`.

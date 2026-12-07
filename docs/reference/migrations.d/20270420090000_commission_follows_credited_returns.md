@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270420090000_commission_follows_credited_returns.sql` (SQL sha256: `2fd1dc14deff8000fb1dd2afc0e7a33ace6c027958844131a75bd1a0b4432eea`). A credited return reduces the rep's commission (Mason, 2026-12-03: "10 ordered, 6 billed, 2 returned → commission on 4", before M16 payouts; KI-13 return part, KI-184). M4's settle takes the base down by the returned share of what was billed, and the profit reports take the commission back in the credit memo's month.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270420090000_commission_follows_credited_returns.sql` (SQL sha256: `9b66a8e0ed62bd9fb2690475a170d67f63dc7f851334f38b82fa9172e1ee5e85`). A credited return reduces the rep's commission (Mason, 2026-12-03: "10 ordered, 6 billed, 2 returned → commission on 4", before M16 payouts; KI-13 return part, KI-184). M4's settle takes the base down by the returned share of what was billed, and the profit reports take the commission back in the credit memo's month.
 
 **What it does.**
 - `_order_returned_cents_20270420(sale | NULL)`: per sale and credit-memo date, the product cents each posted return credit takes back, measured on the sale's own basis: the posted sale line the credit reverses (A2, `return_credit_source_item_id`) × units credited ÷ that line's units, before tax and discount, and only for lines the P&L counts as billed. A credit's own cents (tax and discount in them) are never used (KI-184's Sol findings).
@@ -11,7 +11,7 @@
 
 **Not changed:** return, credit and invoice functions; field-job commission; office-typed credit memos with no source line; returns of unbilled units (X9: $0, no memo); payouts (off until M16).
 
-**Known limits:** a row paid or batched before the return keeps its amount (taking it back from a paid rep is M16's; payouts are off). A legacy credit naming no source line takes nothing back. Mixed-margin lines prorate by revenue (Sol r6 H5, accepted).
+**Known limits:** a row paid or batched before the return keeps its amount, in the rows and in the P&L (taking it back from a paid rep is M16's rule; payouts are off, so no new payout can be made today; Luna r1 HIGH, to Taha). A legacy credit naming no source line takes nothing back. Mixed-margin lines prorate by revenue (Sol r6 H5, accepted).
 
 **Proof:** `scripts/smoke/smoke-commission-follows-returns.sql` (A–L) and `node scripts/smoke/prove-commission-follows-credited-returns-real-schema.mjs` (before fails A–H, J, L; controls I, K pass; autocommit refused; one-message apply with backfill; after passes; eight covering chains unchanged; roles; concurrency: credit vs post both ways, two credits, void vs credit, replays; re-apply refused; reverse restores M4's bodies byte for byte and re-applies).
 

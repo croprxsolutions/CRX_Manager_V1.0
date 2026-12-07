@@ -26,7 +26,8 @@ import { useRowSelection, createCheckboxColumn } from '../hooks/useRowSelection'
 import { exportToCSV, formatProductMoneyCSV } from '../lib/csvExport';
 import { formatUSD as fmt } from '../lib/money';
 import { formatMsrp } from '../lib/productMsrp';
-import { fetchAllRowsForIds } from '../lib/pagedRead';
+import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
+import { BUSINESS_TIMEZONE } from '../lib/dateUtils';
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { SkeletonTable } from '../components/ui/Skeleton';
 import HelpTip from '../components/ui/HelpTip';
@@ -121,7 +122,9 @@ const MAX_ACTIVE_CHANGE_PRODUCTS = 500;
 
 // Floors live in product_margin_floors, not on the product: the list copies each one onto its row.
 const MARGIN_FLOOR_FIELD = 'margin_floor_percent';
-type ProductListRow = Product & { [MARGIN_FLOOR_FIELD]?: string };
+// When an inactive product was last turned off (from its change history), so a season's batch sorts together.
+const TURNED_OFF_FIELD = 'turned_off_at';
+type ProductListRow = Product & { [MARGIN_FLOOR_FIELD]?: string; [TURNED_OFF_FIELD]?: string | null };
 
 const INTERNAL_IDENTITY_COLUMNS = [
   { key: 'product_name', header: 'Product Name' },
@@ -177,6 +180,20 @@ async function readProductList(isAdmin: boolean, isCurrent: () => boolean): Prom
   }
   // Cost is admin-only (Mason, 2026-10-15).
   return withAdminCosts('products', all, isAdmin);
+}
+
+/** Product id → the newest time it was turned off. Products turned off before the history began have no entry. */
+async function readTurnedOffDates(): Promise<Map<string, string>> {
+  const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase.from('product_change_history')
+    .select('id, product_id, changed_at', { count: 'exact' })
+    .eq('field_name', 'is_active').eq('new_value', 'false')
+    .order('changed_at', { ascending: false }).order('id', { ascending: false })
+    .range(from, to)));
+  if (error) throw error;
+  const dates = new Map<string, string>();
+  // Newest first, so the first row seen for a product is its latest turn-off.
+  for (const row of data ?? []) if (!dates.has(row.product_id)) dates.set(row.product_id, row.changed_at);
+  return dates;
 }
 
 async function readProductParents(): Promise<ProductParent[]> {
@@ -236,6 +253,9 @@ export default function Products() {
     { refreshToken: parentsReload, report: { extra: { context: 'get_product_parents' } } });
   // Generics keep their EPA numbers on their brands; until this loads, the badge checks the product's own number only.
   const brandEpaRead = useLoad('product-brand-epa-owners', fetchBrandEpaOwners, { report: { extra: { context: 'brand_epa_owners' } } });
+  // Turn-off dates only label rows: a failed read leaves the column blank. Re-read with every list read.
+  const turnedOffRead = useLoad('product-turned-off-dates', readTurnedOffDates,
+    { refreshToken: productsRead.status === 'loaded' ? productsRead.data : null, report: { extra: { context: 'product_turned_off_dates' } } });
 
   const loadError = productsRead.status === 'failed';
   // A failed refresh keeps the old rows on screen; actions on them wait for a fresh list.
@@ -250,6 +270,7 @@ export default function Products() {
   const categoryChoices = categoriesRead.status === 'loaded' ? categoriesRead.data : NO_ROWS;
   const parents = parentsRead.status === 'loaded' ? parentsRead.data : NO_ROWS;
   const brandEpaData = brandEpaRead.status === 'loaded' ? brandEpaRead.data : null;
+  const turnedOffDates = turnedOffRead.status === 'loaded' ? turnedOffRead.data : null;
 
   const epaCovered = useMemo(() => epaCoveredProductIds(parents, loadedProducts,
     brandEpaData?.parentIds ?? NO_IDS,
@@ -288,8 +309,12 @@ export default function Products() {
   // The floor rides on each row as typed text, so the inline editor can tell a real edit from
   // the stored value (clearing a floor included).
   const products = useMemo<ProductListRow[]>(
-    () => loadedProducts.map((p) => ({ ...p, [MARGIN_FLOOR_FIELD]: formatMarginFloorPercent(marginFloors.get(p.id)) })),
-    [loadedProducts, marginFloors],
+    () => loadedProducts.map((p) => ({
+      ...p,
+      [MARGIN_FLOOR_FIELD]: formatMarginFloorPercent(marginFloors.get(p.id)),
+      [TURNED_OFF_FIELD]: p.is_active ? null : turnedOffDates?.get(p.id) ?? null,
+    })),
+    [loadedProducts, marginFloors, turnedOffDates],
   );
   const categories = useMemo(() => [...new Set(loadedProducts.map((p) => p.category).filter(Boolean))].sort() as string[], [loadedProducts]);
   const vendors = useMemo(() => [...new Set(loadedProducts.map((p) => p.vendor).filter(Boolean))].sort() as string[], [loadedProducts]);
@@ -1336,6 +1361,21 @@ export default function Products() {
         </div>
       ),
     },
+    // Only when inactive products are shown: sort by it to pick a season's batch for Reactivate.
+    ...(statusFilter !== 'active'
+      ? [{
+          key: TURNED_OFF_FIELD,
+          header: 'Turned off',
+          sortable: true,
+          render: (row: Product) => {
+            const at = (row as ProductListRow)[TURNED_OFF_FIELD];
+            if (row.is_active) return '';
+            return at
+              ? <time dateTime={at}>{new Date(at).toLocaleDateString('en-US', { timeZone: BUSINESS_TIMEZONE })}</time>
+              : <span className="text-gray-400">-</span>;
+          },
+        } satisfies EditableColumn<Product>]
+      : []),
   ];
 
   const columns: EditableColumn<Product>[] = canBulkAction

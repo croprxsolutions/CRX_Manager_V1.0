@@ -323,6 +323,9 @@ describe('NewVendorBill PO-overage handling', { timeout: 30_000 }, () => {
     const openLinkB = await saveLinkedBillA();
     openLinkB();
     await screen.findByRole('button', { name: /retry exact bill/i });
+    // Nothing can be typed while the earlier save is pending, so restarting this form loses no draft.
+    expect(screen.getByPlaceholderText("Vendor's invoice/bill #")).toBeDisabled();
+    expect(screen.getAllByPlaceholderText('0.00')[0]).toBeDisabled();
     finish(result);
     await waitFor(() => expect(poField()).toHaveValue('PO-B — Beta Supply'));
     expect(screen.queryByRole('button', { name: /retry exact bill/i })).toBeNull();

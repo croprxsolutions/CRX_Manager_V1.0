@@ -1,0 +1,10 @@
+## 2026-12-08 — M15 chemical history (Sales): known limits
+
+**Severity:** LOW. **Area:** Reports (chemical history). **Status:** ACCEPTED (Taha, M15 plan, 2026-12-03).
+**Owner:** Taha (M15). **Tracked:** M15 PR (`20270420100000_m15_chemical_sale_history`); full version after Dec 15 (plan section 10).
+
+1. **No warehouse filter or column.** Every delivery records "Main Warehouse" today, so the filter would have one choice. It comes after deliveries record where a sale left from.
+2. **Before standing discount and sales tax.** Both are invoice-level lines in CRX, so each product line shows as billed before them. The totals note says so.
+3. **Returns are not subtracted** (same as Sales Detail). The full version shows credit memo lines as negative rows.
+4. **Chemical sales only.** Field application lines come with field invoicing (January).
+5. **The Split tag's share is read from the sale's current shares.** The shares freeze when the first delivery completes, so it matches the invoices; a share edited after a void and re-bill shows the new share on old rows.

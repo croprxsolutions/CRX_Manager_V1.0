@@ -79,7 +79,7 @@ async function chooseLoad() {
 describe('ApplicatorPhone', () => {
   beforeEach(() => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([job]);
-    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null }]);
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null, mixedAt: null }]);
     mocks.loadCrewMemberChoices.mockResolvedValue([{ id: 'member-1', name: 'Sam Helper', detail: 'North Crew' }]);
     mocks.saveApplicatorWorkEntry.mockResolvedValue({ recordId: 'pass-1', duplicate: false });
     mocks.markApplicatorJobDone.mockResolvedValue(undefined);
@@ -123,7 +123,7 @@ describe('ApplicatorPhone', () => {
       jobId: 'job-1',
       fieldId: 'field-1',
       applicatorId: 'applicator-1',
-      segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', acres: '18', tankGallons: null }],
+      segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', acres: '18', tankGallons: null, mixedAt: null }],
       restrictedUseValues: { 'prompt-1': 'IA-123' },
       gauge: null,
       // The job's planned rate is the default actual rate.
@@ -216,7 +216,7 @@ describe('ApplicatorPhone', () => {
       .mockResolvedValue([]);
     // Each read returns a fresh list, as the database call does.
     mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([
-      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null },
+      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null, mixedAt: null },
     ]));
     renderPhone();
     await openField();
@@ -236,7 +236,7 @@ describe('ApplicatorPhone', () => {
   it('reloads the load list on request and asks for the load again', async () => {
     // Each read returns a fresh list, as the database call does.
     mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([
-      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null },
+      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null, mixedAt: null },
     ]));
     renderPhone();
     await openField();
@@ -263,8 +263,8 @@ describe('ApplicatorPhone', () => {
 
   it('clears the gallons left with the gauge when the tank changes', async () => {
     mocks.loadApplicatorLoadChoices.mockResolvedValue([
-      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null },
-      { loadId: 'load-2', revisionId: 'rev-2', observedRevisionId: 'rev-2', vehicleId: 'rig-1', label: 'Load 2 · Roundup', tankGallons: null },
+      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null, mixedAt: null },
+      { loadId: 'load-2', revisionId: 'rev-2', observedRevisionId: 'rev-2', vehicleId: 'rig-1', label: 'Load 2 · Roundup', tankGallons: null, mixedAt: null },
     ]);
     renderPhone();
     await openField();
@@ -282,7 +282,7 @@ describe('ApplicatorPhone', () => {
   });
 
   it('refuses more acres times rate than the tank held', async () => {
-    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 150 }]);
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 150, mixedAt: null }]);
     renderPhone();
     await openField();
     await chooseLoad();
@@ -296,7 +296,7 @@ describe('ApplicatorPhone', () => {
   });
 
   it('asks the applicator to confirm a finished tank whose gallons fall well short', async () => {
-    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 400 }]);
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 400, mixedAt: null }]);
     renderPhone();
     await openField();
     await chooseLoad();
@@ -319,6 +319,20 @@ describe('ApplicatorPhone', () => {
     fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '220' } });
     await waitFor(() => expect(save).not.toBeDisabled());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('refuses a start time before the tank was mixed', async () => {
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null, mixedAt: '2026-11-26T18:00:00Z' }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-25T08:00' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('This tank was mixed at');
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-27T08:00' } });
+    await waitFor(() => expect(save).not.toBeDisabled());
   });
 
   it('refuses a start time in the future', async () => {
@@ -367,10 +381,11 @@ describe('ApplicatorPhone', () => {
     expect(save).toBeDisabled();
   });
 
-  it('counts earlier entries on this job from the same tank in the gallon checks', async () => {
-    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 400 }]);
-    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, entries: [
-      { id: 'earlier', fieldId: 'field-2', sprayDateCentral: '2026-11-24', startAt: null, acresSprayed: 20, resumeNote: null, tankUse: [{ loadId: 'load-1', gallons: 200 }] },
+  it('counts earlier entries from the same tank, on any of the applicator jobs, in the gallon checks', async () => {
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 400, mixedAt: null }]);
+    // The earlier 200 gallons were sprayed on the applicator's other job from the same tank.
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([job, { ...job, id: 'job-other', jobNumber: 'J-OTHER', entries: [
+      { id: 'earlier', fieldId: 'field-9', sprayDateCentral: '2026-11-24', startAt: null, acresSprayed: 20, resumeNote: null, tankUse: [{ loadId: 'load-1', gallons: 200 }] },
     ] }]);
     renderPhone();
     await openField();

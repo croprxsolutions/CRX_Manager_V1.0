@@ -69,7 +69,7 @@ const draft: ApplicatorWorkEntryDraft = {
   applicatorId: 'applicator-1',
   startedAt: '2026-11-25T08:00',
   finishedAt: '',
-  segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-2', vehicleId: 'rig-1', acres: '18', tankGallons: 400 }],
+  segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-2', vehicleId: 'rig-1', acres: '18', tankGallons: 400, mixedAt: null }],
   gauge: { disposition: 'carried', gallonsLeft: ' 40 ' },
   weather: { windSpeedMph: '6', windDirection: 'NW', temperatureF: '', humidityPercent: '' },
   restrictedUseValues: { 'prompt-1': ' IA-123 ', 'prompt-2': '  ' },
@@ -266,6 +266,9 @@ describe('applicatorPhoneApi', () => {
     expect(() => buildWorkPassPayload({ ...draft, gauge: { disposition: 'ran_dry', gallonsLeft: '' }, segments: [{ ...draft.segments[0], acres: '41' }] })).not.toThrow();
     expect(() => buildWorkPassPayload({ ...draft, startedAt: '2999-01-01T08:00' })).toThrow('in the future');
     expect(() => buildWorkPassPayload({ ...draft, finishedAt: '2999-01-01T08:00' })).toThrow('in the future');
+    // No spraying from a tank before it was mixed (the date also sets first-spray pricing).
+    expect(() => buildWorkPassPayload({ ...draft, segments: [{ ...draft.segments[0], mixedAt: '2026-11-26T18:00:00Z' }] })).toThrow('This tank was mixed at');
+    expect(() => buildWorkPassPayload({ ...draft, segments: [{ ...draft.segments[0], mixedAt: '2026-11-24T18:00:00Z' }] })).not.toThrow();
   });
 
   it('adds up the gallons earlier entries sprayed from a tank', () => {
@@ -278,7 +281,7 @@ describe('applicatorPhoneApi', () => {
   });
 
   it('flags a finished tank whose gallons fall well short, but not an unfinished one', () => {
-    const tank = { ...draft.segments[0], acres: '20', tankGallons: 400 };
+    const tank = { ...draft.segments[0], acres: '20', tankGallons: 400, mixedAt: null };
     // 20 acres at 10 gal/ac with 20 left (meant 200) leaves 180 gallons unaccounted for.
     expect(tankShortMessage(tank, '10', { disposition: 'carried', gallonsLeft: '20' })).toBe('180 gallons from this tank are not accounted for. Check the gallons left.');
     expect(tankShortMessage(tank, '10', { disposition: 'carried', gallonsLeft: '200' })).toBeNull();

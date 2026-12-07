@@ -62,15 +62,19 @@ function isTimingReady(startedAt: string, problem: string | null): boolean {
   return startedAt !== '' && problem === null;
 }
 
+function mixedAtOf(tank: WorkEntrySegmentDraft | undefined): string | null {
+  return tank?.mixedAt ?? null;
+}
+
 function isTankReady(overTank: string | null, shortKey: string | null, shortConfirmedFor: string | null): boolean {
   return overTank === null && (shortKey === null || shortKey === shortConfirmedFor);
 }
 
 // Over the tank refuses the save; well short of it needs the applicator's confirmation.
-function tankMessages(tank: WorkEntrySegmentDraft | undefined, job: ApplicatorPhoneJob, rate: string, outcome: string, gallonsLeft: string) {
+function tankMessages(tank: WorkEntrySegmentDraft | undefined, jobs: ApplicatorPhoneJob[], rate: string, outcome: string, gallonsLeft: string) {
   if (!tank) return { overTank: null, shortTank: null };
   const gauge = isGaugeDisposition(outcome) ? { disposition: outcome, gallonsLeft } : null;
-  const earlier = earlierTankGallons(job.entries, tank.loadId);
+  const earlier = earlierTankGallons(jobs.flatMap((each) => each.entries), tank.loadId);
   return { overTank: tankOverdrawMessage(tank, rate, gauge, earlier), shortTank: tankShortMessage(tank, rate, gauge, earlier) };
 }
 
@@ -117,11 +121,14 @@ function useActiveCrewSelection(crewChoices: CrewMemberChoice[], toast: ReturnTy
 
 export default function ApplicatorWorkEntryForm({
   job,
+  otherJobs,
   field,
   onSaved,
   onSavingChange,
 }: {
   job: ApplicatorPhoneJob;
+  /** The applicator's other open jobs: one tank can spray several of them (Mason 2026-12-07). */
+  otherJobs: ApplicatorPhoneJob[];
   field: ApplicatorPhoneField;
   onSaved: (fieldId: string) => void;
   onSavingChange: (saving: boolean) => void;
@@ -183,8 +190,9 @@ export default function ApplicatorWorkEntryForm({
     [savedEntries, sprayDate],
   );
   const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
-  const timing = timingProblem(startedAt, finishedAt);
-  const { overTank, shortTank } = tankMessages(getSegmentDrafts(segments, loadChoices)[0], job, carrierRateGpa, gaugeOutcome, gallonsLeft);
+  const pickedTank = getSegmentDrafts(segments, loadChoices)[0];
+  const timing = timingProblem(startedAt, finishedAt, mixedAtOf(pickedTank));
+  const { overTank, shortTank } = tankMessages(pickedTank, [job, ...otherJobs], carrierRateGpa, gaugeOutcome, gallonsLeft);
   const shortKey = shortTank === null ? null : JSON.stringify([shortTank, segments, carrierRateGpa, gaugeOutcome, gallonsLeft]);
   const canSave = loadsState === 'ready'
     && restrictedState === 'ready'

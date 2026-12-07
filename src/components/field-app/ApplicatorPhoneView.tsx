@@ -178,8 +178,9 @@ function FieldList({ fields, onOpenField }: {
   );
 }
 
-function SelectedJobContent({ job, field, markingDoneJobId, onMarkJobDone, onOpenField, onSaved, onSavingChange }: {
+function SelectedJobContent({ job, jobs, field, markingDoneJobId, onMarkJobDone, onOpenField, onSaved, onSavingChange }: {
   job: ApplicatorPhoneJob;
+  jobs: ApplicatorPhoneJob[];
   field: ApplicatorPhoneField | null;
   markingDoneJobId: string | null;
   onMarkJobDone: (job: ApplicatorPhoneJob) => void;
@@ -192,7 +193,7 @@ function SelectedJobContent({ job, field, markingDoneJobId, onMarkJobDone, onOpe
       {/* Job done only from the field list, never beside an open (possibly saving) work entry. */}
       <JobSummary job={job} showJobDone={!field} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} />
       {field ? (
-        <ApplicatorWorkEntryForm key={`${job.id}:${field.fieldId}`} job={job} field={field} onSaved={onSaved} onSavingChange={onSavingChange} />
+        <ApplicatorWorkEntryForm key={`${job.id}:${field.fieldId}`} job={job} otherJobs={jobs.filter((other) => other.id !== job.id)} field={field} onSaved={onSaved} onSavingChange={onSavingChange} />
       ) : (
         <FieldList fields={job.fields} onOpenField={onOpenField} />
       )}
@@ -222,7 +223,7 @@ function ApplicatorPhoneBody({
     return (
       <>
         {loadError && <StaleFieldWorkNotice onRetry={onRetry} />}
-        <SelectedJobContent job={selectedJob} field={selectedField} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} onOpenField={onOpenField} onSaved={onSaved} onSavingChange={onSavingChange} />
+        <SelectedJobContent job={selectedJob} jobs={jobs} field={selectedField} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} onOpenField={onOpenField} onSaved={onSaved} onSavingChange={onSavingChange} />
       </>
     );
   }

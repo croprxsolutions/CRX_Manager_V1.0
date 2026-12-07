@@ -4,7 +4,7 @@ import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
 import { loadFieldLoad } from './mixerTabletApi';
-import { FUTURE_TIME_MESSAGE, isFutureTime } from './applicatorPhoneFormUtils';
+import { timingProblem } from './applicatorPhoneFormUtils';
 import { tankCode } from './tankCode';
 
 export interface RestrictedUseFieldDefinition {
@@ -70,6 +70,8 @@ export interface ApplicatorLoadChoice {
   label: string;
   /** Gallons the tank held (mixed plus carried in); null when the phone could not read it. */
   tankGallons: number | null;
+  /** When the mixer confirmed the tank: no spraying from it before then. */
+  mixedAt: string | null;
 }
 
 export interface WorkEntryWeatherDraft {
@@ -93,6 +95,7 @@ export interface WorkEntrySegmentDraft {
   vehicleId: string | null;
   acres: string;
   tankGallons: number | null;
+  mixedAt: string | null;
 }
 
 export interface ApplicatorWorkEntryDraft {
@@ -467,7 +470,8 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
         products || null,
       ].filter(Boolean).join(' · ');
       return { loadId, revisionId: revision.revision_id as string, observedRevisionId: currentRevisionId,
-        vehicleId: nullableString(load.vehicle_id), label, tankGallons: tankGallons.get(loadId) ?? null };
+        vehicleId: nullableString(load.vehicle_id), label, tankGallons: tankGallons.get(loadId) ?? null,
+        mixedAt: nullableString(load.confirmed_at) };
     });
   });
 }
@@ -544,7 +548,8 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
   const gaugeSegment = draft.segments[draft.segments.length - 1];
   const overTank = tankOverdrawMessage(gaugeSegment, draft.carrierRateGpa, draft.gauge);
   if (overTank) throw new ApplicatorEntryInvalidError(overTank);
-  if (isFutureTime(draft.startedAt) || isFutureTime(draft.finishedAt)) throw new ApplicatorEntryInvalidError(FUTURE_TIME_MESSAGE);
+  const timing = timingProblem(draft.startedAt, draft.finishedAt, gaugeSegment.mixedAt);
+  if (timing) throw new ApplicatorEntryInvalidError(timing);
   const weather = draft.weather;
   const hasWeather = [weather.windSpeedMph, weather.windDirection, weather.temperatureF, weather.humidityPercent].some((v) => v.trim() !== '');
   const pass = {

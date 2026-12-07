@@ -55,15 +55,24 @@ export function isFinishBeforeStart(startedAt: string, finishedAt: string): bool
   return startedAt !== '' && finishedAt !== '' && finishedAt < startedAt;
 }
 
-export const FUTURE_TIME_MESSAGE = 'The start or finish time is in the future. Enter when you sprayed.';
+const FUTURE_TIME_MESSAGE = 'The start or finish time is in the future. Enter when you sprayed.';
 
 // Work is logged after it happens; five minutes covers a phone clock running a little fast.
-export function isFutureTime(value: string, now = new Date()): boolean {
+function isFutureTime(value: string, now = new Date()): boolean {
   return value !== '' && value > localDateTimeValue(new Date(now.getTime() + 5 * 60_000));
 }
 
-export function timingProblem(startedAt: string, finishedAt: string): string | null {
+// A pass cannot start before its tank was mixed; its date also sets first-spray pricing.
+function isBeforeMixed(startedAt: string, mixedAt: string | null): boolean {
+  if (startedAt === '' || mixedAt === null) return false;
+  const mixed = new Date(mixedAt);
+  mixed.setSeconds(0, 0);
+  return !Number.isNaN(mixed.getTime()) && startedAt < localDateTimeValue(mixed);
+}
+
+export function timingProblem(startedAt: string, finishedAt: string, mixedAt: string | null = null): string | null {
   if (isFinishBeforeStart(startedAt, finishedAt)) return 'The finish time is before the start time.';
+  if (isBeforeMixed(startedAt, mixedAt)) return `This tank was mixed at ${new Date(mixedAt as string).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}. The start time must be after that.`;
   return isFutureTime(startedAt) || isFutureTime(finishedAt) ? FUTURE_TIME_MESSAGE : null;
 }
 
@@ -80,6 +89,6 @@ export function getSegmentDrafts(segments: SegmentInput[], loadChoices: Applicat
   return segments.flatMap((segment) => {
     const choice = pickedChoice(segment, loadChoices);
     return choice ? [{ loadId: choice.loadId, revisionId: choice.revisionId, observedRevisionId: choice.observedRevisionId,
-      vehicleId: choice.vehicleId, acres: segment.acres, tankGallons: choice.tankGallons }] : [];
+      vehicleId: choice.vehicleId, acres: segment.acres, tankGallons: choice.tankGallons, mixedAt: choice.mixedAt }] : [];
   });
 }

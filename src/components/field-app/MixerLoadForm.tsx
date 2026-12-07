@@ -18,7 +18,7 @@ interface MixerLoadFormProps {
   allJobs: MixableJob[];
   initialRows: DraftInput[];
   /** The ticked jobs' planned lines, shown read-only above the tank rows. */
-  recipe: RecipeLine[];
+  recipe: RecipeLine[] | null;
   proposalNote: string | null;
   rigs: Choice[];
   mixerNames: string[];

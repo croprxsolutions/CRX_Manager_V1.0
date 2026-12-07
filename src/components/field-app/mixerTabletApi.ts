@@ -75,8 +75,6 @@ export interface RecipeLine {
   product_name: string;
   rate_per_acre: number | null;
   rate_unit: string | null;
-  /** Carrier water, gal per acre, as the office planned it. */
-  diluent_rate?: number | null;
   warehouse: string | null;
   source_label: string | null;
   customer_supplied: boolean;
@@ -133,7 +131,7 @@ export async function loadJobLoads(jobId: string): Promise<JobLoadSummary[]> {
 
 interface MixableRecipeRow {
   job_chemical_id: string; job_id: string; product_id: string; product_name: string | null; rate_per_acre: number | null;
-  rate_unit: string | null; diluent_rate: number | null; warehouse: string | null; source_label: string | null; customer_supplied: boolean | null;
+  rate_unit: string | null; warehouse: string | null; source_label: string | null; customer_supplied: boolean | null;
 }
 
 /**
@@ -153,7 +151,6 @@ export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
     product_name: row.product_name ?? 'Product',
     rate_per_acre: row.rate_per_acre,
     rate_unit: row.rate_unit,
-    diluent_rate: row.diluent_rate,
     warehouse: row.warehouse,
     source_label: row.source_label,
     customer_supplied: row.customer_supplied === true,

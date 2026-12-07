@@ -1,21 +1,29 @@
 import { ClipboardList } from 'lucide-react';
 import SectionCard from '../ui/SectionCard';
-import { planTotal, readable } from './mixerLoadDraft';
+import { planTotal, readable, tankUnit } from './mixerLoadDraft';
 import type { MixableJob, RecipeLine } from './mixerTabletApi';
 
 interface MixerRecipeProps {
   jobs: MixableJob[];
-  recipe: RecipeLine[];
+  /** null when the recipe could not be read; the tank rows then come from each job's last load. */
+  recipe: RecipeLine[] | null;
 }
 
-/** The office's plan for each ticked job, read only: product, rate, total for the acres left, water rate and source. No prices. */
+/**
+ * The office's plan for each ticked job, read only: product, rate, total for the acres left and source. No prices.
+ * No water rate: the product lines' diluent field can disagree with the job's spray volume (Sol r1 HIGH).
+ */
 export default function MixerRecipe({ jobs, recipe }: MixerRecipeProps) {
   return (
     <SectionCard id="mixer-recipe" icon={<ClipboardList className="h-5 w-5" />} title="Job recipe">
+      {recipe == null ? (
+        <p role="status" className="p-4 text-base text-gray-600">
+          The job recipe could not be loaded. The products below come from the last tank. Go back to jobs and try again to see the recipe.
+        </p>
+      ) : (
       <div className="divide-y divide-gray-100">
         {jobs.map((job) => {
           const lines = recipe.filter((line) => line.job_id === job.job_id);
-          const waterRates = [...new Set(lines.map((line) => line.diluent_rate).filter((rate): rate is number => rate != null && rate > 0))];
           const headingId = `recipe-${job.job_id}`;
           return (
             <section key={job.job_id} aria-labelledby={headingId} className="space-y-3 p-4">
@@ -25,9 +33,11 @@ export default function MixerRecipe({ jobs, recipe }: MixerRecipeProps) {
                 </h3>
                 <p className="text-sm tabular-nums text-gray-600">
                   {readable(job.acres_left)} ac left
-                  {waterRates.length > 0 && ` · Water ${waterRates.map(readable).join(' / ')} gal/ac`}
                 </p>
               </div>
+              {job.rig_last_load && lines.length > 0 && (
+                <p className="text-sm text-gray-600">The office's plan. The products below start from the last tank, which may use a substitute.</p>
+              )}
               {lines.length === 0 ? (
                 <p className="text-base text-gray-600">No products planned on this job. Ask the office if this tank needs one.</p>
               ) : (
@@ -55,6 +65,7 @@ export default function MixerRecipe({ jobs, recipe }: MixerRecipeProps) {
           );
         })}
       </div>
+      )}
     </SectionCard>
   );
 }
@@ -63,5 +74,7 @@ export default function MixerRecipe({ jobs, recipe }: MixerRecipeProps) {
 function rateText(line: RecipeLine): string {
   if (line.rate_per_acre == null) return 'No rate set';
   const unit = line.rate_unit?.trim();
-  return unit ? `${line.rate_per_acre} ${unit}` : `${line.rate_per_acre} (unit not set: ask the office)`;
+  if (!unit) return `${line.rate_per_acre} (unit not set: ask the office)`;
+  // The office often saves a bare unit ("Gal"); the rate is still per acre, so say so (Sol r1 LOW).
+  return `${line.rate_per_acre} ${unit}${tankUnit(unit) === unit && !/^gpa$/i.test(unit) ? '/ac' : ''}`;
 }

@@ -21,7 +21,7 @@ import {
 
 type View =
   | { kind: 'list' }
-  | { kind: 'mix'; loadId: string; jobs: MixableJob[]; rows: DraftInput[]; recipe: RecipeLine[]; note: string | null }
+  | { kind: 'mix'; loadId: string; jobs: MixableJob[]; rows: DraftInput[]; recipe: RecipeLine[] | null; note: string | null }
   | { kind: 'load'; load: FieldLoad };
 
 /**
@@ -56,8 +56,11 @@ export default function MixerTablet() {
     try {
       const earlier = unsettledLoadId ? await showIfSaved(unsettledLoadId) : 'free';
       if (earlier === 'shown') return;
-      const recipe = await loadRecipe(picked.map((job) => job.job_id));
-      const { rows, noPlan } = proposeRows(picked, recipe, choices.warehouses);
+      // A repeat load still opens when the recipe cannot be read: its rows come from the last tank (Sol r1 MED).
+      let recipeError: unknown = null;
+      const recipe = await loadRecipe(picked.map((job) => job.job_id)).catch((error: unknown) => { recipeError = error; return null; });
+      const { rows, noPlan } = proposeRows(picked, recipe ?? [], choices.warehouses);
+      if (recipeError && noPlan.length > 0) throw recipeError;
       // A first load needs the plan (Luna r3 MED); every mixer can now read it, so an empty plan is the office's to fill.
       if (noPlan.length > 0) {
         toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);
@@ -71,6 +74,8 @@ export default function MixerTablet() {
       setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, recipe, note });
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not load the job plans. Try again.'));
+      // A ticked job the office closed drops off the list, so the other jobs can be mixed (Sol r1 MED).
+      if (String((error as { message?: unknown } | null)?.message ?? '').startsWith('JOB_NOT_MIXABLE')) void refresh();
     } finally {
       setSaving(false);
     }

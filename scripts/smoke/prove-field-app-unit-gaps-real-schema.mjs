@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { asUser, attempt, buildContainer, id, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270414030000_field_app_pricing_unit_gaps.sql';
+const CANDIDATE = '20270419190000_field_app_pricing_unit_gaps.sql';
 const YEAR_END = '20270419190100_year_end_usage_per_unit.sql';
 const SPLIT_ACRES = '20270419190200_split_acres_add_up.sql';
 const RETIRE_PER_ACRE = '20270224110000_retire_per_acre_field_pricing.sql';

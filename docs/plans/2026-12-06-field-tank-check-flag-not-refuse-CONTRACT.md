@@ -6,7 +6,7 @@ Read at `origin/staging` 24393dce9 (== this branch's base). Business source: Mas
 
 **Outcome.** A crew's save is never refused because a tank does not add up. A mismatch becomes a flag for the office. The office must fix the numbers or accept the mismatch before closing. After a job is closed, a later change that makes its tank mismatch shows a flag on that closed job; nothing is rewritten.
 
-**Rule (after Astra challenge, 2026-12-06).** For a tank: `used = finished_gallons + carried_in_gallons - COALESCE(leftover_gallons,0)`; `sprayed = sum(applied_acres * carrier_rate_gpa)` over active (not removed) pass segments. **Mismatch when `sprayed > used * 1.10`** (overstatement only; 10% of gallons used). A pass with no carrier rate is NOT a mismatch (see 2).
+**Rule (after Astra challenge, 2026-12-06).** For a tank: `used = finished_gallons + carried_in_gallons - COALESCE(leftover_gallons,0)`; `sprayed = sum(applied_acres * carrier_rate_gpa)` over active (not removed) pass segments. **Mismatch when `sprayed > used * 1.10`** (overstatement only; 10% of gallons used). A pass with no carrier rate IS a mismatch (flagged; see 2 and "Settled"), and so is leftover greater than what the tank held (`used < 0`).
 
 **Smallest change / files.**
 - New migration `20270418040000_field_tank_flag_not_refuse.sql` (sorts after #3145's 160000).

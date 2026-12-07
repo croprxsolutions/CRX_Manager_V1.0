@@ -69,7 +69,7 @@ test('tank mismatch flags list on the job, Accept is admin-only and is recorded'
     expect((await accepted).ok()).toBe(true);
     await expect(flags.getByText(/^Accepted /)).toBeVisible();
     await expect(accept).toHaveCount(0);
-    expect(localSql(`SELECT count(*) || ':' || bool_and(accepted_by = '${actor}') FROM public.field_tank_mismatch_acceptances WHERE job_id = '${job}' AND load_id = '${load}';`)).toBe('1:t');
+    expect(localSql(`SELECT count(*) || ':' || bool_and(accepted_by = '${actor}') FROM public.field_tank_mismatch_acceptances WHERE job_id = '${job}' AND load_id = '${load}';`)).toBe('1:true');
     await page.reload();
     await expect(flags.getByText(/^Accepted /)).toBeVisible();
     await flags.screenshot({ path: `${shots}/3-admin-closed-job-accepted.png` });

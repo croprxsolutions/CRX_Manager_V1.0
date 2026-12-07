@@ -83,12 +83,15 @@ export default function ApplicatorWorkEntryForm({
   const { profile } = useAuth();
   const { toast } = useToast();
   const { getKeyFor, resetKeyFor } = useIdempotencyKey('field_app_work_entry', profile?.id ?? 'signed-out');
-  const [startedAt, setStartedAt] = useState(() => localDateTimeValue(new Date()));
+  // Blank until the applicator taps Now or types it: a pass logged after spraying must not file the time the form opened.
+  const [startedAt, setStartedAt] = useState('');
   const [finishedAt, setFinishedAt] = useState('');
   const [segments, setSegments] = useState<SegmentInput[]>([{ choiceIndex: '', acres: '' }]);
   const [gaugeOutcome, setGaugeOutcome] = useState('');
   const [crewMemberIds, setCrewMemberIds] = useState<string[]>([]);
   const [carrierRateGpa, setCarrierRateGpa] = useState(job.carrierRateGpa === null ? '' : String(job.carrierRateGpa));
+  // One pass files one rate; with several loads the applicator confirms they all ran at it.
+  const [oneRateConfirmed, setOneRateConfirmed] = useState(false);
   const [gallonsLeft, setGallonsLeft] = useState('');
   // The gauge reading (outcome and gallons) belongs to one tank; it is cleared together whenever that tank changes.
   function clearGauge() {
@@ -123,7 +126,8 @@ export default function ApplicatorWorkEntryForm({
     () => loadChoices.map((choice, index) => ({ value: String(index), label: choice.label })),
     [loadChoices],
   );
-  const sprayDate = centralSprayDate(startedAt);
+  // Until a start time is entered, the same-day warning checks today.
+  const sprayDate = centralSprayDate(startedAt || localDateTimeValue(new Date()));
   const matchingEntries = useMemo(
     () => savedEntries.filter((entry) => entry.sprayDateCentral === sprayDate),
     [savedEntries, sprayDate],
@@ -135,6 +139,8 @@ export default function ApplicatorWorkEntryForm({
     && areSegmentsReady(segments, loadChoices)
     && isGaugeReady(gaugeOutcome, gallonsLeft)
     && Number(carrierRateGpa) > 0
+    && (segments.length < 2 || oneRateConfirmed)
+    && startedAt !== ''
     && isPauseReady(pauseField, acresLeft)
     && Boolean(profile?.id)
     && !saving;
@@ -208,6 +214,7 @@ export default function ApplicatorWorkEntryForm({
         onAddSegment={() => {
           // A new last load starts without the previous load's gauge reading.
           clearGauge();
+          setOneRateConfirmed(false);
           setSegments((current) => [...current, { choiceIndex: '', acres: '' }]);
         }}
         onRemoveSegment={(index) => {
@@ -223,7 +230,17 @@ export default function ApplicatorWorkEntryForm({
         selected={crewMemberIds}
         onToggle={(id) => setCrewMemberIds((current) => current.includes(id) ? current.filter((memberId) => memberId !== id) : [...current, id])}
       />
-      <GaugeSection gaugeOutcome={gaugeOutcome} gallonsLeft={gallonsLeft} carrierRateGpa={carrierRateGpa} plannedRateGpa={job.carrierRateGpa} onGaugeOutcomeChange={setGaugeOutcome} onGallonsLeftChange={setGallonsLeft} onCarrierRateChange={setCarrierRateGpa} />
+      <GaugeSection
+        gaugeOutcome={gaugeOutcome}
+        gallonsLeft={gallonsLeft}
+        carrierRateGpa={carrierRateGpa}
+        plannedRateGpa={job.carrierRateGpa}
+        oneRateConfirmation={segments.length > 1 ? oneRateConfirmed : null}
+        onGaugeOutcomeChange={setGaugeOutcome}
+        onGallonsLeftChange={setGallonsLeft}
+        onCarrierRateChange={(value) => { setCarrierRateGpa(value); setOneRateConfirmed(false); }}
+        onOneRateConfirmedChange={setOneRateConfirmed}
+      />
       <WeatherSection
         weather={weather}
         onWeatherChange={(weatherField, value) => setWeather((current) => ({ ...current, [weatherField]: value }))}

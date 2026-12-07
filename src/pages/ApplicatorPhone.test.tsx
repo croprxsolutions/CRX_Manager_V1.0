@@ -68,6 +68,7 @@ async function chooseLoad() {
   fireEvent.click(loadSelect);
   fireEvent.click(await screen.findByRole('option', { name: /Load 1/ }));
   fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '18' } });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Now' })[0]);
 }
 
 describe('ApplicatorPhone', () => {
@@ -231,6 +232,37 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, staying in the tank' }));
     // The old tank's 20 gallons are not carried onto the new last tank.
     expect(screen.getByLabelText('Gallons left')).toHaveValue(null);
+  });
+
+  it('leaves the start time blank until it is entered, and saving waits for it', async () => {
+    renderPhone();
+    await openField();
+    expect(await screen.findByLabelText('Start time')).toHaveValue('');
+    const loadSelect = await screen.findByLabelText('Load and revision 1');
+    await waitFor(() => expect(loadSelect).not.toBeDisabled());
+    fireEvent.click(loadSelect);
+    fireEvent.click(await screen.findByRole('option', { name: /Load 1/ }));
+    fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '18' } });
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-25T07:30' } });
+    await waitFor(() => expect(save).not.toBeDisabled());
+  });
+
+  it('asks a multi-load entry to confirm every load ran at the one rate', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add segment' }));
+    fireEvent.click(screen.getByLabelText('Load and revision 2'));
+    fireEvent.click((await screen.findAllByRole('option', { name: /Load 1/ }))[0]);
+    fireEvent.change(screen.getByLabelText('Acres for load 2'), { target: { value: '5' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Every load in this entry was sprayed at this rate/ }));
+    await waitFor(() => expect(save).not.toBeDisabled());
   });
 
   it('clears the gauge reading when another load becomes the last one', async () => {

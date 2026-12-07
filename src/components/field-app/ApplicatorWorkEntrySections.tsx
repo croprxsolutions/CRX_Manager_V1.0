@@ -153,14 +153,20 @@ export function CrewSection({ choices, selected, onToggle }: {
   );
 }
 
-export function GaugeSection({ gaugeOutcome, gallonsLeft, carrierRateGpa, plannedRateGpa, onGaugeOutcomeChange, onGallonsLeftChange, onCarrierRateChange }: {
+export function GaugeSection({
+  gaugeOutcome, gallonsLeft, carrierRateGpa, plannedRateGpa, oneRateConfirmation,
+  onGaugeOutcomeChange, onGallonsLeftChange, onCarrierRateChange, onOneRateConfirmedChange,
+}: {
   gaugeOutcome: string;
   gallonsLeft: string;
   carrierRateGpa: string;
   plannedRateGpa: number | null;
+  /** Null with one load; otherwise whether the applicator confirmed every load ran at this rate. */
+  oneRateConfirmation: boolean | null;
   onGaugeOutcomeChange: (value: string) => void;
   onGallonsLeftChange: (value: string) => void;
   onCarrierRateChange: (value: string) => void;
+  onOneRateConfirmedChange: (confirmed: boolean) => void;
 }) {
   return (
     <section className="rounded-xl border border-gray-200 bg-white p-4" aria-labelledby="gauge-heading">
@@ -178,6 +184,12 @@ export function GaugeSection({ gaugeOutcome, gallonsLeft, carrierRateGpa, planne
       <p id="carrier-rate-help" className="mb-3 mt-1 text-xs text-gray-500">
         {plannedRateGpa === null ? 'No planned rate on this job: enter the rate you sprayed.' : `Planned rate ${plannedRateGpa} gal/acre. Change it if you sprayed a different rate.`}
       </p>
+      {oneRateConfirmation !== null && (
+        <label className="mb-3 flex min-h-11 cursor-pointer items-center gap-3">
+          <input type="checkbox" checked={oneRateConfirmation} onChange={(event) => onOneRateConfirmedChange(event.target.checked)} className="h-6 w-6 shrink-0 accent-crx-green" />
+          <span className="text-sm text-nav-dark">Every load in this entry was sprayed at this rate. (If not, save each rate as its own entry.)</span>
+        </label>
+      )}
       <Dropdown
         label="When this load finished"
         value={gaugeOutcome || null}

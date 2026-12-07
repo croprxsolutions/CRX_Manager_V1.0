@@ -30,8 +30,11 @@ import { readTeammateComments } from "./teammate-comments-lib.mjs";
 
 // Under the settings.json timeout (30 s): gh can take 5-7 s a call on this PC, and this makes two.
 const GH_BUDGET_MS = 20_000;
-// The teammate check runs after the Sol check: 20 s + 7 s stays under the 30 s timeout.
+// The teammate check runs after the Sol check and must finish by 26 s after start, leaving
+// 4 s of the 30 s timeout for startup, the proof reader's overrun and printing (Terra round 2).
 const TEAMMATE_BUDGET_MS = 7_000;
+const HOOK_DEADLINE_MS = 26_000;
+const HOOK_START = Date.now();
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 /**
@@ -129,7 +132,7 @@ if (process.argv[1] && self(process.argv[1]) === self(fileURLToPath(import.meta.
       // The worktree list is built once, on first need (up to 3 s), so the hook stays inside its 30 s timeout.
       readySolProofWarning({ message, gh: ghRunner(cwd), readProof: (sha) => (reader ??= proofReader(cwd))(sha) }),
       // Runs after the Sol check on its own budget, so a slow comment read never silences a Sol warning (Terra).
-      readyTeammateWarning({ message, gh: ghRunner(cwd, TEAMMATE_BUDGET_MS) }),
+      readyTeammateWarning({ message, gh: ghRunner(cwd, Math.min(TEAMMATE_BUDGET_MS, HOOK_START + HOOK_DEADLINE_MS - Date.now())) }),
     ].filter(Boolean);
     if (warnings.length) {
       const warning = warnings.join("\n\n");

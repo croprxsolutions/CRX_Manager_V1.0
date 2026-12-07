@@ -63,6 +63,7 @@ export function watchCheckout(root, ignoredPaths, git, startWatch = watch) {
   watcher.on('error', () => { uncertain = true; });
   // Windows also sends 'change' when a read only refreshes a file's or folder's last-access time.
   // Anything added, removed or renamed inside a folder sends its own 'rename', so folder 'change' adds nothing.
+  // shortcut: a write that leaves the same modified time looks like a read, as in the recheck below.
   const onlyRead = (name) => {
     try {
       const info = lstatSync(path.join(root, name));

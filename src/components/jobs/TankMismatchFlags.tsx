@@ -36,7 +36,7 @@ function tankFlagErrorMessage(error: unknown): string {
   return match ? match[1].trim() : sanitizeError(error);
 }
 
-const gallons = (value: number | null) => (value === null ? 'not recorded' : `${Number(value).toLocaleString('en-US')} gal`);
+const gallons = (value: number | null) => (value === null ? 'not recorded' : `${Number(value).toLocaleString('en-US', { maximumFractionDigits: 20 })} gal`);
 const when = (timestamp: string) => new Date(timestamp).toLocaleString('en-US', {
   month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: BUSINESS_TIMEZONE,
 });
@@ -67,26 +67,23 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
 
   // Only the newest read may set the list, so a slow earlier reply cannot undo a later one.
   const latestLoad = useRef(0);
-  const load = useCallback(async () => {
+  const load = useCallback(async (onFailure: (message: string) => void = setLoadError) => {
     const mine = ++latestLoad.current;
-    const { data, error } = await supabaseUntyped.rpc('get_field_job_tank_flags', { p_job_id: jobId });
-    if (mine !== latestLoad.current) return;
-    // Only batch jobs have field passes and tanks; the reader refuses every other job, which simply has no flags.
-    if (error && /^FIELD_WORK_BATCH_ONLY(?::|$)/.test(String(error.message))) {
+    try {
+      const { data, error } = await supabaseUntyped.rpc('get_field_job_tank_flags', { p_job_id: jobId });
+      if (mine !== latestLoad.current) return;
+      // Only batch jobs have field passes and tanks; the reader refuses every other job, which simply has no flags.
+      const notBatch = error && /^FIELD_WORK_BATCH_ONLY(?::|$)/.test(String(error.message));
+      if (error && !notBatch) throw error;
+      setFlags(notBatch ? [] : assertRpcResult<TankFlag[]>(data, 'get_field_job_tank_flags'));
       setLoadError(null);
-      setFlags([]);
-      return;
+    } catch (thrown) {
+      if (mine === latestLoad.current) onFailure(tankFlagErrorMessage(thrown));
     }
-    if (error) {
-      setLoadError(tankFlagErrorMessage(error));
-      return;
-    }
-    setLoadError(null);
-    setFlags(assertRpcResult<TankFlag[]>(data, 'get_field_job_tank_flags'));
   }, [jobId]);
 
   useEffect(() => {
-    load().catch((error: unknown) => setLoadError(tankFlagErrorMessage(error)));
+    void load();
   }, [load]);
 
   const accept = async () => {
@@ -112,7 +109,7 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
       setAccepting(false);
       setConfirming(null);
       // Reload either way: a changed tank shows its new numbers and needs a fresh look before accepting.
-      await load().catch((error: unknown) => toast('error', `Tank flags could not reload: ${tankFlagErrorMessage(error)}`));
+      await load((message) => toast('error', `Tank flags could not reload: ${message}`));
     }
   };
 

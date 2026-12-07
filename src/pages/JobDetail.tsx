@@ -5823,7 +5823,8 @@ export default function JobDetail() {
             )}
           </div>
 
-          {/* #3206: tank mismatch flags for the office on open and closed jobs; the database decides who may read and accept. */}
+          {/* #3206: tank mismatch flags for the office on open and closed jobs; the database decides who may read and accept.
+              isEditable is the role check (admin or sales rep), not the job's status, so closed jobs show the panel too. */}
           {!isNew && id && profile && isEditable && (
             <div className="border-t border-gray-100 p-4 sm:p-5 empty:hidden">
               <TankMismatchFlags key={id} jobId={id} actorId={profile.id} isAdmin={isAdmin} vehicles={vehicles} />

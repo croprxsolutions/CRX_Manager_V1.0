@@ -90,6 +90,16 @@ describe('sanitizeError', () => {
       .toBe('Nothing was saved. "Post-Emergence" is already a choice');
   });
 
+  it('explains an unreadable label maximum unit (#3211)', () => {
+    expect(sanitizeError({ message: 'PRODUCT_LABEL_MAX_UNIT_UNREADABLE: The maximum label rate unit "L/acre" cannot be read. Use a unit such as fl oz/acre.' }))
+      .toBe('Nothing was saved. The maximum label rate unit "L/acre" cannot be read. Use a unit such as fl oz/acre.');
+    expect(sanitizeError({ message: 'PRODUCT_LABEL_MAX_UNIT_UNREADABLE: The maximum label rate unit "L\n/‮acre" cannot be read.' }))
+      .toBe('Nothing was saved. The maximum label rate unit "L / acre" cannot be read.');
+    // A workbook row refusal says "Nothing was saved" once.
+    expect(sanitizeError({ message: 'PRODUCT_SETUP_ROW_REFUSED: Test Product: PRODUCT_LABEL_MAX_UNIT_UNREADABLE: The maximum label rate unit "L/acre" cannot be read.' }))
+      .toBe('Nothing was saved. Test Product: The maximum label rate unit "L/acre" cannot be read.');
+  });
+
   it('uses a safe fallback when an active-status refusal has no detail', () => {
     expect(sanitizeError('PRODUCT_INACTIVE:   '))
       .toBe('This product is turned off. Ask an admin to reactivate it.');

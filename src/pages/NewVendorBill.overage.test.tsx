@@ -27,7 +27,7 @@ const { mockFrom, mockRpc, mockToast, mockNavigate } = vi.hoisted(() => ({
 function buildChain(result: { data: unknown; error: unknown }): Record<string, unknown> {
   const chain: Record<string, unknown> = {};
   const method = (..._args: unknown[]) => chain;
-  for (const name of ['select', 'eq', 'is', 'in', 'order', 'limit']) chain[name] = method;
+  for (const name of ['select', 'eq', 'is', 'in', 'order', 'limit', 'range']) chain[name] = method;
   const promise = Promise.resolve(result);
   chain.then = promise.then.bind(promise);
   chain.catch = promise.catch.bind(promise);
@@ -52,14 +52,19 @@ vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   return {
     ...actual,
-    supabase: { from: mockFrom, rpc: mockRpc },
+    supabase: { from: mockFrom, rpc: mockRpc, auth: {
+      getSession: () => Promise.resolve({ data: { session: { user: { id: 'actor-overage' } } } }),
+    } },
   };
 });
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'actor-overage' }, role: 'admin' }),
+  useAuth: () => ({ profile: { id: 'actor-overage', role: 'admin' }, role: 'admin' }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => mockNavigate,
+  useSearchParams: () => [new URLSearchParams()],
+}));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 import NewVendorBill from './NewVendorBill';

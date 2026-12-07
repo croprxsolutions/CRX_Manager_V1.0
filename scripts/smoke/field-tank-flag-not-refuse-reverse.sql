@@ -1,4 +1,4 @@
--- Reverse of 20270418040000_field_tank_flag_not_refuse.sql: restores the 20270417120000 tank-check helpers (crew saves and office
+-- Reverse of 20270419170000_field_tank_flag_not_refuse.sql: restores the 20270417120000 tank-check helpers (crew saves and office
 -- restores refuse again; close refuses any tank over 105%) and drops the accept table and RPCs.
 -- Saves made while the flag version was live stay saved and may now be refused on their next edit.
 -- Export public.field_tank_mismatch_acceptances first if its history matters; this drops it.

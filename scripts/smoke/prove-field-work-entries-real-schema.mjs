@@ -18,7 +18,7 @@ import {
 const BASE = '20270413210000_field_loads_and_stock.sql';
 const CANDIDATE = '20270417120000_field_work_entries.sql';
 // Tank-flag follow-up (Mason 2026-12-06): applied after 2.2. PROVE_WITHOUT_TANK_FLAG=1 skips it, to show the new cases fail on 2.2 alone.
-const TANK_FLAG = '20270418040000_field_tank_flag_not_refuse.sql';
+const TANK_FLAG = '20270419170000_field_tank_flag_not_refuse.sql';
 const WITH_TANK_FLAG = process.env.PROVE_WITHOUT_TANK_FLAG !== '1';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = 'C:\\CRX_wt\\field-db-proof\\2.2';

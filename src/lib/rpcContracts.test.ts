@@ -2957,7 +2957,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'record_field_load_leftover',
   // 20270417120000 (field work entries, local candidate): keyed work-entry RPCs are not in generated live types yet.
   // Prune each entry once the generated types cover its current signature.
-  'accept_field_tank_mismatch', // 20270418040000. Keyed accept; saves its receipt. Prune once generated types cover it.
+  'accept_field_tank_mismatch', // 20270419170000. Keyed accept; saves its receipt. Prune once generated types cover it.
   'close_field_job',
   'close_field_remaining_acres',
   'end_field_job_unsprayed',

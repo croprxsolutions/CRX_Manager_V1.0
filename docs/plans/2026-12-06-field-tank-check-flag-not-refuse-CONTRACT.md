@@ -9,7 +9,7 @@ Read at `origin/staging` 24393dce9 (== this branch's base). Business source: Mas
 **Rule (after Astra challenge, 2026-12-06).** For a tank: `used = finished_gallons + carried_in_gallons - COALESCE(leftover_gallons,0)`; `sprayed = sum(applied_acres * carrier_rate_gpa)` over active (not removed) pass segments. **Mismatch when `sprayed > used * 1.10`** (overstatement only; 10% of gallons used). A pass with no carrier rate IS a mismatch (flagged; see 2 and "Settled"), and so is leftover greater than what the tank held (`used < 0`).
 
 **Smallest change / files.**
-- New migration `20270418040000_field_tank_flag_not_refuse.sql` (sorts after #3145's 160000).
+- New migration `20270419170000_field_tank_flag_not_refuse.sql` (sorts after #3145's 160000).
 - `save_field_work_pass`, `review_field_work_pass`: re-emitted from their 120000 bodies with only the `FIELD_LOAD_FILED_TANK_OVERDRAWN` refusal removed.
 - `_field_work_load_overdrawn(uuid)`: same name and signature, new meaning "this job has a tank mismatch nobody accepted". It is used by `close_field_job` (refuses `FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE`) and by `get_field_job_work`'s blocker list, so **`get_field_job_work` is not re-emitted** (avoids clobbering #3145's 160000 version). The blocker's wording stays the 120000 text until a follow-up.
 - `_field_work_filed_tank_overdrawn(uuid[])`: kept but re-emitted as `SELECT false` (save and review still call it; removal is a follow-up when they are next edited).

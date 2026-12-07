@@ -169,7 +169,8 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
     intentLocked: createBillIntent.isIntentLocked, selectPurchaseOrder });
   const handlePOSelect = (po: BillPurchaseOrder | null) => {
     const accepted = selectPurchaseOrder(po);
-    if (po && accepted) prefill.confirmSelection();
+    // Clearing is a choice too: a bill with no PO must not stay blocked by a bad ?purchaseOrder= link (#3256).
+    if (accepted) prefill.confirmSelection();
     return accepted;
   };
 
@@ -656,7 +657,10 @@ function PurchaseOrderPrefillNotice({ prefill, vendorLoad }: {
   );
   if (prefill.status === 'pending') return <p role="status" className="mt-2 text-sm text-secondary">Loading the linked purchase order…</p>;
   if (prefill.status === 'unavailable') return (
-    <p role="alert" className="mt-2 text-sm text-red-700">The purchase order could not be linked. Check the link or select an eligible purchase order above before saving.</p>
+    <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-red-700">
+      The purchase order could not be linked. Check the link or select an eligible purchase order above before saving.
+      <Button size="sm" variant="ghost" onClick={prefill.confirmSelection}>Continue without a purchase order</Button>
+    </div>
   );
   return null;
 }

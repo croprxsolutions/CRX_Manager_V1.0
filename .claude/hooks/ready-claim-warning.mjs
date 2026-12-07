@@ -43,8 +43,10 @@ function prSolProofWarning({ number, gh, readProof, now }) {
     const pr = JSON.parse(String(gh(["pr", "view", number, "--json", "state,headRefOid,baseRefOid,headRefName"])));
     const head = String(pr?.headRefOid || "").toLowerCase();
     if (pr?.state !== "OPEN" || !SHA_RE.test(head)) return "";
-    const proof = readProof(head);
-    if (proof && proofValid(proof, head, now)) return "";
+    // Like the merge gate (pr-merge-guard.mjs), any valid proof in any worktree counts (Codex bot on #3196).
+    const proofs = [].concat(readProof(head) ?? []);
+    if (proofs.some((candidate) => proofValid(candidate, head, now))) return "";
+    const proof = proofs[0];
     const risk = solRiskOnGitHub({ baseSha: pr.baseRefOid, headSha: head, repo: undefined, gh });
     if (risk.risky !== true) return "";
     const branch = /^[\w./-]+$/.test(String(pr.headRefName || "")) ? pr.headRefName : "<branch>";
@@ -62,19 +64,16 @@ function prSolProofWarning({ number, gh, readProof, now }) {
   }
 }
 
-// The merge gate's proof search: this checkout and every worktree of it.
+// The merge gate's proof search: every readable proof of `sha` in this checkout and every worktree of it.
 function proofReader(root) {
   const dirs = proofSearchDirs(root, () => {
     const run = spawnSync("git", ["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8", timeout: 3_000, windowsHide: true });
     if (run.status !== 0) throw new Error("git worktree list failed");
     return run.stdout;
   });
-  return (sha) => {
-    for (const dir of dirs) {
-      try { return JSON.parse(readFileSync(path.join(dir, `codex-review-${sha}.json`), "utf8")); } catch { /* next checkout */ }
-    }
-    return null;
-  };
+  return (sha) => dirs.flatMap((dir) => {
+    try { return [JSON.parse(readFileSync(path.join(dir, `codex-review-${sha}.json`), "utf8"))]; } catch { return []; }
+  });
 }
 
 function ghRunner(cwd) {

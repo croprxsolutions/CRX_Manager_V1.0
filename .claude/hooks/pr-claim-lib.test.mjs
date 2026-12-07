@@ -210,6 +210,9 @@ ok(missing.includes("node scripts/pr-claim.mjs release claude/feat") && /LAST/.t
 ok(/not a clean Sol/.test(solWarn({ readProof: () => solProof({ verdict: "findings" }) })), "a proof whose verdict is not clean: warned");
 ok(solWarn({ readProof: () => solProof({ model: "gpt-6-luna" }) }) !== "", "a Luna proof is not a Sol proof: warned");
 ok(solWarn({ readProof: (sha) => (sha === HEAD ? solProof() : null) }) === "", "a clean Sol proof of the exact head: no warning");
+ok(solWarn({ readProof: () => [solProof({ verdict: "findings" }), solProof()] }) === "",
+  "an invalid proof in one worktree and a clean one in another: no warning, like the merge gate (Codex bot)");
+ok(/not a clean Sol/.test(solWarn({ readProof: () => [solProof({ verdict: "findings" })] })), "only invalid proofs found: warned");
 ok(solWarn({ gh: fakeGh(DOC_FILE) }) === "", "a PR off the Sol list needs no proof: no warning");
 ok(solWarn({ message: "status on #3169: Luna running" }) === "", "not a READY: no warning");
 let viewing = "";

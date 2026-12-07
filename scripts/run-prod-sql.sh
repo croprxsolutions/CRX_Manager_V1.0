@@ -84,6 +84,10 @@ assert all(re.fullmatch(r'[a-z_][a-z0-9_]*', n) and not re.match(NEVER, n) for n
 # Comments are not parsed (a /* or -- inside a string would hide code): no block comments; a -- may only start a whole line that has no quote in it.
 assert '/*' not in t
 assert all(re.match(r"[ \t]*--[^'\"$]*$", l) for l in t.split(chr(10)) if '--' in l)
+# No backslash and no E'..' escape strings (a backslash-escaped quote would hide code from the string stripping below).
+assert chr(92) not in t and not re.search(r"(?i)(?<![a-z0-9_$])e'", t)
+# No routine, trigger or nested DO may be defined: their quoted bodies are not read here. Use the app's own functions via ONE_TIME_ALLOW.
+assert not re.search(r'(?i)(create|alter)\s+(or\s+replace\s+)?(function|procedure|trigger|rule|aggregate|event)', t) and len(re.findall(r'(?i)(^|[^a-z_])do\s+\$', t)) == 1
 t = chr(10).join(l for l in t.split(chr(10)) if '--' not in l)
 q = re.sub(r"'(?:[^']|'')*'", "''", t)
 assert '"' not in q and 'U&' not in q

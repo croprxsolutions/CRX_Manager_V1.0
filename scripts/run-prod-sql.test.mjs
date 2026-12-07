@@ -134,6 +134,33 @@ r = rec("select case when count(*) = 3 then 'COMMITTED' else 'NOT_YET' end as ve
 assert.equal(r.status, 0, r.out); pass++;
 assert.match(r.out, /VERDICT COMMITTED/); pass++;
 
+// Codex App P1s on #3198: strings must not hide code from the checks. Each case below is refused before anything is sent.
+const okNotice = `{"_tag":"Error","error":{"code":"X","message":"failed to execute query: error: ONE_TIME_DRY_RUN_OK: {}"}}\n`;
+const expectBlocked = (label, body, word) => {
+  const r = run("local-dryrun", "d.sql", dry(body), { out: okNotice, rc: 1 });
+  assert.equal(r.status, 3, `${label}: ${r.out}`);
+  assert.match(r.out, new RegExp(`REFUSED.*(${word}|banned word)`, "s"), label);
+  pass++;
+};
+expectBlocked("escape string hides a file call (E'')", "perform E'\'', lo_export(1, 'x'), '';", "allow-list");
+expectBlocked("lowercase escape string", "perform e'a', 1;", "allow-list");
+expectBlocked("backslash in a dry run", "perform 'a\\b';", "allow-list");
+expectBlocked("routine created with a hidden body (dry run)", "-- ONE_TIME_ALLOW: f\ncreate or replace function f() returns int language sql as 'select lo_export(1,''/tmp/x'')';", "allow-list");
+expectBlocked("routine created with a hidden body, no replace", "-- ONE_TIME_ALLOW: f\ncreate function f() returns int language sql as 'select lo_export(1,''/tmp/x'')';", "allow-list");
+expectBlocked("procedure created", "create procedure p() language sql as 'select 1';", "allow-list");
+expectBlocked("trigger created", "create trigger tg before insert on t for each row execute function f();", "banned word|allow-list");
+expectBlocked("nested DO block", "do $x$ begin perform 1; end $x$;", "allow-list");
+expectBlocked("comment opener inside a multi-line string", "perform 'a\n-- b\n', lo_export(1, 'x');", "allow-list");
+for (const [label, sql] of [
+  ["line comment opener inside a string", "select 'a -- b', nextval('s'), 'COMMITTED' as verdict"],
+  ["block comment opener inside a string", "select 'a /* b', nextval('s'), 'x */' as c, 'COMMITTED' as verdict"],
+  ["escape string", "select E'\'', nextval('s'), '' as c, 'COMMITTED' as verdict"],
+  ["create function", "select 1 as a, 'COMMITTED' as verdict where create_x()"],
+]) {
+  const x = rec(sql, { out: verdictOut });
+  assert.equal(x.status, 3, `${label}: ${x.out}`); pass++;
+}
+
 // MED: the run folder is owner-only (POSIX only; Windows has no mode bits).
 r = run("local-dryrun", "d.sql", okDry, { out: good, rc: 1 });
 if (process.platform !== "win32") { assert.equal(statSync(join(r.dir, "runs")).mode & 0o077, 0, "runs/ is owner-only"); pass++; }

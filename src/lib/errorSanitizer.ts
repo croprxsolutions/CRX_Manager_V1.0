@@ -458,10 +458,16 @@ export function sanitizeError(error: unknown): string {
         ? (error as Record<string, unknown>).message as string
         : 'An unexpected error occurred';
 
+  // 20270418150000: a task with a recorded callback outcome keeps its customer or quote.
+  if (/^CALLBACK_SOURCE_TASK_LOCKED(?::|$)/.test(message)) {
+    return "Nothing was saved. A callback outcome is recorded on this task, so its customer can't change. Make a new task instead.";
+  }
   if (/^PRODUCT_INACTIVE(?::|$)/.test(message)) {
     return message.slice('PRODUCT_INACTIVE'.length).replace(/^:\s*/, '').trim()
       || 'This product is turned off. Ask an admin to reactivate it.';
   }
+  // #3211: the database refuses a label maximum unit the rate check cannot read; its text names the unit and the fix.
+  if (/^PRODUCT_LABEL_MAX_UNIT_UNREADABLE:/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
   if (/^BRAND_(?:DOCUMENT_)?CHANGED:/.test(message)) return 'This brand or link changed. Review it and try again.';
   if (/^BRAND_DOCUMENT_(?:URL_INVALID|URL_BLOCKED|REASON_REQUIRED|GROUP_CONFLICT|MOVE_CONFLICT|IDENTITY_CHANGED):/.test(message)) {
     return message.slice(message.indexOf(':') + 1).replace(/\p{Cc}+/gu, ' ').trim();
@@ -517,7 +523,7 @@ export function sanitizeError(error: unknown): string {
   }
   // Setup save and import (20261107080000, 20261107130000): a table check refused one product; name it, then explain the check.
   const refusedRow = message.match(/^PRODUCT_SETUP_ROW_REFUSED:\s*(.+?):\s+(.+)$/s);
-  if (refusedRow) return `Nothing was saved. ${refusedRow[1]}: ${sanitizeError(refusedRow[2])}`;
+  if (refusedRow) return `Nothing was saved. ${refusedRow[1]}: ${sanitizeError(refusedRow[2]).replace(/^Nothing was saved\.\s*/, '')}`;
   const setupRefusal = message.match(/^(?:PRODUCT_SETUP_STALE|PRODUCT_SETUP_INVALID|PRODUCT_SETUP_DUPLICATE_PRODUCT|PRODUCT_SETUP_ROW_SHAPE_INVALID|PRODUCT_SETUP_DUPLICATE|PRODUCT_SETUP_ROWS_REQUIRED):\s*(.+)$/s)?.[1];
   if (setupRefusal && !CONSTRAINT_PATTERNS.some(([pattern]) => pattern.test(message))) {
     return `Nothing was saved. ${setupRefusal.charAt(0).toUpperCase()}${setupRefusal.slice(1)}`;

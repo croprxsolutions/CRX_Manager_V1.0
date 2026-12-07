@@ -97,8 +97,8 @@ export default function ProductPriceHistory({
     ));
   }, [history, supplierId]);
 
-  // One unit on one axis (audit 2026-11-24 #2): only costs per inventory unit are charted. A package
-  // quote or PO cost the database could not convert stays in the list below, labelled as recorded.
+  // The chart shows costs per inventory unit. The list also shows the recorded amounts
+  // for points the database could not normalize.
   const plotted = useMemo(() => points.flatMap((point) => (
     point.normalized_cost_cents === null ? [] : [{ point, value: point.normalized_cost_cents }]
   )), [points]);
@@ -243,8 +243,8 @@ export default function ProductPriceHistory({
           )}
           {unchartedCount > 0 && (
             <p className="mt-2 text-xs text-secondary" role="note">
-              {unchartedCount} cost{unchartedCount === 1 ? ' is' : 's are'} recorded in a unit that could not be converted to the inventory unit,
-              so {unchartedCount === 1 ? 'it is' : 'they are'} listed below but not charted.
+              The chart leaves out {unchartedCount} unconverted cost{unchartedCount === 1 ? '' : 's'}.
+              The list shows the recorded amounts.
             </p>
           )}
 
@@ -263,13 +263,12 @@ export default function ProductPriceHistory({
                   <span className="text-sm font-semibold tabular-nums text-nav-dark">
                     {formatSupplierCents(point.normalized_cost_cents ?? point.cost_cents)}
                     <span className="ml-1 text-xs font-normal text-secondary">
-                      {point.normalized_cost_cents === null ? 'as recorded, not per inventory unit' : 'per inventory unit'}
+                      {point.normalized_cost_cents === null ? 'not converted' : 'per inventory unit'}
                     </span>
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-secondary">
                   {formatBusinessDate(point.occurred_at)} · {costBasisSourceLabel(point.detail, point.provenance.pricing_change_set_id, costHistoryPriceSources)}
-                  {point.normalized_cost_cents === null ? ' · not charted: cannot be converted to the inventory unit' : ''}
                 </p>
                 {point.stream === 'supplier_observation' && (() => {
                   const candidate = costBasisWorkspace?.supplier_candidates.find(

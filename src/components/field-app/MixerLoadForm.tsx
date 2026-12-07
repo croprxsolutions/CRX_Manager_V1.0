@@ -1,0 +1,169 @@
+import { useMemo, useState } from 'react';
+import { Beaker } from 'lucide-react';
+import Button from '../ui/Button';
+import Dropdown from '../ui/Dropdown';
+import PinnedAction from '../ui/PinnedAction';
+import SectionCard from '../ui/SectionCard';
+import MixerField from './MixerField';
+import MixerInputRows from './MixerInputRows';
+import MixerLeftoverFields from './MixerLeftoverFields';
+import MixerRecipe from './MixerRecipe';
+import { draftProblems, leftoverGallons, leftoverProblem, toRequest, type DraftInput } from './mixerLoadDraft';
+import type { Choice, ConfirmLoadRequest, LeftoverDisposition, MixableJob, RecipeLine } from './mixerTabletApi';
+
+interface MixerLoadFormProps {
+  loadId: string;
+  jobs: MixableJob[];
+  /** Every open job, to find the carry-over on whichever rig is picked. */
+  allJobs: MixableJob[];
+  initialRows: DraftInput[];
+  /** The ticked jobs' planned lines, shown read-only above the tank rows. */
+  recipe: RecipeLine[] | null;
+  proposalNote: string | null;
+  rigs: Choice[];
+  mixerNames: string[];
+  products: Choice[];
+  warehouses: Choice[];
+  saving: boolean;
+  onCancel: () => void;
+  onConfirm: (request: ConfirmLoadRequest) => void;
+}
+
+/** Confirm what really went into the tank. Stock leaves once, from these amounts, when the load is confirmed. */
+export default function MixerLoadForm(props: MixerLoadFormProps) {
+  const { jobs, rigs, mixerNames, saving } = props;
+  const [rows, setRows] = useState<DraftInput[]>(props.initialRows);
+  const [rigId, setRigId] = useState<string>(jobs.find((j) => j.rig_id)?.rig_id ?? '');
+  const [mixer, setMixer] = useState<string>(mixerNames.length === 1 ? mixerNames[0] : '');
+  const [finished, setFinished] = useState('');
+  const [water, setWater] = useState('');
+  const [leftover, setLeftover] = useState<LeftoverDisposition | ''>('');
+  const [leftoverText, setLeftoverText] = useState('');
+  const [tried, setTried] = useState(false);
+
+  const jobLabel = (jobId: string | null) => {
+    const job = jobs.find((j) => j.job_id === jobId);
+    return job ? `${job.job_number} · ${job.customer_name}` : 'Job';
+  };
+  // Compare the proposed mix per job, so two first loads with different plans warn too (Sol r2 HIGH 5).
+  const mixesDiffer = useMemo(() => {
+    const signature = (jobId: string) => props.initialRows.filter((r) => r.job_id === jobId)
+      .map((r) => `${r.planned_product_id ?? r.product_id}:${r.rate_per_acre}:${r.rate_unit}`).sort().join('|');
+    return jobs.length > 1 && new Set(jobs.map((j) => signature(j.job_id))).size > 1;
+  }, [jobs, props.initialRows]);
+
+  const problems = [
+    ...(rigId ? [] : ['Pick the rig this tank is on.']),
+    ...(mixer ? [] : ['Pick who mixed it.']),
+    ...gallonProblems(finished, water),
+    ...draftProblems(rows, false),
+    ...(leftover ? [leftoverProblem(leftover, leftoverText)].filter((p): p is string => p != null) : []),
+  ];
+
+  function submit() {
+    setTried(true);
+    if (problems.length > 0 || saving) return;
+    props.onConfirm({
+      loadId: props.loadId,
+      vehicleId: rigId,
+      mixedByName: mixer,
+      finishedGallons: Number(finished),
+      waterGallons: Number(water),
+      leftoverDisposition: leftover || null,
+      leftoverGallons: leftover ? leftoverGallons(leftover, leftoverText) : null,
+      jobIds: jobs.map((j) => j.job_id),
+      inputs: toRequest(rows),
+    });
+  }
+
+  return (
+    <div className="space-y-6">
+      <SectionCard id="mixer-load" icon={<Beaker className="h-5 w-5" />} title="Confirm load">
+        <div className="space-y-4 p-4">
+          <p className="text-base text-nav-dark">
+            For {jobs.map((j) => `${j.job_number} (${j.field_names.join(', ') || 'no fields'})`).join('; ')}
+          </p>
+          {mixesDiffer && (
+            <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+              These jobs' last mixes differ. Check the products below before mixing them in one tank.
+            </p>
+          )}
+          {props.proposalNote && <p className="text-sm text-gray-600">{props.proposalNote}</p>}
+          <div className="grid gap-4 md:grid-cols-2">
+            <Dropdown label="Rig" value={rigId || null} onChange={setRigId} options={rigs.map((r) => ({ value: r.id, label: r.name }))} placeholder="Pick the rig" disabled={saving} />
+            <Dropdown label="Mixed by" value={mixer || null} onChange={setMixer} options={mixerNames.map((n) => ({ value: n, label: n }))} placeholder="Tap your name" disabled={saving} />
+          </div>
+          <RigNotes jobs={jobs} allJobs={props.allJobs} rigId={rigId} />
+        </div>
+      </SectionCard>
+
+      <MixerRecipe jobs={jobs} recipe={props.recipe} />
+
+      <MixerInputRows rows={rows} onChange={setRows} products={props.products} warehouses={props.warehouses} jobLabel={jobLabel} disabled={saving} />
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <MixerField label="Gallons mixed now (not counting carry-in)" numeric value={finished} onChange={setFinished} disabled={saving} />
+        <MixerField label="Water gallons" numeric value={water} onChange={setWater} disabled={saving} />
+      </div>
+
+      <MixerLeftoverFields
+        legend="Leftover (optional now; the sprayer can record it later)"
+        disposition={leftover}
+        gallons={leftoverText}
+        onDisposition={setLeftover}
+        onGallons={setLeftoverText}
+        disabled={saving}
+        optional
+      />
+
+      {tried && problems.length > 0 && (
+        <ul role="alert" className="list-disc space-y-1 rounded-lg border border-red-200 bg-red-50 p-3 pl-8 text-sm text-red-700">
+          {problems.map((p) => <li key={p}>{p}</li>)}
+        </ul>
+      )}
+
+      <div className="flex flex-wrap gap-3">
+        <Button variant="secondary" size="lg" onClick={props.onCancel} disabled={saving}>Back to jobs</Button>
+      </div>
+      <PinnedAction onClick={submit} loading={saving}>{saving ? 'Saving…' : 'Confirm load'}</PinnedAction>
+    </div>
+  );
+}
+
+function gallonProblems(finished: string, water: string): string[] {
+  const f = Number(finished);
+  const w = Number(water);
+  const problems: string[] = [];
+  if (finished.trim() === '' || !Number.isFinite(f) || f < 0) problems.push('Enter the finished gallons.');
+  if (water.trim() === '' || !Number.isFinite(w) || w < 0) problems.push('Enter the water gallons (0 for a dry load).');
+  else if (Number.isFinite(f) && w > f) problems.push('Water cannot be more than the finished gallons.');
+  return problems;
+}
+
+/** Warnings about the picked rig: jobs on other rigs, and the leftover it carries in. */
+function RigNotes({ jobs, allJobs, rigId }: { jobs: MixableJob[]; allJobs: MixableJob[]; rigId: string }) {
+  const assignedRigs = [...new Set(jobs.map((j) => j.rig_name).filter((name): name is string => !!name))];
+  // Carry-over belongs to the rig, so look across every open job on the picked rig (Sol r2 HIGH 4).
+  const rigJobs = allJobs.filter((j) => j.rig_id === rigId);
+  const carriedIn = rigJobs.find((j) => (j.carried_leftover_gallons ?? 0) > 0)?.carried_leftover_gallons ?? null;
+  const rigCarryUnknown = rigId !== '' && rigJobs.length === 0;
+  return (
+    <>
+      {assignedRigs.length > 1 && (
+        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+          These jobs are assigned to different rigs ({assignedRigs.join(', ')}). The load is recorded on the rig you pick.
+        </p>
+      )}
+      {carriedIn != null && (
+        <p role="status" className="rounded-lg bg-sky-50 p-3 text-sm text-sky-900">
+          This rig has {carriedIn} gal carried in from its last load. It already holds that load's products and is added when you confirm. Enter only what you put in now.
+        </p>
+      )}
+      {rigCarryUnknown && (
+        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+          This rig has no open job, so its leftover is not shown here. Any leftover it carries is added to this load when you confirm; check the tank first.
+        </p>
+      )}
+    </>
+  );
+}

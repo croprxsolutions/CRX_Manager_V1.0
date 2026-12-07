@@ -1,13 +1,12 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { FileText, Upload, Search, CheckCircle, Clock, AlertCircle, XCircle, X, Plus, Download, Trash2 } from 'lucide-react';
+import { FileText, Search, CheckCircle, Clock, AlertCircle, XCircle, X, Plus, Download, Trash2 } from 'lucide-react';
 import { supabase, checkMutationResult, assertRpcResult } from '../lib/db';
 import { fetchAllRows, fetchAllRowsForIds } from '../lib/pagedRead';
 import { useAuth } from '../contexts/AuthContext';
 import { logActivity } from '../lib/activityLogger';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import ConfirmModal from '../components/ui/ConfirmModal';
-import { useOCRProcessor } from '../hooks/useOCRProcessor';
 import Button from '../components/ui/Button';
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
@@ -16,12 +15,7 @@ import EmptyState, { LoadFailedState } from '../components/ui/EmptyState';
 import Skeleton from '../components/ui/Skeleton';
 import BulkActionBar from '../components/ui/BulkActionBar';
 import BulkDeleteConfirmModal from '../components/ui/BulkDeleteConfirmModal';
-import { BulkTicketUpload } from '../components/blendtickets/BulkTicketUpload';
 import { ManualTicketCreate } from '../components/blendtickets/ManualTicketCreate';
-
-// Scanned (OCR) ticket upload is hidden: hand tickets are entered manually (Mason, 2026-11-25).
-// Set to true to bring the Upload Tickets button back.
-const SCAN_UPLOAD_ENABLED = false;
 import DataTable, { type Column } from '../components/ui/DataTable';
 import PageHeader from '../components/ui/PageHeader';
 import { usePageMeta } from '../hooks/usePageMeta';
@@ -59,7 +53,6 @@ export function BlendTickets() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [uploaderLookupFailed, setUploaderLookupFailed] = useState(false);
-  const [showUpload, setShowUpload] = useState(false);
   const [showManualCreate, setShowManualCreate] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [resultAnnouncement, setResultAnnouncement] = useState('');
@@ -79,11 +72,7 @@ export function BlendTickets() {
   const batchRejectIdem = useIdempotencyKey('batch_reject_blend_tickets', profile?.id || '');
 
   const canBulkAction = role === 'admin' || role === 'sales_rep';
-  // With upload hidden, stop the 30s queue poll that sends scans to OCR; Re-process OCR calls the function directly.
-  const { isProcessing, processedCount } = useOCRProcessor(SCAN_UPLOAD_ENABLED);
-
-  // Each OCR completion and every refresh re-reads both lists page by page; an
-  // older, slower load must not overwrite a newer one, so only the latest may set state.
+  // Only the latest load may set state when paged refreshes overlap.
   const fetchSeq = useRef(0);
   const loadData = useCallback(async () => {
     const seq = ++fetchSeq.current;
@@ -175,7 +164,7 @@ export function BlendTickets() {
 
   useEffect(() => {
     loadData();
-  }, [processedCount, loadData]);
+  }, [loadData]);
 
   const duplicateTicketNumbers = useMemo(() => {
     const seen = new Set<string>();
@@ -204,10 +193,10 @@ export function BlendTickets() {
 
   const resultCountText = `Showing ${filteredTickets.length} of ${tickets.length} tickets`;
   useEffect(() => {
-    if (loadState !== 'ready' || showUpload || showManualCreate) return;
+    if (loadState !== 'ready' || showManualCreate) return;
     const timeout = window.setTimeout(() => setResultAnnouncement(resultCountText), 300);
     return () => window.clearTimeout(timeout);
-  }, [searchTerm, resultCountText, loadState, showUpload, showManualCreate]);
+  }, [searchTerm, resultCountText, loadState, showManualCreate]);
 
   function resetFilters(next: QuickFilter | null = null) {
     setSearchTerm('');
@@ -288,7 +277,7 @@ export function BlendTickets() {
       ticket.status === 'processing'
     );
     if (lifecycleLocked.length > 0) {
-      toast('error', 'Unbill and finish OCR before deleting the selected blend tickets.');
+      toast('error', 'Linked, billed, pending, or processing blend tickets cannot be deleted.');
       setDeleteModalOpen(false);
       return;
     }
@@ -630,58 +619,26 @@ export function BlendTickets() {
       <PageHeader
         title="Blend"
         accent="Tickets"
-        subtitle={SCAN_UPLOAD_ENABLED ? "Upload and manage blend ticket images with automatic OCR processing" : "Create and manage blend tickets"}
+        subtitle="Create and manage blend tickets"
         actions={(
           <>
-          {canBulkAction && (
-            <BulkActionBar
-              selectedCount={selectedCount}
-              actions={bulkActions}
-              onDeselectAll={clearSelection}
-            />
-          )}
-          <div className="flex items-center gap-3">
-          {isProcessing && (
-            <div className="flex items-center gap-2 text-sm text-blue-600 bg-blue-50 px-3 py-2 rounded-lg">
-              <Clock className="h-4 w-4 animate-spin" />
-              Processing tickets...
-            </div>
-          )}
-          <Button
-            variant="secondary"
-            onClick={() => {
-              setShowManualCreate(!showManualCreate);
-              if (!showManualCreate) setShowUpload(false);
-            }}
-          >
-            <Plus className="h-4 w-4" />
-            {showManualCreate ? 'Hide Manual' : 'Create Manual'}
-          </Button>
-          {SCAN_UPLOAD_ENABLED && (
-          <Button
-            onClick={() => {
-              setShowUpload(!showUpload);
-              if (!showUpload) setShowManualCreate(false);
-            }}
-          >
-            <Upload className="h-4 w-4" />
-            {showUpload ? 'Hide Upload' : 'Upload Tickets'}
-          </Button>
-          )}
-          </div>
+            {canBulkAction && (
+              <BulkActionBar
+                selectedCount={selectedCount}
+                actions={bulkActions}
+                onDeselectAll={clearSelection}
+              />
+            )}
+            <Button
+              variant="secondary"
+              onClick={() => setShowManualCreate((show) => !show)}
+            >
+              <Plus className="h-4 w-4" />
+              {showManualCreate ? 'Hide Manual' : 'Create Manual'}
+            </Button>
           </>
         )}
       />
-
-      {SCAN_UPLOAD_ENABLED && showUpload && (
-        <BulkTicketUpload
-          customers={customers}
-          onUploadComplete={() => {
-            setShowUpload(false);
-            loadData();
-          }}
-        />
-      )}
 
       {showManualCreate && (
         <ManualTicketCreate
@@ -810,22 +767,15 @@ export function BlendTickets() {
             title="No blend tickets found"
             description={
               tickets.length === 0
-                ? (SCAN_UPLOAD_ENABLED ? "Upload your first blend ticket to get started" : "Create your first blend ticket to get started")
+                ? "Create your first blend ticket to get started"
                 : "No tickets match your current filters"
             }
             action={
               tickets.length === 0 ? (
-                SCAN_UPLOAD_ENABLED ? (
-                  <Button onClick={() => setShowUpload(true)}>
-                    <Upload className="h-4 w-4" />
-                    Upload Tickets
-                  </Button>
-                ) : (
-                  <Button onClick={() => setShowManualCreate(true)}>
-                    <Plus className="h-4 w-4" />
-                    Create Manual
-                  </Button>
-                )
+                <Button onClick={() => setShowManualCreate(true)}>
+                  <Plus className="h-4 w-4" />
+                  Create Manual
+                </Button>
               ) : undefined
             }
           />

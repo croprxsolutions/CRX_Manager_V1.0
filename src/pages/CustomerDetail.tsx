@@ -147,6 +147,18 @@ const sectionAnchor = (section: CustomerSection | 'info') => `customer-section-$
 const withoutSection = (sections: ReadonlySet<CustomerSection>, section: CustomerSection) =>
   new Set([...sections].filter((s) => s !== section));
 
+/** Removed addresses still present after the post-save re-read: the server keeps any a delivery uses (#3099). */
+// null when the re-read failed: we cannot tell whether a removed address was kept.
+function keptAddresses(removed: Partial<CustomerAddress>[], reread: Partial<CustomerAddress>[] | false) {
+  return reread ? removed.filter((gone) => reread.some((addr) => addr.id === gone.id)) : null;
+}
+
+function keptAddressesMessage(kept: Partial<CustomerAddress>[]) {
+  const one = kept.length === 1;
+  const names = kept.map((addr) => `"${addr.label?.trim() || addr.address_line?.trim() || 'Unnamed address'}"`).join(', ');
+  return `Customer updated, but ${one ? `the address ${names} was` : `the addresses ${names} were`} kept because a delivery uses ${one ? 'it' : 'them'}.`;
+}
+
 function scrollToSection(section: CustomerSection | 'info') {
   const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   document.getElementById(sectionAnchor(section))?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
@@ -369,7 +381,7 @@ export default function CustomerDetail() {
     const loadedAddresses = (data || []) as Partial<CustomerAddress>[];
     loadedAddressesRef.current = loadedAddresses;
     setAddresses(loadedAddresses);
-    return true;
+    return loadedAddresses;
   }, [id, toast]);
 
   const fetchCustomerSnapshot = useCallback(async (requireStableRowVersion = false): Promise<boolean> => {
@@ -1173,6 +1185,10 @@ export default function CustomerDetail() {
         default_application_service_id: customer.default_application_service_id || null,
       };
 
+      // Saved addresses taken off the form in this save. The server keeps any a delivery still uses (#3099).
+      const removedAddresses = (loadedAddressesRef.current || [])
+        .filter((saved) => saved.id && !addresses.some((addr) => addr.id === saved.id));
+
       const addressesPayload = addresses.map((addr) => ({
         id: addr.id || undefined,
         label: addr.label,
@@ -1283,8 +1299,14 @@ export default function CustomerDetail() {
           skipUnsavedPromptRef.current = true;
           navigate(`/customers/${result.customer_id}`, { replace: true });
         } else {
-          if (rowVersionResult.kind !== 'recovery') toast('success', 'Customer updated');
-          fetchAddresses();
+          const reread = fetchAddresses();
+          // Say plainly when a removed address came back, instead of a bare "Customer updated".
+          const kept = removedAddresses.length > 0 ? keptAddresses(removedAddresses, await reread) : [];
+          // Left this customer during the awaited re-read: its notice would land on another customer.
+          if (currentIdRef.current !== id) { setSaving(false); return; }
+          if (!kept) toast('warning', 'Customer updated, but the addresses could not be reloaded. Reload the page to check whether a removed address was kept.');
+          else if (kept.length > 0) toast('warning', keptAddressesMessage(kept));
+          else if (rowVersionResult.kind !== 'recovery') toast('success', 'Customer updated');
         }
       }
     } catch (err: unknown) {
@@ -1936,7 +1958,7 @@ export default function CustomerDetail() {
                   <div key={addr.id || idx} className="p-4 border border-gray-100 rounded-lg space-y-3">
                     <div className="flex justify-between items-center">
                       <span className="text-sm font-medium text-secondary">Address {idx + 1}</span>
-                      <button onClick={() => setAddresses((a) => a.filter((_, i) => i !== idx))} className="text-gray-400 hover:text-red-500">
+                      <button type="button" aria-label={`Remove address ${idx + 1}`} onClick={() => setAddresses((a) => a.filter((_, i) => i !== idx))} className="text-gray-400 hover:text-red-500">
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>

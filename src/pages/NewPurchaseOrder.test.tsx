@@ -341,4 +341,26 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(screen.getByRole('button', { name: /Test Herbicide/ })).toBeInTheDocument();
     expect(mockRpc).not.toHaveBeenCalled();
   });
+
+  it('marks a blank or bad unit cost invalid and shows "—" for the totals until it is fixed (#2683)', async () => {
+    mockAuth.role = 'admin';
+    mockRpc.mockResolvedValue({ data: [], error: null });
+    await fillValidPurchaseOrder();
+
+    const costInput = screen.getByRole('textbox', { name: 'Unit cost for Test Herbicide' });
+    expect(costInput).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.getAllByText('$62.50')).toHaveLength(2);
+
+    fireEvent.change(costInput, { target: { value: '' } });
+    expect(costInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getAllByText('—')).toHaveLength(2);
+
+    fireEvent.change(costInput, { target: { value: '12.5x' } });
+    expect(costInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getAllByText('—')).toHaveLength(2);
+
+    fireEvent.change(costInput, { target: { value: '10' } });
+    expect(costInput).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.getAllByText('$50.00')).toHaveLength(2);
+  });
 });

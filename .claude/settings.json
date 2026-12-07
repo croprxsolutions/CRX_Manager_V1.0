@@ -434,6 +434,11 @@
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR${CLAUDE_PROJECT_DIR:+/}.claude/hooks/codex-push-guard.mjs\"",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR${CLAUDE_PROJECT_DIR:+/}.claude/hooks/migration-rename-warn.mjs\"",
+            "timeout": 15
           }
         ]
       },
@@ -471,6 +476,16 @@
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR${CLAUDE_PROJECT_DIR:+/}.claude/hooks/sql-column-check.mjs\"",
             "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "SendMessage|mcp__ccd_session_mgmt__send_message",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR${CLAUDE_PROJECT_DIR:+/}.claude/hooks/ready-claim-warning.mjs\"",
+            "timeout": 30
           }
         ]
       },

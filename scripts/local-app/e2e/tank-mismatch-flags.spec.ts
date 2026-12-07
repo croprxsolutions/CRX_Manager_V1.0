@@ -8,7 +8,7 @@ test('tank mismatch flags list on the job, Accept is admin-only and is recorded'
   const email = process.env.LOCAL_TEST_EMAIL!;
   const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${email.replaceAll("'", "''")}' AND role = 'admin';`);
   expect(actor).toMatch(/^[0-9a-f-]{36}$/i);
-  const [vehicle, customer, job, load, revision, record] = Array.from({ length: 6 }, () => randomUUID());
+  const [vehicle, customer, field, job, load, revision, record] = Array.from({ length: 7 }, () => randomUUID());
   const suffix = job.slice(0, 8);
   const shots = test.info().outputPath();
 
@@ -18,6 +18,7 @@ test('tank mismatch flags list on the job, Accept is admin-only and is recorded'
       SET LOCAL session_replication_role = replica;
       INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES ('${vehicle}', 'Invented Sprayer ${suffix}', 'ground', 'active');
       INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${customer}', 'Invented Tank Farm ${suffix}', true);
+      INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active, state) VALUES ('${field}', '${customer}', 'Invented Field ${suffix}', 11.5, true, 'IA');
       INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, vehicle_id, total_acres, carrier_rate_gpa, created_by, season)
         VALUES ('${job}', 'TANK-${suffix}', '${customer}', current_date, 'in_progress', '${vehicle}', 11.5, 10, '${actor}', 2026);
       INSERT INTO public.field_loads (id, vehicle_id, mixed_by_name, confirmed_by, finished_gallons, leftover_gallons, leftover_disposition, confirmation_fingerprint)
@@ -25,7 +26,7 @@ test('tank mismatch flags list on the job, Accept is admin-only and is recorded'
       INSERT INTO public.field_load_revisions (id, load_id, revision_number, kind, performed_by) VALUES ('${revision}', '${load}', 1, 'confirm', '${actor}');
       INSERT INTO public.job_applied_records (id, job_id, application_date, applied_acres, carrier_rate_gpa, created_by)
         VALUES ('${record}', '${job}', current_date, 11.5, 10, '${actor}');
-      WITH f AS (INSERT INTO public.job_applied_record_fields (application_record_id, applied_acres) VALUES ('${record}', 11.5) RETURNING id)
+      WITH f AS (INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres) VALUES ('${record}', '${field}', 11.5) RETURNING id)
       INSERT INTO public.job_applied_record_segments (record_field_id, load_id, sprayed_revision_id, applied_acres) SELECT id, '${load}', '${revision}', 11.5 FROM f;
       COMMIT;`);
 
@@ -81,6 +82,8 @@ test('tank mismatch flags list on the job, Accept is admin-only and is recorded'
       DELETE FROM public.field_load_revisions WHERE id = '${revision}';
       DELETE FROM public.field_loads WHERE id = '${load}';
       DELETE FROM public.jobs WHERE id = '${job}';
+      DELETE FROM public.job_applied_record_fields WHERE application_record_id = '${record}';
+      DELETE FROM public.fields WHERE id = '${field}';
       DELETE FROM public.customers WHERE id = '${customer}';
       DELETE FROM public.vehicles WHERE id = '${vehicle}';
       COMMIT;`);

@@ -1,14 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Save } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { useToast } from '../ui/Toast';
-import Button from '../ui/Button';
 import { type DropdownOption } from '../ui/Dropdown';
 import {
   applicatorErrorMessage,
   earlierTankGallons,
-  getTankSizeProblem,
   saveApplicatorWorkEntry,
   tankOverdrawMessage,
   tankShortMessage,
@@ -21,6 +18,7 @@ import {
   type WorkEntrySegmentDraft,
   type WorkEntryWeatherDraft,
 } from './applicatorPhoneApi';
+import { getTankSizeProblem } from './applicatorTankRead';
 import {
   CrewSection,
   GaugeSection,
@@ -32,6 +30,7 @@ import {
   SavedWorkEntriesSection,
   WeatherSection,
   WorkEntryTimingSection,
+  WorkEntrySaveAction,
   EntryProblemNotice,
   ShortTankCheck,
 } from './ApplicatorWorkEntrySections';
@@ -51,7 +50,8 @@ function isGaugeDisposition(value: string): value is GaugeDisposition {
 }
 
 // An answer is required (Mason 2026-12-07): a finished tank left unanswered would carry nothing into the next load.
-function isGaugeReady(outcome: string, gallonsLeft: string): boolean {
+function isGaugeReady(outcome: string, gallonsLeft: string, finishAlreadyRecorded: boolean): boolean {
+  if (finishAlreadyRecorded) return outcome === 'not_finished';
   return outcome === 'not_finished' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && isPositiveAmount(gallonsLeft));
 }
 
@@ -75,7 +75,10 @@ function isTankReady(overTank: string | null, shortKey: string | null, shortConf
 // Over the tank refuses the save; well short of it needs the applicator's confirmation.
 function tankMessages(tank: WorkEntrySegmentDraft | undefined, jobs: ApplicatorPhoneJob[], rate: string, outcome: string, gallonsLeft: string) {
   if (!tank) return { overTank: null, shortTank: null };
-  const gauge = isGaugeDisposition(outcome) ? { disposition: outcome, gallonsLeft } : null;
+  const gauge = tank.savedLeftoverGallons === null && isGaugeDisposition(outcome) ? { disposition: outcome, gallonsLeft } : null;
+  // shortcut: earlier passes only cover this applicator's own open jobs (scheduled/in_progress), excluding closed jobs
+  // and other applicators' jobs on a shared tank. The server no longer refuses over-tank work (20270419170000), so
+  // office tank flags are the backstop. Upgrade by reading the tank's pass total from the server.
   const earlier = earlierTankGallons(jobs.flatMap((each) => each.entries), tank.loadId);
   return { overTank: tankOverdrawMessage(tank, rate, gauge, earlier), shortTank: tankShortMessage(tank, rate, gauge, earlier) };
 }
@@ -112,13 +115,28 @@ function savedProposalText(saved: NextLoadProposal | null) {
 // A refreshed crew list can drop someone the office deactivated; their hidden id would block every save.
 function useActiveCrewSelection(crewChoices: CrewMemberChoice[], toast: ReturnType<typeof useToast>['toast']) {
   const [crewMemberIds, setCrewMemberIds] = useState<string[]>([]);
-  useEffect(() => {
+  const [noCrew, setNoCrew] = useState(false);
+  const activeCrewIds = useMemo(() => {
     const active = new Set(crewChoices.map((member) => member.id));
-    if (crewMemberIds.every((id) => active.has(id))) return;
-    setCrewMemberIds(crewMemberIds.filter((id) => active.has(id)));
+    return crewMemberIds.filter((id) => active.has(id));
+  }, [crewChoices, crewMemberIds]);
+  useEffect(() => {
+    if (activeCrewIds.length === crewMemberIds.length) return;
+    setCrewMemberIds(activeCrewIds);
     toast('warning', 'A checked crew member is no longer active and was unchecked. Tell the office if they worked this pass.');
-  }, [crewChoices, crewMemberIds, toast]);
-  return [crewMemberIds, setCrewMemberIds] as const;
+  }, [activeCrewIds, crewMemberIds.length, toast]);
+
+  function toggleMember(id: string) {
+    setNoCrew(false);
+    setCrewMemberIds((current) => current.includes(id) ? current.filter((memberId) => memberId !== id) : [...current, id]);
+  }
+
+  function changeNoCrew(checked: boolean) {
+    setNoCrew(checked);
+    if (checked) setCrewMemberIds([]);
+  }
+
+  return { ids: activeCrewIds, noCrew, answered: noCrew || activeCrewIds.length > 0, toggleMember, changeNoCrew };
 }
 
 function useWorkEntryTank(job: ApplicatorPhoneJob, otherJobs: ApplicatorPhoneJob[], loadChoices: ApplicatorLoadChoice[]) {
@@ -146,10 +164,14 @@ function useWorkEntryTank(job: ApplicatorPhoneJob, otherJobs: ApplicatorPhoneJob
     const selectedKey = segments[0]?.choiceKey;
     const previousTank = previousLoadChoices.find((choice) => choiceKey(choice) === selectedKey);
     const refreshedTank = loadChoices.find((choice) => choiceKey(choice) === selectedKey);
-    // Keep the readings when retrying a failed size lookup for the same tank and mix.
+    // Keep the tank and acres when retrying a failed size lookup for the same mix.
     if (!previousTank || !refreshedTank || (previousTank.tankGallons !== null && refreshedTank.tankGallons !== null)) {
       setSegments(segments.map(() => ({ choiceKey: '', acres: '' })));
       clearGauge();
+    } else if (refreshedTank.savedLeftoverGallons !== null) {
+      // A saved finish supersedes any draft finish for this tank.
+      if (isGaugeDisposition(gaugeOutcome)) setGaugeOutcome('');
+      setGallonsLeft('');
     }
     setShortConfirmedFor(null);
   }
@@ -157,7 +179,7 @@ function useWorkEntryTank(job: ApplicatorPhoneJob, otherJobs: ApplicatorPhoneJob
   const loadOptions: DropdownOption[] = useMemo(
     () => loadChoices.map((choice) => ({
       value: choiceKey(choice),
-      label: choice.tankGallons === null ? `${choice.label} · Size unavailable` : choice.label,
+      label: choice.tankGallons === null ? `${choice.label} · Tank details unavailable` : choice.label,
     })),
     [loadChoices],
   );
@@ -234,7 +256,7 @@ export default function ApplicatorWorkEntryForm({
     retryLoads,
     crewChoices,
   } = useApplicatorWorkEntryResources(job, field);
-  const [crewMemberIds, setCrewMemberIds] = useActiveCrewSelection(crewChoices, toast);
+  const crew = useActiveCrewSelection(crewChoices, toast);
   const {
     segments,
     setSegmentValue,
@@ -264,11 +286,13 @@ export default function ApplicatorWorkEntryForm({
   );
   const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
   const timing = timingProblem(startedAt, finishedAt, mixedAtOf(pickedTank));
+  const finishAlreadyRecorded = (pickedTank?.savedLeftoverGallons ?? null) !== null;
   const canSave = loadsState === 'ready'
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
+    && crew.answered
     && tankSizeProblem === null
-    && isGaugeReady(gaugeOutcome, gallonsLeft)
+    && isGaugeReady(gaugeOutcome, gallonsLeft, finishAlreadyRecorded)
     && isPositiveAmount(carrierRateGpa)
     && oneRateConfirmed
     && isTimingReady(startedAt, timing)
@@ -293,11 +317,12 @@ export default function ApplicatorWorkEntryForm({
       notes,
       pause: pauseField ? { acresLeft, resumeNote } : null,
       carrierRateGpa,
-      crewMemberIds,
+      crewMemberIds: crew.ids,
     };
     // One retry key per exact entry: a retry of the same entry replays safely, an edited entry gets a new key
     // (the database refuses a reused key with different contents).
-    const keyScope = JSON.stringify(draft);
+    // A refreshed saved gauge is used for validation only, so it cannot change a retry key.
+    const keyScope = JSON.stringify(draft, (key, value: unknown) => key === 'savedLeftoverGallons' ? undefined : value);
     const idempotencyKey = getKeyFor(keyScope);
     setSaving(true);
     onSavingChange(true);
@@ -342,11 +367,14 @@ export default function ApplicatorWorkEntryForm({
       <EntryProblemNotice message={timing} />
       <CrewSection
         choices={crewChoices}
-        selected={crewMemberIds}
-        onToggle={(id) => setCrewMemberIds((current) => current.includes(id) ? current.filter((memberId) => memberId !== id) : [...current, id])}
+        selected={crew.ids}
+        noCrew={crew.noCrew}
+        onToggle={crew.toggleMember}
+        onNoCrewChange={crew.changeNoCrew}
       />
       <GaugeSection
         gaugeOutcome={gaugeOutcome}
+        finishAlreadyRecorded={finishAlreadyRecorded}
         gallonsLeft={gallonsLeft}
         carrierRateGpa={carrierRateGpa}
         plannedRateGpa={job.carrierRateGpa}
@@ -385,16 +413,7 @@ export default function ApplicatorWorkEntryForm({
       <NextLoadProposalSection proposalLabel={proposalLabel} proposalNote={proposalNote} />
       <SavedWorkEntriesSection entries={savedEntries} matchingEntries={matchingEntries} sprayDate={sprayDate} />
       </fieldset>
-      <div className="fixed inset-x-0 bottom-14 z-20 border-t border-gray-200 bg-white p-3 md:static md:border-0 md:bg-transparent md:p-0">
-        <Button
-          className="h-14 w-full font-heading text-lg font-bold"
-          icon={<Save className="h-5 w-5" aria-hidden="true" />}
-          loading={saving}
-          disabled={!canSave}
-          onClick={() => void saveEntry()}
-        >Save work entry</Button>
-        {!canSave && !saving && <p className="mt-1 text-center text-xs text-secondary">Choose a load, its acres, and how the tank finished to save. A paused field needs its acres left, and gallons left needs the gallons.</p>}
-      </div>
+      <WorkEntrySaveAction canSave={canSave} saving={saving} crewAnswered={crew.answered} onSave={() => void saveEntry()} />
     </div>
   );
 }

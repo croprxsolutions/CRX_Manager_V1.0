@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applicatorErrorMessage,
   buildWorkPassPayload,
+  tankOverdrawMessage,
   tankShortMessage,
   earlierTankGallons,
   loadApplicatorLoadChoices,
@@ -75,7 +76,7 @@ const draft: ApplicatorWorkEntryDraft = {
   applicatorId: 'applicator-1',
   startedAt: '2026-11-25T08:00',
   finishedAt: '',
-  segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-2', vehicleId: 'rig-1', acres: '18', tankGallons: 400, mixedAt: null }],
+  segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-2', vehicleId: 'rig-1', acres: '18', tankGallons: 400, savedLeftoverGallons: null, mixedAt: null }],
   gauge: { disposition: 'carried', gallonsLeft: ' 40 ' },
   weather: { windSpeedMph: '6', windDirection: 'NW', temperatureF: '', humidityPercent: '' },
   restrictedUseValues: { 'prompt-1': ' IA-123 ', 'prompt-2': '  ' },
@@ -201,7 +202,7 @@ describe('applicatorPhoneApi', () => {
   });
 
   it('offers every revision of each linked load, each observing the current one', async () => {
-    mocks.untypedRpc.mockResolvedValue({
+    mocks.untypedRpc.mockResolvedValueOnce({
       data: [
         { load_id: '3f2a9c1e-0000-4000-8000-000000000001', vehicle_id: 'rig-1', confirmed_at: '2026-11-25T13:00:00Z', current_revision_id: 'rev-2',
           revisions: [
@@ -211,7 +212,9 @@ describe('applicatorPhoneApi', () => {
         { load_id: 'load-unconfirmed', vehicle_id: 'rig-1', current_revision_id: null, revisions: [] },
       ],
       error: null,
-    });
+    }).mockResolvedValueOnce({ data: {
+      finished_gallons: 350, carried_in_gallons: 50, leftover_disposition: 'to_tote', leftover_gallons: 24.5,
+    }, error: null });
     const vehicles = new MockQueryBuilder({ data: [{ id: 'rig-1', vehicle_name: 'Sprayer 3' }], error: null });
     mocks.from.mockReturnValue(vehicles);
     const choices = await loadApplicatorLoadChoices('job-1');
@@ -222,6 +225,7 @@ describe('applicatorPhoneApi', () => {
     expect(choices.map((choice) => [choice.revisionId, choice.observedRevisionId, choice.vehicleId])).toEqual([
       ['rev-1', 'rev-2', 'rig-1'], ['rev-2', 'rev-2', 'rig-1'],
     ]);
+    expect(choices.map((choice) => [choice.tankGallons, choice.savedLeftoverGallons])).toEqual([[400, 24.5], [400, 24.5]]);
     expect(choices[0].label).toContain('mix 1 (earlier)');
     expect(choices[1].label).toContain('mix 2 (current)');
     // The rig, the tank code the mixer tablet also shows, and the amounts actually mixed tell look-alike tanks apart.
@@ -237,9 +241,9 @@ describe('applicatorPhoneApi', () => {
         load_id, current_revision_id: 'rev-1', revisions: [{ revision_id: 'rev-1' }],
       })), error: null })
       .mockResolvedValueOnce({ data: null, error: timeout })
-      .mockResolvedValueOnce({ data: { finished_gallons: 350, carried_in_gallons: 50 }, error: null })
-      .mockResolvedValueOnce({ data: { finished_gallons: null, carried_in_gallons: 50 }, error: null })
-      .mockResolvedValueOnce({ data: { finished_gallons: 0, carried_in_gallons: 0 }, error: null });
+      .mockResolvedValueOnce({ data: { finished_gallons: 350, carried_in_gallons: 50, leftover_disposition: null, leftover_gallons: null }, error: null })
+      .mockResolvedValueOnce({ data: { finished_gallons: null, carried_in_gallons: 50, leftover_disposition: null, leftover_gallons: null }, error: null })
+      .mockResolvedValueOnce({ data: { finished_gallons: 0, carried_in_gallons: 0, leftover_disposition: 'none', leftover_gallons: 0 }, error: null });
 
     const choices = await loadApplicatorLoadChoices('job-1');
     expect(choices.map(({ loadId, tankGallons }) => [loadId, tankGallons])).toEqual([
@@ -251,6 +255,27 @@ describe('applicatorPhoneApi', () => {
       .rejects.toThrow("Couldn't read this tank's size. Tap Reload loads above, or tell the office if it keeps failing.");
     expect(mocks.captureException).toHaveBeenCalledWith(timeout, { tags: { source: 'fetch', action: 'applicator_phone_tank_gallons' } });
     expect(mocks.captureException).toHaveBeenCalledWith(new Error('Invalid field load gallons'), expect.anything());
+    expect(mocks.untypedRpc).not.toHaveBeenCalledWith('save_field_work_pass', expect.anything());
+  });
+
+  it.each([
+    [undefined, undefined],
+    [null, 40],
+    ['carried', null],
+    ['carried', 0],
+    ['ran_dry', 40],
+    ['to_tote', -1],
+    ['to_tote', '40'],
+    ['unknown', 40],
+  ])('fails closed for unreadable saved finish %s / %s', async (leftover_disposition, leftover_gallons) => {
+    mocks.untypedRpc
+      .mockResolvedValueOnce({ data: [{ load_id: 'load-1', current_revision_id: 'rev-1', revisions: [{ revision_id: 'rev-1' }] }], error: null })
+      .mockResolvedValueOnce({ data: { finished_gallons: 400, carried_in_gallons: 0, leftover_disposition, leftover_gallons }, error: null });
+
+    const choices = await loadApplicatorLoadChoices('job-1');
+    expect(choices).toMatchObject([{ tankGallons: null, tankSizeProblem: expect.stringContaining("Couldn't read this tank's saved finish.") }]);
+    const segments = getSegmentDrafts([{ choiceKey: choiceKey(choices[0]), acres: '20' }], choices);
+    await expect(saveApplicatorWorkEntry({ ...draft, segments }, 'retry-key')).rejects.toThrow("Couldn't read this tank's saved finish.");
     expect(mocks.untypedRpc).not.toHaveBeenCalledWith('save_field_work_pass', expect.anything());
   });
 
@@ -310,8 +335,8 @@ describe('applicatorPhoneApi', () => {
       segments: [{ ...draft.segments[0], acres: '40' }] })).toThrow('but this tank held 400 gallons');
     // 18 acres at 10 gal/ac with 300 left is 480 gallons from a 400-gallon tank.
     expect(() => buildWorkPassPayload({ ...draft, gauge: { disposition: 'carried', gallonsLeft: '300' } })).toThrow('plus 300 left');
-    // Within the 5% calibration drift the close check accepts: 41 acres at 10 gal/ac from 400 gallons.
-    expect(() => buildWorkPassPayload({ ...draft, gauge: { disposition: 'ran_dry', gallonsLeft: '' }, segments: [{ ...draft.segments[0], acres: '41' }] })).not.toThrow();
+    // With no saved finish, exactly 5% over is allowed: 42 acres at 10 gal/ac from 400 gallons.
+    expect(() => buildWorkPassPayload({ ...draft, gauge: { disposition: 'ran_dry', gallonsLeft: '' }, segments: [{ ...draft.segments[0], acres: '42' }] })).not.toThrow();
     expect(() => buildWorkPassPayload({ ...draft, startedAt: '2999-01-01T08:00' })).toThrow('in the future');
     expect(() => buildWorkPassPayload({ ...draft, finishedAt: '2999-01-01T08:00' })).toThrow('in the future');
     // No spraying from a tank before it was mixed (the date also sets first-spray pricing).
@@ -326,6 +351,37 @@ describe('applicatorPhoneApi', () => {
     ];
     expect(earlierTankGallons(entries, 'load-1')).toBe(230);
     expect(earlierTankGallons(entries, 'load-9')).toBe(0);
+  });
+
+  it('applies the tank limit even when the saved finish has zero gallons left', () => {
+    const tank = { ...draft.segments[0], acres: '5', tankGallons: 1000, savedLeftoverGallons: 0 };
+    expect(tankOverdrawMessage(tank, '10', null, 951))
+      .toBe("This tank was already recorded as finished. This pass would use more than the tank held. Check the acres and rate, or ask the office to review the tank's finish.");
+    expect(tankOverdrawMessage(tank, '10', null, 950)).toBeNull();
+  });
+
+  it('allows decimal acres that exactly fill a tank with a saved finish', async () => {
+    mocks.untypedRpc
+      .mockResolvedValueOnce({ data: [{ load_id: 'load-1', current_revision_id: 'rev-1', revisions: [{ revision_id: 'rev-1' }] }], error: null })
+      .mockResolvedValueOnce({ data: { finished_gallons: 100.1, carried_in_gallons: 23, leftover_disposition: 'ran_dry', leftover_gallons: 0 }, error: null });
+    const choices = await loadApplicatorLoadChoices('job-1');
+    const segments = getSegmentDrafts([{ choiceKey: choiceKey(choices[0]), acres: '12.31' }], choices);
+    expect(segments).toMatchObject([{ tankGallons: 123.1, savedLeftoverGallons: 0 }]);
+    expect(buildWorkPassPayload({ ...draft, segments, gauge: null }).loadFinished).toBeNull();
+  });
+
+  it('refuses a decimal-acre pass 0.1 gallon over a tank with a saved finish', () => {
+    const tank = { ...draft.segments[0], acres: '12.32', tankGallons: 123.1, savedLeftoverGallons: 0 };
+    expect(() => buildWorkPassPayload({ ...draft, segments: [tank], gauge: null })).toThrow('This pass would use more than the tank held.');
+  });
+
+  it.each(['ran_dry', 'carried', 'to_tote'] as const)('refuses a second %s finish before sending a pass', async (disposition) => {
+    await expect(saveApplicatorWorkEntry({
+      ...draft,
+      gauge: { disposition, gallonsLeft: '20' },
+      segments: [{ ...draft.segments[0], savedLeftoverGallons: 0 }],
+    }, 'retry-key')).rejects.toThrow("This tank's finish is already recorded. Answer Load not finished yet.");
+    expect(mocks.untypedRpc).not.toHaveBeenCalledWith('save_field_work_pass', expect.anything());
   });
 
   it('flags a finished tank whose gallons fall well short, but not an unfinished one', () => {

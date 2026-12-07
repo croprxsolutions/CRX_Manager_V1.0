@@ -3,8 +3,8 @@
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
-import { fieldLoadSizeRefusalMessage, loadFieldLoad } from './mixerTabletApi';
 import { timingProblem } from './applicatorPhoneFormUtils';
+import { getTankSizeProblem, loadTankSizes, SAVED_TANK_FINISH_MESSAGE, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
 import { tankCode } from './tankCode';
 
 export interface RestrictedUseFieldDefinition {
@@ -58,12 +58,6 @@ export interface ApplicatorPhoneJob {
   /** Null when the job's field work could not be read. */
   fields: ApplicatorPhoneField[] | null;
   entries: ApplicatorWorkEntrySummary[];
-}
-
-interface TankSize {
-  /** Gallons the tank held (mixed plus carried in). Null means the lookup failed. */
-  tankGallons: number | null;
-  tankSizeProblem?: string;
 }
 
 export interface ApplicatorLoadChoice extends TankSize {
@@ -432,36 +426,13 @@ function productWithRate(input: Record<string, unknown>): string | null {
   return details ? `${name} ${details}` : name;
 }
 
-// Both gallon values are required. Keep each failure with its tank so other tanks can still be used.
-async function loadTankGallons(loadIds: string[]): Promise<Map<string, TankSize>> {
-  const sizes = new Map<string, TankSize>();
-  await Promise.all(loadIds.map(async (loadId) => {
-    try {
-      const { finished_gallons, carried_in_gallons } = await loadFieldLoad(loadId);
-      const finished = nullableNumber(finished_gallons);
-      const carriedIn = nullableNumber(carried_in_gallons);
-      if (finished === null || finished < 0 || carriedIn === null || carriedIn < 0 || !Number.isFinite(finished + carriedIn)) {
-        throw new Error('Invalid field load gallons');
-      }
-      sizes.set(loadId, { tankGallons: finished + carriedIn });
-    } catch (error) {
-      const refusal = fieldLoadSizeRefusalMessage(error);
-      if (refusal === null) {
-        Sentry.captureException(error, { tags: { source: 'fetch', action: 'applicator_phone_tank_gallons' } });
-      }
-      sizes.set(loadId, { tankGallons: null, tankSizeProblem: refusal ?? TANK_SIZE_READ_PROBLEM });
-    }
-  }));
-  return sizes;
-}
-
 export async function loadApplicatorLoadChoices(jobId: string): Promise<ApplicatorLoadChoice[]> {
   const { data, error } = await supabaseUntyped.rpc('get_job_field_loads', { p_job_id: jobId });
   if (error) throw error;
   const loads = rowsFrom(assertRpcResult<unknown>(data, 'get_job_field_loads'));
   const [rigNames, tankSizes] = await Promise.all([
     loadRigNames(loads.map((load) => nullableString(load.vehicle_id)).filter((id): id is string => id !== null)),
-    loadTankGallons(loads.map((load) => load.load_id).filter((id): id is string => typeof id === 'string')),
+    loadTankSizes(loads.map((load) => load.load_id).filter((id): id is string => typeof id === 'string')),
   ]);
   return loads.flatMap((load) => {
     const currentRevisionId = nullableString(load.current_revision_id);
@@ -481,7 +452,7 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
         products || null,
       ].filter(Boolean).join(' · ');
       return { loadId, revisionId: revision.revision_id as string, observedRevisionId: currentRevisionId,
-        vehicleId: nullableString(load.vehicle_id), label, ...(tankSizes.get(loadId) ?? { tankGallons: null }),
+        vehicleId: nullableString(load.vehicle_id), label, ...(tankSizes.get(loadId) ?? UNREADABLE_TANK),
         mixedAt: nullableString(load.confirmed_at) };
     });
   });
@@ -523,13 +494,8 @@ class ApplicatorEntryInvalidError extends Error {
 
 // Mason "Up to 5%": the close check accepts calibration drift within 5% of what the tank held.
 const TANK_TOLERANCE = 0.05;
-const TANK_SIZE_READ_PROBLEM = "Couldn't read this tank's size. Tap Reload loads above, or tell the office if it keeps failing.";
 
-export function getTankSizeProblem(tank: TankSize | undefined): string | null {
-  return tank?.tankGallons === null ? tank.tankSizeProblem ?? TANK_SIZE_READ_PROBLEM : null;
-}
-
-// Gallons this job's saved entries already sprayed from the tank.
+// Gallons the supplied saved entries already sprayed from the tank.
 export function earlierTankGallons(entries: ApplicatorWorkEntrySummary[], loadId: string): number {
   return entries.flatMap((entry) => entry.tankUse).filter((use) => use.loadId === loadId).reduce((sum, use) => sum + use.gallons, 0);
 }
@@ -540,10 +506,20 @@ function tankGallonsUsed(segment: WorkEntrySegmentDraft, carrierRateGpa: string,
   return Number.isFinite(sprayed) && Number.isFinite(left) ? { sprayed, left } : null;
 }
 
-// shortcut: counts this job's earlier entries only; a tank shared with another job relies on the office's close review.
 export function tankOverdrawMessage(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null, earlier = 0): string | null {
-  const used = tankGallonsUsed(segment, carrierRateGpa, gauge, earlier);
-  if (segment.tankGallons === null || !used || used.sprayed + used.left <= segment.tankGallons * (1 + TANK_TOLERANCE)) return null;
+  const savedLeft = segment.savedLeftoverGallons;
+  const used = tankGallonsUsed(segment, carrierRateGpa, savedLeft === null ? gauge : null, earlier);
+  if (segment.tankGallons === null || !used) return null;
+  if (savedLeft !== null) {
+    // Allow for floating-point rounding when the pass exactly fills the tank.
+    if (used.sprayed + savedLeft <= segment.tankGallons + 1e-6) return null;
+    if (savedLeft === 0) {
+      return "This tank was already recorded as finished. This pass would use more than the tank held. Check the acres and rate, or ask the office to review the tank's finish.";
+    }
+    return `This tank was already finished with ${savedLeft} gallons left. This pass would use more than the tank held. Check the acres and rate, or ask the office to review the tank's finish before saving.`;
+  }
+  const limit = segment.tankGallons * (1 + TANK_TOLERANCE);
+  if (used.sprayed + used.left <= limit) return null;
   const earlierText = earlier > 0 ? ` plus ${Math.round(earlier)} from earlier entries` : '';
   return `${segment.acres.trim()} acres at ${carrierRateGpa.trim()} gal/ac is ${Math.round(used.sprayed - earlier)} gallons${earlierText}${used.left > 0 ? ` plus ${used.left} left` : ''}, but this tank held ${segment.tankGallons} gallons. Check the acres, rate, or gallons left.`;
 }
@@ -563,6 +539,7 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
   const gaugeSegment = draft.segments[0];
   const sizeProblem = getTankSizeProblem(gaugeSegment);
   if (sizeProblem !== null) throw new ApplicatorEntryInvalidError(sizeProblem);
+  if (gaugeSegment.savedLeftoverGallons !== null && draft.gauge !== null) throw new ApplicatorEntryInvalidError(SAVED_TANK_FINISH_MESSAGE);
   if (!(Number(draft.carrierRateGpa) > 0)) throw new ApplicatorEntryInvalidError('Enter the gallons per acre you sprayed.');
   const overTank = tankOverdrawMessage(gaugeSegment, draft.carrierRateGpa, draft.gauge);
   if (overTank) throw new ApplicatorEntryInvalidError(overTank);

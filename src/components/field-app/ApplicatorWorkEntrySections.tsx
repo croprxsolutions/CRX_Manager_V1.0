@@ -1,4 +1,4 @@
-import { Gauge } from 'lucide-react';
+import { Gauge, Save } from 'lucide-react';
 import Button from '../ui/Button';
 import Dropdown, { type DropdownOption } from '../ui/Dropdown';
 import Input from '../ui/Input';
@@ -10,6 +10,7 @@ import type {
   WorkEntryWeatherDraft,
 } from './applicatorPhoneApi';
 import { formatDate, helperFor, type ResourceState, type SegmentInput } from './applicatorPhoneFormUtils';
+import { SAVED_TANK_FINISH_MESSAGE } from './applicatorTankRead';
 
 export function WorkEntryTimingSection({
   field,
@@ -117,35 +118,64 @@ export function LoadSegmentsSection({
   );
 }
 
-export function CrewSection({ choices, selected, onToggle }: {
+export function CrewSection({ choices, selected, noCrew, onToggle, onNoCrewChange }: {
   choices: CrewMemberChoice[];
   selected: string[];
+  noCrew: boolean;
   onToggle: (id: string) => void;
+  onNoCrewChange: (checked: boolean) => void;
 }) {
   return (
     <section className="rounded-xl border border-gray-200 bg-white p-4" aria-labelledby="crew-heading">
       <h2 id="crew-heading" className="mb-1 font-heading text-xl font-bold text-nav-dark">Crew on this pass</h2>
       <p className="mb-3 text-sm text-secondary">Check everyone who worked this pass with you. They are filed on the spray record.</p>
-      {choices.length === 0 ? (
-        <p className="text-sm text-secondary">No ground crew members are set up.</p>
-      ) : (
-        <ul className="space-y-1">
-          {choices.map((member) => (
-            <li key={member.id}>
-              <label className="flex min-h-11 cursor-pointer items-center gap-3">
-                <input type="checkbox" checked={selected.includes(member.id)} onChange={() => onToggle(member.id)} className="h-6 w-6 shrink-0 accent-crx-green" />
-                <span className="text-base text-nav-dark">{member.name}{member.detail && <span className="text-sm text-secondary"> · {member.detail}</span>}</span>
-              </label>
-            </li>
-          ))}
-        </ul>
-      )}
+      {choices.length === 0 && <p className="text-sm text-secondary">No ground crew members are set up.</p>}
+      <ul className="space-y-1">
+        {choices.map((member) => (
+          <li key={member.id}>
+            <label className="flex min-h-11 cursor-pointer items-center gap-3">
+              <input type="checkbox" checked={selected.includes(member.id)} onChange={() => onToggle(member.id)} className="h-6 w-6 shrink-0 accent-crx-green" />
+              <span className="text-base text-nav-dark">{member.name}{member.detail && <span className="text-sm text-secondary"> · {member.detail}</span>}</span>
+            </label>
+          </li>
+        ))}
+        <li>
+          <label className="flex min-h-11 cursor-pointer items-center gap-3">
+            <input type="checkbox" checked={noCrew} onChange={(event) => onNoCrewChange(event.target.checked)} className="h-6 w-6 shrink-0 accent-crx-green" />
+            <span className="text-base text-nav-dark">No ground crew on this pass</span>
+          </label>
+        </li>
+      </ul>
     </section>
   );
 }
 
 export function EntryProblemNotice({ message }: { message: string | null }) {
   return message ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{message}</p> : null;
+}
+
+export function WorkEntrySaveAction({ canSave, saving, crewAnswered, onSave }: {
+  canSave: boolean;
+  saving: boolean;
+  crewAnswered: boolean;
+  onSave: () => void;
+}) {
+  return (
+    <div className="fixed inset-x-0 bottom-14 z-20 border-t border-gray-200 bg-white p-3 md:static md:border-0 md:bg-transparent md:p-0">
+      <Button
+        className="h-14 w-full font-heading text-lg font-bold"
+        icon={<Save className="h-5 w-5" aria-hidden="true" />}
+        loading={saving}
+        disabled={!canSave}
+        onClick={onSave}
+      >Save work entry</Button>
+      {!canSave && !saving && <p className="mt-1 text-center text-xs text-secondary">
+        {crewAnswered
+          ? 'Choose a load, its acres, and how the tank finished to save. A paused field needs its acres left, and gallons left needs the gallons.'
+          : 'Select a crew member or check No ground crew on this pass.'}
+      </p>}
+    </div>
+  );
 }
 
 export function ShortTankCheck({ message, confirmed, onConfirmedChange }: {
@@ -170,10 +200,11 @@ function LookAlikeWarning() {
 }
 
 export function GaugeSection({
-  gaugeOutcome, gallonsLeft, carrierRateGpa, plannedRateGpa, oneRateConfirmation,
+  gaugeOutcome, finishAlreadyRecorded, gallonsLeft, carrierRateGpa, plannedRateGpa, oneRateConfirmation,
   onGaugeOutcomeChange, onGallonsLeftChange, onCarrierRateChange, onOneRateConfirmedChange,
 }: {
   gaugeOutcome: string;
+  finishAlreadyRecorded: boolean;
   gallonsLeft: string;
   carrierRateGpa: string;
   plannedRateGpa: number | null;
@@ -210,15 +241,14 @@ export function GaugeSection({
         label="When this load finished"
         value={gaugeOutcome || null}
         options={[
-          // Lets a chosen outcome be cleared, e.g. when the mixer already recorded this load's gauge.
           { value: 'not_finished', label: 'Load not finished yet' },
-          { value: 'ran_dry', label: 'Ran dry' },
-          { value: 'carried', label: 'Gallons left, staying in the tank' },
-          { value: 'to_tote', label: 'Gallons left, moved to a tote' },
+          { value: 'ran_dry', label: 'Ran dry', disabled: finishAlreadyRecorded },
+          { value: 'carried', label: 'Gallons left, staying in the tank', disabled: finishAlreadyRecorded },
+          { value: 'to_tote', label: 'Gallons left, moved to a tote', disabled: finishAlreadyRecorded },
         ]}
         onChange={onGaugeOutcomeChange}
-        placeholder="Load not finished yet"
-        helper="Record this on the pass that finishes the last load you chose above."
+        placeholder="Choose…"
+        helper={finishAlreadyRecorded ? SAVED_TANK_FINISH_MESSAGE : 'Record this on the pass that finishes the last load you chose above.'}
       />
       {(gaugeOutcome === 'carried' || gaugeOutcome === 'to_tote') && (
         <Input label="Gallons left" type="number" inputMode="decimal" step="any" value={gallonsLeft} onChange={(event) => onGallonsLeftChange(event.target.value)} className="mt-3 h-11 text-base" />

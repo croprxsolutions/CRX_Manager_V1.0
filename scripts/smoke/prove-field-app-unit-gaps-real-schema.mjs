@@ -9,6 +9,7 @@ import { asUser, attempt, buildContainer, id, psql, removeContainer, ROOT, scala
 
 const CANDIDATE = '20270414030000_field_app_pricing_unit_gaps.sql';
 const YEAR_END = '20270418153000_year_end_usage_per_unit.sql';
+const SPLIT_ACRES = '20270418171500_split_acres_add_up.sql';
 const RETIRE_PER_ACRE = '20270224110000_retire_per_acre_field_pricing.sql';
 const CONVERTER = 'public.field_app_priced_quantity(numeric,text,text,text)';
 const PRIVATE_CONVERTER = 'public._field_app_invoice_priced_quantity(numeric,text,text,text)';
@@ -18,6 +19,8 @@ const SAVE = 'public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,tex
 const FARM = id('c1');
 const GROWER = id('f1');
 const BILLED = id('f2');
+const SPLIT = id('f3');
+const SECOND_PAYER = id('c2');
 const products = [
   // 402 cents per gram makes the order of rounding observable by one cent.
   { id: id('d1'), unit: 'g', cost: 123, price: 402, qty: '28.3495', costCents: 3487, saleCents: 11396 },
@@ -160,6 +163,44 @@ function assertYearEndPerUnit() {
     'the year-end report lists the grams and the dry ounces on their own rows');
 }
 
+function splitShares() {
+  // A 100.01-acre field split 50/50 between two payers.
+  return attempt(USERS.admin, `
+    ${asUser(`r := public.derive_customer_shares_from_fields(ARRAY['${SPLIT}']::uuid[], ${json({ [SPLIT]: 100.01 })});`)}
+    SELECT string_agg(sr->>'share_acres', '|' ORDER BY (sr->>'is_primary')::boolean DESC) || '|' ||
+           string_agg(sc->>'total_share_acres', '|' ORDER BY (sc->>'is_primary')::boolean DESC)
+      INTO v FROM jsonb_array_elements(r->'rows') WITH ORDINALITY AS a(sr, n)
+      JOIN jsonb_array_elements(r->'customers') WITH ORDINALITY AS b(sc, m) ON a.n = b.m;`);
+}
+
+function splitSaveGrams() {
+  // Save a 1 g/acre line on that field; both payers' invoices together bill the grams applied.
+  const line = { ...productLine(products[0]), description: 'Proof chemical', rate_unit: 'g', rate_per_acre: 1, sort_order: 0 };
+  const where = { field_id: SPLIT, map_number: 1, total_acres: 200, planted_acres: 200, applied_acres: 100.01, sort_order: 0 };
+  return attempt(USERS.admin, `
+    ${asUser(`r := public.save_field_app_invoice(NULL,
+      jsonb_build_object('invoice_date', (now() AT TIME ZONE 'America/Chicago')::date, 'salesman_id', '${USERS.admin}'),
+      ${json([where])}, ${json([line])}, '${USERS.admin}', NULL, 'proof-1933-split-${++saveProbeNumber}');`)}
+    SELECT concat_ws('|', sum(ii.quantity), sum(ii.extended_cents)) INTO v
+      FROM public.invoice_items ii
+     WHERE ii.invoice_id IN (SELECT value::uuid FROM jsonb_array_elements_text(r->'invoice_ids'))
+       AND ii.description = 'Proof chemical';`);
+}
+
+function assertSplitAcresAddUp() {
+  psql(`INSERT INTO public.customers (id, farm_name, assigned_tier, is_active) VALUES ('${SECOND_PAYER}', '[PROVER] #1933 payer 2', 1, true);
+    INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active)
+      VALUES ('${SPLIT}', '${FARM}', 'Proof split field', 200, true);
+    INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, price_override_cents) VALUES
+      ('${SPLIT}', '${FARM}', 50, true, NULL), ('${SPLIT}', '${SECOND_PAYER}', 50, false, NULL);`);
+  assert.equal(splitShares(), 'ok|50.01|50.01|50.01|50.01', 'before the fix each payer rounds 50.005 acres up');
+  assert.equal(splitSaveGrams(), 'ok|100.0200|40208', 'before the fix the two invoices bill 100.02 g for 100.01 g applied');
+  const fix = readFileSync(path.join(ROOT, 'supabase', 'migrations', SPLIT_ACRES), 'utf8').replaceAll('\r\n', '\n');
+  psql(`BEGIN;\n${fix}\nCOMMIT;`);
+  assert.equal(splitShares(), 'ok|50.01|50.00|50.01|50.00', 'the payer acres add up to the 100.01 acres treated');
+  assert.equal(splitSaveGrams(), 'ok|100.0100|40204', 'the two invoices together bill the 100.01 g applied');
+}
+
 const manual = { manual_override: true, unit_price_cents: 20, cost_cents: 17 };
 const missing = /^P0001\|FIELD_APP_UNIT_UNCONVERTIBLE: Set the unit for "Proof chemical" before saving its cost\./;
 const subcent = /^P0001\|FIELD_APP_UNIT_AMOUNT_TOO_SMALL:/;
@@ -222,6 +263,7 @@ try {
     AND NOT has_function_privilege('service_role', '${PRIVATE_CONVERTER}', 'EXECUTE')`), 't',
   'the converter is private to the writer owner');
   assertYearEndPerUnit();
+  assertSplitAcresAddUp();
   console.log('[current schema] Preview omissions, distinct billed saves, sub-cent refusals, quantity limit, manual cost and private converter passed');
 } finally {
   removeContainer();

@@ -49,6 +49,11 @@ describe('MixerRecipe', () => {
     expect(document.body.textContent).not.toMatch(/\$|price|cost/i);
   });
 
+  it('never shows a rate without its unit', () => {
+    render(<MixerRecipe jobs={[job()]} recipe={[line({ rate_per_acre: 100, rate_unit: null })]} />);
+    expect(screen.getByText('100 (unit not set: ask the office)')).toBeInTheDocument();
+  });
+
   it('says so when a ticked job has no planned products', () => {
     render(<MixerRecipe jobs={[job()]} recipe={[]} />);
     expect(screen.getByText(/No products planned on this job/)).toBeInTheDocument();

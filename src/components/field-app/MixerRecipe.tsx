@@ -38,7 +38,7 @@ export default function MixerRecipe({ jobs, recipe }: MixerRecipeProps) {
                       <li key={line.id} className="grid gap-1 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-baseline md:gap-x-6">
                         <span className="min-w-0 break-words text-base font-semibold text-nav-dark">{line.product_name}</span>
                         <span className="text-base tabular-nums text-nav-dark md:text-right">
-                          {line.rate_per_acre != null ? `${line.rate_per_acre} ${line.rate_unit ?? ''}`.trim() : 'No rate set'}
+                          {rateText(line)}
                           {total && <span className="text-gray-600"> · {total} for {readable(job.acres_left)} ac</span>}
                         </span>
                         <span className="text-sm text-gray-600 md:col-span-2">
@@ -57,4 +57,11 @@ export default function MixerRecipe({ jobs, recipe }: MixerRecipeProps) {
       </div>
     </SectionCard>
   );
+}
+
+/** A rate is only shown with its unit: a bare number could be read as the wrong dose (Luna r1 MED). */
+function rateText(line: RecipeLine): string {
+  if (line.rate_per_acre == null) return 'No rate set';
+  const unit = line.rate_unit?.trim();
+  return unit ? `${line.rate_per_acre} ${unit}` : `${line.rate_per_acre} (unit not set: ask the office)`;
 }

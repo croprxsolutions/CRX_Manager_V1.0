@@ -62,7 +62,9 @@ export function quantityByUnit(rows: readonly ChemicalSaleHistoryRow[]): string 
 /** Margin % to one decimal, or null when there is no total. */
 function marginPct(totalCents: number, costCents: number): number | null {
   if (totalCents === 0) return null;
-  return Math.round(((totalCents - costCents) * 1000) / totalCents) / 10;
+  // Half away from zero, like the report's ROUND(..., 1): a -0.05% loss shows -0.1%, not 0.0%.
+  const tenths = ((totalCents - costCents) * 1000) / totalCents;
+  return (Math.sign(tenths) * Math.round(Math.abs(tenths))) / 10 || 0;
 }
 
 export interface SaleTotals {

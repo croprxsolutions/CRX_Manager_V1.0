@@ -56,6 +56,7 @@ it('reads the billed report for the dates and shows one row per payer with tags,
   // The print copy carries EPA reg and crop / acres like the screen table.
   expect(screen.getByRole('columnheader', { name: 'EPA Reg' })).toBeInTheDocument();
   expect(screen.getByRole('columnheader', { name: 'Crop / Acres' })).toBeInTheDocument();
+  expect(screen.getByRole('columnheader', { name: 'Unit cost' })).toBeInTheDocument();
 });
 
 it('says the range is reversed when the start date is after the end date', async () => {
@@ -117,10 +118,16 @@ it('shows cards and a Filters sheet on a phone; Apply filters makes one report c
   const calls = rpc.mock.calls.length;
   fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
   const sheet = screen.getByRole('dialog', { name: 'Filters' });
-  await within(sheet).findByRole('option', { name: 'CHS' });
-  fireEvent.change(within(sheet).getByLabelText('Vendor'), { target: { value: 'CHS' } });
+  // A real modal: focus moves into the sheet and Escape closes it without a report call.
+  await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Filters' })).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+  const sheet2 = screen.getByRole('dialog', { name: 'Filters' });
+  await within(sheet2).findByRole('option', { name: 'CHS' });
+  fireEvent.change(within(sheet2).getByLabelText('Vendor'), { target: { value: 'CHS' } });
   expect(rpc.mock.calls.length).toBe(calls);
-  await act(async () => { fireEvent.click(within(sheet).getByRole('button', { name: 'Apply filters' })); });
+  await act(async () => { fireEvent.click(within(sheet2).getByRole('button', { name: 'Apply filters' })); });
   await waitFor(() => expect(rpc).toHaveBeenLastCalledWith('get_chemical_sale_history', expect.objectContaining({ p_vendor: 'CHS' }), { count: 'exact' }));
   expect(rpc.mock.calls.length).toBe(calls + 1);
   expect(screen.getByRole('button', { name: 'Filters (1)' })).toBeInTheDocument();

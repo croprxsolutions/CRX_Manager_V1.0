@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom';
 import { Download, Printer, SlidersHorizontal, X } from 'lucide-react';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
+import Modal from '../ui/Modal';
 import DataTable, { type Column } from '../ui/DataTable';
 import EmptyState, { LoadFailedState } from '../ui/EmptyState';
 import ProductSearchPicker from '../products/ProductSearchPicker';
@@ -197,7 +198,7 @@ function PrintReport({ rows, t, isAdmin, filterLine }: { rows: ChemicalSaleHisto
           <tr className="border-b border-black text-left">
             <th>Date</th><th>Invoice</th><th>Customer</th><th>Chemical</th><th>EPA Reg</th><th>Mfg</th><th>Vendor</th><th>Crop / Acres</th>
             <th className="text-right">Qty</th><th className="text-right">Unit price</th><th className="text-right">Total</th>
-            {isAdmin && <><th className="text-right">Cost</th><th className="text-right">Margin</th></>}
+            {isAdmin && <><th className="text-right">Unit cost</th><th className="text-right">Cost</th><th className="text-right">Margin</th></>}
           </tr>
         </thead>
         <tbody>
@@ -211,7 +212,7 @@ function PrintReport({ rows, t, isAdmin, filterLine }: { rows: ChemicalSaleHisto
               <td className="text-right">{qty(r)}</td>
               <td className="text-right">{formatCents(Number(r.unit_price_cents))}</td>
               <td className="text-right">{formatCents(Number(r.total_cents))}</td>
-              {isAdmin && <><td className="text-right">{r.total_cost_cents == null ? '' : formatCents(Number(r.total_cost_cents))}</td><td className="text-right">{marginText(r.margin_pct)}</td></>}
+              {isAdmin && <><td className="text-right">{r.unit_cost_cents == null ? '' : formatCents(Number(r.unit_cost_cents))}</td><td className="text-right">{r.total_cost_cents == null ? '' : formatCents(Number(r.total_cost_cents))}</td><td className="text-right">{marginText(r.margin_pct)}</td></>}
             </tr>
           ))}
         </tbody>
@@ -219,7 +220,7 @@ function PrintReport({ rows, t, isAdmin, filterLine }: { rows: ChemicalSaleHisto
           <tr className="border-t border-black font-semibold">
             <td colSpan={8}>{t.rows} rows</td><td className="text-right">{t.quantity}</td><td />
             <td className="text-right">{formatCents(t.totalCents)}</td>
-            {isAdmin && <><td className="text-right">{t.costCents == null ? '' : formatCents(t.costCents)}</td><td className="text-right">{marginText(t.marginPct)}</td></>}
+            {isAdmin && <><td /><td className="text-right">{t.costCents == null ? '' : formatCents(t.costCents)}</td><td className="text-right">{marginText(t.marginPct)}</td></>}
           </tr>
         </tfoot>
       </table>
@@ -351,11 +352,11 @@ function FilterSheet({ draft, setDraft, presetDates, vendors, categories, onAppl
   vendors: string[]; categories: string[]; onApply: () => void; onClose: () => void;
 }) {
   return (
-    <div role="dialog" aria-modal="true" aria-label="Filters" className="fixed inset-0 z-50 overflow-y-auto bg-white p-4">
-      <div className="mb-4 flex items-center justify-between">
-        <div><h2 className="text-lg font-semibold text-nav-dark">Filters</h2><p className="text-xs text-secondary">Billed chemical sales</p></div>
-        <button type="button" aria-label="Close filters" className="min-h-11 min-w-11" onClick={onClose}><X className="w-5 h-5" /></button>
-      </div>
+    <Modal open onClose={onClose} title="Filters" subtitle="Billed chemical sales" size="fullscreen"
+      footer={<div className="flex w-full flex-col gap-2">
+        <Button size="lg" showChevron={false} onClick={onApply}>Apply filters</Button>
+        <Button variant="ghost" showChevron={false} onClick={() => setDraft({ ...draft, f: NO_SALE_FILTERS })}>Clear all</Button>
+      </div>}>
       <div className="space-y-3">
         <DateFields start={draft.start} end={draft.end} preset={draft.preset}
           onStart={(v) => setDraft({ ...draft, start: v, preset: null })} onEnd={(v) => setDraft({ ...draft, end: v, preset: null })}
@@ -363,11 +364,7 @@ function FilterSheet({ draft, setDraft, presetDates, vendors, categories, onAppl
         <FilterFields f={draft.f} set={(patch) => setDraft({ ...draft, f: { ...draft.f, ...patch } })} vendors={vendors} categories={categories}
           mfg={draft.f.manufacturer} setMfg={(v) => setDraft({ ...draft, f: { ...draft.f, manufacturer: v } })} />
       </div>
-      <div className="sticky bottom-0 mt-6 flex flex-col gap-2 bg-white py-3">
-        <Button size="lg" showChevron={false} onClick={onApply}>Apply filters</Button>
-        <Button variant="ghost" showChevron={false} onClick={() => setDraft({ ...draft, f: NO_SALE_FILTERS })}>Clear all</Button>
-      </div>
-    </div>
+    </Modal>
   );
 }
 

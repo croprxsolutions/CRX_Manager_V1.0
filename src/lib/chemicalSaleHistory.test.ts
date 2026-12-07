@@ -34,6 +34,10 @@ describe('chemical sale history helpers', () => {
     expect(t.marginWithoutNoCharge).toBeNull();
   });
 
+  it('rounds a tiny loss away from zero like the report does (-0.05% shows -0.1%)', () => {
+    expect(saleTotals([row({ total_cents: 2000, total_cost_cents: 2001 })], true).marginPct).toBe(-0.1);
+  });
+
   it('gives a rep no cost, margin or no-charge cost', () => {
     const t = saleTotals([row({ total_cents: 0 }), row({ total_cents: 2250 })], false);
     expect(t).toMatchObject({ totalCents: 2250, costCents: null, marginPct: null, noChargeLines: 0 });

@@ -65,7 +65,7 @@ import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import CustomerDocuments from '../components/customers/CustomerDocuments';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import { findLikelyDuplicateCustomers, type CustomerDuplicateMatch } from '../lib/customerDuplicates';
-import { downloadYearEndSummaryPdf } from '../lib/yearEndSummaryPdf';
+import { downloadYearEndSummaryPdf, yearEndScopeRefusal } from '../lib/yearEndSummaryPdf';
 import { ORDER_COLUMNS, QUOTE_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
 import type { YearEndSummaryData } from '../types';
@@ -1513,8 +1513,9 @@ export default function CustomerDetail() {
       toast('success', `Season ${season} summary generated`);
       setShowSummaryDialog(false);
     } catch (err: unknown) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'generate_customer_year_end_summary' } });
-      toast('error', sanitizeError(err));
+      const scope = yearEndScopeRefusal(err);
+      if (!scope) Sentry.captureException(toSentryError(err), { extra: { context: 'generate_customer_year_end_summary' } });
+      toast('error', scope ?? sanitizeError(err));
     }
     setSummaryLoading(false);
   };

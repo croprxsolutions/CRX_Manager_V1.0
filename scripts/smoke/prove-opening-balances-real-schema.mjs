@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for M14 opening balances: 20270417150000_m14_opening_balances.sql.
+ * Real-schema proof for M14 opening balances: 20270419210000_m14_opening_balances.sql.
  * Plan: vault Plans/2026-12-03 M14 opening balances plan.md, section 9. Written first: before the apply every case
  * fails (record_opening_balance does not exist); after it every case passes; a second apply stops at its preflight;
  * the reverse script restores the chain's bodies.
@@ -32,7 +32,11 @@
  *      prospects) are unchanged by an opening balance; year-end outstanding includes it.
  *  19) get_customer_opening_balances: admin sees names; a rep sees an own customer only, without names; Office any; driver
  *      refused.
- *  20) The year-end summary lists an opening balance for a rep only on an own customer (X8 split rule).
+ *  20) Year-end summary: a rep reads an own customer's (X8 split rule) and is refused another's (Mason, #51 Q9).
+ *  21) Prep card: a rep sees amount owed on an own customer only; prepay stays open to every rep.
+ *  22) Year-end summary adds up: invoiced (sales) + opening_balance_cents = the invoice rows; a season holding only an
+ *      opening balance is no prior season.
+ *  23) Finance charges (preview and generate) leave an opening balance out.
  *  17) Guards: a line edit (any column, notes too), a total change, a direct insert of the type and a type change are
  *      refused; bad inputs are refused.
  *
@@ -50,13 +54,13 @@ if (REUSE) process.env.UNDO_PATHS_CONTAINER = REUSE;
 const H = await import('./undo-paths/harness.mjs');
 const { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, psql, scalar, id, attempt, asUser, refuse, signIn, claims } = H;
 
-const FILE = '20270417150000_m14_opening_balances.sql';
+const FILE = '20270419210000_m14_opening_balances.sql';
 const MIGRATION = readFileSync(path.join(ROOT, 'supabase/migrations', FILE), 'utf8').replaceAll('\r\n', '\n');
 const REVERSE = readFileSync(path.join(ROOT, 'scripts/smoke/opening-balances-reverse.sql'), 'utf8').replaceAll('\r\n', '\n');
 const KEEP = REUSE !== null || process.env.CRX_M14_KEEP === '1';
 const OFFICE = id('a5');
 const ADMIN = USERS.admin, REP = USERS.rep, DRIVER = USERS.driver;
-const C = Object.fromEntries(['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8'].map((k, i) => [k, id(`b${i + 1}`)]));
+const C = Object.fromEntries(['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9'].map((k, i) => [k, id(`b${i + 1}`)]));
 const SALE2 = id('d2'), SALE3 = id('d3');
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 const NOV = "DATE '2026-11-10'";
@@ -64,7 +68,8 @@ const TODAY_YMD = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Ch
 const BODIES = ['public._month_close_figures_20270208(date,date)', 'public._get_bottom_line_pnl_cost_impl_20261019(date,date)',
   'public._m9_check_records_20270225(uuid,uuid,uuid[],uuid[],uuid[],bigint)', 'public.get_customer_purchase_summary(uuid,text)',
   'public.get_rep_customer_purchase_flags(text)', 'public.get_call_list_prepay_prospects(uuid,bigint)', 'public.get_customer_prep_card(uuid)',
-  'public.get_customer_year_end_summary(uuid,integer)'];
+  'public.get_customer_year_end_summary(uuid,integer)', 'public._generate_finance_charges_idem_impl_20260721(date,uuid,uuid[],text)',
+  'public.preview_finance_charges(date)'];
 const MONTHS = ['2026-09', '2026-10', '2026-11', '2026-12'];
 
 const sq = (s) => (s === null ? 'NULL' : `'${String(s).replaceAll("'", "''")}'`);
@@ -104,6 +109,8 @@ function seed() {
     -- c5 belongs to the rep (a recipient in its commission split, the X8 rule).
     UPDATE public.customers SET default_commission_split = jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient_user_id', '${REP}', 'percent', 100)))
      WHERE id = '${C.c5}';
+    -- c9 is charged interest at 18% a year with no grace days (case 23).
+    UPDATE public.customers SET finance_charge_rate = 18, finance_charge_grace_days = 0, finance_charge_enabled = true WHERE id = '${C.c9}';
     -- Sales posted today: $1,000.00 for c2 (case 6), $450.00 for c3 (case 7). Seeded posted, as the M9 prover does.
     SET LOCAL session_replication_role = replica;
     INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by, posted_by, posted_at)
@@ -302,13 +309,40 @@ const CASES = [
     ${signIn(DRIVER)} ${refuse(`PERFORM public.get_customer_opening_balances('${C.c5}');`)}
     v := concat_ws('|', f2, t2, f0 ~ 'CUSTOMER_SCOPE_DENIED', f1, t ~ 'INSUFFICIENT_ROLE');`,
     '2:2|2:0:31500|true|2:0|true'],
-  ['20 year-end summary lists an opening balance for a rep only on an own customer (Sol r4)', ADMIN, `
+  ['20 year-end summary: a rep reads an own customer only (Mason, #51 Q9); the opening balance is listed', ADMIN, `
     ${ob(C.c5, 'owed', 30000, TODAY)} ${ob(C.c1, 'owed', 20000, TODAY)}
     ${signIn(REP)}
+    ${asUser(`v := (SELECT count(*) FROM jsonb_array_elements(public.get_customer_year_end_summary('${C.c5}', public.compute_season(${TODAY})) -> 'invoices') x WHERE x ->> 'invoice_type' = 'opening_balance')::text;`)}
+    ${refuse(`PERFORM public.get_customer_year_end_summary('${C.c1}', public.compute_season(${TODAY}));`)}
+    v := concat_ws('|', v, t ~ 'CUSTOMER_SCOPE_DENIED');`,
+    '1|true'],
+  ['21 prep card: a rep sees amount owed on an own customer only; prepay stays open to every rep (Mason, #51 Q9)', ADMIN, `
+    ${ob(C.c5, 'owed', 30000, TODAY)} ${ob(C.c1, 'owed', 20000, TODAY)} ${ob(C.c1, 'credit', 1500, TODAY)}
+    ${signIn(REP)}
     ${asUser(`v := concat_ws('|',
-      (SELECT count(*) FROM jsonb_array_elements(public.get_customer_year_end_summary('${C.c5}', public.compute_season(${TODAY})) -> 'invoices') x WHERE x ->> 'invoice_type' = 'opening_balance'),
-      (SELECT count(*) FROM jsonb_array_elements(public.get_customer_year_end_summary('${C.c1}', public.compute_season(${TODAY})) -> 'invoices') x WHERE x ->> 'invoice_type' = 'opening_balance'));`)}`,
-    '1|0'],
+      public.get_customer_prep_card('${C.c5}') -> 'balance_credit' ->> 'open_ar_cents',
+      (public.get_customer_prep_card('${C.c1}') -> 'balance_credit' -> 'open_ar_cents') = 'null'::jsonb,
+      public.get_customer_prep_card('${C.c1}') -> 'balance_credit' ->> 'prepay_balance_cents');`)}
+    ${signIn(ADMIN)}
+    ${asUser(`v := concat_ws('|', v, public.get_customer_prep_card('${C.c1}') -> 'balance_credit' ->> 'open_ar_cents');`)}`,
+    '30000|true|1500|20000'],
+  ['22 year-end summary adds up: invoiced + opening balance = the invoice rows; a season holding only an opening balance is no prior season', ADMIN, `
+    ${ob(C.c3, 'owed', 50000, TODAY)} ${ob(C.c6, 'owed', 20000, TODAY)}
+    ${asUser(`r := public.get_customer_year_end_summary('${C.c3}', public.compute_season(${TODAY}));
+      v := concat_ws('|',
+        r -> 'financial' ->> 'opening_balance_cents',
+        (r -> 'financial' ->> 'total_invoiced_cents')::bigint + (r -> 'financial' ->> 'opening_balance_cents')::bigint
+          = (SELECT sum((x ->> 'total_amount_cents')::bigint) FROM jsonb_array_elements(r -> 'invoices') x),
+        r -> 'financial' ->> 'invoice_count',
+        public.get_customer_year_end_summary('${C.c6}', public.compute_season(${TODAY}) + 1) -> 'prior_season' = 'null'::jsonb);`)}`,
+    '50000|true|1|true'],
+  ['23 finance charges leave an opening balance out (Mason: no interest on Chem Man balances yet)', ADMIN, `
+    ${ob(C.c9, 'owed', 100000, NOV, `${TODAY} - 75`)}
+    ${asUser(`r := public.generate_finance_charges(${TODAY}, '${ADMIN}', ARRAY['${C.c9}']::uuid[], 'm14-c23-fc');
+      v := concat_ws('|',
+        (SELECT count(*) FROM public.preview_finance_charges(${TODAY}) p WHERE p.customer_id = '${C.c9}'),
+        (SELECT count(*) FROM public.finance_charges WHERE customer_id = '${C.c9}'));`)}`,
+    '0|0'],
 ];
 
 function runCases(stage) {

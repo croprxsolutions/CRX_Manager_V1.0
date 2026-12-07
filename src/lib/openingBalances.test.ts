@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { daysBetween, dueHelp, earlierInvoiceWarning, openingErrors, openingLineText, previewText } from './openingBalances';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { rpcSpy, captureSpy } = vi.hoisted(() => ({ rpcSpy: vi.fn(), captureSpy: vi.fn() }));
+vi.mock('./db', async (importOriginal) => ({ ...(await importOriginal<typeof import('./db')>()), supabase: { rpc: rpcSpy } }));
+vi.mock('./sentry', () => ({ Sentry: { captureException: captureSpy } }));
+
+import {
+  daysBetween, dueHelp, earlierInvoiceWarning, openingErrors, openingLineText, parseOpeningAmount, previewText, sendOpeningBalance,
+} from './openingBalances';
 
 const closed = [{ period_start: '2026-11-01', period_end: '2026-11-30' }];
 const today = '2026-12-14';
@@ -24,7 +31,7 @@ describe('M14 opening balance rules', () => {
 
   it('says how far past due an old due date is', () => {
     expect(daysBetween('2026-10-01', today)).toBe(74);
-    expect(dueHelp('2026-10-01', today, today)).toBe('74 days past due. Past due may draw a finance charge if this customer has them on.');
+    expect(dueHelp('2026-10-01', today, today)).toBe('74 days past due. Opening balances draw no finance charge.');
     expect(dueHelp(null, today, today)).toMatch(/^Leave it as the as-of date/);
   });
 
@@ -48,4 +55,56 @@ describe('M14 opening balance rules', () => {
     expect(earlierInvoiceWarning(null, today, closed, today)).toBeNull();
   });
 
+  it('reads a pasted Chem Man figure and refuses a sign or a format it cannot read (Mason review MED 1)', () => {
+    expect(parseOpeningAmount('1,250.00')).toEqual({ cents: 125000 });
+    expect(parseOpeningAmount(' $800 ')).toEqual({ cents: 80000 });
+    expect(parseOpeningAmount('')).toEqual({ cents: 0 });
+    const sign = 'Enter the amount without a minus sign or brackets. For money the customer has with you, pick "Is in credit".';
+    expect(parseOpeningAmount('-1,250.00')).toEqual({ cents: null, error: sign });
+    expect(parseOpeningAmount('(1,250.00)')).toEqual({ cents: null, error: sign });
+    expect(parseOpeningAmount('$-5')).toEqual({ cents: null, error: sign });
+    const format = 'Enter a plain dollar amount, such as 1,250.00.';
+    for (const bad of ['1e5', 'abc', '12-34', '1.2.3']) expect(parseOpeningAmount(bad)).toEqual({ cents: null, error: format });
+    expect(parseOpeningAmount('1.999')).toEqual({ cents: null, error: 'Enter an amount with no more than two decimal places.' });
+    // The field error is the parser's, not "above $0.00".
+    expect(openingErrors({ amountCents: null, amountError: format, asOf: today, today, closed }).amount).toBe(format);
+  });
+});
+
+describe('sendOpeningBalance sorts the database answer', () => {
+  const params = { p_customer_id: 'c1', p_kind: 'owed' as const, p_amount_cents: 80000, p_as_of: '2026-12-14', p_idempotency_key: 'k1', p_allow_duplicate: false };
+  const reply = (message: string) => rpcSpy.mockResolvedValueOnce({ data: null, error: { message } });
+  beforeEach(() => { rpcSpy.mockReset(); captureSpy.mockReset(); });
+
+  it('a save: ok with its invoice number', async () => {
+    rpcSpy.mockResolvedValueOnce({ data: { invoice_number: 'INV-1' }, error: null });
+    await expect(sendOpeningBalance(params)).resolves.toEqual({ kind: 'ok', invoiceNumber: 'INV-1' });
+    expect(rpcSpy).toHaveBeenCalledWith('record_opening_balance', params);
+  });
+  it('already recorded: the tick, no report', async () => {
+    reply('OPENING_BALANCE_DUPLICATE: same kind, amount and as-of date');
+    await expect(sendOpeningBalance(params)).resolves.toEqual({ kind: 'duplicate' });
+    expect(captureSpy).not.toHaveBeenCalled();
+  });
+  it('a voided replay: a plain refusal that asks for a new key', async () => {
+    reply('OPENING_BALANCE_REPLAY_VOIDED');
+    await expect(sendOpeningBalance(params)).resolves.toMatchObject({ kind: 'refused', unknown: false, replayVoided: true });
+    expect(captureSpy).not.toHaveBeenCalled();
+  });
+  it('a plain refusal (expired session, missing key, locked, closed month): nothing saved, no lock, no report', async () => {
+    for (const msg of ['AUTH_REQUIRED', 'IDEMPOTENCY_KEY_REQUIRED: record_opening_balance', 'OPENING_BALANCE_LOCKED: posted', 'Date 2026-11-02 falls in closed accounting period']) {
+      reply(msg);
+      const r = await sendOpeningBalance(params);
+      expect(r).toMatchObject({ kind: 'refused', unknown: false });
+      expect(r.kind === 'refused' && r.text).toMatch(/^Nothing was saved\./);
+    }
+    expect(captureSpy).not.toHaveBeenCalled();
+  });
+  it('an unknown error: may have saved, the form locks, Sentry hears of it', async () => {
+    reply('connection reset');
+    const r = await sendOpeningBalance(params);
+    expect(r).toMatchObject({ kind: 'refused', unknown: true });
+    expect(r.kind === 'refused' && r.text).toMatch(/^This may or may not have saved/);
+    expect(captureSpy).toHaveBeenCalledTimes(1);
+  });
 });

@@ -5,3 +5,14 @@
 The summary statement still lists an opening balance as "Invoice INV-…" (the amount is right; the detailed statement says "Opening balance from Chem Man"), until M11 rebuilds statements. One figure per customer: there is no per-invoice history from Chem Man, so its age is the due date entered. A payment dated before the opening balance is allowed, as for any invoice.
 
 A backdated opening balance (as-of date before the day it is entered) is posted on the day it is entered: as-of aging and the detailed statement for a date between the as-of date and the entry day leave it out, while the transaction statement lists it on its as-of date. Any backdated invoice behaves this way; the dialog defaults the as-of date to today, so this only shows when an admin picks an earlier open-month date.
+
+## 2026-12-08 — Opening balances: smaller gaps left from Mason's #3146 review
+
+**Severity:** LOW. **Area:** Billing / invoices. **Status:** ACCEPTED. **Owner:** Taha. **Tracked:** M14, M11.
+
+- The Invoices page "Posted total" (Chemical Sales list) includes opening balances when the type filter is All.
+- The invoice PDF and email have no opening-balance layout yet; they use the misc-charge layout (one "Opening balance" line).
+- Opening-balance invoices take the INV- number series, as field and chemical invoices do.
+- A customer's own rep can't open the opening invoice or record a payment on it (`salesman_id` empty, `created_by` the admin); Office and admins can. Asked of Mason (#51, question 9).
+- The radio group name `m9-kind` in `RefundOrReturnParts.tsx` is shared by the M9 and M14 dialogs; harmless while only one is open.
+- The opening-balance guards on `invoices`, `invoice_items` and `prepay_credits` also refuse blunt maintenance (bulk backfills, test-data resets) on these rows; such work goes through a reviewed migration.

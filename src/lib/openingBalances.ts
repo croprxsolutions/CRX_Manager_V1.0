@@ -1,5 +1,5 @@
 /**
- * M14 opening balances (20270417150000): a customer's Chem Man balance carried into CRX. Owed = a posted invoice of
+ * M14 opening balances (20270419210000): a customer's Chem Man balance carried into CRX. Owed = a posted invoice of
  * type opening_balance; credit = a prepay credit with source_type opening_balance. record_opening_balance is the
  * authority (admin only, open month, keyed); this file holds the dialog's preview rules and the reads behind the
  * Financials line.
@@ -8,6 +8,10 @@ import { supabase, assertRpcResult } from './db';
 import { addDaysToDate, parseLocalDate } from './dateUtils';
 import { formatCents as fmt } from './money';
 import { isInClosedMonth, openWindowText, type ClosedPeriod } from './m9Reversals';
+import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from './parseCents';
+import { sanitizeError } from './errorSanitizer';
+import { Sentry } from './sentry';
+import { toSentryError } from './sentryError';
 
 const OPENING_BALANCE_LABEL = 'Opening balance';
 
@@ -31,10 +35,25 @@ const monthName = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US
 /** Whole days from one date to another (b − a). */
 export const daysBetween = (a: string, b: string) => Math.round((parseLocalDate(b).getTime() - parseLocalDate(a).getTime()) / 86_400_000);
 
+/**
+ * The typed amount in cents. A figure pasted from Chem Man may carry "$" and commas; a minus sign or brackets is refused
+ * (Mason's #3146 review, MED 1): the kind (Owes us / Is in credit) gives the direction, never the sign. Blank is 0.
+ */
+export function parseOpeningAmount(input: string): { cents: number | null; error?: string } {
+  const plain = input.replace(/[$,\s]/g, '');
+  if (!plain) return { cents: 0 };
+  if (/^[-(]|\)$/.test(plain)) return { cents: null, error: 'Enter the amount without a minus sign or brackets. For money the customer has with you, pick "Is in credit".' };
+  if (!isWholeCentDollarInput(plain)) {
+    return { cents: null, error: /^\d*\.\d{3,}$/.test(plain) ? MONEY_PRECISION_MESSAGE : 'Enter a plain dollar amount, such as 1,250.00.' };
+  }
+  return { cents: parseDollarsToCents(plain) };
+}
+
 export type OpeningErrors = Partial<Record<'amount' | 'asOf' | 'due', string>>;
-export function openingErrors(i: { amountCents: number | null; asOf: string | null; today: string; closed: ClosedPeriod[]; due?: string | null; kind?: OpeningKind }): OpeningErrors {
+export function openingErrors(i: { amountCents: number | null; amountError?: string; asOf: string | null; today: string; closed: ClosedPeriod[]; due?: string | null; kind?: OpeningKind }): OpeningErrors {
   const e: OpeningErrors = {};
-  if (i.amountCents === null) e.amount = 'Enter an amount with no more than two decimal places.';
+  if (i.amountError) e.amount = i.amountError;
+  else if (i.amountCents === null) e.amount = MONEY_PRECISION_MESSAGE;
   else if (i.amountCents <= 0) e.amount = 'Enter an amount above $0.00.';
   else if (i.amountCents > 100_000_000_000) e.amount = 'Enter at most $1,000,000,000.00.';
   if (!i.asOf) e.asOf = 'Pick the as-of date.';
@@ -51,7 +70,7 @@ export function dueHelp(due: string | null, asOf: string | null, today: string):
   if (!due || due === asOf) return 'Leave it as the as-of date to age it from that date. Type Chem Man\'s oldest unpaid date to keep its age.';
   const late = daysBetween(due, today);
   return late > 0
-    ? `${late} day${late === 1 ? '' : 's'} past due. Past due may draw a finance charge if this customer has them on.`
+    ? `${late} day${late === 1 ? '' : 's'} past due. Opening balances draw no finance charge.`
     : `Due ${shortDay(due)}.`;
 }
 
@@ -99,4 +118,34 @@ export async function loadFirstInvoiceDay(customerId: string): Promise<string | 
     .is('deleted_at', null).order('invoice_date', { ascending: true }).limit(1);
   if (error) throw new Error(error.message);
   return (data?.[0] as { invoice_date?: string } | undefined)?.invoice_date ?? null;
+}
+
+const monthOf = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'long' });
+const CLOSED_MONTH = /falls in closed accounting period/;
+const DUPLICATE = /^OPENING_BALANCE_DUPLICATE\b/;
+const REPLAY_VOIDED = /^OPENING_BALANCE_REPLAY_VOIDED\b/;
+/** The server's plain refusals: nothing was saved, so no lock and no Sentry report (Mason's review LOW). */
+const EXPECTED_REFUSAL = /^(AUTH_REQUIRED|INSUFFICIENT_ROLE|IDEMPOTENCY_KEY_REQUIRED|INVALID_AMOUNT|AS_OF_IN_FUTURE|BAD_VALUE|CUSTOMER_NOT_FOUND|CUSTOMER_REQUIRED|OPENING_BALANCE_DUPLICATE|OPENING_BALANCE_LOCKED|OPENING_BALANCE_NOT_POSTED|OPENING_BALANCE_REPLAY_VOIDED)\b|falls in closed accounting period/;
+/** "Nothing was saved. …": the banner at the top of the dialog (design B5). */
+function refusalText(error: { message?: string }, asOf: string, expected: boolean): string {
+  if (!expected) return `This may or may not have saved (${sanitizeError(error)}). Press the button again: if it did save, you'll be told it is already recorded.`;
+  return CLOSED_MONTH.test(error.message ?? '')
+    ? `Nothing was saved. ${monthOf(asOf)} was closed on Month-End while this was open. Reopen ${monthOf(asOf)} there, or record it in the next open month.`
+    : `Nothing was saved. ${sanitizeError(error)}`;
+}
+
+export type SendParams = { p_customer_id: string; p_kind: OpeningKind; p_amount_cents: number; p_as_of: string; p_due_date?: string; p_note?: string; p_idempotency_key: string; p_allow_duplicate: boolean };
+export type SendResult = { kind: 'ok'; invoiceNumber: string | null } | { kind: 'duplicate' } | { kind: 'refused'; text: string; unknown: boolean; replayVoided?: boolean };
+/** One save: the database's answer sorted into recorded, "already recorded" (the tick), or a refusal banner. */
+export async function sendOpeningBalance(params: SendParams): Promise<SendResult> {
+  const { data, error } = await supabase.rpc('record_opening_balance', params);
+  if (!error) {
+    return { kind: 'ok', invoiceNumber: assertRpcResult<{ invoice_number: string | null }>(data, 'record_opening_balance').invoice_number };
+  }
+  const msg = error.message ?? '';
+  if (DUPLICATE.test(msg)) return { kind: 'duplicate' };
+  const expected = EXPECTED_REFUSAL.test(msg);
+  if (!expected) Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'record_opening_balance' } });
+  if (REPLAY_VOIDED.test(msg)) return { kind: 'refused', text: 'That earlier save was voided or deleted since, so nothing new was saved. Press Record again to enter it anew.', unknown: false, replayVoided: true };
+  return { kind: 'refused', text: refusalText(error, params.p_as_of, expected), unknown: !expected };
 }

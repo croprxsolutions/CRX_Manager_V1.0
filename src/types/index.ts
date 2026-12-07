@@ -5238,7 +5238,10 @@ export interface YearEndSummaryData {
   season_start: string;
   season_end: string;
   financial: {
+    /** Sales only (M14): an opening balance is opening_balance_cents. */
     total_invoiced_cents: number;
+    /** M14: opening balances carried over from Chem Man this season (absent before M14). */
+    opening_balance_cents?: number;
     total_paid_cents: number;
     prepay_applied_cents: number;
     outstanding_balance_cents: number;

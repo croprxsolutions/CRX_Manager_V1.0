@@ -14,17 +14,15 @@ import Button from '../ui/Button';
 import DatePicker from '../ui/DatePicker';
 import { useToast } from '../ui/Toast';
 import { useAuth } from '../../contexts/AuthContext';
-import { supabase, assertRpcResult } from '../../lib/db';
 import { CriticalActionHandledError, runCriticalAction } from '../../lib/criticalAction';
-import { sanitizeError } from '../../lib/errorSanitizer';
-import { parseDollarsToCents } from '../../lib/parseCents';
 import { formatCents as fmt } from '../../lib/money';
 import { parseLocalDate, todayInBusinessTz } from '../../lib/dateUtils';
 import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
 import { loadClosedPeriods, openWindowText, type ClosedPeriod } from '../../lib/m9Reversals';
 import {
-  dueHelp, earlierInvoiceWarning, loadFirstInvoiceDay, openingErrors, previewText, type OpeningBalance, type OpeningErrors, type OpeningKind,
+  dueHelp, earlierInvoiceWarning, loadFirstInvoiceDay, openingErrors, parseOpeningAmount, previewText, sendOpeningBalance,
+  type OpeningBalance, type OpeningErrors, type OpeningKind, type SendParams,
 } from '../../lib/openingBalances';
 import { Choice, Field } from '../prepay/RefundOrReturnParts';
 import { inputClass, textareaClass } from '../prepay/formClasses';
@@ -43,40 +41,11 @@ interface Props {
 }
 
 const shortDay = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-const monthName = (ymd: string) => parseLocalDate(ymd).toLocaleDateString('en-US', { month: 'long' });
-/** The server's plain refusals (no Sentry report): role, closed month, bad input, unknown customer. */
-const CLOSED_MONTH = /falls in closed accounting period/;
-const DUPLICATE = /^OPENING_BALANCE_DUPLICATE\b/;
-const REPLAY_VOIDED = /^OPENING_BALANCE_REPLAY_VOIDED\b/;
-const EXPECTED_REFUSAL = /^(INSUFFICIENT_ROLE|INVALID_AMOUNT|AS_OF_IN_FUTURE|BAD_VALUE|CUSTOMER_NOT_FOUND|CUSTOMER_REQUIRED|OPENING_BALANCE_DUPLICATE|OPENING_BALANCE_NOT_POSTED|OPENING_BALANCE_REPLAY_VOIDED)\b|falls in closed accounting period/;
-/** "Nothing was saved. …": the banner at the top of the dialog (design B5). */
-function refusalText(error: { message?: string }, asOf: string, expected: boolean): string {
-  if (!expected) return `This may or may not have saved (${sanitizeError(error)}). Press the button again: if it did save, you'll be told it is already recorded.`;
-  return CLOSED_MONTH.test(error.message ?? '')
-    ? `Nothing was saved. ${monthName(asOf)} was closed on Month-End while this was open. Reopen ${monthName(asOf)} there, or record it in the next open month.`
-    : `Nothing was saved. ${sanitizeError(error)}`;
-}
 /** "2 fields need a fix: Amount owed, As of." */
 function fixLine(errors: OpeningErrors, kind: OpeningKind): string {
   const keys = Object.keys(errors);
   const names = keys.map((k) => (k === 'amount' ? (kind === 'owed' ? 'Amount owed' : 'Credit amount') : k === 'due' ? 'Due date' : 'As of'));
   return `${keys.length} field${keys.length === 1 ? ' needs' : 's need'} a fix: ${names.join(', ')}.`;
-}
-
-type SendParams = { p_customer_id: string; p_kind: OpeningKind; p_amount_cents: number; p_as_of: string; p_due_date?: string; p_note?: string; p_idempotency_key: string; p_allow_duplicate: boolean };
-type SendResult = { kind: 'ok'; invoiceNumber: string | null } | { kind: 'duplicate' } | { kind: 'refused'; text: string; unknown: boolean; replayVoided?: boolean };
-/** One save: the database's answer sorted into recorded, "already recorded" (the tick), or a refusal banner. */
-async function sendOpeningBalance(params: SendParams): Promise<SendResult> {
-  const { data, error } = await supabase.rpc('record_opening_balance', params);
-  if (!error) {
-    return { kind: 'ok', invoiceNumber: assertRpcResult<{ invoice_number: string | null }>(data, 'record_opening_balance').invoice_number };
-  }
-  const msg = error.message ?? '';
-  if (DUPLICATE.test(msg)) return { kind: 'duplicate' };
-  const expected = EXPECTED_REFUSAL.test(msg);
-  if (!expected) Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'record_opening_balance' } });
-  if (REPLAY_VOIDED.test(msg)) return { kind: 'refused', text: 'That earlier save was voided or deleted since, so nothing new was saved. Press Record again to enter it anew.', unknown: false, replayVoided: true };
-  return { kind: 'refused', text: refusalText(error, params.p_as_of, expected), unknown: !expected };
 }
 
 const recordLabel = (saving: boolean, secondOk: boolean, hasEarlier: boolean) =>
@@ -107,8 +76,9 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
     return () => { live = false; };
   }, [open, customerId]);
 
-  const amountCents = parseDollarsToCents(amount);
-  const errors = openingErrors({ amountCents: amount.trim() ? amountCents : 0, asOf, today, closed, due: kind === 'owed' ? due : null, kind });
+  const parsed = parseOpeningAmount(amount);
+  const amountCents = parsed.cents;
+  const errors = openingErrors({ amountCents, amountError: parsed.error, asOf, today, closed, due: kind === 'owed' ? due : null, kind });
   const errorCount = Object.keys(errors).length;
   const err = (k: keyof typeof errors) => (tried ? errors[k] : undefined);
   const earlier = kind === 'owed' ? earlierInvoiceWarning(firstInvoiceDay, asOf, closed, today) : null;
@@ -146,7 +116,11 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
       action: async () => {
         const r = await sendOpeningBalance(params).catch((e: unknown) => { setUncertain(true); throw e; });
         // A duplicate is a definite answer (this key saved nothing): it ends an unknown outcome, so the tick is usable.
-        if (r.kind === 'duplicate') { setDuplicateFor(entryId); setUncertain(false); }
+        if (r.kind === 'duplicate') {
+          setDuplicateFor(entryId); setUncertain(false);
+          // Said aloud in the banner (role alert); focus moves to the tick, since Record is disabled until it is ticked.
+          setRefused('Nothing was saved. The same opening balance is already recorded. Tick the box below to record a second, separate one.');
+        }
         if (r.kind === 'refused') { setRefused(r.text); setUncertain(r.unknown); if (r.replayVoided) key.resetKey(); }
         if (r.kind !== 'ok') throw new CriticalActionHandledError(r.kind);
         return r;
@@ -258,6 +232,8 @@ function Notices({ refused, latest, duplicate, amountCents, asOf, kind, secondOk
   refused: string | null; latest: OpeningBalance | undefined; duplicate: boolean; amountCents: number | null; asOf: string | null;
   kind: OpeningKind; secondOk: boolean; onSecondOk: (v: boolean) => void; saving: boolean; locked: boolean;
 }) {
+  const tick = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (duplicate && !saving) tick.current?.focus(); }, [duplicate, saving]);
   return (
     <>
       {refused && (
@@ -275,7 +251,7 @@ function Notices({ refused, latest, duplicate, amountCents, asOf, kind, secondOk
       )}
       {duplicate && amountCents !== null && asOf && (
         <label className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
-          <input type="checkbox" checked={secondOk} onChange={(e) => onSecondOk(e.target.checked)} disabled={saving || locked} className="mt-0.5 h-4 w-4 shrink-0 accent-crx-green" />
+          <input ref={tick} type="checkbox" checked={secondOk} onChange={(e) => onSecondOk(e.target.checked)} disabled={saving || locked} className="mt-0.5 h-4 w-4 shrink-0 accent-crx-green" />
           <span><b>The same opening balance is already recorded</b> ({fmt(amountCents)} {kind === 'owed' ? 'owed' : 'in credit'}, as of {shortDay(asOf)}). Tick to record a second, separate one.</span>
         </label>
       )}

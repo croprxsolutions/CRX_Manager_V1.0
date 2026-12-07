@@ -1,4 +1,4 @@
--- WRITTEN 2026-12-04. STATUS: NOT APPLIED.
+-- WRITTEN 2026-12-04, REBUILT 2026-12-08 on staging after #3204 (Mason review of #3146). STATUS: NOT APPLIED.
 -- WHY (M14, Mason 4 Nov): each customer's Chem Man balance is carried into CRX on switch day. It shows on statements
 --   and aging, and is left out of sales on Month-End, the close receipt and the P&L, so December sales are not
 --   overstated. A credit balance becomes prepay credit. No Chem Man import. Plan: vault Plans/2026-12-03 M14 opening
@@ -21,12 +21,20 @@
 --      new figure opening_balances {owed_count, owed_cents, credit_count, credit_cents}); _get_bottom_line_pnl_cost_impl_20261019
 --      (revenue and cost skip the type); _m9_check_records_20270225 (an opening-balance credit proven by exactly one
 --      creation entry is a known source, so refunds, returned checks and the balance check keep working for its customer).
+--   5. Finance charges (Mason, #3146, 7 Dec): _generate_finance_charges_idem_impl_20260721 and preview_finance_charges
+--      skip the type as they skip misc_charge (no interest on carried-over balances yet).
+--   6. Rep scope (Mason, #51 Q9, 7 Dec): a sales rep sees amount owed and year-end totals only for an own customer (on
+--      its commission split): get_customer_year_end_summary refuses another's (CUSTOMER_SCOPE_DENIED);
+--      get_customer_prep_card returns open_ar_cents null for another's. Prepay stays open to every rep (29 Nov rule).
+--   7. Year-end summary adds up: total_invoiced_cents and invoice_count are sales; the new opening_balance_cents is the
+--      carried-over figure; paid, prepay applied and outstanding include it; prior_season ignores an opening balance.
+--      Rebuilt on the 20270419190100 (#1933, per-unit usage) body.
 -- NOT CHANGED: aging, statements, Record Payment, prepay apply, commission (types chemical_sale/misc_charge), sales tax,
---   standing discount, early-pay, finance charges, payments received (a credit counts only when source_type = 'check').
+--   standing discount, early-pay, payments received (a credit counts only when source_type = 'check').
 -- BASE BODIES md5 (CR stripped): _month_close_figures_20270208 dff3bd085b807abb8ca2f8a0d8b3de48; _get_bottom_line_pnl_cost_impl_20261019
 --   a96d82a6d5465535f33a28be6820b1b8; _m9_check_records_20270225 88c82a589b07b0bf273f2c816ba7f984.
 -- ROLLBACK: proof-only scripts/smoke/opening-balances-reverse.sql; use a reviewed forward migration for production recovery.
--- ORDERING: after 20270301180000 (M9) and 20270405130000 (M8); preflight pins the reviewed bodies and constraints.
+-- ORDERING: after 20270301180000 (M9), 20270405130000 (M8) and 20270419190100 (#1933); preflight pins the reviewed bodies and constraints.
 SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE m14_opening_balances_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
 DO $tx$
@@ -62,10 +70,12 @@ BEGIN
       ('get_rep_customer_purchase_flags', 'b5fccaabaf172c5df7a9715173d22e46'),
       ('get_call_list_prepay_prospects', 'b0123ae8181da251b70eccd8a434d4fa'),
       ('get_customer_prep_card', '8c19b64a3d0b1736259aee8384e16ca4'),
-      ('get_customer_year_end_summary', 'cfdeae60a2726f32f3936a0bfeabaf2e')) AS f(name, md5)
+      ('get_customer_year_end_summary', '7a70512641c3a120aaeb9dcfb43341eb'),
+      ('_generate_finance_charges_idem_impl_20260721', '49496e51d0d3ee07e57f3afdc7c033ff'),
+      ('preview_finance_charges', '5e4a719fc211ab5567fe20013913ea84')) AS f(name, md5)
    WHERE (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = f.name) <> 1
       OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = f.name) IS DISTINCT FROM f.md5;
-  IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'M14_PREFLIGHT: purchase read drifted: %', v_bad; END IF;
+  IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'M14_PREFLIGHT: re-emitted read or finance-charge body drifted: %', v_bad; END IF;
   IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'get_customer_opening_balances') THEN
     RAISE EXCEPTION 'M14_PREFLIGHT: get_customer_opening_balances exists';
   END IF;
@@ -1025,11 +1035,20 @@ BEGIN
       'balance_credit', jsonb_build_object(
         'credit_limit_cents', COALESCE(c.credit_limit_cents, 0),
         'prepay_balance_cents', COALESCE(c.prepay_balance_cents, 0),
-        'open_ar_cents', COALESCE((
-          SELECT SUM(i.balance_cents)::bigint FROM public.invoices i
-          WHERE i.customer_id = c.id AND i.deleted_at IS NULL
-            AND i.status IN ('posted', 'overdue')
-        ), 0)
+        -- M14 (Mason, #51 Q9): a sales rep sees amount owed only on an own customer (a recipient in its commission
+        -- split, the X8 rule); null for another's. Prepay stays open to every rep (29 Nov rule).
+        'open_ar_cents', CASE
+          WHEN EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = auth.uid() AND pr.role = 'sales_rep')
+           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(
+                                   CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
+                                        THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS sp(elem)
+                            WHERE jsonb_typeof(sp.elem) = 'object'
+                              AND lower(btrim(sp.elem ->> 'recipient_user_id')) = auth.uid()::text) THEN NULL
+          ELSE COALESCE((
+            SELECT SUM(i.balance_cents)::bigint FROM public.invoices i
+            WHERE i.customer_id = c.id AND i.deleted_at IS NULL
+              AND i.status IN ('posted', 'overdue')
+          ), 0) END
       ),
       'last_invoice', (
         SELECT jsonb_build_object('date', i.invoice_date, 'total_cents', i.total_amount_cents)
@@ -1146,8 +1165,7 @@ CREATE OR REPLACE FUNCTION public.get_customer_year_end_summary(p_customer_id uu
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = public, pg_temp
-AS
-$function$
+AS $function$
 DECLARE
   v_cust record;
   v_season_start date;
@@ -1168,16 +1186,29 @@ BEGIN
           AND COALESCE(pr.denied_pages, ARRAY[]::text[]) @> ARRAY['reports', 'customers']::text[]) THEN
     RAISE EXCEPTION 'PAGE_ACCESS_DENIED: reports, customers' USING ERRCODE = '42501';
   END IF;
-  -- Reps read ANY customer's year-end summary (Mason, 2026-10-13); the
-  -- assigned-rep check is removed by 20261013220000.
+  -- M14 (Mason, #51 Q9, 7 Dec 2026): a sales rep reads amount owed and year-end totals only for an own customer (a
+  -- recipient in its commission split, the X8 rule of get_customer_ar_aging). This replaces the 2026-10-13 "any
+  -- customer" rule for this summary; admins and Office read any customer.
+  IF EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = auth.uid() AND pr.role = 'sales_rep')
+     AND NOT EXISTS (SELECT 1 FROM public.customers c
+                      CROSS JOIN LATERAL jsonb_array_elements(
+                              CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
+                                   THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS sp(elem)
+                      WHERE c.id = p_customer_id AND jsonb_typeof(sp.elem) = 'object'
+                        AND lower(btrim(sp.elem ->> 'recipient_user_id')) = auth.uid()::text) THEN
+    RAISE EXCEPTION 'CUSTOMER_SCOPE_DENIED' USING ERRCODE = '42501';
+  END IF;
 
   SELECT * INTO v_cust FROM public.customers WHERE id = p_customer_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'Customer not found: %', p_customer_id; END IF;
   v_season_start := public.season_start_date(p_season);
   v_season_end := public.season_end_date(p_season);
 
+  -- M14: invoiced and the count are sales; an opening balance carried over is its own figure, so invoiced + opening
+  -- balance = the invoice rows, and paid, prepay applied and outstanding include it.
   SELECT jsonb_build_object(
     'total_invoiced_cents', COALESCE(SUM(total_amount_cents) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance'), 0),
+    'opening_balance_cents', COALESCE(SUM(total_amount_cents) FILTER (WHERE invoice_type = 'opening_balance'), 0),
     'total_paid_cents', COALESCE(SUM(paid_amount_cents), 0),
     'prepay_applied_cents', COALESCE(SUM(prepay_applied_cents), 0),
     'outstanding_balance_cents', COALESCE(SUM(balance_cents), 0),
@@ -1187,7 +1218,8 @@ BEGIN
   WHERE customer_id = p_customer_id AND season = p_season
     AND status IN ('posted', 'overdue', 'paid') AND deleted_at IS NULL;
 
-  SELECT COALESCE(jsonb_agg(row_to_json(t)::jsonb ORDER BY t.category, t.product_name, t.epa_registration NULLS LAST), '[]'::jsonb)
+  SELECT COALESCE(jsonb_agg(row_to_json(t)::jsonb ORDER BY t.category, t.product_name, t.epa_registration NULLS LAST,
+    t.total_applied_unit, t.unit_size, t.rate_unit), '[]'::jsonb)
   INTO v_product_usage
   FROM (
     SELECT COALESCE(p.category, 'Uncategorized') AS category,
@@ -1209,8 +1241,11 @@ BEGIN
     WHERE i.customer_id = p_customer_id AND i.season = p_season
       AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL
       AND i.invoice_type IS DISTINCT FROM 'opening_balance'
+    -- #1933 (Mason, 2026-12-06): one row per unit, so amounts recorded in different units are never added together.
     GROUP BY COALESCE(p.category, 'Uncategorized'), COALESCE(p.product_name, ii.description),
-      COALESCE(public._epa_norm(ii.epa_registration), public._epa_norm(p.epa_registration)), ii.is_application_fee
+      COALESCE(public._epa_norm(ii.epa_registration), public._epa_norm(p.epa_registration)), ii.is_application_fee,
+      lower(btrim(COALESCE(ii.unit_size, ''))), lower(btrim(COALESCE(ii.rate_unit, ''))),
+      lower(btrim(COALESCE(ii.total_applied_unit, '')))
   ) t;
 
   SELECT jsonb_build_object(
@@ -1238,17 +1273,7 @@ BEGIN
   INTO v_invoices
   FROM public.invoices i
   WHERE i.customer_id = p_customer_id AND i.season = p_season
-    AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL
-    -- M14: an opening balance is listed for a rep only on a customer whose commission split names them (the X8 rule
-    -- of get_customer_opening_balances); admins and Office see it.
-    AND (i.invoice_type IS DISTINCT FROM 'opening_balance'
-         OR NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = auth.uid() AND pr.role = 'sales_rep')
-         OR EXISTS (SELECT 1 FROM public.customers c
-                     CROSS JOIN LATERAL jsonb_array_elements(
-                             CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
-                                  THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS sp(elem)
-                     WHERE c.id = p_customer_id AND jsonb_typeof(sp.elem) = 'object'
-                       AND lower(btrim(sp.elem ->> 'recipient_user_id')) = auth.uid()::text));
+    AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL;
 
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
     'invoice_number', i.invoice_number, 'field_names', i.field_names,
@@ -1261,9 +1286,11 @@ BEGIN
   WHERE i.customer_id = p_customer_id AND i.season = p_season
     AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL;
 
-  SELECT CASE WHEN COUNT(*) > 0 THEN jsonb_build_object(
+  -- M14: the same split as this season's figures; a season holding only an opening balance is no prior season.
+  SELECT CASE WHEN COUNT(*) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance') > 0 THEN jsonb_build_object(
     'total_invoiced_cents', COALESCE(SUM(total_amount_cents) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance'), 0),
-    'total_paid_cents', COALESCE(SUM(paid_amount_cents), 0), 'invoice_count', COUNT(*) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance'),
+    'total_paid_cents', COALESCE(SUM(paid_amount_cents), 0),
+    'invoice_count', COUNT(*) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance'),
     'total_acres', COALESCE((
       SELECT SUM(total_acres) FROM public.invoices
       WHERE customer_id = p_customer_id AND season = p_season - 1 AND invoice_type = 'field_application'
@@ -1287,6 +1314,300 @@ BEGIN
 END;
 $function$;
 
+-- Finance charges (Mason, #3146, 7 Dec 2026: "no need to charge interest on chem man balances yet"): the run and its
+-- preview leave an opening balance out, as they leave out misc charges. Only that filter changes in each body.
+CREATE OR REPLACE FUNCTION public._generate_finance_charges_idem_impl_20260721(p_as_of_date date, p_performed_by uuid, p_customer_ids uuid[] DEFAULT NULL::uuid[], p_idempotency_key text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_actor uuid;
+  v_customer record;
+  v_charge_amount bigint;
+  v_invoice_id uuid;
+  v_inv_num text;
+  v_charges jsonb := '[]'::jsonb;
+  v_count integer := 0;
+  v_skipped integer := 0;
+  v_min_balance bigint;
+  v_existing jsonb;
+  v_result jsonb;
+  v_contract CONSTANT text := 'generate_finance_charges_v2';
+  v_request jsonb;
+  v_fingerprint text;
+  v_customer_ids uuid[];
+BEGIN
+  v_actor := auth.uid();
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+  IF NOT is_admin() THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
+
+  IF p_as_of_date IS NULL THEN
+    RAISE EXCEPTION 'FINANCE_CHARGE_DATE_REQUIRED';
+  END IF;
+  IF p_as_of_date > (now() AT TIME ZONE 'America/Chicago')::date THEN
+    RAISE EXCEPTION 'FUTURE_FINANCE_CHARGE_DATE: finance charges cannot be generated for a future business date';
+  END IF;
+
+  IF p_customer_ids IS NOT NULL THEN
+    SELECT COALESCE(array_agg(DISTINCT customer_id ORDER BY customer_id), '{}'::uuid[])
+      INTO v_customer_ids
+      FROM unnest(p_customer_ids) AS selected(customer_id);
+  END IF;
+  v_request := jsonb_build_object(
+    'contract_version', v_contract,
+    'actor_id', v_actor,
+    'as_of_date', p_as_of_date,
+    'customer_ids', to_jsonb(v_customer_ids)
+  );
+  v_fingerprint := md5(v_request::text);
+  IF p_idempotency_key IS NOT NULL THEN
+    v_existing := public._claim_bound_lifecycle_idempotency(
+      p_idempotency_key,
+      'generate_finance_charges',
+      v_contract,
+      v_fingerprint,
+      v_request
+    );
+    IF v_existing IS NOT NULL THEN RETURN v_existing; END IF;
+  END IF;
+
+  -- H2 fix: key the serialization lock on the MONTH, not the exact as-of date,
+  -- so two concurrent runs in the same month (different as-of dates) serialize
+  -- and the second sees the first's committed charge — matching the month-level
+  -- dedup below. (Keying on the date let them take different locks and both pass
+  -- the EXISTS check before either inserted — the double-charge this fixes.)
+  PERFORM pg_advisory_xact_lock(hashtext('generate_finance_charges:' || to_char(p_as_of_date, 'YYYY-MM')));
+  PERFORM public.check_period_open(p_as_of_date);
+
+  SELECT COALESCE(s.setting_value::bigint, 500)
+    INTO v_min_balance
+    FROM public.app_settings s
+   WHERE s.setting_key = 'finance_charge_min_balance_cents';
+
+  IF v_min_balance IS NULL THEN
+    v_min_balance := 500;
+  END IF;
+
+  FOR v_customer IN
+    SELECT c.id AS customer_id, c.farm_name, c.finance_charge_rate,
+           COALESCE(c.finance_charge_grace_days, 0) AS grace_days,
+           COALESCE(sum(i.balance_cents), 0) AS overdue_balance
+      FROM public.customers c
+      INNER JOIN public.invoices i
+        ON i.customer_id = c.id
+        AND i.status IN ('posted', 'overdue')
+        AND i.balance_cents > 0
+        AND i.deleted_at IS NULL
+        AND i.invoice_type NOT IN ('misc_charge', 'opening_balance')
+        AND i.due_date IS NOT NULL
+        AND i.due_date < (p_as_of_date - (COALESCE(c.finance_charge_grace_days, 0) || ' days')::interval)
+      WHERE c.finance_charge_rate > 0
+        AND c.is_active = true
+        AND COALESCE(c.finance_charge_enabled, true) = true
+        AND (v_customer_ids IS NULL OR c.id = ANY(v_customer_ids))
+      GROUP BY c.id, c.farm_name, c.finance_charge_rate, c.finance_charge_grace_days
+      HAVING sum(i.balance_cents) >= v_min_balance
+  LOOP
+    -- H2 fix: dedup on the CALENDAR MONTH, not the exact as-of date. Two runs
+    -- in the same month (different as-of dates) must not both charge the same
+    -- overdue balance; a genuinely new month still charges.
+    IF EXISTS (
+      SELECT 1
+        FROM public.finance_charges fc
+        INNER JOIN public.invoices charge_invoice
+          ON charge_invoice.id = fc.invoice_id
+       WHERE fc.customer_id = v_customer.customer_id
+         AND date_trunc('month', fc.period_end) = date_trunc('month', p_as_of_date)
+         AND charge_invoice.deleted_at IS NULL
+         AND charge_invoice.status NOT IN ('voided', 'cancelled')
+    ) THEN
+      v_skipped := v_skipped + 1;
+      CONTINUE;
+    END IF;
+
+    v_charge_amount := ROUND(v_customer.overdue_balance * (v_customer.finance_charge_rate / 100.0 / 12.0));
+
+    IF v_charge_amount > 0 THEN
+      v_inv_num := next_invoice_number('misc_charge');
+
+      INSERT INTO public.invoices (
+        invoice_number, customer_id, invoice_type, status, invoice_date, due_date,
+        total_amount_cents, total_cost_cents,
+        header_notes, season, created_by
+      ) VALUES (
+        -- OVERNIGHT FIX (finding #1): insert as 'draft' — the BEFORE INSERT trigger
+        -- rejects any non-draft, non-credit_memo insert. Flipped to 'unposted' below
+        -- once the item / finance_charges / audit rows are built. Live literal was 'unposted'.
+        v_inv_num, v_customer.customer_id, 'misc_charge', 'draft', p_as_of_date,
+        (p_as_of_date + interval '30 days')::date,
+        v_charge_amount, 0,
+        'Finance charge: ' || v_customer.finance_charge_rate || '% annual on overdue balance of $' ||
+        to_char(v_customer.overdue_balance / 100.0, 'FM999,999,990.00') ||
+        CASE WHEN v_customer.grace_days > 0
+             THEN ' (after ' || v_customer.grace_days || ' day grace period)'
+             ELSE '' END,
+        CASE WHEN extract(month FROM p_as_of_date) >= 10
+             THEN extract(year FROM p_as_of_date)::integer + 1
+             ELSE extract(year FROM p_as_of_date)::integer END,
+        v_actor
+      ) RETURNING id INTO v_invoice_id;
+
+      INSERT INTO public.invoice_items (
+        invoice_id, description, quantity, unit_price_cents, extended_cents,
+        cost_cents, is_application_fee, sort_order
+      ) VALUES (
+        v_invoice_id,
+        'Finance Charge - ' || v_customer.finance_charge_rate || '% annual rate on overdue balance',
+        1, v_charge_amount, v_charge_amount,
+        0, false, 1
+      );
+
+      INSERT INTO public.finance_charges (
+        customer_id, invoice_id, amount_cents, charge_rate,
+        base_amount_cents, period_start, period_end, created_by
+      ) VALUES (
+        v_customer.customer_id, v_invoice_id, v_charge_amount,
+        v_customer.finance_charge_rate, v_customer.overdue_balance,
+        (p_as_of_date - interval '30 days')::date, p_as_of_date,
+        v_actor
+      );
+
+      INSERT INTO public.financial_audit_log (
+        operation_type,
+        entity_type,
+        entity_id,
+        actor_user_id, total_impact_cents, description
+      ) VALUES (
+        'finance_charge', 'invoice', v_invoice_id,
+        v_actor, v_charge_amount,
+        'Finance charge generated for ' || v_customer.farm_name ||
+        ': $' || to_char(v_charge_amount / 100.0, 'FM999,999,990.00') ||
+        ' at ' || v_customer.finance_charge_rate || '% on $' ||
+        to_char(v_customer.overdue_balance / 100.0, 'FM999,999,990.00') || ' overdue'
+      );
+
+      -- OVERNIGHT FIX (finding #1): now that the invoice and its child rows are fully
+      -- built, flip draft -> unposted (the original intended end state). Allowed by
+      -- _enforce_invoice_status_transition (draft -> unposted).
+      UPDATE public.invoices SET status = 'unposted' WHERE id = v_invoice_id;
+
+      v_count := v_count + 1;
+      v_charges := v_charges || jsonb_build_object(
+        'customer', v_customer.farm_name,
+        'base_balance_cents', v_customer.overdue_balance,
+        'charge_cents', v_charge_amount,
+        'rate', v_customer.finance_charge_rate,
+        'invoice_number', v_inv_num,
+        'grace_days', v_customer.grace_days
+      );
+    END IF;
+  END LOOP;
+
+  v_result := jsonb_build_object(
+    'charges_generated', v_count,
+    'skipped_already_charged', v_skipped,
+    'details', v_charges
+  );
+
+  IF p_idempotency_key IS NOT NULL THEN
+    PERFORM public._bind_completed_lifecycle_idempotency(
+      p_idempotency_key,
+      'generate_finance_charges',
+      v_contract,
+      v_fingerprint,
+      v_request,
+      v_result
+    );
+  END IF;
+
+  RETURN v_result;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.preview_finance_charges(p_as_of_date date)
+ RETURNS TABLE(customer_id uuid, customer_name text, account_number text, overdue_balance_cents bigint, charge_rate numeric, grace_days integer, days_overdue integer, charge_amount_cents bigint, finance_charge_enabled boolean, open_credit_cents bigint)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_min_balance bigint;
+BEGIN
+  PERFORM require_admin();
+  IF p_as_of_date IS NULL THEN
+    RAISE EXCEPTION 'FINANCE_CHARGE_DATE_REQUIRED';
+  END IF;
+  IF p_as_of_date > (now() AT TIME ZONE 'America/Chicago')::date THEN
+    RAISE EXCEPTION 'FUTURE_FINANCE_CHARGE_DATE: finance charges cannot be previewed for a future business date';
+  END IF;
+  PERFORM public.check_period_open(p_as_of_date);
+
+  SELECT COALESCE(s.setting_value::bigint, 500)
+    INTO v_min_balance
+    FROM public.app_settings s
+   WHERE s.setting_key = 'finance_charge_min_balance_cents';
+  IF v_min_balance IS NULL THEN v_min_balance := 500; END IF;
+
+  RETURN QUERY
+  SELECT
+    c.id,
+    c.farm_name::text,
+    c.account_number::text,
+    agg.overdue_balance_cents,
+    c.finance_charge_rate,
+    COALESCE(c.finance_charge_grace_days, 0),
+    agg.max_days_overdue,
+    ROUND(agg.overdue_balance_cents * (c.finance_charge_rate / 100.0 / 12.0))::bigint,
+    COALESCE(c.finance_charge_enabled, true),
+    COALESCE(cm.credit_cents, 0)::bigint
+  FROM public.customers c
+  INNER JOIN (
+    SELECT i.customer_id,
+           COALESCE(sum(i.balance_cents), 0)::bigint AS overdue_balance_cents,
+           max((p_as_of_date - i.due_date))::integer AS max_days_overdue
+      FROM public.invoices i
+      JOIN public.customers cc ON cc.id = i.customer_id
+     WHERE i.status IN ('posted', 'overdue')
+       AND i.balance_cents > 0
+       AND i.deleted_at IS NULL
+       AND i.invoice_type NOT IN ('misc_charge', 'opening_balance')
+       AND i.due_date IS NOT NULL
+       AND i.due_date < (p_as_of_date - (COALESCE(cc.finance_charge_grace_days, 0) || ' days')::interval)
+     GROUP BY i.customer_id
+  ) agg ON agg.customer_id = c.id
+  LEFT JOIN (
+    SELECT ci.customer_id, -SUM(ci.balance_cents) AS credit_cents
+      FROM public.invoices ci
+     WHERE ci.invoice_type = 'credit_memo'
+       AND ci.status = 'posted'
+       AND ci.balance_cents < 0
+       AND ci.deleted_at IS NULL
+     GROUP BY ci.customer_id
+  ) cm ON cm.customer_id = c.id
+  WHERE c.finance_charge_rate > 0
+    AND c.is_active = true
+    AND COALESCE(c.finance_charge_enabled, true) = true
+    AND agg.overdue_balance_cents >= v_min_balance
+    AND ROUND(agg.overdue_balance_cents * (c.finance_charge_rate / 100.0 / 12.0))::bigint > 0
+    AND NOT EXISTS (
+      SELECT 1
+        FROM public.finance_charges fc
+        INNER JOIN public.invoices charge_invoice
+          ON charge_invoice.id = fc.invoice_id
+       WHERE fc.customer_id = c.id
+         AND date_trunc('month', fc.period_end) = date_trunc('month', p_as_of_date)
+         AND charge_invoice.deleted_at IS NULL
+         AND charge_invoice.status NOT IN ('voided', 'cancelled')
+    )
+  ORDER BY c.farm_name;
+END;
+$function$;
+
 DO $postflight$
 DECLARE v_bad text;
 BEGIN
@@ -1302,10 +1623,12 @@ BEGIN
       ('get_customer_purchase_summary', '88d35845702c2df65460154b795a8b84'),
       ('get_rep_customer_purchase_flags', 'ebbb1aa6c4480bcfcf02f57dc65058aa'),
       ('get_call_list_prepay_prospects', '0d8bc694b00c8002f33873987dd3df2a'),
-      ('get_customer_prep_card', '8aa2dd657b556be915c28ea5784983d9'),
-      ('get_customer_year_end_summary', 'e0fb9fa6e183681199d1c0af58b9a159')) AS f(name, md5)
+      ('get_customer_prep_card', 'c67eef70ac3faa47fd88f9e1c06b5b2e'),
+      ('get_customer_year_end_summary', 'ff20360260940b18bd8f4d04751ea753'),
+      ('_generate_finance_charges_idem_impl_20260721', '2622a1c0ba8e85cdf1b835c88f9dd691'),
+      ('preview_finance_charges', '9496901b2964bccdf214a5375f5157ea')) AS f(name, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = f.name) IS DISTINCT FROM f.md5;
-  IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'M14_POSTFLIGHT: purchase read not the expected body: %', v_bad; END IF;
+  IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'M14_POSTFLIGHT: re-emitted read or finance-charge body not the expected one: %', v_bad; END IF;
   IF (SELECT array_agg(g.who ORDER BY g.who) FROM (
         SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS who
           FROM pg_proc p, aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a

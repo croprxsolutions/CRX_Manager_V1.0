@@ -370,6 +370,7 @@ function overdueInvoicePath(row: Pick<OverdueARRow, 'id' | 'invoice_type'>): str
 function overdueInvoiceKind(invoiceType: string): string {
   if (invoiceType === 'field_application') return 'Field app';
   if (invoiceType === 'chemical_sale') return 'Chemical';
+  if (invoiceType === 'opening_balance') return 'Opening balance';
   return 'Misc charge';
 }
 // "Delivered, not invoiced" pages back through completed deliveries at most this many times.

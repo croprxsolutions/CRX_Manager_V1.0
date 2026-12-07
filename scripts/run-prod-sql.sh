@@ -6,23 +6,26 @@
 #   bash scripts/run-prod-sql.sh dryrun    <dry.sql>   <dry.sql sha256>
 #   bash scripts/run-prod-sql.sh apply     <apply.sql> <apply.sql sha256 Mason approved> <dry.sql> <dry.sql sha256>
 #   bash scripts/run-prod-sql.sh reconcile <check.sql> <check.sql sha256>
-#   LOCAL_DB_URL=postgresql://...@127.0.0.1:PORT/db bash scripts/run-prod-sql.sh local <dry.sql|check.sql> <sha256>
+#   LOCAL_DB_URL=postgresql://...@127.0.0.1:PORT/db bash scripts/run-prod-sql.sh local-dryrun|local-reconcile <file.sql> <sha256>
 #
 # File conventions (the SQL you write must follow them):
-#   * dry.sql does the same work as apply.sql, then ends with RAISE EXCEPTION 'ONE_TIME_DRY_RUN_OK: {json}' so
-#     the transaction rolls back. The run counts as OK only if the log holds exactly one ONE_TIME_DRY_RUN_OK.
+#   * dry.sql does the same work as apply.sql, then ends with ONE line RAISE EXCEPTION 'ONE_TIME_DRY_RUN_OK: {json}' so
+#     the transaction rolls back. In apply.sql that one line is replaced by ONE line carrying the text ONE_TIME_COMMIT.
+#     The script refuses an apply unless the two files are otherwise identical (marker lines removed).
+#     A dry run counts as OK only if the log shows that exception as the error, exactly once.
 #   * Keep each file ONE statement (a DO block for a dry run); the CLI refuses several commands in one file.
 #   * check.sql returns ONE row with a column "verdict"; the run exits 0 only when it is COMMITTED.
 # Guards (all kept from the Wells Ag one-time load, where they paid for themselves):
 #   * Each file is named by its sha256, copied to a private folder, re-hashed THERE, and only that copy is sent.
 #   * apply refuses unless a complete production dry-run log of the SAME dry.sql hash exists in runs/ and
-#     the person types the production project ref at a prompt. It claims runs/APPLY_DISPATCHED first (atomic
-#     mkdir): an apply is never re-run, even after a lost reply; run reconcile instead.
+#     the person types the production project ref at a prompt. It claims ~/.crx-run-prod-sql/<apply sha256>
+#     first (atomic mkdir, any folder): an approved apply never re-runs on this machine, even after a lost reply;
+#     run reconcile instead.
 #   * No SUPABASE_*, PG*, DATABASE_URL override in any letter case (except SUPABASE_ACCESS_TOKEN); the saved CLI
 #     profile must be the official "supabase"; one resolved CLI binary of the proven version; private
 #     supabase/.temp holding only the production project-ref.
 #   * Every run writes runs/<time>-<pid>-<file>.out with the file hash, project, CLI version and the CLI's output.
-#   * "local" mode rehearses against a 127.0.0.1 database only (dry runs and checks, never apply).
+#   * local-* modes rehearse against a 127.0.0.1 database only (dry runs and checks, never apply).
 # Set up by hand once: supabase login, and supabase link in the main checkout so supabase/.temp/pooler-url exists.
 set -euo pipefail
 
@@ -34,9 +37,9 @@ HERE="$PWD"
 mode="${1:-}"; file="${2:-}"; want="${3:-}"
 refuse() { echo "REFUSED: $1" >&2; exit "${2:-2}"; }
 case "$mode" in
-  dryrun|reconcile|local) [ $# -eq 3 ] || refuse "$mode needs <file.sql> <sha256>" ;;
+  dryrun|reconcile|local-dryrun|local-reconcile) [ $# -eq 3 ] || refuse "$mode needs <file.sql> <sha256>" ;;
   apply) [ $# -eq 5 ] || refuse "apply needs <apply.sql> <approved sha256> <dry.sql> <dry sha256>" ;;
-  *) refuse "give dryrun, apply, reconcile or local" ;;
+  *) refuse "give dryrun, apply, reconcile, local-dryrun or local-reconcile" ;;
 esac
 case "$file" in *.sql) ;; *) refuse "first file must end in .sql" ;; esac
 [ -f "$HERE/$file" ] || refuse "no such file in $HERE: $file"
@@ -54,6 +57,8 @@ if [ "$mode" = apply ]; then
   [ "$DRY" = "$(basename "$DRY")" ] && [ -f "$HERE/$DRY" ] || refuse "dry run file $DRY not found in the current folder"
   cp "$HERE/$DRY" "$tmp/$DRY"
   [ "$(sha "$DRY")" = "$dry_want" ] || refuse "$DRY is $(sha "$DRY"), the reviewed hash is $dry_want" 3
+  [ "$(grep -c ONE_TIME_DRY_RUN_OK "$tmp/$DRY")" = 1 ] && [ "$(grep -c ONE_TIME_DRY_RUN_OK "$tmp/$file")" = 0 ]     && [ "$(grep -c ONE_TIME_COMMIT "$tmp/$file")" = 1 ] && [ "$(grep -c ONE_TIME_COMMIT "$tmp/$DRY")" = 0 ]     || refuse "markers wrong: dry needs exactly one ONE_TIME_DRY_RUN_OK line, apply exactly one ONE_TIME_COMMIT line, neither the other's" 3
+  cmp -s <(grep -v ONE_TIME_DRY_RUN_OK "$tmp/$DRY") <(grep -v ONE_TIME_COMMIT "$tmp/$file")     || refuse "the dry run file and the apply file differ outside the two marker lines" 3
 fi
 
 overrides="$(env | grep -iE '^(SUPABASE_[A-Z_]*|PG[A-Z]*|DATABASE_URL)=' | grep -v '^SUPABASE_ACCESS_TOKEN=' | cut -d= -f1 || true)"
@@ -69,7 +74,9 @@ while lines and lines[-1] == '':
     lines.pop()
 assert lines[0].startswith(f'RUN {dry} sha256 ') and f' project {proj} ' in lines[0]
 assert re.fullmatch(r'EXIT [1-9][0-9]*', lines[-1])
-assert '\n'.join(lines[1:-1]).count('ONE_TIME_DRY_RUN_OK') == 1
+body = '\n'.join(lines[1:-1])
+assert body.count('ONE_TIME_DRY_RUN_OK') == 1
+assert re.search(r'(P0001: |error: )ONE_TIME_DRY_RUN_OK: ', body)  # the rollback exception, not a notice
 PY
 }
 verdict() {
@@ -86,7 +93,7 @@ print(rows[0]['verdict'])
 PY
 }
 
-if [ "$mode" = local ]; then
+if [[ "$mode" == local-* ]]; then
   url="${LOCAL_DB_URL:-}"
   [[ "$url" =~ ^postgres(ql)?://[^@/]*@(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?/[A-Za-z0-9_]+(\?sslmode=disable)?$ ]] \
     || refuse "LOCAL_DB_URL must be a postgresql:// address on 127.0.0.1, localhost or [::1]" 4
@@ -123,7 +130,7 @@ run() {  # file in the private folder; sets LAST_LOG; never exits the script
   LAST_LOG="$HERE/runs/$(date +%Y%m%d-%H%M%S)-$$-$RANDOM-$1.out"
   local rc=0
   echo "RUN $(sha "$1") sha256 $(sha "$1") file $1 project $proj_label cli $ver at $(date)" > "$LAST_LOG"
-  if [ "$mode" = local ]; then
+  if [[ "$mode" == local-* ]]; then
     (cd "$tmp" && "$SUPA" db query --db-url "$url" --output-format json -f "$(win "$tmp/$1")") >> "$LAST_LOG" 2>&1 || rc=$?
   else
     (cd "$tmp" && "$SUPA" "${target[@]}" --output-format json --workdir "$(win "$tmp")" -f "$(win "$tmp/$1")") >> "$LAST_LOG" 2>&1 || rc=$?
@@ -135,20 +142,16 @@ run() {  # file in the private folder; sets LAST_LOG; never exits the script
 rc=0
 case "$mode" in
   apply)
-    mkdir "$HERE/runs/APPLY_DISPATCHED" 2>/dev/null || refuse "an apply was already dispatched (runs/APPLY_DISPATCHED). Lost-reply rule: never re-run; run reconcile." 3
-    echo "dispatched $(date) $file $want" > "$HERE/runs/APPLY_DISPATCHED/when"
+    claim="$HOME/.crx-run-prod-sql/$want"; mkdir -p "$HOME/.crx-run-prod-sql"
+    mkdir "$claim" 2>/dev/null || refuse "this apply hash was already dispatched on this machine ($claim). Lost-reply rule: never re-run; run reconcile." 3
+    echo "dispatched $(date) $file" > "$claim/when"
     run "$file" || rc=$?
     echo "== apply exit $rc. Never re-run this apply; run reconcile.sql next."; exit "$rc" ;;
-  dryrun|local)
-    if [[ "$file" == *dry* ]]; then
-      run "$file" || rc=$?
-      if check_dry "$LAST_LOG" "$(sha "$file")"; then echo "== DRY RUN OK (rolled back, $label)$([ "$mode" = dryrun ] && echo ": this log can back the apply")"; exit 0; fi
-      echo "== DRY RUN NOT OK (exit $rc): see $LAST_LOG"; exit 5
-    fi
-    [ "$mode" = local ] || refuse "dryrun needs a file name containing 'dry'" 2
-    run "$file" || rc=$?; v="$(verdict "$LAST_LOG")"
-    echo "== VERDICT ${v:-none (exit $rc)}"; [ "$v" = COMMITTED ] && exit 0 || exit 5 ;;
-  reconcile)
+  dryrun|local-dryrun)
+    run "$file" || rc=$?
+    if check_dry "$LAST_LOG" "$(sha "$file")"; then echo "== DRY RUN OK (rolled back, $label)$([ "$mode" = dryrun ] && echo ": this log can back the apply")"; exit 0; fi
+    echo "== DRY RUN NOT OK (exit $rc): see $LAST_LOG"; exit 5 ;;
+  reconcile|local-reconcile)
     run "$file" || rc=$?
     v="$(verdict "$LAST_LOG")"
     echo "== VERDICT ${v:-none (no complete result; transport exit $rc)}"

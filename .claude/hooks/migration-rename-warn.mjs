@@ -18,11 +18,11 @@ export const WARNING = "Renumbering is the merge captain's job. Leave the red st
 
 // shortcut: spots `git mv`, `mv`, `Move-Item`, `Rename-Item`, `ren` by name only; a rename
 // hidden behind a script or `git rm` + `git add` gets no warning; widen if that ever happens.
-const RENAME_RE = /(^|[\s(&|])(?:git\s+(?:-C\s+\S+\s+)?mv|mv|move-item|rename-item|ren|move)\s/i;
+const RENAME_RE = /^\s*(?:git\s+(?:-C\s+(?:"[^"]*"|'[^']*'|\S+)\s+)?mv|mv|move-item|rename-item|ren|move)\s/i;
 const MIGRATIONS_RE = /supabase[\\/]+migrations[\\/]/i;
 
 export function renamesMigration(command) {
-  return shellSegments(String(command || "")).some((s) => RENAME_RE.test(` ${s}`) && MIGRATIONS_RE.test(s));
+  return shellSegments(String(command || "")).some((s) => RENAME_RE.test(s) && MIGRATIONS_RE.test(s));
 }
 
 async function ghOpenPr(dir) {

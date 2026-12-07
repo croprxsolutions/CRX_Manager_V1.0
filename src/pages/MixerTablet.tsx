@@ -16,7 +16,7 @@ import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
   confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadRecipe,
   mixerErrorMessage, recordLeftover,
-  type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob, type RecipeLine,
+  type Choice, type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob, type RecipeLine,
 } from '../components/field-app/mixerTabletApi';
 
 type View =
@@ -56,13 +56,7 @@ export default function MixerTablet() {
     try {
       const earlier = unsettledLoadId ? await showIfSaved(unsettledLoadId) : 'free';
       if (earlier === 'shown') return;
-      // A repeat load still opens when the recipe cannot be read: its rows come from the last tank (Sol r1 MED).
-      let recipeError: unknown = null;
-      const recipe = await loadRecipe(picked.map((job) => job.job_id)).catch((error: unknown) => { recipeError = error; return null; });
-      const { rows, noPlan } = proposeRows(picked, recipe ?? [], choices.warehouses);
-      // A ticked job the office closed is never mixed from its last tank: say so and refresh instead (Sol r3 MED).
-      const closed = String((recipeError as { message?: unknown } | null)?.message ?? '').startsWith('JOB_NOT_MIXABLE');
-      if (recipeError && (closed || noPlan.length > 0 || needsPlan(rows))) throw recipeError;
+      const { rows, noPlan, recipe } = await proposeTank(picked, choices.warehouses);
       // A first load needs the plan (Luna r3 MED); every mixer can now read it, so an empty plan is the office's to fill.
       if (noPlan.length > 0) {
         toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);
@@ -77,7 +71,7 @@ export default function MixerTablet() {
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not load the job plans. Try again.'));
       // A ticked job the office closed drops off the list, so the other jobs can be mixed (Sol r1 MED).
-      if (String((error as { message?: unknown } | null)?.message ?? '').startsWith('JOB_NOT_MIXABLE')) void refresh();
+      if (isJobNotMixable(error)) void refresh();
     } finally {
       setSaving(false);
     }
@@ -232,6 +226,21 @@ export default function MixerTablet() {
       <MixerJobLoadsModal value={jobLoads} busy={saving} onClose={() => setJobLoads(null)} onOpen={(id) => void openLoad(id)} />
     </div>
   );
+}
+
+const isJobNotMixable = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '').startsWith('JOB_NOT_MIXABLE');
+
+/**
+ * The proposed tank rows and the recipe panel's lines. A repeat load still opens when the recipe cannot be read, its
+ * rows coming from the last tank (Sol r1 MED); never for a closed job (Sol r3 MED), a first load, or a substitute that
+ * lost its planned product (Codex App P2). Then the read's error is thrown for the caller to show.
+ */
+async function proposeTank(picked: MixableJob[], warehouses: Choice[]) {
+  let recipeError: unknown = null;
+  const recipe = await loadRecipe(picked.map((job) => job.job_id)).catch((error: unknown) => { recipeError = error; return null; });
+  const proposal = proposeRows(picked, recipe ?? [], warehouses);
+  if (recipeError && (isJobNotMixable(recipeError) || proposal.noPlan.length > 0 || needsPlan(proposal.rows))) throw recipeError;
+  return { ...proposal, recipe };
 }
 
 function mixLabel(count: number): string {

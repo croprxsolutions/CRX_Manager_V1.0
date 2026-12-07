@@ -56,7 +56,8 @@ for (const wt of parseWorktreePorcelain(porcelain)) {
       if (f === m.name && (isSelf || lf(readFileSync(join(dir, f), "utf8")) === m.content)) continue;
       console.log(`BLOCKED: ${DIR}/${m.name}`);
       console.log(`  Version stamp ${stamp} is already used by ${f} in worktree ${wt.path}`);
-      console.log("  Pick a new, later stamp (rename the file) before committing.");
+      console.log("  Pick a new, later stamp (rename the file) before committing: `npm run next-migration-stamp` prints a free one.");
+      console.log(`  Already committed on this branch? \`node scripts/restamp-migration.mjs ${stamp}\` renames it, its migrations.d record and the record's sha256 pin in one step.`);
       collisions++;
     }
   }

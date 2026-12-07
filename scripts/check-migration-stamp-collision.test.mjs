@@ -49,6 +49,8 @@ try {
   assert.notEqual(r.status, 0, "reused stamp in another worktree must block the commit\n" + r.stdout + r.stderr);
   assert.match(r.stdout + r.stderr, /20261102220000_fix_1a\.sql/, "refusal names the other file");
   assert.match((r.stdout + r.stderr).replace(/\\/g, "/"), /wt-a/, "refusal names the other worktree");
+  assert.match(r.stdout + r.stderr, /npm run next-migration-stamp/, "refusal names the command that picks a free stamp");
+  assert.match(r.stdout + r.stderr, /restamp-migration\.mjs 20261102220000/, "refusal names the one-command rename for this stamp");
   pass++;
 
   // Same stamp, same name, different content is still a collision.

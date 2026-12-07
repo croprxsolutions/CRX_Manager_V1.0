@@ -31,7 +31,7 @@
 --      * stock is taken for the sprayed quantity (same unit conversion, count-once group and flags as before); the
 --        ledger note names the sprayed and planned acres when they differ.
 --      * the record's product_data keeps each line's sprayed quantity (quantity), planned_quantity, job_chemical_id
---        (as at completion), and for a company line its stock_claim, stock_deducted and stock_unit (for the later correction action).
+--        (as at completion). Stock movements stay in the stock ledger only (the Record Book is applicator-readable).
 --   3. _transfer_job_to_invoice_intent_impl_20260908 (re-emitted from 20270416213000, md5 pinned), for a job whose record
 --      has sprayed_revision:
 --      * refuses when the record has 0 acres sprayed (NOTHING_SPRAYED), when the job's chemicals no longer match the
@@ -332,7 +332,6 @@ DECLARE
   v_given          jsonb := '{}'::jsonb;
   v_planned        numeric := 0;
   v_line_qty       numeric;
-  v_claims         jsonb := '{}'::jsonb;
   v_applicator_id      uuid;
   v_applicator_name    text;
   v_applicator_license text;
@@ -691,7 +690,7 @@ BEGIN
   END IF;
 
   FOR v_chem IN
-    SELECT jc.id AS jc_id, jc.product_id, jc.unit, p.inventory_unit AS inv_unit, p.product_form AS prod_form,
+    SELECT jc.product_id, jc.unit, p.inventory_unit AS inv_unit, p.product_form AS prod_form,
            jc.quantity AS planned_quantity,
            public._job_sprayed_qty_20270418(jc.quantity, v_planned, v_acres_sum) AS quantity  -- KI-185: what was sprayed
       FROM job_chemicals jc
@@ -733,10 +732,6 @@ BEGIN
     -- Never more than this line claims: a ticket reversed before this rule could otherwise leave extra.
     v_deduct_qty := LEAST(v_claim, GREATEST(0, GREATEST(v_cj + v_claim, v_ct) - v_taken));
     v_counted := v_claim - v_deduct_qty;
-    -- KI-185: keep each line's stock claim and what this completion actually took (inventory unit) on the record.
-    v_claims := v_claims || jsonb_build_object(v_chem.jc_id::text, jsonb_build_object(
-      'stock_claim', v_claim, 'stock_deducted', v_deduct_qty,
-      'stock_unit', CASE WHEN v_unconverted THEN v_chem.unit ELSE v_chem.inv_unit END));
     IF v_counted > 0 THEN
       v_counted_count := v_counted_count + 1;
     END IF;
@@ -798,12 +793,6 @@ BEGIN
       -- >>>U11
     );
   END LOOP;
-
-  -- KI-185: each company line's stock claim (inventory unit) on its product line of the record.
-  UPDATE application_records ar
-     SET product_data = (SELECT jsonb_agg(x.e || COALESCE(v_claims->(x.e->>'job_chemical_id'), '{}'::jsonb) ORDER BY x.ord)
-                           FROM jsonb_array_elements(ar.product_data) WITH ORDINALITY x(e, ord))
-   WHERE ar.id = v_record_id AND v_claims <> '{}'::jsonb;
 
   INSERT INTO activity_feed (
     event_type, description, performed_by,
@@ -2107,7 +2096,7 @@ BEGIN
   FOR v_fn IN
     SELECT x.sig, x.md5, p.oid, p.prosrc, p.prosecdef, p.proconfig, p.proacl, p.proowner, a.proacl AS old_acl, a.proowner AS old_owner
       FROM (VALUES
-        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '6043a9b8b1bd20ac3deb0f56ce994bf5'),
+        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '580457fcd678d058dff5f6155ea7f59d'),
         ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '48235b24409328ff4a6c7cf864f9cb87'),
         ('public._sync_quote_job_reservations(uuid, uuid)', '0fbb6908970bde486a3256406ab09376')
       ) AS x(sig, md5)

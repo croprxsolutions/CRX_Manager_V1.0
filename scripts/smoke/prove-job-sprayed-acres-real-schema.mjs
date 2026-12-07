@@ -207,9 +207,11 @@ async function main() {
   const one = scenario([[FA, 100]], [{ field_id: FA, acres_applied: 80 }], { service: true });
   assert.equal(one.bills, 'A|80|80|120000|80|40000|80|160000', one.bills);
   assert.equal(one.stock, 80);
-  const pd = scalar(`SELECT (e->>'quantity')::numeric::float8 || '/' || (e->>'planned_quantity') || '/' || (e->>'stock_claim')::numeric::float8 || '/' || (e->>'stock_deducted')::numeric::float8 || '/' || (e->>'stock_unit') || '/' || ar.planned_acres || '/' || ar.sprayed_revision
+  const pd = scalar(`SELECT (e->>'quantity')::numeric::float8 || '/' || (e->>'planned_quantity') || '/' || ar.planned_acres || '/' || ar.sprayed_revision
+      || '/' || (e ?| ARRAY['stock_claim', 'stock_deducted', 'stock_unit'])
     FROM public.application_records ar, jsonb_array_elements(ar.product_data) e WHERE ar.source_type = 'job' AND ar.source_id = '${one.j}';`);
-  assert.equal(pd, '80/100/80/80/Gal/100/1', 'the record keeps the sprayed and planned quantities and the stock claim');
+  // The Record Book is applicator-readable: it keeps sprayed and planned quantities, never stock movements.
+  assert.equal(pd, '80/100/100/1/false', 'the record keeps the sprayed and planned quantities and no stock figures');
   console.log(`[case 4] planned 100 sprayed 80: ${one.bills}; stock ${one.stock}; record line ${pd}`);
   // 5. Over the plan.
   // 5. Over the plan, up to the field's size (field A has 100 acres; planned 90, sprayed 100).
@@ -349,6 +351,22 @@ async function main() {
      FROM public.jobs j WHERE j.id = '${fine.j}';`).split(/\r?\n/).at(-1);
   assert.equal(feeNow, feeExact, `fee ${feeNow} is not the fee on 79.125 acres (${feeExact})`);
   console.log(`[case 20] one payer, 79.125 acres sprayed: fee ${feeNow} cents = the fee on 79.125 acres; ${fine.bills}`);
+
+  // 21. A whole-item (Ea) line bills and takes the exact share sprayed, no rounding (Mason, 2026-12-06).
+  const EA = id('ea1');
+  seed(`INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, rate_unit, container_unit,
+        rate_per_acre, current_cost, tier1_price, tier2_price, tier3_price, pricing_version, is_active) VALUES
+      ('${EA}', '[PROVER] KI185 jug', 'KI185-EA', 'dry', 'Ea', 'Ea', 'Ea', 'Ea', NULL, 5, 15, 15, 15, 1, true);
+    INSERT INTO public.inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order)
+      VALUES ('${EA}', 'Main Warehouse', 'Ea', 10, 0, 0);`);
+  const { job: ej } = job([[FA, 80]]);
+  seed(`UPDATE public.job_chemicals SET product_id = '${EA}', quantity = 2, unit = 'Ea', rate_per_acre = NULL, rate_unit = 'Ea' WHERE job_id = '${ej}';`);
+  complete(ej, [{ field_id: FA, acres_applied: 60 }]);
+  transfer(ej);
+  const eaLine = lineQty(ej);
+  const eaLeft = scalar(`SELECT quantity_available::numeric::float8 FROM public.inventory WHERE product_id = '${EA}' AND location = 'Main Warehouse';`);
+  assert.equal(`${eaLine}; left ${eaLeft}`, '1.5 Ea (-) 2250c; left 8.5', 'a whole-item line bills and takes exactly 1.5 of 2 at 60 of 80 acres');
+  console.log(`[case 21] 2 Ea planned over 80 acres, 60 sprayed: billed ${eaLine}; stock left ${eaLeft} of 10 (no rounding)`);
 
   console.log('JOB_SPRAYED_ACRES_PROOF_PASS');
 }

@@ -1,10 +1,10 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270419100000_job_bills_sprayed_acres.sql` (LF-normalized SQL sha256: `e665ea3b5445bbd1049f96e9ec15b0b123b47393abb9afe96e7595aadb4a581c`). KI-185 (#2176, HIGH; decision 33 and
+**LOCAL CANDIDATE — NOT APPLIED.** `20270419100000_job_bills_sprayed_acres.sql` (LF-normalized SQL sha256: `0a2eb6227ca15932e11044a8418bc9a086ee9f459a438ef5dc57ea55237e7219`). KI-185 (#2176, HIGH; decision 33 and
 Mason's 2026-11-22 answers 1-4). Contract: `docs/plans/2026-11-22-job-bills-sprayed-acres-CONTRACT.md`. Adds
 `application_records.sprayed_revision` and `planned_acres`; seven private helpers (`_job_sprayed_qty_20270418`, `_job_field_sprayed_20270418`,
 `_job_sprayed_record_20270418`, `_job_sprayed_total_20270418`, `_job_line_sprayed_qty_20270418`,
 `_job_sprayed_shares_20270418`, `_job_sprayed_check_20270418`; owner postgres, no API grant); re-emits
 `_complete_job_replay_impl_20261015` (preflight pins md5 `0fc4e07bd31e23a56c37ca7bf8c9301b`, the 20270410150000 body;
-postflight pins `6043a9b8b1bd20ac3deb0f56ce994bf5`) and `_transfer_job_to_invoice_intent_impl_20260908` (preflight pins
+postflight pins `580457fcd678d058dff5f6155ea7f59d`) and `_transfer_job_to_invoice_intent_impl_20260908` (preflight pins
 `4a5bbfc89bd4a5324dbbf0aab9394a9d`, the 20270416213000 body; postflight pins `48235b24409328ff4a6c7cf864f9cb87`) and Taha's
 booking calculation `_sync_quote_job_reservations` (preflight pins `dceb55c5ff8556ac974a97a7e85d11b1`, the 20270309090000 body;
 postflight pins `0fbb6908970bde486a3256406ab09376`: a completed job's demand is its sprayed quantity, so a booking-backed job

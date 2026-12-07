@@ -411,6 +411,11 @@ async function prove() {
     ...chain.filter((x) => x > CANDIDATE).map((name) => ({ name, local: true })),
     ...tail.filter((x) => path.basename(x) > CANDIDATE).map((file) => ({ name: path.basename(file), file })),
   ].sort((x, y) => rank(x) - rank(y) || (x.name < y.name ? -1 : 1));
+  // A branch-only follow-up stamped below a staging migration replays in a different order on staging (it lands
+  // last) than on a fresh install (stamp order). CI's "Migration stamps" check refuses such a PR until the merge
+  // captain restamps it, which makes the two orders agree; until then this run follows staging's order and says so.
+  const staleStamps = after.filter((m) => rank(m) === 1 && after.some((s) => rank(s) === 0 && s.name > m.name));
+  if (staleStamps.length) say(`FOLLOWUP_ORDER_WARNING staging order used; stamped below a staging migration (captain restamps at merge): ${staleStamps.map((m) => m.name).join(', ')}`);
   for (const m of after) {
     const sql = m.local ? readFileSync(path.join(ROOT, 'supabase', 'migrations', m.name), 'utf8') : git(['show', `${stagingHead}:${m.file}`]);
     applySql(sql.replaceAll('\r\n', '\n'), `2.2 follow-up ${m.local ? 'local' : 'staging'} ${m.name}`);

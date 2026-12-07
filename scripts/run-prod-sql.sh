@@ -99,6 +99,8 @@ check_dry_file() {
   [ "$(lines_of "$f" '(^|[^a-z_])(commit|rollback|savepoint|copy|execute|format|concat|concat_ws|chr|decode|convert_from|replace|translate|overlay|lpad|rpad|repeat|reverse|nextval|setval|lastval|sequence)([^a-z_]|$)|pg_(advisory|terminate|cancel|reload|create|drop|replication|switch|rotate)|dblink|fdw|foreign|background|cron|http|pg_net|\|\||U&')" = 0 ] \
     || refuse "$f uses a banned word or string-building (commit, rollback, execute, ||, format, dblink, fdw, cron, http ...); a dry run must stay one rolled-back block" 3
   fn_allow_check "$f"
+  # The block must reach the sentinel and nothing may catch it: no early return, no labels (exit outer block), no handlers.
+  [ "$(grep -v 'ONE_TIME_DRY_RUN_OK' "$tmp/$f" | grep -ciE '(^|[^a-z_])(return|exception|goto)([^a-z_]|$)|<<|>>' || true)" = 0 ]     || refuse "$f: return, labels and exception handlers are banned; the block must run to the sentinel and let it roll back" 3
   grep -qiE '^[[:space:]]*do[[:space:]]+\$[a-z_]*\$' "$tmp/$f" || refuse "$f must be one DO block" 3
   local after; after="$(sed -n '/ONE_TIME_DRY_RUN_OK/,$p' "$tmp/$f" | tail -n +2 | grep -vE '^[[:space:]]*$' || true)"
   [ "$(printf '%s

@@ -70,6 +70,17 @@ assert.equal(listed.status, 0, `a function named on the reviewed ALLOW line is a
 const tableOk = run("local-dryrun", "d.sql", dry("create temp table t(x numeric(10,2));\ninsert into t (x) values (round(1.234, 2));"), { out: `{"_tag":"Error","error":{"code":"X","message":"failed to execute query: error: ONE_TIME_DRY_RUN_OK: {}"}}\n`, rc: 1 });
 assert.equal(tableOk.status, 0, `plain DML passes: ${tableOk.out}`); pass++;
 
+// Terra round 6: the block must reach the sentinel; an early return or a handler that catches it would commit.
+const expectNoEscape = (label, body) => {
+  const r = run("local-dryrun", "d.sql", dry(body));
+  assert.equal(r.status, 3, `${label}: ${r.out}`);
+  assert.match(r.out, /return, labels and exception handlers/, label);
+  pass++;
+};
+expectNoEscape("early return", "insert into t (x) values (1);\nreturn;");
+expectNoEscape("handler catches the sentinel", "begin\ninsert into t (x) values (1);\nexception when others then null;\nend;");
+expectNoEscape("exit outer block by label", "<<outer>>\nbegin\nexit outer;\nend;");
+
 const okDry = dry("create temp table t(x int);");
 const good = `{"_tag":"Error","error":{"code":"LegacyDbQueryExecError","message":"failed to execute query: error: ONE_TIME_DRY_RUN_OK: {}"}}\n`;
 let r = run("local-dryrun", "d.sql", okDry, { out: good, rc: 1 });

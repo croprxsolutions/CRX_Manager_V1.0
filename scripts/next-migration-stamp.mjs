@@ -65,17 +65,40 @@ export function laterStamps(seen, stamp) {
   });
 }
 
+// Warning text when a branch's added migrations do not all sit above origin and the open PRs, else null (#3150).
+// Its own PR and local worktrees never count. Every added migration is restamped, in order, so their order holds.
+export function staleStampWarning({ added, seen, prNumber, now = new Date() }) {
+  const mine = added.map(stampOf).filter(Boolean).sort();
+  if (!mine.length) return null;
+  const others = seen.filter((s) => s.stamp >= mine[0] && (/^origin\//.test(s.source) || (s.source.startsWith("open PR #") && s.source !== `open PR #${prNumber}`)));
+  if (!others.length) return null;
+  const landed = others.some((s) => s.source.startsWith("origin/"));
+  const top = others.reduce((a, b) => (b.stamp > a.stamp ? b : a));
+  const all = [...seen];
+  const commands = mine.map((old) => {
+    const { stamp } = nextStamp(all, { now });
+    all.push({ stamp, source: "this restamp" });
+    return `  node scripts/restamp-migration.mjs ${old} --to ${stamp}`;
+  });
+  return `WARNING (migration stamp): ${mine[0]} is not newer than ${top.stamp} (${top.source}). ` +
+    (landed
+      ? "Staging or main already holds a later stamp, so restamp before any Sol run:"
+      : "Only open PRs are ahead: restamp only if that PR merges first:") +
+    `\n${commands.join("\n")}`;
+}
+
 function run(cmd, args) {
   const r = spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed: ${(r.stderr || r.stdout || r.error?.message || "").trim()}`);
   return r.stdout;
 }
 
-function collect() {
+// fetch: false for the Sol proof writer, which pins its review base to the refs it already has.
+export function collect({ fetch = true } = {}) {
   const seen = [];
   const add = (path, source) => { const stamp = stampOf(path); if (stamp) seen.push({ stamp, source }); };
 
-  run("git", ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/staging:refs/remotes/origin/staging"]);
+  if (fetch) run("git", ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/staging:refs/remotes/origin/staging"]);
   const mainFiles = run("git", ["ls-tree", "-r", "--name-only", "origin/main", `${DIR}/`]).split("\n").map((p) => p.trim()).filter(Boolean);
   for (const p of mainFiles) add(p, "origin/main");
   const onMain = new Set(mainFiles);

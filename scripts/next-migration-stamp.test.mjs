@@ -2,7 +2,7 @@
 // Self-test for next-migration-stamp's choice logic with fixture stamp lists.
 // Run: node scripts/next-migration-stamp.test.mjs
 import assert from "node:assert/strict";
-import { laterStamps, nextStamp, stampOf, hotfixStamp } from "./next-migration-stamp.mjs";
+import { laterStamps, nextStamp, stampOf, hotfixStamp, staleStampWarning } from "./next-migration-stamp.mjs";
 
 const NOW = new Date("2026-11-02T12:00:30Z");
 const fixture = [
@@ -54,4 +54,19 @@ assert.equal(hotfixStamp({ mainTop: "20270109100000", ceiling: "20270110000000" 
 assert.throws(() => hotfixStamp({ mainTop: "20270109100000", ceiling: "20270109100001" }), /no free stamp/);
 assert.equal(hotfixStamp({ mainTop: "20270109105930" }), "20270109110000");
 assert.equal(hotfixStamp({ mainTop: "20270109100030", ceiling: "20270109100100" }), "20270109100031", "a free second when no whole minute fits");
+// Catch-up warning (#3150): a branch migration overtaken on staging, or holding less than an open PR's stamp.
+{
+  const added = ["supabase/migrations/20261102110000_b.sql", "supabase/migrations/20261102100000_a.sql"];
+  const own = [{ stamp: "20261102110000", source: "worktree C:/x" }, { stamp: "20261102110000", source: "open PR #7" }];
+  const seen = [...own, { stamp: "20261102130000", source: "origin/staging" }];
+  const warn = staleStampWarning({ added, seen, prNumber: 7, now: NOW });
+  assert.match(warn, /^WARNING \(migration stamp\)/);
+  assert.match(warn, /20261102130000 \(origin\/staging\)/);
+  // Every added migration is restamped, oldest first, so their order is kept.
+  assert.match(warn, /restamp-migration\.mjs 20261102100000 --to 20261102140000\n.*restamp-migration\.mjs 20261102110000 --to 20261102150000/);
+  assert.match(staleStampWarning({ added, seen: [{ stamp: "20261102130000", source: "open PR #9" }], prNumber: 7, now: NOW }), /only if that PR merges first/);
+  // Its own PR and worktrees never count; neither does an older stamp.
+  assert.equal(staleStampWarning({ added, seen: [...own, { stamp: "20261102130000", source: "worktree C:/y" }, { stamp: "20261101000000", source: "origin/staging" }], prNumber: 7, now: NOW }), null);
+  assert.equal(staleStampWarning({ added: [], seen, prNumber: 7, now: NOW }), null);
+}
 console.log("next-migration-stamp tests passed");

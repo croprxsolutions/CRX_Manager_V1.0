@@ -40,9 +40,12 @@ export const daysBetween = (a: string, b: string) => Math.round((parseLocalDate(
  * (Mason's #3146 review, MED 1): the kind (Owes us / Is in credit) gives the direction, never the sign. Blank is 0.
  */
 export function parseOpeningAmount(input: string): { cents: number | null; error?: string } {
-  const plain = input.replace(/[$,\s]/g, '');
-  if (!plain) return { cents: 0 };
-  if (/^[-(]|\)$/.test(plain)) return { cents: null, error: 'Enter the amount without a minus sign or brackets. For money the customer has with you, pick "Is in credit".' };
+  const bare = input.replace(/[$\s]/g, '');
+  if (!bare) return { cents: 0 };
+  if (/^[-(]|\)$/.test(bare)) return { cents: null, error: 'Enter the amount without a minus sign or brackets. For money the customer has with you, pick "Is in credit".' };
+  // Commas only as thousands separators: "1,2,3" is a typo, not $123.00.
+  if (bare.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(bare)) return { cents: null, error: 'Enter a plain dollar amount, such as 1,250.00.' };
+  const plain = bare.replace(/,/g, '');
   if (!isWholeCentDollarInput(plain)) {
     return { cents: null, error: /^\d*\.\d{3,}$/.test(plain) ? MONEY_PRECISION_MESSAGE : 'Enter a plain dollar amount, such as 1,250.00.' };
   }

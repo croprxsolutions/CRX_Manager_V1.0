@@ -269,7 +269,8 @@ const CASES = [
       t2 ~ 'OPENING_BALANCE_LOCKED', t ~ 'OPENING_BALANCE_LOCKED');
     BEGIN UPDATE public.invoices SET season = season - 1 WHERE id = (r ->> 'invoice_id')::uuid; t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;
     BEGIN UPDATE public.invoices SET posted_at = posted_at - interval '40 days' WHERE id = (r ->> 'invoice_id')::uuid; t := t || ' / NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := t || ' / ' || SQLERRM; END;
-    v := v || '|' || (t ~ '^OPENING_BALANCE_LOCKED[^/]* / OPENING_BALANCE_LOCKED');
+    BEGIN UPDATE public.invoices SET total_cost_cents = 50000 WHERE id = (r ->> 'invoice_id')::uuid; t := t || ' / NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := t || ' / ' || SQLERRM; END;
+    v := v || '|' || (t ~ '^OPENING_BALANCE_LOCKED[^/]* / OPENING_BALANCE_LOCKED[^/]* / OPENING_BALANCE_LOCKED');
     ${ob(C.c1, 'credit', 100, TODAY)}
     BEGIN DELETE FROM public.prepay_credits WHERE id = (r ->> 'prepay_credit_id')::uuid; t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;
     v := v || '|' || (t ~ 'OPENING_BALANCE_LOCKED');

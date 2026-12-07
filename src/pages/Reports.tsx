@@ -905,8 +905,11 @@ export default function Reports() {
       setShowYeDialog(false);
     } catch (err: unknown) {
       const scope = yearEndScopeRefusal(err);
-      if (!scope) Sentry.captureException(toSentryError(err), { extra: { context: 'generate_year_end_summary' } });
-      toast('error', scope ?? sanitizeError(err));
+      if (scope) toast('error', scope);
+      else {
+        Sentry.captureException(toSentryError(err), { extra: { context: 'generate_year_end_summary' } });
+        toast('error', sanitizeError(err));
+      }
     }
     setYeLoading(false);
   };

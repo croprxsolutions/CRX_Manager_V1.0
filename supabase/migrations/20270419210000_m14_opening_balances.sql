@@ -125,7 +125,7 @@ BEGIN
   IF (OLD.invoice_type IS NOT DISTINCT FROM 'opening_balance') <> (NEW.invoice_type IS NOT DISTINCT FROM 'opening_balance') THEN
     RAISE EXCEPTION 'OPENING_BALANCE_TYPE_LOCKED: an invoice cannot become, or stop being, an opening balance';
   END IF;
-  -- Posted (or later): never back to draft or unposted; its customer, date, season, posting stamp and amount are the ones entered and it is
+  -- Posted (or later): never back to draft or unposted; its customer, date, season, posting stamp, amount and cost (none) are the ones entered and it is
   -- never deleted (void_invoice zeroes the total in the one update that voids it).
   IF OLD.invoice_type = 'opening_balance' AND OLD.status NOT IN ('draft', 'unposted')
      AND (NEW.status IN ('draft', 'unposted')
@@ -137,6 +137,7 @@ BEGIN
           OR NEW.season IS DISTINCT FROM OLD.season
           OR NEW.posted_at IS DISTINCT FROM OLD.posted_at
           OR NEW.posted_by IS DISTINCT FROM OLD.posted_by
+          OR NEW.total_cost_cents IS DISTINCT FROM OLD.total_cost_cents
           OR (OLD.status = 'voided' AND NEW.status IS DISTINCT FROM 'voided')
           OR (NEW.total_amount_cents IS DISTINCT FROM OLD.total_amount_cents
               AND NOT (OLD.status <> 'voided' AND NEW.status = 'voided' AND NEW.total_amount_cents = 0))) THEN
@@ -148,7 +149,7 @@ $function$;
 ALTER FUNCTION public._guard_opening_balance_invoice_20270416() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._guard_opening_balance_invoice_20270416() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER guard_opening_balance_invoice
-  BEFORE INSERT OR DELETE OR UPDATE OF invoice_type, status, total_amount_cents, customer_id, invoice_date, deleted_at, due_date, header_notes, season, posted_at, posted_by ON public.invoices
+  BEFORE INSERT OR DELETE OR UPDATE OF invoice_type, status, total_amount_cents, customer_id, invoice_date, deleted_at, due_date, header_notes, season, posted_at, posted_by, total_cost_cents ON public.invoices
   FOR EACH ROW EXECUTE FUNCTION public._guard_opening_balance_invoice_20270416();
 
 CREATE FUNCTION public._guard_opening_balance_lines_20270416()

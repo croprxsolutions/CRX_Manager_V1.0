@@ -65,6 +65,10 @@ describe('M14 opening balance rules', () => {
     expect(parseOpeningAmount('$-5')).toEqual({ cents: null, error: sign });
     const format = 'Enter a plain dollar amount, such as 1,250.00.';
     for (const bad of ['1e5', 'abc', '12-34', '1.2.3']) expect(parseOpeningAmount(bad)).toEqual({ cents: null, error: format });
+    // Commas must group thousands (Luna r7 MED): "1,2,3" is a typo, not $123.00.
+    for (const bad of ['1,2,3', '12,50.00', '1,25', ',500', '1,,000']) expect(parseOpeningAmount(bad)).toEqual({ cents: null, error: format });
+    expect(parseOpeningAmount('1,000,000.5')).toEqual({ cents: 100000050 });
+    expect(parseOpeningAmount('$ 12,500')).toEqual({ cents: 1250000 });
     expect(parseOpeningAmount('1.999')).toEqual({ cents: null, error: 'Enter an amount with no more than two decimal places.' });
     // The field error is the parser's, not "above $0.00".
     expect(openingErrors({ amountCents: null, amountError: format, asOf: today, today, closed }).amount).toBe(format);

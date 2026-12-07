@@ -449,13 +449,14 @@ function adjustmentEntry(a: Row, who: Who): HistoryEntry {
   };
 }
 
-function creditEntry(c: Row, who: Who, audits: Row[] = [], voids: Row[] = []): HistoryEntry {
+function creditEntry(c: Row, who: Who, audits: Row[] = [], voids: Row[] = [], openingDays = new Map<string, string>()): HistoryEntry {
   const overpayment = c.source_type === 'overpayment';
   const ref = (c.source_reference as string) || (c.reference_number as string) || '';
   // M14: a balance carried over from Chem Man, not money received.
   if (c.source_type === 'opening_balance') {
     return {
-      key: `c-${c.id}`, at: c.created_at as string, day: businessDay(c.created_at as string), kind: 'in', what: 'Opening balance (credit)',
+      // Its as-of day, as on Financials and Month-End (the row is still ordered by when it was entered).
+      key: `c-${c.id}`, at: c.created_at as string, day: openingDays.get(c.id as string) ?? businessDay(c.created_at as string), kind: 'in', what: 'Opening balance (credit)',
       sub: 'From Chem Man', ref: '', by: who(c.created_by), cents: initialAmount(c, audits, voids),
     };
   }
@@ -525,6 +526,16 @@ export async function loadPrepayHistory(customerId: string): Promise<HistoryRow[
   const voids = voidedSets.length ? await all((from, to) => supabase.from('financial_audit_log')
     .select('id, entity_id, actor_user_id, old_values, new_values, created_at', { count: 'exact' })
     .eq('operation_type', 'payment_voided').in('entity_id', voidedSets).order('id').range(from, to)) : [];
+  // M14: an opening credit's as-of day. A caller who may not read opening balances (a rep off the split) keeps the entry day.
+  const openingDays = new Map<string, string>();
+  if (credits.some((c) => c.source_type === 'opening_balance')) {
+    const { data, error } = await supabase.rpc('get_customer_opening_balances', { p_customer_id: customerId });
+    if (!error) {
+      for (const r of assertRpcResult<{ prepay_credit_id: string | null; as_of: string }[]>(data, 'get_customer_opening_balances')) {
+        if (r.prepay_credit_id) openingDays.set(r.prepay_credit_id, r.as_of);
+      }
+    }
+  }
   const people = [...new Set([...credits.map((c) => c.created_by), ...apps.map((a) => a.applied_by), ...reversals.map((r) => r.performed_by),
     ...audits.map((a) => a.actor_user_id), ...voids.map((v) => v.actor_user_id)].filter(Boolean) as string[])];
   const names = people.length ? await all<{ id: string; full_name: string | null }>((from, to) => supabase.from('profiles')
@@ -533,7 +544,7 @@ export async function loadPrepayHistory(customerId: string): Promise<HistoryRow[
 
   const rows: HistoryEntry[] = [
     // A voided payment's prepay never counted (the void zeroes it and removes what it paid); everything else did.
-    ...credits.filter((c) => initialAmount(c, audits, voids) > 0).map((c) => creditEntry(c, who, audits, voids)),
+    ...credits.filter((c) => initialAmount(c, audits, voids) > 0).map((c) => creditEntry(c, who, audits, voids, openingDays)),
     ...voids.map((v) => voidEntry(v, who)).filter((e) => e.cents !== 0),
     ...audits.map((a) => adjustmentEntry(a, who)),
     ...apps.map((a) => applicationEntry(a, credits, who)),

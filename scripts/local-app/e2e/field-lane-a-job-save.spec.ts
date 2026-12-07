@@ -16,6 +16,7 @@ const fieldName = `Invented Lane A Field ${run}`;
 const vehicle = randomUUID();
 const load = randomUUID();
 const load2 = randomUUID(); // the second tank, mixed after an office save
+const load3 = randomUUID(); // a tank attempt naming a line whose supplier changed
 const otherCustomer = randomUUID(); // a second invented farm for the customer-lock case
 const crew = randomUUID();
 const mixer = `Invented Lane A Mixer ${run}`;
@@ -136,11 +137,11 @@ test.afterAll(() => {
   const ids = `SELECT id FROM public.jobs WHERE customer_id = '${customer}'`;
   // Invented test rows only, in the local test database.
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
-    DELETE FROM public.inventory_transactions WHERE field_load_id IN ('${load}', '${load2}');
-    DELETE FROM public.field_load_inputs WHERE load_id IN ('${load}', '${load2}');
-    DELETE FROM public.field_load_revisions WHERE load_id IN ('${load}', '${load2}');
-    DELETE FROM public.field_load_jobs WHERE load_id IN ('${load}', '${load2}');
-    DELETE FROM public.field_loads WHERE id IN ('${load}', '${load2}');
+    DELETE FROM public.inventory_transactions WHERE field_load_id IN ('${load}', '${load2}', '${load3}');
+    DELETE FROM public.field_load_inputs WHERE load_id IN ('${load}', '${load2}', '${load3}');
+    DELETE FROM public.field_load_revisions WHERE load_id IN ('${load}', '${load2}', '${load3}');
+    DELETE FROM public.field_load_jobs WHERE load_id IN ('${load}', '${load2}', '${load3}');
+    DELETE FROM public.field_loads WHERE id IN ('${load}', '${load2}', '${load3}');
     DELETE FROM public.idempotency_keys WHERE (result->>'job_id')::uuid IN (${ids});
     DELETE FROM public.activity_feed WHERE related_entity_id IN (${ids});
     DELETE FROM public.job_chemicals WHERE job_id IN (${ids});
@@ -523,6 +524,26 @@ test('database fix: an office save keeps line ids so the next tank confirms, cos
   expect(after).not.toContain(swapped);
   expect(after).toContain(keptIds.split(',').find((id) => id !== swapped));
   expect(sql(`SELECT product_id::text FROM public.job_chemicals WHERE job_id = '${job}' AND source_vendor_id = '${OTHER_VENDOR}';`)).toBe(OTHER_PRODUCT);
+
+  // A supplier change also gives a new id: a mixer working from an older tank that names the line is
+  // refused, instead of drawing CRX product under the line's new Customer source (Sol DB R1 HIGH).
+  const beforeSource = sql(`SELECT id FROM public.job_chemicals WHERE job_id = '${job}' AND source_vendor_id = '${OTHER_VENDOR}';`);
+  await page.goto(`/jobs/${job}`);
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
+  await lineWithSource(page, OTHER_VENDOR).getByLabel('Sourced from', { exact: true }).selectOption(customerVendor);
+  const toCustomer = await save(page, /Save Changes/);
+  expect(toCustomer.res.ok(), await toCustomer.res.text()).toBe(true);
+  expect(ids().split(',')).not.toContain(beforeSource);
+  const stale = await page.request.post(`${api.origin}/rest/v1/rpc/confirm_field_load`, {
+    headers: api.headers,
+    data: {
+      p_load_id: load3, p_vehicle_id: vehicle, p_mixed_by_name: mixer, p_finished_gallons: 100, p_water_gallons: 90,
+      p_leftover_gallons: 0, p_leftover_disposition: 'ran_dry', p_job_ids: [job],
+      p_inputs: [{ product_id: OTHER_PRODUCT, amount: 5, unit: 'gal', job_chemical_id: beforeSource }], p_idempotency_key: `lane-a-load3-${run}`,
+    },
+  });
+  expect(stale.ok()).toBe(false);
+  expect(await stale.text()).toContain('FIELD_LOAD_JOB_LINE_INVALID');
 });
 
 test('a completed batch job keeps its suppliers: a change is refused or not offered', async ({ page }) => {

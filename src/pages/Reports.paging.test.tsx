@@ -32,6 +32,8 @@ const H = vi.hoisted(() => ({
   exportToCSV: vi.fn(),
   // Every report-function call's name and arguments, in order.
   rpcCalls: [] as { name: string; args: Record<string, unknown> | undefined }[],
+  // A source whose reads wait until the gate opens, like a slow request.
+  hold: null as { source: string; gate: Promise<void> } | null,
 }));
 
 const SERVER_ROW_CAP = 1000;
@@ -62,7 +64,7 @@ function serverRead(source: string, all: () => Row[]): Record<string, unknown> {
     return { data: rows.slice(from, to + 1).slice(0, SERVER_ROW_CAP), error: null, count: countRequested ? rows.length : null };
   };
   b.then = (onFulfilled: (v: unknown) => unknown, onRejected?: (e: unknown) => unknown) =>
-    Promise.resolve().then(settle).then(onFulfilled, onRejected);
+    Promise.resolve(H.hold?.source === source ? H.hold.gate : undefined).then(settle).then(onFulfilled, onRejected);
   return b;
 }
 
@@ -127,6 +129,7 @@ beforeEach(() => {
   H.auth.role = 'admin';
   H.auth.profile = { id: 'admin-1', role: 'admin' };
   H.failPage = null;
+  H.hold = null;
   H.reads = [];
   H.orders = {};
   H.tables = {};
@@ -384,17 +387,57 @@ describe('Customer Balance with a customer that cannot be shown as of the date',
   it('starts the Sales report over, with no earlier rows, when a different user signs in on the same screen', async () => {
     H.auth.role = 'sales_rep';
     H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
+    H.functions.get_chemical_sale_history = [
+      { invoice_date: '2026-11-12', invoice_id: 'inv-a', invoice_number: 'INV-0101', invoice_item_id: 'l1', line_order: 0, customer_id: 'c1', customer_name: 'Rep One Farm',
+        account_number: '1', product_id: 'gly', product_name: 'Glyphosate', epa_registration: null, manufacturer: null, vendor: null, category: null, is_rup: false, crop: null,
+        acres: null, quantity: 1, unit: 'gal', unit_price_cents: 100, total_cents: 100, unit_cost_cents: null, total_cost_cents: null, margin_pct: null, split_group_id: null, split_pct: null },
+    ];
     const view = render(<MemoryRouter><Reports /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
     await screen.findByRole('button', { name: 'Sales', pressed: true });
     fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-11-01' } });
     fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-11-30' } });
     const calls = () => H.rpcCalls.filter((c) => c.name === 'get_chemical_sale_history').length;
-    await waitFor(() => expect(calls()).toBeGreaterThan(0));
+    const shownRows = () => screen.getByTestId('rows:No billed chemical sales match these filters');
+    await waitFor(() => expect(shownRows()).toHaveTextContent('1'));
+    expect(JSON.parse(shownRows().getAttribute('data-last') ?? 'null')).toMatchObject({ customer_name: 'Rep One Farm' });
     const before = calls();
+    let open = () => {};
+    H.hold = { source: 'get_chemical_sale_history', gate: new Promise<void>((r) => { open = r; }) };
+    H.functions.get_chemical_sale_history = [{ ...H.functions.get_chemical_sale_history[0], invoice_item_id: 'l2', customer_name: 'Rep Two Farm' }];
     H.auth.profile = { id: 'rep-2', role: 'sales_rep' };
     view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
     await waitFor(() => expect(calls()).toBe(before + 1));
+    // While the second rep's read is pending, nothing of the first rep's stays on screen.
+    expect(shownRows()).toHaveTextContent('0');
+    open();
+    await waitFor(() => expect(JSON.parse(shownRows().getAttribute('data-last') ?? 'null')).toMatchObject({ customer_name: 'Rep Two Farm' }));
+  });
+
+  it('keeps Purchases Export off while a new range loads, so it never exports the last range', async () => {
+    H.auth.role = 'sales_rep';
+    H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
+    H.functions.get_chemical_history = [
+      { transaction_date: '2026-11-05', transaction_type: 'Purchase', reference_number: 'PO-1', customer_name: 'Nutrien Ag', quantity: 120, unit: 'gal', unit_price: null, total_amount: null, notes: null },
+    ];
+    render(<MemoryRouter><Reports /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Purchases', pressed: false }));
+    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-11-30' } });
+    fireEvent.click(screen.getByRole('button', { name: 'pick product' }));
+    await waitFor(() => expect(screen.getByTestId('rows:No purchases in this range')).toHaveTextContent('1'));
+    const exportButton = () => screen.getByRole('button', { name: /Export CSV/ });
+    await waitFor(() => expect(exportButton()).toBeEnabled());
+
+    let open = () => {};
+    H.hold = { source: 'get_chemical_history', gate: new Promise<void>((r) => { open = r; }) };
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-12-31' } });
+    await waitFor(() => expect(H.rpcCalls.filter((c) => c.name === 'get_chemical_history').at(-1)?.args).toMatchObject({ p_end_date: '2026-12-31' }));
+    expect(exportButton()).toBeDisabled();
+    open();
+    H.hold = null;
+    await waitFor(() => expect(exportButton()).toBeEnabled());
   });
 
   it('opens Chemical History on Sales and shows only purchase rows under Purchases', async () => {

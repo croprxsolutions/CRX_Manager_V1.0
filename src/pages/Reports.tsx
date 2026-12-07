@@ -1811,7 +1811,7 @@ export default function Reports() {
               onDates={(start, end) => { setStartDate(start); setEndDate(end); }} onPreset={applyPreset}
               activePreset={activePreset} presetDates={getPresetDates} />
           ) : (<>
-          {dateFilterBar(handleOperationalCSV, reportFailed || (operationalTab === 'price_list' && !priceListExportReady) || (operationalTab === 'inventory_cost' && loading))}
+          {dateFilterBar(handleOperationalCSV, reportFailed || (operationalTab === 'price_list' && !priceListExportReady) || ((operationalTab === 'inventory_cost' || operationalTab === 'chemical_history') && loading))}
 
           {reportFailedBanner}
 

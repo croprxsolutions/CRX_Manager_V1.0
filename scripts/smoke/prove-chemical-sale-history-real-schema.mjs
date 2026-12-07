@@ -165,7 +165,7 @@ const CASES = [
   ['1 one-payer sale: two rows equal to its product lines', ADMIN, reportAs(`${NOV}, NULL, '${C.one}'`, ALL),
     'M15-I1:[M15] One Farm:M15-1:[M15] Glyphosate 4 Plus:34704-890:Loveland:Nutrien Ag:Herbicide:false:Corn:120.00:30.0000:gal:2150:64500:1520:45600:29.3,'
     + 'M15-I1:[M15] One Farm:M15-1:[M15] Dual II Magnum:100-818:Syngenta:Helena Agri:Herbicide:true:Corn:-:10.0000:gal:9500:95000:7130:71300:24.9,'
-    + 'M15-I3:[M15] One Farm:M15-1:[M15] Headline AMP:7969-289:BASF:CHS:Fungicide:false:-:-:2.5000:gal:0:0:8800:22000:-'],
+    + 'M15-I3:[M15] One Farm:M15-1:[M15] Headline AMP:7969-289:BASF:CHS:Fungicide:true:-:-:2.5000:gal:0:0:8800:22000:-'],
   ['2 50/50 Bill Split: one row per payer, 1.25 gal each, own invoice, one group, 50%', ADMIN, `
     ${reportAs(`${NOV}, '${P.gly}'`, ['invoice_number', 'customer_name', 'quantity', 'total_cents', 'total_cost_cents', `(r.split_group_id = '${GROUP}')`, 'split_pct::numeric(5,2)'])}
     v := v || '|' || (SELECT sum(quantity)::text || ':' || sum(total_cents)::text FROM public.get_chemical_sale_history(${NOV}, '${P.gly}') r WHERE r.split_group_id IS NOT NULL);`,
@@ -235,7 +235,7 @@ function runCases(stage) {
   return failed;
 }
 const oldReportMd5 = () => scalar(`SELECT string_agg(md5(p.oid::regprocedure::text || prosrc || coalesce(array_to_string(proacl, ','), '')
-    || prosecdef::text || provolatile::text || coalesce(array_to_string(proconfig, ';'), '') || pg_get_userbyid(proowner)
+    || prosecdef::text || proisstrict::text || provolatile::text || coalesce(array_to_string(proconfig, ';'), '') || pg_get_userbyid(proowner)
     || pg_get_function_arguments(p.oid) || pg_get_function_result(p.oid)), ',' ORDER BY p.oid::regprocedure::text)
   FROM pg_proc p WHERE p.proname IN ('get_chemical_history', '_get_chemical_history_cost_step2_impl');`);
 
@@ -246,11 +246,12 @@ try {
   if (before.length) throw new Error(`cases passed before the apply:\n  ${before.join('\n  ')}`);
   console.log(`BEFORE: all ${CASES.length} cases fail (no report yet)`);
   const md5Before = oldReportMd5();
+  assert.equal(md5Before.split(',').length, 2, 'get_chemical_history and its impl must both exist before the apply');
   const apply = applyAsOneMessage(MIGRATION_PATH, { allowFailure: true });
   if (apply.status !== 0) throw new Error(`apply failed:\n${apply.stderr}`);
   assert.equal(oldReportMd5(), md5Before, 'get_chemical_history (Purchases) changed');
   console.log('PASS get_chemical_history and its impl are byte-identical after the apply');
-  const sqlIn = (input) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1'], { input, allowFailure: true });
+  const sqlIn = (input) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1', '-f', '-'], { input, allowFailure: true });
   const again = sqlIn(readFileSync(MIGRATION_PATH, 'utf8'));
   assert.notEqual(again.status, 0); assert.match(again.stderr, /M15_PREFLIGHT: already applied/);
   console.log('PASS a second apply stops at its preflight');

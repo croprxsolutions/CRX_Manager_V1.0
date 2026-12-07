@@ -113,6 +113,42 @@ it('keeps Export and Print off while a typed manufacturer waits to reach the rep
   expect(screen.getByRole('button', { name: 'Clear filters' })).toBeEnabled();
 });
 
+it('shows loading, not the last manufacturer\'s rows, while a typed manufacturer waits to reach the report', async () => {
+  show(true);
+  await screen.findByText('Hollow Creek LLC');
+  fireEvent.change(screen.getByLabelText('Manufacturer contains'), { target: { value: 'Bay' } });
+  expect(screen.queryByText('Hollow Creek LLC')).not.toBeInTheDocument();
+});
+
+it('starts no read and keeps the rows when the phone sheet is applied unchanged', async () => {
+  phone.on = true;
+  show(true);
+  await screen.findByText('Hollow Creek LLC');
+  const calls = rpc.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+  await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: 'Filters' })).getByRole('button', { name: 'Apply filters' })); });
+  expect(rpc.mock.calls.length).toBe(calls);
+  expect(screen.getByText('Hollow Creek LLC')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'CSV' })).toBeEnabled();
+});
+
+it('drops the sheet\'s date error with the sheet when the screen grows past phone width', async () => {
+  phone.on = true;
+  const view = show(true);
+  await screen.findByText('Hollow Creek LLC');
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+  const sheet = screen.getByRole('dialog', { name: 'Filters' });
+  fireEvent.change(within(sheet).getByLabelText('Start Date'), { target: { value: '2026-12-31' } });
+  fireEvent.change(within(sheet).getByLabelText('End Date'), { target: { value: '2026-12-01' } });
+  fireEvent.click(within(sheet).getByRole('button', { name: 'Apply filters' }));
+  phone.on = false;
+  view.rerender(<MemoryRouter><ChemicalSaleHistory isAdmin {...props} /></MemoryRouter>);
+  phone.on = true;
+  view.rerender(<MemoryRouter><ChemicalSaleHistory isAdmin {...props} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+  expect(screen.getByRole('dialog', { name: 'Filters' })).not.toHaveTextContent('The start date is after the end date');
+});
+
 it('never shows the last range\'s rows or allows Export once the dates change', async () => {
   const view = show(true);
   await screen.findByText('Hollow Creek LLC');

@@ -13,9 +13,9 @@
 --   - Filters: dates (required, inclusive), product, customer (the payer), vendor (case-insensitive, equal),
 --     manufacturer (contains, case-insensitive, literal text), category. Everything else optional.
 --   - Vendor: the line's own vendor (M3) when set, else the product's.
---   - RUP: the product is RUP, or the line has a sale-time RUP sales record (not voided), or the EPA reg kept on the
---     line is RUP in the registry (epa_registrations.rup_status 'yes', keyed by _normalize_epa_registration). The
---     EPA reg column shows the line's own, else the product's; the registry check uses only the line's own.
+--   - RUP: the product is RUP, or the line has a sale-time RUP sales record (not voided), or the EPA reg the row
+--     shows is RUP in the registry (epa_registrations.rup_status 'yes', keyed by _normalize_epa_registration). The
+--     EPA reg column shows the line's own, else the product's; the registry check uses that same number.
 --     Unit is the line's own (NULL when the line has none, never today's product unit). Manufacturer and category
 --     are the product's current values (lines keep no copy).
 --   - Cost: unit cost is the line's cost_cents; total cost ROUND(cost_cents x quantity), the P&L rule; margin % to
@@ -62,7 +62,11 @@ BEGIN
               ('products', 'is_rup'), ('products', 'vendor'), ('customers', 'account_number'),
               ('customers', 'default_commission_split'), ('rup_sales_records', 'invoice_id'),
               ('rup_sales_records', 'invoice_item_id'), ('rup_sales_records', 'voided_at'),
-              ('epa_registrations', 'epa_registration'), ('epa_registrations', 'rup_status'))) <> 20 THEN
+              ('epa_registrations', 'epa_registration'), ('epa_registrations', 'rup_status'),
+              ('invoice_items', 'order_item_id'), ('invoices', 'order_id'), ('orders', 'customer_id'),
+              ('order_item_shares', 'order_item_id'), ('order_item_shares', 'customer_id'), ('order_item_shares', 'split_percentage'),
+              ('order_shares', 'order_id'), ('order_shares', 'customer_id'), ('order_shares', 'split_percentage'),
+              ('products', 'category'), ('products', 'epa_registration'), ('customers', 'farm_name'))) <> 32 THEN
     RAISE EXCEPTION 'M15_PREFLIGHT: a column the report reads is missing';
   END IF;
 END
@@ -109,9 +113,10 @@ BEGIN
          COALESCE(p.is_rup, false)
            OR EXISTS (SELECT 1 FROM public.rup_sales_records rs
                        WHERE rs.invoice_id = i.id AND rs.invoice_item_id = ii.id AND rs.voided_at IS NULL)
-           -- The registry is keyed by the normalized number (as the RUP sales check joins it).
+           -- The registry is keyed by the normalized number (as the RUP sales check joins it); the number checked is
+           -- the one the row shows, so the EPA reg and the RUP tag never disagree.
            OR EXISTS (SELECT 1 FROM public.epa_registrations er
-                       WHERE er.epa_registration = public._normalize_epa_registration(NULLIF(btrim(ii.epa_registration), ''))
+                       WHERE er.epa_registration = public._normalize_epa_registration(l.epa)
                          AND er.rup_status = 'yes'),
          i.crop_type, ii.acres, ii.quantity, NULLIF(btrim(ii.unit_size), ''),
          ii.unit_price_cents, ii.extended_cents,
@@ -126,7 +131,7 @@ BEGIN
     JOIN public.customers c ON c.id = i.customer_id
     JOIN public.products p ON p.id = ii.product_id
    CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(btrim(ii.vendor), ''), NULLIF(btrim(p.vendor), '')) AS vendor,
-                              COALESCE(NULLIF(btrim(ii.epa_registration), ''), p.epa_registration) AS epa,
+                              COALESCE(NULLIF(btrim(ii.epa_registration), ''), NULLIF(btrim(p.epa_registration), '')) AS epa,
                               ROUND(ii.cost_cents * ii.quantity)::bigint AS cost) l
     -- The payer's share of this line on a Bill Split sale: the line's own shares, else the card; the main customer
     -- has the rest (the same shares _bill_split_line_shares bills by).

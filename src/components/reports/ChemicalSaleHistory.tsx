@@ -411,8 +411,8 @@ function useFilterSheet(isPhone: boolean, apply: (d: SheetDraft) => void) {
   const [sheet, setSheet] = useState<SheetDraft | null>(null);
   const [sheetError, setSheetError] = useState('');
   // Past phone width the sheet and its unapplied draft are gone, so narrowing again never reopens it.
-  if (sheet && !isPhone) setSheet(null);
   const closeSheet = () => { setSheet(null); setSheetError(''); };
+  if (sheet && !isPhone) closeSheet();
   const applySheet = (d: SheetDraft) => {
     if (!d.start || !d.end) { setSheetError('Pick a start and end date'); return; }
     if (d.start > d.end) { setSheetError('The start date is after the end date'); return; }
@@ -439,7 +439,8 @@ export default function ChemicalSaleHistory({ isAdmin, startDate, endDate, onDat
     return () => clearTimeout(id);
   }, [mfg]);
   const setFilter = useCallback((patch: Partial<ChemicalSaleFilters>) => {
-    setFilters((f) => ({ ...f, ...patch }));
+    // Unchanged filters keep the same object, so applying them again starts no read.
+    setFilters((f) => (Object.entries(patch).every(([k, v]) => f[k as keyof ChemicalSaleFilters] === v) ? f : { ...f, ...patch }));
     if (patch.manufacturer !== undefined) setMfg(patch.manufacturer);
   }, []);
   const clearFilters = () => setFilter(NO_SALE_FILTERS);
@@ -500,7 +501,7 @@ export default function ChemicalSaleHistory({ isAdmin, startDate, endDate, onDat
       {failed ? (
         <Card><LoadFailedState title="Chemical history could not be loaded. Nothing is shown, and Export and Print are off until it loads." onRetry={retry} /></Card>
       ) : (
-        <ResultsCard cards={cards} loading={loading} shown={shown} isAdmin={isAdmin} columns={columns} sort={sort} setSort={setSort}
+        <ResultsCard cards={cards} loading={loading || mfgPending} shown={mfgPending ? NO_ROWS : shown} isAdmin={isAdmin} columns={columns} sort={sort} setSort={setSort}
           empty={empty} emptyText={<EmptyState {...empty} />} totalsBar={totalsBar} />
       )}
 

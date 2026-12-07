@@ -441,7 +441,7 @@ describe('generateQuotePdf', () => {
         const footer = textOnPage(page).filter((t) => typeof t === 'string' && t.split(/\s+/).some((w) => w === site)).join(' ');
         expect(footer).toContain('Test Ag Co');
         expect(footer).toContain('office@testag.test');
-        expect(footer).toContain('Prices valid for the period shown above. Subject to product availability.');
+        expect(footer).toContain('Quote valid until the date shown above. Prices and availability are subject to change due to manufacturer price increases, supply shortages or freight changes until the order is confirmed.');
       }
     });
   });

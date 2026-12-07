@@ -101,14 +101,6 @@ function remainderStatus(source, line, status, link = 'NULL') {
   `expected one ${status} remainder with the expected link`);
 }
 
-// Two pending rows on one line can both feed one load (row order follows random ids), so check the total.
-function scheduledTotal(source, line, link, quantity) {
-  return expect(`(SELECT count(*) >= 1 AND sum(quantity_remaining) = ${quantity} FROM public.delivery_remainders
-    WHERE original_delivery_id = ${source} AND order_item_id = '${line}'
-      AND status = 'scheduled' AND followup_delivery_id = ${link})`,
-  `expected ${quantity} scheduled on the replacement for this line`);
-}
-
 function items(delivery, count, line, quantity) {
   return expect(`(SELECT count(*) = ${count}
       AND COALESCE(sum(quantity) FILTER (WHERE order_item_id = '${line}'), 0) = ${quantity}
@@ -194,16 +186,16 @@ function completedVoid({ before = false, partial = false, successorScheduled = f
         ${cancel('u', tag + '-cancel-successor')}
         ${pending(order, null, 0, 0)}
       ` : ''}
-    ` : successorScheduled ? '' : partial ? pending(order, null, 2, 6) : pending(order, null, 1, 4)}
+    ` : successorScheduled ? '' : pending(order, null, 1, 4)}
     ${!before && !successorScheduled ? `
       f0 := r3::text;
-      ${replacement(data, 4, tag + '-replacement', partial ? [1, 2] : [0, 0])}
+      ${replacement(data, 4, tag + '-replacement')}
       ${voidDelivery(followupId, tag + '-reverse')}
       ${expect('r3::text = f0', 'same-key void did not replay the original receipt')}
       ${expect(`(SELECT quantity_remaining = 4 FROM public.order_items WHERE id = '${lines[0]}')`,
         'same-key void changed the order quantity twice')}
-      ${partial ? pending(order, null, 1, 2) : pending(order, null, 0, 0)}
-      ${partial ? scheduledTotal(origin, lines[0], replacementId, 4) : remainderStatus(origin, lines[0], 'scheduled', replacementId)}
+      ${pending(order, null, 0, 0)}
+      ${remainderStatus(origin, lines[0], 'scheduled', replacementId)}
     ` : ''}
     ${!before && successorScheduled ? `
       ${items('u', 1, lines[0], 2)}
@@ -212,8 +204,8 @@ function completedVoid({ before = false, partial = false, successorScheduled = f
       ${pending(order, followupId, 1, 2)}
       ${voidDelivery(followupId, tag + '-reverse-after-successor')}
       ${expect(`(SELECT quantity_remaining = 4 FROM public.order_items WHERE id = '${lines[0]}')`, 'void did not restore the order quantity')}
-      ${pending(order, origin, 2, 6)}
-      ${pending(order, null, 2, 6)}
+      ${pending(order, origin, 1, 4)}
+      ${pending(order, null, 1, 4)}
     ` : ''}`);
 }
 
@@ -469,7 +461,7 @@ function tinyAvailable(before = false) {
 
 function editedFollowupVoid() {
   const { order, origin, lines: [line], seed } = fixture('edited-followup', 1, 10, 5);
-  check('voiding a follow-up raised by Edit Delivery puts its whole planned amount back (7, not the first 2)', `
+  check('voiding a follow-up raised by Edit Delivery puts its whole planned amount back (7, not the first 2), counted once', `
     ${seed}
     ${complete(origin, 3, 'edited-original')}
     ${asUser(`r := ${createFollowup(origin, 'edited-followup')};`)}
@@ -479,7 +471,7 @@ function editedFollowupVoid() {
     ${pending(order, followupId, 1, 4)}
     ${voidDelivery(followupId, 'edited-void')}
     ${expect(`(SELECT quantity_remaining = 7 FROM public.order_items WHERE id = '${line}')`, 'expected 7 owed after the void')}
-    ${pending(order, origin, 2, 11)}
+    ${pending(order, origin, 1, 7)}
     ${asUser(`r2 := ${createFollowup(origin, 'edited-replacement')};`)}
     ${items(replacementId, 1, line, 7)}`);
 }
@@ -498,7 +490,7 @@ function addedLineVoid() {
     ${pending(order, followupId, 1, 3)}
     ${voidDelivery(followupId, 'added-void')}
     ${expect(`(SELECT quantity_remaining = 5 FROM public.order_items WHERE id = '${lineB}')`, 'expected 5 of B owed after the void')}
-    ${pending(order, origin, 3, 10)}
+    ${pending(order, origin, 2, 7)}
     ${asUser(`r2 := ${createFollowup(origin, 'added-replacement')};`)}
     ${items(replacementId, 2, lineB, 5)}
     ${items(replacementId, 2, lineA, 2)}`);
@@ -520,8 +512,8 @@ function newerTripAddedLineVoid() {
     ${cancel(replacementId, 'newer-cancel')}
     ${pending(order, followupId, 2, 6)}
     ${voidDelivery(followupId, 'newer-void')}
-    ${pending(order, origin, 3, 8)}
-    ${pending(order, null, 3, 8)}`);
+    ${pending(order, origin, 2, 7)}
+    ${pending(order, null, 2, 7)}`);
 }
 
 function firstTripVoidWarns() {

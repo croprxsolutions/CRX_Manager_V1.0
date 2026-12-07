@@ -62,4 +62,8 @@ Sol rounds 2, 3 and 4 each found a new HIGH in one mechanism: a void deleting a 
 - Voiding a follow-up never deletes its pending rows; they all move to the trip before it. The list may show more than is owed; scheduling re-checks the order line and never sends more than was ordered. Rows of a closed (cancelled, voided or deleted) order are dead and are still deleted.
 - Voiding a first trip keeps the legacy deletion (the whole trip is undone and the order itself shows what is owed), and the void's activity entry now says "N item(s) left Delivery Remainders; the order still owes them, schedule from the order."
 
-Proof: `newerTripAddedLineVoid`, `firstTripVoidWarns`, plus the updated over-listing expectations in `editedFollowupVoid`, `addedLineVoid` and the completed-void cases.
+Proof: `newerTripAddedLineVoid`, `firstTripVoidWarns`, plus the updated expectations in `editedFollowupVoid`, `addedLineVoid` and the completed-void cases.
+
+## Change: count a voided trip's own shortfall once (Mason, 2026-12-07, Sol round 6 finding 3)
+
+Moving every pending row listed a partial follow-up's shortfall twice: the void puts back the trip's whole planned amount, which already holds what it left undelivered, and the shortfall row moved as well (a 2-unit trip that delivered 1 listed 3). Mason: "change that decision and fix the 3rd new issue". Now, per order line, the void drops as much of the trip's own pending rows (oldest first) as the trip left undelivered (planned minus delivered); only the rest, which a cancelled newer trip added, moves to the trip before it. Proof: the partial completed-void cases list exactly the 4 owed and the replacement takes 4 with nothing left over; `editedFollowupVoid` lists 7, `addedLineVoid` 7, `newerTripAddedLineVoid` 7.

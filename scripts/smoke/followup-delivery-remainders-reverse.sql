@@ -14,7 +14,7 @@ BEGIN
     SELECT e.signature, e.body_md5, e.is_definer, p.*
     FROM (VALUES
         ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '837db9eafbea4f5e10ecf5f194afe79a', true),
-        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', 'a3674a56a13fab91c2468a6a41bf12f2', true),
+        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '5e933902550584e9e5323839cd2bc5f5', true),
         ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', 'f855d0af02d8e32438d28f100b565837', true),
         ('public._followup_reversal_quantities(uuid,uuid,text)', '70d3454cc1bd0ea34353e4771c042990', false)
     ) AS e(signature, body_md5, is_definer)

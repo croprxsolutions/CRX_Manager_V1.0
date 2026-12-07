@@ -216,7 +216,7 @@ describe('applicatorPhoneApi', () => {
     expect(choices[0].label).toContain('mix 1 (earlier)');
     expect(choices[1].label).toContain('mix 2 (current)');
     // The rig, the tank code the mixer tablet also shows, and the amounts actually mixed tell look-alike tanks apart.
-    expect(choices[1].label).toMatch(/^Sprayer 3 · Tank 3F2A/);
+    expect(choices[1].label).toMatch(/^Sprayer 3 · Tank 3F2A9C/);
     expect(choices[1].label).toContain('Roundup 10.4 gal mixed, 32 oz/ac, AMS');
   });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { areSegmentsReady, choiceKey, getSegmentDrafts, hasMixedRigs, hasRepeatedLoad } from './applicatorPhoneFormUtils';
+import { areSegmentsReady, choiceKey, getSegmentDrafts, hasMixedRigs, hasRepeatedLoad, isFinishBeforeStart } from './applicatorPhoneFormUtils';
 
 const tankA = { loadId: 'load-a', revisionId: 'rev-a', observedRevisionId: 'rev-a', vehicleId: 'rig-1', label: 'Tank A' };
 const tankB = { loadId: 'load-b', revisionId: 'rev-b', observedRevisionId: 'rev-b', vehicleId: 'rig-1', label: 'Tank B' };
@@ -31,5 +31,9 @@ describe('load picks', () => {
     const mixed = [{ choiceKey: choiceKey(tankA), acres: '1' }, { choiceKey: choiceKey(otherRig), acres: '1' }];
     expect(hasMixedRigs(mixed, [tankA, otherRig])).toBe(true);
     expect(areSegmentsReady(mixed, [tankA, otherRig])).toBe(false);
+  });
+  it('allow a finish in the same minute as the start, but not before it', () => {
+    expect(isFinishBeforeStart('2026-11-25T07:30', '2026-11-25T07:30')).toBe(false);
+    expect(isFinishBeforeStart('2026-11-25T07:30', '2026-11-25T07:29')).toBe(true);
   });
 });

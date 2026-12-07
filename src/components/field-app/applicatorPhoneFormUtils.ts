@@ -75,7 +75,7 @@ export function hasMixedRigs(segments: SegmentInput[], loadChoices: ApplicatorLo
 
 // Both are local datetime-input values (same format), so they compare as text.
 export function isFinishBeforeStart(startedAt: string, finishedAt: string): boolean {
-  return startedAt !== '' && finishedAt !== '' && finishedAt <= startedAt;
+  return startedAt !== '' && finishedAt !== '' && finishedAt < startedAt;
 }
 
 export function areSegmentsReady(segments: SegmentInput[], loadChoices: ApplicatorLoadChoice[]): boolean {

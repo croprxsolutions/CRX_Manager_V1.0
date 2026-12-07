@@ -65,7 +65,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
     await expect(page.getByRole('heading', { name: "Today's work entry" })).toBeVisible();
     await page.getByLabel('Load and revision 1').click();
     // The same tank code the mixer tablet shows for this load.
-    await page.getByRole('option', { name: new RegExp(`Tank ${id.load.replace(/-/g, '').slice(0, 4).toUpperCase()}`, 'i') }).click();
+    await page.getByRole('option', { name: new RegExp(`Tank ${id.load.replace(/-/g, '').slice(0, 6).toUpperCase()}`, 'i') }).click();
     await page.getByLabel('Acres for load 1', { exact: true }).fill('40');
     await page.getByLabel('Gallons per acre sprayed', { exact: true }).fill('12');
     await page.getByRole('checkbox', { name: 'I sprayed at this rate.' }).check();

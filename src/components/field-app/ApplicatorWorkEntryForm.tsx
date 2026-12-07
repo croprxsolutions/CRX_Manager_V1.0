@@ -184,7 +184,8 @@ export default function ApplicatorWorkEntryForm({
       segments: getSegmentDrafts(segments, loadChoices),
       gauge: isGaugeDisposition(gaugeOutcome) ? { disposition: gaugeOutcome, gallonsLeft } : null,
       weather,
-      restrictedUseValues,
+      // Only the questions on screen now: a refresh can replace them, and old answers must not ride along hidden.
+      restrictedUseValues: Object.fromEntries(restrictedFields.map((prompt) => [prompt.promptId, restrictedUseValues[prompt.promptId] ?? ''])),
       notes,
       pause: pauseField ? { acresLeft, resumeNote } : null,
       carrierRateGpa,

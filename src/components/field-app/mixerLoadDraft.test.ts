@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changeProduct, draftFromInputs, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
+import { changeProduct, draftFromInputs, needsPlan, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
 import { mixerErrorMessage, type MixInput, type MixableJob, type RecipeLine } from './mixerTabletApi';
 
 const warehouses = [{ id: 'w-main', name: 'Main Warehouse' }, { id: 'w-east', name: 'East Shed' }];
@@ -15,6 +15,15 @@ describe('tankUnit', () => {
     expect(tankUnit('GPA')).toBe('gal');
     expect(tankUnit('lb / A')).toBe('lb');
     expect(tankUnit('oz')).toBe('oz');
+  });
+});
+
+describe('needsPlan', () => {
+  it('is true only for a substitute row that lost its planned product', () => {
+    const [planned] = draftFromRecipe([line()], 10, warehouses);
+    expect(needsPlan([planned])).toBe(false);
+    expect(needsPlan([{ ...planned, job_chemical_id: null, substitute_for: 'line-1', planned_product_id: null }])).toBe(true);
+    expect(needsPlan([withPlannedProduct({ ...planned, job_chemical_id: null, substitute_for: 'line-1', planned_product_id: null }, [line()])])).toBe(false);
   });
 });
 

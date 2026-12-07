@@ -252,8 +252,8 @@ describe('applicatorPhoneApi', () => {
     expect(() => buildWorkPassPayload({ ...draft, segments: [] })).toThrow('Choose the load you sprayed.');
     expect(() => buildWorkPassPayload({ ...draft, startedAt: '' })).toThrow('Enter a valid start time.');
     expect(() => buildWorkPassPayload({ ...draft, carrierRateGpa: ' ' })).toThrow('Enter the gallons per acre you sprayed.');
-    expect(() => buildWorkPassPayload({ ...draft, segments: [...draft.segments, { ...draft.segments[0], loadId: 'load-2', vehicleId: 'rig-2' }] }))
-      .toThrow('One work entry is one rig.');
+    expect(() => buildWorkPassPayload({ ...draft, segments: [...draft.segments, { ...draft.segments[0], loadId: 'load-2' }] }))
+      .toThrow('Save each tank as its own entry.');
   });
 
   it('saves a new pass with its retry key and reports a duplicate', async () => {

@@ -26,17 +26,14 @@ import {
   SavedWorkEntriesSection,
   WeatherSection,
   WorkEntryTimingSection,
-  EntryProblemNotices,
+  FinishBeforeStartNotice,
 } from './ApplicatorWorkEntrySections';
 import useApplicatorWorkEntryResources from './useApplicatorWorkEntryResources';
 import {
   areSegmentsReady,
   centralSprayDate,
-  formatSegmentAcres,
   choiceKey,
   getSegmentDrafts,
-  hasMixedRigs,
-  hasRepeatedLoad,
   isFinishBeforeStart,
   localDateTimeValue,
   type SegmentInput,
@@ -162,7 +159,6 @@ export default function ApplicatorWorkEntryForm({
     () => savedEntries.filter((entry) => entry.sprayDateCentral === sprayDate),
     [savedEntries, sprayDate],
   );
-  const segmentAcresDisplay = useMemo(() => formatSegmentAcres(segments), [segments]);
   const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
   const finishBeforeStart = isFinishBeforeStart(startedAt, finishedAt);
   const canSave = loadsState === 'ready'
@@ -244,22 +240,10 @@ export default function ApplicatorWorkEntryForm({
         segments={segments}
         loadOptions={loadOptions}
         loadsState={loadsState}
-        segmentAcresDisplay={segmentAcresDisplay}
-        onAddSegment={() => {
-          // A new last load starts without the previous load's gauge reading.
-          clearGauge();
-          setSegments((current) => [...current, { choiceKey: '', acres: '' }]);
-        }}
-        onRemoveSegment={(index) => {
-          // The gauge reading belongs to the last load; removing that load must not move it onto another tank.
-          if (index === segments.length - 1) clearGauge();
-          setOneRateConfirmed(false);
-          setSegments((current) => current.filter((_, segmentIndex) => segmentIndex !== index));
-        }}
         onRetryLoads={retryLoads}
         onSegmentChange={setSegmentValue}
       />
-      <EntryProblemNotices repeatedLoad={hasRepeatedLoad(segments)} mixedRigs={hasMixedRigs(segments, loadChoices)} finishBeforeStart={finishBeforeStart} />
+      <FinishBeforeStartNotice show={finishBeforeStart} />
       <CrewSection
         choices={crewChoices}
         selected={crewMemberIds}
@@ -271,7 +255,6 @@ export default function ApplicatorWorkEntryForm({
         carrierRateGpa={carrierRateGpa}
         plannedRateGpa={job.carrierRateGpa}
         oneRateConfirmation={oneRateConfirmed}
-        multipleLoads={segments.length > 1}
         onGaugeOutcomeChange={setGaugeOutcome}
         onGallonsLeftChange={setGallonsLeft}
         onCarrierRateChange={(value) => { setCarrierRateGpa(value); setOneRateConfirmed(false); }}

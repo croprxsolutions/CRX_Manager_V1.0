@@ -252,7 +252,18 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).not.toBeDisabled());
   });
 
+  it('holds one tank per entry, with no way to add a second', async () => {
+    renderPhone();
+    await openField();
+    expect(await screen.findByText(/One tank per entry/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add segment' })).not.toBeInTheDocument();
+  });
+
   it('clears the gallons left with the gauge when the tank changes', async () => {
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([
+      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' },
+      { loadId: 'load-2', revisionId: 'rev-2', observedRevisionId: 'rev-2', vehicleId: 'rig-1', label: 'Load 2 · Roundup' },
+    ]);
     renderPhone();
     await openField();
     await chooseLoad();
@@ -260,10 +271,11 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(gauge);
     fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, staying in the tank' }));
     fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '20' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Add segment' }));
+    fireEvent.click(screen.getByLabelText('Load and revision 1'));
+    fireEvent.click(await screen.findByRole('option', { name: /Load 2/ }));
     fireEvent.click(screen.getByLabelText('When this load finished'));
     fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, staying in the tank' }));
-    // The old tank's 20 gallons are not carried onto the new last tank.
+    // The old tank's 20 gallons are not carried onto the newly picked tank.
     expect(screen.getByLabelText('Gallons left')).toHaveValue(null);
   });
 
@@ -298,30 +310,6 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).not.toBeDisabled());
   });
 
-  it('asks a multi-load entry to confirm every load ran at the one rate, and refuses one tank twice', async () => {
-    mocks.loadApplicatorLoadChoices.mockResolvedValue([
-      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' },
-      { loadId: 'load-2', revisionId: 'rev-2', observedRevisionId: 'rev-2', vehicleId: 'rig-1', label: 'Load 2 · Roundup' },
-    ]);
-    renderPhone();
-    await openField();
-    await chooseLoad();
-    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Add segment' }));
-    fireEvent.click(screen.getByLabelText('Load and revision 2'));
-    fireEvent.click((await screen.findAllByRole('option', { name: /Load 1/ }))[0]);
-    fireEvent.change(screen.getByLabelText('Acres for load 2'), { target: { value: '5' } });
-    const save = screen.getByRole('button', { name: 'Save work entry' });
-    // Load 1 on both lines would file one tank's mix for both: refused until a different tank is picked.
-    expect(screen.getByRole('alert', { name: '' })).toHaveTextContent('The same load is picked twice.');
-    fireEvent.click(screen.getByLabelText('Load and revision 2'));
-    fireEvent.click(await screen.findByRole('option', { name: /Load 2/ }));
-    expect(screen.queryByText(/The same load is picked twice/)).not.toBeInTheDocument();
-    expect(save).toBeDisabled();
-    fireEvent.click(screen.getByRole('checkbox', { name: /Every load in this entry was sprayed at this rate/ }));
-    await waitFor(() => expect(save).not.toBeDisabled());
-  });
-
   it('needs the prefilled planned rate confirmed before a single-load entry saves', async () => {
     renderPhone();
     await openField();
@@ -351,40 +339,6 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save work entry' })).not.toBeDisabled());
   });
 
-  it('asks again to confirm the one rate after a load in the entry changes', async () => {
-    mocks.loadApplicatorLoadChoices.mockResolvedValue([
-      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' },
-      { loadId: 'load-2', revisionId: 'rev-2', observedRevisionId: 'rev-2', vehicleId: 'rig-1', label: 'Load 2 · Roundup' },
-    ]);
-    renderPhone();
-    await openField();
-    await chooseLoad();
-    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Add segment' }));
-    fireEvent.click(screen.getByLabelText('Load and revision 2'));
-    fireEvent.click((await screen.findAllByRole('option', { name: /Load 1/ }))[0]);
-    fireEvent.change(screen.getByLabelText('Acres for load 2'), { target: { value: '5' } });
-    const confirm = screen.getByRole('checkbox', { name: /Every load in this entry was sprayed at this rate/ });
-    fireEvent.click(confirm);
-    // Picking a different first load is a new set of loads: the old confirmation no longer covers it.
-    fireEvent.click(screen.getByLabelText('Load and revision 1'));
-    fireEvent.click(await screen.findByRole('option', { name: /Load 2/ }));
-    await waitFor(() => expect(screen.getByRole('checkbox', { name: /Every load in this entry was sprayed at this rate/ })).not.toBeChecked());
-    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
-  });
-
-  it('clears the gauge reading when another load becomes the last one', async () => {
-    renderPhone();
-    await openField();
-    await chooseLoad();
-    const gauge = screen.getByLabelText('When this load finished');
-    fireEvent.click(gauge);
-    fireEvent.click(await screen.findByRole('option', { name: 'Ran dry' }));
-    expect(gauge).toHaveTextContent('Ran dry');
-    fireEvent.click(screen.getByRole('button', { name: 'Add segment' }));
-    expect(screen.getByLabelText('When this load finished')).not.toHaveTextContent('Ran dry');
-  });
-
   it('lets a chosen gauge outcome be cleared so the pass saves without one', async () => {
     renderPhone();
     await openField();
@@ -399,24 +353,6 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).not.toBeDisabled());
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ gauge: null }), expect.any(String)));
-  });
-
-  it('lets an added load segment be removed so the entry can still be saved', async () => {
-    renderPhone();
-    await openField();
-    await chooseLoad();
-    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
-    const save = screen.getByRole('button', { name: 'Save work entry' });
-    await waitFor(() => expect(save).not.toBeDisabled());
-    expect(screen.queryByRole('button', { name: 'Remove load 1' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Add segment' }));
-    expect(save).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Remove load 2' }));
-    // A changed set of loads needs the rate confirmed again.
-    expect(save).toBeDisabled();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
-    await waitFor(() => expect(save).not.toBeDisabled());
-    expect(screen.queryByLabelText('Load and revision 2')).not.toBeInTheDocument();
   });
 
   it('locks the form and hides Job done while a save is in flight', async () => {

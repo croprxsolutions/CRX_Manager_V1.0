@@ -472,9 +472,8 @@ class ApplicatorEntryInvalidError extends Error {
 
 export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
   if (draft.segments.length === 0) throw new ApplicatorEntryInvalidError('Choose the load you sprayed.');
-  if (new Set(draft.segments.map((segment) => segment.vehicleId)).size > 1) {
-    throw new ApplicatorEntryInvalidError('One work entry is one rig. Save loads from another rig as their own entry.');
-  }
+  // One tank per entry (Mason 2026-12-07), so each tank's leftover reading is recorded.
+  if (draft.segments.length > 1) throw new ApplicatorEntryInvalidError('Save each tank as its own entry.');
   if (!(Number(draft.carrierRateGpa) > 0)) throw new ApplicatorEntryInvalidError('Enter the gallons per acre you sprayed.');
   const gaugeSegment = draft.segments[draft.segments.length - 1];
   const weather = draft.weather;

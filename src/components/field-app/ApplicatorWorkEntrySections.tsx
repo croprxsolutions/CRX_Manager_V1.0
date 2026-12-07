@@ -1,4 +1,4 @@
-import { Gauge, Plus } from 'lucide-react';
+import { Gauge } from 'lucide-react';
 import Button from '../ui/Button';
 import Dropdown, { type DropdownOption } from '../ui/Dropdown';
 import Input from '../ui/Input';
@@ -60,18 +60,12 @@ export function LoadSegmentsSection({
   segments,
   loadOptions,
   loadsState,
-  segmentAcresDisplay,
-  onAddSegment,
-  onRemoveSegment,
   onRetryLoads,
   onSegmentChange,
 }: {
   segments: SegmentInput[];
   loadOptions: DropdownOption[];
   loadsState: ResourceState;
-  segmentAcresDisplay: string | null;
-  onAddSegment: () => void;
-  onRemoveSegment: (index: number) => void;
   onRetryLoads: () => void;
   onSegmentChange: (index: number, patch: Partial<SegmentInput>) => void;
 }) {
@@ -80,13 +74,14 @@ export function LoadSegmentsSection({
       <div className="flex items-center justify-between gap-3 bg-cream-dark px-4 py-3">
         <div className="flex items-center gap-2">
           <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-crx-green text-white"><Gauge className="h-5 w-5" aria-hidden="true" /></span>
-          <h2 id="segments-heading" className="font-heading text-xl font-bold text-nav-dark">Load segments</h2>
+          <h2 id="segments-heading" className="font-heading text-xl font-bold text-nav-dark">Tank</h2>
         </div>
         <div className="flex flex-wrap justify-end gap-2">
           {loadsState === 'ready' && <Button variant="secondary" className="min-h-11" onClick={onRetryLoads}>Reload loads</Button>}
-          <Button variant="secondary" className="min-h-11" icon={<Plus className="h-4 w-4" />} onClick={onAddSegment}>Add segment</Button>
         </div>
       </div>
+      {/* One tank per entry (Mason 2026-12-07), so every tank gets its own leftover reading. */}
+      <p className="px-4 pt-3 text-sm text-secondary">One tank per entry. If you refilled from another tank, save that tank's acres as a new entry.</p>
       <div className="divide-y divide-gray-100">
         {segments.map((segment, index) => (
           <div key={`segment-${index + 1}`} className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-[1fr_8rem]">
@@ -109,15 +104,9 @@ export function LoadSegmentsSection({
               disabled={loadsState !== 'ready' || loadOptions.length === 0}
               className="h-11 text-base tabular-nums"
             />
-            {index > 0 && (
-              <Button variant="secondary" className="min-h-11 sm:col-span-2" onClick={() => onRemoveSegment(index)} aria-label={`Remove load ${index + 1}`}>
-                Remove
-              </Button>
-            )}
           </div>
         ))}
       </div>
-      {segmentAcresDisplay && <p className="border-t border-gray-100 px-4 py-3 text-sm text-secondary">Acres sprayed (total of the loads above): <strong className="tabular-nums text-nav-dark">{segmentAcresDisplay}</strong></p>}
       {loadsState !== 'ready' && (
         <div className="flex items-center justify-between gap-3 border-t border-amber-200 bg-amber-50 px-4 py-3">
           <p className="text-sm text-amber-800">{helperFor(loadsState, '', 'Load and revision choices are not available yet. Entries stay unsaved until they can be linked.', 'Load and revision choices could not be loaded. Retry after the connection is restored.')}</p>
@@ -155,13 +144,8 @@ export function CrewSection({ choices, selected, onToggle }: {
   );
 }
 
-export function EntryProblemNotices({ repeatedLoad, mixedRigs, finishBeforeStart }: { repeatedLoad: boolean; mixedRigs: boolean; finishBeforeStart: boolean }) {
-  const problems = [
-    repeatedLoad && 'The same load is picked twice. Pick each tank once and put all its acres on that one line.',
-    mixedRigs && "These loads are on different rigs. Save each rig's work as its own entry.",
-    finishBeforeStart && 'The finish time is before the start time.',
-  ].filter((problem): problem is string => Boolean(problem));
-  return <>{problems.map((problem) => <p key={problem} role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{problem}</p>)}</>;
+export function FinishBeforeStartNotice({ show }: { show: boolean }) {
+  return show ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">The finish time is before the start time.</p> : null;
 }
 
 function LookAlikeWarning() {
@@ -169,7 +153,7 @@ function LookAlikeWarning() {
 }
 
 export function GaugeSection({
-  gaugeOutcome, gallonsLeft, carrierRateGpa, plannedRateGpa, oneRateConfirmation, multipleLoads,
+  gaugeOutcome, gallonsLeft, carrierRateGpa, plannedRateGpa, oneRateConfirmation,
   onGaugeOutcomeChange, onGallonsLeftChange, onCarrierRateChange, onOneRateConfirmedChange,
 }: {
   gaugeOutcome: string;
@@ -178,7 +162,6 @@ export function GaugeSection({
   plannedRateGpa: number | null;
   /** Whether the applicator confirmed the rate as sprayed (Mason 2026-12-06: the prefilled planned rate needs a tick). */
   oneRateConfirmation: boolean;
-  multipleLoads: boolean;
   onGaugeOutcomeChange: (value: string) => void;
   onGallonsLeftChange: (value: string) => void;
   onCarrierRateChange: (value: string) => void;
@@ -203,7 +186,7 @@ export function GaugeSection({
       <label className="mb-3 flex min-h-11 cursor-pointer items-center gap-3">
         <input type="checkbox" checked={oneRateConfirmation} onChange={(event) => onOneRateConfirmedChange(event.target.checked)} className="h-6 w-6 shrink-0 accent-crx-green" />
         <span className="text-sm text-nav-dark">
-          {multipleLoads ? 'Every load in this entry was sprayed at this rate. (If not, save each rate as its own entry.)' : 'I sprayed at this rate.'}
+          I sprayed at this rate.
         </span>
       </label>
       <Dropdown

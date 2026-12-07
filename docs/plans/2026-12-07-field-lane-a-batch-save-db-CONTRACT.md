@@ -6,7 +6,7 @@ Addendum to `2026-12-07-field-lane-a-job-save-CONTRACT.md` (screen branch `claud
 
 One new migration redefines `_cost_step2_job_chemicals` and `_save_job_cost_step2_batch_impl`. The ordinary (at-completion) save, `save_job` itself, grants and every other rule are unchanged.
 
-1. **A line keeps its id through a save.** Today a batch save deletes every chemical line and inserts new ones, so the mixer's next tank names line ids that no longer exist and is refused (`FIELD_LOAD_JOB_LINE_INVALID`). After: a payload line whose `id` was a line of this same job before the save is re-inserted under that id. Any other `id` (missing, not a uuid, another job's line, or a later repeat within the payload; the first occurrence in payload order keeps it) gets a new id. Lines left out of the payload are still removed.
+1. **A line keeps its id through a save.** Today a batch save deletes every chemical line and inserts new ones, so the mixer's next tank names line ids that no longer exist and is refused (`FIELD_LOAD_JOB_LINE_INVALID`). After: a payload line whose `id` was a line of this same job before the save, with the same product, is re-inserted under that id (a product swap on the line gets a new id, so a tank's id never comes to mean another chemical; Luna DB R1 HIGH). Any other `id` (missing, not a uuid, another job's line, or a later repeat within the payload; the first occurrence in payload order keeps it) gets a new id. Lines left out of the payload are still removed.
 2. **A line's cost follows the line, then its supplier, never another supplier's line.** For a non-admin batch save (the cost is hidden from reps), the stored cost comes from, in order: the same line (same id, product, unit and supplier, not customer-supplied); otherwise a line of this job with the same product, unit and supplier (the one at the same `sort_order` first, else the lowest `sort_order`); otherwise the product's catalogue cost. A Customer line is $0 for everyone (`save_job` zeroes it before either writer). Other admin lines keep the cost they send.
 3. **The customer cannot change once a tank names the job** (recommended "refuse"; Mason's answer pending through the orchestrator). If the job is on any tank load (`field_load_jobs`, confirmed or closed) and the save changes `jobs.customer_id`, the save is refused with `JOB_CUSTOMER_LOCKED_BY_TANK` and nothing is written. Other edits on that job still save.
 
@@ -60,3 +60,9 @@ Declined or out of scope (follow-ups, not this fix):
 - 56 (update in place instead of reinsert): equivalent here because nothing references the rows; kept as the smaller change.
 
 Open decisions passed to the orchestrator: 35 (customer lock, pending Mason) and 37 (whether the lock also covers per-field share customers on a split job).
+
+## Settled for Luna
+
+- Luna DB R1 MED "repeated id: fingerprint sorts rows, the save keeps the first in payload order": declined. Only a client that sends one saved line id on two rows can reach it, and the office screen sends each loaded row's own id once (new rows carry none). A replay is by definition the same request; a different request reusing a key is the caller's fault and the fingerprint logic is unchanged from `20270413210000`.
+- Luna DB R1 MED "the customer lock skips per-field share customers": open business decision 37, with the orchestrator for Mason; recommended "main customer only".
+- Luna DB R1 LOW "batch save does not set jobs.updated_at": unchanged copy. The `UPDATE jobs` block is byte-identical to `20270413210000`'s batch body (drift review), so this is not new here.

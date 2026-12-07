@@ -155,7 +155,7 @@ DECLARE
   v_total_cost_cents bigint;
   -- Lane A: line ids kept through the save.
   v_line_id uuid;
-  v_kept_line_ids uuid[] := '{}';
+  v_kept_lines jsonb := '{}';
   v_used_line_ids uuid[] := '{}';
   v_total_price_cents bigint;
 BEGIN
@@ -1293,13 +1293,16 @@ BEGIN
 
   -- Replace chemicals (now incl. extras: diluent_rate, rei_hours, phi_days,
   -- warehouse, vendor)
-  -- Lane A: a line sent with its own id (one of this job's lines before the save, used once)
-  -- keeps that id, so a tank naming it stays valid; anything else gets a new id.
-  SELECT COALESCE(array_agg(jc.id), '{}') INTO v_kept_line_ids FROM job_chemicals jc WHERE jc.job_id = v_job_id;
+  -- Lane A: a line sent with its own id (one of this job's lines before the save, same product,
+  -- used once) keeps that id, so a tank naming it stays valid and still means the same chemical;
+  -- anything else, including a product swap on the line, gets a new id.
+  SELECT COALESCE(jsonb_object_agg(jc.id::text, jc.product_id::text), '{}') INTO v_kept_lines
+    FROM job_chemicals jc WHERE jc.job_id = v_job_id;
   DELETE FROM job_chemicals WHERE job_id = v_job_id;
   FOR v_chem IN SELECT e.value FROM jsonb_array_elements(p_chemicals) WITH ORDINALITY AS e(value, ord) ORDER BY e.ord LOOP
     v_line_id := public._cost_step2_try_uuid(v_chem->>'id');
-    IF v_line_id IS NULL OR NOT (v_line_id = ANY (v_kept_line_ids)) OR v_line_id = ANY (v_used_line_ids) THEN
+    IF v_line_id IS NULL OR v_line_id = ANY (v_used_line_ids)
+       OR (v_kept_lines ->> v_line_id::text) IS DISTINCT FROM public._cost_step2_try_uuid(v_chem->>'product_id')::text THEN
       v_line_id := gen_random_uuid();
     ELSE
       v_used_line_ids := v_used_line_ids || v_line_id;

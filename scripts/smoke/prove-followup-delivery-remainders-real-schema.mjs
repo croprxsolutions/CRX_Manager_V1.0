@@ -17,7 +17,7 @@ import { createInterface } from 'node:readline';
 process.env.UNDO_PATHS_CONTAINER = `crx-followup-${process.pid}-${Date.now().toString(36)}`;
 const { buildContainer, removeContainer, seedUsers, psql, scalar, asUser, attempt, refuse, USERS, ROOT, NAME } =
   await import('./undo-paths/harness.mjs');
-const CANDIDATE = '20270419120000_restore_followup_delivery_remainders.sql';
+const CANDIDATE = '20270419200200_restore_followup_delivery_remainders.sql';
 const { admin: ADMIN, driver: DRIVER } = USERS;
 const CUSTOMER = randomUUID();
 const PRODUCT = randomUUID();

@@ -14,7 +14,7 @@ Resolved 2026-12-06 by the newest-first decision below: voiding a delivery with 
 
 Follow-up issue. When all rows are stale, scheduling raises `NO_PENDING_REMAINDERS` and the attempted cleanup rolls back, leaving the rows pending. Map this error to a clear message or return a successful “nothing to schedule” result that commits the cleanup. PR #2537 owns `src/lib/errorSanitizer.ts`.
 
-## Amendment 2026-12-06: Codex risks (rebuilt onto staging as 20270419120000)
+## Amendment 2026-12-06: Codex risks (rebuilt onto staging as 20270419200200)
 
 Facts read on `origin/staging` 3300bfafa. The three re-emitted bodies were last defined in 20270126110000 (cancel), 20261107120000 (void) and 20261204100000 (follow-up); no later migration re-creates them, and the preflight pins their exact bodies, owner, settings and grants.
 

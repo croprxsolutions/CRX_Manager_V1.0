@@ -1,4 +1,4 @@
--- Reverse 20270419120000_restore_followup_delivery_remainders.sql.
+-- Reverse 20270419200200_restore_followup_delivery_remainders.sql.
 -- For the isolated prover. For live rollback, put this in a new reviewed forward migration
 -- without BEGIN/COMMIT and use the normal migration gates. The earlier behavior returns.
 -- Deliveries and remainder changes already recorded by either version remain in place, except that pending rows

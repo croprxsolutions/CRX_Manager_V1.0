@@ -32,24 +32,24 @@ export function checkoutRevision(root, git) {
   return { commit, uncommittedChanges: status.length > 0, workingTreeFingerprint: hash.digest('hex') };
 }
 
-/** Modified time of every listed checkout file and its folders (null when missing). */
-function checkoutTimes(root, git) {
+/** File stats of every listed checkout file and its folders (null when missing). */
+function checkoutStats(root, git) {
   const files = git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).toString().split('\0').filter(Boolean);
   const entries = new Set(['.']);
   for (const file of files) {
     for (let entry = file; entry !== '.'; entry = path.posix.dirname(entry)) entries.add(entry);
   }
-  const times = new Map();
+  const stats = new Map();
   for (const entry of entries) {
-    try { times.set(entry, lstatSync(path.join(root, entry)).mtimeMs); } catch { times.set(entry, null); }
+    try { stats.set(entry, lstatSync(path.join(root, entry))); } catch { stats.set(entry, null); }
   }
-  return times;
+  return stats;
 }
 
 /** Keep the native watcher running while the browser child runs asynchronously. */
 export function watchCheckout(root, ignoredPaths, git, startWatch = watch) {
   // Compare against saved times, not the clock: some filesystems stamp times that lag the wall clock.
-  const startTimes = checkoutTimes(root, git);
+  const startStats = checkoutStats(root, git);
   const changed = new Map(); // path -> every event for it was 'change'
   let uncertain = false;
   const watcher = startWatch(root, { recursive: true }, (type, filename) => {
@@ -63,11 +63,12 @@ export function watchCheckout(root, ignoredPaths, git, startWatch = watch) {
   watcher.on('error', () => { uncertain = true; });
   // Windows also sends 'change' when a read only refreshes a file's or folder's last-access time.
   // Anything added, removed or renamed inside a folder sends its own 'rename', so folder 'change' adds nothing.
-  // shortcut: a write that leaves the same modified time looks like a read, as in the recheck below.
+  // A read moves neither the modified nor the change time; a write moves the change time even if the modified time is put back.
   const onlyRead = (name) => {
     try {
       const info = lstatSync(path.join(root, name));
-      return info.isDirectory() || info.mtimeMs === startTimes.get(name);
+      const start = startStats.get(name);
+      return info.isDirectory() || (info.mtimeMs === start?.mtimeMs && info.ctimeMs === start.ctimeMs);
     } catch { return false; }
   };
   const refuseChanged = (detail) => {
@@ -83,8 +84,8 @@ export function watchCheckout(root, ignoredPaths, git, startWatch = watch) {
         const now = checkoutRevision(root, git);
         if (now.commit !== before.commit || now.workingTreeFingerprint !== before.workingTreeFingerprint) refuseChanged('watcher lost events; commit or file contents differ');
         // A path new since the start would also have changed the fingerprint above.
-        for (const [entry, modifiedMs] of checkoutTimes(root, git)) {
-          if (startTimes.has(entry) && startTimes.get(entry) !== modifiedMs) refuseChanged(`watcher lost events; modified time changed: ${entry}`);
+        for (const [entry, info] of checkoutStats(root, git)) {
+          if (startStats.has(entry) && startStats.get(entry)?.mtimeMs !== info?.mtimeMs) refuseChanged(`watcher lost events; modified time changed: ${entry}`);
         }
       }
       if (!changed.size) return;

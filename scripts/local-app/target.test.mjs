@@ -890,7 +890,7 @@ it('a watcher that lost track rechecks the checkout instead of refusing outright
   }
 });
 
-it('watcher ignores change events that only reading a file or folder caused, not edits', (t) => {
+it('watcher ignores change events that only reading a file or folder caused, not edits', async (t) => {
   const root = scratch(t);
   const git = (args) => (args[0] === 'ls-files' ? Buffer.from('src/kept ') : Buffer.alloc(0));
   mkdirSync(path.join(root, 'src'));
@@ -901,6 +901,7 @@ it('watcher ignores change events that only reading a file or folder caused, not
   let listener;
   const start = () => watchCheckout(root, () => new Set(), git,
     (_, __, onChange) => { listener = onChange; return Object.assign(new EventEmitter(), { close() {} }); });
+  await wait(20); // setup writes land in an earlier timestamp tick than the edits
   // Windows sends these when a read refreshes a last-access time.
   let monitor = start();
   listener('change', 'src');
@@ -910,6 +911,9 @@ it('watcher ignores change events that only reading a file or folder caused, not
   writeFileSync(kept, 'edited');
   listener('change', path.join('src', 'kept'));
   assert.throws(() => monitor.assertUnchanged(), changed);
+  writeFileSync(kept, 'kept');
+  utimesSync(kept, old, old);
+  assert.throws(() => monitor.assertUnchanged(), changed, 'an edit that put the modified time back');
   // A rename event (added, removed or replaced) counts even when the time matches.
   monitor = start();
   listener('rename', path.join('src', 'kept'));

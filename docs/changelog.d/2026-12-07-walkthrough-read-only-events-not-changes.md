@@ -6,7 +6,7 @@ first run on a checkout often ended in "checkout changed" after Playwright passe
 with fresh access times, recorded proof.
 
 **Change** (`scripts/local-app/checkout-revision.mjs`):
-- A "change" event counts only when a file's modified time differs from the start of the run. Folder
+- A "change" event counts only when a file's modified or change time differs from the start of the run. Folder
   "change" events are skipped: anything added, removed or renamed inside sends its own "rename" event.
 - The refusal now names the path and whether the file watcher or the dropped-event recheck found it.
 

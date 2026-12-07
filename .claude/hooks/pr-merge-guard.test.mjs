@@ -438,7 +438,9 @@ ok(!mergeNearNestedCommand(`printf '%s' '/pulls/9/merge.json' '(draft)'`), "a me
   r = runHook({ tool_name: "Bash", tool_input: { command: "gh pr merge 123 $(echo x)" } });
   ok(r.decision?.permissionDecision === "deny", "(c) the real hook refuses it");
   // (d) a real merge after the delimiter, with a parenthesis on the command line.
-  ok(mergeNearNestedCommand(`${quotedNote}; gh pr merge 1 --squash $(echo x)`), "(d) a real merge after the delimiter is still refused");
+  ok(mergeNearNestedCommand(`${quotedNote}\ntrue; gh pr merge 1 --squash $(echo x)`), "(d) a real merge after the closing line is still refused");
+  r = runHook({ tool_name: "Bash", tool_input: { command: `cat > note.md <<'EOF'\n${hookNote}\nEOF\ntrue; gh pr merge 1 --squash $(echo x)` } });
+  ok(r.decision?.permissionDecision === "deny", "(d) the real hook refuses it");
   ok(mergeNearNestedCommand(`${quotedNote}\ngh pr merge 1 --squash (x)`), "(d) the same on its own line");
   // A merge on the line that opens the heredoc stays scanned too.
   ok(mergeNearNestedCommand(`gh pr merge 1 $(echo x) <<'EOF'\nhello\nEOF`), "the line holding the heredoc operator is still scanned");

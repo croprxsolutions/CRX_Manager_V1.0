@@ -80,7 +80,8 @@ const expectNoEscape = (label, body) => {
   assert.match(r.out, /return, labels and exception handlers/, label);
   pass++;
 };
-expectNoEscape("early return", "insert into t (x) values (1);\nreturn;");
+expectNoEscape("early formatted raise exception forging the sentinel (Terra r12)", "raise exception 'ONE_TIME_DRY_%', 'RUN_OK: {}';");
+expectNoEscape("early return","insert into t (x) values (1);\nreturn;");
 expectNoEscape("handler catches the sentinel", "begin\ninsert into t (x) values (1);\nexception when others then null;\nend;");
 expectNoEscape("exit outer block by label", "<<outer>>\nbegin\nexit outer;\nend;");
 

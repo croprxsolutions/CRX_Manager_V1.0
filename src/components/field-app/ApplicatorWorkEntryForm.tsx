@@ -94,9 +94,11 @@ export default function ApplicatorWorkEntryForm({
   const [oneRateConfirmed, setOneRateConfirmed] = useState(false);
   const [gallonsLeft, setGallonsLeft] = useState('');
   // The gauge reading (outcome and gallons) belongs to one tank; it is cleared together whenever that tank changes.
+  // The one-rate confirmation covers one set of loads, so it is cleared with them.
   function clearGauge() {
     setGaugeOutcome('');
     setGallonsLeft('');
+    setOneRateConfirmed(false);
   }
   const [weather, setWeather] = useState<WorkEntryWeatherDraft>({ windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' });
   const [notes, setNotes] = useState('');
@@ -146,6 +148,7 @@ export default function ApplicatorWorkEntryForm({
     && !saving;
 
   function setSegmentValue(index: number, patch: Partial<SegmentInput>) {
+    if (patch.choiceIndex !== undefined && patch.choiceIndex !== segments[index].choiceIndex) setOneRateConfirmed(false);
     // The gauge reading belongs to the last load; changing which load that is must not move it onto another tank.
     if (index === segments.length - 1 && patch.choiceIndex !== undefined && patch.choiceIndex !== segments[index].choiceIndex) {
       clearGauge();
@@ -214,12 +217,12 @@ export default function ApplicatorWorkEntryForm({
         onAddSegment={() => {
           // A new last load starts without the previous load's gauge reading.
           clearGauge();
-          setOneRateConfirmed(false);
           setSegments((current) => [...current, { choiceIndex: '', acres: '' }]);
         }}
         onRemoveSegment={(index) => {
           // The gauge reading belongs to the last load; removing that load must not move it onto another tank.
           if (index === segments.length - 1) clearGauge();
+          setOneRateConfirmed(false);
           setSegments((current) => current.filter((_, segmentIndex) => segmentIndex !== index));
         }}
         onRetryLoads={retryLoads}

@@ -122,8 +122,8 @@ export async function loadCrewMemberChoices(): Promise<CrewMemberChoice[]> {
     .order('name');
   if (error) throw error;
   return rowsFrom(data).flatMap((row) => (
-    typeof row.id === 'string' && nullableString(row.name)
-      ? [{ id: row.id, name: (row.name as string).trim(), detail: isRow(row.ground_crews) ? nullableString(row.ground_crews.name) : null }]
+    typeof row.id === 'string' && typeof row.name === 'string' && row.name.trim()
+      ? [{ id: row.id, name: row.name.trim(), detail: isRow(row.ground_crews) ? nullableString(row.ground_crews.name) : null }]
       : []
   )).map((member, _index, members) => ({
     ...member,

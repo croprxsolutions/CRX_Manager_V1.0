@@ -266,6 +266,28 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).not.toBeDisabled());
   });
 
+  it('asks again to confirm the one rate after a load in the entry changes', async () => {
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([
+      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' },
+      { loadId: 'load-2', revisionId: 'rev-2', observedRevisionId: 'rev-2', vehicleId: 'rig-1', label: 'Load 2 · Roundup' },
+    ]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add segment' }));
+    fireEvent.click(screen.getByLabelText('Load and revision 2'));
+    fireEvent.click((await screen.findAllByRole('option', { name: /Load 1/ }))[0]);
+    fireEvent.change(screen.getByLabelText('Acres for load 2'), { target: { value: '5' } });
+    const confirm = screen.getByRole('checkbox', { name: /Every load in this entry was sprayed at this rate/ });
+    fireEvent.click(confirm);
+    // Picking a different first load is a new set of loads: the old confirmation no longer covers it.
+    fireEvent.click(screen.getByLabelText('Load and revision 1'));
+    fireEvent.click(await screen.findByRole('option', { name: /Load 2/ }));
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: /Every load in this entry was sprayed at this rate/ })).not.toBeChecked());
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
+  });
+
   it('clears the gauge reading when another load becomes the last one', async () => {
     renderPhone();
     await openField();

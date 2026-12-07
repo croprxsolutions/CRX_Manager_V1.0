@@ -159,7 +159,7 @@ describe('applicatorPhoneApi', () => {
   });
 
   it('lists active ground crew members as crew choices', async () => {
-    const crew = new MockQueryBuilder({ data: [{ id: 'member-1', name: ' Sam Helper ', ground_crews: { is_active: true, name: 'North Crew' } }, { id: 'member-2', name: '' }], error: null });
+    const crew = new MockQueryBuilder({ data: [{ id: 'member-1', name: ' Sam Helper ', ground_crews: { is_active: true, name: 'North Crew' } }, { id: 'member-2', name: '   ' }], error: null });
     const eq = vi.fn(() => crew);
     Object.assign(crew, { eq });
     mocks.from.mockReturnValue(crew);

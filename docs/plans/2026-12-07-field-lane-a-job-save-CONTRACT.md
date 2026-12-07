@@ -115,3 +115,7 @@ Browser proof (local Docker walkthrough, `scripts/local-app/e2e/field-lane-a-job
 ## Open business decisions
 
 None. Mason settled supplier ownership 2026-12-07.
+
+## Settled for Luna
+
+- Luna R1 HIGH "screen release before the migration blocks every office save" (jobSourcedFrom.ts:4): refuted. `20270413210000` is on `origin/staging` and not on `origin/main`; this change lands on `staging` after it, so the release PR into `main` carries both, and `ship.md` release-day applies (enforced by the migration landing gate) apply the release's migrations live before that merge, oldest first. The staging database gets it from the `Database` workflow on its staging merge. Only a revert that holds the migration back while shipping this code would break the order; the PR's release note names that case.

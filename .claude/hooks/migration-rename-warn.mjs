@@ -21,8 +21,30 @@ export const WARNING = "Renumbering is the merge captain's job. Leave the red st
 const RENAME_RE = /^\s*(?:git\s+(?:(?:-C|-c)\s+(?:"[^"]*"|'[^']*'|\S+)\s+|--?[\w-]+\s+)*mv|mv|move-item|rename-item|ren|move)\s/i;
 const MIGRATIONS_RE = /supabase[\\/]+migrations[\\/]/i;
 
+const renames = (segment) => RENAME_RE.test(segment) && MIGRATIONS_RE.test(segment);
+const unquote = (word) => word.replace(/^(["'])(.*)\1$/, "$2");
+const CD_RE = /^\s*(?:cd|chdir|pushd|set-location|sl)\s+(?:-(?:literalpath|path)\s+)?("[^"]*"|'[^']*'|\S+)\s*$/i;
+const GIT_C_RE = /(?:^|\s)-C\s+("[^"]*"|'[^']*'|\S+)/g;
+
 export function renamesMigration(command) {
-  return shellSegments(String(command || "")).some((s) => RENAME_RE.test(s) && MIGRATIONS_RE.test(s));
+  return shellSegments(String(command || "")).some(renames);
+}
+
+// The folder the first migration rename runs in (Codex P2 on #3228): an earlier
+// `cd`/`Set-Location`/`pushd` segment, then `git -C <dir>` options, applied in order
+// to the tool's cwd, so the PR lookup asks about the worktree actually being changed.
+export function renameDir(command, cwd) {
+  let dir = cwd || process.cwd();
+  for (const segment of shellSegments(String(command || ""))) {
+    if (renames(segment)) {
+      const gitOptions = /^\s*git\s((?:\s*(?:-C|-c)\s+(?:"[^"]*"|'[^']*'|\S+)|\s*--?[\w-]+)*)\s+mv\s/i.exec(segment)?.[1] || "";
+      for (const m of gitOptions.matchAll(GIT_C_RE)) dir = path.resolve(dir, unquote(m[1]));
+      return dir;
+    }
+    const cd = CD_RE.exec(segment);
+    if (cd) dir = path.resolve(dir, unquote(cd[1]));
+  }
+  return dir;
 }
 
 async function ghOpenPr(dir) {
@@ -34,7 +56,7 @@ async function ghOpenPr(dir) {
 export async function renameWarning(command, dir, { view = ghOpenPr } = {}) {
   if (!renamesMigration(command)) return "";
   try {
-    const pr = await view(dir);
+    const pr = await view(renameDir(command, dir));
     return pr?.state === "OPEN" ? `⚠️ PR #${pr.number} is open. ${WARNING}` : "";
   } catch {
     return "";

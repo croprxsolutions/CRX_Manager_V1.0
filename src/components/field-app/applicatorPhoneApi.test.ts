@@ -3,6 +3,7 @@ import {
   applicatorErrorMessage,
   buildWorkPassPayload,
   tankShortMessage,
+  earlierTankGallons,
   loadApplicatorLoadChoices,
   loadApplicatorPhoneJobs,
   loadCrewMemberChoices,
@@ -55,7 +56,7 @@ const fieldWork = {
     rup_prompts: [{ prompt_id: 'prompt-1', field_key: 'certification', label: 'Certification number' }],
   }],
   passes: [
-    { record_id: 'pass-1', spray_date: '2026-11-25', start_at: '2026-11-25T14:00:00Z', applied_acres: 18, review_decision: null,
+    { record_id: 'pass-1', spray_date: '2026-11-25', start_at: '2026-11-25T14:00:00Z', applied_acres: 18, review_decision: null, carrier_rate_gpa: 10, segments: [{ load_id: 'load-1', applied_acres: 18 }],
       field: { field_id: 'field-1', resume_note: 'Start on the north edge.' } },
     { record_id: 'pass-removed', spray_date: '2026-11-25', start_at: '2026-11-25T15:00:00Z', applied_acres: 5, review_decision: 'removed',
       field: { field_id: 'field-1', resume_note: 'Removed pass note' } },
@@ -120,6 +121,7 @@ describe('applicatorPhoneApi', () => {
     });
     // A pass the office removed is not shown and does not trigger the duplicate warning.
     expect(jobs[0].entries.map((entry) => entry.id)).toEqual(['pass-1']);
+    expect(jobs[0].entries[0].tankUse).toEqual([{ loadId: 'load-1', gallons: 180 }]);
     expect(JSON.stringify(jobs[0])).not.toMatch(/price|cost|memo|commission|split_pct/i);
   });
 
@@ -266,6 +268,15 @@ describe('applicatorPhoneApi', () => {
     expect(() => buildWorkPassPayload({ ...draft, finishedAt: '2999-01-01T08:00' })).toThrow('in the future');
   });
 
+  it('adds up the gallons earlier entries sprayed from a tank', () => {
+    const entries = [
+      { id: 'a', fieldId: 'f1', sprayDateCentral: '2026-11-24', startAt: null, acresSprayed: 20, resumeNote: null, tankUse: [{ loadId: 'load-1', gallons: 200 }] },
+      { id: 'b', fieldId: 'f2', sprayDateCentral: '2026-11-24', startAt: null, acresSprayed: 5, resumeNote: null, tankUse: [{ loadId: 'load-2', gallons: 50 }, { loadId: 'load-1', gallons: 30 }] },
+    ];
+    expect(earlierTankGallons(entries, 'load-1')).toBe(230);
+    expect(earlierTankGallons(entries, 'load-9')).toBe(0);
+  });
+
   it('flags a finished tank whose gallons fall well short, but not an unfinished one', () => {
     const tank = { ...draft.segments[0], acres: '20', tankGallons: 400 };
     // 20 acres at 10 gal/ac with 20 left (meant 200) leaves 180 gallons unaccounted for.
@@ -300,8 +311,8 @@ describe('applicatorPhoneApi', () => {
       id: 'job-1', jobNumber: 'J-101', status: 'in_progress', readyForReview: false, jobDate: null, scheduledTime: null,
       plannedAcres: 40, appliedAcres: 18, remainingAcres: 22, carrierRateGpa: 10, billedCustomerNames: [], fields: [field],
       entries: [
-        { id: 'a', fieldId: 'field-1', sprayDateCentral: '2026-11-24', startAt: '2026-11-24T14:00:00Z', acresSprayed: 9, resumeNote: 'old' },
-        { id: 'b', fieldId: 'field-1', sprayDateCentral: '2026-11-25', startAt: '2026-11-25T14:00:00Z', acresSprayed: 9, resumeNote: 'newest' },
+        { id: 'a', fieldId: 'field-1', sprayDateCentral: '2026-11-24', startAt: '2026-11-24T14:00:00Z', acresSprayed: 9, resumeNote: 'old', tankUse: [] },
+        { id: 'b', fieldId: 'field-1', sprayDateCentral: '2026-11-25', startAt: '2026-11-25T14:00:00Z', acresSprayed: 9, resumeNote: 'newest', tankUse: [] },
       ],
     };
     expect(nextLoadProposalFor(job, field)).toEqual({ fieldId: 'field-1', fieldName: 'North 40', reportedAcresLeft: 12, plannedAcresLeft: 22, resumeNote: 'newest' });

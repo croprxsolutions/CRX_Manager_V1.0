@@ -72,6 +72,8 @@ async function chooseLoad() {
   fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '18' } });
   fireEvent.click(screen.getAllByRole('button', { name: 'Now' })[0]);
   fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
+  fireEvent.click(screen.getByLabelText('When this load finished'));
+  fireEvent.click(await screen.findByRole('option', { name: 'Load not finished yet' }));
 }
 
 describe('ApplicatorPhone', () => {
@@ -307,7 +309,7 @@ describe('ApplicatorPhone', () => {
     fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '20' } });
     expect(screen.getByRole('alert')).toHaveTextContent('200 gallons from this tank are not accounted for.');
     expect(save).toBeDisabled();
-    const confirm = screen.getByRole('checkbox', { name: 'The gallons left are right; this tank also sprayed another field.' });
+    const confirm = screen.getByRole('checkbox', { name: 'The gallons left are right; this tank also sprayed another job.' });
     fireEvent.click(confirm);
     await waitFor(() => expect(save).not.toBeDisabled());
     // A changed reading asks again, even one that rounds to the same warning.
@@ -355,9 +357,36 @@ describe('ApplicatorPhone', () => {
     fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
     fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
     const save = screen.getByRole('button', { name: 'Save work entry' });
-    expect(save).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-25T07:30' } });
+    // How the tank finished is a required answer.
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('When this load finished'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Load not finished yet' }));
     await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '' } });
+    expect(save).toBeDisabled();
+  });
+
+  it('counts earlier entries on this job from the same tank in the gallon checks', async () => {
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 400 }]);
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, entries: [
+      { id: 'earlier', fieldId: 'field-2', sprayDateCentral: '2026-11-24', startAt: null, acresSprayed: 20, resumeNote: null, tankUse: [{ loadId: 'load-1', gallons: 200 }] },
+    ] }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    // 200 earlier + 180 now + 20 left = 400: accounted for, no warning.
+    fireEvent.click(screen.getByLabelText('When this load finished'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, staying in the tank' }));
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '20' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    // 200 earlier + 180 now + 100 left = 480: more than the tank held.
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '100' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('plus 200 from earlier entries plus 100 left, but this tank held 400 gallons.');
+    expect(save).toBeDisabled();
   });
 
   it('needs the prefilled planned rate confirmed before a single-load entry saves', async () => {
@@ -518,7 +547,7 @@ describe('ApplicatorPhone', () => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([{
       ...job,
       fields: [{ ...field, reportedAcresLeft: 12, plannedAcresLeft: 22 }],
-      entries: [{ id: 'entry-1', fieldId: 'field-1', sprayDateCentral: todayInCentralTime(), startAt: null, acresSprayed: 18, resumeNote: 'Start on the north edge.' }],
+      entries: [{ id: 'entry-1', fieldId: 'field-1', sprayDateCentral: todayInCentralTime(), startAt: null, acresSprayed: 18, resumeNote: 'Start on the north edge.', tankUse: [] }],
     }]);
     renderPhone();
     await openField();

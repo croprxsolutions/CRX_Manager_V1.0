@@ -159,7 +159,7 @@ export function ShortTankCheck({ message, confirmed, onConfirmedChange }: {
       <p>{message}</p>
       <label className="mt-2 flex min-h-11 items-center gap-2 font-medium">
         <input type="checkbox" className="h-5 w-5" checked={confirmed} onChange={(event) => onConfirmedChange(event.target.checked)} />
-        The gallons left are right; this tank also sprayed another field.
+        The gallons left are right; this tank also sprayed another job.
       </label>
     </div>
   );

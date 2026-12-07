@@ -38,6 +38,8 @@ export interface ApplicatorWorkEntrySummary {
   startAt: string | null;
   acresSprayed: number;
   resumeNote: string | null;
+  /** Gallons this entry sprayed from each tank (acres times its rate). */
+  tankUse: { loadId: string; gallons: number }[];
 }
 
 export interface ApplicatorPhoneJob {
@@ -194,6 +196,16 @@ function nullableString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+// An unrated pass has no gallons to count; the close check refuses it separately.
+function tankUseOf(pass: Row): { loadId: string; gallons: number }[] {
+  const rate = nullableNumber(pass.carrier_rate_gpa);
+  if (rate === null) return [];
+  return rowsFrom(pass.segments).flatMap((segment) => {
+    const acres = nullableNumber(segment.applied_acres);
+    return typeof segment.load_id === 'string' && acres !== null ? [{ loadId: segment.load_id, gallons: acres * rate }] : [];
+  });
+}
+
 function isRow(value: unknown): value is Row {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -267,6 +279,7 @@ function parseFieldJobWork(value: unknown): FieldJobWork {
       startAt: nullableString(pass.start_at),
       acresSprayed: nullableNumber(pass.applied_acres) ?? 0,
       resumeNote: nullableString(passField?.resume_note),
+      tankUse: tankUseOf(pass),
     }];
   });
   return { readyForReview: value.ready_for_review === true, fields, entries };
@@ -496,23 +509,29 @@ class ApplicatorEntryInvalidError extends Error {
 // Mason "Up to 5%": the close check accepts calibration drift within 5% of what the tank held.
 const TANK_TOLERANCE = 0.05;
 
-function tankGallonsUsed(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null) {
-  const sprayed = Number(segment.acres) * Number(carrierRateGpa);
+// Gallons this job's saved entries already sprayed from the tank.
+export function earlierTankGallons(entries: ApplicatorWorkEntrySummary[], loadId: string): number {
+  return entries.flatMap((entry) => entry.tankUse).filter((use) => use.loadId === loadId).reduce((sum, use) => sum + use.gallons, 0);
+}
+
+function tankGallonsUsed(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null, earlier: number) {
+  const sprayed = Number(segment.acres) * Number(carrierRateGpa) + earlier;
   const left = gauge && gauge.disposition !== 'ran_dry' ? Number(gauge.gallonsLeft) : 0;
   return Number.isFinite(sprayed) && Number.isFinite(left) ? { sprayed, left } : null;
 }
 
-// shortcut: checks this entry alone, not earlier entries from the same tank; the office's close review catches those.
-export function tankOverdrawMessage(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null): string | null {
-  const used = tankGallonsUsed(segment, carrierRateGpa, gauge);
+// shortcut: counts this job's earlier entries only; a tank shared with another job relies on the office's close review.
+export function tankOverdrawMessage(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null, earlier = 0): string | null {
+  const used = tankGallonsUsed(segment, carrierRateGpa, gauge, earlier);
   if (segment.tankGallons === null || !used || used.sprayed + used.left <= segment.tankGallons * (1 + TANK_TOLERANCE)) return null;
-  return `${segment.acres.trim()} acres at ${carrierRateGpa.trim()} gal/ac is ${Math.round(used.sprayed)} gallons${used.left > 0 ? ` plus ${used.left} left` : ''}, but this tank held ${segment.tankGallons} gallons. Check the acres, rate, or gallons left.`;
+  const earlierText = earlier > 0 ? ` plus ${Math.round(earlier)} from earlier entries` : '';
+  return `${segment.acres.trim()} acres at ${carrierRateGpa.trim()} gal/ac is ${Math.round(used.sprayed - earlier)} gallons${earlierText}${used.left > 0 ? ` plus ${used.left} left` : ''}, but this tank held ${segment.tankGallons} gallons. Check the acres, rate, or gallons left.`;
 }
 
 // A finished tank whose gallons fall well short may hide a mistyped reading; the same tank can also have sprayed
-// another field, so the applicator confirms instead of being refused (Mason 2026-12-07).
-export function tankShortMessage(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null): string | null {
-  const used = tankGallonsUsed(segment, carrierRateGpa, gauge);
+// another job's field, so the applicator confirms instead of being refused (Mason 2026-12-07).
+export function tankShortMessage(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null, earlier = 0): string | null {
+  const used = tankGallonsUsed(segment, carrierRateGpa, gauge, earlier);
   if (segment.tankGallons === null || !gauge || !used || used.sprayed + used.left >= segment.tankGallons * (1 - TANK_TOLERANCE)) return null;
   return `${Math.round(segment.tankGallons - used.sprayed - used.left)} gallons from this tank are not accounted for. Check the gallons left.`;
 }

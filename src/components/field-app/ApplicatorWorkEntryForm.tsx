@@ -7,6 +7,7 @@ import Button from '../ui/Button';
 import { type DropdownOption } from '../ui/Dropdown';
 import {
   applicatorErrorMessage,
+  earlierTankGallons,
   saveApplicatorWorkEntry,
   tankOverdrawMessage,
   tankShortMessage,
@@ -47,9 +48,9 @@ function isGaugeDisposition(value: string): value is GaugeDisposition {
   return value === 'ran_dry' || value === 'carried' || value === 'to_tote';
 }
 
-// No reading, ran dry, or gallons left with a positive amount.
+// An answer is required (Mason 2026-12-07): a finished tank left unanswered would carry nothing into the next load.
 function isGaugeReady(outcome: string, gallonsLeft: string): boolean {
-  return outcome === '' || outcome === 'not_finished' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && isPositiveAmount(gallonsLeft));
+  return outcome === 'not_finished' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && isPositiveAmount(gallonsLeft));
 }
 
 function isPositiveAmount(value: string): boolean {
@@ -66,10 +67,11 @@ function isTankReady(overTank: string | null, shortKey: string | null, shortConf
 }
 
 // Over the tank refuses the save; well short of it needs the applicator's confirmation.
-function tankMessages(tank: WorkEntrySegmentDraft | undefined, rate: string, outcome: string, gallonsLeft: string) {
+function tankMessages(tank: WorkEntrySegmentDraft | undefined, job: ApplicatorPhoneJob, rate: string, outcome: string, gallonsLeft: string) {
   if (!tank) return { overTank: null, shortTank: null };
   const gauge = isGaugeDisposition(outcome) ? { disposition: outcome, gallonsLeft } : null;
-  return { overTank: tankOverdrawMessage(tank, rate, gauge), shortTank: tankShortMessage(tank, rate, gauge) };
+  const earlier = earlierTankGallons(job.entries, tank.loadId);
+  return { overTank: tankOverdrawMessage(tank, rate, gauge, earlier), shortTank: tankShortMessage(tank, rate, gauge, earlier) };
 }
 
 // A paused field must say how many acres are left (zero or more).
@@ -182,7 +184,7 @@ export default function ApplicatorWorkEntryForm({
   );
   const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
   const timing = timingProblem(startedAt, finishedAt);
-  const { overTank, shortTank } = tankMessages(getSegmentDrafts(segments, loadChoices)[0], carrierRateGpa, gaugeOutcome, gallonsLeft);
+  const { overTank, shortTank } = tankMessages(getSegmentDrafts(segments, loadChoices)[0], job, carrierRateGpa, gaugeOutcome, gallonsLeft);
   const shortKey = shortTank === null ? null : JSON.stringify([shortTank, segments, carrierRateGpa, gaugeOutcome, gallonsLeft]);
   const canSave = loadsState === 'ready'
     && restrictedState === 'ready'
@@ -320,7 +322,7 @@ export default function ApplicatorWorkEntryForm({
           disabled={!canSave}
           onClick={() => void saveEntry()}
         >Save work entry</Button>
-        {!canSave && !saving && <p className="mt-1 text-center text-xs text-secondary">Choose a load and its acres to save. A paused field needs its acres left, and a gauge reading with gallons left needs the gallons.</p>}
+        {!canSave && !saving && <p className="mt-1 text-center text-xs text-secondary">Choose a load, its acres, and how the tank finished to save. A paused field needs its acres left, and gallons left needs the gallons.</p>}
       </div>
     </div>
   );

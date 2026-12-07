@@ -2639,7 +2639,7 @@ function segmentOneReading(text, { honorQuotes, honorEscapes }) {
 // about where a body starts or ends, the text comes back UNCHANGED, so the blunt rule keeps
 // reading everything: an unquoted delimiter (its body expands `$(…)`), a second here-document
 // or a here-document operator it cannot parse, an operator inside a quote or a comment, a
-// parenthesis or backtick on the operator line, a continued operator line, a missing closing
+// parenthesis, backtick or `$[` on the operator line or any line before it, a continued operator line, a missing closing
 // line, CRLF text, or a body fed to an interpreter (`bash <<'EOF'`, `… | bash`).
 export function withoutQuotedHeredocBodies(text) {
   if (!text.includes("<<") || text.includes("\r")) return text;
@@ -2647,9 +2647,11 @@ export function withoutQuotedHeredocBodies(text) {
   const kept = [];
   let quote = ""; // "'", '"' or "$'" (backslashes work inside) — carries across lines
   let stripped = false;
+  let grouped = false; // a parenthesis, backtick or `$[` seen on a kept line so far
   for (let row = 0; row < lines.length; row += 1) {
     const line = lines[row];
     kept.push(line);
+    if (/[()`]|\$\[/.test(line)) grouped = true;
     let heredoc = null;
     for (let at = 0; at < line.length; at += 1) {
       const char = line[at];
@@ -2675,7 +2677,9 @@ export function withoutQuotedHeredocBodies(text) {
       at += match[0].length - 1;
     }
     if (!heredoc) continue;
-    if (quote || /[()`]/.test(line)) return text;
+    // A parenthesis, backtick or `$[` on this line OR any earlier kept line may open a command or
+    // arithmetic context the reader does not model, where the "body" could be live code (Codex App, PR #3195).
+    if (quote || grouped) return text;
     let close = row + 1;
     while (close < lines.length && (heredoc.tabs ? lines[close].replace(/^\t+/, "") : lines[close]) !== heredoc.word) close += 1;
     if (close >= lines.length) return text;

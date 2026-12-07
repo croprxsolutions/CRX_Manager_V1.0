@@ -454,6 +454,15 @@ ok(!mergeNearNestedCommand(`printf '%s' '/pulls/9/merge.json' '(draft)'`), "a me
   ok(mergeNearNestedCommand(`cat <<'EOF' \\\nx\ngh pr merge 1 $(echo x)\nEOF`), "a continued operator line is not stripped");
   ok(mergeNearNestedCommand(`cat <<'EOF'x\nnote\nEOFx\ngh pr merge 1 $(echo x)\nEOF`), "a delimiter with an unquoted tail (EOFx) is not stripped (Terra, 2026-12-06)");
   ok(mergeNearNestedCommand(`cat <<x'EOF'\nnote\nxEOF\ngh pr merge 1 $(echo x)\nEOF`), "a delimiter with an unquoted head is not stripped");
+  // A parenthesis or backtick on an EARLIER line may open a context where the "body" is live (Codex App, 2026-12-07).
+  for (const [label, head] of [["arithmetic", "echo $((1 +"], ["backtick", "x=`"], ["subshell", "echo x; ("], ["old arithmetic", "echo $[1 +"]]) {
+    const command = `${head}\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n`;
+    ok(mergeNearNestedCommand(command), `an enclosing ${label} context opened on an earlier line keeps the whole text scanned`);
+    r = runHook({ tool_name: "Bash", tool_input: { command } });
+    ok(r.decision?.permissionDecision === "deny", `(real hook) an enclosing ${label} context before a quoted heredoc is still refused`);
+  }
+  ok(mergeNearNestedCommand(`cat <<'EOF'\n(first note) gh pr merge 1\nEOF\ncat <<'EOF'\nsecond (note) gh pr merge 2\nEOF`) === false, "two clean quoted heredocs in a row both strip");
+  ok(mergeNearNestedCommand(`cat <<'EOF' | cat\nnote\nEOF\ngh pr merge 1 (x)`), "text after the closing line is still scanned");
   ok(mergeNearNestedCommand(`cat <<<'x'\ngh pr merge 1 $(echo x)`), "a here-string is not a heredoc");
   ok(mergeNearNestedCommand(`cat <<'EOF'\r\n${note} gh pr merge 1\r\nEOF`), "CRLF text is never stripped");
 }

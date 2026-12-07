@@ -12,7 +12,13 @@
 // checked; only the first 3 PR numbers in the message are checked for Sol proof; if GitHub
 // cannot return the PR in time there is no Sol warning (silent); a Sol proof of an EARLIER
 // commit that the merge gate would still accept does not silence the warning (the captain's
-// readiness check wants the exact head). @proven-by .claude/hooks/pr-claim-lib.test.mjs
+// readiness check wants the exact head).
+//   3. A teammate comment (Taha's review) with no reply carrying its link (the merge gate's
+//      readTeammateComments). Added 2026-12-07: #1989, #3174 and #3179 each went to the captain
+//      without `pr-readiness`, and each bounced for this; the written rule failed three times.
+//      Gaps: same first-3-PRs limit; runs last on its own 7 s budget, so with slow GitHub a
+//      later PR may go unchecked; silent when unreadable or truncated.
+// @proven-by .claude/hooks/pr-claim-lib.test.mjs
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -20,9 +26,15 @@ import { fileURLToPath } from "node:url";
 import { claimsFileFor, readyClaimWarning, READY_MESSAGE_RE, PR_NUMBER_RE } from "./pr-claim-lib.mjs";
 import { proofSearchDirs, proofValid } from "./codex-push-lib.mjs";
 import { solRiskOnGitHub } from "./sol-risk-lib.mjs";
+import { readTeammateComments } from "./teammate-comments-lib.mjs";
 
 // Under the settings.json timeout (30 s): gh can take 5-7 s a call on this PC, and this makes two.
 const GH_BUDGET_MS = 20_000;
+// The teammate check runs after the Sol check and must finish by 26 s after start, leaving
+// 4 s of the 30 s timeout for startup, the proof reader's overrun and printing (Terra round 2).
+const TEAMMATE_BUDGET_MS = 7_000;
+const HOOK_DEADLINE_MS = 26_000;
+const HOOK_START = Date.now();
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 /**
@@ -31,11 +43,32 @@ const SHA_RE = /^[0-9a-f]{40}$/;
  * proof or null. Fails silent on any error before the Sol-list check.
  */
 export function readySolProofWarning({ message, gh, readProof, now = Date.now() }) {
+  return readyPrNumbers(message).map((number) => prSolProofWarning({ number, gh, readProof, now })).filter(Boolean).join("\n\n");
+}
+
+// shortcut: at most 3 PRs per READY message (GitHub calls each); a longer list is not checked past the third.
+function readyPrNumbers(message) {
   const text = String(message || "");
-  if (!READY_MESSAGE_RE.test(text)) return "";
-  const numbers = [...new Set([...text.matchAll(new RegExp(PR_NUMBER_RE.source, "gi"))].map((m) => /\d{2,}/.exec(m[0])[0]))];
-  // shortcut: at most 3 PRs per message (two GitHub calls each); a longer list is not checked past the third.
-  return numbers.slice(0, 3).map((number) => prSolProofWarning({ number, gh, readProof, now })).filter(Boolean).join("\n\n");
+  if (!READY_MESSAGE_RE.test(text)) return [];
+  return [...new Set([...text.matchAll(new RegExp(PR_NUMBER_RE.source, "gi"))].map((m) => /\d{2,}/.exec(m[0])[0]))].slice(0, 3);
+}
+
+/** Warning for a READY whose PR has a teammate comment with no reply carrying its link. Silent on any error. */
+export function readyTeammateWarning({ message, gh }) {
+  return readyPrNumbers(message).map((number) => {
+    try {
+      const comments = readTeammateComments(gh, { owner: "croprxsolutions", name: "CRX_Manager_V1.0", number: Number(number) })?.comments ?? [];
+      if (!comments.length) return "";
+      return (
+        `UNANSWERED TEAMMATE COMMENT: PR #${number} has ${comments.length} teammate comment(s) with no reply carrying its link:\n` +
+        comments.map(({ login, url }) => `  @${login}: ${url}`).join("\n") +
+        `\nThe merge captain will bounce it. Answer each on the PR with its link (gh pr comment ${number} --body-file <file>), ` +
+        `then run \`npm run -s pr-readiness -- ${number}\` and clear every NOT READY line. (Warning only; the message still goes through.)`
+      );
+    } catch {
+      return "";
+    }
+  }).filter(Boolean).join("\n\n");
 }
 
 function prSolProofWarning({ number, gh, readProof, now }) {
@@ -76,8 +109,8 @@ function proofReader(root) {
   });
 }
 
-function ghRunner(cwd) {
-  const deadline = Date.now() + GH_BUDGET_MS;
+function ghRunner(cwd, budgetMs = GH_BUDGET_MS) {
+  const deadline = Date.now() + budgetMs;
   return (args) => {
     const left = deadline - Date.now();
     if (left <= 0) throw new Error("ran out of time");
@@ -98,6 +131,8 @@ if (process.argv[1] && self(process.argv[1]) === self(fileURLToPath(import.meta.
       readyClaimWarning({ file: claimsFileFor(cwd), sessionId: payload.session_id, message }),
       // The worktree list is built once, on first need (up to 3 s), so the hook stays inside its 30 s timeout.
       readySolProofWarning({ message, gh: ghRunner(cwd), readProof: (sha) => (reader ??= proofReader(cwd))(sha) }),
+      // Runs after the Sol check on its own budget, so a slow comment read never silences a Sol warning (Terra).
+      readyTeammateWarning({ message, gh: ghRunner(cwd, Math.min(TEAMMATE_BUDGET_MS, HOOK_START + HOOK_DEADLINE_MS - Date.now())) }),
     ].filter(Boolean);
     if (warnings.length) {
       const warning = warnings.join("\n\n");

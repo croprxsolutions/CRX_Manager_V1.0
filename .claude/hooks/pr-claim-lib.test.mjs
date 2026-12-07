@@ -227,4 +227,22 @@ ok(/import \{[^}]*solRiskOnGitHub[^}]*\} from "\.\/sol-risk-lib\.mjs"/.test(hook
   "the hook reuses the gate's Sol-list check instead of copying the list");
 ok(Number(readyWiring.hooks.find((h) => h.command.includes("ready-claim-warning.mjs")).timeout) >= 30, "the hook has time for two GitHub calls");
 
+// ── READY teammate-comment warning (readyTeammateWarning; #1989, #3174, #3179 bounced for an unanswered Taha comment) ──
+const { readyTeammateWarning } = await import("./ready-claim-warning.mjs");
+const TAHA_URL = "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3179#issuecomment-7466603592";
+const comment = (login, body, url = "") => ({ author: { __typename: "User", login }, body, url });
+const page = (nodes) => ({ pageInfo: { hasPreviousPage: false }, nodes });
+const prWith = (comments) => () => JSON.stringify({ data: { repository: { pullRequest: {
+  author: { login: "masonwells1" }, comments: page(comments), reviews: page([]), reviewThreads: page([]),
+} } } });
+const tahaReview = comment("TahaKhanAbdalli", "LOW 1: proof not recorded", TAHA_URL);
+const teamWarn = (gh, message = "READY #3179, released to the captain") => readyTeammateWarning({ message, gh });
+const unanswered = teamWarn(prWith([tahaReview, comment("masonwells1", "Thanks, replies to the two LOWs (no link)")]));
+ok(/UNANSWERED TEAMMATE COMMENT/.test(unanswered) && unanswered.includes(TAHA_URL) && unanswered.includes("pr-readiness -- 3179"),
+  "READY for a PR whose teammate comment has no reply carrying its link: warned with the link and pr-readiness");
+ok(teamWarn(prWith([tahaReview, comment("masonwells1", `${TAHA_URL} both LOWs closed`)])) === "", "a reply carrying the link: no warning");
+ok(teamWarn(prWith([tahaReview]), "status on #3179: Luna running") === "", "not a READY: no warning");
+ok(teamWarn(() => { throw new Error("offline"); }) === "", "GitHub unreachable: silent (named gap)");
+ok(teamWarn(() => JSON.stringify({ errors: [{ message: "x" }] })) === "", "an unusable answer: silent");
+
 console.log(`pr-claim-lib: ${passed} checks passed`);

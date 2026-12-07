@@ -43,7 +43,12 @@ function isGaugeDisposition(value: string): value is GaugeDisposition {
 
 // No reading, ran dry, or gallons left with a positive amount.
 function isGaugeReady(outcome: string, gallonsLeft: string): boolean {
-  return outcome === '' || outcome === 'not_finished' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && Number(gallonsLeft) > 0);
+  return outcome === '' || outcome === 'not_finished' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && isPositiveAmount(gallonsLeft));
+}
+
+function isPositiveAmount(value: string): boolean {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0;
 }
 
 // A paused field must say how many acres are left (zero or more).
@@ -54,13 +59,18 @@ function isPauseReady(paused: boolean, acresLeft: string): boolean {
 
 // A pause typed now wins over the proposal from earlier passes.
 function proposalText(field: ApplicatorPhoneField, saved: NextLoadProposal | null, pause: { acresLeft: string; resumeNote: string } | null) {
-  if (pause) {
-    const acres = pause.acresLeft.trim() === '' ? NaN : Number(pause.acresLeft);
+  if (pause && pause.acresLeft.trim() !== '') {
+    const acres = Number(pause.acresLeft);
     return {
       proposalLabel: Number.isFinite(acres) ? `${pause.acresLeft} acres to finish on field ${field.fieldName}` : null,
       proposalNote: pause.resumeNote.trim() || null,
     };
   }
+  return savedProposalText(saved);
+}
+
+// Until a pause amount is typed, the figures from earlier passes still show.
+function savedProposalText(saved: NextLoadProposal | null) {
   return {
     proposalLabel: saved ? [
       saved.reportedAcresLeft === null ? null : `You reported ${saved.reportedAcresLeft} acres left`,
@@ -141,7 +151,7 @@ export default function ApplicatorWorkEntryForm({
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
     && isGaugeReady(gaugeOutcome, gallonsLeft)
-    && Number(carrierRateGpa) > 0
+    && isPositiveAmount(carrierRateGpa)
     && oneRateConfirmed
     && startedAt !== ''
     && isPauseReady(pauseField, acresLeft)

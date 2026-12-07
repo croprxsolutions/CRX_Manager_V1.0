@@ -436,6 +436,18 @@ describe('ApplicatorPhone', () => {
     expect(await screen.findByText('This load changed. Reload its current mix before saving.')).toBeInTheDocument();
   });
 
+  it('says the questions are unknown for a field with no state, and refuses an impossible rate', async () => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [{ ...field, state: null, restrictedUsePrompts: [] }] }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    expect(screen.getByText(/no state on file, so its restricted-use questions are unknown/)).toBeInTheDocument();
+    expect(screen.queryByText(/No extra restricted-use questions/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Gallons per acre sprayed'), { target: { value: '1e309' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
+  });
+
   it('keeps saving closed when the field\'s restricted-use questions cannot be read', async () => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [{ ...field, state: null, restrictedUsePrompts: null }] }]);
     renderPhone();
@@ -463,6 +475,9 @@ describe('ApplicatorPhone', () => {
     renderPhone();
     await openField();
     expect(await screen.findByRole('alert')).toHaveTextContent(`A work entry already exists for this field on ${todayInCentralTime()}.`);
+    expect(screen.getByText('You reported 12 acres left · Plan: 22 acres not sprayed or closed on field North 40')).toBeInTheDocument();
+    // Opening Pause before typing an amount keeps the earlier figures on screen.
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
     expect(screen.getByText('You reported 12 acres left · Plan: 22 acres not sprayed or closed on field North 40')).toBeInTheDocument();
     expect(screen.getAllByText('Resume note: Start on the north edge.').length).toBeGreaterThan(0);
   });

@@ -247,7 +247,10 @@ export function RestrictedUseSection({ field, restrictedState, restrictedFields,
     <section className="rounded-xl border border-gray-200 bg-white p-4" aria-labelledby="restricted-use-heading">
       <h2 id="restricted-use-heading" className="mb-2 font-heading text-xl font-bold text-nav-dark">Restricted-use details</h2>
       <p className="mb-3 text-sm text-secondary">{field.state ? `State: ${field.state}` : 'Field state is not available.'}</p>
-      {restrictedState === 'ready' && restrictedFields.length > 0 ? (
+      {restrictedState === 'ready' && !field.state && restrictedFields.length === 0 ? (
+        // An unknown state is not a state with no questions (answers stay optional: Mason 2026-12-06).
+        <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">This field has no state on file, so its restricted-use questions are unknown. Ask the office to set the field's state.</p>
+      ) : restrictedState === 'ready' && restrictedFields.length > 0 ? (
         <div className="space-y-3">
           {restrictedFields.map((definition) => (
             <Input key={definition.promptId} label={definition.label} value={values[definition.promptId] ?? ''} onChange={(event) => onValueChange(definition.promptId, event.target.value)} className="h-11 text-base" />

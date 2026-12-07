@@ -231,10 +231,11 @@ function zeroOwed(isVoid, before = false) {
       ${remainderStatus(origin, lineB, isVoid ? 'fulfilled' : 'scheduled', followupId)}
       ${pending(order, null, 0, 0)}
     ` : `
-      ${remainderStatus(origin, lineA, 'cancelled', followupId)}
-      ${pending(order, null, 1, isVoid ? 2 : 4)}
+      ${remainderStatus(origin, lineA, 'pending')}
+      ${pending(order, null, 2, 8)}
       ${asUser(`r2 := ${createFollowup(origin, tag + '-replacement')};`)}
       ${items(replacementId, 1, lineB, isVoid ? 2 : 4)}
+      ${pending(order, origin, isVoid ? 2 : 1, isVoid ? 6 : 4)}
     `}`);
 }
 
@@ -269,7 +270,7 @@ function differentLine({ before = false, covered = 4 } = {}) {
 
 function staleEarlierRemainder(before = false) {
   const { order, origin, lines: [line], seed } = fixture(before ? 'red-stale-earlier' : 'stale-earlier', 1, 100);
-  check(before ? 'baseline leaves the stale 40 pending and the still-owed 20 stuck' : 'cancel restores 20 on D2 and cancels the stale 40 on D1', `
+  check(before ? 'baseline leaves the stale 40 pending and the still-owed 20 stuck' : 'cancel restores 20 on D2 and leaves the 40 on D1 listed', `
     ${seed}
     ${complete(origin, 60, 'earlier-first-completion')}
     ${pending(order, origin, 1, 40)}
@@ -287,11 +288,12 @@ function staleEarlierRemainder(before = false) {
       ${refuse(`r2 := ${createFollowup(origin, 'earlier-stale-replacement')};`)}
       ${expect("t LIKE 'DELIVERY_OVER_ORDER:%'", 'baseline stale 40 did not hit F05')}
     ` : `
-      ${pending(order, null, 1, 20)}
+      ${pending(order, null, 2, 60)}
       ${pending(order, 'u', 1, 20)}
-      ${remainderStatus(origin, line, 'cancelled')}
+      ${remainderStatus(origin, line, 'pending')}
       ${asUser(`r2 := ${createFollowup('u', 'earlier-replacement')};`)}
       ${items(replacementId, 1, line, 20)}
+      ${pending(order, origin, 1, 40)}
     `}
   `);
 }
@@ -321,8 +323,8 @@ function repeatedLine(before = false) {
       ${editLoad(followupId, line, 1, 'repeated-edit')}
       ${asUser(`u := (${createLoad(order, line, 3, 'repeated-cover')}->>'delivery_id')::uuid;`)}
       ${cancel(followupId, 'repeated-cancel')}
-      ${pending(order, origin, 2, 4)}
-      ${expect(`(SELECT count(*) = 2 FROM public.delivery_remainders
+      ${pending(order, origin, 3, 6)}
+      ${expect(`(SELECT count(*) = 3 FROM public.delivery_remainders
         WHERE original_delivery_id = ${origin} AND status = 'pending' AND followup_delivery_id IS NULL)`,
         'cancel left a follow-up link on a reopened row')}
     `}
@@ -361,7 +363,7 @@ function temporarilyCoveredRemainder(before = false) {
 function oldestPendingFirst() {
   const { order, origin, lines: [line], seed } = fixture('oldest-pending');
   const [older, newer] = [randomUUID(), randomUUID()].sort().reverse();
-  check('the oldest pending row gets the balance even with a higher row ID', `
+  check('cancelling a follow-up never shrinks or cancels other pending rows on the line', `
     ${seed}
     ${complete(origin, 6, 'oldest-original')}
     UPDATE public.delivery_remainders SET quantity_remaining = 2 WHERE original_delivery_id = ${origin};
@@ -371,11 +373,10 @@ function oldestPendingFirst() {
     VALUES ('${newer}', ${origin}, '${order}', '${line}', '${CUSTOMER}', '${PRODUCT}', 2, 'Gal', now()),
            ('${older}', ${origin}, '${order}', '${line}', '${CUSTOMER}', '${PRODUCT}', 2, 'Gal', now() - interval '1 day');
     ${cancel(followupId, 'oldest-cancel')}
-    ${pending(order, origin, 2, 4)}
-    ${expect(`(SELECT status = 'pending' AND quantity_remaining = 2 FROM public.delivery_remainders WHERE id = '${older}')`,
-      'older pending row did not receive the remaining capacity')}
-    ${expect(`(SELECT status = 'cancelled' FROM public.delivery_remainders WHERE id = '${newer}')`,
-      'newer pending row took capacity from an older row or the reversal')}
+    ${pending(order, origin, 3, 6)}
+    ${expect(`(SELECT count(*) = 2 FROM public.delivery_remainders
+      WHERE id IN ('${older}', '${newer}') AND status = 'pending' AND quantity_remaining = 2)`,
+      'reversal shrank or cancelled another pending row')}
   `);
 }
 
@@ -429,7 +430,7 @@ function changedProduct(before = false) {
 function tinyAvailable(before = false) {
   const { order, origin, lines: [lineA, lineB], seed } = fixture(before ? 'red-tiny-available' : 'tiny-available', 2);
   const followup = createFollowup(origin, 'tiny-followup');
-  check(before ? 'baseline tries to schedule the full row when only 0.005 is available' : 'capacity below 0.01 creates no load item and an owed amount below 0.01 does not reopen', `
+  check(before ? 'baseline tries to schedule the full row when only 0.005 is available' : 'capacity below 0.01 creates no load item, and a cancelled follow-up stays listed when unsure', `
     ${seed}
     ${complete(origin, 6, 'tiny-original')}
     ${asUser(`u := (${createLoad(order, lineA, 3.995, 'tiny-cover')}->>'delivery_id')::uuid;`)}
@@ -449,15 +450,32 @@ function tinyAvailable(before = false) {
       ${complete('u', null, 'tiny-ordinary-complete')}
       ${expect(`(SELECT quantity_remaining = 0.005 FROM public.order_items WHERE id = '${lineA}')`, 'expected 0.005 still owed')}
       ${cancel(replacementId, 'tiny-cancel')}
-      ${remainderStatus(origin, lineA, 'cancelled', replacementId)}
-      ${pending(order, null, 0, 0)}
+      ${remainderStatus(origin, lineA, 'pending')}
+      ${pending(order, null, 1, 4)}
     `}
   `);
 }
 
+function editedFollowupVoid() {
+  const { order, origin, lines: [line], seed } = fixture('edited-followup', 1, 10, 5);
+  check('voiding a follow-up raised by Edit Delivery puts its whole planned amount back (7, not the first 2)', `
+    ${seed}
+    ${complete(origin, 3, 'edited-original')}
+    ${asUser(`r := ${createFollowup(origin, 'edited-followup')};`)}
+    ${items(followupId, 1, line, 2)}
+    ${editLoad(followupId, line, 7, 'edited-raise')}
+    ${complete(followupId, 3, 'edited-complete')}
+    ${pending(order, followupId, 1, 4)}
+    ${voidDelivery(followupId, 'edited-void')}
+    ${expect(`(SELECT quantity_remaining = 7 FROM public.order_items WHERE id = '${line}')`, 'expected 7 owed after the void')}
+    ${pending(order, null, 1, 7)}
+    ${asUser(`r2 := ${createFollowup(origin, 'edited-replacement')};`)}
+    ${items(replacementId, 1, line, 7)}`);
+}
+
 function cancelRemainingThenVoid() {
   const { order, origin, lines, seed } = fixture('cancel-remaining');
-  check('Cancel Remaining then voiding the follow-up reopens only what the line owes (4, not the follow-up 6)', `
+  check('Cancel Remaining then void keeps the 6 listed (Mason: keep when unsure) and schedules only the 4 owed', `
     ${seed}
     ${complete(origin, 4, 'cr-original')}
     ${asUser(`r := ${createFollowup(origin, 'cr-followup')};`)}
@@ -469,9 +487,10 @@ function cancelRemainingThenVoid() {
     ${pending(order, null, 0, 0)}
     ${voidDelivery(followupId, 'cr-void')}
     ${expect(`(SELECT quantity_remaining = 4 FROM public.order_items WHERE id = '${lines[0]}')`, 'void did not give back the 4 delivered')}
-    ${pending(order, null, 1, 4)}
+    ${pending(order, null, 1, 6)}
     ${asUser(`r2 := ${createFollowup(origin, 'cr-replacement')};`)}
-    ${items(replacementId, 1, lines[0], 4)}`);
+    ${items(replacementId, 1, lines[0], 4)}
+    ${pending(order, origin, 1, 2)}`);
 }
 
 function codexGuards() {
@@ -590,11 +609,14 @@ try {
     INSERT INTO public.orders (id, order_number, customer_id, status)
       VALUES ('${lostOrder}', 'PROOF-FU-BROKEN-ORDER', '${CUSTOMER}', 'confirmed');
     INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, status, scheduled_date, created_by, delivery_notes)
-      VALUES (gen_random_uuid(), 'PROOF-FU-BROKEN', '${lostOrder}', '${CUSTOMER}', 'scheduled', ${TODAY}, '${ADMIN}', 'Follow-up for PROOF-FU-LOST');
+      VALUES (gen_random_uuid(), 'PROOF-FU-LOST', '${lostOrder}', '${CUSTOMER}', 'voided', ${TODAY}, '${ADMIN}', NULL),
+             (gen_random_uuid(), 'PROOF-FU-NOTE', '${lostOrder}', '${CUSTOMER}', 'scheduled', ${TODAY}, '${ADMIN}', 'Follow-up for the north field'),
+             (gen_random_uuid(), 'PROOF-FU-BROKEN', '${lostOrder}', '${CUSTOMER}', 'scheduled', ${TODAY}, '${ADMIN}', 'Follow-up for PROOF-FU-LOST');
     ${migration}
     COMMIT;`, { allowFailure: true });
   assert.notEqual(brokenChain.status, 0, 'preflight accepted a live follow-up with no remainder link');
-  assert.match(brokenChain.stderr, /FOLLOWUP_REMAINDERS_BROKEN_CHAIN: live follow-up deliveries with no remainder link: PROOF-FU-BROKEN/);
+  assert.match(brokenChain.stderr, /FOLLOWUP_REMAINDERS_BROKEN_CHAIN: live follow-up deliveries with no remainder link: PROOF-FU-BROKEN;/);
+  assert.doesNotMatch(brokenChain.stderr, /PROOF-FU-NOTE/, 'an ordinary load with a Follow-up note counted as a follow-up');
   console.log('[followup] PASS preflight refuses a live follow-up that lost its remainder link');
   psql(`BEGIN;\n${migration}\nCOMMIT;`);
   assert.equal(security(), beforeSecurity, 'modified function signatures, security settings or grants');
@@ -624,6 +646,7 @@ try {
   tinyAvailable();
   codexGuards();
   cancelRemainingThenVoid();
+  editedFollowupVoid();
   await busyOrderLine();
 
   const reverse = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'followup-delivery-remainders-reverse.sql'), 'utf8');
@@ -631,7 +654,7 @@ try {
   assert.equal(security(), beforeSecurity, 'rollback changed the prior functions’ security contracts');
   scheduledCancel(true);
   differentLine({ before: true });
-  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 18 corrected cases incl. newest-first, 5 migration checks, 3 rollback checks)');
+  console.log('FOLLOWUP_DELIVERY_REMAINDERS_PROOF_PASS (12 baseline cases, 19 corrected cases incl. newest-first, 5 migration checks, 3 rollback checks)');
 } finally {
   removeContainer();
 }

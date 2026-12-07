@@ -12,10 +12,10 @@ BEGIN
   FOR v_fn IN
     SELECT e.signature, e.body_md5, e.is_definer, p.*
     FROM (VALUES
-        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', 'a040f62acaf3b5b72ddc4e03cdad6ca0', true),
-        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '500b76b41f57ab1d74d6079e5ed98678', true),
-        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '73bd6e02ada14add72ef5d248855c989', true),
-        ('public._followup_reversal_quantities(uuid,uuid,text)', '93ec95a5ccfadf7fc129982cce21082f', false)
+        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '0abb9cbac872c1e3d6b8ebb63abdfe19', true),
+        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', 'efb2ab59b8f530055638777fb4f3f71e', true),
+        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '2669f24a82f92cf8cbbc5502ffef674d', true),
+        ('public._followup_reversal_quantities(uuid,uuid,text)', 'dc80ba09bbb5de5c3315f4dd1826c1ea', false)
     ) AS e(signature, body_md5, is_definer)
     LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)
   LOOP

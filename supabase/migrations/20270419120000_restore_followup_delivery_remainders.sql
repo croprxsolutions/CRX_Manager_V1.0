@@ -1,5 +1,5 @@
--- #2179 and #2273: follow-up reversals reopen only the outstanding quantity, and
--- scheduling recomputes capacity from the same order line and its real open loads.
+-- #2179 and #2273: cancelling or voiding a follow-up puts what it carried back on the Delivery Remainders queue,
+-- trips are undone newest first, and scheduling sends only what fits the order line now, keeping the rest listed.
 -- CREATE OR REPLACE retains the ownership and ACLs on the three existing bodies.
 -- Rollback: scripts/smoke/followup-delivery-remainders-reverse.sql.
 
@@ -21,14 +21,19 @@ BEGIN
   END IF;
   -- Newest first (Mason 2026-11-22) follows remainder links. Hold remainder writers until commit, and refuse while a
   -- live follow-up has lost its link (the old void deleted it), since the walk could not see that trip.
+  -- Deliveries first: wait for any in-flight cancel or void (they hold delivery rows) before reading the links.
+  LOCK TABLE public.deliveries IN SHARE ROW EXCLUSIVE MODE;
   LOCK TABLE public.delivery_remainders IN SHARE ROW EXCLUSIVE MODE;
+  -- A follow-up is one the scheduler wrote: its note names another delivery of the same order, or its creation entry says so.
   v_broken := (
        SELECT string_agg(coalesce(nullif(btrim(g.delivery_number), ''), g.id::text), ', ') FROM public.deliveries g
         WHERE g.status NOT IN ('cancelled', 'voided') AND g.deleted_at IS NULL
-          AND (g.delivery_notes LIKE 'Follow-up for %'
+          AND (EXISTS (SELECT 1 FROM public.deliveries parent
+                        WHERE parent.order_id = g.order_id AND parent.id <> g.id
+                          AND g.delivery_notes = 'Follow-up for ' || parent.delivery_number)
                OR EXISTS (SELECT 1 FROM public.activity_feed a
                            WHERE a.event_type = 'delivery_created' AND a.related_entity_type = 'delivery'
-                             AND a.related_entity_id = g.id AND a.description LIKE 'Follow-up delivery %'))
+                             AND a.related_entity_id = g.id AND a.description LIKE 'Follow-up delivery % created from %'))
           AND NOT EXISTS (SELECT 1 FROM public.delivery_remainders dr WHERE dr.followup_delivery_id = g.id));
   IF v_broken IS NOT NULL THEN
     RAISE EXCEPTION 'FOLLOWUP_REMAINDERS_BROKEN_CHAIN: live follow-up deliveries with no remainder link: %; reconcile them before applying', v_broken;
@@ -58,9 +63,11 @@ BEGIN
 END;
 $preflight$;
 
--- Reconcile the reversed rows and the pending queue on those same locked lines.
--- Give the reversed rows first claim, then fit pending rows into the balance, oldest first within each group.
--- Open loads only reserve capacity at scheduling time and may be reduced or cancelled.
+-- Quantities to put back on the queue for the rows this follow-up carried (Mason 2026-12-06: when unsure whether a
+-- short item is still owed, keep it listed; scheduling re-checks and never sends more than was ordered).
+-- Each linked row gets its own quantity back; the oldest row on a line also gets any amount an Edit Delivery added
+-- to the load. Other pending rows are never touched. Only a certainly dead row (order closed or deleted, or the
+-- line's product changed) gets 0, which the callers record as cancelled with its link kept.
 CREATE FUNCTION public._followup_reversal_quantities(
   p_delivery_id uuid,
   p_order_id uuid,
@@ -71,37 +78,32 @@ VOLATILE
 SECURITY INVOKER
 SET search_path = public, pg_temp
 AS $function$
-  WITH affected_lines AS (
-    SELECT DISTINCT dr.order_item_id
+  WITH linked AS (
+    SELECT dr.id, dr.order_item_id, dr.product_id, dr.quantity_remaining,
+      row_number() OVER (PARTITION BY dr.order_item_id ORDER BY dr.created_at, dr.id) AS rn,
+      sum(dr.quantity_remaining) OVER (PARTITION BY dr.order_item_id) AS linked_total
     FROM public.delivery_remainders dr
     WHERE dr.order_id = p_order_id
       AND dr.followup_delivery_id = p_delivery_id
       AND dr.status = p_remainder_status
-  ), line_capacity AS MATERIALIZED (
-    SELECT a.order_item_id, oi.product_id,
-      CASE WHEN oi.id IS NOT NULL AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided') THEN
-        LEAST(COALESCE(oi.quantity_remaining, 0),
-          COALESCE(oi.total_units_needed, 0) - COALESCE(oi.quantity_delivered, 0))
-      ELSE 0 END AS available
-    FROM affected_lines a
-    LEFT JOIN public.order_items oi ON oi.id = a.order_item_id AND oi.order_id = p_order_id
-    LEFT JOIN public.orders o ON o.id = oi.order_id
-  ), candidates AS (
-    SELECT dr.id, dr.order_item_id, dr.created_at, dr.status = p_remainder_status AS reversing, lc.available,
-      CASE WHEN dr.product_id = lc.product_id AND dr.quantity_remaining >= 0.01
-        THEN dr.quantity_remaining ELSE 0 END AS demand
-    FROM public.delivery_remainders dr
-    JOIN line_capacity lc ON lc.order_item_id = dr.order_item_id
-    WHERE dr.order_id = p_order_id
-      AND (dr.status = 'pending' OR (dr.followup_delivery_id = p_delivery_id AND dr.status = p_remainder_status))
-  ), allocations AS (
-    SELECT id, LEAST(demand, available - COALESCE(sum(demand) OVER (
-      PARTITION BY order_item_id ORDER BY reversing DESC, created_at ASC, id
-      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-    ), 0)) AS allocated
-    FROM candidates
+  ), planned AS (
+    SELECT di.order_item_id, sum(di.quantity) AS quantity
+    FROM public.delivery_items di
+    WHERE di.delivery_id = p_delivery_id
+    GROUP BY di.order_item_id
+  ), restored AS (
+    SELECT l.id,
+      CASE WHEN oi.id IS NULL OR l.product_id IS DISTINCT FROM oi.product_id
+             OR o.deleted_at IS NOT NULL OR o.status IN ('cancelled', 'voided') THEN 0
+           ELSE l.quantity_remaining
+             + CASE WHEN l.rn = 1 THEN GREATEST(COALESCE(p.quantity, 0) - l.linked_total, 0) ELSE 0 END
+      END AS quantity
+    FROM linked l
+    LEFT JOIN public.order_items oi ON oi.id = l.order_item_id AND oi.order_id = p_order_id
+    LEFT JOIN public.orders o ON o.id = p_order_id
+    LEFT JOIN planned p ON p.order_item_id = l.order_item_id
   )
-  SELECT id, CASE WHEN allocated >= 0.01 THEN allocated ELSE 0 END FROM allocations;
+  SELECT id, CASE WHEN quantity >= 0.01 THEN quantity ELSE 0 END FROM restored;
 $function$;
 ALTER FUNCTION public._followup_reversal_quantities(uuid, uuid, text) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._followup_reversal_quantities(uuid, uuid, text)
@@ -323,8 +325,7 @@ BEGIN
          updated_at = now()
     FROM public._followup_reversal_quantities(p_delivery_id, v_delivery.order_id, 'scheduled') q
    WHERE dr.id = q.remainder_id
-     AND (dr.status = 'pending' OR (dr.followup_delivery_id = p_delivery_id AND dr.status = 'scheduled'))
-     AND (dr.status <> 'pending' OR q.restored_quantity IS DISTINCT FROM dr.quantity_remaining);
+     AND dr.followup_delivery_id = p_delivery_id AND dr.status = 'scheduled';
 
   IF v_delivery.order_id IS NOT NULL THEN
     -- U2 (Codex P1): scope the invoice reversal to THIS delivery's own invoice or an
@@ -685,8 +686,7 @@ BEGIN
          updated_at = now()
     FROM public._followup_reversal_quantities(p_delivery_id, v_delivery.order_id, 'fulfilled') q
    WHERE dr.id = q.remainder_id
-     AND (dr.status = 'pending' OR (dr.followup_delivery_id = p_delivery_id AND dr.status = 'fulfilled'))
-     AND (dr.status <> 'pending' OR q.restored_quantity IS DISTINCT FROM dr.quantity_remaining);
+     AND dr.followup_delivery_id = p_delivery_id AND dr.status = 'fulfilled';
 
   INSERT INTO financial_audit_log (
     operation_type, entity_type, entity_id, actor_user_id, actor_role,
@@ -800,7 +800,7 @@ BEGIN
   END;
 
   FOR v_rem IN
-    SELECT dr.*, oi.quantity_remaining AS order_remaining, oi.total_units_needed, oi.quantity_delivered
+    SELECT dr.*, oi.id AS line_id, oi.quantity_remaining AS order_remaining, oi.total_units_needed, oi.quantity_delivered
       FROM public.delivery_remainders dr
       LEFT JOIN public.order_items oi
         ON oi.id = dr.order_item_id AND oi.order_id = dr.order_id AND oi.product_id = dr.product_id
@@ -812,18 +812,19 @@ BEGIN
   LOOP
     -- Use a fresh open-load total each time. An earlier row in this same
     -- follow-up can already have used some of this order line's capacity.
-    v_owed := LEAST(COALESCE(v_rem.order_remaining, 0),
-      COALESCE(v_rem.total_units_needed, 0) - COALESCE(v_rem.quantity_delivered, 0));
-    IF v_owed < 0.01 OR v_rem.quantity_remaining < 0.01 THEN
+    -- Only a certainly dead row leaves the queue here: its line's product changed, or it is under 0.01.
+    IF v_rem.line_id IS NULL OR v_rem.quantity_remaining < 0.01 THEN
       UPDATE public.delivery_remainders SET status = 'cancelled', updated_at = now()
       WHERE id = v_rem.id;
       CONTINUE;
     END IF;
 
+    v_owed := LEAST(COALESCE(v_rem.order_remaining, 0),
+      COALESCE(v_rem.total_units_needed, 0) - COALESCE(v_rem.quantity_delivered, 0));
     v_quantity := LEAST(v_rem.quantity_remaining,
       v_owed - public._order_line_committed(v_rem.order_item_id, NULL, NULL));
     IF v_quantity < 0.01 THEN
-      -- An open load can still be reduced or cancelled, making this row usable again.
+      -- Mason 2026-12-06: keep it listed. An open load may be cancelled or a delivery voided, making it owed again.
       CONTINUE;
     END IF;
 
@@ -866,12 +867,12 @@ BEGIN
       v_item_count := v_item_count + 1;
     END IF;
 
-    -- The part another open load covers for now stays in the queue: that load may still be cancelled or reduced.
-    IF LEAST(v_rem.quantity_remaining, v_owed) - v_quantity >= 0.01 THEN
+    -- The part that does not fit now stays in the queue (Mason 2026-12-06: keep it listed when unsure).
+    IF v_rem.quantity_remaining - v_quantity >= 0.01 THEN
       INSERT INTO public.delivery_remainders (original_delivery_id, order_id, order_item_id, customer_id, product_id,
         quantity_remaining, unit_size, status, notes, created_at, reminder_sent_at, escalation_sent_at)
       VALUES (v_rem.original_delivery_id, v_rem.order_id, v_rem.order_item_id, v_rem.customer_id, v_rem.product_id,
-        LEAST(v_rem.quantity_remaining, v_owed) - v_quantity, v_rem.unit_size, 'pending', v_rem.notes, v_rem.created_at,
+        v_rem.quantity_remaining - v_quantity, v_rem.unit_size, 'pending', v_rem.notes, v_rem.created_at,
         v_rem.reminder_sent_at, v_rem.escalation_sent_at);
     END IF;
 
@@ -941,10 +942,10 @@ BEGIN
   FOR v_fn IN
     SELECT e.signature, e.body_md5, e.is_definer, p.*
     FROM (VALUES
-        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', 'a040f62acaf3b5b72ddc4e03cdad6ca0', true),
-        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', '500b76b41f57ab1d74d6079e5ed98678', true),
-        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '73bd6e02ada14add72ef5d248855c989', true),
-        ('public._followup_reversal_quantities(uuid,uuid,text)', '93ec95a5ccfadf7fc129982cce21082f', false)
+        ('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', '0abb9cbac872c1e3d6b8ebb63abdfe19', true),
+        ('public._void_delivery_replay_impl_20261015(uuid,text,uuid,text)', 'efb2ab59b8f530055638777fb4f3f71e', true),
+        ('public._create_followup_delivery_replay_impl_20261015(uuid,date,uuid,text)', '2669f24a82f92cf8cbbc5502ffef674d', true),
+        ('public._followup_reversal_quantities(uuid,uuid,text)', 'dc80ba09bbb5de5c3315f4dd1826c1ea', false)
     ) AS e(signature, body_md5, is_definer)
     LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)
   LOOP

@@ -42,7 +42,7 @@ const X = {
   oldPath: u('dc'), cancelPlain: u('dd'), cancelLoad: u('de'), cancelAcres: u('df'),
   raceSaveClose: u('d10'), raceCorrect: u('d11'), raceConfirm: u('d12'), raceLeftover: u('d13'),
   raceDone: u('d14'), raceCancel: u('d15'), raceSharedA: u('d16'), raceSharedB: u('d17'), raceLegacy: u('d18'), raceDelete: u('d21'), raceDeleteFirst: u('d22'),
-  retry: u('d19'), raceSaveClose2: u('d1b'), raceSaveClose3: u('d1e'), raceCarryA: u('d23'), raceCarryB: u('d24'), raceAddA: u('d25'), raceAddB: u('d26'),
+  retry: u('d19'), raceSaveClose2: u('d1b'), raceSaveClose3: u('d1e'), raceCarryA: u('d23'), raceCarryB: u('d24'), raceAddA: u('d25'), raceAddB: u('d26'), raceClosure: u('d27'),
   correction: u('d1c'), cascade: u('d1d'), legacyRollup: u('d20'),
   loadA: u('201'), loadB: u('202'), loadUnsprayed: u('203'), loadGauge: u('204'), loadCancel: u('205'),
   loadRaceCorrect: u('206'), loadRaceLeftover: u('207'), loadRaceDone: u('208'), loadRaceShared: u('209'),
@@ -69,7 +69,8 @@ function say(line) { OUT.push(line); console.log(line); }
 function caseResult(number, name, expected, observed, pass = true) {
   CASES.push({ number, name, expected: String(expected), observed: String(observed), pass });
   say(`CASE ${String(number).padStart(2, '0')} ${pass ? 'PASS' : 'FAIL'} | ${name} | expected=${expected} | observed=${observed}`);
-  assert.ok(pass, `case ${number} failed: ${name}; expected ${expected}; observed ${observed}`);
+  // FW22_KEEP_GOING=1 (fail-before runs only): record a failed case and continue; the run still ends PROOF_FAIL.
+  assert.ok(pass || process.env.FW22_KEEP_GOING === '1', `case ${number} failed: ${name}; expected ${expected}; observed ${observed}`);
 }
 function ok(raw, label) {
   assert.ok(raw.startsWith('ok|'), `${label} failed: ${raw}`);
@@ -232,7 +233,8 @@ function setupUsersAndData() {
       ('${X.raceCarryA}','FW22-039','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
       ('${X.raceCarryB}','FW22-040','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
       ('${X.raceAddA}','FW22-041','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
-      ('${X.raceAddB}','FW22-042','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026);
+      ('${X.raceAddB}','FW22-042','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026),
+      ('${X.raceClosure}','FW22-043','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',10,1,'${USERS.admin}',2026);
     INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season) VALUES
       ('${X.cascade}','FW22-034','${X.customer}',current_date,'scheduled','${USERS.applicator}','${X.vehicle}',0,1,'${USERS.admin}',2026);
     UPDATE public.app_settings SET setting_value='false' WHERE setting_key='field_batch_stock_enabled';
@@ -259,7 +261,7 @@ function setupUsersAndData() {
       ('${X.leftoverBlocker}','${X.fieldLeftoverBlocker}',10,0),('${X.raceSaveClose2}','${X.fieldRace}',10,0),
       ('${X.correction}','${X.fieldCorrection}',10,0),('${X.cascade}','${X.fieldCascade}',1,0),
       ('${X.raceSaveClose3}','${X.fieldRace}',10,0),('${X.raceCarryA}','${X.fieldRace}',10,0),('${X.raceCarryB}','${X.fieldRace}',10,0),
-      ('${X.raceAddA}','${X.fieldRace}',10,0),('${X.raceAddB}','${X.fieldRace}',10,0);
+      ('${X.raceAddA}','${X.fieldRace}',10,0),('${X.raceAddB}','${X.fieldRace}',10,0),('${X.raceClosure}','${X.fieldRace}',10,0);
     INSERT INTO public.job_chemicals(id,job_id,product_id,quantity,unit,rate_per_acre,rate_unit,customer_supplied,source_vendor_id,
         cost_per_unit_cents,price_per_unit_cents,sort_order,warehouse) VALUES
       ('${X.lineX}','${X.s4b}','${X.productX}',1,'gal',0.25,'gal',false,NULL,500,4137,0,'${MAIN}'),
@@ -281,7 +283,7 @@ function setupUsersAndData() {
       ('${X.quote}','${X.quoteUnsprayedSection}','${X.productX}',0,23.45,5,5,'gal',10,0.5,'gal'),
       ('${X.quote}','${X.quoteDoneSection}','${X.productX}',0,23.45,5,5,'gal',10,0.5,'gal');
     SET LOCAL session_replication_role=origin;`);
-  const newBatchFixtures = [X.retry,X.leftoverBlocker,X.raceSaveClose2,X.correction,X.raceSaveClose3,X.cascade,X.raceCarryA,X.raceCarryB,X.raceAddA,X.raceAddB];
+  const newBatchFixtures = [X.retry,X.leftoverBlocker,X.raceSaveClose2,X.correction,X.raceSaveClose3,X.cascade,X.raceCarryA,X.raceCarryB,X.raceAddA,X.raceAddB,X.raceClosure];
   assert.equal(scalar(`SELECT count(*) FROM public.jobs WHERE stock_path='batch' AND id IN (${newBatchFixtures.map((x) => `'${x}'`).join(',')});`), String(newBatchFixtures.length));
   assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${u('ef')}';`), 'at_completion');
   assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${X.legacyRollup}';`), 'at_completion');
@@ -401,8 +403,13 @@ async function prove() {
   }
   applySql(SQL, `2.2 migration ${CANDIDATE}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
+  // Local follow-up migrations to 2.2 (for example 20270418020000) apply after it; the tank-flag one is applied last, on its own switch.
+  for (const name of chain.filter((x) => x > CANDIDATE && x !== TANK_FLAG)) {
+    applySql(readFileSync(path.join(ROOT, 'supabase', 'migrations', name), 'utf8').replace(/\r\n/g, '\n'), `2.2 follow-up ${name}`);
+    say(`FOLLOWUP_APPLY_OK ${name}`);
+  }
   if (WITH_TANK_FLAG) {
-    applySql(readFileSync(path.join(ROOT, 'supabase', 'migrations', TANK_FLAG), 'utf8').replaceAll('\r\n', '\n'), `tank flag migration ${TANK_FLAG}`);
+    applySql(readFileSync(path.join(ROOT, 'supabase', 'migrations', TANK_FLAG), 'utf8').replace(/\r\n/g, '\n'), `tank flag migration ${TANK_FLAG}`);
     say(`TANK_FLAG_APPLY_OK ${TANK_FLAG}`);
   }
   setupUsersAndData();
@@ -1121,6 +1128,39 @@ async function prove() {
     'get_field_job_work lists the restricted-use product blocker; a crew save naming an archived eligible extra refuses FIELD_EXTRA_NOT_ELIGIBLE',
     `rup_blocker=${rupReaderBlocker.slice(0, 200)}; archived_extra=${archivedExtra.slice(0, 200)}`,
     rupReaderBlocker === 'ok|true' && archivedExtra.includes('FIELD_EXTRA_NOT_ELIGIBLE'));
+  // 20270418020000: a closure that committed on the field after this save began (stamped later than the save's transaction
+  // start) makes the save refuse, so the retry sorts after the closure (rolled back).
+  const closureRace = attempt(USERS.admin, `INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by,closed_at)
+      VALUES ('${X.correction}','${X.fieldCorrection}',0.1,'race probe','${USERS.admin}',now()+interval '1 second');
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: X.fieldCorrection, acres: 0 }), 'fw22-closure-race')} INTO r;`)} v:=r::text;`);
+  // Taha LOW 1 on #3145: an office restore/clear and an office note link behind such a closure refuse the same way (rolled back).
+  const raceClosureSql = `INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by,closed_at)
+      VALUES ('${X.correction}','${X.fieldCorrection}',0.1,'race probe','${USERS.admin}',now()+interval '1 second');`;
+  const reviewRace = attempt(USERS.admin, `${raceClosureSql}
+    v:=(SELECT entry_version::text FROM public.job_applied_records WHERE id='${correctionRec}');
+    ${asUser(`SELECT public.review_field_work_pass('${correctionRec}'::uuid,'clear',NULL,v::integer,'fw22-review-race') INTO r;`)} v:=r::text;`);
+  const linkRace = attempt(USERS.admin, `${raceClosureSql}
+    ${asUser(`SELECT ${savePass(X.correction, passPayload({ field: null, acres: 0, note: 'race note' }), 'fw22-link-race-note')} INTO r;
+      SELECT public.link_field_work_pass_field((r->>'record_id')::uuid,'${X.fieldCorrection}'::uuid,1,'fw22-link-race') INTO r;`)} v:=r::text;`);
+  caseResult('22s', 'a pass save, office restore and office note link racing an office acre closure on the field refuse once',
+    'each, behind a closure stamped after its transaction start, refuses FIELD_PASS_CHANGED',
+    `closure_race=${closureRace.slice(0, 200)}; review_race=${reviewRace.slice(0, 200)}; link_race=${linkRace.slice(0, 200)}`,
+    closureRace.includes('FIELD_PASS_CHANGED: The office just closed acres')
+      && reviewRace.includes('FIELD_PASS_CHANGED: Acres on this field were just closed')
+      && linkRace.includes('FIELD_PASS_CHANGED: Acres on this field were just closed'));
+  // 20270418030000: the crew work reader lists each field's active restricted-use questions for its state, so a first
+  // pass can answer them (the prompt table itself is admin-read only).
+  const crewPromptWork = ok(rpc(FIELD_APP, `public.get_field_job_work('${X.raceClosure}'::uuid)`), 'crew work reader prompts');
+  const crewPromptField = crewPromptWork.fields.find((f) => f.field_id === X.fieldRace);
+  const crewPromptTable = attempt(FIELD_APP, asUser(`SELECT count(*)::text INTO v FROM public.restricted_use_state_prompts;`));
+  // Luna r2 on #3145: the extra-field picker (read in case 8, as the crew) carries the same questions for a new extra.
+  const pickerPrompts = extraChoices.find((v) => v.field_id === X.fieldExtraEligible)?.rup_prompts;
+  caseResult('22t', 'crew work reader and extra-field picker include the field state restricted-use questions before any pass',
+    'a crew read of a job with no pass lists the active prompt for the planned field; the picker lists it for an eligible extra; the crew still cannot read the prompt table directly',
+    `prompts=${JSON.stringify(crewPromptField?.rup_prompts)}; picker_prompts=${JSON.stringify(pickerPrompts)}; direct_table=${crewPromptTable.slice(0, 120)}`,
+    crewPromptWork.passes.length === 0 && (crewPromptField?.rup_prompts ?? []).some((p) => p.prompt_id === u('9fc') && p.field_key && p.label)
+      && (pickerPrompts ?? []).some((p) => p.prompt_id === u('9fc') && p.field_key && p.label)
+      && !/^ok\|[1-9]/.test(crewPromptTable));
   // An unplanned extra shows no planned acres on the work reader.
   const extraPlanned = extraCloseState.find((f) => f.field_id === X.fieldExtraEligible)?.planned_acres;
   // A closure cannot exceed the field's planned acres less its sprayed acres.
@@ -1715,6 +1755,31 @@ async function prove() {
       && saveFirstNotices.every((x) => x.startsWith('ok|')) && saveFirstFinal === 'completed:2:3:2'
       && closeFirstFinal === 'completed:1:2:1' && closeFirstNotices[0].startsWith('ok|')
       && closeFirstNotices[1].includes('FIELD_WORK_JOB_CLOSED'));
+
+  // 20270418020000, two real sessions: a crew-side pass save begins its transaction, then an office acre closure on the
+  // same field takes the job lock, stamps its time and holds; the save then waits on that lock. Once it gets the lock it
+  // must refuse (its updated_at would sort before the closure), and its retry must sort after the closure.
+  const crPassName = 'fw22-closure-race2-pass';
+  const crCloseName = 'fw22-closure-race2-close';
+  const crPassExpr = `SELECT ${savePass(X.raceClosure, passPayload({ field: X.fieldRace, acres: 0 }), 'fw22-closure-race2')} INTO r;`;
+  const crPass = startSql(prepareConcurrentSql(USERS.admin, crPassExpr, crPassName, { beforeMs: 1500 }));
+  const crPassStarted = await waitForDatabaseEvent(crPassName, "wait_event='PgSleep'");
+  const crClose = startSql(prepareConcurrentSql(USERS.admin,
+    `SELECT public.close_field_remaining_acres('${X.raceClosure}'::uuid,'${X.fieldRace}'::uuid,5,'two-session race','fw22-closure-race2-close') INTO r;`,
+    crCloseName, { beforeMs: 0, holdAfterMs: 2500 }));
+  const crCloseHeld = await waitForDatabaseEvent(crCloseName, "wait_event='PgSleep'");
+  const crPassWaited = await waitForDatabaseEvent(crPassName, "wait_event_type='Lock'");
+  const closureRaceResults = await Promise.all([crPass, crClose]);
+  const closureRaceNotices = raceNotices(closureRaceResults);
+  const closureRetry = rpc(USERS.admin, savePass(X.raceClosure, passPayload({ field: X.fieldRace, acres: 0 }), 'fw22-closure-race2-retry'), { commit: true });
+  const closureRetryOrder = scalar(`SELECT (SELECT max(r.updated_at) FROM public.job_applied_records r WHERE r.job_id='${X.raceClosure}')
+    >(SELECT max(c.closed_at) FROM public.field_job_acre_closures c WHERE c.job_id='${X.raceClosure}');`);
+  caseResult('18r', 'two sessions: a pass save that waited behind an office acre closure refuses, and its retry sorts after the closure',
+    'save starts first and waits on the job lock the closure holds; the closure succeeds; the save refuses FIELD_PASS_CHANGED; the retry saves with updated_at after closed_at',
+    `pass_started=${crPassStarted}; close_held=${crCloseHeld}; pass_waited=${crPassWaited}; notices=${closureRaceNotices}; retry=${closureRetry.slice(0, 160)}; retry_after_closure=${closureRetryOrder}`,
+    closureRaceResults.every((x) => x.code === 0) && crPassStarted && crCloseHeld && crPassWaited
+      && closureRaceNotices[0].includes('FIELD_PASS_CHANGED') && closureRaceNotices[1].startsWith('ok|')
+      && closureRetry.startsWith('ok|') && closureRetryOrder === 't');
 
   // Codex App P2 (after Sol r12): a source-load correction and a downstream carry job's close serialize; when the close
   // holds its locks first, the waiting correction sees the job completed and refuses FIELD_LOAD_CARRY_FILED.

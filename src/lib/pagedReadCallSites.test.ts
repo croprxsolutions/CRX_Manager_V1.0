@@ -62,6 +62,7 @@ const COMPONENT_FILES = [
   'dashboard/SalesFollowUps.tsx',
   'deliveries/QuickDeliveryModal.tsx',
   'field-app/SelectLocationsModal.tsx',
+  'field-app/mixerTabletApi.ts',
   'field-invoices/FieldInvoicesListPanel.tsx',
   'field-invoices/FieldInvoicesPostedPanel.tsx',
   'field-invoices/FieldInvoicesUnpostedPanel.tsx',

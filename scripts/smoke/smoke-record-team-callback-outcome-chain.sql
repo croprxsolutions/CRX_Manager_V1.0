@@ -12,7 +12,8 @@
 --   -> reopened task cannot log a second outcome -> admin saves with no date
 --   (default summary, no new task) -> browser role cannot attach or move the
 --   link -> quote task: assigned rep denied Quotes refused, quote moved to another
---   customer refused as changed, deleted quote refused -> grants.
+--   customer refused as changed, deleted quote refused -> quote save files under the quote's customer
+--   and its follow-up stays tied to that farm after the quote moves -> grants.
 -- P4 (forged actor) is dropped: the function has no actor parameter.
 -- Synthetic auth users are rollback-only; no real teammate is changed.
 -- ============================================================================
@@ -260,6 +261,25 @@ BEGIN
   END;
   SELECT count(*) INTO v_n FROM customer_interactions WHERE callback_note_id = v_note_d;
   IF v_n <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: refused quote calls wrote % interactions', v_n; END IF;
+
+  -- A quote callback files under the quote's customer; its follow-up is tied to that farm, not the quote, so
+  -- moving the quote later leaves the follow-up with the farm. The assignee needs only Customers access.
+  UPDATE quotes SET deleted_at = NULL WHERE id = v_quote;
+  v_res := record_team_callback_outcome(v_note_d, v_snap2 || jsonb_build_object('customer_id', v_customer2),
+    'connected', NULL, v_today + 1, NULL);
+  IF (v_res->>'customer_id')::uuid IS DISTINCT FROM v_customer2
+     OR (SELECT customer_id FROM customer_interactions WHERE id = (v_res->>'interaction_id')::uuid) IS DISTINCT FROM v_customer2 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: quote callback filed under the wrong customer: %', v_res;
+  END IF;
+  UPDATE quotes SET customer_id = v_customer WHERE id = v_quote;
+  SELECT * INTO v_row FROM team_notes WHERE id = (v_res->>'follow_up_note_id')::uuid;
+  IF v_row.linked_entity_type IS DISTINCT FROM 'customer' OR v_row.linked_entity_id IS DISTINCT FROM v_customer2
+     OR v_row.assigned_to IS DISTINCT FROM v_denied THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: quote follow-up not tied to the farm: %', to_jsonb(v_row);
+  END IF;
+  IF (SELECT linked_entity_type FROM team_notes WHERE id = v_note_d) IS DISTINCT FROM 'quote' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: the source quote task lost its quote link';
+  END IF;
 
   -- Grants
   IF has_function_privilege('anon', 'public.record_team_callback_outcome(uuid,jsonb,text,text,date,text)', 'EXECUTE') THEN

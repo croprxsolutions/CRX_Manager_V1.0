@@ -1,7 +1,7 @@
 -- Team Board callback outcomes (Mason, 2026-11-27; ported to staging 2026-12-06).
 -- Contract: docs/plans/2026-11-27-callback-outcomes-CONTRACT.md. Record: docs/reference/migrations.d/20270418150000_record_team_callback_outcome.md
 -- WHAT: one save records an outbound call outcome in customer history (log_customer_interaction), completes the
--- Team Board task (complete_team_note) and, with a date, creates one new to-do for the same customer or quote.
+-- Team Board task (complete_team_note) and, with a date, creates one new to-do for the same customer (always the customer, never the quote).
 -- Adds nullable unique customer_interactions.callback_note_id (source task; ON DELETE SET NULL) and a trigger that
 -- stops browser roles from setting or moving it. Existing rows are not written; no backfill.
 -- WHO: active admin, or active sales rep who created or is assigned the task, with Customers (and Quotes for a
@@ -192,18 +192,18 @@ BEGIN
     RAISE EXCEPTION 'CALLBACK_INTERACTION_NOT_SAVED';
   END IF;
 
+  -- The follow-up is always tied to the farm the call was filed under, never the quote, so a quote later moved to
+  -- another customer cannot carry the next call away from this farm (Mason, 2026-12-06).
   IF p_next_follow_up IS NOT NULL THEN
     SELECT id INTO v_assignee FROM public.profiles
     WHERE id = v_task.assigned_to AND is_active AND (
-      role = 'admin' OR (role = 'sales_rep'
-        AND NOT COALESCE('customers' = ANY(denied_pages), false)
-        AND NOT (v_task.linked_entity_type = 'quote' AND COALESCE('quotes' = ANY(denied_pages), false)))
+      role = 'admin' OR (role = 'sales_rep' AND NOT COALESCE('customers' = ANY(denied_pages), false))
     ) FOR SHARE;
     INSERT INTO public.team_notes (
       title, note_type, priority, assigned_to, due_date, created_by, linked_entity_type, linked_entity_id
     ) VALUES (
       v_task.title, 'todo', v_task.priority, v_assignee, p_next_follow_up,
-      v_actor, v_task.linked_entity_type, v_task.linked_entity_id
+      v_actor, 'customer', v_customer_id
     ) RETURNING id INTO v_follow_up_note_id;
   END IF;
 

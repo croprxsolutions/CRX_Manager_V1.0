@@ -15,7 +15,7 @@
  *   4) P&L for the month: revenue leaves it out.
  *   5) A $500.00 payment on it: $300.00 left; payments received +$500.00.
  *   6) The opening credit applied to a later $1,000.00 sale: the sale owes $850.00; the credit $0.00.
- *   7) Oldest first: an opening balance dated before a sale is paid first by apply_remaining_prepayments.
+ *   7) Oldest first: Record Payment's open-invoice order (date, then entry time) lists an opening balance before a later sale.
  *   8) Due date 75 days back: in the 60-89 bucket.
  *   9) As-of date in closed October: refused; a payment today on an October opening balance works.
  *  10) Unpost refused; void in an open month works and leaves aging; void of an October one refused; write-off works.
@@ -177,7 +177,7 @@ const CASES = [
       (SELECT balance_cents FROM public.prepay_credits WHERE id = (r ->> 'prepay_credit_id')::uuid),
       (SELECT prepay_balance_cents FROM public.customers WHERE id = '${C.c2}'));`,
     '85000|0|0'],
-  ['7 oldest first: Record Payment lists (and Auto-Allocate pays) the opening balance before the later sale', ADMIN, `
+  ['7 oldest first: Record Payment lists the opening balance before the later sale (the order Auto-Allocate follows)', ADMIN, `
     ${ob(C.c3, 'owed', 50000, NOV)}
     -- PaymentAllocation.tsx's open-invoice read: posted or overdue, balance > 0, invoice date then entry time.
     v := (SELECT string_agg((i.id = (r ->> 'invoice_id')::uuid)::text, ',' ORDER BY i.invoice_date, i.created_at, i.id)
@@ -282,8 +282,10 @@ const CASES = [
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 100, DATE '0026-11-10', NULL, NULL, 'm14-c17-old');`)} v := v || '|' || (t ~ 'BAD_VALUE');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'credit', 100, ${NOV}, NULL, NULL, 'm14-c17-credit-last-month');`)} v := v || '|' || (t ~ 'current month');
     ${refuse(`r2 := public.record_opening_balance('${C.c1}', 'owed', 100, ${TODAY}, DATE '1999-12-31', NULL, 'm14-c17-olddue');`)} v := v || '|' || (t ~ 'BAD_VALUE');
-    ${refuse(`r2 := public.record_opening_balance('${id('ff')}', 'owed', 100, ${TODAY}, NULL, NULL, 'm14-c17-nocust');`)} v := v || '|' || (t ~ 'CUSTOMER_NOT_FOUND');`,
-    'true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true'],
+    ${refuse(`r2 := public.record_opening_balance('${id('ff')}', 'owed', 100, ${TODAY}, NULL, NULL, 'm14-c17-nocust');`)} v := v || '|' || (t ~ 'CUSTOMER_NOT_FOUND');
+    -- The line guard reads the parent invoice as its owner, so the writer's RLS can't hide it (Sol r8 MED).
+    v := v || '|' || (SELECT prosecdef FROM pg_proc WHERE oid = 'public._guard_opening_balance_lines_20270416()'::regprocedure);`,
+    'true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true'],
   ['18 purchase and spend reads leave an opening balance out (year-end: invoiced and count)', ADMIN, `
     ${asUser(`r2 := public.get_customer_purchase_summary('${C.c3}', NULL) - 'top_products';
       t := (SELECT this_season_cents::text FROM public.get_rep_customer_purchase_flags(NULL) WHERE customer_id = '${C.c3}');

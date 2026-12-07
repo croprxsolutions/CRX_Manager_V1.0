@@ -27,7 +27,8 @@
 --      its commission split): get_customer_year_end_summary refuses another's (CUSTOMER_SCOPE_DENIED);
 --      get_customer_prep_card returns open_ar_cents null for another's. Prepay stays open to every rep (29 Nov rule).
 --   7. Year-end summary adds up: total_invoiced_cents and invoice_count are sales; the new opening_balance_cents is the
---      carried-over figure; paid, prepay applied and outstanding include it; prior_season ignores an opening balance.
+--      carried-over figure; paid, prepay applied and outstanding include it; prior_season gives its opening balance on its own and a season
+--      holding only one is no prior season.
 --      Rebuilt on the 20270419190100 (#1933, per-unit usage) body.
 -- NOT CHANGED: aging, statements, Record Payment, prepay apply, commission (types chemical_sale/misc_charge), sales tax,
 --   standing discount, early-pay, payments received (a credit counts only when source_type = 'check').
@@ -155,9 +156,11 @@ CREATE TRIGGER guard_opening_balance_invoice
 CREATE FUNCTION public._guard_opening_balance_lines_20270416()
  RETURNS trigger
  LANGUAGE plpgsql
+ SECURITY DEFINER
  SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
+  -- SECURITY DEFINER: the parent invoice is read as the owner, so a writer whose RLS hides it is still refused (Sol r8).
   -- Any line write touching a posted (or later) opening-balance invoice, before or after the change; an update that
   -- changes nothing but updated_at is let through.
   IF TG_OP = 'UPDATE' AND (to_jsonb(NEW) - 'updated_at') = (to_jsonb(OLD) - 'updated_at') THEN RETURN NEW; END IF;
@@ -1290,6 +1293,7 @@ BEGIN
   -- M14: the same split as this season's figures; a season holding only an opening balance is no prior season.
   SELECT CASE WHEN COUNT(*) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance') > 0 THEN jsonb_build_object(
     'total_invoiced_cents', COALESCE(SUM(total_amount_cents) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance'), 0),
+    'opening_balance_cents', COALESCE(SUM(total_amount_cents) FILTER (WHERE invoice_type = 'opening_balance'), 0),
     'total_paid_cents', COALESCE(SUM(paid_amount_cents), 0),
     'invoice_count', COUNT(*) FILTER (WHERE invoice_type IS DISTINCT FROM 'opening_balance'),
     'total_acres', COALESCE((
@@ -1625,7 +1629,7 @@ BEGIN
       ('get_rep_customer_purchase_flags', 'ebbb1aa6c4480bcfcf02f57dc65058aa'),
       ('get_call_list_prepay_prospects', '0d8bc694b00c8002f33873987dd3df2a'),
       ('get_customer_prep_card', 'c67eef70ac3faa47fd88f9e1c06b5b2e'),
-      ('get_customer_year_end_summary', 'ff20360260940b18bd8f4d04751ea753'),
+      ('get_customer_year_end_summary', '250bb2e2ea5b19bcfa8e555df74b5ad8'),
       ('_generate_finance_charges_idem_impl_20260721', '2622a1c0ba8e85cdf1b835c88f9dd691'),
       ('preview_finance_charges', '9496901b2964bccdf214a5375f5157ea')) AS f(name, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = f.name) IS DISTINCT FROM f.md5;

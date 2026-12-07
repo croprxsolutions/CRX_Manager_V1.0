@@ -16,3 +16,6 @@ A backdated opening balance (as-of date before the day it is entered) is posted 
 - A customer's own rep can't open the opening invoice or record a payment on it (`salesman_id` empty, `created_by` the admin); Office and admins can. Asked of Mason (#51, question 9).
 - The radio group name `m9-kind` in `RefundOrReturnParts.tsx` is shared by the M9 and M14 dialogs; harmless while only one is open.
 - The opening-balance guards on `invoices`, `invoice_items` and `prepay_credits` also refuse blunt maintenance (bulk backfills, test-data resets) on these rows; such work goes through a reviewed migration.
+- The year-end summary PDF has no write-off figure, for any invoice: an opening balance that was written off shows as carried over with nothing paid or owing.
+- Prepay history orders an opening credit by when it was entered and dates it by its as-of day. A rep not on the customer's split sees the entry day, and the "by" column names who entered it, as it does for every prepay credit.
+- The Financials line for an opening credit shows the amount it was entered with ("now prepay"), even after the credit has been used.

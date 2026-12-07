@@ -239,6 +239,9 @@ export async function generateYearEndSummaryPdf(
     const calcPct = (curr: number, prev: number) =>
       prev > 0 ? ((curr - prev) / prev) * 100 : null;
 
+    // M14: Paid includes payments on an opening balance, so a season with one shows it beside Invoiced (Sol r8 MED).
+    const openNow = fin.opening_balance_cents ?? 0;
+    const openPrior = prior.opening_balance_cents ?? 0;
     const yoyRows = [
       [
         'Total Invoiced',
@@ -246,6 +249,7 @@ export async function generateYearEndSummaryPdf(
         fmt(prior.total_invoiced_cents),
         calcPct(fin.total_invoiced_cents, prior.total_invoiced_cents),
       ],
+      ...(openNow > 0 || openPrior > 0 ? [['Opening balance', fmt(openNow), fmt(openPrior), null]] : []),
       [
         'Total Paid',
         fmt(fin.total_paid_cents),

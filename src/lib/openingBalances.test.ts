@@ -69,6 +69,9 @@ describe('M14 opening balance rules', () => {
     for (const bad of ['1,2,3', '12,50.00', '1,25', ',500', '1,,000']) expect(parseOpeningAmount(bad)).toEqual({ cents: null, error: format });
     expect(parseOpeningAmount('1,000,000.5')).toEqual({ cents: 100000050 });
     expect(parseOpeningAmount('$ 12,500')).toEqual({ cents: 1250000 });
+    // Only a leading "$" and surrounding spaces are stripped (Sol r8 H4): two pasted figures are never joined.
+    for (const bad of ['$10 $20', '10\n20', '1 000', '10$', '$$10']) expect(parseOpeningAmount(bad)).toEqual({ cents: null, error: format });
+    expect(parseOpeningAmount('  $1,250.00\n')).toEqual({ cents: 125000 });
     expect(parseOpeningAmount('1.999')).toEqual({ cents: null, error: 'Enter an amount with no more than two decimal places.' });
     // The field error is the parser's, not "above $0.00".
     expect(openingErrors({ amountCents: null, amountError: format, asOf: today, today, closed }).amount).toBe(format);
@@ -81,9 +84,15 @@ describe('sendOpeningBalance sorts the database answer', () => {
   beforeEach(() => { rpcSpy.mockReset(); captureSpy.mockReset(); });
 
   it('a save: ok with its invoice number', async () => {
-    rpcSpy.mockResolvedValueOnce({ data: { invoice_number: 'INV-1' }, error: null });
+    rpcSpy.mockResolvedValueOnce({ data: { kind: 'owed', customer_id: 'c1', amount_cents: 80000, invoice_id: 'i1', invoice_number: 'INV-1' }, error: null });
     await expect(sendOpeningBalance(params)).resolves.toEqual({ kind: 'ok', invoiceNumber: 'INV-1' });
     expect(rpcSpy).toHaveBeenCalledWith('record_opening_balance', params);
+    // A reply for another customer or amount, or without the invoice, is an unknown outcome (Sol r8 MED).
+    for (const odd of [{ invoice_number: 'INV-1' }, { kind: 'owed', customer_id: 'c2', amount_cents: 80000, invoice_id: 'i1' },
+      { kind: 'owed', customer_id: 'c1', amount_cents: 80000, prepay_credit_id: 'p1' }]) {
+      rpcSpy.mockResolvedValueOnce({ data: odd, error: null });
+      await expect(sendOpeningBalance(params)).resolves.toMatchObject({ kind: 'refused', unknown: true });
+    }
   });
   it('already recorded: the tick, no report', async () => {
     reply('OPENING_BALANCE_DUPLICATE: same kind, amount and as-of date');
@@ -99,7 +108,7 @@ describe('sendOpeningBalance sorts the database answer', () => {
     for (const msg of ['AUTH_REQUIRED', 'IDEMPOTENCY_KEY_REQUIRED: record_opening_balance', 'OPENING_BALANCE_LOCKED: posted', 'Date 2026-11-02 falls in closed accounting period']) {
       reply(msg);
       const r = await sendOpeningBalance(params);
-      expect(r).toMatchObject({ kind: 'refused', unknown: false });
+      expect(r).toMatchObject({ kind: 'refused', unknown: false, beforeReceipt: /^(AUTH|IDEMP)/.test(msg) });
       expect(r.kind === 'refused' && r.text).toMatch(/^Nothing was saved\./);
     }
     expect(captureSpy).not.toHaveBeenCalled();

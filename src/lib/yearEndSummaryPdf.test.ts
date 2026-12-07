@@ -247,6 +247,16 @@ describe('generateYearEndSummaryPdf', () => {
     expect(texts).not.toContain('Opening Balance:');
   });
 
+  it('year-over-year: an opening balance in either season gets its own row, so Paid is explained (Sol r8 MED)', async () => {
+    await generateYearEndSummaryPdf(makeSummaryData({
+      prior_season: { total_invoiced_cents: 10000, opening_balance_cents: 90000, total_paid_cents: 100000, invoice_count: 1, total_acres: 0 },
+    }));
+    const yoy = vi.mocked(autoTable).mock.calls.find(([, o]) => (o as { head?: string[][] }).head?.[0]?.[3] === 'Change');
+    const body = (yoy![1] as { body: string[][] }).body;
+    expect(body.map((r) => r[0])).toEqual(['Total Invoiced', 'Opening balance', 'Total Paid', 'Invoice Count', 'Total Acres']);
+    expect(body[1].slice(1, 3)).toEqual(['$0.00', '$900.00']);
+  });
+
   it('handles shares', async () => {
     const doc = await generateYearEndSummaryPdf(makeSummaryData({
       shares: [makeShareRow()],

@@ -5256,6 +5256,8 @@ export interface YearEndSummaryData {
   shares: YearEndShareRow[];
   prior_season: {
     total_invoiced_cents: number;
+    /** M14: carried over from Chem Man in that season (not in invoiced or the count; its payments are in paid). */
+    opening_balance_cents?: number;
     total_paid_cents: number;
     invoice_count: number;
     total_acres: number;

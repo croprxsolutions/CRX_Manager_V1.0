@@ -40,7 +40,8 @@ export const daysBetween = (a: string, b: string) => Math.round((parseLocalDate(
  * (Mason's #3146 review, MED 1): the kind (Owes us / Is in credit) gives the direction, never the sign. Blank is 0.
  */
 export function parseOpeningAmount(input: string): { cents: number | null; error?: string } {
-  const bare = input.replace(/[$\s]/g, '');
+  // Only a leading "$" and the spaces around the figure go: "$10 $20" is two figures, never $1,020 (Sol r8 H4).
+  const bare = input.trim().replace(/^\$\s*/, '');
   if (!bare) return { cents: 0 };
   if (/^[-(]|\)$/.test(bare)) return { cents: null, error: 'Enter the amount without a minus sign or brackets. For money the customer has with you, pick "Is in credit".' };
   // Commas only as thousands separators: "1,2,3" is a typo, not $123.00.
@@ -114,10 +115,11 @@ export async function loadOpeningBalances(customerId: string): Promise<OpeningBa
   }));
 }
 
-/** The customer's earliest posted (not voided) CRX invoice date, opening balances left out; null if none. */
+/** The customer's earliest CRX invoice that a payment could still clear (posted or overdue, owing; opening balances and
+ * credit memos left out); null if none. A paid one is past allocation, so it never asks for an earlier date (Sol r8 LOW). */
 export async function loadFirstInvoiceDay(customerId: string): Promise<string | null> {
   const { data, error } = await supabase.from('invoices').select('invoice_date')
-    .eq('customer_id', customerId).or('invoice_type.is.null,invoice_type.neq.opening_balance').in('status', ['posted', 'overdue', 'paid'])
+    .eq('customer_id', customerId).not('invoice_type', 'in', '(opening_balance,credit_memo)').in('status', ['posted', 'overdue']).gt('balance_cents', 0)
     .is('deleted_at', null).order('invoice_date', { ascending: true }).limit(1);
   if (error) throw new Error(error.message);
   return (data?.[0] as { invoice_date?: string } | undefined)?.invoice_date ?? null;
@@ -138,17 +140,29 @@ function refusalText(error: { message?: string }, asOf: string, expected: boolea
 }
 
 export type SendParams = { p_customer_id: string; p_kind: OpeningKind; p_amount_cents: number; p_as_of: string; p_due_date?: string; p_note?: string; p_idempotency_key: string; p_allow_duplicate: boolean };
-export type SendResult = { kind: 'ok'; invoiceNumber: string | null } | { kind: 'duplicate' } | { kind: 'refused'; text: string; unknown: boolean; replayVoided?: boolean };
+export type SendResult = { kind: 'ok'; invoiceNumber: string | null } | { kind: 'duplicate' }
+  | { kind: 'refused'; text: string; unknown: boolean; replayVoided?: boolean; beforeReceipt?: boolean };
+/** Refused before the server looks up this key's receipt: says nothing about whether an earlier send of it saved (Sol r8 H1). */
+const BEFORE_RECEIPT = /^(AUTH_REQUIRED|INSUFFICIENT_ROLE|IDEMPOTENCY_KEY_REQUIRED)\b/;
+type Saved = { kind?: unknown; customer_id?: unknown; amount_cents?: unknown; invoice_id?: unknown; invoice_number?: unknown; prepay_credit_id?: unknown };
 /** One save: the database's answer sorted into recorded, "already recorded" (the tick), or a refusal banner. */
 export async function sendOpeningBalance(params: SendParams): Promise<SendResult> {
   const { data, error } = await supabase.rpc('record_opening_balance', params);
   if (!error) {
-    return { kind: 'ok', invoiceNumber: assertRpcResult<{ invoice_number: string | null }>(data, 'record_opening_balance').invoice_number };
+    // A save names the entry it saved: this customer, kind and amount, and its invoice or credit (Sol r8 MED).
+    const r = assertRpcResult<Saved>(data, 'record_opening_balance');
+    if (r.customer_id === params.p_customer_id && r.kind === params.p_kind && Number(r.amount_cents) === params.p_amount_cents
+        && typeof (params.p_kind === 'owed' ? r.invoice_id : r.prepay_credit_id) === 'string') {
+      return { kind: 'ok', invoiceNumber: typeof r.invoice_number === 'string' ? r.invoice_number : null };
+    }
+    const odd = new Error('record_opening_balance: the reply does not name the saved entry');
+    Sentry.captureException(odd, { tags: { source: 'critical_action', action: 'record_opening_balance' } });
+    return { kind: 'refused', text: refusalText(odd, params.p_as_of, false), unknown: true };
   }
   const msg = error.message ?? '';
   if (DUPLICATE.test(msg)) return { kind: 'duplicate' };
   const expected = EXPECTED_REFUSAL.test(msg);
   if (!expected) Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'record_opening_balance' } });
   if (REPLAY_VOIDED.test(msg)) return { kind: 'refused', text: 'That earlier save was voided or deleted since, so nothing new was saved. Press Record again to enter it anew.', unknown: false, replayVoided: true };
-  return { kind: 'refused', text: refusalText(error, params.p_as_of, expected), unknown: !expected };
+  return { kind: 'refused', text: refusalText(error, params.p_as_of, expected), unknown: !expected, beforeReceipt: BEFORE_RECEIPT.test(msg) };
 }

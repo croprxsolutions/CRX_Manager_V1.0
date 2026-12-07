@@ -70,6 +70,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
     if (!open) return;
     let live = true;
     setFirstInvoiceDay(null);
+    setClosed([]); // never the last opening's months: a failed read leaves the hint out (Sol r8 MED)
     // Both are previews only: a failed read leaves the hint out and never blocks a save.
     loadClosedPeriods().then((c) => { if (live) setClosed(c); }).catch((err) => Sentry.captureException(toSentryError(err), { extra: { context: 'm14_closed_periods' } }));
     loadFirstInvoiceDay(customerId).then((d) => { if (live) setFirstInvoiceDay(d); }).catch((err) => Sentry.captureException(toSentryError(err), { extra: { context: 'm14_first_invoice' } }));
@@ -121,7 +122,14 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
           // Said aloud in the banner (role alert); focus moves to the tick, since Record is disabled until it is ticked.
           setRefused('Nothing was saved. The same opening balance is already recorded. Tick the box below to record a second, separate one.');
         }
-        if (r.kind === 'refused') { setRefused(r.text); setUncertain(r.unknown); if (r.replayVoided) key.resetKey(); }
+        if (r.kind === 'refused') {
+          // A refusal raised before the receipt check (signed out, role) says nothing about an earlier unknown press:
+          // the form stays as sent until a retry gets a real answer (Sol r8 H1).
+          const stillUnknown = r.unknown || (uncertain && !!r.beforeReceipt);
+          setRefused(stillUnknown && !r.unknown ? `Your earlier press may have saved. ${r.text.replace(/^Nothing was saved\. /, '')} Then press Record again: if it saved, you'll be told it is already recorded.` : r.text);
+          setUncertain(stillUnknown);
+          if (r.replayVoided) key.resetKey();
+        }
         if (r.kind !== 'ok') throw new CriticalActionHandledError(r.kind);
         return r;
       },
@@ -245,8 +253,11 @@ function Notices({ refused, latest, duplicate, amountCents, asOf, kind, secondOk
         <p className="flex gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span><b>Already has an opening balance of {fmt(latest.cents)} from {shortDay(latest.day)}</b>
-            {latest.invoiceId && <> on <Link to={`/invoices/${latest.invoiceId}`} className="font-semibold text-inherit underline">{latest.invoiceNumber}</Link></>}.
-            {' '}Add another only for a missing amount. A wrong one is fixed on its invoice.</span>
+            {/* No way out of the dialog while a save owns it (Sol r8 MED). */}
+            {latest.invoiceId && <> on {saving
+              ? <span className="font-semibold">{latest.invoiceNumber}</span>
+              : <Link to={`/invoices/${latest.invoiceId}`} className="font-semibold text-inherit underline">{latest.invoiceNumber}</Link>}</>}.
+            {' '}Add another only for a missing amount. A wrong one is fixed {latest.kind === 'credit' ? 'in Prepayment Manager' : 'on its invoice'}.</span>
         </p>
       )}
       {duplicate && amountCents !== null && asOf && (

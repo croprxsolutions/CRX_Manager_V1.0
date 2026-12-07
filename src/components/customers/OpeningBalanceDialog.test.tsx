@@ -14,22 +14,24 @@ vi.mock('../../lib/m9Reversals', async (importOriginal) => ({
 }));
 vi.mock('../../lib/db', async (importOriginal) => {
   const chain: Record<string, unknown> = {};
-  for (const m of ['select', 'eq', 'or', 'in', 'is', 'order', 'limit']) chain[m] = () => chain;
+  for (const m of ['select', 'eq', 'or', 'not', 'gt', 'in', 'is', 'order', 'limit']) chain[m] = () => chain;
   chain.then = (resolve: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve);
   return { ...(await importOriginal<typeof import('../../lib/db')>()), supabase: { rpc: rpcSpy, from: () => chain } };
 });
 
 import OpeningBalanceDialog from './OpeningBalanceDialog';
 
-function renderDialog() {
+type Existing = Parameters<typeof OpeningBalanceDialog>[0]['existing'];
+function renderDialog(existing: Existing = []) {
   const onRecorded = vi.fn();
   render(
     <MemoryRouter>
-      <OpeningBalanceDialog open onClose={vi.fn()} onRecorded={onRecorded} customerId="c1" farmName="Cedar Bend" existing={[]} existingState="ready" />
+      <OpeningBalanceDialog open onClose={vi.fn()} onRecorded={onRecorded} customerId="c1" farmName="Cedar Bend" existing={existing} existingState="ready" />
     </MemoryRouter>,
   );
   return { onRecorded };
 }
+const saved = (invoice_number: string, amount_cents: number) => ({ kind: 'owed', customer_id: 'c1', amount_cents, invoice_id: 'i-1', invoice_number });
 const amount = () => screen.getByLabelText(/Amount owed/);
 const recordButton = () => screen.getByRole('button', { name: /Record/ });
 
@@ -50,7 +52,7 @@ describe('OpeningBalanceDialog', () => {
 
   it('a lost reply locks the form; Record again resends the same retry key', async () => {
     rpcSpy.mockResolvedValueOnce({ data: null, error: { message: 'connection reset' } })
-      .mockResolvedValueOnce({ data: { invoice_number: 'INV-9' }, error: null });
+      .mockResolvedValueOnce({ data: saved('INV-9', 125000), error: null });
     const { onRecorded } = renderDialog();
     fireEvent.change(amount(), { target: { value: '1,250.00' } });
     fireEvent.click(recordButton());
@@ -66,7 +68,7 @@ describe('OpeningBalanceDialog', () => {
 
   it('says "already recorded" in a live region, moves focus to the tick, and a ticked second one gets a new key', async () => {
     rpcSpy.mockResolvedValueOnce({ data: null, error: { message: 'OPENING_BALANCE_DUPLICATE: same balance' } })
-      .mockResolvedValueOnce({ data: { invoice_number: 'INV-10' }, error: null });
+      .mockResolvedValueOnce({ data: saved('INV-10', 80000), error: null });
     renderDialog();
     fireEvent.change(amount(), { target: { value: '800' } });
     fireEvent.click(recordButton());
@@ -81,5 +83,47 @@ describe('OpeningBalanceDialog', () => {
     const [first, second] = rpcSpy.mock.calls.map((c) => c[1]);
     expect(second.p_allow_duplicate).toBe(true);
     expect(second.p_idempotency_key).not.toBe(first.p_idempotency_key);
+  });
+
+  it('a sign-in refusal on the retry keeps an unknown save locked: it says nothing about the first press (Sol r8 H1)', async () => {
+    rpcSpy.mockResolvedValueOnce({ data: null, error: { message: 'connection reset' } })
+      .mockResolvedValueOnce({ data: null, error: { message: 'AUTH_REQUIRED' } });
+    renderDialog();
+    fireEvent.change(amount(), { target: { value: '800' } });
+    fireEvent.click(recordButton());
+    expect(await screen.findByText(/may or may not have saved/)).toBeInTheDocument();
+    fireEvent.click(recordButton());
+    expect(await screen.findByText(/Your earlier press may have saved/)).toBeInTheDocument();
+    expect(amount()).toBeDisabled();
+    expect(rpcSpy.mock.calls[1][1].p_idempotency_key).toBe(rpcSpy.mock.calls[0][1].p_idempotency_key);
+  });
+
+  it('a reply that does not name the saved entry is not taken as saved (Sol r8 MED)', async () => {
+    rpcSpy.mockResolvedValueOnce({ data: { invoice_number: 'INV-1' }, error: null });
+    const { onRecorded } = renderDialog();
+    fireEvent.change(amount(), { target: { value: '800' } });
+    fireEvent.click(recordButton());
+    expect(await screen.findByText(/may or may not have saved/)).toBeInTheDocument();
+    expect(onRecorded).not.toHaveBeenCalled();
+    expect(amount()).toBeDisabled();
+  });
+
+  it('the earlier entry: its invoice is a link except while a save owns the dialog; a credit is fixed in Prepayment Manager (Sol r8)', async () => {
+    const owed = { kind: 'owed' as const, cents: 80000, day: '2026-12-01', enteredBy: null, invoiceId: 'i-0', invoiceNumber: 'INV-0', active: true };
+    let finish: (v: unknown) => void = () => {};
+    rpcSpy.mockReturnValueOnce(new Promise((res) => { finish = res; }));
+    renderDialog([owed]);
+    expect(screen.getByRole('link', { name: 'INV-0' })).toBeInTheDocument();
+    expect(screen.getByText(/A wrong one is fixed on its invoice/)).toBeInTheDocument();
+    fireEvent.change(amount(), { target: { value: '50' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add another opening balance' }));
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'INV-0' })).toBeNull());
+    expect(screen.getByText('INV-0')).toBeInTheDocument();
+    finish({ data: saved('INV-1', 5000), error: null });
+  });
+
+  it('an earlier credit points to Prepayment Manager', () => {
+    renderDialog([{ kind: 'credit', cents: 15000, day: '2026-12-01', enteredBy: null, creditId: 'p-0', active: true }]);
+    expect(screen.getByText(/A wrong one is fixed in Prepayment Manager/)).toBeInTheDocument();
   });
 });

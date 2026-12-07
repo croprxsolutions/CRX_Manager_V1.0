@@ -161,6 +161,21 @@ for (const [label, sql] of [
   assert.equal(x.status, 3, `${label}: ${x.out}`); pass++;
 }
 
+// Security review on ef19571ce: dollar-quoted strings re-pair the quotes; nothing may come before the DO block.
+const rawDry = (text, label, ok = false) => {
+  const r = run("local-dryrun", "d.sql", text, { out: okNotice, rc: 1 });
+  assert.equal(r.status, ok ? 0 : 3, `${label}: ${r.out}`);
+  if (!ok) assert.match(r.out, /REFUSED.*allow-list/s, label);
+  pass++;
+};
+const tail = "raise exception 'ONE_TIME_DRY_RUN_OK: {}';\nend $o$;\n";
+rawDry("do $o$ begin\nperform $q$'$q$, lo_export(1,'x'), $q$'$q$;\n" + tail, "dollar-quoted quote hides a call ($q$)");
+rawDry("do $o$ begin\nperform $$'$$, lo_export(1,'x'), $$'$$;\n" + tail, "$$ string inside do $o$");
+rawDry("do $o$ begin\nperform $q$'$q$, \"lo_export\"(1), $q$'$q$;\n" + tail, "quoted name hidden by a dollar string");
+rawDry("select lo_export(1,'x');\n" + dry("select 1;"), "statement before the DO block");
+rawDry("-- a note\n\nselect 1;\n" + dry("select 1;"), "statement after a comment, before the DO block");
+rawDry("-- reviewed note\ndo $o$ begin\ncreate temp table t(x int);\n" + tail, "plain valid dry run with a custom tag and a leading comment", true);
+
 // MED: the run folder is owner-only (POSIX only; Windows has no mode bits).
 r = run("local-dryrun", "d.sql", okDry, { out: good, rc: 1 });
 if (process.platform !== "win32") { assert.equal(statSync(join(r.dir, "runs")).mode & 0o077, 0, "runs/ is owner-only"); pass++; }

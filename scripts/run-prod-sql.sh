@@ -86,6 +86,13 @@ assert '/*' not in t
 assert all(re.match(r"[ \t]*--[^'\"$]*$", l) for l in t.split(chr(10)) if '--' in l)
 # No backslash and no E'..' escape strings (a backslash-escaped quote would hide code from the string stripping below).
 assert chr(92) not in t and not re.search(r"(?i)(?<![a-z0-9_$])e'", t)
+# The only $ in the file are the DO block's own two tags (a dollar-quoted string would re-pair the quotes below), and nothing but blank
+# or comment lines may come before the DO line.
+tags = re.findall(r'\$[A-Za-z_0-9]*\$', t)
+assert len(tags) == 2 and tags[0] == tags[1]
+assert t.replace(tags[0], '').count('$') == 0
+first = next(l for l in t.split(chr(10)) if l.strip() and not l.strip().startswith('--'))
+assert re.match(r'(?i)[ \t]*do[ \t]+' + re.escape(tags[0]), first)
 # No routine, trigger or nested DO may be defined: their quoted bodies are not read here. Use the app's own functions via ONE_TIME_ALLOW.
 assert not re.search(r'(?i)(create|alter)\s+(or\s+replace\s+)?(function|procedure|trigger|rule|aggregate|event)', t) and len(re.findall(r'(?i)(^|[^a-z_])do\s+\$', t)) == 1
 t = chr(10).join(l for l in t.split(chr(10)) if '--' not in l)

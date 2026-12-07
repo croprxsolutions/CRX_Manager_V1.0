@@ -66,6 +66,12 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
 
   const load = useCallback(async () => {
     const { data, error } = await supabaseUntyped.rpc('get_field_job_tank_flags', { p_job_id: jobId });
+    // Only batch jobs have field passes and tanks; the reader refuses every other job, which simply has no flags.
+    if (error && /^FIELD_WORK_BATCH_ONLY(?::|$)/.test(String(error.message))) {
+      setLoadError(null);
+      setFlags([]);
+      return;
+    }
     if (error) {
       setLoadError(tankFlagErrorMessage(error));
       return;

@@ -71,6 +71,14 @@ test('tank mismatch flags list on the job, Accept is admin-only and is recorded'
     await page.reload();
     await expect(flags.getByText(/^Accepted /)).toBeVisible();
     await flags.screenshot({ path: `${shots}/3-admin-closed-job-accepted.png` });
+
+    // A regular (non-batch) job: the reader refuses it, and the page shows no panel and no error.
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.jobs SET stock_path = 'at_completion' WHERE id = '${job}'; COMMIT;`);
+    await page.reload();
+    await expect(page.getByRole('heading', { name: `TANK-${suffix}` })).toBeVisible();
+    await expect(flags.getByText('Tank mismatch flags')).toHaveCount(0);
+    await expect(page.getByText(/Tank flags could not load/)).toHaveCount(0);
   } finally {
     localSql(`BEGIN;
       SET LOCAL session_replication_role = replica;

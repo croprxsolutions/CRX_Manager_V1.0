@@ -41,6 +41,13 @@ describe('TankMismatchFlags', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('shows nothing on a job that is not a batch job (the reader refuses those)', async () => {
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_BATCH_ONLY: Work entries are only available for batch jobs.' } });
+    const { container } = show(true);
+    await waitFor(() => expect(rpc).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it('an admin accepts the exact state shown, with a retry key, after confirming, then reloads', async () => {
     rpc.mockResolvedValueOnce({ data: [flag()], error: null })
       .mockResolvedValueOnce({ data: { success: true }, error: null })

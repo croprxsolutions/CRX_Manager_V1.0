@@ -1,4 +1,4 @@
-import { configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { Sentry } from '../lib/sentry';
@@ -283,6 +283,35 @@ describe('NewVendorBill PO-overage handling', { timeout: 30_000 }, () => {
     expect(poField()).toHaveValue('PO-A — Acme Chemical');
     expect(screen.getByLabelText('Vendor *')).toHaveValue('v-1');
     expect(screen.getByPlaceholderText("Vendor's invoice/bill #")).toHaveValue('VB-A');
+  });
+
+  it("renames the linked PO when another tab's unconfirmed bill takes over the form (#3236)", async () => {
+    mockRpc.mockResolvedValue({ data: null, error: { message: 'Failed to fetch' } });
+    const openLinkB = await saveLinkedBillA();
+    await screen.findByRole('button', { name: /retry exact bill/i });
+    const key = Object.keys(window.localStorage).find(k => k.startsWith('crx:uncertain-mutation:v4:'))!;
+    const record = window.localStorage.getItem(key)!;
+    window.localStorage.removeItem(key);
+    window.sessionStorage.clear();
+    openLinkB();
+    await waitFor(() => expect(poField()).toHaveValue('PO-B — Beta Supply'));
+    window.localStorage.setItem(key, record);
+    fireEvent(window, new StorageEvent('storage', { key, storageArea: window.localStorage }));
+    await waitFor(() => expect(poField()).toHaveValue('PO-A — Acme Chemical'));
+  });
+
+  it("keeps a held bill's PO when the newly opened link is malformed (#3236)", async () => {
+    mockRpc.mockResolvedValue({ data: null, error: { message: 'Failed to fetch' } });
+    await saveLinkedBillA();
+    await screen.findByRole('button', { name: /retry exact bill/i });
+    cleanup();
+    mockSearch.value = 'purchaseOrder=abc';
+    render(<NewVendorBill />);
+    mockRpc.mockResolvedValue(OVERAGE);
+    await waitFor(() => expect(screen.getByRole('button', { name: /retry exact bill/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /retry exact bill/i }));
+    await screen.findByText(/Purchase order PO-A — Acme Chemical\./);
+    expect(screen.queryByText(/purchase order could not be linked/i)).toBeNull();
   });
 
   it.each([

@@ -32,12 +32,13 @@ export function useVendorBillPurchaseOrderPrefill({ requestedPo, vendorsReady, i
   }, { report: { tags: { source: 'fetch', page: 'new-vendor-bill', action: 'prefill_purchase_order' } } });
 
   useEffect(() => {
-    if (status !== 'pending') return;
+    if (status !== 'pending' && status !== 'unavailable') return;
     // The form holds an earlier save's figures: never move them onto this link's PO, even after the lock clears (#3236).
     if (intentLocked) {
       setStatus('held');
       return;
     }
+    if (status !== 'pending') return;
     if (purchaseOrder.status === 'loaded') {
       setStatus(purchaseOrder.data && selectPurchaseOrder(purchaseOrder.data) ? 'done' : 'unavailable');
     }

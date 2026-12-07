@@ -106,6 +106,9 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
     if (!recovered) return;
     setVendorId(recovered.p_vendor_id);
     setPurchaseOrderId(recovered.p_purchase_order_id || '');
+    // Drop the name of any PO linked here before, so the loader below reads the recovered one's.
+    setPurchaseOrderLabel('');
+    setPurchaseOrderClosed(false);
     setBillNumber(recovered.p_bill_number);
     setBillDate(recovered.p_bill_date);
     setPaymentTerms(recovered.p_payment_terms || '');
@@ -302,14 +305,15 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
           );
           return;
         }
-        if (isReplaced()) {
-          // No dialog can open on a replaced form, so say that nothing was saved.
-          toast('warning', 'The earlier vendor bill was not saved: it needs a purchase order overage reason. Open its purchase order and create the bill again.');
-          return;
-        }
         if (purchaseOrderClosed) {
           // A reason cannot help: the closed-PO guard refuses any bill past the received value.
           toast('error', 'This purchase order was closed short, so its bills cannot total more than what was received. Lower the bill amount, or record the extra without linking this PO.');
+          return;
+        }
+        if (isReplaced()) {
+          // No dialog can open on a replaced form, so say that nothing was saved.
+          const notSaved = `The earlier vendor bill was not saved (bill ${request.args.p_bill_number}): it needs a purchase order overage reason. Open its purchase order and create the bill again.`;
+          toast('warning', notSaved, notSaved);
           return;
         }
         setOverageMessage(
@@ -385,16 +389,11 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
           placeholder="No linked PO. Search by PO # or vendor..."
           ariaLabel="Link to Purchase Order"
         />
-        <PurchaseOrderPrefillNotice prefill={prefill} vendorLoad={vendorLoad} onContinueWithoutPo={() => {
+        <PurchaseOrderPrefillNotice prefill={prefill} vendorLoad={vendorLoad} linkNotApplied={prefill.linkHeld && purchaseOrderId !== requestedPo} onContinueWithoutPo={() => {
           handlePOSelect(null);
           // The button disappears with the warning, so hand keyboard focus to the next field (#3258).
           requestAnimationFrame(() => document.getElementById('new-vendor-bill-vendor')?.focus());
         }} />
-        {prefill.linkHeld && purchaseOrderId !== requestedPo && (
-          <p role="status" className="mt-2 text-sm text-amber-900">
-            This form holds an earlier bill, so the purchase order from the link you opened was not applied. Finish this bill, then open that link again.
-          </p>
-        )}
         <p className="text-xs text-secondary mt-1">
           Linking a PO fills in its vendor. Enter the amount from the vendor&apos;s bill; billing more than was received or ordered on the PO (plus 5%) needs a reason; before anything arrives, the ordered total is the limit.
         </p>
@@ -563,7 +562,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
           void handleSave(true, reason);
         }}
         title="Confirm PO billing overage"
-        message={overageMessage ? `Purchase order ${purchaseOrderLabel}. ${overageMessage}` : ''}
+        message={namePurchaseOrder(purchaseOrderLabel, overageMessage)}
         confirmLabel="Create Bill"
         variant="warning"
         loading={saveFlight.saving}
@@ -642,6 +641,12 @@ function useBillSaveFeedback(userId: string) {
   };
 }
 
+// The overage prompt must say which PO the confirmation will be recorded against (#3236).
+function namePurchaseOrder(label: string, message: string | null) {
+  if (!message) return '';
+  return label ? `Purchase order ${label}. ${message}` : message;
+}
+
 function findBillVendor(po: BillPurchaseOrder, vendors: Vendor[]) {
   if (po.vendor_id) return vendors.find(vendor => vendor.id === po.vendor_id);
   // Legacy POs without a vendor ID still compare the printed name using PostgreSQL trim semantics.
@@ -664,9 +669,10 @@ function useBillVendors(isAdmin: boolean) {
   return { vendorLoad, vendors: vendorLoad.status === 'loaded' ? vendorLoad.data : EMPTY_VENDORS, vendorsReady: vendorLoad.status === 'loaded' };
 }
 
-function PurchaseOrderPrefillNotice({ prefill, vendorLoad, onContinueWithoutPo }: {
+function PurchaseOrderPrefillNotice({ prefill, vendorLoad, linkNotApplied, onContinueWithoutPo }: {
   prefill: ReturnType<typeof useVendorBillPurchaseOrderPrefill>;
   vendorLoad: ReturnType<typeof useLoad<Vendor[]>>;
+  linkNotApplied: boolean;
   onContinueWithoutPo: () => void;
 }) {
   if (vendorLoad.status === 'failed') return (
@@ -685,6 +691,11 @@ function PurchaseOrderPrefillNotice({ prefill, vendorLoad, onContinueWithoutPo }
       The purchase order could not be linked. Check the link, select an eligible purchase order above, or continue without one.
       <Button size="sm" variant="ghost" onClick={onContinueWithoutPo}>Continue without a purchase order</Button>
     </div>
+  );
+  if (linkNotApplied) return (
+    <p role="status" className="mt-2 text-sm text-amber-900">
+      This form holds an earlier bill, so the purchase order from the link you opened was not applied. Finish this bill, then open that link again.
+    </p>
   );
   return null;
 }

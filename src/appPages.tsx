@@ -102,6 +102,7 @@ const Jobs = lazy(() => import('./pages/Jobs'));
 const JobDetailRoute = lazy(() => import('./components/JobDetailRoute'));
 const DispatchBoard = lazy(() => import('./pages/DispatchBoard'));
 const FieldView = lazy(() => import('./pages/FieldView'));
+const MixerTablet = lazy(() => import('./pages/MixerTablet'));
 const MonthEndClose = lazy(() => import('./pages/MonthEndClose'));
 const CommissionPayments = lazy(() => import('./pages/CommissionPayments'));
 const CustomerTransactionReview = lazy(() => import('./pages/CustomerTransactionReview'));
@@ -253,6 +254,11 @@ export const APP_PAGES = [
     // Phone/mobile applicator field view (#38) — read-only "my jobs" cards.
     key: 'field', label: 'Field Crew View', category: 'Spray Fields', roles: ['admin', 'sales_rep', 'applicator'],
     routes: [{ path: 'field', element: <FieldView /> }],
+  },
+  {
+    // Field app slice 2 mixer tablet; no menu link while field loading (field_batch_stock_enabled) is off.
+    key: 'mixer', label: 'Mixer Tablet', category: 'Spray Fields', roles: ['admin', 'sales_rep', 'applicator'],
+    routes: [{ path: 'mixer', element: <MixerTablet /> }],
   },
 
   // Customers & Fields

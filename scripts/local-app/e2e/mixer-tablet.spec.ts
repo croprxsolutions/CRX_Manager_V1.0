@@ -270,8 +270,12 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   // 6. The database refuses the inactive applicator; the screen never gets a list for it.
   expect(() => asUser(inactive.id, 'SELECT count(*) FROM public.get_mixable_jobs();')).toThrow(/INSUFFICIENT_ROLE/);
   expect(asUser(mixerAnn.id, `SELECT count(*) FROM public.get_mixable_jobs() WHERE job_number LIKE 'MIX-${tag}-%';`)).toBe('4');
-  // The recipe reader refuses the inactive applicator too, and returns no price columns to anyone.
+  // The recipe reader refuses the inactive applicator too, and gives a mixer off the crew no price or cost column (Sol r2 LOW).
   expect(() => asUser(inactive.id, `SELECT count(*) FROM public.get_mixable_job_recipe(${id('j1')});`)).toThrow(/INSUFFICIENT_ROLE/);
+  const recipeColumns = asUser(mixerAnn.id, `SELECT string_agg(k, ',' ORDER BY k) FROM (SELECT DISTINCT jsonb_object_keys(to_jsonb(r)) AS k
+    FROM public.get_mixable_job_recipe(${id('j1')}) r) keys;`);
+  expect(recipeColumns).toContain('rate_per_acre');
+  expect(recipeColumns).not.toMatch(/price|cost|cents|margin|commission/);
   await signIn(page, inactive.email, inactive.password).catch(() => undefined);
   await page.goto('/mixer');
   await expect(page.getByText(`${job1} · Invented Mixer Farm ${tag}`)).toHaveCount(0);

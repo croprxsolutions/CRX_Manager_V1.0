@@ -12,11 +12,13 @@ import {
   saveApplicatorWorkEntry,
   type ApplicatorWorkEntryDraft,
 } from './applicatorPhoneApi';
+import { choiceKey, getSegmentDrafts } from './applicatorPhoneFormUtils';
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   rpc: vi.fn(),
   untypedRpc: vi.fn(),
+  captureException: vi.fn(),
   assertRpcResult: vi.fn((data: unknown) => data),
 }));
 
@@ -24,6 +26,10 @@ vi.mock('../../lib/db', () => ({
   supabase: { from: mocks.from, rpc: mocks.rpc },
   supabaseUntyped: { from: mocks.from, rpc: mocks.untypedRpc },
   assertRpcResult: mocks.assertRpcResult,
+}));
+
+vi.mock('../../lib/sentry', () => ({
+  Sentry: { captureException: mocks.captureException },
 }));
 
 interface QueryResult {
@@ -221,6 +227,48 @@ describe('applicatorPhoneApi', () => {
     // The rig, the tank code the mixer tablet also shows, and the amounts actually mixed tell look-alike tanks apart.
     expect(choices[1].label).toMatch(/^Sprayer 3 · Tank 3F2A9C/);
     expect(choices[1].label).toContain('Roundup 10.4 gal mixed, 32 oz/ac, AMS');
+  });
+
+  it('marks only unreadable tank sizes and refuses to send a pass for one', async () => {
+    const loadIds = ['timed-out', 'readable', 'invalid-size', 'zero-gallons'];
+    const timeout = new Error('Tank size lookup timed out');
+    mocks.untypedRpc
+      .mockResolvedValueOnce({ data: loadIds.map((load_id) => ({
+        load_id, current_revision_id: 'rev-1', revisions: [{ revision_id: 'rev-1' }],
+      })), error: null })
+      .mockResolvedValueOnce({ data: null, error: timeout })
+      .mockResolvedValueOnce({ data: { finished_gallons: 350, carried_in_gallons: 50 }, error: null })
+      .mockResolvedValueOnce({ data: { finished_gallons: null, carried_in_gallons: 50 }, error: null })
+      .mockResolvedValueOnce({ data: { finished_gallons: 0, carried_in_gallons: 0 }, error: null });
+
+    const choices = await loadApplicatorLoadChoices('job-1');
+    expect(choices.map(({ loadId, tankGallons }) => [loadId, tankGallons])).toEqual([
+      ['timed-out', null], ['readable', 400], ['invalid-size', null], ['zero-gallons', 0],
+    ]);
+    const gauge = { disposition: 'carried' as const, gallonsLeft: '20' };
+    const segments = getSegmentDrafts([{ choiceKey: choiceKey(choices[0]), acres: '20' }], choices);
+    await expect(saveApplicatorWorkEntry({ ...draft, segments, gauge }, 'retry-key'))
+      .rejects.toThrow("Couldn't read this tank's size. Tap Reload loads above, or tell the office if it keeps failing.");
+    expect(mocks.captureException).toHaveBeenCalledWith(timeout, { tags: { source: 'fetch', action: 'applicator_phone_tank_gallons' } });
+    expect(mocks.captureException).toHaveBeenCalledWith(new Error('Invalid field load gallons'), expect.anything());
+    expect(mocks.untypedRpc).not.toHaveBeenCalledWith('save_field_work_pass', expect.anything());
+  });
+
+  it.each([
+    ['FIELD_LOAD_ALREADY_INVOICED', "A job on this tank is already billed, so its size can't be checked here. Ask the office."],
+    ['FIELD_LOAD_NOT_FOUND', "This tank couldn't be found, so its size can't be checked. Ask the office."],
+    ['FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE: Access denied.', "Your login can't check this tank's size. Ask the office."],
+  ])('blocks %s with office guidance and skips error reporting', async (message, tankSizeProblem) => {
+    mocks.untypedRpc
+      .mockResolvedValueOnce({ data: [{ load_id: 'load-1', current_revision_id: 'rev-1', revisions: [{ revision_id: 'rev-1' }] }], error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message } });
+
+    const choices = await loadApplicatorLoadChoices('job-1');
+    expect(choices).toMatchObject([{ tankGallons: null, tankSizeProblem }]);
+    const segments = getSegmentDrafts([{ choiceKey: choiceKey(choices[0]), acres: '20' }], choices);
+    await expect(saveApplicatorWorkEntry({ ...draft, segments }, 'retry-key')).rejects.toThrow(tankSizeProblem);
+    expect(mocks.untypedRpc).not.toHaveBeenCalledWith('save_field_work_pass', expect.anything());
+    expect(mocks.captureException).not.toHaveBeenCalled();
   });
 
   it('builds the save_field_work_pass payload the database checks', () => {

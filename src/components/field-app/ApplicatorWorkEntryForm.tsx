@@ -8,6 +8,7 @@ import { type DropdownOption } from '../ui/Dropdown';
 import {
   applicatorErrorMessage,
   earlierTankGallons,
+  getTankSizeProblem,
   saveApplicatorWorkEntry,
   tankOverdrawMessage,
   tankShortMessage,
@@ -173,14 +174,26 @@ export default function ApplicatorWorkEntryForm({
   } = useApplicatorWorkEntryResources(job, field);
   const [crewMemberIds, setCrewMemberIds] = useActiveCrewSelection(crewChoices, toast);
 
-  // A re-read list can order or change its choices, so every load line (tank and its acres) and the gauge are entered again.
-  useEffect(() => {
-    setSegments((current) => current.map(() => ({ choiceKey: '', acres: '' })));
-    clearGauge();
-  }, [loadChoices]);
+  const [previousLoadChoices, setPreviousLoadChoices] = useState(loadChoices);
+  if (previousLoadChoices !== loadChoices) {
+    setPreviousLoadChoices(loadChoices);
+    // Revisit this if areSegmentsReady and buildWorkPassPayload ever allow more than one tank per entry.
+    const selectedKey = segments[0]?.choiceKey;
+    const previousTank = previousLoadChoices.find((choice) => choiceKey(choice) === selectedKey);
+    const refreshedTank = loadChoices.find((choice) => choiceKey(choice) === selectedKey);
+    // Keep the readings when retrying a failed size lookup for the same tank and mix.
+    if (!previousTank || !refreshedTank || (previousTank.tankGallons !== null && refreshedTank.tankGallons !== null)) {
+      setSegments(segments.map(() => ({ choiceKey: '', acres: '' })));
+      clearGauge();
+    }
+    setShortConfirmedFor(null);
+  }
 
   const loadOptions: DropdownOption[] = useMemo(
-    () => loadChoices.map((choice) => ({ value: choiceKey(choice), label: choice.label })),
+    () => loadChoices.map((choice) => ({
+      value: choiceKey(choice),
+      label: choice.tankGallons === null ? `${choice.label} · Size unavailable` : choice.label,
+    })),
     [loadChoices],
   );
   // Until a start time is entered, the same-day warning checks today.
@@ -191,12 +204,14 @@ export default function ApplicatorWorkEntryForm({
   );
   const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
   const pickedTank = getSegmentDrafts(segments, loadChoices)[0];
+  const tankSizeProblem = getTankSizeProblem(pickedTank);
   const timing = timingProblem(startedAt, finishedAt, mixedAtOf(pickedTank));
   const { overTank, shortTank } = tankMessages(pickedTank, [job, ...otherJobs], carrierRateGpa, gaugeOutcome, gallonsLeft);
   const shortKey = shortTank === null ? null : JSON.stringify([shortTank, segments, carrierRateGpa, gaugeOutcome, gallonsLeft]);
   const canSave = loadsState === 'ready'
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
+    && tankSizeProblem === null
     && isGaugeReady(gaugeOutcome, gallonsLeft)
     && isPositiveAmount(carrierRateGpa)
     && oneRateConfirmed
@@ -276,6 +291,7 @@ export default function ApplicatorWorkEntryForm({
         onRetryLoads={retryLoads}
         onSegmentChange={setSegmentValue}
       />
+      <EntryProblemNotice message={tankSizeProblem} />
       <EntryProblemNotice message={timing} />
       <CrewSection
         choices={crewChoices}

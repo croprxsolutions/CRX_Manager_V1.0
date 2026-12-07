@@ -9,6 +9,12 @@ const mocks = vi.hoisted(() => ({
   loadCrewMemberChoices: vi.fn(),
   saveApplicatorWorkEntry: vi.fn(),
   markApplicatorJobDone: vi.fn(),
+  untypedRpc: vi.fn(),
+}));
+
+vi.mock('../lib/db', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/db')>()),
+  supabaseUntyped: { rpc: mocks.untypedRpc },
 }));
 
 vi.mock('../contexts/AuthContext', () => ({
@@ -55,6 +61,8 @@ const job = {
   entries: [],
 };
 
+const loadChoice = { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 400, mixedAt: null };
+
 function renderPhone() {
   return render(<ToastProvider><ApplicatorPhone /></ToastProvider>);
 }
@@ -64,11 +72,11 @@ async function openField() {
   fireEvent.click(screen.getByRole('button', { name: /North 40/ }));
 }
 
-async function chooseLoad() {
+async function chooseLoad(name = /Load 1/) {
   const loadSelect = await screen.findByLabelText('Load and revision 1');
   await waitFor(() => expect(loadSelect).not.toBeDisabled());
   fireEvent.click(loadSelect);
-  fireEvent.click(await screen.findByRole('option', { name: /Load 1/ }));
+  fireEvent.click(await screen.findByRole('option', { name }));
   fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '18' } });
   fireEvent.click(screen.getAllByRole('button', { name: 'Now' })[0]);
   fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
@@ -79,7 +87,7 @@ async function chooseLoad() {
 describe('ApplicatorPhone', () => {
   beforeEach(() => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([job]);
-    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null, mixedAt: null }]);
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([loadChoice]);
     mocks.loadCrewMemberChoices.mockResolvedValue([{ id: 'member-1', name: 'Sam Helper', detail: 'North Crew' }]);
     mocks.saveApplicatorWorkEntry.mockResolvedValue({ recordId: 'pass-1', duplicate: false });
     mocks.markApplicatorJobDone.mockResolvedValue(undefined);
@@ -123,7 +131,7 @@ describe('ApplicatorPhone', () => {
       jobId: 'job-1',
       fieldId: 'field-1',
       applicatorId: 'applicator-1',
-      segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', acres: '18', tankGallons: null, mixedAt: null }],
+      segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', acres: '18', tankGallons: 400, mixedAt: null }],
       restrictedUseValues: { 'prompt-1': 'IA-123' },
       gauge: null,
       // The job's planned rate is the default actual rate.
@@ -215,9 +223,7 @@ describe('ApplicatorPhone', () => {
       .mockResolvedValueOnce([{ id: 'member-1', name: 'Sam Helper', detail: 'North Crew' }])
       .mockResolvedValue([]);
     // Each read returns a fresh list, as the database call does.
-    mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([
-      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null, mixedAt: null },
-    ]));
+    mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([loadChoice]));
     renderPhone();
     await openField();
     await chooseLoad();
@@ -235,9 +241,7 @@ describe('ApplicatorPhone', () => {
 
   it('reloads the load list on request and asks for the load again', async () => {
     // Each read returns a fresh list, as the database call does.
-    mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([
-      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null, mixedAt: null },
-    ]));
+    mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([loadChoice]));
     renderPhone();
     await openField();
     await chooseLoad();
@@ -263,8 +267,8 @@ describe('ApplicatorPhone', () => {
 
   it('clears the gallons left with the gauge when the tank changes', async () => {
     mocks.loadApplicatorLoadChoices.mockResolvedValue([
-      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null, mixedAt: null },
-      { loadId: 'load-2', revisionId: 'rev-2', observedRevisionId: 'rev-2', vehicleId: 'rig-1', label: 'Load 2 · Roundup', tankGallons: null, mixedAt: null },
+      loadChoice,
+      { ...loadChoice, loadId: 'load-2', revisionId: 'rev-2', observedRevisionId: 'rev-2', label: 'Load 2 · Roundup' },
     ]);
     renderPhone();
     await openField();
@@ -295,6 +299,86 @@ describe('ApplicatorPhone', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('blocks an unreadable tank and keeps the draft through retries until its gallons can be checked', async () => {
+    const unreadable = { ...loadChoice, tankGallons: null };
+    mocks.loadApplicatorLoadChoices.mockResolvedValueOnce([unreadable]).mockResolvedValueOnce([unreadable]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '20' } });
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.click(screen.getByLabelText('When this load finished'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, staying in the tank' }));
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '20' } });
+
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    const unreadableMessage = "Couldn't read this tank's size. Tap Reload loads above, or tell the office if it keeps failing.";
+    expect(screen.getByText(unreadableMessage)).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(mocks.saveApplicatorWorkEntry).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload loads' }));
+    await screen.findByRole('button', { name: 'Reload loads' });
+    expect(screen.getByText(unreadableMessage)).toBeInTheDocument();
+    expect(save).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload loads' }));
+    expect(await screen.findByText('180 gallons from this tank are not accounted for. Check the gallons left.')).toBeInTheDocument();
+    expect(screen.queryByText(unreadableMessage)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(20);
+    expect(screen.getByLabelText('Gallons left')).toHaveValue(20);
+    expect(screen.getByLabelText('Certification number')).toHaveValue('IA-123');
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '200' } });
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({
+      gauge: { disposition: 'carried', gallonsLeft: '200' },
+    }), expect.any(String)));
+  });
+
+  it('tells the applicator to ask the office when a job on the selected tank is already billed', async () => {
+    const api = await vi.importActual<typeof import('../components/field-app/applicatorPhoneApi')>('../components/field-app/applicatorPhoneApi');
+    mocks.loadApplicatorLoadChoices.mockImplementationOnce(api.loadApplicatorLoadChoices);
+    mocks.saveApplicatorWorkEntry.mockImplementation(api.saveApplicatorWorkEntry);
+    mocks.untypedRpc
+      .mockResolvedValueOnce({ data: [{ load_id: 'load-1', current_revision_id: 'rev-1', revisions: [{ revision_id: 'rev-1' }] }], error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'FIELD_LOAD_ALREADY_INVOICED' } });
+    renderPhone();
+    await openField();
+    await chooseLoad(/Tank LOAD1/);
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+
+    expect(mocks.untypedRpc).toHaveBeenCalledWith('get_field_load', { p_load_id: 'load-1' });
+    expect(screen.getByRole('alert')).toHaveTextContent("A job on this tank is already billed, so its size can't be checked here. Ask the office.");
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(mocks.saveApplicatorWorkEntry).not.toHaveBeenCalled();
+    expect(mocks.untypedRpc).not.toHaveBeenCalledWith('save_field_work_pass', expect.anything());
+  });
+
+  it('asks for the tank and its readings again if the mix changes while reloading an unreadable size', async () => {
+    mocks.loadApplicatorLoadChoices.mockResolvedValueOnce([{ ...loadChoice, tankGallons: null }]);
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...loadChoice, observedRevisionId: 'rev-2' }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '20' } });
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.click(screen.getByLabelText('When this load finished'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, staying in the tank' }));
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '20' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload loads' }));
+    await screen.findByRole('button', { name: 'Reload loads' });
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(null);
+    expect(screen.queryByLabelText('Gallons left')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Certification number')).toHaveValue('IA-123');
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
+  });
+
   it('asks the applicator to confirm a finished tank whose gallons fall well short', async () => {
     mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 400, mixedAt: null }]);
     renderPhone();
@@ -322,7 +406,7 @@ describe('ApplicatorPhone', () => {
   });
 
   it('refuses a start time before the tank was mixed', async () => {
-    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: null, mixedAt: '2026-11-26T18:00:00Z' }]);
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...loadChoice, mixedAt: '2026-11-26T18:00:00Z' }]);
     renderPhone();
     await openField();
     await chooseLoad();

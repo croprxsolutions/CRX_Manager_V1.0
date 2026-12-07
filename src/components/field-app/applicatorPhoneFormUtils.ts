@@ -89,6 +89,7 @@ export function getSegmentDrafts(segments: SegmentInput[], loadChoices: Applicat
   return segments.flatMap((segment) => {
     const choice = pickedChoice(segment, loadChoices);
     return choice ? [{ loadId: choice.loadId, revisionId: choice.revisionId, observedRevisionId: choice.observedRevisionId,
-      vehicleId: choice.vehicleId, acres: segment.acres, tankGallons: choice.tankGallons, mixedAt: choice.mixedAt }] : [];
+      vehicleId: choice.vehicleId, acres: segment.acres, tankGallons: choice.tankGallons,
+      tankSizeProblem: choice.tankSizeProblem, mixedAt: choice.mixedAt }] : [];
   });
 }

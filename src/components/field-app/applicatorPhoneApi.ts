@@ -3,7 +3,7 @@
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
-import { loadFieldLoad } from './mixerTabletApi';
+import { fieldLoadSizeRefusalMessage, loadFieldLoad } from './mixerTabletApi';
 import { timingProblem } from './applicatorPhoneFormUtils';
 import { tankCode } from './tankCode';
 
@@ -60,7 +60,13 @@ export interface ApplicatorPhoneJob {
   entries: ApplicatorWorkEntrySummary[];
 }
 
-export interface ApplicatorLoadChoice {
+interface TankSize {
+  /** Gallons the tank held (mixed plus carried in). Null means the lookup failed. */
+  tankGallons: number | null;
+  tankSizeProblem?: string;
+}
+
+export interface ApplicatorLoadChoice extends TankSize {
   loadId: string;
   /** The revision sprayed. */
   revisionId: string;
@@ -68,8 +74,6 @@ export interface ApplicatorLoadChoice {
   observedRevisionId: string;
   vehicleId: string | null;
   label: string;
-  /** Gallons the tank held (mixed plus carried in); null when the phone could not read it. */
-  tankGallons: number | null;
   /** When the mixer confirmed the tank: no spraying from it before then. */
   mixedAt: string | null;
 }
@@ -88,13 +92,12 @@ export interface WorkEntryGaugeDraft {
   gallonsLeft: string;
 }
 
-export interface WorkEntrySegmentDraft {
+export interface WorkEntrySegmentDraft extends TankSize {
   loadId: string;
   revisionId: string;
   observedRevisionId: string;
   vehicleId: string | null;
   acres: string;
-  tankGallons: number | null;
   mixedAt: string | null;
 }
 
@@ -429,16 +432,24 @@ function productWithRate(input: Record<string, unknown>): string | null {
   return details ? `${name} ${details}` : name;
 }
 
-// A tank's size only sanity-checks the entry; an unreadable tank leaves the check to the office's close review.
-async function loadTankGallons(loadIds: string[]): Promise<Map<string, number>> {
-  const sizes = new Map<string, number>();
+// Both gallon values are required. Keep each failure with its tank so other tanks can still be used.
+async function loadTankGallons(loadIds: string[]): Promise<Map<string, TankSize>> {
+  const sizes = new Map<string, TankSize>();
   await Promise.all(loadIds.map(async (loadId) => {
     try {
-      const load = await loadFieldLoad(loadId);
-      const gallons = Number(load.finished_gallons) + Number(load.carried_in_gallons);
-      if (Number.isFinite(gallons)) sizes.set(loadId, gallons);
+      const { finished_gallons, carried_in_gallons } = await loadFieldLoad(loadId);
+      const finished = nullableNumber(finished_gallons);
+      const carriedIn = nullableNumber(carried_in_gallons);
+      if (finished === null || finished < 0 || carriedIn === null || carriedIn < 0 || !Number.isFinite(finished + carriedIn)) {
+        throw new Error('Invalid field load gallons');
+      }
+      sizes.set(loadId, { tankGallons: finished + carriedIn });
     } catch (error) {
-      Sentry.captureException(error, { tags: { source: 'fetch', action: 'applicator_phone_tank_gallons' } });
+      const refusal = fieldLoadSizeRefusalMessage(error);
+      if (refusal === null) {
+        Sentry.captureException(error, { tags: { source: 'fetch', action: 'applicator_phone_tank_gallons' } });
+      }
+      sizes.set(loadId, { tankGallons: null, tankSizeProblem: refusal ?? TANK_SIZE_READ_PROBLEM });
     }
   }));
   return sizes;
@@ -448,7 +459,7 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
   const { data, error } = await supabaseUntyped.rpc('get_job_field_loads', { p_job_id: jobId });
   if (error) throw error;
   const loads = rowsFrom(assertRpcResult<unknown>(data, 'get_job_field_loads'));
-  const [rigNames, tankGallons] = await Promise.all([
+  const [rigNames, tankSizes] = await Promise.all([
     loadRigNames(loads.map((load) => nullableString(load.vehicle_id)).filter((id): id is string => id !== null)),
     loadTankGallons(loads.map((load) => load.load_id).filter((id): id is string => typeof id === 'string')),
   ]);
@@ -470,7 +481,7 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
         products || null,
       ].filter(Boolean).join(' · ');
       return { loadId, revisionId: revision.revision_id as string, observedRevisionId: currentRevisionId,
-        vehicleId: nullableString(load.vehicle_id), label, tankGallons: tankGallons.get(loadId) ?? null,
+        vehicleId: nullableString(load.vehicle_id), label, ...(tankSizes.get(loadId) ?? { tankGallons: null }),
         mixedAt: nullableString(load.confirmed_at) };
     });
   });
@@ -512,6 +523,11 @@ class ApplicatorEntryInvalidError extends Error {
 
 // Mason "Up to 5%": the close check accepts calibration drift within 5% of what the tank held.
 const TANK_TOLERANCE = 0.05;
+const TANK_SIZE_READ_PROBLEM = "Couldn't read this tank's size. Tap Reload loads above, or tell the office if it keeps failing.";
+
+export function getTankSizeProblem(tank: TankSize | undefined): string | null {
+  return tank?.tankGallons === null ? tank.tankSizeProblem ?? TANK_SIZE_READ_PROBLEM : null;
+}
 
 // Gallons this job's saved entries already sprayed from the tank.
 export function earlierTankGallons(entries: ApplicatorWorkEntrySummary[], loadId: string): number {
@@ -544,8 +560,10 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
   if (draft.segments.length === 0) throw new ApplicatorEntryInvalidError('Choose the load you sprayed.');
   // One tank per entry (Mason 2026-12-07), so each tank's leftover reading is recorded.
   if (draft.segments.length > 1) throw new ApplicatorEntryInvalidError('Save each tank as its own entry.');
+  const gaugeSegment = draft.segments[0];
+  const sizeProblem = getTankSizeProblem(gaugeSegment);
+  if (sizeProblem !== null) throw new ApplicatorEntryInvalidError(sizeProblem);
   if (!(Number(draft.carrierRateGpa) > 0)) throw new ApplicatorEntryInvalidError('Enter the gallons per acre you sprayed.');
-  const gaugeSegment = draft.segments[draft.segments.length - 1];
   const overTank = tankOverdrawMessage(gaugeSegment, draft.carrierRateGpa, draft.gauge);
   if (overTank) throw new ApplicatorEntryInvalidError(overTank);
   const timing = timingProblem(draft.startedAt, draft.finishedAt, gaugeSegment.mixedAt);

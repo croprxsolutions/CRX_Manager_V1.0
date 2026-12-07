@@ -17,7 +17,7 @@
 --      was sprayed.
 --   2. _complete_job_replay_impl_20261015 (re-emitted from 20270410150000, md5 pinned):
 --      * field_acres entries are validated: a list; each entry names a field on the job (field_id; a field is on a job
---        once); acres a plain number of 0 or more and no more than the field's recorded size (Mason 2026-12-06,
+--        once); acres a plain number of 0 or more and no more than the field's size (the largest of its override, mapped, recorded or planned acres) (Mason 2026-12-06,
 --        FIELD_ACRES_TOO_LARGE; overspray up to that size is allowed); no unknown or repeated field. A job field not in the list keeps the plan, as
 --        today (the phone sends [] for a whole-job card and only the fields its card shows). A bad list refuses the completion (FIELD_ACRES_*). A call with no field_acres (the office
 --        Complete today) keeps the plan, as before.
@@ -464,8 +464,12 @@ BEGIN
         RAISE EXCEPTION 'FIELD_ACRES_DUPLICATE: acres sprayed were sent twice for one field. Reload the job and try again. Nothing was completed.' USING ERRCODE = '22023';
       END IF;
       -- Mason, 2026-12-06 ("guard"): a field cannot be sprayed on more acres than the field has (a typo like 800 for 80);
-      -- overspray up to the field's recorded size is allowed. A field with no recorded size is not checked.
-      SELECT f.field_name, f.total_acres INTO v_field_name, v_field_size FROM fields f WHERE f.id = v_match;
+      -- overspray up to the field's size is allowed. The size is the largest the app knows (the office override, the mapped
+      -- size, the recorded size, or this job's planned acres for it, Sol 2026-12-06), so a job scheduled from any of them
+      -- completes; a field with no size anywhere is not checked.
+      SELECT f.field_name, GREATEST(COALESCE(f.override_acres, 0), COALESCE(f.measured_acres, 0), COALESCE(f.total_acres, 0),
+                                    COALESCE((SELECT max(jf.acres_to_treat) FROM job_fields jf WHERE jf.job_id = p_job_id AND jf.field_id = f.id), 0))
+        INTO v_field_name, v_field_size FROM fields f WHERE f.id = v_match;
       IF v_field_size > 0 AND v_acres_txt::numeric > v_field_size THEN
         RAISE EXCEPTION 'FIELD_ACRES_TOO_LARGE: % acres sprayed is more than field % has (% acres). Check the number. Nothing was completed.',
           v_acres_txt::numeric, v_field_name, v_field_size USING ERRCODE = '22023';
@@ -2096,7 +2100,7 @@ BEGIN
   FOR v_fn IN
     SELECT x.sig, x.md5, p.oid, p.prosrc, p.prosecdef, p.proconfig, p.proacl, p.proowner, a.proacl AS old_acl, a.proowner AS old_owner
       FROM (VALUES
-        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '580457fcd678d058dff5f6155ea7f59d'),
+        ('public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text)', '70da54b73e98c52521e79b1a5cd33119'),
         ('public._transfer_job_to_invoice_intent_impl_20260908(uuid, uuid, text)', '48235b24409328ff4a6c7cf864f9cb87'),
         ('public._sync_quote_job_reservations(uuid, uuid)', '0fbb6908970bde486a3256406ab09376')
       ) AS x(sig, md5)

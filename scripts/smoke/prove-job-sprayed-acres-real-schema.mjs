@@ -368,6 +368,14 @@ async function main() {
   assert.equal(`${eaLine}; left ${eaLeft}`, '1.5 Ea (-) 2250c; left 8.5', 'a whole-item line bills and takes exactly 1.5 of 2 at 60 of 80 acres');
   console.log(`[case 21] 2 Ea planned over 80 acres, 60 sprayed: billed ${eaLine}; stock left ${eaLeft} of 10 (no rounding)`);
 
+  // 22. The size check uses the largest size the app knows: a field recorded at 80 with a 90-acre office override completes at 90.
+  seed(`UPDATE public.fields SET total_acres = 80, override_acres = 90 WHERE id = '${FB}';`);
+  const big = scenario([[FB, 90]], [{ field_id: FB, acres_applied: 90 }]);
+  assert.equal(big.stock, 90, 'the override-sized field completes at 90');
+  refused(USERS.admin, completeSql(job([[FB, 90]]).job, [{ field_id: FB, acres_applied: 900 }]), /FIELD_ACRES_TOO_LARGE/);
+  seed(`UPDATE public.fields SET total_acres = 100, override_acres = NULL WHERE id = '${FB}';`);
+  console.log(`[case 22] field recorded 80 with a 90-acre override: 90 sprayed completes (${big.bills}); 900 refused`);
+
   console.log('JOB_SPRAYED_ACRES_PROOF_PASS');
 }
 

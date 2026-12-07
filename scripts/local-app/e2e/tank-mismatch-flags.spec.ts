@@ -36,7 +36,7 @@ test('tank mismatch flags list on the job, Accept is admin-only and is recorded'
     await expect(page).not.toHaveURL(/login/);
 
     const flags = page.locator('#job-applied');
-    const accept = flags.getByRole('button', { name: 'Accept mismatch' });
+    const accept = flags.getByRole('button', { name: /^Accept mismatch for / });
 
     // Admin, open job: the flag and its numbers, with Accept.
     await page.goto(`/jobs/${job}`);
@@ -62,7 +62,7 @@ test('tank mismatch flags list on the job, Accept is admin-only and is recorded'
     await accept.click();
     await expect(page.getByText('Accept this tank mismatch?')).toBeVisible();
     const accepted = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/accept_field_tank_mismatch'));
-    await page.getByRole('button', { name: 'Accept mismatch' }).last().click();
+    await page.getByRole('button', { name: 'Accept mismatch', exact: true }).click();
     expect((await accepted).ok()).toBe(true);
     await expect(flags.getByText(/^Accepted /)).toBeVisible();
     await expect(accept).toHaveCount(0);

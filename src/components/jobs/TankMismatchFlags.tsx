@@ -98,16 +98,17 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
       setAccepting(false);
       setConfirming(null);
       // Reload either way: a changed tank shows its new numbers and needs a fresh look before accepting.
-      await load().catch((error: unknown) => setLoadError(tankFlagErrorMessage(error)));
+      await load().catch((error: unknown) => toast('error', `Tank flags could not reload: ${tankFlagErrorMessage(error)}`));
     }
   };
+
+  const tankLabel = (flag: TankFlag) => `${vehicles.find((v) => v.id === flag.vehicle_id)?.vehicle_name ?? 'Tank'}${flag.confirmed_at ? ` · mixed ${when(flag.confirmed_at)}` : ''}`;
 
   if (loadError) {
     return <p role="alert" className="text-sm text-red-700 py-2">Tank flags could not load: {loadError}</p>;
   }
   if (flags.length === 0) return null;
 
-  const vehicleName = (id: string | null) => vehicles.find((v) => v.id === id)?.vehicle_name ?? 'Tank';
 
   return (
     <div className="space-y-3">
@@ -116,14 +117,14 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
         Tank mismatch flags
       </h3>
       <p className="text-sm text-secondary">
-        The crew's numbers for these tanks do not add up. Fix the numbers, or an admin accepts the mismatch before the job can close.
+        The crew's numbers for these tanks do not add up. Fix the numbers or have an admin accept the mismatch; an open job cannot close until then.
       </p>
       <ul className="space-y-2">
         {flags.map((flag) => (
           <li key={flag.load_id} className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium text-nav-dark">
-                {vehicleName(flag.vehicle_id)}{flag.confirmed_at ? ` · mixed ${when(flag.confirmed_at)}` : ''}
+                {tankLabel(flag)}
               </span>
               {flag.accepted
                 ? <Badge variant="success">Accepted{flag.accepted_at ? ` ${when(flag.accepted_at)}` : ''}</Badge>
@@ -135,7 +136,7 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
               {' '}used {gallons(flag.used_gallons)}, sprayed {gallons(flag.sprayed_gallons)}.
             </p>
             {isAdmin && !flag.accepted && (
-              <Button size="sm" variant="secondary" className="mt-2" onClick={() => setConfirming(flag)}>
+              <Button size="sm" variant="secondary" className="mt-2" aria-label={`Accept mismatch for ${tankLabel(flag)}`} onClick={() => setConfirming(flag)}>
                 <Check className="w-4 h-4 mr-1" aria-hidden="true" />
                 Accept mismatch
               </Button>
@@ -148,7 +149,9 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
         onClose={() => { if (!accepting) setConfirming(null); }}
         onConfirm={() => { void accept(); }}
         title="Accept this tank mismatch?"
-        message="This records that you reviewed these tank numbers and accept them as they are. It cannot be undone, but any later change to the tank brings the flag back."
+        message={confirming
+          ? `${tankLabel(confirming)}: used ${gallons(confirming.used_gallons)}, sprayed ${gallons(confirming.sprayed_gallons)}. This records that you reviewed these numbers and accept them as they are. It cannot be undone, but any later change to the tank brings the flag back.`
+          : ''}
         confirmLabel="Accept mismatch"
         variant="warning"
         loading={accepting}

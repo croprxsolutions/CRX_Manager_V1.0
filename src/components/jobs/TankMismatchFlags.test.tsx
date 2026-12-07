@@ -31,7 +31,7 @@ describe('TankMismatchFlags', () => {
     expect(await screen.findByText(/Sprayed 15% more than left the tank/)).toBeInTheDocument();
     expect(screen.getByText(/Sprayer 3/)).toBeInTheDocument();
     expect(rpc).toHaveBeenCalledWith('get_field_job_tank_flags', { p_job_id: 'J1' });
-    expect(screen.queryByRole('button', { name: /Accept mismatch/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Accept mismatch for / })).not.toBeInTheDocument();
   });
 
   it('shows nothing when the job has no flags', async () => {
@@ -46,10 +46,11 @@ describe('TankMismatchFlags', () => {
       .mockResolvedValueOnce({ data: { success: true }, error: null })
       .mockResolvedValueOnce({ data: [flag({ accepted: true, accepted_at: '2026-12-02T15:00:00Z' })], error: null });
     show(true);
-    fireEvent.click(await screen.findByRole('button', { name: /Accept mismatch/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Accept mismatch for / }));
     expect(rpc).toHaveBeenCalledTimes(1); // asks first
+    expect(screen.getByText(/^Sprayer 3 · mixed .*: used 100 gal, sprayed 115 gal\./)).toBeInTheDocument(); // names the tank
     await screen.findByText('Accept this tank mismatch?');
-    fireEvent.click(screen.getAllByRole('button', { name: 'Accept mismatch' }).at(-1)!);
+    fireEvent.click(screen.getByRole('button', { name: 'Accept mismatch' }));
     await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
     expect(rpc.mock.calls[1][0]).toBe('accept_field_tank_mismatch');
     expect(rpc.mock.calls[1][1]).toMatchObject({ p_job_id: 'J1', p_load_id: 'L1', p_state_hash: 'h1' });
@@ -63,9 +64,9 @@ describe('TankMismatchFlags', () => {
       .mockResolvedValueOnce({ data: null, error: { message: 'FIELD_TANK_STATE_CHANGED: This tank changed after you opened it.' } })
       .mockResolvedValueOnce({ data: [flag({ state_hash: 'h2' })], error: null });
     show(true);
-    fireEvent.click(await screen.findByRole('button', { name: /Accept mismatch/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Accept mismatch for / }));
     await screen.findByText('Accept this tank mismatch?');
-    fireEvent.click(screen.getAllByRole('button', { name: 'Accept mismatch' }).at(-1)!);
+    fireEvent.click(screen.getByRole('button', { name: 'Accept mismatch' }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This tank changed after you opened it.'));
     await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
   });

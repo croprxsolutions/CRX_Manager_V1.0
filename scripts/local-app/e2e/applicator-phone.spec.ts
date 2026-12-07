@@ -67,6 +67,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
     await page.getByRole('option', { name: /Load 1/ }).click();
     await page.getByLabel('Acres for load 1', { exact: true }).fill('40');
     await page.getByLabel('Gallons per acre sprayed', { exact: true }).fill('12');
+    await page.getByRole('checkbox', { name: 'I sprayed at this rate.' }).check();
     await page.getByRole('button', { name: 'Now' }).first().click();
     await page.getByRole('checkbox', { name: `Phone Test Mixer ${tag}` }).check();
     await page.getByLabel('When this load finished').click();

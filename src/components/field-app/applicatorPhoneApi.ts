@@ -22,8 +22,10 @@ export interface ApplicatorPhoneField {
   plannedAcresLeft: number;
   /** Null when the reader does not return the field's restricted-use questions (before #3145). */
   restrictedUsePrompts: RestrictedUseFieldDefinition[] | null;
-  /** County and FSA numbers, which tell same-named fields apart; null when not on file or unreadable. */
+  /** Grower, county and FSA numbers, which tell same-named fields apart; null when not on file or unreadable. */
   detail: string | null;
+  /** Another field on the job shows exactly the same name, state, acres and detail (Mason 2026-12-06: warn, still allow saving). */
+  looksLikeAnother: boolean;
 }
 
 export interface ApplicatorWorkEntrySummary {
@@ -244,6 +246,7 @@ function parseFieldJobWork(value: unknown): FieldJobWork {
       ...acreFiguresFor(field),
       restrictedUsePrompts: parsePrompts(field.rup_prompts),
       detail: null,
+      looksLikeAnother: false,
     }] : []
   ));
   const entries = rowsFrom(value.passes).flatMap((pass): ApplicatorWorkEntrySummary[] => {
@@ -270,15 +273,17 @@ async function loadFieldJobWork(jobId: string): Promise<FieldJobWork> {
 }
 
 // One batch call; it skips a job the caller can't view instead of raising (Taha, #2620 LOW 3).
-async function loadBilledCustomerNames(jobIds: string[]): Promise<Map<string, string[]>> {
+async function loadBilledCustomerNames(jobIds: string[]): Promise<{ names: Map<string, string[]>; growers: Map<string, string> }> {
   const names = new Map<string, string[]>();
-  if (jobIds.length === 0) return names;
+  const growers = new Map<string, string>();
+  if (jobIds.length === 0) return { names, growers };
   try {
     const { data, error } = await supabase.rpc('get_jobs_billed_customers', { p_job_ids: jobIds });
     if (error) throw error;
     for (const row of assertRpcResult<BilledCustomerRpcRow[]>(data, 'get_jobs_billed_customers')) {
       const name = row.farm_name?.trim();
       if (!row.job_id || !name) continue;
+      if (row.customer_id) growers.set(row.customer_id, name);
       const list = names.get(row.job_id) ?? [];
       if (!list.includes(name)) list.push(name);
       names.set(row.job_id, list);
@@ -287,32 +292,45 @@ async function loadBilledCustomerNames(jobIds: string[]): Promise<Map<string, st
     // Non-fatal: the jobs still show, each with "Grower not available".
     Sentry.captureException(err, { tags: { source: 'fetch', action: 'applicator_phone_billed_customers' } });
   }
-  return names;
+  return { names, growers };
 }
 
-/** County and FSA farm/tract/field numbers per field; a failed read only loses the extra detail. */
-async function loadFieldDetails(fieldIds: string[]): Promise<Map<string, string>> {
+interface FieldDetail {
+  customerId: string | null;
+  location: string | null;
+}
+
+/** Owner, county and FSA farm/tract/field numbers per field; a failed read only loses the extra detail. */
+async function loadFieldDetails(fieldIds: string[]): Promise<Map<string, FieldDetail>> {
   if (fieldIds.length === 0) return new Map();
   const { data, error } = await supabase
     .from('fields')
-    .select('id, county, fsa_farm_number, fsa_tract_number, fsa_field_number')
+    .select('id, customer_id, county, fsa_farm_number, fsa_tract_number, fsa_field_number')
     .in('id', [...new Set(fieldIds)]);
   if (error) {
     Sentry.captureException(error, { tags: { source: 'fetch', action: 'applicator_phone_field_details' } });
     return new Map();
   }
-  return new Map((data ?? []).flatMap((field) => {
+  return new Map((data ?? []).map((field) => {
     const fsa = [field.fsa_farm_number && `Farm ${field.fsa_farm_number}`, field.fsa_tract_number && `Tract ${field.fsa_tract_number}`,
       field.fsa_field_number && `Field ${field.fsa_field_number}`].filter(Boolean).join(' ');
-    const detail = [field.county && `${field.county} County`, fsa && `FSA ${fsa}`].filter(Boolean).join(' · ');
-    return detail ? [[field.id, detail] as const] : [];
+    const location = [field.county && `${field.county} County`, fsa && `FSA ${fsa}`].filter(Boolean).join(' · ');
+    return [field.id, { customerId: field.customer_id ?? null, location: location || null }] as const;
   }));
 }
 
-function withFieldDetails(fields: ApplicatorPhoneField[], details: Map<string, string>): ApplicatorPhoneField[] {
-  const withDetail = fields.map((field) => ({ ...field, detail: details.get(field.fieldId) ?? null }));
+function withFieldDetails(fields: ApplicatorPhoneField[], details: Map<string, FieldDetail>, growers: Map<string, string>): ApplicatorPhoneField[] {
+  const withDetail = fields.map((field) => {
+    const known = details.get(field.fieldId);
+    const grower = known?.customerId ? growers.get(known.customerId) : undefined;
+    return { ...field, detail: [grower, known?.location].filter(Boolean).join(' · ') || null };
+  });
   const labels = withDetail.map((field) => `${field.fieldName}|${field.state}|${field.plannedAcres}|${field.detail}`);
-  return withDetail.map((field, index) => ({ ...field, detail: withRepeatTag(field.detail, labels, labels[index], index) }));
+  return withDetail.map((field, index) => ({
+    ...field,
+    detail: withRepeatTag(field.detail, labels, labels[index], index),
+    looksLikeAnother: labels.filter((label) => label === labels[index]).length > 1,
+  }));
 }
 
 /** The signed-in applicator's own scheduled and in-progress jobs. */
@@ -328,7 +346,7 @@ export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<App
   if (error) throw error;
 
   const jobs = rowsFrom(data).map(parseCrewJob).filter((job): job is CrewJobRow => job !== null);
-  const [namesByJob, workResults] = await Promise.all([
+  const [{ names: namesByJob, growers }, workResults] = await Promise.all([
     loadBilledCustomerNames(jobs.map((job) => job.id)),
     Promise.allSettled(jobs.map((job) => loadFieldJobWork(job.id))),
   ]);
@@ -352,7 +370,7 @@ export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<App
       remainingAcres: job.remaining_acres,
       carrierRateGpa: job.carrier_rate_gpa,
       billedCustomerNames: namesByJob.get(job.id) ?? [],
-      fields: work ? withFieldDetails(work.fields, details) : null,
+      fields: work ? withFieldDetails(work.fields, details, growers) : null,
       entries: work?.entries ?? [],
     };
   });

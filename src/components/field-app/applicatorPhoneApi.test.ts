@@ -88,7 +88,7 @@ describe('applicatorPhoneApi', () => {
       error: null,
     });
     const fields = new MockQueryBuilder({
-      data: [{ id: 'field-1', county: 'Story', fsa_farm_number: '1234', fsa_tract_number: '56', fsa_field_number: '7' }],
+      data: [{ id: 'field-1', customer_id: 'cust-1', county: 'Story', fsa_farm_number: '1234', fsa_tract_number: '56', fsa_field_number: '7' }],
       error: null,
     });
     mocks.from.mockImplementation((table: string) => (table === 'fields' ? fields : jobsCrew));
@@ -113,7 +113,8 @@ describe('applicatorPhoneApi', () => {
       fields: [{
         fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 22, plannedAcresLeft: 22,
         restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
-        detail: 'Story County · FSA Farm 1234 Tract 56 Field 7',
+        detail: 'Acme Farm · Story County · FSA Farm 1234 Tract 56 Field 7',
+        looksLikeAnother: false,
       }],
     });
     // A pass the office removed is not shown and does not trigger the duplicate warning.
@@ -125,7 +126,7 @@ describe('applicatorPhoneApi', () => {
     const twin = { ...fieldWork.fields[0], field_id: 'field-2' };
     mocks.untypedRpc.mockResolvedValueOnce({ data: { ...fieldWork, fields: [{ ...fieldWork.fields[0], field_id: 'field-3' }, twin] }, error: null });
     const fields = (await loadApplicatorPhoneJobs('applicator-1'))[0].fields ?? [];
-    expect(fields.map((field) => field.detail)).toEqual(['1 of 2', '2 of 2']);
+    expect(fields.map((field) => [field.detail, field.looksLikeAnother])).toEqual([['1 of 2', true], ['2 of 2', true]]);
 
     const crew = new MockQueryBuilder({ data: [
       { id: 'a', name: 'Jose', ground_crews: { name: 'North Crew' } },
@@ -276,7 +277,7 @@ describe('applicatorPhoneApi', () => {
   });
 
   it('proposes both acre figures with the latest pass note', () => {
-    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 12, plannedAcresLeft: 22, restrictedUsePrompts: [], detail: null };
+    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 12, plannedAcresLeft: 22, restrictedUsePrompts: [], detail: null, looksLikeAnother: false };
     const job = {
       id: 'job-1', jobNumber: 'J-101', status: 'in_progress', readyForReview: false, jobDate: null, scheduledTime: null,
       plannedAcres: 40, appliedAcres: 18, remainingAcres: 22, carrierRateGpa: 10, billedCustomerNames: [], fields: [field],

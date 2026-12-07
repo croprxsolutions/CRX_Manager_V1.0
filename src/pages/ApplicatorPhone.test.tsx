@@ -36,6 +36,7 @@ const field = {
   fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: null, plannedAcresLeft: 0,
   restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
   detail: 'Story County · FSA Farm 1234 Tract 56 Field 7',
+  looksLikeAnother: false,
 };
 
 const job = {
@@ -70,6 +71,7 @@ async function chooseLoad() {
   fireEvent.click(await screen.findByRole('option', { name: /Load 1/ }));
   fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '18' } });
   fireEvent.click(screen.getAllByRole('button', { name: 'Now' })[0]);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
 }
 
 describe('ApplicatorPhone', () => {
@@ -154,6 +156,8 @@ describe('ApplicatorPhone', () => {
     const save = screen.getByRole('button', { name: 'Save work entry' });
     expect(save).toBeDisabled();
     fireEvent.change(rate, { target: { value: '12' } });
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
     await waitFor(() => expect(save).not.toBeDisabled());
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ carrierRateGpa: '12' }), expect.any(String)));
@@ -245,6 +249,7 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(await screen.findByRole('option', { name: /Load 1/ }));
     fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '18' } });
     fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
     const save = screen.getByRole('button', { name: 'Save work entry' });
     expect(save).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-25T07:30' } });
@@ -264,6 +269,35 @@ describe('ApplicatorPhone', () => {
     expect(save).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: /Every load in this entry was sprayed at this rate/ }));
     await waitFor(() => expect(save).not.toBeDisabled());
+  });
+
+  it('needs the prefilled planned rate confirmed before a single-load entry saves', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    const confirm = screen.getByRole('checkbox', { name: 'I sprayed at this rate.' });
+    fireEvent.click(confirm);
+    expect(save).toBeDisabled();
+    fireEvent.click(confirm);
+    // Changing the rate asks for the tick again.
+    fireEvent.change(screen.getByLabelText('Gallons per acre sprayed'), { target: { value: '12' } });
+    expect(confirm).not.toBeChecked();
+    expect(save).toBeDisabled();
+  });
+
+  it('warns about a field that looks the same as another, but still lets it save', async () => {
+    const twin = { ...field, fieldId: 'field-2', detail: '2 of 2', looksLikeAnother: true };
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [{ ...field, detail: '1 of 2', looksLikeAnother: true }, twin] }]);
+    renderPhone();
+    fireEvent.click(await screen.findByRole('button', { name: /J-101/ }));
+    expect(screen.getAllByText('Looks the same as another field on this job')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: /North 40.*1 of 2/ }));
+    expect(screen.getByText(/Check with the office which one you sprayed/)).toBeInTheDocument();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save work entry' })).not.toBeDisabled());
   });
 
   it('asks again to confirm the one rate after a load in the entry changes', async () => {
@@ -327,6 +361,9 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add segment' }));
     expect(save).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Remove load 2' }));
+    // A changed set of loads needs the rate confirmed again.
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
     await waitFor(() => expect(save).not.toBeDisabled());
     expect(screen.queryByLabelText('Load and revision 2')).not.toBeInTheDocument();
   });

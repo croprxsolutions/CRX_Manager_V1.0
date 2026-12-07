@@ -142,7 +142,7 @@ export default function ApplicatorWorkEntryForm({
     && areSegmentsReady(segments, loadChoices)
     && isGaugeReady(gaugeOutcome, gallonsLeft)
     && Number(carrierRateGpa) > 0
-    && (segments.length < 2 || oneRateConfirmed)
+    && oneRateConfirmed
     && startedAt !== ''
     && isPauseReady(pauseField, acresLeft)
     && Boolean(profile?.id)
@@ -239,7 +239,8 @@ export default function ApplicatorWorkEntryForm({
         gallonsLeft={gallonsLeft}
         carrierRateGpa={carrierRateGpa}
         plannedRateGpa={job.carrierRateGpa}
-        oneRateConfirmation={segments.length > 1 ? oneRateConfirmed : null}
+        oneRateConfirmation={oneRateConfirmed}
+        multipleLoads={segments.length > 1}
         onGaugeOutcomeChange={setGaugeOutcome}
         onGallonsLeftChange={setGallonsLeft}
         onCarrierRateChange={(value) => { setCarrierRateGpa(value); setOneRateConfirmed(false); }}

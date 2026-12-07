@@ -428,6 +428,12 @@ try {
   refused(trySend(h4b), /ROLLOVER_SOURCE_CHANGED/, 'a preset sent_at on the draft');
   assert.equal(scalar(`SELECT send_checked_at IS NULL FROM public.quote_rollover_sources WHERE quote_id = '${h4b}';`), 't',
     'a refused Send marks nothing');
+  // Luna r8 MED: a rep-set sent_at on a draft that was then deleted unsent does not stop the redo.
+  const r8a = book('r8', [firm(30)]);
+  const r8b = roll(r8a).quote_id;
+  assert.ok(sqlAs(REP, `UPDATE public.quotes SET sent_at = now() WHERE id = '${r8b}';`).ok);
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${r8b}';`);
+  must(tryRoll(r8a), 'a deleted draft with a rep-set sent_at is redone');
   // M15: no season, no rollover.
   refused(tryRoll(h4a, 'NULL'), /ROLLOVER_SEASON_REQUIRED/, 'a rollover with no season');
   // M12: the middle of A -> B -> C (A still open) offers the close and says what replaced it.

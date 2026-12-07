@@ -340,7 +340,6 @@ BEGIN
     LEFT JOIN quotes q ON q.id = c.quote_id
    WHERE q.id IS NULL
       OR q.deleted_at IS NULL
-      OR q.sent_at IS NOT NULL
       OR q.status NOT IN ('draft', 'cancelled')
       OR EXISTS (SELECT 1 FROM quote_versions v WHERE v.quote_id = q.id)
       OR EXISTS (SELECT 1 FROM quote_rollover_sources x WHERE x.quote_id = c.quote_id AND x.send_checked_at IS NOT NULL)
@@ -743,7 +742,7 @@ BEGIN
   IF NOT EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
-          AND md5(replace(p.prosrc, chr(13), '')) = 'cbd99d1ab15dc68280f22c8a6f950138'
+          AND md5(replace(p.prosrc, chr(13), '')) = '3b3f9713e4d397338486bfdfd3fa8513'
           AND p.proowner = 'postgres'::regrole AND p.prosecdef
           AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
           AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END

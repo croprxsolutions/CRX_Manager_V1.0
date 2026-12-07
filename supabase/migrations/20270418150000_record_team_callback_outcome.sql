@@ -68,6 +68,8 @@ DECLARE
   v_follow_up_note_id uuid;
   v_fingerprint text;
   v_result jsonb;
+  v_rows integer;
+  v_completed jsonb;
 BEGIN
   SELECT role, denied_pages INTO v_role, v_denied_pages
   FROM public.profiles WHERE id = v_actor AND is_active FOR SHARE;
@@ -160,6 +162,10 @@ BEGIN
     RAISE EXCEPTION 'CALLBACK_INTERACTION_NOT_SAVED';
   END IF;
   UPDATE public.customer_interactions SET callback_note_id = p_note_id WHERE id = v_interaction_id;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN
+    RAISE EXCEPTION 'CALLBACK_INTERACTION_NOT_SAVED';
+  END IF;
 
   IF p_next_follow_up IS NOT NULL THEN
     SELECT id INTO v_assignee FROM public.profiles
@@ -176,7 +182,11 @@ BEGIN
     ) RETURNING id INTO v_follow_up_note_id;
   END IF;
 
-  PERFORM public.complete_team_note(p_note_id, true);
+  v_completed := public.complete_team_note(p_note_id, true);
+  IF COALESCE((v_completed->>'success')::boolean, false) IS NOT TRUE
+     OR COALESCE((v_completed->>'is_completed')::boolean, false) IS NOT TRUE THEN
+    RAISE EXCEPTION 'CALLBACK_TASK_NOT_COMPLETED';
+  END IF;
   v_result := jsonb_build_object(
     'success', true, 'interaction_id', v_interaction_id, 'customer_id', v_customer_id,
     'follow_up_note_id', v_follow_up_note_id, 'request_fingerprint', v_fingerprint

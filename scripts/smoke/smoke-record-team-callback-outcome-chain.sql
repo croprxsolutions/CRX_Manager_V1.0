@@ -260,6 +260,18 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: client role holds EXECUTE on guard_callback_note_link';
   END IF;
 
+  -- Shape: one overload, SECURITY DEFINER, pinned search_path
+  SELECT count(*) INTO v_n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'public' AND p.proname = 'record_team_callback_outcome';
+  IF v_n <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL: % overloads of record_team_callback_outcome', v_n; END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = 'public' AND p.proname = 'record_team_callback_outcome'
+       AND p.prosecdef AND 'search_path=public, pg_temp' = ANY(p.proconfig)
+  ) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: record_team_callback_outcome lost SECURITY DEFINER or its search_path';
+  END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END
 $smoke$;

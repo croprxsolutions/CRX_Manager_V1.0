@@ -102,4 +102,5 @@
 | `/offline-work-review` | OfflineWorkReview | Admin/sales audited queue for resolving permanent offline delivery/job receipts without rerunning or deleting business work. |
 | `/field` | FieldView | Admin/sales/applicator. Field-app parity #38 — phone/mobile applicator field view (read-only "my jobs" cards). |
 | `/applicator-phone` | ApplicatorPhone | Admin/applicator. Slice 2 work-entry lists and forms. |
+| `/mixer` | MixerTablet | Admin/sales/applicator. Field app slice 2 mixer tablet: pick open batch jobs, confirm a load (stock leaves here), correct it with a reason, record leftover; the office enters loads for no-tablet jobs here too. No menu link while field loading is off. |
 | `/design-preview` | DesignPreview | **Dev/preview only** (hostname-gated, never on croprxsolutions.app): shared-component visual gallery for the design system. |

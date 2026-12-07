@@ -1115,6 +1115,24 @@
         "office, lot-trace denied": "/ shows / (index)"
       }
     },
+    "/mixer": {
+      "url": "/mixer",
+      "pageKey": "mixer",
+      "page": {
+        "type": "lazy pages/MixerTablet"
+      },
+      "access": {
+        "admin": "/mixer shows /mixer",
+        "sales_rep": "/mixer shows /mixer",
+        "sales_rep, mixer denied": "/ shows / (index)",
+        "applicator": "/mixer shows /mixer",
+        "applicator, mixer denied": "/ shows / (index)",
+        "driver": "/ shows / (index)",
+        "driver, mixer denied": "/ shows / (index)",
+        "office": "/ shows / (index)",
+        "office, mixer denied": "/ shows / (index)"
+      }
+    },
     "/month-end": {
       "url": "/month-end",
       "pageKey": "month-end",
@@ -4530,6 +4548,17 @@
         ]
       },
       {
+        "key": "mixer",
+        "path": "/mixer",
+        "label": "Mixer Tablet",
+        "category": "Spray Fields",
+        "roles": [
+          "admin",
+          "sales_rep",
+          "applicator"
+        ]
+      },
+      {
         "key": "customers",
         "path": "/customers",
         "label": "Customers",
@@ -4968,6 +4997,7 @@
           "recipes",
           "field",
           "applicator-phone",
+          "mixer",
           "customers",
           "call-lists",
           "fields",
@@ -5040,6 +5070,7 @@
           "program-tracker",
           "recipes",
           "field",
+          "mixer",
           "customers",
           "call-lists",
           "fields",
@@ -5080,6 +5111,7 @@
           "application-records",
           "field",
           "applicator-phone",
+          "mixer",
           "getting-started"
         ],
         "categories": [

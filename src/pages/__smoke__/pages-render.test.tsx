@@ -237,6 +237,7 @@ const COVERED = new Set<string>([
   'InventoryPage',
   'InvoiceDetail',
   'Invoices',
+  'MixerTablet',
   'OfflineWorkReview',
   'Orders',
   'Quotes',

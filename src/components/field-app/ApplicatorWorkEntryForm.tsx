@@ -10,6 +10,7 @@ import {
   saveApplicatorWorkEntry,
   type ApplicatorPhoneField,
   type ApplicatorPhoneJob,
+  type CrewMemberChoice,
   type GaugeDisposition,
   type NextLoadProposal,
   type WorkEntryWeatherDraft,
@@ -84,6 +85,18 @@ function savedProposalText(saved: NextLoadProposal | null) {
   };
 }
 
+// A refreshed crew list can drop someone the office deactivated; their hidden id would block every save.
+function useActiveCrewSelection(crewChoices: CrewMemberChoice[], toast: ReturnType<typeof useToast>['toast']) {
+  const [crewMemberIds, setCrewMemberIds] = useState<string[]>([]);
+  useEffect(() => {
+    const active = new Set(crewChoices.map((member) => member.id));
+    if (crewMemberIds.every((id) => active.has(id))) return;
+    setCrewMemberIds(crewMemberIds.filter((id) => active.has(id)));
+    toast('warning', 'A checked crew member is no longer active and was unchecked. Tell the office if they worked this pass.');
+  }, [crewChoices, crewMemberIds, toast]);
+  return [crewMemberIds, setCrewMemberIds] as const;
+}
+
 export default function ApplicatorWorkEntryForm({
   job,
   field,
@@ -103,7 +116,6 @@ export default function ApplicatorWorkEntryForm({
   const [finishedAt, setFinishedAt] = useState('');
   const [segments, setSegments] = useState<SegmentInput[]>([{ choiceKey: '', acres: '' }]);
   const [gaugeOutcome, setGaugeOutcome] = useState('');
-  const [crewMemberIds, setCrewMemberIds] = useState<string[]>([]);
   const [carrierRateGpa, setCarrierRateGpa] = useState(job.carrierRateGpa === null ? '' : String(job.carrierRateGpa));
   // One pass files one rate; with several loads the applicator confirms they all ran at it.
   const [oneRateConfirmed, setOneRateConfirmed] = useState(false);
@@ -132,14 +144,7 @@ export default function ApplicatorWorkEntryForm({
     retryLoads,
     crewChoices,
   } = useApplicatorWorkEntryResources(job, field);
-
-  // A refreshed crew list can drop someone the office deactivated; their hidden id would block every save.
-  useEffect(() => {
-    const active = new Set(crewChoices.map((member) => member.id));
-    if (crewMemberIds.every((id) => active.has(id))) return;
-    setCrewMemberIds(crewMemberIds.filter((id) => active.has(id)));
-    toast('warning', 'A checked crew member is no longer active and was unchecked. Tell the office if they worked this pass.');
-  }, [crewChoices, crewMemberIds, toast]);
+  const [crewMemberIds, setCrewMemberIds] = useActiveCrewSelection(crewChoices, toast);
 
   // A re-read list can order or change its choices, so every load line (tank and its acres) and the gauge are entered again.
   useEffect(() => {

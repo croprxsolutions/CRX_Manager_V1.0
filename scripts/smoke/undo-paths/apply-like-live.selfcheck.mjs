@@ -38,8 +38,7 @@ try {
   }
   // Old harness shape (-1, statement by statement) lets the timestamp guard through: the gap.
   const gap = psqlOneFile(TIMESTAMP_GUARD);
-  assert.equal(gap.status, 0, `psql -1 should pass the timestamp guard (the gap this helper closes):
-${gap.stderr}`);
+  assert.equal(gap.status, 0, `psql -1 should pass the timestamp guard (the gap this helper closes):\n${gap.stderr}`);
   docker(['exec', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-c', 'DROP TABLE ts_guard_applied;']);
   // Live shape refuses it, as the real apply would.
   const refused = applyLikeLive(TIMESTAMP_GUARD, { allowFailure: true });
@@ -49,6 +48,8 @@ ${gap.stderr}`);
   assert.equal(applyLikeLive(MARKER_GUARD, { allowFailure: true }).status, 0, 'applyLikeLive must accept the marker guard');
   const made = docker(['exec', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-A', '-t', '-c', "SELECT to_regclass('public.marker_guard_applied') IS NOT NULL;"]);
   assert.equal(made.stdout.trim(), 't', 'the marker-guarded apply must commit');
+  // Too big for one psql -c argument: refused by name, never a confusing shell error.
+  assert.throws(() => applyLikeLive(`SELECT 1;\n${'-- pad\n'.repeat(20_000)}`), /128 KiB argument limit/);
   console.log('APPLY_LIKE_LIVE_SELFCHECK_PASS');
 } finally {
   docker(['rm', '-f', NAME], { allowFailure: true });

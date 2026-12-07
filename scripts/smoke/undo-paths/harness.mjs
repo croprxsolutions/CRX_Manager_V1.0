@@ -195,7 +195,10 @@ export function replay({ stopBefore } = {}) {
  */
 export function applyLikeLive(sql, { allowFailure = false } = {}) {
   const name = `apply-like-live-${Date.now().toString(36)}.sql`;
-  stageText(name, `BEGIN;\n${sql.replaceAll('\r\n', '\n')}\n;\nCOMMIT;`);
+  const wrapped = `BEGIN;\n${sql.replaceAll('\r\n', '\n')}\n;\nCOMMIT;`;
+  // shortcut: Linux caps one argument at 128 KiB, so bigger files are refused here; send them over a client library if one ever needs it.
+  if (Buffer.byteLength(wrapped) > 130_000) throw new Error(`applyLikeLive: ${Buffer.byteLength(wrapped)} bytes is over psql -c's 128 KiB argument limit`);
+  stageText(name, wrapped);
   // psql -c sends its whole string as one simple-query message (no psql meta-commands allowed in it).
   return docker(['exec', NAME, 'sh', '-c', `psql -U postgres -d postgres -X -q -v ON_ERROR_STOP=1 -c "$(cat /tmp/${name})"`],
     { allowFailure });

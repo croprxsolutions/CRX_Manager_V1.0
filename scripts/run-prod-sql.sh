@@ -32,7 +32,11 @@
 # Dry-run safety: the file is checked BEFORE it is sent. It must be one DO block with no commit/rollback/savepoint/copy,
 # no dblink/FDW/background/cron/http, and no way to build a command from pieces (execute, ||, format, concat, chr, decode,
 # replace, U&"..."), so a banned word cannot be hidden. The log proof reads the CLI's one error object: the sentinel must be
-# that error and appear nowhere else. Tests: scripts/run-prod-sql.test.mjs. Never send a file nobody reviewed.
+# that error and appear nowhere else. Every name followed by "(" must be a plain allow-listed function/type or a table name, so
+# files, sequences, other connections and the network cannot be reached. A load that must call the app's own functions names
+# them on ONE reviewed line in the file: -- ONE_TIME_ALLOW: fn_a fn_b (lo_*, pg_*, nextval, dblink, http... can never be listed).
+# Reconcile files must be one plain read-only query; views and functions already in the database are trusted (they come from
+# reviewed migrations). Tests: scripts/run-prod-sql.test.mjs. Never send a file nobody reviewed.
 # Set up by hand once: supabase login, and supabase link in the main checkout so supabase/.temp/pooler-url exists.
 set -euo pipefail
 umask 077   # run logs hold query output (real data): owner-only
@@ -62,6 +66,29 @@ mkdir -p "$HERE/runs"; chmod 700 "$HERE/runs"
 # Static checks BEFORE anything is sent (a dry run must not be able to commit): one DO block, no transaction control or
 # cross-connection tricks, and the sentinel is exactly one standalone raise exception line followed only by "end $$;".
 lines_of() { grep -ciE "$2" "$tmp/$1" || true; }
+# Every name followed by "(" must be an allow-listed plain function or type, or sit right after into/update/table/references
+# (a table name). No other function can be called, so no nontransactional side effect (files, sequences, other
+# connections, the network) can be reached; there is no execute or string-building to hide one (Terra rounds 3-5).
+fn_allow_check() {
+  python -I - "$tmp/$1" <<'PY' || refuse "$1 calls a function that is not on the allow-list (plain DML, simple aggregates and types only)" 3
+import re, sys
+t = open(sys.argv[1], encoding='utf-8').read()
+# A load may call the app's own functions if the file names them on ONE reviewed line: -- ONE_TIME_ALLOW: fn_a fn_b
+extra = set()
+for m in re.finditer(r'(?m)^[ \t]*--[ \t]*ONE_TIME_ALLOW:(.*)$', t):
+    extra |= set(m.group(1).lower().split())
+NEVER = r'^(lo_|pg_|set_config$|nextval$|setval$|lastval$|dblink|http|net\.|cron\.|.*(fdw|background)|query_to_xml|xpath|dump|file)'
+assert all(re.fullmatch(r'[a-z_][a-z0-9_.]*', n) and not re.match(NEVER, n) for n in extra), extra
+t = re.sub(r'/\*.*?\*/', ' ', t, flags=re.S)
+t = re.sub(r'--[^\n]*', ' ', t)
+q = re.sub(r"'(?:[^']|'')*'", "''", t)
+assert '"' not in q and 'U&' not in q
+OK = extra | set('count sum min max avg coalesce nullif lower upper length round abs least greatest now date_trunc trim btrim substr substring to_char to_date to_number cast row exists any all in and or not on values when then else case if elsif while for loop return select from where as join over filter distinct union by having using between like ilike is limit offset order group numeric decimal varchar char character int integer bigint smallint text bool boolean date timestamp timestamptz time interval uuid jsonb json generate_series gen_random_uuid'.split())
+for m in re.finditer(r'([A-Za-z_][A-Za-z0-9_.]*)\s*\(', q):
+    prev = re.search(r'([A-Za-z_]+)\s*$', q[:m.start()])
+    assert m.group(1).lower() in OK or (prev and prev.group(1).lower() in ('into', 'update', 'table', 'references')), m.group(1)
+PY
+}
 check_dry_file() {
   local f="$1"
   [ "$(lines_of "$f" 'ONE_TIME_DRY_RUN_OK')" = 1 ] || refuse "$f needs exactly one ONE_TIME_DRY_RUN_OK line" 3
@@ -71,6 +98,7 @@ check_dry_file() {
   # assemble a name, none of the banned words can be hidden, so the dry run stays inside its one rolled-back block.
   [ "$(lines_of "$f" '(^|[^a-z_])(commit|rollback|savepoint|copy|execute|format|concat|concat_ws|chr|decode|convert_from|replace|translate|overlay|lpad|rpad|repeat|reverse|nextval|setval|lastval|sequence)([^a-z_]|$)|pg_(advisory|terminate|cancel|reload|create|drop|replication|switch|rotate)|dblink|fdw|foreign|background|cron|http|pg_net|\|\||U&')" = 0 ] \
     || refuse "$f uses a banned word or string-building (commit, rollback, execute, ||, format, dblink, fdw, cron, http ...); a dry run must stay one rolled-back block" 3
+  fn_allow_check "$f"
   grep -qiE '^[[:space:]]*do[[:space:]]+\$[a-z_]*\$' "$tmp/$f" || refuse "$f must be one DO block" 3
   local after; after="$(sed -n '/ONE_TIME_DRY_RUN_OK/,$p' "$tmp/$f" | tail -n +2 | grep -vE '^[[:space:]]*$' || true)"
   [ "$(printf '%s

@@ -54,6 +54,22 @@ expectRefused("commit", "commit;", "banned word");
 expectRefused("setval", "perform setval('invoice_number_seq', 100);", "banned word");
 expectRefused("nextval", "perform nextval('s');", "banned word");
 
+// Terra round 5: nontransactional functions (server files, large objects) are not on the allow-list, so they cannot be called.
+const expectNotAllowed = (label, body) => {
+  const r = run("local-dryrun", "d.sql", dry(body));
+  assert.equal(r.status, 3, `${label}: ${r.out}`);
+  assert.match(r.out, /allow-list/, label);
+  pass++;
+};
+expectNotAllowed("lo_export", "perform lo_export(123, '/tmp/x');");
+expectNotAllowed("unlisted app function", "perform create_customer(1);");
+expectNotAllowed("function in FROM", "insert into t select * from lo_export(1,'x');");
+expectNotAllowed("never-allowed name even when listed", "-- ONE_TIME_ALLOW: lo_export\nperform lo_export(123, '/tmp/x');");
+const listed = run("local-dryrun", "d.sql", dry("-- ONE_TIME_ALLOW: create_customer\nperform create_customer(1);"), { out: `{"_tag":"Error","error":{"code":"X","message":"failed to execute query: error: ONE_TIME_DRY_RUN_OK: {}"}}\n`, rc: 1 });
+assert.equal(listed.status, 0, `a function named on the reviewed ALLOW line is accepted: ${listed.out}`); pass++;
+const tableOk = run("local-dryrun", "d.sql", dry("create temp table t(x numeric(10,2));\ninsert into t (x) values (round(1.234, 2));"), { out: `{"_tag":"Error","error":{"code":"X","message":"failed to execute query: error: ONE_TIME_DRY_RUN_OK: {}"}}\n`, rc: 1 });
+assert.equal(tableOk.status, 0, `plain DML passes: ${tableOk.out}`); pass++;
+
 const okDry = dry("create temp table t(x int);");
 const good = `{"_tag":"Error","error":{"code":"LegacyDbQueryExecError","message":"failed to execute query: error: ONE_TIME_DRY_RUN_OK: {}"}}\n`;
 let r = run("local-dryrun", "d.sql", okDry, { out: good, rc: 1 });

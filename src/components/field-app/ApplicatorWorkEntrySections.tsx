@@ -135,6 +135,8 @@ export function GaugeSection({ gaugeOutcome, gallonsLeft, onGaugeOutcomeChange, 
         label="When this load finished"
         value={gaugeOutcome || null}
         options={[
+          // Lets a chosen outcome be cleared, e.g. when the mixer already recorded this load's gauge.
+          { value: 'not_finished', label: 'Load not finished yet' },
           { value: 'ran_dry', label: 'Ran dry' },
           { value: 'carried', label: 'Gallons left, staying in the tank' },
           { value: 'to_tote', label: 'Gallons left, moved to a tote' },

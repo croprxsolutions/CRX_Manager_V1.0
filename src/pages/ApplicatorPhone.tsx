@@ -92,7 +92,11 @@ export default function ApplicatorPhone() {
       selectedField={selectedField}
       markingDoneJobId={markingDoneJobId}
       savingEntry={savingEntry}
-      onSavingChange={setSavingEntry}
+      onSavingChange={(saving) => {
+        setSavingEntry(saving);
+        // Every finished save attempt re-reads the list, so an unclear failure shows whether the entry was saved.
+        if (!saving) void reloadJobs();
+      }}
       onRetry={() => void reloadJobs()}
       onMarkJobDone={(job) => void markJobDone(job)}
       onOpenJob={openJob}
@@ -102,7 +106,6 @@ export default function ApplicatorPhone() {
       onSaved={(savedFieldId) => {
         // Back to the field list only if the applicator is still on the field that was saved.
         setSelectedFieldId((current) => current === savedFieldId ? null : current);
-        void reloadJobs();
       }}
     />
   );

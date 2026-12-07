@@ -31,7 +31,7 @@ function todayInCentralTime(): string {
 }
 
 const field = {
-  fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 0,
+  fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, acresToFinish: 0,
   restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
 };
 
@@ -134,6 +134,22 @@ describe('ApplicatorPhone', () => {
     expect(mocks.loadApplicatorLoadChoices).toHaveBeenCalledTimes(2);
   });
 
+  it('lets a chosen gauge outcome be cleared so the pass saves without one', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    const gauge = screen.getByLabelText('When this load finished');
+    fireEvent.click(gauge);
+    fireEvent.click(await screen.findByRole('option', { name: 'Ran dry' }));
+    fireEvent.click(gauge);
+    fireEvent.click(await screen.findByRole('option', { name: 'Load not finished yet' }));
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ gauge: null }), expect.any(String)));
+  });
+
   it('lets an added load segment be removed so the entry can still be saved', async () => {
     renderPhone();
     await openField();
@@ -174,6 +190,9 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(save).not.toBeDisabled());
+    // The unclear failure re-read the list, keeping the form and its draft open.
+    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(save).not.toBeDisabled());
@@ -233,7 +252,7 @@ describe('ApplicatorPhone', () => {
   it('warns about a same-field, same-day entry and shows the next-load proposal with its resume note', async () => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([{
       ...job,
-      fields: [{ ...field, reportedAcresLeft: 22 }],
+      fields: [{ ...field, acresToFinish: 22 }],
       entries: [{ id: 'entry-1', fieldId: 'field-1', sprayDateCentral: todayInCentralTime(), startAt: null, acresSprayed: 18, resumeNote: 'Start on the north edge.' }],
     }]);
     renderPhone();

@@ -41,7 +41,7 @@ function isGaugeDisposition(value: string): value is GaugeDisposition {
 
 // No reading, ran dry, or gallons left with a positive amount.
 function isGaugeReady(outcome: string, gallonsLeft: string): boolean {
-  return outcome === '' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && Number(gallonsLeft) > 0);
+  return outcome === '' || outcome === 'not_finished' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && Number(gallonsLeft) > 0);
 }
 
 // A paused field must say how many acres are left (zero or more).

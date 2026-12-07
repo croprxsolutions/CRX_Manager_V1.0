@@ -16,7 +16,7 @@ export interface ApplicatorPhoneField {
   state: string | null;
   plannedAcres: number | null;
   /** The latest pass's reported acres left on this field. */
-  reportedAcresLeft: number;
+  acresToFinish: number;
   /** Null when the reader does not return the field's restricted-use questions (before #3145). */
   restrictedUsePrompts: RestrictedUseFieldDefinition[] | null;
 }
@@ -169,6 +169,16 @@ function parsePrompts(value: unknown): RestrictedUseFieldDefinition[] | null {
   return prompts;
 }
 
+/**
+ * Acres the crew still has to spray: the applicator's latest reported acres left less what the office closed (the
+ * same rule job close checks), or, with no report, the planned acres less sprayed and closed acres.
+ */
+function acresToFinishFor(field: Record<string, unknown>): number {
+  const reported = nullableNumber(field.reported_acres_left);
+  if (reported === null) return Math.max(0, nullableNumber(field.acres_left) ?? 0);
+  return Math.max(0, reported - (nullableNumber(field.closed_acres) ?? 0));
+}
+
 /** Parses get_field_job_work's jsonb (same shape as FieldWorkJobView, plus #3145's per-field state and prompts). */
 function parseFieldJobWork(value: unknown): FieldJobWork {
   if (!isRow(value)) throw new Error('get_field_job_work returned no job.');
@@ -178,7 +188,7 @@ function parseFieldJobWork(value: unknown): FieldJobWork {
       fieldName: nullableString(field.field_name) ?? 'Unnamed field',
       state: nullableString(field.state),
       plannedAcres: nullableNumber(field.planned_acres),
-      reportedAcresLeft: nullableNumber(field.reported_acres_left) ?? 0,
+      acresToFinish: acresToFinishFor(field),
       restrictedUsePrompts: parsePrompts(field.rup_prompts),
     }] : []
   ));
@@ -276,18 +286,38 @@ function shortTime(value: unknown): string | null {
  * One choice per revision of each load linked to the job: a pass names the revision it sprayed (an earlier one if the
  * tank was corrected or added to since) and the load's current revision as the one it observed.
  */
+async function loadRigNames(vehicleIds: string[]): Promise<Map<string, string>> {
+  if (vehicleIds.length === 0) return new Map();
+  const { data, error } = await supabase.from('vehicles').select('id, vehicle_name').in('id', [...new Set(vehicleIds)]);
+  if (error) throw error;
+  return new Map((data ?? []).map((vehicle) => [vehicle.id, vehicle.vehicle_name]));
+}
+
+function productWithRate(input: Record<string, unknown>): string | null {
+  const name = nullableString(input.product_name);
+  const rate = nullableNumber(input.rate_per_acre);
+  const unit = nullableString(input.rate_unit);
+  if (!name) return null;
+  return rate === null ? name : `${name} ${rate}${unit ? ` ${unit}` : ''}/ac`;
+}
+
 export async function loadApplicatorLoadChoices(jobId: string): Promise<ApplicatorLoadChoice[]> {
   const { data, error } = await supabaseUntyped.rpc('get_job_field_loads', { p_job_id: jobId });
   if (error) throw error;
-  return rowsFrom(assertRpcResult<unknown>(data, 'get_job_field_loads')).flatMap((load, index) => {
+  const loads = rowsFrom(assertRpcResult<unknown>(data, 'get_job_field_loads'));
+  const rigNames = await loadRigNames(loads.map((load) => nullableString(load.vehicle_id)).filter((id): id is string => id !== null));
+  return loads.flatMap((load, index) => {
     const currentRevisionId = nullableString(load.current_revision_id);
     if (typeof load.load_id !== 'string' || !currentRevisionId) return [];
     const loadId = load.load_id;
     const revisions = rowsFrom(load.revisions).filter((row) => typeof row.revision_id === 'string');
     return revisions.map((revision) => {
       const revisionNumber = nullableNumber(revision.revision_number);
-      const products = rowsFrom(revision.inputs).map((input) => nullableString(input.product_name)).filter(Boolean).join(', ');
+      // Rig and per-acre rates let the applicator tell their own tank from another rig's same-product load.
+      const products = rowsFrom(revision.inputs).map(productWithRate).filter(Boolean).join(', ');
+      const vehicleId = nullableString(load.vehicle_id);
       const label = [
+        vehicleId ? rigNames.get(vehicleId) ?? 'Unnamed rig' : 'No rig',
         `Load ${index + 1}`,
         shortTime(load.confirmed_at),
         revisions.length > 1 ? `mix ${revisionNumber ?? '?'}${revision.revision_id === currentRevisionId ? ' (current)' : ' (earlier)'}` : null,
@@ -300,12 +330,12 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
 }
 
 export function nextLoadProposalFor(job: ApplicatorPhoneJob, field: ApplicatorPhoneField): NextLoadProposal | null {
-  if (field.reportedAcresLeft <= 0) return null;
+  if (field.acresToFinish <= 0) return null;
   const latest = job.entries
     .filter((entry) => entry.fieldId === field.fieldId)
     .sort((a, b) => (a.startAt ?? '').localeCompare(b.startAt ?? ''))
     .slice(-1)[0];
-  return { fieldId: field.fieldId, fieldName: field.fieldName, acresToFinish: field.reportedAcresLeft, resumeNote: latest?.resumeNote ?? null };
+  return { fieldId: field.fieldId, fieldName: field.fieldName, acresToFinish: field.acresToFinish, resumeNote: latest?.resumeNote ?? null };
 }
 
 function isoFromLocal(value: string, label: string): string {

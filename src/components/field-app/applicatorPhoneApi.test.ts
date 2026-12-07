@@ -103,13 +103,21 @@ describe('applicatorPhoneApi', () => {
       billedCustomerNames: ['Acme Farm'],
       readyForReview: false,
       fields: [{
-        fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 22,
+        fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, acresToFinish: 22,
         restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
       }],
     });
     // A pass the office removed is not shown and does not trigger the duplicate warning.
     expect(jobs[0].entries.map((entry) => entry.id)).toEqual(['pass-1']);
     expect(JSON.stringify(jobs[0])).not.toMatch(/price|cost|memo|commission|split_pct/i);
+  });
+
+  it('proposes acres from the latest report less closed acres, or the unsprayed acres with no report', async () => {
+    const withField = (extra: Record<string, unknown>) => ({ data: { ...fieldWork, fields: [{ ...fieldWork.fields[0], ...extra }] }, error: null });
+    mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 25, closed_acres: 25, acres_left: 0 }));
+    expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(0);
+    mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: null, sprayed_acres: 15, closed_acres: 0, acres_left: 25 }));
+    expect((await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0].acresToFinish).toBe(25);
   });
 
   it('keeps restricted-use prompts null when the reader predates the per-field prompts, so saving stays closed', async () => {
@@ -139,13 +147,17 @@ describe('applicatorPhoneApi', () => {
         { load_id: 'load-1', vehicle_id: 'rig-1', confirmed_at: '2026-11-25T13:00:00Z', current_revision_id: 'rev-2',
           revisions: [
             { revision_id: 'rev-1', revision_number: 1, inputs: [] },
-            { revision_id: 'rev-2', revision_number: 2, inputs: [{ product_name: 'Roundup' }, { product_name: 'AMS' }] },
+            { revision_id: 'rev-2', revision_number: 2, inputs: [{ product_name: 'Roundup', rate_per_acre: 32, rate_unit: 'oz' }, { product_name: 'AMS' }] },
           ] },
         { load_id: 'load-unconfirmed', vehicle_id: 'rig-1', current_revision_id: null, revisions: [] },
       ],
       error: null,
     });
+    const vehicles = new MockQueryBuilder({ data: [{ id: 'rig-1', vehicle_name: 'Sprayer 3' }], error: null });
+    mocks.from.mockReturnValue(vehicles);
     const choices = await loadApplicatorLoadChoices('job-1');
+    expect(mocks.from).toHaveBeenCalledWith('vehicles');
+    expect(vehicles.in).toHaveBeenCalledWith('id', ['rig-1']);
     expect(mocks.untypedRpc).toHaveBeenCalledWith('get_job_field_loads', { p_job_id: 'job-1' });
     expect(choices).toHaveLength(2);
     expect(choices.map((choice) => [choice.revisionId, choice.observedRevisionId, choice.vehicleId])).toEqual([
@@ -153,7 +165,9 @@ describe('applicatorPhoneApi', () => {
     ]);
     expect(choices[0].label).toContain('mix 1 (earlier)');
     expect(choices[1].label).toContain('mix 2 (current)');
-    expect(choices[1].label).toContain('Roundup, AMS');
+    // The rig name and per-acre rates tell same-product loads on different rigs apart.
+    expect(choices[1].label).toMatch(/^Sprayer 3 · Load 1/);
+    expect(choices[1].label).toContain('Roundup 32 oz/ac, AMS');
   });
 
   it('builds the save_field_work_pass payload the database checks', () => {
@@ -210,7 +224,7 @@ describe('applicatorPhoneApi', () => {
   });
 
   it('proposes the reported acres left with the latest pass note', () => {
-    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 22, restrictedUsePrompts: [] };
+    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, acresToFinish: 22, restrictedUsePrompts: [] };
     const job = {
       id: 'job-1', jobNumber: 'J-101', status: 'in_progress', readyForReview: false, jobDate: null, scheduledTime: null,
       plannedAcres: 40, appliedAcres: 18, remainingAcres: 22, billedCustomerNames: [], fields: [field],
@@ -220,6 +234,6 @@ describe('applicatorPhoneApi', () => {
       ],
     };
     expect(nextLoadProposalFor(job, field)).toEqual({ fieldId: 'field-1', fieldName: 'North 40', acresToFinish: 22, resumeNote: 'newest' });
-    expect(nextLoadProposalFor(job, { ...field, reportedAcresLeft: 0 })).toBeNull();
+    expect(nextLoadProposalFor(job, { ...field, acresToFinish: 0 })).toBeNull();
   });
 });

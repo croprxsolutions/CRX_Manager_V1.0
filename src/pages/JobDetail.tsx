@@ -102,6 +102,8 @@ import {
 import {
   VEHICLE_CARRIER_DEFAULT_DB_READY,
   applyRigCarrierDefault,
+  loadApplicationServiceRigId,
+  serviceRigToFill,
   carrierRateSourceLabel,
   loadVehicleCarrierDefault,
   type CarrierRateOrigin,
@@ -845,6 +847,12 @@ export default function JobDetail() {
   // Bumped on every hand edit, so a rig-default reply that arrives after the user typed (or cleared) never overwrites it.
   const carrierRateEditCountRef = useRef(0);
   const carrierRateValueRef = useLatestRef(carrierRateGpa);
+  const serviceRigRequestRef = useRef(0);
+  // The rig the last service pick filled in (null once the user picks or clears a rig by hand):
+  // a later service pick may replace it, exactly as it may fill an empty rig.
+  const serviceFilledRigRef = useRef<string | null>(null);
+  // A service pick whose rig is still loading (rigId undefined) or waiting for the vehicle list. Save waits for it.
+  const [serviceRigFill, setServiceRigFill] = useState<{ request: number; rigId: string | null | undefined } | null>(null);
   const carrierRateOriginRef = useLatestRef(carrierRateOrigin);
   const [tankCapacity, setTankCapacity] = useState('');
   // The vessel selection is convenience UI only. The persisted job value remains
@@ -1777,6 +1785,64 @@ export default function JobDetail() {
     return () => { cancelled = true; };
   }, [id, vehicleId, isCrew, carrierRateValueRef, captureRouteEpoch]);
 
+  // Picking a service fills an empty rig with the service's active rig, as the database does on save,
+  // so the effect above offers that rig's carrier default now instead of leaving the rate blank.
+  const vehicleIdRef = useLatestRef(vehicleId);
+  const vehiclesRef = useLatestRef(vehicles);
+  // On a job load: the saved rig is the job's own, and a reply for the previous job or load never fills this one.
+  const forgetServiceRigFill = () => {
+    serviceFilledRigRef.current = null;
+    serviceRigRequestRef.current += 1;
+    setServiceRigFill(null);
+  };
+  const rigIsReplaceable = () => !vehicleIdRef.current || vehicleIdRef.current === serviceFilledRigRef.current;
+  const fillRigFromService = (serviceId: string | null) => {
+    const request = ++serviceRigRequestRef.current;
+    setServiceRigFill(null);
+    if (!VEHICLE_CARRIER_DEFAULT_DB_READY || isCrew || !rigIsReplaceable()) return;
+    // No service: nothing to load, but a rig the previous service filled in goes with it.
+    setServiceRigFill({ request, rigId: serviceId ? undefined : null });
+    if (!serviceId) return;
+    const stillOnThisJob = captureRouteEpoch();
+    void loadApplicationServiceRigId(serviceId).then((rigId) => {
+      if (request !== serviceRigRequestRef.current || !stillOnThisJob()) return;
+      setServiceRigFill({ request, rigId });
+    });
+  };
+
+  // Applies a loaded service rig once the vehicle list is in, so the result never depends on which reply came first.
+  useEffect(() => {
+    if (!serviceRigFill || serviceRigFill.rigId === undefined || lookupsLoading) return;
+    setServiceRigFill(null);
+    if (serviceRigFill.request !== serviceRigRequestRef.current || !rigIsReplaceable()) return;
+    const fill = serviceRigToFill('', serviceRigFill.rigId, vehiclesRef.current.map((v) => v.id));
+    if (fill) {
+      serviceFilledRigRef.current = fill;
+      if (fill !== vehicleIdRef.current) {
+        // The previous rig's default rate never rides onto the new rig (Sol gate r3).
+        if (carrierRateAutoFilledRef.current) {
+          carrierRateAutoFilledRef.current = false;
+          setCarrierRateGpa('');
+          setCarrierRateOrigin(null);
+        }
+        carrierDefaultToApplyRef.current = fill;
+        setVehicleId(fill);
+      }
+    } else if (vehicleIdRef.current) {
+      serviceFilledRigRef.current = null;
+      carrierDefaultToApplyRef.current = null;
+      // The rig's default rate leaves with the rig, as on a manual clear (Sol gate r2 MED).
+      if (carrierRateAutoFilledRef.current) {
+        carrierRateAutoFilledRef.current = false;
+        setCarrierRateGpa('');
+        setCarrierRateOrigin(null);
+      }
+      setVehicleId('');
+    }
+    // rigIsReplaceable reads refs only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serviceRigFill, lookupsLoading, vehicles, vehicleIdRef, vehiclesRef]);
+
   const handleCarrierRateEdit = (nextValue: string) => {
     carrierRateEditCountRef.current += 1;
     setCarrierDefaultPending(null);
@@ -2162,9 +2228,10 @@ export default function JobDetail() {
   }, [chemRows, allProducts, labelMaxFor, jobEarliestHarvestDate, jobDate]);
 
   const carrierDefaultBlocksSave = VEHICLE_CARRIER_DEFAULT_DB_READY
-    && carrierDefaultPending !== null
-    && carrierDefaultPending.vehicleId === vehicleId
-    && carrierDefaultPending.blocksSave;
+    && (serviceRigFill !== null
+      || (carrierDefaultPending !== null
+        && carrierDefaultPending.vehicleId === vehicleId
+        && carrierDefaultPending.blocksSave));
 
   // BILLING-HAZARD GUARD. A row whose quantity is counted in the RATE's unit but priced per a
   // DIFFERENT `unit` invoices wrong by exactly their ratio, because transfer_job_to_invoice
@@ -2671,7 +2738,7 @@ export default function JobDetail() {
     setScheduledTime(j.scheduled_time || '');
     setApplicatorId(j.applicator_id || '');
     setSavedApplicatorId(j.applicator_id || null);
-    setVehicleId(j.vehicle_id || '');
+    setVehicleId(j.vehicle_id || ''); forgetServiceRigFill();
     // #10: keep the assigned vehicle's id + capacity from the embed (works even if
     // the vehicle is now inactive and absent from the active-only `vehicles` lookup).
     setSavedJobVehicleId(j.vehicle_id || null);
@@ -3453,7 +3520,7 @@ export default function JobDetail() {
 
   const performSave = async (licenseOverride: boolean, overrideReasonForAudit?: string) => {
     if (carrierDefaultBlocksSave) {
-      toast('error', 'Wait for the rig default to finish loading before saving.');
+      toast('error', 'Wait for the rig and its default to finish loading before saving.');
       return;
     }
     if (sourceReadBlocksJobSave(FIELD_SOURCED_FROM_DB_READY, !isCrew, {
@@ -4863,6 +4930,7 @@ export default function JobDetail() {
                   setApplicationServiceBillingPreview(null);
                   setApplicationServiceId(def);
                   svcAutoFilledRef.current = def !== null;
+                  fillRigFromService(def);
                 }
               }}
               disabled={!canEdit}
@@ -4938,6 +5006,9 @@ export default function JobDetail() {
               value={vehicleId}
               onChange={(e) => {
                 const nextVehicleId = e.target.value;
+                serviceRigRequestRef.current += 1; // a manual rig choice (or clear) cancels a pending service-rig fill
+                serviceFilledRigRef.current = null;
+                setServiceRigFill(null);
                 carrierDefaultToApplyRef.current = nextVehicleId || null;
                 if (carrierRateAutoFilledRef.current) {
                   carrierRateAutoFilledRef.current = false;
@@ -4975,6 +5046,7 @@ export default function JobDetail() {
                 svcAutoFilledRef.current = false;
                 setApplicationServiceBillingPreview(null);
                 setApplicationServiceId(v);
+                fillRigFromService(v);
               }}
               disabled={!canEdit}
             />

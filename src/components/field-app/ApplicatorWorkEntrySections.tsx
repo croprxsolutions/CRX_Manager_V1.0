@@ -148,9 +148,9 @@ export function EntryProblemNotice({ message }: { message: string | null }) {
   return message ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{message}</p> : null;
 }
 
-export function ShortTankCheck({ message, confirmedFor, onConfirmedChange }: {
+export function ShortTankCheck({ message, confirmed, onConfirmedChange }: {
   message: string | null;
-  confirmedFor: string | null;
+  confirmed: boolean;
   onConfirmedChange: (checked: boolean) => void;
 }) {
   if (!message) return null;
@@ -158,7 +158,7 @@ export function ShortTankCheck({ message, confirmedFor, onConfirmedChange }: {
     <div role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
       <p>{message}</p>
       <label className="mt-2 flex min-h-11 items-center gap-2 font-medium">
-        <input type="checkbox" className="h-5 w-5" checked={confirmedFor === message} onChange={(event) => onConfirmedChange(event.target.checked)} />
+        <input type="checkbox" className="h-5 w-5" checked={confirmed} onChange={(event) => onConfirmedChange(event.target.checked)} />
         The gallons left are right; this tank also sprayed another field.
       </label>
     </div>

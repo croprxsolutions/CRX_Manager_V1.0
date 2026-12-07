@@ -310,8 +310,9 @@ describe('ApplicatorPhone', () => {
     const confirm = screen.getByRole('checkbox', { name: 'The gallons left are right; this tank also sprayed another field.' });
     fireEvent.click(confirm);
     await waitFor(() => expect(save).not.toBeDisabled());
-    // A changed reading asks again.
-    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '30' } });
+    // A changed reading asks again, even one that rounds to the same warning.
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '20.2' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('200 gallons from this tank are not accounted for.');
     expect(save).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '220' } });
     await waitFor(() => expect(save).not.toBeDisabled());

@@ -61,8 +61,8 @@ function isTimingReady(startedAt: string, problem: string | null): boolean {
   return startedAt !== '' && problem === null;
 }
 
-function isTankReady(overTank: string | null, shortTank: string | null, shortConfirmedFor: string | null): boolean {
-  return overTank === null && (shortTank === null || shortTank === shortConfirmedFor);
+function isTankReady(overTank: string | null, shortKey: string | null, shortConfirmedFor: string | null): boolean {
+  return overTank === null && (shortKey === null || shortKey === shortConfirmedFor);
 }
 
 // Over the tank refuses the save; well short of it needs the applicator's confirmation.
@@ -150,7 +150,7 @@ export default function ApplicatorWorkEntryForm({
   const [resumeNote, setResumeNote] = useState('');
   const [restrictedUseValues, setRestrictedUseValues] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
-  // The confirmation holds the exact warning it answered, so any change to the numbers asks again.
+  // The confirmation holds the exact tank and readings it answered, so any change asks again.
   const [shortConfirmedFor, setShortConfirmedFor] = useState<string | null>(null);
   const {
     savedEntries,
@@ -183,6 +183,7 @@ export default function ApplicatorWorkEntryForm({
   const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
   const timing = timingProblem(startedAt, finishedAt);
   const { overTank, shortTank } = tankMessages(getSegmentDrafts(segments, loadChoices)[0], carrierRateGpa, gaugeOutcome, gallonsLeft);
+  const shortKey = shortTank === null ? null : JSON.stringify([shortTank, segments, carrierRateGpa, gaugeOutcome, gallonsLeft]);
   const canSave = loadsState === 'ready'
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
@@ -190,7 +191,7 @@ export default function ApplicatorWorkEntryForm({
     && isPositiveAmount(carrierRateGpa)
     && oneRateConfirmed
     && isTimingReady(startedAt, timing)
-    && isTankReady(overTank, shortTank, shortConfirmedFor)
+    && isTankReady(overTank, shortKey, shortConfirmedFor)
     && isPauseReady(pauseField, acresLeft)
     && Boolean(profile?.id)
     && !saving;
@@ -285,8 +286,8 @@ export default function ApplicatorWorkEntryForm({
       <EntryProblemNotice message={overTank} />
       <ShortTankCheck
         message={shortTank}
-        confirmedFor={shortConfirmedFor}
-        onConfirmedChange={(checked) => setShortConfirmedFor(checked ? shortTank : null)}
+        confirmed={shortKey === shortConfirmedFor}
+        onConfirmedChange={(checked) => setShortConfirmedFor(checked ? shortKey : null)}
       />
       <WeatherSection
         weather={weather}

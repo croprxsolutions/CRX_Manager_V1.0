@@ -76,14 +76,14 @@ export default function ApplicatorPhone() {
   function openJob(jobId: string) {
     setSelectedJobId(jobId);
     setSelectedFieldId(null);
-    // A job whose field work failed to load is read again when it is opened.
-    if (jobs.find((job) => job.id === jobId)?.fields === null) void reloadJobs();
+    // Opening a job always reads it again: the office may have closed acres since the list loaded.
+    void reloadJobs();
   }
 
   function openField(field: ApplicatorPhoneField) {
     setSelectedFieldId(field.fieldId);
-    // Unreadable restricted-use questions keep saving closed; read them again when the field is opened.
-    if (field.restrictedUsePrompts === null) void reloadJobs();
+    // Opening a field always reads its acres, passes and questions again; a failed read keeps the copy with a notice.
+    void reloadJobs();
   }
 
   return (

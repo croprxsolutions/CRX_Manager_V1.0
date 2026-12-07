@@ -199,8 +199,9 @@ describe('ApplicatorPhone', () => {
     fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
     const save = screen.getByRole('button', { name: 'Save work entry' });
     await waitFor(() => expect(save).not.toBeDisabled());
+    const readsBefore = mocks.loadApplicatorPhoneJobs.mock.calls.length;
     fireEvent.click(save);
-    await waitFor(() => expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(readsBefore + 1));
     expect(screen.getByLabelText('Certification number')).toHaveValue('IA-123');
     expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
     // The kept old copy is flagged with Try again, so its saved entries are not taken as current.
@@ -440,11 +441,12 @@ describe('ApplicatorPhone', () => {
     await openField();
     await chooseLoad();
     const save = screen.getByRole('button', { name: 'Save work entry' });
+    const readsBefore = mocks.loadApplicatorPhoneJobs.mock.calls.length;
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(save).not.toBeDisabled());
     // The unclear failure re-read the list, keeping the form and its draft open.
-    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2);
+    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(readsBefore + 1);
     expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
@@ -498,6 +500,16 @@ describe('ApplicatorPhone', () => {
     expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
   });
 
+  it('reads the field again when it is reopened, so acres the office closed are not shown as open', async () => {
+    mocks.loadApplicatorPhoneJobs
+      .mockResolvedValueOnce([{ ...job, fields: [{ ...field, plannedAcresLeft: 20 }] }])
+      .mockResolvedValue([{ ...job, fields: [{ ...field, plannedAcresLeft: 0 }] }]);
+    renderPhone();
+    await openField();
+    await waitFor(() => expect(mocks.loadApplicatorPhoneJobs.mock.calls.length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(screen.queryByText(/Plan: 20 acres/)).not.toBeInTheDocument());
+  });
+
   it('keeps saving closed when the field\'s restricted-use questions cannot be read', async () => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [{ ...field, state: null, restrictedUsePrompts: null }] }]);
     renderPhone();
@@ -505,8 +517,8 @@ describe('ApplicatorPhone', () => {
     await chooseLoad();
     expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
     expect(screen.getByText(/questions for this field's state could not be read/)).toBeInTheDocument();
-    // Opening the field read the questions again.
-    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2);
+    // The first list, then opening the job and the field each read it again.
+    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(3);
   });
 
   it('says so when a job\'s fields could not be loaded', async () => {
@@ -555,8 +567,9 @@ describe('ApplicatorPhone', () => {
     mocks.markApplicatorJobDone.mockRejectedValue(new Error('network dropped'));
     renderPhone();
     fireEvent.click(await screen.findByRole('button', { name: /J-101/ }));
+    await waitFor(() => expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2));
     fireEvent.click(screen.getByRole('button', { name: 'Job done' }));
     expect(await screen.findByText(/Could not confirm the job was marked ready/)).toBeInTheDocument();
-    await waitFor(() => expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(3));
   });
 });

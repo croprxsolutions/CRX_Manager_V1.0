@@ -56,6 +56,12 @@ function FailedFieldWork({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+// With field work loaded, "remaining" counts office closures (the per-field plan figure); otherwise the job total.
+function remainingLabel(job: ApplicatorPhoneJob): string {
+  const remaining = job.fields ? job.fields.reduce((sum, field) => sum + field.plannedAcresLeft, 0) : job.remainingAcres;
+  return remaining === null ? '' : ` · ${remaining.toLocaleString(undefined, { maximumFractionDigits: 2 })} remaining`;
+}
+
 function StaleFieldWorkNotice({ onRetry }: { onRetry: () => void }) {
   return (
     <div role="status" className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
@@ -117,7 +123,7 @@ function JobSummary({ job, showJobDone, markingDoneJobId, onMarkJobDone }: {
           )}
           <p className="mt-2 text-sm tabular-nums text-secondary">
             {acresLabel(job.plannedAcres, 'planned')} · {acresLabel(job.appliedAcres, 'sprayed')}
-            {job.remainingAcres !== null ? ` · ${job.remainingAcres} remaining` : ''}
+            {remainingLabel(job)}
           </p>
         </div>
         <span className="shrink-0 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-semibold text-nav-dark">{statusLabel(job)}</span>

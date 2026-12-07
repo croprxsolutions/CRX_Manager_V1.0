@@ -258,7 +258,11 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).not.toBeDisabled());
   });
 
-  it('asks a multi-load entry to confirm every load ran at the one rate', async () => {
+  it('asks a multi-load entry to confirm every load ran at the one rate, and refuses one tank twice', async () => {
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([
+      { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup' },
+      { loadId: 'load-2', revisionId: 'rev-2', observedRevisionId: 'rev-2', vehicleId: 'rig-1', label: 'Load 2 · Roundup' },
+    ]);
     renderPhone();
     await openField();
     await chooseLoad();
@@ -268,6 +272,11 @@ describe('ApplicatorPhone', () => {
     fireEvent.click((await screen.findAllByRole('option', { name: /Load 1/ }))[0]);
     fireEvent.change(screen.getByLabelText('Acres for load 2'), { target: { value: '5' } });
     const save = screen.getByRole('button', { name: 'Save work entry' });
+    // Load 1 on both lines would file one tank's mix for both: refused until a different tank is picked.
+    expect(screen.getByRole('alert', { name: '' })).toHaveTextContent('The same load is picked twice.');
+    fireEvent.click(screen.getByLabelText('Load and revision 2'));
+    fireEvent.click(await screen.findByRole('option', { name: /Load 2/ }));
+    expect(screen.queryByText(/The same load is picked twice/)).not.toBeInTheDocument();
     expect(save).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: /Every load in this entry was sprayed at this rate/ }));
     await waitFor(() => expect(save).not.toBeDisabled());

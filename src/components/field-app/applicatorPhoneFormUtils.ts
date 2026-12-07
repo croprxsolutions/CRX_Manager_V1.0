@@ -57,8 +57,14 @@ function pickedChoice(segment: SegmentInput, loadChoices: ApplicatorLoadChoice[]
   return segment.choiceKey === '' ? undefined : loadChoices.find((choice) => choiceKey(choice) === segment.choiceKey);
 }
 
+/** One tank can appear only once per entry, or its gallons and mix could be filed for another tank's acres. */
+export function hasRepeatedLoad(segments: SegmentInput[]): boolean {
+  const picked = segments.map((segment) => segment.choiceKey).filter((key) => key !== '');
+  return new Set(picked).size !== picked.length;
+}
+
 export function areSegmentsReady(segments: SegmentInput[], loadChoices: ApplicatorLoadChoice[]): boolean {
-  return segments.length > 0 && segments.every((segment) => {
+  return segments.length > 0 && !hasRepeatedLoad(segments) && segments.every((segment) => {
     const acres = Number(segment.acres);
     return Boolean(pickedChoice(segment, loadChoices))
       && segment.acres.trim() !== '' && Number.isFinite(acres) && acres > 0;

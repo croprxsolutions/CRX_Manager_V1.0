@@ -33,6 +33,7 @@ import {
   formatSegmentAcres,
   choiceKey,
   getSegmentDrafts,
+  hasRepeatedLoad,
   localDateTimeValue,
   type SegmentInput,
 } from './applicatorPhoneFormUtils';
@@ -239,6 +240,9 @@ export default function ApplicatorWorkEntryForm({
         onRetryLoads={retryLoads}
         onSegmentChange={setSegmentValue}
       />
+      {hasRepeatedLoad(segments) && (
+        <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">The same load is picked twice. Pick each tank once and put all its acres on that one line.</p>
+      )}
       <CrewSection
         choices={crewChoices}
         selected={crewMemberIds}

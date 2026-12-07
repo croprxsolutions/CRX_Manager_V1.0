@@ -1,25 +1,105 @@
 #!/usr/bin/env node
-// PreToolUse on cross-session messages: WARN (never block) when this session
-// sends a READY hand-off for a PR while it still holds a landing claim, so the
-// merge captain's merge is not refused (#3142, #3169; Mason chose a warning over
-// a block in the 2026-12-06 retro). Matching rules and their gaps: readyClaimWarning
-// in pr-claim-lib.mjs. Known gap: a READY written to an inbox FILE (Write/Edit or a
-// shell command) is not checked. @proven-by .claude/hooks/pr-claim-lib.test.mjs
+// PreToolUse on cross-session messages: WARN (never block) when this session sends a
+// READY hand-off for a PR that the merge captain will bounce (Mason chose warnings over
+// blocks for this kind of hook: PR #3006, and the 2026-12-06 retro). On 2026-12-06 #3169
+// bounced twice: first no Sol proof for its exact head (the last commit was notes-only),
+// then the landing claim was still held. Two checks, each independent:
+//   1. Landing claim still held by this session (readyClaimWarning in pr-claim-lib.mjs).
+//   2. No clean Sol proof (.claude/session-state/codex-review-<head sha>.json, judged by the
+//      gate's proofValid) for the PR's exact head, while the PR's diff touches the Sol list
+//      (the gate's solRiskOnGitHub). Asks GitHub for the PR and its diff.
+// Known gaps: a READY written to an inbox FILE (Write/Edit or a shell command) is not
+// checked; only the FIRST PR number in the message is checked for Sol proof; if GitHub
+// cannot return the PR in time there is no Sol warning (silent); a Sol proof of an EARLIER
+// commit that the merge gate would still accept does not silence the warning (the captain's
+// readiness check wants the exact head). @proven-by .claude/hooks/pr-claim-lib.test.mjs
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { claimsFileFor, readyClaimWarning } from "./pr-claim-lib.mjs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { claimsFileFor, readyClaimWarning, READY_MESSAGE_RE, PR_NUMBER_RE } from "./pr-claim-lib.mjs";
+import { proofSearchDirs, proofValid } from "./codex-push-lib.mjs";
+import { solRiskOnGitHub } from "./sol-risk-lib.mjs";
 
-try {
-  const payload = JSON.parse(readFileSync(0, "utf8") || "{}");
-  const warning = readyClaimWarning({
-    file: claimsFileFor(payload.cwd || process.cwd()),
-    sessionId: payload.session_id,
-    message: payload.tool_input?.message,
-  });
-  if (warning) {
-    // No permissionDecision: the normal permission flow still decides, and the message goes through.
-    process.stdout.write(JSON.stringify({
-      systemMessage: warning,
-      hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: warning },
-    }));
+// Under the settings.json timeout (30 s): gh can take 5-7 s a call on this PC, and this makes two.
+const GH_BUDGET_MS = 20_000;
+const SHA_RE = /^[0-9a-f]{40}$/;
+
+/**
+ * Warning for a READY whose PR head has no clean Sol proof while its diff touches the Sol list.
+ * "" = nothing to say. `gh(args)` returns stdout or throws; `readProof(sha)` returns the parsed
+ * proof or null. Fails silent on any error before the Sol-list check.
+ */
+export function readySolProofWarning({ message, gh, readProof, now = Date.now() }) {
+  try {
+    const text = String(message || "");
+    if (!READY_MESSAGE_RE.test(text)) return "";
+    const number = /\d{2,}/.exec(PR_NUMBER_RE.exec(text)?.[0] ?? "")?.[0];
+    if (!number) return "";
+    const pr = JSON.parse(String(gh(["pr", "view", number, "--json", "state,headRefOid,baseRefOid,headRefName"])));
+    const head = String(pr?.headRefOid || "").toLowerCase();
+    if (pr?.state !== "OPEN" || !SHA_RE.test(head)) return "";
+    const proof = readProof(head);
+    if (proof && proofValid(proof, head, now)) return "";
+    const risk = solRiskOnGitHub({ baseSha: pr.baseRefOid, headSha: head, repo: undefined, gh });
+    if (risk.risky !== true) return "";
+    const branch = /^[\w./-]+$/.test(String(pr.headRefName || "")) ? pr.headRefName : "<branch>";
+    const why = proof ? `the proof there is not a clean Sol (verdict ${JSON.stringify(String(proof.verdict ?? "none"))}, or not Sol high, or over 24 h old)` : "there is none";
+    return (
+      `SOL PROOF MISSING: PR #${number}'s head ${head.slice(0, 12)} needs a clean Sol proof ` +
+      `(.claude/session-state/codex-review-${head}.json) and ${why}; the PR touches the Sol list (${risk.reason}), ` +
+      `so the merge captain will bounce it. If the commits after your Sol-reviewed head are notes-only, run the ` +
+      `codex-review gate with \`--carry-post-apply\` (\`--carry-forward\` is only for staging merges); otherwise run Sol on this head. ` +
+      `Then release the landing claim LAST: \`node scripts/pr-claim.mjs release ${branch}\`. (Warning only; the message still goes through.)`
+    );
+  } catch {
+    return "";
   }
-} catch { /* fail silent: a warning never stops a message */ }
+}
+
+// The merge gate's proof search: this checkout and every worktree of it.
+function proofReader(root) {
+  const dirs = proofSearchDirs(root, () => {
+    const run = spawnSync("git", ["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8", timeout: 3_000, windowsHide: true });
+    if (run.status !== 0) throw new Error("git worktree list failed");
+    return run.stdout;
+  });
+  return (sha) => {
+    for (const dir of dirs) {
+      try { return JSON.parse(readFileSync(path.join(dir, `codex-review-${sha}.json`), "utf8")); } catch { /* next checkout */ }
+    }
+    return null;
+  };
+}
+
+function ghRunner(cwd) {
+  const deadline = Date.now() + GH_BUDGET_MS;
+  return (args) => {
+    const left = deadline - Date.now();
+    if (left <= 0) throw new Error("ran out of time");
+    const run = spawnSync("gh", args, { cwd, encoding: "utf8", timeout: left, windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
+    if (run.error || run.status !== 0) throw new Error(String(run.error?.message || run.stderr || "gh failed").trim().split(/\r?\n/)[0]);
+    return run.stdout;
+  };
+}
+
+const self = (file) => path.resolve(file).toLowerCase();
+if (process.argv[1] && self(process.argv[1]) === self(fileURLToPath(import.meta.url))) {
+  try {
+    const payload = JSON.parse(readFileSync(0, "utf8") || "{}");
+    const cwd = payload.cwd || process.cwd();
+    const message = payload.tool_input?.message;
+    const warnings = [
+      readyClaimWarning({ file: claimsFileFor(cwd), sessionId: payload.session_id, message }),
+      readySolProofWarning({ message, gh: ghRunner(cwd), readProof: (sha) => proofReader(cwd)(sha) }),
+    ].filter(Boolean);
+    if (warnings.length) {
+      const warning = warnings.join("\n\n");
+      // No permissionDecision: the normal permission flow still decides, and the message goes through.
+      process.stdout.write(JSON.stringify({
+        systemMessage: warning,
+        hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: warning },
+      }));
+    }
+  } catch { /* fail silent: a warning never stops a message */ }
+}

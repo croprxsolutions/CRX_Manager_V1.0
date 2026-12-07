@@ -186,4 +186,38 @@ const readyWiring = settings.hooks.PreToolUse.find((entry) => entry.hooks.some((
 ok(readyWiring && ["SendMessage", "mcp__ccd_session_mgmt__send_message"].every((tool) => new RegExp(`^(?:${readyWiring.matcher})$`).test(tool)),
   "settings.json runs the warning before both message-sending tools");
 
+// ── READY Sol-proof warning (readySolProofWarning; #3169 bounced for no proof on its exact head) ──
+const { readySolProofWarning } = await import("./ready-claim-warning.mjs");
+const HEAD = "a".repeat(40);
+const BASE = "b".repeat(40);
+const NOW = Date.parse("2026-12-06T20:00:00Z");
+const solProof = (extra = {}) => ({ codex_ran: true, verdict: "clean", head_sha: HEAD, base_sha: BASE, model: "gpt-6.2-sol",
+  reasoning_effort: "high", timestamp: new Date(NOW - 60_000).toISOString(), ...extra });
+// A fake GitHub: the PR, then base...head with the given changed files.
+const fakeGh = (files, pr = {}) => (args) => {
+  if (args[0] === "pr") return JSON.stringify({ state: "OPEN", headRefOid: HEAD, baseRefOid: BASE, headRefName: "claude/feat", ...pr });
+  if (args[0] === "api") return JSON.stringify({ status: "ahead", ahead_by: 2, head: HEAD, files });
+  throw new Error(`unexpected gh ${args.join(" ")}`);
+};
+const SOL_FILE = [{ filename: "supabase/migrations/20270101000000_x.sql", status: "added" }];
+const DOC_FILE = [{ filename: "docs/notes.md", status: "modified" }];
+const solWarn = (extra) => readySolProofWarning({ message: "READY #3169, merge when green", gh: fakeGh(SOL_FILE), readProof: () => null, now: NOW, ...extra });
+const missing = solWarn();
+ok(/SOL PROOF MISSING/.test(missing) && missing.includes(`codex-review-${HEAD}.json`), "Sol-list PR with no proof on its exact head: warned with the proof path");
+ok(missing.includes("--carry-post-apply") && missing.includes("--carry-forward` is only for staging merges"), "the warning points at the notes-only carry");
+ok(missing.includes("node scripts/pr-claim.mjs release claude/feat") && /LAST/.test(missing), "the warning says to release the claim last");
+ok(/not a clean Sol/.test(solWarn({ readProof: () => solProof({ verdict: "findings" }) })), "a proof whose verdict is not clean: warned");
+ok(solWarn({ readProof: () => solProof({ model: "gpt-6-luna" }) }) !== "", "a Luna proof is not a Sol proof: warned");
+ok(solWarn({ readProof: (sha) => (sha === HEAD ? solProof() : null) }) === "", "a clean Sol proof of the exact head: no warning");
+ok(solWarn({ gh: fakeGh(DOC_FILE) }) === "", "a PR off the Sol list needs no proof: no warning");
+ok(solWarn({ message: "status on #3169: Luna running" }) === "", "not a READY: no warning");
+ok(solWarn({ gh: fakeGh(SOL_FILE, { state: "MERGED" }) }) === "", "a closed or merged PR: no warning");
+ok(solWarn({ gh: () => { throw new Error("offline"); } }) === "", "GitHub unreachable for the PR: silent (named gap)");
+ok(/SOL PROOF MISSING/.test(solWarn({ gh: (args) => (args[0] === "pr" ? fakeGh(SOL_FILE)(args) : (() => { throw new Error("slow"); })()) })),
+  "PR read but its diff unreadable: warned, like the gate counts it risky");
+const hookText = readFileSync(path.join(HERE, "ready-claim-warning.mjs"), "utf8");
+ok(/import \{[^}]*solRiskOnGitHub[^}]*\} from "\.\/sol-risk-lib\.mjs"/.test(hookText) && !/SOL_REQUIRED_PATHS/.test(hookText),
+  "the hook reuses the gate's Sol-list check instead of copying the list");
+ok(Number(readyWiring.hooks.find((h) => h.command.includes("ready-claim-warning.mjs")).timeout) >= 30, "the hook has time for two GitHub calls");
+
 console.log(`pr-claim-lib: ${passed} checks passed`);

@@ -6,8 +6,8 @@ Addendum to `2026-12-07-field-lane-a-job-save-CONTRACT.md` (screen branch `claud
 
 One new migration redefines `_cost_step2_job_chemicals` and `_save_job_cost_step2_batch_impl`. The ordinary (at-completion) save, `save_job` itself, grants and every other rule are unchanged.
 
-1. **A line keeps its id through a save.** Today a batch save deletes every chemical line and inserts new ones, so the mixer's next tank names line ids that no longer exist and is refused (`FIELD_LOAD_JOB_LINE_INVALID`). After: a payload line whose `id` was a line of this same job before the save is re-inserted under that id. Any other `id` (missing, not a uuid, another job's line, or a repeat within the payload) gets a new id. Lines left out of the payload are still removed.
-2. **A line's cost follows the line, then its supplier, never another supplier's line.** For a non-admin batch save (the cost is hidden from reps), the stored cost comes from, in order: the same line (same id, product, unit and supplier, not customer-supplied); otherwise a line of this job with the same product, unit and supplier (nearest position first); otherwise the product's catalogue cost. A Customer line stays $0. Admin saves keep the cost they send.
+1. **A line keeps its id through a save.** Today a batch save deletes every chemical line and inserts new ones, so the mixer's next tank names line ids that no longer exist and is refused (`FIELD_LOAD_JOB_LINE_INVALID`). After: a payload line whose `id` was a line of this same job before the save is re-inserted under that id. Any other `id` (missing, not a uuid, another job's line, or a later repeat within the payload; the first occurrence in payload order keeps it) gets a new id. Lines left out of the payload are still removed.
+2. **A line's cost follows the line, then its supplier, never another supplier's line.** For a non-admin batch save (the cost is hidden from reps), the stored cost comes from, in order: the same line (same id, product, unit and supplier, not customer-supplied); otherwise a line of this job with the same product, unit and supplier (the one at the same `sort_order` first, else the lowest `sort_order`); otherwise the product's catalogue cost. A Customer line is $0 for everyone (`save_job` zeroes it before either writer). Other admin lines keep the cost they send.
 3. **The customer cannot change once a tank names the job** (recommended "refuse"; Mason's answer pending through the orchestrator). If the job is on any tank load (`field_load_jobs`, confirmed or closed) and the save changes `jobs.customer_id`, the save is refused with `JOB_CUSTOMER_LOCKED_BY_TANK` and nothing is written. Other edits on that job still save.
 
 Who may do it: unchanged (active admin, or active sales rep with the jobs page). The rep-edits-another-rep's-prices finding is pre-existing and shared with the at-completion path (same role check); it is a follow-up, not part of this change.
@@ -16,7 +16,7 @@ Who may do it: unchanged (active admin, or active sales rep with the jobs page).
 
 - No new table, column, grant or status. No row is rewritten by the migration itself.
 - Ids: kept only from this job's own lines read inside the same transaction, under the job row lock `save_job` already takes, so a caller cannot move another job's line or a deleted line into this job.
-- The refusal raises before any write in the save, so the whole save rolls back.
+- The refusal raises inside the save's transaction, so nothing it wrote (including the vendor-reuse scope rows `save_job` inserts first) is kept.
 - Replays: unchanged. The `id` key is part of the payload, so a replay of the same request has the same fingerprint.
 - Live: `20270413210000` is not live; this migration must go live with it, in the same release, after it.
 
@@ -33,3 +33,30 @@ Who may do it: unchanged (active admin, or active sales rep with the jobs page).
 ## Open business decisions
 
 - Item 3 "refuse" is pending Mason's answer (via the orchestrator). The PR is not marked READY until it arrives.
+
+## Cold challenge (Astra `gpt-6.2-astra` high, 2026-12-07, FINDINGS 57) and settlement
+
+Fixed in the contract wording: 17 (first occurrence keeps a repeated id), 25 (position rule matches the SQL), 29 (Customer line $0 wins over an admin's sent cost), 40 (rollback, not "before any write").
+
+Disproved with evidence:
+- 15 (BLOCKER, no screen id round trip): the office rows keep `id` from the load (`JobDetail.tsx` row type `id?`, set from `c.id`), and the screen branch sends it on every source-aware batch line (`buildJobChemicalsPayload`); the browser proof starts from the real screen.
+- 20 (delete and reinsert breaks relations): no foreign key references `job_chemicals`; its triggers (invoiced lock, EPA lock) ran on the same delete and insert before this change.
+- 22 (new ids not returned): the screen reloads the job (`fetchJob`) after every save, so the next save sends the stored ids and version.
+- 27, 28 (legacy rows on the batch path): only jobs created after `20270413210000` are batch jobs, and every batch save since has carried `source_vendor_id`; no legacy-shaped batch row exists.
+- 36 (lock lifetime): nothing deletes `field_load_jobs` rows, so "once a tank names the job" is for the job's life.
+- 38 (BLOCKER, tank and customer change ordering): `confirm_field_load` takes the job rows `FOR NO KEY UPDATE` (line 1466) before it inserts `field_load_jobs` (line 1547); `save_job` takes the job `FOR UPDATE` first (line 3929). The two conflict, so one waits for the other and the save sees any tank committed first.
+- 41 (customer input ordering): the payload customer is read with `NULLIF(..., '')::uuid` as the existing UPDATE already does; a malformed value fails the cast exactly as before.
+- 47, 48 (replay): a replay returns the saved receipt (`check_idempotency_intent`, before the new checks), so a retry after a later tank returns its original result.
+
+Declined or out of scope (follow-ups, not this fix):
+- 4, 5, 6, 7, 9, 11, 13, 57 (what the mixer proposes after the office changes, removes or adds lines, and draft review): pre-existing 2.1 mixer design; this fix only stops a notes-only save from breaking the next tank. Follow-up for the field mixer lane.
+- 16, 52 (an id-less screen): the only screens that send `chemicals_source_aware` are this lane's, which send ids; no released screen sends the marker.
+- 18 (ids swapped on reorder): ids travel with the row objects the editor reorders.
+- 23 (already-orphaned history): nothing is live; staging batch jobs are test data.
+- 26, 30, 31, 32 (cost donor sharing, null vs zero, unit conversion, totals): unchanged catalogue and totals logic from `20270413210000`; only the supplier filter is new.
+- 33, 34 (inactive vendor reuse, vendor re-read): unchanged `save_job` rules.
+- 39, 43, 44, 45, 46 (other writers, cross-rep edits, role parity, completed-job identity, cost-only stale edits): pre-existing; cross-rep editing is a named follow-up.
+- 3, 8, 10, 12, 14, 21, 24, 42, 49, 50, 51, 53, 54, 55 (more proof): covered where in scope by the proof cases below; the rest follow the mixer follow-up.
+- 56 (update in place instead of reinsert): equivalent here because nothing references the rows; kept as the smaller change.
+
+Open decisions passed to the orchestrator: 35 (customer lock, pending Mason) and 37 (whether the lock also covers per-field share customers on a split job).

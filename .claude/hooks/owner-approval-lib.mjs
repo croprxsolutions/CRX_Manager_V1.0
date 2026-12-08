@@ -384,16 +384,14 @@ export function lastAgentMessageText(transcriptPath, currentPrompt, { maxBytes =
  * request he asked a question about still counts when he replies `skip` after the answer
  * (#2835, #3169, #3242: eight round trips lost). The earlier message counts only when it was
  * the end of the agent's previous turn and exactly one message reached the session between
- * the two, and only when the answer itself says `skip`; a last message that is a tool call, or anything unreadable before it, leaves just
+ * the two, and only when the answer repeats that request's `Reference <code>`; a last message that is a tool call, or anything unreadable before it, leaves just
  * the last message. `I approve` for a migration still reads the last message only.
  */
 export function recentAgentMessageTexts(transcriptPath, currentPrompt, { maxBytes = 32 * 1024 * 1024, end = Infinity } = {}) {
   if (typeof transcriptPath !== "string" || !transcriptPath) throw new Error("the message carried no transcript");
   const { entries } = readTranscriptTail(transcriptPath, maxBytes, end);
   const last = scanAgentMessage(entries, entries.length - 1, currentPrompt, true);
-  // The answer must itself still be about the skip (mention `skip`), or an unrelated exchange
-  // could revive an older request (Terra HIGH, 2026-12-08).
-  if (!/\bskip\b/i.test(last.text)) return [last.text];
+  if (!last.text) return [last.text];
   // Walk back over the rest of that turn (its tool calls and their results) to the message it answered.
   let i = last.at;
   for (; i >= 0; i--) {
@@ -404,7 +402,12 @@ export function recentAgentMessageTexts(transcriptPath, currentPrompt, { maxByte
   }
   if (i < 1 || !isMasonMessage(entries[i])) return [last.text];
   try {
-    return [last.text, scanAgentMessage(entries, i - 1, null, false).text];
+    const earlier = scanAgentMessage(entries, i - 1, null, false).text;
+    // The answer must name the earlier request's own reference, so an answer about something
+    // else ("you can skip the deployment") never revives it (Terra HIGH x2, 2026-12-08).
+    const cites = [...earlier.matchAll(/Reference\s+(\d+)\b/g)].some(([, c]) =>
+      new RegExp(`Reference\\s+${c}(?![\\p{L}\\p{N}_/:-]|\\.[\\p{L}\\p{N}])`, "u").test(last.text));
+    return cites ? [last.text, earlier] : [last.text];
   } catch {
     return [last.text];
   }

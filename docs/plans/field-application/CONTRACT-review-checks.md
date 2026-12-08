@@ -342,6 +342,8 @@ One new close blocker: the label note, already "note needed to close" in `SPEC.m
 
 | 8 | v8 | NEEDS-WORK 35 (26 of 37 fixed, 11 partly; 24 new; Question 7 branch excluded) | v9 (Mason in this session: "keep going until Astra says it's clean"): a separate "stock not drawn" list a write-off never clears (R8-01); open passes filed once at first close, never early; both sides of a segment move re-closed; deferred generation triggers (a same-acre rewrite lapses nothing); tokens bind generations; substitute ownership from the protected job line; receiving-job price evidence; the fix locks payer and price rows; ledger units and grain; segment moves keep the acres-left timestamp; per-rig confirmation sequence for a missed transfer; acceptance per job; carry plus tote; Customer-only $0 detail lines; stored-cents check; zero-denominator reader outcomes; proven backfill with "needs repair"; batch-stock divisor fixed |
 
+**Finish line (Mason, 2026-12-07, in the lane C session: "yes, use that finish line"):** from round 9, the contract is READY when Astra reports no BLOCKER and no HIGH that a real customer, real stock count or real filing could plausibly hit. Rarer edge cases and wording findings are moved into the build's proof list (section 7) or the Follow-ups instead of more contract rounds; each such move is named in this table.
+
 Full review text: the lane notes folder (`lane-c-astra/round1–8.md`), not in the repo.
 
 ## Follow-ups (not 2.5)

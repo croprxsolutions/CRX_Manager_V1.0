@@ -1,6 +1,7 @@
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
 import type { JobLoadSummary, MixableJob } from './mixerTabletApi';
+import { tankCode } from './tankCode';
 
 interface MixerJobLoadsModalProps {
   value: { job: MixableJob; loads: JobLoadSummary[] } | null;
@@ -18,7 +19,7 @@ export default function MixerJobLoadsModal({ value, busy, onClose, onOpen }: Mix
         {value?.loads.map((load) => (
           <li key={load.load_id}>
             <Button variant="secondary" size="lg" className="w-full" disabled={busy} onClick={() => onOpen(load.load_id)}>
-              {new Date(load.confirmed_at).toLocaleString()}
+              {tankCode(load.load_id)} · {new Date(load.confirmed_at).toLocaleString()}
             </Button>
           </li>
         ))}

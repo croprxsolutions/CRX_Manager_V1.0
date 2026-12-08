@@ -9,6 +9,8 @@
 //     to show him, exactly as printed, as the whole last message of your turn. He replies
 //     `skip` (all of them) or `skip 1 3` (only those); owner-approval-prompt.mjs records it.
 //     No code, no reason. Never send or relay the reply yourself.
+//     When the run also has NEW findings, repeats of skips he already gave on this PR are added to
+//     the request and marked with their date, so one `skip` covers the run.
 //
 //   node scripts/owner-accept-sol-finding.mjs --log
 //     Once every BLOCKER/HIGH of that run is skipped: writes the decision-log entry. A PR into staging gets
@@ -36,6 +38,7 @@ import {
 import { readLocalProofs } from "./write-codex-push-proof.mjs";
 import { pullRequestUrlFor,
   DECISION_LOG_PATH,
+  alreadySkippedIn,
   blockersRecordName,
   blockersRecordProblem,
   buildSolSkipPayload,
@@ -48,6 +51,7 @@ import { pullRequestUrlFor,
   insertDecisionEntry,
   ownerAcceptLogTarget,
   readSkipReceipts,
+  sameChangeIn,
   skipDeadlineMs,
   solAcceptFileName,
   solSkipSummary,
@@ -174,7 +178,8 @@ for (let attempt = 0; attempt < 5 && !saved; attempt++) {
     record, numbers, pullRequest: pr.number, pullRequestUrl: pr.url,
     issuedAt: new Date(now).toISOString(),
     expiresAt: new Date(deadline).toISOString(),
-    nonce: randomBytes(16).toString("hex"), code, sessionId,
+    nonce: randomBytes(16).toString("hex"), code, sessionId, sameChange: sameChangeIn(git, record),
+    alreadySkipped: alreadySkippedIn(stateDir, { prHead: record.head_sha, baseSha: record.base_sha, reviewedAt: record.timestamp }),
   });
   try { writeApprovalRequest(stateDir, payload); saved = JSON.parse(payload); }
   catch (err) { if (err?.code !== "EEXIST") die(`could not save the request (${err?.message || err}).`); }

@@ -2,7 +2,7 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.3.0 (2026-12-08)
+## v0.3.0 (2026-12-09)
 
 #### ✨ New Features
 * applicator phone screens wired to the slice 2 database (#2620)

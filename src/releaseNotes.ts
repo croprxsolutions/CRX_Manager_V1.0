@@ -7,7 +7,7 @@ export interface ReleaseNotes {
 
 export const releaseNotes: ReleaseNotes = {
   "version": "0.3.0",
-  "date": "2026-12-08",
+  "date": "2026-12-09",
   "items": [
     "On the Products page, the Inactive view now shows the date each product was turned off, so seasonal products can be found and turned back on together.",
     "The Getting Started guide and Crop Programs page now correctly explain where crop programs load and which booking levels hold stock.",

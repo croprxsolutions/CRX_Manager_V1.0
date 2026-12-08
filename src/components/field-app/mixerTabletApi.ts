@@ -243,11 +243,14 @@ export async function recordLeftover(
 
 // The database's refusal codes, said plainly. A message the database already wrote for people (after the code)
 // is shown as is; a bare code falls back to this list.
-const REFUSALS: Record<string, string> = {
+const REFUSALS: Record<string, string | { mixer: string; tankSize: string }> = {
   INSUFFICIENT_ROLE: 'Your login cannot mix loads. Ask the office.',
   AUTH_REQUIRED: 'You are signed out. Sign in again.',
   FIELD_LOAD_JOB_NOT_OPEN_BATCH: 'A job on this load is no longer open for mixing. Refresh the job list.',
-  FIELD_LOAD_ALREADY_INVOICED: 'A job on this load is already billed, so the load cannot change.',
+  FIELD_LOAD_ALREADY_INVOICED: {
+    mixer: 'A job on this load is already billed, so the load cannot change.',
+    tankSize: "A job on this tank is already billed, so its size can't be checked here. Ask the office.",
+  },
   FIELD_LOAD_RIG_INVALID: 'Pick an active rig.',
   FIELD_LOAD_MIXER_INVALID: 'Pick the mixer from the name list.',
   FIELD_LOAD_WATER_INVALID: 'Water cannot be more than the finished gallons.',
@@ -258,10 +261,16 @@ const REFUSALS: Record<string, string> = {
   LEFTOVER_NONE_REQUIRES_DRY_LOAD: '"None" is only for a dry load with no water. Pick ran dry, carried or to tote.',
   RAN_DRY_REQUIRES_ZERO_GALLONS: 'Ran dry means 0 gallons left.',
   LEFTOVER_GALLONS_REQUIRED: 'Enter how many gallons were left.',
-  FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE: 'You can only change a load you confirmed or one on your own job. Ask the office.',
+  FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE: {
+    mixer: 'You can only change a load you confirmed or one on your own job. Ask the office.',
+    tankSize: "Your login can't check this tank's size. Ask the office.",
+  },
   IDEMPOTENCY_INTENT_MISMATCH: 'Your earlier save may still be going through. Go back to the job list and open the latest load for the job.',
   IDEMPOTENCY_ARGUMENT_MISMATCH: 'Your earlier save may still be going through. Go back to the job list and open the latest load for the job.',
-  FIELD_LOAD_NOT_FOUND: 'That load was not found. Refresh the job list.',
+  FIELD_LOAD_NOT_FOUND: {
+    mixer: 'That load was not found. Refresh the job list.',
+    tankSize: "This tank couldn't be found, so its size can't be checked. Ask the office.",
+  },
   FIELD_LOAD_WAREHOUSE_INVALID: 'Pick an active warehouse for every product.',
   FIELD_LOAD_PRODUCT_NOT_FOUND: 'A product on this load was not found. Pick it again.',
   FIELD_LOAD_DUPLICATE_INPUT: 'A product is listed twice from the same line and warehouse. Combine them into one row.',
@@ -272,18 +281,32 @@ const REFUSALS: Record<string, string> = {
   JOB_NOT_MIXABLE: 'A ticked job is no longer open for mixing. Refresh the job list.',
 };
 
+function parseRefusalMessage(raw: string) {
+  return /^([A-Z][A-Z0-9_]+)(?::\s*(.*))?$/s.exec(raw.trim());
+}
+
+export function fieldLoadSizeRefusalMessage(error: unknown): string | null {
+  const raw = (error as { message?: unknown } | null)?.message;
+  if (typeof raw !== 'string') return null;
+  const match = parseRefusalMessage(raw);
+  const refusal = match ? REFUSALS[match[1]] : undefined;
+  return typeof refusal === 'object' ? refusal.tankSize : null;
+}
+
 /** Plain text for a refusal: the database's own words when it gave any, otherwise our wording for its code. */
 export function mixerErrorMessage(error: unknown, fallback: string): string {
   const raw = (error as { message?: unknown } | null)?.message;
   if (typeof raw !== 'string' || raw.trim() === '') return fallback;
   // A lost connection is not a database answer: the save may or may not have happened, so show the caller's words.
   if (/failed to fetch|network|load failed/i.test(raw)) return fallback;
-  const match = /^([A-Z][A-Z0-9_]+)(?::\s*(.*))?$/s.exec(raw.trim());
+  const match = parseRefusalMessage(raw);
   if (!match) return raw.trim();
   const [, code, detail] = match;
+  const refusal = REFUSALS[code];
+  const message = typeof refusal === 'object' ? refusal.mixer : refusal;
   // These two mean an earlier save may exist, so never add "Nothing was saved" to them (Luna r3 MED).
-  if (REFUSALS[code]) return ['IDEMPOTENCY_INTENT_MISMATCH', 'IDEMPOTENCY_ARGUMENT_MISMATCH', 'FIELD_LOAD_ID_REQUEST_MISMATCH'].includes(code)
-    ? REFUSALS[code] : `${REFUSALS[code]} Nothing was saved.`;
+  if (message) return ['IDEMPOTENCY_INTENT_MISMATCH', 'IDEMPOTENCY_ARGUMENT_MISMATCH', 'FIELD_LOAD_ID_REQUEST_MISMATCH'].includes(code)
+    ? message : `${message} Nothing was saved.`;
   if (detail && /\s/.test(detail)) return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
   return `${fallback} (${code})`;
 }

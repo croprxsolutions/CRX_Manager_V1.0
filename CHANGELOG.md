@@ -23,6 +23,7 @@ Releases of CRX Manager, newest first.
 * announcements expire, dated/assigned notes are tasks, due-date reminders (#2715) (#3001)
 
 #### 🐛 Bug Fixes
+* merge gate skips only a note-only here-document command (#3195)
 * guard file changes wait for Taha Approve with no override (#3316)
 * pr-readiness excuses a cancelled check a newer successful run skipped (#3312)
 * pr-readiness stops counting failures from a cancelled CI run that later passed (#3311)
@@ -158,6 +159,7 @@ Releases of CRX Manager, newest first.
 * second pass - known issues re-checked, build sheets marked built, stamps refreshed (#3000)
 
 #### 🧩 Other
+* Team Board callback outcomes include Office (Mason, 2026-12-08) (#3318)
 * Vendor bill: keep a held bill off a newly opened PO link (#3236, #3237) (#3301)
 * reading a file is no longer treated as a checkout change (#3282)
 * New Vendor Bill: keep keyboard focus after Continue without a purchase order (#3258) (#3289)

@@ -30,6 +30,8 @@
 
 **Decision (Mason, 2026-12-08, Q14):** "A: every planned line (Recommended)". The mixer screen shows each of the job's lines as a row on every fill, pre-filled with the product and warehouse last actually used for that line, amounts blank; the mixer can change them. It replaces building the rows from the job's last tank as a whole, which drew serious review findings six rounds running.
 
+**Decision (Mason, 2026-12-08, Q15):** "A: own contract (Recommended)". The mixer screen's layout (rows, pre-fill, shared boxes, several pours per row, retry after a reload) is designed in its own short screens-lane contract, reviewed before 2.5 goes live; Q10, Q11 and Q14 carry over unchanged (Q11's tick becomes a grower's-own amount there). The 2.5 contract keeps only what the database checks when a fill is saved.
+
 **Why:** these are the business rules behind `docs/plans/field-application/CONTRACT-review-checks.md` (slice 2.5); the answers were relayed from the field application orchestrator chat with Mason's exact words.
 
 **What this forbids/implies:** the 2.5 build and the slice 3 billing engine follow these rules; no typed increase of billed product; no automatic billing of no-acre tank product; no close blocker for it (the invoice waits instead); a tank fix never unposts, credits or re-invoices a final bill (Q7).

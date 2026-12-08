@@ -38,6 +38,7 @@ import {
 import { readLocalProofs } from "./write-codex-push-proof.mjs";
 import { pullRequestUrlFor,
   DECISION_LOG_PATH,
+  alreadySkippedIn,
   blockersRecordName,
   blockersRecordProblem,
   buildSolSkipPayload,
@@ -178,6 +179,7 @@ for (let attempt = 0; attempt < 5 && !saved; attempt++) {
     issuedAt: new Date(now).toISOString(),
     expiresAt: new Date(deadline).toISOString(),
     nonce: randomBytes(16).toString("hex"), code, sessionId, sameChange: sameChangeIn(git, record),
+    alreadySkipped: alreadySkippedIn(stateDir, { prHead: record.head_sha, baseSha: record.base_sha, reviewedAt: record.timestamp }),
   });
   try { writeApprovalRequest(stateDir, payload); saved = JSON.parse(payload); }
   catch (err) { if (err?.code !== "EEXIST") die(`could not save the request (${err?.message || err}).`); }

@@ -284,7 +284,6 @@ const repeatLine = (f) => `  Sol says you already skipped this on ${new Date(f.s
 /** The lines Mason reads before he replies to a skip request. Derived only from payload fields. */
 export function solSkipSummary(p) {
   const nums = (p.findings || []).map((f) => f.n);
-  const repeats = (p.findings || []).filter((f) => f.skippedEarlier).map((f) => f.n);
   return [
     `${nums.length === 1 ? "This Sol finding gets fixed" : `These ${nums.length} Sol findings get fixed`} unless you skip ${nums.length === 1 ? "it" : "them"}. A skipped finding stays unfixed and the pull request may land with it.`,
     "",
@@ -295,9 +294,6 @@ export function solSkipSummary(p) {
     "Every other finding and every other safety check still applies.",
     "",
     `To leave ${nums.length === 1 ? "it" : "them all"} unfixed, reply: skip`,
-    ...(repeats.length
-      ? ["The repeats are listed so you can skip them in this same reply. A number you leave out of your reply is not skipped, a repeat included."]
-      : []),
     ...(nums.length > 1 ? [`To skip only some, reply skip and their numbers (for example: skip ${nums[0]})`] : []),
     `Send it alone, on one line. Any other reply skips nothing, yes and a second line included. Reference ${p.code}. Reply before ${new Date(p.expiresAt).toLocaleString("en-US", { timeZone: "America/Chicago", dateStyle: "medium", timeStyle: "short" })} Central.`,
   ];
@@ -305,13 +301,14 @@ export function solSkipSummary(p) {
 
 /**
  * One request covering findings `numbers` of `record` (all of them when omitted). Field order is fixed.
- * In a run with NEW findings, repeats of his earlier skips are added, so one `skip` covers the run
+ * In a run with NEW findings, repeats of his earlier skips are added, so he can skip them in the same reply
  * (PR #2620, 2026-12-07). `sameChange(file, candidate)` true: the PR's change to that file is the one he
- * skipped; otherwise the request says it may have changed.
+ * skipped; otherwise the request says it may have changed. `alreadySkipped`: numbers a reply in this same
+ * Sol run already skipped; never added again, since leaving one out of a new reply would not reopen it.
  */
-export function buildSolSkipPayload({ record, numbers, pullRequest, pullRequestUrl, issuedAt, expiresAt, nonce, code, sessionId, sameChange }) {
+export function buildSolSkipPayload({ record, numbers, pullRequest, pullRequestUrl, issuedAt, expiresAt, nonce, code, sessionId, sameChange, alreadySkipped = [] }) {
   const asked = numbers?.length ? numbers : record.findings.map((f) => f.n);
-  const repeats = record.findings.filter((f) => markedSkipOf(record, f, pullRequest, pullRequestUrl)).map((f) => f.n);
+  const repeats = record.findings.filter((f) => !alreadySkipped.includes(f.n) && markedSkipOf(record, f, pullRequest, pullRequestUrl)).map((f) => f.n);
   const want = [...new Set([...asked, ...repeats])].sort((a, b) => a - b);
   const p = {
     purpose: OWNER_SOL_SKIP_PURPOSE,

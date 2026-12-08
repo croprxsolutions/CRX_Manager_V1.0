@@ -577,7 +577,7 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
     assert.match(shown, /Finding 1 of 4 .*\n {2}Sol says you already skipped this on Dec 7, 2026\. The file may have changed since then, so judge it again as written here\.\n/, "mixed: no proof the code is unchanged, so it says so");
     assert.match(shown, /Finding 2 of 4 .*\n {2}Sol says you already skipped this on Dec 7, 2026\. The file may have changed[^.]*\. It was HIGH then and is BLOCKER now\.\n/, "mixed: a raised severity is said");
     assert.doesNotMatch(shown, /Finding 3 of 4 .*\n {2}Sol says/, "mixed: a NEW finding is not marked");
-    assert.match(shown, /a repeat included\.\nTo skip only some, reply skip and their numbers \(for example: skip 1\)/, "mixed: the example never names the whole list");
+    assert.match(shown, /\nTo skip only some, reply skip and their numbers \(for example: skip 1\)/, "mixed: the example never names the whole list");
     const same = buildSolSkipPayload({ record: rec9, numbers: [3], pullRequest: 2200, pullRequestUrl: "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2200", sameChange: (file) => file === "src/a.ts", expiresAt: iso(NOW) });
     assert.match(JSON.parse(same).summary.join("\n"), /Finding 1 of 4 .*\n  Sol says you already skipped this on Dec 7, 2026\.\n/, "mixed: unchanged code gets the plain line");
     const twice = { ...rec9, findings: rec9.findings.map((f) => (f.n === 2 ? { ...f, same_as: "d240b31a7419/1" } : f)) };
@@ -594,6 +594,9 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
     assert.doesNotMatch(shownFor[reqFor(bare, [3, 4])], /already skipped|Finding [12] of/, "mixed: an unproven repeat is left out");
     const fork = { ...rec9, carry_candidates: rec9.carry_candidates.map((c) => ({ ...c, pull_request_url: "https://github.com/someone/fork/pull/2200" })) };
     assert.doesNotMatch(shownFor[reqFor(fork, [3, 4])], /already skipped/, "mixed: a skip from another repository is not counted");
+    // A repeat a reply in this run already skipped is not put in front of him again.
+    const later = JSON.parse(buildSolSkipPayload({ record: rec9, numbers: [3], pullRequest: 2200, pullRequestUrl: "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2200", alreadySkipped: [1], expiresAt: iso(NOW) }));
+    assert.deepEqual(later.findings.map((f) => f.n), [2, 3], "mixed: an already skipped repeat is not re-added");
     // All repeats (no NEW): unchanged, only what was asked.
     const allSame = { ...rec9, findings: rec9.findings.slice(0, 2) };
     assert.doesNotMatch(shownFor[reqFor(allSame, [1])], /already skipped|Finding 2 of/, "all repeats: the request is unchanged");

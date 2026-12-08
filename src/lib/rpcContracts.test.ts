@@ -3071,7 +3071,11 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'AFTER INSERT statement trigger on invoice_items: for lines added to a posted chemical-sale or misc-charge invoice, calls _settle_order_commission_20270306, a no-op when the rows are right, so a replay writes nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // Commission follows credited returns (local candidate 20270420090000): the settle's take-back ledger helper, never an RPC.
   _commission_return_ledger_20270420:
-    'helper of _settle_order_commission_20270306 (and the apply\'s backfill): inserts a dated row only for the difference between each counted commission row\'s take-back and what is already recorded, writing nothing when they match, so a replay is a no-op; every API-role EXECUTE is revoked',
+    'helper of _settle_order_commission_20270306 and the commission hard-delete trigger: appends a row dated today only for the difference between each commission row\'s take-back and what is already recorded, writing nothing when they match, so a replay is a no-op; every API-role EXECUTE is revoked',
+  _credit_settles_source_sales_20270420:
+    'AFTER UPDATE OF status, deleted_at, invoice_type row trigger on credit memos entering or leaving the posted set, and AFTER DELETE statement trigger on invoice_items: calls _settle_order_commission_20270306 for the sales the credit lines reverse, a no-op when the rows are right, so a replay writes nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
+  _commission_delete_ledger_20270420:
+    'AFTER DELETE statement trigger on commissions: brings the deleted rows\' sales\' take-back ledger up to date via _commission_return_ledger_20270420, a no-op when it already is, so a replay writes nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // M4b standing discount (local candidate 20270109100100): trigger functions and their recompute helper, never RPCs.
   _recompute_standing_discount_20261231:
     'helper of the standing-discount triggers and set_invoice_standing_discount: records a draft\'s rate once (ON CONFLICT DO NOTHING) and rewrites its computed discount line and total, writing nothing when they are already right, so a replay is a no-op; every API-role EXECUTE is revoked',

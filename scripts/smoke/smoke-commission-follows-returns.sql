@@ -30,6 +30,10 @@
 --   O  A report range that ends before it starts earns nothing (Sol r2 MED 15)
 --   Q  The 40% row cancelled (the live set is 60%), 100 billed, 50 returned: the 60% row goes to $120.00, its own share
 --      of the $200.00 left (Sol r2 MED 11)
+--   R  Billing and returns net before the cap (Sol r3 HIGH 4): 60 billed at $20, all 60 credited, the last 40 billed at
+--      $10: the customer kept $400 of product, so $96.00 / $64.00 on $160.00 and the P&L earns $160.00, not $0
+--   S  A row an older writer left off M4's base (60% at $120.00 on $200.00, unmarked), 20 of 100 returned: it keeps its
+--      own amount less the 20%, $96.00, never rebased to $192.00 (Sol r3 HIGH 6); the 40% row $128.00
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -496,9 +500,54 @@ BEGIN
     v_fails := v_fails || ' (Q) setup failed: ' || SQLERRM || ';';
   END;
 
+  -- R: 60 billed at $20, all 60 credited, then the last 40 billed at $10: billing and returns net before the booked cap.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 'r-' || v_suffix);
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 60, 'r-' || v_suffix);
+    v_inv := pg_temp.cr_draft(v_order);
+    PERFORM save_invoice(
+      (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type) FROM invoices i WHERE i.id = v_inv),
+      (SELECT jsonb_agg(jsonb_build_object('id', ii.id, 'order_item_id', ii.order_item_id, 'product_id', ii.product_id,
+          'description', ii.description, 'quantity', ii.quantity, 'unit_price_cents', 2000,
+          'loaded_price_cents', ii.unit_price_cents, 'price_change_reason', 'Rolled-back smoke: priced up',
+          'extended_cents', round(ii.quantity * 2000)::bigint, 'cost_cents', ii.cost_cents, 'unit_size', ii.unit_size))
+         FROM invoice_items ii WHERE ii.invoice_id = v_inv AND ii.product_id IS NOT NULL AND ii.charge_type IS NULL),
+      'smk-crt-r-price-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_post(v_inv, 'r-' || v_suffix);
+    v_got := pg_temp.cr_return(v_admin, v_customer, v_order, 60, 'r-' || v_suffix);
+    IF v_got IS DISTINCT FROM 'credited/120000/memo' THEN RAISE EXCEPTION 'setup: the return closed %', v_got; END IF;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 40, 'r2-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 'r2-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '96.00/64.00|160.00 earned 16000' THEN
+      v_fails := v_fails || ' (R) 60 at $20 all returned, 40 kept at $10: want 96.00/64.00|160.00 earned 16000, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (R) setup failed: ' || SQLERRM || ';';
+  END;
+
+  -- S: a row an older writer left off M4's base keeps its own amount; a return takes its share and never rebases it.
+  BEGIN
+    v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 's-' || v_suffix);
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 100, 's-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 's-' || v_suffix);
+    UPDATE commissions SET commission_amount = 120, order_profit = 200  -- fixture: a legacy writer's row, unmarked
+     WHERE order_id = v_order AND split_percentage = 60;
+    v_got := pg_temp.cr_return(v_admin, v_customer, v_order, 20, 's-' || v_suffix);
+    IF v_got IS DISTINCT FROM 'credited/20000/memo' THEN RAISE EXCEPTION 'setup: the return closed %', v_got; END IF;
+    v_got := pg_temp.cr_rows(v_order);
+    IF v_got IS DISTINCT FROM '96.00/128.00|320.00' THEN
+      v_fails := v_fails || ' (S) a legacy $120.00 row, 20 of 100 returned: want 96.00/128.00|320.00, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (S) setup failed: ' || SQLERRM || ';';
+  END;
+
   IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL (Sol r1 MED 16), never a pass
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-Q)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-S)';
 END
 $smoke$;

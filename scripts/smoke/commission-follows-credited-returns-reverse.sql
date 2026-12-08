@@ -2,8 +2,8 @@
 -- scripts/smoke/prove-commission-follows-credited-returns-real-schema.mjs). Run as ONE transaction.
 -- Puts back M4's three bodies (20270308140000, 20270206110000) and its two invoice triggers without credit memos, puts
 -- every sale with a credited return back on its base before returns (the rows the settle moved are marked, so M4's own
--- settle moves them back), then drops the three helpers, the take-back ledger and commissions.returned_cents. Paid or
--- batched rows keep their amount, as on apply.
+-- settle moves them back), then drops the new triggers and helpers, the take-back ledger and commissions.returned_cents.
+-- Paid or batched rows keep their amount, as on apply.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -12,10 +12,13 @@ SELECT pg_current_xact_id()::text AS transaction_id;
 
 -- Month closes, invoice writes, sale locks and commission writes wait from here (the apply's order), so no return is
 -- credited between reading the sales below and the triggers going back (Sol r1 HIGH 7), no month closes after the check
--- below (Sol r2 HIGH 5), and the re-settle never waits for a sale a writer holds (Sol r2 HIGH 7). Run at a quiet time.
-LOCK TABLE public.accounting_periods, public.invoices, public.invoice_items IN SHARE ROW EXCLUSIVE MODE;
+-- below (Sol r2 HIGH 5), and the re-settle never waits for a sale a writer holds (Sol r2 HIGH 7). The tables whose
+-- triggers or columns go are taken at the level that needs, up front, so no lock is upgraded (Sol r3 MED 8). Run at a
+-- quiet time.
+LOCK TABLE public.accounting_periods IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE public.invoices, public.invoice_items IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE public.orders IN EXCLUSIVE MODE;
-LOCK TABLE public.commissions IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE public.commissions IN ACCESS EXCLUSIVE MODE;
 
 DO $preflight$
 DECLARE
@@ -33,21 +36,29 @@ BEGIN
                      AND attname = 'returned_cents' AND NOT attisdropped) THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: 20270420090000 is not applied';
   END IF;
-  -- The six bodies exactly as 20270420090000 wrote them, so this never overwrites a later change (Sol r1 MED 14).
+  -- The eleven bodies exactly as 20270420090000 wrote them, so this never overwrites a later change (Sol r1 MED 14).
   IF (SELECT string_agg(md5(replace(prosrc, chr(13), '')), ',' ORDER BY oid::regprocedure::text) FROM pg_proc
        WHERE oid IN ('public._settle_order_commission_20270306(uuid)'::regprocedure,
                      'public._invoice_lines_settle_commission_20270306()'::regprocedure,
                      'public._report_commission_cents_20270203(date,date)'::regprocedure,
                      'public._order_returned_cents_20270420(uuid)'::regprocedure,
                      'public._commission_largest_remainder_20270420(bigint,uuid[],numeric[])'::regprocedure,
-                     'public._commission_return_ledger_20270420(uuid,date,date)'::regprocedure))
-     IS DISTINCT FROM '156a763f0bc9e7c0ffaa3475bb534b76,c544c5a429e2005fec0a951069861744,1e11d5ca18888e9cde2eb5b228eff23a,b08a0ecacdcc94fa8017d6b426cde602,a3f4cc3ae4df01a7bcb160312b6a8704,ecde23c3770ee7488280a61cf5bada0a' THEN
+                     'public._commission_return_ledger_20270420(uuid)'::regprocedure,
+                     'public._order_billed_cents_20270420(uuid)'::regprocedure,
+                     'public._commission_return_takebacks_append_only_20270420()'::regprocedure,
+                     'public._credit_settles_source_sales_20270420()'::regprocedure,
+                     'public._commission_delete_ledger_20270420()'::regprocedure,
+                     'public._commission_returned_cents_follows_writer_20270420()'::regprocedure))
+     IS DISTINCT FROM '691b38516360d318a29d86e1b9b55821,156a763f0bc9e7c0ffaa3475bb534b76,5ef8cf750e5eb6c2feb21cad47539c9e,765a291a152c67c3f656584342ad4242,b0914ad095623a7a1fec8ca91b65c504,1537755f28ecc9b489b935369034af6c,1e11d5ca18888e9cde2eb5b228eff23a,49d5e00b417217a9b6dca9b3fe9b90cf,b08a0ecacdcc94fa8017d6b426cde602,18a223f995ca66f5dd10bc174d7bbbb2,3d3dd32e87f3c84a9ad2b84c21fa5b74' THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270420090000';
   END IF;
-  -- A closed month with a take-back would get that commission back in the reports once the ledger goes: stop by name.
-  SELECT string_agg(DISTINCT ap.period_start::text, ', ') INTO v_bad
-    FROM public.commission_return_takebacks t
-    JOIN public.accounting_periods ap ON ap.status = 'closed' AND t.recognized_on BETWEEN ap.period_start AND ap.period_end;
+  -- A closed month whose take-backs do not net to zero would get that commission back in the reports once the ledger
+  -- goes: stop by name (a credit and its void in one month net to zero and change nothing; Sol r3 LOW 22).
+  SELECT string_agg(x.m::text, ', ' ORDER BY x.m) INTO v_bad
+    FROM (SELECT ap.period_start AS m
+            FROM public.commission_return_takebacks t
+            JOIN public.accounting_periods ap ON ap.status = 'closed' AND t.recognized_on BETWEEN ap.period_start AND ap.period_end
+           GROUP BY ap.period_start HAVING sum(t.cents) <> 0) x;
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_CLOSED_MONTH: these closed months have commission take-backs: %', v_bad;
   END IF;
@@ -58,6 +69,10 @@ $preflight$;
 CREATE TEMP TABLE commission_follows_credited_returns_reverse_sales ON COMMIT DROP AS
 SELECT DISTINCT r.order_id FROM public._order_returned_cents_20270420(NULL) r;
 
+DROP TRIGGER invoices_credit_settles_source_sales_20270420 ON public.invoices;
+DROP TRIGGER invoice_items_credit_delete_settles_20270420 ON public.invoice_items;
+DROP TRIGGER commissions_delete_return_ledger_20270420 ON public.commissions;
+DROP TRIGGER commissions_returned_cents_follows_writer_20270420 ON public.commissions;
 DROP TRIGGER invoices_settle_commission_20270306 ON public.invoices;
 DROP TRIGGER invoices_delete_settle_commission_20270306 ON public.invoices;
 CREATE TRIGGER invoices_settle_commission_20270306
@@ -318,6 +333,15 @@ DECLARE
   v_order uuid;
   v_moved int := 0;
 BEGIN
+  -- Every pending row a return moved back to its amount before returns (a row M4 leaves to its writer is never
+  -- re-based by M4's settle; the rows it governs it re-bases below anyway). Paid or batched rows keep their amount.
+  UPDATE public.commissions c
+     SET commission_amount = c.commission_amount + c.returned_cents / 100.0,
+         order_profit = public._order_commission_base_20270306(c.order_id), returned_cents = 0
+   WHERE c.returned_cents <> 0 AND c.status = 'pending' AND c.deleted_at IS NULL
+     AND NOT EXISTS (SELECT 1 FROM public.commission_payment_items cpi
+                       JOIN public.commission_payments cp ON cp.id = cpi.commission_payment_id
+                      WHERE cpi.commission_id = c.id AND cp.status <> 'voided');
   FOR v_order IN SELECT order_id FROM pg_temp.commission_follows_credited_returns_reverse_sales ORDER BY 1 LOOP
     v_moved := v_moved + public._settle_order_commission_20270306(v_order);
   END LOOP;
@@ -326,9 +350,14 @@ END
 $resettle$;
 
 DROP FUNCTION public._commission_largest_remainder_20270420(bigint, uuid[], numeric[]);
-DROP FUNCTION public._commission_return_ledger_20270420(uuid, date, date);
+DROP FUNCTION public._credit_settles_source_sales_20270420();
+DROP FUNCTION public._commission_delete_ledger_20270420();
+DROP FUNCTION public._commission_returned_cents_follows_writer_20270420();
+DROP FUNCTION public._commission_return_ledger_20270420(uuid);
+DROP FUNCTION public._order_billed_cents_20270420(uuid);
 DROP FUNCTION public._order_returned_cents_20270420(uuid);
 DROP TABLE public.commission_return_takebacks;
+DROP FUNCTION public._commission_return_takebacks_append_only_20270420();
 ALTER TABLE public.commissions DROP COLUMN returned_cents;
 
 DO $postflight$

@@ -42,6 +42,7 @@ export function codexReviewedHead(view) {
 // (or was skipped/neutral, as readiness reads it) in a newer run on this head that itself ended success: `gh pr ready` cancels a run and its "bind prerequisite results"
 // jobs then fail (#3303 run 47964773086, 2026-12-07). `runs` maps run id -> { conclusion, created_at, run_started_at, workflow_id } from
 // the Actions API for this head (headRuns); a run missing from it keeps the failure bad.
+// A CANCELLED check is excused the same way when the newer run skipped it (#3310: E2E Smoke Tests on #3242).
 export function checkCounts(rollup = [], runs = {}) {
   const { badChecks, ...counts } = classifyChecks(rollup, runs);
   return counts;
@@ -66,7 +67,7 @@ function classifyChecks(rollup = [], runs = {}) {
     && p.status === "COMPLETED" && passes.includes(p.conclusion) && later(c, p));
   for (const c of rollup) {
     const name = c.name || c.context || "?";
-    if (c.status === "COMPLETED" && ((c.conclusion === "CANCELLED" && passedLater(c, ["SUCCESS"], laterStart))
+    if (c.status === "COMPLETED" && ((c.conclusion === "CANCELLED" && (passedLater(c, ["SUCCESS"], laterStart) || passedLater(c, OK_CONCLUSIONS, newerRun)))
       || (c.conclusion === "FAILURE" && runOf(c)?.conclusion === "cancelled" && passedLater(c, OK_CONCLUSIONS, newerRun)))) { cancelledPassed.push(name); continue; }
     if (c.__typename === "StatusContext") {
       if (c.state === "PENDING" || c.state === "EXPECTED") pending++;
@@ -237,15 +238,17 @@ export function solProofLine(sol, proof) {
   return "  Sol proof: NONE on this computer - NOT READY: the merge gate needs a clean Sol review (one made on another computer is not seen here)";
 }
 
-// Workflow runs on the head, read only when a failed check has a pass (or skip) of the same name to be excused by.
-// Unreadable -> {} so every failure stays bad. shortcut: first 100 runs only; page if a head ever has more.
+// Workflow runs on the head (every page), read only when a failed or cancelled check has a pass (or skip) of the
+// same name to be excused by. Unreadable -> {} so every such check stays bad.
 export function headRuns(view, gh) {
   const rollup = view.statusCheckRollup || [];
-  const excusable = rollup.some((c) => c.conclusion === "FAILURE" && runIdOf(c) && rollup.some((p) => OK_CONCLUSIONS.includes(p.conclusion)
+  const excusable = rollup.some((c) => ["FAILURE", "CANCELLED"].includes(c.conclusion) && runIdOf(c) && rollup.some((p) => OK_CONCLUSIONS.includes(p.conclusion)
     && p.name === c.name && (p.workflowName ?? "") === (c.workflowName ?? "")));
   if (!excusable || !/^[0-9a-f]{40}$/i.test(String(view.headRefOid || ""))) return {};
   try {
-    const { workflow_runs: list = [] } = JSON.parse(gh(["api", `repos/${REPO}/actions/runs?head_sha=${view.headRefOid}&per_page=100`]));
+    const list = gh(["api", "--paginate", `repos/${REPO}/actions/runs?head_sha=${view.headRefOid}&per_page=100`,
+      "--jq", ".workflow_runs[] | {id, head_sha, conclusion, created_at, run_started_at, workflow_id}"])
+      .split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
     return Object.fromEntries(list.filter((r) => r.head_sha === view.headRefOid).map((r) => [String(r.id), { conclusion: r.conclusion, created_at: r.created_at, run_started_at: r.run_started_at, workflow_id: r.workflow_id }]));
   } catch { return {}; }
 }

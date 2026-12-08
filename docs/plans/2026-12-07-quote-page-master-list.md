@@ -74,8 +74,8 @@ Save lists every plain form problem at once and jumps to the first, opening coll
 | E1 | "Acres for this section" fills only blank lines and never touches typed acres or typed quantities. |
 | F2 | $/acre for each pass **for staff while building**: the pass total divided by the pass's acres, shown only when the lines share acres ("mixed acres" otherwise). |
 
-### PR 8: B7, keep the typed rate (with Taha)
-It recalculates price and quantity, so it is its own PR with Taha. The new product's default only replaces a rate the rep didn't choose, and the change is always visible on the line.
+### PR 8: B7, show the rate change when a product is switched
+**Mason 2026-12-08: switching a product loads the new product's suggested rate, never the old typed rate** (different products need different rates; a carried-over rate could over-apply). The app already does this; PR 8 only adds a visible note on the line ("Rate changed from 32 oz to 1 pt") so the rep notices. Taha was told it goes to him for Approve.
 
 ### PR 9: small polish
 - E9: hide "Reset note" after a deliberate blank.

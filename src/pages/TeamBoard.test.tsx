@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import type { TeamNote } from '../types';
 import TeamBoard from './TeamBoard';
 
-const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), toast: vi.fn(), realtime: vi.fn<(refresh: () => void) => void>() }));
+const db = vi.hoisted(() => ({ auth: { profile: { id: 'office' } as Record<string, unknown>, role: 'admin' }, from: vi.fn(), rpc: vi.fn(), toast: vi.fn(), realtime: vi.fn<(refresh: () => void) => void>() }));
 
 vi.mock('../lib/db', async importOriginal => ({
   ...await importOriginal<typeof import('../lib/db')>(),
@@ -12,9 +12,9 @@ vi.mock('../lib/db', async importOriginal => ({
 }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: db.toast }) }));
-vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'office' }, role: 'admin' }) }));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => db.auth }));
 vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked' }) }));
-vi.mock('../hooks/useRealtimeSubscription', () => ({ useRealtimeNotes: db.realtime }));
+vi.mock('../hooks/useRealtimeSubscription', () => ({ useRealtimeNotes: db.realtime, useRealtimeComments: () => undefined }));
 vi.mock('../components/team/TodaysDeliveries', () => ({ default: () => null }));
 vi.mock('../components/team/YesterdayRecap', () => ({ default: () => null }));
 
@@ -52,7 +52,23 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-10-21T01:30:00Z')); // October 20 in Chicago
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); db.auth = { profile: { id: 'office' }, role: 'admin' }; });
+
+describe('Team Board callback outcome button', () => {
+  it.each([
+    ['office', [], true],
+    ['office', ['customers'], false],
+    ['sales_rep', [], true],
+    ['driver', [], false],
+  ])('%s with %j denied sees it: %s', async (role, denied_pages, shown) => {
+    db.auth = { profile: { id: 'office', full_name: 'Test Person', is_active: true, denied_pages }, role };
+    mockQueries([task('Call the farm', { linked_entity_type: 'customer', linked_entity_id: 'c1' })]);
+    mount();
+    fireEvent.click((await screen.findAllByRole('heading', { level: 4, name: 'Call the farm' }))[0]);
+    await screen.findByRole('dialog');
+    expect(!!screen.queryByRole('button', { name: 'Log callback outcome' })).toBe(shown);
+  });
+});
 
 describe('Team Board office workflow', () => {
   it('shows only genuinely overdue items from the stats shortcut and can clear it', async () => {

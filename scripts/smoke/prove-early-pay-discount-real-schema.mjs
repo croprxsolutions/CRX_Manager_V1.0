@@ -14,7 +14,7 @@
  *                 $1,212.26 paid by the date) leaves $24.74 owed (rolled back).
  *   APPLY:  refused under autocommit and while a chemical sale already carries an offer; then POSTFLIGHT_OK; a second
  *           apply is refused.
- *   AFTER (green): the plan's 18 cases (Plans/2026-12-01 M5 early-pay discount plan.md, section 9) and the 8 Dec cases 19-22 (Sol H1, H2, H6; unpost clears the offer), each printed. M5_COLLECT=1 runs 19-22 to the end and lists every red one.
+ *   AFTER (green): the plan's 18 cases (Plans/2026-12-01 M5 early-pay discount plan.md, section 9) and the 8 Dec cases 19-25 (Sol H1, H2, H6; unpost clears the offer; final Sol S1-S3), each printed. M5_COLLECT=1 runs 19-25 to the end and lists every red one.
  *   ROLLBACK: scripts/smoke/early-pay-discount-reverse.sql is refused while early-pay rows exist; on a second clean
  *             copy it restores the old schema and the migration then applies again.
  *
@@ -72,7 +72,7 @@ function copyDb(name) {
 }
 
 // Customers and invoices (fresh ids per run).
-const C = Object.fromEntries(['A', 'B', 'Cc', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'Ab', 'Ac']
+const C = Object.fromEntries(['A', 'B', 'Cc', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'Ab', 'Ac', 'Ad', 'Ae', 'Af']
   .map((k) => [k, randomUUID()]));
 const I = {};
 let T; // Chicago today, YYYY-MM-DD
@@ -511,6 +511,50 @@ try {
     assert.equal(val(`SELECT count(*) FROM public.financial_audit_log WHERE entity_id = '${I.unp}' AND new_values ->> 'reason' = 'unposted';`), '1');
   });
   console.log('[22] an invoice with a 2% offer is unposted: the offer is cleared (one audit row), so a repost starts with none (Mason MED 3)');
+  // 23 (final Sol S1; Taha 8 Dec): only the admin setter's offer can be taken. An offer written any other way (an
+  // import, a hand edit), or changed after the setter wrote it, is ignored: the payment saves, no discount.
+  fix('23', () => {
+    fixture(invoice('rogue', 'Ad', 123700) + `UPDATE public.invoices SET discount_earned_cents = 2474, discount_date = ${day(5)} WHERE invoice_number = '[M5] rogue ${RUN}';`);
+    pay('Ad', 121226, 'rogue', 'rogue');
+    assert.equal(state('rogue'), 'posted|2474|0|0|0', 'an offer the setter never wrote: not taken');
+    assert.equal(JSON.parse(as(ADMIN, `public.get_invoice_early_pay(ARRAY['${I.rogue}']::uuid[])`))[0].blocked, 'offer_unapproved');
+    fixture(invoice('bumped', 'Ad', 123700));
+    setOffer('bumped', 2, 5, 'bumped');
+    fixture(`UPDATE public.invoices SET discount_earned_cents = 4948 WHERE id = '${I.bumped}';`);
+    pay('Ad', 118752, 'bumped', 'bumped');
+    assert.equal(state('bumped'), 'posted|4948|0|0|0', 'an offer raised after the setter wrote it: not taken');
+  });
+  console.log('[23] an offer typed straight onto the invoice, and a 2% offer raised to 4% by hand after the setter: a timely check to each leaves it owed, the read says offer_unapproved (final Sol S1)');
+
+  // 24 (final Sol S2; Taha 8 Dec): reverse_write_off cannot take back an earned discount; void_invoice still can.
+  fix('24', () => {
+    fixture(invoice('rev', 'Ae', 123700) + invoice('vpp', 'Ae', 123700));
+    setOffer('rev', 2, 5, 'rev');
+    pay('Ae', 121226, 'rev', 'rev');
+    assert.equal(state('rev'), 'paid|0|2474|1|0');
+    const epRow = val(`SELECT id FROM public.write_offs WHERE invoice_id = '${I.rev}' AND kind = 'early_pay_discount';`);
+    assert.match(refusedAs(ADMIN, `public.reverse_write_off('${epRow}', 'by hand', '${ADMIN}', 'm5-rev-${RUN}')`), /EARLY_PAY_REVERSE_REFUSED/);
+    assert.equal(state('rev'), 'paid|0|2474|1|0');
+    setOffer('vpp', 2, 5, 'vpp');
+    as(ADMIN, `public.create_prepay_check_splits('${C.Ae}', 'M5-VPP', '[{"label":"A","amount_cents":121226}]'::jsonb, '${ADMIN}', 'm5-vpp-c-${RUN}')`);
+    const vppCredit = val(`SELECT id FROM public.prepay_credits WHERE customer_id = '${C.Ae}';`);
+    as(ADMIN, `public.apply_prepay_to_invoice('${vppCredit}', '${I.vpp}', 121226, '${ADMIN}', 'm5-vpp-a-${RUN}')`);
+    assert.equal(state('vpp'), 'paid|0|2474|1|0');
+    as(ADMIN, `public.void_invoice('${I.vpp}', 'wrong customer', 'm5-vpp-v-${RUN}')`);
+    assert.equal(val(`SELECT status || '|' || write_off_cents FROM public.invoices WHERE id = '${I.vpp}';`), 'voided|0');
+  });
+  console.log('[24] an earned $24.74 discount: reverse_write_off refused (EARLY_PAY_REVERSE_REFUSED), still paid; a prepay-settled invoice with its discount is still voided by void_invoice (final Sol S2)');
+
+  // 25 (final Sol S3; Taha 8 Dec): the credit total must match its credit-memo applications, like cash and prepay.
+  fix('25', () => {
+    fixture(invoice('ghostCredit', 'Af', 123700));
+    setOffer('ghostCredit', 2, 5, 'ghostCredit');
+    fixture(`UPDATE public.invoices SET credit_applied_cents = 21226 WHERE id = '${I.ghostCredit}';`);
+    pay('Af', 100000, 'ghostCredit', 'ghostCredit');
+    assert.equal(state('ghostCredit'), 'posted|2474|0|0|0', '$212.26 of credit with no credit-memo application: not taken');
+    assert.equal(JSON.parse(as(ADMIN, `public.get_invoice_early_pay(ARRAY['${I.ghostCredit}']::uuid[])`))[0].blocked, 'unmatched_money');
+  });
+  console.log('[25] $212.26 in credit_applied_cents with no credit-memo application, then a timely $1,000.00 check: not taken, the read says unmatched_money (final Sol S3)');
   if (collected.length) throw new Error(`red cases: ${collected.join(', ')}`);
 
   // ---------------------------------------------------------------- ROLLBACK

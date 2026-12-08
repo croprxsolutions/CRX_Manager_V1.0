@@ -56,7 +56,7 @@ import { formatCents as fmt } from '../lib/money';
 import type { DuplicatePayment, PaymentAllocationEntry, PaymentAllocationResult, InvoiceType } from '../types';
 import { toSentryError } from '../lib/sentryError';
 import EarlyPayLine from '../components/invoices/EarlyPayLine';
-import { earlyPayLine, earlyPayMatch, earlyPayTotal, formatEarlyPayDate, type EarlyPayRowInput } from '../lib/earlyPay';
+import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatEarlyPayDate, type EarlyPayRowInput } from '../lib/earlyPay';
 
 /* ─── Helpers ──────────────────────────────────────────────────────────── */
 
@@ -219,6 +219,8 @@ export default function PaymentAllocation() {
   const [lastResult, setLastResult] = useState<PaymentAllocationResult | null>(null);
   // M5: the early-pay discounts the saved check took (read back from the database), for the success card.
   const [discountsTaken, setDiscountsTaken] = useState<Array<{ number: string; cents: number }>>([]);
+  // S4 (Taha 2026-12-08): a filled discount the database did not take (offer withdrawn before the save): what is owed.
+  const [discountsMissed, setDiscountsMissed] = useState<Array<{ number: string; text: string }>>([]);
   // Fill / Undo move the focus to the line's other button: the payment box can be off-screen in the table.
   const earlyPayFocus = useRef<string | null>(null);
   // Per invoice, what its Fill replaced (that row, and for "Fill <invoice>" from the match hint the rows it cleared),
@@ -668,8 +670,10 @@ export default function PaymentAllocation() {
       allocatePaymentIdem.resetKey();
       saveUnresolvedRef.current = false;
       setLastResult(result);
-      void readDiscountsTaken(payment.allocations.map((a) => a.invoice_id), earlyPayRows
-        .filter((r) => earlyPayLines.get(r.id)?.kind === 'filled').map((r) => r.id));
+      void readDiscountsTaken(payment.allocations.map((a) => a.invoice_id), new Map(earlyPayRows.flatMap((r) => {
+        const line = earlyPayLines.get(r.id);
+        return line?.kind === 'filled' ? [[r.id, line.offerCents] as const] : [];
+      })));
 
       const parts = [`Applied ${fmt(result.total_allocated_cents)} to ${result.invoices_paid} invoice(s)`];
       if (result.prepay_created_cents > 0) {
@@ -705,16 +709,22 @@ export default function PaymentAllocation() {
   // M5: which of the paid invoices took their early-pay discount (the database decides; a failed read only drops
   // the phrase from the success card).
   // Only the invoices this check was filled to take a discount on (Sol r1: not a discount an earlier check earned).
-  const readDiscountsTaken = async (invoiceIds: string[], filledIds: string[]) => {
+  const readDiscountsTaken = async (invoiceIds: string[], filled: Map<string, number>) => {
     const seq = ++discountReadSeq.current;
     setDiscountsTaken([]);
-    const offered = invoices.filter((inv) => invoiceIds.includes(inv.invoice_id) && filledIds.includes(inv.invoice_id)).slice(0, 500);
+    setDiscountsMissed([]);
+    const offered = invoices.filter((inv) => invoiceIds.includes(inv.invoice_id) && filled.has(inv.invoice_id)).slice(0, 500);
     if (offered.length === 0) return;
     const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: offered.map((inv) => inv.invoice_id) });
     if (error || !mountedRef.current || seq !== discountReadSeq.current) return;
-    let rows: Array<{ invoice_id: string; taken_cents: number }>;
+    let rows: Array<{ invoice_id: string; offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
     try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
     if (!Array.isArray(rows)) return;
+    const numberOf = (id: string) => offered.find((inv) => inv.invoice_id === id)?.invoice_number ?? '';
+    setDiscountsMissed(rows.flatMap((d) => {
+      const text = earlyPayMissedText(d, filled.get(d.invoice_id) ?? 0);
+      return text ? [{ number: numberOf(d.invoice_id), text }] : [];
+    }));
     setDiscountsTaken(rows
       .filter((d) => d.taken_cents > 0)
       .map((d) => ({ number: offered.find((inv) => inv.invoice_id === d.invoice_id)?.invoice_number ?? '', cents: d.taken_cents })));
@@ -783,6 +793,9 @@ export default function PaymentAllocation() {
                   <span key={d.number} className="font-semibold text-emerald-800"> &middot; early-pay discount {fmt(d.cents)} taken on {d.number}</span>
                 ))}
               </p>
+              {discountsMissed.map((d) => (
+                <p key={d.number} role="status" className="text-sm font-medium text-amber-800 mt-1">{d.number}: {d.text}</p>
+              ))}
               <div className="flex gap-2 mt-3">
                 <Button size="sm" variant="primary" onClick={handleNextCheck} icon={<ChevronRight className="w-3 h-3" />}>
                   Next Check (Same Customer)

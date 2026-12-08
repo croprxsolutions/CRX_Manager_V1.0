@@ -25,7 +25,7 @@ import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { getIdempotencyBindingRejection } from '../../lib/idempotency';
 import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCents';
 import { localToday, todayInBusinessTz } from '../../lib/dateUtils';
-import { prepayFullCents } from '../../lib/earlyPay';
+import { earlyPayMissedText, prepayFullCents } from '../../lib/earlyPay';
 import { formatCents as fmt } from '../../lib/money';
 import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import { Sentry } from '../../lib/sentry';
@@ -75,6 +75,22 @@ async function readEarlyPayOffers(loaded: UnpaidInvoice[]): Promise<EarlyPayOffe
     }
   }
   return offers;
+}
+
+// S4 (Taha 2026-12-08, warn): an apply that pays an invoice down to its open offer saves even if the offer was
+// withdrawn or can no longer be earned before the save; say what is still owed. A failed read only skips the warning.
+async function warnMissedDiscounts(expected: Map<string, { offerCents: number; number: string }>,
+  warn: (text: string) => void): Promise<void> {
+  if (expected.size === 0) return;
+  const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [...expected.keys()].slice(0, 500) });
+  if (error) return;
+  let rows: Array<{ invoice_id: string; offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
+  try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const want = expected.get(r.invoice_id);
+    const text = want ? earlyPayMissedText(r, want.offerCents) : null;
+    if (want && text) warn(`${want.number}: ${text}`);
+  }
 }
 
 export default function PrepayWorkspacePanel() {
@@ -277,6 +293,12 @@ export default function PrepayWorkspacePanel() {
 
   const handleSave = async () => {
     if (!pendingAllocations.length) return;
+    // The invoices this batch pays down to exactly their open early-pay offer (Full with the discount).
+    const discountFills = new Map(invoices.flatMap((inv) => {
+      const offer = earlyPayOffers[inv.id];
+      return offer && pendingByInvoice(inv.id) === inv.balance_cents - offer.offerCents
+        ? [[inv.id, { offerCents: offer.offerCents, number: inv.invoice_number }] as const] : [];
+    }));
     await runCriticalAction({
       action: async () => {
         const key = batchApplyIdem.getKey();
@@ -305,6 +327,7 @@ export default function PrepayWorkspacePanel() {
         const result = assertRpcResult<{ applied_count: number; total_applied_cents: number }>(data, 'batch_apply_prepayments');
         batchApplyIdem.resetKey();
         toast('success', `Applied ${fmt(result.total_applied_cents)} across ${result.applied_count} allocation(s)`);
+        void warnMissedDiscounts(discountFills, (text) => toast('warning', text));
         setPendingAllocations([]);
         fetchData();
       },

@@ -3240,4 +3240,20 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Undo the fill/ }));
     expect(amount).toHaveValue(1230);
   });
+
+  it('warns what is still owed when a filled payment took no discount because the offer was withdrawn (S4, Taha 8 Dec)', async () => {
+    load(posted);
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'get_invoice_early_pay'
+      ? { data: [mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? { ...offer, offer_cents: 0, discount_date: null } : offer], error: null }
+      : name === 'allocate_payment'
+        ? { data: { success: true, allocation_set_id: 's1', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 0 }, error: null }
+        : { data: null, error: null }));
+    renderInvoiceDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const amount = await screen.findByRole('spinbutton');
+    fireEvent.change(amount, { target: { value: '1230' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'Offer withdrawn; $24.74 still owed'));
+  });
 });

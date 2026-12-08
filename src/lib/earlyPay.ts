@@ -4,6 +4,7 @@
  * (_early_pay_discount_sync_20270410); these helpers only tell the clerk, before saving, what will happen.
  */
 import { parseLocalDate } from './dateUtils';
+import { formatCents } from './money';
 
 export type EarlyPayLineState =
   | { kind: 'none' }
@@ -97,8 +98,25 @@ export function earlyPayBlockedWhy(reason: string, discountDate: string): string
     case 'late_credit': return `a credit was applied to this invoice after ${formatEarlyPayDate(discountDate)}`;
     case 'write_off': return 'part of this invoice was written off';
     case 'month_closed': return "today's accounting month is closed";
+    case 'offer_unapproved': return 'the offer was not set by an admin';
     default: return 'this invoice has money the discount cannot count';
   }
+}
+
+/**
+ * S4 (Taha 2026-12-08, warn): a payment saved to take an early-pay discount that the database did not take (the offer
+ * was withdrawn or changed, or it can no longer be earned) still saves; this says what is still owed. owedCents: the
+ * offer the screen filled to, which the payment left unpaid. null when the discount was taken.
+ */
+export function earlyPayMissedText(
+  read: { offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null },
+  owedCents: number,
+): string | null {
+  if (read.taken_cents > 0) return null;
+  const owed = `${formatCents(owedCents)} still owed`;
+  if (read.offer_cents <= 0) return `Offer withdrawn; ${owed}`;
+  if (read.blocked && read.discount_date) return `Early-pay discount not taken (${earlyPayBlockedWhy(read.blocked, read.discount_date)}); ${owed}`;
+  return `Early-pay discount not taken; ${owed}`;
 }
 
 /** "Dec 11, 2026" on screens. */

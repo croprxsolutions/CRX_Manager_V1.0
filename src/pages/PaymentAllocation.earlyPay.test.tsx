@@ -242,4 +242,19 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(await screen.findByText(/early-pay discount \$24\.74 taken on CS-2026-0037/)).toBeInTheDocument();
     expect(mockRpc).toHaveBeenCalledWith('get_invoice_early_pay', { p_invoice_ids: ['i-37'] });
   });
+
+  it('says the offer was withdrawn and what is still owed when the save took no discount (S4, Taha 8 Dec)', async () => {
+    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'allocate_payment'
+      ? { data: { success: true, allocation_set_id: 'set-1', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 0 }, error: null }
+      : name === 'get_invoice_early_pay' ? { data: [{ invoice_id: 'i-37', offer_cents: mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? 0 : 2474, discount_date: '2099-12-11', taken_cents: 0, blocked: null }], error: null }
+        : { data: null, error: null }));
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1212.26' } });
+    fireEvent.change(screen.getByLabelText('Check #'), { target: { value: '4472' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+    expect(await screen.findByText('CS-2026-0037: Offer withdrawn; $24.74 still owed')).toBeInTheDocument();
+  });
 });

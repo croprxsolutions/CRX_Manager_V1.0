@@ -33,8 +33,10 @@ $reverse$;
 
 DROP TRIGGER invoices_early_pay_discount_20270410 ON public.invoices;
 DROP TRIGGER invoices_early_pay_offer_cleared_on_unpost_20270410 ON public.invoices;
+DROP TRIGGER write_offs_early_pay_reverse_guard_20270410 ON public.write_offs;
 DROP FUNCTION public._early_pay_discount_on_money_20270410();
 DROP FUNCTION public._early_pay_offer_cleared_on_unpost_20270410();
+DROP FUNCTION public._early_pay_reverse_guard_20270410();
 DROP FUNCTION public.set_invoice_early_pay_discount(uuid, numeric, date, text);
 DROP FUNCTION public.get_invoice_early_pay(uuid[]);
 DROP FUNCTION public._early_pay_discount_sync_20270410(uuid, boolean);

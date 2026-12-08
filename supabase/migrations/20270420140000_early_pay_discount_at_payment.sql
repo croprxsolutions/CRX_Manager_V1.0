@@ -164,7 +164,9 @@ $function$;
 -- beyond the early-pay row itself) disqualifies it, so a write-off or an
 -- undated amount can never supply part of "paid in full". reason: NULL (qualifies), 'write_off', 'unmatched_money',
 -- 'prepay' (Q2 no), 'late_credit' (a credit memo applied after the discount date; Taha 2026-12-08), 'no_payment' or
--- 'late'. paid_on: the latest payment date counted.
+-- 'late'. paid_on: the latest payment date counted. 8 Dec (Taha, final Sol S1/S3): 'offer_unapproved' when the offer
+-- on the row is not the one the admin setter last wrote (its audit row; direct audit DML is revoked), and the credit
+-- total must equal its active credit-memo applications like cash and prepay ('unmatched_money').
 CREATE FUNCTION public._early_pay_eligibility_20270410(p_invoice_id uuid)
  RETURNS TABLE(reason text, paid_on date)
  LANGUAGE plpgsql
@@ -181,9 +183,18 @@ DECLARE
   v_other_write_offs bigint;
   v_early_pay bigint;
   v_late_credit boolean;
+  v_credit bigint;
+  v_approved boolean;
 BEGIN
-  SELECT paid_amount_cents, prepay_applied_cents, write_off_cents, discount_date INTO v_inv
-    FROM public.invoices WHERE id = p_invoice_id;
+  SELECT paid_amount_cents, prepay_applied_cents, credit_applied_cents, write_off_cents, discount_earned_cents, discount_date
+    INTO v_inv FROM public.invoices WHERE id = p_invoice_id;
+  SELECT (f.new_values ->> 'offer_cents')::bigint = COALESCE(v_inv.discount_earned_cents, 0)
+         AND (f.new_values ->> 'discount_date')::date IS NOT DISTINCT FROM v_inv.discount_date
+    INTO v_approved
+    FROM public.financial_audit_log f
+   WHERE f.entity_type = 'invoice' AND f.entity_id = p_invoice_id AND f.operation_type = 'invoice_updated'
+     AND f.new_values ->> 'kind' = 'early_pay_offer'
+   ORDER BY f.created_at DESC, f.id DESC LIMIT 1;
   SELECT COALESCE(sum(w.amount_cents) FILTER (WHERE w.kind = 'write_off'), 0),
          COALESCE(sum(w.amount_cents) FILTER (WHERE w.kind = 'early_pay_discount'), 0)
     INTO v_other_write_offs, v_early_pay
@@ -214,14 +225,18 @@ BEGIN
     ) m;
   -- H2 (Taha 2026-12-08): a credit memo counts toward paid in full only when it was applied (Chicago day) on or before
   -- the discount date; one applied later means the invoice was not paid in full by the date.
-  SELECT COALESCE(bool_or((c.applied_at AT TIME ZONE 'America/Chicago')::date > v_inv.discount_date), false) INTO v_late_credit
+  SELECT COALESCE(bool_or((c.applied_at AT TIME ZONE 'America/Chicago')::date > v_inv.discount_date), false),
+         COALESCE(sum(c.amount_cents), 0)
+    INTO v_late_credit, v_credit
     FROM public.credit_memo_applications c
    WHERE c.target_invoice_id = p_invoice_id AND c.reversed_at IS NULL;
   paid_on := v_last;
   reason := CASE
+    WHEN COALESCE(v_inv.discount_earned_cents, 0) > 0 AND v_approved IS NOT TRUE THEN 'offer_unapproved'
     -- Sol r2: write_off_cents with no row behind it (legacy or a hand edit) counts as a write-off too.
     WHEN v_other_write_offs > 0 OR v_inv.write_off_cents <> v_early_pay THEN 'write_off'
-    WHEN v_cash <> v_inv.paid_amount_cents OR v_prepay <> v_inv.prepay_applied_cents THEN 'unmatched_money'
+    WHEN v_cash <> v_inv.paid_amount_cents OR v_prepay <> v_inv.prepay_applied_cents
+         OR v_credit <> COALESCE(v_inv.credit_applied_cents, 0) THEN 'unmatched_money'
     WHEN v_inv.prepay_applied_cents > 0 AND NOT public._early_pay_prepay_counts_20270410() THEN 'prepay'
     WHEN v_late_credit THEN 'late_credit'
     WHEN v_count = 0 THEN 'no_payment'
@@ -412,6 +427,38 @@ CREATE TRIGGER invoices_early_pay_offer_cleared_on_unpost_20270410
         AND (COALESCE(NEW.discount_earned_cents, 0) <> 0 OR NEW.discount_date IS NOT NULL))
   EXECUTE FUNCTION public._early_pay_offer_cleared_on_unpost_20270410();
 
+-- 6c. An early-pay row is reversed only by the rule (Taha 2026-12-08, final Sol S2): reverse_write_off on a discount
+-- the invoice still earns would reopen it for the discount with no money change to fire the rule again. Refused while
+-- the invoice's money alone (cash, prepay, credit; not write_off_cents, which reverse_write_off lowers first) leaves
+-- exactly this discount and that money still earns it. The rule's give-back (a balance, or money it no longer counts)
+-- and void_invoice (it deletes the prepay applications first: unmatched_money) pass.
+CREATE FUNCTION public._early_pay_reverse_guard_20270410()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_reason text;
+BEGIN
+  SELECT e.reason INTO v_reason FROM public._early_pay_eligibility_20270410(OLD.invoice_id) e;
+  IF EXISTS (SELECT 1 FROM public.invoices i WHERE i.id = OLD.invoice_id
+                AND i.total_amount_cents - COALESCE(i.paid_amount_cents, 0) - COALESCE(i.prepay_applied_cents, 0)
+                    - COALESCE(i.credit_applied_cents, 0) = OLD.amount_cents)
+     AND (v_reason IS NULL OR v_reason = 'write_off') THEN
+    RAISE EXCEPTION 'EARLY_PAY_REVERSE_REFUSED: this early-pay discount was earned (paid in full by its date); it comes off only when a payment is voided or returned'
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+CREATE TRIGGER write_offs_early_pay_reverse_guard_20270410
+  BEFORE UPDATE OF reversed_at ON public.write_offs
+  FOR EACH ROW
+  WHEN (OLD.kind = 'early_pay_discount' AND OLD.reversed_at IS NULL AND NEW.reversed_at IS NOT NULL)
+  EXECUTE FUNCTION public._early_pay_reverse_guard_20270410();
+
 -- 7. The admin sets the offer on each invoice ("editable on each sale") -------------------------------------------
 CREATE FUNCTION public.set_invoice_early_pay_discount(p_invoice_id uuid, p_rate_pct numeric, p_discount_date date,
                                                       p_idempotency_key text)
@@ -501,7 +548,7 @@ BEGIN
     IF v_reason IS NULL AND v_offer = v_inv.balance_cents AND public._early_pay_today_closed_20270410() THEN
       v_reason := 'month_closed';
     END IF;
-    IF v_reason IN ('write_off', 'unmatched_money', 'prepay', 'late', 'late_credit')
+    IF v_reason IN ('offer_unapproved', 'write_off', 'unmatched_money', 'prepay', 'late', 'late_credit')
        OR (v_offer = v_inv.balance_cents AND v_reason IS NOT NULL) THEN
       RAISE EXCEPTION 'EARLY_PAY_NOT_EARNED: this discount ($%) could not be taken: %',
         to_char(v_offer / 100.0, 'FM999,999,999,999,999,990.00'),
@@ -512,6 +559,7 @@ BEGIN
           WHEN 'prepay' THEN 'prepay does not count toward the discount'
           WHEN 'late_credit' THEN 'a credit was applied to it after ' || to_char(v_date, 'MM/DD/YYYY')
           WHEN 'month_closed' THEN 'today''s accounting month is closed'
+          WHEN 'offer_unapproved' THEN 'its offer was not set by an admin'
           ELSE 'nothing has been paid on it' END
         USING ERRCODE = '22023';
     END IF;
@@ -565,7 +613,7 @@ BEGIN
              -- the latest payment date counted, and why an open offer can no longer be earned (NULL = it still can)
              'paid_on', e.paid_on,
              'blocked', CASE WHEN w.id IS NOT NULL THEN NULL
-                             WHEN e.reason IN ('write_off', 'unmatched_money', 'prepay', 'late', 'late_credit') THEN e.reason
+                             WHEN e.reason IN ('offer_unapproved', 'write_off', 'unmatched_money', 'prepay', 'late', 'late_credit') THEN e.reason
                              WHEN v_today_closed AND COALESCE(i.discount_earned_cents, 0) > 0 THEN 'month_closed' END)
              ORDER BY i.id)
       FROM public.invoices i
@@ -586,6 +634,7 @@ ALTER FUNCTION public._early_pay_discount_sync_20270410(uuid, boolean) OWNER TO 
 ALTER FUNCTION public._early_pay_discount_on_money_20270410() OWNER TO postgres;
 ALTER FUNCTION public._early_pay_today_closed_20270410() OWNER TO postgres;
 ALTER FUNCTION public._early_pay_offer_cleared_on_unpost_20270410() OWNER TO postgres;
+ALTER FUNCTION public._early_pay_reverse_guard_20270410() OWNER TO postgres;
 ALTER FUNCTION public.set_invoice_early_pay_discount(uuid, numeric, date, text) OWNER TO postgres;
 ALTER FUNCTION public.get_invoice_early_pay(uuid[]) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._early_pay_discount_base_cents_20270410(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -595,6 +644,7 @@ REVOKE ALL ON FUNCTION public._early_pay_discount_sync_20270410(uuid, boolean) F
 REVOKE ALL ON FUNCTION public._early_pay_discount_on_money_20270410() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._early_pay_today_closed_20270410() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._early_pay_offer_cleared_on_unpost_20270410() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._early_pay_reverse_guard_20270410() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.set_invoice_early_pay_discount(uuid, numeric, date, text) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.get_invoice_early_pay(uuid[]) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.set_invoice_early_pay_discount(uuid, numeric, date, text) TO authenticated, service_role;
@@ -605,6 +655,8 @@ BEGIN
   IF (SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.invoices'::regclass
          AND tgname IN ('invoices_early_pay_discount_20270410', 'invoices_early_pay_offer_cleared_on_unpost_20270410')
          AND tgenabled = 'O') <> 2
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.write_offs'::regclass
+                     AND tgname = 'write_offs_early_pay_reverse_guard_20270410' AND tgenabled = 'O')
      OR NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'write_offs_one_active_early_pay')
      OR (SELECT count(*) FROM public.write_offs WHERE kind <> 'write_off') <> 0
      OR has_function_privilege('authenticated', 'public._early_pay_discount_sync_20270410(uuid,boolean)', 'EXECUTE')

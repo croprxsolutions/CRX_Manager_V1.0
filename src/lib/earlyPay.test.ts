@@ -107,3 +107,16 @@ describe('8 Dec fixes', () => {
       .toEqual({ note: null, row: null });
   });
 });
+
+describe('8 Dec final Sol fixes (S1, S4)', () => {
+  it('says what is still owed when a filled discount was not taken, and nothing when it was', async () => {
+    const { earlyPayMissedText, earlyPayBlockedWhy } = await import('./earlyPay');
+    const read = { offer_cents: 2474, taken_cents: 0, blocked: null, discount_date: '2026-12-11' };
+    expect(earlyPayMissedText({ ...read, taken_cents: 2474 }, 2474)).toBeNull();
+    expect(earlyPayMissedText({ ...read, offer_cents: 0, discount_date: null }, 2474)).toBe('Offer withdrawn; $24.74 still owed');
+    expect(earlyPayMissedText({ ...read, blocked: 'month_closed' }, 2474))
+      .toBe("Early-pay discount not taken (today's accounting month is closed); $24.74 still owed");
+    expect(earlyPayMissedText(read, 2474)).toBe('Early-pay discount not taken; $24.74 still owed');
+    expect(earlyPayBlockedWhy('offer_unapproved', '2026-12-11')).toBe('the offer was not set by an admin');
+  });
+});

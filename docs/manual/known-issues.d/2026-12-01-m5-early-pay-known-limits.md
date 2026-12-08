@@ -14,3 +14,4 @@
    - The offer math can overflow, and the dialog's preview can round, on invoices in the trillions of dollars; real invoices are far below either.
    - After a closed-month returned check (item 1) the screen still shows "Taken: paid in full" beside the reopened balance.
    - The rollback keeps untaken offers as printed figures; clear them before applying the migration again (the forward preflight refuses while any offer exists).
+7. **A payment filled to take a discount whose offer was withdrawn before the save still saves** (final Sol S4, Taha 8 Dec: warn, not block). Record Payment, the invoice's payment form and prepay apply then say "Offer withdrawn; $X still owed" (or why it was not taken); the office collects the rest or sets the offer again.

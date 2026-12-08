@@ -61,7 +61,7 @@ import StandingDiscountControl from '../components/invoices/StandingDiscountCont
 import InvoiceAmountDue, { type EarlyPayView } from '../components/invoices/InvoiceAmountDue';
 import EarlyPayDiscountDialog, { EarlyPayChangeButton } from '../components/invoices/EarlyPayDiscountDialog';
 import EarlyPayLine from '../components/invoices/EarlyPayLine';
-import { earlyPayLine, earlyPayPdfLines } from '../lib/earlyPay';
+import { earlyPayLine, earlyPayMissedText, earlyPayPdfLines } from '../lib/earlyPay';
 import InvoicePayersTable from '../components/invoices/InvoicePayersTable';
 import InvoicePaymentsCard from '../components/invoices/InvoicePaymentsCard';
 import InvoiceActionsBar from '../components/invoices/InvoiceActionsBar';
@@ -1851,8 +1851,21 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     await recordPayment(payment);
   };
 
+  // S4 (Taha 2026-12-08, warn): a payment filled to take the discount saves even if the offer was withdrawn or can no
+  // longer be earned before the save; say what is still owed. A failed read only skips the warning.
+  const warnIfDiscountMissed = async (invoiceId: string, owedCents: number) => {
+    const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [invoiceId] });
+    if (error) return;
+    let rows: Array<{ offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
+    try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
+    const text = Array.isArray(rows) && rows[0] ? earlyPayMissedText(rows[0], owedCents) : null;
+    if (text) toast('warning', text);
+  };
+
   const recordPayment = async ({ invoiceId, customerId, amountCents, allocationCents, method, reference, notes }: PaymentEntry) => {
     const attempt = payAttemptRef.current;
+    const filledOffer = earlyPay && earlyPay.offerCents > 0 && !earlyPay.takenCents
+      && allocationCents === (invoice?.balance_cents ?? 0) - earlyPay.offerCents ? earlyPay.offerCents : 0;
     setPayingInvoice(true);
     try {
       const idemKey = payIdem.getKey();
@@ -1879,6 +1892,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         payMsgParts.push(`${fmt(allocResult.prepay_created_cents)} added as prepay credit`);
       }
       toast('success', payMsgParts.join('. '));
+      if (filledOffer > 0) void warnIfDiscountMissed(invoiceId, filledOffer);
       setShowPayModal(false);
       setPayAmount('');
       setPayRef('');

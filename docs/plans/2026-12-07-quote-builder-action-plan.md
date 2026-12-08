@@ -77,5 +77,5 @@ F1 adds a saved program to a quote at today's prices. It does **not** reuse the 
 
 ## Risks
 - QuoteBuilder is one ~7,000-line file. PRs go one after another, not in parallel.
-- B7 and E1 decide which numbers a line keeps, so they get before-and-after money checks.
+- B7 decides when a line's rate resets and E1 decides which numbers a line keeps, so they get before-and-after money checks.
 - Astra's full report and the test results are kept as evidence; they are not proof that the future PRs are right.

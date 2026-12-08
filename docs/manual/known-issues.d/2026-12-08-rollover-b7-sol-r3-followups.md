@@ -24,3 +24,6 @@ Screen:
 
 Proof:
 - L26: the provers hard-code the candidate file names; update them in the same change as the merge restamp. L28: the gap checks count any refusal, not the expected code.
+
+Luna round 10 (on `a48805f1a`, after the rolled-over money fix): its 4 HIGHs are Sol round 3's H1–H4, already accepted; 14 of its 15 MED/LOW are the items above. One is new:
+- N1: a sales rep may roll over another rep's booking, but only the old booking's own rep or an admin is offered the close or may run it, so the rep who rolled it over must ask them (the old hold stays until then).

@@ -365,7 +365,10 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   // What the payment box held before an early-pay Fill, so Undo puts it back. null = no Fill in this form since it
   // opened or since a typed change, so no Undo is offered (Sol MED 18, Mason LOW 10).
   const [earlyPayPriorAmount, setEarlyPayPriorAmount] = useState<string | null>(null);
-  useEffect(() => { if (showPayModal) setEarlyPayPriorAmount(null); }, [showPayModal]);
+  // Final Sol F1: a Fill on a payment larger than the discounted amount keeps the payment and puts only the discounted
+  // amount on this invoice (the rest goes to prepay). null = this invoice takes min(payment, balance).
+  const [payAllocationCents, setPayAllocationCents] = useState<number | null>(null);
+  useEffect(() => { if (showPayModal) { setEarlyPayPriorAmount(null); setPayAllocationCents(null); } }, [showPayModal]);
   // An active payment that matches the one being recorded, waiting on the user's answer.
   const [duplicatePayment, setDuplicatePayment] = useState<{ match: DuplicatePayment; payment: PaymentEntry } | null>(null);
   // A refused edited retry: stays in the form until the next attempt, a toast is too short for it.
@@ -1819,7 +1822,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       // Overpay -> prepay credit (parity with the Payments/allocation screen): cap this
       // invoice's allocation at its own balance and let allocate_payment bank any excess as
       // a prepay credit, instead of rejecting the whole payment for exceeding the balance.
-      allocationCents: Math.min(amountCents, invoice.balance_cents || 0),
+      allocationCents: payAllocationCents !== null && payAllocationCents <= amountCents
+        ? payAllocationCents : Math.min(amountCents, invoice.balance_cents || 0),
       method: payMethod,
       reference: payRef,
       notes: payNotes,
@@ -3244,22 +3248,32 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             type="number"
             value={payAmount}
             disabled={payingInvoice}
-            onChange={(e) => { setPayAmount(e.target.value); setEarlyPayPriorAmount(null); }}
+            onChange={(e) => { setPayAmount(e.target.value); setEarlyPayPriorAmount(null); setPayAllocationCents(null); }}
             min={0}
             step={0.01}
           />
           {/* M5: the early-pay offer, judged by today (this form records today's payments). */}
           {earlyPay && invoice.invoice_type && (() => {
             const typed = parseDollarsToCents(payAmount);
+            const allocated = payAllocationCents ?? Math.min(typed ?? 0, invoice.balance_cents || 0);
             const line = earlyPayLine({
               invoiceType: invoice.invoice_type, balanceCents: invoice.balance_cents || 0, offerCents: earlyPay.takenCents > 0 ? 0 : earlyPay.offerCents,
               discountDate: earlyPay.discountDate, paymentDate: todayInBusinessTz(), blocked: earlyPay.blocked ?? null,
-              allocatedCents: Math.min(typed ?? 0, invoice.balance_cents || 0), unallocatedCents: Number.MAX_SAFE_INTEGER,
+              allocatedCents: allocated, unallocatedCents: Number.MAX_SAFE_INTEGER,
             });
             return (
+              <>
               <EarlyPayLine id="invoice-pay-early-pay" state={line} invoiceNumber={invoice.invoice_number ?? ''} disabled={payingInvoice} showPrepay={false}
-                onFill={(cents) => { setEarlyPayPriorAmount(payAmount); setPayAmount(centsToDollarInput(cents)); }}
-                onUndo={earlyPayPriorAmount === null ? undefined : () => { setPayAmount(earlyPayPriorAmount); setEarlyPayPriorAmount(null); }} />
+                onFill={(cents) => {
+                  setEarlyPayPriorAmount(payAmount);
+                  if ((typed ?? 0) > cents) setPayAllocationCents(cents);
+                  else { setPayAllocationCents(null); setPayAmount(centsToDollarInput(cents)); }
+                }}
+                onUndo={earlyPayPriorAmount === null ? undefined : () => { setPayAmount(earlyPayPriorAmount); setEarlyPayPriorAmount(null); setPayAllocationCents(null); }} />
+              {payAllocationCents !== null && (typed ?? 0) > payAllocationCents && (
+                <p className="text-sm text-secondary">{fmt((typed ?? 0) - payAllocationCents)} of this payment goes to prepay.</p>
+              )}
+              </>
             );
           })()}
           <div>

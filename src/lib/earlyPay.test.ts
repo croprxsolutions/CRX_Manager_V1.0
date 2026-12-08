@@ -120,3 +120,11 @@ describe('8 Dec final Sol fixes (S1, S4)', () => {
     expect(earlyPayBlockedWhy('offer_unapproved', '2026-12-11')).toBe('the offer was not set by an admin');
   });
 });
+
+describe('8 Dec final Sol F2', () => {
+  it('prepay Full adds nothing when pending allocations already pay the invoice down to its offer', () => {
+    const offer = { offerCents: 2474, discountDate: '2026-12-11' };
+    expect(prepayFullCents({ balanceCents: 123700, pendingCents: 121226, bucketCents: 300000 }, offer, '2026-12-09'))
+      .toEqual({ cents: 0, discountCents: 2474 });
+  });
+});

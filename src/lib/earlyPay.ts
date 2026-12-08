@@ -78,7 +78,8 @@ export function earlyPayTotal(rows: EarlyPayRowInput[]): number {
 /**
  * Prepay "apply full" (Mason's review MED 4; Q2: prepay applied by the date counts, as of the day it is applied):
  * with an offer still open today, the amount that pays the invoice in full with its discount, when the bucket covers
- * it; otherwise the whole rest (min of bucket and rest), as before. offer = null when there is none to take.
+ * it; nothing when pending allocations already leave exactly the offer; otherwise the whole rest (min of bucket and
+ * rest), as before. offer = null when there is none to take.
  */
 export function prepayFullCents(
   r: { balanceCents: number; pendingCents: number; bucketCents: number },
@@ -87,6 +88,8 @@ export function prepayFullCents(
 ): { cents: number; discountCents: number } {
   const rest = r.balanceCents - r.pendingCents;
   const withDiscount = offer && today <= offer.discountDate ? rest - offer.offerCents : 0;
+  // Final Sol F2: pending allocations already leave exactly the offer, so the discount is earned: add nothing.
+  if (offer && today <= offer.discountDate && withDiscount === 0) return { cents: 0, discountCents: offer.offerCents };
   if (offer && withDiscount > 0 && r.bucketCents >= withDiscount) return { cents: withDiscount, discountCents: offer.offerCents };
   return { cents: Math.max(Math.min(r.bucketCents, rest), 0), discountCents: 0 };
 }

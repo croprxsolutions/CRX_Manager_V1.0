@@ -19,11 +19,13 @@ export interface ApplicatorPhoneField {
   fieldName: string;
   state: string | null;
   plannedAcres: number | null;
+  sprayedAcres: number | null;
+  closedAcres: number | null;
   /** The latest pass's reported acres left on this field. */
   /** The latest pass's reported acres left, when above 0 (the reader returns 0 also when nothing was reported). */
   reportedAcresLeft: number | null;
-  /** Planned acres not yet sprayed or closed (closure-aware). */
-  plannedAcresLeft: number;
+  /** Planned acres not yet sprayed or closed. Null when the reader does not provide a balance. */
+  plannedAcresLeft: number | null;
   /** Null when the reader does not return the field's restricted-use questions (before #3145). */
   restrictedUsePrompts: RestrictedUseFieldDefinition[] | null;
   /** Grower, county and FSA numbers, which tell same-named fields apart; null when not on file or unreadable. */
@@ -157,7 +159,7 @@ export interface NextLoadProposal {
   fieldId: string;
   fieldName: string;
   reportedAcresLeft: number | null;
-  plannedAcresLeft: number;
+  plannedAcresLeft: number | null;
   resumeNote: string | null;
 }
 
@@ -245,11 +247,12 @@ function parsePrompts(value: unknown): RestrictedUseFieldDefinition[] | null {
  * Both acre figures are shown side by side and the crew decides (Mason, 2026-12-06): the reader cannot tell a
  * reported 0 from no report, nor whether an office closure came before or after the report.
  */
-function acreFiguresFor(field: Record<string, unknown>): { reportedAcresLeft: number | null; plannedAcresLeft: number } {
+function acreFiguresFor(field: Record<string, unknown>): Pick<ApplicatorPhoneField, 'reportedAcresLeft' | 'plannedAcresLeft'> {
   const reported = nullableNumber(field.reported_acres_left);
+  const planned = nullableNumber(field.acres_left);
   return {
     reportedAcresLeft: reported !== null && reported > 0 ? reported : null,
-    plannedAcresLeft: Math.max(0, nullableNumber(field.acres_left) ?? 0),
+    plannedAcresLeft: planned === null ? null : Math.max(0, planned),
   };
 }
 
@@ -262,6 +265,8 @@ function parseFieldJobWork(value: unknown): FieldJobWork {
       fieldName: nullableString(field.field_name) ?? 'Unnamed field',
       state: nullableString(field.state),
       plannedAcres: nullableNumber(field.planned_acres),
+      sprayedAcres: nullableNumber(field.sprayed_acres),
+      closedAcres: nullableNumber(field.closed_acres),
       ...acreFiguresFor(field),
       restrictedUsePrompts: parsePrompts(field.rup_prompts),
       detail: null,
@@ -460,7 +465,7 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
 }
 
 export function nextLoadProposalFor(job: ApplicatorPhoneJob, field: ApplicatorPhoneField): NextLoadProposal | null {
-  if (field.plannedAcresLeft <= 0 && field.reportedAcresLeft === null) return null;
+  if (!field.plannedAcresLeft && field.reportedAcresLeft === null) return null;
   const latest = job.entries
     .filter((entry) => entry.fieldId === field.fieldId)
     .sort((a, b) => (a.startAt ?? '').localeCompare(b.startAt ?? ''))

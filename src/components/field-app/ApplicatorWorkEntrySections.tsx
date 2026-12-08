@@ -178,8 +178,9 @@ export function WorkEntrySaveAction({ canSave, saving, crewAnswered, onSave }: {
   );
 }
 
-export function ShortTankCheck({ message, confirmed, onConfirmedChange }: {
+export function EntryConfirmationNotice({ message, label, confirmed, onConfirmedChange }: {
   message: string | null;
+  label: string;
   confirmed: boolean;
   onConfirmedChange: (checked: boolean) => void;
 }) {
@@ -189,7 +190,7 @@ export function ShortTankCheck({ message, confirmed, onConfirmedChange }: {
       <p>{message}</p>
       <label className="mt-2 flex min-h-11 items-center gap-2 font-medium">
         <input type="checkbox" className="h-5 w-5" checked={confirmed} onChange={(event) => onConfirmedChange(event.target.checked)} />
-        The gallons left are right; this tank also sprayed work not saved here.
+        {label}
       </label>
     </div>
   );

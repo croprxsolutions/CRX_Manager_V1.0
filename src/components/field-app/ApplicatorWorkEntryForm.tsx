@@ -33,7 +33,7 @@ import {
   WorkEntryTimingSection,
   WorkEntrySaveAction,
   EntryProblemNotice,
-  ShortTankCheck,
+  EntryConfirmationNotice,
 } from './ApplicatorWorkEntrySections';
 import useApplicatorWorkEntryResources from './useApplicatorWorkEntryResources';
 import {
@@ -69,6 +69,38 @@ function isTankReady(overTank: string | null, shortKey: string | null, shortConf
   return overTank === null && (shortKey === null || shortKey === shortConfirmedFor);
 }
 
+const acreageFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 21 });
+
+// shortcut: acres left come from the job list loaded when the form opened; a pass saved on another phone meanwhile is not counted (office review is the backstop); upgrade by re-reading the field before save.
+function acreageWarning(field: ApplicatorPhoneField, acres: number): string | null {
+  const { plannedAcres, plannedAcresLeft, sprayedAcres, closedAcres } = field;
+  // The reader also returns a zero plan for fields that have no planned acreage on file.
+  if (plannedAcres === null || plannedAcres <= 0 || plannedAcresLeft === null) return null;
+  if (!Number.isFinite(acres) || acres <= plannedAcresLeft) return null;
+  const details = [
+    `${acreageFormat.format(plannedAcresLeft)} left`,
+    `${acreageFormat.format(plannedAcres)} planned`,
+    sprayedAcres === null ? null : `${acreageFormat.format(sprayedAcres)} already logged`,
+    closedAcres ? `${acreageFormat.format(closedAcres)} closed by the office` : null,
+  ].filter(Boolean).join(', ');
+  return `You entered ${acreageFormat.format(acres)} acres, more than this field has left (${details}). Check the number.`;
+}
+
+function useWorkEntryAcreageCheck(field: ApplicatorPhoneField, acres: string, retryDraft: ApplicatorWorkEntryDraft | undefined) {
+  // The refreshed balance may already include the pass whose receipt we are recovering.
+  const message = retryDraft ? null : acreageWarning(field, Number(acres));
+  const key = message && JSON.stringify([
+    field.fieldId, acres, field.plannedAcres, field.plannedAcresLeft, field.sprayedAcres, field.closedAcres,
+  ]);
+  const [confirmation, setConfirmation] = useState({ key, checked: false });
+  if (confirmation.key !== key) setConfirmation({ key, checked: false });
+  const confirmed = confirmation.key === key && confirmation.checked;
+  return {
+    ready: key === null || confirmed,
+    notice: { message, confirmed, onConfirmedChange: (checked: boolean) => setConfirmation({ key, checked }) },
+  };
+}
+
 // Over the tank refuses the save; well short of it needs the applicator's confirmation.
 function workEntryTankChecks(
   draft: ApplicatorWorkEntryDraft,
@@ -83,7 +115,7 @@ function workEntryTankChecks(
     mixedAt: tank?.mixedAt ?? null,
   };
   // A refresh can include the pass whose receipt we are trying to recover.
-  // shortcut: the skip also applies when the first attempt never reached the server (offline before send), so new tank info in between goes unchecked; upgrade with a receipt lookup by key.
+  // shortcut: the skip also applies when the first attempt never reached the server (offline before send), so new tank info and the acreage warning in between go unchecked; upgrade with a receipt lookup by key.
   if (!tank || retryDraft) return { ...readings, overTank: null, shortTank: null, shortKey: null };
   const { carrierRateGpa } = draft;
   const gauge = readings.finishAlreadyRecorded ? null : draft.gauge;
@@ -152,7 +184,7 @@ function savedProposalText(saved: NextLoadProposal | null) {
   return {
     proposalLabel: saved ? [
       saved.reportedAcresLeft === null ? null : `You reported ${saved.reportedAcresLeft} acres left`,
-      `Plan: ${saved.plannedAcresLeft} acres not sprayed or closed on field ${saved.fieldName}`,
+      saved.plannedAcresLeft === null ? null : `Plan: ${saved.plannedAcresLeft} acres not sprayed or closed on field ${saved.fieldName}`,
     ].filter(Boolean).join(' · ') : null,
     proposalNote: saved?.resumeNote ?? null,
   };
@@ -326,6 +358,7 @@ export default function ApplicatorWorkEntryForm({
     crewMemberIds: crew.ids,
   };
   const { retryDraft, save } = useWorkEntrySave(draft);
+  const acreageCheck = useWorkEntryAcreageCheck(field, segments[0].acres, retryDraft);
   const { finishAlreadyRecorded, tankSizeProblem, mixedAt, overTank, shortTank, shortKey } =
     workEntryTankChecks(draft, retryDraft, [job, ...otherJobs], segments);
 
@@ -347,6 +380,7 @@ export default function ApplicatorWorkEntryForm({
     && oneRateConfirmed
     && isTimingReady(startedAt, timing)
     && isTankReady(overTank, shortKey, shortConfirmedFor)
+    && acreageCheck.ready
     && isPauseReady(pauseField, acresLeft)
     && Boolean(applicatorId)
     && !saving;
@@ -391,6 +425,7 @@ export default function ApplicatorWorkEntryForm({
         onRetryLoads={retryLoads}
         onSegmentChange={setSegmentValue}
       />
+      <EntryConfirmationNotice {...acreageCheck.notice} label="I confirm I sprayed this many acres." />
       <EntryProblemNotice message={tankSizeProblem} />
       <EntryProblemNotice message={timing} />
       <CrewSection
@@ -413,8 +448,9 @@ export default function ApplicatorWorkEntryForm({
         onOneRateConfirmedChange={setOneRateConfirmed}
       />
       <EntryProblemNotice message={overTank} />
-      <ShortTankCheck
+      <EntryConfirmationNotice
         message={shortTank}
+        label="The gallons left are right; this tank also sprayed work not saved here."
         confirmed={shortKey === shortConfirmedFor}
         onConfirmedChange={(checked) => setShortConfirmedFor(checked ? shortKey : null)}
       />

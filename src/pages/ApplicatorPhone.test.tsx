@@ -39,11 +39,14 @@ function todayInCentralTime(): string {
 }
 
 const field = {
-  fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: null, plannedAcresLeft: 0,
+  fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, sprayedAcres: 0, closedAcres: 0,
+  reportedAcresLeft: null, plannedAcresLeft: 40,
   restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
   detail: 'Story County · FSA Farm 1234 Tract 56 Field 7',
   looksLikeAnother: false,
 };
+
+const partlySprayedField = { ...field, plannedAcres: 20, sprayedAcres: 10, closedAcres: 2, reportedAcresLeft: 10, plannedAcresLeft: 8 };
 
 const job = {
   id: 'job-1',
@@ -544,6 +547,100 @@ describe('ApplicatorPhone', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('requires confirmation above the field’s remaining acres and clears it when the entry changes', async () => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [partlySprayedField] }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    const acres = screen.getByLabelText('Acres for load 1');
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    fireEvent.change(acres, { target: { value: '9' } });
+    expect(screen.getByText(/You entered 9 acres, more than this field has left/)).toHaveTextContent('8 left, 20 planned, 10 already logged, 2 closed by the office');
+    expect(save).toBeDisabled();
+    const confirmation = screen.getByRole('checkbox', { name: 'I confirm I sprayed this many acres.' });
+    fireEvent.click(confirmation);
+    expect(save).toBeEnabled();
+
+    fireEvent.change(acres, { target: { value: '8.01' } });
+    expect(screen.getByText(/You entered 8\.01 acres, more than this field has left/)).toBeInTheDocument();
+    expect(confirmation).not.toBeChecked();
+    expect(save).toBeDisabled();
+    fireEvent.change(acres, { target: { value: '9' } });
+    expect(confirmation).not.toBeChecked();
+    expect(save).toBeDisabled();
+    fireEvent.click(confirmation);
+    fireEvent.click(save);
+    expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
+    expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({
+      segments: [expect.objectContaining({ acres: '9' })],
+    }), expect.any(String));
+  });
+
+  it.each([
+    { plannedAcresLeft: 0, sprayedAcres: 10, closedAcres: 10 },
+    { plannedAcresLeft: 8, sprayedAcres: 11, closedAcres: 1 },
+  ])('clears the acreage confirmation when new figures arrive with $plannedAcresLeft acres left', async (figures) => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [partlySprayedField] }]);
+    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce({ code: 'P0001', message: 'FIELD_PASS_CHANGED: Reload the pass.' });
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    const confirmation = screen.getByRole('checkbox', { name: 'I confirm I sprayed this many acres.' });
+    fireEvent.click(confirmation);
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    expect(save).toBeEnabled();
+
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{
+      ...job, fields: [{ ...partlySprayedField, ...figures }],
+    }]);
+    await act(async () => { fireEvent.click(save); });
+    expect(screen.getByText(/You entered 18 acres, more than this field has left/)).toHaveTextContent(
+      `(${figures.plannedAcresLeft} left, 20 planned, ${figures.sprayedAcres} already logged, ${figures.closedAcres} closed by the office)`,
+    );
+    expect(confirmation).not.toBeChecked();
+    expect(save).toBeDisabled();
+  });
+
+  it('requires a separate acreage confirmation on a different field with the same balance', async () => {
+    const westField = { ...partlySprayedField, fieldId: 'field-2', fieldName: 'West 20' };
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [partlySprayedField, westField] }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm I sprayed this many acres.' }));
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fields' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /West 20/ })); });
+    await chooseLoad();
+    expect(screen.getByRole('checkbox', { name: 'I confirm I sprayed this many acres.' })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
+  });
+
+  it.each(['7.75', '8'])('allows %s acres when the field has 8 acres left', async (acres) => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [partlySprayedField] }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: acres } });
+    expect(screen.queryByText(/more than this field has left/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeEnabled();
+  });
+
+  it.each([
+    { plannedAcres: null, plannedAcresLeft: 0 },
+    { plannedAcres: 0, plannedAcresLeft: 0 },
+    { plannedAcres: 40, plannedAcresLeft: null, reportedAcresLeft: 12 },
+  ])('allows an entry when the field plan or remaining acreage is unknown (%j)', async (figures) => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [{ ...field, ...figures }] }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    expect(screen.queryByText(/more than this field has left/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Plan: null acres/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeEnabled();
+  });
+
   it('refuses a start time before the tank was mixed', async () => {
     mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...loadChoice, mixedAt: '2026-11-26T18:00:00Z' }]);
     renderPhone();
@@ -720,9 +817,12 @@ describe('ApplicatorPhone', () => {
     const api = await vi.importActual<typeof import('../components/field-app/applicatorPhoneApi')>('../components/field-app/applicatorPhoneApi');
     mocks.saveApplicatorWorkEntry.mockImplementation(api.saveApplicatorWorkEntry);
     mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...loadChoice, savedLeftoverGallons }]);
+    const passField = { ...field, plannedAcres: acres, plannedAcresLeft: acres };
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [passField] }]);
     mocks.untypedRpc.mockImplementationOnce(async () => {
       mocks.loadApplicatorPhoneJobs.mockResolvedValue([{
         ...job,
+        fields: [{ ...passField, sprayedAcres: acres, plannedAcresLeft: 0 }],
         entries: [{
           id: 'pass-1', fieldId: field.fieldId, sprayDateCentral: todayInCentralTime(), startAt: null,
           acresSprayed: acres, resumeNote: null, tankUse: [{ loadId: loadChoice.loadId, gallons: acres * 10 }],
@@ -747,6 +847,7 @@ describe('ApplicatorPhone', () => {
     const savedEntries = screen.getByRole('region', { name: 'Saved work entries' });
     expect(within(savedEntries).getByRole('listitem')).toHaveTextContent(`· ${acres} acres`);
     expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    expect(screen.queryByText(/more than this field has left/)).not.toBeInTheDocument();
     expect(save).toBeEnabled();
     expect(mocks.untypedRpc).toHaveBeenCalledWith('save_field_work_pass', expect.objectContaining({
       p_load_finished: ranDry ? expect.objectContaining({ disposition: 'ran_dry' }) : null,
@@ -760,6 +861,7 @@ describe('ApplicatorPhone', () => {
     const notes = screen.getByLabelText('Work entry notes');
     fireEvent.change(notes, { target: { value: 'An edited entry' } });
     expect(screen.getByText(warning)).toBeInTheDocument();
+    expect(screen.getByText(/more than this field has left \(0 left,/)).toBeInTheDocument();
     expect(save).toBeDisabled();
     fireEvent.click(save);
     expect(mocks.untypedRpc).toHaveBeenCalledTimes(1);
@@ -831,8 +933,8 @@ describe('ApplicatorPhone', () => {
 
   it('reads the field again when it is reopened, so acres the office closed are not shown as open', async () => {
     mocks.loadApplicatorPhoneJobs
-      .mockResolvedValueOnce([{ ...job, fields: [{ ...field, plannedAcresLeft: 20 }] }])
-      .mockResolvedValue([{ ...job, fields: [{ ...field, plannedAcresLeft: 0 }] }]);
+      .mockResolvedValueOnce([{ ...job, fields: [{ ...field, sprayedAcres: 20, plannedAcresLeft: 20 }] }])
+      .mockResolvedValue([{ ...job, fields: [{ ...field, sprayedAcres: 20, closedAcres: 20, plannedAcresLeft: 0 }] }]);
     renderPhone();
     await openField();
     await waitFor(() => expect(mocks.loadApplicatorPhoneJobs.mock.calls.length).toBeGreaterThanOrEqual(2));
@@ -860,7 +962,7 @@ describe('ApplicatorPhone', () => {
   it('warns about a same-field, same-day entry and shows the next-load proposal with its resume note', async () => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([{
       ...job,
-      fields: [{ ...field, reportedAcresLeft: 12, plannedAcresLeft: 22 }],
+      fields: [{ ...field, sprayedAcres: 18, reportedAcresLeft: 12, plannedAcresLeft: 22 }],
       entries: [{ id: 'entry-1', fieldId: 'field-1', sprayDateCentral: todayInCentralTime(), startAt: null, acresSprayed: 18, resumeNote: 'Start on the north edge.', tankUse: [] }],
     }]);
     renderPhone();

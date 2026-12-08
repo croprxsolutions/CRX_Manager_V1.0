@@ -120,7 +120,8 @@ describe('applicatorPhoneApi', () => {
       billedCustomerNames: ['Acme Farm'],
       readyForReview: false,
       fields: [{
-        fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 22, plannedAcresLeft: 22,
+        fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, sprayedAcres: 18, closedAcres: 0,
+        reportedAcresLeft: 22, plannedAcresLeft: 22,
         restrictedUsePrompts: [{ promptId: 'prompt-1', key: 'certification', label: 'Certification number' }],
         detail: 'Acme Farm · Story County · FSA Farm 1234 Tract 56 Field 7',
         looksLikeAnother: false,
@@ -167,6 +168,9 @@ describe('applicatorPhoneApi', () => {
     // A 0 from the reader (also returned when nothing was reported) is not shown as a report.
     mocks.untypedRpc.mockResolvedValueOnce(withField({ reported_acres_left: 0, sprayed_acres: 15, closed_acres: 0, acres_left: 25 }));
     expect(await figures()).toEqual([null, 25]);
+    // A missing figure is different from the field having zero left.
+    mocks.untypedRpc.mockResolvedValueOnce(withField({ acres_left: null }));
+    expect(await figures()).toEqual([22, null]);
   });
 
   it('lists active ground crew members as crew choices', async () => {
@@ -183,7 +187,7 @@ describe('applicatorPhoneApi', () => {
   it('keeps restricted-use prompts null when the reader predates the per-field prompts, so saving stays closed', async () => {
     mocks.untypedRpc.mockResolvedValue({ data: { ...fieldWork, fields: [{ field_id: 'field-1', field_name: 'North 40', planned_acres: 40 }] }, error: null });
     const [job] = await loadApplicatorPhoneJobs('applicator-1');
-    expect(job.fields?.[0]).toMatchObject({ state: null, restrictedUsePrompts: null });
+    expect(job.fields?.[0]).toMatchObject({ state: null, restrictedUsePrompts: null, sprayedAcres: null, closedAcres: null });
   });
 
   it('treats an unreadable restricted-use prompt as unknown questions, so saving stays closed', async () => {
@@ -413,7 +417,7 @@ describe('applicatorPhoneApi', () => {
   });
 
   it('proposes both acre figures with the latest pass note', () => {
-    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, reportedAcresLeft: 12, plannedAcresLeft: 22, restrictedUsePrompts: [], detail: null, looksLikeAnother: false };
+    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, sprayedAcres: 18, closedAcres: 0, reportedAcresLeft: 12, plannedAcresLeft: 22, restrictedUsePrompts: [], detail: null, looksLikeAnother: false };
     const job = {
       id: 'job-1', jobNumber: 'J-101', status: 'in_progress', readyForReview: false, jobDate: null, scheduledTime: null,
       plannedAcres: 40, appliedAcres: 18, remainingAcres: 22, carrierRateGpa: 10, billedCustomerNames: [], fields: [field],

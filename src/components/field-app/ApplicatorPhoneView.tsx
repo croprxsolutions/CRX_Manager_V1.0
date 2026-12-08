@@ -58,7 +58,7 @@ function FailedFieldWork({ onRetry }: { onRetry: () => void }) {
 
 // With field work loaded, "remaining" counts office closures (the per-field plan figure); otherwise the job total.
 function remainingLabel(job: ApplicatorPhoneJob): string {
-  const remaining = job.fields ? job.fields.reduce((sum, field) => sum + field.plannedAcresLeft, 0) : job.remainingAcres;
+  const remaining = job.fields ? job.fields.reduce((sum, field) => sum + (field.plannedAcresLeft ?? 0), 0) : job.remainingAcres;
   return remaining === null ? '' : ` · ${remaining.toLocaleString(undefined, { maximumFractionDigits: 2 })} remaining`;
 }
 

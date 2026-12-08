@@ -7,6 +7,7 @@ import MixerInputRows from './MixerInputRows';
 import MixerLeftoverFields from './MixerLeftoverFields';
 import { LEFTOVER_LABELS, currentInputs, draftFromInputs, draftProblems, leftoverGallons, leftoverProblem, toRequest, withPlannedProduct, type DraftInput } from './mixerLoadDraft';
 import { loadRecipe, type Choice, type FieldLoad, type LeftoverDisposition, type LoadInputRequest } from './mixerTabletApi';
+import { tankCode } from './tankCode';
 
 interface MixerLoadViewProps {
   load: FieldLoad;
@@ -66,8 +67,9 @@ export default function MixerLoadView({ load, products, warehouses, saving, onBa
 
   return (
     <div className="space-y-6">
-      <SectionCard id="mixer-load-view" icon={<ClipboardList className="h-5 w-5" />} title={`Load on ${load.vehicle_name}`}>
+      <SectionCard id="mixer-load-view" icon={<ClipboardList className="h-5 w-5" />} title={`${tankCode(load.load_id)} on ${load.vehicle_name}`}>
         <div className="space-y-3 p-4 text-base">
+          <p className="font-semibold">Mark the tank “{tankCode(load.load_id)}” so the applicator picks this load.</p>
           <p>
             Mixed by {load.mixed_by_name} · {new Date(load.confirmed_at).toLocaleString()} · {load.finished_gallons} gal finished,{' '}
             {load.water_gallons} gal water{load.carried_in_gallons > 0 ? ` · ${load.carried_in_gallons} gal carried in` : ''}

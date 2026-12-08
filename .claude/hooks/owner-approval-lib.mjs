@@ -578,6 +578,12 @@ export function assertSkipShown(mark, p) {
   if (!shownInAny(shown, p)) throw new Error("neither of the agent's last two messages before his reply was this request's summary");
 }
 
+/** Migration `I approve` receipts: the agent's last message only, as before 2026-12-08 (Codex P2, #3326). Throws. */
+export function assertApprovalShown(mark, p) {
+  const shown = lastAgentMessageText(mark?.transcript, mark?.words, { end: mark?.from });
+  if (!requestShownIn(shown, p)) throw new Error("the agent's last message before his reply was not this request's summary");
+}
+
 // `shown`: one message's text, or the list recentAgentMessageTexts gives for a Sol skip.
 const shownList = (shown) => (Array.isArray(shown) ? shown : [shown]).map((t) => String(t ?? ""));
 const shownInAny = (shown, p) => shownList(shown).some((t) => requestShownIn(t, p));
@@ -1032,7 +1038,7 @@ export function findOwnerApprovals(dirs, safeName) {
  * @returns {{ok: true, payload: object, expiresAt: string}|{ok: false, reason: string}}
  */
 export function verifyOwnerApproval({
-  approval, expect, appliedNames = null, usedNonces = new Set(), now = Date.now(), checkReply = assertReplyAlone, checkShown = assertSkipShown,
+  approval, expect, appliedNames = null, usedNonces = new Set(), now = Date.now(), checkReply = assertReplyAlone, checkShown = assertApprovalShown,
 }) {
   const no = (reason) => ({ ok: false, reason });
   const payloadText = approval?.payload;

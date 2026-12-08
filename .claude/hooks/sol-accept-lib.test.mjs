@@ -14,6 +14,7 @@ import { carriedSolProof, proofValid } from "./codex-push-lib.mjs";
 import {
   assertReplyAlone,
   assertSkipShown,
+  assertApprovalShown,
   buildApprovalPayload,
   ownerApprovalSummary,
   recordReplyApproval,
@@ -509,6 +510,8 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
     const rc7 = readSkipReceipts(stateDir, H3).find((r) => JSON.parse(r.payload).code === r7.code);
     assert.ok(rc7, "hook: a receipt was written");
     assert.doesNotThrow(() => assertSkipShown(rc7.replyMark, JSON.parse(rc7.payload)), "proof: the request one answer back still counts");
+    assert.throws(() => assertApprovalShown(rc7.replyMark, JSON.parse(rc7.payload)), /last message/,
+      "proof: the migration approval check stays last-message-only (Codex P2, #3326)");
     const far = Buffer.byteLength(`${[mason("fix it"), agent(summary7), mason("a"), agent("b"), mason("c"), agent("d")].map(line).join("\n")}\n`);
     txs(mason("fix it"), agent(summary7), mason("a"), agent("b"), mason("c"), agent("d"), mason("skip"));
     assert.throws(() => assertSkipShown({ ...rc7.replyMark, from: far }, JSON.parse(rc7.payload)), /last two/, "proof: three messages back does not count");

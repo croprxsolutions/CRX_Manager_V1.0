@@ -84,6 +84,7 @@ All `SECURITY DEFINER`, `SET search_path = public, pg_temp`, `p_idempotency_key 
 | `approve_field_load_waste(p_job_id, p_load_id, p_expected_physical_version, p_reason, key)` | Optional. Clears the waste flag for that state (D11). Refused while the waste is unknown. Billing is unchanged (waste bills by default, 2026-11-24 o). | any office role (D11) | `field_load_waste_approvals`: unique per (job, load, physical version); unaccounted gallons |
 | `save_field_label_max_note(p_job_id, p_record_id, p_product_id, p_expected_comparison jsonb, p_note, key)` | Records what happened when a pass went over the label maximum (G6). The legal record keeps the actual rate. | any office role | `field_label_max_notes`: unique per (pass, product, comparison); the comparison (1.10) |
 | `settle_field_load(p_load_id, p_expected_revision_id, p_expected_physical_version, p_leftover_gallons NULL, p_disposition NULL, p_reason, key)` | Settles a shared load by hand (Sol 6). Leftover already recorded for the current revision: the sent leftover must be null or the same, and only the settlement is appended. None recorded: the leftover is required and is written by 2.1's internal leftover logic in the same transaction (not a second keyed call). A different reading is refused (`FIELD_LOAD_SETTLE_LEFTOVER_DIFFERS`): use the correction path. | Q2 | `field_load_settlements`: load, revision, the linked job set, leftover, physical version **after** the write |
+| `resolve_field_load_unallocated(p_load_id, p_expected_physical_version, p_expected_unallocated jsonb, p_reason, key)` | Writes off a load's unallocated product as waste, not billed (1.12). Refused when nothing is unallocated or when the sent per-key quantities differ from the current ones (`FIELD_REVIEW_STATE_CHANGED`). Moves no stock. | Q2 | `field_load_unallocated_resolutions`: load, physical version, per-key unallocated quantities, linked job set; unique per (load, physical version, quantities) |
 | `set_field_review_tolerance(p_name, p_expected_pct, p_pct, p_reason, key)` | Sets `field_unaccounted_tolerance_pct` or `field_rate_check_tolerance_pct` (default 5), 0 < pct ≤ 25. Locks the setting row; refuses if the current value differs from `p_expected_pct`. | admin | the setting row (its only writer) plus an audit row (old, new, reason) |
 
 - **Effective adjustment:** take the latest event for (load, key), clears included; it applies only if it is a measured value and its recorded physical version equals the load's current one. Otherwise raw used applies and the review shows "measured adjustment out of date" (or "no longer matches the tank" when the key is gone) with both figures. No close blocker.
@@ -102,7 +103,16 @@ Per load, over the **union** of planned and actual products: **planned** = Σ ov
 
 ### 1.8 Waste flag (flag, never blocks)
 
-A load whose unaccounted solution is above the tolerance (1.4) shows a waste flag, with the gallons and the product they represent, on every job **linked** to it. It bills by default as tank contents (2026-11-24 o). The office may approve it with a reason (clears the flag), lower the billed amount, or fix the numbers. While unknown (1.4) it shows "waste unknown until the gauge is recorded" and cannot be approved. Unallocated product (1.2) shows the same way on every linked job, counted once, and is not billed (Question 1).
+A load whose unaccounted solution is above the tolerance (1.4) shows a waste flag, with the gallons and the product they represent, on every job **linked** to it. It bills by default as tank contents (2026-11-24 o). The office may approve it with a reason (clears the flag), lower the billed amount, or fix the numbers. While unknown (1.4) it shows "waste unknown until the gauge is recorded" and cannot be approved. Unallocated product (1.2) is not billed and is never silently dropped (Question 1, answered): see 1.12.
+
+### 1.12 Unallocated product must be resolved (Mason, 2026-12-07: "make sure we account for it")
+
+A load with unallocated product (1.2) on any key is **unresolved** until one of these holds for its current physical version (1.6):
+- **The work is linked:** a pass is linked to the load, so the product has acres and bills normally (the unallocated figure becomes 0).
+- **The tank figures are corrected:** the leftover is re-recorded as `carried` (the next load claims it and bills it) or `to_tote`, or the load is corrected through 2.1, so the unallocated figure becomes 0.
+- **It is written off:** `resolve_field_load_unallocated` (1.5) records it as waste, not billed, with the actor, a reason, and the exact unallocated quantity per key at that physical version.
+
+While unresolved: every **open** linked job's close is refused (`FIELD_JOB_CLOSE_UNALLOCATED`, section 5), and the load stays on the office review list ("tank product with no acres") whatever the state of its jobs, until resolved. A write-off lapses if the load's physical version or its unallocated figures change (the load is unresolved again; shown, and any open linked job is refused again). Stock is unaffected: the product already left stock at load confirmation (2.1), so a write-off moves no stock and only labels where it went. A shared load is resolved once for all its jobs and counted once in reports.
 
 ### 1.9 Dollars on the review
 
@@ -161,7 +171,7 @@ The standard job (`SCENARIOS.md`): fields A 49, B 110, C 69 sprayed (228 acres),
 
 **C5 Waste.** As C1, but only 200 acres are logged (A 49, B 110, C 41), gauge "ran dry": sprayed 3,000; unaccounted 480 gal = **13.8%** (8 gal of X) → waste flag; the job still closes. Billed 58 over 200 acres (A 14.21, B 31.90, C 11.89); planned 50, +16%; estimated difference at 41.37/gal = **$330.96**. The office may fix the acres or leftover, approve the waste with a reason, or lower the billed amount anywhere from 0 to 58 with a reason. Before the gauge is recorded: "waste unknown", no approval possible.
 
-**C6 Load with no acres.** A second load L2 linked to the job ran dry with 10 gal X, but every pass was linked to L1: **10 gal unallocated** on L2, waste flag on the job, not billed (Q1); job totals and field rows unchanged. With 80 of L2's 100 gallons to tote instead: to tote 8 gal, unallocated 2 gal, unaccounted 20%. If L2 is shared by two jobs, both show the same 10 gal once, and reports count it once.
+**C6 Load with no acres.** A second load L2 linked to the job ran dry with 10 gal X, but every pass was linked to L1: **10 gal unallocated** on L2, not billed (Q1); job totals and field rows unchanged. Close refuses `FIELD_JOB_CLOSE_UNALLOCATED` and L2 is on the office review list. Three ways out, each proven: relink one pass to L2 (the 10 gal bills by acres; close allowed); re-record L2's leftover as `carried` (the next load claims and bills it); or write it off with a reason (close allowed, 10 gal recorded as waste, nothing billed, stock unchanged). A write-off then lapses if L2 is corrected to 12 gal (unresolved again). With 80 of L2's 100 gallons to tote instead: to tote 8 gal, unallocated 2 gal, unaccounted 20%. If L2 is shared by two jobs, both show the same 10 gal once, one write-off resolves it for both, and reports count it once.
 
 **C7 Label maximum.** X label max 30 fl oz/acre; C1's segments are at 32.0 fl oz/acre → close refuses `FIELD_JOB_CLOSE_LABEL_NOTE` until a note is saved for each pass and X. Changing a pass's acres leaves its rate at 32.0, so its note still counts. A correction of L1 to 54 gal (29.8 fl oz/acre, under the max) removes the need; back to 58 restores the old comparison and its note counts again. A pass whose two segments come from tanks at 40 and 20 fl oz/acre (filed average 30) needs a note (highest segment 40). The same pass with 20 fl oz/acre of X from CRX and 20 from Customer stock in one tank is 40 → note. Two separate passes at 20 each: no note. A label edit racing a close: close sees one comparison for both the check and the filed record.
 
@@ -192,7 +202,7 @@ The 2.2 and #3188 refusals stay as they are and run first; 2.5 adds the rows mar
 | Tank over-sprayed (#3188), not accepted | Blocks `LEFTOVER_TOO_LARGE` | — | fix numbers or Accept |
 | **new** A pass over the label maximum with no matching note | **Blocks `FIELD_JOB_CLOSE_LABEL_NOTE`** | — | write the note |
 | **new** Waste above tolerance, or unknown | Flag | — | optional: approve, lower, fix numbers |
-| **new** Unallocated product on a load | Flag | not billed (Q1) | optional: link the work |
+| **new** Unallocated product on a load, unresolved (1.12) | **Blocks `FIELD_JOB_CLOSE_UNALLOCATED`**; stays on the review list even after its jobs close | not billed (Q1) | link the work, correct the leftover (carry/tote), or write off with a reason |
 | **new** Rate check above tolerance | Flag | — | optional: lower with a reason |
 | **new** Measured adjustment out of date | Flag | raw used bills | optional: re-enter |
 | **new** Shared load not settled, or an upstream load's leftover not current | Closes | Draft refused | wait, record the leftover, or settle by hand |
@@ -201,7 +211,7 @@ The 2.2 and #3188 refusals stay as they are and run first; 2.5 adds the rows mar
 | Substitute with no price | Flag | drafts; posting held (M9) | price it |
 | Clean job | **Closes in one click** | not stopped by 2.5 | — |
 
-The one new blocker (label note) is already "note needed to close" in `SPEC.md` stage 8 (G6).
+Two new blockers: the label note is already "note needed to close" in `SPEC.md` stage 8 (G6); unresolved unallocated product follows Mason's Question 1 answer (2026-12-07).
 
 ## 6. State, permissions and rollout
 
@@ -222,7 +232,7 @@ The one new blocker (label note) is already "note needed to close" in `SPEC.md` 
 5. `to_tote` 80 of 100 gallons: 8 gal of 10 removed, used 2.
 6. C3 including the leftover re-record and the separate legal assertions; the adjustment sequence (resend, 57.0, 57.2, concurrent, above raw, blank reason, clear then state restored); an adjustment on a load whose other job is closed but not invoiced is accepted and that job's usage version changes; refused once that job is invoiced.
 7. C4 including the unconverted CRX input (close refused) and the unconverted Customer-supplied input (close allowed, shared by acres, $0, no stock row); stock reconciles per (load, product, location, unit) including the C3 credit and a correction that changes the warehouse.
-8. C5, C6 and C9's quantities exactly; with the tolerance set to 7: 7% exactly no flag, just above flagged, both directions for the rate check; the setter refuses 0, 26, a non-number, a stale expected value and a non-admin.
+8. C5, C6 and C9's quantities exactly; C6's three ways out, the lapse after a correction, a write-off with stale quantities refused, a resent write-off returning the saved result once, and the shared-L2 write-off resolving both jobs; with the tolerance set to 7: 7% exactly no flag, just above flagged, both directions for the rate check; the setter refuses 0, 26, a non-number, a stale expected value and a non-admin.
 9. C7, every bullet.
 10. Rate check with a substitute (X planned, only Y in the tank: X −100%, Y "not in recipe") and one job's unconvertible rate ("planned unknown").
 11. Mixed sources: the same product from CRX stock and Customer-supplied on one load and from two warehouses: separate keys, the Customer key $0 in the estimate; the dollar difference is the difference of two once-rounded estimates (a 0.5-unit plan and 1-unit actual at 1 cent show 0 cents).
@@ -236,7 +246,7 @@ The one new blocker (label note) is already "note needed to close" in `SPEC.md` 
 ## Questions for Mason (money rules; the build waits for answers)
 
 1. **A tank that has product in it but no acres logged against it (all the spraying was linked to another tank): does that product bill to the customer?**
-   Recommended: **No.** It shows on the review as unbilled product with a waste flag; if the work was linked to the wrong tank, the office fixes the link and it then bills normally. Billing it automatically would mean guessing which fields and payers it went on. (A rained-out tank already bills nothing, M4.)
+   **Answered (Mason, 2026-12-07):** "yes but need to make sure we account for it abs doesnt get lost in system." Not billed, and it must be resolved before the job closes: link the work, correct the leftover, or write it off with a reason (1.12).
 2. **Who may lower a tank's billed amount and settle a shared tank by hand?** (Approving waste and writing label notes stay with any office user, as already decided.)
    Recommended: **an admin, or the sales rep who created every job on that tank.** Both change what customers pay, and on a shared tank what other reps' customers pay. This matches the 2026-12-06 rule for changing a job's application service.
 3. **May the office raise a tank's billed amount above what the tank numbers show (for example a jug count says more went in than was typed)?**

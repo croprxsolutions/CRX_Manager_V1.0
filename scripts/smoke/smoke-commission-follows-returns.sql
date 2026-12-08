@@ -34,6 +34,10 @@
 --      $10: the customer kept $400 of product, so $96.00 / $64.00 on $160.00 and the P&L earns $160.00, not $0
 --   S  A row an older writer left off M4's base (60% at $120.00 on $200.00, unmarked), 20 of 100 returned: it keeps its
 --      own amount less the 20%, $96.00, never rebased to $192.00 (Sol r3 HIGH 6); the 40% row $128.00
+--   T  80 billed, 20 returned ($192.00 / $128.00), Cancel Remaining: it writes the same $192.00 / $128.00 as the new
+--      amounts before returns, so they are taken down again: $144.00 / $96.00 on $240.00, P&L $240.00 (Sol r4 HIGH 1)
+--   U  R's sale with the last 40 billed on an invoice dated next month: this month earns nothing (all it billed came
+--      back), next month earns the $160.00 the kept product carries (Sol r4 HIGH 2: never released early)
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -545,9 +549,60 @@ BEGIN
     v_fails := v_fails || ' (S) setup failed: ' || SQLERRM || ';';
   END;
 
+  -- T: Cancel Remaining writes the same amounts the return left as its new amounts before returns.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 't-' || v_suffix);
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 80, 't-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 't-' || v_suffix);
+    v_got := pg_temp.cr_return(v_admin, v_customer, v_order, 20, 't-' || v_suffix);
+    IF v_got IS DISTINCT FROM 'credited/20000/memo' THEN RAISE EXCEPTION 'setup: the return closed %', v_got; END IF;
+    PERFORM cancel_order(v_order, v_admin, 'smk-crt-cancel-t-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '144.00/96.00|240.00 earned 24000' THEN
+      v_fails := v_fails || ' (T) Cancel Remaining at the same amounts: want 144.00/96.00|240.00 earned 24000, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (T) setup failed: ' || SQLERRM || ';';
+  END;
+
+  -- U: R's sale, the kept 40 billed on an invoice dated next month: the release lands next month, not now.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    v_p1 := pg_temp.cr_pnl((v_month + interval '1 month')::date);
+    v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 'u-' || v_suffix);
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 60, 'u-' || v_suffix);
+    v_inv := pg_temp.cr_draft(v_order);
+    PERFORM save_invoice(
+      (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type) FROM invoices i WHERE i.id = v_inv),
+      (SELECT jsonb_agg(jsonb_build_object('id', ii.id, 'order_item_id', ii.order_item_id, 'product_id', ii.product_id,
+          'description', ii.description, 'quantity', ii.quantity, 'unit_price_cents', 2000,
+          'loaded_price_cents', ii.unit_price_cents, 'price_change_reason', 'Rolled-back smoke: priced up',
+          'extended_cents', round(ii.quantity * 2000)::bigint, 'cost_cents', ii.cost_cents, 'unit_size', ii.unit_size))
+         FROM invoice_items ii WHERE ii.invoice_id = v_inv AND ii.product_id IS NOT NULL AND ii.charge_type IS NULL),
+      'smk-crt-u-price-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_post(v_inv, 'u-' || v_suffix);
+    v_got := pg_temp.cr_return(v_admin, v_customer, v_order, 60, 'u-' || v_suffix);
+    IF v_got IS DISTINCT FROM 'credited/120000/memo' THEN RAISE EXCEPTION 'setup: the return closed %', v_got; END IF;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 40, 'u2-' || v_suffix);
+    v_inv := pg_temp.cr_draft(v_order);
+    UPDATE invoices SET invoice_date = (v_month + interval '1 month')::date + 4, due_date = (v_month + interval '1 month')::date + 34
+     WHERE id = v_inv;  -- fixture: the office dates it next month
+    PERFORM pg_temp.cr_post(v_inv, 'u2-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order) || ' this month ' || (pg_temp.cr_pnl(v_month) - v_p0)
+             || ' next month ' || (pg_temp.cr_pnl((v_month + interval '1 month')::date) - v_p1);
+    IF v_got IS DISTINCT FROM '96.00/64.00|160.00 this month 0 next month 16000' THEN
+      v_fails := v_fails || ' (U) the kept 40 billed next month: want 96.00/64.00|160.00 this month 0 next month 16000, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (U) setup failed: ' || SQLERRM || ';';
+  END;
+
   IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL (Sol r1 MED 16), never a pass
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-S)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-U)';
 END
 $smoke$;

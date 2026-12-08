@@ -17,7 +17,7 @@ SELECT pg_current_xact_id()::text AS transaction_id;
 -- quiet time.
 LOCK TABLE public.accounting_periods IN SHARE ROW EXCLUSIVE MODE;
 LOCK TABLE public.invoices, public.invoice_items IN ACCESS EXCLUSIVE MODE;
-LOCK TABLE public.orders IN EXCLUSIVE MODE;
+LOCK TABLE public.orders IN ACCESS EXCLUSIVE MODE;  -- its delete guard trigger goes too
 LOCK TABLE public.commissions IN ACCESS EXCLUSIVE MODE;
 
 DO $preflight$
@@ -44,12 +44,12 @@ BEGIN
                      'public._order_returned_cents_20270420(uuid)'::regprocedure,
                      'public._commission_largest_remainder_20270420(bigint,uuid[],numeric[])'::regprocedure,
                      'public._commission_return_ledger_20270420(uuid)'::regprocedure,
-                     'public._order_billed_cents_20270420(uuid)'::regprocedure,
+                     'public._order_billed_cents_20270420(uuid,date)'::regprocedure,
                      'public._commission_return_takebacks_append_only_20270420()'::regprocedure,
                      'public._credit_settles_source_sales_20270420()'::regprocedure,
-                     'public._commission_delete_ledger_20270420()'::regprocedure,
+                     'public._commission_takeback_refuses_delete_20270420()'::regprocedure,
                      'public._commission_returned_cents_follows_writer_20270420()'::regprocedure))
-     IS DISTINCT FROM '691b38516360d318a29d86e1b9b55821,156a763f0bc9e7c0ffaa3475bb534b76,5ef8cf750e5eb6c2feb21cad47539c9e,765a291a152c67c3f656584342ad4242,b0914ad095623a7a1fec8ca91b65c504,1537755f28ecc9b489b935369034af6c,1e11d5ca18888e9cde2eb5b228eff23a,49d5e00b417217a9b6dca9b3fe9b90cf,b08a0ecacdcc94fa8017d6b426cde602,18a223f995ca66f5dd10bc174d7bbbb2,3d3dd32e87f3c84a9ad2b84c21fa5b74' THEN
+     IS DISTINCT FROM '156a763f0bc9e7c0ffaa3475bb534b76,6c32255fc3340e643fbb330638646c93,765a291a152c67c3f656584342ad4242,8dece497903f11dc48b88ce0487d795d,99c7519caa2ca4b9b54a81eaffa23d6f,1537755f28ecc9b489b935369034af6c,1e11d5ca18888e9cde2eb5b228eff23a,9e626d96b931c8b34c4da7aafd0b8a0f,b08a0ecacdcc94fa8017d6b426cde602,18a223f995ca66f5dd10bc174d7bbbb2,25607158b7c03c278b0a9218c9d67e89' THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270420090000';
   END IF;
   -- A closed month whose take-backs do not net to zero would get that commission back in the reports once the ledger
@@ -71,7 +71,8 @@ SELECT DISTINCT r.order_id FROM public._order_returned_cents_20270420(NULL) r;
 
 DROP TRIGGER invoices_credit_settles_source_sales_20270420 ON public.invoices;
 DROP TRIGGER invoice_items_credit_delete_settles_20270420 ON public.invoice_items;
-DROP TRIGGER commissions_delete_return_ledger_20270420 ON public.commissions;
+DROP TRIGGER commissions_takeback_refuses_delete_20270420 ON public.commissions;
+DROP TRIGGER orders_takeback_refuses_delete_20270420 ON public.orders;
 DROP TRIGGER commissions_returned_cents_follows_writer_20270420 ON public.commissions;
 DROP TRIGGER invoices_settle_commission_20270306 ON public.invoices;
 DROP TRIGGER invoices_delete_settle_commission_20270306 ON public.invoices;
@@ -351,10 +352,10 @@ $resettle$;
 
 DROP FUNCTION public._commission_largest_remainder_20270420(bigint, uuid[], numeric[]);
 DROP FUNCTION public._credit_settles_source_sales_20270420();
-DROP FUNCTION public._commission_delete_ledger_20270420();
+DROP FUNCTION public._commission_takeback_refuses_delete_20270420();
 DROP FUNCTION public._commission_returned_cents_follows_writer_20270420();
 DROP FUNCTION public._commission_return_ledger_20270420(uuid);
-DROP FUNCTION public._order_billed_cents_20270420(uuid);
+DROP FUNCTION public._order_billed_cents_20270420(uuid, date);
 DROP FUNCTION public._order_returned_cents_20270420(uuid);
 DROP TABLE public.commission_return_takebacks;
 DROP FUNCTION public._commission_return_takebacks_append_only_20270420();

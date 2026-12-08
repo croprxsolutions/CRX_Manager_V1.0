@@ -5,7 +5,7 @@
  *
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
  * the candidate, seeds invented users, two customers and two products, then:
- *   1. BEFORE: smoke-commission-follows-returns.sql fails each return case (A-H, J, L-N, Q-S) with its own words, none
+ *   1. BEFORE: smoke-commission-follows-returns.sql fails each return case (A-H, J, L-N, Q-U) with its own words, none
  *      because its fixture failed; the controls (I, K, O) pass; the covering chains are recorded;
  *   2. AUTOCOMMIT: run statement by statement the file stops at its preflight and changes nothing; CLOSED MONTH: with
  *      today's month closed the backfill's take-backs have nowhere to land, so the apply stops (check_period_open);
@@ -86,6 +86,8 @@ const RED = [
   ['M', /\(M\) a row paid before the return: want 240\.00\/128\.00\|400\.00 earned 32000, got 240\.00\/160\.00\|400\.00 earned 40000/, 'a row paid before the return'],
   ['Q', /\(Q\) the 60% row alone, 50 of 100 returned: want 120\.00\|200\.00, got 240\.00\|400\.00/, 'a live set under 100% (Sol r2 MED 11)'],
   ['R', /\(R\) 60 at \$20 all returned, 40 kept at \$10: want 96\.00\/64\.00\|160\.00 earned 16000, got 240\.00\/160\.00\|400\.00 earned 40000/, 'billing and returns net before the cap (Sol r3 HIGH 4)'],
+  ['T', /\(T\) Cancel Remaining at the same amounts: want 144\.00\/96\.00\|240\.00 earned 24000, got 192\.00\/128\.00\|320\.00 earned 32000/, 'Cancel Remaining at the same amounts (Sol r4 HIGH 1)'],
+  ['U', /\(U\) the kept 40 billed next month: want 96\.00\/64\.00\|160\.00 this month 0 next month 16000, got 240\.00\/160\.00\|400\.00 this month 40000 next month 0/, 'billing dated next month (Sol r4 HIGH 2)'],
   ['S', /\(S\) a legacy \$120\.00 row, 20 of 100 returned: want 96\.00\/128\.00\|320\.00, got 120\.00\/160\.00\|400\.00/, 'a writer\'s row is not re-based (Sol r3 HIGH 6)'],
 ];
 const GUARDS = [['I', 'a $0 return of unbilled units (X9) moves nothing'], ['K', 'a sale with no return is never touched'],
@@ -132,7 +134,7 @@ function expectBefore(phase) {
   const r = chain(NEW_CHAIN);
   assert.ok(!r.pass, `${phase}: the chain must fail before the candidate`);
   assert.match(r.fail, /^SMOKE_FAIL:/, `${phase}: the chain did not reach its cases: ${r.fail}`);
-  const broken = [...r.fail.matchAll(/\(([A-S])\) setup failed: [^;]*/g)].map((m) => m[0]);
+  const broken = [...r.fail.matchAll(/\(([A-U])\) setup failed: [^;]*/g)].map((m) => m[0]);
   assert.deepEqual(broken, [], `${phase}: a fixture failed, so its case proves nothing: ${broken.join(' | ')}`);
   for (const [label, words, what] of RED) {
     assert.match(r.fail, words, `${phase}: case ${label} (${what}) did not fail as expected: ${r.fail}`);
@@ -425,16 +427,21 @@ async function closedMonth() {
   const [closed2, open2] = pnl();
   assert.equal(closed2 - closed0, 0n, `REPLACED: the closed month moved by ${closed2 - closed0}`);
   assert.equal(open2 - open1, 0n, `REPLACED: the open month moved by ${open2 - open1}`);
-  psql(`SET session_replication_role = replica;
-    DELETE FROM public.commission_earned_state_ledger WHERE commission_id IN (SELECT id FROM public.commissions
-      WHERE order_id = '${order}' AND status = 'cancelled' AND split_percentage = 60);
-    SET session_replication_role = origin;
-    DELETE FROM public.commissions WHERE order_id = '${order}' AND status = 'cancelled' AND split_percentage = 60;`, { user: 'supabase_admin' });
+  // (Sol r4 HIGH 3) a hard delete of the live 60% row, or of the sale, is refused: void or cancel instead
+  for (const target of [`public.commissions WHERE order_id = '${order}' AND status = 'pending' AND split_percentage = 60`, `public.orders WHERE id = '${order}'`]) {
+    // (fixture, rolled back with the refused delete: the earned-state history and sale status that would block it first)
+    const del = psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      DELETE FROM public.commission_earned_state_ledger WHERE commission_id IN (SELECT id FROM public.commissions WHERE order_id = '${order}');
+      UPDATE public.orders SET status = 'cancelled' WHERE id = '${order}';  -- (a fulfilled sale's own delete guard)
+      SET LOCAL session_replication_role = origin;
+      DELETE FROM ${target}; COMMIT;`, { user: 'supabase_admin', allowFailure: true });
+    assert.match(`${del.stdout}\n${del.stderr}`, /COMMISSION_TAKEBACK_DELETE_REFUSED/, `HARD DELETE: ${target} was not refused`);
+  }
   const [closed3, open3] = pnl();
   assert.equal(closed3 - closed0, 0n, `HARD DELETE: the closed month moved by ${closed3 - closed0}`);
   assert.equal(open3 - open1, 0n, `HARD DELETE: the open month moved by ${open3 - open1}`);
-  assert.equal(scalar(`SELECT count(*) FROM public.commission_return_takebacks WHERE order_id = '${order}' AND recognized_on < ${lastMonth} + 28;`), '2', 'HARD DELETE: a closed month take-back went with its row');
-  console.log('[case] 6h REPLACED: the rows replaced as Fix Delivery replaces them, then a replaced row hard-deleted: the closed month keeps its take-backs and neither month moves');
+  assert.equal(rows(order), '99.84+4416/66.56+2944|166.40', 'HARD DELETE: a refused delete moved the rows');
+  console.log('[case] 6h REPLACED: the rows replaced as Fix Delivery replaces them: the closed month keeps its take-backs and neither month moves; a hard delete of the live row or the sale is refused (void instead), nothing moves');
   // The reverse would hand that closed month its take-back back: it stops by name, changing nothing.
   docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/rev.sql'], { input: lf(path.join(SMOKE, REVERSE)) });
   const before = bodies();
@@ -567,7 +574,7 @@ COMMIT;\n` });
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every case passes (A-S): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, a row paid before the return (kept, and taken back in the reports), cents (no row below zero), a live set under 100%, billing and returns netted before the cap and a writer\'s row never re-based; the controls hold');
+  console.log('[case] 4a AFTER: every case passes (A-U): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, a row paid before the return (kept, and taken back in the reports), cents (no row below zero), a live set under 100%, billing and returns netted before the cap, a writer\'s row never re-based, Cancel Remaining at the same amounts and billing dated next month; the controls hold');
   covering('AFTER', coveringBefore);
   console.log('[case] 4b AFTER: every covering chain shows exactly what it showed before');
   // 5. ROLES
@@ -575,7 +582,7 @@ COMMIT;\n` });
     SELECT string_agg(returned_cents::text, ',') FROM public.commissions WHERE order_id = '${old}'; ROLLBACK;`), '4800', 'ROLES: the rep reads his own returned_cents');
   for (const role of ['anon', 'authenticated']) {
     for (const fn of ['public._order_returned_cents_20270420(uuid)', 'public._commission_largest_remainder_20270420(bigint,uuid[],numeric[])',
-      'public._commission_return_ledger_20270420(uuid)', 'public._order_billed_cents_20270420(uuid)']) {
+      'public._commission_return_ledger_20270420(uuid)', 'public._order_billed_cents_20270420(uuid,date)']) {
       assert.equal(scalar(`SELECT has_function_privilege('${role}', '${fn}', 'EXECUTE');`), 'f', `ROLES: ${role} can run ${fn}`);
     }
   }

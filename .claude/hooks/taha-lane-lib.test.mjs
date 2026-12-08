@@ -455,7 +455,7 @@ eq(tahaLaneGate({ prefix: "T", pullRequest: 2300, headSha: A, files: f("src/page
   const c = /taha override #2310 (\d{6})/.exec(asked)?.[1];
   ok(recordTahaLaneOverride({ dirs, pullRequest: 2310, code: c, now: NOW + 60e3 }).ok, "Mason's override records");
   const gate = (files, opts = {}) => tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: A, files, dirs, now: NOW + 120e3, tellTaha: () => true, ...opts });
-  for (const file of [".claude/hooks/bash-safety.mjs", ".codex/hooks/adapter.mjs", ".husky/pre-push", ".github/workflows/ci.yml", ".claude/settings.json", ".codex/hooks.json"]) {
+  for (const file of [".claude/hooks/bash-safety.mjs", ".codex/hooks/adapter.mjs", ".husky/pre-push", ".github/workflows/ci.yml", ".github/scripts/taha-ready.mjs", ".claude/settings.json", ".codex/hooks.json"]) {
     const refused = gate(f(file));
     ok(/TAHA LANE BLOCK/.test(refused) && /No override unlocks this/.test(refused) && !/taha override #2310/.test(refused), `${file}: no Approve is refused, override included, and no code is offered`);
   }

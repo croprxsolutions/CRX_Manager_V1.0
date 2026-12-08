@@ -78,7 +78,7 @@ const BLOCK_FILES_RE = /^(?:\.claude\/hooks\/(?:taha-lane-[\w.-]+|pr-merge-guard
 /** The block's own wiring: no agent merge; its launchers and settings are not Taha-ready bot work (Mason, 2026-11-26). */
 export const isTahaGateWiring = (name) => BLOCK_FILES_RE.test(String(name ?? "").replace(/\\/g, "/"));
 // Guard files (Mason, 2026-12-08): #3196, #3200, #3228 and #3262 merged without Taha's Approve.
-const GUARD_FILES_RE = /^(?:\.claude\/hooks|\.codex\/hooks|\.husky|\.github\/workflows)\/|^(?:\.claude\/settings\.json|\.codex\/hooks\.json)$/i;
+const GUARD_FILES_RE = /^(?:\.claude\/hooks|\.codex\/hooks|\.husky|\.github)\/|^(?:\.claude\/settings\.json|\.codex\/hooks\.json)$/i;
 export const isGuardFile = (name) => GUARD_FILES_RE.test(String(name ?? "").replace(/\\/g, "/")) || isTahaGateWiring(name);
 // Only the lane block's launchers and settings are not his work (Taha's review of #2639, MED 2); its libraries define his
 // lane and his live-apply hold, so they still go to him (advisory Sol on #2639, MED 18). pr-merge-guard and the Codex

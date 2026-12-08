@@ -384,14 +384,16 @@ export function lastAgentMessageText(transcriptPath, currentPrompt, { maxBytes =
  * request he asked a question about still counts when he replies `skip` after the answer
  * (#2835, #3169, #3242: eight round trips lost). The earlier message counts only when it was
  * the end of the agent's previous turn and exactly one message reached the session between
- * the two; a last message that is a tool call, or anything unreadable before it, leaves just
+ * the two, and only when the answer itself says `skip`; a last message that is a tool call, or anything unreadable before it, leaves just
  * the last message. `I approve` for a migration still reads the last message only.
  */
 export function recentAgentMessageTexts(transcriptPath, currentPrompt, { maxBytes = 32 * 1024 * 1024, end = Infinity } = {}) {
   if (typeof transcriptPath !== "string" || !transcriptPath) throw new Error("the message carried no transcript");
   const { entries } = readTranscriptTail(transcriptPath, maxBytes, end);
   const last = scanAgentMessage(entries, entries.length - 1, currentPrompt, true);
-  if (!last.text) return [last.text];
+  // The answer must itself still be about the skip (mention `skip`), or an unrelated exchange
+  // could revive an older request (Terra HIGH, 2026-12-08).
+  if (!/\bskip\b/i.test(last.text)) return [last.text];
   // Walk back over the rest of that turn (its tool calls and their results) to the message it answered.
   let i = last.at;
   for (; i >= 0; i--) {

@@ -42,6 +42,7 @@ import { fetchOpenBookings, type OpenBooking } from '../lib/openBookings';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
 import { exactRound2, getQuoteTierPrice, isTierPriceMissing, pricedLine } from '../lib/quoteCalc';
 import { inventoryPositionByProduct } from '../lib/inventoryPositionLookup';
+import { CostAgeDot } from '../components/products/CostAgeDot';
 import { ProductOptionDetails } from '../components/products/ProductOptionPresentation';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { Product, Customer, InventoryPositionRow } from '../types';
@@ -1301,7 +1302,7 @@ export default function NewOrder() {
                 onClick={() => selectProduct(product)}
                 className="w-full text-left p-3 border border-gray-200 rounded-lg hover:border-crx-green hover:bg-gray-50 transition-colors"
               >
-                <div className="font-medium text-nav-dark">{product.product_name}</div>
+                <div className="flex flex-wrap items-center gap-x-2 font-medium text-nav-dark">{product.product_name}<CostAgeDot productId={product.id} /></div>
                 <ProductOptionDetails product={product} />
                 {product.manufacturer && (
                   <div className="text-xs text-secondary mt-1">{product.manufacturer}</div>

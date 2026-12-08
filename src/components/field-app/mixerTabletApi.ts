@@ -67,7 +67,7 @@ export interface MixableJob {
   carried_leftover_gallons: number | null;
 }
 
-/** One planned product line of a job, read from the crew-safe view (no price or cost). */
+/** One planned product line of a job, from get_mixable_job_recipe (no price or cost). */
 export interface RecipeLine {
   id: string;
   job_id: string;
@@ -129,24 +129,32 @@ export async function loadJobLoads(jobId: string): Promise<JobLoadSummary[]> {
   return loads.map(({ load_id, confirmed_at }) => ({ load_id, confirmed_at })).reverse();
 }
 
-export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
-  if (jobIds.length === 0) return [];
-  const { data, error } = await supabaseUntyped
-    .from('job_chemicals_crew')
-    .select('id, job_id, product_id, rate_per_acre, rate_unit, warehouse, source_label, customer_supplied, sort_order')
-    .in('job_id', jobIds)
-    .order('sort_order');
-  if (error) throw error;
-  const rows = (data ?? []) as Omit<RecipeLine, 'product_name'>[];
-  const names = await loadProductNames(rows.map((row) => row.product_id));
-  return rows.map((row) => ({ ...row, customer_supplied: row.customer_supplied === true, product_name: names.get(row.product_id) ?? 'Product' }));
+interface MixableRecipeRow {
+  job_chemical_id: string; job_id: string; product_id: string; product_name: string | null; rate_per_acre: number | null;
+  rate_unit: string | null; warehouse: string | null; source_label: string | null; customer_supplied: boolean | null;
 }
 
-async function loadProductNames(ids: string[]): Promise<Map<string, string>> {
-  if (ids.length === 0) return new Map();
-  const { data, error } = await supabase.from('products').select('id, product_name').in('id', [...new Set(ids)]);
-  if (error) throw error;
-  return new Map((data ?? []).map((row) => [row.id, row.product_name]));
+/**
+ * The planned lines of open batch jobs, one get_mixable_job_recipe call per job (20270417200000). Any mixer the job
+ * list shows may read them, not only the job's own crew; the database refuses a closed job with JOB_NOT_MIXABLE.
+ */
+export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
+  const perJob = await Promise.all([...new Set(jobIds)].map(async (jobId) => {
+    const { data, error } = await supabaseUntyped.rpc('get_mixable_job_recipe', { p_job_id: jobId });
+    if (error) throw error;
+    return assertRpcResult<MixableRecipeRow[]>(data, 'get_mixable_job_recipe');
+  }));
+  return perJob.flat().map((row) => ({
+    id: row.job_chemical_id,
+    job_id: row.job_id,
+    product_id: row.product_id,
+    product_name: row.product_name ?? 'Product',
+    rate_per_acre: row.rate_per_acre,
+    rate_unit: row.rate_unit,
+    warehouse: row.warehouse,
+    source_label: row.source_label,
+    customer_supplied: row.customer_supplied === true,
+  }));
 }
 
 export async function loadProducts(): Promise<Choice[]> {
@@ -235,11 +243,14 @@ export async function recordLeftover(
 
 // The database's refusal codes, said plainly. A message the database already wrote for people (after the code)
 // is shown as is; a bare code falls back to this list.
-const REFUSALS: Record<string, string> = {
+const REFUSALS: Record<string, string | { mixer: string; tankSize: string }> = {
   INSUFFICIENT_ROLE: 'Your login cannot mix loads. Ask the office.',
   AUTH_REQUIRED: 'You are signed out. Sign in again.',
   FIELD_LOAD_JOB_NOT_OPEN_BATCH: 'A job on this load is no longer open for mixing. Refresh the job list.',
-  FIELD_LOAD_ALREADY_INVOICED: 'A job on this load is already billed, so the load cannot change.',
+  FIELD_LOAD_ALREADY_INVOICED: {
+    mixer: 'A job on this load is already billed, so the load cannot change.',
+    tankSize: "A job on this tank is already billed, so its size can't be checked here. Ask the office.",
+  },
   FIELD_LOAD_RIG_INVALID: 'Pick an active rig.',
   FIELD_LOAD_MIXER_INVALID: 'Pick the mixer from the name list.',
   FIELD_LOAD_WATER_INVALID: 'Water cannot be more than the finished gallons.',
@@ -250,10 +261,16 @@ const REFUSALS: Record<string, string> = {
   LEFTOVER_NONE_REQUIRES_DRY_LOAD: '"None" is only for a dry load with no water. Pick ran dry, carried or to tote.',
   RAN_DRY_REQUIRES_ZERO_GALLONS: 'Ran dry means 0 gallons left.',
   LEFTOVER_GALLONS_REQUIRED: 'Enter how many gallons were left.',
-  FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE: 'You can only change a load you confirmed or one on your own job. Ask the office.',
+  FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE: {
+    mixer: 'You can only change a load you confirmed or one on your own job. Ask the office.',
+    tankSize: "Your login can't check this tank's size. Ask the office.",
+  },
   IDEMPOTENCY_INTENT_MISMATCH: 'Your earlier save may still be going through. Go back to the job list and open the latest load for the job.',
   IDEMPOTENCY_ARGUMENT_MISMATCH: 'Your earlier save may still be going through. Go back to the job list and open the latest load for the job.',
-  FIELD_LOAD_NOT_FOUND: 'That load was not found. Refresh the job list.',
+  FIELD_LOAD_NOT_FOUND: {
+    mixer: 'That load was not found. Refresh the job list.',
+    tankSize: "This tank couldn't be found, so its size can't be checked. Ask the office.",
+  },
   FIELD_LOAD_WAREHOUSE_INVALID: 'Pick an active warehouse for every product.',
   FIELD_LOAD_PRODUCT_NOT_FOUND: 'A product on this load was not found. Pick it again.',
   FIELD_LOAD_DUPLICATE_INPUT: 'A product is listed twice from the same line and warehouse. Combine them into one row.',
@@ -261,7 +278,20 @@ const REFUSALS: Record<string, string> = {
   FIELD_LOAD_ID_REQUEST_MISMATCH: 'This load was already saved with different details. Refresh to see it.',
   FIELD_LOAD_CORRECTION_INVALID: 'Enter a reason and at least one product.',
   JOB_NOT_FOUND: 'That job was not found. Refresh the job list.',
+  JOB_NOT_MIXABLE: 'A ticked job is no longer open for mixing. Refresh the job list.',
 };
+
+function parseRefusalMessage(raw: string) {
+  return /^([A-Z][A-Z0-9_]+)(?::\s*(.*))?$/s.exec(raw.trim());
+}
+
+export function fieldLoadSizeRefusalMessage(error: unknown): string | null {
+  const raw = (error as { message?: unknown } | null)?.message;
+  if (typeof raw !== 'string') return null;
+  const match = parseRefusalMessage(raw);
+  const refusal = match ? REFUSALS[match[1]] : undefined;
+  return typeof refusal === 'object' ? refusal.tankSize : null;
+}
 
 /** Plain text for a refusal: the database's own words when it gave any, otherwise our wording for its code. */
 export function mixerErrorMessage(error: unknown, fallback: string): string {
@@ -269,12 +299,14 @@ export function mixerErrorMessage(error: unknown, fallback: string): string {
   if (typeof raw !== 'string' || raw.trim() === '') return fallback;
   // A lost connection is not a database answer: the save may or may not have happened, so show the caller's words.
   if (/failed to fetch|network|load failed/i.test(raw)) return fallback;
-  const match = /^([A-Z][A-Z0-9_]+)(?::\s*(.*))?$/s.exec(raw.trim());
+  const match = parseRefusalMessage(raw);
   if (!match) return raw.trim();
   const [, code, detail] = match;
+  const refusal = REFUSALS[code];
+  const message = typeof refusal === 'object' ? refusal.mixer : refusal;
   // These two mean an earlier save may exist, so never add "Nothing was saved" to them (Luna r3 MED).
-  if (REFUSALS[code]) return ['IDEMPOTENCY_INTENT_MISMATCH', 'IDEMPOTENCY_ARGUMENT_MISMATCH', 'FIELD_LOAD_ID_REQUEST_MISMATCH'].includes(code)
-    ? REFUSALS[code] : `${REFUSALS[code]} Nothing was saved.`;
+  if (message) return ['IDEMPOTENCY_INTENT_MISMATCH', 'IDEMPOTENCY_ARGUMENT_MISMATCH', 'FIELD_LOAD_ID_REQUEST_MISMATCH'].includes(code)
+    ? message : `${message} Nothing was saved.`;
   if (detail && /\s/.test(detail)) return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
   return `${fallback} (${code})`;
 }

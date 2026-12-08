@@ -3630,12 +3630,19 @@ export function commandFedToInterpreter(command) {
 // delimiters, a non-ASCII space after one) that the reader and Bash disagreed
 // on where a here-document ends (PR #1632). Language runtimes were dropped
 // earlier: no word list tells writing from launching (Luna rounds 1-2).
-const NOTE_HEAD = /^(?:cat >>? ?|tee (?:-a )?)[A-Za-z0-9_./~:@%+,=-]+ <<'([A-Za-z0-9_]+)'$/;
+// Also allowed (2026-12-06, a note naming a proof path was refused): a quoted file
+// name, a "WORD" delimiter, and `cat <<'WORD' > FILE`; an unquoted WORD still
+// expands `$(...)` in the note, so it stays refused. FILE stays visible either way.
+const NOTE_FILE = String.raw`(?:[A-Za-z0-9_./~:@%+,=-]+|"[A-Za-z0-9_./~:@%+,=-]+"|'[A-Za-z0-9_./~:@%+,=-]+')`;
+const NOTE_HEAD = new RegExp(
+  String.raw`^(?:(?:cat >>? ?|tee (?:-a )?)${NOTE_FILE} <<(['"])([A-Za-z0-9_]+)\1|cat <<(['"])([A-Za-z0-9_]+)\3 >>? ?${NOTE_FILE})$`,
+);
 export function commandWithoutTextHeredocs(command) {
   const text = String(command ?? "");
   if (/\r/.test(text)) return text;
   const lines = text.replace(/\n$/, "").split("\n");
-  const word = lines.length >= 2 ? NOTE_HEAD.exec(lines[0])?.[1] : undefined;
+  const head = lines.length >= 2 ? NOTE_HEAD.exec(lines[0]) : null;
+  const word = head?.[2] ?? head?.[4];
   if (!word || lines[lines.length - 1] !== word) return text;
   if (lines.slice(1, -1).includes(word)) return text;
   return lines[0];

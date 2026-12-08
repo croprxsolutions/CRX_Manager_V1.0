@@ -40,6 +40,7 @@ const {
   mockNavigate,
   mockNotifyCreditLimit,
   mockLoadVehicleCarrierDefault,
+  mockLoadServiceRig,
   mockBillingReady,
   dirtyStates,
 } = vi.hoisted(() => ({
@@ -55,6 +56,7 @@ const {
   // has no dedicated DOM of its own, so this is how the third test observes it.
   dirtyStates: [] as boolean[],
   mockLoadVehicleCarrierDefault: vi.fn(),
+  mockLoadServiceRig: vi.fn(),
   mockBillingReady: { current: false },
 }));
 
@@ -158,6 +160,7 @@ vi.mock('../lib/vehicleCarrierDefaults', async (importOriginal) => {
     ...actual,
     VEHICLE_CARRIER_DEFAULT_DB_READY: true,
     loadVehicleCarrierDefault: mockLoadVehicleCarrierDefault,
+    loadApplicationServiceRigId: mockLoadServiceRig,
   };
 });
 vi.mock('../lib/jobServiceBillingSummary', async (importOriginal) => {
@@ -229,6 +232,7 @@ beforeEach(() => {
   dirtyStates.length = 0;
   mockRpc.mockResolvedValue({ data: null, error: null });
   mockLoadVehicleCarrierDefault.mockResolvedValue({ available: false, defaultGpa: null });
+  mockLoadServiceRig.mockResolvedValue(null);
   mockBillingReady.current = false;
 });
 
@@ -272,6 +276,161 @@ describe('JobDetail cross-record stale-load guard', () => {
 
     expect(await screen.findByText("Couldn't load this rig's default rate — enter it by hand.")).toBeTruthy();
     expect(screen.getByRole('button', { name: /Save Job/ })).toBeEnabled();
+  });
+
+  function mockRigsAndServices(services = [{ id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true }]) {
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'vehicles') {
+        return buildChain({ data: [
+          { id: 'rig-r', vehicle_name: 'Rig One', vehicle_type: 'sprayer' },
+          { id: 'rig-s', vehicle_name: 'Rig Two', vehicle_type: 'sprayer' },
+        ], error: null });
+      }
+      if (table === 'application_services') {
+        return buildChain({ data: services, error: null });
+      }
+      return buildChain({ data: [], error: null });
+    });
+  }
+  const selectWithOption = (value: string) => waitFor(() => {
+    const select = screen.getAllByRole('combobox').find((candidate) => candidate.querySelector(`option[value="${value}"]`));
+    if (!select) throw new Error(`No selector offers ${value}`);
+    return select as HTMLSelectElement;
+  });
+
+  it("picking a service fills an empty rig with the service's rig and offers its carrier default", async () => {
+    mockRigsAndServices();
+    mockLoadServiceRig.mockResolvedValue('rig-r');
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: 15 });
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-1');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+
+    const rigSelect = await selectWithOption('rig-r');
+    await waitFor(() => expect(rigSelect.value).toBe('rig-r'));
+    expect(mockLoadServiceRig).toHaveBeenCalledWith('svc-1');
+    expect(await screen.findByDisplayValue('15')).toBeTruthy();
+    expect(screen.getByText('(rig default)')).toBeTruthy();
+  });
+
+  it('picking a service never replaces a rig already chosen', async () => {
+    mockRigsAndServices();
+    mockLoadServiceRig.mockResolvedValue('rig-r');
+
+    mountAt('/jobs/new');
+    const rigSelect = await selectWithOption('rig-s');
+    await act(async () => { fireEvent.change(rigSelect, { target: { value: 'rig-s' } }); });
+    const serviceSelect = await selectWithOption('svc-1');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+
+    expect(rigSelect.value).toBe('rig-s');
+    expect(mockLoadServiceRig).not.toHaveBeenCalled();
+  });
+
+  it("a late service-rig reply never refills a rig the user cleared while it was loading", async () => {
+    mockRigsAndServices();
+    let reply: (rig: string | null) => void = () => {};
+    mockLoadServiceRig.mockReturnValue(new Promise<string | null>((resolve) => { reply = resolve; }));
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-1');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+    const rigSelect = await selectWithOption('rig-s');
+    await act(async () => { fireEvent.change(rigSelect, { target: { value: 'rig-s' } }); });
+    await act(async () => { fireEvent.change(rigSelect, { target: { value: '' } }); });
+    await act(async () => { reply('rig-r'); });
+
+    expect(rigSelect.value).toBe('');
+  });
+
+  it('keeps Save off while a picked service is still loading its rig (Sol early #4)', async () => {
+    mockRigsAndServices();
+    let reply: (rig: string | null) => void = () => {};
+    mockLoadServiceRig.mockReturnValue(new Promise<string | null>((resolve) => { reply = resolve; }));
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: null });
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-1');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+    expect(screen.getByRole('button', { name: /Save Job/ })).toBeDisabled();
+
+    await act(async () => { reply('rig-r'); });
+    const rigSelect = await selectWithOption('rig-r');
+    await waitFor(() => expect(rigSelect.value).toBe('rig-r'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save Job/ })).toBeEnabled());
+  });
+
+  it("a second service pick replaces the rig the first one filled in (Sol early #5)", async () => {
+    mockRigsAndServices([
+      { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
+      { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
+    ]);
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: null });
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-2');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+    const rigSelect = await selectWithOption('rig-r');
+    await waitFor(() => expect(rigSelect.value).toBe('rig-r'));
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-2' } }); });
+    await waitFor(() => expect(rigSelect.value).toBe('rig-s'));
+  });
+
+  it("a service with no rig clears the filled rig and its default rate (Sol gate r2)", async () => {
+    mockRigsAndServices([
+      { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
+      { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
+    ]);
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : null));
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: 15 });
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-2');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+    expect(await screen.findByDisplayValue('15')).toBeTruthy();
+    const rigSelect = await selectWithOption('rig-r');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-2' } }); });
+    await waitFor(() => expect(rigSelect.value).toBe(''));
+    expect(screen.queryByDisplayValue('15')).toBeNull();
+    expect(screen.queryByText('(rig default)')).toBeNull();
+  });
+
+  it("a second service's rig never keeps the first rig's default rate when its own lookup fails (Sol gate r3)", async () => {
+    mockRigsAndServices([
+      { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
+      { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
+    ]);
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
+    mockLoadVehicleCarrierDefault.mockImplementation(async (rigId: string) => (
+      rigId === 'rig-r' ? { available: true, defaultGpa: 15 } : { available: false, defaultGpa: null }));
+
+    mountAt('/jobs/new');
+    const serviceSelect = await selectWithOption('svc-2');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
+    expect(await screen.findByDisplayValue('15')).toBeTruthy();
+    const rigSelect = await selectWithOption('rig-s');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-2' } }); });
+    await waitFor(() => expect(rigSelect.value).toBe('rig-s'));
+    await waitFor(() => expect(screen.queryByDisplayValue('15')).toBeNull());
+  });
+
+  it('a rig picked by hand is never replaced by a later service pick', async () => {
+    mockRigsAndServices([
+      { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
+      { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
+    ]);
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
+    mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: null });
+
+    mountAt('/jobs/new');
+    const rigSelect = await selectWithOption('rig-r');
+    await act(async () => { fireEvent.change(rigSelect, { target: { value: 'rig-r' } }); });
+    const serviceSelect = await selectWithOption('svc-2');
+    await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-2' } }); });
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save Job/ })).toBeEnabled());
+    expect(rigSelect.value).toBe('rig-r');
   });
 
   it('opens the job when the separate billing-column read fails', async () => {

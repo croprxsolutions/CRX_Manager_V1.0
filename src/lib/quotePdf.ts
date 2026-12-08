@@ -325,7 +325,7 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
   }
 
   // ─── Every page: small logo from page 2, footer with page number ──
-  const footerText = [company.name, COMPANY_WEBSITE, company.email, 'Prices valid for the period shown above. Subject to product availability.']
+  const footerText = [company.name, COMPANY_WEBSITE, company.email, 'Quote valid until the date shown above. Prices and availability are subject to change due to manufacturer price increases, supply shortages or freight changes until the order is confirmed.']
     .filter(Boolean)
     .join('  •  ');
   drawPageFooters(doc, footerText, drawLogo);

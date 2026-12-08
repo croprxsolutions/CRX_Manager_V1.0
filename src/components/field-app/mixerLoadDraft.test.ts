@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changeProduct, draftFromInputs, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
+import { changeProduct, draftFromInputs, needsPlan, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
 import { mixerErrorMessage, type MixInput, type MixableJob, type RecipeLine } from './mixerTabletApi';
 
 const warehouses = [{ id: 'w-main', name: 'Main Warehouse' }, { id: 'w-east', name: 'East Shed' }];
@@ -15,6 +15,15 @@ describe('tankUnit', () => {
     expect(tankUnit('GPA')).toBe('gal');
     expect(tankUnit('lb / A')).toBe('lb');
     expect(tankUnit('oz')).toBe('oz');
+  });
+});
+
+describe('needsPlan', () => {
+  it('is true only for a substitute row that lost its planned product', () => {
+    const [planned] = draftFromRecipe([line()], 10, warehouses);
+    expect(needsPlan([planned])).toBe(false);
+    expect(needsPlan([{ ...planned, job_chemical_id: null, substitute_for: 'line-1', planned_product_id: null }])).toBe(true);
+    expect(needsPlan([withPlannedProduct({ ...planned, job_chemical_id: null, substitute_for: 'line-1', planned_product_id: null }, [line()])])).toBe(false);
   });
 });
 
@@ -110,6 +119,14 @@ describe('mixerErrorMessage', () => {
     expect(mixerErrorMessage(null, 'Not saved.')).toBe('Not saved.');
     expect(mixerErrorMessage({ message: 'IDEMPOTENCY_ARGUMENT_MISMATCH' }, 'x')).not.toMatch(/Nothing was saved/);
     expect(mixerErrorMessage({ message: 'TypeError: Failed to fetch' }, 'May not be saved.')).toBe('May not be saved.');
+  });
+
+  it.each([
+    ['FIELD_LOAD_ALREADY_INVOICED', 'A job on this load is already billed, so the load cannot change. Nothing was saved.'],
+    ['FIELD_LOAD_NOT_FOUND', 'That load was not found. Refresh the job list. Nothing was saved.'],
+    ['FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE', 'You can only change a load you confirmed or one on your own job. Ask the office. Nothing was saved.'],
+  ])('preserves the mixer wording for %s', (message, expected) => {
+    expect(mixerErrorMessage({ message }, 'x')).toBe(expected);
   });
 });
 

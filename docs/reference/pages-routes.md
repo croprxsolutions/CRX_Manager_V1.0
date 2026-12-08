@@ -1,4 +1,4 @@
-# Pages & Routes Reference (84 pages, 99 routes)
+# Pages & Routes Reference (85 pages, 100 routes)
 
 > Rebuilt 2026-09-26 from the router. Since 2026-10-22 every signed-in page and route lives in the shared page list `src/appPages.tsx`, which `src/App.tsx` builds its routes from; `src/App.tsx` itself keeps only the sign-in pages, the `/` landing redirect, the dev-only `DesignPreview`, the `*` catch-all, and the two `invoices/field-app/*` routes (a test pins their text there). The page count is the number of `lazy(` imports in those two files (it includes the `JobDetailRoute` wrapper and `DesignPreview`). The route count is the number of rows in this table, which lists every router path except `login`, `forgot-password`, `reset-password`, and the `*` catch-all. `npm run check:docs` (`scripts/check-doc-drift.mjs`) compares the page count with those files, but compares the route count only with this table's own rows: nothing checks that each row matches a real route, so rebuild the table from `src/appPages.tsx` whenever routes change. Redirect rows are routes kept for old bookmarks and render no page of their own. Role gates come from each page's `roles` in `src/appPages.tsx` (a route may narrow them); the router's `ProtectedRoute` and the page registry `PAGE_PERMISSIONS` in `src/lib/pagePermissions.ts` both read them.
 
@@ -26,7 +26,7 @@
 | `/delivery-remainders` | DeliveryRemainders | Pending remainder items across all customers |
 | `/my-route` | FieldRoute | **Field Mode** driver/applicator workspace — today's route of stops (deliveries + jobs) in a task-first mobile flow. Roles: admin/sales_rep/driver. Added 2026-06-14 (PR #80/#81) |
 | `/my-route/:id` | FieldStop | **Field Mode** single route-stop detail — complete a delivery or job from the field (signature, photos, quantities). Roles: admin/sales_rep/driver |
-| `/blend-tickets` | BlendTickets | OCR ticket processing with image upload |
+| `/blend-tickets` | BlendTickets | Manual blend ticket entry and review |
 | `/blend-tickets/:id` | BlendTicketDetail | Ticket review, approve/reject, create application record |
 | `/purchase-orders` | PurchaseOrders | PO list with status filters |
 | `/purchase-orders/new` | NewPurchaseOrder | Create PO from vendor catalog |
@@ -101,5 +101,6 @@
 | `/epa-lookups` | EpaLookups | Admin-only. DM-4: EPA chemistry proposals waiting for a decision and failed EPA lookups by number, with links to each product. Lookups are run and reviewed on the product page's Chemistry card. Added 2026-11-12 |
 | `/offline-work-review` | OfflineWorkReview | Admin/sales audited queue for resolving permanent offline delivery/job receipts without rerunning or deleting business work. |
 | `/field` | FieldView | Admin/sales/applicator. Field-app parity #38 — phone/mobile applicator field view (read-only "my jobs" cards). |
+| `/applicator-phone` | ApplicatorPhone | Admin/applicator. Slice 2 work-entry lists and forms. |
 | `/mixer` | MixerTablet | Admin/sales/applicator. Field app slice 2 mixer tablet: pick open batch jobs, confirm a load (stock leaves here), correct it with a reason, record leftover; the office enters loads for no-tablet jobs here too. No menu link while field loading is off. |
 | `/design-preview` | DesignPreview | **Dev/preview only** (hostname-gated, never on croprxsolutions.app): shared-component visual gallery for the design system. |

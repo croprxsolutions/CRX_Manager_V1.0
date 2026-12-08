@@ -71,6 +71,8 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   const inactive = await createApplicator(`Gone Gil ${tag}`, false);
   const job1 = `MIX-${tag}-1`;
   const job2 = `MIX-${tag}-2`;
+  const job3 = `MIX-${tag}-3`;
+  const job4 = `MIX-${tag}-4`;
   const rig = `Rig ${tag}`;
 
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -88,13 +90,17 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
     INSERT INTO public.ground_crew_members (crew_id, name) VALUES (${id('crew')}, 'Pat Mixer ${tag}');
     INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, applicator_id, vehicle_id, total_acres, stock_path) VALUES
       (${id('j1')}, '${job1}', ${id('cust')}, 'scheduled', current_date, '${crewBob.id}', ${id('rig')}, 40, 'batch'),
-      (${id('j2')}, '${job2}', ${id('cust')}, 'scheduled', current_date, NULL, NULL, 5, 'batch');
+      (${id('j2')}, '${job2}', ${id('cust')}, 'scheduled', current_date, NULL, NULL, 5, 'batch'),
+      (${id('j3')}, '${job3}', ${id('cust')}, 'scheduled', current_date, NULL, NULL, 5, 'batch'),
+      (${id('j4')}, '${job4}', ${id('cust')}, 'scheduled', current_date, NULL, NULL, 2, 'batch');
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES
-      (${id('j1')}, ${id('f1')}, 40, 0), (${id('j2')}, ${id('f2')}, 5, 0);
+      (${id('j1')}, ${id('f1')}, 40, 0), (${id('j2')}, ${id('f2')}, 5, 0), (${id('j3')}, ${id('f2')}, 5, 0), (${id('j4')}, ${id('f2')}, 2, 0);
     INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id) VALUES
       (${id('l1')}, ${id('j1')}, ${id('herb')}, 10, 'gal', 0.25, 'gal/ac', 0, 'Main Warehouse', false, NULL),
       (${id('l2')}, ${id('j1')}, ${id('adj')}, 4, 'gal', 0.1, 'gal/ac', 1, 'Main Warehouse', true, (SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1)),
-      (${id('l3')}, ${id('j2')}, ${id('gran')}, 500, 'lb', 100, 'lb/ac', 0, 'Main Warehouse', false, NULL);
+      (${id('l3')}, ${id('j2')}, ${id('gran')}, 500, 'lb', 100, 'lb/ac', 0, 'Main Warehouse', false, NULL),
+      (${id('l4')}, ${id('j4')}, ${id('gran')}, 200, 'lb', 100, 'lb/ac', 0, 'Main Warehouse', false, NULL);
+    UPDATE public.job_chemicals SET diluent_rate = 7.5 WHERE job_id = ${id('j1')};
     COMMIT;`);
   const stockRows = () => localSql(`SELECT string_agg(p.product_name || ' ' || coalesce(t.from_location, '+' || t.to_location) || ' ' || t.quantity::numeric(10,2), '; ' ORDER BY t.created_at, p.product_name)
     FROM public.inventory_transactions t JOIN public.products p ON p.id = t.product_id WHERE t.product_id IN (${id('herb')}, ${id('adj')}, ${id('gran')})`);
@@ -112,6 +118,15 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await fillByHint(page, '0.25 gal/ac × 40 ac = 10 gal', '10');
   await fillByHint(page, '0.1 gal/ac × 40 ac = 4 gal', '4');
   await expect(page.getByText('Source: (customer)')).toBeVisible();
+  // The job recipe, read-only above the tank rows: rate, total for the acres left, source. No prices, no water rate.
+  const recipe = page.locator('#mixer-recipe');
+  await expect(recipe.getByRole('heading', { name: 'Job recipe' })).toBeVisible();
+  // Sol r1 HIGH: the lines' diluent field is never shown as the job's water rate.
+  await expect(recipe.getByText('40 ac left')).toBeVisible();
+  await expect(recipe).not.toContainText(/water/i);
+  await expect(recipe.getByRole('listitem').filter({ hasText: `Invented Herbicide ${tag}` })).toContainText('0.25 gal/ac · 10 gal for 40 ac');
+  await expect(recipe.getByRole('listitem').filter({ hasText: `Invented Adjuvant ${tag}` })).toContainText('Customer supplies it');
+  await expect(recipe).not.toContainText(/\$|price|cost/i);
   // Sol r4 HIGH 2: a product cleared from its row is really cleared; Confirm asks for one instead of sending it.
   const herbRow = page.getByRole('listitem').filter({ hasText: '0.25 gal/ac × 40 ac = 10 gal' });
   await herbRow.getByRole('combobox', { name: 'Product' }).fill('');
@@ -125,7 +140,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByLabel('Water gallons').fill('286');
   await shot(page, info, '02-confirm-form');
   await page.getByRole('button', { name: 'Confirm load' }).click();
-  await expect(page.getByText(`Load on ${rig}`)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(new RegExp(`^Tank [0-9A-F]{6} on ${rig}$`))).toBeVisible({ timeout: 20_000 });
   await shot(page, info, '03-load-confirmed');
   // Stock left once, from the confirmed amount; the Customer-supplied line took none.
   expect(stockRows()).toBe(`Invented Herbicide ${tag} Main Warehouse 10.00`);
@@ -166,7 +181,10 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByRole('button', { name: 'Back to jobs' }).click();
   await page.getByLabel(`Mix for ${job1}`).check();
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
-  // Rows come from the job's last load (line ids kept), amounts blank with the plan for the acres left.
+  // Rows come from the job's last load (line ids kept), amounts blank with the plan for the acres left. The recipe
+  // panel shows the office's plan to this mixer, who is not on the job's crew (get_mixable_job_recipe).
+  await expect(page.locator('#mixer-recipe').getByRole('listitem').filter({ hasText: `Invented Herbicide ${tag}` })).toContainText('0.25 gal/ac · 10 gal for 40 ac');
+  await shot(page, info, '06a-unassigned-mixer-sees-recipe');
   await fillByHint(page, '0.25 gal/ac × 40 ac = 10 gal', '10');
   await fillByHint(page, '0.1 gal/ac × 40 ac = 4 gal', '4');
   await expect(page.getByText(/20 gal carried in from its last load/)).toBeVisible();
@@ -178,12 +196,35 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await shot(page, info, '06-unassigned-mixer-load-with-carry');
   expect(localSql(`SELECT l.carried_in_gallons::numeric(10,2) || ' by ' || l.confirmed_by FROM public.field_loads l
     WHERE l.confirmed_by = '${mixerAnn.id}'`)).toBe(`20.00 by ${mixerAnn.id}`);
-  // A first load on a job this mixer cannot read the plan for says so plainly.
+  // A first load on a job this mixer is not crew on now starts from the job's plan (it used to be refused).
   await page.getByRole('button', { name: 'Back to jobs' }).click();
   await page.getByLabel(`Mix for ${job2}`).check();
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
-  await expect(page.getByText(`No plan is visible to you for ${job2}`)).toBeVisible();
-  await shot(page, info, '07-unassigned-first-load-no-plan');
+  await expect(page.locator('#mixer-recipe').getByRole('listitem').filter({ hasText: `Invented Granule ${tag}` })).toContainText('100 lb/ac · 500 lb for 5 ac');
+  await expect(page.getByRole('listitem').filter({ hasText: '100 lb/ac × 5 ac = 500 lb' }).getByLabel('Tank amount')).toHaveValue('');
+  await shot(page, info, '07-unassigned-first-load-from-recipe');
+  // Sol r1 LOW: that mixer can save a first load from the recipe (job 4), and stock leaves once from the planned line.
+  await page.getByRole('button', { name: 'Back to jobs' }).click();
+  await page.getByLabel(`Mix for ${job2}`).uncheck();
+  await page.getByLabel(`Mix for ${job4}`).check();
+  await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
+  await fillByHint(page, '100 lb/ac × 2 ac = 200 lb', '200');
+  await pick(page, 'Rig', rig);
+  await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
+  await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('0');
+  await page.getByLabel('Water gallons').fill('0');
+  await page.getByRole('button', { name: 'Confirm load' }).click();
+  await expect(page.getByText(new RegExp(`^Tank [0-9A-F]{6} on ${rig}$`))).toBeVisible({ timeout: 20_000 });
+  await shot(page, info, '07a-unassigned-first-load-saved');
+  expect(localSql(`SELECT count(*) || ':' || bool_and(l.confirmed_by = '${mixerAnn.id}') FROM public.field_loads l
+    JOIN public.field_load_jobs lj ON lj.load_id = l.id WHERE lj.job_id = ${id('j4')}`)).toBe('1:true');
+  expect(stockRows()).toContain(`Invented Granule ${tag} Main Warehouse 200.00`);
+  // A job with no planned products cannot start its first load; the screen says who fixes it.
+  await page.getByRole('button', { name: 'Back to jobs' }).click();
+  await page.getByLabel(`Mix for ${job3}`).check();
+  await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
+  await expect(page.getByText(`${job3} has no products planned yet. Ask the office to add them to the job before its first load.`)).toBeVisible();
+  await shot(page, info, '07b-no-products-planned');
 
   // 5. The office enters the dry, no-tablet load for job 2: leftover "none" is one tap.
   await signIn(page, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
@@ -224,11 +265,17 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await shot(page, info, '08-office-dry-load-after-reload-and-expired-receipt');
   expect(localSql(`SELECT count(*) FROM public.field_load_jobs WHERE job_id = ${id('j2')}`)).toBe('1');
   expect(stockRows()).toContain(`Invented Granule ${tag} Main Warehouse 500.00`);
-  expect(stockRows().match(/Invented Granule/g)).toHaveLength(1);
+  expect(stockRows().match(/Invented Granule/g)).toHaveLength(2);
 
   // 6. The database refuses the inactive applicator; the screen never gets a list for it.
   expect(() => asUser(inactive.id, 'SELECT count(*) FROM public.get_mixable_jobs();')).toThrow(/INSUFFICIENT_ROLE/);
-  expect(asUser(mixerAnn.id, `SELECT count(*) FROM public.get_mixable_jobs() WHERE job_number LIKE 'MIX-${tag}-%';`)).toBe('2');
+  expect(asUser(mixerAnn.id, `SELECT count(*) FROM public.get_mixable_jobs() WHERE job_number LIKE 'MIX-${tag}-%';`)).toBe('4');
+  // The recipe reader refuses the inactive applicator too, and gives a mixer off the crew no price or cost column (Sol r2 LOW).
+  expect(() => asUser(inactive.id, `SELECT count(*) FROM public.get_mixable_job_recipe(${id('j1')});`)).toThrow(/INSUFFICIENT_ROLE/);
+  const recipeColumns = asUser(mixerAnn.id, `SELECT string_agg(k, ',' ORDER BY k) FROM (SELECT DISTINCT jsonb_object_keys(to_jsonb(r)) AS k
+    FROM public.get_mixable_job_recipe(${id('j1')}) r) keys;`);
+  expect(recipeColumns).toContain('rate_per_acre');
+  expect(recipeColumns).not.toMatch(/price|cost|cents|margin|commission/);
   await signIn(page, inactive.email, inactive.password).catch(() => undefined);
   await page.goto('/mixer');
   await expect(page.getByText(`${job1} · Invented Mixer Farm ${tag}`)).toHaveCount(0);
@@ -258,7 +305,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByLabel('Reason for the correction').fill('Adjuvant had not arrived');
   await page.getByRole('button', { name: 'Save correction' }).click();
   await expect(page.getByText('Load corrected. Stock was adjusted to match.')).toBeVisible({ timeout: 20_000 });
-  const recipeRead = page.waitForResponse((r) => r.url().includes('/rest/v1/job_chemicals_crew'));
+  const recipeRead = page.waitForResponse((r) => r.url().includes('/rest/v1/rpc/get_mixable_job_recipe'));
   await page.getByRole('button', { name: 'Correct load' }).click();
   await recipeRead;
   const substituteRow = await correctionRow('4');

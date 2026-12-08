@@ -1463,6 +1463,32 @@ for (const command of [
   "cat >> /c/Users/mason/AppData/Local/notes/handover.md <<'EOF'\nDo not rm -rf .claude/worktrees/peaceful-franklin-16bbb4 until its PR lands.\nEOF",
   "tee -a /c/Users/mason/notes/a.md <<'EOF'\nmv .claude/session-state aside? Never.\nEOF",
 ]) assertEntrypointAllowed({ tool_name: "Bash", tool_input: { command } }, `here-document note: ${command.split("\n")[0]}`);
+// 2026-12-06 (Mason, r8): a plain note that only MENTIONS a review-proof path is not a
+// proof write. Strict note shapes: quoted file, "WORD" delimiter, `cat <<'WORD' > FILE`.
+const NOTE = "C:/Claude/crx-ci-watch/prs/3179.md";
+const NOTE_BODY = `Review proof kept at C:/CRX_wt/x/${PROOF} (clean).`;
+for (const command of [
+  `cat > ${NOTE} <<'EOF'\n${NOTE_BODY}\nEOF`,
+  `cat > "${NOTE}" <<'EOF'\n${NOTE_BODY}\nEOF`,
+  `cat >> ${NOTE} <<"EOF"\n${NOTE_BODY}\nEOF`,
+  `cat <<'EOF' > ${NOTE}\n${NOTE_BODY}\nEOF`,
+  `cat <<"EOF" >> "${NOTE}"\n${NOTE_BODY}\nEOF`,
+  `tee -a '${NOTE}' <<'EOF'\n${NOTE_BODY}\nEOF`,
+]) assertEntrypointAllowed({ tool_name: "Bash", tool_input: { command } }, `note mentioning a proof path: ${command.split("\n")[0]}`);
+// Real proof writes and note shapes that could run text stay refused.
+for (const [command, label] of [
+  [`cat > ${NOTE} <<EOF\n${NOTE_BODY}\nEOF`, "unquoted delimiter (the note body would expand)"],
+  [`cat > ${NOTE} <<'EOF'\n$(cat ${PROOF})\nEOF\nrm -f x`, "text after the closing line"],
+  [`cat > "${PROOF}" <<'EOF'\n{}\nEOF`, "quoted proof file written"],
+  [`cat <<'EOF' > ${PROOF}\n{}\nEOF`, "cat <<WORD > proof"],
+  [`cat <<"EOF" >> "${PROOF}"\n{}\nEOF`, "cat <<WORD >> quoted proof"],
+  [`tee -a '${PROOF}' <<'EOF'\n{}\nEOF`, "tee into a quoted proof"],
+  [`cat <<'EOF' > ${NOTE} && echo '{}' > ${PROOF}\n${NOTE_BODY}\nEOF`, "note head chained to a proof write"],
+  [`echo '{}' > ${PROOF}`, "echo into a proof"],
+]) {
+  const result = run({ tool_name: "Bash", tool_input: { command } });
+  assert.match(result.stdout, /"permissionDecision":"deny"/, `still denied: ${label}`);
+}
 for (const [command, label] of [
   ["rm -rf .claude/session-state", "plain rm"],
   ["mv .claude/session-state /tmp/x", "plain mv"],

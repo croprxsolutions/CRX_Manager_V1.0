@@ -7,7 +7,9 @@ import {
   VEHICLE_CARRIER_DEFAULT_DB_READY,
   applyRigCarrierDefault,
   carrierRateSourceLabel,
+  loadApplicationServiceRigId,
   loadVehicleCarrierDefault,
+  serviceRigToFill,
 } from './vehicleCarrierDefaults';
 
 function resultChain(result: { data: unknown; error: unknown }) {
@@ -47,5 +49,26 @@ describe('rig carrier defaults', () => {
     expect(carrierRateSourceLabel('15', 'loaded')).toBe("(this job's rate)");
     expect(carrierRateSourceLabel('15', 'manual')).toBe("(this job's rate)");
     expect(carrierRateSourceLabel('', null)).toBeNull();
+  });
+});
+
+describe('service rig fill (mirrors the 2.3 database rule)', () => {
+  it('fills only an empty rig, and only with an active rig', () => {
+    expect(serviceRigToFill('', 'rig-1', ['rig-1', 'rig-2'])).toBe('rig-1');
+    expect(serviceRigToFill('rig-2', 'rig-1', ['rig-1', 'rig-2'])).toBeNull();
+    expect(serviceRigToFill('', 'rig-gone', ['rig-1'])).toBeNull();
+    expect(serviceRigToFill('', null, ['rig-1'])).toBeNull();
+  });
+
+  it('reads the service rig and treats an error or a missing row as no rig', async () => {
+    mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: 'rig-1', is_active: true }, error: null }));
+    await expect(loadApplicationServiceRigId('svc-1')).resolves.toBe('rig-1');
+    // A retired service fills no rig.
+    mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: 'rig-1', is_active: false }, error: null }));
+    await expect(loadApplicationServiceRigId('svc-1')).resolves.toBeNull();
+    mockFrom.mockReturnValueOnce(resultChain({ data: null, error: { message: 'denied' } }));
+    await expect(loadApplicationServiceRigId('svc-1')).resolves.toBeNull();
+    mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: null }, error: null }));
+    await expect(loadApplicationServiceRigId('svc-1')).resolves.toBeNull();
   });
 });

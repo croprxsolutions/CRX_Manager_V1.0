@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 
-const ALLOWED_FILES = ['sentry.ts', 'AuthContext.tsx', 'useOCRProcessor.ts'];
+const ALLOWED_FILES = ['sentry.ts', 'AuthContext.tsx'];
 
 function findSourceFiles(dir: string): string[] {
   const results: string[] = [];

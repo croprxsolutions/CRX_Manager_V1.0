@@ -86,12 +86,12 @@ const poItems = [
 
 function query(data: unknown) {
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'order', 'in', 'ilike', 'limit', 'range']) {
+  for (const method of ['select', 'eq', 'is', 'order', 'in', 'ilike', 'limit', 'range']) {
     builder[method] = vi.fn(() => builder);
   }
   builder.maybeSingle = vi.fn(() => Promise.resolve({ data, error: null }));
   builder.then = (resolve: (value: unknown) => void) =>
-    Promise.resolve({ data, error: null }).then(resolve);
+    Promise.resolve({ data, error: null, count: Array.isArray(data) ? data.length : null }).then(resolve);
   return builder;
 }
 

@@ -7,6 +7,7 @@ import MixerInputRows from './MixerInputRows';
 import MixerLeftoverFields from './MixerLeftoverFields';
 import { LEFTOVER_LABELS, currentInputs, draftFromInputs, draftProblems, leftoverGallons, leftoverProblem, toRequest, withPlannedProduct, type DraftInput } from './mixerLoadDraft';
 import { loadRecipe, type Choice, type FieldLoad, type LeftoverDisposition, type LoadInputRequest } from './mixerTabletApi';
+import { tankCode } from './tankCode';
 
 interface MixerLoadViewProps {
   load: FieldLoad;
@@ -40,6 +41,8 @@ export default function MixerLoadView({ load, products, warehouses, saving, onBa
   const [leftover, setLeftover] = useState<LeftoverDisposition | ''>('');
   const [leftoverText, setLeftoverText] = useState('');
   const [tried, setTried] = useState<'correct' | 'leftover' | null>(null);
+  // Rows wait for the plan, so a product picked meanwhile keeps its planned source (Sol r1 MED).
+  const [planLoading, setPlanLoading] = useState(false);
   const jobLabel = (jobId: string | null) => {
     const job = load.jobs.find((j) => j.job_id === jobId);
     return job ? `${job.job_number} · ${job.customer_name}` : 'Job';
@@ -52,17 +55,21 @@ export default function MixerLoadView({ load, products, warehouses, saving, onBa
     setReason('');
     setTried(null);
     setCorrecting(true);
+    setPlanLoading(true);
     // A substitute's own line is not in the saved input; the plan names it, so picking the planned product again
     // restores the line and its source (Codex App P2). A plan this login cannot read leaves the rows as they are.
-    loadRecipe(load.jobs.map((job) => job.job_id))
-      .then((lines) => setRows((current) => current.map((row) => withPlannedProduct(row, lines))))
-      .catch(() => undefined);
+    // One job at a time: a load's job that has closed since is refused (JOB_NOT_MIXABLE) without hiding the others' plans.
+    Promise.all(load.jobs.map((job) => loadRecipe([job.job_id]).catch(() => [])))
+      .then((perJob) => setRows((current) => current.map((row) => withPlannedProduct(row, perJob.flat()))))
+      .catch(() => undefined)
+      .finally(() => setPlanLoading(false));
   }
 
   return (
     <div className="space-y-6">
-      <SectionCard id="mixer-load-view" icon={<ClipboardList className="h-5 w-5" />} title={`Load on ${load.vehicle_name}`}>
+      <SectionCard id="mixer-load-view" icon={<ClipboardList className="h-5 w-5" />} title={`${tankCode(load.load_id)} on ${load.vehicle_name}`}>
         <div className="space-y-3 p-4 text-base">
+          <p className="font-semibold">Mark the tank “{tankCode(load.load_id)}” so the applicator picks this load.</p>
           <p>
             Mixed by {load.mixed_by_name} · {new Date(load.confirmed_at).toLocaleString()} · {load.finished_gallons} gal finished,{' '}
             {load.water_gallons} gal water{load.carried_in_gallons > 0 ? ` · ${load.carried_in_gallons} gal carried in` : ''}
@@ -119,7 +126,7 @@ export default function MixerLoadView({ load, products, warehouses, saving, onBa
         <section aria-labelledby="correct-heading" className="space-y-4">
           <h2 id="correct-heading" className="font-heading text-xl font-bold">Correct this load</h2>
           <p className="text-sm text-gray-600">Fix what really went in. Set a product to 0 if it was never added. Stock is put back or taken to match.</p>
-          <MixerInputRows rows={rows} onChange={setRows} products={products} warehouses={warehouses} jobLabel={jobLabel} disabled={saving} allowAdd={false} />
+          <MixerInputRows rows={rows} onChange={setRows} products={products} warehouses={warehouses} jobLabel={jobLabel} disabled={saving || planLoading} allowAdd={false} />
           <label className="block text-sm font-medium text-secondary">
             Reason for the correction
             <textarea value={reason} onChange={(e) => setReason(e.target.value)} disabled={saving} rows={2}
@@ -132,7 +139,7 @@ export default function MixerLoadView({ load, products, warehouses, saving, onBa
           )}
           <div className="flex flex-wrap gap-3">
             <Button variant="secondary" size="lg" onClick={() => setCorrecting(false)} disabled={saving}>Cancel correction</Button>
-            <Button size="lg" loading={saving} onClick={() => {
+            <Button size="lg" loading={saving} disabled={planLoading} onClick={() => {
               setTried('correct');
               if (correctionProblems.length === 0) onCorrect(reason.trim(), toRequest(rows));
             }}>

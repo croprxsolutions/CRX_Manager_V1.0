@@ -187,6 +187,10 @@ The only sanctioned way to apply a migration to the live database:
 6. After a successful schema change, run the `regen-schema-registry` workflow against
    that same database source. Do not use stamp-only mode as a substitute for live
    introspection; the schema-aware hooks must see the new columns and constraints.
+   **Provers apply the candidate with `applyAsOneMessage`** (`scripts/smoke/undo-paths/harness.mjs`): it
+   sends the file as one `BEGIN ... COMMIT` message like `apply-migration-file.mjs`, so a
+   `statement_timestamp()` vs `transaction_timestamp()` guard fails in proof, not on the live apply (#3150).
+   Self-test: `node scripts/smoke/undo-paths/apply-as-one-message.selftest.mjs`. Use an `ON COMMIT DROP` marker, not timestamps.
 7. **Plan one follow-up commit if the migration adds or replaces a function.** Three checks
    compare files with the live database, so they pass before the apply and fail only after it
    (WP-PM-10, #1486/#1494, 2026-11-05). Name this commit in the PR plan and push it right

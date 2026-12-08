@@ -57,7 +57,7 @@ describe('Amount due: early-pay discount block', () => {
     const { rerender } = render(<InvoiceAmountDue {...base} paidCents={123700} balanceCents={0} earlyPay={offer} />);
     expect(screen.getByRole('region', { name: 'Early-pay discount' })).toHaveTextContent('Not taken: paid without the discount.');
     rerender(<InvoiceAmountDue {...base} paidCents={2474} balanceCents={121226} earlyPay={{ ...offer, blocked: 'late' }} />);
-    expect(screen.getByRole('region', { name: 'Early-pay discount' })).toHaveTextContent('can no longer be taken: an earlier payment was dated after it.');
+    expect(screen.getByRole('region', { name: 'Early-pay discount' })).toHaveTextContent('can no longer be taken: an earlier payment on this invoice was dated after Dec 11, 2026.');
   });
 
   it('shows the action only when given (admin)', () => {

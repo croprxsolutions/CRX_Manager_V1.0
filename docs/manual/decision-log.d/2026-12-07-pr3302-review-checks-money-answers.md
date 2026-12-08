@@ -32,6 +32,10 @@
 
 **Decision (Mason, 2026-12-08, Q15):** "A: own contract (Recommended)". The mixer screen's layout (rows, pre-fill, shared boxes, several pours per row, retry after a reload) is designed in its own short screens-lane contract, reviewed before 2.5 goes live; Q10, Q11 and Q14 carry over unchanged (Q11's tick becomes a grower's-own amount there). The 2.5 contract keeps only what the database checks when a fill is saved.
 
+**Decision (Mason, 2026-12-08, Q16):** "A: show it, office picks (Recommended)". When the shared tank that set a job's price date gave that job none of the product, the app does not re-figure the date by itself: the draft shows that fact on the line and holds it until the office picks the price. Normal jobs never see it.
+
+**Decision (Mason, 2026-12-08, Q17):** "A: block, one keep clears (Recommended)". Two passes on one field and day still hold close until the office reviews them, but one keep or remove on either pass settles that pair (a real same-day refill closes after one click). This supersedes SPEC's "flag" for close; the work-entries lane makes the change before batch billing goes live.
+
 **Why:** these are the business rules behind `docs/plans/field-application/CONTRACT-review-checks.md` (slice 2.5); the answers were relayed from the field application orchestrator chat with Mason's exact words.
 
 **What this forbids/implies:** the 2.5 build and the slice 3 billing engine follow these rules; no typed increase of billed product; no automatic billing of no-acre tank product; no close blocker for it (the invoice waits instead); a tank fix never unposts, credits or re-invoices a final bill (Q7).

@@ -50,6 +50,7 @@ import { pullRequestUrlFor,
   insertDecisionEntry,
   ownerAcceptLogTarget,
   readSkipReceipts,
+  sameChangeIn,
   skipDeadlineMs,
   solAcceptFileName,
   solSkipSummary,
@@ -176,7 +177,7 @@ for (let attempt = 0; attempt < 5 && !saved; attempt++) {
     record, numbers, pullRequest: pr.number, pullRequestUrl: pr.url,
     issuedAt: new Date(now).toISOString(),
     expiresAt: new Date(deadline).toISOString(),
-    nonce: randomBytes(16).toString("hex"), code, sessionId,
+    nonce: randomBytes(16).toString("hex"), code, sessionId, sameChange: sameChangeIn(git, record),
   });
   try { writeApprovalRequest(stateDir, payload); saved = JSON.parse(payload); }
   catch (err) { if (err?.code !== "EEXIST") die(`could not save the request (${err?.message || err}).`); }

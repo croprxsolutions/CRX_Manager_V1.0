@@ -574,10 +574,14 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
     const code = reqFor(rec9, [3, 4]);
     const shown = shownFor[code];
     assert.deepEqual([...shown.matchAll(/^Finding (\d) of 4/gm)].map((m) => m[1]), ["1", "2", "3", "4"], "mixed: the repeats are listed too");
-    assert.match(shown, /Finding 1 of 4 .*\n {2}Sol says you already skipped this on Dec 7, 2026\.\n/, "mixed: a repeat says when he skipped it");
-    assert.match(shown, /Finding 2 of 4 .*\n {2}Sol says you already skipped this on Dec 7, 2026\. It was HIGH then and is BLOCKER now\.\n/, "mixed: a raised severity is said");
+    assert.match(shown, /Finding 1 of 4 .*\n {2}Sol says you already skipped this on Dec 7, 2026\. The file may have changed since then, so judge it again as written here\.\n/, "mixed: no proof the code is unchanged, so it says so");
+    assert.match(shown, /Finding 2 of 4 .*\n {2}Sol says you already skipped this on Dec 7, 2026\. The file may have changed[^.]*\. It was HIGH then and is BLOCKER now\.\n/, "mixed: a raised severity is said");
     assert.doesNotMatch(shown, /Finding 3 of 4 .*\n {2}Sol says/, "mixed: a NEW finding is not marked");
-    assert.match(shown, /repeats included \(for example: skip 1 2 3\)/, "mixed: the example names the repeats");
+    assert.match(shown, /a repeat included\.\nTo skip only some, reply skip and their numbers \(for example: skip 1\)/, "mixed: the example never names the whole list");
+    const same = buildSolSkipPayload({ record: rec9, numbers: [3], pullRequest: 2200, sameChange: (file) => file === "src/a.ts", expiresAt: iso(NOW) });
+    assert.match(JSON.parse(same).summary.join("\n"), /Finding 1 of 4 .*\n  Sol says you already skipped this on Dec 7, 2026\.\n/, "mixed: unchanged code gets the plain line");
+    const twice = { ...rec9, findings: rec9.findings.map((f) => (f.n === 2 ? { ...f, same_as: "d240b31a7419/1" } : f)) };
+    assert.doesNotMatch(shownFor[reqFor(twice, [3, 4])], /already skipped|Finding [12] of/, "mixed: one earlier skip claimed twice counts for neither");
     assert.equal(skipReply(code, "skip").ok, true, "mixed: one skip");
     const receipts9 = () => readSkipReceipts(stateDir, H9);
     const got = collectAcceptances({ record: rec9, readAcceptance: () => null, readSkips: receipts9, checkReply: assertReplyAlone, checkShown: assertSkipShown });

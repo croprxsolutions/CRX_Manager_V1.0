@@ -178,6 +178,38 @@ function gaps(tag) {
   return out;
 }
 
+/** Taha 2026-12-08: an unedited rolled-over booking keeps its money. A sent booking with a drawn Firm line
+ * (remainder copy), an undrawn Maybe line and a rate-per-acre line, rolled over; returns each new line's
+ * total|profit|margin|$-per-acre|oz-per-acre (largest first) and the new booking's total|cost|profit|margin. */
+function money(tag) {
+  const farm = randomUUID();
+  psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${farm}', '[RC ${RUN}] ${tag} Farm');`);
+  const quote = { quote_number: `QRC-${RUN}-${tag}`, status: 'draft', tier: 1, commission_split: { splits: [] },
+    customer_id: farm, is_planned: true, section_ids_v1: true };
+  const secs = [
+    { section_name: 'F', sort_order: 0, needed_by_date: '2027-03-15', confidence: 'firm',
+      items: [{ product_id: P.atz, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 150, unit_size: 'gal' }] },
+    { section_name: 'M', sort_order: 1, needed_by_date: '2027-05-01', confidence: 'maybe',
+      items: [{ product_id: P.ams, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 80, unit_size: 'gal' },
+        { product_id: P.ams, sort_order: 1, calc_mode: 'rate_acres', actual_rate: 32, rate_unit: 'oz', acres: 40, unit_size: 'gal' }] },
+  ];
+  const s = must(rpc(REP, `public.save_quote(NULL, ${lit(quote)}, ${lit(secs)}, '${REP}', '${key(tag)}')`), `create ${tag}`).quote_id;
+  send(s);
+  draw(s, 'atz', 50);
+  const n = roll(s).quote_id;
+  const two = (c) => `to_char(COALESCE(${c}, -1), 'FM999990.00')`;
+  return {
+    n,
+    lines: scalar(`SELECT string_agg(${two('total_price')} || '/' || ${two('profit')} || '/' || ${two('net_margin')} || '/'
+        || ${two('price_per_acre')} || '/' || ${two('oz_per_acre')}, ',' ORDER BY total_price DESC, id)
+      FROM public.quote_items WHERE quote_id = '${n}';`),
+    quote: scalar(`SELECT ${two('total_price')} || '|' || ${two('total_cost')} || '|' || ${two('total_profit')} || '|' || ${two('total_margin_pct')}
+      FROM public.quotes WHERE id = '${n}';`),
+  };
+}
+const MONEY_LINES = '1200.00/900.00/75.00/0.00/0.00,960.00/720.00/75.00/0.00/0.00,120.00/90.00/75.00/3.00/32.00';
+const MONEY_QUOTE = '2280.00|570.00|1710.00|75.00';
+
 try {
   if (!REUSE) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
   assert.equal(implMd5(), M1_MD5, 'the rollover body must start as 20270417160000\'s');
@@ -190,6 +222,8 @@ try {
   assert.equal(before.orderSections, 'M=maybe|0,F=firm|100', 'BEFORE draws come off the Maybe line first');
   assert.equal(before.mixedSections, 'M=maybe|100,F1=firm|40,F2=firm|30', 'BEFORE mixed draws come off Maybe first');
   assert.equal(before.mixed, false);
+  const moneyBefore = money('money-before');
+  assert.equal(moneyBefore.quote, '0.00|0.00|0.00|0.00', `BEFORE an unedited rolled-over booking totals $0: ${JSON.stringify(moneyBefore)}`);
   console.log('[close] BEFORE: a stale level sends, the Firm remainder is too large, an undated Firm sends, a deleted sent successor rolls again');
 
   // Luna r7 HIGH: made before B7, a draft with a rep-set sent_at and a booking really sent.
@@ -494,6 +528,15 @@ try {
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${m11a}';`);
   assert.equal(must(close(REP, m11b, k11), 'replay after the old booking is deleted too (Sol r2 MED 8)').status, 'closed_short');
   console.log('[close] Sol fixes: a rollover of an unsent rollover waits for (or names) its parent; a drawn-on deleted draft blocks a re-roll; a preset sent_at is still checked; no season refused; the middle booking says what replaced it; a closed source replays after its successor or itself is deleted; a rep-set sent_at offers and allows no close; a closed or deleted source has no Firm left');
+
+  // Taha 2026-12-08: an unedited rolled-over booking previews, emails and freezes its real money, as save_quote stores it.
+  const m = money('money-after');
+  assert.equal(m.lines, MONEY_LINES, 'AFTER each copied line stores its money from the copied quantity');
+  assert.equal(m.quote, MONEY_QUOTE, 'AFTER the new booking stores its totals');
+  send(m.n);
+  assert.equal(scalar(`SELECT to_char((snapshot_data->'quote'->>'total_price')::numeric, 'FM999990.00') FROM public.quote_versions
+    WHERE quote_id = '${m.n}' ORDER BY version_number DESC LIMIT 1;`), '2280.00', 'sent with no save, the frozen version has the real total');
+  console.log('[close] an unedited rolled-over booking stores its line and booking totals; a send with no save freezes them');
 
   // ---- Rollback keeps the Send check; then re-apply.
   const s8 = book('preback', [firm(100)]);

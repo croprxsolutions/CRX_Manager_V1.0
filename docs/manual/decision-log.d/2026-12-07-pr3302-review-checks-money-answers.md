@@ -1,4 +1,4 @@
-## 2026-12-07 — PR #3302: Field 2.5 review-checks money answers (Questions 1–7)
+## 2026-12-07 — PR #3302: Field 2.5 review-checks money answers (Questions 1–8)
 
 **Decision (Mason, 2026-12-07, Q1):** "yes but need to make sure we account for it abs doesnt get lost in system." Product in a tank with no acres logged against it is not billed, and it must never silently disappear: it stays on an office list until someone links the work, fixes the leftover, or writes it off with a reason (actor and reason recorded).
 
@@ -13,6 +13,8 @@
 **Decision (Mason, 2026-12-07, Q6):** "6 A" (Recommended). A job can close while its tank has product with no acres; the tank stays on the office "tank product with no acres" list, and the jobs on that tank cannot be invoiced until it is dealt with (link the work, fix the leftover, or write it off with a reason). The crew is never held up.
 
 **Decision (Mason, 2026-12-07, Q7):** "7A" (Recommended). When a tank is fixed after a job's bill is final (posted, or finalized at $0), the fix still corrects the tank, the stock and the spray record through the normal close checks, but never changes the posted bill: it marks the bill "correction needed" with each customer's old and new cents, and the office fixes it through slice 3's credit / replacement-invoice steps. Asked after the after-final-billing branch drew a BLOCKER or HIGH from Astra in rounds 5, 6 and 7, per the AGENTS.md stop rule.
+
+**Decision (Mason, 2026-12-07, Q8):** "i want it to fix anything and everything, give me handoff to fresh session to keep working on it" (option B, not the recommended A). After Astra round 9 found the one-click tank fix still drawing BLOCKER/HIGH findings (rounds 6–9), Mason chose to keep the fix covering every repair (amounts, wrong product, tank size, leftover, carries, missed transfers, carry plus tote, segment moves, measurements, after-final-bill marking) and continue review, rather than moving rare repairs to the slice 3 corrections screen. He was told first what narrowing would have given up.
 
 **Why:** these are the business rules behind `docs/plans/field-application/CONTRACT-review-checks.md` (slice 2.5); the answers were relayed from the field application orchestrator chat with Mason's exact words.
 

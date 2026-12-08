@@ -77,8 +77,8 @@ const bindNames = ["Classify CI scope", "SQL Migration Validation", "Lint, Type 
 const pr3303 = [...bindNames.map((n) => job(n, "FAILURE", OLD_RUN, "2026-12-08T01:44:00Z")),
   // The newer run SKIPPED E2E Smoke Tests (live rows); readiness reads a skip as fine.
   ...bindNames.map((n) => job(n, n === "E2E Smoke Tests" ? "SKIPPED" : "SUCCESS", NEW_RUN, "2026-12-08T01:45:45Z"))];
-const runs3303 = { [OLD_RUN]: { conclusion: "cancelled", created_at: "2026-12-08T01:42:00Z" },
-  [NEW_RUN]: { conclusion: "success", created_at: "2026-12-08T01:43:30Z" } };
+const runs3303 = { [OLD_RUN]: { conclusion: "cancelled", created_at: "2026-12-08T01:42:14Z", run_started_at: "2026-12-08T01:42:14Z", workflow_id: 9 },
+  [NEW_RUN]: { conclusion: "success", created_at: "2026-12-08T01:43:13Z", run_started_at: "2026-12-08T01:43:13Z", workflow_id: 9 } };
 assert.deepEqual(checkCounts(pr3303, runs3303), { total: 8, pending: 0, bad: [], cancelledPassed: bindNames });
 assert.match(formatBlock(3303, { title: "t", statusCheckRollup: pr3303 }, { nodes: [] }, "NO SOL NEEDED: x", null, runs3303),
   /checks: 8 total, 0 pending, 0 bad; 4 cancelled, passed later \(Classify CI scope; SQL Migration Validation; Lint, Type Check, Test, Build; E2E Smoke Tests\)/);
@@ -90,7 +90,12 @@ for (const [rollup, runs] of [
   [pr3303, { ...runs3303, [OLD_RUN]: { ...runs3303[OLD_RUN], conclusion: "failure" } }],
   [pr3303, { [NEW_RUN]: runs3303[NEW_RUN] }],
   [noRuns, runs3303],
-  [pr3303, { [OLD_RUN]: { conclusion: "cancelled", created_at: "2026-12-08T02:00:00Z" }, [NEW_RUN]: runs3303[NEW_RUN] }],
+  [pr3303, { [OLD_RUN]: { ...runs3303[OLD_RUN], created_at: "2026-12-08T02:00:00Z", run_started_at: "2026-12-08T02:00:00Z" }, [NEW_RUN]: runs3303[NEW_RUN] }],
+  // Terra r1 HIGH: the old run was RE-RUN after the pass (created_at unchanged, run_started_at moved) and failed again.
+  [pr3303, { ...runs3303, [OLD_RUN]: { ...runs3303[OLD_RUN], run_started_at: "2026-12-08T04:47:00Z" } }],
+  [pr3303, { ...runs3303, [OLD_RUN]: { ...runs3303[OLD_RUN], run_started_at: undefined } }],
+  // Terra r1 MED: a different workflow file that shares the display name.
+  [pr3303, { ...runs3303, [NEW_RUN]: { ...runs3303[NEW_RUN], workflow_id: 10 } }],
   [[...noRuns, ...bindNames.map((n) => ({ ...job(n, "SUCCESS", NEW_RUN), workflowName: "Other" }))], runs3303],
   [pr3303, {}],
   // The newer run was itself cancelled.
@@ -104,8 +109,8 @@ assert.deepEqual(checkCounts([job("x", "TIMED_OUT", OLD_RUN), job("x", "SUCCESS"
 const SHA = "ef95fe568100706e051c2c9125cb16aba826a5bb";
 let calls = 0;
 const fakeGh = () => { calls++; return JSON.stringify({ workflow_runs: [
-  { id: 47964773086, head_sha: SHA, conclusion: "cancelled", created_at: "c1" }, { id: 1, head_sha: "f".repeat(40), conclusion: "success", created_at: "c2" }] }); };
-assert.deepEqual(headRuns({ headRefOid: SHA, statusCheckRollup: pr3303 }, fakeGh), { [OLD_RUN]: { conclusion: "cancelled", created_at: "c1" } });
+  { id: 47964773086, head_sha: SHA, conclusion: "cancelled", created_at: "c1", run_started_at: "s1", workflow_id: 9 }, { id: 1, head_sha: "f".repeat(40), conclusion: "success", created_at: "c2" }] }); };
+assert.deepEqual(headRuns({ headRefOid: SHA, statusCheckRollup: pr3303 }, fakeGh), { [OLD_RUN]: { conclusion: "cancelled", created_at: "c1", run_started_at: "s1", workflow_id: 9 } });
 assert.equal(calls, 1);
 assert.deepEqual(headRuns({ headRefOid: SHA, statusCheckRollup: noRuns }, fakeGh), {});
 assert.equal(calls, 1);

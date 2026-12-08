@@ -40,7 +40,7 @@ export function codexReviewedHead(view) {
 // merge gates decide). A cancel newer than every pass, or with no start time, counts as bad.
 // A FAILED check joins that list only when its own workflow run ended cancelled and the same check passed
 // (or was skipped/neutral, as readiness reads it) in a later-created, not-cancelled run on this head: `gh pr ready` cancels a run and its "bind prerequisite results"
-// jobs then fail (#3303 run 47964773086, 2026-12-07). `runs` maps run id -> { conclusion, created_at } from
+// jobs then fail (#3303 run 47964773086, 2026-12-07). `runs` maps run id -> { conclusion, created_at, run_started_at, workflow_id } from
 // the Actions API for this head (headRuns); a run missing from it keeps the failure bad.
 export function checkCounts(rollup = [], runs = {}) {
   const { badChecks, ...counts } = classifyChecks(rollup, runs);
@@ -56,8 +56,11 @@ function classifyChecks(rollup = [], runs = {}) {
   const key = (c) => `${c.workflowName ?? ""}/${c.name}`;
   const runOf = (c) => runs[runIdOf(c)];
   const laterStart = (c, p) => Boolean(c.startedAt) && Boolean(p.startedAt) && Date.parse(p.startedAt) > Date.parse(c.startedAt);
+  // Same workflow file, and the pass's run was created after the failed run's LATEST attempt started
+  // (a re-run keeps created_at; run_started_at moves). Missing times compare false: stays bad.
   const newerRun = (c, p) => Boolean(runOf(c) && runOf(p)) && runOf(p).conclusion !== "cancelled"
-    && Date.parse(runOf(p).created_at) > Date.parse(runOf(c).created_at);
+    && runOf(p).workflow_id === runOf(c).workflow_id
+    && Date.parse(runOf(p).created_at) > Date.parse(runOf(c).run_started_at);
   const passedLater = (c, passes, later) => rollup.some((p) => p !== c && key(p) === key(c)
     && p.status === "COMPLETED" && passes.includes(p.conclusion) && later(c, p));
   for (const c of rollup) {
@@ -242,7 +245,7 @@ export function headRuns(view, gh) {
   if (!excusable || !/^[0-9a-f]{40}$/i.test(String(view.headRefOid || ""))) return {};
   try {
     const { workflow_runs: list = [] } = JSON.parse(gh(["api", `repos/${REPO}/actions/runs?head_sha=${view.headRefOid}&per_page=100`]));
-    return Object.fromEntries(list.filter((r) => r.head_sha === view.headRefOid).map((r) => [String(r.id), { conclusion: r.conclusion, created_at: r.created_at }]));
+    return Object.fromEntries(list.filter((r) => r.head_sha === view.headRefOid).map((r) => [String(r.id), { conclusion: r.conclusion, created_at: r.created_at, run_started_at: r.run_started_at, workflow_id: r.workflow_id }]));
   } catch { return {}; }
 }
 

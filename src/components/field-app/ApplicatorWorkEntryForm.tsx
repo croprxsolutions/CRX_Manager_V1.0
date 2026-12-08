@@ -6,16 +6,17 @@ import { type DropdownOption } from '../ui/Dropdown';
 import {
   applicatorErrorMessage,
   earlierTankGallons,
+  isUncertainApplicatorSaveError,
   saveApplicatorWorkEntry,
   tankOverdrawMessage,
   tankShortMessage,
   type ApplicatorLoadChoice,
   type ApplicatorPhoneField,
   type ApplicatorPhoneJob,
+  type ApplicatorWorkEntryDraft,
   type CrewMemberChoice,
   type GaugeDisposition,
   type NextLoadProposal,
-  type WorkEntrySegmentDraft,
   type WorkEntryWeatherDraft,
 } from './applicatorPhoneApi';
 import { getTankSizeProblem } from './applicatorTankRead';
@@ -64,23 +65,68 @@ function isTimingReady(startedAt: string, problem: string | null): boolean {
   return startedAt !== '' && problem === null;
 }
 
-function mixedAtOf(tank: WorkEntrySegmentDraft | undefined): string | null {
-  return tank?.mixedAt ?? null;
-}
-
 function isTankReady(overTank: string | null, shortKey: string | null, shortConfirmedFor: string | null): boolean {
   return overTank === null && (shortKey === null || shortKey === shortConfirmedFor);
 }
 
 // Over the tank refuses the save; well short of it needs the applicator's confirmation.
-function tankMessages(tank: WorkEntrySegmentDraft | undefined, jobs: ApplicatorPhoneJob[], rate: string, outcome: string, gallonsLeft: string) {
-  if (!tank) return { overTank: null, shortTank: null };
-  const gauge = tank.savedLeftoverGallons === null && isGaugeDisposition(outcome) ? { disposition: outcome, gallonsLeft } : null;
+function workEntryTankChecks(
+  draft: ApplicatorWorkEntryDraft,
+  retryDraft: ApplicatorWorkEntryDraft | undefined,
+  jobs: ApplicatorPhoneJob[],
+  segments: SegmentInput[],
+) {
+  const tank = (retryDraft ?? draft).segments[0];
+  const readings = {
+    finishAlreadyRecorded: typeof tank?.savedLeftoverGallons === 'number',
+    tankSizeProblem: getTankSizeProblem(tank),
+    mixedAt: tank?.mixedAt ?? null,
+  };
+  // A refresh can include the pass whose receipt we are trying to recover.
+  // shortcut: the skip also applies when the first attempt never reached the server (offline before send), so new tank info in between goes unchecked; upgrade with a receipt lookup by key.
+  if (!tank || retryDraft) return { ...readings, overTank: null, shortTank: null, shortKey: null };
+  const { carrierRateGpa } = draft;
+  const gauge = readings.finishAlreadyRecorded ? null : draft.gauge;
   // shortcut: earlier passes only cover this applicator's own open jobs (scheduled/in_progress), excluding closed jobs
   // and other applicators' jobs on a shared tank. The server no longer refuses over-tank work (20270419170000), so
   // office tank flags are the backstop. Upgrade by reading the tank's pass total from the server.
   const earlier = earlierTankGallons(jobs.flatMap((each) => each.entries), tank.loadId);
-  return { overTank: tankOverdrawMessage(tank, rate, gauge, earlier), shortTank: tankShortMessage(tank, rate, gauge, earlier) };
+  const overTank = tankOverdrawMessage(tank, carrierRateGpa, gauge, earlier);
+  const shortTank = tankShortMessage(tank, carrierRateGpa, gauge, earlier);
+  const shortKey = shortTank && JSON.stringify([shortTank, segments, carrierRateGpa, gauge]);
+  return { ...readings, overTank, shortTank, shortKey };
+}
+
+function useWorkEntrySave(draft: ApplicatorWorkEntryDraft) {
+  const { getKeyFor, resetKeyFor } = useIdempotencyKey('field_app_work_entry', draft.applicatorId || 'signed-out');
+  const [unresolvedDrafts, setUnresolvedDrafts] = useState(() => new Map<string, ApplicatorWorkEntryDraft>());
+  // A refreshed tank finish is validation context, so it does not change the scope of a receipt.
+  const keyScope = JSON.stringify(draft, (key, value: unknown) => key === 'savedLeftoverGallons' ? undefined : value);
+  const retryDraft = unresolvedDrafts.get(keyScope);
+
+  async function save() {
+    const idempotencyKey = getKeyFor(keyScope);
+    try {
+      const result = await saveApplicatorWorkEntry(retryDraft ?? draft, idempotencyKey);
+      resetKeyFor(keyScope);
+      if (retryDraft) {
+        setUnresolvedDrafts((current) => {
+          const next = new Map(current);
+          next.delete(keyScope);
+          return next;
+        });
+      }
+      return result;
+    } catch (error) {
+      // Keep the original validated readings and key until the service confirms the save.
+      if (!retryDraft && isUncertainApplicatorSaveError(error)) {
+        setUnresolvedDrafts((current) => new Map(current).set(keyScope, draft));
+      }
+      throw error;
+    }
+  }
+
+  return { retryDraft, save };
 }
 
 // A paused field must say how many acres are left (zero or more).
@@ -139,10 +185,10 @@ function useActiveCrewSelection(crewChoices: CrewMemberChoice[], toast: ReturnTy
   return { ids: activeCrewIds, noCrew, answered: noCrew || activeCrewIds.length > 0, toggleMember, changeNoCrew };
 }
 
-function useWorkEntryTank(job: ApplicatorPhoneJob, otherJobs: ApplicatorPhoneJob[], loadChoices: ApplicatorLoadChoice[]) {
+function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoadChoice[]) {
   const [segments, setSegments] = useState<SegmentInput[]>([{ choiceKey: '', acres: '' }]);
   const [gaugeOutcome, setGaugeOutcome] = useState('');
-  const [carrierRateGpa, setCarrierRateGpa] = useState(job.carrierRateGpa === null ? '' : String(job.carrierRateGpa));
+  const [carrierRateGpa, setCarrierRateGpa] = useState(plannedRate === null ? '' : String(plannedRate));
   // One pass files one rate; with several loads the applicator confirms they all ran at it.
   const [oneRateConfirmed, setOneRateConfirmed] = useState(false);
   const [gallonsLeft, setGallonsLeft] = useState('');
@@ -183,11 +229,6 @@ function useWorkEntryTank(job: ApplicatorPhoneJob, otherJobs: ApplicatorPhoneJob
     })),
     [loadChoices],
   );
-  const pickedTank = getSegmentDrafts(segments, loadChoices)[0];
-  const tankSizeProblem = getTankSizeProblem(pickedTank);
-  const { overTank, shortTank } = tankMessages(pickedTank, [job, ...otherJobs], carrierRateGpa, gaugeOutcome, gallonsLeft);
-  const shortKey = shortTank === null ? null : JSON.stringify([shortTank, segments, carrierRateGpa, gaugeOutcome, gallonsLeft]);
-
   function setSegmentValue(index: number, patch: Partial<SegmentInput>) {
     if (patch.choiceKey !== undefined && patch.choiceKey !== segments[index].choiceKey) setOneRateConfirmed(false);
     // The gauge reading belongs to the last load; changing which load that is must not move it onto another tank.
@@ -201,10 +242,6 @@ function useWorkEntryTank(job: ApplicatorPhoneJob, otherJobs: ApplicatorPhoneJob
     segments,
     setSegmentValue,
     loadOptions,
-    pickedTank,
-    tankSizeProblem,
-    overTank,
-    shortTank,
     gaugeOutcome,
     setGaugeOutcome,
     gallonsLeft,
@@ -213,7 +250,6 @@ function useWorkEntryTank(job: ApplicatorPhoneJob, otherJobs: ApplicatorPhoneJob
     setCarrierRateGpa,
     oneRateConfirmed,
     setOneRateConfirmed,
-    shortKey,
     shortConfirmedFor,
     setShortConfirmedFor,
   };
@@ -235,7 +271,7 @@ export default function ApplicatorWorkEntryForm({
 }) {
   const { profile } = useAuth();
   const { toast } = useToast();
-  const { getKeyFor, resetKeyFor } = useIdempotencyKey('field_app_work_entry', profile?.id ?? 'signed-out');
+  const applicatorId = profile?.id ?? '';
   // Blank until the applicator taps Now or types it: a pass logged after spraying must not file the time the form opened.
   const [startedAt, setStartedAt] = useState('');
   const [finishedAt, setFinishedAt] = useState('');
@@ -261,10 +297,6 @@ export default function ApplicatorWorkEntryForm({
     segments,
     setSegmentValue,
     loadOptions,
-    pickedTank,
-    tankSizeProblem,
-    overTank,
-    shortTank,
     gaugeOutcome,
     setGaugeOutcome,
     gallonsLeft,
@@ -273,10 +305,29 @@ export default function ApplicatorWorkEntryForm({
     setCarrierRateGpa,
     oneRateConfirmed,
     setOneRateConfirmed,
-    shortKey,
     shortConfirmedFor,
     setShortConfirmedFor,
-  } = useWorkEntryTank(job, otherJobs, loadChoices);
+  } = useWorkEntryTank(job.carrierRateGpa, loadChoices);
+
+  const draft: ApplicatorWorkEntryDraft = {
+    jobId: job.id,
+    fieldId: field.fieldId,
+    applicatorId,
+    startedAt,
+    finishedAt,
+    segments: getSegmentDrafts(segments, loadChoices),
+    gauge: isGaugeDisposition(gaugeOutcome) ? { disposition: gaugeOutcome, gallonsLeft } : null,
+    weather,
+    // A refresh can replace the questions, so send only the answers on screen.
+    restrictedUseValues: Object.fromEntries(restrictedFields.map((prompt) => [prompt.promptId, restrictedUseValues[prompt.promptId] ?? ''])),
+    notes,
+    pause: pauseField ? { acresLeft, resumeNote } : null,
+    carrierRateGpa,
+    crewMemberIds: crew.ids,
+  };
+  const { retryDraft, save } = useWorkEntrySave(draft);
+  const { finishAlreadyRecorded, tankSizeProblem, mixedAt, overTank, shortTank, shortKey } =
+    workEntryTankChecks(draft, retryDraft, [job, ...otherJobs], segments);
 
   // Until a start time is entered, the same-day warning checks today.
   const sprayDate = centralSprayDate(startedAt || localDateTimeValue(new Date()));
@@ -284,9 +335,8 @@ export default function ApplicatorWorkEntryForm({
     () => savedEntries.filter((entry) => entry.sprayDateCentral === sprayDate),
     [savedEntries, sprayDate],
   );
-  const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, pauseField ? { acresLeft, resumeNote } : null);
-  const timing = timingProblem(startedAt, finishedAt, mixedAtOf(pickedTank));
-  const finishAlreadyRecorded = (pickedTank?.savedLeftoverGallons ?? null) !== null;
+  const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, draft.pause);
+  const timing = timingProblem(startedAt, finishedAt, mixedAt);
   const canSave = loadsState === 'ready'
     && restrictedState === 'ready'
     && areSegmentsReady(segments, loadChoices)
@@ -298,37 +348,15 @@ export default function ApplicatorWorkEntryForm({
     && isTimingReady(startedAt, timing)
     && isTankReady(overTank, shortKey, shortConfirmedFor)
     && isPauseReady(pauseField, acresLeft)
-    && Boolean(profile?.id)
+    && Boolean(applicatorId)
     && !saving;
 
   async function saveEntry() {
-    if (!canSave || !profile?.id) return;
-    const draft = {
-      jobId: job.id,
-      fieldId: field.fieldId,
-      applicatorId: profile.id,
-      startedAt,
-      finishedAt,
-      segments: getSegmentDrafts(segments, loadChoices),
-      gauge: isGaugeDisposition(gaugeOutcome) ? { disposition: gaugeOutcome, gallonsLeft } : null,
-      weather,
-      // Only the questions on screen now: a refresh can replace them, and old answers must not ride along hidden.
-      restrictedUseValues: Object.fromEntries(restrictedFields.map((prompt) => [prompt.promptId, restrictedUseValues[prompt.promptId] ?? ''])),
-      notes,
-      pause: pauseField ? { acresLeft, resumeNote } : null,
-      carrierRateGpa,
-      crewMemberIds: crew.ids,
-    };
-    // One retry key per exact entry: a retry of the same entry replays safely, an edited entry gets a new key
-    // (the database refuses a reused key with different contents).
-    // A refreshed saved gauge is used for validation only, so it cannot change a retry key.
-    const keyScope = JSON.stringify(draft, (key, value: unknown) => key === 'savedLeftoverGallons' ? undefined : value);
-    const idempotencyKey = getKeyFor(keyScope);
+    if (!canSave) return;
     setSaving(true);
     onSavingChange(true);
     try {
-      const result = await saveApplicatorWorkEntry(draft, idempotencyKey);
-      resetKeyFor(keyScope);
+      const result = await save();
       if (result.duplicate) {
         toast('warning', 'Work entry saved. Another entry exists for this field today, so the office will review both.');
       } else {

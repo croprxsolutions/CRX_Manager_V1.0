@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ToastProvider } from '../components/ui/Toast';
 import ApplicatorPhone from './ApplicatorPhone';
 
@@ -68,8 +68,10 @@ function renderPhone() {
 }
 
 async function openField() {
-  fireEvent.click(await screen.findByRole('button', { name: /J-101/ }));
-  fireEvent.click(screen.getByRole('button', { name: /North 40/ }));
+  const jobButton = await screen.findByRole('button', { name: /J-101/ });
+  await act(async () => { fireEvent.click(jobButton); });
+  const fieldButton = screen.getByRole('button', { name: /North 40/ });
+  await act(async () => { fireEvent.click(fieldButton); });
 }
 
 async function chooseLoad(name = /Load 1/, selectCrew = true) {
@@ -710,6 +712,70 @@ describe('ApplicatorPhone', () => {
     expect(keys[2]).not.toBe(keys[0]);
   });
 
+  it.each([
+    { tank: 'an unfinished tank', acres: 40, savedLeftoverGallons: null, ranDry: false, warning: /but this tank held 400 gallons/ },
+    { tank: 'a tank finished on this pass', acres: 40, savedLeftoverGallons: null, ranDry: true, warning: /but this tank held 400 gallons/ },
+    { tank: 'a tank with a saved finish', acres: 20, savedLeftoverGallons: 200, ranDry: false, warning: /This tank was already finished with 200 gallons left/ },
+  ])('replays a pass on $tank after it appears in the refresh', async ({ acres, savedLeftoverGallons, ranDry, warning }) => {
+    const api = await vi.importActual<typeof import('../components/field-app/applicatorPhoneApi')>('../components/field-app/applicatorPhoneApi');
+    mocks.saveApplicatorWorkEntry.mockImplementation(api.saveApplicatorWorkEntry);
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...loadChoice, savedLeftoverGallons }]);
+    mocks.untypedRpc.mockImplementationOnce(async () => {
+      mocks.loadApplicatorPhoneJobs.mockResolvedValue([{
+        ...job,
+        entries: [{
+          id: 'pass-1', fieldId: field.fieldId, sprayDateCentral: todayInCentralTime(), startAt: null,
+          acresSprayed: acres, resumeNote: null, tankUse: [{ loadId: loadChoice.loadId, gallons: acres * 10 }],
+        }],
+      }]);
+      throw new Error('Lost the response after the pass was saved');
+    })
+      .mockResolvedValueOnce({ data: null, error: { code: 'PGRST301', message: 'JWT expired' } })
+      .mockResolvedValueOnce({ data: { record_id: 'pass-1', duplicate: false }, error: null });
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: String(acres) } });
+    if (ranDry) {
+      fireEvent.click(screen.getByLabelText('When this load finished'));
+      fireEvent.click(await screen.findByRole('option', { name: 'Ran dry' }));
+    }
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    expect(save).toBeEnabled();
+    await act(async () => { fireEvent.click(save); });
+
+    const savedEntries = screen.getByRole('region', { name: 'Saved work entries' });
+    expect(within(savedEntries).getByRole('listitem')).toHaveTextContent(`· ${acres} acres`);
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    expect(save).toBeEnabled();
+    expect(mocks.untypedRpc).toHaveBeenCalledWith('save_field_work_pass', expect.objectContaining({
+      p_load_finished: ranDry ? expect.objectContaining({ disposition: 'ran_dry' }) : null,
+    }));
+
+    // Rate confirmation is still required even though toggling it does not change the payload.
+    const confirmRate = screen.getByRole('checkbox', { name: 'I sprayed at this rate.' });
+    fireEvent.click(confirmRate);
+    expect(save).toBeDisabled();
+    fireEvent.click(confirmRate);
+    const notes = screen.getByLabelText('Work entry notes');
+    fireEvent.change(notes, { target: { value: 'An edited entry' } });
+    expect(screen.getByText(warning)).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(mocks.untypedRpc).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(notes, { target: { value: '' } });
+    expect(save).toBeEnabled();
+    await act(async () => { fireEvent.click(save); });
+    // An auth refusal did not settle whether the earlier attempt committed.
+    expect(save).toBeEnabled();
+    await act(async () => { fireEvent.click(save); });
+    expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
+    expect(mocks.untypedRpc).toHaveBeenCalledTimes(3);
+    expect(mocks.untypedRpc.mock.calls[1]).toEqual(mocks.untypedRpc.mock.calls[0]);
+    expect(mocks.untypedRpc.mock.calls[2]).toEqual(mocks.untypedRpc.mock.calls[0]);
+  });
+
   it('reads a job\'s field work again when a job that failed to load is reopened', async () => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValueOnce([{ ...job, fields: null }]).mockResolvedValue([job]);
     renderPhone();
@@ -731,12 +797,24 @@ describe('ApplicatorPhone', () => {
   });
 
   it('shows the database refusal sentence when a save is refused', async () => {
-    mocks.saveApplicatorWorkEntry.mockRejectedValue({ message: 'FIELD_LOAD_CHANGED: This load changed. Reload its current mix before saving.' });
+    mocks.saveApplicatorWorkEntry.mockImplementationOnce(async () => {
+      mocks.loadApplicatorPhoneJobs.mockResolvedValue([{
+        ...job,
+        entries: [{
+          id: 'other-pass', fieldId: field.fieldId, sprayDateCentral: todayInCentralTime(), startAt: null,
+          acresSprayed: 40, resumeNote: null, tankUse: [{ loadId: loadChoice.loadId, gallons: 400 }],
+        }],
+      }]);
+      throw { code: 'P0001', message: 'FIELD_LOAD_CHANGED: This load changed. Reload its current mix before saving.' };
+    });
     renderPhone();
     await openField();
     await chooseLoad();
-    fireEvent.click(screen.getByRole('button', { name: 'Save work entry' }));
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await act(async () => { fireEvent.click(save); });
     expect(await screen.findByText('This load changed. Reload its current mix before saving.')).toBeInTheDocument();
+    expect(await screen.findByText(/180 gallons plus 400 from earlier entries/)).toBeInTheDocument();
+    expect(save).toBeDisabled();
   });
 
   it('says the questions are unknown for a field with no state, and refuses an impossible rate', async () => {

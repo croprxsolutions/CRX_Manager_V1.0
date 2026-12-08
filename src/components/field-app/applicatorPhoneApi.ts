@@ -1,6 +1,7 @@
 // Applicator phone reads and writes through the slice 2 field-work RPCs (20270413210000, 20270417120000).
 // Never select price, cost, memo, commission or split columns here: applicators must not see them.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
+import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
 import { timingProblem } from './applicatorPhoneFormUtils';
@@ -490,6 +491,10 @@ class ApplicatorEntryInvalidError extends Error {
     super(message);
     this.name = 'ApplicatorEntryInvalidError';
   }
+}
+
+export function isUncertainApplicatorSaveError(error: unknown): boolean {
+  return !(error instanceof ApplicatorEntryInvalidError) && !isDefinitiveRpcRejection(error);
 }
 
 // Mason "Up to 5%": the close check accepts calibration drift within 5% of what the tank held.

@@ -23,7 +23,7 @@
 --      a. draws come off Firm lines first, then document order, so a copied Firm remainder is never larger
 --         than what is left (draw-order gap);
 --      b. one successor, ever: refused while any booking rolled over from it (or from those) exists, was sent,
---         or is gone; a never-sent draft that was deleted can be redone (Sol round 7 HIGHs 1-2);
+--         or is gone, deleted or not: a mistaken draft is changed, not redone (Taha 2026-12-08, Sol B7 r2);
 --      c. records the copied Firm quantity per product (quote_rollover_sources.copied_firm) for 1b.
 --      d. stores each copied line's total, profit, margin, $ per acre and oz per acre, and the new booking's
 --         totals, with save_quote's expressions from the copied price and quantity (Taha 2026-12-08): before,

@@ -40,6 +40,8 @@
 
 **Decision (Mason, 2026-12-08, Q19):** "A: own contract (Recommended)". Cancelling a duplicate tank record is designed in its own short contract, reviewed before 2.5 goes live, carrying the Q18 rule unchanged. Until then 2.5 treats a duplicate as an ordinary tank: it shows on the office list and the affected jobs' bills wait.
 
+**Decision (Mason, 2026-12-08, Q20):** "A: one hold, office settles (Recommended)". Any tank in a job's carry chain whose leftover is missing, late or disputed holds that job's bill and marks its spray record "mix evidence incomplete" until the office settles that tank in the tank fix (readings side by side, the office picks). Tanks with a clean reading never see it.
+
 **Why:** these are the business rules behind `docs/plans/field-application/CONTRACT-review-checks.md` (slice 2.5); the answers were relayed from the field application orchestrator chat with Mason's exact words.
 
 **What this forbids/implies:** the 2.5 build and the slice 3 billing engine follow these rules; no typed increase of billed product; no automatic billing of no-acre tank product; no close blocker for it (the invoice waits instead); a tank fix never unposts, credits or re-invoices a final bill (Q7).

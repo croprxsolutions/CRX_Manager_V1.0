@@ -27,13 +27,17 @@
 --      c. records the copied Firm quantity per product (quote_rollover_sources.copied_firm) for 1b.
 --      d. stores each copied line's total, profit, margin, $ per acre and oz per acre, and the new booking's
 --         totals, with save_quote's expressions from the copied price and quantity (Taha 2026-12-08): before,
---         an unedited copy showed, printed, emailed and froze $0.00 until the rep saved it.
+--         an unedited copy showed, printed, emailed and froze $0.00 until the rep saved it. Helper
+--         _rollover_store_totals_20270417, also used by 5.
 --   3. close_rolled_over_source(new booking, performed_by, key): closes the rest of the old booking from the
 --      new one, through close_quote_as_short (same release, activity row and receipt). Only once the new
 --      booking was sent (still sent, or since accepted or closed), only its own source, and refused while the old booking has an open order or a
 --      scheduled or in-progress job (ROLLOVER_SOURCE_HAS_OPEN_WORK). Ordinary Close short is unchanged.
 --   4. get_rollover_close_state(booking): what the dialog, banner and old booking's "Replaced by" line show. The
 --      prompt goes only to readers who may close the old booking (its own rep or an admin).
+--
+--   5. One-time: live, never-sent rolled-over drafts the old body left at $0.00 get their money stored (Sol B7 r5
+--      HIGH 5). A re-apply after a rollback repeats it for drafts made in the meantime.
 --
 -- HOLDS: a close releases the old booking's crop_program holds through close_quote_as_short's status trigger,
 --   exactly as Close short does (old-booking-keeps-hold gap). Nothing else changes holds.
@@ -153,6 +157,80 @@ UPDATE public.quote_rollover_sources r
   FROM public.quotes q
  WHERE q.id = r.quote_id
    AND r.copied_firm IS NULL AND r.send_checked_at IS NULL AND q.deleted_at IS NULL;
+
+-- A booking's line money and totals the way save_quote stores them, from each line's stored price and quantity
+-- (quantities are not recomputed). Called by the rollover body for the copy it just made (2d) and once below for
+-- drafts the old body left at $0.00 (5). Owner only.
+CREATE OR REPLACE FUNCTION public._rollover_store_totals_20270417(p_quote_id uuid)
+ RETURNS void
+ LANGUAGE sql
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  WITH base AS (
+    SELECT
+      qi.id AS item_id,
+      COALESCE(qi.calc_mode, 'rate_acres') AS calc_mode,
+      COALESCE(qi.actual_rate, 0) AS ar,
+      COALESCE(qi.acres, 0) AS ac,
+      COALESCE(qi.total_units_needed, 0) AS units,
+      COALESCE(qi.price_per_unit, 0) AS ppu,
+      (qi.cost_at_quote_cents / 100.0) AS cc,
+      COALESCE(rate_conv.factor_oz, 1) AS rate_oz,
+      COALESCE(inv_conv.factor_oz, 1) AS inv_oz
+    FROM quote_items qi
+    JOIN products p ON p.id = qi.product_id
+    LEFT JOIN unit_conversions rate_conv
+      ON LOWER(rate_conv.unit) = LOWER(qi.rate_unit)
+    LEFT JOIN unit_conversions inv_conv
+      ON LOWER(inv_conv.unit) = LOWER(COALESCE(p.inventory_unit, p.unit_size, 'Ea'))
+    WHERE qi.quote_id = p_quote_id
+  )
+  UPDATE quote_items qi SET
+    oz_per_acre = CASE
+      WHEN b.calc_mode = 'units_direct' AND b.ac > 0 AND b.inv_oz > 0 THEN ROUND((b.units * b.inv_oz) / b.ac, 2)
+      WHEN b.calc_mode = 'rate_acres' THEN ROUND(b.ar * b.rate_oz, 2)
+      ELSE 0
+    END,
+    price_per_acre = CASE
+      WHEN b.calc_mode = 'units_direct' AND b.ac > 0 THEN ROUND(b.ppu * b.units / b.ac, 2)
+      WHEN b.calc_mode = 'rate_acres' AND b.inv_oz > 0 THEN ROUND(b.ppu * (b.ar * b.rate_oz / b.inv_oz), 2)
+      ELSE 0
+    END,
+    total_price = ROUND(b.ppu * b.units, 2),
+    profit = ROUND(b.ppu * b.units, 2) - ROUND(b.cc * b.units, 2),
+    net_margin = CASE
+      WHEN ROUND(b.ppu * b.units, 2) > 0
+        THEN ROUND((ROUND(b.ppu * b.units, 2) - ROUND(b.cc * b.units, 2)) / ROUND(b.ppu * b.units, 2) * 100, 2)
+      ELSE 0
+    END
+  FROM base b
+  WHERE qi.id = b.item_id;
+
+  UPDATE quotes q SET
+    total_price = t.total_price,
+    total_cost = t.total_cost,
+    total_profit = t.total_profit,
+    total_margin_pct = CASE WHEN t.total_price > 0 THEN ROUND(t.total_profit / t.total_price * 100, 2) ELSE 0 END
+  FROM (SELECT COALESCE(SUM(total_price), 0) AS total_price,
+               COALESCE(SUM(ROUND(current_cost * total_units_needed, 2)), 0) AS total_cost,
+               COALESCE(SUM(profit), 0) AS total_profit
+          FROM quote_items
+         WHERE quote_id = p_quote_id) t
+  WHERE q.id = p_quote_id;
+$function$;
+REVOKE ALL ON FUNCTION public._rollover_store_totals_20270417(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- 5. Drafts the old body rolled over (from 3 Dec, or while B7 was rolled back) were stored at $0.00 and still email
+-- and freeze $0.00 if sent with no save (Sol B7 r5 HIGH 5). Every live, never-sent rolled-over draft whose total is
+-- $0.00 while a line has a price and a quantity gets its money stored. A saved draft already has it (save_quote);
+-- a sent booking keeps what its version froze.
+SELECT public._rollover_store_totals_20270417(q.id)
+  FROM public.quotes q
+  JOIN public.quote_rollover_sources r ON r.quote_id = q.id
+ WHERE q.deleted_at IS NULL AND q.status = 'draft' AND r.send_checked_at IS NULL
+   AND COALESCE(q.total_price, 0) = 0
+   AND EXISTS (SELECT 1 FROM public.quote_items qi
+                WHERE qi.quote_id = q.id AND ROUND(COALESCE(qi.price_per_unit, 0) * COALESCE(qi.total_units_needed, 0), 2) > 0);
 
 CREATE OR REPLACE FUNCTION public._rollover_send_guard_20270417()
  RETURNS trigger
@@ -521,60 +599,8 @@ BEGIN
     END LOOP;
   END LOOP;
 
-  -- B7 (Taha 2026-12-08): store each copied line's money and the booking's totals the way save_quote does, from the
-  -- price and quantity this copy stored (quantities are not recomputed), so a rolled-over booking sent or emailed
-  -- before any save shows, prints and freezes its real totals instead of $0.00.
-  WITH base AS (
-    SELECT
-      qi.id AS item_id,
-      COALESCE(qi.calc_mode, 'rate_acres') AS calc_mode,
-      COALESCE(qi.actual_rate, 0) AS ar,
-      COALESCE(qi.acres, 0) AS ac,
-      COALESCE(qi.total_units_needed, 0) AS units,
-      COALESCE(qi.price_per_unit, 0) AS ppu,
-      (qi.cost_at_quote_cents / 100.0) AS cc,
-      COALESCE(rate_conv.factor_oz, 1) AS rate_oz,
-      COALESCE(inv_conv.factor_oz, 1) AS inv_oz
-    FROM quote_items qi
-    JOIN products p ON p.id = qi.product_id
-    LEFT JOIN unit_conversions rate_conv
-      ON LOWER(rate_conv.unit) = LOWER(qi.rate_unit)
-    LEFT JOIN unit_conversions inv_conv
-      ON LOWER(inv_conv.unit) = LOWER(COALESCE(p.inventory_unit, p.unit_size, 'Ea'))
-    WHERE qi.quote_id = v_new_quote_id
-  )
-  UPDATE quote_items qi SET
-    oz_per_acre = CASE
-      WHEN b.calc_mode = 'units_direct' AND b.ac > 0 AND b.inv_oz > 0 THEN ROUND((b.units * b.inv_oz) / b.ac, 2)
-      WHEN b.calc_mode = 'rate_acres' THEN ROUND(b.ar * b.rate_oz, 2)
-      ELSE 0
-    END,
-    price_per_acre = CASE
-      WHEN b.calc_mode = 'units_direct' AND b.ac > 0 THEN ROUND(b.ppu * b.units / b.ac, 2)
-      WHEN b.calc_mode = 'rate_acres' AND b.inv_oz > 0 THEN ROUND(b.ppu * (b.ar * b.rate_oz / b.inv_oz), 2)
-      ELSE 0
-    END,
-    total_price = ROUND(b.ppu * b.units, 2),
-    profit = ROUND(b.ppu * b.units, 2) - ROUND(b.cc * b.units, 2),
-    net_margin = CASE
-      WHEN ROUND(b.ppu * b.units, 2) > 0
-        THEN ROUND((ROUND(b.ppu * b.units, 2) - ROUND(b.cc * b.units, 2)) / ROUND(b.ppu * b.units, 2) * 100, 2)
-      ELSE 0
-    END
-  FROM base b
-  WHERE qi.id = b.item_id;
-
-  UPDATE quotes q SET
-    total_price = t.total_price,
-    total_cost = t.total_cost,
-    total_profit = t.total_profit,
-    total_margin_pct = CASE WHEN t.total_price > 0 THEN ROUND(t.total_profit / t.total_price * 100, 2) ELSE 0 END
-  FROM (SELECT COALESCE(SUM(total_price), 0) AS total_price,
-               COALESCE(SUM(ROUND(current_cost * total_units_needed, 2)), 0) AS total_cost,
-               COALESCE(SUM(profit), 0) AS total_profit
-          FROM quote_items
-         WHERE quote_id = v_new_quote_id) t
-  WHERE q.id = v_new_quote_id;
+  -- B7 (Taha 2026-12-08): store each copied line's money and the booking's totals (2d).
+  PERFORM public._rollover_store_totals_20270417(v_new_quote_id);
 
   -- B7 Send check: record what this copy put in Firm, per product, for an open source.
   IF v_carry THEN
@@ -804,7 +830,7 @@ BEGIN
   IF NOT EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
-          AND md5(replace(p.prosrc, chr(13), '')) = 'c34220c0f07cdb94716ff8de155574ec'
+          AND md5(replace(p.prosrc, chr(13), '')) = '211e0475c5d11cad15596f8b4cc2ee90'
           AND p.proowner = 'postgres'::regrole AND p.prosecdef
           AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
           AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
@@ -818,7 +844,8 @@ BEGIN
            AND t.tgenabled = 'O' AND t.tgfoid = to_regprocedure('public._rollover_restore_guard_20270417()')) <> 1
      OR EXISTS (SELECT 1
                   FROM unnest(ARRAY['public._rollover_send_guard_20270417()', 'public._rollover_restore_guard_20270417()', 'public._rollover_firm_qty_20270417(uuid)',
-                                    'public._rollover_firm_remainder_20270417(uuid)', 'public._rollover_open_work_20270417(uuid)']) f(sig),
+                                    'public._rollover_firm_remainder_20270417(uuid)', 'public._rollover_open_work_20270417(uuid)',
+                                    'public._rollover_store_totals_20270417(uuid)']) f(sig),
                        unnest(ARRAY['anon', 'authenticated', 'service_role']) r(role)
                  WHERE has_function_privilege(r.role, f.sig, 'EXECUTE'))
      OR has_function_privilege('anon', 'public.close_rolled_over_source(uuid,uuid,text)', 'EXECUTE')

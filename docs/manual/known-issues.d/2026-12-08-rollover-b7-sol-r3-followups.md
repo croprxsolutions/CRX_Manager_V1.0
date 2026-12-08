@@ -27,3 +27,9 @@ Proof:
 
 Luna round 10 (on `a48805f1a`, after the rolled-over money fix): its 4 HIGHs are Sol round 3's H1–H4, already accepted; 14 of its 15 MED/LOW are the items above. One is new:
 - N1: a sales rep may roll over another rep's booking, but only the old booking's own rep or an admin is offered the close or may run it, so the rep who rolled it over must ask them (the old hold stays until then).
+
+Sol round 5 (on `73a42fb03`, after the money fix): H1, H2, H4 and H8 are round 3's H1–H4, already accepted. H5 (rolled-over drafts made before the fix still email $0.00) is fixed: the migration stores their money once (step 5). Accepted and logged (Taha 2026-12-08):
+- H3: send A, send B, dismiss the close, then roll B into C and send C. A, B and C all hold the same remainder until A and B are closed; B's reminder still shows A is open. Same as the accepted "dismiss keeps the old hold" design, one level deeper.
+- H6: extends N1. If another rep rolls a booking over by mistake and deletes the draft, the booking can't roll over again (rolled over once, ever), and a signed-in user can't restore the deleted draft. An admin restores it or the owner re-creates the booking.
+- H7: raised from MED to HIGH. The prorate item in `2026-12-08-rollover-prorate-and-missing-price.md`: saving a 0.01-acre copy without editing it turns 0.5 gal into 1 gal and doubles that line's total.
+- New MEDs. M10: line profit uses the line's cost snapshot and the booking's cost uses current cost, as save_quote does. M11: the money writer trusts the price columns to hold finite, whole-cent values (no constraint checked). M16: the already-closed reply comes before the successor's Send check. M23: the preflight doesn't look for overloads of the private helpers. M28: draws on the old booking after the successor's Send leave the successor's copied quantity unchanged at close.

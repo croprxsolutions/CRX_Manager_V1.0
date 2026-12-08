@@ -197,9 +197,12 @@ function money(tag) {
   send(s);
   draw(s, 'atz', 50);
   const n = roll(s).quote_id;
-  const two = (c) => `to_char(COALESCE(${c}, -1), 'FM999990.00')`;
+  return { n, ...moneyOf(n) };
+}
+/** A booking's stored money as text, not rounded for display, so a fractional cent shows (Sol B7 r5 LOW 35). */
+function moneyOf(n) {
+  const two = (c) => `COALESCE(${c}::text, 'null')`;
   return {
-    n,
     lines: scalar(`SELECT string_agg(${two('total_price')} || '/' || ${two('profit')} || '/' || ${two('net_margin')} || '/'
         || ${two('price_per_acre')} || '/' || ${two('oz_per_acre')}, ',' ORDER BY total_price DESC, id)
       FROM public.quote_items WHERE quote_id = '${n}';`),
@@ -207,8 +210,9 @@ function money(tag) {
       FROM public.quotes WHERE id = '${n}';`),
   };
 }
-const MONEY_LINES = '1200.00/900.00/75.00/0.00/0.00,960.00/720.00/75.00/0.00/0.00,120.00/90.00/75.00/3.00/32.00';
+const MONEY_LINES = '1200.00/900.00/75.00/0/0,960.00/720.00/75.00/0/0,120.00/90.00/75.00/3.00/32.00';
 const MONEY_QUOTE = '2280.00|570.00|1710.00|75.00';
+const MONEY_ZERO = '0|0|0|0';
 
 try {
   if (!REUSE) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
@@ -223,7 +227,9 @@ try {
   assert.equal(before.mixedSections, 'M=maybe|100,F1=firm|40,F2=firm|30', 'BEFORE mixed draws come off Maybe first');
   assert.equal(before.mixed, false);
   const moneyBefore = money('money-before');
-  assert.equal(moneyBefore.quote, '0.00|0.00|0.00|0.00', `BEFORE an unedited rolled-over booking totals $0: ${JSON.stringify(moneyBefore)}`);
+  assert.equal(moneyBefore.quote, MONEY_ZERO, `BEFORE an unedited rolled-over booking totals $0: ${JSON.stringify(moneyBefore)}`);
+  const moneySent = money('money-sent-before');
+  send(moneySent.n);
   console.log('[close] BEFORE: a stale level sends, the Firm remainder is too large, an undated Firm sends, a deleted sent successor rolls again');
 
   // Luna r7 HIGH: made before B7, a draft with a rep-set sent_at and a booking really sent.
@@ -284,6 +290,9 @@ try {
   assert.equal(scalar(`SELECT (copied_firm IS NOT NULL)::text FROM public.quote_rollover_sources WHERE quote_id = '${nShut}';`), 'true',
     'a draft of a closed source is backfilled too');
   refused(trySend(nShut), /ROLLOVER_SOURCE_CHANGED: Check [^:]+: last season's booking now has 0 /, 'a draft whose source closed before B7');
+  // Sol B7 r5 HIGH 5: the $0.00 draft made before B7 gets its money; the booking sent at $0.00 keeps what it froze.
+  assert.deepEqual(moneyOf(moneyBefore.n), { lines: MONEY_LINES, quote: MONEY_QUOTE }, 'a $0.00 draft made before B7 is fixed');
+  assert.equal(moneyOf(moneySent.n).quote, MONEY_ZERO, 'a booking sent before B7 is not changed');
   console.log(`[close] candidate: refused in autocommit; applied (body ${newMd5}); a second apply refused; the backfill trusts status, not sent_at`);
 
   // ---- AFTER: the four gaps are closed.
@@ -555,6 +564,8 @@ try {
   // H3: a draft rolled over while the close was rolled back records no copy; the re-apply backfills it.
   const s10 = book('backfill', [firm(100)]);
   const n10 = roll(s10).quote_id;
+  const mBack = money('money-back');
+  assert.equal(mBack.quote, MONEY_ZERO, 'a draft rolled over while B7 was rolled back stores $0.00');
   assert.equal(scalar(`SELECT copied_firm IS NULL FROM public.quote_rollover_sources WHERE quote_id = '${n10}';`), 't');
   // M13: a same-name overload stops the apply.
   psql(`CREATE FUNCTION public.close_rolled_over_source(text) RETURNS int LANGUAGE sql AS 'SELECT 1';`);
@@ -566,6 +577,7 @@ try {
   assert.equal(implMd5(), newMd5);
   refused(trySend(n8), /ROLLOVER_SOURCE_CHANGED/, 'after the re-apply, the same booking');
   assert.equal(scalar(`SELECT copied_firm IS NOT NULL FROM public.quote_rollover_sources WHERE quote_id = '${n10}';`), 't', 'backfilled');
+  assert.equal(moneyOf(mBack.n).quote, MONEY_QUOTE, 'the re-apply stores the money of a draft made while rolled back');
   draw(s10, 'atz', 30);
   refused(trySend(n10), /ROLLOVER_SOURCE_CHANGED/, 'a backfilled draft is checked');
   const re = gaps('reapply');

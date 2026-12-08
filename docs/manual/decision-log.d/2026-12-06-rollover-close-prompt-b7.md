@@ -29,3 +29,5 @@
 **Decision (Taha, 2026-12-08, Sol round 6 on `cbb92ae9a`):** No more code for round 6. Its three new HIGHs (H1 legacy line with no quantity, H4 draft source sent after its successor, H10 rollback-window $0.00) are accepted and logged with the rest in `known-issues.d/2026-12-08-rollover-b7-sol-r3-followups.md`. The $0.00-money area had HIGHs in rounds 5 and 6, so it stops here (AGENTS.md stop rule).
 
 **Decision (Taha, 2026-12-08, Mason's review on `d60578174`):** Fix MED 2 on #3305: a booking rolled over from an unsent rollover is refused only while that parent is still a draft or was deleted. A parent cancelled (or otherwise finished) unsent holds nothing, can't be sent, and was copied blank, so it no longer blocks its rollover. LOWs deferred and logged.
+
+**Sol round 7 (on `55026a497`):** no BLOCKER and no new HIGH; every HIGH repeats an item Taha accepted in writing (r3, r5, r6). One, the missing catalog price copied as $0, is pre-existing since June and now rated HIGH instead of MED; it stays logged in `known-issues.d/2026-12-08-rollover-prorate-and-missing-price.md`.

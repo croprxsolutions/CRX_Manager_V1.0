@@ -2,7 +2,7 @@
 // Self-test for pr-readiness's pure helpers with fixture PR views.
 // Run: node scripts/pr-readiness.test.mjs
 import assert from "node:assert/strict";
-import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
+import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, headRuns, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
 
 const HEAD = "282ae54fa945a6a5f9a7030c7f643cf784ec69a8";
 const OLD = "ad4718cbd6d8d8833aeb486a55ade591ab8b8169";
@@ -67,6 +67,50 @@ for (const rollup of [[{ ...run("build", "CANCELLED"), detailsUrl: url(222) }],
   [run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"), { ...run("build", "CANCELLED", "CI", "2026-12-01T10:00:00Z"), detailsUrl: url(222) }]]) {
   assert.doesNotMatch(formatBlock(7, { title: "t", statusCheckRollup: rollup }, { nodes: [] }, "NO SOL NEEDED: x", null), /re-run to clear/);
 }
+// #3303 shape (2026-12-07): `gh pr ready` cancelled run 47964773086; its bind jobs FAILED because their
+// prerequisites were cancelled, and run 47964913937 on the same head passed the same checks.
+const OLD_RUN = "47964773086";
+const NEW_RUN = "47964913937";
+const job = (name, conclusion, runId, startedAt) => ({ ...run(name, conclusion, "CI -- Lint, Type Check, Test, Build", startedAt),
+  detailsUrl: `https://github.com/croprxsolutions/CRX_Manager_V1.0/actions/runs/${runId}/job/1` });
+const bindNames = ["Classify CI scope", "SQL Migration Validation", "Lint, Type Check, Test, Build", "E2E Smoke Tests"];
+const pr3303 = [...bindNames.map((n) => job(n, "FAILURE", OLD_RUN, "2026-12-08T01:44:00Z")),
+  // The newer run SKIPPED E2E Smoke Tests (live rows); readiness reads a skip as fine.
+  ...bindNames.map((n) => job(n, n === "E2E Smoke Tests" ? "SKIPPED" : "SUCCESS", NEW_RUN, "2026-12-08T01:45:45Z"))];
+const runs3303 = { [OLD_RUN]: { conclusion: "cancelled", created_at: "2026-12-08T01:42:00Z" },
+  [NEW_RUN]: { conclusion: "success", created_at: "2026-12-08T01:43:30Z" } };
+assert.deepEqual(checkCounts(pr3303, runs3303), { total: 8, pending: 0, bad: [], cancelledPassed: bindNames });
+assert.match(formatBlock(3303, { title: "t", statusCheckRollup: pr3303 }, { nodes: [] }, "NO SOL NEEDED: x", null, runs3303),
+  /checks: 8 total, 0 pending, 0 bad; 4 cancelled, passed later \(Classify CI scope; SQL Migration Validation; Lint, Type Check, Test, Build; E2E Smoke Tests\)/);
+assert.equal(badCheckLinks(pr3303, runs3303), null);
+// Still bad: run not cancelled; run conclusion unknown; no newer pass; the pass is in an OLDER run;
+// pass in another workflow; and the same rows with no run data at all.
+const noRuns = pr3303.filter((c) => c.conclusion === "FAILURE");
+for (const [rollup, runs] of [
+  [pr3303, { ...runs3303, [OLD_RUN]: { ...runs3303[OLD_RUN], conclusion: "failure" } }],
+  [pr3303, { [NEW_RUN]: runs3303[NEW_RUN] }],
+  [noRuns, runs3303],
+  [pr3303, { [OLD_RUN]: { conclusion: "cancelled", created_at: "2026-12-08T02:00:00Z" }, [NEW_RUN]: runs3303[NEW_RUN] }],
+  [[...noRuns, ...bindNames.map((n) => ({ ...job(n, "SUCCESS", NEW_RUN), workflowName: "Other" }))], runs3303],
+  [pr3303, {}],
+  // The newer run was itself cancelled.
+  [pr3303, { ...runs3303, [NEW_RUN]: { ...runs3303[NEW_RUN], conclusion: "cancelled" } }],
+]) assert.deepEqual(checkCounts(rollup, runs).bad, bindNames);
+// The older path is unchanged: a CANCELLED check is still excused only by a later SUCCESS, not a skip.
+assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("build", "SKIPPED")]).bad, ["build"]);
+// A cancelled run's TIMED_OUT or CANCELLED-run StatusContext failure is not excused this way.
+assert.deepEqual(checkCounts([job("x", "TIMED_OUT", OLD_RUN), job("x", "SUCCESS", NEW_RUN)], runs3303).bad, ["x"]);
+// headRuns reads the API only when a failure has a same-named pass, and keeps only this head's runs.
+const SHA = "ef95fe568100706e051c2c9125cb16aba826a5bb";
+let calls = 0;
+const fakeGh = () => { calls++; return JSON.stringify({ workflow_runs: [
+  { id: 47964773086, head_sha: SHA, conclusion: "cancelled", created_at: "c1" }, { id: 1, head_sha: "f".repeat(40), conclusion: "success", created_at: "c2" }] }); };
+assert.deepEqual(headRuns({ headRefOid: SHA, statusCheckRollup: pr3303 }, fakeGh), { [OLD_RUN]: { conclusion: "cancelled", created_at: "c1" } });
+assert.equal(calls, 1);
+assert.deepEqual(headRuns({ headRefOid: SHA, statusCheckRollup: noRuns }, fakeGh), {});
+assert.equal(calls, 1);
+assert.deepEqual(headRuns({ headRefOid: SHA, statusCheckRollup: pr3303 }, () => { throw new Error("offline"); }), {});
+
 // The re-run targets the repository in the run's own URL (Terra r1).
 assert.match(rerunLine([run("build", "SUCCESS", "CI", "2026-12-01T10:00:00Z"),
   { ...run("build", "CANCELLED", "CI", "2026-12-01T11:00:00Z"), detailsUrl: "https://github.com/other/repo/actions/runs/333/job/1" }]),

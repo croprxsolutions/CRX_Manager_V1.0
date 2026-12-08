@@ -1,4 +1,4 @@
--- PROOF-ONLY reverse of 20270419210000_m14_opening_balances.sql (prove-opening-balances-real-schema.mjs).
+-- PROOF-ONLY reverse of 20270420180000_m14_opening_balances.sql (prove-opening-balances-real-schema.mjs).
 -- Production recovery is a reviewed forward migration. Refuses while any opening-balance row exists.
 DO $guard$
 BEGIN

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for M14 opening balances: 20270419210000_m14_opening_balances.sql.
+ * Real-schema proof for M14 opening balances: 20270420180000_m14_opening_balances.sql.
  * Plan: vault Plans/2026-12-03 M14 opening balances plan.md, section 9. Written first: before the apply every case
  * fails (record_opening_balance does not exist); after it every case passes; a second apply stops at its preflight;
  * the reverse script restores the chain's bodies.
@@ -54,7 +54,7 @@ if (REUSE) process.env.UNDO_PATHS_CONTAINER = REUSE;
 const H = await import('./undo-paths/harness.mjs');
 const { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, psql, scalar, id, attempt, asUser, refuse, signIn, claims } = H;
 
-const FILE = '20270419210000_m14_opening_balances.sql';
+const FILE = '20270420180000_m14_opening_balances.sql';
 const MIGRATION = readFileSync(path.join(ROOT, 'supabase/migrations', FILE), 'utf8').replaceAll('\r\n', '\n');
 const REVERSE = readFileSync(path.join(ROOT, 'scripts/smoke/opening-balances-reverse.sql'), 'utf8').replaceAll('\r\n', '\n');
 const KEEP = REUSE !== null || process.env.CRX_M14_KEEP === '1';

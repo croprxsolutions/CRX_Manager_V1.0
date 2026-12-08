@@ -24,6 +24,8 @@
 
 **Decision (Mason, 2026-12-08, Q11):** "A: mixer ticks it (Recommended)". When a grower hands the crew their own jug at loading for a product the job planned to sell from CRX stock, the mixer screen's CRX row offers an optional "grower's own" tick; ticked, the pour is saved against a protected Customer line, nothing is drawn from CRX stock, nothing is charged, and the office review shows a flag. Untouched rows work as today. Chosen after Astra rounds 25–26 found that relying on the mixer telling the office could bill a customer for their own product.
 
+**Decision (Mason, 2026-12-08, Q12):** "A: reopen, edit, re-close (Recommended)". The office fixes a closed job's pass records (field, date, a late pass, rate, restricted-use answers, crew, weather, a wrong unsprayed end) with one audited reopen, the normal edit screens and a re-close through the normal close checks; filed records get a corrected copy beside the original. After final billing it is admin only, the bill is untouched and the set is marked "correction needed" (Q7). Chosen after Astra rounds 26–28 kept finding filed facts that a fact-by-fact list missed.
+
 **Why:** these are the business rules behind `docs/plans/field-application/CONTRACT-review-checks.md` (slice 2.5); the answers were relayed from the field application orchestrator chat with Mason's exact words.
 
 **What this forbids/implies:** the 2.5 build and the slice 3 billing engine follow these rules; no typed increase of billed product; no automatic billing of no-acre tank product; no close blocker for it (the invoice waits instead); a tank fix never unposts, credits or re-invoices a final bill (Q7).

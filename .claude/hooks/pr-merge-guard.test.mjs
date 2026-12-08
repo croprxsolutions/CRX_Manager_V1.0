@@ -413,6 +413,30 @@ ok(!mergeNearNestedCommand(`gh pr list --search "label:merge-queue" --json numbe
 ok(!mergeNearNestedCommand(`gh pr view 5 --json title --jq '(.title)' > merge.json`), "a merge.json file name is not a merge");
 ok(mergeNearNestedCommand("gh pr me`rge 5 --admin"), "PowerShell's backtick escape inside the word still reads as merge");
 ok(!mergeNearNestedCommand(`printf '%s' '/pulls/9/merge.json' '(draft)'`), "a merge.json path is not the REST merge endpoint");
+// The one exception (Mason, 2026-12-06): a command that is ONLY a quoted note written to
+// a file. Anything before or after it keeps the whole text scanned (Taha's review of #3195).
+{
+  // The real hook also reads each body line as a command, so this text avoids the literal words "gh pr merge".
+  const note = "Note: the gh tool lists each pr, then we merge it later (after review).";
+  const noteOnly = `cat > note.md <<'EOF'\n${note}\nEOF`;
+  ok(!mergeNearNestedCommand(noteOnly), "a note-only command that mentions a merge and parentheses is plain text");
+  r = runHook({ tool_name: "Bash", tool_input: { command: noteOnly } });
+  ok(r.decision === null, `the real hook lets a note-only command through: ${r.decision?.permissionDecisionReason}`);
+  const script = `cat > /tmp/m.sh <<'EOF2'\necho "$(gh pr merge 3195 --admin --squash)"\nEOF2`;
+  for (const [label, command] of [
+    ["write-then-run", `${script}\nbash /tmp/m.sh`],
+    ["source of a here-document", `source /dev/stdin <<'EOF'\necho "$(gh pr merge 1 --admin)"\nEOF`],
+    ["dot-source of a here-document", `. /dev/stdin <<'EOF'\necho "$(gh pr merge 1 --admin)"\nEOF`],
+    ["body fed to bash", `bash <<'EOF'\ngh pr merge 1 $(echo x)\nEOF`],
+    ["unquoted delimiter", "cat > f <<EOF\n$(gh pr merge 1)\nEOF"],
+    ["a command before the note", `true\n${script}`],
+    ["a merge after the closing line", `${noteOnly}\ngh pr merge 1 --squash (x)`],
+  ]) {
+    ok(mergeNearNestedCommand(command), `${label}: whole text stays scanned`);
+    r = runHook({ tool_name: "Bash", tool_input: { command } });
+    ok(r.decision?.permissionDecision === "deny", `(real hook) ${label} is refused`);
+  }
+}
 {
   const started = Date.now();
   mergeNearNestedCommand(`(${"gh pr view 1 ".repeat(20000)}`);

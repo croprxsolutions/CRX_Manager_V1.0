@@ -1,6 +1,6 @@
 -- ============================================================================
 -- SMOKE CHAIN: record_team_callback_outcome + guard_callback_note_link
--- (migration 20270418150000_record_team_callback_outcome)
+-- (migrations 20270418150000_record_team_callback_outcome, 20270420150000_callback_outcome_office)
 -- ----------------------------------------------------------------------------
 -- Proves the Team Board callback loop end to end, rolled back by design:
 --   auth probes (no-auth, anon) -> field role and unrelated rep refused ->
@@ -11,7 +11,9 @@
 --   replay returns the same receipt and writes nothing -> edited replay refused
 --   -> reopened task cannot log a second outcome -> admin saves with no date
 --   (default summary, no new task) -> browser role cannot attach or move the
---   link -> a quote-linked task is refused with nothing written -> grants.
+--   link -> a quote-linked task is refused with nothing written -> Office: unrelated
+--   and denied-Customers refused, an Office assignee keeps the follow-up on an admin
+--   save and saves their own task -> grants.
 -- P4 (forged actor) is dropped: the function has no actor parameter.
 -- Synthetic auth users are rollback-only; no real teammate is changed.
 -- ============================================================================
@@ -23,6 +25,7 @@ DECLARE
   v_other    uuid := gen_random_uuid();
   v_denied   uuid := gen_random_uuid();
   v_driver   uuid := gen_random_uuid();
+  v_office   uuid := gen_random_uuid();
   v_customer uuid;
   v_suffix   text := substr(md5(random()::text), 1, 8);
   v_note     uuid;
@@ -53,6 +56,9 @@ BEGIN
   UPDATE profiles SET role = 'sales_rep', is_active = true, denied_pages = '{}' WHERE id IN (v_rep, v_other);
   UPDATE profiles SET role = 'sales_rep', is_active = true, denied_pages = ARRAY['customers'] WHERE id = v_denied;
   UPDATE profiles SET role = 'driver', is_active = true WHERE id = v_driver;
+  INSERT INTO auth.users (id, email, raw_user_meta_data, created_at, updated_at) VALUES
+    (v_office, 'smoke-cbo-office-' || v_suffix || '@example.invalid', jsonb_build_object('full_name', '[SMOKE] Office ' || v_suffix), now(), now());
+  UPDATE profiles SET role = 'office', is_active = true, denied_pages = '{}' WHERE id = v_office;
 
   INSERT INTO team_notes (title, note_type, priority, created_by, assigned_to, due_date, linked_entity_type, linked_entity_id)
   VALUES ('[SMOKE] callback ' || v_suffix, 'todo', 'high', v_admin, v_rep, v_today, 'customer', v_customer)
@@ -237,6 +243,79 @@ BEGIN
   SELECT count(*) INTO v_n FROM customer_interactions WHERE callback_note_id = v_note_d;
   IF v_n <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: refused quote call wrote % interactions', v_n; END IF;
   IF (SELECT is_completed FROM team_notes WHERE id = v_note_d) THEN RAISE EXCEPTION 'SMOKE_FAIL: refused quote task was completed'; END IF;
+
+  -- Office (Mason, 2026-12-08): the rep's rule. Unrelated task and denied Customers are refused.
+  INSERT INTO team_notes (title, note_type, priority, created_by, assigned_to, due_date, linked_entity_type, linked_entity_id)
+  VALUES ('[SMOKE] office callback ' || v_suffix, 'todo', 'high', v_admin, v_office, v_today, 'customer', v_customer)
+  RETURNING id INTO v_note;
+  v_snap2 := jsonb_build_object('title', '[SMOKE] office callback ' || v_suffix, 'content', NULL::text, 'priority', 'high',
+    'due_date', to_char(v_today, 'YYYY-MM-DD'), 'assigned_to', v_office,
+    'linked_entity_type', 'customer', 'linked_entity_id', v_customer, 'customer_id', v_customer);
+  -- A valid open customer task Office neither created nor holds.
+  INSERT INTO team_notes (title, note_type, priority, created_by, assigned_to, due_date, linked_entity_type, linked_entity_id)
+  VALUES ('[SMOKE] office callback ' || v_suffix, 'todo', 'high', v_admin, v_rep, v_today, 'customer', v_customer)
+  RETURNING id INTO v_note_d;
+  -- Office on an unrelated task
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_office, 'role', 'authenticated')::text, true);
+  BEGIN
+    PERFORM record_team_callback_outcome(v_note_d, v_snap2 || jsonb_build_object('assigned_to', v_rep), 'connected', NULL, NULL, NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: Office on an unrelated task was ALLOWED';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'CALLBACK_ACCESS_DENIED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: Office on an unrelated task got: %', SQLERRM; END IF;
+  END;
+  -- Office denied Customers
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  UPDATE profiles SET denied_pages = ARRAY['customers'] WHERE id = v_office;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_office, 'role', 'authenticated')::text, true);
+  BEGIN
+    PERFORM record_team_callback_outcome(v_note, v_snap2, 'connected', NULL, NULL, NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: Office denied Customers was ALLOWED';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'CALLBACK_ACCESS_DENIED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: Office denied Customers got: %', SQLERRM; END IF;
+  END;
+  -- inactive Office
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  UPDATE profiles SET denied_pages = '{}', is_active = false WHERE id = v_office;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_office, 'role', 'authenticated')::text, true);
+  BEGIN
+    PERFORM record_team_callback_outcome(v_note, v_snap2, 'connected', NULL, NULL, NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: inactive Office was ALLOWED';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'CALLBACK_ACCESS_DENIED%' THEN RAISE EXCEPTION 'SMOKE_FAIL: inactive Office got: %', SQLERRM; END IF;
+  END;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  UPDATE profiles SET denied_pages = '{}', is_active = true WHERE id = v_office;
+  IF EXISTS (SELECT 1 FROM customer_interactions WHERE callback_note_id IN (v_note, v_note_d))
+     OR EXISTS (SELECT 1 FROM team_notes WHERE id IN (v_note, v_note_d) AND is_completed) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a refused Office call wrote something';
+  END IF;
+  -- Admin records on the Office task: the follow-up stays with Office.
+  v_res := record_team_callback_outcome(v_note, v_snap2, 'no_answer', NULL, v_today + 1, NULL);
+  v_note2 := (v_res->>'follow_up_note_id')::uuid;
+  IF (v_res->>'follow_up_assigned_to')::uuid IS DISTINCT FROM v_office
+     OR (SELECT assigned_to FROM team_notes WHERE id = v_note2) IS DISTINCT FROM v_office THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: follow-up lost the Office assignee: %', v_res;
+  END IF;
+  -- Office records on their own follow-up: call logged as them, task done, next task still theirs.
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_office, 'role', 'authenticated')::text, true);
+  v_res := record_team_callback_outcome(v_note2, v_snap2 || jsonb_build_object('due_date', to_char(v_today + 1, 'YYYY-MM-DD')),
+    'connected', NULL, v_today + 2, NULL);
+  IF (SELECT created_by FROM customer_interactions WHERE id = (v_res->>'interaction_id')::uuid) IS DISTINCT FROM v_office
+     OR NOT (SELECT is_completed FROM team_notes WHERE id = v_note2)
+     OR (v_res->>'follow_up_assigned_to')::uuid IS DISTINCT FROM v_office THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: Office save returned %', v_res;
+  END IF;
+  -- Creator only: Office made the task for the rep; the rep keeps the follow-up.
+  INSERT INTO team_notes (title, note_type, priority, created_by, assigned_to, due_date, linked_entity_type, linked_entity_id)
+  VALUES ('[SMOKE] office callback ' || v_suffix, 'todo', 'high', v_office, v_rep, v_today, 'customer', v_customer)
+  RETURNING id INTO v_note_d;
+  v_res := record_team_callback_outcome(v_note_d, v_snap2 || jsonb_build_object('assigned_to', v_rep), 'connected', NULL, v_today + 1, NULL);
+  IF (v_res->>'follow_up_assigned_to')::uuid IS DISTINCT FROM v_rep THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: Office creator-only save returned %', v_res;
+  END IF;
 
   -- Grants
   IF has_function_privilege('anon', 'public.record_team_callback_outcome(uuid,jsonb,text,text,date,text)', 'EXECUTE') THEN

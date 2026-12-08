@@ -496,6 +496,8 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
     assert.match(hook("skip"), /NOT SKIPPED/, "hook: a request three messages back does not count");
     txs(mason("fix it"), agent(summary7), mason("why?"), toolCall("t1"));
     assert.match(hook("skip"), /NOT SKIPPED/, "hook: a last message that is a tool call leaves nothing shown");
+    txs(mason("fix it"), agent(summary7), mason("check the deployment"), agent("The deployment is still running."));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: an answer that is not about the skip does not revive the request (Terra HIGH)");
     txs(mason("fix it"), agent(summary7), mason("should we fix these?"), toolCall("t2"), toolResult("t2"), agent("No: all known. Reply skip."));
     const out7 = hook("skip");
     assert.match(out7, /SOL FINDINGS SKIPPED — Mason skipped finding\(s\) 3 of 3/, `hook: the request one answer back counts (${out7})`);

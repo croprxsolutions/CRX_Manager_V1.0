@@ -84,12 +84,14 @@ describe('sendOpeningBalance sorts the database answer', () => {
   beforeEach(() => { rpcSpy.mockReset(); captureSpy.mockReset(); });
 
   it('a save: ok with its invoice number', async () => {
-    rpcSpy.mockResolvedValueOnce({ data: { kind: 'owed', customer_id: 'c1', amount_cents: 80000, invoice_id: 'i1', invoice_number: 'INV-1' }, error: null });
+    rpcSpy.mockResolvedValueOnce({ data: { kind: 'owed', customer_id: 'c1', amount_cents: 80000, as_of: '2026-12-14', invoice_id: 'i1', invoice_number: 'INV-1' }, error: null });
     await expect(sendOpeningBalance(params)).resolves.toEqual({ kind: 'ok', invoiceNumber: 'INV-1' });
     expect(rpcSpy).toHaveBeenCalledWith('record_opening_balance', params);
     // A reply for another customer or amount, or without the invoice, is an unknown outcome (Sol r8 MED).
     for (const odd of [{ invoice_number: 'INV-1' }, { kind: 'owed', customer_id: 'c2', amount_cents: 80000, invoice_id: 'i1' },
-      { kind: 'owed', customer_id: 'c1', amount_cents: 80000, prepay_credit_id: 'p1' }]) {
+      { kind: 'owed', customer_id: 'c1', amount_cents: 80000, prepay_credit_id: 'p1' },
+      { kind: 'owed', customer_id: 'c1', amount_cents: 80000, as_of: '2026-12-01', invoice_id: 'i1' }, // another day (Sol r9)
+      { kind: 'owed', customer_id: 'c1', amount_cents: 80000, as_of: '2026-12-14', invoice_id: '' }]) {
       rpcSpy.mockResolvedValueOnce({ data: odd, error: null });
       await expect(sendOpeningBalance(params)).resolves.toMatchObject({ kind: 'refused', unknown: true });
     }

@@ -144,15 +144,16 @@ export type SendResult = { kind: 'ok'; invoiceNumber: string | null } | { kind: 
   | { kind: 'refused'; text: string; unknown: boolean; replayVoided?: boolean; beforeReceipt?: boolean };
 /** Refused before the server looks up this key's receipt: says nothing about whether an earlier send of it saved (Sol r8 H1). */
 const BEFORE_RECEIPT = /^(AUTH_REQUIRED|INSUFFICIENT_ROLE|IDEMPOTENCY_KEY_REQUIRED)\b/;
-type Saved = { kind?: unknown; customer_id?: unknown; amount_cents?: unknown; invoice_id?: unknown; invoice_number?: unknown; prepay_credit_id?: unknown };
+type Saved = { kind?: unknown; customer_id?: unknown; amount_cents?: unknown; as_of?: unknown; invoice_id?: unknown; invoice_number?: unknown; prepay_credit_id?: unknown };
 /** One save: the database's answer sorted into recorded, "already recorded" (the tick), or a refusal banner. */
 export async function sendOpeningBalance(params: SendParams): Promise<SendResult> {
   const { data, error } = await supabase.rpc('record_opening_balance', params);
   if (!error) {
-    // A save names the entry it saved: this customer, kind and amount, and its invoice or credit (Sol r8 MED).
+    // A save names the entry it saved: this customer, kind, amount and as-of day, and its invoice or credit (Sol r8/r9 MED).
     const r = assertRpcResult<Saved>(data, 'record_opening_balance');
+    const id = params.p_kind === 'owed' ? r.invoice_id : r.prepay_credit_id;
     if (r.customer_id === params.p_customer_id && r.kind === params.p_kind && Number(r.amount_cents) === params.p_amount_cents
-        && typeof (params.p_kind === 'owed' ? r.invoice_id : r.prepay_credit_id) === 'string') {
+        && r.as_of === params.p_as_of && typeof id === 'string' && id !== '') {
       return { kind: 'ok', invoiceNumber: typeof r.invoice_number === 'string' ? r.invoice_number : null };
     }
     const odd = new Error('record_opening_balance: the reply does not name the saved entry');

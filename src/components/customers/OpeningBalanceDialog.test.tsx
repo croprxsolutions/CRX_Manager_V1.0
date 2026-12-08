@@ -4,9 +4,9 @@ import { MemoryRouter } from 'react-router-dom';
 
 // M14 dialog (Mason's #3146 review, MED 1/4/5): a signed amount never reaches the database; a lost reply resends with
 // the same retry key; "already recorded" is said aloud and moves focus to the tick.
-const { rpcSpy, toastSpy } = vi.hoisted(() => ({ rpcSpy: vi.fn(), toastSpy: vi.fn() }));
+const { rpcSpy, toastSpy, auth } = vi.hoisted(() => ({ rpcSpy: vi.fn(), toastSpy: vi.fn(), auth: { profile: { id: 'admin-1', role: 'admin' } } }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: toastSpy }) }));
-vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'admin-1', role: 'admin' } }) }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../../lib/m9Reversals', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../lib/m9Reversals')>()),
@@ -20,23 +20,26 @@ vi.mock('../../lib/db', async (importOriginal) => {
 });
 
 import OpeningBalanceDialog from './OpeningBalanceDialog';
+import { todayInBusinessTz } from '../../lib/dateUtils';
 
 type Existing = Parameters<typeof OpeningBalanceDialog>[0]['existing'];
 function renderDialog(existing: Existing = []) {
   const onRecorded = vi.fn();
-  render(
+  const onClose = vi.fn();
+  const ui = () => (
     <MemoryRouter>
-      <OpeningBalanceDialog open onClose={vi.fn()} onRecorded={onRecorded} customerId="c1" farmName="Cedar Bend" existing={existing} existingState="ready" />
-    </MemoryRouter>,
+      <OpeningBalanceDialog open onClose={onClose} onRecorded={onRecorded} customerId="c1" farmName="Cedar Bend" existing={existing} existingState="ready" />
+    </MemoryRouter>
   );
-  return { onRecorded };
+  const { rerender } = render(ui());
+  return { onRecorded, onClose, rerender: () => rerender(ui()) };
 }
-const saved = (invoice_number: string, amount_cents: number) => ({ kind: 'owed', customer_id: 'c1', amount_cents, invoice_id: 'i-1', invoice_number });
+const saved = (invoice_number: string, amount_cents: number) => ({ kind: 'owed', customer_id: 'c1', amount_cents, as_of: todayInBusinessTz(), invoice_id: 'i-1', invoice_number });
 const amount = () => screen.getByLabelText(/Amount owed/);
 const recordButton = () => screen.getByRole('button', { name: /Record/ });
 
 describe('OpeningBalanceDialog', () => {
-  beforeEach(() => { rpcSpy.mockReset(); toastSpy.mockReset(); });
+  beforeEach(() => { rpcSpy.mockReset(); toastSpy.mockReset(); auth.profile = { id: 'admin-1', role: 'admin' }; });
 
   it('refuses a pasted minus sign or brackets on the field and sends nothing', async () => {
     renderDialog();
@@ -125,5 +128,38 @@ describe('OpeningBalanceDialog', () => {
   it('an earlier credit points to Prepayment Manager', () => {
     renderDialog([{ kind: 'credit', cents: 15000, day: '2026-12-01', enteredBy: null, creditId: 'p-0', active: true }]);
     expect(screen.getByText(/A wrong one is fixed in Prepayment Manager/)).toBeInTheDocument();
+  });
+
+  it('another admin signing in starts the dialog afresh; the first admin\'s late reply never acts on it (Sol r9 H1)', async () => {
+    rpcSpy.mockResolvedValueOnce({ data: null, error: { message: 'connection reset' } });
+    let late: (v: unknown) => void = () => {};
+    rpcSpy.mockReturnValueOnce(new Promise((res) => { late = res; }));
+    const { onRecorded, onClose, rerender } = renderDialog();
+    fireEvent.change(amount(), { target: { value: '800' } });
+    fireEvent.click(recordButton());
+    expect(await screen.findByText(/may or may not have saved/)).toBeInTheDocument();
+    fireEvent.click(recordButton()); // A's retry, still out when B signs in
+    auth.profile = { id: 'admin-2', role: 'admin' };
+    rerender();
+    expect(screen.queryByText(/may or may not have saved/)).toBeNull();
+    expect(amount()).toBeEnabled();
+    expect(amount()).toHaveValue('');
+    late({ data: saved('INV-1', 80000), error: null });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onRecorded).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('"already recorded" names the matching entry, not just the latest one (Sol r9 MED)', async () => {
+    const today = todayInBusinessTz();
+    const match = { kind: 'owed' as const, cents: 80000, day: today, enteredBy: null, invoiceId: 'i-8', invoiceNumber: 'INV-8', active: true };
+    const newer = { kind: 'owed' as const, cents: 30000, day: today, enteredBy: null, invoiceId: 'i-3', invoiceNumber: 'INV-3', active: true };
+    rpcSpy.mockResolvedValueOnce({ data: null, error: { message: 'OPENING_BALANCE_DUPLICATE: same balance' } });
+    renderDialog([newer, match]);
+    expect(screen.getByRole('link', { name: 'INV-3' })).toBeInTheDocument();
+    fireEvent.change(amount(), { target: { value: '800' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add another opening balance' }));
+    expect(await screen.findByRole('link', { name: 'INV-8' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'INV-3' })).toBeNull();
   });
 });

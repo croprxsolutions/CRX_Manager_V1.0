@@ -51,7 +51,14 @@ function fixLine(errors: OpeningErrors, kind: OpeningKind): string {
 const recordLabel = (saving: boolean, secondOk: boolean, hasEarlier: boolean) =>
   saving ? 'Recording…' : secondOk ? 'Record a second one' : hasEarlier ? 'Add another opening balance' : 'Record opening balance';
 
-export default function OpeningBalanceDialog({ open, onClose, onRecorded, customerId, farmName, existing, existingState }: Props) {
+/** A save, its retry key and an unknown outcome belong to the admin who pressed Record: another admin signing in starts
+ * the dialog afresh, and the first one's late reply lands on an unmounted dialog (Sol r9 H1). */
+export default function OpeningBalanceDialog(props: Props) {
+  const { profile } = useAuth();
+  return <OpeningBalanceForm key={profile?.id ?? ''} {...props} />;
+}
+
+function OpeningBalanceForm({ open, onClose, onRecorded, customerId, farmName, existing, existingState }: Props) {
   const { profile } = useAuth();
   const { toast } = useToast();
   const today = todayInBusinessTz();
@@ -172,7 +179,7 @@ export default function OpeningBalanceDialog({ open, onClose, onRecorded, custom
             <span>Couldn't check this customer's earlier opening balances. Look at Financials before adding one.</span>
           </p>
         )}
-        <Notices refused={refused} latest={latest} duplicate={duplicate} amountCents={amountCents} asOf={asOf} kind={kind}
+        <Notices refused={refused} latest={(duplicate && existing.find((o) => o.active && o.kind === kind && o.cents === amountCents && o.day === asOf)) || latest} duplicate={duplicate} amountCents={amountCents} asOf={asOf} kind={kind}
           secondOk={secondOk} onSecondOk={(v) => setSecondOkFor(v ? entryId : null)} saving={saving} locked={uncertain} />
         <fieldset disabled={saving || uncertain} className="m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0">
         <OpeningFields kind={kind} setKind={setKind} amount={amount} setAmount={setAmount} asOf={asOf} setAsOf={setAsOf}

@@ -1,10 +1,5 @@
 {
   "size": {
-    "src/components/blendtickets/BulkTicketUpload.tsx": {
-      "max-lines-per-function BulkTicketUpload": 1,
-      "complexity BulkTicketUpload > handleUpload": 1,
-      "max-lines": 1
-    },
     "src/components/blendtickets/ManualTicketCreate.tsx": {
       "complexity readPersistedUncertainManualTicket": 1,
       "max-lines-per-function ManualTicketCreate": 1,

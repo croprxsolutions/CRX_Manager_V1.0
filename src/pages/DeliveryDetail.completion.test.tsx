@@ -142,7 +142,7 @@ const OPEN_DELIVERY = {
 
 const COMPLETE_RESULT = { success: true, delivery_id: 'del-1' };
 
-function setRole(role: 'admin' | 'sales_rep' | 'driver') {
+function setRole(role: 'admin' | 'sales_rep' | 'driver' | 'office') {
   auth.role = role;
   auth.profile = { id: 'user-1', role };
 }
@@ -826,6 +826,17 @@ describe('Email Confirmation and the server receipt queue', () => {
     await renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/could not check whether a new receipt was queued/)));
+  });
+
+  // Office sees the desk view (with Receipt PDF); a driver sees the phone view, which never had the button.
+  it.each([['office', /Receipt PDF/], ['driver', /DEL-1/]] as const)(
+    'hides Email Confirmation from %s, whose send the server always refuses (#2927)', async (role, pageReady) => {
+    setRole(role);
+    await renderPage();
+    expect((await screen.findAllByText(pageReady, undefined, { timeout: 3000 })).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: /Email Confirmation/ })).not.toBeInTheDocument();
+    expect(closeCalls()).toEqual([]);
+    expect(mockSendEmail).not.toHaveBeenCalled();
   });
 
   it('with no receipt queued when the send started, closes nothing afterwards (#2251)', async () => {

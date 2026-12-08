@@ -1,8 +1,9 @@
 import { useEffect, useState, useMemo, useRef , useCallback } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   Plus, CheckSquare, Square, Pin, Clock, Pencil, Trash2,
   MessageCircle, Activity, LayoutGrid, User, Users, History, ListChecks,
-  AlertTriangle, Timer,
+  AlertTriangle, PhoneCall, Timer,
 } from 'lucide-react';
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -28,7 +29,9 @@ import NoteCard from '../components/team/NoteCard';
 import EntityBadge from '../components/team/EntityBadge';
 import NoteAttachments from '../components/team/NoteAttachments';
 import NotePhotoUpload from '../components/team/NotePhotoUpload';
+import CallbackOutcomeModal from '../components/team/CallbackOutcomeModal';
 import { canUseTeamNotePhotos } from '../lib/privatePhotos';
+import { hasPageAccess } from '../lib/pagePermissions';
 import EmptyState, { LoadFailedState } from '../components/ui/EmptyState';
 import HelpTip from '../components/ui/HelpTip';
 import TodaysDeliveries from '../components/team/TodaysDeliveries';
@@ -40,6 +43,7 @@ import type { TeamNote, Profile, NoteType, NotePriority, ExtendedTeamNote, Linke
 import { useSearchParams } from 'react-router-dom';
 import { toSentryError } from '../lib/sentryError';
 import { createTeamNote, updateTeamNote } from '../components/team/saveTeamNote';
+import { normalizeTeamNoteLinkId } from '../components/team/normalizeTeamNoteLinkId';
 
 const priorityVariant: Record<NotePriority, 'default' | 'info' | 'warning' | 'error'> = {
   low: 'default',
@@ -84,6 +88,7 @@ export default function TeamBoard() {
   const [modalOpen, setModalOpen] = useState(false);
   const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [selectedNote, setSelectedNote] = useState<ExtendedTeamNote | null>(null);
+  const [callbackTask, setCallbackTask] = useState<TeamNote | null>(null);
   const [editingNote, setEditingNote] = useState<TeamNote | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -100,6 +105,7 @@ export default function TeamBoard() {
   const [attachmentRefresh, setAttachmentRefresh] = useState(0);
   const [viewTab, setViewTab] = useState<ViewTab>('board');
   const [isNoteDirty, setIsNoteDirty] = useState(false);
+  const [confirmDiscardNote, setConfirmDiscardNote] = useState(false);
   const modalInitialized = useRef(false);
   const newNoteIdRef = useRef<string | null>(null);
   const [retryingNotes, setRetryingNotes] = useState(false);
@@ -421,6 +427,19 @@ export default function TeamBoard() {
     modalInitialized.current = false;
   };
 
+  const closeNoteForm = () => {
+    setConfirmDiscardNote(false);
+    setModalOpen(false);
+    resetForm();
+  };
+
+  // Closing an edited form (Escape, outside click, the X or Cancel) asks first, so typed text is never dropped by accident.
+  const requestCloseNoteForm = () => {
+    if (saving) return;
+    if (isNoteDirty) setConfirmDiscardNote(true);
+    else closeNoteForm();
+  };
+
   const openAddModal = (type: NoteType = 'note', assignee = '') => {
     resetForm();
     setNoteType(type);
@@ -446,6 +465,12 @@ export default function TeamBoard() {
   const handleSave = async () => {
     if (!title.trim()) return;
 
+    const normalizedLinkId = normalizeTeamNoteLinkId(linkedEntityId);
+    if (linkedEntityId.trim() && !normalizedLinkId) {
+      toast('error', 'That Entity ID is not a valid record ID. Paste the full ID and save again.');
+      return;
+    }
+
     // Guard: Ensure profile is loaded before creating/updating notes
     if (!profile) {
       toast('error', 'Please wait for profile to load');
@@ -463,11 +488,17 @@ export default function TeamBoard() {
         assigned_to: assignedTo || null,
         due_date: dueDate || null,
         linked_entity_type: (linkedEntityType || null) as LinkedEntityType | null,
-        linked_entity_id: linkedEntityId || null,
+        linked_entity_id: normalizedLinkId,
       };
       if (editingNote) {
-        if (!await updateTeamNote(editingNote, fields)) {
-          toast('error', 'Someone else changed this task while you were editing. Your edits are still in this form and were not saved. Copy them, close the form, and reopen the task to see the latest.');
+        const outcome = await updateTeamNote(editingNote, fields);
+        if (outcome === 'conflict') {
+          toast('error', 'This task changed since you opened this form, so this save wrote nothing. Your edits are still here: copy them, close the form, and reopen the task to see the latest.');
+          fetchNotes();
+          return;
+        }
+        if (outcome === 'gone') {
+          toast('error', 'This task was deleted by someone else. Your edits are still here to copy. You can close this form. Refreshing the board.');
           fetchNotes();
           return;
         }
@@ -590,6 +621,13 @@ export default function TeamBoard() {
   const canComplete = (note: TeamNote) =>
     isAdmin || note.created_by === profile?.id || note.assigned_to === profile?.id;
 
+  const canLogCallback = (note: TeamNote) => {
+    const denied = profile?.denied_pages ?? [];
+    return profile?.is_active === true && (role === 'admin' || role === 'sales_rep') && canComplete(note) && note.note_type === 'todo' && !note.is_completed
+      // Customer-linked tasks only (Mason, 2026-12-06); quote callbacks keep the checkbox until quote support ships.
+      && note.linked_entity_type === 'customer' && !!note.linked_entity_id && hasPageAccess(role, denied, 'customers');
+  };
+
   // ── Filtering ──
   const applyFilters = (notesList: ExtendedTeamNote[]): ExtendedTeamNote[] => {
     return notesList.filter(note => {
@@ -680,6 +718,14 @@ export default function TeamBoard() {
   const handleNoteClick = useCallback((note: ExtendedTeamNote) => {
     setSelectedNote(note);
     setDetailModalOpen(true);
+  }, []);
+
+  // Keep the board's comment count in step with the open task's comments after a post or delete (#2715).
+  const updateCommentCount = useCallback((noteId: string, count: number) => {
+    setNotes((prev) => (prev.some((n) => n.id === noteId && n.comment_count !== count)
+      ? prev.map((n) => (n.id === noteId ? { ...n, comment_count: count } : n))
+      : prev));
+    setSelectedNote((prev) => (prev && prev.id === noteId && prev.comment_count !== count ? { ...prev, comment_count: count } : prev));
   }, []);
 
   const handleDeleteNote = useCallback((noteId: string) => {
@@ -1258,6 +1304,8 @@ export default function TeamBoard() {
                   <option value="updated">Updated</option>
                   <option value="assigned">Assigned</option>
                   <option value="commented">Commented</option>
+                  <option value="comment_edited">Edited a comment</option>
+                  <option value="comment_deleted">Deleted a comment</option>
                   <option value="deleted">Deleted</option>
                 </select>
               </div>
@@ -1298,20 +1346,19 @@ export default function TeamBoard() {
               <div className="divide-y divide-gray-50">
                 {globalActivities.map(a => {
                   const { user, action } = getActivityText(a);
+                  // A row whose task is no longer on the board (deleted) has nothing to open, so it is not a button.
+                  const note = notes.find(n => n.id === a.note_id);
+                  const openNote = () => { if (note) { setSelectedNote(note); setDetailModalOpen(true); } };
                   return (
                     <div
                       key={a.id}
-                      className="px-5 py-3 flex items-start gap-3 hover:bg-gray-50/50 transition-colors cursor-pointer"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        const note = notes.find(n => n.id === a.note_id);
-                        if (note) {
-                          setSelectedNote(note);
-                          setDetailModalOpen(true);
-                        }
-                      }}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); const note = notes.find(n => n.id === a.note_id); if (note) { setSelectedNote(note); setDetailModalOpen(true); } } }}
+                      className={`px-5 py-3 flex items-start gap-3 ${note ? 'hover:bg-gray-50/50 transition-colors cursor-pointer' : ''}`}
+                      {...(note ? {
+                        role: 'button',
+                        tabIndex: 0,
+                        onClick: openNote,
+                        onKeyDown: (e: ReactKeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openNote(); } },
+                      } : {})}
                     >
                       <div className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center shrink-0 mt-0.5">
                         {getActivityIcon(a.action_type)}
@@ -1336,6 +1383,7 @@ export default function TeamBoard() {
                             &ldquo;{String(((a.changes as Record<string, unknown>).comment as Record<string, unknown>).content)}&rdquo;
                           </p>
                         ) : null}
+                        {!note && <p className="text-xs text-gray-400 mt-0.5">No longer on the board</p>}
                       </div>
                       <div className="text-xs text-gray-400 shrink-0 text-right">
                         <p>{formatDateTime(a.created_at)}</p>
@@ -1361,10 +1409,10 @@ export default function TeamBoard() {
       {/* Create/Edit Modal */}
       <Modal
         open={modalOpen}
-        onClose={() => { setModalOpen(false); resetForm(); }}
+        onClose={requestCloseNoteForm}
         title={editingNote ? 'Edit' : 'Add'}
         accent={noteType === 'todo' ? 'Task' : 'Note'}
-        closeDisabled={saving}
+        closeDisabled={saving || confirmDiscardNote}
       >
         <fieldset disabled={saving} className="space-y-4">
           <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -1422,8 +1470,8 @@ export default function TeamBoard() {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-secondary mb-1">Link to Entity<HelpTip text="Link this note to an order, quote, delivery, or customer. The note will show up on that record's detail page too." className="ml-1" /></label>
-              <select
+              <label htmlFor="team-note-link-type" className="block text-sm font-medium text-secondary mb-1">Link to Entity<HelpTip text="Link this note to an order, quote, delivery, or customer. The note will show up on that record's detail page too." className="ml-1" /></label>
+              <select id="team-note-link-type"
                 value={linkedEntityType}
                 onChange={(e) => { setLinkedEntityType(e.target.value); setLinkedEntityId(''); }}
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
@@ -1451,7 +1499,7 @@ export default function TeamBoard() {
             )}
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" disabled={saving} onClick={() => { setModalOpen(false); resetForm(); }}>Cancel</Button>
+            <Button variant="secondary" disabled={saving} onClick={requestCloseNoteForm}>Cancel</Button>
             <Button onClick={handleSave} loading={saving} disabled={!title.trim()}>
               {editingNote ? 'Save Changes' : noteType === 'todo' ? 'Add Task' : 'Add Note'}
             </Button>
@@ -1486,6 +1534,17 @@ export default function TeamBoard() {
                   />
                 )}
               </div>
+
+              {canLogCallback(selectedNote) && (
+                <Button variant="secondary" className="min-h-11" icon={<PhoneCall className="h-4 w-4" />}
+                  onClick={() => {
+                    setCallbackTask(selectedNote);
+                    setDetailModalOpen(false);
+                    setSelectedNote(null);
+                  }}>
+                  Log callback outcome
+                </Button>
+              )}
               {selectedNote.content && (
                 <p className="text-sm text-secondary whitespace-pre-wrap">{selectedNote.content}</p>
               )}
@@ -1568,7 +1627,7 @@ export default function TeamBoard() {
               </div>
               <div className="mt-4">
                 {activeTab === 'comments' ? (
-                  <CommentsSection noteId={selectedNote.id} noteTitle={selectedNote.title} />
+                  <CommentsSection noteId={selectedNote.id} noteTitle={selectedNote.title} onCountChange={updateCommentCount} />
                 ) : (
                   <ActivityFeed noteId={selectedNote.id} />
                 )}
@@ -1577,6 +1636,24 @@ export default function TeamBoard() {
           </div>
         )}
       </Modal>
+
+      {callbackTask && profile && (
+        <CallbackOutcomeModal task={callbackTask} userId={profile.id} onClose={() => {
+          setCallbackTask(null);
+          void fetchNotes();
+        }} />
+      )}
+
+      <ConfirmModal
+        open={confirmDiscardNote}
+        onClose={() => setConfirmDiscardNote(false)}
+        onConfirm={closeNoteForm}
+        title={editingNote ? 'Discard your edits?' : 'Discard this draft?'}
+        message="What you typed in this form is not saved."
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        variant="warning"
+      />
 
       <ConfirmModal
         open={deleteConfirmId !== null}

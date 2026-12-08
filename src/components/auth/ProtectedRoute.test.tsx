@@ -11,6 +11,7 @@ const mockAuth = {
   loading: false,
   signIn: vi.fn(),
   signOut: vi.fn(),
+  reloadProfile: vi.fn(),
 };
 
 vi.mock('../../contexts/AuthContext', () => ({
@@ -95,7 +96,7 @@ describe('ProtectedRoute', () => {
     expect(screen.queryByText('Admin Only')).not.toBeInTheDocument();
   });
 
-  it('redirects deactivated users to /login (T1-004)', () => {
+  it('shows the inactive account screen', () => {
     mockAuth.loading = false;
     mockAuth.session = { user: { id: '123' } };
     mockAuth.profile = { id: '123', role: 'admin', is_active: false };
@@ -104,6 +105,15 @@ describe('ProtectedRoute', () => {
       <ProtectedRoute><div>Content</div></ProtectedRoute>
     );
 
+    expect(screen.queryByText('Content')).not.toBeInTheDocument();
+    expect(screen.getByText('Your account is inactive')).toBeInTheDocument();
+  });
+
+  it.each([null, { id: 'other', role: 'admin', is_active: true }])('blocks missing or mismatched profiles', (profile) => {
+    mockAuth.session = { user: { id: '123' } };
+    mockAuth.profile = profile;
+    renderWithRouter(<ProtectedRoute><div>Content</div></ProtectedRoute>);
+    expect(screen.getByText("We couldn't load your account")).toBeInTheDocument();
     expect(screen.queryByText('Content')).not.toBeInTheDocument();
   });
 });

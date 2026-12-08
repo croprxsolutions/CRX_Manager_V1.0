@@ -28,7 +28,8 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { appendFile, existsSync, lstat, lstatSync, mkdir, realpathSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -304,22 +305,69 @@ function readInput(deadlineMs) {
   });
 }
 
+// One line per run, so the slow-hook question (2026-12-06 usage review: a Bash
+// pre-hook averaging ~6.6 s, not reproduced locally) is answered from data. Written
+// only AFTER the verdict is flushed, so it can never delay or change one (Sol,
+// 2026-12-06); outside the repo, so it never touches review state; no command text,
+// only the tool name, whether the call looked merge-shaped, and the outcome. A soft
+// 2 MB cap: no line is added once the file is past it (a run already under way, or
+// several at once, can each add one more); delete the file to restart it.
+// CRX_HOOK_TIMING_DIR moves the folder (the test suite points it at its own temp
+// folder, which CI requires to be cleaned up).
+export const TIMING_LOG = path.join(process.env.CRX_HOOK_TIMING_DIR || path.join(os.tmpdir(), "crx-hook-timing"), "merge-guard-launcher.jsonl");
+// A call larger than this is logged without being parsed or scanned, so timing never
+// spends real time on a huge input after the verdict (Luna round 2).
+export const TIMING_SCAN_MAX_BYTES = 1024 * 1024;
+// `ms` comes from process.uptime(), a monotonic clock, so a wall-clock change cannot
+// skew it (Luna, 2026-12-06); the tool name is capped so one line stays small.
+export function timingLine({ ms, nowMs, input, stdout }) {
+  let tool = "?";
+  let mergeShaped = null;
+  if (input !== null && String(input).length <= TIMING_SCAN_MAX_BYTES) {
+    try { tool = String(JSON.parse(String(input)).tool_name || "?").slice(0, 80); } catch { /* unreadable call */ }
+    mergeShaped = mayMerge(input);
+  }
+  const outcome = !String(stdout || "").trim() ? "allow" : "deny";
+  return `${JSON.stringify({ at: new Date(nowMs).toISOString(), ms, tool, mergeShaped, outcome })}\n`;
+}
+// Asynchronous and capped at 200 ms, so a stalled temp folder cannot hold up the
+// tool call (Luna, 2026-12-06); `done` exits the launcher either way.
+export const TIMING_WAIT_MS = 200;
+function recordTiming(fields, done) {
+  const timer = setTimeout(done, TIMING_WAIT_MS);
+  const finish = () => { clearTimeout(timer); done(); };
+  try {
+    const line = timingLine({ ...fields, ms: Math.round(process.uptime() * 1000), nowMs: Date.now() });
+    // Neither the folder nor the file may be a link, so a planted link cannot make
+    // every hook run append to some other file (Luna round 2). Best effort only.
+    mkdir(path.dirname(TIMING_LOG), { recursive: true }, () => {
+      lstat(path.dirname(TIMING_LOG), (dirError, dirInfo) => {
+        if (dirError || !dirInfo.isDirectory()) return finish();
+        lstat(TIMING_LOG, (error, info) => {
+          if (!error && (!info.isFile() || info.size > 2 * 1024 * 1024)) return finish();
+          appendFile(TIMING_LOG, line, finish);
+        });
+      });
+    });
+  } catch { finish(); }
+}
+
 async function main() {
   const startedAtMs = Date.now() - Math.round(process.uptime() * 1000);
   const deadlineMs = startedAtMs + KILL_AFTER_MS;
   let input = null;
+  const answer = ({ stdout, stderr }) => {
+    if (stderr) process.stderr.write(stderr);
+    process.stdout.write(stdout, () => recordTiming({ input, stdout }, () => process.exit(0)));
+  };
   try {
     input = await readInput(deadlineMs);
     const guardPath = path.resolve(process.argv[2] || "");
-    const result = guardPathAllowed(guardPath)
+    answer(guardPathAllowed(guardPath)
       ? await superviseGuard({ guardPath, input, deadlineMs })
-      : failureVerdict(input, `no guard file next to the launcher at "${process.argv[2] || ""}"`);
-    if (result.stderr) process.stderr.write(result.stderr);
-    process.stdout.write(result.stdout, () => process.exit(0));
+      : failureVerdict(input, `no guard file next to the launcher at "${process.argv[2] || ""}"`));
   } catch (error) {
-    const verdict = failureVerdict(input, `the launcher failed: ${error?.message || error}`);
-    if (verdict.stderr) process.stderr.write(verdict.stderr);
-    process.stdout.write(verdict.stdout, () => process.exit(0));
+    answer(failureVerdict(input, `the launcher failed: ${error?.message || error}`));
   }
 }
 

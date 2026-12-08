@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { useLoad } from '../../hooks/useLoad';
 import {
-  BRAND_DOCUMENT_TITLES, changeBrandDocumentLinks, isBrandDocumentConflict, previewBrandDocumentLinks, readBrandDocumentWorkspace,
+  BRAND_DOCUMENT_TITLES, changeBrandDocumentLinks, hiddenBrandDocumentMessage,
+  isBrandDocumentConflict, previewBrandDocumentLinks, readBrandDocumentWorkspace,
   type BrandDocumentWorkspaceRow,
 } from '../../lib/brandDocuments';
 import { sanitizeError } from '../../lib/errorSanitizer';
@@ -11,6 +12,8 @@ import Button from '../ui/Button';
 
 function workbookConflictMessage(brand: string, error: unknown): string | null {
   if (!isBrandDocumentConflict(error)) return null;
+  const hiddenMessage = hiddenBrandDocumentMessage(error, 'Download a fresh workbook before saving again.');
+  if (hiddenMessage) return `${brand} · ${hiddenMessage}`;
   if (typeof error === 'object' && error !== null && 'message' in error
       && String(error.message).startsWith('BRAND_DOCUMENT_CHANGED: a matching document link already exists')) {
     return `A matching link already exists for ${brand}. Review it on Product Detail or clear the duplicate in the workbook.`;
@@ -86,10 +89,10 @@ export default function BrandDocumentWorkbookPanel({ parsed, profileId, parentBu
         try {
           await changeBrandDocumentLinks(row.target, row.changes, getKeyFor(intent));
         } catch (err) {
-          if (active.current) {
-            const conflict = workbookConflictMessage(row.brandName, err);
-            setSaveError({ message: conflict ?? `${row.brandName} · ${sanitizeError(err)}`, stale: conflict !== null });
-          }
+          if (!active.current) return;
+          const conflict = workbookConflictMessage(row.brandName, err);
+          if (conflict) resetKeyFor(intent);
+          setSaveError({ message: conflict ?? `${row.brandName} · ${sanitizeError(err)}`, stale: conflict !== null });
           return;
         }
         if (!active.current) return;

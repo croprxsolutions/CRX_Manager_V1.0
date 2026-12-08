@@ -1,5 +1,7 @@
 import type { Worksheet } from 'exceljs';
 import { assertRpcResult, supabase } from './db';
+import { centsToDollarInput } from './money';
+import { formatMsrp, MSRP_INPUT_ERROR, parseMsrpCents } from './productMsrp';
 import {
   cellValueToText,
   isFormulaValue,
@@ -26,11 +28,7 @@ const SETUP_WORKBOOK_SHEET = 'Setup';
 const RATES_WORKBOOK_SHEET = 'Rates';
 const PARENT_RATES_WORKBOOK_SHEET = 'Parent Rates';
 const MANIFEST_SHEET = '_crx_manifest';
-// v2 (PAR-1): grouped sizes take their category, use timings and rates from their parent. A v1
-// download predates that, so it is refused as a whole.
-const SETUP_WORKBOOK_FORMAT_VERSION = 'crx-product-setup-v3';
-const COMPATIBLE_SETUP_WORKBOOK_FORMAT_VERSIONS = new Set(['crx-product-setup-v2', SETUP_WORKBOOK_FORMAT_VERSION]);
-const OLD_SETUP_WORKBOOK_FORMAT_VERSIONS = new Set(['crx-product-setup-v1']);
+const SETUP_WORKBOOK_FORMAT_VERSION = 'crx-product-setup-v4';
 /** The most rows one tab's save (and set_product_rates) takes at once. */
 export const MAX_SETUP_WORKBOOK_SAVE_ROWS = 2000;
 /** set_parent_rates refuses more than 500 rows in one call. */
@@ -47,13 +45,17 @@ const SETUP_EDITABLE_FIELDS = [
   'product_name', 'sku', 'category', 'manufacturer', 'container_size', 'container_type',
   'epa_registration', 'is_rup', 'signal_word', 'rei_hours', 'phi_days', 'max_label_rate',
   'max_label_rate_unit', 'use_timings', 'notes', 'internal_notes', 'quoting_notes',
+  'msrp_cents',
 ] as const;
 export type SetupField = (typeof SETUP_EDITABLE_FIELDS)[number];
 
-const SETUP_HEADERS = [
+const SETUP_FIELDS = [
   'product_id', 'setup_fingerprint', 'is_active', 'product_form', 'inventory_unit', 'unit_size',
   'container_unit', 'parent_name', ...SETUP_EDITABLE_FIELDS,
 ] as const;
+const setupHeader = (field: (typeof SETUP_FIELDS)[number]) => field === 'msrp_cents' ? 'msrp' : field;
+const SETUP_HEADERS = SETUP_FIELDS.map(setupHeader);
+const SETUP_EDITABLE_HEADERS = new Set<string>(SETUP_EDITABLE_FIELDS.map(setupHeader));
 /** Set on a grouped size's parent, so locked on its Setup row. */
 const PARENT_OWNED_SETUP_FIELDS: readonly SetupField[] = ['category', 'use_timings', 'epa_registration'];
 const RATES_HEADERS = [
@@ -92,6 +94,7 @@ export interface SetupWorkbookProduct {
   notes: string | null;
   internal_notes: string | null;
   quoting_notes: string | null;
+  msrp_cents: number | null;
   setup_fingerprint: string;
   rate_per_acre: string | null;
   rate_unit: string | null;
@@ -269,7 +272,8 @@ function sameDecimal(a: string | null, b: string | null): boolean {
 }
 const labelOf = (options: readonly UseTimingOption[], code: string) => options.find((o) => o.code === code)?.label ?? code;
 
-function setupCell(product: SetupWorkbookProduct, field: Exclude<(typeof SETUP_HEADERS)[number], 'parent_name'>, options: readonly UseTimingOption[]): string | number {
+function setupCell(product: SetupWorkbookProduct, field: Exclude<(typeof SETUP_FIELDS)[number], 'parent_name'>, options: readonly UseTimingOption[]): string | number {
+  if (field === 'msrp_cents') return product.msrp_cents == null ? '' : centsToDollarInput(product.msrp_cents);
   if (field === 'is_rup' || field === 'is_active') return product[field] ? 'yes' : 'no';
   if (field === 'use_timings') return product.use_timings.map((code) => labelOf(options, code)).join('; ');
   const value = product[field];
@@ -313,15 +317,16 @@ export async function generateSetupWorkbook(
   const grouped = groupedParentNames(parents);
   setup.addRow([...SETUP_HEADERS]);
   for (const product of exported.rows) {
-    setup.addRow(SETUP_HEADERS.map((field) => (field === 'parent_name' ? grouped.get(product.product_id) ?? '' : setupCell(product, field, options))));
+    setup.addRow(SETUP_FIELDS.map((field) => (field === 'parent_name' ? grouped.get(product.product_id) ?? '' : setupCell(product, field, options))));
   }
-  await styleSheet(setup, SETUP_HEADERS, exported.rows.length, (name) => (SETUP_EDITABLE_FIELDS as readonly string[]).includes(name));
+  await styleSheet(setup, SETUP_HEADERS, exported.rows.length, (name) => SETUP_EDITABLE_HEADERS.has(name));
+  setup.getCell(1, SETUP_HEADERS.indexOf(setupHeader('msrp_cents')) + 1).note = 'Dollars per inventory unit. Leave blank to clear the MSRP.';
   setup.getCell(1, SETUP_HEADERS.indexOf('parent_name') + 1).note = 'For reference: a grouped size takes its category, use timings, EPA number and rates from this parent.';
   exported.rows.forEach((product, index) => {
     const parentName = grouped.get(product.product_id);
     if (!parentName) return;
     for (const field of PARENT_OWNED_SETUP_FIELDS) {
-      const cell = setup.getCell(index + 2, SETUP_HEADERS.indexOf(field) + 1);
+      const cell = setup.getCell(index + 2, SETUP_HEADERS.indexOf(setupHeader(field)) + 1);
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F4F3' } };
       cell.protection = { locked: true };
       cell.note = `Set on parent ${parentName}`;
@@ -411,11 +416,7 @@ export async function parseSetupWorkbook(arrayBuffer: ArrayBuffer): Promise<Pars
   const manifest = workbook.getWorksheet(MANIFEST_SHEET);
   const entries = new Map<string, string>();
   manifest?.eachRow((row, n) => entries.set(cellValueToText(row.getCell(1).value, `Manifest ${n}`), cellValueToText(row.getCell(2).value, `Manifest ${n}`)));
-  const formatVersion = entries.get('format_version') ?? '';
-  if (OLD_SETUP_WORKBOOK_FORMAT_VERSIONS.has(formatVersion)) {
-    throw new PricingWorkbookFormatError('This setup workbook was downloaded before products were grouped under parents. Download a new workbook.');
-  }
-  if (!COMPATIBLE_SETUP_WORKBOOK_FORMAT_VERSIONS.has(formatVersion)) {
+  if (entries.get('format_version') !== SETUP_WORKBOOK_FORMAT_VERSION) {
     throw new PricingWorkbookFormatError('This is not a current CRX setup workbook. Download a fresh one.');
   }
   const count = (key: string) => {
@@ -470,8 +471,7 @@ export async function parseSetupWorkbook(arrayBuffer: ArrayBuffer): Promise<Pars
         expected,
       };
     });
-  const chemistry = formatVersion === SETUP_WORKBOOK_FORMAT_VERSION
-    ? parseChemistryWorkbook(workbook) : { weightRows: [], ingredientRows: [], issues: [], openProposalParentIds: [] };
+  const chemistry = parseChemistryWorkbook(workbook);
   const brandDocuments = parseBrandDocumentSheet(workbook);
   return { setupRows, rateRows, parentRateRows, membershipHash, chemistry, ...(brandDocuments ? { brandDocuments } : {}) };
 }
@@ -494,6 +494,10 @@ function parseSetupValue(
   field: SetupField, text: string, options: readonly UseTimingOption[],
 ): { value: SetupValue } | { problem: string } {
   const trimmed = text.trim();
+  if (field === 'msrp_cents') {
+    const value = parseMsrpCents(text);
+    return value === undefined ? { problem: MSRP_INPUT_ERROR } : { value };
+  }
   // The database requires a name, so a cleared one is named here instead of refusing the whole save.
   if (field === 'product_name' && trimmed === '') return { problem: 'product_name cannot be blank' };
   if ((SETUP_TEXT_FIELDS as readonly string[]).includes(field)) return { value: trimmed === '' ? null : trimmed };
@@ -510,9 +514,13 @@ function parseSetupValue(
     const yes = /^(yes|y|true)$/i.test(trimmed);
     return yes || /^(no|n|false)$/i.test(trimmed) ? { value: yes } : { problem: 'is_rup must be yes or no' };
   }
-  // use_timings: exact labels (or codes), separated by semicolons.
+  return parseSetupUseTimings(trimmed, options);
+}
+
+/** Use timing labels or codes, separated by semicolons. */
+function parseSetupUseTimings(text: string, options: readonly UseTimingOption[]): { value: string[] } | { problem: string } {
   const codes: string[] = [];
-  for (const part of trimmed.split(';').map((p) => p.trim()).filter(Boolean)) {
+  for (const part of text.split(';').map((p) => p.trim()).filter(Boolean)) {
     const option = options.find((o) => o.label.toLowerCase() === part.toLowerCase() || o.code === part);
     if (!option) return { problem: `unknown use timing "${part}"` };
     if (!codes.includes(option.code)) codes.push(option.code);
@@ -532,6 +540,7 @@ function sameSetupValue(field: SetupField, current: SetupWorkbookProduct, value:
 
 const shown = (field: SetupField, value: SetupValue | undefined, options: readonly UseTimingOption[]): string => {
   if (value == null || value === '') return '(blank)';
+  if (field === 'msrp_cents' && typeof value === 'number') return formatMsrp(value);
   if (field === 'is_rup') return value ? 'yes' : 'no';
   if (field === 'use_timings') return (value as string[]).map((code) => labelOf(options, code)).join('; ') || '(none)';
   return String(value);
@@ -582,10 +591,11 @@ export function buildSetupPreview(
     const display: SetupChangeRow['display'] = [];
     const problems: string[] = [];
     for (const field of SETUP_EDITABLE_FIELDS) {
-      const parsed = parseSetupValue(field, row[field], options);
+      const text = row[setupHeader(field)];
+      const parsed = parseSetupValue(field, text, options);
       if ('problem' in parsed) {
         // An old value nobody edited is not this upload's problem.
-        if (row[field].trim() !== String(setupCell(product, field, options)).trim()) problems.push(parsed.problem);
+        if (text.trim() !== String(setupCell(product, field, options)).trim()) problems.push(parsed.problem);
         continue;
       }
       if (sameSetupValue(field, product, parsed.value)) continue;

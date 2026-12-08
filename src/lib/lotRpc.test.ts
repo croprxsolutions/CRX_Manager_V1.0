@@ -1,16 +1,6 @@
 /**
- * lotRpc.test.ts — B1 Lot Capture & Trace typed-shim contract (2026-06-23, Phase 5)
- *
- * src/lib/lotRpc.ts bridges the PARKED migration 20260622170000 (table
- * application_record_lots + the 3 RPCs) into the typed client using `as never`
- * casts on the RPC name/args and an `as unknown as` cast on the table read. Those
- * casts SUPPRESS type-checking of the RPC name string and the table name — so a
- * typo there compiles clean and only fails at runtime against prod. This suite is
- * the regression guard: it pins the EXACT rpc name + argument shape each shim
- * function sends, the table/select/eq the read builds, error propagation, the
- * assertRpcResult "no data" guard, and the null -> [] read default. (The DB
- * behaviour of the RPCs themselves is proven by the rolled-back migration smoke;
- * this is the frontend-contract half.)
+ * Lot Capture & Trace data-access contract: query arguments, error propagation,
+ * and the assertRpcResult guard.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -43,10 +33,10 @@ import {
 
 beforeEach(() => vi.clearAllMocks());
 
-describe('lotRpc shim — fetchRecordLots (parked-table read)', () => {
+describe('lotRpc shim — fetchRecordLots', () => {
   it('builds the exact from/select/eq chain and returns the rows', async () => {
     const rows = [
-      { product_id: 'p1', lot_number: 'L1', source_receiving_record_id: null, quantity_from_lot: null, unit: null },
+      { id: 'lot-1', product_id: 'p1', lot_number: 'L1', source_receiving_record_id: null, quantity_from_lot: null, unit: null },
     ];
     mockEq.mockResolvedValue({ data: rows, error: null });
 
@@ -54,7 +44,7 @@ describe('lotRpc shim — fetchRecordLots (parked-table read)', () => {
 
     expect(mockFrom).toHaveBeenCalledWith('application_record_lots');
     expect(mockSelect).toHaveBeenCalledWith(
-      'product_id, lot_number, source_receiving_record_id, quantity_from_lot, unit'
+      'id, product_id, lot_number, source_receiving_record_id, quantity_from_lot, unit'
     );
     expect(mockEq).toHaveBeenCalledWith('application_record_id', 'rec-1');
     expect(result).toEqual(rows);
@@ -102,6 +92,7 @@ describe('lotRpc shim — saveRecordLots', () => {
     p_application_record_id: 'rec-1',
     p_lots: [{ product_id: 'p1', lot_number: 'L1' }],
     p_performed_by: 'user-1',
+    p_expected_lots: { 'lot-1': null },
     p_idempotency_key: 'idem-1',
   };
 

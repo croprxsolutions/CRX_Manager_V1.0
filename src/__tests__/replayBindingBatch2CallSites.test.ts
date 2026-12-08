@@ -128,7 +128,7 @@ describe('replay-binding batch 2 call sites keep the key on a receipt refusal', 
 
   it('the reconcile screen keeps its exact-intent key on any refusal', () => {
     const source = read('src/components/integrity/IntegrityCleanupPanel.tsx');
-    expect(source).toContain('const scope = `reconcile:${row.id}:${newQuantity}:${input.reason.trim()}`;');
+    expect(source).toContain('const scope = `reconcile:${row.id}:${row.quantity_available}:${newQuantity}:${input.reason.trim()}`;');
     expect(source).not.toMatch(/getIdempotencyBindingRejection\([^)]*\)[\s\S]{0,120}reconcileIdem\.reset/);
   });
 

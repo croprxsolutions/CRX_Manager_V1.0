@@ -1,7 +1,69 @@
 import type { Product, ProductCategory } from '../types';
-import { supabaseUntyped } from './db';
+import { checkMutationResult, supabaseUntyped } from './db';
 import { EPA_REGISTRATION_PATTERN } from './productBrands';
 import { calculateSimilarity } from './productIdentityResolver';
+import { PRODUCT_RATE_KEYS } from './productRateLock';
+
+const PRODUCT_DETAIL_FIELDS = [
+  'product_name', 'sku', 'category', 'vendor', 'manufacturer',
+  'container_size', 'unit_size', 'suggested_rate', 'rate_per_acre', 'rate_unit',
+  'notes', 'epa_registration', 'product_form', 'inventory_unit',
+  'container_unit', 'container_type', 'is_rup', 'signal_word', 'internal_notes',
+  'quoting_notes', 'rei_hours', 'phi_days', 'rei_not_applicable', 'phi_not_applicable',
+  'max_label_rate', 'max_label_rate_unit', 'use_timings', 'msrp_cents',
+] as const satisfies ReadonlyArray<keyof Product>;
+
+type ProductDetailField = (typeof PRODUCT_DETAIL_FIELDS)[number];
+
+const PRODUCT_PARENT_OWNED_DETAIL_FIELDS = new Set<ProductDetailField>([
+  'category', 'use_timings', 'epa_registration',
+]);
+
+/** Only the normalized, non-pricing detail fields that changed since this page loaded. */
+export function normalizedProductSetupDiff(
+  draft: Partial<Product>, loaded: Product, parentOwned = false,
+): Partial<Product> {
+  const diff: Partial<Product> = {};
+  for (const field of PRODUCT_DETAIL_FIELDS) {
+    if (PRODUCT_RATE_KEYS.includes(field as (typeof PRODUCT_RATE_KEYS)[number])
+      || (parentOwned && PRODUCT_PARENT_OWNED_DETAIL_FIELDS.has(field))
+      || !(field in draft)) continue;
+
+    if (field === 'use_timings') {
+      const current = new Set(draft.use_timings ?? []);
+      const previous = new Set(loaded.use_timings ?? []);
+      if (current.size !== previous.size || [...current].some((timing) => !previous.has(timing))) {
+        Object.assign(diff, { use_timings: [...(draft.use_timings ?? [])] });
+      }
+      continue;
+    }
+
+    const current = draft[field];
+    const previous = loaded[field];
+    // Inputs write '' where the row holds null; both mean "blank" for every detail field.
+    const same = (current === '' || current == null ? null : current) === (previous === '' || previous == null ? null : previous);
+    if (!same) Object.assign(diff, { [field]: current });
+  }
+  return diff;
+}
+
+/** The EPA spelling rule clear_product_interval_not_applicable() uses: no whitespace, upper case, blank = none. */
+export function epaRegistrationKey(value: string | null | undefined): string | null {
+  return (value ?? '').replace(/\s/g, '').toUpperCase() || null;
+}
+
+/** Only the normalized non-pricing detail fields changed since this page loaded. */
+export function nonpricingProductPayload(product: Partial<Product>, persisted: Product, parentOwned = false): Record<string, unknown> {
+  const diff = normalizedProductSetupDiff(product, persisted, parentOwned);
+  if (Object.keys(diff).length === 0) return {};
+  const payload: Record<string, unknown> = { ...diff };
+  // A new EPA number clears the ticks in the database (a new label needs a fresh review), so none ride along.
+  if ('epa_registration' in diff && epaRegistrationKey(diff.epa_registration) !== epaRegistrationKey(persisted.epa_registration)) {
+    delete payload.rei_not_applicable;
+    delete payload.phi_not_applicable;
+  }
+  return { ...payload, updated_at: new Date().toISOString() };
+}
 
 export async function listProductCategories(): Promise<ProductCategory[]> {
   const { data, error } = await supabaseUntyped
@@ -197,20 +259,71 @@ export function epaCoveredProductIds(
 
 export type IntervalFilterable<Q> = { is(column: string, value: null): Q; eq(column: string, value: unknown): Q };
 
+type ProductSetupFilterable<Q> = IntervalFilterable<Q> & {
+  contains(column: string, value: unknown): Q;
+  containedBy(column: string, value: unknown): Q;
+};
+
+const PRODUCT_DETAIL_IDENTITY_FIELDS = [
+  'product_name', 'sku', 'manufacturer', 'category', 'vendor', 'container_type', 'unit_size',
+  'product_form', 'inventory_unit', 'container_unit', 'signal_word', 'is_rup', 'msrp_cents',
+] as const satisfies ReadonlyArray<keyof Product>;
+
+function matchReadValue<Q extends IntervalFilterable<Q>>(query: Q, field: string, value: unknown): Q {
+  return value == null ? query.is(field, null) : query.eq(field, value);
+}
+
 // REI/PHI do not move pricing_version, so an edited pair saves only over the pair this page read.
 export function matchReadIntervals<Q extends IntervalFilterable<Q>>(query: Q, payload: object, read: Product): Q {
   let filtered = query;
-  let touched = false;
   for (const [interval, flag] of [['rei_hours', 'rei_not_applicable'], ['phi_days', 'phi_not_applicable']] as const) {
     if (!(interval in payload) && !(flag in payload)) continue;
-    touched = true;
     const readValue = read[interval];
     filtered = readValue == null ? filtered.is(interval, null) : filtered.eq(interval, readValue);
     filtered = filtered.eq(flag, read[flag] ?? false);
   }
-  // REI/PHI belong to the label the page showed, so a new EPA number saved meanwhile refuses them.
-  if (touched) {
-    filtered = read.epa_registration == null ? filtered.is('epa_registration', null) : filtered.eq('epa_registration', read.epa_registration);
+  return filtered;
+}
+
+/** Add the loaded-value guards for short identity and label fields sent by Product Detail. */
+export function matchReadProductSetup<Q extends ProductSetupFilterable<Q>>(
+  query: Q, payload: object, read: Product,
+): Q {
+  let filtered = query;
+  for (const field of PRODUCT_DETAIL_IDENTITY_FIELDS) {
+    if (field in payload) filtered = matchReadValue(filtered, field, read[field]);
+  }
+  // MSRP is per inventory unit, so it saves only over the unit this page showed.
+  if ('msrp_cents' in payload && !('inventory_unit' in payload)) {
+    filtered = matchReadValue(filtered, 'inventory_unit', read.inventory_unit);
+  }
+  if ('use_timings' in payload) {
+    const timings = read.use_timings ?? [];
+    filtered = filtered.contains('use_timings', timings).containedBy('use_timings', timings);
+  }
+
+  filtered = matchReadIntervals(filtered, payload, read);
+  // These fields describe the same label. Match its loaded EPA number once, even for an EPA-only edit.
+  if (['epa_registration', 'signal_word', 'is_rup', 'rei_hours', 'rei_not_applicable', 'phi_days', 'phi_not_applicable']
+    .some((field) => field in payload)) {
+    filtered = matchReadValue(filtered, 'epa_registration', read.epa_registration);
   }
   return filtered;
+}
+
+export async function updateNonpricingProductDetails(
+  payload: Record<string, unknown>, persisted: Product, client: typeof supabaseUntyped = supabaseUntyped,
+): Promise<boolean> {
+  if (Object.keys(payload).length === 0) return false;
+  const query = client
+    .from('products')
+    .update(payload)
+    .eq('id', persisted.id)
+    .eq('pricing_version', persisted.pricing_version);
+  const result = await matchReadProductSetup(query, payload, persisted).select('id');
+  if (!result.error && Array.isArray(result.data) && result.data.length === 0) {
+    throw new Error('Product details changed after this page loaded. Reload before saving.');
+  }
+  checkMutationResult(result, 'Update product details');
+  return true;
 }

@@ -25,6 +25,9 @@ import { logActivity } from '../lib/activityLogger';
 import { useRowSelection, createCheckboxColumn } from '../hooks/useRowSelection';
 import { exportToCSV, formatProductMoneyCSV } from '../lib/csvExport';
 import { formatUSD as fmt } from '../lib/money';
+import { formatMsrp } from '../lib/productMsrp';
+import { fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
+import { BUSINESS_TIMEZONE } from '../lib/dateUtils';
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { SkeletonTable } from '../components/ui/Skeleton';
 import HelpTip from '../components/ui/HelpTip';
@@ -66,14 +69,9 @@ import {
 } from '../lib/productPricingSupplierEvidenceWorkbook';
 import { getSupplierMarketEvidence } from '../lib/supplierPricing';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
-import {
-  DEFAULT_STALE_COST_AGE_DAYS,
-  costAgeDays,
-  costAsOfDate,
-  formatCostAsOfCSV,
-  isCostStale,
-} from '../lib/costFreshness';
-import { parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
+import { formatCostAsOfCSV } from '../lib/costFreshness';
+import { CostAgeBadge, CostAgeDot } from '../components/products/CostAgeDot';
+import { todayInBusinessTz } from '../lib/dateUtils';
 import {
   fetchMarginFloors,
   formatMarginFloorPercent,
@@ -91,6 +89,8 @@ import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { matchesProductSearch } from '../lib/productSearch';
 import { getProductParents, type ParentSearchIndex, type ProductParent } from '../lib/productParents';
 import { useLoad, type LoadState } from '../hooks/useLoad';
+
+const formatInternalMsrp = (value: unknown) => typeof value === 'number' ? formatMsrp(value) : '-';
 
 const INLINE_PRICING_FIELDS = new Set([
   'pricing_mode',
@@ -122,7 +122,9 @@ const MAX_ACTIVE_CHANGE_PRODUCTS = 500;
 
 // Floors live in product_margin_floors, not on the product: the list copies each one onto its row.
 const MARGIN_FLOOR_FIELD = 'margin_floor_percent';
-type ProductListRow = Product & { [MARGIN_FLOOR_FIELD]?: string };
+// When an inactive product was last turned off (from its change history), so a season's batch sorts together.
+const TURNED_OFF_FIELD = 'turned_off_at';
+type ProductListRow = Product & { [MARGIN_FLOOR_FIELD]?: string; [TURNED_OFF_FIELD]?: string | null };
 
 const INTERNAL_IDENTITY_COLUMNS = [
   { key: 'product_name', header: 'Product Name' },
@@ -180,6 +182,20 @@ async function readProductList(isAdmin: boolean, isCurrent: () => boolean): Prom
   return withAdminCosts('products', all, isAdmin);
 }
 
+/** Product id → the newest time it was turned off. Products turned off before the history began have no entry. */
+async function readTurnedOffDates(inactiveIds: string[]): Promise<Map<string, string>> {
+  const { data, error } = await fetchAllRowsForIds(inactiveIds, (idChunk, from, to) => pageWithList(supabase.from('product_change_history')
+    .select('id, product_id, changed_at', { count: 'exact' })
+    .in('product_id', idChunk).eq('field_name', 'is_active').eq('new_value', 'false')
+    .order('changed_at', { ascending: false }).order('id', { ascending: false })
+    .range(from, to)));
+  if (error) throw error;
+  const dates = new Map<string, string>();
+  // Newest first, so the first row seen for a product is its latest turn-off.
+  for (const row of data ?? []) if (!dates.has(row.product_id)) dates.set(row.product_id, row.changed_at);
+  return dates;
+}
+
 async function readProductParents(): Promise<ProductParent[]> {
   const parents = await getProductParents(null);
   if (!Array.isArray(parents)) throw new Error('The product groups came back without a list.');
@@ -223,6 +239,7 @@ export default function Products() {
   const canBulkAction = role === 'admin' || role === 'sales_rep';
   const isAdmin = role === 'admin';
 
+  const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
   // The page's reads. A failed one says so with Try again; an action that needs it stays off until it loads.
   // The key names the role, so a role change never keeps rows read without (or with) cost.
   const productsRead = useLoad(`products:${isAdmin ? 'admin' : 'staff'}`,
@@ -237,6 +254,11 @@ export default function Products() {
     { refreshToken: parentsReload, report: { extra: { context: 'get_product_parents' } } });
   // Generics keep their EPA numbers on their brands; until this loads, the badge checks the product's own number only.
   const brandEpaRead = useLoad('product-brand-epa-owners', fetchBrandEpaOwners, { report: { extra: { context: 'brand_epa_owners' } } });
+  // Turn-off dates only label rows: a failed read leaves the column blank. Read only while inactive products are
+  // listed, for those products, again with every list read.
+  const turnedOffRead = useLoad(statusFilter === 'active' ? null : 'product-turned-off-dates',
+    () => readTurnedOffDates((productsRead.status === 'loaded' ? productsRead.data : []).filter((p) => !p.is_active).map((p) => p.id)),
+    { refreshToken: productsRead.status === 'loaded' ? productsRead.data : null, report: { extra: { context: 'product_turned_off_dates' } } });
 
   const loadError = productsRead.status === 'failed';
   // A failed refresh keeps the old rows on screen; actions on them wait for a fresh list.
@@ -251,6 +273,7 @@ export default function Products() {
   const categoryChoices = categoriesRead.status === 'loaded' ? categoriesRead.data : NO_ROWS;
   const parents = parentsRead.status === 'loaded' ? parentsRead.data : NO_ROWS;
   const brandEpaData = brandEpaRead.status === 'loaded' ? brandEpaRead.data : null;
+  const turnedOffDates = turnedOffRead.status === 'loaded' ? turnedOffRead.data : null;
 
   const epaCovered = useMemo(() => epaCoveredProductIds(parents, loadedProducts,
     brandEpaData?.parentIds ?? NO_IDS,
@@ -289,8 +312,12 @@ export default function Products() {
   // The floor rides on each row as typed text, so the inline editor can tell a real edit from
   // the stored value (clearing a floor included).
   const products = useMemo<ProductListRow[]>(
-    () => loadedProducts.map((p) => ({ ...p, [MARGIN_FLOOR_FIELD]: formatMarginFloorPercent(marginFloors.get(p.id)) })),
-    [loadedProducts, marginFloors],
+    () => loadedProducts.map((p) => ({
+      ...p,
+      [MARGIN_FLOOR_FIELD]: formatMarginFloorPercent(marginFloors.get(p.id)),
+      [TURNED_OFF_FIELD]: p.is_active ? null : turnedOffDates?.get(p.id) ?? null,
+    })),
+    [loadedProducts, marginFloors, turnedOffDates],
   );
   const categories = useMemo(() => [...new Set(loadedProducts.map((p) => p.category).filter(Boolean))].sort() as string[], [loadedProducts]);
   const vendors = useMemo(() => [...new Set(loadedProducts.map((p) => p.vendor).filter(Boolean))].sort() as string[], [loadedProducts]);
@@ -298,7 +325,6 @@ export default function Products() {
   const [rateLock, setRateLock] = useState<ProductRateLock | null>(null);
   const [categoryFilter, setCategoryFilter] = useState('');
   const [vendorFilter, setVendorFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
   const [setupFilter, setSetupFilter] = useState<SetupFilter>('');
   // The table owns its search box; it reports the text so the price sheet can match what the table shows.
   const [tableSearch, setTableSearch] = useState('');
@@ -311,8 +337,6 @@ export default function Products() {
   const [exporting, setExporting] = useState(false);
   const [showSensitive, setShowSensitive] = useState(false);
   const [showCompliance, setShowCompliance] = useState(false);
-  // Once per render, not per row: the "Cost as of" column dates every product against it.
-  const costFreshnessToday = todayInBusinessTz();
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [salesSheetFormat, setSalesSheetFormat] = useState<SalesSheetFormat | null>(null);
   const [pricingPreview, setPricingPreview] = useState<PricingPreviewResult | null>(null);
@@ -489,6 +513,7 @@ export default function Products() {
     const fmtMargin = (v: unknown) => v != null ? `${(Number(v) * 100).toFixed(1)}%` : '';
     const priceCols = [
       { key: 'current_cost', header: 'Cost', format: formatProductMoneyCSV },
+      { key: 'msrp_cents', header: 'MSRP', format: formatInternalMsrp, blankAsDash: true },
       { key: 'cost_updated_date', header: 'Cost As Of', format: formatCostAsOfCSV },
       { key: 'tier1_price', header: 'T1 Price', format: formatProductMoneyCSV },
       { key: 'tier1_margin', header: 'T1 Margin %', format: fmtMargin },
@@ -528,6 +553,7 @@ export default function Products() {
       ];
       const pricePdfCols: ReportPdfColumn[] = [
         { header: 'Cost', key: 'current_cost', align: 'right', format: (v) => v != null ? fmt(Number(v)) : '-' },
+        { header: 'MSRP', key: 'msrp_cents', align: 'right', format: formatInternalMsrp },
         { header: 'T1 Price', key: 'tier1_price', align: 'right', format: (v) => v != null ? fmt(Number(v)) : '-' },
         { header: 'T1 Margin', key: '_t1_margin_str', align: 'right', format: fmtMarginPdf },
         { header: 'T2 Price', key: 'tier2_price', align: 'right', format: (v) => v != null ? fmt(Number(v)) : '-' },
@@ -975,11 +1001,21 @@ export default function Products() {
         performedBy: profile.id,
         idempotencyKey: exportPricingIdem.getKeyFor(exportIntent),
       });
+      const { data: msrpRows, error: msrpError } = await fetchAllRowsForIds(
+        pricingExport.rows.map((row) => row.product_id),
+        (ids, from, to) => supabase.from('products')
+          .select('id, msrp_cents', { count: 'exact' })
+          .in('id', ids)
+          .order('id')
+          .range(from, to),
+      );
+      if (msrpError) throw msrpError;
+      const msrpByProduct = new Map((msrpRows ?? []).map((row) => [row.id, row.msrp_cents]));
       const supplierEvidence = await getSupplierMarketEvidence(productIds);
       const blob = await generateProductPricingWorkbookWithSupplierEvidence(
         pricingExport,
         supplierEvidence,
-        { groupedParents: groupedParentNames },
+        { groupedParents: groupedParentNames, msrpByProduct },
       );
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -1148,6 +1184,14 @@ export default function Products() {
       header: 'Vendor',
       sortable: true,
     },
+    // The cost-age dot for staff who do not see the admin cost columns (Mason, 2026-12-06).
+    ...(!(isAdmin && showSensitive)
+      ? [{
+          key: 'cost_age',
+          header: 'Cost as of',
+          render: (row: Product) => <CostAgeDot productId={row.id} />,
+        } satisfies EditableColumn<Product>]
+      : []),
     ...(isAdmin && showSensitive
       ? [
           {
@@ -1170,20 +1214,7 @@ export default function Products() {
             key: 'cost_updated_date',
             header: 'Cost as of',
             sortable: true,
-            render: (row: Product) => {
-              const asOf = costAsOfDate(row.cost_updated_date);
-              const stale = isCostStale(costAgeDays(asOf, costFreshnessToday), DEFAULT_STALE_COST_AGE_DAYS);
-              const note = !asOf
-                ? 'No cost change date is recorded for this product'
-                : stale ? `No cost change in the last ${DEFAULT_STALE_COST_AGE_DAYS} days` : undefined;
-              return (
-                <span className={`text-sm ${stale ? 'text-amber-700' : 'text-secondary'}`} title={note}>
-                  {asOf ? parseLocalDate(asOf).toLocaleDateString() : 'Unknown'}
-                  {asOf && stale && <span aria-hidden="true"> (old)</span>}
-                  {note && <span className="sr-only">. {note}</span>}
-                </span>
-              );
-            },
+            render: (row: Product) => <CostAgeBadge costUpdatedDate={row.cost_updated_date ?? null} />,
           } satisfies EditableColumn<Product>,
           {
             key: MARGIN_FLOOR_FIELD,
@@ -1332,6 +1363,21 @@ export default function Products() {
         </div>
       ),
     },
+    // Only when inactive products are shown: sort by it to pick a season's batch for Reactivate.
+    ...(statusFilter !== 'active'
+      ? [{
+          key: TURNED_OFF_FIELD,
+          header: 'Turned off',
+          sortable: true,
+          render: (row: Product) => {
+            const at = (row as ProductListRow)[TURNED_OFF_FIELD];
+            if (row.is_active) return '';
+            return at
+              ? <time dateTime={at}>{new Date(at).toLocaleDateString('en-US', { timeZone: BUSINESS_TIMEZONE })}</time>
+              : <span className="text-gray-400">-</span>;
+          },
+        } satisfies EditableColumn<Product>]
+      : []),
   ];
 
   const columns: EditableColumn<Product>[] = canBulkAction

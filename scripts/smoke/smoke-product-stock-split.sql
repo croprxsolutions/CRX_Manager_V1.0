@@ -254,6 +254,33 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: office preview %', v_pre2;
   END IF;
 
+  -- 20270416120000: Products turned off for Office in Page Access refuses preview and split; turned back on, allowed.
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM public.admin_update_profile(v_office, NULL, NULL, NULL, NULL, ARRAY['products'], v_tag || '-office-no-products');
+  PERFORM set_config('request.jwt.claim.sub', v_office::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_office, 'role', 'authenticated')::text, true);
+  BEGIN
+    PERFORM public.preview_product_stock_split(v_a, v_b, 16);
+    RAISE EXCEPTION 'SMOKE_FAIL: office without Products previewed';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'STOCK_SPLIT_PRODUCTS_PAGE_OFF%' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.split_product_stock(v_a, v_b, 16, NULL, 'Gen Blazer jugs are Player', v_pre2, v_tag || '-office-no-products');
+    RAISE EXCEPTION 'SMOKE_FAIL: office without Products split';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'STOCK_SPLIT_PRODUCTS_PAGE_OFF%' THEN RAISE; END IF;
+  END;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM public.admin_update_profile(v_office, NULL, NULL, NULL, NULL, ARRAY[]::text[], v_tag || '-office-products');
+  PERFORM set_config('request.jwt.claim.sub', v_office::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_office, 'role', 'authenticated')::text, true);
+  IF public.preview_product_stock_split(v_a, v_b, 16) IS DISTINCT FROM v_pre2 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: office preview after Products turned back on';
+  END IF;
+
   -- Admin's preview sent by Office: the writer recomputes Office's own view, so it differs (no costs) and is refused.
   BEGIN
     PERFORM public.split_product_stock(v_a, v_b, 16, 'LOT-' || v_tag, 'Gen Blazer jugs are Player', v_pre, v_tag || '-office-wrong');

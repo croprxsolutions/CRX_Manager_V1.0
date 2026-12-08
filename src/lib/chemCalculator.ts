@@ -517,6 +517,38 @@ export function fieldAppPricedQuantity(
   return (appliedQty * sr) / si;
 }
 
+/** Round half away from zero to `scale` places, like PostgreSQL round(numeric, scale). */
+function roundExactDecimal(value: ExactDecimal | null, scale: number): ExactDecimal | null {
+  if (!value || value.scale <= scale) return value;
+  const divisor = 10n ** BigInt(value.scale - scale);
+  const magnitude = value.coefficient < 0n ? -value.coefficient : value.coefficient;
+  const rounded = magnitude / divisor + (2n * (magnitude % divisor) >= divisor ? 1n : 0n);
+  return { coefficient: value.coefficient < 0n ? -rounded : rounded, scale };
+}
+
+/** Convert rate × acres and round to the four decimal places stored by field-app Save. */
+export function fieldAppRoundedPricedQuantity(
+  rate: number,
+  acres: ExactDecimal,
+  rateFactor: number,
+  soldFactor: number,
+): string | null {
+  // Save bills a gram or milligram line from its rate as stored at four places (Sol round 1).
+  const exactRate = roundExactDecimal(exactDecimal(rate), 4);
+  const source = exactDecimal(rateFactor);
+  const target = exactDecimal(soldFactor);
+  if (!exactRate || !source || !target || target.coefficient <= 0n) return null;
+
+  const applied = multiplyExactDecimal(multiplyExactDecimal(exactRate, acres), source);
+  const scale = 4;
+  const numerator = applied.coefficient * 10n ** BigInt(target.scale + scale);
+  const denominator = target.coefficient * 10n ** BigInt(applied.scale);
+  const magnitude = numerator < 0n ? -numerator : numerator;
+  // PostgreSQL round(numeric, 4) rounds ties away from zero.
+  const rounded = magnitude / denominator + (2n * (magnitude % denominator) >= denominator ? 1n : 0n);
+  return exactDecimalText({ coefficient: numerator < 0n ? -rounded : rounded, scale });
+}
+
 // ── Product-autofill unit reconciliation (P1 MONEY fix) ──────────────────────
 //
 // THE BUG this fixes. The job chem grid carries TWO units:

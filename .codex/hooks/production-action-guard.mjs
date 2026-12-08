@@ -20,6 +20,10 @@ import {
   rawMergeEndpointCount,
   hookDeadlineMs,
   splitCommandSegments,
+  mergeNearNestedCommand,
+  MERGE_NEAR_NESTED_REASON,
+  GH_NON_LITERAL_SUBCOMMAND_REASON,
+  ghSubcommandNotLiteral,
   ghMergeRequest,
   gitPushCwd,
   isGitPush,
@@ -34,6 +38,8 @@ import {
   pullRequestReviewBlocked,
   pushContextIsAmbiguous,
   pushIsForced,
+  pushSendsUnnamedRefs,
+  pushSourceRefs,
   pushUsesBulkMode,
   pullRequestChecksGreen as sharedPullRequestChecksGreen,
   reviewProofPathMentioned,
@@ -71,6 +77,7 @@ import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub }
 import { literalReadOnlySearch } from "../../.claude/hooks/read-only-search-lib.mjs";
 import { claimOrRefuse, claimsFileFor } from "../../.claude/hooks/pr-claim-lib.mjs";
 import { ownerAcceptedForPr, usesCarriedSkip } from "../../.claude/hooks/sol-accept-lib.mjs";
+import { missingPrePushReviews, prePushReviewWarning, receiptDirFor } from "../../.claude/hooks/review-receipt-lib.mjs";
 
 // Sol HIGH finding (2026-08-14, write-scope review): with the Supabase connector
 // write-enabled, ANY mutating Supabase tool Codex can reach is a route to
@@ -129,7 +136,7 @@ const NODE_REPL_TOOL = /(?:^|__)node[_-]?repl(?:__|$)/i;
 // (#1948): imported at startup, and the claim decides whether a push or merge is refused.
 // `taha-lane-lib` joined 2026-11-22: imported at startup, and it decides whether a
 // merge in Taha's areas is refused without Taha's Approve on the head (no end date).
-const PROTECTED_HARNESS_SOURCE = String.raw`(?:\.claude[\\/]hooks[\\/](?:codex-push-(?:guard|lib)|codex-bot-review-lib|review-proof-guard|live-testdata-lib|sol-risk-lib|coderabbit-skip-lib|sol-accept-lib|teammate-comments-lib|followups-lib|read-only-search-lib|app-repo-identity|session-context-reminder|pr-claim-lib|registry-freshness-lib|taha-lane-lib)\.mjs|\.codex[\\/]hooks[\\/](?:production-action-guard|codex-hook-adapter)\.mjs|scripts[\\/](?:run-claude-review|write-codex-push-proof|write-apply-proofs|overnight-codex-gate|apply-live-testdata-maintenance-20260812)\.mjs|package\.json|\.claude[\\/]settings\.json|\.codex[\\/]hooks\.json)`;
+const PROTECTED_HARNESS_SOURCE = String.raw`(?:\.claude[\\/]hooks[\\/](?:codex-push-(?:guard|lib)|codex-bot-review-lib|review-proof-guard|live-testdata-lib|sol-risk-lib|coderabbit-skip-lib|sol-accept-lib|teammate-comments-lib|followups-lib|read-only-search-lib|app-repo-identity|session-context-reminder|pr-claim-lib|registry-freshness-lib|taha-lane-lib|review-receipt-lib)\.mjs|\.codex[\\/]hooks[\\/](?:production-action-guard|codex-hook-adapter)\.mjs|scripts[\\/](?:run-claude-review|write-codex-push-proof|write-apply-proofs|overnight-codex-gate|apply-live-testdata-maintenance-20260812)\.mjs|package\.json|\.claude[\\/]settings\.json|\.codex[\\/]hooks\.json)`;
 const PROTECTED_HARNESS_PATH_RE = new RegExp(String.raw`(?:^|[\\/])${PROTECTED_HARNESS_SOURCE}$`, "i");
 const PROTECTED_HARNESS_FRAGMENT_RE = new RegExp(`(?<![\\w.-])${PROTECTED_HARNESS_SOURCE}(?![\\w.-])`, "i");
 // The same set, spelled out, for the glob matcher below: a wildcard token has
@@ -156,6 +163,7 @@ export const PROTECTED_HARNESS_FILES = Object.freeze([
   ".claude/hooks/pr-claim-lib.mjs",
   ".claude/hooks/registry-freshness-lib.mjs",
   ".claude/hooks/taha-lane-lib.mjs",
+  ".claude/hooks/review-receipt-lib.mjs", // Codex pre-push review warning (2026-12-04)
   ".codex/hooks/production-action-guard.mjs",
   ".codex/hooks/codex-hook-adapter.mjs",
   "scripts/run-claude-review.mjs",
@@ -709,7 +717,15 @@ export function pullRequestChecksGreen(pullRequest) {
   return sharedPullRequestChecksGreen(pullRequest);
 }
 
-function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = null, claimBranches = [] }) {
+function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = null, claimBranches = [], codexMayMerge = false }) {
+  // Codex stops at PR readiness (ship.md, Codex delivery policy; AGENTS.md "Codex never merges"): Claude lands staging PRs.
+  // The test-only switch is void whenever this file runs as the live hook, whatever a caller passes.
+  if (!codexMayMerge || runningAsLiveHook()) {
+    return denied(
+      "CODEX PRODUCTION GATE: Codex never merges or enables auto-merge. Stop at PR readiness and report the PR " +
+      "with its full head SHA; the authorized Claude lander merges it (.claude/commands/ship.md, Codex delivery policy)."
+    );
+  }
   let pullRequest;
   try {
     pullRequest = resolvePullRequest({ request, repoDir, runGh });
@@ -861,6 +877,8 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
 // half of the hook's limit so the notices below can still be written. The
 // hard-gate deadline still caps it.
 const CODEX_ADVISORY_BUDGET_MS = 75_000;
+// The pre-push review warning's share, spent only after every gate passed (PR #3063 Codex App P2).
+const REVIEW_NOTICE_BUDGET_MS = 10_000;
 
 // The hard gates' share of this hook (see createHardGateBudget). The timeout
 // mirrors this hook's entry in .codex/hooks.json and the per-call cap mirrors
@@ -1099,6 +1117,8 @@ export function evaluateProductionAction({
   // Internal: > 0 when this call inspects a command found INSIDE another
   // command (see expandNestedCommands). Not part of the hook's input.
   nestingDepth = 0,
+  // Policy: Codex never merges. Only the test suite turns this on, to keep exercising the gates below it; it is void when this file runs as the live hook.
+  codexMayMerge = false,
   // (pullRequest) => Mason's live "skip coderabbit" waiver for that PR in this
   // session, or null. main() binds it to the hook's session id; a direct caller
   // gets no waiver.
@@ -1293,6 +1313,7 @@ export function evaluateProductionAction({
       runGh: gateRunGh,
       claim,
       claimBranches: connectorClaims,
+      codexMayMerge,
     });
     // Checked before `blocked`: a gate that swallowed the refusal must not allow.
     if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE"));
@@ -1365,6 +1386,8 @@ export function evaluateProductionAction({
   // this same function, on the same hard-gate deadline. Its advisory lookups are
   // carried out to THIS call's allow point, after every hard gate has run.
   const nestedAdvisories = [];
+  // Pushes that cleared their gates; the pre-push review warning runs for them at the allow point.
+  const reviewNoticeRequests = [];
   // Merged PR branches to claim at the allow point (#1948).
   const claimBranches = [];
   if (nestingDepth === 0) {
@@ -1384,11 +1407,13 @@ export function evaluateProductionAction({
         clock,
         nestingDepth: 1,
         claim,
+        codexMayMerge,
       });
       if (verdict.blocked) {
         return { ...verdict, reason: `${verdict.reason} [Found in a command run by a nested shell: ${inner.slice(0, 160)}]` };
       }
       nestedAdvisories.push(...(verdict.deferredAdvisories || []));
+      reviewNoticeRequests.push(...(verdict.reviewNoticeRequests || []));
       claimBranches.push(...(verdict.claimBranches || []));
     }
   }
@@ -1436,6 +1461,7 @@ export function evaluateProductionAction({
   // regex splits inside `--body 'note&more'` and hands this loop a merge whose
   // `--admin` has been carried off into a segment with no `gh` in it (Codex sol,
   // 2026-09-08, SEC-001).
+  if (mergeNearNestedCommand(command)) return denied(`CODEX PRODUCTION GATE: ${MERGE_NEAR_NESTED_REASON}`);
   const commandSegments = splitCommandSegments(command);
   // Merge requests that cleared every hard gate; their advisory lookups run
   // together at the very end, after the push segments too (Codex round 8).
@@ -1449,6 +1475,7 @@ export function evaluateProductionAction({
   // mergeRequestKey for why selector+repo would erase an `--admin` reading.
   const gatedRequests = new Set();
   for (const segment of commandSegments) {
+    if (ghSubcommandNotLiteral(segment)) return denied(`CODEX PRODUCTION GATE: ${GH_NON_LITERAL_SUBCOMMAND_REASON}`);
     const ghRequest = ghMergeRequest(segment) || ghApiMergeRequest(segment);
     // ── raw merge transports (Codex proof on PR #541, 2026-09-01) ───────────
     // Every gh-shaped route below requires the `gh` binary in the command text.
@@ -1520,6 +1547,7 @@ export function evaluateProductionAction({
         runGh: gateRunGh,
         claim,
         claimBranches,
+        codexMayMerge,
       });
       // mergeRequestKey drops duplicate readings; this bounds DISTINCT merges.
       if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE"));
@@ -1581,6 +1609,8 @@ export function evaluateProductionAction({
       if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE", "push"));
       if (result.blocked) return result;
     }
+    // Warn only (Mason, 2026-12-03 "A warn"): checked at the allow point, after every hard gate.
+    reviewNoticeRequests.push({ segment, repoDir: pushRepoDir });
   }
 
   const productionDeploy =
@@ -1600,7 +1630,7 @@ export function evaluateProductionAction({
   // shared by every lookup so N merges cannot multiply the budget.
   // A nested command hands its cleared merges to the outer call, whose allow
   // point is the only one that comes after EVERY hard gate in the command.
-  if (nestingDepth > 0) return { blocked: false, deferredAdvisories, claimBranches };
+  if (nestingDepth > 0) return { blocked: false, deferredAdvisories, claimBranches, reviewNoticeRequests };
   // On the HARD-gate budget since #973: see the connector route above.
   const advisoryDeadlineMs = Math.min(clock() + CODEX_ADVISORY_BUDGET_MS, hardGateDeadlineMs);
   for (const request of [...nestedAdvisories, ...deferredAdvisories]) {
@@ -1613,7 +1643,40 @@ export function evaluateProductionAction({
     const refusal = claim(claimBranch, action, true);
     if (refusal) return denied(`CODEX PRODUCTION GATE: ${refusal}`);
   }
+  // Every gate has passed, so these advisory lookups cannot starve one; one short shared deadline bounds them.
+  const reviewNoticeDeadlineMs = Math.min(clock() + REVIEW_NOTICE_BUDGET_MS, hardGateDeadlineMs);
+  for (const request of reviewNoticeRequests) {
+    process.stderr.write(prePushReviewNotice({ ...request, runGit, clock, deadlineMs: reviewNoticeDeadlineMs }));
+  }
   return { blocked: false };
+}
+
+// The Codex delivery policy's two pre-push reviews (ship.md): "" when every commit this push sends
+// has both receipts, else a warning per commit. Never blocks; a failure to read the state only warns.
+export function prePushReviewNotice({ segment, repoDir, runGit = defaultRunGit, clock = () => Date.now(), deadlineMs = Infinity }) {
+  const outOfTime = () => clock() >= deadlineMs;
+  const skipped = "CODEX PUSH WARNING: ran out of time checking the pre-push review receipts; the rest were not checked. The push goes through.\n";
+  try {
+    if (outOfTime()) return skipped;
+    const dir = receiptDirFor(path.resolve(repoDir, String(runGit(["rev-parse", "--git-common-dir"], repoDir)).trim()));
+    let notice = "";
+    for (const ref of pushSourceRefs(segment)) {
+      if (outOfTime()) return notice + skipped;
+      const head = String(runGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], repoDir)).trim();
+      notice += prePushReviewWarning(head, missingPrePushReviews({ dir, head }));
+    }
+    return notice + (outOfTime() ? "" : unnamedRefsNotice(segment, repoDir, runGit));
+  } catch (error) {
+    return "CODEX PUSH WARNING: could not check the pre-push review receipts (" + (error?.message || error) + "). The push goes through.\n";
+  }
+}
+
+function unnamedRefsNotice(segment, repoDir, runGit) {
+  let pushDefault = "";
+  try { pushDefault = String(runGit(["config", "--get", "push.default"], repoDir)); } catch { /* unset */ }
+  if (!pushSendsUnnamedRefs(segment, { pushDefault })) return "";
+  return "CODEX PUSH WARNING: this push can send branches or tags it does not name (--all, --branches, --mirror, "
+    + "--tags, a wildcard, or push.default=matching); their pre-push reviews were not checked. The push goes through.\n";
 }
 
 function writeDenial(reason) {
@@ -1677,8 +1740,11 @@ async function main() {
   writeDenial(result.reason);
 }
 
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
-if (invokedPath === path.resolve(fileURLToPath(import.meta.url))) {
+function runningAsLiveHook() {
+  return Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+}
+
+if (runningAsLiveHook()) {
   main().catch((error) => {
     writeDenial(`CODEX PRODUCTION GATE: unexpected guard failure; action denied. ${error?.message || error}`);
   });

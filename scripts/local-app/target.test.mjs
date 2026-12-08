@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -15,8 +15,8 @@ import { commandExitCode, test as runTest, testedRevision, waitForWalkthroughFro
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, Refused,
   IS_SALES_GAUNTLET, IS_SCREEN_WALK, PROJECT,
-  sameComposePath, assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity,
-  denyInsideCheckout,
+  sameComposePath, assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, allTcpListeners,
+  denyInsideCheckout, fetchSafePort,
 } from './target.mjs';
 import { acquireLaneLock, runWalkthroughCommand } from './lane-lock.mjs';
 import { checkoutRevision, watchCheckout } from './checkout-revision.mjs';
@@ -82,6 +82,27 @@ describe('isolated sales profile', () => {
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), ['crx-screen-89abcdef', 17967, 31967, 41967, 'crx-screen-89abcdef', '.state/screen-walk']);
   });
+  it('steps a lane past a port that fetch refuses (lane 9ce0ad20 hashes to app port 10080)', async () => {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import * as target from ${JSON.stringify(new URL('./target.mjs', import.meta.url).href)};
+      console.log(JSON.stringify([target.APP_PORT, target.API_PORT, target.DB_PORT]));
+    `], { encoding: 'utf8', env: { ...process.env, CRX_LOCAL_APP_PROFILE: 'screen-walk', CRX_LOCAL_APP_LANE: '9ce0ad20' } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), [20080, 24080, 34080]);
+    // Node refuses the original port before connecting, so this stays offline.
+    await assert.rejects(fetch('http://127.0.0.1:10080/'), (error) => /bad port/.test(error.cause?.message ?? ''));
+  });
+  it('gives every lane its own ports, and moves only the lane that hit 10080', () => {
+    const seen = new Set();
+    for (let offset = 0; offset < 10000; offset += 1) {
+      for (const base of [10000, 24000, 34000]) {
+        const port = fetchSafePort(base + offset);
+        assert.equal(port, base + offset === 10080 ? 20080 : base + offset);
+        assert.ok(!seen.has(port), `port ${port} is shared by two lanes`);
+        seen.add(port);
+      }
+    }
+  });
   it('refuses a walkthrough profile with no checkout identity', () => {
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', `import './scripts/local-app/target.mjs'`], {
       cwd: path.resolve(HERE, '..', '..'), encoding: 'utf8', env: { ...process.env, CRX_LOCAL_APP_PROFILE: 'screen-walk', CRX_LOCAL_APP_LANE: '' },
@@ -102,6 +123,15 @@ describe('isolated sales profile', () => {
     for (const address of ['0.0.0.0', '192.168.1.5', '[::]']) {
       assert.throws(() => assertOwnedApiDbListeners(`TCP ${address}:${DB_PORT} 0.0.0.0:0 LISTENING 123`, [{ HostIp: '127.0.0.1', HostPort: String(DB_PORT) }]), /open beyond this computer/);
     }
+  });
+  it('reads IPv6 listeners too, so a database port open on [::] is refused (#3086)', () => {
+    const output = { tcp: `TCP 127.0.0.1:${DB_PORT} 0.0.0.0:0 LISTENING 123`, tcpv6: `TCP [::]:${DB_PORT} [::]:0 LISTENING 456` };
+    const asked = [];
+    const listeners = allTcpListeners((family) => { asked.push(family); return output[family]; });
+    assert.deepEqual(asked, ['tcp', 'tcpv6']);
+    const bindings = [{ HostIp: '127.0.0.1', HostPort: String(DB_PORT) }];
+    assert.doesNotThrow(() => assertOwnedApiDbListeners(output.tcp, bindings));
+    assert.throws(() => assertOwnedApiDbListeners(listeners, bindings), /open beyond this computer/);
   });
   it('requires a running gateway from this checkout before trusting its published ports', () => {
     const composeFile = path.join(HERE, 'compose.yaml');
@@ -858,6 +888,37 @@ it('a watcher that lost track rechecks the checkout instead of refusing outright
       assert.throws(() => monitor.assertUnchanged(before), changed);
     }
   }
+});
+
+it('watcher ignores change events that only reading a file or folder caused, not edits', async (t) => {
+  const root = scratch(t);
+  const git = (args) => (args[0] === 'ls-files' ? Buffer.from('src/kept ') : Buffer.alloc(0));
+  mkdirSync(path.join(root, 'src'));
+  const kept = path.join(root, 'src/kept');
+  writeFileSync(kept, 'kept');
+  const old = new Date(Date.now() - 86_400_000);
+  utimesSync(kept, old, old);
+  let listener;
+  const start = () => watchCheckout(root, () => new Set(), git,
+    (_, __, onChange) => { listener = onChange; return Object.assign(new EventEmitter(), { close() {} }); });
+  await wait(20); // setup writes land in an earlier timestamp tick than the edits
+  // Windows sends these when a read refreshes a last-access time.
+  let monitor = start();
+  listener('change', 'src');
+  listener('change', path.join('src', 'kept'));
+  monitor.assertUnchanged();
+  const changed = /checkout changed during the browser test \(file watcher saw: src\/kept\)/;
+  writeFileSync(kept, 'edited');
+  listener('change', path.join('src', 'kept'));
+  assert.throws(() => monitor.assertUnchanged(), changed);
+  writeFileSync(kept, 'kept');
+  utimesSync(kept, old, old);
+  assert.throws(() => monitor.assertUnchanged(), changed, 'an edit that put the modified time back');
+  // A rename event (added, removed or replaced) counts even when the time matches.
+  monitor = start();
+  listener('rename', path.join('src', 'kept'));
+  listener('change', path.join('src', 'kept'));
+  assert.throws(() => monitor.assertUnchanged(), changed);
 });
 
 it('watcher rejects a file edit that is restored before the final snapshot', async (t) => {

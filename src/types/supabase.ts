@@ -2648,6 +2648,7 @@ export type Database = {
       }
       customer_interactions: {
         Row: {
+          callback_note_id: string | null
           contact_id: string | null
           created_at: string
           created_by: string | null
@@ -2666,6 +2667,7 @@ export type Database = {
           updated_at: string
         }
         Insert: {
+          callback_note_id?: string | null
           contact_id?: string | null
           created_at?: string
           created_by?: string | null
@@ -2684,6 +2686,7 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          callback_note_id?: string | null
           contact_id?: string | null
           created_at?: string
           created_by?: string | null
@@ -2702,6 +2705,13 @@ export type Database = {
           updated_at?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "customer_interactions_callback_note_id_fkey"
+            columns: ["callback_note_id"]
+            isOneToOne: true
+            referencedRelation: "team_notes"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "customer_interactions_created_by_fkey"
             columns: ["created_by"]
@@ -3008,6 +3018,7 @@ export type Database = {
           completion_no_proof_at: string | null
           completion_no_proof_by: string | null
           completion_no_proof_by_name: string | null
+          completion_recorded_at: string | null
           created_at: string
           created_by: string
           customer_id: string
@@ -3045,6 +3056,7 @@ export type Database = {
           completion_no_proof_at?: string | null
           completion_no_proof_by?: string | null
           completion_no_proof_by_name?: string | null
+          completion_recorded_at?: string | null
           created_at?: string
           created_by: string
           customer_id: string
@@ -3082,6 +3094,7 @@ export type Database = {
           completion_no_proof_at?: string | null
           completion_no_proof_by?: string | null
           completion_no_proof_by_name?: string | null
+          completion_recorded_at?: string | null
           created_at?: string
           created_by?: string
           customer_id?: string
@@ -11791,6 +11804,7 @@ export type Database = {
           manufacturer: string | null
           max_label_rate: number | null
           max_label_rate_unit: string | null
+          msrp_cents: number | null
           notes: string | null
           packaging_variant: string | null
           phi_days: number | null
@@ -11844,6 +11858,7 @@ export type Database = {
           manufacturer?: string | null
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
+          msrp_cents?: number | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null
@@ -11897,6 +11912,7 @@ export type Database = {
           manufacturer?: string | null
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
+          msrp_cents?: number | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null
@@ -12220,6 +12236,7 @@ export type Database = {
           total_cost_cents: number | null
           updated_at: string
           vendor: string
+          vendor_id: string | null
         }
         Insert: {
           cancel_reason?: string | null
@@ -12240,6 +12257,7 @@ export type Database = {
           total_cost_cents?: number | null
           updated_at?: string
           vendor?: string
+          vendor_id?: string | null
         }
         Update: {
           cancel_reason?: string | null
@@ -12260,6 +12278,7 @@ export type Database = {
           total_cost_cents?: number | null
           updated_at?: string
           vendor?: string
+          vendor_id?: string | null
         }
         Relationships: [
           {
@@ -12281,6 +12300,13 @@ export type Database = {
             columns: ["created_by"]
             isOneToOne: false
             referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "purchase_orders_vendor_id_fkey"
+            columns: ["vendor_id"]
+            isOneToOne: false
+            referencedRelation: "vendors"
             referencedColumns: ["id"]
           },
         ]
@@ -15275,6 +15301,19 @@ export type Database = {
         }
         Relationships: []
       }
+      // Source-verified pending 20270417190000 overlay; retain until live type regeneration.
+      customers_crew: {
+        Row: {
+          account_number: string | null
+          contact_name: string | null
+          farm_name: string
+          id: string
+          is_active: boolean
+          phone: string | null
+          shipping_address: string | null
+        }
+        Relationships: []
+      }
       field_billing_defaults_crew: {
         Row: {
           created_at: string
@@ -18063,6 +18102,7 @@ export type Database = {
       }
       _reconcile_negative_inventory_replay_impl_20261015: {
         Args: {
+          p_expected_quantity: number
           p_idempotency_key?: string
           p_inventory_id: string
           p_new_quantity: number
@@ -19125,6 +19165,7 @@ export type Database = {
           new_is_active?: boolean
           new_phone?: string
           new_role?: string
+          p_expected_updated_at?: string
           p_idempotency_key?: string
           target_user_id: string
         }
@@ -20839,6 +20880,7 @@ export type Database = {
         Args: { p_customer_id: string; p_product_ids: string[] }
         Returns: Json
       }
+      get_load_out_snapshot: { Args: never; Returns: Json }
       get_loader_worksheet_weights: {
         Args: { p_job_ids?: string[]; p_worksheet_ids?: string[] }
         Returns: Json
@@ -21076,6 +21118,10 @@ export type Database = {
       get_product_brands: { Args: { p_product_id: string }; Returns: Json }
       get_product_cost_basis_workspace: {
         Args: { p_product_id: string }
+        Returns: Json
+      }
+      get_product_cost_dates: {
+        Args: { p_product_ids: string[] }
         Returns: Json
       }
       get_product_grouping_open: { Args: never; Returns: boolean }
@@ -22058,6 +22104,7 @@ export type Database = {
       }
       reconcile_negative_inventory: {
         Args: {
+          p_expected_quantity: number
           p_idempotency_key?: string
           p_inventory_id: string
           p_new_quantity: number
@@ -22128,6 +22175,17 @@ export type Database = {
           p_performed_by?: string
           p_reason: string
           p_returned_date: string
+        }
+        Returns: Json
+      }
+      record_team_callback_outcome: {
+        Args: {
+          p_call_notes?: string
+          p_expected_task: Json
+          p_idempotency_key?: string
+          p_next_follow_up?: string
+          p_note_id: string
+          p_outcome: string
         }
         Returns: Json
       }
@@ -22657,6 +22715,7 @@ export type Database = {
       set_application_record_lots: {
         Args: {
           p_application_record_id: string
+          p_expected_lots: Json
           p_idempotency_key?: string
           p_lots: Json
           p_performed_by: string

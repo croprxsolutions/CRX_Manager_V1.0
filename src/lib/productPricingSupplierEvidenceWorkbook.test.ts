@@ -199,7 +199,7 @@ describe('pricing workbook supplier evidence', () => {
         quoted_package_cost_cents: 9_500n, normalized_cost_cents: 1_900n,
         effective_from: '2026-07-18', comparison_status: 'comparable', is_best_comparable: true,
       }],
-    }]);
+    }], { msrpByProduct: new Map([['product-1', 0]]) });
 
     const ExcelJS = await import('exceljs');
     const workbook = new ExcelJS.Workbook();
@@ -209,9 +209,10 @@ describe('pricing workbook supplier evidence', () => {
 
     expect(Array.from({ length: pricingSheet.getRow(1).cellCount }, (_, index) => (
       pricingSheet.getCell(1, index + 1).value
-    ))).toEqual([...PRICING_WORKBOOK_HEADERS, ...PRICING_MARKET_EVIDENCE_HEADERS]);
-    expect(pricingSheet.getCell(2, PRICING_WORKBOOK_HEADERS.length + 1).value)
-      .toBe('The Andersons');
+    ))).toEqual([...PRICING_WORKBOOK_HEADERS, ...PRICING_MARKET_EVIDENCE_HEADERS, 'msrp (read-only)']);
+    const msrpColumn = PRICING_WORKBOOK_HEADERS.length + PRICING_MARKET_EVIDENCE_HEADERS.length + 1;
+    expect(pricingSheet.getCell(2, msrpColumn).value).toBe('$0.00');
+    expect(pricingSheet.getCell(2, PRICING_WORKBOOK_HEADERS.length + 1).value).toBe('The Andersons');
     expect(pricingSheet.getCell(2, PRICING_WORKBOOK_HEADERS.length + 2).value).toBe('$19.00');
     expect(pricingSheet.getCell(2, PRICING_WORKBOOK_HEADERS.length + 2).protection?.locked)
       .not.toBe(false);
@@ -223,6 +224,9 @@ describe('pricing workbook supplier evidence', () => {
     expect(parsed.exportId).toBe('export-1');
     expect(parsed.rows).toHaveLength(1);
     expect(parsed.rows[0].product_id).toBe('product-1');
+    expect(await parseProductPricingWorkbookWithSupplierEvidence(await edited(blob, (wb) => {
+      wb.getWorksheet(PRICING_WORKBOOK_SHEET)!.getCell(2, msrpColumn).value = '9999.99';
+    }))).toEqual(parsed);
     // The locked current margin is a 2-decimal number cell that still reads back as the exact server text.
     const margin2 = pricingSheet.getCell(2, PRICING_WORKBOOK_HEADERS.indexOf('current_tier2_margin_percent') + 1);
     expect(margin2.value).toBe(33.33333333);

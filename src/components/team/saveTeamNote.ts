@@ -36,23 +36,44 @@ export async function createTeamNote(id: string, fields: NewTeamNote) {
   return (Object.keys(fields) as (keyof NewTeamNote)[]).every((key) => saved[key] === fields[key]);
 }
 
-/**
- * Save an edit (#2958): send only the fields the form changed, and only if nobody saved the
- * task since the form opened (matched on updated_at). Returns false when someone did, with
- * nothing written. The new version is always later than the one opened, so a save can never
- * leave the version unchanged.
- */
-export async function updateTeamNote(opened: TeamNote, fields: Omit<NewTeamNote, 'created_by'>) {
-  const was: Record<string, unknown> = {
-    title: opened.title, content: opened.content || null, note_type: opened.note_type, priority: opened.priority,
-    assigned_to: opened.assigned_to || null, due_date: opened.due_date || null,
-    linked_entity_type: opened.linked_entity_type || null, linked_entity_id: opened.linked_entity_id || null,
+type EditFields = Omit<NewTeamNote, 'created_by'>;
+type EditableRow = Pick<TeamNote, 'title' | 'content' | 'note_type' | 'priority' | 'assigned_to' | 'due_date' | 'linked_entity_type' | 'linked_entity_id'>;
+
+/** The eight form fields, with the form's own empty-to-null normalising. */
+function formFields(row: EditableRow): Record<string, unknown> {
+  return {
+    title: row.title, content: row.content || null, note_type: row.note_type, priority: row.priority,
+    assigned_to: row.assigned_to || null, due_date: row.due_date || null,
+    linked_entity_type: row.linked_entity_type || null, linked_entity_id: row.linked_entity_id || null,
   };
+}
+
+/** Save an edit if its version is current, or reconcile the full draft after a retry. */
+export async function updateTeamNote(opened: TeamNote, fields: EditFields): Promise<'saved' | 'conflict' | 'gone'> {
+  const was = formFields(opened);
   const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== was[key]));
-  if (Object.keys(changed).length === 0) return true;
-  const result = await supabase.from('team_notes').update({ ...changed, updated_at: new Date(Math.max(Date.now(), Date.parse(opened.updated_at) + 1)).toISOString() })
-    .eq('id', opened.id).eq('updated_at', opened.updated_at).select();
-  if (!result.error && Array.isArray(result.data) && result.data.length === 0) return false;
-  checkMutationResult(result, 'Update note');
-  return true;
+  const hasChanges = Object.keys(changed).length > 0;
+  if (hasChanges) {
+    const result = await supabase.from('team_notes').update({ ...changed, updated_at: new Date(Math.max(Date.now(), Date.parse(opened.updated_at) + 1)).toISOString() })
+      .eq('id', opened.id).eq('updated_at', opened.updated_at).is('deleted_at', null).select();
+    if (result.error || !Array.isArray(result.data) || result.data.length > 0) {
+      checkMutationResult(result, 'Update note');
+      return 'saved';
+    }
+  }
+  return reconcileEdit(opened, fields, hasChanges);
+}
+
+/** Nothing was written: re-read the task and decide what this save means now. */
+async function reconcileEdit(opened: TeamNote, fields: EditFields, hasChanges: boolean): Promise<'saved' | 'conflict' | 'gone'> {
+  const current = await supabase.from('team_notes')
+    .select('title, content, note_type, priority, assigned_to, due_date, linked_entity_type, linked_entity_id, deleted_at, updated_at')
+    .eq('id', opened.id).maybeSingle();
+  if (current.error) throw current.error;
+  if (!current.data) throw new Error('This task is no longer available to you');
+  if (current.data.deleted_at) return 'gone';
+  const now = formFields(current.data as EditableRow);
+  if (Object.entries(fields).every(([key, value]) => value === now[key])) return 'saved';
+  if (hasChanges && current.data.updated_at === opened.updated_at) throw new Error('You can no longer edit this task');
+  return 'conflict';
 }

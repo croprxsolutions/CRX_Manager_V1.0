@@ -5,7 +5,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { PROTECTED_HARNESS_FILES, canonicalizeGuardPath, evaluateProductionAction as evaluateProductionActionRaw, isClearlyReadOnlySql, nativePatchEnvelope, parseNativePatch, realPathThroughLinks, repositoryWorktreeRoots, pullRequestChecksGreen } from "./production-action-guard.mjs";
+import { PROTECTED_HARNESS_FILES, canonicalizeGuardPath, evaluateProductionAction as evaluateProductionActionRaw, isClearlyReadOnlySql, nativePatchEnvelope, parseNativePatch, prePushReviewNotice, realPathThroughLinks, repositoryWorktreeRoots, pullRequestChecksGreen } from "./production-action-guard.mjs";
+import { missingPrePushReviews, receiptDirFor, recordReviewReceipt } from "../../.claude/hooks/review-receipt-lib.mjs";
+import { pushSourceRefs } from "../../.claude/hooks/codex-push-lib.mjs";
 import { renderSweepQuery } from "../../.claude/hooks/live-testdata-lib.mjs";
 import { buildSweepQuery } from "../../scripts/db-invariant-sweeps/allowlist-match.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
@@ -114,10 +116,32 @@ const isMergeBase = (args) => args?.[0] === "api" && /\/compare\/[0-9a-f]{40}\.\
 const isRootTree = (args) => args?.[0] === "api" && /\/git\/trees\/[0-9a-f]{40}$/.test(String(args?.[1] ?? ""));
 // The PR's own file list answers "" (no files) unless a test passes `prFiles` (Taha lane block, #2303).
 const withMainCompareDefault = (runGh, answer = MAIN_INSIDE_STAGING, prFiles = "") => runGh && ((args, ...rest) => (isMainCompare(args) ? answer : isReleasePrList(args) ? "" : isPrFileList(args) ? prFiles : isMergeBase(args) ? "c".repeat(40) : isRootTree(args) ? "t".repeat(40) : runGh(args, ...rest)));
+// Production never sets codexMayMerge (Codex never merges); the suite turns it on to keep testing the gates under it.
 const evaluateProductionAction = (options) => evaluateProductionActionRaw(
-  { ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
+  { codexMayMerge: true, ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
     options?.rawThreads ? options?.runGh : withThreadDefault(options?.runGh)) },
 );
+
+// Codex never merges: every merge route is refused before the PR is read (known issue 2026-11-24).
+const gqlMutation = (name) => `gh api graphql -f query='mutation{${name}(input:{pullRequestId:"X"}){clientMutationId}}'`;
+for (const [toolName, toolInput, reason = /Codex never merges/] of [
+  ["Bash", { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) }],
+  ["Bash", { command: 'bash -c "gh pr merge 123 --squash"' }],
+  ["Bash", { command: "gh pr merge 123 --auto --squash" }],
+  ["Bash", { command: "gh api -X PUT repos/croprxsolutions/CRX_Manager_V1.0/pulls/123/merge -f merge_method=squash" }],
+  ["Bash", { command: "curl -X PUT https://api.github.com/repos/o/r/pulls/123/merge" }, /raw GitHub REST merge/],
+  ["Bash", { command: gqlMutation("merge" + "PullRequest") }, /mergePullRequest mutations are denied/],
+  ["Bash", { command: gqlMutation("enable" + "PullRequestAutoMerge") }, /unrecognized mutating `gh api`/],
+  ["mcp__github__merge_pull_request", { owner: "croprxsolutions", repo: "CRX_Manager_V1.0", pullNumber: 123 }],
+]) {
+  const ghCalls = [];
+  const verdict = evaluateProductionActionRaw({
+    toolName, toolInput, repoDir: process.cwd(), runGit: () => "", runGh: (args) => { ghCalls.push(args); return ""; },
+  });
+  assert.equal(verdict.blocked, true, `${toolName} ${toolInput.command || ""} must be denied`);
+  assert.match(verdict.reason, reason);
+  assert.equal(ghCalls.length, 0, "the refusal needs no GitHub lookup");
+}
 
 const projectRoot = process.cwd();
 // Git exports repository selectors while running hooks. This test creates
@@ -177,6 +201,13 @@ for (const command of ["gh pr review 5 --approve", "gh api repos/o/r/pulls/5/rev
   assert.match(r.reason, /never approves/, command);
 }
 assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "gh pr review 5 --comment -b note" } }).blocked, false);
+// #3030: a gh pr subcommand the shell builds at run time is refused, nested or not.
+for (const command of ["gh pr $'\\x6derge' 999999", "v=merge; gh pr $v 999999", "gh $p merge 999999", "bash -c 'gh pr $v 999999'", "r=\"$(gh pr $v 5)\"", "printf 'x 5' | xargs gh pr"]) {
+  const r = evaluateProductionAction({ toolName: "Bash", toolInput: { command } });
+  assert.equal(r.blocked, true, command);
+  assert.match(r.reason, /not a plain word/, command);
+}
+assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "gh pr view $N --json state" } }).blocked, false);
 
 function evaluatePush(repo, nowMs = Date.now(), command = "git push origin HEAD:main") {
   return evaluateProductionAction({
@@ -194,6 +225,20 @@ function evaluatePush(repo, nowMs = Date.now(), command = "git push origin HEAD:
 // rather than "a guard hung" (CodeRabbit, 2026-09-09). Generous enough that a
 // merely slow machine never trips it; finite so a hang fails fast and loudly.
 const GUARD_SPAWN_TIMEOUT_MS = 60_000;
+
+// The live hook (stdin entrypoint) refuses a merge end to end. main() never passes the test-only
+// switch, so this proves the live path, not the runningAsLiveHook() backstop on its own.
+{
+  const liveMerge = spawnSync(process.execPath, [guardPath], {
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) } }),
+    encoding: "utf8",
+    timeout: GUARD_SPAWN_TIMEOUT_MS,
+  });
+  assert.equal(liveMerge.status, 0, "live hook exits cleanly after a merge denial");
+  const liveDecision = JSON.parse(liveMerge.stdout);
+  assert.equal(liveDecision.hookSpecificOutput?.permissionDecision, "deny", "the live hook denies a Codex merge");
+  assert.match(String(liveDecision.hookSpecificOutput?.permissionDecisionReason || ""), /Codex never merges/);
+}
 
 function runClaudePushGuard(command, projectDir, payloadCwd = "") {
   const env = { ...process.env, CLAUDE_PROJECT_DIR: projectDir };
@@ -1323,7 +1368,7 @@ try {
       `every listed protected file is protected by the regex too: ${file}`,
     );
   }
-  assert.equal(PROTECTED_HARNESS_FILES.length, 26, "the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
+  assert.equal(PROTECTED_HARNESS_FILES.length, 27, "the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
   // session-context-reminder writes the rules every later Codex session starts from,
   // so Codex may not edit it either.
   for (const file of [".claude/hooks/session-context-reminder.mjs", ".claude\\hooks\\session-context-reminder.mjs", ".claude/hooks/../hooks/session-context-reminder.mjs"]) {
@@ -2939,10 +2984,13 @@ try {
     nowMs: now,
     runGh: greenGh,
   });
-  assert.doesNotMatch(
+  // Block on sight (Mason, 2026-12-03): any backtick beside a merge refuses the whole
+  // command, even PowerShell's harmless escape; run the merge as its own command.
+  assert.equal(unrelatedBacktickVerdict.blocked, true, "a backtick beside a merge is blocked");
+  assert.match(
     String(unrelatedBacktickVerdict.reason ?? ""),
-    /backtick/,
-    "CONTROL: a backtick that changes no gh operation is not refused as composition",
+    /mentions a merge and also holds a parenthesis or backtick/,
+    "a backtick beside a merge is refused whole, even when it changes no gh operation",
   );
 
   // ── round 9: the GitHub-connector merge tool must get the advisory too ─────
@@ -4299,6 +4347,62 @@ try {
 
   console.log(`TRANSCRIPT DENY (no proof): exit=${deniedProcess.status} stdout=${deniedProcess.stdout}`);
   console.log(`TRANSCRIPT ALLOW (valid wrapper-shaped proof): exit=${allowedProcess.status} stdout=${JSON.stringify(allowedProcess.stdout)}`);
+  // Codex pre-push reviews: receipts per head; a missing one only WARNS (Mason, 2026-12-03 "A warn").
+  {
+    const commonDir = tempDir("review-receipts-");
+    tempRoots.push(commonDir);
+    const dir = receiptDirFor(commonDir);
+    const head = "a".repeat(40);
+    const other = "b".repeat(40);
+    const refs = { "HEAD^{commit}": head, "feature^{commit}": head, "other-branch^{commit}": other };
+    const fakeGit = (args) => (args.includes("--git-common-dir") ? `${commonDir}\n` : `${refs[args.at(-1)]}\n`);
+    const notice = (segment) => prePushReviewNotice({ segment, repoDir: commonDir, runGit: fakeGit });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh", "Opus 5.5 (clean)"], "no receipts: both missing");
+    assert.match(notice("git push origin feature"), /^CODEX PUSH WARNING: no record that Luna xhigh or Opus 5\.5 \(clean\) reviewed aaaaaaaaaaaa .*The push goes through/s);
+    recordReviewReceipt({ dir, kind: "luna", head, verdict: "findings" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "Luna with findings still counts as run");
+    recordReviewReceipt({ dir, kind: "opus", head: other, verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a clean Opus on another head does not count");
+    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "findings" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a non-clean Opus does not count");
+    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), [], "both receipts on the head");
+    assert.equal(notice("git push origin feature"), "", "both reviews: no warning");
+    assert.equal(notice("git push"), "", "no refspec pushes HEAD");
+    // The pushed ref is checked, not HEAD (Luna MED on this change).
+    assert.match(notice("git push origin other-branch:feature"), /Luna xhigh reviewed bbbbbbbbbbbb/, "an unreviewed pushed ref warns even when HEAD is reviewed");
+    assert.match(notice("git push origin feature +other-branch:x"), /^CODEX PUSH WARNING: [^\n]*bbbbbbbbbbbb[^\n]*\n$/, "only the unreviewed ref of two warns");
+    assert.equal(notice("git push origin :old-branch"), "", "a deletion sends no commit");
+    // Luna round 2: a --delete push sends no commit; pushes that send unnamed refs say so.
+    for (const deletion of ["git push origin --delete old-branch", "git push -d origin old-branch", "git push --del origin x"]) {
+      assert.equal(notice(deletion), "", `a deletion sends no commit: ${deletion}`);
+    }
+    assert.deepEqual(pushSourceRefs("git push -o ci.skip origin feature"), ["feature"], "-o's value is not a delete flag");
+    const unnamed = /this push can send branches or tags it does not name/;
+    for (const wide of ["git push --tags origin", "git push --all origin", "git push --mirror origin", "git push origin 'refs/heads/*:refs/heads/*'"]) {
+      assert.match(notice(wide), unnamed, `unnamed refs warn: ${wide}`);
+    }
+    assert.doesNotMatch(notice("git push --follow-tags origin feature"), unnamed, "--follow-tags is not --tags");
+    refs["push.default"] = "matching";
+    assert.match(notice("git push"), unnamed, "no refspec under push.default=matching warns");
+    assert.doesNotMatch(notice("git push origin feature"), unnamed, "a named refspec ignores push.default");
+    delete refs["push.default"];
+    assert.deepEqual(pushSourceRefs("git push -u origin HEAD:feature"), ["HEAD"]);
+    assert.deepEqual(pushSourceRefs("git -C ../x push --force-with-lease=a:b origin refs/heads/a:b c"), ["refs/heads/a", "c"]);
+    assert.throws(() => recordReviewReceipt({ dir, kind: "sol", head, verdict: "clean" }), /unknown review kind/);
+    assert.throws(() => recordReviewReceipt({ dir, kind: "luna", head: "abc", verdict: "clean" }), /40-character head/);
+    for (let i = 0; i < 405; i += 1) recordReviewReceipt({ dir, kind: "luna", head: i.toString(16).padStart(40, "0"), verdict: "clean" });
+    assert.equal(readdirSync(dir).length, 400, "only the newest 400 receipts are kept");
+    // PR #3063 Codex App P2: slow git cannot run past the notice deadline.
+    let fakeNow = 0;
+    const slowGit = (args) => { fakeNow += 4_000; return fakeGit(args); };
+    const timed = prePushReviewNotice({ segment: "git push origin other-branch:a other-branch:b other-branch:c", repoDir: commonDir, runGit: slowGit, clock: () => fakeNow, deadlineMs: 10_000 });
+    assert.equal((timed.match(/bbbbbbbbbbbb/g) || []).length, 2, "two refs checked before the deadline");
+    assert.match(timed, /ran out of time .*The push goes through\.\n$/, "the rest are skipped with a warning");
+    assert.match(prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: fakeGit, clock: () => 5, deadlineMs: 5 }), /^CODEX PUSH WARNING: ran out of time/);
+    const broken = prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: () => { throw new Error("git missing"); } });
+    assert.match(broken, /^CODEX PUSH WARNING: could not check .*git missing.*The push goes through\.\n$/s, "a failure only warns");
+  }
   console.log("OK - production action guard checks passed.");
 } finally {
   for (const root of tempRoots) rmSync(root, { recursive: true, force: true });

@@ -72,6 +72,8 @@ import { programItemToChemRowSeed, parseCropPrograms, orderProgramsForJob, type 
 import { moveItem, moveUp, moveDown } from '../lib/routeOrder';
 import { billableAcres } from '../lib/fieldGeometry';
 import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
+import TankMismatchFlags from '../components/jobs/TankMismatchFlags';
+import CrewCustomerContact from '../components/jobs/CrewCustomerContact';
 import type { JobFieldPickerSelection } from '../components/jobs/jobFieldPicker';
 import ApplicationServicePicker from '../components/field-app/ApplicationServicePicker';
 import { ApplicationServiceBillingSummary, RigCarrierSourceHint, SourcedFromControl } from '../components/jobs/JobDetailOfficeAdditions';
@@ -101,6 +103,8 @@ import {
 import {
   VEHICLE_CARRIER_DEFAULT_DB_READY,
   applyRigCarrierDefault,
+  loadApplicationServiceRigId,
+  serviceRigToFill,
   carrierRateSourceLabel,
   loadVehicleCarrierDefault,
   type CarrierRateOrigin,
@@ -129,6 +133,7 @@ import RelatedNotes from '../components/team/RelatedNotes';
 import { Sentry } from '../lib/sentry';
 import { fetchAllRows } from '../lib/pagedRead';
 import type { JobStatus, Customer, Product, Field, JobVehicle, Profile, BlendRecipe, BlendRecipeItem, LinkedEntityType, JobNotification, UnitConversion } from '../types';
+
 import type { Json } from '../types/supabase';
 import type { ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { JobChemicalProductPicker } from '../components/jobs/JobChemicalProductPicker';
@@ -155,6 +160,15 @@ import {
   countSentPostNotifications,
   describePostNotificationSend,
 } from '../lib/postNotification';
+
+// Only the customer columns this page uses (Taha audit 30 Nov, MED 1). Crew read names from customers_crew, which has no
+// pricing tier or default service: crew never price or create jobs.
+// Crew also see who to call and where the farm ships to (Mason, 2026-12-06): every column here must exist on the view.
+const CREW_JOB_CUSTOMER_COLUMNS = 'id, farm_name, account_number, phone, contact_name, shipping_address';
+const JOB_CUSTOMER_COLUMNS = 'id, farm_name, account_number, assigned_tier, default_application_service_id';
+// The contact fields come only from the crew read; office reads leave them off.
+type JobCustomer = Pick<Customer, 'id' | 'farm_name' | 'account_number' | 'assigned_tier' | 'default_application_service_id'>
+  & Partial<Pick<Customer, 'phone' | 'contact_name' | 'shipping_address'>>;
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 
@@ -362,7 +376,7 @@ function fetchJobDetailRecord(jobId: string, office: boolean) {
     ? supabase.from('jobs').select(JOB_DETAIL_COLUMNS)
     : supabase.from('jobs_crew').select(`
         ${JOB_CREW_COLUMNS},
-        customer:customers(farm_name),
+        customer:customers_crew(farm_name),
         vehicle:vehicles(vehicle_name, capacity_gallons, capacity_unit),
         quote:quotes!jobs_quote_id_fkey(quote_number),
         quote_section:quote_sections!jobs_quote_section_id_fkey(section_name),
@@ -735,7 +749,7 @@ export default function JobDetail() {
   const blocker = useUnsavedChanges(isDirty, skipUnsavedPromptRef);
 
   // Lookup data
-  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customers, setCustomers] = useState<JobCustomer[]>([]);
   // The customers list has been read (or failed): only then is a customer missing from it read by id.
   const [customersLookupDone, setCustomersLookupDone] = useState(false);
   const [allFields, setAllFields] = useState<Field[]>([]);
@@ -774,7 +788,7 @@ export default function JobDetail() {
   const listedCustomerTier = customers.find((c) => c.id === customerId)?.assigned_tier;
   const [unlistedCustomerTier, setUnlistedCustomerTier] = useState<{ customerId: string; tier: number | null } | null>(null);
   useEffect(() => {
-    if (!customersLookupDone || !customerId || listedCustomerTier != null) return;
+    if (!isEditable || !customersLookupDone || !customerId || listedCustomerTier != null) return;
     let cancelled = false;
     (async () => {
       let tier: number | null = null;
@@ -788,7 +802,7 @@ export default function JobDetail() {
       if (!cancelled) setUnlistedCustomerTier({ customerId, tier });
     })();
     return () => { cancelled = true; };
-  }, [customersLookupDone, customerId, listedCustomerTier]);
+  }, [customersLookupDone, customerId, listedCustomerTier, isEditable]);
   const customerPricingTier = listedCustomerTier
     ?? (unlistedCustomerTier?.customerId === customerId ? unlistedCustomerTier.tier : null);
   // The tier to price products at, or null (with a message) when it is not known.
@@ -834,6 +848,12 @@ export default function JobDetail() {
   // Bumped on every hand edit, so a rig-default reply that arrives after the user typed (or cleared) never overwrites it.
   const carrierRateEditCountRef = useRef(0);
   const carrierRateValueRef = useLatestRef(carrierRateGpa);
+  const serviceRigRequestRef = useRef(0);
+  // The rig the last service pick filled in (null once the user picks or clears a rig by hand):
+  // a later service pick may replace it, exactly as it may fill an empty rig.
+  const serviceFilledRigRef = useRef<string | null>(null);
+  // A service pick whose rig is still loading (rigId undefined) or waiting for the vehicle list. Save waits for it.
+  const [serviceRigFill, setServiceRigFill] = useState<{ request: number; rigId: string | null | undefined } | null>(null);
   const carrierRateOriginRef = useLatestRef(carrierRateOrigin);
   const [tankCapacity, setTankCapacity] = useState('');
   // The vessel selection is convenience UI only. The persisted job value remains
@@ -1766,6 +1786,64 @@ export default function JobDetail() {
     return () => { cancelled = true; };
   }, [id, vehicleId, isCrew, carrierRateValueRef, captureRouteEpoch]);
 
+  // Picking a service fills an empty rig with the service's active rig, as the database does on save,
+  // so the effect above offers that rig's carrier default now instead of leaving the rate blank.
+  const vehicleIdRef = useLatestRef(vehicleId);
+  const vehiclesRef = useLatestRef(vehicles);
+  // On a job load: the saved rig is the job's own, and a reply for the previous job or load never fills this one.
+  const forgetServiceRigFill = () => {
+    serviceFilledRigRef.current = null;
+    serviceRigRequestRef.current += 1;
+    setServiceRigFill(null);
+  };
+  const rigIsReplaceable = () => !vehicleIdRef.current || vehicleIdRef.current === serviceFilledRigRef.current;
+  const fillRigFromService = (serviceId: string | null) => {
+    const request = ++serviceRigRequestRef.current;
+    setServiceRigFill(null);
+    if (!VEHICLE_CARRIER_DEFAULT_DB_READY || isCrew || !rigIsReplaceable()) return;
+    // No service: nothing to load, but a rig the previous service filled in goes with it.
+    setServiceRigFill({ request, rigId: serviceId ? undefined : null });
+    if (!serviceId) return;
+    const stillOnThisJob = captureRouteEpoch();
+    void loadApplicationServiceRigId(serviceId).then((rigId) => {
+      if (request !== serviceRigRequestRef.current || !stillOnThisJob()) return;
+      setServiceRigFill({ request, rigId });
+    });
+  };
+
+  // Applies a loaded service rig once the vehicle list is in, so the result never depends on which reply came first.
+  useEffect(() => {
+    if (!serviceRigFill || serviceRigFill.rigId === undefined || lookupsLoading) return;
+    setServiceRigFill(null);
+    if (serviceRigFill.request !== serviceRigRequestRef.current || !rigIsReplaceable()) return;
+    const fill = serviceRigToFill('', serviceRigFill.rigId, vehiclesRef.current.map((v) => v.id));
+    if (fill) {
+      serviceFilledRigRef.current = fill;
+      if (fill !== vehicleIdRef.current) {
+        // The previous rig's default rate never rides onto the new rig (Sol gate r3).
+        if (carrierRateAutoFilledRef.current) {
+          carrierRateAutoFilledRef.current = false;
+          setCarrierRateGpa('');
+          setCarrierRateOrigin(null);
+        }
+        carrierDefaultToApplyRef.current = fill;
+        setVehicleId(fill);
+      }
+    } else if (vehicleIdRef.current) {
+      serviceFilledRigRef.current = null;
+      carrierDefaultToApplyRef.current = null;
+      // The rig's default rate leaves with the rig, as on a manual clear (Sol gate r2 MED).
+      if (carrierRateAutoFilledRef.current) {
+        carrierRateAutoFilledRef.current = false;
+        setCarrierRateGpa('');
+        setCarrierRateOrigin(null);
+      }
+      setVehicleId('');
+    }
+    // rigIsReplaceable reads refs only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serviceRigFill, lookupsLoading, vehicles, vehicleIdRef, vehiclesRef]);
+
   const handleCarrierRateEdit = (nextValue: string) => {
     carrierRateEditCountRef.current += 1;
     setCarrierDefaultPending(null);
@@ -2151,9 +2229,10 @@ export default function JobDetail() {
   }, [chemRows, allProducts, labelMaxFor, jobEarliestHarvestDate, jobDate]);
 
   const carrierDefaultBlocksSave = VEHICLE_CARRIER_DEFAULT_DB_READY
-    && carrierDefaultPending !== null
-    && carrierDefaultPending.vehicleId === vehicleId
-    && carrierDefaultPending.blocksSave;
+    && (serviceRigFill !== null
+      || (carrierDefaultPending !== null
+        && carrierDefaultPending.vehicleId === vehicleId
+        && carrierDefaultPending.blocksSave));
 
   // BILLING-HAZARD GUARD. A row whose quantity is counted in the RATE's unit but priced per a
   // DIFFERENT `unit` invoices wrong by exactly their ratio, because transfer_job_to_invoice
@@ -2369,7 +2448,9 @@ export default function JobDetail() {
     // name billed customers, size fields and price chemicals across the page, so
     // one request cut off at the server's row cap would silently drop records.
     const [custResult, fieldResult, prodResult, vehicleResult, appResult, recipeResult] = await Promise.all([
-      fetchAllRows((from, to) => supabase.from('customers').select('*', { count: 'exact' }).eq('is_active', true).order('farm_name').order('id').range(from, to)),
+      isEditable
+        ? fetchAllRows((from, to) => supabase.from('customers').select(JOB_CUSTOMER_COLUMNS, { count: 'exact' }).eq('is_active', true).order('farm_name').order('id').range(from, to))
+        : fetchAllRows((from, to) => supabase.from('customers_crew').select(CREW_JOB_CUSTOMER_COLUMNS, { count: 'exact' }).eq('is_active', true).order('farm_name').order('id').range(from, to)),
       fetchAllRows((from, to) => supabase.from('fields').select('*', { count: 'exact' }).order('field_name').order('id').range(from, to)),
       fetchAllRows((from, to) => supabase.from('products').select(`${PRODUCT_COLUMNS}, product_family:product_families(name)`, { count: 'exact' }).eq('is_active', true).order('product_name').order('id').range(from, to)),
       supabase.from('vehicles').select('id, vehicle_name, vehicle_type, category, capacity_gallons, capacity_unit, status').eq('status', 'active').order('vehicle_name'),
@@ -2385,7 +2466,7 @@ export default function JobDetail() {
       failures.push('customers');
     }
     // A failed read clears the list: never keep a previous or partial one.
-    setCustomers(custResult.error ? [] : (custResult.data || []) as Customer[]);
+    setCustomers(custResult.error ? [] : (custResult.data || []) as JobCustomer[]);
     setCustomersLookupDone(true);
     if (!fieldResult.error) {
       setAllFields((fieldResult.data || []) as Field[]);
@@ -2463,7 +2544,7 @@ export default function JobDetail() {
       (byProfile[l.profile_id] ||= []).push({ expiry_date: l.expiry_date, is_active: l.is_active });
     });
     setLicensesByProfile(byProfile);
-  }, [toast, isAdmin]);
+  }, [toast, isAdmin, isEditable]);
 
   // #2188 (Sol r2): a job found deleted closes any dialog already open, so none can still act on it.
   // A layout effect, so the closing happens before the screen is painted and no click can land first (Luna MED).
@@ -2658,7 +2739,7 @@ export default function JobDetail() {
     setScheduledTime(j.scheduled_time || '');
     setApplicatorId(j.applicator_id || '');
     setSavedApplicatorId(j.applicator_id || null);
-    setVehicleId(j.vehicle_id || '');
+    setVehicleId(j.vehicle_id || ''); forgetServiceRigFill();
     // #10: keep the assigned vehicle's id + capacity from the embed (works even if
     // the vehicle is now inactive and absent from the active-only `vehicles` lookup).
     setSavedJobVehicleId(j.vehicle_id || null);
@@ -3440,7 +3521,7 @@ export default function JobDetail() {
 
   const performSave = async (licenseOverride: boolean, overrideReasonForAudit?: string) => {
     if (carrierDefaultBlocksSave) {
-      toast('error', 'Wait for the rig default to finish loading before saving.');
+      toast('error', 'Wait for the rig and its default to finish loading before saving.');
       return;
     }
     if (sourceReadBlocksJobSave(FIELD_SOURCED_FROM_DB_READY, !isCrew, {
@@ -4850,6 +4931,7 @@ export default function JobDetail() {
                   setApplicationServiceBillingPreview(null);
                   setApplicationServiceId(def);
                   svcAutoFilledRef.current = def !== null;
+                  fillRigFromService(def);
                 }
               }}
               disabled={!canEdit}
@@ -4860,6 +4942,7 @@ export default function JobDetail() {
                 <option key={c.id} value={c.id}>{c.farm_name}</option>
               ))}
             </select>
+            {isCrew && <CrewCustomerContact customer={customers.find((c) => c.id === customerId)} />}
           </div>
           <Input
             label="Job Date *"
@@ -4924,6 +5007,9 @@ export default function JobDetail() {
               value={vehicleId}
               onChange={(e) => {
                 const nextVehicleId = e.target.value;
+                serviceRigRequestRef.current += 1; // a manual rig choice (or clear) cancels a pending service-rig fill
+                serviceFilledRigRef.current = null;
+                setServiceRigFill(null);
                 carrierDefaultToApplyRef.current = nextVehicleId || null;
                 if (carrierRateAutoFilledRef.current) {
                   carrierRateAutoFilledRef.current = false;
@@ -4961,6 +5047,7 @@ export default function JobDetail() {
                 svcAutoFilledRef.current = false;
                 setApplicationServiceBillingPreview(null);
                 setApplicationServiceId(v);
+                fillRigFromService(v);
               }}
               disabled={!canEdit}
             />
@@ -5735,6 +5822,14 @@ export default function JobDetail() {
               />
             )}
           </div>
+
+          {/* #3206: tank mismatch flags for the office on open and closed jobs; the database decides who may read and accept.
+              isEditable is the role check (admin or sales rep), not the job's status, so closed jobs show the panel too. */}
+          {!isNew && id && profile && isEditable && (
+            <div className="border-t border-gray-100 p-4 sm:p-5 empty:hidden">
+              <TankMismatchFlags key={id} jobId={id} actorId={profile.id} isAdmin={isAdmin} vehicles={vehicles} />
+            </div>
+          )}
 
           {/* Completion weather snapshot (legacy job_applied_info, 1:1) — set by
               Complete Job. Distinct from the per-pass as-applied entries above. */}

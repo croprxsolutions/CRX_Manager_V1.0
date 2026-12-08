@@ -31,9 +31,11 @@ interface Profile {
 interface CommentsSectionProps {
   noteId: string;
   noteTitle: string;
+  /** Called with the task's live comment count after each successful read, so the board's count stays current (#2715). */
+  onCountChange?: (noteId: string, count: number) => void;
 }
 
-export default function CommentsSection({ noteId }: CommentsSectionProps) {
+export default function CommentsSection({ noteId, onCountChange }: CommentsSectionProps) {
   const { profile } = useAuth();
   const { toast } = useToast();
   const [comments, setComments] = useState<Comment[]>([]);
@@ -49,13 +51,16 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   const pendingComment = useRef<{ key: string; id: string } | null>(null);
   const commentsRequest = useRef(0);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  // Which task the shown comments belong to, so a count is never reported against the wrong task.
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
 
   const fetchProfiles = async () => {
     // PR-07 follow-up: profile_public_view exposes only id/full_name/role/is_active.
     const { data, error } = await supabase
       .from('profile_public_view')
       .select('id, full_name')
-      .eq('is_active', true);
+      .eq('is_active', true)
+      .order('full_name');
     if (error) {
       Sentry.captureException(new Error(`Failed to load profiles: ${error.message}`));
       return;
@@ -130,6 +135,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
         creator: c.created_by ? creatorMap[c.created_by] : undefined,
       })) as Comment[],
     );
+    setLoadedFor(noteId);
     setLoading(false);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noteId]);
@@ -148,9 +154,11 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
 
     while ((match = mentionPattern.exec(text)) !== null) {
       const mentionedName = match[1].toLowerCase();
-      const mentionedProfile = profiles.find(p =>
-        p.full_name.toLowerCase().replace(/\s+/g, '').includes(mentionedName)
-      );
+      const compact = (p: Profile) => p.full_name.toLowerCase().replace(/\s+/g, '');
+      // Prefer an exact name, then a name that starts with it, so @morgan does not alert Alex Morgan over Morgan Reed.
+      const mentionedProfile = profiles.find(p => compact(p) === mentionedName)
+        ?? profiles.find(p => compact(p).startsWith(mentionedName))
+        ?? profiles.find(p => compact(p).includes(mentionedName));
       if (mentionedProfile) {
         mentions.push(mentionedProfile.id);
       }
@@ -200,16 +208,19 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   const handleEditComment = async (commentId: string) => {
     if (!editContent.trim()) return;
 
+    // Without the team list every @name resolves to nobody: saving would drop new mentions or wipe
+    // the saved ones and re-alert everyone on the next edit (#2961), so wait for the list.
+    if (profiles.length === 0 && /@\w/.test(editContent)) {
+      toast('error', 'The team list is still loading. Your edit is still here; save again in a moment.');
+      return;
+    }
     setSending(true);
-    const mentions = extractMentions(editContent);
+    const changes = { content: editContent.trim(), mentions: extractMentions(editContent) };
 
     try {
       const result = await supabase
         .from('team_note_comments')
-        .update({
-          content: editContent.trim(),
-          mentions,
-        })
+        .update(changes)
         .eq('id', commentId)
         .select();
       checkMutationResult(result, 'Update comment');
@@ -274,6 +285,10 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
   };
 
   const liveCount = comments.filter(c => !c.deleted_at).length;
+
+  useEffect(() => {
+    if (loadedFor) onCountChange?.(loadedFor, liveCount);
+  }, [loadedFor, liveCount, onCountChange]);
   const topLevelComments = comments.filter(c => !c.parent_id);
   const getReplies = (parentId: string) => comments.filter(c => c.parent_id === parentId);
 
@@ -312,6 +327,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
                       onClick={() => startEdit(comment)}
                       className="p-1 text-gray-400 hover:text-blue-500 rounded"
                       title="Edit"
+                      aria-label="Edit comment"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
@@ -320,6 +336,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
                       onBlur={() => { if (confirmDeleteId === comment.id) setConfirmDeleteId(null); }}
                       className={`p-1 rounded ${confirmDeleteId === comment.id ? 'text-red-600 bg-red-50' : 'text-gray-400 hover:text-red-500'}`}
                       title={confirmDeleteId === comment.id ? 'Click again to confirm delete' : 'Delete'}
+                      aria-label={confirmDeleteId === comment.id ? 'Press again to delete this comment' : 'Delete comment'}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -334,6 +351,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
                     className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                     rows={2}
                     placeholder="Edit your comment..."
+                    aria-label="Edit comment"
                   />
                   <div className="flex gap-2">
                     <Button
@@ -373,6 +391,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
                   className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                   rows={2}
                   placeholder="Write a reply..."
+                  aria-label="Reply"
                 />
                 <div className="flex flex-col gap-2">
                   <Button
@@ -437,6 +456,7 @@ export default function CommentsSection({ noteId }: CommentsSectionProps) {
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
               rows={3}
               placeholder="Write a comment... (use @name to mention someone)"
+              aria-label="New comment"
             />
             <div className="mt-2 flex justify-between items-center">
               <span className="text-xs text-gray-400">

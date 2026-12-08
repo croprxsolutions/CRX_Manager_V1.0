@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, Clock, User } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import Badge from '../ui/Badge';
+import { entityRoute } from './entityRoutes';
 import { daysSinceBusinessDate } from '../../lib/dateUtils';
 import type { ExtendedTeamNote } from '../../types';
 
@@ -20,15 +21,6 @@ const escalationStyles = {
   amber: 'bg-amber-50 border-amber-200 text-amber-800',
   red: 'bg-red-50 border-red-200 text-red-800',
   critical: 'bg-red-100 border-red-300 text-red-900 motion-safe:animate-pulse',
-};
-
-const entityRoutes: Record<string, (id: string) => string> = {
-  delivery: (id) => `/deliveries/${id}`,
-  order: (id) => `/orders/${id}`,
-  customer: (id) => `/customers/${id}`,
-  job: (id) => `/jobs/${id}`,
-  purchase_order: (id) => `/purchase-orders/${id}`,
-  quote: (id) => `/quotes/${id}`,
 };
 
 export default function StaleTasksAlert({ notes, onClickNote }: Props) {
@@ -96,15 +88,16 @@ export default function StaleTasksAlert({ notes, onClickNote }: Props) {
                       {(task.assignee as { full_name: string }).full_name}
                     </span>
                   )}
-                  {task.linked_entity_type && task.linked_entity_id && (
-                    <Link
-                      to={entityRoutes[task.linked_entity_type]?.(task.linked_entity_id) ?? '#'}
-                      onClick={(e) => e.stopPropagation()}
-                      className="underline hover:no-underline"
-                    >
-                      {task.linked_entity_type.replace('_', ' ')}
-                    </Link>
-                  )}
+                  {task.linked_entity_type && task.linked_entity_id && (() => {
+                    const route = entityRoute(task.linked_entity_type, task.linked_entity_id);
+                    const name = task.linked_entity_type.replace(/_/g, ' ');
+                    // Same pages as the board's record badges; an unknown type is plain text, not a dead link.
+                    return route ? (
+                      <Link to={route} onClick={(e) => e.stopPropagation()} className="underline hover:no-underline">
+                        {name}
+                      </Link>
+                    ) : <span>{name}</span>;
+                  })()}
                 </div>
               </div>
             </div>

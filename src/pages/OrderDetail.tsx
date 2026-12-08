@@ -19,6 +19,8 @@ import Input from '../components/ui/Input';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import LineBillSplit, { type LineShare } from '../components/orders/LineBillSplit';
+import { SaleRepLine, SalesRepDialog } from '../components/orders/SaleRep';
+import { repChangeToast } from '../lib/orderSalesRep';
 import WhoPaysCard from '../components/orders/WhoPaysCard';
 import SaleMoneySummary from '../components/orders/SaleMoneySummary';
 import SaleInvoicesCard from '../components/orders/SaleInvoicesCard';
@@ -58,6 +60,7 @@ import { validateInventoryPositionShape } from '../lib/inventoryPositionValidato
 import { inventoryPositionByProduct } from '../lib/inventoryPositionLookup';
 import { activeInvoiceCoversOrder } from '../lib/deliveryInvoiceCoverage';
 import { billSplitLock, canEditBillSplit, cardLiveCents, sharesLeft, sharesOverHundred } from '../lib/billSplitLock';
+import { CostAgeDot } from '../components/products/CostAgeDot';
 import { ProductOptionDetails } from '../components/products/ProductOptionPresentation';
 import { INVOICE_COLUMNS, INVOICE_POST_VERSION_COLUMNS, INVOICES_POSTABLE, PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { Order, OrderItem, OrderShare, OrderItemFieldAllocation, Customer, Invoice, Delivery, Product, LinkedEntityType, InventoryPositionRow } from '../types';
@@ -116,6 +119,9 @@ export default function OrderDetail() {
   const [quickTaskOpen, setQuickTaskOpen] = useState(false);
   // Display only: the sale's salesperson and the sales tax rate from Settings. A failed read leaves them out.
   const [salesmanName, setSalesmanName] = useState<string | null>(null);
+  const [repDialogOpen, setRepDialogOpen] = useState(false);
+  // The dialog belongs to one sale: moving to another closes it (Sol r1 MED).
+  useEffect(() => { setRepDialogOpen(false); }, [id]);
   const [salesTaxRate, setSalesTaxRate] = useState<string | null>(null);
 
   // Parent quote for transaction thread
@@ -1447,11 +1453,15 @@ export default function OrderDetail() {
   const canSetSalesTax = (isAdmin || (role === 'sales_rep' && order.salesman_id === profile?.id))
     && order.status !== 'cancelled' && order.status !== 'voided';
   const standingDiscount = Number(customer?.standing_discount_pct ?? 0);
+  // A sale's rep changes only before it's billed (Taha, 18 Nov, option A): any invoice past draft hides Change, as
+  // set_order_salesman refuses it (ORDER_REP_BILLED). An open draft is said in the dialog (ORDER_REP_DRAFTS_OPEN).
+  // Not while editing the lines: the change moves the sale's row_version under the edit.
+  const repLockedByBilling = invoices.some((inv) => !['draft', 'cancelled', 'voided'].includes(inv.status));
+  const canChangeRep = isAdmin && order.status !== 'cancelled' && order.status !== 'voided' && !repLockedByBilling && !editing;
   const subtitle = [
     customer?.farm_name || 'Unknown customer',
     order.customer_po_number && `PO ${order.customer_po_number}`,
     `Ordered ${new Date(order.order_date + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`,
-    salesmanName && `Sales: ${salesmanName}`,
   ].filter(Boolean).join(' · ');
   // Delivered share of the products, by value in whole cents.
   const lineCents = (units: number, price: number) => quantityTimesDollarsCents(units, price);
@@ -1530,7 +1540,23 @@ export default function OrderDetail() {
             )}
           </div>
           {order.order_name && <p className="mt-0.5 text-base font-medium text-nav-dark">{order.order_name}</p>}
-          <p className="mt-1 text-sm text-secondary">{subtitle}</p>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-secondary">
+            <span>{subtitle}</span>
+            <SaleRepLine hasRep={!!order.salesman_id} name={salesmanName} isYou={order.salesman_id === profile?.id}
+              canChange={canChangeRep} onChange={() => setRepDialogOpen(true)} />
+          </p>
+          <SalesRepDialog key={order.id} open={repDialogOpen && canChangeRep} orderId={order.id}
+            orderLabel={`${order.order_number} · ${customer?.farm_name ?? ''}`} currentId={order.salesman_id ?? null}
+            currentName={salesmanName} rowVersion={readRowVersion(order.row_version)}
+            hasDrafts={invoices.some((inv) => inv.status === 'draft')} onClose={() => setRepDialogOpen(false)}
+            onSaved={(forOrderId, repId, repName) => {
+              // The route as it is now, not as it was when Save was pressed (Sol screens r1 MED 3).
+              if (forOrderId !== order.id || forOrderId !== activeOrderIdRef.current) return;
+              setRepDialogOpen(false);
+              toast('success', repChangeToast(repName, repId));
+              // The change advances the sale's row_version: reload the whole order, as the Planned toggle does.
+              void fetchOrder();
+            }} />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {editing ? (
@@ -2278,8 +2304,9 @@ export default function OrderDetail() {
                       : 'border-gray-200 hover:border-crx-green hover:bg-gray-50'
                   }`}
                 >
-                  <div className="font-medium text-nav-dark">
+                  <div className="flex flex-wrap items-center gap-x-2 font-medium text-nav-dark">
                     {product.product_name}
+                    <CostAgeDot productId={product.id} />
                     {alreadyInOrder && (
                       <span className="text-xs text-secondary ml-2">(already in order)</span>
                     )}

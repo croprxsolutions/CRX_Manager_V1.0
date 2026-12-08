@@ -219,12 +219,12 @@ describe('BulkProductImport screen', () => {
     expect(rpc).toHaveBeenCalledWith('preview_product_import', { p_rows: [{ insert: { inventory_unit: 'Gal', product_name: 'Ok', notes: 'fine' } }] });
   });
 
-  it('offers the template and blocks a pricing column before anything is sent', async () => {
+  it.each(['supplier_cost', 'msrp', 'msrp_cents'])('offers the template and blocks %s before anything is sent', async (header) => {
     render(<BulkProductImport {...props} />);
     expect(screen.getByRole('button', { name: /download template/i })).toBeInTheDocument();
     expect(screen.getByLabelText('Select File')).toHaveAttribute('accept', '.csv,text/csv');
-    await upload('product_name,supplier_cost\nAtrazine,12.34');
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/pricing columns are not allowed.*supplier_cost/i)));
+    await upload(`product_name,${header}\nAtrazine,12.34`);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(new RegExp(`pricing columns are not allowed.*${header}`, 'i'))));
     expect(rpc).not.toHaveBeenCalled();
   });
 

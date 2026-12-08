@@ -3,6 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { getPageKeyFromPath, hasPageAccess, isExemptRoute } from '../../lib/pagePermissions';
 import type { UserRole } from '../../types';
 import { Loader2 } from 'lucide-react';
+import AccountUnavailable from './AccountUnavailable';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -26,13 +27,13 @@ export default function ProtectedRoute({ children, allowedRoles }: ProtectedRout
   }
 
   // Session exists but profile failed to load — block access
-  if (!profile) {
-    return <Navigate to="/login" replace />;
+  if (!profile || profile.id !== session.user.id) {
+    return <AccountUnavailable reason="unavailable" />;
   }
 
   // T1-004: Deactivated users must be blocked even with valid JWT
   if (!profile.is_active) {
-    return <Navigate to="/login" replace />;
+    return <AccountUnavailable reason="inactive" />;
   }
 
   if (allowedRoles && !allowedRoles.includes(profile.role)) {

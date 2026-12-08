@@ -21,7 +21,7 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneProblem, wiringOnly } from '../../.claude/hooks/taha-lane-lib.mjs';
+import { isGuardFile, prFilesOnGitHub,tahaApprovedOnGitHub, tahaLaneProblem, wiringOnly } from '../../.claude/hooks/taha-lane-lib.mjs';
 import { solRiskOnGitHub } from '../../.claude/hooks/sol-risk-lib.mjs';
 import { TAHA_LOGIN } from '../../.claude/hooks/migration-landing-gate-lib.mjs';
 import { esc, link, slack } from './release-slack.mjs';
@@ -61,7 +61,7 @@ const checksFor = (pr, checks, backport = () => false) => (isMainHotfix(pr) && A
 export function laneFor(pr, files) {
   const lane = tahaLaneProblem({ files });
   const owned = isMainHotfix(pr) ? githubOwned(files) : null;
-  if (lane?.files?.length && owned) return { files: [...lane.files, ...owned.files], reason: `${lane.reason}; ${owned.reason}` };
+  if (lane?.files?.length && owned) return { files: [...new Set([...lane.files, ...owned.files])], reason: `${lane.reason}; ${owned.reason}` };
   return lane ?? owned;
 }
 // True when the guard run's failure annotations ask only for the hotfix-backport label (GitHub adds its own
@@ -342,7 +342,8 @@ async function handle(pr, mode, dry) {
     })()),
     sol: () => solRiskOnGitHub({ baseSha: pr.baseRefOid, headSha: pr.headRefOid, repo: REPO, gh }),
     // Memoized: label, ping and reminder all ask, and each answer costs several GitHub reads.
-    carried: () => (carriedMemo ??= tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: pr.number, headSha: pr.headRefOid })),
+    // Guard files take only an Approve of this exact head, as at the merge gate (Mason, 2026-12-08).
+    carried: () => (carriedMemo ??= tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: pr.number, headSha: pr.headRefOid, exactHead: Boolean(facts.lane()?.files?.some(isGuardFile)) })),
     asked: () => askedAfterPush(
       tryGh(['api', '--paginate', `repos/${REPO}/commits/${pr.headRefOid}/check-suites?per_page=100`, '--jq', '.check_suites[].created_at']),
       tryGh(['api', '--paginate', `repos/${REPO}/issues/${pr.number}/events?per_page=100`, '--jq',

@@ -559,6 +559,39 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
   }
   t("hook: a question still skips nothing", () => { const r = skipReq([1, 2]); tx(r.payload.summary.join("\n")); assert.match(hook("Skip I agree skip it?"), /NOT SKIPPED/); });
   assert.equal(fails.length, 0, `natural skip replies:\n  ${fails.join("\n  ")}`);
+  // A mixed run (2 repeats of his skips + 2 NEW): asking for the NEW numbers lists the repeats too, so one
+  // `skip` covers the run and --log has every finding (PR #2620, Sol r22, 2026-12-07).
+  {
+    const H9 = "9".repeat(40);
+    const when = "2026-12-07T18:00:00.000Z";
+    const cand = (n, severity, text) => ({ key: `d240b31a7419/${n}`, root: { head_sha: H2, ref: "d240b31a7419aaaa", n, accepted_at: when, severity }, severity, text, pull_request: 2200 });
+    const rec9 = buildBlockersRecord({ headSha: H9, baseSha: BASE, timestamp: iso(NOW - 20 * 60 * 1000), findings: [
+      { n: 1, severity: "HIGH", text: "src/a.ts:1 - one", same_as: "d240b31a7419/1" },
+      { n: 2, severity: "BLOCKER", text: "src/b.ts:2 - two", same_as: "d240b31a7419/2" },
+      { n: 3, severity: "HIGH", text: "src/c.ts:3 - three", same_as: null },
+      { n: 4, severity: "HIGH", text: "src/d.ts:4 - four", same_as: null },
+    ], carryCandidates: [cand(1, "HIGH", "src/a.ts:9 - one then"), cand(2, "HIGH", "src/b.ts:2 - two then")] });
+    const code = reqFor(rec9, [3, 4]);
+    const shown = shownFor[code];
+    assert.deepEqual([...shown.matchAll(/^Finding (\d) of 4/gm)].map((m) => m[1]), ["1", "2", "3", "4"], "mixed: the repeats are listed too");
+    assert.match(shown, /Finding 1 of 4 .*\n {2}Sol says you already skipped this on Dec 7, 2026\.\n/, "mixed: a repeat says when he skipped it");
+    assert.match(shown, /Finding 2 of 4 .*\n {2}Sol says you already skipped this on Dec 7, 2026\. It was HIGH then and is BLOCKER now\.\n/, "mixed: a raised severity is said");
+    assert.doesNotMatch(shown, /Finding 3 of 4 .*\n {2}Sol says/, "mixed: a NEW finding is not marked");
+    assert.match(shown, /repeats included \(for example: skip 1 2 3\)/, "mixed: the example names the repeats");
+    assert.equal(skipReply(code, "skip").ok, true, "mixed: one skip");
+    const receipts9 = () => readSkipReceipts(stateDir, H9);
+    const got = collectAcceptances({ record: rec9, readAcceptance: () => null, readSkips: receipts9, checkReply: assertReplyAlone, checkShown: assertSkipShown });
+    assert.equal(got.problem, undefined, `mixed: --log has every finding (${got.problem})`);
+    assert.match(decisionLogEntry({ record: rec9, accepted: got.accepted }), /owner-accepted 4 Sol finding/, "mixed: the entry is written");
+    assert.match(verifySolSkip({ approval: receipts9()[0], record: { ...rec9, carry_candidates: [] }, checkShown: assertSkipShown }).reason, /earlier skip/,
+      "mixed: a shown date must match the run's own list");
+    // Never marked or added without his skip behind it: a label naming nothing shown, another file, or another PR.
+    const bare = { ...rec9, carry_candidates: [cand(1, "HIGH", "src/z.ts:1 - elsewhere"), { ...cand(2, "HIGH", "src/b.ts:2 - two then"), pull_request: 1 }] };
+    assert.doesNotMatch(shownFor[reqFor(bare, [3, 4])], /already skipped|Finding [12] of/, "mixed: an unproven repeat is left out");
+    // All repeats (no NEW): unchanged, only what was asked.
+    const allSame = { ...rec9, findings: rec9.findings.slice(0, 2) };
+    assert.doesNotMatch(shownFor[reqFor(allSame, [1])], /already skipped|Finding 2 of/, "all repeats: the request is unchanged");
+  }
 
 }
 

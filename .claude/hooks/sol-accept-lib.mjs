@@ -261,27 +261,55 @@ export function ownerAcceptedForPr(proof, { number, url, exactHead, proofs, nowM
     && carriedChainProblem(proof, proofs, nowMs) === null;
 }
 
+/**
+ * Mason's own earlier skip behind a finding Sol labelled SAME: one on the list Sol was shown, for this
+ * pull request, in the same file. { on, severity } or null. It only words the request; his new reply
+ * is still what skips it.
+ */
+export function earlierSkipOf(record, f, pullRequest) {
+  const c = (Array.isArray(record?.carry_candidates) ? record.carry_candidates : []).find((x) => x?.key === f?.same_as);
+  const file = findingFile(f?.text);
+  if (!c?.root || c.key !== carryKeyOf(c.root) || c.pull_request !== pullRequest || !file || file !== findingFile(c.text)) return null;
+  const on = c.root.accepted_at;
+  return Number.isFinite(Date.parse(on ?? "")) && SEVERITY_RANK[c.root.severity] ? { on, severity: c.root.severity } : null;
+}
+// Only a run that also has NEW findings is marked: an all-repeats run carries, or is asked as before.
+const markedSkipOf = (record, f, pullRequest) => (record.findings.some((x) => x.same_as === null) ? earlierSkipOf(record, f, pullRequest) : null);
+
+const repeatLine = (f) => `  Sol says you already skipped this on ${new Date(f.skippedEarlier.on).toLocaleDateString("en-US", { timeZone: "America/Chicago", dateStyle: "medium" })}.` +
+  (f.skippedEarlier.severity === f.severity ? "" : ` It was ${f.skippedEarlier.severity} then and is ${f.severity} now.`);
+
 /** The lines Mason reads before he replies to a skip request. Derived only from payload fields. */
 export function solSkipSummary(p) {
   const nums = (p.findings || []).map((f) => f.n);
+  const repeats = (p.findings || []).filter((f) => f.skippedEarlier).map((f) => f.n);
+  const firstNew = nums.find((n) => !repeats.includes(n));
   return [
     `${nums.length === 1 ? "This Sol finding gets fixed" : `These ${nums.length} Sol findings get fixed`} unless you skip ${nums.length === 1 ? "it" : "them"}. A skipped finding stays unfixed and the pull request may land with it.`,
     "",
     `Pull request: ${String(p.pullRequestUrl ?? "").replace(/^https:\/\/github\.com\//i, "").replace(/\/pull\//, "#")} (version ${String(p.prHead).slice(0, 12)})`,
-    ...(p.findings || []).map((f) => `Finding ${f.n} of ${p.findingCount} (${f.severity}): ${f.text}`),
+    ...(p.findings || []).flatMap((f) => [`Finding ${f.n} of ${p.findingCount} (${f.severity}): ${f.text}`, ...(f.skippedEarlier ? [repeatLine(f)] : [])]),
     "",
     `Each skipped finding's file and line go in ${DECISION_LOG_PATH}, which is public, with a fixed sentence; the finding's wording stays private.`,
     "Every other finding and every other safety check still applies.",
     "",
     `To leave ${nums.length === 1 ? "it" : "them all"} unfixed, reply: skip`,
-    ...(nums.length > 1 ? [`To skip only some, reply skip and their numbers (for example: skip ${nums[0]})`] : []),
+    ...(repeats.length
+      ? [`The repeats are listed so one reply covers everything. To skip only some, reply skip and every number you want skipped, repeats included (for example: skip ${[...repeats, firstNew].filter(Boolean).sort((a, b) => a - b).join(" ")})`]
+      : nums.length > 1 ? [`To skip only some, reply skip and their numbers (for example: skip ${nums[0]})`] : []),
     `Send it alone, on one line. Any other reply skips nothing, yes and a second line included. Reference ${p.code}. Reply before ${new Date(p.expiresAt).toLocaleString("en-US", { timeZone: "America/Chicago", dateStyle: "medium", timeStyle: "short" })} Central.`,
   ];
 }
 
-/** One request covering findings `numbers` of `record` (all of them when omitted). Field order is fixed. */
+/**
+ * One request covering findings `numbers` of `record` (all of them when omitted). Field order is fixed.
+ * In a run with NEW findings, repeats of his earlier skips are added, so one `skip` covers the run
+ * (PR #2620, 2026-12-07).
+ */
 export function buildSolSkipPayload({ record, numbers, pullRequest, pullRequestUrl, issuedAt, expiresAt, nonce, code, sessionId }) {
-  const want = numbers?.length ? numbers : record.findings.map((f) => f.n);
+  const asked = numbers?.length ? numbers : record.findings.map((f) => f.n);
+  const repeats = record.findings.filter((f) => markedSkipOf(record, f, pullRequest)).map((f) => f.n);
+  const want = [...new Set([...asked, ...repeats])].sort((a, b) => a - b);
   const p = {
     purpose: OWNER_SOL_SKIP_PURPOSE,
     pullRequest,
@@ -289,7 +317,10 @@ export function buildSolSkipPayload({ record, numbers, pullRequest, pullRequestU
     prHead: record.head_sha,
     baseSha: record.base_sha,
     reviewedAt: record.timestamp,
-    findings: want.map((n) => record.findings[n - 1]).map(({ n, severity, text }) => ({ n, severity, text })),
+    findings: want.map((n) => record.findings[n - 1]).map((f) => {
+      const skippedEarlier = markedSkipOf(record, f, pullRequest);
+      return { n: f.n, severity: f.severity, text: f.text, ...(skippedEarlier ? { skippedEarlier } : {}) };
+    }),
     findingCount: record.findings.length,
     issuedAt,
     expiresAt,
@@ -322,6 +353,7 @@ export function verifySolSkip({ approval, record, checkReply, checkShown }) {
   for (const f of p.findings) {
     const r = record.findings[f?.n - 1];
     if (!r || f.n !== r.n || f.severity !== r.severity || f.text !== r.text) return no("it shows a finding this Sol run did not report");
+    if (f.skippedEarlier && JSON.stringify(f.skippedEarlier) !== JSON.stringify(markedSkipOf(record, r, p.pullRequest))) return no("it shows an earlier skip this Sol run does not list");
   }
   if (!Number.isInteger(p.pullRequest) || p.pullRequest <= 0) return no("it names no pull request");
   if (pullRequestUrlFor(p.pullRequestUrl, p.pullRequest) === null) return no("it does not name the pull request's repository");

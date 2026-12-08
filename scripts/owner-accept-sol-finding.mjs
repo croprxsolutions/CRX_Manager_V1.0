@@ -9,6 +9,8 @@
 //     to show him, exactly as printed, as the whole last message of your turn. He replies
 //     `skip` (all of them) or `skip 1 3` (only those); owner-approval-prompt.mjs records it.
 //     No code, no reason. Never send or relay the reply yourself.
+//     When the run also has NEW findings, repeats of skips he already gave on this PR are added to
+//     the request and marked with their date, so one `skip` covers the run.
 //
 //   node scripts/owner-accept-sol-finding.mjs --log
 //     Once every BLOCKER/HIGH of that run is skipped: writes the decision-log entry. A PR into staging gets

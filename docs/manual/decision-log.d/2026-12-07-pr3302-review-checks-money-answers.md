@@ -1,0 +1,17 @@
+## 2026-12-07 — PR #3302: Field 2.5 review-checks money answers (Questions 1–6)
+
+**Decision (Mason, 2026-12-07, Q1):** "yes but need to make sure we account for it abs doesnt get lost in system." Product in a tank with no acres logged against it is not billed, and it must never silently disappear: it stays on an office list until someone links the work, fixes the leftover, or writes it off with a reason (actor and reason recorded).
+
+**Decision (Mason, 2026-12-07, Q2):** "office admin or reps can settle bills." Any active office user (admin, or sales rep without Jobs denied), on any job including another rep's, may lower a tank's billed amount, settle a shared tank by hand, or write off unaccounted tank product. Actor and reason are recorded; a resend never counts twice. Applicators and other roles may not.
+
+**Decision (Mason, 2026-12-07, Q3):** "q3 i want to say B , but i alos wsnt the flexibility to just edit withoat invoice time and make it easy to just add kore product without jumping through alot of hoops." Nobody raises a bill by typing a bigger number; more product is a correction of what was in the tank, done in one easy step from the office review or at invoice time, and it moves the bill, the stock and the spray record together.
+
+**Decision (Mason, 2026-12-07, Q4):** "q4 yes" (Recommended). Each customer's share of a tank is kept as an exact fraction, rounded once to the cent per job and product.
+
+**Decision (Mason, 2026-12-07, Q5):** "5 A" (Recommended). A tank fixed after its job closed but before billing is final uses one click: reopen, fix, re-close through the normal close checks; if close would refuse, nothing saves and the screen says what is missing. The spray record gets a corrected copy beside the original. Asked after the after-close tank fix drew a BLOCKER or HIGH from Astra in rounds 3, 4 and 5, per the AGENTS.md stop rule.
+
+**Decision (Mason, 2026-12-07, Q6):** "6 A" (Recommended). A job can close while its tank has product with no acres; the tank stays on the office "tank product with no acres" list, and the jobs on that tank cannot be invoiced until it is dealt with (link the work, fix the leftover, or write it off with a reason). The crew is never held up.
+
+**Why:** these are the business rules behind `docs/plans/field-application/CONTRACT-review-checks.md` (slice 2.5); the answers were relayed from the field application orchestrator chat with Mason's exact words.
+
+**What this forbids/implies:** the 2.5 build and the slice 3 billing engine follow these rules; no typed increase of billed product; no automatic billing of no-acre tank product; no close blocker for it (the invoice waits instead).

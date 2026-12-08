@@ -445,22 +445,36 @@ ok(/TAHA LANE BLOCK/.test(tahaLaneGate({ prefix: "T", pullRequest: 2242, headSha
 const refusal = tahaLaneGate({ prefix: "T", pullRequest: 2300, headSha: A, files: lane, dirs, now: NOW });
 ok(/TAHA LANE BLOCK/.test(refusal) && /taha override #2300 \d{6}/.test(refusal), "a refusal gives Mason the exact line, PR included");
 eq(tahaLaneGate({ prefix: "T", pullRequest: 2300, headSha: A, files: f("src/pages/Deliveries.tsx"), dirs, now: NOW }), null, "outside the lane, nothing to do");
-// A PR that changes the block's own files: the override covers only the head it was issued for (#2303).
+// Guard files (Mason, 2026-12-08): Taha's Approve on the exact head, and no override at all.
 {
-  const wiringFiles = f(".claude/hooks/taha-lane-lib.mjs");
-  const asked = tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: A, files: wiringFiles, dirs, now: NOW });
-  const c = /taha override #2310 (\d{6})/.exec(asked)?.[1];
-  ok(c && /at this commit only/.test(asked), "a wiring PR's refusal says the code covers this commit only");
-  ok(recordTahaLaneOverride({ dirs, pullRequest: 2310, code: c, now: NOW + 60e3 }).ok, "Mason's override records");
-  eq(tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: A, files: wiringFiles, dirs, now: NOW + 120e3, tellTaha: () => true }), null, "it lets that head through");
-  ok(/TAHA LANE BLOCK/.test(tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: B, files: wiringFiles, dirs, now: NOW + 180e3, tellTaha: () => true })), "a later push voids it");
-  ok(/TAHA LANE BLOCK/.test(tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: B, files: f(".claude/hooks/migration-landing-gate-lib.mjs"), dirs, now: NOW + 180e3, tellTaha: () => true })),
-    "the migration landing gate counts as the block's own file");
   for (const wire of [".claude/hooks/migration-apply-lib.mjs", ".claude/hooks/migration-apply-guard.mjs", "scripts/apply-migration-file.mjs", ".claude/hooks/teammate-comments-lib.mjs"]) {
     ok(isTahaLanePath(wire), `${wire}, which calls the live-apply gate, counts too (Luna, round 2)`);
   }
-  ok(/TAHA LANE BLOCK/.test(tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: B, files: null, dirs, now: NOW + 180e3, tellTaha: () => true })), "an unreadable list gets the one-head rule");
+  // A code issued while the PR looked ordinary, then recorded: it must still not unlock guard files.
+  const asked = tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: A, files: lane, dirs, now: NOW });
+  const c = /taha override #2310 (\d{6})/.exec(asked)?.[1];
+  ok(recordTahaLaneOverride({ dirs, pullRequest: 2310, code: c, now: NOW + 60e3 }).ok, "Mason's override records");
+  const gate = (files, opts = {}) => tahaLaneGate({ prefix: "T", pullRequest: 2310, headSha: A, files, dirs, now: NOW + 120e3, tellTaha: () => true, ...opts });
+  for (const file of [".claude/hooks/bash-safety.mjs", ".codex/hooks/adapter.mjs", ".husky/pre-push", ".github/workflows/ci.yml", ".claude/settings.json", ".codex/hooks.json"]) {
+    const refused = gate(f(file));
+    ok(/TAHA LANE BLOCK/.test(refused) && /No override unlocks this/.test(refused) && !/taha override #2310/.test(refused), `${file}: no Approve is refused, override included, and no code is offered`);
+  }
+  ok(/TAHA LANE BLOCK/.test(gate([{ filename: "docs/old.mjs", previous_filename: ".claude/hooks/bash-safety.mjs" }])), "renaming a guard file away is still a guard change");
+  ok(/TAHA LANE BLOCK/.test(gate(null)), "an unreadable list can't be overridden");
+  const guardFile = f(".claude/hooks/bash-safety.mjs");
+  // His Approve is on A: allowed at A, refused at B (no carry-over: only exactHead is asked for).
+  const reviewsOnA = (args) => (args.some((a) => /\/reviews/.test(a)) ? `50602678\tAPPROVED\t${A}\t2026-11-24T15:00:00Z\n` : "");
+  const approvedAt = (headSha) => ({ exactHead } = {}) => exactHead === true && tahaApprovedOnGitHub({ repo: "o/r", gh: reviewsOnA, pullRequest: 5, headSha, exactHead });
+  eq(gate(guardFile, { tahaApproved: approvedAt(A) }), null, "guard file + Taha's Approve on the head is allowed");
+  ok(/TAHA LANE BLOCK/.test(gate(guardFile, { headSha: B, tahaApproved: approvedAt(B) })), "an Approve of an older head is refused");
+  const wiringRefusal = gate(f(".claude/hooks/taha-lane-lib.mjs"), { tahaApproved: () => true });
+  ok(/An agent never merges it/.test(wiringRefusal), "the block's own wiring is never merged by an agent");
+  eq(tahaLaneGate({ prefix: "T", pullRequest: 2300, headSha: A, files: f("src/pages/Deliveries.tsx", "src/pages/Products.tsx"), dirs, now: NOW }), null, "a field or product PR is unaffected");
   eq(tahaLaneGate({ prefix: "T", pullRequest: 2242, headSha: B, files: lane, dirs, now: NOW + 3600e3, tellTaha: () => true }), null, "an ordinary lane PR still carries the override over pushes");
+  // Both merge gates must pass exactHead on to the GitHub read.
+  for (const gateFile of ["./pr-merge-guard.mjs", "../../.codex/hooks/production-action-guard.mjs"]) {
+    ok(/tahaApproved: \(\{ exactHead \}\) => tahaApprovedOnGitHub\(\{[^\n]*exactHead/.test(readFileSync(new URL(gateFile, import.meta.url), "utf8")), `${gateFile} passes exactHead`);
+  }
 }
 // Taha's Approve on the exact head (Mason, 2026-11-24).
 const rv = (state, commit, id = "50602678", at = "2026-11-24T15:00:00Z") => ({ id, state, commit, at });

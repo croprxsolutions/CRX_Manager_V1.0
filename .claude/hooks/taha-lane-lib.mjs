@@ -2,8 +2,11 @@
 // staging a PR that changes Taha's areas (quotes, bookings, purchasing holds,
 // chemical invoices and billing), whatever OK line the PR has, unless Taha's own
 // GitHub Approve is on the exact head being merged (Mason, 2026-11-24). No end
-// date: Mason kept the block past Dec 15 (2026-11-24). Edits to the block's own
-// wiring (BLOCK_FILES_RE) still need Mason's code, whatever Taha's review says.
+// date: Mason kept the block past Dec 15 (2026-11-24).
+// GUARD FILES (Mason to Taha, 2026-12-08): a PR touching hooks, guards, hook settings,
+// .husky or workflows needs Taha's Approve on the exact head (no carry-over), and Mason's
+// code never unlocks it. The block's own wiring (BLOCK_FILES_RE) is never merged by an
+// agent: Taha or Mason merges it by hand.
 // Field billing (field invoices, spray jobs, blend tickets) stays Mason's.
 // #1980 and #1989 merged after Taha asked; a written note did not stop them.
 // Comments do not count (Taha, 2026-11-24).
@@ -11,8 +14,8 @@
 // Mason can still let ONE named PR through: the merge refusal issues a 6-digit
 // code for that PR at its current head, and his chat message `taha override #<PR> <code>`
 // (taha-lane-prompt.mjs) turns it into an override for that PR: 24 hours for a staging merge, later pushes included
-// (Mason, 2026-11-25); 30 minutes for a live apply, at the head it was issued for only. Except on a PR that changes the block's own wiring
-// (BLOCK_FILES_RE): there it covers only the head it was issued for, as agreed on #2303.
+// (Mason, 2026-11-25); 30 minutes for a live apply, at the head it was issued for only. Never for a merge of a PR
+// with guard files, or whose file list could not be read.
 // On a live apply it stands in for Taha only when Mason's line also says Taha is
 // unavailable (`... unavailable: <reason>`, Mason 2026-11-25). When it is used the
 // gate itself tells Taha on the PR, or refuses. An agent cannot mint a
@@ -70,10 +73,13 @@ const LANE_FILE_PREFIXES = [
 // Quote, hold, prepay and booking words win over a field word (prepay_application_rpcs, release_hold_reject_job).
 const STRONG_LANE_WORDS = new Set(["quote", "quotes", "hold", "holds", "prepay", "prepayment", "prepayments", "booking", "bookings", "booked"]);
 
-// The block's own wiring: a PR that edits or unhooks it needs Mason's code too (Taha's review of #2303).
+// The block's own wiring: a PR that edits or unhooks it is never merged by an agent (Taha's review of #2303; Mason, 2026-12-08).
 const BLOCK_FILES_RE = /^(?:\.claude\/hooks\/(?:taha-lane-[\w.-]+|pr-merge-guard|merge-guard-launcher|prompt-router|sol-risk-lib|migration-landing-gate-lib|migration-apply-lib|migration-apply-guard|teammate-comments-lib)\.mjs|scripts\/apply-migration-file\.mjs|\.codex\/hooks\/production-action-guard\.mjs|\.claude\/settings\.json|\.codex\/hooks\.json)$/i;
-/** The block's own wiring: needs Mason's code, but is not Taha's work to review (Mason, 2026-11-26). */
+/** The block's own wiring: no agent merge; its launchers and settings are not Taha-ready bot work (Mason, 2026-11-26). */
 export const isTahaGateWiring = (name) => BLOCK_FILES_RE.test(String(name ?? "").replace(/\\/g, "/"));
+// Guard files (Mason, 2026-12-08): #3196, #3200, #3228 and #3262 merged without Taha's Approve.
+const GUARD_FILES_RE = /^(?:\.claude\/hooks|\.codex\/hooks|\.husky|\.github\/workflows)\/|^(?:\.claude\/settings\.json|\.codex\/hooks\.json)$/i;
+export const isGuardFile = (name) => GUARD_FILES_RE.test(String(name ?? "").replace(/\\/g, "/")) || isTahaGateWiring(name);
 // Only the lane block's launchers and settings are not his work (Taha's review of #2639, MED 2); its libraries define his
 // lane and his live-apply hold, so they still go to him (advisory Sol on #2639, MED 18). pr-merge-guard and the Codex
 // production-action-guard call his lane gate themselves, so they go to him too (Taha's delta at a9143eb27, MED 2).
@@ -428,7 +434,7 @@ export function tahaLaneProblem({ files }) {
     const wordsOnly = entry?.status === "modified" && !entry?.previous_filename && typeof name === "string" && /^src\/.+\.[jt]sx?$/i.test(name) &&
       !isTahaGateWiring(name) && !isMoneyScreen(name.replace(/\\/g, "/")) && isTextOnlyPatch(entry?.patch);
     for (const n of wordsOnly ? [] : [entry?.filename, entry?.previous_filename]) {
-      if (typeof n === "string" && isTahaLanePath(n) && !hits.includes(n)) hits.push(n);
+      if (typeof n === "string" && (isTahaLanePath(n) || isGuardFile(n)) && !hits.includes(n)) hits.push(n);
     }
     // A migration named for field billing stays Mason's when it writes the shared invoice tables (Mason, 2026-11-23),
     // but the rest of its SQL is still read (Taha's review of #2382, HIGH 1).
@@ -436,7 +442,7 @@ export function tahaLaneProblem({ files }) {
       hits.push(entry.sql === null ? `${name} (its SQL could not be read)` : name);
     }
   }
-  return hits.length ? { files: hits, reason: `it changes Taha's areas (${hits.slice(0, 5).join(", ")}${hits.length > 5 ? `, and ${hits.length - 5} more` : ""})` } : null;
+  return hits.length ? { files: hits, reason: `it changes ${hits.some(isGuardFile) ? "guard files or " : ""}Taha's areas (${hits.slice(0, 5).join(", ")}${hits.length > 5 ? `, and ${hits.length - 5} more` : ""})` } : null;
 }
 
 /**
@@ -634,7 +640,7 @@ export function pushDismissedApprovals(events) {
     && usableHead(e.commit) && /^\d+$/.test(String(e.review ?? ""))).map((e) => String(e.review)));
 }
 
-export function tahaApprovedOnGitHub({ repo, gh, pullRequest, headSha }) {
+export function tahaApprovedOnGitHub({ repo, gh, pullRequest, headSha, exactHead = false }) {
   const repoPath = ghApiRepoPath(repo);
   if (!repoPath || !usablePr(pullRequest) || !usableHead(headSha)) return false;
   try {
@@ -651,7 +657,7 @@ export function tahaApprovedOnGitHub({ repo, gh, pullRequest, headSha }) {
         return { id, state: state === "DISMISSED" && pushDismissed.has(review) ? "APPROVED" : state, commit, at }; });
     const approved = tahaApprovedCommit(rows, baseChangedAt);
     if (!approved) return false;
-    return approved === headSha.toLowerCase() || sameOwnChange({ repoPath, gh, pullRequest, from: approved, to: headSha });
+    return approved === headSha.toLowerCase() || (!exactHead && sameOwnChange({ repoPath, gh, pullRequest, from: approved, to: headSha }));
   } catch { return false; }
 }
 
@@ -804,10 +810,9 @@ export function tellTahaOnGitHub({ repo, gh, pullRequest, body }) {
 
 /**
  * The merge gates' single call: null when the merge may go on, otherwise the
- * refusal text. `tahaApproved()` true (Taha's Approve stands for this head) lets it through.
- * With Mason's override for this PR (any head, 24 hours; only its own head when the PR changes the
- * block's wiring, #2303), `tellTaha(body)`
- * must post the PR comment first (once per override); if it can't, the merge is refused.
+ * refusal text. `tahaApproved({ exactHead })` true (Taha's Approve stands for this head) lets it through;
+ * `exactHead` is set for guard files. With no guard file, Mason's override for this PR (any head,
+ * 24 hours) also lets it through, after `tellTaha(body)` posts the PR comment (once per override).
  */
 export function tahaLaneGate({ prefix, pullRequest, headSha, files, dirs, now = Date.now(), tellTaha = () => false, tahaApproved = () => false, notice = () => {} }) {
   const problem = tahaLaneProblem({ files });
@@ -816,13 +821,25 @@ export function tahaLaneGate({ prefix, pullRequest, headSha, files, dirs, now = 
   // whose SQL could not be read, or the block's own files.
   // Unreadable SQL is checked on the raw entries: a lane-named migration is listed by name, never with the suffix (Astra, 2026-11-24).
   const unreadableSql = !Array.isArray(files) || files.some((e) => e && "sql" in e && e.sql === null);
-  if (problem.files.length && !unreadableSql && !problem.files.some((f) => BLOCK_FILES_RE.test(f)) && tahaApproved()) {
+  // An unreadable or cut-short list can't show it holds no guard file, so it counts as one.
+  const guard = !problem.files.length || problem.files.some(isGuardFile);
+  const wiring = problem.files.some(isTahaGateWiring);
+  if (problem.files.length && !unreadableSql && !wiring && tahaApproved({ exactHead: guard })) {
     notice(`${prefix}: TAHA LANE: Taha approved #${pullRequest} at ${String(headSha).slice(0, 12)}; it may go on to the next gate.\n`);
     return null;
   }
-  // An unreadable or cut-short list can't show it leaves the wiring alone, so it gets the one-head rule too.
-  const wiring = !problem.files.length || problem.files.some((f) => BLOCK_FILES_RE.test(f));
-  const override = findTahaLaneOverride({ dirs, pullRequest, headSha, oneHead: wiring, now });
+  // No code for guard files (Mason, 2026-12-08: "no overrides").
+  if (guard) {
+    return `${prefix}: TAHA LANE BLOCK — #${pullRequest || "?"} is refused because ${problem.reason}. ` +
+      "No override unlocks this: `taha override` does not apply (Mason, 2026-12-08). " +
+      `Request his review (gh pr edit ${pullRequest || "<n>"} --add-reviewer TahaKhanAbdalli). ` +
+      (!problem.files.length
+        ? "Retry once the file list can be read; if it still cannot, Taha or Mason merges it by hand."
+        : wiring || unreadableSql
+          ? "An agent never merges it, even with his Approve: after that Approve, Taha or Mason merges it by hand."
+          : "It goes through once his GitHub Approve is on this exact commit; a later push needs a new Approve.");
+  }
+  const override = findTahaLaneOverride({ dirs, pullRequest, headSha, now });
   if (override) {
     if (!override.tahaToldAt) {
       const body = `@TahaKhanAbdalli Mason's override of the Taha lane block was used for a merge attempt on this PR at \`${String(headSha).toLowerCase()}\` ` +
@@ -839,10 +856,10 @@ export function tahaLaneGate({ prefix, pullRequest, headSha, files, dirs, now = 
   const code = issueTahaLaneCode({ dirs, pullRequest, headSha, now });
   return `${prefix}: TAHA LANE BLOCK — #${pullRequest || "?"} is refused because ${problem.reason}. ` +
     "Agents never merge in Taha's areas (quotes, bookings, purchasing holds, chemical invoices and billing) without Taha's " +
-    "GitHub Approve (it carries over pushes that only catch up with staging, change only docs/ or restamp a migration), and never change this block without Mason's code (Mason, 2026-11-22 and 2026-11-24). " +
+    "GitHub Approve (it carries over pushes that only catch up with staging, change only docs/ or restamp a migration) (Mason, 2026-11-22 and 2026-11-24). " +
     `Request his review (gh pr edit ${pullRequest || "<n>"} --add-reviewer TahaKhanAbdalli) and wait for his Approve. ` +
     (code
       ? `Only if Mason wants it merged anyway: tell him why in one line and ask him to send, as a message of its own: taha override #${pullRequest} ${code} ` +
-        (wiring ? "(it covers this PR at this commit only, because it changes this block's own files)" : "(it covers this PR, later pushes included, for 24 hours)")
+        "(it covers this PR, later pushes included, for 24 hours)"
       : "The override code could not be saved, so only Taha can land it.");
 }

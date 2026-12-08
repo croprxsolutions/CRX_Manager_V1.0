@@ -156,11 +156,15 @@ assert.equal(tahaLaneLine(7, { files: [{ filename: "docs/a.md" }], tahaApproved:
 assert.match(tahaLaneLine(7, { files: [migration], tahaApproved: no }), /^  TAHA LANE: needs Taha's GitHub Approve - NOT READY: it changes Taha's areas \(supabase\/migrations\/20270413190000_x\.sql\).*--add-reviewer TahaKhanAbdalli/);
 assert.match(tahaLaneLine(7, { files: [{ filename: "src/pages/Quotes.tsx" }], tahaApproved: no }), /NOT READY/);
 assert.equal(tahaLaneLine(7, { files: [migration], tahaApproved: yes }), "  TAHA LANE: Taha APPROVED this head");
-// Unreadable files, unreadable SQL, or the block's own files: his Approve is not enough, as at the gate.
-// The line then names Mason's override code, not a review request (Terra r1 MED).
-for (const files of [null, [{ ...migration, sql: null }], [{ filename: ".claude/hooks/pr-merge-guard.mjs" }]]) {
+// Unreadable SQL: his Approve is not enough; the line names Mason's override code, not a review request (Terra r1 MED).
+// Unreadable files or the block's own files: no override either, a hand merge (Mason, 2026-12-08).
+for (const [files, expected] of [
+  [null, /^  TAHA LANE: no agent merge and no override.* - NOT READY: /],
+  [[{ ...migration, sql: null }], /^  TAHA LANE: needs Mason's `taha override` code .* - NOT READY: /],
+  [[{ filename: ".claude/hooks/pr-merge-guard.mjs" }], /^  TAHA LANE: no agent merge and no override.* - NOT READY: /],
+]) {
   const line = tahaLaneLine(7, { files, tahaApproved: yes });
-  assert.match(line, /^  TAHA LANE: needs Mason's `taha override` code .* - NOT READY: /);
+  assert.match(line, expected);
   assert.doesNotMatch(line, /add-reviewer/);
 }
 

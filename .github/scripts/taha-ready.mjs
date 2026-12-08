@@ -61,7 +61,7 @@ const checksFor = (pr, checks, backport = () => false) => (isMainHotfix(pr) && A
 export function laneFor(pr, files) {
   const lane = tahaLaneProblem({ files });
   const owned = isMainHotfix(pr) ? githubOwned(files) : null;
-  if (lane?.files?.length && owned) return { files: [...lane.files, ...owned.files], reason: `${lane.reason}; ${owned.reason}` };
+  if (lane?.files?.length && owned) return { files: [...new Set([...lane.files, ...owned.files])], reason: `${lane.reason}; ${owned.reason}` };
   return lane ?? owned;
 }
 // True when the guard run's failure annotations ask only for the hotfix-backport label (GitHub adds its own

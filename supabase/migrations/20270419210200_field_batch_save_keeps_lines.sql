@@ -1,5 +1,5 @@
 -- Field lane A (2026-12-07): the batch job save keeps each chemical line's id, costs a line from itself or its
--- own supplier, and refuses a customer change once a tank names the job. Contract:
+-- own supplier. A customer change after a tank stays allowed (Mason, 2026-12-07). Contract:
 -- docs/plans/2026-12-07-field-lane-a-batch-save-db-CONTRACT.md. Needs 20270413210000 (same release, after it).
 -- Only the two batch-path helpers change; save_job, the at-completion save and every grant are untouched.
 -- CREATE OR REPLACE keeps the owner and ACLs; the REVOKEs below restate them.
@@ -1178,15 +1178,6 @@ BEGIN
     IF v_job_id IS NULL THEN
       RAISE EXCEPTION 'Job not found: %', p_job_id;
     END IF;
-    -- Lane A: a tank already names this job's farm, so the customer stays (confirm_field_load
-    -- locks the job row too, so a tank confirmed during this save is seen here or waits).
-    IF EXISTS (SELECT 1 FROM public.field_load_jobs lj WHERE lj.job_id = v_job_id)
-       AND (SELECT j.customer_id FROM jobs j WHERE j.id = v_job_id)
-           IS DISTINCT FROM NULLIF(p_job_payload->>'customer_id', '')::uuid THEN
-      RAISE EXCEPTION 'JOB_CUSTOMER_LOCKED_BY_TANK: A tank has already been mixed for this job, so its customer can''t be changed. Nothing was saved.'
-        USING ERRCODE = 'P0001';
-    END IF;
-
     UPDATE jobs SET
       customer_id = (p_job_payload->>'customer_id')::uuid,
       job_date = v_job_date,

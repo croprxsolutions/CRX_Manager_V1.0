@@ -148,7 +148,7 @@ function seed() {
       (gen_random_uuid(), '${S.i6b}', '${P.gly}', 'Product line', 1, 'gal', 1000, 1000, 500, 0, false, NULL, '${S.oitem}');
     INSERT INTO public.epa_registrations (epa_registration, rup_status, source, created_by, updated_by) VALUES ('352-999', 'yes', 'M15 proof (invented)', '${ADMIN}', '${ADMIN}')
       ON CONFLICT (epa_registration) DO UPDATE SET rup_status = 'yes';
-    -- Headline's catalog EPA reg is RUP in the registry today, but no line kept it: its old lines stay not RUP.
+    -- Headline's catalog EPA reg is RUP in the registry: a line that kept no EPA reg shows the catalog one, and its RUP tag follows it (case 1).
     INSERT INTO public.epa_registrations (epa_registration, rup_status, source, created_by, updated_by) VALUES ('7969-289', 'yes', 'M15 proof (invented)', '${ADMIN}', '${ADMIN}')
       ON CONFLICT (epa_registration) DO UPDATE SET rup_status = 'yes';
     INSERT INTO public.rup_sales_records (customer_id, product_id, sale_date, product_name, quantity, unit, buyer_name, invoice_id, invoice_item_id)
@@ -196,11 +196,13 @@ const CASES = [
   ['9 Office and driver refused', ADMIN, `
     ${signIn(OFFICE)} ${refuse(`PERFORM * FROM public.get_chemical_sale_history(${NOV});`)} f0 := t;
     ${signIn(DRIVER)} ${refuse(`PERFORM * FROM public.get_chemical_sale_history(${NOV});`)}
-    v := (f0 ~ 'PAGE_ACCESS_DENIED')::text || '|' || (t ~ 'PAGE_ACCESS_DENIED')::text;`, 'true|true'],
+    -- 'missing' when the report does not exist yet (before the apply), so that failure is told apart.
+    v := CASE WHEN f0 ~ 'PAGE_ACCESS_DENIED' THEN 'true' WHEN f0 ~ 'get_chemical_sale_history.* does not exist' THEN 'missing' ELSE f0 END
+      || '|' || CASE WHEN t ~ 'PAGE_ACCESS_DENIED' THEN 'true' WHEN t ~ 'get_chemical_sale_history.* does not exist' THEN 'missing' ELSE t END;`, 'true|true'],
   ['10 a rep with Reports hidden is refused', ADMIN, `
     UPDATE public.profiles SET denied_pages = ARRAY['reports'] WHERE id = '${REP}';
     ${signIn(REP)} ${refuse(`PERFORM * FROM public.get_chemical_sale_history(${NOV});`)}
-    v := (t ~ 'PAGE_ACCESS_DENIED')::text;`, 'true'],
+    v := CASE WHEN t ~ 'PAGE_ACCESS_DENIED' THEN 'true' WHEN t ~ 'get_chemical_sale_history.* does not exist' THEN 'missing' ELSE t END;`, 'true'],
   ['11 the month ties out to posted chemical-sale product lines (total, cost by the P&L rule)', ADMIN, `
     ${asUser(`r := (SELECT jsonb_build_object('n', count(*), 't', sum(total_cents), 'c', sum(total_cost_cents)) FROM public.get_chemical_sale_history(${NOV}));`)}
     r2 := (SELECT jsonb_build_object('n', count(*), 't', sum(ii.extended_cents), 'c', sum(ROUND(ii.cost_cents * ii.quantity)::bigint))
@@ -212,7 +214,8 @@ const CASES = [
   ['12 missing or reversed dates refused', ADMIN, `
     ${refuse('PERFORM * FROM public.get_chemical_sale_history(NULL, DATE \'2026-11-30\');')} f0 := t;
     ${refuse('PERFORM * FROM public.get_chemical_sale_history(DATE \'2026-11-30\', DATE \'2026-11-01\');')}
-    v := (f0 ~ 'CHEMICAL_SALE_HISTORY_DATES_INVALID')::text || '|' || (t ~ 'CHEMICAL_SALE_HISTORY_DATES_INVALID')::text;`, 'true|true'],
+    v := CASE WHEN f0 ~ 'CHEMICAL_SALE_HISTORY_DATES_INVALID' THEN 'true' WHEN f0 ~ 'get_chemical_sale_history.* does not exist' THEN 'missing' ELSE f0 END
+      || '|' || CASE WHEN t ~ 'CHEMICAL_SALE_HISTORY_DATES_INVALID' THEN 'true' WHEN t ~ 'get_chemical_sale_history.* does not exist' THEN 'missing' ELSE t END;`, 'true|true'],
   ['14 RUP from the sale-time RUP record or the line registry status; a fee line with a product is left out', ADMIN,
     reportAs(SEP, ['invoice_number', 'line_order', 'is_rup', 'unit']), 'M15-I5:0:true:gal,M15-I5:1:true:gal,M15-I5:2:false:gal,M15-I5:4:false:-,M15-I6A:0:false:gal,M15-I6B:0:false:gal'],
   ['15 a line own split share wins over the card (75/25, not 50/50)', ADMIN,
@@ -221,7 +224,8 @@ const CASES = [
     v := (SELECT concat_ws('|', has_function_privilege('anon', p.oid, 'EXECUTE'), has_function_privilege('authenticated', p.oid, 'EXECUTE'),
             has_function_privilege('service_role', p.oid, 'EXECUTE'), pg_get_userbyid(p.proowner), p.prosecdef, array_to_string(p.proconfig, ';'),
             (SELECT string_agg(DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, ',') FROM aclexplode(p.proacl) a))
-            FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_chemical_sale_history(date,date,uuid,uuid,text,text,text)'));`,
+            FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_chemical_sale_history(date,date,uuid,uuid,text,text,text)'));
+    v := COALESCE(v, 'missing');`,
     'false|true|true|postgres|true|search_path=public, pg_temp|authenticated,postgres,service_role'],
 ];
 
@@ -230,7 +234,9 @@ function runCases(stage) {
   for (const [label, uid, body, expected] of CASES) {
     const got = attempt(uid, body).replace(/(?<=^|\||,|:)t(?=$|\||,|:)/g, 'true').replace(/(?<=^|\||,|:)f(?=$|\||,|:)/g, 'false');
     const pass = got === `ok|${expected}`;
-    if (stage === 'before' ? pass : !pass) failed.push(`${label}\n    expected: ${stage === 'before' ? '(a failure)' : expected}\n    got:      ${got}`);
+    // Before the apply, each case must fail for the one expected reason: the report does not exist yet.
+    const ok = stage === 'before' ? /^42883\|.*get_chemical_sale_history|^ok\|missing(\|missing)?$/.test(got) : pass;
+    if (!ok) failed.push(`${label}\n    expected: ${stage === 'before' ? '42883 report missing' : expected}\n    got:      ${got}`);
   }
   return failed;
 }
@@ -243,7 +249,7 @@ let exitCode = 0;
 try {
   resetAndSeed();
   const before = runCases('before');
-  if (before.length) throw new Error(`cases passed before the apply:\n  ${before.join('\n  ')}`);
+  if (before.length) throw new Error(`cases did not fail for want of the report before the apply:\n  ${before.join('\n  ')}`);
   console.log(`BEFORE: all ${CASES.length} cases fail (no report yet)`);
   const md5Before = oldReportMd5();
   assert.equal(md5Before.split(',').length, 2, 'get_chemical_history and its impl must both exist before the apply');

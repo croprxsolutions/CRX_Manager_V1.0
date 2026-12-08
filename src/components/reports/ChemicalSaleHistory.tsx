@@ -261,13 +261,16 @@ function useSaleRows(startDate: string, endDate: string, filters: ChemicalSaleFi
     if (!datesReady) return;
     const args = saleHistoryArgs(startDate, endDate, filters);
     const finish = (rows: ChemicalSaleHistoryRow[], failed: boolean) => { if (mine === seq.current) setDone({ token, rows, failed }); };
+    // A read the screen has left is cancelled, so it stops paging instead of running on in the background.
+    const stop = new AbortController();
     (async () => {
       const { data, error } = await fetchAllRows<ChemicalSaleHistoryRow>((from, to) => supabase.rpc('get_chemical_sale_history', args, { count: 'exact' })
         .order('invoice_date').order('invoice_number').order('line_order').order('invoice_item_id')
-        .range(from, to));
+        .range(from, to).abortSignal(stop.signal));
       if (error) finish(NO_ROWS, true);
       else finish(assertRpcResult<ChemicalSaleHistoryRow[]>(data, 'get_chemical_sale_history'), false);
     })().catch(() => finish(NO_ROWS, true));
+    return () => stop.abort();
   }, [token, startDate, endDate, filters, datesReady]);
   const mine = done?.token === token ? done : null;
   return { rows: mine?.rows ?? NO_ROWS, loading: datesReady && !mine, failed: Boolean(mine?.failed), datesReady, retry: () => setRetry((n) => n + 1) };
@@ -418,7 +421,9 @@ function useFilterSheet(isPhone: boolean, apply: (d: SheetDraft) => void) {
     if (d.start > d.end) { setSheetError('The start date is after the end date'); return; }
     apply(d); closeSheet();
   };
-  return { sheet, setSheet, sheetError, applySheet, closeSheet };
+  // A changed draft is a new attempt: the last Apply's error goes.
+  const editSheet = (d: SheetDraft) => { setSheet(d); setSheetError(''); };
+  return { sheet, setSheet: editSheet, sheetError, applySheet, closeSheet };
 }
 
 function emptyFor(datesReady: boolean, bothDates: boolean, action: ReactNode) {
@@ -498,7 +503,7 @@ export default function ChemicalSaleHistory({ isAdmin, startDate, endDate, onDat
         </Card>
       )}
 
-      {failed ? (
+      {failed && !mfgPending ? (
         <Card><LoadFailedState title="Chemical history could not be loaded. Nothing is shown, and Export and Print are off until it loads." onRetry={retry} /></Card>
       ) : (
         <ResultsCard cards={cards} loading={loading || mfgPending} shown={mfgPending ? NO_ROWS : shown} isAdmin={isAdmin} columns={columns} sort={sort} setSort={setSort}

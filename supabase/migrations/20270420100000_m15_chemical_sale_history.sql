@@ -119,7 +119,7 @@ BEGIN
            OR EXISTS (SELECT 1 FROM public.rup_sales_records rs
                        WHERE rs.invoice_id = i.id AND rs.invoice_item_id = ii.id AND rs.voided_at IS NULL)
            -- The registry is keyed by the normalized number (as the RUP sales check joins it); the number checked is
-           -- the one the row shows, so the EPA reg and the RUP tag never disagree.
+           -- the one the row shows. A product flagged RUP is RUP whatever number the line kept.
            OR EXISTS (SELECT 1 FROM public.epa_registrations er
                        WHERE er.epa_registration = public._normalize_epa_registration(l.epa)
                          AND er.rup_status = 'yes'),

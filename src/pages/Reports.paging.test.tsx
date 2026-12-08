@@ -44,7 +44,7 @@ function serverRead(source: string, all: () => Row[]): Record<string, unknown> {
   let range: [number, number] | null = null;
   const b: Record<string, unknown> = {};
   const self = () => b;
-  for (const m of ['eq', 'neq', 'limit', 'not', 'is', 'gte', 'lte']) b[m] = self;
+  for (const m of ['eq', 'neq', 'limit', 'not', 'is', 'gte', 'lte', 'abortSignal']) b[m] = self;
   const sorted: string[] = [];
   H.orders[source] = sorted;
   b.order = (column: string) => { sorted.push(column); return b; };

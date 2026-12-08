@@ -1431,7 +1431,7 @@
     },
     {
       "predicate": "cost-exposure-review",
-      "violation_key": "get_chemical_sale_history(p_start_date date, p_end_date date, p_product_id uuid, p_customer_id uuid, p_vendor text, p_manufacturer text, p_category text)#17e6aa677ccc",
+      "violation_key": "get_chemical_sale_history(p_start_date date, p_end_date date, p_product_id uuid, p_customer_id uuid, p_vendor text, p_manufacturer text, p_category text)#f847c5f082eb",
       "justification": "M15 (20270420100000, container-computed key; equals live once applied, the chain is this function, _require_page_access and _normalize_epa_registration): read 2026-12-08: SAFE. Callable by: an active admin or an active sales rep with Reports shown (_require_page_access('reports') first; Office, driver and others PAGE_ACCESS_DENIED). unit_cost_cents, total_cost_cents and margin_pct are CASE WHEN v_admin (an active admin profile) THEN ... END, so NULL for a sales rep; a rep also gets only rows whose payer names them in its commission split. No whole-row JSON. The RUP lookups read rup_sales_records and epa_registrations for a yes/no only. Proven by scripts/smoke/prove-chemical-sale-history-real-schema.mjs cases 8-10. The key hashes this function and every helper it reaches; re-read the chain when it changes.",
       "dated": "2026-12-08"
     },

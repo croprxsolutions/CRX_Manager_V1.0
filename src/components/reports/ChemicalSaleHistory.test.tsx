@@ -158,6 +158,25 @@ it('never shows the last range\'s rows or allows Export once the dates change', 
   expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
 });
 
+it('stops a superseded read instead of letting it page on in the background', async () => {
+  const view = show(true);
+  await screen.findByText('Hollow Creek LLC');
+  const signals: AbortSignal[] = [];
+  rpc.mockImplementation(() => {
+    const chain = pagedRpcReply(new Promise(() => {})) as { abortSignal: (s: AbortSignal) => unknown };
+    const own = chain.abortSignal;
+    chain.abortSignal = (s: AbortSignal) => { signals.push(s); return own(s); };
+    return chain;
+  });
+  view.rerender(<MemoryRouter><ChemicalSaleHistory isAdmin {...props} endDate="2026-12-31" /></MemoryRouter>);
+  await waitFor(() => expect(signals).toHaveLength(1));
+  expect(signals[0].aborted).toBe(false);
+  view.rerender(<MemoryRouter><ChemicalSaleHistory isAdmin {...props} endDate="2026-12-30" /></MemoryRouter>);
+  await waitFor(() => expect(signals).toHaveLength(2));
+  expect(signals[0].aborted).toBe(true);
+  expect(signals[1].aborted).toBe(false);
+});
+
 it('never shows an earlier read of the same range while a fresh read of it is pending', async () => {
   const view = show(true);
   await screen.findByText('Hollow Creek LLC');
@@ -191,6 +210,28 @@ it('keeps the phone sheet open, with no report call, when its dates are reversed
   expect(screen.getByRole('dialog', { name: 'Filters' })).toHaveTextContent('The start date is after the end date');
   expect(props.onDates).not.toHaveBeenCalled();
   expect(rpc.mock.calls.length).toBe(calls);
+});
+
+it('shows no failure or Retry for the last manufacturer while a newly typed one waits', async () => {
+  rpc.mockImplementation(() => pagedRpcReply({ data: null, error: { message: 'boom' } }));
+  show(true);
+  expect(await screen.findByText(/Chemical history could not be loaded/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Manufacturer contains'), { target: { value: 'BASF' } });
+  expect(screen.queryByText(/Chemical history could not be loaded/)).not.toBeInTheDocument();
+});
+
+it('drops the phone sheet\'s date error once the draft changes', async () => {
+  phone.on = true;
+  show(true);
+  await screen.findByText('Hollow Creek LLC');
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+  const sheet = screen.getByRole('dialog', { name: 'Filters' });
+  fireEvent.change(within(sheet).getByLabelText('Start Date'), { target: { value: '2026-12-31' } });
+  fireEvent.change(within(sheet).getByLabelText('End Date'), { target: { value: '2026-12-01' } });
+  fireEvent.click(within(sheet).getByRole('button', { name: 'Apply filters' }));
+  expect(screen.getByRole('dialog', { name: 'Filters' })).toHaveTextContent('The start date is after the end date');
+  fireEvent.change(within(screen.getByRole('dialog', { name: 'Filters' })).getByLabelText('End Date'), { target: { value: '2027-01-31' } });
+  expect(screen.getByRole('dialog', { name: 'Filters' })).not.toHaveTextContent('The start date is after the end date');
 });
 
 it('shows the failure, with Retry, when the read throws instead of answering', async () => {

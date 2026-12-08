@@ -653,7 +653,7 @@ export function resolvePlainReply({
     return { ok: false, reason: `the agent's message just before it mentioned request ${cited.join(", ")} but did not show its summary alone (word for word, nothing else)` };
   }
   if (!shown.length) {
-    return { ok: false, reason: "the agent's message just before it did not show the approval request's summary alone (word for word, nothing else), so it may have been about something else" };
+    return { ok: false, reason: "the agent's message just before it (for a Sol skip, either of its last two) did not show the approval request's summary alone (word for word, nothing else), so it may have been about something else" };
   }
   if (shown.length > 1) return { ok: false, reason: `the agent's last message showed ${shown.length} requests (${shown.join(", ")}), so it is ambiguous` };
   if (duplicated.has(shown[0])) return { ok: false, reason: `two waiting requests share the code ${shown[0]}, so it is ambiguous; build a fresh request` };

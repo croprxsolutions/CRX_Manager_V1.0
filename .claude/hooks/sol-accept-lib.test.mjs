@@ -564,7 +564,7 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
   {
     const H9 = "9".repeat(40);
     const when = "2026-12-07T18:00:00.000Z";
-    const cand = (n, severity, text) => ({ key: `d240b31a7419/${n}`, root: { head_sha: H2, ref: "d240b31a7419aaaa", n, accepted_at: when, severity }, severity, text, pull_request: 2200 });
+    const cand = (n, severity, text) => ({ key: `d240b31a7419/${n}`, root: { head_sha: H2, ref: "d240b31a7419aaaa", n, accepted_at: when, severity }, severity, text, pull_request: 2200, pull_request_url: "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2200" });
     const rec9 = buildBlockersRecord({ headSha: H9, baseSha: BASE, timestamp: iso(NOW - 20 * 60 * 1000), findings: [
       { n: 1, severity: "HIGH", text: "src/a.ts:1 - one", same_as: "d240b31a7419/1" },
       { n: 2, severity: "BLOCKER", text: "src/b.ts:2 - two", same_as: "d240b31a7419/2" },
@@ -578,7 +578,7 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
     assert.match(shown, /Finding 2 of 4 .*\n {2}Sol says you already skipped this on Dec 7, 2026\. The file may have changed[^.]*\. It was HIGH then and is BLOCKER now\.\n/, "mixed: a raised severity is said");
     assert.doesNotMatch(shown, /Finding 3 of 4 .*\n {2}Sol says/, "mixed: a NEW finding is not marked");
     assert.match(shown, /a repeat included\.\nTo skip only some, reply skip and their numbers \(for example: skip 1\)/, "mixed: the example never names the whole list");
-    const same = buildSolSkipPayload({ record: rec9, numbers: [3], pullRequest: 2200, sameChange: (file) => file === "src/a.ts", expiresAt: iso(NOW) });
+    const same = buildSolSkipPayload({ record: rec9, numbers: [3], pullRequest: 2200, pullRequestUrl: "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2200", sameChange: (file) => file === "src/a.ts", expiresAt: iso(NOW) });
     assert.match(JSON.parse(same).summary.join("\n"), /Finding 1 of 4 .*\n  Sol says you already skipped this on Dec 7, 2026\.\n/, "mixed: unchanged code gets the plain line");
     const twice = { ...rec9, findings: rec9.findings.map((f) => (f.n === 2 ? { ...f, same_as: "d240b31a7419/1" } : f)) };
     assert.doesNotMatch(shownFor[reqFor(twice, [3, 4])], /already skipped|Finding [12] of/, "mixed: one earlier skip claimed twice counts for neither");
@@ -592,6 +592,8 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
     // Never marked or added without his skip behind it: a label naming nothing shown, another file, or another PR.
     const bare = { ...rec9, carry_candidates: [cand(1, "HIGH", "src/z.ts:1 - elsewhere"), { ...cand(2, "HIGH", "src/b.ts:2 - two then"), pull_request: 1 }] };
     assert.doesNotMatch(shownFor[reqFor(bare, [3, 4])], /already skipped|Finding [12] of/, "mixed: an unproven repeat is left out");
+    const fork = { ...rec9, carry_candidates: rec9.carry_candidates.map((c) => ({ ...c, pull_request_url: "https://github.com/someone/fork/pull/2200" })) };
+    assert.doesNotMatch(shownFor[reqFor(fork, [3, 4])], /already skipped/, "mixed: a skip from another repository is not counted");
     // All repeats (no NEW): unchanged, only what was asked.
     const allSame = { ...rec9, findings: rec9.findings.slice(0, 2) };
     assert.doesNotMatch(shownFor[reqFor(allSame, [1])], /already skipped|Finding 2 of/, "all repeats: the request is unchanged");

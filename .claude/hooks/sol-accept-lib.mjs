@@ -266,16 +266,16 @@ export function ownerAcceptedForPr(proof, { number, url, exactHead, proofs, nowM
  * pull request, in the same file, named by no other finding of the run. { on, severity } or null. It only
  * words the request; his new reply is still what skips it.
  */
-export function earlierSkipOf(record, f, pullRequest) {
+export function earlierSkipOf(record, f, pullRequest, pullRequestUrl) {
   const c = (Array.isArray(record?.carry_candidates) ? record.carry_candidates : []).find((x) => x?.key === f?.same_as);
   const file = findingFile(f?.text);
-  if (!c?.root || c.key !== carryKeyOf(c.root) || c.pull_request !== pullRequest || !file || file !== findingFile(c.text)) return null;
+  if (!c?.root || c.key !== carryKeyOf(c.root) || c.pull_request !== pullRequest || normUrl(c.pull_request_url) !== normUrl(pullRequestUrl) || !file || file !== findingFile(c.text)) return null;
   if (record.findings.filter((x) => x.same_as === f.same_as).length !== 1) return null;
   const on = c.root.accepted_at;
   return Number.isFinite(Date.parse(on ?? "")) && SEVERITY_RANK[c.root.severity] ? { on, severity: c.root.severity } : null;
 }
 // Only a run that also has NEW findings is marked: an all-repeats run carries, or is asked as before.
-const markedSkipOf = (record, f, pullRequest) => (record.findings.some((x) => x.same_as === null) ? earlierSkipOf(record, f, pullRequest) : null);
+const markedSkipOf = (record, f, pullRequest, url) => (record.findings.some((x) => x.same_as === null) ? earlierSkipOf(record, f, pullRequest, url) : null);
 
 const repeatLine = (f) => `  Sol says you already skipped this on ${new Date(f.skippedEarlier.on).toLocaleDateString("en-US", { timeZone: "America/Chicago", dateStyle: "medium" })}.` +
   (f.skippedEarlier.unchanged === true ? "" : " The file may have changed since then, so judge it again as written here.") +
@@ -296,7 +296,7 @@ export function solSkipSummary(p) {
     "",
     `To leave ${nums.length === 1 ? "it" : "them all"} unfixed, reply: skip`,
     ...(repeats.length
-      ? ["The repeats are listed so one reply covers everything. A number you leave out of your reply is not skipped, a repeat included."]
+      ? ["The repeats are listed so you can skip them in this same reply. A number you leave out of your reply is not skipped, a repeat included."]
       : []),
     ...(nums.length > 1 ? [`To skip only some, reply skip and their numbers (for example: skip ${nums[0]})`] : []),
     `Send it alone, on one line. Any other reply skips nothing, yes and a second line included. Reference ${p.code}. Reply before ${new Date(p.expiresAt).toLocaleString("en-US", { timeZone: "America/Chicago", dateStyle: "medium", timeStyle: "short" })} Central.`,
@@ -311,7 +311,7 @@ export function solSkipSummary(p) {
  */
 export function buildSolSkipPayload({ record, numbers, pullRequest, pullRequestUrl, issuedAt, expiresAt, nonce, code, sessionId, sameChange }) {
   const asked = numbers?.length ? numbers : record.findings.map((f) => f.n);
-  const repeats = record.findings.filter((f) => markedSkipOf(record, f, pullRequest)).map((f) => f.n);
+  const repeats = record.findings.filter((f) => markedSkipOf(record, f, pullRequest, pullRequestUrl)).map((f) => f.n);
   const want = [...new Set([...asked, ...repeats])].sort((a, b) => a - b);
   const p = {
     purpose: OWNER_SOL_SKIP_PURPOSE,
@@ -321,7 +321,7 @@ export function buildSolSkipPayload({ record, numbers, pullRequest, pullRequestU
     baseSha: record.base_sha,
     reviewedAt: record.timestamp,
     findings: want.map((n) => record.findings[n - 1]).map((f) => {
-      const found = markedSkipOf(record, f, pullRequest);
+      const found = markedSkipOf(record, f, pullRequest, pullRequestUrl);
       const skippedEarlier = found && { ...found, unchanged: sameChange?.(findingFile(f.text), record.carry_candidates.find((c) => c.key === f.same_as)) === true };
       return { n: f.n, severity: f.severity, text: f.text, ...(skippedEarlier ? { skippedEarlier } : {}) };
     }),
@@ -357,7 +357,7 @@ export function verifySolSkip({ approval, record, checkReply, checkShown }) {
   for (const f of p.findings) {
     const r = record.findings[f?.n - 1];
     if (!r || f.n !== r.n || f.severity !== r.severity || f.text !== r.text) return no("it shows a finding this Sol run did not report");
-    const listed = f.skippedEarlier && markedSkipOf(record, r, p.pullRequest);
+    const listed = f.skippedEarlier && markedSkipOf(record, r, p.pullRequest, p.pullRequestUrl);
     if (f.skippedEarlier && (!listed || listed.on !== f.skippedEarlier.on || listed.severity !== f.skippedEarlier.severity)) return no("it shows an earlier skip this Sol run does not list");
   }
   if (!Number.isInteger(p.pullRequest) || p.pullRequest <= 0) return no("it names no pull request");

@@ -70,6 +70,7 @@ function isTankReady(overTank: string | null, shortKey: string | null, shortConf
 }
 
 const acreageFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 21 });
+const acreageEstimateFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 });
 
 // shortcut: acres left come from the job list loaded when the form opened; a pass saved on another phone meanwhile is not counted (office review is the backstop); upgrade by re-reading the field before save.
 function acreageWarning(field: ApplicatorPhoneField, acres: number): string | null {
@@ -83,15 +84,23 @@ function acreageWarning(field: ApplicatorPhoneField, acres: number): string | nu
     sprayedAcres === null ? null : `${acreageFormat.format(sprayedAcres)} already logged`,
     closedAcres ? `${acreageFormat.format(closedAcres)} closed by the office` : null,
   ].filter(Boolean).join(', ');
-  return `You entered ${acreageFormat.format(acres)} acres, more than this field has left (${details}). Check the number.`;
+  return `You entered ${acreageFormat.format(acres)} acres, more than this field has left on the plan (${details}). Check the number.`;
 }
 
-function useWorkEntryAcreageCheck(field: ApplicatorPhoneField, acres: string, retryDraft: ApplicatorWorkEntryDraft | undefined) {
-  // The refreshed balance may already include the pass whose receipt we are recovering.
-  const message = retryDraft ? null : acreageWarning(field, Number(acres));
-  const key = message && JSON.stringify([
-    field.fieldId, acres, field.plannedAcres, field.plannedAcresLeft, field.sprayedAcres, field.closedAcres,
-  ]);
+function unfinishedFieldWarning(field: ApplicatorPhoneField, acres: number): string | null {
+  if (!Number.isFinite(acres) || acres <= 0) return null;
+  const { plannedAcres, plannedAcresLeft, reportedAcresLeft } = field;
+  const planRemaining = plannedAcres !== null && plannedAcres > 0 ? plannedAcresLeft ?? 0 : 0;
+
+  // A previous Pause can say there is more left than the plan accounts for.
+  // shortcut: A pass backdated before the latest Pause report or an office closure after it can show a false acres-left notice. Upgrade by having the reader return the report time and closure ordering.
+  const remaining = Math.max(planRemaining, reportedAcresLeft ?? 0) - acres;
+  if (remaining <= 0) return null;
+  return `This field still has about ${acreageEstimateFormat.format(remaining)} acres left. Tick Pause this field if you'll spray more of it (including from another tank), or tick here to confirm the field is finished.`;
+}
+
+function useAcreageConfirmation(message: string | null, figures: readonly (string | number | boolean | null)[]) {
+  const key = message && JSON.stringify(figures);
   const [confirmation, setConfirmation] = useState({ key, checked: false });
   if (confirmation.key !== key) setConfirmation({ key, checked: false });
   const confirmed = confirmation.key === key && confirmation.checked;
@@ -99,6 +108,17 @@ function useWorkEntryAcreageCheck(field: ApplicatorPhoneField, acres: string, re
     ready: key === null || confirmed,
     notice: { message, confirmed, onConfirmedChange: (checked: boolean) => setConfirmation({ key, checked }) },
   };
+}
+
+function useWorkEntryAcreageChecks(field: ApplicatorPhoneField, acres: string, paused: boolean, retryDraft: ApplicatorWorkEntryDraft | undefined) {
+  const figures = [field.fieldId, acres, field.plannedAcres, field.plannedAcresLeft, field.sprayedAcres, field.closedAcres];
+  const sprayed = Number(acres);
+  // The refreshed balances may already include the pass whose receipt we are recovering.
+  const abovePlan = useAcreageConfirmation(retryDraft ? null : acreageWarning(field, sprayed), figures);
+  const unfinished = useAcreageConfirmation(retryDraft || paused ? null : unfinishedFieldWarning(field, sprayed), [
+    ...figures, paused, field.reportedAcresLeft,
+  ]);
+  return { abovePlan: abovePlan.notice, unfinished: unfinished.notice, ready: abovePlan.ready && unfinished.ready };
 }
 
 // Over the tank refuses the save; well short of it needs the applicator's confirmation.
@@ -358,7 +378,7 @@ export default function ApplicatorWorkEntryForm({
     crewMemberIds: crew.ids,
   };
   const { retryDraft, save } = useWorkEntrySave(draft);
-  const acreageCheck = useWorkEntryAcreageCheck(field, segments[0].acres, retryDraft);
+  const acreageChecks = useWorkEntryAcreageChecks(field, segments[0].acres, pauseField, retryDraft);
   const { finishAlreadyRecorded, tankSizeProblem, mixedAt, overTank, shortTank, shortKey } =
     workEntryTankChecks(draft, retryDraft, [job, ...otherJobs], segments);
 
@@ -380,7 +400,7 @@ export default function ApplicatorWorkEntryForm({
     && oneRateConfirmed
     && isTimingReady(startedAt, timing)
     && isTankReady(overTank, shortKey, shortConfirmedFor)
-    && acreageCheck.ready
+    && acreageChecks.ready
     && isPauseReady(pauseField, acresLeft)
     && Boolean(applicatorId)
     && !saving;
@@ -425,7 +445,7 @@ export default function ApplicatorWorkEntryForm({
         onRetryLoads={retryLoads}
         onSegmentChange={setSegmentValue}
       />
-      <EntryConfirmationNotice {...acreageCheck.notice} label="I confirm I sprayed this many acres." />
+      <EntryConfirmationNotice {...acreageChecks.abovePlan} label="I confirm I sprayed this many acres." />
       <EntryProblemNotice message={tankSizeProblem} />
       <EntryProblemNotice message={timing} />
       <CrewSection
@@ -474,6 +494,7 @@ export default function ApplicatorWorkEntryForm({
         onAcresLeftChange={setAcresLeft}
         onResumeNoteChange={setResumeNote}
       />
+      <EntryConfirmationNotice {...acreageChecks.unfinished} label="I confirm the field is finished." />
       <NextLoadProposalSection proposalLabel={proposalLabel} proposalNote={proposalNote} />
       <SavedWorkEntriesSection entries={savedEntries} matchingEntries={matchingEntries} sprayDate={sprayDate} />
       </fieldset>

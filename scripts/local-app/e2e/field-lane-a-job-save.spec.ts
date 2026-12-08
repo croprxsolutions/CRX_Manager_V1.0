@@ -17,7 +17,7 @@ const vehicle = randomUUID();
 const load = randomUUID();
 const load2 = randomUUID(); // the second tank, mixed after an office save
 const load3 = randomUUID(); // a tank attempt naming a line whose supplier changed
-const otherCustomer = randomUUID(); // a second invented farm for the customer-lock case
+const otherCustomer = randomUUID(); // a second invented farm for the customer-change case
 const crew = randomUUID();
 const mixer = `Invented Lane A Mixer ${run}`;
 const laterArchived = randomUUID(); // a vendor archived after it is put on a line
@@ -438,7 +438,7 @@ test('supplier change after a confirmed tank load: the line changes, the load an
   expect(loadRows()).toBe(loadBefore);
 });
 
-test('database fix: an office save keeps line ids so the next tank confirms, costs stay with their supplier, a tanked job keeps its customer', async ({ page }) => {
+test('database fix: an office save keeps line ids so the next tank confirms, costs stay with their supplier, a tanked job can still change customer', async ({ page }) => {
   setRole('admin');
   setSwitch(true);
   const job = batchJobs()[1]; // the job case 8 mixed a tank for
@@ -474,22 +474,22 @@ test('database fix: an office save keeps line ids so the next tank confirms, cos
   expect(second.ok(), await second.text()).toBe(true);
   expect(sql(`SELECT coalesce(source_vendor_id::text, 'crx') FROM public.field_load_inputs WHERE load_id = '${load2}';`)).toBe(OTHER_VENDOR);
 
-  // A different customer on a job a tank already names: refused, nothing changes.
-  await page.reload();
-  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
-  await page.route('**/rest/v1/rpc/save_job', async (route) => {
-    const body = route.request().postDataJSON();
-    body.p_job_payload.customer_id = otherCustomer;
-    await route.continue({ postData: JSON.stringify(body) });
-  });
-  await page.getByPlaceholder('Job notes...').fill(`Customer swap ${run}`);
-  const swap = await save(page, /Save Changes/);
-  expect(swap.res.ok()).toBe(false);
-  expect(await swap.res.text()).toContain('JOB_CUSTOMER_LOCKED_BY_TANK');
-  await expect(page.getByText("A tank has already been mixed for this job, so its customer can't be changed.", { exact: false })).toBeVisible();
-  await page.unrouteAll();
-  expect(sql(`SELECT customer_id::text || '|' || coalesce(notes, '') FROM public.jobs WHERE id = '${job}';`)).toBe(`${customer}|Ids kept ${run}`);
-  expect(ids()).toBe(idsBefore);
+  // Mason 2026-12-07: the customer may still change after a tank. It saves and keeps the line ids; then back.
+  for (const [target, note] of [[otherCustomer, 'Customer swap'], [customer, 'Customer back']] as const) {
+    await page.goto(`/jobs/${job}`);
+    await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
+    await page.route('**/rest/v1/rpc/save_job', async (route) => {
+      const body = route.request().postDataJSON();
+      body.p_job_payload.customer_id = target;
+      await route.continue({ postData: JSON.stringify(body) });
+    });
+    await page.getByPlaceholder('Job notes...').fill(`${note} ${run}`);
+    const swap = await save(page, /Save Changes/);
+    expect(swap.res.ok(), await swap.res.text()).toBe(true);
+    await page.unrouteAll();
+    expect(sql(`SELECT customer_id::text || '|' || coalesce(notes, '') FROM public.jobs WHERE id = '${job}';`)).toBe(`${target}|${note} ${run}`);
+    expect(ids()).toBe(idsBefore);
+  }
 
   // A sales rep removes the CRX line: the vendor line keeps its own $16, not the removed line's $10.
   setRole('sales_rep');

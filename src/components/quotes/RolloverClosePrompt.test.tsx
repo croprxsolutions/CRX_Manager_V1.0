@@ -76,7 +76,7 @@ describe('RolloverClosePrompt', () => {
     view('sent');
     const banner = await screen.findByTestId('rollover-banner');
     expect(banner.textContent).toContain('Q-2026-0118 is still open.');
-    expect(banner.textContent).toContain('It holds 150 gal and 800 lb from last season until you close the rest.');
+    expect(banner.textContent).toContain('It holds up to 150 gal and 800 lb from last season until you close the rest.');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     fireEvent.click(within(banner).getByRole('button', { name: 'Close the rest of Q-2026-0118…' }));
     const dialog = await screen.findByRole('alertdialog');
@@ -228,6 +228,73 @@ describe('RolloverClosePrompt', () => {
     expect(await screen.findByRole('alertdialog', { name: 'Close the rest of last season’s booking?' })).toBeTruthy();
   });
 
+  it('replays the close once with the same key when its reply is lost (Sol B7 r2 MED 10)', async () => {
+    let calls = 0;
+    const keys: string[] = [];
+    H.rpc.mockImplementation(async (name: string, args: { p_idempotency_key?: string }) => {
+      if (name === 'get_rollover_close_state') return { data: calls ? NONE : READY, error: null };
+      calls += 1;
+      keys.push(args.p_idempotency_key ?? '');
+      return calls === 1 ? { data: null, error: { message: 'TypeError: Failed to fetch', code: '' } } : { data: CLOSED, error: null };
+    });
+    view('sent');
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Close the rest' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Q-2026-0118 closed. 120 gal and 800 lb released.'));
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+  });
+
+  it('a dismissed opening\'s late read does not release Close the rest in a newer one (Sol B7 r2 MED 11)', async () => {
+    const reads: ((v: unknown) => void)[] = [];
+    let n = 0;
+    H.rpc.mockImplementation(() => {
+      n += 1;
+      return n === 1 ? Promise.resolve({ data: READY, error: null }) : new Promise((r) => { reads.push(r); });
+    });
+    view('sent');
+    const banner = await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' });
+    fireEvent.click(banner);
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Not now' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    fireEvent.click(banner);
+    const dialog = await screen.findByRole('alertdialog');
+    reads[0]({ data: READY, error: null });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((within(dialog).getByRole('button', { name: 'Close the rest' }) as HTMLButtonElement).disabled).toBe(true);
+    reads[1]({ data: READY, error: null });
+    await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Close the rest' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it('a failed re-read on open drops the dialog, and a later read does not bring it back (Sol B7 r2 MED 12)', async () => {
+    let n = 0;
+    H.rpc.mockImplementation(async () => {
+      n += 1;
+      return n === 2 ? { data: null, error: { message: 'boom', code: 'XX000' } } : { data: READY, error: null };
+    });
+    const r = view('sent');
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    r.rerender(<MemoryRouter><RolloverClosePrompt quoteId="new-1" quoteNumber="Q-2027-0042" status="revised" userId="u1" /></MemoryRouter>);
+    await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('no toast from a close that lands after the booking went back to draft (Sol B7 r2 MED 13)', async () => {
+    let finish: (v: unknown) => void = () => undefined;
+    H.rpc.mockImplementation((name: string) => name === 'close_rolled_over_source'
+      ? new Promise((r) => { finish = r; }) : Promise.resolve({ data: READY, error: null }));
+    const r = view('sent');
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the rest of Q-2026-0118…' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Close the rest' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close the rest' }));
+    r.rerender(<MemoryRouter><RolloverClosePrompt quoteId="new-1" quoteNumber="Q-2027-0042" status="draft" userId="u1" /></MemoryRouter>);
+    finish({ data: CLOSED, error: null });
+    await new Promise((res) => setTimeout(res, 20));
+    expect(H.toast).not.toHaveBeenCalled();
+  });
+
   it('holds Close the rest until the re-read on open answers', async () => {
     let finishRead: (v: unknown) => void = () => undefined;
     let n = 0;
@@ -293,6 +360,7 @@ describe('RolloverClosePrompt', () => {
     // An empty reply (no error, no data) is caught too, not left as an unhandled rejection.
     cleanup();
     H.rpc.mockClear();
+    vi.mocked(Sentry.captureException).mockClear();
     H.rpc.mockResolvedValue({ data: null, error: null });
     view('sent');
     await waitFor(() => expect(H.rpc).toHaveBeenCalled());

@@ -21,7 +21,7 @@ BEGIN
   END IF;
   IF md5(replace((SELECT prosrc FROM pg_proc
                    WHERE oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')), chr(13), ''))
-       IS DISTINCT FROM '3b3f9713e4d397338486bfdfd3fa8513'
+       IS DISTINCT FROM '6946b9c0e40513065f4f8f0a5b6c9417'
      OR to_regprocedure('public.close_rolled_over_source(uuid,uuid,text)') IS NULL THEN
     RAISE EXCEPTION 'ROLLOVER_CLOSE_PROMPT_REVERSE: the rollover body is not the one 20270417170000 installed, or it is already rolled back';
   END IF;

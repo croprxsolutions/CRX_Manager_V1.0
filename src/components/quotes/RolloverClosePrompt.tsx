@@ -70,6 +70,7 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
   const [closing, setClosing] = useState(false);
   // Opening from the banner re-reads first; Close the rest waits for that read (Luna r7 LOW).
   const [refreshing, setRefreshing] = useState(false);
+  const refreshSeq = useRef(0);
   const idem = useIdempotencyKey('close_rolled_over_source', userId);
   const isOpenStatus = status === 'sent' || status === 'revised';
   // A sent booking keeps its prompt after it is drawn on in full or closed (the old one may still be open).
@@ -95,7 +96,8 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
     } catch (err) {
       // The reminder is advisory: any failed or empty read shows nothing rather than blocking the booking.
       Sentry.captureException(err, { tags: { source: 'read', action: 'get_rollover_close_state' } });
-      if (mine === readSeq.current) setData(null);
+      // A failed read also drops an open dialog, so a later read can't bring it back unasked (Sol B7 r2 MED 12).
+      if (mine === readSeq.current) { setData(null); setOpen(false); }
       return null;
     }
   }, [quoteId]);
@@ -124,9 +126,17 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
   const closeRest = async () => {
     setClosing(true);
     try {
-      const { data: raw, error } = await supabaseUntyped.rpc('close_rolled_over_source', {
-        p_new_quote_id: quoteId, p_performed_by: userId, p_idempotency_key: idem.getKeyFor(quoteId),
-      });
+      // No server code: the reply was lost, and the close may have committed. The same key replays it once, so the
+      // rep still learns what was released (Sol B7 r2 MED 10).
+      let res;
+      let attempt = 0;
+      do {
+        res = await supabaseUntyped.rpc('close_rolled_over_source', {
+          p_new_quote_id: quoteId, p_performed_by: userId, p_idempotency_key: idem.getKeyFor(quoteId),
+        });
+        attempt += 1;
+      } while (res.error && !res.error.code && attempt < 2);
+      const { data: raw, error } = res;
       if (error) {
         const binding = getIdempotencyBindingRejection(error);
         if (binding === 'intent' || binding === 'actor') idem.resetKeyFor(quoteId);
@@ -138,8 +148,9 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
       const unitOf = new Map(s.lines.map((l) => [l.product_id, l.unit]));
       const released = (done.released_lines ?? []).filter((l) => l.released_qty > 0)
         .map((l) => qty(l.released_qty, unitOf.get(l.product_id) ?? null)).join(' and ');
-      // A close reply after the user moved to another booking shows no toast there (Sol B7 MED 9).
-      if (mounted.current) {
+      // A close reply after the user moved to another booking, or after this one went back to draft, shows no toast
+      // (Sol B7 MED 9, r2 MED 13).
+      if (mounted.current && readsNow.current) {
         setOpen(false);
         toast('success', done.already_closed ? `${old} was already closed.` : released ? `${old} closed. ${released} released.` : `${old} closed.`);
       }
@@ -147,7 +158,7 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
       // New work appeared since the dialog opened: the reload shows what is still open.
       if (!hasRpcCode(err, RpcErrorCodes.ROLLOVER_SOURCE_HAS_OPEN_WORK)) {
         Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'mutation', action: 'close_rolled_over_source' } });
-        if (mounted.current) {
+        if (mounted.current && readsNow.current) {
           toast('error', sanitizeError(err));
           setOpen(false);
         }
@@ -170,7 +181,9 @@ function RolloverClosePromptFor({ quoteId, quoteNumber, status, userId }: Props)
       <RolloverBanner s={s} held={held} closing={closing} onOpen={() => {
         setOpen(true);
         setRefreshing(true);
-        void load().finally(() => { if (mounted.current) setRefreshing(false); });
+        // Only the newest opening's read releases the button (Sol B7 r2 MED 11).
+        const mine = (refreshSeq.current += 1);
+        void load().finally(() => { if (mounted.current && mine === refreshSeq.current) setRefreshing(false); });
       }} />
       <CloseDialog s={s} held={held} quoteNumber={quoteNumber} open={open} closing={closing} refreshing={refreshing}
         onClose={() => { if (!closing) setOpen(false); }} onCloseRest={closeRest}
@@ -194,7 +207,7 @@ function ReplacedLine({ successor }: { successor: { id: string; quote_number: st
 function bannerText(s: OpenState, held: string) {
   const old = s.source.quote_number;
   if (s.state === 'ready') {
-    return { lead: `${old} is still open.`, rest: held ? `It holds ${held} from last season until you close the rest.` : 'It stays open until you close the rest.' };
+    return { lead: `${old} is still open.`, rest: held ? `It holds up to ${held} from last season until you close the rest.` : 'It stays open until you close the rest.' };
   }
   const orders = s.blockers.filter((b) => b.kind === 'order').length;
   const jobs = s.blockers.filter((b) => b.kind === 'job').length;

@@ -93,7 +93,9 @@ COMMENT ON COLUMN public.quote_rollover_sources.copied_firm IS
 -- The first-Send mark (Sol B7 HIGH 4): set by the Send check itself, so a re-entry into sent is told apart from a
 -- first Send without trusting quotes.sent_at, which a rep may write on their own quote. The table denies every
 -- client (RLS deny_all); only the SECURITY DEFINER check writes it. A booking already sent before B7 counts as
--- checked, judged by its status only: a draft with a sent_at (which a rep can set) is still checked (Luna r7 HIGH). IF NOT EXISTS: the rollback keeps the column.
+-- checked, judged by Send history (a sent status or a quote version), never sent_at, which a rep can set on a draft
+-- (Luna r7 HIGH): a cancelled booking that was sent counts; a booking closed by application that never sent does not
+-- (Sol B7 r2 MED 6). IF NOT EXISTS: the rollback keeps the column.
 ALTER TABLE public.quote_rollover_sources ADD COLUMN IF NOT EXISTS send_checked_at timestamptz NULL;
 COMMENT ON COLUMN public.quote_rollover_sources.send_checked_at IS
   'When the Send check passed this rolled-over booking''s first Send (20270417170000). NULL: never sent through the check.';
@@ -101,7 +103,8 @@ UPDATE public.quote_rollover_sources r
    SET send_checked_at = COALESCE(q.sent_at, now())
   FROM public.quotes q
  WHERE q.id = r.quote_id AND r.send_checked_at IS NULL
-   AND q.status NOT IN ('draft', 'cancelled');
+   AND (q.status IN ('sent', 'revised', 'accepted', 'closed_short')
+        OR EXISTS (SELECT 1 FROM public.quote_versions v WHERE v.quote_id = q.id));
 
 -- Firm quantity of a booking, per product (product id -> sum of total_units_needed over Firm sections).
 CREATE OR REPLACE FUNCTION public._rollover_firm_qty_20270417(p_quote_id uuid)
@@ -119,7 +122,8 @@ AS $function$
 $function$;
 
 -- The Firm remainder a rollover of this booking would copy now, per product: Firm booked minus every draw of the
--- product (order and job draws), never below 0 (draws come off Firm lines first, as the rollover body does).
+-- product (order and job draws), never below 0 (draws come off Firm lines first, as the rollover body does). A
+-- booking that is deleted or no longer open (closed, accepted, cancelled) has nothing left (Sol B7 r2 HIGH 3).
 CREATE OR REPLACE FUNCTION public._rollover_firm_remainder_20270417(p_quote_id uuid)
  RETURNS jsonb
  LANGUAGE sql
@@ -132,19 +136,20 @@ AS $function$
                  FROM (SELECT product_id, COALESCE(quantity_drawn, 0) AS q FROM quote_product_draws WHERE quote_id = p_quote_id
                        UNION ALL
                        SELECT product_id, COALESCE(quantity_drawn, 0) FROM job_product_draws WHERE quote_id = p_quote_id) x
-                GROUP BY 1) d ON d.product_id = f.key;
+                GROUP BY 1) d ON d.product_id = f.key
+   WHERE EXISTS (SELECT 1 FROM quotes s WHERE s.id = p_quote_id AND s.deleted_at IS NULL AND s.status IN ('draft', 'sent', 'revised'));
 $function$;
 
 -- Drafts rolled over before this snapshot existed (between 20270417160000 and this file, or while B7 was rolled
--- back) get today's Firm quantity as their copy (Sol B7 HIGH 3), so they are checked on Send like any other. Only
--- unsent drafts of an open source: a finished source carried nothing. A rep's own Firm change made before B7 is
--- treated as the copy, so a value above what is left is refused until changed, as a fresh copy would be.
+-- back) get today's Firm quantity as their copy (Sol B7 HIGH 3), so they are checked on Send like any other. Every
+-- unsent live draft, whatever its source's state now (Sol B7 r2 HIGH 3): a source closed or deleted since has no
+-- Firm left. A rep's own Firm change made before B7 is treated as the copy, so a value above what is left is refused
+-- until changed, as a fresh copy would be.
 UPDATE public.quote_rollover_sources r
    SET copied_firm = public._rollover_firm_qty_20270417(r.quote_id)
-  FROM public.quotes q, public.quotes s
- WHERE q.id = r.quote_id AND s.id = r.source_quote_id
-   AND r.copied_firm IS NULL AND r.send_checked_at IS NULL
-   AND q.deleted_at IS NULL AND s.deleted_at IS NULL AND s.status IN ('draft', 'sent', 'revised');
+  FROM public.quotes q
+ WHERE q.id = r.quote_id
+   AND r.copied_firm IS NULL AND r.send_checked_at IS NULL AND q.deleted_at IS NULL;
 
 CREATE OR REPLACE FUNCTION public._rollover_send_guard_20270417()
  RETURNS trigger
@@ -156,7 +161,6 @@ DECLARE
   v_src quote_rollover_sources%ROWTYPE;
   v_section text;
   v_bad record;
-  v_other text;
   v_parent record;
 BEGIN
   SELECT * INTO v_src FROM quote_rollover_sources WHERE quote_id = NEW.id;
@@ -177,7 +181,7 @@ BEGIN
    WHERE r.quote_id = v_src.source_quote_id AND r.send_checked_at IS NULL;
   IF FOUND THEN
     IF v_parent.gone THEN
-      RAISE EXCEPTION 'ROLLOVER_SOURCE_NOT_SENT: % (the booking this was rolled over from) was deleted before it was sent. Delete this booking and roll over the one before it again.', v_parent.quote_number
+      RAISE EXCEPTION 'ROLLOVER_SOURCE_NOT_SENT: % (the booking this was rolled over from) was deleted before it was sent, so this booking can''t be sent (a booking rolls over only once). Delete this one.', v_parent.quote_number
         USING ERRCODE = 'P0001';
     END IF;
     RAISE EXCEPTION 'ROLLOVER_SOURCE_NOT_SENT: % (the booking this was rolled over from) hasn''t been sent yet. Send it first, then send this one.', v_parent.quote_number
@@ -195,16 +199,28 @@ BEGIN
       USING ERRCODE = 'P0001';
   END IF;
 
-  -- One live successor per old booking (attack MED): a deleted draft brought back through the API must not let two
-  -- rolled-over bookings hold the same remainder.
-  SELECT q.quote_number INTO v_other
+  -- One successor per old booking (attack MED; Sol B7 r2 HIGH 1 and 4): another booking rolled over from the same one
+  -- stops this Send while it is live, or if it was ever sent, checked or drawn on, even after a delete. Such siblings
+  -- come only from before B7 or from a rollback window (B7 rolls a booking over once); a deleted, never-sent,
+  -- undrawn draft is ignored.
+  SELECT q.quote_number, q.deleted_at IS NOT NULL AS gone INTO v_parent
     FROM quote_rollover_sources r
     JOIN quotes q ON q.id = r.quote_id
-   WHERE r.source_quote_id = v_src.source_quote_id AND r.quote_id <> NEW.id AND q.deleted_at IS NULL
-   ORDER BY q.quote_number
+   WHERE r.source_quote_id = v_src.source_quote_id AND r.quote_id <> NEW.id
+     AND (q.deleted_at IS NULL
+          OR r.send_checked_at IS NOT NULL
+          OR q.status NOT IN ('draft', 'cancelled')
+          OR EXISTS (SELECT 1 FROM quote_versions v WHERE v.quote_id = q.id)
+          OR EXISTS (SELECT 1 FROM quote_product_draws d WHERE d.quote_id = q.id)
+          OR EXISTS (SELECT 1 FROM job_product_draws d WHERE d.quote_id = q.id))
+   ORDER BY q.deleted_at IS NOT NULL, q.quote_number
    LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION 'ROLLOVER_ALREADY_ROLLED: last season''s booking was also rolled over to %. Delete one of the two, then send.', v_other
+    IF v_parent.gone THEN
+      RAISE EXCEPTION 'ROLLOVER_ALREADY_ROLLED: last season''s booking was already rolled over to %, which was sent or drawn on before it was deleted. This booking can''t be sent; delete it.', v_parent.quote_number
+        USING ERRCODE = 'P0001';
+    END IF;
+    RAISE EXCEPTION 'ROLLOVER_ALREADY_ROLLED: last season''s booking was also rolled over to %. Delete one of the two, then send.', v_parent.quote_number
       USING ERRCODE = 'P0001';
   END IF;
 
@@ -324,32 +340,19 @@ BEGIN
   SELECT * INTO v_old_quote FROM quotes WHERE id = p_quote_id AND deleted_at IS NULL FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Quote not found: %', p_quote_id; END IF;
 
-  -- ONE SUCCESSOR, EVER (Sol rounds 5-7 HIGH; Taha 2026-12-06): a booking is rolled over again only when every
-  -- booking ever rolled over from it, and from those in turn, is deleted and was never sent. A successor that
-  -- was sent (or whose row is gone) may have held or delivered this remainder, so deleting it never reopens the
-  -- rollover; a draft made by mistake can be deleted and redone. The source row lock above serializes two
-  -- rollovers of one booking.
-  -- No depth cap: UNION over quote_id alone visits each booking once, so the walk ends on any chain.
-  WITH RECURSIVE chain AS (
-    SELECT r.quote_id FROM quote_rollover_sources r WHERE r.source_quote_id = p_quote_id
-    UNION
-    SELECT r.quote_id FROM quote_rollover_sources r JOIN chain c ON r.source_quote_id = c.quote_id
-  )
-  SELECT COALESCE(q.quote_number, 'a booking that was removed') INTO v_successor
-    FROM chain c
-    LEFT JOIN quotes q ON q.id = c.quote_id
-   WHERE q.id IS NULL
-      OR q.deleted_at IS NULL
-      OR q.status NOT IN ('draft', 'cancelled')
-      OR EXISTS (SELECT 1 FROM quote_versions v WHERE v.quote_id = q.id)
-      OR EXISTS (SELECT 1 FROM quote_rollover_sources x WHERE x.quote_id = c.quote_id AND x.send_checked_at IS NOT NULL)
-      -- A deleted draft that was drawn on (a job on a planned draft) used part of this remainder (Sol B7 HIGH 2).
-      OR EXISTS (SELECT 1 FROM quote_product_draws d WHERE d.quote_id = q.id)
-      OR EXISTS (SELECT 1 FROM job_product_draws d WHERE d.quote_id = q.id)
-   ORDER BY q.quote_number NULLS FIRST
+  -- ONCE, EVER (Taha 2026-12-08, after Sol B7 r2): a booking is rolled over once. Any booking ever rolled over
+  -- from it, deleted or not, sent or not, stops a new rollover; a mistaken draft is edited, not deleted and redone.
+  -- The source row lock above serializes two rollovers of one booking.
+  SELECT COALESCE(q.quote_number, 'a booking that was removed')
+         || CASE WHEN q.id IS NULL OR q.deleted_at IS NOT NULL THEN ' (since deleted)' ELSE '' END
+    INTO v_successor
+    FROM quote_rollover_sources r
+    LEFT JOIN quotes q ON q.id = r.quote_id
+   WHERE r.source_quote_id = p_quote_id
+   ORDER BY q.deleted_at IS NOT NULL, q.quote_number NULLS FIRST
    LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION 'ROLLOVER_ALREADY_ROLLED: This booking was already rolled over to %. A booking rolled over from it that still exists, was sent or was drawn on stops a new rollover; only a never-sent, undrawn draft can be deleted and redone.', v_successor
+    RAISE EXCEPTION 'ROLLOVER_ALREADY_ROLLED: This booking was already rolled over to %. A booking can be rolled over only once; change the new booking instead.', v_successor
       USING ERRCODE = 'P0001';
   END IF;
 
@@ -570,7 +573,7 @@ BEGIN
     FROM quote_rollover_sources r
     JOIN quotes q ON q.id = r.quote_id
     JOIN quotes s ON s.id = r.source_quote_id
-   WHERE r.source_quote_id = p_quote_id AND q.deleted_at IS NULL AND q.sent_at IS NOT NULL
+   WHERE r.source_quote_id = p_quote_id AND q.deleted_at IS NULL AND r.send_checked_at IS NOT NULL
      AND q.status IN ('sent', 'revised', 'accepted', 'closed_short', 'closed_by_application')
      AND s.deleted_at IS NULL AND s.status IN ('sent', 'revised')
      -- Only to whoever may close it, as on the new booking.
@@ -585,7 +588,8 @@ BEGIN
     SELECT * INTO v_src FROM quotes WHERE id = v_link.source_quote_id AND deleted_at IS NULL;
     -- The new booking was sent (still sent, or since drawn on in full or closed); the old one is still open; and the
     -- reader may close it (its own rep or an admin, as close_quote_as_short's BOOKING_NOT_YOURS rule allows).
-    IF v_new.id IS NULL OR v_src.id IS NULL OR NOT (v_new.sent_at IS NOT NULL AND v_new.status IN ('sent', 'revised', 'accepted', 'closed_short', 'closed_by_application'))
+    -- Sent means the server's first-Send mark, never quotes.sent_at, which a rep can set on a draft (Sol B7 r2 HIGH 2).
+    IF v_new.id IS NULL OR v_src.id IS NULL OR NOT (v_link.send_checked_at IS NOT NULL AND v_new.status IN ('sent', 'revised', 'accepted', 'closed_short', 'closed_by_application'))
        OR v_src.status NOT IN ('sent', 'revised')
        OR (v_src.created_by IS DISTINCT FROM v_actor
            AND NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND role = 'admin')) THEN
@@ -621,7 +625,7 @@ BEGIN
       'source', jsonb_build_object('id', v_src.id, 'quote_number', v_src.quote_number, 'season', v_src.season,
                                    'status', v_src.status,
                                    'farm_name', (SELECT farm_name FROM customers WHERE id = v_src.customer_id)),
-      'open_since', v_new.sent_at,
+      'open_since', v_link.send_checked_at,
       'lines', v_lines,
       'blockers', v_blockers,
       'replaced_by', CASE WHEN v_replaced THEN jsonb_build_object('id', v_succ.id, 'quote_number', v_succ.quote_number) END);
@@ -697,12 +701,12 @@ BEGIN
       v_src.quote_number USING ERRCODE = 'P0001';
   END IF;
   -- Already closed short: close_quote_as_short replays this key's receipt or answers already_closed, even if the new
-  -- booking has since been deleted (a retry after a lost reply; Sol B7 MED 11).
-  IF v_src.id IS NOT NULL AND v_src.deleted_at IS NULL AND v_src.status = 'closed_short' THEN
+  -- booking, or the old one, has since been deleted (a retry after a lost reply; Sol B7 MED 11, r2 MED 8).
+  IF v_src.id IS NOT NULL AND v_src.status = 'closed_short' THEN
     v_result := public.close_quote_as_short(v_src.id, v_actor, 'rollover-close:' || p_idempotency_key);
     RETURN v_result || jsonb_build_object('new_quote_id', p_new_quote_id);
   END IF;
-  IF v_new.id IS NULL OR v_new.deleted_at IS NOT NULL OR NOT (v_new.sent_at IS NOT NULL AND v_new.status IN ('sent', 'revised', 'accepted', 'closed_short', 'closed_by_application')) THEN
+  IF v_new.id IS NULL OR v_new.deleted_at IS NOT NULL OR NOT (v_link.send_checked_at IS NOT NULL AND v_new.status IN ('sent', 'revised', 'accepted', 'closed_short', 'closed_by_application')) THEN
     RAISE EXCEPTION 'ROLLOVER_CLOSE_NOT_SENT: send this booking before closing the rest of the one it came from';
   END IF;
   IF v_src.id IS NULL OR v_src.deleted_at IS NOT NULL THEN
@@ -742,7 +746,7 @@ BEGIN
   IF NOT EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
-          AND md5(replace(p.prosrc, chr(13), '')) = '3b3f9713e4d397338486bfdfd3fa8513'
+          AND md5(replace(p.prosrc, chr(13), '')) = '6946b9c0e40513065f4f8f0a5b6c9417'
           AND p.proowner = 'postgres'::regrole AND p.prosecdef
           AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
           AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END

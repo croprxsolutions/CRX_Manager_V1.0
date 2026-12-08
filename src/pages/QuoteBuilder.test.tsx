@@ -2562,16 +2562,16 @@ describe('QuoteBuilder', () => {
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({ p_quote_id: fixture.quote.id })));
     });
 
-    it('says which booking it was already rolled over to when Roll over is refused (20270417160000)', async () => {
+    it('says which booking it was already rolled over to when Roll over is refused, cleaned (20270417160000, B7)', async () => {
       const fixture = levelSetup({ confidence: 'firm' }, 'sent');
       mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'rollover_quote_to_season'
-        ? { data: null, error: { message: 'ROLLOVER_ALREADY_ROLLED: This booking was already rolled over to Q-2028-0001. Open that booking, or delete it before rolling over again.', code: 'P0001' } }
+        ? { data: null, error: { message: 'ROLLOVER_ALREADY_ROLLED: This booking was already rolled over to Q-2028-\u202E0001. A booking can be rolled over only once; change the new booking instead.', code: 'P0001' } }
         : { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }));
       fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
-        'This booking was already rolled over to Q-2028-0001. Open that booking, or delete it before rolling over again.'));
+        'This booking was already rolled over to Q-2028-0001. A booking can be rolled over only once; change the new booking instead.'));
       expect(mockToast).not.toHaveBeenCalledWith('error', 'Failed to roll over quote');
     });
 

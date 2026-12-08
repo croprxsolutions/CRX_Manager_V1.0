@@ -199,6 +199,28 @@ try {
   const sPre = book('presend', [firm(100)]);
   const nPre = roll(sPre).quote_id;
   send(nPre);
+  // Sol r2 HIGH 1: siblings the old body allowed. L1: B sent, deleted, C made. L2: B never sent, deleted, C made.
+  // L3: B never sent, deleted, C made; B is brought back later by an operator.
+  const L = {};
+  for (const tag of ['l1', 'l2', 'l3']) {
+    L[tag] = { a: book(`legacy-${tag}`, [firm(50)]) };
+    L[tag].b = roll(L[tag].a).quote_id;
+    if (tag === 'l1') send(L[tag].b);
+    psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${L[tag].b}';`);
+    L[tag].c = roll(L[tag].a).quote_id;
+  }
+  // Sol r2 MED 6: a sent booking later cancelled, and a never-sent rollover closed by application.
+  const sCan = book('cancelled', [firm(20)]);
+  const nCan = roll(sCan).quote_id;
+  send(nCan);
+  setStatus(nCan, 'cancelled');
+  const sCba = book('cba', [firm(20)]);
+  const nCba = roll(sCba).quote_id;
+  setStatus(nCba, 'closed_by_application');
+  // Sol r2 HIGH 3: a draft whose source was closed short before B7.
+  const sShut = book('shut', [firm(100)]);
+  const nShut = roll(sShut).quote_id;
+  setStatus(sShut, 'closed_short');
 
   // ---- The candidate.
   const text = readFileSync(CANDIDATE_PATH, 'utf8');
@@ -218,6 +240,16 @@ try {
     'a booking sent before B7 counts as checked');
   draw(sForge, 'atz', 30);
   refused(trySend(nForge), /ROLLOVER_SOURCE_CHANGED/, 'a draft with a forged sent_at, made before B7');
+  refused(trySend(L.l1.c), /ROLLOVER_ALREADY_ROLLED: last season's booking was already rolled over to [^ ]+, which was sent or drawn on before it was deleted/,
+    'a sibling of a sent, deleted successor (made before B7)');
+  send(L.l2.c);
+  psql(`UPDATE public.quotes SET deleted_at = NULL WHERE id = '${L.l3.b}';`);
+  refused(trySend(L.l3.c), /ROLLOVER_ALREADY_ROLLED: last season's booking was also rolled over to/, 'two live siblings (made before B7)');
+  const marks = (q) => scalar(`SELECT (send_checked_at IS NOT NULL)::text FROM public.quote_rollover_sources WHERE quote_id = '${q}';`);
+  assert.equal(marks(nCan) + '|' + marks(nCba), 'true|false', 'Send history, not status: sent-then-cancelled counts, closed by application unsent does not');
+  assert.equal(scalar(`SELECT (copied_firm IS NOT NULL)::text FROM public.quote_rollover_sources WHERE quote_id = '${nShut}';`), 'true',
+    'a draft of a closed source is backfilled too');
+  refused(trySend(nShut), /ROLLOVER_SOURCE_CHANGED: Check [^:]+: last season's booking now has 0 /, 'a draft whose source closed before B7');
   console.log(`[close] candidate: refused in autocommit; applied (body ${newMd5}); a second apply refused; the backfill trusts status, not sent_at`);
 
   // ---- AFTER: the four gaps are closed.
@@ -351,27 +383,22 @@ try {
   assert.ok(!r2.out.includes(ordRe), 'the refusal does not name the open order');
   asAdmin(`UPDATE public.orders SET status = 'cancelled' WHERE order_number = '${ordRe}';`);
   // Attack run MED: a deleted draft brought back through the API cannot make a second live successor send.
+  // Taha 8 Dec (after Sol r2): a booking rolls over once; deleting the new booking never reopens it.
   const sUd = book('undelete', [firm(40)]);
   const nUd = roll(sUd).quote_id;
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${nUd}';`);
-  const nUd2 = roll(sUd).quote_id;
-  // Luna r4 HIGH: a signed-in rep can't bring a deleted rolled-over booking back; operators still can (below).
+  refused(tryRoll(sUd), /ROLLOVER_ALREADY_ROLLED: This booking was already rolled over to [^ ]+ \(since deleted\)\. A booking can be rolled over only once/, 'a re-roll after a never-sent draft was deleted');
+  // Luna r4 HIGH: a signed-in rep can't bring a deleted rolled-over booking back; operators still can.
   refused(sqlAs(REP, `UPDATE public.quotes SET deleted_at = NULL WHERE id = '${nUd}';`), /ROLLOVER_RESTORE_REFUSED/, 'a rep restoring a deleted successor');
   assert.notEqual(scalar(`SELECT deleted_at IS NULL FROM public.quotes WHERE id = '${nUd}';`), 't');
   psql(`UPDATE public.quotes SET deleted_at = NULL WHERE id = '${nUd}';`);
-  refused(trySend(nUd2), /ROLLOVER_ALREADY_ROLLED: last season's booking was also rolled over to/, 'a second live successor');
-  refused(trySend(nUd), /ROLLOVER_ALREADY_ROLLED/, 'the brought-back draft too');
-  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${nUd}';`);
-  send(nUd2);
-  // The chain shape: A -> B -> C, B and C deleted unsent, A -> D. C can't come back beside D.
+  send(nUd);
   const sCh = book('restore-chain', [firm(40)]);
   const bCh = roll(sCh).quote_id;
   const cCh = roll(bCh, 2029).quote_id;
-  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id IN ('${bCh}', '${cCh}');`);
-  const dCh = roll(sCh).quote_id;
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${cCh}';`);
   refused(sqlAs(REP, `UPDATE public.quotes SET deleted_at = NULL WHERE id = '${cCh}';`), /ROLLOVER_RESTORE_REFUSED/, 'a rep restoring a deleted grandchild');
-  send(dCh);
-  console.log('[close] attack fixes: a later return to sent is not re-checked; accepted keeps the prompt; only the owner rep or an admin is offered it or may close it; two live successors cannot send; a rep cannot restore a deleted rolled-over booking');
+  console.log('[close] attack fixes: a later return to sent is not re-checked; accepted keeps the prompt; only the owner rep or an admin is offered it or may close it; a booking rolls over once; a rep cannot restore a deleted rolled-over booking');
 
   const s7 = book('dated', [firm(40, 'atz', null)]);
   const n7 = roll(s7).quote_id;
@@ -385,9 +412,9 @@ try {
   const b = roll(a).quote_id;
   const c = roll(b, 2029).quote_id;
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${b}';`);
-  refused(tryRoll(a), /ROLLOVER_ALREADY_ROLLED/, 'A -> B (draft) -> C, B deleted: C still carries A');
+  refused(tryRoll(a), /ROLLOVER_ALREADY_ROLLED/, 'A -> B (draft) -> C, B deleted');
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${c}';`);
-  must(tryRoll(a), 'A -> B -> C, both never sent and deleted: A rolls over again');
+  refused(tryRoll(a), /ROLLOVER_ALREADY_ROLLED/, 'A -> B -> C, both never sent and deleted: still once only');
 
   const f = book('fulfilled', [firm(20)]);
   const g = roll(f).quote_id;
@@ -396,7 +423,7 @@ try {
   setStatus(g, 'accepted');
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${g}';`);
   refused(tryRoll(f), /ROLLOVER_ALREADY_ROLLED/, 'a fulfilled successor deleted');
-  console.log('[close] one successor: sent, fulfilled or carried-on successors keep it refused after a delete; never-sent drafts can be redone');
+  console.log('[close] once ever: any successor, deleted or not, keeps a re-roll refused');
 
   // ---- Sol round 1 fixes.
   // H1: a booking rolled over from an unsent rollover can't send first; a deleted unsent parent names the redo.
@@ -410,7 +437,7 @@ try {
   const h1e = roll(h1d).quote_id;
   const h1f = roll(h1e, 2029).quote_id;
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${h1e}';`);
-  refused(trySend(h1f), /ROLLOVER_SOURCE_NOT_SENT: [^ ]+ \(the booking this was rolled over from\) was deleted before it was sent/, 'C after B was deleted unsent');
+  refused(trySend(h1f), /ROLLOVER_SOURCE_NOT_SENT: [^ ]+ \(the booking this was rolled over from\) was deleted before it was sent, so this booking can't be sent/, 'C after B was deleted unsent');
   // H2: a deleted draft that was drawn on (booking or job draw) still counts as the one successor.
   for (const how of ['booking', 'job']) {
     const h2a = book(`h2-${how}`, [firm(50)]);
@@ -428,12 +455,21 @@ try {
   refused(trySend(h4b), /ROLLOVER_SOURCE_CHANGED/, 'a preset sent_at on the draft');
   assert.equal(scalar(`SELECT send_checked_at IS NULL FROM public.quote_rollover_sources WHERE quote_id = '${h4b}';`), 't',
     'a refused Send marks nothing');
-  // Luna r8 MED: a rep-set sent_at on a draft that was then deleted unsent does not stop the redo.
-  const r8a = book('r8', [firm(30)]);
-  const r8b = roll(r8a).quote_id;
-  assert.ok(sqlAs(REP, `UPDATE public.quotes SET sent_at = now() WHERE id = '${r8b}';`).ok);
-  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${r8b}';`);
-  must(tryRoll(r8a), 'a deleted draft with a rep-set sent_at is redone');
+  // Sol r2 HIGH 2: a rep-set sent_at on an unsent rollover closed by application offers no close and allows none.
+  const h2s = book('h2s', [firm(30)]);
+  const h2n = roll(h2s).quote_id;
+  assert.ok(sqlAs(REP, `UPDATE public.quotes SET sent_at = now() WHERE id = '${h2n}';`).ok);
+  setStatus(h2n, 'closed_by_application');
+  assert.equal(state(REP, h2n).state, 'none', 'no close offered without a real Send');
+  assert.equal(state(REP, h2s).state, 'none', 'the old booking is not shown as replaced');
+  refused(close(REP, h2n, key('close')), /ROLLOVER_CLOSE_NOT_SENT/, 'no close without a real Send');
+  // Sol r2 HIGH 3: the old booking closed short (or deleted) before Send has no Firm left.
+  for (const how of ['closed', 'deleted']) {
+    const h3s = book(`h3-${how}`, [firm(100)]);
+    const h3n = roll(h3s).quote_id;
+    if (how === 'closed') setStatus(h3s, 'closed_short'); else psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${h3s}';`);
+    refused(trySend(h3n), /ROLLOVER_SOURCE_CHANGED: Check [^:]+: last season's booking now has 0 /, `an untouched copy after the old booking was ${how}`);
+  }
   // M15: no season, no rollover.
   refused(tryRoll(h4a, 'NULL'), /ROLLOVER_SEASON_REQUIRED/, 'a rollover with no season');
   // M12: the middle of A -> B -> C (A still open) offers the close and says what replaced it.
@@ -455,7 +491,9 @@ try {
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${m11b}';`);
   assert.equal(must(close(REP, m11b, k11), 'replay after the delete').status, 'closed_short');
   assert.equal(must(close(REP, m11b, key('close')), 'new key after the delete').already_closed, true);
-  console.log('[close] Sol fixes: a rollover of an unsent rollover waits for (or names) its parent; a drawn-on deleted draft blocks a re-roll; a preset sent_at is still checked; no season refused; the middle booking says what replaced it; a closed source replays after its successor is deleted');
+  psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${m11a}';`);
+  assert.equal(must(close(REP, m11b, k11), 'replay after the old booking is deleted too (Sol r2 MED 8)').status, 'closed_short');
+  console.log('[close] Sol fixes: a rollover of an unsent rollover waits for (or names) its parent; a drawn-on deleted draft blocks a re-roll; a preset sent_at is still checked; no season refused; the middle booking says what replaced it; a closed source replays after its successor or itself is deleted; a rep-set sent_at offers and allows no close; a closed or deleted source has no Firm left');
 
   // ---- Rollback keeps the Send check; then re-apply.
   const s8 = book('preback', [firm(100)]);

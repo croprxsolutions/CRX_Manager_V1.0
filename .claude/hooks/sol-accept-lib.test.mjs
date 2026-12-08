@@ -498,7 +498,11 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
     assert.match(hook("skip"), /NOT SKIPPED/, "hook: a last message that is a tool call leaves nothing shown");
     txs(mason("fix it"), agent(summary7), mason("check the deployment"), agent("The deployment is still running."));
     assert.match(hook("skip"), /NOT SKIPPED/, "hook: an answer that is not about the skip does not revive the request (Terra HIGH)");
-    txs(mason("fix it"), agent(summary7), mason("should we fix these?"), toolCall("t2"), toolResult("t2"), agent("No: all known. Reply skip."));
+    txs(mason("fix it"), agent(summary7), mason("check the deployment"), agent("You can skip the deployment for now."));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: an answer that says skip about something else does not revive it (Terra HIGH round 2)");
+    txs(mason("fix it"), agent(summary7), mason("should we fix these?"), agent("No. Reply skip. (Reference 999999.)"));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: an answer naming another request's reference does not count");
+    txs(mason("fix it"), agent(summary7), mason("should we fix these?"), toolCall("t2"), toolResult("t2"), agent(`No: all known. Reply skip to leave them. (Reference ${r7.code}.)`));
     const out7 = hook("skip");
     assert.match(out7, /SOL FINDINGS SKIPPED — Mason skipped finding\(s\) 3 of 3/, `hook: the request one answer back counts (${out7})`);
     writeFileSync(transcript, `${line(mason("skip"))}\n`, { flag: "a" });

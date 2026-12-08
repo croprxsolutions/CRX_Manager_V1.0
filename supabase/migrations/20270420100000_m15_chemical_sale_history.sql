@@ -39,6 +39,8 @@
 SET LOCAL lock_timeout = '5s';
 
 DO $preflight$
+DECLARE
+  v_missing text;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'get_chemical_sale_history') THEN
     RAISE EXCEPTION 'M15_PREFLIGHT: already applied (get_chemical_sale_history exists)';
@@ -53,21 +55,24 @@ BEGIN
   IF to_regclass('public.order_item_shares') IS NULL OR to_regclass('public.order_shares') IS NULL THEN
     RAISE EXCEPTION 'M15_PREFLIGHT: Bill Split share tables missing (20261215110000)';
   END IF;
-  IF (SELECT count(*) FROM information_schema.columns
-       WHERE table_schema = 'public'
-         AND (table_name, column_name) IN (('invoice_items', 'vendor'), ('invoice_items', 'acres'),
-              ('invoice_items', 'epa_registration'), ('invoice_items', 'charge_type'), ('invoice_items', 'is_application_fee'),
-              ('invoice_items', 'cost_cents'), ('invoice_items', 'unit_size'), ('invoices', 'crop_type'),
-              ('invoices', 'invoice_group_id'), ('invoices', 'deleted_at'), ('products', 'manufacturer'),
-              ('products', 'is_rup'), ('products', 'vendor'), ('customers', 'account_number'),
-              ('customers', 'default_commission_split'), ('rup_sales_records', 'invoice_id'),
-              ('rup_sales_records', 'invoice_item_id'), ('rup_sales_records', 'voided_at'),
-              ('epa_registrations', 'epa_registration'), ('epa_registrations', 'rup_status'),
-              ('invoice_items', 'order_item_id'), ('invoices', 'order_id'), ('orders', 'customer_id'),
+  -- Every column the report reads: a missing one would otherwise fail only at the first report call.
+  SELECT string_agg(need.t || '.' || need.c, ', ') INTO v_missing
+    FROM (VALUES
+              ('invoice_items', 'id'), ('invoice_items', 'invoice_id'), ('invoice_items', 'product_id'), ('invoice_items', 'sort_order'), ('invoice_items', 'quantity'), ('invoice_items', 'unit_price_cents'), ('invoice_items', 'extended_cents'), ('invoice_items', 'cost_cents'), ('invoice_items', 'vendor'), ('invoice_items', 'acres'), ('invoice_items', 'epa_registration'), ('invoice_items', 'unit_size'), ('invoice_items', 'charge_type'), ('invoice_items', 'is_application_fee'), ('invoice_items', 'order_item_id'),
+              ('invoices', 'id'), ('invoices', 'invoice_date'), ('invoices', 'invoice_number'), ('invoices', 'customer_id'), ('invoices', 'crop_type'), ('invoices', 'invoice_group_id'), ('invoices', 'order_id'), ('invoices', 'invoice_type'), ('invoices', 'status'), ('invoices', 'deleted_at'),
+              ('customers', 'id'), ('customers', 'farm_name'), ('customers', 'account_number'), ('customers', 'default_commission_split'),
+              ('products', 'id'), ('products', 'product_name'), ('products', 'epa_registration'), ('products', 'manufacturer'), ('products', 'vendor'), ('products', 'category'), ('products', 'is_rup'),
+              ('orders', 'id'), ('orders', 'customer_id'),
               ('order_item_shares', 'order_item_id'), ('order_item_shares', 'customer_id'), ('order_item_shares', 'split_percentage'),
               ('order_shares', 'order_id'), ('order_shares', 'customer_id'), ('order_shares', 'split_percentage'),
-              ('products', 'category'), ('products', 'epa_registration'), ('customers', 'farm_name'))) <> 32 THEN
-    RAISE EXCEPTION 'M15_PREFLIGHT: a column the report reads is missing';
+              ('rup_sales_records', 'invoice_id'), ('rup_sales_records', 'invoice_item_id'), ('rup_sales_records', 'voided_at'),
+              ('epa_registrations', 'epa_registration'), ('epa_registrations', 'rup_status'),
+              ('profiles', 'id'), ('profiles', 'is_active'), ('profiles', 'role')
+         ) AS need(t, c)
+   WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns ic
+                      WHERE ic.table_schema = 'public' AND ic.table_name = need.t AND ic.column_name = need.c);
+  IF v_missing IS NOT NULL THEN
+    RAISE EXCEPTION 'M15_PREFLIGHT: a column the report reads is missing: %', v_missing;
   END IF;
 END
 $preflight$;

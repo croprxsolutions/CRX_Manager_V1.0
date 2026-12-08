@@ -258,6 +258,11 @@ try {
   const rev = sqlIn(REVERSE);
   if (rev.status !== 0) throw new Error(`reverse failed:\n${rev.stderr}`);
   assert.equal(scalar("SELECT count(*) FROM pg_proc WHERE proname = 'get_chemical_sale_history';"), '0');
+  // A column the report reads is missing: preflight refuses (one transaction, so the rename rolls back too).
+  const noCol = sqlIn('ALTER TABLE public.invoice_items RENAME COLUMN sort_order TO m15_sort_order;\n' + readFileSync(MIGRATION_PATH, 'utf8'));
+  assert.notEqual(noCol.status, 0, 'applied with invoice_items.sort_order missing');
+  assert.match(noCol.stderr, /M15_PREFLIGHT: a column the report reads is missing: invoice_items\.sort_order/);
+  console.log('PASS preflight refuses when a column the report reads is missing');
   const reapply = sqlIn(readFileSync(MIGRATION_PATH, 'utf8'));
   if (reapply.status !== 0) throw new Error(`re-apply after reverse failed:\n${reapply.stderr}`);
   console.log('PASS the reverse script drops it; the migration applies again after it');

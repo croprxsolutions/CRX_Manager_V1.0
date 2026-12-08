@@ -23,6 +23,7 @@ Releases of CRX Manager, newest first.
 * announcements expire, dated/assigned notes are tasks, due-date reminders (#2715) (#3001)
 
 #### 🐛 Bug Fixes
+* a finished job bills, takes stock and draws for the acres actually sprayed (KI-185) (#3242)
 * merge gate skips only a note-only here-document command (#3195)
 * guard file changes wait for Taha Approve with no override (#3316)
 * pr-readiness excuses a cancelled check a newer successful run skipped (#3312)

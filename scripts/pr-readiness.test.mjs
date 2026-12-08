@@ -98,8 +98,10 @@ for (const [rollup, runs] of [
   [pr3303, { ...runs3303, [NEW_RUN]: { ...runs3303[NEW_RUN], workflow_id: 10 } }],
   [[...noRuns, ...bindNames.map((n) => ({ ...job(n, "SUCCESS", NEW_RUN), workflowName: "Other" }))], runs3303],
   [pr3303, {}],
-  // The newer run was itself cancelled.
+  // The newer run was itself cancelled, failed (Terra r2: its skip proves nothing), or is unfinished.
   [pr3303, { ...runs3303, [NEW_RUN]: { ...runs3303[NEW_RUN], conclusion: "cancelled" } }],
+  [pr3303, { ...runs3303, [NEW_RUN]: { ...runs3303[NEW_RUN], conclusion: "failure" } }],
+  [pr3303, { ...runs3303, [NEW_RUN]: { ...runs3303[NEW_RUN], conclusion: null } }],
 ]) assert.deepEqual(checkCounts(rollup, runs).bad, bindNames);
 // The older path is unchanged: a CANCELLED check is still excused only by a later SUCCESS, not a skip.
 assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("build", "SKIPPED")]).bad, ["build"]);

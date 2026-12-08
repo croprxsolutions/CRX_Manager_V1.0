@@ -39,7 +39,7 @@ export function codexReviewedHead(view) {
 // later" so nothing disappears (start times and workflow names cannot prove which attempt won; the
 // merge gates decide). A cancel newer than every pass, or with no start time, counts as bad.
 // A FAILED check joins that list only when its own workflow run ended cancelled and the same check passed
-// (or was skipped/neutral, as readiness reads it) in a later-created, not-cancelled run on this head: `gh pr ready` cancels a run and its "bind prerequisite results"
+// (or was skipped/neutral, as readiness reads it) in a newer run on this head that itself ended success: `gh pr ready` cancels a run and its "bind prerequisite results"
 // jobs then fail (#3303 run 47964773086, 2026-12-07). `runs` maps run id -> { conclusion, created_at, run_started_at, workflow_id } from
 // the Actions API for this head (headRuns); a run missing from it keeps the failure bad.
 export function checkCounts(rollup = [], runs = {}) {
@@ -56,9 +56,10 @@ function classifyChecks(rollup = [], runs = {}) {
   const key = (c) => `${c.workflowName ?? ""}/${c.name}`;
   const runOf = (c) => runs[runIdOf(c)];
   const laterStart = (c, p) => Boolean(c.startedAt) && Boolean(p.startedAt) && Date.parse(p.startedAt) > Date.parse(c.startedAt);
-  // Same workflow file, and the pass's run was created after the failed run's LATEST attempt started
-  // (a re-run keeps created_at; run_started_at moves). Missing times compare false: stays bad.
-  const newerRun = (c, p) => Boolean(runOf(c) && runOf(p)) && runOf(p).conclusion !== "cancelled"
+  // The pass's run finished `success` (so a skip in it was by design, Terra r2), is the same workflow file,
+  // and was created after the failed run's LATEST attempt started (a re-run keeps created_at; run_started_at
+  // moves). Missing times compare false: stays bad.
+  const newerRun = (c, p) => Boolean(runOf(c) && runOf(p)) && runOf(p).conclusion === "success"
     && runOf(p).workflow_id === runOf(c).workflow_id
     && Date.parse(runOf(p).created_at) > Date.parse(runOf(c).run_started_at);
   const passedLater = (c, passes, later) => rollup.some((p) => p !== c && key(p) === key(c)

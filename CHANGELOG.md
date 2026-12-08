@@ -23,6 +23,7 @@ Releases of CRX Manager, newest first.
 * announcements expire, dated/assigned notes are tasks, due-date reminders (#2715) (#3001)
 
 #### 🐛 Bug Fixes
+* guard file changes wait for Taha Approve with no override (#3316)
 * pr-readiness excuses a cancelled check a newer successful run skipped (#3312)
 * pr-readiness stops counting failures from a cancelled CI run that later passed (#3311)
 * batch job save keeps line ids and costs each line from its own supplier (#3303)

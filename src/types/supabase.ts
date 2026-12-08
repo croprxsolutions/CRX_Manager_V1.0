@@ -520,11 +520,13 @@ export type Database = {
           id: string
           invoice_id: string | null
           notes: string | null
+          planned_acres: number | null
           product_data: Json
           record_number: string
           season: number | null
           source_id: string
           source_type: string
+          sprayed_revision: number | null
           total_acres: number | null
           total_volume: number | null
           total_volume_unit: string | null
@@ -545,11 +547,13 @@ export type Database = {
           id?: string
           invoice_id?: string | null
           notes?: string | null
+          planned_acres?: number | null
           product_data?: Json
           record_number: string
           season?: number | null
           source_id: string
           source_type: string
+          sprayed_revision?: number | null
           total_acres?: number | null
           total_volume?: number | null
           total_volume_unit?: string | null
@@ -570,11 +574,13 @@ export type Database = {
           id?: string
           invoice_id?: string | null
           notes?: string | null
+          planned_acres?: number | null
           product_data?: Json
           record_number?: string
           season?: number | null
           source_id?: string
           source_type?: string
+          sprayed_revision?: number | null
           total_acres?: number | null
           total_volume?: number | null
           total_volume_unit?: string | null

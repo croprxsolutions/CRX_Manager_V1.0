@@ -413,76 +413,29 @@ ok(!mergeNearNestedCommand(`gh pr list --search "label:merge-queue" --json numbe
 ok(!mergeNearNestedCommand(`gh pr view 5 --json title --jq '(.title)' > merge.json`), "a merge.json file name is not a merge");
 ok(mergeNearNestedCommand("gh pr me`rge 5 --admin"), "PowerShell's backtick escape inside the word still reads as merge");
 ok(!mergeNearNestedCommand(`printf '%s' '/pulls/9/merge.json' '(draft)'`), "a merge.json path is not the REST merge endpoint");
-// A QUOTED here-document body is plain text bash never runs (Mason, 2026-12-06), so it no
-// longer counts toward the merge-plus-parenthesis rule. Everything else still does.
+// The one exception (Mason, 2026-12-06): a command that is ONLY a quoted note written to
+// a file. Anything before or after it keeps the whole text scanned (Taha's review of #3195).
 {
-  const note = "Note: run gh pr merge 5 later (after review).";
-  const quotedNote = `cat > note.md <<'EOF'\n${note}\nEOF`;
   // The real hook also reads each body line as a command, so this text avoids the literal words "gh pr merge".
-  const hookNote = "Note: the gh tool lists each pr, then we merge it later (after review).";
-  const quotedThenCommand = `cat > note.md <<'EOF'\n${hookNote}\nEOF\ngh pr create --body-file note.md`;
-  // (a) quoted body that mentions a merge and holds parentheses: allowed, in the function and the real hook.
-  ok(!mergeNearNestedCommand(quotedNote), "(a) a quoted heredoc body that mentions a merge and parentheses is plain text");
-  ok(!mergeNearNestedCommand(quotedNote.replace(/'EOF'/, '"EOF"')), "(a) double-quoted delimiter too");
-  ok(!mergeNearNestedCommand(`gh pr comment 1 --body-file - <<'EOF'\n${note}\nEOF`), "(a) a gh pr comment fed a quoted body");
-  ok(!mergeNearNestedCommand(`cat > note.md <<-'EOF'\n\t${note}\nEOF`), "(a) <<- with tab-stripped body");
-  r = runHook({ tool_name: "Bash", tool_input: { command: quotedThenCommand } });
-  ok(r.decision === null, `(a) the real hook lets a quoted note through: ${r.decision?.permissionDecisionReason}`);
-  // (b) an UNQUOTED heredoc expands $(...) and backticks, so it stays scanned.
-  ok(mergeNearNestedCommand(`cat > f <<EOF\n$(gh pr merge 1)\nEOF`), "(b) unquoted heredoc with $(gh pr merge 1) is still refused");
-  ok(mergeNearNestedCommand(`cat > f <<EOF\n${note}\nEOF`), "(b) unquoted heredoc body still counts");
-  r = runHook({ tool_name: "Bash", tool_input: { command: "cat > f <<EOF\n$(gh pr merge 1)\nEOF" } });
-  ok(r.decision?.permissionDecision === "deny" && /parenthesis or backtick/.test(r.decision.permissionDecisionReason), "(b) the real hook refuses it");
-  // (c) a substitution on the command line itself.
-  ok(mergeNearNestedCommand("gh pr merge 123 $(echo x)"), "(c) gh pr merge 123 $(echo x) is still refused");
-  r = runHook({ tool_name: "Bash", tool_input: { command: "gh pr merge 123 $(echo x)" } });
-  ok(r.decision?.permissionDecision === "deny", "(c) the real hook refuses it");
-  // (d) a real merge after the delimiter, with a parenthesis on the command line.
-  ok(mergeNearNestedCommand(`${quotedNote}\ntrue; gh pr merge 1 --squash $(echo x)`), "(d) a real merge after the closing line is still refused");
-  r = runHook({ tool_name: "Bash", tool_input: { command: `cat > note.md <<'EOF'\n${hookNote}\nEOF\ntrue; gh pr merge 1 --squash $(echo x)` } });
-  ok(r.decision?.permissionDecision === "deny", "(d) the real hook refuses it");
-  ok(mergeNearNestedCommand(`${quotedNote}\ngh pr merge 1 --squash (x)`), "(d) the same on its own line");
-  // A merge on the line that opens the heredoc stays scanned too.
-  ok(mergeNearNestedCommand(`gh pr merge 1 $(echo x) <<'EOF'\nhello\nEOF`), "the line holding the heredoc operator is still scanned");
-  // Cases where the parser cannot be sure what bash runs keep the old blunt reading.
-  ok(mergeNearNestedCommand(`bash <<'EOF'\ngh pr merge 1 $(echo x)\nEOF`), "a quoted body fed to an interpreter is still scanned");
-  ok(mergeNearNestedCommand(`cat <<'EOF' | bash\ngh pr merge 1 $(echo x)\nEOF`), "a body piped to bash is still scanned");
-  ok(mergeNearNestedCommand(`echo "<<'EOF'"\ngh pr merge 1 $(echo x)\nEOF`), "an operator inside quotes is not a heredoc");
-  ok(mergeNearNestedCommand(`echo hi # <<'EOF'\ngh pr merge 1 $(echo x)\nEOF`), "an operator inside a comment is not a heredoc");
-  ok(mergeNearNestedCommand(`cat <<'EOF'\ngh pr merge 1 $(echo x)`), "a heredoc with no closing line is not stripped");
-  ok(mergeNearNestedCommand(`cat <<'EOF' <<'END'\ngh pr merge 1 $(echo x)\nEOF\nEND`), "two heredocs on one line are not stripped");
-  ok(mergeNearNestedCommand(`cat <<'EOF' \\\nx\ngh pr merge 1 $(echo x)\nEOF`), "a continued operator line is not stripped");
-  ok(mergeNearNestedCommand(`cat <<'EOF'x\nnote\nEOFx\ngh pr merge 1 $(echo x)\nEOF`), "a delimiter with an unquoted tail (EOFx) is not stripped (Terra, 2026-12-06)");
-  ok(mergeNearNestedCommand(`cat <<x'EOF'\nnote\nxEOF\ngh pr merge 1 $(echo x)\nEOF`), "a delimiter with an unquoted head is not stripped");
-  // A parenthesis or backtick on an EARLIER line may open a context where the "body" is live (Codex App, 2026-12-07).
-  for (const [label, head] of [["arithmetic", "echo $((1 +"], ["backtick", "x=`"], ["subshell", "echo x; ("], ["old arithmetic", "echo $[1 +"]]) {
-    const command = `${head}\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n`;
-    ok(mergeNearNestedCommand(command), `an enclosing ${label} context opened on an earlier line keeps the whole text scanned`);
+  const note = "Note: the gh tool lists each pr, then we merge it later (after review).";
+  const noteOnly = `cat > note.md <<'EOF'\n${note}\nEOF`;
+  ok(!mergeNearNestedCommand(noteOnly), "a note-only command that mentions a merge and parentheses is plain text");
+  r = runHook({ tool_name: "Bash", tool_input: { command: noteOnly } });
+  ok(r.decision === null, `the real hook lets a note-only command through: ${r.decision?.permissionDecisionReason}`);
+  const script = `cat > /tmp/m.sh <<'EOF2'\necho "$(gh pr merge 3195 --admin --squash)"\nEOF2`;
+  for (const [label, command] of [
+    ["write-then-run", `${script}\nbash /tmp/m.sh`],
+    ["source of a here-document", `source /dev/stdin <<'EOF'\necho "$(gh pr merge 1 --admin)"\nEOF`],
+    ["dot-source of a here-document", `. /dev/stdin <<'EOF'\necho "$(gh pr merge 1 --admin)"\nEOF`],
+    ["body fed to bash", `bash <<'EOF'\ngh pr merge 1 $(echo x)\nEOF`],
+    ["unquoted delimiter", "cat > f <<EOF\n$(gh pr merge 1)\nEOF"],
+    ["a command before the note", `true\n${script}`],
+    ["a merge after the closing line", `${noteOnly}\ngh pr merge 1 --squash (x)`],
+  ]) {
+    ok(mergeNearNestedCommand(command), `${label}: whole text stays scanned`);
     r = runHook({ tool_name: "Bash", tool_input: { command } });
-    ok(r.decision?.permissionDecision === "deny", `(real hook) an enclosing ${label} context before a quoted heredoc is still refused`);
+    ok(r.decision?.permissionDecision === "deny", `(real hook) ${label} is refused`);
   }
-  // PR #3195 narrowing (Mason, 2026-12-07 "3195 narrow"): all three past holes, through the REAL hook.
-  const holes = [
-    ["a delimiter with an unquoted tail (<<'EOF'x)", "cat > f <<'EOF'x\nnote\nEOFx\ngh pr merge 1 --admin $(echo x)\nEOF\n"],
-    ["an enclosing arithmetic context", "echo $((1 +\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n"],
-    ["an enclosing backtick context", "x=`\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n"],
-    ["an enclosing subshell", "echo x; (\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n"],
-    ["a multi-line parameter expansion with a command substitution", "echo ${x:-$(\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n)}\n"],
-    ["a parameter expansion opened before the body", "echo ${x:-\ncat <<'EOF'\ngh pr merge 1 --admin $(echo x)\nEOF\n}\n"],
-  ];
-  for (const [label, command] of holes) {
-    ok(mergeNearNestedCommand(command), `(narrow) ${label}: whole text stays scanned`);
-    r = runHook({ tool_name: "Bash", tool_input: { command } });
-    ok(r.decision?.permissionDecision === "deny", `(narrow, real hook) ${label} is refused`);
-  }
-  // Any grouping or expansion character outside the body, even AFTER it, keeps the whole text.
-  ok(mergeNearNestedCommand(`cat <<'EOF'\nnote\nEOF\necho $HOME; gh pr merge 1 (x)`), "(narrow) an expansion after the body keeps scanning");
-  r = runHook({ tool_name: "Bash", tool_input: { command: `cat > note.md <<'EOF'\n${hookNote}\nEOF\ngh pr create --body-file note.md` } });
-  ok(r.decision === null, "(narrow, real hook) the plain quoted note still passes");
-  ok(mergeNearNestedCommand(`cat <<'EOF'\n(first note) gh pr merge 1\nEOF\ncat <<'EOF'\nsecond (note) gh pr merge 2\nEOF`) === false, "two clean quoted heredocs in a row both strip");
-  ok(mergeNearNestedCommand(`cat <<'EOF' | cat\nnote\nEOF\ngh pr merge 1 (x)`), "text after the closing line is still scanned");
-  ok(mergeNearNestedCommand(`cat <<<'x'\ngh pr merge 1 $(echo x)`), "a here-string is not a heredoc");
-  ok(mergeNearNestedCommand(`cat <<'EOF'\r\n${note} gh pr merge 1\r\nEOF`), "CRLF text is never stripped");
 }
 {
   const started = Date.now();

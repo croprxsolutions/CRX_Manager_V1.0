@@ -2633,78 +2633,17 @@ function segmentOneReading(text, { honorQuotes, honorEscapes }) {
   return segments.map((segment) => segment.trim()).filter(Boolean);
 }
 
-// Drops the BODY (and closing line) of each quoted here-document, `cat > f <<'EOF'` … `EOF`,
-// because bash neither expands nor runs it (Mason, 2026-12-06). The line holding `<<'EOF'`
-// and every line after the closing word stay. Whenever the reader cannot be sure bash agrees
-// about where a body starts or ends, the text comes back UNCHANGED, so the blunt rule keeps
-// reading everything: an unquoted delimiter (its body expands `$(…)`), a second here-document
-// or a here-document operator it cannot parse, an operator inside a quote or a comment, a
-// parenthesis, backtick or `$[` on the operator line or any line before it, a continued operator line, a missing closing
-// line, CRLF text, or a body fed to an interpreter (`bash <<'EOF'`, `… | bash`).
-// Any of these anywhere outside a body can open an expansion, substitution, arithmetic, subshell or group.
-const PLAIN_BREAKER = /[()`${}]/;
-
-export function withoutQuotedHeredocBodies(text) {
-  if (!text.includes("<<") || text.includes("\r")) return text;
-  const lines = text.split("\n");
-  const kept = [];
-  let quote = ""; // "'", '"' or "$'" (backslashes work inside) — carries across lines
-  let stripped = false;
-  let grouped = false; // a parenthesis, backtick or `$[` seen on a kept line so far
-  for (let row = 0; row < lines.length; row += 1) {
-    const line = lines[row];
-    kept.push(line);
-    if (PLAIN_BREAKER.test(line)) grouped = true;
-    let heredoc = null;
-    for (let at = 0; at < line.length; at += 1) {
-      const char = line[at];
-      if (quote === "'") { if (char === "'") quote = ""; continue; }
-      if (quote) {
-        if (char === "\\") at += 1;
-        else if (char === (quote === '"' ? '"' : "'")) quote = "";
-        continue;
-      }
-      if (char === "\\") {
-        if (at + 1 >= line.length && heredoc) return text; // continued operator line
-        at += 1;
-        continue;
-      }
-      if (char === "'" || char === '"') { quote = char; continue; }
-      if (char === "$" && line[at + 1] === "'") { quote = "$'"; at += 1; continue; }
-      if (char === "#" && (at === 0 || /[\s;|&()]/.test(line[at - 1]))) break; // comment
-      if (char !== "<" || line[at + 1] !== "<") continue;
-      if (line[at + 2] === "<") { at += 2; continue; } // here-string, no body
-      const match = /^<<(-?)[ \t]*(?:'([A-Za-z0-9_]+)'|"([A-Za-z0-9_]+)")(?=$|[ \t;|&<>])/.exec(line.slice(at)); // the word must end: `<<'EOF'x` closes at `EOFx`
-      if (!match || heredoc) return text;
-      heredoc = { word: match[2] ?? match[3], tabs: match[1] === "-" };
-      at += match[0].length - 1;
-    }
-    if (!heredoc) continue;
-    // A parenthesis, backtick or `$[` on this line OR any earlier kept line may open a command or
-    // arithmetic context the reader does not model, where the "body" could be live code (Codex App, PR #3195).
-    if (quote || grouped) return text;
-    let close = row + 1;
-    while (close < lines.length && (heredoc.tabs ? lines[close].replace(/^\t+/, "") : lines[close]) !== heredoc.word) close += 1;
-    if (close >= lines.length) return text;
-    stripped = true;
-    row = close;
-  }
-  if (!stripped || quote) return text;
-  const result = kept.join("\n");
-  return commandFedToInterpreter(text) ? text : result;
-}
-
 // Block on sight (Mason, 2026-12-03): a command that mentions a merge anywhere and
 // also holds a parenthesis or backtick is refused whole. `$(…)`, `@(…)`, `<(…)`,
 // `Write-Output(…)` and backticks all run a command inside another one, and three
 // review rounds showed a parser that finds the merge inside them keeps leaking.
 // Quote and escape characters are dropped first, so `mer\ge` or `"merge"` still match.
 //
-// One exception (Mason, 2026-12-06): the body of a QUOTED here-document (`<<'EOF'`,
-// `<<"EOF"`) is plain text bash never expands or runs, so it is not read. Anything the
-// reader is unsure of keeps the whole text; see withoutQuotedHeredocBodies.
+// One exception (Mason, 2026-12-06; Taha's review of #3195): when the WHOLE command is
+// one quoted note (`cat > FILE <<'WORD'` … `WORD`), the note is not read. Anything before
+// or after it, such as running that file, keeps the whole text; see commandWithoutTextHeredocs.
 export function mergeNearNestedCommand(command) {
-  const text = withoutQuotedHeredocBodies(String(command || ""));
+  const text = commandWithoutTextHeredocs(command);
   if (!/[()`]/.test(text)) return false;
   // Line continuations (`\`, `^` or a backtick before a line break) join words, so they go first.
   const joined = text.replace(/[\\^`]\r?\n/g, "").replace(/[\\^"']/g, "");

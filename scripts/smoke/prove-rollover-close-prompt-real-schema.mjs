@@ -481,6 +481,14 @@ try {
   const h1f = roll(h1e, 2029).quote_id;
   psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${h1e}';`);
   refused(trySend(h1f), /ROLLOVER_SOURCE_NOT_SENT: [^ ]+ \(the booking this was rolled over from\) was deleted before it was sent, so this booking can't be sent/, 'C after B was deleted unsent');
+  // Mason's review MED 2 (d60578174): a parent that was cancelled unsent holds nothing and can't be sent, so its own
+  // rollover (copied blank) sends; a parent still in draft keeps the refusal.
+  const m2a = book('m2-a', [firm(40)]);
+  const m2b = roll(m2a).quote_id;
+  const cancel = sqlAs(REP, `UPDATE public.quotes SET status = 'cancelled' WHERE id = '${m2b}';`);
+  assert.ok(cancel.ok, `the rep cancels the unsent rollover:\n${cancel.out}`);
+  const m2c = roll(m2b, 2029).quote_id;
+  send(m2c);
   // H2: a deleted draft that was drawn on (booking or job draw) still counts as the one successor.
   for (const how of ['booking', 'job']) {
     const h2a = book(`h2-${how}`, [firm(50)]);

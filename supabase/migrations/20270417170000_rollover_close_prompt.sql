@@ -8,8 +8,9 @@
 -- WHAT:
 --   1. Send check (trigger a1_rollover_send_guard_20270417 on quotes, first Send of a rolled-over booking, marked in
 --      quote_rollover_sources.send_checked_at by the check itself; a later return to sent is not checked again):
---      0. ROLLOVER_SOURCE_NOT_SENT: refused while the booking it came from was itself rolled over and never sent
---         (sent first, a chain could hold one remainder three times) (Sol B7 HIGH 1).
+--      0. ROLLOVER_SOURCE_NOT_SENT: refused while the booking it came from was itself rolled over, never sent, and is
+--         still a draft or was deleted (a cancelled or finished one holds nothing; Mason's review MED 2).
+--         Sent first, a chain could hold one remainder three times (Sol B7 HIGH 1).
 --      a. ROLLOVER_FIRM_NEEDS_DATE: a Firm section with no need date is refused (undated-firm gap).
 --      b. ROLLOVER_SOURCE_CHANGED: per product, refused while the new booking's Firm quantity is still exactly
 --         what the rollover copied and that is more than the old booking's Firm remainder now (draws since the
@@ -255,11 +256,14 @@ BEGIN
   END IF;
 
   -- The booking this came from was itself rolled over and never sent (Sol B7 HIGH 1): sending this one first would
-  -- let three bookings hold one remainder, with no close offered for the unsent middle one.
+  -- let three bookings hold one remainder, with no close offered for the unsent middle one. Only while that booking is
+  -- still a draft (it could still be sent and hold) or was deleted: one cancelled, expired or otherwise finished
+  -- unsent holds nothing and can't be sent, and this booking was copied from it blank (Mason's review MED 2).
   SELECT q.quote_number, q.deleted_at IS NOT NULL AS gone INTO v_parent
     FROM quote_rollover_sources r
     JOIN quotes q ON q.id = r.quote_id
-   WHERE r.quote_id = v_src.source_quote_id AND r.send_checked_at IS NULL;
+   WHERE r.quote_id = v_src.source_quote_id AND r.send_checked_at IS NULL
+     AND (q.deleted_at IS NOT NULL OR q.status = 'draft');
   IF FOUND THEN
     IF v_parent.gone THEN
       RAISE EXCEPTION 'ROLLOVER_SOURCE_NOT_SENT: % (the booking this was rolled over from) was deleted before it was sent, so this booking can''t be sent (a booking rolls over only once). Delete this one.', v_parent.quote_number

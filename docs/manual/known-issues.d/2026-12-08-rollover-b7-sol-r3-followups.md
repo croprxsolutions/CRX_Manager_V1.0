@@ -39,3 +39,9 @@ Sol round 6 (on `cbb92ae9a`, after the $0.00-draft fix): no blocker. H2, H3, H5â
 - H4: was M15 above. Roll an ordinary draft A into B and send B first: A has no close prompt, so sending A later holds the remainder a second time.
 - H10: during a rollback window the restored rollover body stores $0.00 again. A re-apply fixes the unsent drafts (step 5); one sent during the window keeps the $0.00 version it froze.
 - MED/LOW: mostly the items above. New: a missing unit conversion makes $ per acre wrong (as save_quote does); the preflight doesn't check the rollover link trigger's function; prices are read per line, so a price change mid-rollover can split one SKU. L45 (the header still said a deleted draft can be redone) is fixed.
+
+Mason's review (Claude Opus, on `d60578174`): no BLOCKER/HIGH. MED 2 (a rollover of a cancelled, never-sent rollover could never be sent) is fixed: the parent check now blocks only while the parent is a draft or was deleted. MED 1 is Sol r6 H4 above. LOWs deferred:
+- L1: in the close RPC, `IF v_src.status <> 'closed_short'` is always true; the open-work check could read as unconditional.
+- L2: the postflight pins the rollover body only, not the send guard, restore guard, close or state functions (body, SECURITY DEFINER, search_path).
+- L3: during a rollback window every open of a sent, accepted or closed booking logs a "function does not exist" error to Sentry (the dialog's state read). Harmless to users.
+- L4: the first-Send backfill lists sent, revised, accepted and closed_short; declined, expired and closed_by_application count only through a quote version (every Send since 20261105 has one).

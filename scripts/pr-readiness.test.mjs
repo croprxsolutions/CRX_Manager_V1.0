@@ -103,19 +103,36 @@ for (const [rollup, runs] of [
   [pr3303, { ...runs3303, [NEW_RUN]: { ...runs3303[NEW_RUN], conclusion: "failure" } }],
   [pr3303, { ...runs3303, [NEW_RUN]: { ...runs3303[NEW_RUN], conclusion: null } }],
 ]) assert.deepEqual(checkCounts(rollup, runs).bad, bindNames);
-// The older path is unchanged: a CANCELLED check is still excused only by a later SUCCESS, not a skip.
+// Without run data, a CANCELLED check is still excused only by a later SUCCESS, not a skip.
 assert.deepEqual(checkCounts([run("build", "CANCELLED"), run("build", "SKIPPED")]).bad, ["build"]);
+// #3310 (#3242 shape): a CANCELLED check whose newer, successful run of the same workflow SKIPPED it.
+const cancelE2e = [job("E2E Smoke Tests", "CANCELLED", OLD_RUN, "2026-12-08T01:44:00Z"), job("E2E Smoke Tests", "SKIPPED", NEW_RUN, "2026-12-08T01:53:10Z")];
+assert.deepEqual(checkCounts(cancelE2e, runs3303), { total: 2, pending: 0, bad: [], cancelledPassed: ["E2E Smoke Tests"] });
+// It holds on a cancelled check's own run too, which need not have ended cancelled; the same guards apply.
+for (const runs of [
+  {},
+  { ...runs3303, [NEW_RUN]: { ...runs3303[NEW_RUN], conclusion: "failure" } },
+  { ...runs3303, [NEW_RUN]: { ...runs3303[NEW_RUN], workflow_id: 10 } },
+  { ...runs3303, [OLD_RUN]: { ...runs3303[OLD_RUN], run_started_at: "2026-12-08T04:47:00Z" } },
+]) assert.deepEqual(checkCounts(cancelE2e, runs).bad, ["E2E Smoke Tests"]);
 // A cancelled run's TIMED_OUT or CANCELLED-run StatusContext failure is not excused this way.
 assert.deepEqual(checkCounts([job("x", "TIMED_OUT", OLD_RUN), job("x", "SUCCESS", NEW_RUN)], runs3303).bad, ["x"]);
 // headRuns reads the API only when a failure has a same-named pass, and keeps only this head's runs.
 const SHA = "ef95fe568100706e051c2c9125cb16aba826a5bb";
 let calls = 0;
-const fakeGh = () => { calls++; return JSON.stringify({ workflow_runs: [
-  { id: 47964773086, head_sha: SHA, conclusion: "cancelled", created_at: "c1", run_started_at: "s1", workflow_id: 9 }, { id: 1, head_sha: "f".repeat(40), conclusion: "success", created_at: "c2" }] }); };
+// The real call pages with --paginate and --jq, printing one run per line.
+let args = null;
+const fakeGh = (a) => { calls++; args = a; return [
+  { id: 47964773086, head_sha: SHA, conclusion: "cancelled", created_at: "c1", run_started_at: "s1", workflow_id: 9 }, { id: 1, head_sha: "f".repeat(40), conclusion: "success", created_at: "c2" }]
+  .map((r) => JSON.stringify(r)).join("\r\n") + "\n"; };
 assert.deepEqual(headRuns({ headRefOid: SHA, statusCheckRollup: pr3303 }, fakeGh), { [OLD_RUN]: { conclusion: "cancelled", created_at: "c1", run_started_at: "s1", workflow_id: 9 } });
 assert.equal(calls, 1);
+assert.ok(args.includes("--paginate"));
 assert.deepEqual(headRuns({ headRefOid: SHA, statusCheckRollup: noRuns }, fakeGh), {});
 assert.equal(calls, 1);
+// A cancelled check with a same-named skip also reads the runs (#3310).
+assert.deepEqual(Object.keys(headRuns({ headRefOid: SHA, statusCheckRollup: cancelE2e }, fakeGh)), [OLD_RUN]);
+assert.equal(calls, 2);
 assert.deepEqual(headRuns({ headRefOid: SHA, statusCheckRollup: pr3303 }, () => { throw new Error("offline"); }), {});
 
 // The re-run targets the repository in the run's own URL (Terra r1).

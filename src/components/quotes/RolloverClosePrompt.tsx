@@ -9,7 +9,7 @@ import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { getIdempotencyBindingRejection } from '../../lib/idempotency';
 import { Sentry } from '../../lib/sentry';
 
-/** What get_rollover_close_state returns (20270417170000). */
+/** What get_rollover_close_state returns (20270420170000). */
 export interface RolloverLine { product_id: string; product_name: string; unit: string | null; booked: number; drawn: number; held: number }
 export interface RolloverBlocker { kind: 'order' | 'job'; id: string; number: string; status: string; date?: string | null }
 export type RolloverCloseState =

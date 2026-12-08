@@ -1,6 +1,6 @@
 ## 2026-12-06 — B7 close prompt: how a rollover closes last season's booking
 
-**Decision (Taha, 2026-12-06):** The B7 close prompt ships together with the rollover keeps-levels fix, as one PR with two migrations (`20270417160000`, `20270417170000`). The design board was approved as drawn.
+**Decision (Taha, 2026-12-06):** The B7 close prompt ships together with the rollover keeps-levels fix, as one PR with two migrations (`20270420160000`, `20270420170000`). The design board was approved as drawn.
 
 **Decision (Taha, 2026-12-06):** Closing the rest from a rolled-over booking is refused while the old booking has an open order or a scheduled or in-progress job. This applies only to the new rollover close; ordinary Close short is unchanged.
 

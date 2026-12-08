@@ -1,8 +1,8 @@
 ## 2026-12-04 — A rolled-over booking's copied levels can go stale before it is sent
 
-**Severity:** HIGH (Sol). **Area:** Bookings / stock holds. **Status:** FIXED by `20270417170000_rollover_close_prompt` (B7, Taha 2026-12-06; not applied when written). **Owner:** Taha. **Tracked:** #2770 item 4 follow-up.
+**Severity:** HIGH (Sol). **Area:** Bookings / stock holds. **Status:** FIXED by `20270420170000_rollover_close_prompt` (B7, Taha 2026-12-06; not applied when written). **Owner:** Taha. **Tracked:** #2770 item 4 follow-up.
 
-Roll over (20270417160000) copies each open section's level and its undrawn quantities when the new draft is made. If the old booking changes before the new one is sent, the copy is not refreshed. For example, the old booking's remainder may be delivered, or the old booking may finish. A Firm section copied from it can then still hold its full copied quantity once sent.
+Roll over (20270420160000) copies each open section's level and its undrawn quantities when the new draft is made. If the old booking changes before the new one is sent, the copy is not refreshed. For example, the old booking's remainder may be delivered, or the old booking may finish. A Firm section copied from it can then still hold its full copied quantity once sent.
 
 **Workaround:** if the old booking changes before you send the new one, re-set the new booking's levels and quantities first.
 

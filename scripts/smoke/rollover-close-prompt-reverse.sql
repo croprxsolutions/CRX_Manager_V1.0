@@ -1,7 +1,7 @@
--- Rollback for 20270417170000_rollover_close_prompt. Run as ONE transaction:
+-- Rollback for 20270420170000_rollover_close_prompt. Run as ONE transaction:
 --   psql -X -v ON_ERROR_STOP=1 -1 -f scripts/smoke/rollover-close-prompt-reverse.sql
 -- Drops close_rolled_over_source and get_rollover_close_state (and its open-work helper) and restores the rollover
--- body 20270417160000 installed. It refuses unless the body is the one 20270417170000 installed. It KEEPS the Send
+-- body 20270420160000 installed. It refuses unless the body is the one 20270420170000 installed. It KEEPS the Send
 -- check (trigger a1_rollover_send_guard_20270417, its helpers), the restore guard (a1_rollover_restore_guard_20270417)
 -- and quote_rollover_sources.copied_firm, so a booking
 -- rolled over before the rollback is still checked when it is sent (Sol round 4 HIGH 2). New rollovers then record
@@ -23,7 +23,7 @@ BEGIN
                    WHERE oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')), chr(13), ''))
        IS DISTINCT FROM '211e0475c5d11cad15596f8b4cc2ee90'
      OR to_regprocedure('public.close_rolled_over_source(uuid,uuid,text)') IS NULL THEN
-    RAISE EXCEPTION 'ROLLOVER_CLOSE_PROMPT_REVERSE: the rollover body is not the one 20270417170000 installed, or it is already rolled back';
+    RAISE EXCEPTION 'ROLLOVER_CLOSE_PROMPT_REVERSE: the rollover body is not the one 20270420170000 installed, or it is already rolled back';
   END IF;
 END
 $pre$;

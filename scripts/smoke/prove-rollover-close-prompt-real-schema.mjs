@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270417170000_rollover_close_prompt (B7 close prompt; Taha 2026-12-06).
- * Builds the production baseline plus every replayable migration before the candidate (so 20270417160000,
+ * Real-schema proof for 20270420170000_rollover_close_prompt (B7 close prompt; Taha 2026-12-06).
+ * Builds the production baseline plus every replayable migration before the candidate (so 20270420160000,
  * roll over keeps levels, is in), makes bookings through the screens' RPCs, then checks:
  *   before            the four gaps accepted until B7 are real: a stale copied Firm level sends; draws come off a
  *                     Maybe line first so the Firm remainder is too large; an undated Firm section sends; a sent
@@ -19,7 +19,7 @@
  *   one successor     a sent successor deleted, a draft successor rolled over again and deleted, and a fulfilled
  *                     successor deleted all stay refused; a never-sent draft deleted can be redone.
  *   apply / rollback  refused in autocommit; a second apply refused; the rollback drops the close and restores
- *                     20270417160000's body but keeps the Send check (a stale booking rolled over before it is
+ *                     20270420160000's body but keeps the Send check (a stale booking rolled over before it is
  *                     still refused); a second rollback refused; the candidate re-applies.
  *
  * Run: node scripts/smoke/prove-rollover-close-prompt-real-schema.mjs   (needs Docker)
@@ -37,7 +37,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-rollclose-${process.pid}-${Date.now().
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270417170000_rollover_close_prompt.sql';
+const CANDIDATE = '20270420170000_rollover_close_prompt.sql';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'rollover-close-prompt-reverse.sql');
 const IMPL = 'public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)';
@@ -216,7 +216,7 @@ const MONEY_ZERO = '0|0|0|0';
 
 try {
   if (!REUSE) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
-  assert.equal(implMd5(), M1_MD5, 'the rollover body must start as 20270417160000\'s');
+  assert.equal(implMd5(), M1_MD5, 'the rollover body must start as 20270420160000\'s');
   seedProducts();
 
   // ---- BEFORE: the four gaps accepted until B7 are real.
@@ -561,7 +561,7 @@ try {
   draw(s8, 'atz', 10);
   const back = applyText('reverse.sql', readFileSync(REVERSE, 'utf8'));
   assert.equal(back.status, 0, back.output);
-  assert.equal(implMd5(), M1_MD5, 'the rollback restores 20270417160000\'s body');
+  assert.equal(implMd5(), M1_MD5, 'the rollback restores 20270420160000\'s body');
   assert.equal(scalar(`SELECT to_regprocedure('public.close_rolled_over_source(uuid,uuid,text)') IS NULL;`), 't');
   refused(trySend(n8), /ROLLOVER_SOURCE_CHANGED/, 'after the rollback, a stale booking rolled over before it');
   const s9 = book('postback', [firm(30, 'atz', null)]);

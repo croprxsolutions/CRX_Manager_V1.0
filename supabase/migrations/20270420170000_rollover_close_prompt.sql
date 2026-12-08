@@ -1,8 +1,8 @@
 -- ============================================================================
--- 20270417170000_rollover_close_prompt
+-- 20270420170000_rollover_close_prompt
 -- ============================================================================
 -- B7 close prompt (Phase B, docs/plans/2026-11-17-bookings-phases-B-C-prepay-PLAN.md; design approved by
--- Taha 2026-12-06; build plan calls 1-4 approved by Taha 2026-12-06). Builds on 20270417160000 (roll over
+-- Taha 2026-12-06; build plan calls 1-4 approved by Taha 2026-12-06). Builds on 20270420160000 (roll over
 -- keeps levels) and closes the four gaps accepted until B7 (docs/manual/known-issues.d/2026-12-04-rollover-*.md).
 --
 -- WHAT:
@@ -20,7 +20,7 @@
 --      c. ROLLOVER_ALREADY_ROLLED: refused while another live booking was rolled over from the same old one.
 --      d. ROLLOVER_RESTORE_REFUSED (trigger a1_rollover_restore_guard_20270417): a signed-in user can't bring back a
 --         deleted rolled-over booking, so a chain (A -> B -> C) can't grow a second live branch (Luna r4 HIGH).
---   2. Rollover body (re-emitted from 20270417160000, four changes):
+--   2. Rollover body (re-emitted from 20270420160000, four changes):
 --      a. draws come off Firm lines first, then document order, so a copied Firm remainder is never larger
 --         than what is left (draw-order gap);
 --      b. one successor, ever: refused while any booking rolled over from it (or from those) exists, was sent,
@@ -46,7 +46,7 @@
 -- NOT CHANGED: close_quote_as_short, the rollover wrapper, draws, save, versions, prices.
 --
 -- ROLLBACK: scripts/smoke/rollover-close-prompt-reverse.sql (one transaction) drops 3-4 and restores
---   20270417160000's body. It keeps the Send check, its helpers and copied_firm, so a booking rolled over before
+--   20270420160000's body. It keeps the Send check, its helpers and copied_firm, so a booking rolled over before
 --   the rollback is still checked (Sol round 4 HIGH 2); new rollovers then record no snapshot and get 1a only.
 -- ============================================================================
 

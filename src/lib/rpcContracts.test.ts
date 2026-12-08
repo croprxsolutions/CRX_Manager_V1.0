@@ -2985,7 +2985,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   // 20270323130000 (week 4 item 5, local candidate): admin-only setter of a sale's rep; check_idempotency_intent,
   // save_idempotency and the replay receipt. Prune once the generated types carry it.
   'set_order_salesman',
-  // 20270417170000 (B7 close prompt, local candidate): closes the rest of a rolled-over source through
+  // 20270420170000 (B7 close prompt, local candidate): closes the rest of a rolled-over source through
   // close_quote_as_short under a derived key. Prune once the generated types carry it.
   'close_rolled_over_source',
 ]);
@@ -3059,12 +3059,12 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _sync_product_vendor_copy:
     "private product-copy synchronizer called by sync_product_vendor_from_links trigger; live catalog denies EXECUTE to anon, authenticated, and service_role",
 
-  // B7 (local candidate 20270417170000): trigger function, never an RPC.
+  // B7 (local candidate 20270420170000): trigger function, never an RPC.
   _rollover_send_guard_20270417:
     'BEFORE UPDATE OF status row trigger on quotes, first Send of a rolled-over booking only: after its checks pass it stamps quote_rollover_sources.send_checked_at once (later Sends return early), inside the Send RPC\'s own keyed transaction, so a replay writes nothing; API-role EXECUTE revoked and Postgres refuses direct calls of a trigger function.',
   // 20270323130000 (week 4 item 5, local candidate): trigger function, never an RPC.
   _rollover_store_totals_20270417:
-    'private helper (local candidate 20270417170000): API-role EXECUTE is revoked; stores a booking\'s line money and totals inside the keyed rollover_quote_to_season (the copy it just made) and once in the migration for unsent rolled-over drafts left at $0.00',
+    'private helper (local candidate 20270420170000): API-role EXECUTE is revoked; stores a booking\'s line money and totals inside the keyed rollover_quote_to_season (the copy it just made) and once in the migration for unsent rolled-over drafts left at $0.00',
   _quote_rollover_rep_20270125:
     'BEFORE INSERT row trigger on quotes: when rollover_quote_to_season\'s transaction-local marker names a source quote, records the new quote in quote_rollover_sources and fills a blank or inactive rep from the source; a retried rollover inserts a new quote, so nothing is written twice for one quote; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // M4a sales tax (local candidate 20270109100200): trigger function, never an RPC.

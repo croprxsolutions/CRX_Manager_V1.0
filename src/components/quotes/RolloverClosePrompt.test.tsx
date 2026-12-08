@@ -1,5 +1,5 @@
 /**
- * B7 close prompt (20270417170000): after a rolled-over booking is sent, the dialog offers to close the rest of the
+ * B7 close prompt (20270420170000): after a rolled-over booking is sent, the dialog offers to close the rest of the
  * booking it came from; a reminder stays until it closes; open work blocks it and is named; the old booking says
  * what replaced it.
  */

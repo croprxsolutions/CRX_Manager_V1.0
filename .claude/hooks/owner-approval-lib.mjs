@@ -375,12 +375,49 @@ function readTranscriptTail(transcriptPath, maxBytes, end = Infinity) {
 export function lastAgentMessageText(transcriptPath, currentPrompt, { maxBytes = 32 * 1024 * 1024, end = Infinity } = {}) {
   if (typeof transcriptPath !== "string" || !transcriptPath) throw new Error("the message carried no transcript");
   const { entries } = readTranscriptTail(transcriptPath, maxBytes, end);
+  return scanAgentMessage(entries, entries.length - 1, currentPrompt, true).text;
+}
+
+/**
+ * For a Sol `skip` only (Mason, 2026-12-08: "Yes, do 1"): the agent's last message and, when
+ * that message answered one message of his, the message just before that one. So a skip
+ * request he asked a question about still counts when he replies `skip` after the answer
+ * (#2835, #3169, #3242: eight round trips lost). The earlier message counts only when it was
+ * the end of the agent's previous turn and exactly one message reached the session between
+ * the two; a last message that is a tool call, or anything unreadable before it, leaves just
+ * the last message. `I approve` for a migration still reads the last message only.
+ */
+export function recentAgentMessageTexts(transcriptPath, currentPrompt, { maxBytes = 32 * 1024 * 1024, end = Infinity } = {}) {
+  if (typeof transcriptPath !== "string" || !transcriptPath) throw new Error("the message carried no transcript");
+  const { entries } = readTranscriptTail(transcriptPath, maxBytes, end);
+  const last = scanAgentMessage(entries, entries.length - 1, currentPrompt, true);
+  if (!last.text) return [last.text];
+  // Walk back over the rest of that turn (its tool calls and their results) to the message it answered.
+  let i = last.at;
+  for (; i >= 0; i--) {
+    const e = entries[i];
+    if (e === DAMAGED) return [last.text];
+    if (isBookkeeping(e, null) || e?.isSidechain || isToolResult(e) || isAgentMessage(e)) continue;
+    break;
+  }
+  if (i < 1 || !isMasonMessage(entries[i])) return [last.text];
+  try {
+    return [last.text, scanAgentMessage(entries, i - 1, null, false).text];
+  } catch {
+    return [last.text];
+  }
+}
+
+// The text of the agent message ending at or before `from` (see lastAgentMessageText) and `at`,
+// the index of the entry where the scan stopped: where that message begins.
+function scanAgentMessage(entries, from, currentPrompt, skipCurrent) {
   const said = [];
   let messageId;
   let sawAgent = false;
-  let skippedCurrent = false;
+  let skippedCurrent = !skipCurrent; // an earlier turn's scan has no current message to skip
   let found = false; // the scan stopped on a real boundary, not the edge of what was read
-  for (let i = entries.length - 1; i >= 0; i--) {
+  let i = from;
+  for (; i >= 0; i--) {
     const e = entries[i];
     if (e === DAMAGED) throw new Error("a damaged transcript line lies in what had to be read");
     if (isBookkeeping(e, currentPrompt) || e?.isSidechain) continue; // a subagent's entries are not the conversation with Mason
@@ -422,7 +459,7 @@ export function lastAgentMessageText(transcriptPath, currentPrompt, { maxBytes =
   // Running off the start of what was read proves nothing: the message, or a
   // message of Mason's after it, could lie before it (Luna HIGH, rounds 1-2).
   if (!found) throw new Error("the start of the agent's last message is not in the part of the transcript read");
-  return said.join("\n");
+  return { text: said.join("\n"), at: i };
 }
 
 /**
@@ -531,9 +568,14 @@ export function requestShownIn(text, p) {
  * another request never counts for this one (Sol HIGH, gate round 2, 2026-11-21). Throws.
  */
 export function assertSkipShown(mark, p) {
-  const shown = lastAgentMessageText(mark?.transcript, mark?.words, { end: mark?.from });
-  if (!requestShownIn(shown, p)) throw new Error("the agent's last message before his reply was not this request's summary");
+  // Since 2026-12-08 (Mason): either of the agent's last two messages (recentAgentMessageTexts).
+  const shown = recentAgentMessageTexts(mark?.transcript, mark?.words, { end: mark?.from });
+  if (!shownInAny(shown, p)) throw new Error("neither of the agent's last two messages before his reply was this request's summary");
 }
+
+// `shown`: one message's text, or the list recentAgentMessageTexts gives for a Sol skip.
+const shownList = (shown) => (Array.isArray(shown) ? shown : [shown]).map((t) => String(t ?? ""));
+const shownInAny = (shown, p) => shownList(shown).some((t) => requestShownIn(t, p));
 
 /**
  * Which request a plain `I approve` is for. The live requests this session built
@@ -595,13 +637,14 @@ export function resolvePlainReply({
   if (!live.size) return { silent: true };
   // Nothing waiting that this conversation built: unless it showed him one, his words are ordinary chat.
   const ownWaiting = !onlyIfShown && [...live.values()].some((p) => p?.sessionId === sessionId);
-  let shownText;
-  try { shownText = String(readShown() ?? ""); }
+  let shownTexts;
+  try { shownTexts = shownList(readShown()); }
   catch (e) {
     if (!ownWaiting) return { silent: true };
     return { ok: false, reason: `what the agent last showed him could not be read (${errText(e)})` };
   }
-  const shown = [...live].filter(([, p]) => requestShownIn(shownText, p)).map(([c]) => c);
+  const shownText = shownTexts.join("\n");
+  const shown = [...live].filter(([, p]) => shownInAny(shownTexts, p)).map(([c]) => c);
   if (!shown.length && !ownWaiting) {
     // A request's reference in the message, but not its summary alone: he meant it, so say it did
     // not count instead of losing it without a word (security review MED; 2026-10-20 incident).
@@ -783,10 +826,10 @@ export function recordReplyApproval({
   // (security review HIGH). The old per-finding `accept` form stays in its own session.
   if (p.sessionId !== sessionId) {
     if (form === "accept") return no(`the request for code ${code} was built in another conversation; accept it there`);
-    let shownText;
-    try { shownText = String(readShown?.() ?? ""); }
+    let shownTexts;
+    try { shownTexts = shownList(readShown?.()); }
     catch (e) { return no(`what the agent last showed him could not be read (${errText(e)})`); }
-    if (!requestShownIn(shownText, p)) {
+    if (!shownInAny(shownTexts, p)) {
       return no(`the request for code ${code} was built in another conversation, and the agent's message just before his reply did not show its summary alone (word for word)`);
     }
   }

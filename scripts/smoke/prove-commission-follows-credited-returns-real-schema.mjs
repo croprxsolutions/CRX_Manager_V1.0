@@ -148,7 +148,8 @@ function expectBefore(phase) {
 
 // A covering chain's outcome without run-specific ids, numbers and suffixes, so BEFORE and AFTER compare as text.
 const norm = (t) => t.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>')
-  .replace(/\b(SMK|RMA|INV|CM|CRT)-[\w-]+/g, '<no>').replace(/\b(?=[0-9]*[a-f])[0-9a-f]{8}\b/g, '<sfx>');  // a suffix has a letter; an amount never
+  .replace(/\b(SMK|RMA|INV|CM|CRT)-[\w-]+/g, '<no>').replace(/\b(?=[0-9]*[a-f])[0-9a-f]{8}\b/g, '<sfx>')  // a suffix has a letter; an amount never
+  .replace(/(\[SMOKE\] [A-Za-z][\w ]*?) [0-9]{8}(?= —)/g, '$1 <sfx>');  // an all-digit suffix after a fixture name
 function covering(phase, before) {
   const seen = new Map();
   for (const [file, pre] of COVERING) {

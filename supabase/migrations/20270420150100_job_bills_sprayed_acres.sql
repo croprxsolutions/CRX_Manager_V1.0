@@ -5,7 +5,7 @@
 -- work; the PR re-creates Transfer to Invoice and waits for Taha's GitHub Approve; no agent merges it.
 --
 -- Written 2026-12-06. STATUS: NOT APPLIED (local candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270419184700_job_bills_sprayed_acres.md. Re-read the live ledger before applying.
+-- docs/reference/migrations.d/20270420150100_job_bills_sprayed_acres.md. Re-read the live ledger before applying.
 --
 -- WHY: completion wrote the acres sprayed per field on the spray record but took stock for the planned chemical quantities,
 --   and Transfer to Invoice (manual and office auto-draft) billed job_fields.acres_to_treat and the planned quantities.

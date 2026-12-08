@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270419184700_job_bills_sprayed_acres (KI-185, #2176; contract
+ * Real-schema proof for 20270420150100_job_bills_sprayed_acres (KI-185, #2176; contract
  * docs/plans/2026-11-22-job-bills-sprayed-acres-CONTRACT.md). Replays every post-baseline migration up to the candidate
  * (shared harness), then completes and invoices jobs through the real complete_job and transfer_job_to_invoice as a
  * signed-in admin. Fixture: grower A's field FA, grower B's field FB, one chemical at 1 Gal/acre, $15/Gal ($5 cost),
@@ -22,7 +22,7 @@ import path from 'node:path';
 import { buildContainer, removeContainer, docker, psql, scalar, seedUsers, id, USERS, ROOT, NAME } from './undo-paths/harness.mjs';
 
 const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
-const CANDIDATE = path.join(ROOT, 'supabase', 'migrations', '20270419184700_job_bills_sprayed_acres.sql');
+const CANDIDATE = path.join(ROOT, 'supabase', 'migrations', '20270420150100_job_bills_sprayed_acres.sql');
 const CUST_A = id('c1'), CUST_B = id('c2'), FA = id('f1'), FB = id('f2'), FS = id('f3'), FN = id('f4'), PROD = id('b1'), SVC = id('5e1');
 
 const run = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'],

@@ -46,6 +46,8 @@
 
 **Decision (Mason, 2026-12-08, Q22, asked directly in the lane C session):** "A: reading saved on its own (Recommended)". The crew's phone sends the field pass and the tank leftover reading as two separate saves, with nothing extra for the crew, so a refused pass can never take the reading with it and the reading is always kept for the office; the batch switch stays off in production until phones with this change are the ones in use.
 
+**Decision (Mason, 2026-12-08, review loop, asked directly in the lane C session):** "Yes, freeze after 53". After about 53 review rounds with the number of findings no longer falling, the 2.5 contract is frozen at v55: round 53 is folded in once, and anything still open becomes a required build-time proof against the real database instead of another paper review round. The batch switch stays off in production until those proofs pass.
+
 **Why:** these are the business rules behind `docs/plans/field-application/CONTRACT-review-checks.md` (slice 2.5); the answers were relayed from the field application orchestrator chat with Mason's exact words.
 
 **What this forbids/implies:** the 2.5 build and the slice 3 billing engine follow these rules; no typed increase of billed product; no automatic billing of no-acre tank product; no close blocker for it (the invoice waits instead); a tank fix never unposts, credits or re-invoices a final bill (Q7).

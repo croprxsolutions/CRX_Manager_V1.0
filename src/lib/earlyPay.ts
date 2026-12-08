@@ -89,7 +89,7 @@ export function prepayFullCents(
   const rest = r.balanceCents - r.pendingCents;
   const withDiscount = offer && today <= offer.discountDate ? rest - offer.offerCents : 0;
   // Final Sol F2: pending allocations already leave exactly the offer, so the discount is earned: add nothing.
-  if (offer && today <= offer.discountDate && withDiscount === 0) return { cents: 0, discountCents: offer.offerCents };
+  if (offer && today <= offer.discountDate && withDiscount === 0 && r.pendingCents > 0) return { cents: 0, discountCents: offer.offerCents };
   if (offer && withDiscount > 0 && r.bucketCents >= withDiscount) return { cents: withDiscount, discountCents: offer.offerCents };
   return { cents: Math.max(Math.min(r.bucketCents, rest), 0), discountCents: 0 };
 }

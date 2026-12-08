@@ -1822,8 +1822,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       // Overpay -> prepay credit (parity with the Payments/allocation screen): cap this
       // invoice's allocation at its own balance and let allocate_payment bank any excess as
       // a prepay credit, instead of rejecting the whole payment for exceeding the balance.
-      allocationCents: payAllocationCents !== null && payAllocationCents <= amountCents
-        ? payAllocationCents : Math.min(amountCents, invoice.balance_cents || 0),
+      allocationCents: Math.min(payAllocationCents !== null && payAllocationCents <= amountCents ? payAllocationCents : amountCents,
+        invoice.balance_cents || 0),
       method: payMethod,
       reference: payRef,
       notes: payNotes,

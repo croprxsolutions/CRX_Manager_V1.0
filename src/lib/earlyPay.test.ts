@@ -126,5 +126,8 @@ describe('8 Dec final Sol F2', () => {
     const offer = { offerCents: 2474, discountDate: '2026-12-11' };
     expect(prepayFullCents({ balanceCents: 123700, pendingCents: 121226, bucketCents: 300000 }, offer, '2026-12-09'))
       .toEqual({ cents: 0, discountCents: 2474 });
+    // Nothing pending: Full pays the rest as before (Sol narrow LOW).
+    expect(prepayFullCents({ balanceCents: 2474, pendingCents: 0, bucketCents: 10000 }, offer, '2026-12-09'))
+      .toEqual({ cents: 2474, discountCents: 0 });
   });
 });

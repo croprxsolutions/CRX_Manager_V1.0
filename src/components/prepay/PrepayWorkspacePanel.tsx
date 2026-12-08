@@ -59,6 +59,24 @@ interface PendingAllocation {
 }
 
 
+type EarlyPayOffers = Record<string, { offerCents: number; discountDate: string }>;
+
+// M5 (Mason's review MED 4): "Full" pays an invoice with an open early-pay offer in full WITH its discount. Only
+// offers the database still says can be earned; a failed read leaves Full as it was (the whole rest).
+async function readEarlyPayOffers(loaded: UnpaidInvoice[]): Promise<EarlyPayOffers> {
+  const offers: EarlyPayOffers = {};
+  const offered = loaded.filter((i) => i.invoice_type === 'chemical_sale' && (i.discount_earned_cents ?? 0) > 0).map((i) => i.id);
+  for (let i = 0; i < offered.length; i += 500) {
+    const { data: ep, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: offered.slice(i, i + 500) });
+    let rows: Array<{ invoice_id: string; offer_cents: number; discount_date: string | null; taken_cents: number; blocked: string | null }> | null = null;
+    if (!epError) { try { rows = assertRpcResult(ep, 'get_invoice_early_pay'); } catch { rows = null; } }
+    for (const r of Array.isArray(rows) ? rows : []) {
+      if (r.offer_cents > 0 && r.discount_date && r.taken_cents === 0 && !r.blocked) offers[r.invoice_id] = { offerCents: r.offer_cents, discountDate: r.discount_date };
+    }
+  }
+  return offers;
+}
+
 export default function PrepayWorkspacePanel() {
   const { profile } = useAuth();
   const { toast } = useToast();
@@ -84,7 +102,7 @@ export default function PrepayWorkspacePanel() {
   const [buckets, setBuckets] = useState<PrepayBucket[]>([]);
   const [invoices, setInvoices] = useState<UnpaidInvoice[]>([]);
   // M5: open early-pay offers that a prepay applied today can still take (get_invoice_early_pay), by invoice id.
-  const [earlyPayOffers, setEarlyPayOffers] = useState<Record<string, { offerCents: number; discountDate: string }>>({});
+  const [earlyPayOffers, setEarlyPayOffers] = useState<EarlyPayOffers>({});
   const [pendingAllocations, setPendingAllocations] = useState<PendingAllocation[]>([]);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -169,19 +187,8 @@ export default function PrepayWorkspacePanel() {
     // A failed read clears BOTH lists: applying credits against half a picture is unsafe.
     const failed = Boolean(bucketsRes.error || invoicesRes.error || !bucketsRes.data || !invoicesRes.data);
     const loaded = failed ? [] : ((invoicesRes.data ?? []) as UnpaidInvoice[]);
-    // M5 (Mason's review MED 4): "Full" pays an invoice with an open early-pay offer in full WITH its discount. Only
-    // offers the database still says can be earned; a failed read leaves Full as it was (the whole rest).
-    const offers: Record<string, { offerCents: number; discountDate: string }> = {};
-    const offered = loaded.filter((i) => i.invoice_type === 'chemical_sale' && (i.discount_earned_cents ?? 0) > 0).map((i) => i.id);
-    for (let i = 0; i < offered.length; i += 500) {
-      const { data: ep, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: offered.slice(i, i + 500) });
-      if (seq !== loadSeq.current) return;
-      let rows: Array<{ invoice_id: string; offer_cents: number; discount_date: string | null; taken_cents: number; blocked: string | null }> | null = null;
-      if (!epError) { try { rows = assertRpcResult(ep, 'get_invoice_early_pay'); } catch { rows = null; } }
-      for (const r of Array.isArray(rows) ? rows : []) {
-        if (r.offer_cents > 0 && r.discount_date && r.taken_cents === 0 && !r.blocked) offers[r.invoice_id] = { offerCents: r.offer_cents, discountDate: r.discount_date };
-      }
-    }
+    const offers = await readEarlyPayOffers(loaded);
+    if (seq !== loadSeq.current) return;
     setEarlyPayOffers(offers);
     setBuckets(failed ? [] : (bucketsRes.data ?? []));
     setInvoices(loaded);

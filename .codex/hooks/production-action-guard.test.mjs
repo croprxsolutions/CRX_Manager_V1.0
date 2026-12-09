@@ -4419,7 +4419,12 @@ try {
     writeFileSync(path.join(fresh.repo, "src", "components", "Fresh.tsx"), "export const fresh = 2;\n", "utf8");
     git(fresh.repo, ["commit", "-am", "unreviewed change"]);
     const unreviewed = git(fresh.repo, ["rev-parse", "HEAD"]);
-    for (const command of ["git push origin HEAD:feature/test", "bash -c 'git push origin HEAD:feature/test'", "git status; git push origin feature/test"]) {
+    for (const command of [
+      "git push origin HEAD:feature/test", "bash -c 'git push origin HEAD:feature/test'", "git status; git push origin feature/test",
+      // Luna HIGH: a quoted git path with spaces is still git.
+      "& 'C:\\Program Files\\Git\\cmd\\git.exe' push origin HEAD:feature/test", "\"C:/Program Files/Git/bin/git.exe\" push origin HEAD:feature/test",
+      "GIT_TRACE=0 git push origin HEAD:feature/test",
+    ]) {
       const verdict = evaluateProductionAction({ toolName: "Bash", toolInput: { command }, repoDir: fresh.repo });
       assert.equal(verdict.blocked, true, `an unreviewed commit is refused: ${command}`);
       assert.match(verdict.reason, /CODEX PUSH GATE: no record that Luna xhigh reviewed/, command);

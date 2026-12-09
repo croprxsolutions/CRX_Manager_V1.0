@@ -879,8 +879,9 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
 const CODEX_ADVISORY_BUDGET_MS = 75_000;
 // The pre-push review warning's share, spent only after every gate passed (PR #3063 Codex App P2).
 const REVIEW_NOTICE_BUDGET_MS = 10_000;
-// A shell segment whose command is git: optional PowerShell `&`, VAR=value prefixes, a path to git(.exe).
-const RUNS_GIT_RE = /^\s*(?:&\s*)?(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*["']?(?:[^\s"']*[\\/])?git(?:\.exe)?["']?\s/i;
+// A shell segment whose command is git: optional PowerShell `&` or `.`, VAR=value prefixes, then git(.exe)
+// bare, by a path, or by a quoted path that may hold spaces ("C:\Program Files\Git\cmd\git.exe").
+const RUNS_GIT_RE = /^\s*(?:[&.]\s*)?(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:"(?:[^"]*[\\/])?git(?:\.exe)?"|'(?:[^']*[\\/])?git(?:\.exe)?'|(?:[^\s"']*[\\/])?git(?:\.exe)?)\s/i;
 
 // The hard gates' share of this hook (see createHardGateBudget). The timeout
 // mirrors this hook's entry in .codex/hooks.json and the per-call cap mirrors

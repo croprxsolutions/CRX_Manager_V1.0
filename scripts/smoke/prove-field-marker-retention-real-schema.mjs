@@ -81,8 +81,13 @@ try {
 
   // A marker first saved after the upgrade still gets a durable receipt.
   psql(asAccount(admin, place(newPin, otherField), 'COMMIT'));
-  assert.equal(scalar(`SELECT count(*) FROM public.field_marker_create_receipts WHERE id='${newPin}' AND field_id='${otherField}' AND created_by='${admin}'`), '1');
+  const newReceipt = `SELECT count(*) FROM public.field_marker_create_receipts WHERE id = '${newPin}' AND field_id = '${otherField}' AND created_by = '${admin}'`;
+  assert.equal(scalar(newReceipt), '1');
   assert.equal(saveState(admin, newPin, otherField), 'saved');
+  assert.equal(scalar(asAccount(admin, `DELETE FROM public.field_obstacles WHERE id = '${newPin}' RETURNING id`, 'COMMIT')), newPin);
+  assert.equal(scalar(newReceipt), '1', 'post-upgrade receipt survives marker deletion');
+  assert.equal(saveState(admin, newPin, otherField), 'removed');
+  assertReserved(newPin, otherField);
 
   const deletePin = `DELETE FROM public.field_obstacles WHERE id = '${deletedPin}' RETURNING id`;
   assert.equal(scalar(asAccount(rep, deletePin, 'COMMIT')), deletedPin);

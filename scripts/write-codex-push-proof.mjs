@@ -1424,6 +1424,17 @@ export function safeReviewCaptureText(value, label) {
   return `[${label} omitted because it contained secret-shaped text; SHA-256 ${sha256Bytes(Buffer.from(text, "utf8"))}]`;
 }
 
+// A clean Sol can still list problems the change did not create; they need tracked issues, so the
+// clean path prints them instead of leaving them only in the capture (Terra, 2026-12-09).
+export function followUpSection(stdout) {
+  const text = String(stdout || "");
+  const start = text.search(/^.*(?:PRE-EXISTING|RELEASE) FOLLOW-UPS.*$/im);
+  if (start < 0) return "";
+  const rest = text.slice(start);
+  const end = rest.search(new RegExp(`^${CODEX_VERDICT_TOKEN}:`, "im"));
+  return safeReviewCaptureText((end < 0 ? rest : rest.slice(0, end)).trim(), "Follow-up list");
+}
+
 export function captureReviewOutput(root, result, runInfo = {}) {
   const outPath = path.join(root, ".claude", "session-state", "codex-review-latest.txt");
   mkdirSync(path.dirname(outPath), { recursive: true });
@@ -3779,6 +3790,13 @@ export function run(argv = process.argv.slice(2)) {
       `reviewer binary ${codexRun.codexBin}${codexRun.fallbackUsed ? " — sandbox-startup fallback" : ""}).\n`,
     );
     askTahaAfterCleanSol(root, headAfter);
+    const followUps = followUpSection(result.stdout);
+    if (followUps) {
+      process.stdout.write(
+        `\nSol listed problems this change did not create. They do not block; give each a GitHub issue and a ` +
+        `## Follow-ups line (ship.md):\n${followUps}\n`,
+      );
+    }
     if (baseAfter !== proofBase) {
       process.stdout.write(
         `${target} (now ${baseAfter}) is ahead of the base this review was bound to. The clean review is kept, bound to ` +

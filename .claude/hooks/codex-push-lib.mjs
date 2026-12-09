@@ -2638,8 +2638,12 @@ function segmentOneReading(text, { honorQuotes, honorEscapes }) {
 // `Write-Output(…)` and backticks all run a command inside another one, and three
 // review rounds showed a parser that finds the merge inside them keeps leaking.
 // Quote and escape characters are dropped first, so `mer\ge` or `"merge"` still match.
+//
+// One exception (Mason, 2026-12-06; Taha's review of #3195): when the WHOLE command is
+// one quoted note (`cat > FILE <<'WORD'` … `WORD`), the note is not read. Anything before
+// or after it, such as running that file, keeps the whole text; see commandWithoutTextHeredocs.
 export function mergeNearNestedCommand(command) {
-  const text = String(command || "");
+  const text = commandWithoutTextHeredocs(command);
   if (!/[()`]/.test(text)) return false;
   // Line continuations (`\`, `^` or a backtick before a line break) join words, so they go first.
   const joined = text.replace(/[\\^`]\r?\n/g, "").replace(/[\\^"']/g, "");

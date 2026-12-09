@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { APP_REPO_NAME } from "./app-repo-identity.mjs";
 import { gitPushCwd, headContainsBaseOnGitHub, isGitPush, mergeBaseOnGitHub, nativeFolder, proofSearchDirs, proofValid, proofValidForMerge } from "./codex-push-lib.mjs";
 import { solRiskOnGitHub } from "./sol-risk-lib.mjs";
-import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneProblem, TAHA_LOGIN, wiringOnly } from "./taha-lane-lib.mjs";
+import { isGuardFile, prFilesOnGitHub,tahaApprovedOnGitHub, tahaLaneProblem, TAHA_LOGIN, wiringOnly } from "./taha-lane-lib.mjs";
 
 const LABEL = "ready-for-taha";
 // One deadline for the whole hook (Taha LOW 3). The router's 40 s limit holds the DIRTY-PR warning (up to 15 s)
@@ -169,7 +169,8 @@ export function askTahaAfterSol({ cwd, headSha = null, pr: target = null, gh = d
   try {
     const { isAncestor, mergeBase } = githubAncestry(call);
     const covered = pr?.state === "OPEN" ? solCoversHead({ pr, readProof: read, isAncestor, mergeBase, laterRisky: laterSolRisk(call), now }) : false;
-    const files = () => prFilesOnGitHub({ repo: undefined, gh: call, number: pr.number, headSha: pr.headRefOid });
+    let list;
+    const files = () => (list ??= prFilesOnGitHub({ repo: undefined, gh: call, number: pr.number, headSha: pr.headRefOid }));
     const problem = tahaReadyAfterSolProblem({ pr, proofClean: covered !== false, files });
     // An unreadable list is not "not lane" (Taha LOW 2, Codex bot): say so, as the other unfinished paths do.
     if (problem === FILES_UNREADABLE || problem === LANE_UNKNOWN) return unfinished(pr, pr.number, problem);
@@ -180,7 +181,9 @@ export function askTahaAfterSol({ cwd, headSha = null, pr: target = null, gh = d
     // tahaApprovedOnGitHub reads a failed call as "not carried", so a failure is recorded here (Codex bot).
     let carryFailed = false;
     const carryCall = (args) => { try { return call(args); } catch (error) { carryFailed = true; throw error; } };
-    if (approvedEarlier && tahaApprovedOnGitHub({ repo: undefined, gh: carryCall, pullRequest: pr.number, headSha: pr.headRefOid })) return "";
+    // Guard files take only an Approve of this exact head, as at the merge gate (Mason, 2026-12-08).
+    const exactHead = approvedEarlier && Boolean(tahaLaneProblem({ files: files() })?.files.some(isGuardFile));
+    if (approvedEarlier && tahaApprovedOnGitHub({ repo: undefined, gh: carryCall, pullRequest: pr.number, headSha: pr.headRefOid, exactHead })) return "";
     // Unfinished carry check: never a plain re-ask, since his sign-off may still stand (Taha MED 1, delta).
     if (approvedEarlier && (carryFailed || Date.now() >= deadline)) {
       return `PR #${pr.number}: not labelled for Taha yet. Taha signed off an earlier commit and GitHub could not finish checking whether it carries over. `

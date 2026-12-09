@@ -1,0 +1,504 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useAuth } from '../../contexts/AuthContext';
+import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { useToast } from '../ui/Toast';
+import { type DropdownOption } from '../ui/Dropdown';
+import {
+  applicatorErrorMessage,
+  earlierTankGallons,
+  isUncertainApplicatorSaveError,
+  saveApplicatorWorkEntry,
+  tankOverdrawMessage,
+  tankShortMessage,
+  type ApplicatorLoadChoice,
+  type ApplicatorPhoneField,
+  type ApplicatorPhoneJob,
+  type ApplicatorWorkEntryDraft,
+  type CrewMemberChoice,
+  type GaugeDisposition,
+  type NextLoadProposal,
+  type WorkEntryWeatherDraft,
+} from './applicatorPhoneApi';
+import { getTankSizeProblem } from './applicatorTankRead';
+import {
+  CrewSection,
+  GaugeSection,
+  LoadSegmentsSection,
+  NextLoadProposalSection,
+  NotesSection,
+  PauseFieldSection,
+  RestrictedUseSection,
+  SavedWorkEntriesSection,
+  WeatherSection,
+  WorkEntryTimingSection,
+  WorkEntrySaveAction,
+  EntryProblemNotice,
+  EntryConfirmationNotice,
+} from './ApplicatorWorkEntrySections';
+import useApplicatorWorkEntryResources from './useApplicatorWorkEntryResources';
+import {
+  areSegmentsReady,
+  centralSprayDate,
+  choiceKey,
+  getSegmentDrafts,
+  localDateTimeValue,
+  timingProblem,
+  type SegmentInput,
+} from './applicatorPhoneFormUtils';
+
+function isGaugeDisposition(value: string): value is GaugeDisposition {
+  return value === 'ran_dry' || value === 'carried' || value === 'to_tote';
+}
+
+// An answer is required (Mason 2026-12-07): a finished tank left unanswered would carry nothing into the next load.
+function isGaugeReady(outcome: string, gallonsLeft: string, finishAlreadyRecorded: boolean): boolean {
+  if (finishAlreadyRecorded) return outcome === 'not_finished';
+  return outcome === 'not_finished' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && isPositiveAmount(gallonsLeft));
+}
+
+function isPositiveAmount(value: string): boolean {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0;
+}
+
+function isTimingReady(startedAt: string, problem: string | null): boolean {
+  return startedAt !== '' && problem === null;
+}
+
+function isTankReady(overTank: string | null, shortKey: string | null, shortConfirmedFor: string | null): boolean {
+  return overTank === null && (shortKey === null || shortKey === shortConfirmedFor);
+}
+
+const acreageFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 21 });
+const acreageEstimateFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 });
+
+// shortcut: acres left come from the job list loaded when the form opened; a pass saved on another phone meanwhile is not counted (office review is the backstop); upgrade by re-reading the field before save.
+function acreageWarning(field: ApplicatorPhoneField, acres: number): string | null {
+  const { plannedAcres, plannedAcresLeft, sprayedAcres, closedAcres } = field;
+  // The reader also returns a zero plan for fields that have no planned acreage on file.
+  if (plannedAcres === null || plannedAcres <= 0 || plannedAcresLeft === null) return null;
+  if (!Number.isFinite(acres) || acres <= plannedAcresLeft) return null;
+  const details = [
+    `${acreageFormat.format(plannedAcresLeft)} left`,
+    `${acreageFormat.format(plannedAcres)} planned`,
+    sprayedAcres === null ? null : `${acreageFormat.format(sprayedAcres)} already logged`,
+    closedAcres ? `${acreageFormat.format(closedAcres)} closed by the office` : null,
+  ].filter(Boolean).join(', ');
+  return `You entered ${acreageFormat.format(acres)} acres, more than this field has left on the plan (${details}). Check the number.`;
+}
+
+function unfinishedFieldWarning(field: ApplicatorPhoneField, acres: number): string | null {
+  if (!Number.isFinite(acres) || acres <= 0) return null;
+  const { plannedAcres, plannedAcresLeft, reportedAcresLeft } = field;
+  const planRemaining = plannedAcres !== null && plannedAcres > 0 ? plannedAcresLeft ?? 0 : 0;
+
+  // A previous Pause can say there is more left than the plan accounts for.
+  // shortcut: A pass backdated before the latest Pause report or an office closure after it can show a false acres-left notice. Upgrade by having the reader return the report time and closure ordering.
+  const remaining = Math.max(planRemaining, reportedAcresLeft ?? 0) - acres;
+  if (remaining <= 0) return null;
+  return `This field still has about ${acreageEstimateFormat.format(remaining)} acres left. Tick Pause this field if you'll spray more of it (including from another tank), or tick here to confirm the field is finished.`;
+}
+
+function useAcreageConfirmation(message: string | null, figures: readonly (string | number | boolean | null)[]) {
+  const key = message && JSON.stringify(figures);
+  const [confirmation, setConfirmation] = useState({ key, checked: false });
+  if (confirmation.key !== key) setConfirmation({ key, checked: false });
+  const confirmed = confirmation.key === key && confirmation.checked;
+  return {
+    ready: key === null || confirmed,
+    notice: { message, confirmed, onConfirmedChange: (checked: boolean) => setConfirmation({ key, checked }) },
+  };
+}
+
+function useWorkEntryAcreageChecks(field: ApplicatorPhoneField, acres: string, paused: boolean, retryDraft: ApplicatorWorkEntryDraft | undefined) {
+  const figures = [field.fieldId, acres, field.plannedAcres, field.plannedAcresLeft, field.sprayedAcres, field.closedAcres];
+  const sprayed = Number(acres);
+  // The refreshed balances may already include the pass whose receipt we are recovering.
+  const abovePlan = useAcreageConfirmation(retryDraft ? null : acreageWarning(field, sprayed), figures);
+  const unfinished = useAcreageConfirmation(retryDraft || paused ? null : unfinishedFieldWarning(field, sprayed), [
+    ...figures, paused, field.reportedAcresLeft,
+  ]);
+  return { abovePlan: abovePlan.notice, unfinished: unfinished.notice, ready: abovePlan.ready && unfinished.ready };
+}
+
+// Over the tank refuses the save; well short of it needs the applicator's confirmation.
+function workEntryTankChecks(
+  draft: ApplicatorWorkEntryDraft,
+  retryDraft: ApplicatorWorkEntryDraft | undefined,
+  jobs: ApplicatorPhoneJob[],
+  segments: SegmentInput[],
+) {
+  const tank = (retryDraft ?? draft).segments[0];
+  const readings = {
+    finishAlreadyRecorded: typeof tank?.savedLeftoverGallons === 'number',
+    tankSizeProblem: getTankSizeProblem(tank),
+    mixedAt: tank?.mixedAt ?? null,
+  };
+  // A refresh can include the pass whose receipt we are trying to recover.
+  // shortcut: the skip also applies when the first attempt never reached the server (offline before send), so new tank info and the acreage warning in between go unchecked; upgrade with a receipt lookup by key.
+  if (!tank || retryDraft) return { ...readings, overTank: null, shortTank: null, shortKey: null };
+  const { carrierRateGpa } = draft;
+  const gauge = readings.finishAlreadyRecorded ? null : draft.gauge;
+  // shortcut: earlier passes only cover this applicator's own open jobs (scheduled/in_progress), excluding closed jobs
+  // and other applicators' jobs on a shared tank. The server no longer refuses over-tank work (20270419170000), so
+  // office tank flags are the backstop. Upgrade by reading the tank's pass total from the server.
+  const earlier = earlierTankGallons(jobs.flatMap((each) => each.entries), tank.loadId);
+  const overTank = tankOverdrawMessage(tank, carrierRateGpa, gauge, earlier);
+  const shortTank = tankShortMessage(tank, carrierRateGpa, gauge, earlier);
+  const shortKey = shortTank && JSON.stringify([shortTank, segments, carrierRateGpa, gauge]);
+  return { ...readings, overTank, shortTank, shortKey };
+}
+
+function useWorkEntrySave(draft: ApplicatorWorkEntryDraft) {
+  const { getKeyFor, resetKeyFor } = useIdempotencyKey('field_app_work_entry', draft.applicatorId || 'signed-out');
+  const [unresolvedDrafts, setUnresolvedDrafts] = useState(() => new Map<string, ApplicatorWorkEntryDraft>());
+  // A refreshed tank finish is validation context, so it does not change the scope of a receipt.
+  const keyScope = JSON.stringify(draft, (key, value: unknown) => key === 'savedLeftoverGallons' ? undefined : value);
+  const retryDraft = unresolvedDrafts.get(keyScope);
+
+  async function save() {
+    const idempotencyKey = getKeyFor(keyScope);
+    try {
+      const result = await saveApplicatorWorkEntry(retryDraft ?? draft, idempotencyKey);
+      resetKeyFor(keyScope);
+      if (retryDraft) {
+        setUnresolvedDrafts((current) => {
+          const next = new Map(current);
+          next.delete(keyScope);
+          return next;
+        });
+      }
+      return result;
+    } catch (error) {
+      // Keep the original validated readings and key until the service confirms the save.
+      if (!retryDraft && isUncertainApplicatorSaveError(error)) {
+        setUnresolvedDrafts((current) => new Map(current).set(keyScope, draft));
+      }
+      throw error;
+    }
+  }
+
+  return { retryDraft, save };
+}
+
+// A paused field must say how many acres are left (zero or more).
+function isPauseReady(paused: boolean, acresLeft: string): boolean {
+  const acres = Number(acresLeft);
+  return !paused || (acresLeft.trim() !== '' && Number.isFinite(acres) && acres >= 0);
+}
+
+// A pause typed now wins over the proposal from earlier passes.
+function proposalText(field: ApplicatorPhoneField, saved: NextLoadProposal | null, pause: { acresLeft: string; resumeNote: string } | null) {
+  if (pause && pause.acresLeft.trim() !== '') {
+    const acres = Number(pause.acresLeft);
+    return {
+      proposalLabel: Number.isFinite(acres) ? `${pause.acresLeft} acres to finish on field ${field.fieldName}` : null,
+      proposalNote: pause.resumeNote.trim() || null,
+    };
+  }
+  return savedProposalText(saved);
+}
+
+// Until a pause amount is typed, the figures from earlier passes still show.
+function savedProposalText(saved: NextLoadProposal | null) {
+  return {
+    proposalLabel: saved ? [
+      saved.reportedAcresLeft === null ? null : `You reported ${saved.reportedAcresLeft} acres left`,
+      saved.plannedAcresLeft === null ? null : `Plan: ${saved.plannedAcresLeft} acres not sprayed or closed on field ${saved.fieldName}`,
+    ].filter(Boolean).join(' · ') : null,
+    proposalNote: saved?.resumeNote ?? null,
+  };
+}
+
+// A refreshed crew list can drop someone the office deactivated; their hidden id would block every save.
+function useActiveCrewSelection(crewChoices: CrewMemberChoice[], toast: ReturnType<typeof useToast>['toast']) {
+  const [crewMemberIds, setCrewMemberIds] = useState<string[]>([]);
+  const [noCrew, setNoCrew] = useState(false);
+  const activeCrewIds = useMemo(() => {
+    const active = new Set(crewChoices.map((member) => member.id));
+    return crewMemberIds.filter((id) => active.has(id));
+  }, [crewChoices, crewMemberIds]);
+  useEffect(() => {
+    if (activeCrewIds.length === crewMemberIds.length) return;
+    setCrewMemberIds(activeCrewIds);
+    toast('warning', 'A checked crew member is no longer active and was unchecked. Tell the office if they worked this pass.');
+  }, [activeCrewIds, crewMemberIds.length, toast]);
+
+  function toggleMember(id: string) {
+    setNoCrew(false);
+    setCrewMemberIds((current) => current.includes(id) ? current.filter((memberId) => memberId !== id) : [...current, id]);
+  }
+
+  function changeNoCrew(checked: boolean) {
+    setNoCrew(checked);
+    if (checked) setCrewMemberIds([]);
+  }
+
+  return { ids: activeCrewIds, noCrew, answered: noCrew || activeCrewIds.length > 0, toggleMember, changeNoCrew };
+}
+
+function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoadChoice[]) {
+  const [segments, setSegments] = useState<SegmentInput[]>([{ choiceKey: '', acres: '' }]);
+  const [gaugeOutcome, setGaugeOutcome] = useState('');
+  const [carrierRateGpa, setCarrierRateGpa] = useState(plannedRate === null ? '' : String(plannedRate));
+  // One pass files one rate; with several loads the applicator confirms they all ran at it.
+  const [oneRateConfirmed, setOneRateConfirmed] = useState(false);
+  const [gallonsLeft, setGallonsLeft] = useState('');
+  // The confirmation holds the exact tank and readings it answered, so any change asks again.
+  const [shortConfirmedFor, setShortConfirmedFor] = useState<string | null>(null);
+
+  // The gauge reading (outcome and gallons) belongs to one tank; it is cleared together whenever that tank changes.
+  // The one-rate confirmation covers one set of loads, so it is cleared with them.
+  function clearGauge() {
+    setGaugeOutcome('');
+    setGallonsLeft('');
+    setOneRateConfirmed(false);
+  }
+
+  const [previousLoadChoices, setPreviousLoadChoices] = useState(loadChoices);
+  if (previousLoadChoices !== loadChoices) {
+    setPreviousLoadChoices(loadChoices);
+    // Revisit this if areSegmentsReady and buildWorkPassPayload ever allow more than one tank per entry.
+    const selectedKey = segments[0]?.choiceKey;
+    const previousTank = previousLoadChoices.find((choice) => choiceKey(choice) === selectedKey);
+    const refreshedTank = loadChoices.find((choice) => choiceKey(choice) === selectedKey);
+    // Keep the tank and acres when retrying a failed size lookup for the same mix.
+    if (!previousTank || !refreshedTank || (previousTank.tankGallons !== null && refreshedTank.tankGallons !== null)) {
+      setSegments(segments.map(() => ({ choiceKey: '', acres: '' })));
+      clearGauge();
+    } else if (refreshedTank.savedLeftoverGallons !== null) {
+      // A saved finish supersedes any draft finish for this tank.
+      if (isGaugeDisposition(gaugeOutcome)) setGaugeOutcome('');
+      setGallonsLeft('');
+    }
+    setShortConfirmedFor(null);
+  }
+
+  const loadOptions: DropdownOption[] = useMemo(
+    () => loadChoices.map((choice) => ({
+      value: choiceKey(choice),
+      label: choice.tankGallons === null ? `${choice.label} · Tank details unavailable` : choice.label,
+    })),
+    [loadChoices],
+  );
+  function setSegmentValue(index: number, patch: Partial<SegmentInput>) {
+    if (patch.choiceKey !== undefined && patch.choiceKey !== segments[index].choiceKey) setOneRateConfirmed(false);
+    // The gauge reading belongs to the last load; changing which load that is must not move it onto another tank.
+    if (index === segments.length - 1 && patch.choiceKey !== undefined && patch.choiceKey !== segments[index].choiceKey) {
+      clearGauge();
+    }
+    setSegments((current) => current.map((segment, segmentIndex) => segmentIndex === index ? { ...segment, ...patch } : segment));
+  }
+
+  return {
+    segments,
+    setSegmentValue,
+    loadOptions,
+    gaugeOutcome,
+    setGaugeOutcome,
+    gallonsLeft,
+    setGallonsLeft,
+    carrierRateGpa,
+    setCarrierRateGpa,
+    oneRateConfirmed,
+    setOneRateConfirmed,
+    shortConfirmedFor,
+    setShortConfirmedFor,
+  };
+}
+
+export default function ApplicatorWorkEntryForm({
+  job,
+  otherJobs,
+  field,
+  onSaved,
+  onSavingChange,
+}: {
+  job: ApplicatorPhoneJob;
+  /** The applicator's other open jobs: one tank can spray several of them (Mason 2026-12-07). */
+  otherJobs: ApplicatorPhoneJob[];
+  field: ApplicatorPhoneField;
+  onSaved: (fieldId: string) => void;
+  onSavingChange: (saving: boolean) => void;
+}) {
+  const { profile } = useAuth();
+  const { toast } = useToast();
+  const applicatorId = profile?.id ?? '';
+  // Blank until the applicator taps Now or types it: a pass logged after spraying must not file the time the form opened.
+  const [startedAt, setStartedAt] = useState('');
+  const [finishedAt, setFinishedAt] = useState('');
+  const [weather, setWeather] = useState<WorkEntryWeatherDraft>({ windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' });
+  const [notes, setNotes] = useState('');
+  const [pauseField, setPauseField] = useState(false);
+  const [acresLeft, setAcresLeft] = useState('');
+  const [resumeNote, setResumeNote] = useState('');
+  const [restrictedUseValues, setRestrictedUseValues] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const {
+    savedEntries,
+    loadChoices,
+    restrictedFields,
+    nextLoadProposal,
+    loadsState,
+    restrictedState,
+    retryLoads,
+    crewChoices,
+  } = useApplicatorWorkEntryResources(job, field);
+  const crew = useActiveCrewSelection(crewChoices, toast);
+  const {
+    segments,
+    setSegmentValue,
+    loadOptions,
+    gaugeOutcome,
+    setGaugeOutcome,
+    gallonsLeft,
+    setGallonsLeft,
+    carrierRateGpa,
+    setCarrierRateGpa,
+    oneRateConfirmed,
+    setOneRateConfirmed,
+    shortConfirmedFor,
+    setShortConfirmedFor,
+  } = useWorkEntryTank(job.carrierRateGpa, loadChoices);
+
+  const draft: ApplicatorWorkEntryDraft = {
+    jobId: job.id,
+    fieldId: field.fieldId,
+    applicatorId,
+    startedAt,
+    finishedAt,
+    segments: getSegmentDrafts(segments, loadChoices),
+    gauge: isGaugeDisposition(gaugeOutcome) ? { disposition: gaugeOutcome, gallonsLeft } : null,
+    weather,
+    // A refresh can replace the questions, so send only the answers on screen.
+    restrictedUseValues: Object.fromEntries(restrictedFields.map((prompt) => [prompt.promptId, restrictedUseValues[prompt.promptId] ?? ''])),
+    notes,
+    pause: pauseField ? { acresLeft, resumeNote } : null,
+    carrierRateGpa,
+    crewMemberIds: crew.ids,
+  };
+  const { retryDraft, save } = useWorkEntrySave(draft);
+  const acreageChecks = useWorkEntryAcreageChecks(field, segments[0].acres, pauseField, retryDraft);
+  const { finishAlreadyRecorded, tankSizeProblem, mixedAt, overTank, shortTank, shortKey } =
+    workEntryTankChecks(draft, retryDraft, [job, ...otherJobs], segments);
+
+  // Until a start time is entered, the same-day warning checks today.
+  const sprayDate = centralSprayDate(startedAt || localDateTimeValue(new Date()));
+  const matchingEntries = useMemo(
+    () => savedEntries.filter((entry) => entry.sprayDateCentral === sprayDate),
+    [savedEntries, sprayDate],
+  );
+  const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, draft.pause);
+  const timing = timingProblem(startedAt, finishedAt, mixedAt);
+  const canSave = loadsState === 'ready'
+    && restrictedState === 'ready'
+    && areSegmentsReady(segments, loadChoices)
+    && crew.answered
+    && tankSizeProblem === null
+    && isGaugeReady(gaugeOutcome, gallonsLeft, finishAlreadyRecorded)
+    && isPositiveAmount(carrierRateGpa)
+    && oneRateConfirmed
+    && isTimingReady(startedAt, timing)
+    && isTankReady(overTank, shortKey, shortConfirmedFor)
+    && acreageChecks.ready
+    && isPauseReady(pauseField, acresLeft)
+    && Boolean(applicatorId)
+    && !saving;
+
+  async function saveEntry() {
+    if (!canSave) return;
+    setSaving(true);
+    onSavingChange(true);
+    try {
+      const result = await save();
+      if (result.duplicate) {
+        toast('warning', 'Work entry saved. Another entry exists for this field today, so the office will review both.');
+      } else {
+        toast('success', 'Work entry saved.');
+      }
+      onSaved(field.fieldId);
+    } catch (error) {
+      toast('warning', applicatorErrorMessage(error, 'The save did not finish. It may or may not have saved: check Saved work entries after the list reloads before entering it again.'));
+    } finally {
+      setSaving(false);
+      onSavingChange(false);
+    }
+  }
+
+  return (
+    <div className="pb-28">
+      {/* Locked while a save is in flight, so what was sent is what the screen shows. */}
+      <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 border-0 p-0">
+      <WorkEntryTimingSection
+        field={field}
+        startedAt={startedAt}
+        finishedAt={finishedAt}
+        onStartedAtChange={setStartedAt}
+        onFinishedAtChange={setFinishedAt}
+        onStartedAtNow={() => setStartedAt(localDateTimeValue(new Date()))}
+        onFinishedAtNow={() => setFinishedAt(localDateTimeValue(new Date()))}
+      />
+      <LoadSegmentsSection
+        segments={segments}
+        loadOptions={loadOptions}
+        loadsState={loadsState}
+        onRetryLoads={retryLoads}
+        onSegmentChange={setSegmentValue}
+      />
+      <EntryConfirmationNotice {...acreageChecks.abovePlan} label="I confirm I sprayed this many acres." />
+      <EntryProblemNotice message={tankSizeProblem} />
+      <EntryProblemNotice message={timing} />
+      <CrewSection
+        choices={crewChoices}
+        selected={crew.ids}
+        noCrew={crew.noCrew}
+        onToggle={crew.toggleMember}
+        onNoCrewChange={crew.changeNoCrew}
+      />
+      <GaugeSection
+        gaugeOutcome={gaugeOutcome}
+        finishAlreadyRecorded={finishAlreadyRecorded}
+        gallonsLeft={gallonsLeft}
+        carrierRateGpa={carrierRateGpa}
+        plannedRateGpa={job.carrierRateGpa}
+        oneRateConfirmation={oneRateConfirmed}
+        onGaugeOutcomeChange={setGaugeOutcome}
+        onGallonsLeftChange={setGallonsLeft}
+        onCarrierRateChange={(value) => { setCarrierRateGpa(value); setOneRateConfirmed(false); }}
+        onOneRateConfirmedChange={setOneRateConfirmed}
+      />
+      <EntryProblemNotice message={overTank} />
+      <EntryConfirmationNotice
+        message={shortTank}
+        label="The gallons left are right; this tank also sprayed work not saved here."
+        confirmed={shortKey === shortConfirmedFor}
+        onConfirmedChange={(checked) => setShortConfirmedFor(checked ? shortKey : null)}
+      />
+      <WeatherSection
+        weather={weather}
+        onWeatherChange={(weatherField, value) => setWeather((current) => ({ ...current, [weatherField]: value }))}
+      />
+      <RestrictedUseSection
+        field={field}
+        restrictedState={restrictedState}
+        restrictedFields={restrictedFields}
+        values={restrictedUseValues}
+        onValueChange={(promptId, value) => setRestrictedUseValues((current) => ({ ...current, [promptId]: value }))}
+      />
+      <NotesSection notes={notes} onNotesChange={setNotes} />
+      <PauseFieldSection
+        paused={pauseField}
+        acresLeft={acresLeft}
+        resumeNote={resumeNote}
+        onToggle={() => setPauseField((current) => !current)}
+        onAcresLeftChange={setAcresLeft}
+        onResumeNoteChange={setResumeNote}
+      />
+      <EntryConfirmationNotice {...acreageChecks.unfinished} label="I confirm the field is finished." />
+      <NextLoadProposalSection proposalLabel={proposalLabel} proposalNote={proposalNote} />
+      <SavedWorkEntriesSection entries={savedEntries} matchingEntries={matchingEntries} sprayDate={sprayDate} />
+      </fieldset>
+      <WorkEntrySaveAction canSave={canSave} saving={saving} crewAnswered={crew.answered} onSave={() => void saveEntry()} />
+    </div>
+  );
+}

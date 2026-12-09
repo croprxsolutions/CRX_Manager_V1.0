@@ -120,7 +120,7 @@ Briefs (2026-11-25, from the merged slice 1 code): `docs/loops/field-app-s2-db.m
 | Office job screen on the 2.1 schema | MERGED (#3029, 2026-12-04; flags off) | |
 | Office tank mismatch flag list + admin Accept | MERGED (#3286, 2026-12-07) | For issue #3206 (the issue was still open on GitHub at this update) |
 | Office review/close screen; billing and rig controls; season reports | NOT STARTED | Planned in `NEXT-STEPS-2026-12-07.md`, after lane A |
-| Applicator phone screens | IN REVIEW (#2620) | Never-merge hold lifted for staging (Mason 2026-12-07); rebase and re-prove first |
+| Applicator phone screens | ON STAGING (#2620, merged 2026-12-07 as `01b407c5e`) | Sol r22: Mason skipped 4 tank-check HIGHs (#3291, #3292); acreage and leftover-acres checks warn and confirm (Mason "A"). Saving a pass not yet walked on staging: first field window (thin test run 2026-12-20). Follow-ups #3291-#3296 |
 | Map screens (crew and office) | NOT STARTED | Unblocked once the map engine swap (design step 1, engine part) merges into staging; Google pictures and search come in a later step and do not block these screens |
 
 Release dependency from settlement 25: `field_batch_stock_enabled` remains off in production until slice 2.5 review checks, the slice 3 billing engine, and the corrections route are live.

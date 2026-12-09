@@ -39,12 +39,11 @@ try {
     'public.ecr.aws/supabase/postgrest:v14.16']);
   apiStarted = true;
   const query = 'id, quantity, quantity_delivered, product:products(product_name), delivery:deliveries!inner(id, status, completed_at, updated_at, customer_id, delivery_number, signed_by, completion_evidence)';
-  for (const user of [USERS.admin, USERS.rep]) {
-    for (const scenario of [{ id: delivery, qty: 2, frozen: frozenPartial }, { id: fullDelivery, qty: 4, frozen: frozenFull }]) {
+  const readTrip = (user, deliveryId) => {
     let response = '';
     for (let attempt = 0; attempt < 30; attempt += 1) {
       const result = docker(['exec', NAME, 'curl', '-sS', '-i', '--get', '-H', `Authorization: Bearer ${jwt(user)}`,
-        '-H', 'Prefer: count=exact', '--data-urlencode', `select=${query}`, '--data-urlencode', `delivery_id=eq.${scenario.id}`,
+        '-H', 'Prefer: count=exact', '--data-urlencode', `select=${query}`, '--data-urlencode', `delivery_id=eq.${deliveryId}`,
         'http://127.0.0.1:3000/delivery_items'], { allowFailure: true });
       if (result.status === 0 && result.stdout.includes('HTTP/1.1 200')) { response = result.stdout; break; }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
@@ -52,6 +51,11 @@ try {
     assert.match(response, /content-range:\s*0-0\/1/i, 'the exact count is returned');
     const body = JSON.parse(response.slice(response.indexOf('\r\n\r\n') + 4));
     assert.equal(body.length, 1);
+    return body;
+  };
+  for (const user of [USERS.admin, USERS.rep]) {
+    for (const scenario of [{ id: delivery, qty: 2, frozen: frozenPartial }, { id: fullDelivery, qty: 4, frozen: frozenFull }]) {
+    const body = readTrip(user, scenario.id);
     assert.equal(body[0].delivery.id, scenario.id);
     assert.equal(body[0].delivery.status, 'completed');
     assert.equal(body[0].product.product_name, 'Synthetic product');
@@ -62,7 +66,10 @@ try {
   }
   for (const status of ['fulfilled', 'cancelled']) {
     psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.delivery_remainders SET status='${status}' WHERE id='${remainder}'; COMMIT;`);
-    assert.equal(scalar(`SELECT (quantity_delivered < quantity)::text FROM public.delivery_items WHERE id='${line}'`), frozenPartial, `${status} balance does not rewrite trip history`);
+    for (const user of [USERS.admin, USERS.rep]) {
+      const body = readTrip(user, delivery);
+      assert.equal(String(body.some((item) => item.quantity_delivered < item.quantity)), frozenPartial, `${status} balance preserves the fresh trip answer`);
+    }
     assert.equal(scalar(`SELECT receipt->>'is_partial' FROM public.delivery_receipt_queue WHERE delivery_id='${delivery}'`), frozenPartial);
   }
   console.log('MANUAL_CONFIRMATION_POSTGREST_QUERY_PROOF_PASS');

@@ -14,6 +14,8 @@ export interface FieldWorkDetails {
 }
 
 const unique = (values: string[]) => [...new Set(values)];
+/** The API returns at most this many rows per read (Supabase default max-rows). */
+const TANK_INPUT_READ_CAP = 1000;
 const amount = (value: number) => Number(value).toLocaleString('en-US', { maximumFractionDigits: 3 });
 
 interface FieldTagRow {
@@ -74,9 +76,16 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
     const loads = await supabaseUntyped.from('field_loads')
       .select('id, confirmed_at, finished_gallons, mixed_by_name, current_revision_id, carried_in_gallons').in('id', ids);
     if (loads.error) throw loads.error;
-    const inputs = await supabaseUntyped.from('field_load_inputs')
-      .select('load_id, revision_id, product_name, input_amount, input_unit, is_carried_in').in('load_id', ids);
+    const loadRows = (loads.data ?? []) as { current_revision_id: string | null }[];
+    const revisions = unique(loadRows.map((l) => l.current_revision_id ?? '').filter(Boolean));
+    // Only the current revision of each tank, and refuse a read that may have hit the server's row cap: an incomplete
+    // tank list must not look complete when the office decides between look-alike passes.
+    const inputs = revisions.length === 0 ? { data: [], error: null } : await supabaseUntyped.from('field_load_inputs')
+      .select('load_id, revision_id, product_name, input_amount, input_unit, is_carried_in').in('revision_id', revisions);
     if (inputs.error) throw inputs.error;
+    if ((inputs.data ?? []).length >= TANK_INPUT_READ_CAP || loadRows.length >= TANK_INPUT_READ_CAP) {
+      throw new Error('Too many tank lines to show at once.');
+    }
     const inputRows = (inputs.data ?? []) as { load_id: string; revision_id: string; product_name: string; input_amount: number; input_unit: string; is_carried_in?: boolean }[];
     for (const load of (loads.data ?? []) as { id: string; confirmed_at: string; finished_gallons: number; mixed_by_name: string; current_revision_id: string | null; carried_in_gallons?: number }[]) {
       const contents = inputRows.filter((i) => i.load_id === load.id && i.revision_id === load.current_revision_id)

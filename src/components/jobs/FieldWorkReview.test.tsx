@@ -180,6 +180,19 @@ describe('FieldWorkReview', () => {
     expect(screen.queryByText(/Old mix/)).not.toBeInTheDocument();
   });
 
+  it('a tank read that may be cut off, or misses a tank of the pass, holds duplicate decisions', async () => {
+    tables.field_load_inputs = Array.from({ length: 1000 }, (_, i) => ({ load_id: 'L1', revision_id: 'V1', product_name: `P${i}`, input_amount: 1, input_unit: 'gal' }));
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
+    const view = show();
+    expect(await screen.findByText('Tank details could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
+    view.unmount();
+    tables = defaultTables();
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true, segments: [{ segment_id: 'S9', load_id: 'L9', applied_acres: 40, changed: false }] })] }), error: null });
+    show();
+    expect(await screen.findByText('Tank details could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
+  });
+
   it('look-alike passes on the same tanks show how many acres each tank sprayed', async () => {
     tables.field_load_jobs = [{ load_id: 'L1' }, { load_id: 'L2' }];
     tables.field_loads = [

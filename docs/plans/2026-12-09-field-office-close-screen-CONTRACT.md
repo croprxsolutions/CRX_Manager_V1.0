@@ -128,3 +128,4 @@ This screen:
 - HIGH 2 any sales rep may link and close another rep's field work: the settled office rule (admin or sales rep with Jobs); put to Mason as a business decision.
 - HIGH 1, 3, 4 and the lane A MEDs: lane A's code (#3331); 1 and 3 are the findings Mason left unfixed; 4 (rate edit keeps the old planned amount for the next tank) is being fixed in lane A.
 - MEDs on this screen (customer change while Close is open, capped tank read, removed off-plan pass labels, off-plan link picker): named follow-ups.
+- Codex GitHub review at c4cace6635, P2 (tank inputs could be cut off by the API row cap): fixed; inputs are read only for each tank's current revision, a read at the cap is treated as failed, and a pass whose tank is missing from the details cannot be kept or removed (also covers the Sol MED "Tank details not found still enables Keep/Remove"). Unit test.

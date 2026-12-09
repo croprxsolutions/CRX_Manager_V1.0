@@ -301,7 +301,7 @@ function PassList({ passes, details, names, open, busy, canRemove, who, rig, onR
             tanks={details?.tanks ?? null}
             actions={open && (
               <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}`} busy={busy}
-                canRemove={canRemove(pass)} tanksKnown={details !== null}
+                canRemove={canRemove(pass)} tanksKnown={details !== null && pass.segments.every((seg) => details.tanks.has(seg.load_id))}
                 onReview={(decision, message) => onReview(pass, decision, message)}
                 onRemove={() => onPending({ kind: 'remove', pass })}
                 onLink={() => onPending({ kind: 'link', pass })} />

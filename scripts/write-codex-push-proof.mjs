@@ -3782,6 +3782,14 @@ export function run(argv = process.argv.slice(2)) {
   const verdict = codexReviewProofVerdict({ status: result.status, stdout: result.stdout });
 
   const proofBase = reviewProofBase({ root, headBefore, headAfter, baseBefore, baseAfter, cleanBefore, cleanAfter });
+  // Printed whatever the verdict: a later clean round may not find them again.
+  const followUps = followUpSection(result.stdout);
+  if (followUps) {
+    process.stdout.write(
+      `\nSol listed problems this change did not create. They do not block; give each a GitHub issue and a ` +
+      `## Follow-ups line (ship.md):\n${followUps}\n\n`,
+    );
+  }
 
   if (verdict && proofBase) {
     const proofPath = writeCodexPushProof({ root, headSha: headAfter, baseSha: proofBase, verdict, appliedHistory, reviewRef: target, releaseRules });
@@ -3790,13 +3798,6 @@ export function run(argv = process.argv.slice(2)) {
       `reviewer binary ${codexRun.codexBin}${codexRun.fallbackUsed ? " — sandbox-startup fallback" : ""}).\n`,
     );
     askTahaAfterCleanSol(root, headAfter);
-    const followUps = followUpSection(result.stdout);
-    if (followUps) {
-      process.stdout.write(
-        `\nSol listed problems this change did not create. They do not block; give each a GitHub issue and a ` +
-        `## Follow-ups line (ship.md):\n${followUps}\n`,
-      );
-    }
     if (baseAfter !== proofBase) {
       process.stdout.write(
         `${target} (now ${baseAfter}) is ahead of the base this review was bound to. The clean review is kept, bound to ` +

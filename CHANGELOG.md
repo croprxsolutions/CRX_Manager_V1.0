@@ -151,11 +151,11 @@ Releases of CRX Manager, newest first.
 * maps-step1 Roads switch checks fresh tiles, not cached ones (#2990) (#3042)
 * record Mason's yes for the one-Sol + batched-fix trial (#3040)
 * bump transitive dompurify 3.4.17 -> 3.5.1 (unblocks npm-audit-gate) (#3041)
-* back-merge main after 80ae777e6 (#3018)
 * align remaining CodeRabbit wording with the label-only rule (#3035)
 * retire the broken CodeRabbit label-gate workflow; keep the auto-review pin (#3023)
 * warn-only code-health preview at commit (#3024)
 * pm1-dropdowns and orders-paging specs match the current app (#3015)
+* tighten whole-item follow-up proof (#2865) (#3011)
 * keep the What's new dialog closed in walkthroughs (#3005)
 * second pass - known issues re-checked, build sheets marked built, stamps refreshed (#3000)
 

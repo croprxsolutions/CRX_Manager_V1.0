@@ -48,6 +48,7 @@ import {
   CODEX_REVIEW_EFFORT,
   CODEX_REVIEW_MODEL,
   REVIEW_FAILURE_CLASS_LINES,
+  REVIEW_PRE_EXISTING_LINES,
   REVIEW_PURPOSE_LINES,
   REVIEW_SEVERITY_LINES,
   REVIEW_TRUST_LINES,
@@ -237,7 +238,8 @@ function scopeLines(packet) {
   if (!packet) {
     return `You are sandboxed read-only and CANNOT run commands or open files — everything you need is
 inline below. This is a partial review (one commit or uncommitted edits); only a whole-branch
-round sees the full trees.`;
+round sees the full trees. Check a plan contract only as far as the diff shows it, and say so when
+a rule you would need to check is not in the diff.`;
   }
   return `Your working directory is a sanitized, Git-free review packet of the same change:
   BASE_SNAPSHOT/ is the exact tree the branch started from (merge base with ${packet.baseLabel}).
@@ -270,6 +272,10 @@ ${settledRules(settled)}
 ${REVIEW_FAILURE_CLASS_LINES.join("\n")}
 
 ${REVIEW_PURPOSE_LINES.join("\n")}
+
+${REVIEW_PRE_EXISTING_LINES.join("\n")}
+Leave [PRE-EXISTING] findings out of the LUNA_REVIEW count below; list each under the heading
+PRE-EXISTING FOLLOW-UPS, one line each (tag, file:line, summary).
 
 ${REVIEW_SEVERITY_LINES.join("\n")}
 

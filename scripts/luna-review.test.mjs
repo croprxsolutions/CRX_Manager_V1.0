@@ -26,7 +26,7 @@ import {
   readSettled,
   contractSettled,
   runLunaReview, solListChange, terraRefusal } from "./luna-review.mjs";
-import { REVIEW_FAILURE_CLASS_LINES, REVIEW_PURPOSE_LINES, REVIEW_SEVERITY_LINES, REVIEW_TRUST_LINES, buildCodexReviewPrompt, fixedGitExecutable } from "./write-codex-push-proof.mjs";
+import { REVIEW_FAILURE_CLASS_LINES, REVIEW_PRE_EXISTING_LINES, REVIEW_PURPOSE_LINES, REVIEW_SEVERITY_LINES, REVIEW_TRUST_LINES, buildCodexReviewPrompt, fixedGitExecutable } from "./write-codex-push-proof.mjs";
 import { tempDir } from "./lib/test-temp-dir.mjs";
 
 const canary = "CRXDIFF-TEST";
@@ -60,7 +60,7 @@ assert.ok(prompt.indexOf("has_function_privilege('public'") < prompt.indexOf("==
 // and Sol's gate prompt carries the same sections.
 {
   const sol = buildCodexReviewPrompt();
-  for (const section of [REVIEW_FAILURE_CLASS_LINES, REVIEW_TRUST_LINES, REVIEW_PURPOSE_LINES, REVIEW_SEVERITY_LINES]) {
+  for (const section of [REVIEW_FAILURE_CLASS_LINES, REVIEW_TRUST_LINES, REVIEW_PURPOSE_LINES, REVIEW_PRE_EXISTING_LINES, REVIEW_SEVERITY_LINES]) {
     const text = section.join("\n");
     assert.ok(prompt.includes(text) && prompt.indexOf(text) < prompt.indexOf("===== CANDIDATE DIFF (canary:"), section[0]);
     assert.ok(sol.includes(text), `Sol: ${section[0]}`);
@@ -70,6 +70,15 @@ assert.ok(prompt.indexOf("has_function_privilege('public'") < prompt.indexOf("==
   assert.match(packed, /BASE_SNAPSHOT\/ is the exact tree the branch started from \(merge base with origin\/staging\)/);
   assert.match(packed, /must cite that file:line/);
   assert.doesNotMatch(packed, /CANNOT run commands or open files/);
+  // Problems the change did not create are follow-ups, not blockers (Mason, 2026-12-09), in both
+  // prompts; a release review keeps its own release rules instead of a second copy.
+  assert.match(prompt, /Leave \[PRE-EXISTING\] findings out of the LUNA_REVIEW count/);
+  assert.match(sol, /Leave \[PRE-EXISTING\] findings out of the numbered finding lines, the count and the verdict/);
+  assert.ok(sol.indexOf("PRE-EXISTING (Mason") < sol.indexOf("Then end your reply"));
+  assert.match(sol, /makes newly reachable or copies into a new place, or one you cannot show is\nidentical in the base, is not covered/);
+  const release = buildCodexReviewPrompt({ release: true });
+  assert.match(release, /RELEASE RULES/);
+  assert.doesNotMatch(release, /PRE-EXISTING/);
 }
 
 // A valid run reaches a verdict, and each verdict has its own exit code.
@@ -463,7 +472,7 @@ assert.equal(nextStepHint("- BLOCKER: a.sql:3 — grants anon\n- MED: b.ts:2\nLU
   // No flag: the prompt is fixed (hash re-pinned 2026-12-09 when Luna took Sol's shared brief).
   assert.equal(
     createHash("sha256").update(buildLunaPrompt({ diff: "+x\n", canary })).digest("hex"),
-    "fe6c6832d057b9f31fdedcf1a7044abe090cef045e99c203e7077bf854f17daf",
+    "40718a85317507003b89f9bacbebd1696b2db69466b46a7dba52caf11d88e01e",
   );
   assert.equal(buildLunaPrompt({ diff: "+x\n", canary, settled: null }), buildLunaPrompt({ diff: "+x\n", canary }));
 

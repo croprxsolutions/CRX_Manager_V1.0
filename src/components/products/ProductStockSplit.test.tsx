@@ -335,6 +335,42 @@ describe('Split stock', () => {
     expect(rpc.mock.calls.filter(([name]) => name === 'split_product_stock')).toHaveLength(2);
   });
 
+  it('reopened after another tab settled its split, it stays locked and can check again if the first check fails', async () => {
+    await fillAndPreview();
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert');
+    await ready();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    // Another copy of the screen retries the same split and gets the receipt.
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    const second = render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+    fireEvent.click(second.getAllByRole('button', { name: 'Split stock…' }).at(-1)!);
+    const secondConfirm = await waitFor(() => {
+      const button = screen.getAllByRole('button', { name: 'Confirm split' }).at(-1)!;
+      expect(button).toBeEnabled();
+      return button;
+    });
+    rpc.mockResolvedValueOnce({ data: { ...receipt, replayed: true }, error: null });
+    fireEvent.click(secondConfirm);
+    await screen.findByText(/Split already recorded/);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    second.unmount();
+    // The first copy hears about it as another tab would (a storage event), then reopens; its first check fails.
+    const key = Object.keys(window.localStorage).find((k) => k.startsWith('crx:uncertain-mutation:v4:'))!;
+    window.dispatchEvent(new StorageEvent('storage', { key, storageArea: window.localStorage }));
+    lookup.reply.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Split stock…' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not reach CRX'));
+    expect(await screen.findByLabelText('Containers to move')).toHaveValue('2');
+    expect(screen.getByLabelText('Containers to move')).toBeDisabled();
+    lookup.reply.mockResolvedValueOnce({ data: record, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: 'Check whether it was recorded' }));
+    expect(await screen.findByText(/Split already recorded/)).toBeVisible();
+    expect(rpc.mock.calls.filter(([name]) => name === 'split_product_stock')).toHaveLength(2);
+  });
+
   it('names the product a saved split belongs to when this dialog is on another product', async () => {
     await fillAndPreview();
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });

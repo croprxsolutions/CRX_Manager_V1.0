@@ -86,7 +86,7 @@ columns; the policy change is server-only). The migration has its own reverse sc
 1. When source 100 Gal and target −10 Gal both cost $10.00 and 40 Gal moves, the estimate is −$100.00 (source loses
    $400 of value, target gains only $300 because 10 Gal fills the hole), not the old $0.00; with no target row → $0.00;
    target staying below zero (−10 → −7.5) → −$25.00; landing on zero → −$100.00; half cents round per row (+1 cent,
-   where rounding the sum once gives 0); fractional costs round per row. SQL smoke as admin.
+   where rounding the sum once gives 0; costs are whole cents by constraint, so only quantities make half cents). SQL smoke as admin.
 2. When the target has a zero or missing cost, it counts 0 (−$400.00 for 40 Gal out of A at $10); its cost field is
    "0" or null. SQL smoke.
 3. Cost fields are JSON strings for admin; absent for Office. SQL smoke.

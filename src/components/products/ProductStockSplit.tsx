@@ -183,7 +183,10 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     getIntentIdentity: (intent) => [productId, intent.target, intent.containers, intent.lot, intent.reason],
   });
   const frozen = splitIntent.isIntentResolved ? null : splitIntent.unresolvedIntent;
-  const unsure = frozen !== null || splitIntent.isForeignIntentLocked;
+  // This tab still holds an unanswered split that another tab already settled: locked until its receipt is read here.
+  const [peerSettled, setPeerSettled] = useState(false);
+  const ownSaved = frozen !== null || peerSettled;
+  const unsure = ownSaved || splitIntent.isForeignIntentLocked;
   const { foreignMessage, lockNote } = splitLockState(splitIntent);
 
   const fail = (err: unknown, context: string) => {
@@ -205,6 +208,7 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     intent: splitIntent, productId, profileId, onMessage: setError,
     onError: (err) => fail(err, 'product_stock_split_lookup'),
     onFound: (saved, row) => {
+      setPeerSettled(false);
       showSaved(saved);
       setError('');
       setDone({ quantity: row.quantity, stock_unit: row.stock_unit, source_after: row.source_after, target_after: row.target_after, replayed: true });
@@ -214,13 +218,15 @@ export default function ProductStockSplit({ productId, productName, profileId, d
 
   async function openDialog() {
     // Another tab already got the receipt for this tab's unanswered split: show it rather than a blank form.
-    if (splitIntent.getIsIntentResolved() && splitIntent.getAttemptIdempotencyKey()) void lookUpSaved(false);
+    const settledElsewhere = splitIntent.getIsIntentResolved() && splitIntent.getAttemptIdempotencyKey() !== null;
+    setPeerSettled(settledElsewhere);
+    if (settledElsewhere) void lookUpSaved(true);
     const mine = ++request.current;
     setOpen(true);
     setTargets(null);
     // Start clean, except after an unanswered confirm: that split, its preview and its key are retried as they
     // were (a new preview could fail once the first split has used the stock; the database replays by key first).
-    showSaved(frozen);
+    showSaved(settledElsewhere ? splitIntent.getUnresolvedIntent() : frozen);
     setDone(null);
     setError('');
     setBusy(true);
@@ -353,7 +359,7 @@ export default function ProductStockSplit({ productId, productName, profileId, d
             Once you split stock out of this product, CRX refuses to reverse its earlier receipts or stock counts that added stock, or cancel its earlier returns, even if you split it back; correct the stock with a stock adjustment instead.
           </p>
           {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
-          {!done && <SavedSplitActions intent={splitIntent} ownSaved={frozen !== null} checking={checking} disabled={waiting}
+          {!done && <SavedSplitActions intent={splitIntent} ownSaved={ownSaved} checking={checking} disabled={waiting}
             onCheck={() => void lookUpSaved(true)} />}
           {done ? (
             <SplitDone done={done} productName={productName} targetName={preview?.target_name} />

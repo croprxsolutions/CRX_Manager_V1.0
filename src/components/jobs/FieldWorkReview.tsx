@@ -250,7 +250,8 @@ function PassCard({ pass, where, who, rig, tanks, actions }: {
       </p>
       {tanks && pass.segments.length > 0 && (
         <ul className="mt-1 text-secondary">
-          {pass.segments.map((segment) => <li key={segment.segment_id}>{tankLine(tanks.get(segment.load_id))}</li>)}
+          {/* Acres per tank: two look-alike passes can share tanks but split the acres differently. */}
+          {pass.segments.map((segment) => <li key={segment.segment_id}>{acres(segment.applied_acres)} from: {tankLine(tanks.get(segment.load_id))}</li>)}
         </ul>
       )}
       {(pass.field.acres_left ?? 0) > 0 && (

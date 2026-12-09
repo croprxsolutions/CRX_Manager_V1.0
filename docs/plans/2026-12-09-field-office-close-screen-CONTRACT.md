@@ -121,3 +121,10 @@ This screen:
 
 - P2 Remove/Link dialogs kept a stale pass version after a conflict: fixed; a pass whose version changed (or that vanished) withdraws its open dialog (unit test).
 - P2 `jobChemicalPayload.ts:69` next tank after a supplier change: lane A's code (#3331), same as the Sol MED; logged as a lane A follow-up, not changed here.
+
+## Sol final round (head 59ffab956c; tool round 6 on #3353) — not clean
+
+- HIGH 5 look-alike passes hid acres per tank: fixed after the round; each tank line now starts with the acres that pass sprayed from it (unit test with two passes splitting the same two tanks 30/10 and 10/30). Needs the next Sol round, which waits for Mason.
+- HIGH 2 any sales rep may link and close another rep's field work: the settled office rule (admin or sales rep with Jobs); put to Mason as a business decision.
+- HIGH 1, 3, 4 and the lane A MEDs: lane A's code (#3331); 1 and 3 are the findings Mason left unfixed; 4 (rate edit keeps the old planned amount for the next tank) is being fixed in lane A.
+- MEDs on this screen (customer change while Close is open, capped tank read, removed off-plan pass labels, off-plan link picker): named follow-ups.

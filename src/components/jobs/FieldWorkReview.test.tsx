@@ -176,8 +176,27 @@ describe('FieldWorkReview', () => {
   it('each pass names the tank it sprayed and what is in it now', async () => {
     rpc.mockResolvedValueOnce({ data: work(), error: null });
     show();
-    expect(await screen.findByText(/^Tank mixed Dec 1, 8:00 AM by Pat Mixer, 400 gal: Weedout 10 gal$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^40 ac from: Tank mixed Dec 1, 8:00 AM by Pat Mixer, 400 gal: Weedout 10 gal$/)).toBeInTheDocument();
     expect(screen.queryByText(/Old mix/)).not.toBeInTheDocument();
+  });
+
+  it('look-alike passes on the same tanks show how many acres each tank sprayed', async () => {
+    tables.field_load_jobs = [{ load_id: 'L1' }, { load_id: 'L2' }];
+    tables.field_loads = [
+      { id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1' },
+      { id: 'L2', confirmed_at: '2026-12-01T15:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat Mixer', current_revision_id: 'V2' }];
+    tables.field_load_inputs = [];
+    const split = (id: string, a: number, b: number) => pass({ record_id: id, duplicate: true, segments: [
+      { segment_id: `${id}-1`, load_id: 'L1', applied_acres: a, changed: false }, { segment_id: `${id}-2`, load_id: 'L2', applied_acres: b, changed: false }] });
+    rpc.mockResolvedValueOnce({ data: work({ passes: [split('R1', 30, 10), split('R2', 10, 30)] }), error: null });
+    show();
+    const cards = await screen.findAllByRole('listitem');
+    const first = cards.find((c) => c.textContent?.includes('30 ac from: Tank mixed Dec 1, 8:00 AM'));
+    const second = cards.find((c) => c.textContent?.includes('10 ac from: Tank mixed Dec 1, 8:00 AM'));
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    expect(within(first!).getByText(/^10 ac from: Tank mixed Dec 1, 9:00 AM/)).toBeInTheDocument();
+    expect(within(second!).getByText(/^30 ac from: Tank mixed Dec 1, 9:00 AM/)).toBeInTheDocument();
   });
 
   it('without tank details a duplicate pass cannot be kept or removed', async () => {

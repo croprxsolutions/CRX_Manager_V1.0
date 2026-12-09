@@ -202,7 +202,7 @@ function RecoveryExpired() {
         >
           Request New Link
         </Link>
-        {!loading && <p className="mt-4">
+        {(!loading || session) && <p className="mt-4">
           <Link
             to={session ? '/' : '/login'}
             className="inline-flex items-center gap-2 text-sm text-crx-green hover:text-crx-green-hover font-medium"

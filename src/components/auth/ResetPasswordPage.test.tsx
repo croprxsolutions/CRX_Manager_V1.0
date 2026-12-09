@@ -35,6 +35,13 @@ describe('ResetPasswordPage', () => {
     show();
     expect(screen.queryByRole('link', { name: /Back to (Sign In|Home)/ })).not.toBeInTheDocument();
   });
+  it('shows the home link while a signed-in profile is loading', () => {
+    auth.email = 'pat@example.com';
+    auth.loading = true;
+    recovery.snapshot = { state: 'none' };
+    show();
+    expect(screen.getByRole('link', { name: 'Back to Home' })).toHaveAttribute('href', '/');
+  });
   it('shows the form for a ready attempt', () => { show(); expect(screen.getByLabelText('New Password')).toBeInTheDocument(); });
   it('sends only one request on double submit', () => {
     recovery.update.mockReturnValue(new Promise(() => {}));

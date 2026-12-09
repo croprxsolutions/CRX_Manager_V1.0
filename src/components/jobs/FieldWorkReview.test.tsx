@@ -3,7 +3,7 @@ import { render, screen, waitFor, fireEvent, within } from '@testing-library/rea
 
 const rpc = vi.fn();
 const toast = vi.fn();
-const creator = vi.fn(() => ({ data: { created_by: 'someone-else' }, error: null }));
+const creator = vi.fn(() => ({ data: { created_by: 'someone-else', customer_id: 'C1' }, error: null }));
 // Direct office reads: the job's tanks and the fields' farm / FSA tags (fieldWorkDetails).
 const defaultTables = (): Record<string, unknown[]> => ({
   field_load_jobs: [{ load_id: 'L1' }],
@@ -49,7 +49,7 @@ const onJobClosed = vi.fn();
 const show = (props: Partial<{ isAdmin: boolean; hasUnsavedEdits: boolean }> = {}) => render(
   <FieldWorkReview jobId="J1" actorId="u1" applicators={[{ id: 'a1', full_name: 'Sam Spray' }]}
     vehicles={[{ id: 'v1', vehicle_name: 'Rig 3' }]} isAdmin={props.isAdmin ?? true}
-    hasUnsavedEdits={props.hasUnsavedEdits ?? false} onJobClosed={onJobClosed} />,
+    hasUnsavedEdits={props.hasUnsavedEdits ?? false} shownCustomerId="C1" onJobClosed={onJobClosed} />,
 );
 
 describe('fieldWorkReviewModel', () => {
@@ -80,7 +80,10 @@ describe('fieldWorkReviewModel', () => {
 });
 
 describe('FieldWorkReview', () => {
-  beforeEach(() => { rpc.mockReset(); toast.mockReset(); onJobClosed.mockReset(); tables = defaultTables(); tableError = null; });
+  beforeEach(() => {
+    rpc.mockReset(); toast.mockReset(); onJobClosed.mockReset(); tables = defaultTables(); tableError = null;
+    creator.mockReset(); creator.mockImplementation(() => ({ data: { created_by: 'someone-else', customer_id: 'C1' }, error: null }));
+  });
 
   it('shows nothing on a job that is not a batch job (the reader refuses those)', async () => {
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_BATCH_ONLY: Work entries are only available for batch jobs.' } });
@@ -310,6 +313,20 @@ describe('FieldWorkReview', () => {
     expect(screen.queryByRole('button', { name: /^Restore pass/ })).not.toBeInTheDocument();
   });
 
+  it('a customer changed by someone else withdraws the close and reloads the page; nothing is filed', async () => {
+    rpc.mockResolvedValueOnce({ data: work(), error: null })
+      .mockResolvedValueOnce({ data: work(), error: null })
+      .mockResolvedValueOnce({ data: work(), error: null });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
+    await screen.findByText('Close this job?');
+    creator.mockReturnValue({ data: { created_by: 'someone-else', customer_id: 'C2' }, error: null });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close job' }).at(-1)!);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringContaining("customer was changed by someone else")));
+    expect(rpc.mock.calls.some((c) => c[0] === 'close_field_job')).toBe(false);
+    expect(onJobClosed).toHaveBeenCalledTimes(1);
+  });
+
   it('End unsprayed is offered only once a tank is confirmed for the job', async () => {
     tables.field_load_jobs = [];
     rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [] }), error: null });
@@ -323,10 +340,10 @@ describe('FieldWorkReview', () => {
     const view = show();
     fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
     await screen.findByText('Close this job?');
-    view.rerender(<FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits onJobClosed={onJobClosed} />);
+    view.rerender(<FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits shownCustomerId="C1" onJobClosed={onJobClosed} />);
     await waitFor(() => expect(screen.queryByText('Close this job?')).not.toBeInTheDocument());
     // Saving the edit must not bring the old confirmation back.
-    view.rerender(<FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={false} onJobClosed={onJobClosed} />);
+    view.rerender(<FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={false} shownCustomerId="C1" onJobClosed={onJobClosed} />);
     await screen.findByRole('button', { name: 'Close job' });
     expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
     expect(rpc.mock.calls.some((c) => c[0] === 'close_field_job')).toBe(false);
@@ -353,7 +370,7 @@ describe('FieldWorkReview', () => {
   });
 
   it('the job creator may remove any pass', async () => {
-    creator.mockReturnValueOnce({ data: { created_by: 'u1' }, error: null });
+    creator.mockReturnValueOnce({ data: { created_by: 'u1', customer_id: 'C1' }, error: null });
     rpc.mockResolvedValueOnce({ data: work(), error: null });
     show({ isAdmin: false });
     expect(await screen.findByRole('button', { name: /^Remove pass North/ })).toBeInTheDocument();

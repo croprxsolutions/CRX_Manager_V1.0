@@ -5826,7 +5826,7 @@ export default function JobDetail() {
             ) : isBatchJob && isEditable && profile && hasPageAccess(role, profile.denied_pages ?? [], 'jobs') ? (
               // Batch jobs log passes on the phone and close here; the legacy editor's writes are refused on them.
               <FieldWorkReview key={id} jobId={id!} actorId={profile.id} applicators={applicators} vehicles={vehicles}
-                isAdmin={isAdmin} hasUnsavedEdits={isDirty} onJobClosed={() => { void fetchJob(); }} />
+                isAdmin={isAdmin} hasUnsavedEdits={isDirty} shownCustomerId={customerId} onJobClosed={() => { void fetchJob(); }} />
             ) : (
               <AppliedRecordsManager
                 jobId={id!}

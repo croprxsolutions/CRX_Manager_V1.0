@@ -31,6 +31,8 @@ interface FieldWorkReviewProps {
   isAdmin: boolean;
   /** The job form has unsaved edits: close works from saved data, so it waits until they are saved or discarded. */
   hasUnsavedEdits: boolean;
+  /** The customer the page shows; close files the legal records under the saved customer, so they must match. */
+  shownCustomerId: string;
   /** Called after the job is closed or ended unsprayed, so the page reloads its status. */
   onJobClosed: () => void;
 }
@@ -488,7 +490,7 @@ function closedLabel(work: FieldJobWork): string {
   return work.status;
 }
 
-export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, onJobClosed }: FieldWorkReviewProps) {
+export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, shownCustomerId, onJobClosed }: FieldWorkReviewProps) {
   const { toast } = useToast();
   const { work, details, current, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -522,6 +524,17 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     if (!fresh || workSeen(fresh) !== seen || fresh.close_blockers.length > 0) {
       done();
       if (fresh) toast('error', 'The passes changed while the confirmation was open. Review them and press Close job again.');
+      return;
+    }
+    // close_field_job files under the job's saved customer: refuse if that is not the customer this page shows.
+    const saved = await supabaseUntyped.from('jobs').select('customer_id').eq('id', jobId).maybeSingle();
+    const savedCustomer = (saved.data as { customer_id: string | null } | null)?.customer_id ?? null;
+    if (saved.error || savedCustomer !== shownCustomerId) {
+      done();
+      toast('error', saved.error
+        ? 'The job could not be re-checked before closing. Try again.'
+        : "This job's customer was changed by someone else. The page is reloading; review it and press Close job again.");
+      if (!saved.error) onJobClosed();
       return;
     }
     await finish('close_field_job', async (key) => { const r = await supabaseUntyped.rpc('close_field_job', { p_job_id: jobId, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'close_field_job'); }, ['close_field_job', jobId], 'Job closed. Spray records written.');

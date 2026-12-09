@@ -1368,12 +1368,16 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
       products: { data: [{ id: 'oz-product', inventory_unit: 'oz' }] },
       invoice_items: { data: [{
         id: 'oz-line', product_id: 'oz-product', description: 'Ounce chemical', rate_per_acre: 0.0125, rate_unit: 'oz',
-        quantity: 0.5, unit_size: 'oz', product_form: 'liquid', unit_price_cents: 1000, extended_cents: 500,
+        quantity: 0.5, unit_size: 'oz', product_form: 'liquid', unit_price_cents: 100000, extended_cents: 50000,
         cost_cents: 0, sort_order: 0,
       }, {
-        id: 'fine-line', product_id: 'oz-product', description: 'Fine rate chemical', rate_per_acre: 0.12345, rate_unit: 'oz',
-        quantity: 4.938, unit_size: 'oz', product_form: 'liquid', unit_price_cents: 1000, extended_cents: 4938,
+        id: 'fine-line', product_id: 'oz-product', description: 'Fine rate chemical', rate_per_acre: 0.1235, rate_unit: 'oz',
+        quantity: 4.94, unit_size: 'oz', product_form: 'liquid', unit_price_cents: 1000, extended_cents: 4940,
         cost_cents: 0, sort_order: 1,
+      }, {
+        id: 'share-line', product_id: null, description: 'North 80 — grower share @ $10.00/ac', rate_per_acre: 1000, rate_unit: 'acre',
+        quantity: 40, unit_size: 'acre', unit_price_cents: 1000, extended_cents: 40000, price_source: 'manual',
+        cost_cents: 0, sort_order: 2,
       }] },
     });
     mockFrom.mockImplementation((table: string) =>
@@ -1387,15 +1391,24 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '40.5' } });
     fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
     const row = screen.getByRole('button', { name: 'Ounce chemical' }).closest('tr')!;
-    // 0.0125 oz × 40.5 acres = 0.50625 oz × $10 = $5.0625 → $5.06 (two-place rounding would bill 0.51 oz = $5.10).
-    expect(within(row).getByText('$5.06')).toBeInTheDocument();
+    // 0.0125 oz × 40.5 acres = 0.50625 oz, stored at four places as 0.5063 × $1,000 = $506.30
+    // (two-place rounding would bill 0.51 oz = $510.00; no rounding $506.25).
+    expect(within(row).getByText('$506.30')).toBeInTheDocument();
 
     // Save uses the full rate on a non-gram line: 0.12345 oz × 100 acres = 12.345 oz × $10 = $123.45 (Sol round 1).
     fireEvent.click(screen.getByRole('button', { name: /^Locations/i }));
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '100' } });
     fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
-    const fine = screen.getByRole('button', { name: 'Fine rate chemical' }).closest('tr')!;
-    expect(within(fine).getByText('$123.45')).toBeInTheDocument();
+    const fine = () => screen.getByRole('button', { name: 'Fine rate chemical' }).closest('tr')!;
+    fireEvent.change(within(fine()).getAllByRole('spinbutton')[0], { target: { value: '0.12345' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Locations/i }));
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '100.5' } });
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
+    expect(within(fine()).getByText('$123.45')).toBeInTheDocument();
+    // A saved grower-share row (price per acre, in 'acre') is left for Save to rebuild (Sol round 3).
+    const share = screen.getByDisplayValue('North 80 — grower share @ $10.00/ac').closest('tr')!;
+    expect(within(share).getByText('$400.00')).toBeInTheDocument();
   });
 
   it('#2910: a reopened line saved as 128 oz applied / 1 gal billed shows 128 oz under Total Applied', async () => {

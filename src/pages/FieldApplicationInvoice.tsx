@@ -285,7 +285,9 @@ function withMetricLineEstimate(line: ChemicalLine, appliedAcres: ExactDecimal |
 // times the unit price in whole cents; this mirrors it in exact decimals. An unrated line keeps its quantity.
 function withAppliedAcres(line: ChemicalLine, appliedAcres: ExactDecimal | null): ChemicalLine {
   const rate = line.rate_per_acre ?? 0;
-  if (rate <= 0 || !appliedAcres) return withMetricLineEstimate(line, appliedAcres);
+  // A saved grower-share row stores its price per acre as the rate, in 'acre'; Save rebuilds it, so leave it.
+  const perAcreCharge = ['acre', 'acres', 'ac'].includes(line.rate_unit.replace(/^ +| +$/g, '').toLowerCase());
+  if (rate <= 0 || !appliedAcres || perAcreCharge) return withMetricLineEstimate(line, appliedAcres);
   // Save multiplies the full rate by the acres (only gram/mg lines are refused past four places), so
   // pass rate × acres exactly as the "acres" with a rate of 1, which the four-place rate rounding leaves alone.
   const exactRate = exactDecimalSum([rate]);

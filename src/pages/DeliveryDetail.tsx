@@ -1643,6 +1643,9 @@ export default function DeliveryDetail() {
   };
   const wasEarlierHeld = (confirmedFor: string | undefined, deliveryId: string) =>
     confirmedFor === deliveryId && resendCopyCheck?.outcome === 'paused';
+  const toastResendError = (deliveryId: string, error: unknown) => {
+    if (signatureRouteIdRef.current === deliveryId) toast('error', sanitizeError(error));
+  };
 
   // ── Resend Delivery Confirmation Email ──────────────────────────────────
   // KI-25: before the hand send, any receipt still queued for the server is paused on the office list, so the server
@@ -1705,7 +1708,7 @@ export default function DeliveryDetail() {
       toast('success', `Confirmation email sent to ${customer.email}`);
       await closeSentReceipt(delivery.id, paused.queued_at, delivery.delivery_number, paused.outcome === 'paused');
     } catch (err: unknown) {
-      toast('error', sanitizeError(err));
+      toastResendError(delivery.id, err);
       warnEarlierHeld(delivery.delivery_number, earlierHeld, heldNotSent);
       // No answer came back: the email may have gone out, so never say it did not (Codex P2).
       if (heldNotSent && err instanceof EmailUnconfirmedError) {

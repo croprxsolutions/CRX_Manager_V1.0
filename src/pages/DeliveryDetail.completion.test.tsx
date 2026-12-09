@@ -933,6 +933,22 @@ describe('Email Confirmation and the server receipt queue', () => {
 });
 
 describe('Email Confirmation warning belongs to its own delivery', () => {
+  it('does not show a late read failure on a different delivery', async () => {
+    tables.data.deliveries = [{ ...OPEN_DELIVERY, status: 'completed', completed_at: '2026-10-21T15:00:00Z', signed_by: 'Pat' }];
+    let failRead = (_error: Error) => {};
+    confirmationRead.hold = new Promise<void>((_resolve, reject) => { failRead = reject; });
+    const view = render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }, { timeout: 3000 }));
+    await waitFor(() => expect(confirmationRead.started).toBe(true));
+    route.id = 'del-2';
+    tables.data.deliveries = [{ ...OPEN_DELIVERY, id: 'del-2', delivery_number: 'DEL-2', status: 'completed', completed_at: '2026-10-21T15:00:00Z' }];
+    view.rerender(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    await screen.findAllByText('DEL-2', undefined, { timeout: 3000 });
+    await act(async () => { failRead(new Error('late delivery A error')); });
+    expect(mockToast).not.toHaveBeenCalledWith('error', 'late delivery A error');
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+
   it('does not pause or send when the route changes during the fresh read', async () => {
     tables.data.deliveries = [{ ...OPEN_DELIVERY, status: 'completed', completed_at: '2026-10-21T15:00:00Z', signed_by: 'Pat' }];
     let finishRead = () => {};

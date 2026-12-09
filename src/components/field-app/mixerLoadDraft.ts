@@ -157,7 +157,7 @@ export function withPlannedProduct(row: DraftInput, lines: RecipeLine[]): DraftI
  * A row from the last tank that still names a planned line takes that line's current rate: an office save keeps the
  * line id through a rate edit (lane A), so the last tank's rate would show and send the old plan (Sol on #3353).
  */
-export function withCurrentRate(row: DraftInput, lines: RecipeLine[], acres: number): DraftInput {
+function withCurrentRate(row: DraftInput, lines: RecipeLine[], acres: number): DraftInput {
   const line = row.job_chemical_id ? lines.find((l) => l.id === row.job_chemical_id) : undefined;
   if (!line) return row;
   const planUnit = line.rate_per_acre != null && line.rate_unit != null;

@@ -1,7 +1,7 @@
 -- ============================================================================
 -- ROLLED-BACK smoke: the early-pay discount comes off when paid in full by the date (M5)
 -- ----------------------------------------------------------------------------
--- Migration 20270420140000_early_pay_discount_at_payment (billing plan M5; Mason 2026-11-04 and the 4 Nov plan:
+-- Migration 20270420190000_early_pay_discount_at_payment (billing plan M5; Mason 2026-11-04 and the 4 Nov plan:
 -- "taken only when the invoice is paid in full by the discount date"; Taha 2026-12-01: the payment date counts).
 -- Two posted $1,237.00 chemical-sale invoices; an admin offers 2% ($24.74) on each, payable by today + 5.
 --   A  B23: a $1,212.26 check dated today pays the first in full with the discount: paid, $0.00 owed, one

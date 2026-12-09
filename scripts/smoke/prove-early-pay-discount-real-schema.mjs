@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270420140000_early_pay_discount_at_payment.sql (billing plan M5: the early-pay discount
+ * Real-schema proof for 20270420190000_early_pay_discount_at_payment.sql (billing plan M5: the early-pay discount
  * comes off when the invoice is paid in full by its discount date; Mason 2026-11-04 and the 4 Nov plan, Taha
  * 2026-12-01: the payment date counts).
  *
@@ -29,7 +29,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, docker, USERS, ROOT, NAME, id } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270420140000_early_pay_discount_at_payment.sql';
+const CANDIDATE = '20270420190000_early_pay_discount_at_payment.sql';
 const MIGRATION_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const RED_ONLY = process.env.RED_ONLY === '1' || !existsSync(MIGRATION_PATH);
 const RUN = randomUUID().slice(0, 8);

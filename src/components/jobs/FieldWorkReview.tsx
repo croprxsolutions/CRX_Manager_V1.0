@@ -412,7 +412,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
           {work.passes.map((pass) => (
             <PassCard key={pass.record_id} pass={pass} who={personName(pass.applicator_id)} rig={rigName(pass.vehicle_id)}
               actions={open && (
-                <PassActions pass={pass} label={`${passWhere(pass)}, ${day(pass.spray_date)}`} busy={busy}
+                <PassActions pass={pass} label={`${passWhere(pass)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}`} busy={busy}
                   canRemove={canRemoveAny || pass.created_by === actorId}
                   onReview={(decision, message) => { void review(pass, decision, null, message); }}
                   onRemove={() => setPending({ kind: 'remove', pass })}

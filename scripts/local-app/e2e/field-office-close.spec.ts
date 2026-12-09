@@ -132,7 +132,7 @@ test('the office reviews and closes a batch job; stock leaves once; an applicato
     const dup = panel.getByRole('listitem').filter({ hasText: 'Typed from the paper sheet' });
     await dup.getByRole('button', { name: /^Remove pass / }).click();
     await page.getByPlaceholder('Reason (required)').fill('Same pass typed twice from the paper sheet');
-    await page.getByRole('button', { name: 'Remove pass' }).click();
+    await page.getByRole('button', { name: 'Remove pass', exact: true }).click();
     await expect(page.getByText('Pass removed.')).toBeVisible();
     await expect(dup.getByText('Removed: Same pass typed twice from the paper sheet')).toBeVisible();
     await expect(rowA).toContainText('40 ac');
@@ -177,7 +177,7 @@ test('the office reviews and closes a batch job; stock leaves once; an applicato
     const repDup = panel.getByRole('listitem').filter({ hasText: 'Typed from the paper sheet' });
     await repDup.getByRole('button', { name: /^Remove pass / }).click();
     await page.getByPlaceholder('Reason (required)').fill('Typed twice');
-    await page.getByRole('button', { name: 'Remove pass' }).click();
+    await page.getByRole('button', { name: 'Remove pass', exact: true }).click();
     await expect(page.getByText('Pass removed.')).toBeVisible();
     await closeAcresOnB(page, panel, tag2);
     await closeJob(page, panel);

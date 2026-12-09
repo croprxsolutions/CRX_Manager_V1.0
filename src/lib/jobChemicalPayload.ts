@@ -1,5 +1,6 @@
 import { customerSuppliedFromSourceVendor, type JobSourceVendor } from './jobSourcedFrom';
-import { centsTimesQuantity } from './money';
+import { centsTimesQuantity, quantityTimesDollarsCents } from './money';
+import { priceTextInLineUnit } from './chemCalculator';
 
 export interface JobChemicalPayloadSource {
   product_id: string;
@@ -43,6 +44,23 @@ export function withVendorDecidedSupply<T extends JobChemicalPayloadSource>(
     if (supplied) return { ...row, customer_supplied: true, cost_per_unit_cents: '0', price_per_unit_cents: '0' };
     return row.customer_supplied ? { ...row, customer_supplied: false } : row;
   });
+}
+
+/**
+ * The cost of a batch line moved off "Customer" whose cost is $0 or blank: the catalog cost in the
+ * line's unit. When the catalog unit does not convert to the line's (fl oz against gal), an admin,
+ * whose typed cost save_job stores, gets a blank cost that the line check asks them to fill, never a
+ * silent $0. A rep cannot see the cost and save_job sets it, so that row keeps what it had.
+ */
+export function costTextWhenBillableAgain(
+  rawCost: string,
+  stockUnit: string | null | undefined,
+  lineUnit: string | null | undefined,
+  currentCostDollars: number,
+  costIsTyped: boolean,
+): string {
+  return priceTextInLineUnit(stockUnit, lineUnit, quantityTimesDollarsCents(1, currentCostDollars))
+    || (costIsTyped ? '' : rawCost);
 }
 
 // Only a customer-supplied line is $0. A line from any other vendor bills normally (Mason, 2026-11-30).

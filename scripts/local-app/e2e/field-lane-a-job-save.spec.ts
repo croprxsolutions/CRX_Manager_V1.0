@@ -22,6 +22,8 @@ const crew = randomUUID();
 const mixer = `Invented Lane A Mixer ${run}`;
 const laterArchived = randomUUID(); // a vendor archived after it is put on a line
 const otherRep = randomUUID(); // an invented second sales rep who owns the admin-made job in the rep case
+const galProduct = randomUUID(); // an invented product costed $6 per gal, put on a line in fl oz
+const galProductName = `Invented Lane A Gal Product ${run}`;
 // Batch jobs made by earlier tests, oldest first (a failed test restarts the worker, so not kept in memory).
 const batchJobs = () => sql(`SELECT string_agg(id::text, ',' ORDER BY created_at) FROM public.jobs
   WHERE customer_id = '${customer}' AND stock_path = 'batch';`).split(',').filter(Boolean);
@@ -137,7 +139,11 @@ test.beforeAll(() => {
     INSERT INTO public.vendors (id, name) VALUES ('${laterArchived}', 'Invented Lane A Supplier ${run}');
     INSERT INTO public.ground_crews (id, name) VALUES ('${crew}', 'Invented Lane A Crew ${run}');
     INSERT INTO public.ground_crew_members (crew_id, name) VALUES ('${crew}', '${mixer}');
-    INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${otherCustomer}', 'Invented Lane A Other Farm ${run}', 1);`);
+    INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${otherCustomer}', 'Invented Lane A Other Farm ${run}', 1);
+    BEGIN; SET LOCAL session_replication_role = replica; -- the price guard admits only the pricing screens' path
+    INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, current_cost)
+      VALUES ('${galProduct}', '${galProductName}', 'liquid', 'Gal', 'gal', 6);
+    COMMIT;`);
 });
 
 test.afterAll(() => {
@@ -159,6 +165,7 @@ test.afterAll(() => {
     DELETE FROM public.job_chemicals WHERE job_id IN (${ids});
     DELETE FROM public.job_fields WHERE job_id IN (${ids});
     DELETE FROM public.jobs WHERE customer_id IN (${farms});
+    DELETE FROM public.products WHERE id = '${galProduct}';
     DELETE FROM public.fields WHERE id = '${farmField}';
     DELETE FROM public.customers WHERE id IN ('${customer}', '${otherCustomer}');
     DELETE FROM public.vehicles WHERE id = '${vehicle}';
@@ -606,4 +613,40 @@ test('an archived vendor already on a line stays on it through a save, and is no
   await page.goto(`/jobs/${batchJobs()[0]}`);
   await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
   await expect(lineWithSource(page, OTHER_VENDOR).locator(`option[value="${laterArchived}"]`)).toHaveCount(0);
+});
+
+// Sol on #3353: an admin moving a fl oz line off Customer, on a product costed per gal, kept the saved $0 cost.
+test('admin: a line moved off Customer whose catalog cost cannot convert asks for a cost, never saves $0', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  await signIn(page);
+  const requests = saveJobRequests(page);
+  await newJob(page);
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
+  await page.getByRole('option', { name: galProductName }).first().click();
+  await expect(chemRow(page, 0).getByLabel('Sourced from', { exact: true })).toBeEnabled();
+  await chemRow(page, 0).getByLabel('Sourced from', { exact: true }).selectOption(customerVendor);
+  await field(page, 0, 'Rate/ac').fill('10');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select').selectOption('fl oz');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Rate Unit")) select').selectOption('fl oz');
+  expect((await save(page, /Save Job/)).res.ok()).toBe(true);
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+  const job = page.url().split('/').at(-1)!;
+  expect(sql(`SELECT concat_ws('|', unit, cost_per_unit_cents, customer_supplied) FROM public.job_chemicals WHERE job_id = '${job}';`)).toBe('fl oz|0|t');
+
+  await page.reload();
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor]);
+  await chemRow(page, 0).getByLabel('Sourced from', { exact: true }).selectOption('');
+  // $6 per gal does not convert to fl oz here, so the cost is blank for the admin to fill, not a kept $0.
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveValue('');
+  await field(page, 0, 'Price ¢/unit').fill('10');
+  const sent = requests.length;
+  await page.getByRole('button', { name: /Save Changes/ }).click();
+  await expect(page.getByText(/its cost is blank/).first()).toBeVisible();
+  expect(requests.length).toBe(sent);
+  await field(page, 0, 'Cost ¢/unit').fill('5');
+  const saved = await save(page, /Save Changes/);
+  expect(saved.res.ok(), await saved.res.text()).toBe(true);
+  expect(sql(`SELECT concat_ws('|', coalesce(source_vendor_id::text, 'crx'), cost_per_unit_cents, customer_supplied) FROM public.job_chemicals WHERE job_id = '${job}';`)).toBe('crx|5|f');
 });

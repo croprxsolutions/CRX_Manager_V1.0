@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  buildJobChemicalsPayload, calculateJobChemicalTotals, withVendorDecidedSupply, type JobChemicalPayloadSource,
+  buildJobChemicalsPayload, calculateJobChemicalTotals, costTextWhenBillableAgain, withVendorDecidedSupply, type JobChemicalPayloadSource,
 } from './jobChemicalPayload';
 import {
   jobStockPathForSourcing,
@@ -333,5 +333,17 @@ describe('buildJobChemicalsPayload', () => {
         totalPriceCents: 7500,
       });
     });
+  });
+});
+
+describe('costTextWhenBillableAgain (a line moved off "Customer")', () => {
+  it('re-costs from the catalog when the units match', () => {
+    expect(costTextWhenBillableAgain('0', 'gal', 'gal', 6, true)).toBe('600');
+  });
+  it('gives an admin a blank cost, never a saved $0, when fl oz does not convert from gal', () => {
+    expect(costTextWhenBillableAgain('0', 'gal', 'fl oz', 6, true)).toBe('');
+  });
+  it("leaves a rep's row as it was: save_job sets a rep's cost", () => {
+    expect(costTextWhenBillableAgain('0', 'gal', 'fl oz', 6, false)).toBe('0');
   });
 });

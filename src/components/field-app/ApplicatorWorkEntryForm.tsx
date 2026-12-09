@@ -238,6 +238,20 @@ function useActiveCrewSelection(crewChoices: CrewMemberChoice[], listReady: bool
   return { ids: activeCrewIds, rawIds: crewMemberIds, noCrew, answered: noCrew || activeCrewIds.length > 0, toggleMember, changeNoCrew };
 }
 
+/**
+ * What a re-read load list does to the picked tank. A restored draft's tank is kept if that exact revision is still
+ * offered; a retried failed size lookup for the same mix keeps it too; anything else starts the tank over.
+ */
+function tankAfterRefresh(
+  previous: ApplicatorLoadChoice | undefined,
+  refreshed: ApplicatorLoadChoice | undefined,
+  awaitingRestored: boolean,
+): 'keep' | 'clear-finish' | 'reset' {
+  const retriedSizeRead = previous !== undefined && refreshed !== undefined && (previous.tankGallons === null || refreshed.tankGallons === null);
+  if (!refreshed || !(awaitingRestored || retriedSizeRead)) return 'reset';
+  return refreshed.savedLeftoverGallons !== null ? 'clear-finish' : 'keep';
+}
+
 function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoadChoice[], restored: WorkEntrySnapshot | null) {
   const [segments, setSegments] = useState<SegmentInput[]>(restored?.segments ?? [{ choiceKey: '', acres: '' }]);
   const [gaugeOutcome, setGaugeOutcome] = useState(restored?.gaugeOutcome ?? '');
@@ -263,15 +277,16 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
     setPreviousLoadChoices(loadChoices);
     // Revisit this if areSegmentsReady and buildWorkPassPayload ever allow more than one tank per entry.
     const selectedKey = segments[0]?.choiceKey;
-    const previousTank = previousLoadChoices.find((choice) => choiceKey(choice) === selectedKey);
-    const refreshedTank = loadChoices.find((choice) => choiceKey(choice) === selectedKey);
-    const keepRestored = awaitingRestoredTank && refreshedTank !== undefined;
+    const action = tankAfterRefresh(
+      previousLoadChoices.find((choice) => choiceKey(choice) === selectedKey),
+      loadChoices.find((choice) => choiceKey(choice) === selectedKey),
+      awaitingRestoredTank,
+    );
     setAwaitingRestoredTank(false);
-    // Keep the tank and acres when retrying a failed size lookup for the same mix.
-    if (!keepRestored && (!previousTank || !refreshedTank || (previousTank.tankGallons !== null && refreshedTank.tankGallons !== null))) {
+    if (action === 'reset') {
       setSegments(segments.map(() => ({ choiceKey: '', acres: '' })));
       clearGauge();
-    } else if (refreshedTank?.savedLeftoverGallons != null) {
+    } else if (action === 'clear-finish') {
       // A saved finish supersedes any draft finish for this tank.
       if (isGaugeDisposition(gaugeOutcome)) setGaugeOutcome('');
       setGallonsLeft('');
@@ -312,6 +327,41 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
   };
 }
 
+function useWorkEntryFields(restored: WorkEntrySnapshot | null) {
+  const initial = restored ?? EMPTY_FIELDS;
+  // Blank until the applicator taps Now or types it: a pass logged after spraying must not file the time the form opened.
+  const [startedAt, setStartedAt] = useState(initial.startedAt);
+  const [finishedAt, setFinishedAt] = useState(initial.finishedAt);
+  const [startedNow, setStartedNow] = useState<TappedTime | null>(initial.startedNow);
+  const [finishedNow, setFinishedNow] = useState<TappedTime | null>(initial.finishedNow);
+  const [weather, setWeather] = useState<WorkEntryWeatherDraft>(initial.weather);
+  const [notes, setNotes] = useState(initial.notes);
+  const [pauseField, setPauseField] = useState(initial.pauseField);
+  const [acresLeft, setAcresLeft] = useState(initial.acresLeft);
+  const [resumeNote, setResumeNote] = useState(initial.resumeNote);
+  const [restrictedUseValues, setRestrictedUseValues] = useState<Record<string, string>>(initial.restrictedUseValues);
+  return {
+    startedAt, setStartedAt, finishedAt, setFinishedAt, startedNow, setStartedNow, finishedNow, setFinishedNow, weather, setWeather,
+    notes, setNotes, pauseField, setPauseField, acresLeft, setAcresLeft, resumeNote, setResumeNote, restrictedUseValues, setRestrictedUseValues,
+  };
+}
+
+const EMPTY_FIELDS = {
+  startedAt: '', finishedAt: '', startedNow: null as TappedTime | null, finishedNow: null as TappedTime | null,
+  weather: { windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' } as WorkEntryWeatherDraft,
+  notes: '', pauseField: false, acresLeft: '', resumeNote: '', restrictedUseValues: {} as Record<string, string>,
+};
+
+// The unsaved entry is written to this phone as it changes and when the form closes; a saved or discarded entry is removed.
+function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, restored: WorkEntrySnapshot | null) {
+  const [blankSnapshot] = useState(() => JSON.stringify(snapshot));
+  const hasInput = restored !== null || JSON.stringify(snapshot) !== blankSnapshot;
+  const { clearDraft, flushLatest } = useFormDraft<WorkEntrySnapshot>(draftKey, hasInput ? snapshot : undefined);
+  const doneRef = useRef(false);
+  useEffect(() => () => { if (!doneRef.current) flushLatest(); }, [flushLatest]);
+  return () => { doneRef.current = true; clearDraft(); };
+}
+
 interface WorkEntryFormProps {
   job: ApplicatorPhoneJob;
   /** The applicator's other open jobs: one tank can spray several of them (Mason 2026-12-07). */
@@ -343,17 +393,10 @@ function WorkEntryForm({
   const applicatorId = profile?.id ?? '';
   const { draft: storedDraft } = useFormDraft<object>(draftKey);
   const [restored] = useState(() => readWorkEntrySnapshot(storedDraft));
-  // Blank until the applicator taps Now or types it: a pass logged after spraying must not file the time the form opened.
-  const [startedAt, setStartedAt] = useState(restored?.startedAt ?? '');
-  const [finishedAt, setFinishedAt] = useState(restored?.finishedAt ?? '');
-  const [startedNow, setStartedNow] = useState<TappedTime | null>(restored?.startedNow ?? null);
-  const [finishedNow, setFinishedNow] = useState<TappedTime | null>(restored?.finishedNow ?? null);
-  const [weather, setWeather] = useState<WorkEntryWeatherDraft>(restored?.weather ?? { windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' });
-  const [notes, setNotes] = useState(restored?.notes ?? '');
-  const [pauseField, setPauseField] = useState(restored?.pauseField ?? false);
-  const [acresLeft, setAcresLeft] = useState(restored?.acresLeft ?? '');
-  const [resumeNote, setResumeNote] = useState(restored?.resumeNote ?? '');
-  const [restrictedUseValues, setRestrictedUseValues] = useState<Record<string, string>>(restored?.restrictedUseValues ?? {});
+  const {
+    startedAt, setStartedAt, finishedAt, setFinishedAt, startedNow, setStartedNow, finishedNow, setFinishedNow, weather, setWeather,
+    notes, setNotes, pauseField, setPauseField, acresLeft, setAcresLeft, resumeNote, setResumeNote, restrictedUseValues, setRestrictedUseValues,
+  } = useWorkEntryFields(restored);
   const [saving, setSaving] = useState(false);
   const {
     savedEntries,
@@ -387,14 +430,7 @@ function WorkEntryForm({
     startedAt, finishedAt, startedNow, finishedNow, weather, notes, pauseField, acresLeft, resumeNote, restrictedUseValues,
     crewMemberIds: crew.rawIds, noCrew: crew.noCrew, segments, gaugeOutcome, gallonsLeft, carrierRateGpa,
   };
-  const [blankSnapshot] = useState(() => JSON.stringify(snapshot));
-  const hasInput = JSON.stringify(snapshot) !== blankSnapshot || restored !== null;
-  const { clearDraft, flushLatest } = useFormDraft<WorkEntrySnapshot>(draftKey, hasInput ? snapshot : undefined);
-  // Leaving the form writes the last keystrokes at once; a saved entry leaves nothing behind.
-  const savedRef = useRef(false);
-  const flushRef = useRef(flushLatest);
-  flushRef.current = flushLatest;
-  useEffect(() => () => { if (!savedRef.current) flushRef.current(); }, []);
+  const dropDraft = useKeptDraft(draftKey, snapshot, restored);
 
   const draft: ApplicatorWorkEntryDraft = {
     jobId: job.id,
@@ -457,8 +493,7 @@ function WorkEntryForm({
     onSavingChange(true);
     try {
       const result = await save();
-      savedRef.current = true;
-      clearDraft();
+      dropDraft();
       if (result.duplicate) {
         toast('warning', 'Work entry saved. Another entry exists for this field today, so the office will review both.');
       } else {
@@ -477,7 +512,7 @@ function WorkEntryForm({
     <div className="pb-28">
       {/* Locked while a save is in flight, so what was sent is what the screen shows. */}
       <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 border-0 p-0">
-      {restored && <RestoredDraftNotice onDiscard={() => { clearDraft(); savedRef.current = true; onDiscard(); }} />}
+      {restored && <RestoredDraftNotice onDiscard={() => { dropDraft(); onDiscard(); }} />}
       <WorkEntryTimingSection
         field={field}
         startedAt={startedAt}

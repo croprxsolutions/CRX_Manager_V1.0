@@ -8,7 +8,7 @@ import logoDark from '../../assets/logo_3-02_(2).png';
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [sentEmail, setSentEmail] = useState<string | null>(null);
   const [error, setError] = useState('');
 
   const handleSubmit = async (e: FormEvent) => {
@@ -27,7 +27,7 @@ export default function ForgotPasswordPage() {
       return;
     }
 
-    setSent(true);
+    setSentEmail(email);
   };
 
   return (
@@ -55,7 +55,7 @@ export default function ForgotPasswordPage() {
         <div className="w-full max-w-sm">
           <img src={logoDark} alt="Crop RX Solutions" className="h-12 w-auto mb-8 lg:hidden" />
 
-          {sent ? (
+          {sentEmail !== null ? (
             <div className="text-center">
               <div className="mx-auto w-12 h-12 rounded-full bg-crx-green/10 flex items-center justify-center mb-4">
                 <Mail className="w-6 h-6 text-crx-green" />
@@ -64,7 +64,7 @@ export default function ForgotPasswordPage() {
                 Check Your Email
               </h2>
               <p className="text-secondary text-sm mb-6">
-                We sent a password reset link to <strong>{email}</strong>.
+                We sent a password reset link to <strong>{sentEmail}</strong>.
                 Click the link in the email to set a new password.
               </p>
               <p className="text-secondary text-xs mb-6">

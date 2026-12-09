@@ -21,6 +21,8 @@ try {
     INSERT INTO public.job_fields (id,job_id,field_id) VALUES ('${jobField}','${job}','${field}'); COMMIT;`);
   psql(as(applicator, `INSERT INTO public.field_obstacles (id,field_id,kind,point_geojson) VALUES ('${pin}','${field}','washout','{"type":"Point","coordinates":[-89,40]}')`, 'COMMIT'));
   assert.equal(state(applicator), 'saved');
+  assert.equal(count(applicator, 'field_obstacles'), '1');
+  assert.equal(count(applicator, 'field_marker_create_receipts'), '1');
   assert.equal(state(rep), 'missing');
   // Synthetic records skip link triggers and foreign-key checks; all referenced IDs above are fixtures.
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -36,6 +38,14 @@ try {
   assert.equal(state(applicator), 'unavailable');
   psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.application_records SET field_id=NULL WHERE id='${record}'; COMMIT;`);
   assert.equal(count(applicator, 'fields'), '1', 'record-field link independently keeps field readable');
+  assert.equal(state(applicator), 'unavailable');
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    DELETE FROM public.application_record_fields WHERE application_record_id='${record}' AND field_id='${field}';
+    UPDATE public.application_records SET field_id='${field}' WHERE id='${record}'; COMMIT;`);
+  assert.equal(count(applicator, 'fields'), '1', 'record direct link independently keeps field readable');
+  assert.equal(state(applicator), 'unavailable');
+  psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.application_records SET field_id=NULL WHERE id='${record}'; COMMIT;`);
+  assert.equal(count(applicator, 'fields'), '0', 'without either record link the field is hidden');
   assert.equal(state(applicator), 'unavailable');
   psql(`BEGIN; ${claims(admin)} UPDATE public.jobs SET applicator_id='${applicator}' WHERE id='${job}'; COMMIT;`);
   assert.equal(state(applicator), 'saved', 'reassignment restores visibility');

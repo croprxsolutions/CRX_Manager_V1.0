@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { USERS, buildContainer, claims, id, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
+
+const migration = '20270421110200_sales_report_distinct_total.sql';
+const { admin, rep, applicator, driver } = USERS;
+const farm = id(8210), landlord = id(8211), product1 = id(8212), product2 = id(8213), order = id(8214), line1 = id(8215), line2 = id(8216);
+const invoice = id(8217), scaleOrder = id(8218);
+const as = (who, sql) => scalar(`BEGIN; ${claims(who)} SET LOCAL ROLE authenticated; ${sql}; ROLLBACK;`);
+try {
+  buildContainer({ stopBefore: migration });
+  seedUsers();
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${farm}','Synthetic farmer',true), ('${landlord}','Synthetic landlord',true);
+    INSERT INTO public.products (id,product_name,sku,unit_size,product_form,inventory_unit,current_cost,tier1_price,is_active) VALUES
+      ('${product1}','Synthetic product A','SYN-DISTINCT-A','GL','liquid','Gal',6,10,true), ('${product2}','Synthetic product B','SYN-DISTINCT-B','GL','liquid','Gal',2,5,true);
+    INSERT INTO public.orders (id,order_number,customer_id,order_date,status,booking_draw,salesman_id) VALUES
+      ('${order}','SYN-DISTINCT-1','${farm}',CURRENT_DATE,'confirmed',false,'${rep}');
+    INSERT INTO public.order_items (id,order_id,product_id,product_name,price_per_unit,cost_per_unit,cost_at_time_cents,total_units_needed,total_price,profit,net_margin,quantity_delivered,quantity_remaining) VALUES
+      ('${line1}','${order}','${product1}','Synthetic product A',10,6,NULL,100,1000,400,40,0,100),
+      ('${line2}','${order}','${product2}','Synthetic product B',5,2,NULL,20,100,60,60,0,20);
+    INSERT INTO public.order_shares (order_id,customer_id,customer_name,split_percentage,amount_cents) VALUES ('${order}','${landlord}','Synthetic landlord',40,44000);
+    COMMIT;`);
+  psql(`BEGIN; ${readFileSync(new URL(`../../supabase/migrations/${migration}`, import.meta.url), 'utf8').replaceAll('\r\n','\n')} COMMIT;`);
+  for (const by of ['product', 'customer', 'sales_rep', 'month', 'category']) {
+    for (const user of [admin, rep]) {
+      const difference = as(user, `WITH old_rows AS (SELECT * FROM public.get_sales_summary_report(p_group_by => '${by}')),
+        new_rows AS (SELECT * FROM jsonb_to_recordset(public.get_sales_report_with_total(p_group_by => '${by}')->'groups') AS r(
+          group_key text,group_id uuid,total_quantity numeric,total_revenue numeric,total_cost numeric,total_profit numeric,margin_pct numeric,order_count bigint,line_count bigint))
+        SELECT count(*) FROM ((SELECT * FROM old_rows EXCEPT ALL SELECT * FROM new_rows) UNION ALL (SELECT * FROM new_rows EXCEPT ALL SELECT * FROM old_rows)) d`);
+      assert.equal(difference, '0', `${by} changed existing summary for ${user}`);
+      assert.equal(as(user, `SELECT public.get_sales_report_with_total(p_group_by => '${by}')->>'order_total'`), '1');
+    }
+  }
+  assert.equal(as(rep, `SELECT count(*) FROM jsonb_array_elements(public.get_sales_report_with_total()->'groups') r WHERE r->>'total_cost' IS NOT NULL OR r->>'total_profit' IS NOT NULL OR r->>'margin_pct' IS NOT NULL`), '0');
+  assert.equal(as(admin, `SELECT public.get_sales_report_with_total(p_customer_ids => ARRAY['${landlord}'::uuid])->>'order_total'`), '1');
+  assert.equal(as(admin, `SELECT public.get_sales_report_with_total(p_product_id => '${product2}')->>'order_total'`), '1');
+  assert.equal(as(admin, `SELECT public.get_sales_report_with_total(p_start_date => CURRENT_DATE + 1)->>'order_total'`), '0');
+  assert.equal(as(admin, `SELECT jsonb_array_length(public.get_sales_report_with_total(p_start_date => CURRENT_DATE + 1)->'groups')`), '0');
+  assert.equal(scalar(`SELECT has_function_privilege('anon','public.get_sales_report_with_total(text,date,date,uuid,uuid[],uuid,text,integer)','execute')`), 'f');
+  assert.equal(scalar(`SELECT has_function_privilege('service_role','public.get_sales_report_with_total(text,date,date,uuid,uuid[],uuid,text,integer)','execute')`), 'f');
+  assert.throws(() => as(applicator, 'SELECT public.get_sales_report_with_total()'));
+  assert.throws(() => as(driver, 'SELECT public.get_sales_report_with_total()'));
+  psql(`BEGIN; ${claims(admin)} UPDATE public.profiles SET denied_pages = ARRAY['sales-reports'] WHERE id = '${rep}'; COMMIT;`);
+  assert.throws(() => as(rep, 'SELECT public.get_sales_report_with_total()'));
+  psql(`BEGIN; ${claims(admin)} UPDATE public.profiles SET denied_pages = '{}', is_active = false WHERE id = '${rep}'; COMMIT;`);
+  assert.throws(() => as(rep, 'SELECT public.get_sales_report_with_total()'));
+  psql(`BEGIN; ${claims(admin)} UPDATE public.profiles SET is_active = true WHERE id = '${rep}'; COMMIT;`);
+  assert.equal(scalar(`SELECT count(*) FROM pg_proc WHERE oid IN (
+    'public._sales_line_payers(uuid)'::regprocedure, 'public._order_has_bill_split(uuid)'::regprocedure,
+    'public._bill_split_line_shares(uuid,bigint,bigint)'::regprocedure,
+    'public._order_item_standing_discount_20270109(uuid,uuid)'::regprocedure,
+    'public._invoice_line_tax_shares_20270109(uuid)'::regprocedure,
+    'public.get_sales_report_with_total(text,date,date,uuid,uuid[],uuid,text,integer)'::regprocedure) AND provolatile = 's'`), '6');
+
+  // Exercise the current standing-discount helper with an actual synthetic invoice and discount.
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.invoices (id,invoice_number,customer_id,status,invoice_type,created_by)
+      VALUES ('${invoice}','SYN-DISTINCT-INV','${landlord}','draft','chemical_sale','${admin}');
+    INSERT INTO public.invoice_items (invoice_id,order_item_id,product_id,quantity,unit_price_cents,extended_cents)
+      VALUES ('${invoice}','${line1}','${product1}',40,1000,40000);
+    INSERT INTO public.invoice_items (invoice_id,description,charge_type,quantity,unit_price_cents,extended_cents)
+      VALUES ('${invoice}','Synthetic standing discount','standing_discount',1,-4000,-4000);
+    COMMIT;`);
+  const oldRevenue = as(admin, 'SELECT sum(total_revenue) FROM public.get_sales_summary_report()');
+  const newRevenue = as(admin, `SELECT sum((r->>'total_revenue')::numeric) FROM jsonb_array_elements(public.get_sales_report_with_total()->'groups') r`);
+  assert.equal(newRevenue, oldRevenue, 'standing-discount revenue matches current report');
+  assert.equal(scalar(`SELECT public._order_item_standing_discount_20270109('${line1}', '${landlord}') < 0`), 't', 'discount fixture must affect revenue');
+
+  // More groups than the normal API row limit and 10,000 sale lines, with split and discounted rows above.
+  psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.products (id,product_name,sku,unit_size,product_form,inventory_unit,current_cost,tier1_price,is_active)
+    SELECT md5('total-product-' || n)::uuid, 'Synthetic scale ' || n, 'SYN-SCALE-' || n, 'GL','liquid','Gal',1,2,true FROM generate_series(1,1001) n;
+    INSERT INTO public.orders (id,order_number,customer_id,order_date,status,booking_draw,salesman_id)
+      VALUES ('${scaleOrder}','SYN-DISTINCT-SCALE','${farm}',CURRENT_DATE,'confirmed',false,'${rep}');
+    INSERT INTO public.order_items (id,order_id,product_id,product_name,price_per_unit,cost_per_unit,total_units_needed,total_price,profit,net_margin,quantity_delivered,quantity_remaining)
+    SELECT md5('total-line-' || n)::uuid, '${scaleOrder}', md5('total-product-' || ((n-1)%1001+1))::uuid,
+      'Synthetic scale ' || ((n-1)%1001+1), 2,1,1,2,1,50,0,1 FROM generate_series(1,10000) n;
+    COMMIT;`);
+  const combined = `SELECT public.get_sales_report_with_total()`;
+  const summary = `SELECT count(*) FROM public.get_sales_summary_report()`;
+  as(admin, combined); as(admin, summary); // warm both plans and caches
+  const timings = (sql) => Array.from({ length: 3 }, () => { const start = performance.now(); as(admin, sql); return performance.now() - start; }).sort((a, b) => a - b)[1];
+  const combinedMs = timings(combined), summaryMs = timings(summary);
+  assert.equal(as(admin, `SELECT jsonb_array_length(public.get_sales_report_with_total()->'groups')`), '1003');
+  assert.equal(as(admin, `SELECT public.get_sales_report_with_total()->>'order_total'`), '2');
+  assert.equal(as(admin, `WITH old_rows AS MATERIALIZED (SELECT * FROM public.get_sales_summary_report()),
+    new_rows AS MATERIALIZED (SELECT * FROM jsonb_to_recordset(public.get_sales_report_with_total()->'groups') AS r(
+      group_key text,group_id uuid,total_quantity numeric,total_revenue numeric,total_cost numeric,total_profit numeric,margin_pct numeric,order_count bigint,line_count bigint))
+    SELECT count(*) FROM ((SELECT * FROM old_rows EXCEPT ALL SELECT * FROM new_rows) UNION ALL (SELECT * FROM new_rows EXCEPT ALL SELECT * FROM old_rows)) d`), '0', 'all scale groups match the existing report');
+  assert.ok(combinedMs <= 5000 && combinedMs <= summaryMs * 2, `combined ${combinedMs}ms; summary ${summaryMs}ms`);
+  console.log(`10,002 lines, 1,003 groups: combined median ${Math.round(combinedMs)}ms; summary median ${Math.round(summaryMs)}ms`);
+  console.log('SALES_DISTINCT_TOTAL_PROOF_PASS');
+} finally { removeContainer(); }

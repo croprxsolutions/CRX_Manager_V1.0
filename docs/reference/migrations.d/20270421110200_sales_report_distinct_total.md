@@ -1,0 +1,5 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270421110200_sales_report_distinct_total.sql` (SQL sha256: `3155f412914cc310318e8041cfcea778477228b04596b2a33f23bbcceac7fe11`) adds a read-only operation that returns grouped sales and an overall distinct order count from one payer-aware dataset. Existing reports and callers stay unchanged. Sales Reports page access, active admin or sales-rep membership, and admin-only cost visibility remain required.
+
+The screen change is separate and must wait for this migration to be applied through the approved process. The generated RPC type is also deferred to that screen PR: there is no caller in this change, and the type file overlaps other open PRs.
+
+Rollback requires a reviewed migration that drops the new function after all its callers have been removed. No live apply is authorized in this work.

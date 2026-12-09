@@ -1,0 +1,32 @@
+# Sales report distinct order total — database-first contract
+
+## Outcome and scope
+
+For #2969, the grouped report's headline counts each qualifying order once, while each group keeps its existing distinct-order count. Mason approved a new reviewed migration on 2026-12-09; no live apply, merge or deployment is authorized. The first PR is database-only and backward-compatible. The later screen PR must wait for the database change to be applied through the project's approved process and for overlapping shared paging-test PRs to clear.
+
+Expected files: a new migration defining a new read-only report operation, its migration reference and changelog, this contract, and a disposable-database proof. Existing applied migrations, billing and invoice write paths, frontend types and existing report functions stay unchanged. The new operation's name is a proposed implementation choice, not an instruction to use a particular signature.
+
+## Facts and authority
+
+- Baseline `origin/staging`: `0cb805edc956503cc557e66f862ba97595bc38e1`. The current screen sums per-group order counts, so one order in multiple groups is counted multiple times; Detail counts distinct order numbers (`src/pages/SalesReports.tsx`).
+- `get_sales_summary_report` and `get_sales_detail_report` require Sales Reports page access, permit active admin or sales rep, and hide cost, profit and margin from non-admins (`20270201100000_page_access_locks_reports.sql`). Their underlying payer-aware filters are in `20261229150000_sales_reports_per_payer.sql`; `20270117130000_standing_discount_in_order_profit.sql` later redefines payer math. Existing customer, date, product, representative, category and season filtering and Bill Split attribution must be preserved.
+- Read-only metadata in the connected project showed the two existing functions and no function named `get_sales_report_with_total`; no customer rows or live writes were needed. Before SQL is written, confirm final naming and grants; do not create an overload.
+
+## Proposed behavior and boundaries
+
+- One call returns the complete grouped rows and an overall distinct order total for the same filters and database statement snapshot. Empty results return an empty group list and zero. Each row's existing count remains the number of orders in that group; overall count is not the sum of groups.
+- Use one shared payer-aware filtered dataset in one stable database statement to produce both groups and `COUNT(DISTINCT order_id)`. This simplifies the rejected two-report design, which would compute expensive payer and invoice data twice. Existing operations and grants remain unchanged. The new read-only function must enforce the existing page, active-role and cost-masking rules, set `search_path = public, pg_temp`, revoke execution from PUBLIC, anon, authenticated and service_role before granting only authenticated, and prove the effective grants; a denied caller receives no report.
+- A single JSON response must not silently truncate groups. Sort by revenue descending, then group name and group ID with nulls last. Compare the combined operation against the current summary on at least 10,000 synthetic lines including split-payer and standing-discount cases, as an admin with no filters. Warm both queries, run each at least three times and compare medians; require the combined result to complete within both 2× the summary time and 5 seconds, and verify all groups. If either limit fails, stop and redesign through the contract and review gates; do not silently switch to separate snapshots. A later screen must discard stale filter responses and fail closed on missing, malformed, denied, failed or incomplete results.
+- Existing callers continue to work while the database PR is unmerged and unapplied. A later screen may not merge to staging until the operation exists in the database used by staging; production release likewise waits for the approved production apply. This read-only function creates no business records, sends no messages and changes no money arithmetic. Existing numeric-dollar values keep their database arithmetic and existing cost visibility.
+
+## Proof before review
+
+- In an isolated migrated database, when one order has two products or two payers, the headline is one while each matching group counts it once; filter each payer and product independently. Include no matching rows, cancelled or deleted orders, unpriced lines, date/season and representative filters.
+- As admin, sales rep, denied-page user, inactive user and other app roles, verify access and cost masking match the existing operations. Verify explicit grants and no anonymous execution. Exercise real current RPC arguments and output shape.
+- Prove the operation uses one filtered statement and verify all dependent functions are STABLE before and after the migration, with a regression check for later volatility drift. Test result sizes above ordinary page limits, the performance bound above, complete output, ordering and error handling. Test existing operations against a baseline that includes the later payer-math migration. No production mutation or live apply.
+
+## Open decisions and evidence
+
+No additional business decision is assumed. The chosen synthetic performance threshold is a technical gate, not evidence of production-volume performance; the live project returned no delivery rows during a separate check and its business-data representativeness is unverified. The exact JSON response size, actual production-scale cost and deployed schema remain unverified until measured. The app PR and the overlapping shared guard test are outside this database-only PR.
+
+**Parked 2026-12-09:** the isolated 10,002-line, 1,003-group proof returned correct groups and totals but missed the agreed five-second limit twice: the combined operation took median 12.68 s and 12.31 s, while the existing summary took 9.88 s and 9.21 s respectively. Other local tests were running, so these are not production timings. Do not push or apply this candidate as ready; redesign and re-prove performance without weakening this contract, then repeat the required reviews. The current candidate and proof are preserved locally on `codex/issue-2969-db`.

@@ -29,11 +29,14 @@ describe('ResetPasswordPage', () => {
     show();
     expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', path);
   });
-  it('waits for session loading before showing a destination', () => {
+  it('updates the return link when session loading finishes', () => {
     auth.loading = true;
     recovery.snapshot = { state: 'none' };
-    show();
-    expect(screen.queryByRole('link', { name: /Back to (Sign In|Home)/ })).not.toBeInTheDocument();
+    const { rerender } = render(<MemoryRouter><ResetPasswordPage /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'Back' })).toHaveAttribute('href', '/login');
+    auth.loading = false;
+    rerender(<MemoryRouter><ResetPasswordPage /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'Back to Sign In' })).toHaveAttribute('href', '/login');
   });
   it('shows the home link while a signed-in profile is loading', () => {
     auth.email = 'pat@example.com';

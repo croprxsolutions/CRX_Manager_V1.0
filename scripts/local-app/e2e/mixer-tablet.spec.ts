@@ -179,13 +179,17 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await shot(page, info, '05-unassigned-correct-refused');
   await page.getByRole('button', { name: 'Cancel correction' }).click();
   await page.getByRole('button', { name: 'Back to jobs' }).click();
+  // The office doubles the herbicide rate after the first tank; its save keeps the line id (lane A), as here.
+  localSql(`UPDATE public.job_chemicals SET rate_per_acre = 0.5, quantity = 20 WHERE id = ${id('l1')};`);
   await page.getByLabel(`Mix for ${job1}`).check();
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
   // Rows come from the job's last load (line ids kept), amounts blank with the plan for the acres left. The recipe
   // panel shows the office's plan to this mixer, who is not on the job's crew (get_mixable_job_recipe).
-  await expect(page.locator('#mixer-recipe').getByRole('listitem').filter({ hasText: `Invented Herbicide ${tag}` })).toContainText('0.25 gal/ac · 10 gal for 40 ac');
+  await expect(page.locator('#mixer-recipe').getByRole('listitem').filter({ hasText: `Invented Herbicide ${tag}` })).toContainText('0.5 gal/ac · 20 gal for 40 ac');
   await shot(page, info, '06a-unassigned-mixer-sees-recipe');
-  await fillByHint(page, '0.25 gal/ac × 40 ac = 10 gal', '10');
+  // The tank row shows the new plan, not the last tank's 0.25 (Sol on #3353).
+  await expect(page.getByText('0.25 gal/ac × 40 ac')).toHaveCount(0);
+  await fillByHint(page, '0.5 gal/ac × 40 ac = 20 gal', '10');
   await fillByHint(page, '0.1 gal/ac × 40 ac = 4 gal', '4');
   await expect(page.getByText(/20 gal carried in from its last load/)).toBeVisible();
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);

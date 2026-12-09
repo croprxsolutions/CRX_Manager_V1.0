@@ -2,6 +2,8 @@
 
 This is a historical record, not an approved implementation. Check current staging, open pull requests, issue status, and `AGENTS.md` before resuming. The issue links below remain the trackers; this handoff does not close them.
 
+**Owner:** The next agent session owns technical rechecks and fixes; Mason owns any business decision. Taha owns his own lane and PRs.
+
 ## Work with local-only changes
 
 | Issue | Parked state | Next step |
@@ -9,10 +11,10 @@ This is a historical record, not an approved implementation. Check current stagi
 | #2928 | Two local commits propose changing delivery confirmations. Sol found a HIGH customer-facing correctness issue; the candidate is not approved. | Decide the correct confirmation behavior and resolve the review findings before a new review. |
 | #2969 | One local commit proposes a distinct order count. Review found a failing existing call-site test, overlapping work, and concerns with the separate reads. | Recheck overlap and assess a safe approach; a server-side count may require a migration. |
 | #3225 | An uncommitted field-marker smoke-test draft explores a possible visibility mismatch. The later fixture was not fully rerun. | Reproduce with synthetic data on the current schema before drawing conclusions. |
-| #2916 | A draft blend-ticket contract was reviewed and parked; no fix was implemented. | Address the review's stale-state findings and check the excluded invoice and quote boundaries. See the adjacent draft. |
-| #3139 | A draft recipe-editor contract was reviewed and parked; no fix was implemented. | Resolve failed-load safety, retired-ingredient and concurrent-edit decisions. See the adjacent draft. |
+| #2916 | A draft blend-ticket contract was reviewed and parked; no fix was implemented. | Address the review's stale-state findings, including the separately loaded field-list save, and check the excluded invoice and quote boundaries. See the [draft](2026-12-09-issue-2916-parked-draft.md). |
+| #3139 | A draft recipe-editor contract was reviewed and parked; no fix was implemented. | Resolve failed-load safety, retired-ingredient and concurrent-edit decisions. See the [draft](2026-12-09-issue-3139-parked-draft.md). |
 
-The proposed #2928 and #2969 code and the #3225 test draft are **not included in this PR**: they have unresolved review or verification gaps. On Mason's computer, copies of their patches and review findings were saved under `C:\Codex\crx-parked-2026-12-09`; original worktrees are under `C:\Users\mason\.codex\worktrees\issue-<number>\CRX_Manager`. These are local-only copies, not off-device backups. The #2928 review also noted an existing security-related concern; consult its local review privately and verify current status before any disclosure.
+The proposed #2928 and #2969 code and the #3225 test draft are **not included in this PR**: they have unresolved review or verification gaps. On Mason's computer, copies of their patches and review findings were saved under `C:\Codex\crx-parked-2026-12-09`; original worktrees are under `C:\Users\mason\.codex\worktrees\issue-<number>\CRX_Manager`. These are local-only copies, not off-device backups. Consult the local reviews privately and verify current status before disclosure.
 
 ## Other parked or skipped work
 

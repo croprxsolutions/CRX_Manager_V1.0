@@ -247,6 +247,18 @@ describe('FieldWorkReview', () => {
     expect(screen.getByRole('textbox')).toHaveValue('Typed twice');
   });
 
+  it('a pass changed by someone else withdraws its open Remove dialog', async () => {
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'FIELD_PASS_CHANGED: This pass changed. Reload it before reviewing.' } })
+      .mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true, entry_version: 4 })] }), error: null });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: /^Remove pass North/ }));
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Typed twice' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Remove pass$/ }));
+    await waitFor(() => expect(screen.queryByRole('textbox')).not.toBeInTheDocument());
+    expect(rpc.mock.calls.filter((c) => c[0] === 'review_field_work_pass')).toHaveLength(1);
+  });
+
   it('End unsprayed is offered only once a tank is confirmed for the job', async () => {
     tables.field_load_jobs = [];
     rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [] }), error: null });

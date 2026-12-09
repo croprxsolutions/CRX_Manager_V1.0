@@ -116,3 +116,8 @@ This screen:
 - MED off-plan link choices: repeat of the deferred follow-up (Astra 15).
 - LOW sales-rep proof uses the same user as the job creator: kept; the separate-user rule is the database's (Remove offered by the same rule, unit-tested); a separate-user browser run is a named follow-up.
 - LOW teardown leaves rows: repeat of the refuted Luna R1 LOW (throwaway local database, unique run suffix).
+
+## Codex GitHub review (commit 137ed477c7)
+
+- P2 Remove/Link dialogs kept a stale pass version after a conflict: fixed; a pass whose version changed (or that vanished) withdraws its open dialog (unit test).
+- P2 `jobChemicalPayload.ts:69` next tank after a supplier change: lane A's code (#3331), same as the Sol MED; logged as a lane A follow-up, not changed here.

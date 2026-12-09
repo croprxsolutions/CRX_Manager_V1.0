@@ -480,6 +480,15 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
   useEffect(() => {
     if (hasUnsavedEdits) setPending((p) => (p?.kind === 'close' || p?.kind === 'unsprayed' ? null : p));
   }, [hasUnsavedEdits]);
+  // A pass that changed (or vanished) since its Remove or Link dialog opened withdraws it: resending the old version only fails.
+  useEffect(() => {
+    if (!work) return;
+    setPending((p) => {
+      if (p?.kind !== 'remove' && p?.kind !== 'link') return p;
+      const now = work.passes.find((x) => x.record_id === p.pass.record_id);
+      return now && now.entry_version === p.pass.entry_version ? p : null;
+    });
+  }, [work]);
 
   /** Close re-reads first, so the confirmation describes the work as it is now, not as the page first loaded it. */
   const openClose = async () => {

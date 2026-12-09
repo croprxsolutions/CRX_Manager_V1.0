@@ -25,7 +25,7 @@ import {
   parseArgs,
   readSettled,
   contractSettled,
-  runLunaReview, terraRefusal } from "./luna-review.mjs";
+  runLunaReview, solListChange, terraRefusal } from "./luna-review.mjs";
 import { fixedGitExecutable } from "./write-codex-push-proof.mjs";
 import { tempDir } from "./lib/test-temp-dir.mjs";
 
@@ -275,6 +275,36 @@ for (const counter of ["{\"feature\": 2", "null", "{\"feature\": \"bad\"}"]) {
     assert.deepEqual([damaged.spawned, damaged.exits], [0, [EXIT_DID_NOT_RUN]], JSON.stringify(bad));
   }
   assert.throws(() => parseArgs(["--after-simplify", "   "]), /needs a one-line reason/);
+}
+
+// Sol-list changes get 2 Luna rounds, then Sol (Mason, 2026-12-09). The stop sends the author to Sol;
+// no flag buys more Luna rounds there, and off-list branches keep 6.
+{
+  const three = lunaRoundsOn("supabase/migrations/x.sql", undefined, Array(3).fill("luna"));
+  assert.equal(three.spawned, 2);
+  assert.deepEqual(three.exits, [EXIT_FINDINGS, EXIT_FINDINGS, EXIT_FINDINGS]);
+  assert.match(three.printed, /Sol-list change \("supabase\/migrations\/x\.sql" is in a path that always needs Sol/);
+  assert.match(three.printed, /run Sol \(\/codex-review Step 3B\)[\s\S]*from round 6 Sol needs Mason's decision/);
+  assert.match(three.printed, /LUNA RESULT: STOPPED after 2 whole-branch Luna rounds on this branch \(exit 1\)\. Codex was not called\./);
+  const replanned = lunaRoundsOn("src/lib/invoiceMath.ts", JSON.stringify({ "feature luna-rounds": 2 }),
+    [["--after-new-approach", "Mason: block, not warn"]]);
+  assert.deepEqual([replanned.spawned, replanned.exits, replanned.counter["feature luna-unlocks"]], [0, [EXIT_FINDINGS], undefined]);
+  assert.match(replanned.printed, /No flag buys more Luna rounds on a Sol-list change/);
+  // Unlocks recorded before the change touched the Sol list do not raise its cap either.
+  const old = lunaRoundsOn("supabase/x.sql", JSON.stringify({ "feature luna-rounds": 2, "feature luna-unlocks": [{ step: "simplify", reason: "x" }] }), ["luna"]);
+  assert.equal(old.spawned, 0);
+  // The cap follows the diff: a branch that adds a Sol-list file in round 3 stops before round 3.
+  assert.equal(lunaRoundsOn("supabase/x.sql", JSON.stringify({ "feature luna-rounds": 2 }), ["luna"]).spawned, 0);
+  assert.equal(lunaRoundsOn("src/a.ts", JSON.stringify({ "feature luna-rounds": 2 }), ["luna"]).spawned, 1);
+  // The advisory Sol escalation is not a Luna round and is never stopped by this cap.
+  assert.equal(lunaRoundsOn("supabase/x.sql", JSON.stringify({ "feature luna-rounds": 2 }), ["sol"]).spawned, 1);
+  const header = (name) => `diff --git a/${name} b/${name}\n+x\n`;
+  assert.equal(solListChange(header("docs/a.md")), null);
+  assert.match(solListChange(header("src/lib/invoiceMath.ts")) ?? "", /money/);
+  // Same rule as the Sol gate: a money test alone or SQL off the listed paths does not need Sol (Sol r1 LOW).
+  assert.equal(solListChange(header("src/__tests__/paymentAllocationWriteLock.test.ts")), null);
+  assert.equal(solListChange(header("scripts/sql/x.sql")), null);
+  assert.match(solListChange('diff --git "a/sp ace.ts" "b/sp ace.ts"\n') ?? "", /could not be read/);
 }
 
 // Code health runs before the model when src/ changed: its FAIL stops the round with no model

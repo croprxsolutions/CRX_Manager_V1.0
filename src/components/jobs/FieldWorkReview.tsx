@@ -17,6 +17,7 @@ import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { fieldWorkErrorMessage, suggestedClosureAcres, type FieldJobWork, type FieldWorkField, type FieldWorkPass } from './fieldWorkReviewModel';
 import { BUSINESS_TIMEZONE, parseLocalDate } from '../../lib/dateUtils';
 import { generateIdempotencyKey } from '../../lib/idempotency';
+import { distinctLabels, readFieldTags, readFieldWorkDetails, type FieldWorkDetails, type TankInfo } from './fieldWorkDetails';
 
 interface Person { id: string; full_name?: string | null }
 interface Rig { id: string; vehicle_name?: string | null }
@@ -47,7 +48,7 @@ type Pending =
   | { kind: 'remove'; pass: FieldWorkPass }
   | { kind: 'link'; pass: FieldWorkPass }
   | { kind: 'closure'; field: FieldWorkField }
-  | { kind: 'close' }
+  | { kind: 'close'; seen: string }
   | { kind: 'unsprayed' };
 
 type Ok = { success?: boolean };
@@ -63,6 +64,9 @@ function useFieldWork(jobId: string, actorId: string) {
   const [createdBy, setCreatedBy] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // null = the tank and field details could not load; the panel then refuses decisions that need them.
+  const [details, setDetails] = useState<FieldWorkDetails | null>(null);
+  const current = useRef<FieldJobWork | null>(null);
 
   // One retry key per operation and payload, kept until a confirmed success: a double click or a lost reply replays the
   // same request, and a changed payload (or a pass's new entry_version after a reload) is a new request.
@@ -85,6 +89,11 @@ function useFieldWork(jobId: string, actorId: string) {
       }
       if (error) throw error;
       const fresh = assertRpcResult<FieldJobWork>(data, 'get_field_job_work');
+      let more: FieldWorkDetails | null = null;
+      try { more = await readFieldWorkDetails(jobId, fresh); } catch { more = null; }
+      if (mine !== latestLoad.current) return null;
+      setDetails(more);
+      current.current = fresh;
       // A failed creator read only hides Remove on other people's passes; the database decides on submit either way.
       setCreatedBy(creator.error ? null : (creator.data as { created_by: string | null } | null)?.created_by ?? null);
       setWork(fresh);
@@ -110,7 +119,8 @@ function useFieldWork(jobId: string, actorId: string) {
     let succeeded = false;
     try {
       if ((await call(key)).success !== true) throw new Error(`The change was not recorded (${rpc}). Reload the job and try again.`);
-      keys.current.delete(id);
+      // A confirmed success moves the job on; a key kept from an earlier lost reply would now replay a stale request.
+      keys.current.clear();
       succeeded = true;
       toast('success', done);
     } catch (error) {
@@ -128,11 +138,11 @@ function useFieldWork(jobId: string, actorId: string) {
     try { await load(); } finally { setBusy(false); }
   };
 
-  return { work, createdBy, loadError, busy, setBusy, load, refresh, send };
+  return { work, details, current, createdBy, loadError, busy, setBusy, load, refresh, send };
 }
 
-function FieldAcresTable({ fields, open, busy, onCloseAcres }: {
-  fields: FieldWorkField[]; open: boolean; busy: boolean; onCloseAcres: (field: FieldWorkField) => void;
+function FieldAcresTable({ fields, names, open, busy, onCloseAcres }: {
+  fields: FieldWorkField[]; names: (id: string | null, name: string) => string; open: boolean; busy: boolean; onCloseAcres: (field: FieldWorkField) => void;
 }) {
   return (
     <div className="overflow-x-auto">
@@ -152,7 +162,7 @@ function FieldAcresTable({ fields, open, busy, onCloseAcres }: {
         <tbody>
           {fields.map((field) => (
             <tr key={field.field_id} className="border-b border-gray-100">
-              <th scope="row" className="py-2 pr-3 font-medium text-nav-dark text-left">{field.field_name}</th>
+              <th scope="row" className="py-2 pr-3 font-medium text-nav-dark text-left">{names(field.field_id, field.field_name)}</th>
               <td className="py-2 pr-3 text-right tabular-nums">{acres(field.planned_acres)}</td>
               <td className="py-2 pr-3 text-right tabular-nums">{acres(field.sprayed_acres)}</td>
               <td className="py-2 pr-3 text-right tabular-nums">{acres(field.closed_acres)}</td>
@@ -161,7 +171,7 @@ function FieldAcresTable({ fields, open, busy, onCloseAcres }: {
               {open && (
                 <td className="py-2 text-right">
                   {(field.acres_left > 0 || field.reported_acres_left > 0 || field.closed_acres > 0) && (
-                    <Button size="sm" variant="secondary" disabled={busy} aria-label={`Close remaining acres on ${field.field_name}`} onClick={() => onCloseAcres(field)}>
+                    <Button size="sm" variant="secondary" disabled={busy} aria-label={`Close remaining acres on ${names(field.field_id, field.field_name)}`} onClick={() => onCloseAcres(field)}>
                       {field.closed_acres > 0 ? 'Change closed acres' : 'Close acres'}
                     </Button>
                   )}
@@ -175,13 +185,23 @@ function FieldAcresTable({ fields, open, busy, onCloseAcres }: {
   );
 }
 
-const passWhere = (pass: FieldWorkPass) => pass.field.field_name ?? `Note only: ${pass.field.extra_field_note ?? 'no field named'}`;
+type Names = (id: string | null, name: string) => string;
+const passWhere = (pass: FieldWorkPass, names: Names) => (pass.field.field_name !== null
+  ? names(pass.field.field_id, pass.field.field_name)
+  : `Note only: ${pass.field.extra_field_note ?? 'no field named'}`);
+const tankLine = (tank: TankInfo | undefined) => (tank
+  ? `Tank mixed ${new Date(tank.confirmedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: BUSINESS_TIMEZONE })} by ${tank.mixedBy}, ${tank.gallons.toLocaleString('en-US')} gal: ${tank.contents}`
+  : 'Tank details not found');
 
-function PassActions({ pass, label, busy, canRemove, onReview, onRemove, onLink }: {
-  pass: FieldWorkPass; label: string; busy: boolean; canRemove: boolean;
+function PassActions({ pass, label, busy, canRemove, tanksKnown, onReview, onRemove, onLink }: {
+  pass: FieldWorkPass; label: string; busy: boolean; canRemove: boolean; tanksKnown: boolean;
   onReview: (decision: 'kept' | 'clear', done: string) => void; onRemove: () => void; onLink: () => void;
 }) {
   const removed = pass.review_decision === 'removed';
+  // Choosing between look-alike passes needs their tanks on screen; without them, hold the choice.
+  if (pass.duplicate && !tanksKnown) {
+    return <p className="mt-2 text-sm text-nav-dark">Tank details could not load. Refresh before keeping or removing this pass.</p>;
+  }
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {pass.duplicate && (
@@ -203,15 +223,17 @@ function PassActions({ pass, label, busy, canRemove, onReview, onRemove, onLink 
   );
 }
 
-function PassCard({ pass, who, rig, actions }: { pass: FieldWorkPass; who: string; rig: string | null; actions: ReactNode }) {
+function PassCard({ pass, where, who, rig, tanks, actions }: {
+  pass: FieldWorkPass; where: string; who: string; rig: string | null; tanks: Map<string, TankInfo> | null; actions: ReactNode;
+}) {
   const removed = pass.review_decision === 'removed';
   const times = [clock(pass.start_at), clock(pass.end_at)].filter(Boolean).join('–');
-  const tanks = pass.segments.length === 1 ? '1 tank' : `${pass.segments.length} tanks`;
+  const tankCount = pass.segments.length === 1 ? '1 tank' : `${pass.segments.length} tanks`;
   return (
     <li className={`rounded-lg border p-3 text-sm ${pass.duplicate ? 'border-amber-200 bg-amber-50' : 'border-gray-200'}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className={`font-medium text-nav-dark ${removed ? 'line-through' : ''}`}>
-          {passWhere(pass)} · {day(pass.spray_date)}{times ? ` · ${times}` : ''} · {acres(pass.applied_acres)}
+          {where} · {day(pass.spray_date)}{times ? ` · ${times}` : ''} · {acres(pass.applied_acres)}
         </span>
         <span className="flex flex-wrap gap-1">
           {pass.field.extra_field && <Badge variant="sky">Extra field</Badge>}
@@ -221,9 +243,14 @@ function PassCard({ pass, who, rig, actions }: { pass: FieldWorkPass; who: strin
         </span>
       </div>
       <p className="mt-1 text-secondary">
-        {who}{rig ? ` · ${rig}` : ''} · {pass.entry_source === 'office' ? 'typed by the office' : 'logged on the phone'} · {tanks}
+        {who}{rig ? ` · ${rig}` : ''} · {pass.entry_source === 'office' ? 'typed by the office' : 'logged on the phone'} · {tankCount}
         {pass.segments.some((s) => s.changed) ? ' (a tank was corrected since)' : ''}
       </p>
+      {tanks && pass.segments.length > 0 && (
+        <ul className="mt-1 text-secondary">
+          {pass.segments.map((segment) => <li key={segment.segment_id}>{tankLine(tanks.get(segment.load_id))}</li>)}
+        </ul>
+      )}
       {(pass.field.acres_left ?? 0) > 0 && (
         <p className="mt-1 text-nav-dark">Crew left {acres(pass.field.acres_left)}{pass.field.resume_note ? `: ${pass.field.resume_note}` : ''}</p>
       )}
@@ -231,6 +258,54 @@ function PassCard({ pass, who, rig, actions }: { pass: FieldWorkPass; who: strin
       {removed && pass.review_reason && <p className="mt-1 text-red-700">Removed: {pass.review_reason}</p>}
       {actions}
     </li>
+  );
+}
+
+function PanelHeader({ work, open, busy, onRefresh }: { work: FieldJobWork; open: boolean; busy: boolean; onRefresh: () => void }) {
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="field-work-review-heading" className="font-heading text-lg font-semibold text-nav-dark flex items-center gap-2">
+          <ClipboardCheck className="w-5 h-5 text-crx-green" aria-hidden="true" />
+          Field work review
+        </h3>
+        <span className="flex items-center gap-2">
+          {!open
+            ? <Badge variant={work.status === 'cancelled' ? 'default' : 'success'}>{closedLabel(work)}</Badge>
+            : work.ready_for_review ? <Badge variant="info">Ready for review</Badge> : <Badge variant="default">Crew still working</Badge>}
+          <Button size="sm" variant="ghost" disabled={busy} onClick={onRefresh}>Refresh</Button>
+        </span>
+      </div>
+      <p className="text-sm text-secondary">
+        Planned {acres(work.planned_acres)} · sprayed {acres(work.applied_acres)} (removed passes not counted).
+      </p>
+    </>
+  );
+}
+
+function PassList({ passes, details, names, open, busy, canRemove, who, rig, onReview, onPending }: {
+  passes: FieldWorkPass[]; details: FieldWorkDetails | null; names: Names; open: boolean; busy: boolean;
+  canRemove: (pass: FieldWorkPass) => boolean; who: (pass: FieldWorkPass) => string; rig: (pass: FieldWorkPass) => string | null;
+  onReview: (pass: FieldWorkPass, decision: 'kept' | 'clear', message: string) => void; onPending: (pending: Pending) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <h4 className="font-medium text-nav-dark">Passes ({passes.length})</h4>
+      {passes.length === 0 && <p className="text-sm text-secondary">No passes logged yet.</p>}
+      <ul className="space-y-2">
+        {passes.map((pass) => (
+          <PassCard key={pass.record_id} pass={pass} where={passWhere(pass, names)} who={who(pass)} rig={rig(pass)}
+            tanks={details?.tanks ?? null}
+            actions={open && (
+              <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}`} busy={busy}
+                canRemove={canRemove(pass)} tanksKnown={details !== null}
+                onReview={(decision, message) => onReview(pass, decision, message)}
+                onRemove={() => onPending({ kind: 'remove', pass })}
+                onLink={() => onPending({ kind: 'link', pass })} />
+            )} />
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -272,33 +347,51 @@ function ClosureDialog({ jobId, field, busy, send, onClose }: {
   );
 }
 
+interface Choice { id: string; name: string; kind: string }
+
 function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
   jobId: string; pass: FieldWorkPass | null; plannedFields: FieldWorkField[]; busy: boolean; send: Send; onClose: () => void;
 }) {
   const { toast } = useToast();
   const [fieldId, setFieldId] = useState('');
-  const [extras, setExtras] = useState<{ value: string; label: string }[]>([]);
+  const [extras, setExtras] = useState<Choice[]>([]);
+  // Farm / FSA tags tell same-named fields apart; a field that still cannot be told apart is not offered.
+  const [tags, setTags] = useState<Map<string, string>>(new Map());
+  // The ids only, so a reload of the same fields (after a refused save) keeps the chosen field.
+  const plannedKey = plannedFields.map((f) => f.field_id).join(',');
   useEffect(() => {
     if (!pass) return;
     let cancelled = false;
     setFieldId('');
     setExtras([]);
+    setTags(new Map());
+    const planned = plannedKey ? plannedKey.split(',') : [];
     void (async () => {
+      let rows: { field_id: string; field_name: string; acres: number }[] = [];
       try {
         const { data, error } = await supabaseUntyped.rpc('get_field_extra_field_choices', { p_job_id: jobId });
         if (error) throw error;
-        const rows = assertRpcResult<{ field_id: string; field_name: string; acres: number }[] | null>(data, 'get_field_extra_field_choices') ?? [];
-        if (!cancelled) setExtras(rows.map((f) => ({ value: f.field_id, label: `${f.field_name} (extra, ${acres(f.acres)})` })));
+        rows = assertRpcResult<{ field_id: string; field_name: string; acres: number }[] | null>(data, 'get_field_extra_field_choices') ?? [];
+        if (!cancelled) setExtras(rows.map((f) => ({ id: f.field_id, name: f.field_name, kind: `extra, ${acres(f.acres)}` })));
       } catch (error) {
         if (!cancelled) toast('error', `Extra fields could not load: ${fieldWorkErrorMessage(error)}. Planned fields are still listed.`);
       }
+      try {
+        const read = await readFieldTags([...planned, ...rows.map((f) => f.field_id)]);
+        if (!cancelled) setTags(read);
+      } catch {
+        // Without tags, only fields whose names are unique are offered (distinctLabels).
+      }
     })();
     return () => { cancelled = true; };
-  }, [jobId, pass, toast]);
-  const choices = [
-    ...plannedFields.filter((f) => f.planned_acres > 0).map((f) => ({ value: f.field_id, label: `${f.field_name} (planned, ${acres(f.planned_acres)})` })),
+  }, [jobId, pass, plannedKey, toast]);
+  const all: Choice[] = [
+    ...plannedFields.filter((f) => f.planned_acres > 0).map((f) => ({ id: f.field_id, name: f.field_name, kind: `planned, ${acres(f.planned_acres)}` })),
     ...extras,
   ];
+  const labels = distinctLabels(all, tags);
+  const choices = all.filter((c) => labels.get(c.id)).map((c) => ({ value: c.id, label: `${labels.get(c.id)} (${c.kind})` }));
+  const hidden = all.length - choices.length;
   const link = () => {
     if (!pass) return;
     void send('link_field_work_pass_field', async (key) => { const r = await supabaseUntyped.rpc('link_field_work_pass_field',
@@ -320,14 +413,19 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
             {' '}Once linked, the pass cannot be moved to another field here.
           </p>
         )}
+        {hidden > 0 && (
+          <p className="text-sm text-nav-dark">
+            {hidden} field{hidden === 1 ? '' : 's'} share a name and could not be told apart, so {hidden === 1 ? 'it is' : 'they are'} not listed. Close and try again.
+          </p>
+        )}
         <Select label="Field" disabled={busy} value={fieldId} onChange={(e) => setFieldId(e.target.value)} options={choices} placeholder="Choose a field" />
       </div>
     </Modal>
   );
 }
 
-function CloseActions({ work, busy, hasUnsavedEdits, onUnsprayed, onClose }: {
-  work: FieldJobWork; busy: boolean; hasUnsavedEdits: boolean; onUnsprayed: () => void; onClose: () => void;
+function CloseActions({ work, busy, hasUnsavedEdits, jobHasLoad, onUnsprayed, onClose }: {
+  work: FieldJobWork; busy: boolean; hasUnsavedEdits: boolean; jobHasLoad: boolean; onUnsprayed: () => void; onClose: () => void;
 }) {
   return (
     <div className="space-y-3">
@@ -340,7 +438,8 @@ function CloseActions({ work, busy, hasUnsavedEdits, onUnsprayed, onClose }: {
         </div>
       )}
       <div className="flex flex-wrap gap-2">
-        {work.applied_acres <= 0 && (
+        {/* The database refuses End unsprayed until a tank is confirmed for the job. */}
+        {work.applied_acres <= 0 && jobHasLoad && (
           <Button variant="secondary" disabled={busy || hasUnsavedEdits} onClick={onUnsprayed}>End unsprayed</Button>
         )}
         <Button disabled={busy || hasUnsavedEdits || work.close_blockers.length > 0} onClick={onClose}>Close job</Button>
@@ -357,6 +456,10 @@ const closeMessage = (work: FieldJobWork) => {
     + 'Stock was already taken when the tanks were mixed; closing takes none.';
 };
 
+/** What the close confirmation was shown for: a pass added, changed or decided since withdraws it. */
+const workSeen = (work: FieldJobWork) => JSON.stringify([work.applied_acres, work.passes
+  .map((p) => [p.record_id, p.entry_version, p.review_decision]).sort()]);
+
 // Only completed means closed here; an ended-unsprayed job is completed with no sprayed acres.
 function closedLabel(work: FieldJobWork): string {
   if (work.status === 'completed') return work.applied_acres > 0 ? 'Closed' : 'Closed · nothing sprayed';
@@ -366,7 +469,8 @@ function closedLabel(work: FieldJobWork): string {
 }
 
 export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, onJobClosed }: FieldWorkReviewProps) {
-  const { work, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
+  const { toast } = useToast();
+  const { work, details, current, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
   const [pending, setPending] = useState<Pending | null>(null);
   const done = () => setPending(null);
   // A job edit withdraws an open Close or End unsprayed for good; it must not come back once the edit is saved.
@@ -379,14 +483,31 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     setBusy(true);
     const fresh = await load();
     setBusy(false);
-    if (fresh && fresh.close_blockers.length === 0 && (fresh.status === 'scheduled' || fresh.status === 'in_progress')) setPending({ kind: 'close' });
+    if (fresh && fresh.close_blockers.length === 0 && (fresh.status === 'scheduled' || fresh.status === 'in_progress')) setPending({ kind: 'close', seen: workSeen(fresh) });
+  };
+  /** close_field_job takes no version, so re-read and refuse if the passes moved since the confirmation was shown. */
+  const confirmClose = async (seen: string) => {
+    setBusy(true);
+    const fresh = await load();
+    setBusy(false);
+    if (!fresh || workSeen(fresh) !== seen || fresh.close_blockers.length > 0) {
+      done();
+      if (fresh) toast('error', 'The passes changed while the confirmation was open. Review them and press Close job again.');
+      return;
+    }
+    await finish('close_field_job', async (key) => { const r = await supabaseUntyped.rpc('close_field_job', { p_job_id: jobId, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'close_field_job'); }, ['close_field_job', jobId], 'Job closed. Spray records written.');
   };
   const review = (pass: FieldWorkPass, decision: 'kept' | 'removed' | 'clear', reason: string | null, message: string) =>
     send('review_field_work_pass', async (key) => { const r = await supabaseUntyped.rpc('review_field_work_pass',
       { p_record_id: pass.record_id, p_decision: decision, p_reason: reason, p_expected_version: pass.entry_version, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'review_field_work_pass'); },
       ['review_field_work_pass', pass.record_id, pass.entry_version, decision, reason], message).then(done);
   const finish = (rpc: string, call: (key: string) => Promise<Ok>, scope: unknown[], message: string) =>
-    send(rpc, call, scope, message).then((ok) => { done(); if (ok) onJobClosed(); });
+    // A lost reply on a write that did commit still leaves the job closed: tell the page whenever the re-read says so.
+    send(rpc, call, scope, message).then((ok) => {
+      done();
+      const now = current.current;
+      if (ok || (now && now.status !== 'scheduled' && now.status !== 'in_progress')) onJobClosed();
+    });
 
   if (loadError) {
     return (
@@ -402,46 +523,23 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
   const canRemoveAny = isAdmin || (createdBy !== null && createdBy === actorId);
   const personName = (id: string | null) => applicators.find((a) => a.id === id)?.full_name ?? 'Applicator not on the active list';
   const rigName = (id: string | null) => vehicles.find((v) => v.id === id)?.vehicle_name ?? null;
+  const fieldLabels = distinctLabels(work.fields.map((f) => ({ id: f.field_id, name: f.field_name })), details?.fieldTags ?? new Map());
+  const names = (id: string | null, name: string) => (id && fieldLabels.get(id)) || name;
 
   return (
     <section aria-labelledby="field-work-review-heading" className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id="field-work-review-heading" className="font-heading text-lg font-semibold text-nav-dark flex items-center gap-2">
-          <ClipboardCheck className="w-5 h-5 text-crx-green" aria-hidden="true" />
-          Field work review
-        </h3>
-        <span className="flex items-center gap-2">
-          {!open
-            ? <Badge variant={work.status === 'cancelled' ? 'default' : 'success'}>{closedLabel(work)}</Badge>
-            : work.ready_for_review ? <Badge variant="info">Ready for review</Badge> : <Badge variant="default">Crew still working</Badge>}
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void refresh(); }}>Refresh</Button>
-        </span>
-      </div>
-      <p className="text-sm text-secondary">
-        Planned {acres(work.planned_acres)} · sprayed {acres(work.applied_acres)} (removed passes not counted).
-      </p>
+      <PanelHeader work={work} open={open} busy={busy} onRefresh={() => { void refresh(); }} />
 
-      <FieldAcresTable fields={work.fields} open={open} busy={busy} onCloseAcres={(field) => setPending({ kind: 'closure', field })} />
+      <FieldAcresTable fields={work.fields} names={names} open={open} busy={busy} onCloseAcres={(field) => setPending({ kind: 'closure', field })} />
 
-      <div className="space-y-2">
-        <h4 className="font-medium text-nav-dark">Passes ({work.passes.length})</h4>
-        {work.passes.length === 0 && <p className="text-sm text-secondary">No passes logged yet.</p>}
-        <ul className="space-y-2">
-          {work.passes.map((pass) => (
-            <PassCard key={pass.record_id} pass={pass} who={personName(pass.applicator_id)} rig={rigName(pass.vehicle_id)}
-              actions={open && (
-                <PassActions pass={pass} label={`${passWhere(pass)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}`} busy={busy}
-                  canRemove={canRemoveAny || pass.created_by === actorId}
-                  onReview={(decision, message) => { void review(pass, decision, null, message); }}
-                  onRemove={() => setPending({ kind: 'remove', pass })}
-                  onLink={() => setPending({ kind: 'link', pass })} />
-              )} />
-          ))}
-        </ul>
-      </div>
+      <PassList passes={work.passes} details={details} names={names} open={open} busy={busy}
+        canRemove={(pass) => canRemoveAny || pass.created_by === actorId}
+        who={(pass) => personName(pass.applicator_id)} rig={(pass) => rigName(pass.vehicle_id)}
+        onReview={(pass, decision, message) => { void review(pass, decision, null, message); }}
+        onPending={setPending} />
 
       {open && (
-        <CloseActions work={work} busy={busy} hasUnsavedEdits={hasUnsavedEdits}
+        <CloseActions work={work} busy={busy} hasUnsavedEdits={hasUnsavedEdits} jobHasLoad={details?.jobHasLoad ?? false}
           onUnsprayed={() => setPending({ kind: 'unsprayed' })} onClose={() => { void openClose(); }} />
       )}
 
@@ -469,7 +567,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
       <ConfirmModal
         open={pending?.kind === 'close' && !hasUnsavedEdits}
         onClose={() => { if (!busy) done(); }}
-        onConfirm={() => { void finish('close_field_job', async (key) => { const r = await supabaseUntyped.rpc('close_field_job', { p_job_id: jobId, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'close_field_job'); }, ['close_field_job', jobId], 'Job closed. Spray records written.'); }}
+        onConfirm={() => { if (pending?.kind === 'close') void confirmClose(pending.seen); }}
         title="Close this job?"
         message={closeMessage(work)}
         confirmLabel="Close job"

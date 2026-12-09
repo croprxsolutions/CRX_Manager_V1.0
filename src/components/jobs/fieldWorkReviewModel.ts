@@ -55,7 +55,11 @@ export function fieldWorkErrorMessage(error: unknown): string {
   return match ? match[1].trim() : sanitizeError(error);
 }
 
-/** The acres a closure should start from: what the crew reported left, else what the plan still shows. */
+/**
+ * The acres a closure should start from. The entry replaces the closed total, so an existing closure starts from what is
+ * already closed (never less than the crew reported left); a first closure from the crew's report, else what the plan shows.
+ */
 export function suggestedClosureAcres(field: FieldWorkField): number {
+  if (field.closed_acres > 0) return Math.max(field.closed_acres, field.reported_acres_left);
   return field.reported_acres_left > 0 ? field.reported_acres_left : field.acres_left;
 }

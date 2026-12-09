@@ -4,10 +4,24 @@ import { render, screen, waitFor, fireEvent, within } from '@testing-library/rea
 const rpc = vi.fn();
 const toast = vi.fn();
 const creator = vi.fn(() => ({ data: { created_by: 'someone-else' }, error: null }));
+// Direct office reads: the job's tanks and the fields' farm / FSA tags (fieldWorkDetails).
+const defaultTables = (): Record<string, unknown[]> => ({
+  field_load_jobs: [{ load_id: 'L1' }],
+  field_loads: [{ id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1' }],
+  field_load_inputs: [{ load_id: 'L1', revision_id: 'V1', product_name: 'Weedout', input_amount: 10, input_unit: 'gal' },
+    { load_id: 'L1', revision_id: 'V0', product_name: 'Old mix', input_amount: 5, input_unit: 'gal' }],
+  fields: [{ id: 'F1', county: 'Story', fsa_farm_number: '12', fsa_tract_number: '3', fsa_field_number: '4', customer: { farm_name: 'Hill Farm' } }],
+});
+let tables = defaultTables();
+let tableError: { message: string } | null = null;
 vi.mock('../../lib/db', () => ({
   supabaseUntyped: {
     rpc: (...args: unknown[]) => rpc(...args),
-    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => creator() }) }) }),
+    from: (table: string) => {
+      if (table === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => creator() }) }) };
+      const result = () => Promise.resolve({ data: tables[table] ?? [], error: tableError });
+      return { select: () => ({ eq: result, in: result }) };
+    },
   },
   assertRpcResult: (data: unknown) => data,
   sanitizeError: () => 'Something went wrong.',
@@ -16,6 +30,7 @@ vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
 
 import FieldWorkReview from './FieldWorkReview';
 import { fieldWorkErrorMessage, suggestedClosureAcres, type FieldJobWork, type FieldWorkPass } from './fieldWorkReviewModel';
+import { distinctLabels } from './fieldWorkDetails';
 
 const pass = (over: Partial<FieldWorkPass> = {}): FieldWorkPass => ({
   record_id: 'R1', applicator_id: 'a1', vehicle_id: 'v1', spray_date: '2026-12-01', start_at: '2026-12-01T15:00:00Z',
@@ -50,11 +65,22 @@ describe('fieldWorkReviewModel', () => {
     const f = { field_id: 'F', field_name: 'F', planned_acres: 100, sprayed_acres: 60, closed_acres: 0, acres_left: 40, reported_acres_left: 10 };
     expect(suggestedClosureAcres(f)).toBe(10);
     expect(suggestedClosureAcres({ ...f, reported_acres_left: 0 })).toBe(40);
+    // Changing an existing closure starts from what is closed: accepting it never quietly reopens acres.
+    expect(suggestedClosureAcres({ ...f, closed_acres: 45, acres_left: 15, reported_acres_left: 0 })).toBe(45);
+    expect(suggestedClosureAcres({ ...f, closed_acres: 5, reported_acres_left: 10 })).toBe(10);
+  });
+
+  it('tells same-named fields apart by tag, and refuses a label it cannot make unique', () => {
+    const items = [{ id: 'A', name: 'North' }, { id: 'B', name: 'North' }, { id: 'C', name: 'South' }];
+    expect([...distinctLabels(items, new Map([['A', 'Hill Farm'], ['B', 'Lake Farm']])).values()])
+      .toEqual(['North (Hill Farm)', 'North (Lake Farm)', 'South']);
+    expect([...distinctLabels(items, new Map([['A', 'Hill Farm'], ['B', 'Hill Farm']])).values()]).toEqual([null, null, 'South']);
+    expect([...distinctLabels(items, new Map()).values()]).toEqual([null, null, 'South']);
   });
 });
 
 describe('FieldWorkReview', () => {
-  beforeEach(() => { rpc.mockReset(); toast.mockReset(); onJobClosed.mockReset(); });
+  beforeEach(() => { rpc.mockReset(); toast.mockReset(); onJobClosed.mockReset(); tables = defaultTables(); tableError = null; });
 
   it('shows nothing on a job that is not a batch job (the reader refuses those)', async () => {
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_BATCH_ONLY: Work entries are only available for batch jobs.' } });
@@ -85,6 +111,7 @@ describe('FieldWorkReview', () => {
   it('Close re-reads, confirms, sends one retry key, and tells the page', async () => {
     rpc.mockResolvedValueOnce({ data: work(), error: null })
       .mockResolvedValueOnce({ data: work({ ready_for_review: false }), error: null })
+      .mockResolvedValueOnce({ data: work({ ready_for_review: false }), error: null })
       .mockResolvedValueOnce({ data: { success: true, status: 'completed' }, error: null })
       .mockResolvedValueOnce({ data: work({ status: 'completed' }), error: null });
     show();
@@ -92,8 +119,8 @@ describe('FieldWorkReview', () => {
     expect(await screen.findByText(/1 passes, 40 ac sprayed.*The crew has not marked this job done/)).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: 'Close job' }).at(-1)!);
     await waitFor(() => expect(onJobClosed).toHaveBeenCalled());
-    expect(rpc.mock.calls[2][0]).toBe('close_field_job');
-    expect(rpc.mock.calls[2][1]).toEqual({ p_job_id: 'J1', p_idempotency_key: expect.any(String) });
+    expect(rpc.mock.calls[3][0]).toBe('close_field_job');
+    expect(rpc.mock.calls[3][1]).toEqual({ p_job_id: 'J1', p_idempotency_key: expect.any(String) });
     expect(await screen.findByText('Closed', { selector: 'span' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Close job' })).not.toBeInTheDocument();
   });
@@ -101,7 +128,9 @@ describe('FieldWorkReview', () => {
   it('a lost reply on Close keeps the same retry key for the next try', async () => {
     rpc.mockResolvedValueOnce({ data: work(), error: null })
       .mockResolvedValueOnce({ data: work(), error: null })
+      .mockResolvedValueOnce({ data: work(), error: null })
       .mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } })
+      .mockResolvedValueOnce({ data: work(), error: null })
       .mockResolvedValueOnce({ data: work(), error: null })
       .mockResolvedValueOnce({ data: work(), error: null })
       .mockResolvedValueOnce({ data: { success: true }, error: null })
@@ -111,11 +140,74 @@ describe('FieldWorkReview', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
       await screen.findByText('Close this job?');
       fireEvent.click(screen.getAllByRole('button', { name: 'Close job' }).at(-1)!);
-      await waitFor(() => expect(rpc).toHaveBeenCalledTimes(round === 0 ? 4 : 7));
+      await waitFor(() => expect(rpc).toHaveBeenCalledTimes(round === 0 ? 5 : 9));
     }
     const closes = rpc.mock.calls.filter((c) => c[0] === 'close_field_job');
     expect(closes[0][1].p_idempotency_key).toBe(closes[1][1].p_idempotency_key);
     expect(onJobClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it('a close that committed but lost its reply still tells the page the job closed', async () => {
+    rpc.mockResolvedValueOnce({ data: work(), error: null })
+      .mockResolvedValueOnce({ data: work(), error: null })
+      .mockResolvedValueOnce({ data: work(), error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } })
+      .mockResolvedValueOnce({ data: work({ status: 'completed' }), error: null });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
+    await screen.findByText('Close this job?');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close job' }).at(-1)!);
+    await waitFor(() => expect(onJobClosed).toHaveBeenCalledTimes(1));
+  });
+
+  it('passes that change while the close confirmation is open withdraw it; nothing is filed', async () => {
+    rpc.mockResolvedValueOnce({ data: work(), error: null })
+      .mockResolvedValueOnce({ data: work(), error: null })
+      .mockResolvedValueOnce({ data: work({ passes: [pass(), pass({ record_id: 'R2' })], applied_acres: 80 }), error: null });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
+    await screen.findByText('Close this job?');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close job' }).at(-1)!);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'The passes changed while the confirmation was open. Review them and press Close job again.'));
+    expect(rpc.mock.calls.some((c) => c[0] === 'close_field_job')).toBe(false);
+    expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
+  });
+
+  it('each pass names the tank it sprayed and what is in it now', async () => {
+    rpc.mockResolvedValueOnce({ data: work(), error: null });
+    show();
+    expect(await screen.findByText(/^Tank mixed Dec 1, 8:00 AM by Pat Mixer, 400 gal: Weedout 10 gal$/)).toBeInTheDocument();
+    expect(screen.queryByText(/Old mix/)).not.toBeInTheDocument();
+  });
+
+  it('without tank details a duplicate pass cannot be kept or removed', async () => {
+    tableError = { message: 'permission denied' };
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
+    show();
+    expect(await screen.findByText('Tank details could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
+  });
+
+  it('same-named fields show their farm and FSA numbers', async () => {
+    tables.fields = [
+      { id: 'F1', county: null, fsa_farm_number: '12', fsa_tract_number: null, fsa_field_number: null, customer: { farm_name: 'Hill Farm' } },
+      { id: 'F2', county: null, fsa_farm_number: '99', fsa_tract_number: null, fsa_field_number: null, customer: { farm_name: 'Lake Farm' } },
+    ];
+    rpc.mockResolvedValueOnce({ data: work({ fields: [
+      { field_id: 'F1', field_name: 'North', planned_acres: 40, sprayed_acres: 40, closed_acres: 0, acres_left: 0, reported_acres_left: 0 },
+      { field_id: 'F2', field_name: 'North', planned_acres: 40, sprayed_acres: 0, closed_acres: 0, acres_left: 40, reported_acres_left: 0 }] }), error: null });
+    show();
+    expect(await screen.findByRole('rowheader', { name: 'North (Hill Farm · FSA farm 12)' })).toBeInTheDocument();
+    expect(screen.getByRole('rowheader', { name: 'North (Lake Farm · FSA farm 99)' })).toBeInTheDocument();
+    expect(screen.getByText(/^North \(Hill Farm · FSA farm 12\) · Dec 1, 2026/)).toBeInTheDocument();
+  });
+
+  it('End unsprayed is offered only once a tank is confirmed for the job', async () => {
+    tables.field_load_jobs = [];
+    rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [] }), error: null });
+    show();
+    expect(await screen.findByRole('button', { name: 'Close job' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'End unsprayed' })).not.toBeInTheDocument();
   });
 
   it('a job edit made while the close confirmation is open withdraws it', async () => {
@@ -160,7 +252,7 @@ describe('FieldWorkReview', () => {
   });
 
   it('Remove is offered only to an admin or the job creator, or on a pass the viewer entered', async () => {
-    rpc.mockResolvedValueOnce({ data: work({ passes: [pass(), pass({ record_id: 'R2', created_by: 'u1', field: { ...pass().field, field_name: 'South' } })] }), error: null });
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass(), pass({ record_id: 'R2', created_by: 'u1', field: { ...pass().field, field_id: 'F2', field_name: 'South' } })] }), error: null });
     show({ isAdmin: false });
     expect(await screen.findByRole('button', { name: /^Remove pass South/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Remove pass North/ })).not.toBeInTheDocument();

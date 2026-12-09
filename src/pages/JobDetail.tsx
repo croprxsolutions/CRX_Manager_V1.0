@@ -4753,7 +4753,8 @@ export default function JobDetail() {
   // role gate at all before U12 (any of admin/sales_rep/applicator viewing this
   // page could click it), and Transfer's only gate was the job's status.
   const canCancel = !isNew && (status === 'scheduled' || status === 'in_progress') && officeCanChange;
-  const canTransfer = !isNew && status === 'completed' && officeCanChange;
+  // Batch jobs bill through the field flow later; the legacy transfer refuses them (BATCH_JOB_BILLING_FORBIDDEN).
+  const canTransfer = !isNew && status === 'completed' && officeCanChange && !isBatchJob;
 
   // Selectable customers for a share row = the field owner + any customer (cross-bill).
   const shareInputCls = 'w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50';

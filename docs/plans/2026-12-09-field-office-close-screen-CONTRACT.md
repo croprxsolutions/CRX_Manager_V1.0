@@ -82,3 +82,21 @@ None. Authority, removal rights, close rules and undo are settled in the 2.2 con
 - MED spec inserts the job without `stock_path`: refuted; the batch switch is on before the insert and the spec asserts `stock_path = 'batch'` right after it (spec line 46), which passed in the recorded run at 7d704f34f8.
 - LOW Refresh left review buttons live during the read: fixed; Refresh holds the panel busy until the read lands.
 - LOW spec restored the login to admin rather than its starting role: fixed; it records and restores the starting role.
+
+## Sol round 1 (gpt-6.2-sol high, head 8aedf32b36; whole branch vs origin/staging)
+
+Lane A code (PR #3331), not this screen:
+- HIGH 1 (rep can reprice another rep's batch job, `JobDetail.tsx:3594`) and HIGH 2 (catalog cost rounded per line unit on a supplier switch, `JobDetail.tsx:3638` / `20270419210200:108`): the same two findings Mason chose to leave unfixed on #3331 (`docs/manual/decision-log.d/2026-12-09-pr3331-sol-skip-50613f89e10d.md`). Not changed here; they need Mason's own skip on this PR.
+- MED `jobChemicalPayload.ts:69` (a supplier edit after the first tank strands the next tank's line id) and LOW `field-lane-a-job-save.spec.ts:496` (two editor proofs rewrite ids): lane A follow-ups, handed back to the orchestrator.
+
+This screen:
+- HIGH 3 look-alike duplicate passes hid which tank each sprayed: fixed; each pass lists its tanks (when mixed, by whom, gallons, current contents) from the office-readable load tables, and a duplicate cannot be kept or removed while those details are missing.
+- HIGH 4 same-named fields were indistinguishable in the link picker: fixed; same-named fields carry farm / FSA / county tags in the picker, acres table and pass cards, and a field that still cannot be told apart is not offered (with a note saying so).
+- MED Transfer to Invoice offered after a batch close: fixed; hidden on batch jobs (the legacy transfer refuses them with BATCH_JOB_BILLING_FORBIDDEN).
+- MED Close could file passes added after the confirmation opened: fixed in the screen; Confirm re-reads and withdraws if any pass was added, changed or decided. Residual: `close_field_job` takes no version, so a pass saved in the moment between that re-read and the close still files; follow-up for a version parameter in a later migration.
+- MED a kept retry key could replay a superseded closure: fixed; every confirmed success drops the kept keys.
+- MED committed close with a lost reply left the page stale: fixed; the page reloads whenever the re-read shows the job closed.
+- MED Change closed acres defaulted to the unclosed remainder: fixed; an existing closure starts from the closed total (or the crew's report if larger).
+- MED the picker cannot offer every field the office RPC permits (outside the plan and not crew-eligible): deferred follow-up; rare, and the pass stays blocked (visible) rather than mis-linked.
+- MED End unsprayed offered before any tank: fixed; shown only once the job has a confirmed tank.
+- LOW lost-reply test missed the committed case: fixed; new unit test.

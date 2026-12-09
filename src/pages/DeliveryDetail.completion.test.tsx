@@ -30,7 +30,7 @@ const { auth, mockFrom, mockNotifyCompleted, mockRpc, mockToast, mockSendEmail, 
   mockUpload: vi.fn(),
   route: { id: 'del-1' },
   tables: { data: {} as Record<string, unknown[]> },
-  confirmationRead: { countOffset: 0 },
+  confirmationRead: { countOffset: 0, hold: null as Promise<void> | null, started: false },
 }));
 
 function buildChain(table: string): Record<string, unknown> {
@@ -52,8 +52,13 @@ function buildChain(table: string): Record<string, unknown> {
       ? { ...(row as object), delivery: tables.data.deliveries?.[0] } : row));
   self.single = () => Promise.resolve({ data: rows()[0] ?? null, error: null });
   self.maybeSingle = () => Promise.resolve({ data: rows()[0] ?? null, error: null });
-  self.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) =>
-    Promise.resolve({ data: rows(), error: null, count: rows().length + (selection.includes('delivery:deliveries!inner') ? confirmationRead.countOffset : 0) }).then(ok, bad);
+  self.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => {
+    const confirmation = selection.includes('delivery:deliveries!inner');
+    const data = rows();
+    if (confirmation) confirmationRead.started = true;
+    return Promise.resolve(confirmation ? confirmationRead.hold : null)
+      .then(() => ({ data, error: null, count: data.length + (confirmation ? confirmationRead.countOffset : 0) })).then(ok, bad);
+  };
   return self;
 }
 
@@ -158,6 +163,8 @@ beforeEach(() => {
   mockNotifyCompleted.mockImplementation(() => Promise.resolve());
   route.id = 'del-1';
   confirmationRead.countOffset = 0;
+  confirmationRead.hold = null;
+  confirmationRead.started = false;
   setRole('admin');
   mockUpload.mockResolvedValue({ data: { path: 'x' }, error: null });
   mockSendEmail.mockResolvedValue({ success: true });
@@ -664,7 +671,7 @@ describe('Email Confirmation and the server receipt queue', () => {
 
   beforeEach(() => { tables.data.deliveries = [{ ...COMPLETED }]; });
 
-  it('sends a fresh partial confirmation without promising another delivery', async () => {
+  it('uses fresh partial lines when the completed screen still shows older lines', async () => {
     mockRpc.mockImplementation(() => Promise.resolve(answer()));
     await renderPage();
     tables.data.delivery_items = [
@@ -926,6 +933,21 @@ describe('Email Confirmation and the server receipt queue', () => {
 });
 
 describe('Email Confirmation warning belongs to its own delivery', () => {
+  it('does not pause or send when the route changes during the fresh read', async () => {
+    tables.data.deliveries = [{ ...OPEN_DELIVERY, status: 'completed', completed_at: '2026-10-21T15:00:00Z', signed_by: 'Pat' }];
+    let finishRead = () => {};
+    confirmationRead.hold = new Promise<void>((resolve) => { finishRead = resolve; });
+    const view = render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }, { timeout: 3000 }));
+    await waitFor(() => expect(confirmationRead.started).toBe(true));
+    route.id = 'del-2';
+    tables.data.deliveries = [{ ...OPEN_DELIVERY, id: 'del-2', delivery_number: 'DEL-2', status: 'completed', completed_at: '2026-10-21T15:00:00Z' }];
+    view.rerender(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    await screen.findAllByText('DEL-2', undefined, { timeout: 3000 });
+    await act(async () => { finishRead(); });
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'close_delivery_receipt')).toHaveLength(0);
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
   it('a late "already sent" answer for delivery A never opens the warning on delivery B', async () => {
     tables.data.deliveries = [{ ...OPEN_DELIVERY, status: 'completed', completed_at: '2026-10-21T15:00:00Z', signed_by: 'Pat' }];
     let finishA: (v: unknown) => void = () => {};

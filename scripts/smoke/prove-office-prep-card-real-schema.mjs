@@ -108,13 +108,20 @@ async function main() {
   console.log('[before] reproduced: Office is refused by both reads the Prep card makes');
   const adminCard = before['card/admin']; const adminSummary = before['summary/admin'];
 
-  // A drifted body must be refused, with nothing changed.
-  assert.equal(run(`ALTER FUNCTION ${SIGS[0]} SET work_mem = '64kB';`).status, 0);
-  const drift = run(lf(FILE), ['-1']);
-  assert.notEqual(drift.status, 0, 'a drifted definition must be refused');
-  assert.match(drift.stderr, /OFFICE_PREP_CARD_PREFLIGHT: /, 'drift refusal names the preflight');
-  assert.equal(run(`ALTER FUNCTION ${SIGS[0]} RESET work_mem;`).status, 0);
-  assert.deepEqual(bodyMd5(), bodiesBefore, 'a refused apply changes nothing');
+  // Any drift must be refused with nothing changed: a setting on either function, the one setting a lock must never hide
+  // (search_path, on the second), and the helper both reads trust (is_office).
+  for (const [what, drift, undo] of [
+    ['a setting on the card', `ALTER FUNCTION ${SIGS[0]} SET work_mem = '64kB';`, `ALTER FUNCTION ${SIGS[0]} RESET work_mem;`],
+    ['search_path on the summary', `ALTER FUNCTION ${SIGS[1]} SET search_path = pg_catalog, public, pg_temp;`, `ALTER FUNCTION ${SIGS[1]} SET search_path = public, pg_temp;`],
+    ['is_office()', `ALTER FUNCTION public.is_office() SET work_mem = '64kB';`, `ALTER FUNCTION public.is_office() RESET work_mem;`],
+  ]) {
+    assert.equal(run(drift).status, 0);
+    const refused = run(lf(FILE), ['-1']);
+    assert.notEqual(refused.status, 0, `drift in ${what} must be refused`);
+    assert.match(refused.stderr, /OFFICE_PREP_CARD_PREFLIGHT: /, `drift in ${what} names the preflight`);
+    assert.equal(run(undo).status, 0);
+    assert.deepEqual(bodyMd5(), bodiesBefore, `a refused apply (${what}) changes nothing`);
+  }
 
   assert.match(run(lf(FILE)).stderr, /OFFICE_PREP_CARD_PREFLIGHT: run this file as one transaction/, 'autocommit apply must refuse');
   const applied = applyAsOneMessage(FILE, { allowFailure: true });

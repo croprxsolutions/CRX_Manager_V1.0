@@ -18,8 +18,8 @@
 --
 -- PINS: one md5 per function over body (CR stripped), kind, language, return type, planner support, security mode,
 -- strict, volatility, leakproof, cost, parallel, owner, settings, argument list and sorted EXECUTE grants. The preflight
--- refuses unless both functions are 20261013220000's (checked before and after a no-op ALTER lock, so another session's
--- change is seen and refused or waits and fails, never replaced unseen) and M8's is_office() and role are in. The
+-- refuses unless both functions are 20261013220000's and is_office() is M8's (checked after a no-op GRANT lock, so another
+-- session's change is seen and refused or waits and fails, never replaced unseen) and the office role is in. The
 -- postflight refuses unless both are exactly this file's. The pins were taken from a replay of every migration on
 -- staging ccef10128; read the live bodies' md5 (read-only) before applying, and restamp if staging's newest stamp passes
 -- this file's. Supported apply: one transaction that stops at the first error (psql -1 -v ON_ERROR_STOP=1, the Supabase
@@ -65,23 +65,13 @@ BEGIN
   END IF;
 END $guard$;
 
--- Checked before the lock too: the lock sets search_path to the reviewed value, so a drift in that one setting would be
--- reset by it and pass the check after it.
-DO $prelock$
-BEGIN
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM 'b38997681517a0665e4807dd3c9d7ef2' THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: get_customer_prep_card is not the reviewed 20261013220000 definition (missing, drifted or already replaced; checked before the lock)';
-  END IF;
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM 'b28907f8df422980d56478dfea6d01a9' THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: get_customer_purchase_summary is not the reviewed 20261013220000 definition (missing, drifted or already replaced; checked before the lock)';
-  END IF;
-END $prelock$;
-
--- Lock both definitions before checking them: each no-op ALTER rewrites the function's catalog row with the setting it
--- already has, so a change another session committed earlier is seen by the checks below, and one it tries later waits for
--- this transaction and then fails ("tuple concurrently updated"), never replaced unseen.
-ALTER FUNCTION public.get_customer_prep_card(uuid) SET search_path = public, pg_temp;
-ALTER FUNCTION public.get_customer_purchase_summary(uuid,text) SET search_path = public, pg_temp;
+-- Lock the three definitions before checking them. Each GRANT gives the owner the EXECUTE it already holds: that rewrites
+-- the function's catalog row without changing any value in it, so a change another session committed earlier is seen by
+-- the check below, one it tries later waits for this transaction and then fails ("tuple concurrently updated"), and no
+-- reviewed setting is reset by the lock itself (an ALTER ... SET would hide drift in the one setting it writes).
+GRANT EXECUTE ON FUNCTION public.get_customer_prep_card(uuid) TO postgres;
+GRANT EXECUTE ON FUNCTION public.get_customer_purchase_summary(uuid,text) TO postgres;
+GRANT EXECUTE ON FUNCTION public.is_office() TO postgres;
 
 DO $preflight$
 BEGIN
@@ -91,11 +81,14 @@ BEGIN
   IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM 'b28907f8df422980d56478dfea6d01a9' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: get_customer_purchase_summary is not the reviewed 20261013220000 definition (missing, drifted or already replaced)';
   END IF;
-  -- M8 must be in: is_office() exists and the role list allows office.
-  IF to_regprocedure('public.is_office()') IS NULL
-     OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'public.profiles'::regclass AND conname = 'profiles_role_check'
-                     AND pg_catalog.pg_get_constraintdef(oid) LIKE '%''office''%') THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: M8 (20270405130000_m8_office_role) is not applied: is_office() or the office role is missing';
+  -- M8 must be in, and is_office() must be M8's own definition (active office profile only), not just present: these
+  -- reads are SECURITY DEFINER and trust it. The role list must allow office.
+  IF pg_temp.office_prep_card_fingerprint('public.is_office()') IS DISTINCT FROM '27f0980ec172264b798cfbe11efbbf38' THEN
+    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: is_office() is not the reviewed M8 definition (missing or drifted)';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'public.profiles'::regclass AND conname = 'profiles_role_check'
+                  AND pg_catalog.pg_get_constraintdef(oid) LIKE '%''office''%') THEN
+    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: M8 (20270405130000_m8_office_role) is not applied: the office role is missing';
   END IF;
 END $preflight$;
 

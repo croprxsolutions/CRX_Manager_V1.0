@@ -246,7 +246,10 @@ function tankAfterRefresh(
   previous: ApplicatorLoadChoice | undefined,
   refreshed: ApplicatorLoadChoice | undefined,
   awaitingRestored: boolean,
+  selectedKey: string,
 ): 'keep' | 'clear-finish' | 'reset' {
+  // A restored draft with acres but no tank picked yet keeps its acres when the list arrives (Sol r4).
+  if (awaitingRestored && selectedKey === '') return 'keep';
   const retriedSizeRead = previous !== undefined && refreshed !== undefined && (previous.tankGallons === null || refreshed.tankGallons === null);
   if (!refreshed || !(awaitingRestored || retriedSizeRead)) return 'reset';
   return refreshed.savedLeftoverGallons !== null ? 'clear-finish' : 'keep';
@@ -281,6 +284,7 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
       previousLoadChoices.find((choice) => choiceKey(choice) === selectedKey),
       loadChoices.find((choice) => choiceKey(choice) === selectedKey),
       awaitingRestoredTank,
+      selectedKey ?? '',
     );
     setAwaitingRestoredTank(false);
     if (action === 'reset') {
@@ -352,10 +356,13 @@ const EMPTY_FIELDS = {
   notes: '', pauseField: false, acresLeft: '', resumeNote: '', restrictedUseValues: {} as Record<string, string>,
 };
 
+// A whole field day and the next morning's catch-up (Sol r4: four hours could drop a shift's entry unseen).
+const WORK_ENTRY_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+
 // The unsaved entry is written to this phone as it changes and when the form closes; a saved or discarded entry is removed.
 function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, plannedRate: number | null) {
   const hasInput = !isBlankSnapshot(snapshot, plannedRate);
-  const { clearDraft, flushLatest } = useFormDraft<WorkEntrySnapshot>(draftKey, hasInput ? snapshot : undefined);
+  const { clearDraft, flushLatest } = useFormDraft<WorkEntrySnapshot>(draftKey, hasInput ? snapshot : undefined, WORK_ENTRY_DRAFT_TTL_MS);
   // Erasing everything typed removes the kept copy, so reopening cannot bring the erased answers back.
   useEffect(() => { if (!hasInput) clearDraft(); }, [hasInput, clearDraft]);
   const doneRef = useRef(false);
@@ -392,7 +399,7 @@ function WorkEntryForm({
   const { profile } = useAuth();
   const { toast } = useToast();
   const applicatorId = profile?.id ?? '';
-  const { draft: storedDraft } = useFormDraft<object>(draftKey);
+  const { draft: storedDraft } = useFormDraft<object>(draftKey, undefined, WORK_ENTRY_DRAFT_TTL_MS);
   const [restored] = useState(() => readWorkEntrySnapshot(storedDraft));
   const {
     startedAt, setStartedAt, finishedAt, setFinishedAt, startedNow, setStartedNow, finishedNow, setFinishedNow, weather, setWeather,

@@ -279,6 +279,31 @@ describe('ApplicatorPhone', () => {
     expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
   });
 
+  it('keeps restored acres typed before a tank was chosen (#3294, Sol r4)', async () => {
+    renderPhone();
+    await openField();
+    const acres = await screen.findByLabelText('Acres for load 1');
+    await waitFor(() => expect(acres).not.toBeDisabled());
+    fireEvent.change(acres, { target: { value: '18' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    await waitFor(() => expect(screen.getByLabelText('Load and revision 1')).not.toBeDisabled());
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+  });
+
+  it('keeps an unsaved entry for a whole day, not only four hours (#3294, Sol r4)', async () => {
+    renderPhone();
+    await openField();
+    fireEvent.change(await screen.findByLabelText('Work entry notes'), { target: { value: 'Morning pass' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    const key = Object.keys(localStorage).find((name) => name.includes('applicator-phone'))!;
+    const stored = JSON.parse(localStorage.getItem(key)!);
+    // Saved ten hours ago, as after a long shift.
+    localStorage.setItem(key, JSON.stringify({ ...stored, savedAt: Date.now() - 10 * 60 * 60 * 1000 }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('Morning pass');
+  });
+
   it('drops the kept entry once it saves (#3294)', async () => {
     renderPhone();
     await openField();

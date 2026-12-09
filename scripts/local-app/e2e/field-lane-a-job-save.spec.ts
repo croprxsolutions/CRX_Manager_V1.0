@@ -27,6 +27,9 @@ const batchJobs = () => sql(`SELECT string_agg(id::text, ',' ORDER BY created_at
   WHERE customer_id = '${customer}' AND stock_path = 'batch';`).split(',').filter(Boolean);
 let actor = '';
 let customerVendor = '';
+// The switch and the test login's role before the suite, so teardown puts them back (Luna R2 LOW).
+let startSwitch = 'false';
+let startRole = 'admin';
 
 const sql = (text: string) => localSql(text);
 const setSwitch = (on: boolean) => sql(`UPDATE public.app_settings SET setting_value = '${on}' WHERE setting_key = 'field_batch_stock_enabled';`);
@@ -119,6 +122,8 @@ test.describe.configure({ mode: 'serial' });
 test.beforeAll(() => {
   actor = sql(`SELECT id FROM public.profiles WHERE email = '${email.replaceAll("'", "''")}';`);
   expect(actor).toMatch(/^[0-9a-f-]{36}$/i);
+  startSwitch = sql(`SELECT setting_value FROM public.app_settings WHERE setting_key = 'field_batch_stock_enabled';`);
+  startRole = sql(`SELECT role FROM public.profiles WHERE id = '${actor}';`);
   customerVendor = sql('SELECT id FROM public.vendors WHERE is_customer_source;');
   expect(customerVendor).toMatch(/^[0-9a-f-]{36}$/i);
   sql(`INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${customer}', 'Invented Lane A Farm ${run}', 1);
@@ -132,9 +137,11 @@ test.beforeAll(() => {
 });
 
 test.afterAll(() => {
-  setSwitch(false);
-  setRole('admin');
-  const ids = `SELECT id FROM public.jobs WHERE customer_id = '${customer}'`;
+  setSwitch(startSwitch === 'true');
+  setRole(startRole === 'sales_rep' ? 'sales_rep' : 'admin');
+  // Both invented farms: the customer-change test moves a job to the other one for a while (Luna R2 LOW).
+  const farms = `'${customer}', '${otherCustomer}'`;
+  const ids = `SELECT id FROM public.jobs WHERE customer_id IN (${farms})`;
   // Invented test rows only, in the local test database.
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
     DELETE FROM public.inventory_transactions WHERE field_load_id IN ('${load}', '${load2}', '${load3}');
@@ -146,7 +153,7 @@ test.afterAll(() => {
     DELETE FROM public.activity_feed WHERE related_entity_id IN (${ids});
     DELETE FROM public.job_chemicals WHERE job_id IN (${ids});
     DELETE FROM public.job_fields WHERE job_id IN (${ids});
-    DELETE FROM public.jobs WHERE customer_id = '${customer}';
+    DELETE FROM public.jobs WHERE customer_id IN (${farms});
     DELETE FROM public.fields WHERE id = '${farmField}';
     DELETE FROM public.customers WHERE id IN ('${customer}', '${otherCustomer}');
     DELETE FROM public.vehicles WHERE id = '${vehicle}';

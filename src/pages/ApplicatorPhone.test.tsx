@@ -116,6 +116,8 @@ describe('ApplicatorPhone', () => {
 
   afterEach(() => {
     cleanup();
+    // Unsaved entries are kept in browser storage; each test starts with none.
+    localStorage.clear();
     mocks.untypedRpc.mockReset();
     vi.clearAllMocks();
   });
@@ -193,6 +195,51 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).not.toBeDisabled());
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ carrierRateGpa: '12' }), expect.any(String)));
+  });
+
+  it('keeps an unsaved entry when the applicator leaves the field, until it is saved or discarded (#3294)', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: 'Drift to the east' } });
+    // Restricted-use answers are optional (Mason 2026-12-06), so Save opens.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save work entry' })).toBeEnabled());
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+
+    expect(await screen.findByText(/Your unsaved entry for this field was kept/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('Drift to the east');
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+    expect(screen.getByRole('checkbox', { name: /Sam Helper/ })).toBeChecked();
+    await waitFor(() => expect(screen.getByLabelText('Load and revision 1')).toHaveTextContent('Load 1 · Roundup'));
+    // Ticks are asked again, and the hint points at that one answer.
+    expect(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' })).not.toBeChecked();
+    expect(screen.getByText('Tick I sprayed at this rate.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('');
+    expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
+  });
+
+  it('drops the kept entry once it saves (#3294)', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: 'Saved note' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalled());
+    // The Now tap travels with the pass, so the save files that exact moment.
+    expect(mocks.saveApplicatorWorkEntry.mock.calls[0][0].startedNow).toMatchObject({ iso: expect.any(String) });
+    await screen.findByRole('button', { name: /North 40/ });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('');
+    expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
   });
 
   it('sends the checked crew members with the pass', async () => {

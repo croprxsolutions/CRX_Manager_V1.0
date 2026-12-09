@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useFormDraft } from '../../hooks/useFormDraft';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { useToast } from '../ui/Toast';
 import { type DropdownOption } from '../ui/Dropdown';
@@ -34,17 +35,23 @@ import {
   WorkEntrySaveAction,
   EntryProblemNotice,
   EntryConfirmationNotice,
+  RestoredDraftNotice,
 } from './ApplicatorWorkEntrySections';
 import useApplicatorWorkEntryResources from './useApplicatorWorkEntryResources';
 import {
   areSegmentsReady,
   centralSprayDate,
   choiceKey,
+  firstMissingAnswer,
   getSegmentDrafts,
+  instantOf,
   localDateTimeValue,
+  nowTime,
   timingProblem,
   type SegmentInput,
+  type TappedTime,
 } from './applicatorPhoneFormUtils';
+import { readWorkEntrySnapshot, type WorkEntrySnapshot } from './applicatorWorkEntryDraft';
 
 function isGaugeDisposition(value: string): value is GaugeDisposition {
   return value === 'ran_dry' || value === 'carried' || value === 'to_tote';
@@ -59,14 +66,6 @@ function isGaugeReady(outcome: string, gallonsLeft: string, finishAlreadyRecorde
 function isPositiveAmount(value: string): boolean {
   const amount = Number(value);
   return Number.isFinite(amount) && amount > 0;
-}
-
-function isTimingReady(startedAt: string, problem: string | null): boolean {
-  return startedAt !== '' && problem === null;
-}
-
-function isTankReady(overTank: string | null, shortKey: string | null, shortConfirmedFor: string | null): boolean {
-  return overTank === null && (shortKey === null || shortKey === shortConfirmedFor);
 }
 
 const acreageFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 21 });
@@ -118,7 +117,7 @@ function useWorkEntryAcreageChecks(field: ApplicatorPhoneField, acres: string, p
   const unfinished = useAcreageConfirmation(retryDraft || paused ? null : unfinishedFieldWarning(field, sprayed), [
     ...figures, paused, field.reportedAcresLeft,
   ]);
-  return { abovePlan: abovePlan.notice, unfinished: unfinished.notice, ready: abovePlan.ready && unfinished.ready };
+  return { abovePlan: abovePlan.notice, unfinished: unfinished.notice, abovePlanReady: abovePlan.ready, unfinishedReady: unfinished.ready };
 }
 
 // Over the tank refuses the save; well short of it needs the applicator's confirmation.
@@ -211,13 +210,15 @@ function savedProposalText(saved: NextLoadProposal | null) {
 }
 
 // A refreshed crew list can drop someone the office deactivated; their hidden id would block every save.
-function useActiveCrewSelection(crewChoices: CrewMemberChoice[], toast: ReturnType<typeof useToast>['toast']) {
-  const [crewMemberIds, setCrewMemberIds] = useState<string[]>([]);
-  const [noCrew, setNoCrew] = useState(false);
+// Checked names are kept until the list has loaded, so a restored draft is not unchecked while it loads.
+function useActiveCrewSelection(crewChoices: CrewMemberChoice[], listReady: boolean, toast: ReturnType<typeof useToast>['toast'], restored: WorkEntrySnapshot | null) {
+  const [crewMemberIds, setCrewMemberIds] = useState<string[]>(restored?.crewMemberIds ?? []);
+  const [noCrew, setNoCrew] = useState(restored?.noCrew ?? false);
   const activeCrewIds = useMemo(() => {
+    if (!listReady) return crewMemberIds;
     const active = new Set(crewChoices.map((member) => member.id));
     return crewMemberIds.filter((id) => active.has(id));
-  }, [crewChoices, crewMemberIds]);
+  }, [crewChoices, crewMemberIds, listReady]);
   useEffect(() => {
     if (activeCrewIds.length === crewMemberIds.length) return;
     setCrewMemberIds(activeCrewIds);
@@ -234,16 +235,18 @@ function useActiveCrewSelection(crewChoices: CrewMemberChoice[], toast: ReturnTy
     if (checked) setCrewMemberIds([]);
   }
 
-  return { ids: activeCrewIds, noCrew, answered: noCrew || activeCrewIds.length > 0, toggleMember, changeNoCrew };
+  return { ids: activeCrewIds, rawIds: crewMemberIds, noCrew, answered: noCrew || activeCrewIds.length > 0, toggleMember, changeNoCrew };
 }
 
-function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoadChoice[]) {
-  const [segments, setSegments] = useState<SegmentInput[]>([{ choiceKey: '', acres: '' }]);
-  const [gaugeOutcome, setGaugeOutcome] = useState('');
-  const [carrierRateGpa, setCarrierRateGpa] = useState(plannedRate === null ? '' : String(plannedRate));
+function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoadChoice[], restored: WorkEntrySnapshot | null) {
+  const [segments, setSegments] = useState<SegmentInput[]>(restored?.segments ?? [{ choiceKey: '', acres: '' }]);
+  const [gaugeOutcome, setGaugeOutcome] = useState(restored?.gaugeOutcome ?? '');
+  const [carrierRateGpa, setCarrierRateGpa] = useState(restored?.carrierRateGpa ?? (plannedRate === null ? '' : String(plannedRate)));
   // One pass files one rate; with several loads the applicator confirms they all ran at it.
   const [oneRateConfirmed, setOneRateConfirmed] = useState(false);
-  const [gallonsLeft, setGallonsLeft] = useState('');
+  const [gallonsLeft, setGallonsLeft] = useState(restored?.gallonsLeft ?? '');
+  // A restored tank waits for the first load list: it is kept only if that exact load revision is still offered.
+  const [awaitingRestoredTank, setAwaitingRestoredTank] = useState(restored !== null);
   // The confirmation holds the exact tank and readings it answered, so any change asks again.
   const [shortConfirmedFor, setShortConfirmedFor] = useState<string | null>(null);
 
@@ -262,11 +265,13 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
     const selectedKey = segments[0]?.choiceKey;
     const previousTank = previousLoadChoices.find((choice) => choiceKey(choice) === selectedKey);
     const refreshedTank = loadChoices.find((choice) => choiceKey(choice) === selectedKey);
+    const keepRestored = awaitingRestoredTank && refreshedTank !== undefined;
+    setAwaitingRestoredTank(false);
     // Keep the tank and acres when retrying a failed size lookup for the same mix.
-    if (!previousTank || !refreshedTank || (previousTank.tankGallons !== null && refreshedTank.tankGallons !== null)) {
+    if (!keepRestored && (!previousTank || !refreshedTank || (previousTank.tankGallons !== null && refreshedTank.tankGallons !== null))) {
       setSegments(segments.map(() => ({ choiceKey: '', acres: '' })));
       clearGauge();
-    } else if (refreshedTank.savedLeftoverGallons !== null) {
+    } else if (refreshedTank?.savedLeftoverGallons != null) {
       // A saved finish supersedes any draft finish for this tank.
       if (isGaugeDisposition(gaugeOutcome)) setGaugeOutcome('');
       setGallonsLeft('');
@@ -307,32 +312,48 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
   };
 }
 
-export default function ApplicatorWorkEntryForm({
-  job,
-  otherJobs,
-  field,
-  onSaved,
-  onSavingChange,
-}: {
+interface WorkEntryFormProps {
   job: ApplicatorPhoneJob;
   /** The applicator's other open jobs: one tank can spray several of them (Mason 2026-12-07). */
   otherJobs: ApplicatorPhoneJob[];
   field: ApplicatorPhoneField;
   onSaved: (fieldId: string) => void;
   onSavingChange: (saving: boolean) => void;
-}) {
+}
+
+// Discard starts a fresh form; the unsaved entry is kept on this phone until it is saved or discarded.
+export default function ApplicatorWorkEntryForm(props: WorkEntryFormProps) {
+  const { profile } = useAuth();
+  const draftKey = `applicator-phone:${profile?.id ?? 'signed-out'}:${props.job.id}:${props.field.fieldId}`;
+  const [generation, setGeneration] = useState(0);
+  return <WorkEntryForm key={generation} {...props} draftKey={draftKey} onDiscard={() => setGeneration((value) => value + 1)} />;
+}
+
+function WorkEntryForm({
+  job,
+  otherJobs,
+  field,
+  onSaved,
+  onSavingChange,
+  draftKey,
+  onDiscard,
+}: WorkEntryFormProps & { draftKey: string; onDiscard: () => void }) {
   const { profile } = useAuth();
   const { toast } = useToast();
   const applicatorId = profile?.id ?? '';
+  const { draft: storedDraft } = useFormDraft<object>(draftKey);
+  const [restored] = useState(() => readWorkEntrySnapshot(storedDraft));
   // Blank until the applicator taps Now or types it: a pass logged after spraying must not file the time the form opened.
-  const [startedAt, setStartedAt] = useState('');
-  const [finishedAt, setFinishedAt] = useState('');
-  const [weather, setWeather] = useState<WorkEntryWeatherDraft>({ windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' });
-  const [notes, setNotes] = useState('');
-  const [pauseField, setPauseField] = useState(false);
-  const [acresLeft, setAcresLeft] = useState('');
-  const [resumeNote, setResumeNote] = useState('');
-  const [restrictedUseValues, setRestrictedUseValues] = useState<Record<string, string>>({});
+  const [startedAt, setStartedAt] = useState(restored?.startedAt ?? '');
+  const [finishedAt, setFinishedAt] = useState(restored?.finishedAt ?? '');
+  const [startedNow, setStartedNow] = useState<TappedTime | null>(restored?.startedNow ?? null);
+  const [finishedNow, setFinishedNow] = useState<TappedTime | null>(restored?.finishedNow ?? null);
+  const [weather, setWeather] = useState<WorkEntryWeatherDraft>(restored?.weather ?? { windSpeedMph: '', windDirection: '', temperatureF: '', humidityPercent: '' });
+  const [notes, setNotes] = useState(restored?.notes ?? '');
+  const [pauseField, setPauseField] = useState(restored?.pauseField ?? false);
+  const [acresLeft, setAcresLeft] = useState(restored?.acresLeft ?? '');
+  const [resumeNote, setResumeNote] = useState(restored?.resumeNote ?? '');
+  const [restrictedUseValues, setRestrictedUseValues] = useState<Record<string, string>>(restored?.restrictedUseValues ?? {});
   const [saving, setSaving] = useState(false);
   const {
     savedEntries,
@@ -344,7 +365,7 @@ export default function ApplicatorWorkEntryForm({
     retryLoads,
     crewChoices,
   } = useApplicatorWorkEntryResources(job, field);
-  const crew = useActiveCrewSelection(crewChoices, toast);
+  const crew = useActiveCrewSelection(crewChoices, loadsState === 'ready', toast, restored);
   const {
     segments,
     setSegmentValue,
@@ -359,7 +380,21 @@ export default function ApplicatorWorkEntryForm({
     setOneRateConfirmed,
     shortConfirmedFor,
     setShortConfirmedFor,
-  } = useWorkEntryTank(job.carrierRateGpa, loadChoices);
+  } = useWorkEntryTank(job.carrierRateGpa, loadChoices, restored);
+
+  // Confirmation ticks are left out on purpose: a restored entry is checked again before it is saved.
+  const snapshot: WorkEntrySnapshot = {
+    startedAt, finishedAt, startedNow, finishedNow, weather, notes, pauseField, acresLeft, resumeNote, restrictedUseValues,
+    crewMemberIds: crew.rawIds, noCrew: crew.noCrew, segments, gaugeOutcome, gallonsLeft, carrierRateGpa,
+  };
+  const [blankSnapshot] = useState(() => JSON.stringify(snapshot));
+  const hasInput = JSON.stringify(snapshot) !== blankSnapshot || restored !== null;
+  const { clearDraft, flushLatest } = useFormDraft<WorkEntrySnapshot>(draftKey, hasInput ? snapshot : undefined);
+  // Leaving the form writes the last keystrokes at once; a saved entry leaves nothing behind.
+  const savedRef = useRef(false);
+  const flushRef = useRef(flushLatest);
+  flushRef.current = flushLatest;
+  useEffect(() => () => { if (!savedRef.current) flushRef.current(); }, []);
 
   const draft: ApplicatorWorkEntryDraft = {
     jobId: job.id,
@@ -367,6 +402,8 @@ export default function ApplicatorWorkEntryForm({
     applicatorId,
     startedAt,
     finishedAt,
+    startedNow: startedNow?.local === startedAt ? startedNow : null,
+    finishedNow: finishedNow?.local === finishedAt ? finishedNow : null,
     segments: getSegmentDrafts(segments, loadChoices),
     gauge: isGaugeDisposition(gaugeOutcome) ? { disposition: gaugeOutcome, gallonsLeft } : null,
     weather,
@@ -383,27 +420,36 @@ export default function ApplicatorWorkEntryForm({
     workEntryTankChecks(draft, retryDraft, [job, ...otherJobs], segments);
 
   // Until a start time is entered, the same-day warning checks today.
-  const sprayDate = centralSprayDate(startedAt || localDateTimeValue(new Date()));
+  const sprayDate = centralSprayDate(instantOf(startedAt, startedNow)?.toISOString() ?? localDateTimeValue(new Date()));
   const matchingEntries = useMemo(
     () => savedEntries.filter((entry) => entry.sprayDateCentral === sprayDate),
     [savedEntries, sprayDate],
   );
   const { proposalLabel, proposalNote } = proposalText(field, nextLoadProposal, draft.pause);
-  const timing = timingProblem(startedAt, finishedAt, mixedAt);
-  const canSave = loadsState === 'ready'
-    && restrictedState === 'ready'
-    && areSegmentsReady(segments, loadChoices)
-    && crew.answered
-    && tankSizeProblem === null
-    && isGaugeReady(gaugeOutcome, gallonsLeft, finishAlreadyRecorded)
-    && isPositiveAmount(carrierRateGpa)
-    && oneRateConfirmed
-    && isTimingReady(startedAt, timing)
-    && isTankReady(overTank, shortKey, shortConfirmedFor)
-    && acreageChecks.ready
-    && isPauseReady(pauseField, acresLeft)
-    && Boolean(applicatorId)
-    && !saving;
+  const timing = timingProblem(draft, mixedAt);
+  const missingAnswer = firstMissingAnswer({
+    startedAt,
+    timingProblem: timing,
+    loadsState,
+    segments,
+    loadChoices,
+    abovePlanConfirmed: acreageChecks.abovePlanReady,
+    tankSizeProblem,
+    crewAnswered: crew.answered,
+    carrierRateGpa,
+    oneRateConfirmed,
+    gaugeOutcome,
+    gaugeReady: isGaugeReady(gaugeOutcome, gallonsLeft, finishAlreadyRecorded),
+    finishAlreadyRecorded,
+    overTank: overTank !== null,
+    shortConfirmed: shortKey === null || shortKey === shortConfirmedFor,
+    restrictedState,
+    pauseReady: isPauseReady(pauseField, acresLeft),
+    unfinishedConfirmed: acreageChecks.unfinishedReady,
+    signedIn: Boolean(applicatorId),
+  });
+  // One tank per entry (Mason 2026-12-07): firstMissingAnswer names what is missing on the one segment.
+  const canSave = missingAnswer === null && areSegmentsReady(segments, loadChoices) && !saving;
 
   async function saveEntry() {
     if (!canSave) return;
@@ -411,6 +457,8 @@ export default function ApplicatorWorkEntryForm({
     onSavingChange(true);
     try {
       const result = await save();
+      savedRef.current = true;
+      clearDraft();
       if (result.duplicate) {
         toast('warning', 'Work entry saved. Another entry exists for this field today, so the office will review both.');
       } else {
@@ -429,14 +477,15 @@ export default function ApplicatorWorkEntryForm({
     <div className="pb-28">
       {/* Locked while a save is in flight, so what was sent is what the screen shows. */}
       <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 border-0 p-0">
+      {restored && <RestoredDraftNotice onDiscard={() => { clearDraft(); savedRef.current = true; onDiscard(); }} />}
       <WorkEntryTimingSection
         field={field}
         startedAt={startedAt}
         finishedAt={finishedAt}
         onStartedAtChange={setStartedAt}
         onFinishedAtChange={setFinishedAt}
-        onStartedAtNow={() => setStartedAt(localDateTimeValue(new Date()))}
-        onFinishedAtNow={() => setFinishedAt(localDateTimeValue(new Date()))}
+        onStartedAtNow={() => { const now = nowTime(); setStartedNow(now); setStartedAt(now.local); }}
+        onFinishedAtNow={() => { const now = nowTime(); setFinishedNow(now); setFinishedAt(now.local); }}
       />
       <LoadSegmentsSection
         segments={segments}
@@ -498,7 +547,7 @@ export default function ApplicatorWorkEntryForm({
       <NextLoadProposalSection proposalLabel={proposalLabel} proposalNote={proposalNote} />
       <SavedWorkEntriesSection entries={savedEntries} matchingEntries={matchingEntries} sprayDate={sprayDate} />
       </fieldset>
-      <WorkEntrySaveAction canSave={canSave} saving={saving} crewAnswered={crew.answered} onSave={() => void saveEntry()} />
+      <WorkEntrySaveAction canSave={canSave} saving={saving} hint={missingAnswer} onSave={() => void saveEntry()} />
     </div>
   );
 }

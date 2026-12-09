@@ -2,9 +2,10 @@
 // Never select price, cost, memo, commission or split columns here: applicators must not see them.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
+import { fetchAllRows } from '../../lib/pagedRead';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
-import { timingProblem } from './applicatorPhoneFormUtils';
+import { instantOf, timingProblem, type TappedTime } from './applicatorPhoneFormUtils';
 import { getTankSizeProblem, loadTankSizes, SAVED_TANK_FINISH_MESSAGE, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
 import { tankCode } from './tankCode';
 
@@ -105,6 +106,9 @@ export interface ApplicatorWorkEntryDraft {
   /** datetime-local value (phone time). */
   startedAt: string;
   finishedAt: string;
+  /** The exact moments behind a Now tap, so a clock change cannot shift them. */
+  startedNow: TappedTime | null;
+  finishedNow: TappedTime | null;
   segments: WorkEntrySegmentDraft[];
   gauge: WorkEntryGaugeDraft | null;
   weather: WorkEntryWeatherDraft;
@@ -361,13 +365,17 @@ function withFieldDetails(fields: ApplicatorPhoneField[], details: Map<string, F
 /** The signed-in applicator's own scheduled and in-progress jobs. */
 export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<ApplicatorPhoneJob[]> {
   // "Ready for review" is in_progress plus field_work_done_at (2.2 contract D5c), not a stored status.
-  const { data, error } = await supabaseUntyped
+  // Paged, so a long list is never cut off at the server's row cap. The passes and loads come from jsonb functions
+  // (one row each), which the cap does not shorten.
+  const { data, error } = await fetchAllRows((from, to) => supabaseUntyped
     .from('jobs_crew')
-    .select('id, job_number, status, job_date, scheduled_time, total_acres, applied_acres, remaining_acres, carrier_rate_gpa')
+    .select('id, job_number, status, job_date, scheduled_time, total_acres, applied_acres, remaining_acres, carrier_rate_gpa', { count: 'exact' })
     .in('status', ['scheduled', 'in_progress'])
     // The view also shows admins every job and crews the jobs they are dispatched to; this phone saves only as the job's applicator.
     .eq('applicator_id', applicatorId)
-    .order('job_date', { ascending: true, nullsFirst: true });
+    .order('job_date', { ascending: true, nullsFirst: true })
+    .order('id')
+    .range(from, to));
   if (error) throw error;
 
   const jobs = rowsFrom(data).map(parseCrewJob).filter((job): job is CrewJobRow => job !== null);
@@ -479,9 +487,9 @@ export function nextLoadProposalFor(job: ApplicatorPhoneJob, field: ApplicatorPh
   };
 }
 
-function isoFromLocal(value: string, label: string): string {
-  const date = new Date(value);
-  if (!value || Number.isNaN(date.getTime())) throw new ApplicatorEntryInvalidError(`Enter a valid ${label}.`);
+function isoFromLocal(value: string, tapped: TappedTime | null, label: string): string {
+  const date = instantOf(value, tapped);
+  if (date === null) throw new ApplicatorEntryInvalidError(`Enter a valid ${label}.`);
   return date.toISOString();
 }
 
@@ -553,7 +561,7 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
   if (!(Number(draft.carrierRateGpa) > 0)) throw new ApplicatorEntryInvalidError('Enter the gallons per acre you sprayed.');
   const overTank = tankOverdrawMessage(gaugeSegment, draft.carrierRateGpa, draft.gauge);
   if (overTank) throw new ApplicatorEntryInvalidError(overTank);
-  const timing = timingProblem(draft.startedAt, draft.finishedAt, gaugeSegment.mixedAt);
+  const timing = timingProblem(draft, gaugeSegment.mixedAt);
   if (timing) throw new ApplicatorEntryInvalidError(timing);
   const weather = draft.weather;
   const hasWeather = [weather.windSpeedMph, weather.windDirection, weather.temperatureF, weather.humidityPercent].some((v) => v.trim() !== '');
@@ -562,8 +570,8 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
     // The gauge must be on a load this pass's rig carried, so the pass takes that load's rig.
     vehicle_id: gaugeSegment.vehicleId,
     field_id: draft.fieldId,
-    start_at: isoFromLocal(draft.startedAt, 'start time'),
-    end_at: draft.finishedAt ? isoFromLocal(draft.finishedAt, 'finish time') : null,
+    start_at: isoFromLocal(draft.startedAt, draft.startedNow, 'start time'),
+    end_at: draft.finishedAt ? isoFromLocal(draft.finishedAt, draft.finishedNow, 'finish time') : null,
     // Omitted on purpose: with segments the database stores their total as the pass's acres.
     acres_left: draft.pause ? trimmedOrNull(draft.pause.acresLeft) : null,
     resume_note: draft.pause ? trimmedOrNull(draft.pause.resumeNote) : null,

@@ -186,7 +186,7 @@ test('the office reviews and closes a batch job; stock leaves once; an applicato
     expect(stock(two)).toBe(afterConfirm[1]);
 
     // Retrying the same close (same key) returns the saved result and files nothing more.
-    const key = localSql(`SELECT idempotency_key FROM public.field_work_pass_receipts WHERE operation='close_field_job' AND result->>'job_id'='${two.job}';`);
+    const key = localSql(`SELECT idempotency_key FROM public.idempotency_keys WHERE operation='close_field_job' AND result->>'job_id'='${two.job}';`);
     asUser(actor, `SELECT public.close_field_job('${two.job}'::uuid,'${key}') \\g /dev/null`);
     expect(localSql(`SELECT count(*) FROM public.application_records ar JOIN public.job_applied_records r ON r.id=ar.job_applied_record_id
       WHERE r.job_id='${two.job}';`)).toBe('2');

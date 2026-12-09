@@ -140,8 +140,10 @@ test.beforeAll(() => {
     INSERT INTO public.ground_crews (id, name) VALUES ('${crew}', 'Invented Lane A Crew ${run}');
     INSERT INTO public.ground_crew_members (crew_id, name) VALUES ('${crew}', '${mixer}');
     INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${otherCustomer}', 'Invented Lane A Other Farm ${run}', 1);
+    BEGIN; SET LOCAL session_replication_role = replica; -- the price guard admits only the pricing screens' path
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, current_cost)
-      VALUES ('${galProduct}', '${galProductName}', 'liquid', 'Gal', 'gal', 6);`);
+      VALUES ('${galProduct}', '${galProductName}', 'liquid', 'Gal', 'gal', 6);
+    COMMIT;`);
 });
 
 test.afterAll(() => {

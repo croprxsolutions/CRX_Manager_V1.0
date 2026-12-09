@@ -64,8 +64,9 @@ BEGIN
      AND (SELECT count(DISTINCT parent_id) FROM public.product_parent_ingredients
            WHERE ingredient_id = c_keep AND status = 'active' AND parent_id = ANY (c_parents)) = 3
      AND NOT EXISTS (SELECT 1 FROM public.product_parent_ingredients WHERE ingredient_id = ANY (c_dups) AND status = 'active')
-     AND (SELECT count(*) FROM public.product_chemistry_events WHERE reason = c_reason AND event_type = 'corrected'
-           AND parent_id IN ('35431542-4886-445c-ac75-17ed4459d895', '8e5bc16d-dccb-4ccb-b038-21a2b2b6d322')) = 2 THEN
+     AND (SELECT count(DISTINCT parent_id) FROM public.product_chemistry_events
+           WHERE reason = c_reason AND event_type = 'corrected' AND changed_by = c_mason
+             AND parent_id IN ('35431542-4886-445c-ac75-17ed4459d895', '8e5bc16d-dccb-4ccb-b038-21a2b2b6d322')) = 2 THEN
     RAISE NOTICE 'ZETA_MERGE: already merged; nothing written';
     RETURN;
   END IF;
@@ -98,6 +99,8 @@ BEGIN
   END IF;
   -- Both products must carry an EPA number: only then does the swap copy strength, unit, basis, source and note
   -- unchanged (on an un-numbered product it would take them from the request and re-type the source).
+  -- _parent_chemistry_epa_refusal returns its CHEMISTRY_FROM_EPA_ONLY text exactly when the product HAS an EPA
+  -- number, and NULL when it has none, so NULL here is the refusal case.
   IF public._parent_chemistry_epa_refusal('35431542-4886-445c-ac75-17ed4459d895') IS NULL
      OR public._parent_chemistry_epa_refusal('8e5bc16d-dccb-4ccb-b038-21a2b2b6d322') IS NULL THEN
     RAISE EXCEPTION 'ZETA_MERGE_PREFLIGHT: Hero and Gen Mustang Maxx must both carry an EPA number; nothing written';

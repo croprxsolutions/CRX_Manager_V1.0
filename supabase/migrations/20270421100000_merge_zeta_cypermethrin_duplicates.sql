@@ -59,8 +59,7 @@ BEGIN
 
   -- Already merged: exactly the reviewed end state (the kept record may since have gained its CAS or groups).
   IF (SELECT count(*) FROM public.active_ingredients WHERE id = ANY (c_dups) AND status = 'retired') = 2
-     AND (SELECT count(*) FROM public.active_ingredients WHERE name_key = 'zeta-cypermethrin' AND status = 'active') = 1
-     AND EXISTS (SELECT 1 FROM public.active_ingredients WHERE id = c_keep AND status = 'active')
+     AND (SELECT array_agg(id) FROM public.active_ingredients WHERE name_key = 'zeta-cypermethrin' AND status = 'active') = ARRAY[c_keep]
      AND (SELECT count(DISTINCT parent_id) FROM public.product_parent_ingredients
            WHERE ingredient_id = c_keep AND status = 'active' AND parent_id = ANY (c_parents)) = 3
      AND NOT EXISTS (SELECT 1 FROM public.product_parent_ingredients WHERE ingredient_id = ANY (c_dups) AND status = 'active')
@@ -82,13 +81,14 @@ BEGIN
      OR EXISTS (SELECT 1 FROM public.product_parent_modes_of_action WHERE ingredient_id IN (c_keep, c_dups[1], c_dups[2]))
      OR (SELECT count(*) FROM public.product_parent_ingredients WHERE ingredient_id IN (c_keep, c_dups[1], c_dups[2])) <> 3
      OR (SELECT count(*) FROM public.product_parent_ingredients p
-          JOIN (VALUES ('5116346f-d3ff-4331-9c57-025f3cbfca4d'::uuid, 'affadb16-5b89-4f14-b691-5d43dc39f635'::uuid, c_keep, 9.15),
-                       ('cf843e34-7821-44bd-a8db-4880f50e55a8', '35431542-4886-445c-ac75-17ed4459d895', c_dups[1], 3.75),
-                       ('6e64d860-af78-4246-b8fd-cdb46aee5a26', '8e5bc16d-dccb-4ccb-b038-21a2b2b6d322', c_dups[2], 9.15))
-               AS e(row_id, parent_id, ingredient_id, strength) ON e.row_id = p.id
+          JOIN (VALUES ('5116346f-d3ff-4331-9c57-025f3cbfca4d'::uuid, 'affadb16-5b89-4f14-b691-5d43dc39f635'::uuid, c_keep, 9.15, 'EPA lookup of 279-3426'),
+                       ('cf843e34-7821-44bd-a8db-4880f50e55a8', '35431542-4886-445c-ac75-17ed4459d895', c_dups[1], 3.75, 'EPA lookup of 279-3315'),
+                       ('6e64d860-af78-4246-b8fd-cdb46aee5a26', '8e5bc16d-dccb-4ccb-b038-21a2b2b6d322', c_dups[2], 9.15, 'EPA lookup of 91234-259'))
+               AS e(row_id, parent_id, ingredient_id, strength, note) ON e.row_id = p.id
           WHERE p.parent_id = e.parent_id AND p.ingredient_id = e.ingredient_id AND p.status = 'active'
             AND p.strength_value = e.strength AND NOT p.strength_unknown AND p.strength_unit = 'pct_ww'
-            AND p.strength_basis = 'active_ingredient' AND p.source = 'epa_lookup' AND p.row_version = 1) <> 3
+            AND p.strength_basis = 'active_ingredient' AND p.source = 'epa_lookup' AND p.source_note = e.note
+            AND p.row_version = 1) <> 3
      OR (SELECT count(*) FROM public.product_parent_chemistry_state
           WHERE parent_id = ANY (c_parents) AND chemistry_version = 1) <> 3
      OR (SELECT count(*) FROM public.product_parent_ingredients

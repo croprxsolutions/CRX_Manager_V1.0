@@ -83,6 +83,7 @@ ${fresh.stderr}`);
     ['a duplicate has a CAS', `UPDATE public.active_ingredients SET cas = '1315501-18-8' WHERE id = '${DUP_GEN}';`, /ZETA_MERGE_PREFLIGHT: the Zeta-Cypermethrin records/],
     ['a duplicate has a group', `INSERT INTO public.active_ingredient_modes_of_action (ingredient_id, scheme, group_code, source_note, created_by, updated_by) VALUES ('${DUP_HERO}', 'IRAC', '3A', 'x', '${ADMIN}', '${ADMIN}');`, /ZETA_MERGE_PREFLIGHT: the Zeta-Cypermethrin records/],
     ['a strength drifted', `UPDATE public.product_parent_ingredients SET strength_value = 3.8 WHERE id = '${R_HERO}';`, /ZETA_MERGE_PREFLIGHT: the Zeta-Cypermethrin records/],
+    ['a source note drifted', `UPDATE public.product_parent_ingredients SET source_note = NULL WHERE id = '${R_GEN}';`, /ZETA_MERGE_PREFLIGHT: the Zeta-Cypermethrin records/],
     ['a fourth record appeared', `INSERT INTO public.active_ingredients (name, created_by, updated_by) VALUES ('zeta-cypermethrin', '${ADMIN}', '${ADMIN}');`, /ZETA_MERGE_PREFLIGHT: the Zeta-Cypermethrin records/],
     ['a product has no EPA number', `UPDATE public.product_parents SET generic_epa_registration = NULL WHERE id = '${P_GEN}';`, /ZETA_MERGE_PREFLIGHT: Hero and Gen Mustang Maxx must both carry an EPA number/],
     ['the approver is not an admin', `UPDATE public.profiles SET role = 'sales_rep' WHERE id = '${MASON}';`, /ZETA_MERGE_PREFLIGHT: the approver profile/],

@@ -163,12 +163,7 @@ function useWorkEntrySave(draft: ApplicatorWorkEntryDraft, draftKey: string) {
 
   function forget(scope: string) {
     setKept((current) => current.filter((each) => each.scope !== scope));
-    setUnresolvedDrafts((current) => {
-      if (!current.has(scope)) return current;
-      const next = new Map(current);
-      next.delete(scope);
-      return next;
-    });
+    setUnresolvedDrafts((current) => current.has(scope) ? new Map([...current].filter(([each]) => each !== scope)) : current);
   }
 
   async function send(scope: string, key: string, sent: ApplicatorWorkEntryDraft, firstTry: boolean) {

@@ -362,6 +362,29 @@ describe('ApplicatorPhone', () => {
     }
   });
 
+  it('lets a save in flight finish before starting over when another tab closes the entry (Codex App on #3340)', async () => {
+    let fail: (error: Error) => void = () => {};
+    mocks.saveApplicatorWorkEntry.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: 'In flight' } });
+    await waitFor(() => expect(Object.keys(localStorage).some((name) => name.includes('applicator-phone'))).toBe(true));
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    const key = Object.keys(localStorage).find((name) => name.includes('applicator-phone'))!;
+    localStorage.removeItem(key);
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key, newValue: null })); });
+    // Still the same form, locked while its save is out.
+    expect(screen.queryByText(/saved or discarded in another tab/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('In flight');
+    expect(screen.getByLabelText('Work entry notes')).toBeDisabled();
+    await act(async () => { fail(new Error('network dropped')); });
+    expect(await screen.findByText(/saved or discarded in another tab/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('');
+  });
+
   it('drops the kept entry once it saves (#3294)', async () => {
     renderPhone();
     await openField();

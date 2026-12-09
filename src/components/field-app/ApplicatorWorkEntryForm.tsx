@@ -404,6 +404,28 @@ function useSaveRunner(onSavingChange: (saving: boolean) => void, toast: ReturnT
   return { saving, runSave };
 }
 
+/**
+ * Saved or discarded in another tab: this form starts over, so later answers are kept again (Codex App on #3340).
+ * A save still in flight here finishes first, keeping its lock and key until it settles.
+ */
+function useStartOver(saving: boolean, toast: ReturnType<typeof useToast>['toast'], onDiscard: () => void) {
+  const closedWhileSaving = useRef(false);
+  function startOver() {
+    toast('warning', 'This entry was saved or discarded in another tab, so this form started over.');
+    onDiscard();
+  }
+  return {
+    onClosedElsewhere: () => {
+      if (saving) closedWhileSaving.current = true;
+      else startOver();
+    },
+    afterSave: (saved: boolean) => {
+      if (closedWhileSaving.current && !saved) startOver();
+      closedWhileSaving.current = false;
+    },
+  };
+}
+
 function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, plannedRate: number | null, onClosedElsewhere: () => void) {
   const hasInput = !isBlankSnapshot(snapshot, plannedRate);
   // Saved or discarded in another tab: this tab stops keeping its copy, so it cannot bring the entry back (Sol r5).
@@ -505,11 +527,8 @@ function WorkEntryForm({
     startedAt, finishedAt, startedNow, finishedNow, weather, notes, pauseField, acresLeft, resumeNote, restrictedUseValues,
     crewMemberIds: crew.rawIds, noCrew: crew.noCrew, segments, gaugeOutcome, gallonsLeft, carrierRateGpa, timeZone: entryZone,
   };
-  // Saved or discarded in another tab: this form starts over, so later answers are kept again (Codex App on #3340).
-  const dropDraft = useKeptDraft(draftKey, snapshot, job.carrierRateGpa, () => {
-    toast('warning', 'This entry was saved or discarded in another tab, so this form started over.');
-    onDiscard();
-  });
+  const startOver = useStartOver(saving, toast, onDiscard);
+  const dropDraft = useKeptDraft(draftKey, snapshot, job.carrierRateGpa, startOver.onClosedElsewhere);
 
   const draft: ApplicatorWorkEntryDraft = {
     jobId: job.id,
@@ -568,7 +587,8 @@ function WorkEntryForm({
 
   function saveEntry() {
     if (!canSave) return;
-    void runSave(save, () => { dropDraft(); onSaved(field.fieldId); });
+    let saved = false;
+    void runSave(save, () => { saved = true; dropDraft(); onSaved(field.fieldId); }).then(() => startOver.afterSave(saved));
   }
 
   return (

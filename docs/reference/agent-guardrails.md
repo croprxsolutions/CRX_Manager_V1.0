@@ -38,7 +38,7 @@
 > allows 6 more and records the step and reason under `<branch> luna-unlocks` in the same counter file. The flag is refused
 > before the cap stops a run. The guard-change cap of 2 is unchanged. Advisory only: no gate reads the count.
 > **Sol-list changes (Mason, 2026-12-09):** when the diff touches the Sol list, money code or any `.sql` file, the cap is 2
-> (`SOL_LIST_LUNA_ROUND_LIMIT`) and the stop sends the author to Sol; an `--after-*` flag allows 2 more.
+> (`SOL_LIST_LUNA_ROUND_LIMIT`) and the stop sends the author to Sol; no `--after-*` flag lifts it.
 >
 > **Luna runs code health first (Mason, 2026-11-06).** When the reviewed diff touches `src/`, `scripts/luna-review.mjs`
 > runs `scripts/check-code-health.mjs` before calling Codex. A `FAIL` stops the round with exit 2 (`DID NOT RUN`) and no

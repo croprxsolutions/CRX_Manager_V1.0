@@ -278,7 +278,7 @@ for (const counter of ["{\"feature\": 2", "null", "{\"feature\": \"bad\"}"]) {
 }
 
 // Sol-list changes get 2 Luna rounds, then Sol (Mason, 2026-12-09). The stop sends the author to Sol;
-// a re-plan flag still buys 2 more, and off-list branches keep 6.
+// no flag buys more Luna rounds there, and off-list branches keep 6.
 {
   const three = lunaRoundsOn("supabase/migrations/x.sql", undefined, Array(3).fill("luna"));
   assert.equal(three.spawned, 2);
@@ -287,10 +287,12 @@ for (const counter of ["{\"feature\": 2", "null", "{\"feature\": \"bad\"}"]) {
   assert.match(three.printed, /run Sol \(\/codex-review Step 3B\)[\s\S]*from round 6 Sol needs Mason's decision/);
   assert.match(three.printed, /LUNA RESULT: STOPPED after 2 whole-branch Luna rounds on this branch \(exit 1\)\. Codex was not called\./);
   const replanned = lunaRoundsOn("src/lib/invoiceMath.ts", JSON.stringify({ "feature luna-rounds": 2 }),
-    [["--after-new-approach", "Mason: block, not warn"], "luna", "luna"]);
-  assert.deepEqual([replanned.spawned, replanned.counter["feature luna-rounds"]], [2, 4]);
-  assert.match(replanned.printed, /2 more whole-branch rounds allowed/);
-  assert.match(replanned.printed, /STOPPED after 4 whole-branch Luna rounds/);
+    [["--after-new-approach", "Mason: block, not warn"]]);
+  assert.deepEqual([replanned.spawned, replanned.exits, replanned.counter["feature luna-unlocks"]], [0, [EXIT_FINDINGS], undefined]);
+  assert.match(replanned.printed, /No flag buys more Luna rounds on a Sol-list change/);
+  // Unlocks recorded before the change touched the Sol list do not raise its cap either.
+  const old = lunaRoundsOn("supabase/x.sql", JSON.stringify({ "feature luna-rounds": 2, "feature luna-unlocks": [{ step: "simplify", reason: "x" }] }), ["luna"]);
+  assert.equal(old.spawned, 0);
   // The cap follows the diff: a branch that adds a Sol-list file in round 3 stops before round 3.
   assert.equal(lunaRoundsOn("supabase/x.sql", JSON.stringify({ "feature luna-rounds": 2 }), ["luna"]).spawned, 0);
   assert.equal(lunaRoundsOn("src/a.ts", JSON.stringify({ "feature luna-rounds": 2 }), ["luna"]).spawned, 1);

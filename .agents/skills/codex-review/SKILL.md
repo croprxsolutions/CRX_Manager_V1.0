@@ -60,7 +60,7 @@ Run it in the background (up to 30 minutes). It pins `gpt-6-luna`/`xhigh` (`LUNA
 | 0 | `LUNA RESULT: CLEAN` | Read the whole diff, found nothing |
 | 1 | `LUNA RESULT: FINDINGS <n>` | Findings printed above |
 | 1 | `LUNA RESULT: STOPPED after 2 guard-change rounds` | Third round on a `.claude/hooks/` or `.codex/hooks/` change; Codex not called. Drop the hook change or hand the decision to Mason |
-| 1 | `LUNA RESULT: STOPPED after 2 whole-branch Luna rounds` | Sol-list change: Luna is done. Fix what the last round found, commit, then run Step 3B; fix what Sol finds and rerun Sol until clean (round 6 needs Mason). Re-plan with an `--after-*` flag (2 more) only if the design itself keeps drawing findings |
+| 1 | `LUNA RESULT: STOPPED after 2 whole-branch Luna rounds` | Sol-list change: Luna is done. Fix what the last round found, commit, then run Step 3B; fix what Sol finds and rerun Sol until clean (round 6 needs Mason). No `--after-*` flag lifts this cap |
 | 1 | `LUNA RESULT: STOPPED after 6 whole-branch Luna rounds` | Off the Sol list. Codex not called. Do ONE of: simplify (fresh "attack this plan for simplicity" session), merge or rebase and re-plan, or ask Mason the business rule behind the mechanism; then rerun with `--after-simplify`, `--after-rebase` or `--after-new-approach` and a one-line reason (6 more rounds, recorded). Never pass the flag without doing the step |
 | 2 | `LUNA RESULT: DID NOT RUN` | Broken run, not a verdict. `Why:` says what (refused model, timeout, usage limit, truncated reply, empty diff, missing canary, a binary or `-diff` file that only Sol or a person can read) |
 

@@ -11,7 +11,7 @@
 //                                                     the Sol list; advisory, never a gate pass)
 //   node scripts/luna-review.mjs --settled <file>     findings already refuted or deferred (Luna only;
 //                                                      without it, a plan contract in the diff supplies them)
-//   node scripts/luna-review.mjs --after-simplify "..."   past the round cap (2 on a Sol-list change, else 6) (also --after-rebase,
+//   node scripts/luna-review.mjs --after-simplify "..."   past the 6-round cap, never a Sol-list one (also --after-rebase,
 //                                                         --after-new-approach); see "round caps"
 //
 // Exit codes: 0 clean, 1 findings, 2 DID NOT RUN (never a verdict).
@@ -493,7 +493,8 @@ function branchRounds(git, root, cap = LUNA_ROUND_LIMIT) {
     guard,
     luna,
     cap,
-    lunaLimit: cap * (1 + unlocks.length),
+    // A Sol-list change never earns more Luna rounds: past the cap the path is Sol (AGENTS.md).
+    lunaLimit: cap === SOL_LIST_LUNA_ROUND_LIMIT ? cap : cap * (1 + unlocks.length),
     recordGuard: () => save(branch, guard + 1, "guard-round count"),
     recordLuna: () => save(lunaKey, luna + 1, "whole-branch round count"),
     unlock: (entry) => save(unlockKey, [...unlocks, entry], "round-cap unlock"),
@@ -508,8 +509,7 @@ function lunaCapStop(rounds, solList) {
       + `${rounds.lunaLimit} (Mason, 2026-12-09).`);
     console.log("Next: fix every BLOCKER/HIGH from the last round, fix, refute or defer each MED/LOW, commit, then run Sol "
       + "(/codex-review Step 3B). Fix what Sol finds and rerun Sol until it is clean; from round 6 Sol needs Mason's decision.");
-    console.log("Only if the design itself keeps drawing findings: re-plan, then rerun Luna with --after-simplify, --after-rebase "
-      + `or --after-new-approach and a one-line reason (${rounds.cap} more rounds, recorded).`);
+    console.log("No flag buys more Luna rounds on a Sol-list change. If the design itself keeps drawing findings, ask Mason the business rule (AGENTS.md stop rule).");
     console.log(`${RESULT} RESULT: STOPPED after ${rounds.luna} whole-branch Luna rounds on this branch (exit ${EXIT_FINDINGS}). Codex was not called.`);
     return EXIT_FINDINGS;
   }
@@ -671,7 +671,7 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     // shortcut: a detached HEAD has no branch to count against, so it is not capped; check out a branch to be capped.
     const lunaCapped = wholeBranch && rounds.branch !== "HEAD";
     if (lunaCapped && rounds.luna >= rounds.lunaLimit) {
-      if (!opts.after) return lunaCapStop(rounds, solList);
+      if (!opts.after || solList) return lunaCapStop(rounds, solList);
       rounds.unlock({ step: opts.after.step, reason: opts.after.reason, afterRound: rounds.luna, at: new Date().toISOString() });
       console.log(`Round cap lifted after ${opts.after.step}: ${opts.after.reason}. ${rounds.cap} more whole-branch rounds allowed; recorded.`);
     } else if (opts.after) {

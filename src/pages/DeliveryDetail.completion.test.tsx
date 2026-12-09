@@ -727,6 +727,7 @@ describe('Email Confirmation and the server receipt queue', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
     await waitFor(() => expect(order).toEqual(['close:manual_send', 'send', 'close:handled']));
     expect(mockToast).toHaveBeenCalledWith('success', 'Confirmation email sent to farmer@example.test');
+    expect(mockSendEmail.mock.calls[0][0].html).not.toContain('partial delivery');
   });
 
   it('a sales rep sends it but never marks it handled: it stays listed for an admin (Mason, 2026-11-24)', async () => {

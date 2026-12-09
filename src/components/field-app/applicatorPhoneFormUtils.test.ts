@@ -37,7 +37,8 @@ describe('load picks', () => {
 describe('clock changes (#3294)', () => {
   const zone = process.env.TZ;
   beforeAll(() => { process.env.TZ = 'America/Chicago'; });
-  afterAll(() => { process.env.TZ = zone; });
+  // Assigning undefined would store the text "undefined" (Sol r3), so an unset zone is removed instead.
+  afterAll(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
 
   it('keeps the exact moment of a Now tap in the repeated fall-back hour', () => {
     // 1 Nov 2026: 01:30 CDT (06:30Z) and, an hour later, 01:30 CST (07:30Z) read the same on the clock.

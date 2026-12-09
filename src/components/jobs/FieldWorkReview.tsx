@@ -243,7 +243,7 @@ function ClosureDialog({ jobId, field, busy, send, onClose }: {
     const why = reason.trim();
     void send('close_field_remaining_acres', async (key) => { const r = await supabaseUntyped.rpc('close_field_remaining_acres',
       { p_job_id: jobId, p_field_id: field.field_id, p_acres: amount, p_reason: why, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'close_field_remaining_acres'); },
-      ['close_field_remaining_acres', jobId, field.field_id, amount, why], 'Acres closed.').then(onClose);
+      ['close_field_remaining_acres', jobId, field.field_id, amount, why], 'Acres closed.').then((ok) => { if (ok) onClose(); });
   };
   return (
     <Modal open={field !== null} onClose={() => { if (!busy) onClose(); }} closeDisabled={busy}
@@ -259,8 +259,8 @@ function ClosureDialog({ jobId, field, busy, send, onClose }: {
           Total acres on this field the crew will not spray on this job{field ? ` (now ${acres(field.closed_acres)} closed)` : ''}.
           {' '}What you enter replaces that total; 0 reopens them.
         </p>
-        <Input label="Acres to close" type="number" inputMode="decimal" min={0} step="any" value={value} onChange={(e) => setValue(e.target.value)} />
-        <Input label="Reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Required" />
+        <Input label="Acres to close" type="number" inputMode="decimal" min={0} step="any" value={value} disabled={busy} onChange={(e) => setValue(e.target.value)} />
+        <Input label="Reason" disabled={busy} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Required" />
       </div>
     </Modal>
   );
@@ -297,7 +297,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
     if (!pass) return;
     void send('link_field_work_pass_field', async (key) => { const r = await supabaseUntyped.rpc('link_field_work_pass_field',
       { p_record_id: pass.record_id, p_field_id: fieldId, p_expected_version: pass.entry_version, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'link_field_work_pass_field'); },
-      ['link_field_work_pass_field', pass.record_id, pass.entry_version, fieldId], 'Pass linked.').then(onClose);
+      ['link_field_work_pass_field', pass.record_id, pass.entry_version, fieldId], 'Pass linked.').then((ok) => { if (ok) onClose(); });
   };
   return (
     <Modal open={pass !== null} onClose={() => { if (!busy) onClose(); }} closeDisabled={busy} title="Link this pass to a field"
@@ -314,7 +314,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
             {' '}Once linked, the pass cannot be moved to another field here.
           </p>
         )}
-        <Select label="Field" value={fieldId} onChange={(e) => setFieldId(e.target.value)} options={choices} placeholder="Choose a field" />
+        <Select label="Field" disabled={busy} value={fieldId} onChange={(e) => setFieldId(e.target.value)} options={choices} placeholder="Choose a field" />
       </div>
     </Modal>
   );
@@ -350,6 +350,14 @@ const closeMessage = (work: FieldJobWork) => {
     + `Passes cannot be changed after this. ${work.ready_for_review ? 'The crew marked this job done.' : 'The crew has not marked this job done.'} `
     + 'Stock was already taken when the tanks were mixed; closing takes none.';
 };
+
+// Only completed means closed here; an ended-unsprayed job is completed with no sprayed acres.
+function closedLabel(work: FieldJobWork): string {
+  if (work.status === 'completed') return work.applied_acres > 0 ? 'Closed' : 'Closed · nothing sprayed';
+  if (work.status === 'cancelled') return 'Cancelled';
+  if (work.status === 'invoiced') return 'Invoiced';
+  return work.status;
+}
 
 export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, onJobClosed }: FieldWorkReviewProps) {
   const { work, createdBy, loadError, busy, setBusy, load, send } = useFieldWork(jobId, actorId);
@@ -394,7 +402,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
         </h3>
         <span className="flex items-center gap-2">
           {!open
-            ? <Badge variant="success">Closed</Badge>
+            ? <Badge variant={work.status === 'cancelled' ? 'default' : 'success'}>{closedLabel(work)}</Badge>
             : work.ready_for_review ? <Badge variant="info">Ready for review</Badge> : <Badge variant="default">Crew still working</Badge>}
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void load(); }}>Refresh</Button>
         </span>

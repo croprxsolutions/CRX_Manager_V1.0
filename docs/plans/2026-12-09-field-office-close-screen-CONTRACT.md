@@ -68,3 +68,10 @@ Fixed: 2, 5 (contract wording), 7 (an open Close or End unsprayed confirmation c
 ## Open business decisions
 
 None. Authority, removal rights, close rules and undo are settled in the 2.2 contract and Mason's 2026-11-30 and 2026-12-03 answers.
+
+## Luna round 1 (gpt-6-luna xhigh, head 7d704f34f8, FINDINGS 4)
+
+- MED dialogs editable during a save: fixed; acres, reason and field inputs are disabled while a write is in flight.
+- MED dialogs closed after a refused save: fixed; the closure and link dialogs close only on success (unit test keeps the typed values after a refusal).
+- MED every non-open status read "Closed": fixed; completed shows Closed, or "Closed · nothing sprayed" when no acres were sprayed; cancelled and invoiced show their own words.
+- LOW e2e spec leaves test rows: refuted; the walkthrough runs on a throwaway local database rebuilt per run, every row uses a unique run suffix, and the spec never reads rows it did not create.

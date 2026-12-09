@@ -177,6 +177,9 @@ describe('FieldWorkReview', () => {
     expect(rpc.mock.calls[1]).toEqual(['close_field_remaining_acres', expect.objectContaining({
       p_job_id: 'J1', p_field_id: 'F1', p_acres: 500, p_reason: 'Too wet' })]);
     expect(toast).toHaveBeenCalledWith('error', "Closed acres cannot exceed the field's planned or reported remaining acres.");
+    // A refused save keeps the dialog and what was typed, so it can be corrected.
+    expect(screen.getByLabelText('Acres to close')).toHaveValue(500);
+    expect(screen.getByLabelText('Reason')).toHaveValue('Too wet');
   });
 
   it('a closed job shows no actions', async () => {
@@ -185,5 +188,15 @@ describe('FieldWorkReview', () => {
     expect(await screen.findByText('Closed', { selector: 'span' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Close job' })).not.toBeInTheDocument();
+  });
+
+  it('a job ended unsprayed or cancelled is not labelled as closed with spraying', async () => {
+    rpc.mockResolvedValueOnce({ data: work({ status: 'completed', applied_acres: 0, passes: [] }), error: null });
+    const view = show();
+    expect(await screen.findByText('Closed · nothing sprayed', { selector: 'span' })).toBeInTheDocument();
+    view.unmount();
+    rpc.mockResolvedValueOnce({ data: work({ status: 'cancelled', passes: [] }), error: null });
+    show();
+    expect(await screen.findByText('Cancelled', { selector: 'span' })).toBeInTheDocument();
   });
 });

@@ -160,6 +160,7 @@ Releases of CRX Manager, newest first.
 * second pass - known issues re-checked, build sheets marked built, stamps refreshed (#3000)
 
 #### 🧩 Other
+* Sol-list changes: two Luna rounds, then Sol up to five (#3333)
 * fix release-gate: count PR 3011's unlinked commit as 3011; skip bot back-sync PR 3018 (#3327)
 * Team Board callback outcomes include Office (Mason, 2026-12-08) (#3318)
 * Vendor bill: keep a held bill off a newly opened PO link (#3236, #3237) (#3301)

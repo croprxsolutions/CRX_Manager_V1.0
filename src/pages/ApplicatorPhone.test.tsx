@@ -1111,6 +1111,36 @@ describe('ApplicatorPhone', () => {
     expect(Object.keys(localStorage).filter((name) => name.includes('applicator-phone'))).toEqual([]);
   });
 
+  it('keeps an earlier unconfirmed save when a later edited save goes through, and stops offering a refused one (Luna)', async () => {
+    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
+    const first = renderPhone();
+    await openField();
+    await chooseLoad();
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(save).toBeEnabled());
+    // An edited entry is a different pass with its own key; it goes through.
+    fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: 'Edited' } });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
+    const firstKey = mocks.saveApplicatorWorkEntry.mock.calls[0][1];
+    expect(mocks.saveApplicatorWorkEntry.mock.calls[1][1]).not.toBe(firstKey);
+    first.unmount();
+
+    // The first one's outcome is still unknown, so it is still offered with its own key.
+    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce({ code: '23514', message: 'refused' });
+    renderPhone();
+    await openField();
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Send last save again' })); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(3));
+    expect(mocks.saveApplicatorWorkEntry.mock.calls[2][1]).toBe(firstKey);
+    // Refused outright, so nothing was filed and it is no longer offered.
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Send last save again' })).not.toBeInTheDocument());
+  });
+
   it.each([
     { tank: 'an unfinished tank', acres: 40, savedLeftoverGallons: null, ranDry: false, warning: /but this tank held 400 gallons/ },
     { tank: 'a tank finished on this pass', acres: 40, savedLeftoverGallons: null, ranDry: true, warning: /but this tank held 400 gallons/ },

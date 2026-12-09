@@ -179,7 +179,9 @@ function useWorkEntrySave(draft: ApplicatorWorkEntryDraft, draftKey: string) {
     } catch (error) {
       // Keep the original validated readings and key until the service confirms the save.
       if (!isUncertainApplicatorSaveError(error)) {
+        // Refused outright, so nothing was filed: it is not offered again.
         clearPendingSave(draftKey, scope);
+        setKept((current) => current.filter((each) => each.scope !== scope));
       } else if (firstTry) {
         setUnresolvedDrafts((current) => new Map(current).set(scope, sent));
       }
@@ -432,7 +434,12 @@ function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, plannedRate
   // cancels a write still waiting when another tab closed the entry.
   useEffect(() => { if (!hasInput || closedElsewhere) clearDraft(); }, [hasInput, closedElsewhere, clearDraft]);
   useEffect(() => () => { if (!doneRef.current) flushLatest(); }, [flushLatest]);
-  return () => { doneRef.current = true; clearDraft(); clearPendingSaves(draftKey); };
+  // A save clears only the form: another unconfirmed save's outcome is still unknown, so its key stays (Luna).
+  // Discard is the applicator's choice to drop everything kept for this field.
+  return {
+    finishDraft: () => { doneRef.current = true; clearDraft(); },
+    discardDraft: () => { doneRef.current = true; clearDraft(); clearPendingSaves(draftKey); },
+  };
 }
 
 interface WorkEntryFormProps {
@@ -507,7 +514,7 @@ function WorkEntryForm({
     startedAt, finishedAt, startedNow, finishedNow, weather, notes, pauseField, acresLeft, resumeNote, restrictedUseValues,
     crewMemberIds: crew.rawIds, noCrew: crew.noCrew, segments, gaugeOutcome, gallonsLeft, carrierRateGpa, timeZone: phoneTimeZone(),
   };
-  const dropDraft = useKeptDraft(draftKey, snapshot, job.carrierRateGpa);
+  const { finishDraft, discardDraft } = useKeptDraft(draftKey, snapshot, job.carrierRateGpa);
 
   const draft: ApplicatorWorkEntryDraft = {
     jobId: job.id,
@@ -568,7 +575,7 @@ function WorkEntryForm({
   function saveEntry(resend = false) {
     const send = resend ? resendKept : save;
     if (!send || (resend ? saving : !canSave)) return;
-    void runSave(send, () => { dropDraft(); onSaved(field.fieldId); });
+    void runSave(send, () => { finishDraft(); onSaved(field.fieldId); });
   }
 
   return (
@@ -577,7 +584,7 @@ function WorkEntryForm({
       <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 border-0 p-0">
       {(restored || resendKept) && (
         <RestoredDraftNotice
-          onDiscard={() => { dropDraft(); onDiscard(); }}
+          onDiscard={() => { discardDraft(); onDiscard(); }}
           onResend={resendKept ? () => saveEntry(true) : null}
         />
       )}

@@ -1,5 +1,5 @@
 import type { WorkEntryWeatherDraft } from './applicatorPhoneApi';
-import type { SegmentInput, TappedTime } from './applicatorPhoneFormUtils';
+import { localDateTimeValue, type SegmentInput, type TappedTime } from './applicatorPhoneFormUtils';
 
 /** The unsaved work entry kept on the phone (useFormDraft), restored when the applicator reopens the field. */
 export interface WorkEntrySnapshot {
@@ -70,21 +70,25 @@ export function phoneTimeZone(): string {
 
 /**
  * A typed time is a wall-clock time in the zone it was typed in. If the phone's zone has changed since, the typed
- * times are cleared to be entered again (a tapped Now keeps its exact moment), rather than filing a shifted time (Sol r5).
+ * times are cleared to be entered again rather than filing a shifted time (Sol r5); a tapped Now keeps its exact
+ * moment and is shown again in the phone's new zone (Luna).
  */
 export function forPhoneZone(snapshot: WorkEntrySnapshot, zone: string): { snapshot: WorkEntrySnapshot; timesCleared: boolean } {
   if (snapshot.timeZone === '' || snapshot.timeZone === zone) return { snapshot, timesCleared: false };
-  const startedTyped = snapshot.startedAt !== '' && snapshot.startedNow?.local !== snapshot.startedAt;
-  const finishedTyped = snapshot.finishedAt !== '' && snapshot.finishedNow?.local !== snapshot.finishedAt;
+  const started = inNewZone(snapshot.startedAt, snapshot.startedNow);
+  const finished = inNewZone(snapshot.finishedAt, snapshot.finishedNow);
   return {
-    snapshot: {
-      ...snapshot,
-      timeZone: zone,
-      startedAt: startedTyped ? '' : snapshot.startedAt,
-      finishedAt: finishedTyped ? '' : snapshot.finishedAt,
-    },
-    timesCleared: startedTyped || finishedTyped,
+    snapshot: { ...snapshot, timeZone: zone, startedAt: started.value, startedNow: started.tapped, finishedAt: finished.value, finishedNow: finished.tapped },
+    timesCleared: started.cleared || finished.cleared,
   };
+}
+
+function inNewZone(value: string, tapped: TappedTime | null): { value: string; tapped: TappedTime | null; cleared: boolean } {
+  if (tapped && tapped.local === value) {
+    const local = localDateTimeValue(new Date(tapped.iso));
+    return { value: local, tapped: { local, iso: tapped.iso }, cleared: false };
+  }
+  return { value: '', tapped: null, cleared: value !== '' };
 }
 
 /** Nothing typed or picked yet (the planned rate prefill does not count), so there is nothing to keep. */

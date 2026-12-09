@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  areSegmentsReady, choiceKey, firstMissingAnswer, getSegmentDrafts, instantOf, nowTime, SKIPPED_TIME_MESSAGE, timingProblem, type SaveReadiness,
+  areSegmentsReady, choiceKey, firstMissingAnswer, getSegmentDrafts, instantOf, localDateTimeValue, nowTime, SKIPPED_TIME_MESSAGE, timingProblem, type SaveReadiness,
 } from './applicatorPhoneFormUtils';
 import { clearPendingSave, forPhoneZone, isBlankSnapshot, readPendingSaves, readWorkEntrySnapshot, writePendingSave } from './applicatorWorkEntryDraft';
 
@@ -143,7 +143,9 @@ describe('kept entry after a time zone change (Sol r5)', () => {
     })!;
     const moved = forPhoneZone(kept, 'America/Chicago');
     expect(moved.timesCleared).toBe(true);
-    expect(moved.snapshot).toMatchObject({ startedAt: '', finishedAt: '2026-11-26T01:00', timeZone: 'America/Chicago' });
+    // The tapped finish keeps its exact moment, shown in the phone's zone now.
+    const shown = localDateTimeValue(new Date('2026-11-26T08:00:00.000Z'));
+    expect(moved.snapshot).toMatchObject({ startedAt: '', finishedAt: shown, finishedNow: { local: shown, iso: '2026-11-26T08:00:00.000Z' }, timeZone: 'America/Chicago' });
     expect(forPhoneZone(kept, 'America/Denver')).toEqual({ snapshot: kept, timesCleared: false });
     // An entry kept by an older build has no zone recorded, so it is left alone.
     expect(forPhoneZone({ ...kept, timeZone: '' }, 'America/Chicago').timesCleared).toBe(false);

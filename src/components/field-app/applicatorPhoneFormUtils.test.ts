@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   areSegmentsReady, choiceKey, firstMissingAnswer, getSegmentDrafts, instantOf, nowTime, SKIPPED_TIME_MESSAGE, timingProblem, type SaveReadiness,
 } from './applicatorPhoneFormUtils';
-import { readWorkEntrySnapshot } from './applicatorWorkEntryDraft';
+import { isBlankSnapshot, readWorkEntrySnapshot } from './applicatorWorkEntryDraft';
 
 const tankA = { loadId: 'load-a', revisionId: 'rev-a', observedRevisionId: 'rev-a', vehicleId: 'rig-1', label: 'Tank A', tankGallons: 400, savedLeftoverGallons: null, mixedAt: null };
 const tankB = { ...tankA, loadId: 'load-b', revisionId: 'rev-b', observedRevisionId: 'rev-b', label: 'Tank B' };
@@ -101,6 +101,12 @@ describe('kept draft (#3294)', () => {
       weather: { windSpeedMph: '6', windDirection: '', temperatureF: '', humidityPercent: '' },
     });
     expect(readWorkEntrySnapshot(null)).toBeNull();
+    // Only the planned-rate prefill: nothing to keep. Any typed answer: keep it (Sol r2).
+    const blank = readWorkEntrySnapshot({ carrierRateGpa: '10' })!;
+    expect(isBlankSnapshot(blank, 10)).toBe(true);
+    expect(isBlankSnapshot({ ...blank, notes: 'x' }, 10)).toBe(false);
+    expect(isBlankSnapshot({ ...blank, carrierRateGpa: '12' }, 10)).toBe(false);
+    expect(isBlankSnapshot({ ...blank, crewMemberIds: ['crew-1'] }, 10)).toBe(false);
     expect(readWorkEntrySnapshot('text')).toBeNull();
   });
 });

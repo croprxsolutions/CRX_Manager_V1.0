@@ -12,6 +12,7 @@ test('restore the local admin and remove the applicator phone test rows', () => 
   removeApplicatorPhoneTestRows();
   localSql(`UPDATE public.app_settings SET setting_value='false' WHERE setting_key='field_batch_stock_enabled';`);
   expect(localSql(`SELECT role FROM public.profiles WHERE email = '${email.replaceAll("'", "''")}';`)).toBe('admin');
-  expect(localSql(`SELECT count(*) FROM public.jobs WHERE job_number ~ '^AP-[0-9A-F]{6}$';`)).toBe('0');
+  // Counts only the invented farms, as the cleanup does; any other local job is left alone.
+  expect(localSql(`SELECT count(*) FROM public.customers WHERE farm_name ~ '^Phone Test Farm [0-9A-F]{6} \\(invented\\)$';`)).toBe('0');
   expect(localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`)).toBe('false');
 });

@@ -266,6 +266,19 @@ describe('ApplicatorPhone', () => {
     expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
   });
 
+  it('forgets a restored entry erased back to blank (#3294, Sol r2)', async () => {
+    renderPhone();
+    await openField();
+    fireEvent.change(await screen.findByLabelText('Work entry notes'), { target: { value: 'Only a note' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(await screen.findByText(/Your unsaved entry for this field was kept/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: '' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
+  });
+
   it('drops the kept entry once it saves (#3294)', async () => {
     renderPhone();
     await openField();

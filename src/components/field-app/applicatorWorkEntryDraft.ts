@@ -60,3 +60,14 @@ export function readWorkEntrySnapshot(stored: unknown): WorkEntrySnapshot | null
     carrierRateGpa: text(stored.carrierRateGpa),
   };
 }
+
+/** Nothing typed or picked yet (the planned rate prefill does not count), so there is nothing to keep. */
+export function isBlankSnapshot(snapshot: WorkEntrySnapshot, plannedRate: number | null): boolean {
+  const texts = [
+    snapshot.startedAt, snapshot.finishedAt, snapshot.notes, snapshot.acresLeft, snapshot.resumeNote, snapshot.gaugeOutcome,
+    snapshot.gallonsLeft, ...Object.values(snapshot.weather), ...Object.values(snapshot.restrictedUseValues),
+    ...snapshot.segments.flatMap((segment) => [segment.choiceKey, segment.acres]),
+  ];
+  return texts.every((value) => value.trim() === '') && !snapshot.pauseField && !snapshot.noCrew
+    && snapshot.crewMemberIds.length === 0 && snapshot.carrierRateGpa === (plannedRate === null ? '' : String(plannedRate));
+}

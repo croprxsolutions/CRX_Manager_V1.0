@@ -51,7 +51,7 @@ import {
   type SegmentInput,
   type TappedTime,
 } from './applicatorPhoneFormUtils';
-import { readWorkEntrySnapshot, type WorkEntrySnapshot } from './applicatorWorkEntryDraft';
+import { isBlankSnapshot, readWorkEntrySnapshot, type WorkEntrySnapshot } from './applicatorWorkEntryDraft';
 
 function isGaugeDisposition(value: string): value is GaugeDisposition {
   return value === 'ran_dry' || value === 'carried' || value === 'to_tote';
@@ -353,9 +353,8 @@ const EMPTY_FIELDS = {
 };
 
 // The unsaved entry is written to this phone as it changes and when the form closes; a saved or discarded entry is removed.
-function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, restored: WorkEntrySnapshot | null) {
-  const [blankSnapshot] = useState(() => JSON.stringify(snapshot));
-  const hasInput = restored !== null || JSON.stringify(snapshot) !== blankSnapshot;
+function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, plannedRate: number | null) {
+  const hasInput = !isBlankSnapshot(snapshot, plannedRate);
   const { clearDraft, flushLatest } = useFormDraft<WorkEntrySnapshot>(draftKey, hasInput ? snapshot : undefined);
   // Erasing everything typed removes the kept copy, so reopening cannot bring the erased answers back.
   useEffect(() => { if (!hasInput) clearDraft(); }, [hasInput, clearDraft]);
@@ -432,7 +431,7 @@ function WorkEntryForm({
     startedAt, finishedAt, startedNow, finishedNow, weather, notes, pauseField, acresLeft, resumeNote, restrictedUseValues,
     crewMemberIds: crew.rawIds, noCrew: crew.noCrew, segments, gaugeOutcome, gallonsLeft, carrierRateGpa,
   };
-  const dropDraft = useKeptDraft(draftKey, snapshot, restored);
+  const dropDraft = useKeptDraft(draftKey, snapshot, job.carrierRateGpa);
 
   const draft: ApplicatorWorkEntryDraft = {
     jobId: job.id,

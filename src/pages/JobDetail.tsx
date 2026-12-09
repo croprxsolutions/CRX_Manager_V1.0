@@ -54,7 +54,7 @@ import Breadcrumbs from '../components/ui/Breadcrumbs';
 import SectionCard from '../components/ui/SectionCard';
 import SectionJumpBar from '../components/ui/SectionJumpBar';
 import { parseLocalDate, todayInBusinessTz, BUSINESS_TIMEZONE } from '../lib/dateUtils';
-import { isExactDecimalText, quantitySurvivesSave, quantityTimesDollarsCents } from '../lib/money';
+import { isExactDecimalText, quantitySurvivesSave } from '../lib/money';
 import { applyChemEdit, autofillPriceText, priceTextInLineUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, reconcileChemAutofillUnits, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
 import { compareToMaxRate, normalizeRateUnit, phiHarvestWarning } from '../lib/labelGuardrails';
 import { rateUnitOptionsForProduct, asProductForm } from '../lib/units';
@@ -139,7 +139,7 @@ import type { Json } from '../types/supabase';
 import type { ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { JobChemicalProductPicker } from '../components/jobs/JobChemicalProductPicker';
 import JobLabelCorrectionsNotice from '../components/jobs/JobLabelCorrectionsNotice';
-import { buildJobChemicalsPayload, calculateJobChemicalTotals, withVendorDecidedSupply } from '../lib/jobChemicalPayload';
+import { buildJobChemicalsPayload, calculateJobChemicalTotals, costTextWhenBillableAgain, withVendorDecidedSupply } from '../lib/jobChemicalPayload';
 import {
   FIELD_BILLING_DEFAULT_CREW_COLUMNS, JOB_CHEMICAL_COLUMNS, JOB_CHEMICAL_CREW_COLUMNS,
   JOB_COLUMNS, JOB_CREW_COLUMNS, JOB_FIELD_SHARE_CREW_COLUMNS, PRODUCT_COLUMNS, withAdminCosts,
@@ -577,7 +577,7 @@ const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(r
 // with no stated price or no known tier it is blanked and chemRowDefects asks for one, instead of
 // billing it at $0. On a batch job a $0 cost is re-costed the way save_job costs it.
 function amountsWhenBillableAgain(
-  row: ChemRow, p: PickerProduct | undefined, pricingTier: unknown, batchJob: boolean,
+  row: ChemRow, p: PickerProduct | undefined, pricingTier: unknown, batchJob: boolean, costIsTyped: boolean,
 ): Pick<ChemRow, 'price_per_unit_cents' | 'cost_per_unit_cents'> {
   const out = { price_per_unit_cents: row.price_per_unit_cents, cost_per_unit_cents: row.cost_per_unit_cents };
   if (row.product_id && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) {
@@ -590,7 +590,7 @@ function amountsWhenBillableAgain(
   // shortcut: an estimate from the product's current cost; save_job prefers a same-product saved
   // line's cost and owns the stored total. Show the server's cost if exact admin cost parity is needed.
   if (batchJob && p && isBlankOrZeroAmount(rawCost)) {
-    out.cost_per_unit_cents = priceTextInLineUnit(p.unit_size, row.unit, quantityTimesDollarsCents(1, p.current_cost || 0)) || rawCost;
+    out.cost_per_unit_cents = costTextWhenBillableAgain(rawCost, p.unit_size, row.unit, p.current_cost || 0, costIsTyped);
   }
   return out;
 }
@@ -4591,7 +4591,7 @@ export default function JobDetail() {
     updated[i] = { ...row, ...patch, customer_supplied: nextSupplied };
     if (!nextSupplied && (wasSupplied || returningToCrxStock)) {
       const p = allProducts.find((ap) => ap.id === row.product_id);
-      updated[i] = { ...updated[i], ...amountsWhenBillableAgain(row, p, customerPricingTier, vendorSourcingOn) };
+      updated[i] = { ...updated[i], ...amountsWhenBillableAgain(row, p, customerPricingTier, vendorSourcingOn, isAdmin) };
     }
     setChemRows(updated);
   };

@@ -57,7 +57,7 @@ const rowTags = (r: ChemicalSaleHistoryRow) => (
 );
 const chemicalMeta = (r: ChemicalSaleHistoryRow) => [r.manufacturer, r.epa_registration ? `EPA ${r.epa_registration}` : 'no EPA reg'].filter(Boolean).join(' · ');
 const invoiceLink = (r: ChemicalSaleHistoryRow) => (
-  <Link to={`/invoices/${r.invoice_id}`} className="font-mono text-xs text-crx-green underline hover:text-crx-green-hover">{r.invoice_number}</Link>
+  <Link to={`/invoices/${r.invoice_id}`} className="inline-flex min-h-11 items-center font-mono text-xs text-crx-green underline hover:text-crx-green-hover md:min-h-0">{r.invoice_number}</Link>
 );
 const qty = (r: ChemicalSaleHistoryRow) => `${fmtQuantity(Number(r.quantity))} ${r.unit ?? ''}`.trim();
 const marginText = (v: number | null) => (v == null ? '—' : `${Number(v).toFixed(1)}%`);
@@ -124,7 +124,7 @@ function DateFields({ start, end, onStart, onEnd, preset, onPreset }: {
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="Date range">
         {DATE_PRESETS.filter((p) => p.key !== 'all').map((p) => (
           <button key={p.key} type="button" aria-pressed={preset === p.key} onClick={() => onPreset(p.key)}
-            className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors ${preset === p.key ? 'border-crx-green bg-crx-green-tint text-crx-green' : 'border-gray-200 hover:bg-crx-green-tint hover:border-crx-green hover:text-crx-green'}`}>
+            className={`min-h-11 px-3 py-2 text-xs font-medium rounded-lg border transition-colors md:min-h-0 ${preset === p.key ? 'border-crx-green bg-crx-green-tint text-crx-green' : 'border-gray-200 hover:bg-crx-green-tint hover:border-crx-green hover:text-crx-green'}`}>
             {p.label}
           </button>
         ))}
@@ -339,7 +339,7 @@ function PhoneFilterBar({ count, filters, dateText, actions, onOpen, onClear }: 
         {chips.filter(([, text]) => text).map(([key, text, clear]) => (
           <span key={key} className="inline-flex items-center gap-1 rounded-full bg-crx-green-tint px-2.5 py-1 text-crx-green">
             {text}
-            <button type="button" aria-label={`Clear ${text}`} className="min-h-6 min-w-6" onClick={() => onClear(clear)}><X className="w-3.5 h-3.5" /></button>
+            <button type="button" aria-label={`Clear ${text}`} className="inline-flex min-h-11 min-w-11 items-center justify-center md:min-h-6 md:min-w-6" onClick={() => onClear(clear)}><X className="w-3.5 h-3.5" /></button>
           </span>
         ))}
       </div>

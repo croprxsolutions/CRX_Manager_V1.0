@@ -1148,6 +1148,13 @@ export default function Reports() {
   const activePreset = !startDate && !endDate ? 'all'
     : DATE_PRESETS.find((p) => p.key !== 'all' && getPresetDates(p.key).start === startDate && getPresetDates(p.key).end === endDate)?.key ?? null;
 
+  // The Sales view needs a date range, so opening it with both dates blank starts on This Season rather than an empty
+  // "Pick a start and end date". Only when the view opens: a range the user changes or clears afterwards is left alone.
+  useEffect(() => {
+    if (category === 'operational' && operationalTab === 'chemical_history' && chemView === 'sales' && !startDate && !endDate) applyPreset('this_season');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [category, operationalTab, chemView]);
+
   // ─── Formatting ─────────────────────────────────────────────
   const fmt = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
 
@@ -1798,7 +1805,7 @@ export default function Reports() {
             <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit" role="group" aria-label="Chemical history view">
               {([['sales', 'Sales'], ['purchases', 'Purchases']] as const).map(([key, text]) => (
                 <button key={key} type="button" aria-pressed={chemView === key} onClick={() => setChemView(key)}
-                  className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-md border transition-colors ${chemView === key ? 'bg-crx-green-tint text-crx-green border-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
+                  className={`inline-flex min-h-11 items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-md border transition-colors md:min-h-0 ${chemView === key ? 'bg-crx-green-tint text-crx-green border-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
                   {chemView === key && <CheckCircle2 className="w-4 h-4" aria-hidden="true" />}{text}
                 </button>
               ))}

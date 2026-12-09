@@ -7,7 +7,7 @@
 2. **Before standing discount and sales tax.** Both are invoice-level lines in CRX, so each product line shows as billed before them. The totals note says so.
 3. **Returns are not subtracted** (same as Sales Detail). The full version shows credit memo lines as negative rows.
 4. **Chemical sales only.** Field application lines come with field invoicing (January).
-5. **The Split tag's share is read from the sale's current shares.** The shares freeze when the first delivery completes, so it matches the invoices; a share edited after a void and re-bill shows the new share on old rows.
+5. **The Split tag's share is read from the sale's current shares.** The shares freeze when the first delivery completes, so it matches the invoices; a share edited after a void and re-bill shows the new share on old rows. A sale split by field and acre (a Bill Split by acres) is billed by acres and each field's owners, not by shares, so its rows show a plain "Split" with no percent.
 6. **Vendor choices come from the vendor list.** A line whose vendor text is not on the list cannot be picked in the Vendor filter; the row still shows. Vendors are picked from the list on invoices, so this is rare.
 7. **Category matches the configured name exactly** (spaces trimmed). A product whose category is stored in other letter case ("herbicide" against "Herbicide") shows under All categories but not under the picked one.
 8. **Manufacturer and category are the product's current values.** Invoice lines keep no copy of them, so a catalog edit moves old rows (the RUP tag does use the sale-time RUP record). A line with no saved EPA reg shows the product's current one, and the RUP tag follows the number shown.

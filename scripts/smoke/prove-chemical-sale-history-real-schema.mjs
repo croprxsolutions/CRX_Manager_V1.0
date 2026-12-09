@@ -24,7 +24,7 @@
  *   6) line vendor wins over the product's. 7) the $0.00 line: shown, margin NULL.
  *   8) rep: own customers' rows only, cost/total cost/margin NULL, the rest equal to admin's.
  *   9) Office and driver refused. 10) a rep with Reports hidden refused. 11) the month ties out to posted chemical-sale
- *   product lines (total and cost by the P&L rule). 12) missing or reversed dates refused. 13) grants: anon none.
+ *   product lines (total and cost by the P&L rule). 12) missing or reversed dates refused. 13) grants: anon none. 16) a field-and-acre split (Aug I7a/I7b): a plain "Split" on both rows, no percent.
  *
  * Run: node scripts/smoke/prove-chemical-sale-history-real-schema.mjs   (needs Docker)
  * Prints M15_CHEMICAL_SALE_HISTORY_PROOF_PASS; otherwise lists each failing case and exits 1.
@@ -53,7 +53,10 @@ const I = Object.fromEntries(['i1', 'i2a', 'i2b', 'i3', 'i4', 'draft', 'voided',
 const ORDER = id('e1'), OITEM = id('e2'), GROUP = id('e3');
 // September fixtures (outside every November/5f range): RUP sources, a fee line with a product, a per-line split share.
 const S = { i5: id('f1'), i6a: id('f2'), i6b: id('f3'), order: id('f4'), oitem: id('f5'), group: id('f6'), rupLine: id('f7'), regLine: id('f8') };
+// August fixture: an order split by field and acre (order_item_field_allocations), billed to two payers in one group.
+const F = { field: id('f9'), order: id('fa'), oitem: id('fb'), group: id('fc'), i7a: id('fd'), i7b: id('fe') };
 const SEP = "DATE '2026-09-01', DATE '2026-09-30'";
+const AUG = "DATE '2026-08-01', DATE '2026-08-31'";
 const NOV = "DATE '2026-11-01', DATE '2026-11-30'";
 
 const sq = (s) => (s === null ? 'NULL' : `'${String(s).replaceAll("'", "''")}'`);
@@ -146,6 +149,18 @@ function seed() {
       (gen_random_uuid(), '${S.i5}', '${P.gly}', 'Product line', 2, NULL, 1000, 2000, 500, 4, false, NULL, NULL),
       (gen_random_uuid(), '${S.i6a}', '${P.gly}', 'Product line', 3, 'gal', 1000, 3000, 500, 0, false, NULL, '${S.oitem}'),
       (gen_random_uuid(), '${S.i6b}', '${P.gly}', 'Product line', 1, 'gal', 1000, 1000, 500, 0, false, NULL, '${S.oitem}');
+    -- August: a field-and-acre split. The tenant is the order's customer and there are no card shares, so the card rule would
+    -- have tagged the tenant "Split 100%"; the report shows a plain "Split" on both rows (case 16).
+    INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES ('${F.field}', '${C.farmer}', '[M15] North 40', 40);
+    INSERT INTO public.orders (id, order_number, customer_id) VALUES ('${F.order}', 'M15-ORD-FIELD', '${C.farmer}');
+    INSERT INTO public.order_items (id, order_id, product_id) VALUES ('${F.oitem}', '${F.order}', '${P.gly}');
+    INSERT INTO public.order_item_field_allocations (order_item_id, field_id, acres) VALUES ('${F.oitem}', '${F.field}', 40);
+    INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, season, created_by, order_id, invoice_group_id, posted_at) VALUES
+      ('${F.i7a}', 'M15-I7A', '${C.farmer}', 'chemical_sale', 'posted', DATE '2026-08-20', 2026, '${ADMIN}', '${F.order}', '${F.group}', now()),
+      ('${F.i7b}', 'M15-I7B', '${C.landlord}', 'chemical_sale', 'posted', DATE '2026-08-20', 2026, '${ADMIN}', '${F.order}', '${F.group}', now());
+    INSERT INTO public.invoice_items (id, invoice_id, product_id, description, quantity, unit_size, unit_price_cents, extended_cents, cost_cents, sort_order, is_application_fee, epa_registration, order_item_id) VALUES
+      (gen_random_uuid(), '${F.i7a}', '${P.gly}', 'Product line', 3, 'gal', 1000, 3000, 500, 0, false, NULL, '${F.oitem}'),
+      (gen_random_uuid(), '${F.i7b}', '${P.gly}', 'Product line', 2, 'gal', 1000, 2000, 500, 0, false, NULL, '${F.oitem}');
     INSERT INTO public.epa_registrations (epa_registration, rup_status, source, created_by, updated_by) VALUES ('352-999', 'yes', 'M15 proof (invented)', '${ADMIN}', '${ADMIN}')
       ON CONFLICT (epa_registration) DO UPDATE SET rup_status = 'yes';
     -- Headline's catalog EPA reg is RUP in the registry: a line that kept no EPA reg shows the catalog one, and its RUP tag follows it (case 1).
@@ -220,6 +235,8 @@ const CASES = [
     reportAs(SEP, ['invoice_number', 'line_order', 'is_rup', 'unit']), 'M15-I5:0:true:gal,M15-I5:1:true:gal,M15-I5:2:false:gal,M15-I5:4:false:-,M15-I6A:0:false:gal,M15-I6B:0:false:gal'],
   ['15 a line own split share wins over the card (75/25, not 50/50)', ADMIN,
     reportAs(SEP + ", '" + P.gly + "'", ['invoice_number', 'quantity', 'split_pct::numeric(5,2)']), 'M15-I5:1.0000:-,M15-I5:1.0000:-,M15-I5:2.0000:-,M15-I6A:3.0000:75.00,M15-I6B:1.0000:25.00'],
+  ['16 a field-and-acre split shows a plain "Split" on every payer (no percent from the card rule)', ADMIN,
+    reportAs(AUG, ['invoice_number', 'quantity', '(r.split_group_id IS NOT NULL)', 'split_pct::numeric(5,2)']), 'M15-I7A:3.0000:true:-,M15-I7B:2.0000:true:-'],
   ['13 grants: authenticated and service_role only; owner postgres, definer, pinned search_path', ADMIN, `
     v := (SELECT concat_ws('|', has_function_privilege('anon', p.oid, 'EXECUTE'), has_function_privilege('authenticated', p.oid, 'EXECUTE'),
             has_function_privilege('service_role', p.oid, 'EXECUTE'), pg_get_userbyid(p.proowner), p.prosecdef, array_to_string(p.proconfig, ';'),

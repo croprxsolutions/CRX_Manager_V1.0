@@ -139,7 +139,9 @@ BEGIN
                               COALESCE(NULLIF(btrim(ii.epa_registration), ''), NULLIF(btrim(p.epa_registration), '')) AS epa,
                               ROUND(ii.cost_cents * ii.quantity)::bigint AS cost) l
     -- The payer's share of this line on a Bill Split sale: the line's own shares, else the card; the main customer
-    -- has the rest (the same shares _bill_split_line_shares bills by).
+    -- has the rest (the same shares _bill_split_line_shares bills by). An order split by field and acre
+    -- (order_item_field_allocations, create_split_invoices_from_order) bills by acres and each field's owners, not by
+    -- these shares, so its rows show a plain "Split" with no percent rather than a wrong one.
     LEFT JOIN LATERAL (
       SELECT NULLIF(COALESCE(sum(n.pct) FILTER (WHERE n.customer_id = i.customer_id), 0)
                     + CASE WHEN i.customer_id = o.customer_id THEN 100 - COALESCE(sum(n.pct), 0) ELSE 0 END, 0) AS pct
@@ -156,6 +158,9 @@ BEGIN
        WHERE o.id = i.order_id
        GROUP BY o.customer_id
     ) sp ON i.invoice_group_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM public.order_item_field_allocations fa
+                         JOIN public.order_items foi ON foi.id = fa.order_item_id
+                        WHERE foi.order_id = i.order_id)
    WHERE i.invoice_type = 'chemical_sale'
      AND i.status IN ('posted', 'overdue', 'paid')
      AND i.deleted_at IS NULL

@@ -414,6 +414,21 @@ describe('Customer Balance with a customer that cannot be shown as of the date',
     await waitFor(() => expect(JSON.parse(shownRows().getAttribute('data-last') ?? 'null')).toMatchObject({ customer_name: 'Rep Two Farm' }));
   });
 
+  it('opens the Sales report on This Season, not an empty "Pick a start and end date", when both dates are blank', async () => {
+    H.auth.role = 'sales_rep';
+    H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
+    H.functions.get_chemical_sale_history = [];
+    render(<MemoryRouter><Reports /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
+    await screen.findByRole('button', { name: 'Sales', pressed: true });
+    await waitFor(() => expect(screen.getByLabelText('Start Date')).not.toHaveValue(''));
+    const start = (screen.getByLabelText('Start Date') as HTMLInputElement).value;
+    const end = (screen.getByLabelText('End Date') as HTMLInputElement).value;
+    expect(end).not.toBe('');
+    await waitFor(() => expect(H.rpcCalls.filter((c) => c.name === 'get_chemical_sale_history').map((c) => [c.args?.p_start_date, c.args?.p_end_date])).toContainEqual([start, end]));
+    expect(screen.queryByText('Pick a start and end date')).toBeNull();
+  });
+
   it('keeps Purchases Export off while a new range loads, so it never exports the last range', async () => {
     H.auth.role = 'sales_rep';
     H.auth.profile = { id: 'rep-1', role: 'sales_rep' };

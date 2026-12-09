@@ -225,6 +225,22 @@ describe('ApplicatorPhone', () => {
     expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
   });
 
+  it('keeps the restored tank when the load list arrives late (#3294, Luna r1)', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    let deliver: (choices: typeof loadChoice[]) => void = () => {};
+    mocks.loadApplicatorLoadChoices.mockImplementation(() => new Promise((resolve) => { deliver = resolve; }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    // Still loading: the kept answers wait for the list instead of being cleared.
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+    await act(async () => { deliver([loadChoice]); });
+    await waitFor(() => expect(screen.getByLabelText('Load and revision 1')).toHaveTextContent('Load 1 · Roundup'));
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+    expect(screen.getByLabelText('When this load finished')).toHaveTextContent('Load not finished yet');
+  });
+
   it('drops the kept entry once it saves (#3294)', async () => {
     renderPhone();
     await openField();

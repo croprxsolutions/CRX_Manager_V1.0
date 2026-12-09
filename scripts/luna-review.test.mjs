@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -26,7 +26,7 @@ import {
   readSettled,
   contractSettled,
   runLunaReview, solListChange, terraRefusal } from "./luna-review.mjs";
-import { fixedGitExecutable } from "./write-codex-push-proof.mjs";
+import { REVIEW_FAILURE_CLASS_LINES, REVIEW_PURPOSE_LINES, REVIEW_SEVERITY_LINES, REVIEW_TRUST_LINES, buildCodexReviewPrompt, fixedGitExecutable } from "./write-codex-push-proof.mjs";
 import { tempDir } from "./lib/test-temp-dir.mjs";
 
 const canary = "CRXDIFF-TEST";
@@ -55,6 +55,22 @@ assert.equal(args[args.indexOf("--sandbox") + 1], "read-only");
 const prompt = buildLunaPrompt({ diff: "+x", canary });
 assert.ok(/has_function_privilege\('public'[^\n]*\n[^\n]*accepted role name/.test(prompt));
 assert.ok(prompt.indexOf("has_function_privilege('public'") < prompt.indexOf("===== CANDIDATE DIFF (canary:"));
+
+// Same brief as Sol (Mason, 2026-12-09): every shared section appears, word for word, above the diff,
+// and Sol's gate prompt carries the same sections.
+{
+  const sol = buildCodexReviewPrompt();
+  for (const section of [REVIEW_FAILURE_CLASS_LINES, REVIEW_TRUST_LINES, REVIEW_PURPOSE_LINES, REVIEW_SEVERITY_LINES]) {
+    const text = section.join("\n");
+    assert.ok(prompt.includes(text) && prompt.indexOf(text) < prompt.indexOf("===== CANDIDATE DIFF (canary:"), section[0]);
+    assert.ok(sol.includes(text), `Sol: ${section[0]}`);
+  }
+  assert.match(prompt, /CANNOT run commands or open files[\s\S]*only a whole-branch\nround sees the full trees/);
+  const packed = buildLunaPrompt({ diff: "+x", canary, packet: { baseLabel: "origin/staging" } });
+  assert.match(packed, /BASE_SNAPSHOT\/ is the exact tree the branch started from \(merge base with origin\/staging\)/);
+  assert.match(packed, /must cite that file:line/);
+  assert.doesNotMatch(packed, /CANNOT run commands or open files/);
+}
 
 // A valid run reaches a verdict, and each verdict has its own exit code.
 assert.equal(classifyLunaRun(good).outcome, "clean");
@@ -156,6 +172,7 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
   if (counter !== undefined) writeFileSync(path.join(dir, ".git", "crx-luna-guard-rounds.json"), counter);
   const out = [];
   let spawned = 0;
+  const packets = [];
   let savedCounter = null;
   const savedLog = console.log;
   const savedErr = console.error;
@@ -172,7 +189,18 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
           spawned += 1;
           const tailCanary = /tail canary: (CRXDIFF-[^)\s]+)\) =====\s*$/.exec(options.input)[1];
           writeFileSync(spawnArgs[spawnArgs.indexOf("-o") + 1], `MED x\n${tailCanary}\nLUNA_REVIEW: FINDINGS 1\n`);
-          return { status: 0, stdout: "", stderr: `${banner(spawnArgs[spawnArgs.indexOf("-m") + 1])}tokens used\n1\n` };
+          // Whole-branch rounds run in Sol's packet sandbox (--model); partial rounds keep -m.
+          const modelAt = spawnArgs.includes("--model") ? spawnArgs.indexOf("--model") : spawnArgs.indexOf("-m");
+          const packetRoot = spawnArgs.includes("--model") ? spawnArgs[spawnArgs.indexOf("-C") + 1] : null;
+          packets.push(packetRoot ? {
+            root: packetRoot,
+            files: ["BASE_SNAPSHOT", "CANDIDATE_SNAPSHOT", "REVIEW_DIFF.patch"].every((name) => existsSync(path.join(packetRoot, name))),
+            candidate: existsSync(path.join(packetRoot, "CANDIDATE_SNAPSHOT", file)),
+            cwd: options.cwd === packetRoot,
+            finalOutside: !spawnArgs[spawnArgs.indexOf("-o") + 1].startsWith(packetRoot),
+            input: options.input,
+          } : null);
+          return { status: 0, stdout: "", stderr: `${banner(spawnArgs[modelAt + 1])}tokens used\n1\n` };
         },
       }, { codeHealth: health }));
     }
@@ -184,7 +212,7 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
     try { savedCounter = JSON.parse(readFileSync(counterFile, "utf8")); } catch { savedCounter = null; }
     rmSync(dir, { recursive: true, force: true });
   }
-  return { exits, spawned, printed: out.join("\n"), counter: savedCounter };
+  return { exits, spawned, packets, printed: out.join("\n"), counter: savedCounter };
 }
 for (const hook of [".claude/hooks/x.mjs", ".codex/hooks/y.mjs"]) {
   const capped = lunaRoundsOn(hook);
@@ -195,6 +223,20 @@ for (const hook of [".claude/hooks/x.mjs", ".codex/hooks/y.mjs"]) {
 const uncapped = lunaRoundsOn("src/a.ts");
 assert.equal(uncapped.spawned, 3);
 assert.doesNotMatch(uncapped.printed, /STOP:/);
+// Whole-branch rounds run inside Sol's sanitized packet: both trees and the diff exist when Codex
+// starts, Codex runs from the packet, the final message is written outside it, and the packet is
+// removed afterwards (Mason, 2026-12-09).
+for (const packet of uncapped.packets) {
+  assert.deepEqual([packet.files, packet.candidate, packet.cwd, packet.finalOutside], [true, true, true, true]);
+  assert.match(packet.input, /Your working directory is a sanitized, Git-free review packet/);
+  assert.equal(existsSync(packet.root), false, "packet removed after the round");
+}
+// Terra and advisory Sol whole-branch runs get the same packet.
+for (const run of [["--terra"], "sol"]) {
+  const other = lunaRoundsOn("docs/a.md", undefined, [run]);
+  assert.equal(other.packets.length, 1);
+  assert.equal(other.packets[0]?.files, true, JSON.stringify(run));
+}
 // The cap is for Luna only: an advisory Sol escalation is never stopped and uses up no Luna round.
 for (const runs of [["luna", "luna", "sol"], ["sol", "luna", "luna"]]) {
   const mixed = lunaRoundsOn(".claude/hooks/x.mjs", undefined, runs);
@@ -418,10 +460,10 @@ assert.equal(nextStepHint("- BLOCKER: a.sql:3 — grants anon\n- MED: b.ts:2\nLU
 
 // --settled (retro, Mason, 2026-11-09): Luna re-raised one refuted finding in 4 of 8 rounds on PR #1688.
 {
-  // No flag: the prompt is byte-for-byte the one from before --settled existed (hash pinned then).
+  // No flag: the prompt is fixed (hash re-pinned 2026-12-09 when Luna took Sol's shared brief).
   assert.equal(
     createHash("sha256").update(buildLunaPrompt({ diff: "+x\n", canary })).digest("hex"),
-    "3669e4a83f6f06a136ce2507a864a84510f7f21fcf717885b5bb4589da7a6d3a",
+    "fe6c6832d057b9f31fdedcf1a7044abe090cef045e99c203e7077bf854f17daf",
   );
   assert.equal(buildLunaPrompt({ diff: "+x\n", canary, settled: null }), buildLunaPrompt({ diff: "+x\n", canary }));
 

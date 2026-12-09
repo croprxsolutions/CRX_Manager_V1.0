@@ -1,0 +1,7 @@
+## 2026-12-09 - Agent tooling: Luna reviews the same packet and brief as Sol
+
+What changed: a whole-branch Luna, Terra or advisory Sol run in `scripts/luna-review.mjs` now runs inside the sanitized review packet Sol uses (base and candidate trees, no Git, credentials denied), so it can open callers and other migrations instead of seeing only the diff. Its BASE_SNAPSHOT is the merge base, so it matches the reviewed diff. Luna and Sol now read one shared brief from `scripts/write-codex-push-proof.mjs`: the failure classes (Sol gains the screens-that-save class and the PUBLIC privilege note), the trust rules, Sol's severity rules and business facts, and a new section telling both to check the code against the branch's plan contract (goal, behavior and business rules). `--commit` and `--uncommitted` rounds still see only the diff.
+
+Why: Mason, 2026-12-09. In 54 Sol findings on branches Luna had cleared, 52% needed code outside the diff and Luna graded by a different severity bar; neither reviewer was told what the change was for.
+
+Proof: `scripts/luna-review.test.mjs` checks the shared sections appear word for word in both prompts, that whole-branch runs (Luna, Terra, advisory Sol) start inside a packet holding both trees and the diff, run from it, write the final message outside it, and remove it. `scripts/write-codex-push-proof.test.mjs` passes; Sol's prompt differs from before only by the three added sections.

@@ -281,14 +281,25 @@ function withMetricLineEstimate(line: ChemicalLine, appliedAcres: ExactDecimal |
 }
 
 // #3245: an acreage change recomputes a rated line's Total Applied and charge, as editing its rate does
-// in FieldAppChemicalEntry; Save also bills rate × acres. An unrated line keeps its typed quantity.
-function withAppliedAcres(line: ChemicalLine, totalAcres: number, appliedAcres: ExactDecimal | null): ChemicalLine {
-  if (!line.rate_per_acre || line.rate_per_acre <= 0) return withMetricLineEstimate(line, appliedAcres);
-  const quantity = Number((line.rate_per_acre * totalAcres).toFixed(2));
+// in FieldAppChemicalEntry. Save bills rate × acres converted to the sold unit, rounded to four places,
+// times the unit price in whole cents; this mirrors it in exact decimals. An unrated line keeps its quantity.
+function withAppliedAcres(line: ChemicalLine, appliedAcres: ExactDecimal | null): ChemicalLine {
+  const rate = line.rate_per_acre ?? 0;
+  if (rate <= 0 || !appliedAcres) return withMetricLineEstimate(line, appliedAcres);
+  const appliedText = fieldAppRoundedPricedQuantity(rate, appliedAcres, 1, 1);
+  if (appliedText == null) return withMetricLineEstimate(line, appliedAcres);
   const pricingUnit = line.product_id ? (line.unit || line.rate_unit) : line.rate_unit;
-  const pricedQty = fieldAppPricedQuantity(quantity, line.rate_unit, pricingUnit, line.product_form);
-  const extended_cents = pricedQty == null ? 0 : Math.round(pricedQty * (line.unit_price_cents || 0));
-  return withMetricLineEstimate({ ...line, quantity, extended_cents }, appliedAcres);
+  const trim = (unit: string) => unit.replace(/^ +| +$/g, '').toLowerCase();
+  const sameUnit = trim(line.rate_unit) === trim(pricingUnit);
+  const rateFactor = sameUnit ? 1 : fieldAppPricedQuantity(1, line.rate_unit, 'oz', line.product_form);
+  const soldFactor = sameUnit ? 1 : fieldAppPricedQuantity(1, pricingUnit, 'oz', line.product_form);
+  const pricedText = rateFactor == null || soldFactor == null
+    ? null : fieldAppRoundedPricedQuantity(rate, appliedAcres, rateFactor, soldFactor);
+  const cents = pricedText == null ? 0 : centsTimesQuantity(line.unit_price_cents || 0, pricedText);
+  return withMetricLineEstimate(
+    { ...line, quantity: Number(appliedText), extended_cents: Number.isFinite(cents) ? cents : 0 },
+    appliedAcres,
+  );
 }
 
 // Preview's shared converter has no gram factors, so it shows $0 for every line Save prices through grams.
@@ -1717,9 +1728,8 @@ export default function FieldApplicationInvoice() {
   const applyLocationChanges = useCallback((newLocations: FieldLocation[]) => {
     // Save gets each location's decimal acreage separately, so sum those values exactly.
     const appliedAcres = exactDecimalSum(newLocations.map((l) => l.applied_acres ?? 0));
-    const totalAcres = newLocations.reduce((sum, l) => sum + (l.applied_acres || 0), 0);
     setLocations(newLocations);
-    setChemicals((previous) => previous.map((line) => withAppliedAcres(line, totalAcres, appliedAcres)));
+    setChemicals((previous) => previous.map((line) => withAppliedAcres(line, appliedAcres)));
     setDirty(true);
 
     const acresMap: Record<string, number> = {};

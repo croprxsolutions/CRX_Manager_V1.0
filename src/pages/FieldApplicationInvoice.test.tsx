@@ -1362,6 +1362,31 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(within(row).getByText('$80.00')).toBeInTheDocument(); // 80 oz = 0.625 gal × $128
   });
 
+  it('#3245: the acreage recompute charges what Save does: four-place quantity, whole cents (Luna round 1)', async () => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const linesFrom = makeFromMock({
+      products: { data: [{ id: 'oz-product', inventory_unit: 'oz' }] },
+      invoice_items: { data: [{
+        id: 'oz-line', product_id: 'oz-product', description: 'Ounce chemical', rate_per_acre: 0.0125, rate_unit: 'oz',
+        quantity: 0.5, unit_size: 'oz', product_form: 'liquid', unit_price_cents: 1000, extended_cents: 500,
+        cost_cents: 0, sort_order: 0,
+      }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      ['invoice_items', 'products'].includes(table) ? linesFrom(table) : existingFrom(table),
+    );
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    fireEvent.click(screen.getByRole('button', { name: /^Locations/i }));
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '40.5' } });
+    fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
+    const row = screen.getByRole('button', { name: 'Ounce chemical' }).closest('tr')!;
+    // 0.0125 oz × 40.5 acres = 0.50625 oz × $10 = $5.0625 → $5.06 (two-place rounding would bill 0.51 oz = $5.10).
+    expect(within(row).getByText('$5.06')).toBeInTheDocument();
+  });
+
   it('#2910: a reopened line saved as 128 oz applied / 1 gal billed shows 128 oz under Total Applied', async () => {
     const existingFrom = mockFrom.getMockImplementation()!;
     const linesFrom = makeFromMock({

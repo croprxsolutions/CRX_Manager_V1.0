@@ -20,7 +20,7 @@ import { MemoryRouter } from 'react-router-dom';
 
 const SIGNATURE_DATA_URL = `data:image/png;base64,iVBORw0KGgo${'A'.repeat(669)}`;
 
-const { auth, mockFrom, mockNotifyCompleted, mockRpc, mockToast, mockSendEmail, mockUpload, route, tables } = vi.hoisted(() => ({
+const { auth, mockFrom, mockNotifyCompleted, mockRpc, mockToast, mockSendEmail, mockUpload, route, tables, confirmationRead } = vi.hoisted(() => ({
   mockNotifyCompleted: vi.fn(),
   auth: { role: 'admin', profile: { id: 'user-1', role: 'admin' }, deniedPages: [] as string[] },
   mockFrom: vi.fn(),
@@ -30,6 +30,7 @@ const { auth, mockFrom, mockNotifyCompleted, mockRpc, mockToast, mockSendEmail, 
   mockUpload: vi.fn(),
   route: { id: 'del-1' },
   tables: { data: {} as Record<string, unknown[]> },
+  confirmationRead: { countOffset: 0 },
 }));
 
 function buildChain(table: string): Record<string, unknown> {
@@ -40,15 +41,19 @@ function buildChain(table: string): Record<string, unknown> {
     'lt', 'lte', 'like', 'ilike', 'is', 'in', 'not', 'or', 'and', 'match',
     'order', 'limit', 'offset', 'returns', 'abortSignal', 'range',
   ]) self[m] = method;
+  let selection = '';
+  self.select = (value: string) => { selection = value; return self; };
   // A paged read past its first page gets no more rows.
   let from = 0;
   self.range = (start: number) => { from = start; return self; };
   // Read the table when the query resolves, so a test can change it between calls.
-  const rows = () => (from > 0 ? [] : tables.data[table] ?? []);
+  const rows = () => (from > 0 ? [] : (tables.data[table] ?? []).map((row) =>
+    table === 'delivery_items' && selection.includes('delivery:deliveries!inner')
+      ? { ...(row as object), delivery: tables.data.deliveries?.[0] } : row));
   self.single = () => Promise.resolve({ data: rows()[0] ?? null, error: null });
   self.maybeSingle = () => Promise.resolve({ data: rows()[0] ?? null, error: null });
   self.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) =>
-    Promise.resolve({ data: rows(), error: null, count: rows().length }).then(ok, bad);
+    Promise.resolve({ data: rows(), error: null, count: rows().length + (selection.includes('delivery:deliveries!inner') ? confirmationRead.countOffset : 0) }).then(ok, bad);
   return self;
 }
 
@@ -138,6 +143,7 @@ const OPEN_DELIVERY = {
   created_by: 'user-1',
   signature_url: null,
   signed_by: null,
+  updated_at: '2026-10-21T15:00:00Z',
 };
 
 const COMPLETE_RESULT = { success: true, delivery_id: 'del-1' };
@@ -151,12 +157,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockNotifyCompleted.mockImplementation(() => Promise.resolve());
   route.id = 'del-1';
+  confirmationRead.countOffset = 0;
   setRole('admin');
   mockUpload.mockResolvedValue({ data: { path: 'x' }, error: null });
   mockSendEmail.mockResolvedValue({ success: true });
   tables.data = {
     deliveries: [{ ...OPEN_DELIVERY }],
-    delivery_items: [{ id: 'item-1', delivery_id: 'del-1', product_id: 'prod-1', quantity: 2, product: { product_name: 'Test Chem' } }],
+    delivery_items: [{ id: 'item-1', delivery_id: 'del-1', product_id: 'prod-1', quantity: 2, quantity_delivered: 2, product: { product_name: 'Test Chem' } }],
     delivery_photos: [],
     delivery_remainders: [],
     customers: [{ id: 'cust-1', farm_name: 'Test Farm', email: 'farmer@example.test', contact_name: 'Pat' }],
@@ -657,6 +664,51 @@ describe('Email Confirmation and the server receipt queue', () => {
 
   beforeEach(() => { tables.data.deliveries = [{ ...COMPLETED }]; });
 
+  it('sends a fresh partial confirmation without promising another delivery', async () => {
+    mockRpc.mockImplementation(() => Promise.resolve(answer()));
+    await renderPage();
+    tables.data.delivery_items = [
+      { id: 'item-1', delivery_id: 'del-1', quantity: 4, quantity_delivered: 2, product: { product_name: 'Test Chem' } },
+      { id: 'item-2', delivery_id: 'del-1', quantity: 1, quantity_delivered: 0, product: { product_name: 'Undelivered Chem' } },
+    ];
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
+    await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(1));
+    const email = mockSendEmail.mock.calls[0][0];
+    expect(email.html).toContain('This was a partial delivery.');
+    expect(email.html).not.toContain('Remaining items will be delivered separately.');
+    expect(email.html).not.toContain('Undelivered Chem');
+  });
+
+  it('does not pause or send when a delivered quantity is ambiguous', async () => {
+    tables.data.delivery_items = [{ id: 'item-1', delivery_id: 'del-1', quantity: 4, quantity_delivered: 0, product: { product_name: 'Test Chem' } }];
+    await renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/history could not be established/)));
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    expect(closeCalls()).toEqual([]);
+  });
+
+  it('does not pause or send a truncated server result', async () => {
+    await renderPage();
+    confirmationRead.countOffset = 1;
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/history could not be established/)));
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    expect(closeCalls()).toEqual([]);
+  });
+
+  it('stops and warns about a held receipt when the completed trip changes after the pause', async () => {
+    mockRpc.mockImplementation(() => {
+      tables.data.deliveries = [{ ...COMPLETED, updated_at: '2026-10-21T16:00:00Z' }];
+      return Promise.resolve(answer());
+    });
+    await renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/did not go out.*server will not send it/)));
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    expect(closeCalls()).toEqual(['manual_send']);
+  });
+
   it('pauses the queued receipt before sending, then marks it handled', async () => {
     const order: string[] = [];
     mockRpc.mockImplementation((name: string, args: { p_reason?: string }) => {
@@ -711,6 +763,27 @@ describe('Email Confirmation and the server receipt queue', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/may already have emailed.*Check with the customer before sending/)));
     expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringMatching(/did not go out/));
     expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+
+  it('keeps the held-receipt warning if the fresh read fails after confirming a second copy', async () => {
+    mockRpc.mockImplementation(() => Promise.resolve(answer({ send_authorized_at: '2026-10-21T15:04:00Z' })));
+    await renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
+    const confirm = await screen.findByRole('button', { name: 'Send another copy' });
+    confirmationRead.countOffset = 1;
+    fireEvent.click(confirm);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/may already have emailed.*server will not send it again/)));
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+
+  it('does not say no email went out when an authorized server send may already have happened', async () => {
+    mockRpc.mockImplementation(() => Promise.resolve(answer({ send_authorized_at: '2026-10-21T15:04:00Z' })));
+    mockSendEmail.mockRejectedValue(new Error('provider down'));
+    await renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Send another copy' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/may already have emailed.*server will not send it again/)));
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringMatching(/did not go out/));
   });
 
   it('asks before sending another copy when the server already emailed it, and sends only on yes', async () => {

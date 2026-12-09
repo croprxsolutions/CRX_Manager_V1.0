@@ -24,7 +24,7 @@ interface Setup { job: string; jobNumber: string; load: string; product: string;
  *  10 ac reported left, and a second A 40 ac on the same day (a possible duplicate). The tank ran dry. */
 function makeJob(actor: string, tag: string): Setup {
   const id = { customer: randomUUID(), fieldA: randomUUID(), fieldB: randomUUID(), product: randomUUID(), rig: randomUUID(),
-    job: randomUUID(), line: randomUUID(), load: randomUUID() };
+    job: randomUUID(), line: randomUUID(), load: randomUUID(), crew: randomUUID() };
   const jobNumber = `OC-${tag}`;
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${id.customer}','Close Test Farm ${tag} (invented)',true,1);
@@ -33,6 +33,8 @@ function makeJob(actor: string, tag: string): Setup {
     INSERT INTO public.products(id,product_name,product_form,unit_size,inventory_unit,rate_unit,current_cost,tier1_price,tier2_price,tier3_price,is_active,is_rup)
       VALUES ('${id.product}','Close Test Product ${tag}','liquid','Gal','Gal','gal',5,12,13,14,true,false);
     INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${id.rig}','Close Test Rig ${tag}','ground','active');
+    INSERT INTO public.ground_crews(id,name,created_by) VALUES ('${id.crew}','Close Test Crew ${tag}','${actor}');
+    INSERT INTO public.ground_crew_members(crew_id,name,is_active) VALUES ('${id.crew}','Close Test Mixer ${tag}',true);
     SET LOCAL session_replication_role = origin; COMMIT;
     INSERT INTO public.inventory(product_id,location,quantity_available,quantity_prebooked,quantity_on_order) VALUES ('${id.product}','Main Warehouse',1000,0,0);
     UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';

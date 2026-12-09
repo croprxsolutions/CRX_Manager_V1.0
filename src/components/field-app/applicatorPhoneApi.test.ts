@@ -104,10 +104,27 @@ describe('applicatorPhoneApi', () => {
     const fields = new MockQueryBuilder({
       data: [{ id: 'field-1', customer_id: 'cust-1', county: 'Story', fsa_farm_number: '1234', fsa_tract_number: '56', fsa_field_number: '7' }],
       error: null,
+      count: 1,
     });
     mocks.from.mockImplementation((table: string) => (table === 'fields' ? fields : jobsCrew));
     mocks.rpc.mockResolvedValue({ data: [{ job_id: 'job-1', customer_id: 'cust-1', farm_name: 'Acme Farm', account_number: 'A-1', is_primary: true }], error: null });
     mocks.untypedRpc.mockResolvedValue({ data: fieldWork, error: null });
+  });
+
+  it('reads the growers for a long job list in chunks, and the field details paged (#3294 follow-up)', async () => {
+    const rows = Array.from({ length: 250 }, (_, index) => ({
+      id: `job-${index}`, job_number: `J-${index}`, status: 'scheduled', job_date: '2026-11-25',
+      scheduled_time: null, total_acres: 40, applied_acres: 0, remaining_acres: 40,
+    }));
+    const fields = new MockQueryBuilder({ data: [], error: null, count: 0 });
+    mocks.from.mockImplementation((table: string) => (table === 'fields' ? fields : new MockQueryBuilder({ data: rows, error: null, count: rows.length })));
+
+    await loadApplicatorPhoneJobs('applicator-1');
+
+    const chunks = mocks.rpc.mock.calls.map((call) => (call[1] as { p_job_ids: string[] }).p_job_ids.length);
+    expect(chunks).toEqual([200, 50]);
+    expect(fields.order).toHaveBeenCalledWith('id');
+    expect(fields.range).toHaveBeenCalledWith(0, 999);
   });
 
   it('reads jobs through the crew view and each job\'s fields and passes through get_field_job_work', async () => {

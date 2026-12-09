@@ -19,6 +19,8 @@ export interface WorkEntrySnapshot {
   gaugeOutcome: string;
   gallonsLeft: string;
   carrierRateGpa: string;
+  /** The phone's time zone when the entry was kept: a typed time means a wall-clock time there. */
+  timeZone: string;
 }
 
 type Row = Record<string, unknown>;
@@ -58,6 +60,30 @@ export function readWorkEntrySnapshot(stored: unknown): WorkEntrySnapshot | null
     gaugeOutcome: text(stored.gaugeOutcome),
     gallonsLeft: text(stored.gallonsLeft),
     carrierRateGpa: text(stored.carrierRateGpa),
+    timeZone: text(stored.timeZone),
+  };
+}
+
+export function phoneTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
+}
+
+/**
+ * A typed time is a wall-clock time in the zone it was typed in. If the phone's zone has changed since, the typed
+ * times are cleared to be entered again (a tapped Now keeps its exact moment), rather than filing a shifted time (Sol r5).
+ */
+export function forPhoneZone(snapshot: WorkEntrySnapshot, zone: string): { snapshot: WorkEntrySnapshot; timesCleared: boolean } {
+  if (snapshot.timeZone === '' || snapshot.timeZone === zone) return { snapshot, timesCleared: false };
+  const startedTyped = snapshot.startedAt !== '' && snapshot.startedNow?.local !== snapshot.startedAt;
+  const finishedTyped = snapshot.finishedAt !== '' && snapshot.finishedNow?.local !== snapshot.finishedAt;
+  return {
+    snapshot: {
+      ...snapshot,
+      timeZone: zone,
+      startedAt: startedTyped ? '' : snapshot.startedAt,
+      finishedAt: finishedTyped ? '' : snapshot.finishedAt,
+    },
+    timesCleared: startedTyped || finishedTyped,
   };
 }
 
@@ -74,7 +100,8 @@ export function isBlankSnapshot(snapshot: WorkEntrySnapshot, plannedRate: number
 
 /**
  * A save that went out and was not confirmed: its receipt key and the exact payload sent. Kept on the phone so a
- * reload retries with the same key and the server returns the first save instead of filing a second pass.
+ * reload retries with the same key and the server returns the first save instead of filing a second pass. One is kept
+ * per payload, so a later edited save never erases an earlier one's key (Sol r5).
  */
 export interface PendingWorkEntrySave<D> {
   scope: string;
@@ -84,29 +111,42 @@ export interface PendingWorkEntrySave<D> {
 
 const pendingStorageKey = (draftKey: string) => `crx_form_draft_${draftKey}:pending-save`;
 
-export function readPendingSave<D>(draftKey: string, ttlMs: number, now = Date.now()): PendingWorkEntrySave<D> | null {
+function storedPendingSaves<D>(draftKey: string): Array<PendingWorkEntrySave<D> & { savedAt: number }> {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(pendingStorageKey(draftKey)) ?? 'null');
-    if (!isRow(stored) || typeof stored.savedAt !== 'number' || now - stored.savedAt > ttlMs) return null;
-    if (typeof stored.scope !== 'string' || typeof stored.key !== 'string' || !isRow(stored.draft)) return null;
-    return { scope: stored.scope, key: stored.key, draft: stored.draft as D };
+    const stored: unknown = JSON.parse(localStorage.getItem(pendingStorageKey(draftKey)) ?? '[]');
+    if (!Array.isArray(stored)) return [];
+    return stored.filter((each): each is PendingWorkEntrySave<D> & { savedAt: number } => isRow(each)
+      && typeof each.savedAt === 'number' && typeof each.scope === 'string' && typeof each.key === 'string' && isRow(each.draft));
   } catch {
-    return null;
+    return [];
   }
 }
 
-export function writePendingSave<D>(draftKey: string, pending: PendingWorkEntrySave<D>): void {
+function storePendingSaves<D>(draftKey: string, saves: Array<PendingWorkEntrySave<D> & { savedAt: number }>): void {
   try {
-    localStorage.setItem(pendingStorageKey(draftKey), JSON.stringify({ ...pending, savedAt: Date.now() }));
+    if (saves.length === 0) localStorage.removeItem(pendingStorageKey(draftKey));
+    else localStorage.setItem(pendingStorageKey(draftKey), JSON.stringify(saves));
   } catch {
     // Storage full or blocked: the in-memory retry still covers a retry without a reload.
   }
 }
 
-export function clearPendingSave(draftKey: string): void {
-  try {
-    localStorage.removeItem(pendingStorageKey(draftKey));
-  } catch {
-    // Nothing kept to clear.
-  }
+/** The unexpired unconfirmed saves, oldest first. Expired ones are removed; the rest are re-dated, so they last as long as the kept form. */
+export function readPendingSaves<D>(draftKey: string, ttlMs: number, now = Date.now()): Array<PendingWorkEntrySave<D>> {
+  const live = storedPendingSaves<D>(draftKey).filter((each) => now - each.savedAt <= ttlMs);
+  storePendingSaves(draftKey, live.map((each) => ({ ...each, savedAt: now })));
+  return live.map(({ scope, key, draft }) => ({ scope, key, draft }));
+}
+
+export function writePendingSave<D>(draftKey: string, pending: PendingWorkEntrySave<D>): void {
+  const others = storedPendingSaves<D>(draftKey).filter((each) => each.scope !== pending.scope);
+  storePendingSaves(draftKey, [...others, { ...pending, savedAt: Date.now() }]);
+}
+
+export function clearPendingSave(draftKey: string, scope: string): void {
+  storePendingSaves(draftKey, storedPendingSaves(draftKey).filter((each) => each.scope !== scope));
+}
+
+export function clearPendingSaves(draftKey: string): void {
+  storePendingSaves(draftKey, []);
 }

@@ -304,6 +304,37 @@ describe('ApplicatorPhone', () => {
     expect(screen.getByLabelText('Work entry notes')).toHaveValue('Morning pass');
   });
 
+  it('stops keeping an entry another tab saved or discarded, so it cannot come back (Sol r5)', async () => {
+    renderPhone();
+    await openField();
+    fireEvent.change(await screen.findByLabelText('Work entry notes'), { target: { value: 'Old tab note' } });
+    await waitFor(() => expect(Object.keys(localStorage).some((name) => name.includes('applicator-phone'))).toBe(true));
+    const key = Object.keys(localStorage).find((name) => name.includes('applicator-phone'))!;
+    localStorage.removeItem(key);
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key, newValue: null })); });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    try {
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    }
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it('keeps the acres and asks for the tank again when the mixer corrected it since (Sol r5)', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    // The correction makes a new current revision; the sprayed one is still offered as observed under it.
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...loadChoice, observedRevisionId: 'rev-2' }]);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(await screen.findByText(/The mixer corrected this tank since the entry was kept/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
+  });
+
   it('drops the kept entry once it saves (#3294)', async () => {
     renderPhone();
     await openField();
@@ -1056,6 +1087,28 @@ describe('ApplicatorPhone', () => {
     expect(retryDraft).toEqual(firstDraft);
     // Confirmed, so nothing is left to retry.
     expect(Object.keys(localStorage).filter((name) => name.includes('pending-save'))).toEqual([]);
+  });
+
+  it('sends the last unconfirmed save again exactly, after a reload, from the kept-entry notice (Sol r5)', async () => {
+    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
+    const first = renderPhone();
+    await openField();
+    await chooseLoad();
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
+    first.unmount();
+
+    renderPhone();
+    await openField();
+    // No confirmation is ticked again: the resend repeats what already went out.
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Send last save again' })); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
+    const [[firstDraft, firstKey], [resent, resentKey]] = mocks.saveApplicatorWorkEntry.mock.calls;
+    expect(resentKey).toBe(firstKey);
+    expect(resent).toEqual(firstDraft);
+    expect(Object.keys(localStorage).filter((name) => name.includes('applicator-phone'))).toEqual([]);
   });
 
   it.each([

@@ -176,11 +176,30 @@ export function WorkEntrySaveAction({ canSave, saving, hint, onSave }: {
   );
 }
 
-export function RestoredDraftNotice({ onDiscard }: { onDiscard: () => void }) {
+export function RestoredDraftNotice({ onDiscard, onResend }: { onDiscard: () => void; onResend: (() => void) | null }) {
   return (
-    <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
-      <p className="text-sm text-amber-800">Your unsaved entry for this field was kept. Check it, then save. Ticked confirmations need ticking again.</p>
-      <Button variant="secondary" className="min-h-11 shrink-0" onClick={onDiscard}>Discard</Button>
+    <div role="status" className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm text-amber-800">Your unsaved entry for this field was kept. Check it, then save. Ticked confirmations need ticking again.</p>
+        <Button variant="secondary" className="min-h-11 shrink-0" onClick={onDiscard}>Discard</Button>
+      </div>
+      {onResend && (
+        <div className="flex items-center justify-between gap-3 border-t border-amber-200 pt-3">
+          <p className="text-sm text-amber-800">Your last save did not confirm. Send it again first: if it already went through, it is not filed twice.</p>
+          <Button className="min-h-11 shrink-0" onClick={onResend}>Send last save again</Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** What a kept entry could not bring back as it was, and why. */
+export function KeptEntryChanges({ timesCleared, tankCorrected }: { timesCleared: boolean; tankCorrected: boolean }) {
+  if (!timesCleared && !tankCorrected) return null;
+  return (
+    <div role="status" className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+      {timesCleared && <p>This phone's time zone changed since the entry was kept, so the typed times were cleared. Enter them again.</p>}
+      {tankCorrected && <p>The mixer corrected this tank since the entry was kept. Pick the tank and its finish again; the acres were kept.</p>}
     </div>
   );
 }

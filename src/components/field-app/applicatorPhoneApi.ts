@@ -2,7 +2,8 @@
 // Never select price, cost, memo, commission or split columns here: applicators must not see them.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
-import { fetchAllRows } from '../../lib/pagedRead';
+import { fetchAllRows, fetchAllRowsForIds } from '../../lib/pagedRead';
+import { chunkIds } from '../../lib/dispatchDisplay';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
 import { instantOf, timingProblem, type TappedTime } from './applicatorPhoneFormUtils';
@@ -307,9 +308,14 @@ async function loadBilledCustomerNames(jobIds: string[]): Promise<{ names: Map<s
   const growers = new Map<string, string>();
   if (jobIds.length === 0) return { names, growers };
   try {
-    const { data, error } = await supabase.rpc('get_jobs_billed_customers', { p_job_ids: jobIds });
-    if (error) throw error;
-    for (const row of assertRpcResult<BilledCustomerRpcRow[]>(data, 'get_jobs_billed_customers')) {
+    // Sent in chunks so a long job list never meets the row cap or a long request (#3294 follow-up).
+    const rows: BilledCustomerRpcRow[] = [];
+    for (const chunk of chunkIds(jobIds)) {
+      const { data, error } = await supabase.rpc('get_jobs_billed_customers', { p_job_ids: chunk });
+      if (error) throw error;
+      for (const row of assertRpcResult<BilledCustomerRpcRow[]>(data, 'get_jobs_billed_customers')) rows.push(row);
+    }
+    for (const row of rows) {
       const name = row.farm_name?.trim();
       if (!row.job_id || !name) continue;
       if (row.customer_id) growers.set(row.customer_id, name);
@@ -332,10 +338,12 @@ interface FieldDetail {
 /** Owner, county and FSA farm/tract/field numbers per field; a failed read only loses the extra detail. */
 async function loadFieldDetails(fieldIds: string[]): Promise<Map<string, FieldDetail>> {
   if (fieldIds.length === 0) return new Map();
-  const { data, error } = await supabase
+  const { data, error } = await fetchAllRowsForIds(fieldIds, (idChunk, from, to) => supabase
     .from('fields')
-    .select('id, customer_id, county, fsa_farm_number, fsa_tract_number, fsa_field_number')
-    .in('id', [...new Set(fieldIds)]);
+    .select('id, customer_id, county, fsa_farm_number, fsa_tract_number, fsa_field_number', { count: 'exact' })
+    .in('id', idChunk)
+    .order('id')
+    .range(from, to));
   if (error) {
     Sentry.captureException(error, { tags: { source: 'fetch', action: 'applicator_phone_field_details' } });
     return new Map();

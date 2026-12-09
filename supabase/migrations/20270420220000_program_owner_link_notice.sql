@@ -1,0 +1,251 @@
+-- Tell a program's owner when another rep's job counts acres toward it (#2819 follow-up).
+-- Mason, 2026-12-03: "no approval from the program's owner; notify them when another rep's job adds acres".
+-- Taha, 2026-12-09 ("A A"): the owner is the program quote's creator (quotes.created_by); notify only the owner.
+--
+-- WHAT THIS DOES
+-- Re-creates set_job_payer_program_link from 20270410160000 (no later migration redefines it), byte-identical except one
+-- added block: after a link is set to a plan that differs from the previous one, if that plan's quote has a creator who is
+-- not the person saving, insert one row into notifications for that creator:
+--   title 'Acres added to your program', message '<who> linked <field> on job <job number> to <quote number> · <plan> for
+--   <paying farm>.', notification_type 'payer_program_link', related to the job (related_entity_type 'job', the job id),
+--   created_by the person saving (the bell shows "From <name>").
+-- No notice when: the owner links it themselves, the link is cleared, the same plan is saved again, the quote has no creator,
+-- or the call is an exact replay (a replay returns the saved receipt before any write). No admin notice. No approval step,
+-- no UI change, no change to who may link, to the link, its history row, the program totals, money or stock.
+-- Owner, SECURITY DEFINER, volatility, search_path and the EXECUTE grants are kept (CREATE OR REPLACE keeps the ACL; the
+-- postflight pins it).
+--
+-- HOW IT APPLIES: the whole change (lock, checks, replacement, final checks) is ONE `DO` statement, so it is all or nothing
+-- in any apply mode: the Supabase migration runner, `psql -1`, or plain `psql -f` without ON_ERROR_STOP. The only other
+-- statements drop and create the temp fingerprint helper. A refused apply raises and changes nothing, but plain `psql -f`
+-- still exits 0: apply with the migration runner or `psql -v ON_ERROR_STOP=1`.
+--
+-- PINS: one md5 over the function's body (CR stripped, as applied files may carry CRLF), kind, language, return type,
+-- planner support, security mode, strict, volatility, leakproof, cost, parallel, owner, settings, argument list and sorted
+-- EXECUTE grants. It first locks the function with a no-op `REVOKE GRANT OPTION FOR EXECUTE ... FROM postgres` (rewrites
+-- the catalog row, changes no value), so a change committed earlier is seen and a later one waits, then fails. Refuses
+-- unless the function is 20270410160000's, it is the only set_job_payer_program_link in public, and notifications has the
+-- seven columns the insert writes. The postflight refuses unless the function is exactly this file's. The pins come from a
+-- replay of every migration on staging d417112a9; read the live md5 (read-only) before applying, and restamp if staging's
+-- newest stamp passes this file's.
+--
+-- ROLLBACK: scripts/smoke/program-owner-link-notice-reverse.sql (preflight expects THIS file's definition, postflight the
+-- 20270410160000 one). Notices already sent stay in the owners' bells (they are ordinary notifications rows).
+--
+-- Proof: node scripts/smoke/prove-program-owner-link-notice-real-schema.mjs; smoke: scripts/smoke/smoke-program-owner-link-notice.sql
+-- ORDERING: after 20270420210000 (Office Prep card), above staging's newest 20270420150100.
+
+-- One md5 per function over its body (CR stripped) and every catalog property listed above; its own search_path and
+-- qualified catalog names keep the text the same in any session.
+DROP FUNCTION IF EXISTS pg_temp.program_owner_notice_fingerprint(text);
+CREATE OR REPLACE FUNCTION pg_temp.program_owner_notice_fingerprint(p_sig text) RETURNS text LANGUAGE sql STABLE
+SET search_path = public, pg_temp AS $fp$
+  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text
+    || '|' || (SELECT l.lanname::text FROM pg_catalog.pg_language l WHERE l.oid = p.prolang)
+    || '|' || p.prorettype::regtype::text || '|' || p.proretset::text || '|' || p.prosupport::text
+    || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text
+    || '|' || p.proleakproof::text || '|' || p.procost::text || '|' || p.proparallel::text || '|' || p.proowner::regrole::text
+    || '|' || COALESCE((SELECT string_agg(c, chr(31) ORDER BY c) FROM pg_catalog.unnest(p.proconfig) AS u(c)), '<none>')
+    || '|' || pg_catalog.pg_get_function_arguments(p.oid)
+    || '|' || CASE WHEN p.proacl IS NULL THEN '<default>' ELSE COALESCE((SELECT string_agg(g, chr(31) ORDER BY g) FROM (
+         SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END || ':' || a.privilege_type || ':'
+           || a.is_grantable::text || ':' || a.grantor::regrole::text AS g FROM pg_catalog.aclexplode(p.proacl) a) x), '<empty>') END)
+    FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure(p_sig)
+$fp$;
+
+DO $apply$
+DECLARE
+  v_lock_timeout text := current_setting('lock_timeout');
+BEGIN
+  PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
+  -- Each check below reads the catalog afresh, after the lock: only READ COMMITTED does that.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_PREFLIGHT: run at READ COMMITTED (the checks must see every committed definition)';
+  END IF;
+
+  -- Lock the definition (a no-op: see PINS above).
+  REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text) FROM postgres;
+
+  IF pg_temp.program_owner_notice_fingerprint('public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)') IS DISTINCT FROM '584ca56e5a5cd4f35775ca560470e44b' THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_PREFLIGHT: set_job_payer_program_link is not the reviewed 20270410160000 definition (missing, drifted or already replaced)';
+  END IF;
+  IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'set_job_payer_program_link') <> 1 THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_PREFLIGHT: an extra overload of set_job_payer_program_link exists in public';
+  END IF;
+  IF (SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.notifications'::pg_catalog.regclass AND NOT attisdropped
+        AND (attname, pg_catalog.format_type(atttypid, atttypmod)) IN (('user_id', 'uuid'), ('title', 'text'), ('message', 'text'),
+          ('notification_type', 'text'), ('related_entity_type', 'text'), ('related_entity_id', 'uuid'), ('created_by', 'uuid'))) <> 7 THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_PREFLIGHT: notifications does not have the columns the notice writes';
+  END IF;
+
+  EXECUTE $create_link$
+CREATE OR REPLACE FUNCTION public.set_job_payer_program_link(
+  p_job_id uuid, p_field_id uuid, p_payer_id uuid, p_section_id uuid,
+  p_expected_section_id uuid, p_idempotency_key text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_operation text := 'set_job_payer_program_link';
+  v_existing uuid;
+  v_existing_quote_id uuid;
+  v_quote_id uuid;
+  v_booking_id uuid;
+  v_booking_section_id uuid;
+  v_job_creator uuid;
+  v_section_booking_id uuid;
+  v_locked_section_booking_id uuid;
+  v_fingerprint text;
+  v_replay jsonb;
+  v_result jsonb;
+BEGIN
+  IF NOT (public.is_admin() OR public.is_sales_rep()) THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_ACCESS_DENIED' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  PERFORM public._require_job_payer_program_access();
+  IF p_field_id IS NULL OR p_payer_id IS NULL THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_PLAN_UNAVAILABLE';
+  END IF;
+  IF p_idempotency_key IS NULL
+     OR p_idempotency_key !~ '[^[:space:]]'
+     OR p_idempotency_key COLLATE "C" ~ '[^!-~]' THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
+  END IF;
+
+  v_fingerprint := encode(extensions.digest(convert_to(jsonb_build_array(
+    p_job_id, p_field_id, p_payer_id, p_section_id, p_expected_section_id
+  )::text, 'UTF8'), 'sha256'), 'hex');
+  -- Claim the replay key before taking the job lock, matching the save wrappers.
+  v_replay := public.check_idempotency_intent(p_idempotency_key, v_operation, v_actor, v_fingerprint);
+  IF v_replay IS NOT NULL THEN
+    IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN
+      RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID';
+    END IF;
+    RETURN v_replay->'result';
+  END IF;
+
+  SELECT j.quote_id, j.quote_section_id, j.created_by INTO v_booking_id, v_booking_section_id, v_job_creator FROM public.jobs j
+    WHERE j.id = p_job_id AND j.deleted_at IS NULL AND j.status <> 'cancelled'
+    FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_JOB_UNAVAILABLE';
+  END IF;
+  PERFORM 1 FROM public.profiles WHERE id = v_actor FOR SHARE;
+  PERFORM public._require_job_payer_program_access();
+  SELECT l.section_id, l.quote_id INTO v_existing, v_existing_quote_id FROM public.job_payer_program_links l
+    WHERE l.job_id = p_job_id AND l.field_id = p_field_id AND l.payer_id = p_payer_id;
+  IF v_existing IS DISTINCT FROM p_expected_section_id THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_LINK_CHANGED';
+  END IF;
+
+  IF p_section_id IS NOT NULL THEN
+    SELECT o.quote_id INTO v_quote_id
+    FROM public._job_payer_program_options(p_job_id) o
+    WHERE o.field_id = p_field_id AND o.payer_id = p_payer_id AND o.section_id = p_section_id;
+    IF NOT FOUND OR (p_section_id = v_existing AND v_quote_id IS DISTINCT FROM v_existing_quote_id) THEN
+      RAISE EXCEPTION 'PAYER_PROGRAM_PLAN_UNAVAILABLE';
+    END IF;
+  END IF;
+
+  SELECT qs.quote_id INTO v_section_booking_id FROM public.quote_sections qs WHERE qs.id = v_booking_section_id;
+  -- Invoicing takes the quote before the job. Retry instead of waiting here with the job locked.
+  PERFORM 1 FROM public.quotes q WHERE q.id IN (v_booking_id, v_section_booking_id, v_quote_id)
+    ORDER BY q.id FOR SHARE NOWAIT;
+  SELECT qs.quote_id INTO v_locked_section_booking_id FROM public.quote_sections qs
+    WHERE qs.id = v_booking_section_id FOR SHARE NOWAIT;
+  IF v_locked_section_booking_id IS DISTINCT FROM v_section_booking_id THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_JOB_UNAVAILABLE';
+  END IF;
+  IF NOT public._can_edit_job_payer_program_links(v_booking_id, v_booking_section_id, v_job_creator) THEN
+    RAISE EXCEPTION 'PAYER_PROGRAM_NOT_OWNER';
+  END IF;
+  IF p_section_id IS NOT NULL THEN
+    PERFORM 1 FROM public.quote_sections qs WHERE qs.id = p_section_id AND qs.quote_id = v_quote_id FOR SHARE NOWAIT;
+    IF NOT FOUND OR NOT EXISTS (
+      SELECT 1 FROM public._job_payer_program_options(p_job_id) o
+      WHERE o.field_id = p_field_id AND o.payer_id = p_payer_id AND o.section_id = p_section_id AND o.quote_id = v_quote_id
+    ) THEN
+      RAISE EXCEPTION 'PAYER_PROGRAM_PLAN_UNAVAILABLE';
+    END IF;
+  END IF;
+
+  IF v_existing IS DISTINCT FROM p_section_id THEN
+    IF p_section_id IS NULL THEN
+      DELETE FROM public.job_payer_program_links l
+      WHERE l.job_id = p_job_id AND l.field_id = p_field_id AND l.payer_id = p_payer_id;
+    ELSE
+      INSERT INTO public.job_payer_program_links (job_id, field_id, payer_id, quote_id, section_id)
+      VALUES (p_job_id, p_field_id, p_payer_id, v_quote_id, p_section_id)
+      ON CONFLICT (job_id, field_id, payer_id) DO UPDATE
+        SET quote_id = EXCLUDED.quote_id, section_id = EXCLUDED.section_id;
+    END IF;
+
+    INSERT INTO public.job_payer_program_link_events
+      (job_id, field_id, payer_id, previous_section_id, section_id, description, performed_by)
+    SELECT p_job_id, p_field_id, p_payer_id, v_existing, p_section_id,
+      format('Paying farm program for %s changed from %s to %s', f.field_name,
+      CASE WHEN v_existing IS NULL THEN 'no plan' ELSE concat_ws(' · ', old_quote.quote_number,
+        CASE WHEN old_plan.id IS NULL THEN format('section %s', v_existing)
+          ELSE format('%s (section %s)', COALESCE(NULLIF(btrim(old_plan.section_name), ''), 'Unnamed plan'),
+            (SELECT count(*) FROM public.quote_sections prior WHERE prior.quote_id = old_plan.quote_id
+              AND (prior.sort_order, prior.id) <= (old_plan.sort_order, old_plan.id))) END) END,
+      CASE WHEN p_section_id IS NULL THEN 'no plan' ELSE concat_ws(' · ', new_quote.quote_number,
+        format('%s (section %s)', COALESCE(NULLIF(btrim(new_plan.section_name), ''), 'Unnamed plan'),
+          (SELECT count(*) FROM public.quote_sections prior WHERE prior.quote_id = new_plan.quote_id
+            AND (prior.sort_order, prior.id) <= (new_plan.sort_order, new_plan.id)))) END),
+      v_actor
+    FROM public.fields f
+    LEFT JOIN public.quotes old_quote ON old_quote.id = v_existing_quote_id
+    LEFT JOIN public.quote_sections old_plan ON old_plan.quote_id = old_quote.id AND old_plan.id = v_existing
+    LEFT JOIN public.quotes new_quote ON new_quote.id = v_quote_id
+    LEFT JOIN public.quote_sections new_plan ON new_plan.quote_id = new_quote.id AND new_plan.id = p_section_id
+    WHERE f.id = p_field_id;
+
+    -- Tell the program's owner (its quote's creator) when someone else counts this field's acres toward it
+    -- (Mason, 2026-12-03: no approval, notify the owner). Not when the owner links it, the link is cleared,
+    -- the same plan is saved again (this IF), or the quote has no creator.
+    IF p_section_id IS NOT NULL THEN
+      INSERT INTO public.notifications
+        (user_id, title, message, notification_type, related_entity_type, related_entity_id, created_by)
+      SELECT q.created_by, 'Acres added to your program',
+        format('%s linked %s on job %s to %s · %s for %s.',
+          COALESCE(NULLIF(btrim(actor.full_name), ''), 'Someone'), f.field_name, j.job_number, q.quote_number,
+          COALESCE(NULLIF(btrim(prog.section_name), ''), 'Unnamed plan'), c.farm_name),
+        'payer_program_link', 'job', p_job_id, v_actor
+      FROM public.quotes q
+      JOIN public.quote_sections prog ON prog.id = p_section_id AND prog.quote_id = q.id
+      JOIN public.jobs j ON j.id = p_job_id
+      JOIN public.fields f ON f.id = p_field_id
+      JOIN public.customers c ON c.id = p_payer_id
+      LEFT JOIN public.profiles actor ON actor.id = v_actor
+      WHERE q.id = v_quote_id AND q.created_by IS NOT NULL AND q.created_by IS DISTINCT FROM v_actor;
+    END IF;
+  END IF;
+
+  v_result := jsonb_build_object('success', true, 'section_id', p_section_id);
+  PERFORM public.save_idempotency(p_idempotency_key, v_operation, v_result);
+  UPDATE public.idempotency_keys
+    SET request_actor_id = v_actor, request_fingerprint = v_fingerprint
+    WHERE idempotency_key = p_idempotency_key AND operation = v_operation;
+  IF NOT FOUND THEN RAISE EXCEPTION 'IDEMPOTENCY_RECEIPT_MISSING'; END IF;
+  RETURN v_result;
+EXCEPTION WHEN lock_not_available THEN
+  RAISE EXCEPTION 'PAYER_PROGRAM_BUSY' USING ERRCODE = '55P03';
+END;
+$function$;
+$create_link$;
+
+  IF pg_temp.program_owner_notice_fingerprint('public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)') IS DISTINCT FROM '01ea21884c64eaccc2066424d28db29e' THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_POSTFLIGHT: set_job_payer_program_link is not exactly this file''s definition (body, owner, grants or settings differ)';
+  END IF;
+  -- Count the overloads again after the replacement, so an extra one created meanwhile and already committed is seen.
+  IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'set_job_payer_program_link') <> 1 THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_POSTFLIGHT: an extra overload of set_job_payer_program_link exists in public';
+  END IF;
+  -- Leave the caller's lock_timeout as found (it is transaction-wide inside an explicit transaction).
+  PERFORM pg_catalog.set_config('lock_timeout', v_lock_timeout, true);
+END $apply$;

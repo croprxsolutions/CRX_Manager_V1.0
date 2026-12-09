@@ -1,0 +1,126 @@
+#!/usr/bin/env node
+/**
+ * Real-schema proof for 20270420220000_program_owner_link_notice.sql (Mason, 3 Dec: notify the program's owner, no approval;
+ * Taha, 9 Dec "A A": owner = the program quote's creator, notify only the owner).
+ *
+ * Builds the production baseline plus every post-baseline migration before the file in a network-disabled PostgreSQL
+ * container (scripts/smoke/undo-paths/harness.mjs) and seeds the harness users. Then:
+ *   Before: the #2819 smoke passes; the owner-notice smoke fails (no notice is sent today: red first).
+ *   Safety: drift refused with nothing changed, under plain psql (a setting, search_path, the owner's EXECUTE, an extra
+ *           overload, a missing notifications column); a stale same-named temp helper cannot decide; second apply refused.
+ *   After:  the body is the old one plus only the notice block; owner, SECURITY DEFINER, volatility, search_path and grants
+ *           kept; both smokes pass (scripts/smoke/smoke-program-owner-link-notice.sql signs in as rep B, rep A and an admin).
+ *   Rollback: scripts/smoke/program-owner-link-notice-reverse.sql restores the old body exactly; the #2819 smoke still passes
+ *           and the notice smoke fails again; a second rollback is refused; the forward file then re-applies under plain psql.
+ *
+ * Run: node scripts/smoke/prove-program-owner-link-notice-real-schema.mjs   (needs Docker; never touches live)
+ * Prints PROGRAM_OWNER_NOTICE_PROOF_PASS on success. CRX_PROVER_KEEP_CONTAINER=1 keeps the container;
+ * UNDO_PATHS_CONTAINER=crx-undo-paths-<x> PROGRAM_OWNER_NOTICE_REUSE=1 reuses one built up to (not including) the file.
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { buildContainer, removeContainer, seedUsers, ROOT, NAME, docker, scalar, applyAsOneMessage } from './undo-paths/harness.mjs';
+
+const CANDIDATE = '20270420220000_program_owner_link_notice.sql';
+const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
+const BASE = path.join(ROOT, 'supabase', 'migrations', '20270410160000_job_payer_program_links.sql');
+const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'program-owner-link-notice-reverse.sql');
+const OLD_SMOKE = path.join(ROOT, 'scripts', 'smoke', 'smoke-job-payer-program-links.sql');
+const NOTICE_SMOKE = path.join(ROOT, 'scripts', 'smoke', 'smoke-program-owner-link-notice.sql');
+const SIG = 'public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)';
+const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
+const run = (sql, flags = []) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags, '-f', '-'], { input: sql, allowFailure: true });
+// Plain psql: no ON_ERROR_STOP and no -1, so a statement that errors does not stop the ones after it.
+const runPlain = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-f', '-'], { input: sql, allowFailure: true });
+const PINS = [...readFileSync(FILE, 'utf8').matchAll(/IS DISTINCT FROM '([0-9a-f]{32})'/g)].map((m) => m[1]);
+
+const smoke = (file) => {
+  const r = run(lf(file), ['-1']);
+  return /SMOKE_PASS_ROLLBACK/.test(r.stderr) && !/SMOKE_FAIL/.test(r.stderr) ? 'PASS' : `FAIL ${r.stderr.trim().split('\n').find((l) => /ERROR/.test(l)) ?? r.stderr.trim()}`;
+};
+const body = () => scalar(`SELECT translate(encode(convert_to(replace(prosrc, chr(13), ''), 'UTF8'), 'base64'), chr(10), '') FROM pg_proc WHERE oid = '${SIG}'::regprocedure;`);
+const decode = (b64) => Buffer.from(b64.replace(/\s+/g, ''), 'base64').toString('utf8');
+const meta = () => scalar(`SELECT p.prosecdef::text || '|' || p.provolatile::text || '|' || p.proowner::regrole::text || '|' || COALESCE(array_to_string(p.proconfig, ','), '') || '|'
+  || COALESCE((SELECT string_agg(a.grantee::regrole::text || ':' || a.privilege_type || ':' || a.is_grantable::text, ',' ORDER BY a.grantee::regrole::text) FROM aclexplode(p.proacl) a), '') FROM pg_proc p WHERE p.oid = '${SIG}'::regprocedure;`);
+// The notice block as written in the file, so the body diff can be checked exactly.
+const fileText = lf(FILE);
+const BLOCK = fileText.slice(fileText.indexOf('\n    -- Tell the program\'s owner'), fileText.indexOf('    END IF;\n  END IF;\n\n  v_result :=') + '    END IF;\n'.length);
+const baseText = lf(BASE);
+const BASE_BODY = baseText.slice(baseText.indexOf('AS $function$', baseText.indexOf('CREATE FUNCTION public.set_job_payer_program_link(')) + 'AS $function$'.length,
+  baseText.indexOf('$function$;', baseText.indexOf('CREATE FUNCTION public.set_job_payer_program_link(')));
+
+const reuse = process.env.PROGRAM_OWNER_NOTICE_REUSE === '1';
+if (reuse && !/^crx-undo-paths-/.test(process.env.UNDO_PATHS_CONTAINER || '')) {
+  throw new Error('PROGRAM_OWNER_NOTICE_REUSE needs UNDO_PATHS_CONTAINER naming a throwaway proof container (crx-undo-paths-*)');
+}
+
+async function main() {
+  if (!reuse) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
+  const bodyBefore = decode(body()); const metaBefore = meta();
+  assert.equal(bodyBefore, BASE_BODY, 'the live-shaped body before the file is 20270410160000\'s');
+  assert.ok(BLOCK.startsWith('\n    -- Tell') && BLOCK.endsWith('    END IF;\n'), 'found the notice block in the file');
+
+  assert.equal(smoke(OLD_SMOKE), 'PASS', 'before: the #2819 smoke passes');
+  const red = smoke(NOTICE_SMOKE);
+  assert.match(red, /SMOKE_FAIL step 1/, `before: the notice smoke must fail at step 1 (no notice is sent today): ${red}`);
+  console.log(`[before] #2819 smoke PASS; notice smoke red as expected: ${red.slice(0, 120)}`);
+
+  // Any drift is refused with nothing changed, even under plain psql.
+  for (const [what, drift, undo] of [
+    ['a setting', `ALTER FUNCTION ${SIG} SET work_mem = '64kB';`, `ALTER FUNCTION ${SIG} RESET work_mem;`],
+    ['search_path', `ALTER FUNCTION ${SIG} SET search_path = pg_catalog, public, pg_temp;`, `ALTER FUNCTION ${SIG} SET search_path = public, pg_temp;`],
+    ['the owner EXECUTE', `REVOKE EXECUTE ON FUNCTION ${SIG} FROM postgres;`, `GRANT EXECUTE ON FUNCTION ${SIG} TO postgres;`],
+    ['an extra overload', 'CREATE FUNCTION public.set_job_payer_program_link(p_job_id uuid) RETURNS jsonb LANGUAGE sql AS $f$ SELECT \'{}\'::jsonb $f$;', 'DROP FUNCTION public.set_job_payer_program_link(uuid);'],
+    ['a notifications column', 'ALTER TABLE public.notifications RENAME COLUMN related_entity_id TO related_entity_id_x;', 'ALTER TABLE public.notifications RENAME COLUMN related_entity_id_x TO related_entity_id;'],
+  ]) {
+    assert.equal(run(drift).status, 0, `drift setup: ${what}`);
+    const refused = runPlain(lf(FILE));
+    assert.match(refused.stderr, /PROGRAM_OWNER_NOTICE_PREFLIGHT: /, `drift in ${what} names the preflight:\n${refused.stderr}`);
+    assert.equal(decode(body()), bodyBefore, `a refused apply (${what}) changes nothing`);
+    assert.equal(run(undo).status, 0, `drift undo: ${what}`);
+    assert.equal(meta(), metaBefore, `undo restored ${what}`);
+  }
+  // A same-named temp helper already in the session that answers with the old pin must not be the one the checks use.
+  assert.equal(run(`ALTER FUNCTION ${SIG} SET work_mem = '64kB';`).status, 0);
+  const stale = runPlain(`CREATE FUNCTION pg_temp.program_owner_notice_fingerprint(other text) RETURNS text LANGUAGE sql AS $s$ SELECT '${PINS[0]}'::text $s$;\n${lf(FILE)}`);
+  assert.match(stale.stderr, /PROGRAM_OWNER_NOTICE_PREFLIGHT: /, `a stale helper must not decide:\n${stale.stderr}`);
+  assert.equal(decode(body()), bodyBefore, 'a stale helper cannot make a drifted apply go through');
+  assert.equal(run(`ALTER FUNCTION ${SIG} RESET work_mem;`).status, 0);
+  console.log('[safety] drift x5 and a stale helper refused, nothing changed');
+
+  const applied = applyAsOneMessage(FILE, { allowFailure: true });
+  assert.equal(applied.status, 0, `the file must apply:\n${applied.stderr}`);
+  const second = applyAsOneMessage(FILE, { allowFailure: true });
+  assert.notEqual(second.status, 0, 'a second apply must refuse');
+  assert.match(second.stderr, /PROGRAM_OWNER_NOTICE_PREFLIGHT: /, 'second apply names the preflight');
+  const bodyAfter = decode(body());
+  assert.notEqual(bodyAfter, bodyBefore, 'the body changed');
+  assert.equal(bodyAfter.replace(BLOCK, ''), bodyBefore, 'the new body is the old one plus only the notice block');
+  assert.equal(meta(), metaBefore, 'owner, SECURITY DEFINER, volatility, search_path and grants are kept');
+  console.log(`[after] applied; second apply refused; body = old + notice block; meta kept: ${metaBefore}`);
+
+  assert.equal(smoke(OLD_SMOKE), 'PASS', 'after: the #2819 smoke still passes');
+  assert.equal(smoke(NOTICE_SMOKE), 'PASS', 'after: the owner-notice smoke passes');
+  console.log('[after] #2819 smoke PASS; notice smoke PASS');
+
+  const reversed = applyAsOneMessage(REVERSE, { allowFailure: true });
+  assert.equal(reversed.status, 0, `the rollback must apply:\n${reversed.stderr}`);
+  assert.equal(decode(body()), bodyBefore, 'the rollback restores the 20270410160000 body');
+  assert.equal(meta(), metaBefore, 'the rollback keeps owner, grants and settings');
+  assert.equal(smoke(OLD_SMOKE), 'PASS', 'rolled back: the #2819 smoke passes');
+  assert.match(smoke(NOTICE_SMOKE), /SMOKE_FAIL step 1/, 'rolled back: no notice again');
+  const again = applyAsOneMessage(REVERSE, { allowFailure: true });
+  assert.notEqual(again.status, 0, 'a second rollback must refuse');
+  assert.match(again.stderr, /PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: /, 'second rollback names its preflight');
+  console.log('[rollback] body restored; #2819 smoke PASS; notice smoke red again; second rollback refused');
+
+  // The forward file also applies, atomically, under plain autocommit psql (no -1, no ON_ERROR_STOP).
+  const plain = runPlain(lf(FILE));
+  assert.doesNotMatch(plain.stderr, /ERROR/, `plain psql apply:\n${plain.stderr}`);
+  assert.equal(decode(body()), bodyAfter, 'plain psql applies exactly the same body');
+  assert.equal(smoke(NOTICE_SMOKE), 'PASS', 're-applied: the owner-notice smoke passes');
+  console.log('PROGRAM_OWNER_NOTICE_PROOF_PASS');
+}
+
+try { await main(); } finally { if (process.env.CRX_PROVER_KEEP_CONTAINER !== '1' && !reuse) removeContainer(); }

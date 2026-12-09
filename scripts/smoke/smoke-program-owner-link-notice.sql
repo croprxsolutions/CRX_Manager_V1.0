@@ -1,0 +1,147 @@
+-- Run only on a disposable migrated database. The sentinel rolls back every fixture.
+-- Program owner notice (20270420220000): when someone other than the program quote's creator links a job field to that
+-- program, the creator gets exactly one bell notice. Nobody else does: not the person linking, not an admin.
+DO $smoke$
+DECLARE
+  v_admin uuid;
+  v_rep_a uuid := gen_random_uuid();   -- owns the paying farm's program
+  v_rep_b uuid := gen_random_uuid();   -- booked the job
+  v_owner uuid;
+  v_payer uuid;
+  v_field uuid;
+  v_booking uuid;
+  v_booking_section uuid;
+  v_program uuid;
+  v_plan_one uuid;
+  v_plan_two uuid;
+  v_job uuid;
+  v_own_job uuid;
+  v_notice record;
+  v_seen integer;
+  v_tag text := substr(gen_random_uuid()::text, 1, 8);
+  v_season integer := public.current_season();
+  v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
+  v_admin_before integer;
+BEGIN
+  SELECT id INTO STRICT v_admin FROM public.profiles WHERE is_active AND role = 'admin' ORDER BY id LIMIT 1;
+  SELECT count(*) INTO v_admin_before FROM public.notifications WHERE user_id = v_admin;
+  -- The fixtures are set up as the admin (the profile guard lets only an admin set a role).
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  INSERT INTO auth.users (id, email) VALUES
+    (v_rep_a, 'owner-notice-a-' || v_tag || '@example.invalid'),
+    (v_rep_b, 'owner-notice-b-' || v_tag || '@example.invalid');
+  INSERT INTO public.profiles (id, email, full_name, role, is_active, denied_pages) VALUES
+    (v_rep_a, 'owner-notice-a-' || v_tag || '@example.invalid', 'Rep Ada', 'sales_rep', true, '{}'),
+    (v_rep_b, 'owner-notice-b-' || v_tag || '@example.invalid', 'Rep Bo', 'sales_rep', true, '{}')
+    ON CONFLICT (id) DO UPDATE SET full_name = EXCLUDED.full_name, role = EXCLUDED.role, is_active = true, denied_pages = '{}';
+
+  INSERT INTO public.customers (farm_name) VALUES ('QA notice owner farm ' || v_tag) RETURNING id INTO v_owner;
+  INSERT INTO public.customers (farm_name) VALUES ('QA notice paying farm ' || v_tag) RETURNING id INTO v_payer;
+  INSERT INTO public.fields (customer_id, field_name, total_acres)
+    VALUES (v_owner, 'North 40 ' || v_tag, 40) RETURNING id INTO v_field;
+  -- Rep B's booking for the owner farm; rep A's program for the paying farm. (quotes.created_by is NOT NULL, so a
+  -- program with no creator cannot exist today; the function still skips one.)
+  INSERT INTO public.quotes (quote_number, customer_id, created_by, is_planned, season)
+    VALUES ('NOTICE-BOOK-' || v_tag, v_owner, v_rep_b, true, v_season) RETURNING id INTO v_booking;
+  INSERT INTO public.quote_sections (quote_id, section_name, field_id)
+    VALUES (v_booking, 'Booked plan', v_field) RETURNING id INTO v_booking_section;
+  INSERT INTO public.quotes (quote_number, customer_id, created_by, is_planned, season)
+    VALUES ('NOTICE-PROG-' || v_tag, v_payer, v_rep_a, true, v_season) RETURNING id INTO v_program;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
+    VALUES (v_program, 'Corn program', 0) RETURNING id INTO v_plan_one;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
+    VALUES (v_program, '  ', 1) RETURNING id INTO v_plan_two;
+
+  -- Job 1: booked from rep B's quote, so rep B (and admin) may link it. Job 2: rep A's own standalone job.
+  INSERT INTO public.jobs (job_number, customer_id, status, job_date, season, total_acres, quote_id, quote_section_id, created_by)
+    VALUES ('J-NOTICE-' || v_tag, v_owner, 'scheduled', v_today, v_season, 40, v_booking, v_booking_section, v_rep_b)
+    RETURNING id INTO v_job;
+  INSERT INTO public.jobs (job_number, customer_id, status, job_date, season, total_acres, created_by)
+    VALUES ('J-OWN-' || v_tag, v_owner, 'scheduled', v_today, v_season, 40, v_rep_a) RETURNING id INTO v_own_job;
+  INSERT INTO public.job_fields (job_id, field_id, acres_to_treat) VALUES (v_job, v_field, 40), (v_own_job, v_field, 40);
+  INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary) VALUES
+    (v_job, v_field, v_owner, 50, true), (v_job, v_field, v_payer, 50, false),
+    (v_own_job, v_field, v_owner, 50, true), (v_own_job, v_field, v_payer, 50, false);
+
+  -- Every call below runs as the browser's role, signed in as the person named.
+  SET LOCAL ROLE authenticated;
+
+  -- 1. Rep B links job 1's field to rep A's program: rep A gets one notice.
+  PERFORM set_config('request.jwt.claim.sub', v_rep_b::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep_b, 'role', 'authenticated')::text, true);
+  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_one, NULL, 'notice-b-link-' || v_tag);
+  -- An exact retry of the same request replays the receipt and sends nothing more.
+  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_one, NULL, 'notice-b-link-' || v_tag);
+  RESET ROLE;
+  SELECT count(*) INTO v_seen FROM public.notifications WHERE user_id IN (v_rep_a, v_rep_b, v_admin);
+  v_seen := v_seen - v_admin_before;
+  IF v_seen <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL step 1: expected exactly 1 notice in total, found %', v_seen; END IF;
+  SELECT * INTO STRICT v_notice FROM public.notifications WHERE user_id = v_rep_a;
+  IF v_notice.title IS DISTINCT FROM 'Acres added to your program'
+     OR v_notice.message IS DISTINCT FROM format('Rep Bo linked North 40 %s on job J-NOTICE-%s to NOTICE-PROG-%s · Corn program for QA notice paying farm %s.', v_tag, v_tag, v_tag, v_tag)
+     OR v_notice.notification_type IS DISTINCT FROM 'payer_program_link'
+     OR v_notice.related_entity_type IS DISTINCT FROM 'job' OR v_notice.related_entity_id IS DISTINCT FROM v_job
+     OR v_notice.created_by IS DISTINCT FROM v_rep_b OR v_notice.is_read IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 1: notice is not as specified: %', to_jsonb(v_notice);
+  END IF;
+  -- Rep A reads it through the browser's row security; rep B does not see it.
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_rep_a::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep_a, 'role', 'authenticated')::text, true);
+  IF (SELECT count(*) FROM public.notifications WHERE id = v_notice.id) <> 1 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 1: rep A cannot read the notice';
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub', v_rep_b::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep_b, 'role', 'authenticated')::text, true);
+  IF (SELECT count(*) FROM public.notifications WHERE id = v_notice.id) <> 0 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 1: rep B can read rep A''s notice';
+  END IF;
+
+  -- 2. Rep B saves the same plan again (a new request, same selection): nothing.
+  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_one, v_plan_one, 'notice-b-resave-' || v_tag);
+  -- 3. Rep B clears the link: nothing.
+  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, NULL, v_plan_one, 'notice-b-clear-' || v_tag);
+  RESET ROLE;
+  SELECT count(*) INTO v_seen FROM public.notifications WHERE user_id IN (v_rep_a, v_rep_b, v_admin);
+  v_seen := v_seen - v_admin_before;
+  IF v_seen <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL steps 2-3: re-save or clear sent a notice (total %)', v_seen; END IF;
+  IF (SELECT count(*) FROM public.job_payer_program_link_events WHERE job_id = v_job) <> 2 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL steps 1-3: link history changed shape (expected 2 rows: link, clear)';
+  END IF;
+
+  -- 4. Rep A links their own job's field to their own program: nothing.
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_rep_a::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep_a, 'role', 'authenticated')::text, true);
+  PERFORM public.set_job_payer_program_link(v_own_job, v_field, v_payer, v_plan_one, NULL, 'notice-a-own-' || v_tag);
+  RESET ROLE;
+  SELECT count(*) INTO v_seen FROM public.notifications WHERE user_id IN (v_rep_a, v_rep_b, v_admin);
+  v_seen := v_seen - v_admin_before;
+  IF v_seen <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL step 4: the owner linking their own program sent a notice (total %)', v_seen; END IF;
+
+  -- 5. An admin links job 1's field (now unlinked) to rep A's unnamed plan: rep A gets one more, admin none.
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_two, NULL, 'notice-admin-' || v_tag);
+  RESET ROLE;
+  IF (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a) <> 2
+     OR (SELECT count(*) FROM public.notifications WHERE user_id IN (v_rep_b, v_admin)) <> v_admin_before THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 5: an admin link must notify rep A once and nobody else';
+  END IF;
+  SELECT * INTO STRICT v_notice FROM public.notifications
+    WHERE user_id = v_rep_a AND created_by = v_admin;
+  IF v_notice.message NOT LIKE format('%% linked North 40 %s on job J-NOTICE-%s to NOTICE-PROG-%s · Unnamed plan for QA notice paying farm %s.', v_tag, v_tag, v_tag, v_tag)
+     OR v_notice.related_entity_id IS DISTINCT FROM v_job THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 5: admin notice is not as specified: %', v_notice.message;
+  END IF;
+
+  -- 6. Rep B, the person linking, never got a notice in any step.
+  IF EXISTS (SELECT 1 FROM public.notifications WHERE user_id = v_rep_b) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 6: rep B received a notice';
+  END IF;
+
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
+END;
+$smoke$;

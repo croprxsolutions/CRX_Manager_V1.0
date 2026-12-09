@@ -75,6 +75,7 @@ import {
   runCodexWithSandboxFallback,
   safeReviewCaptureText,
   recordSolReceipt,
+  followUpSection,
   timeoutMessage,
   worktreeIsClean,
 } from "./write-codex-push-proof.mjs";
@@ -348,6 +349,13 @@ assert.equal(
   "raw review captures omit secret-shaped output",
 );
 assert.match(safeReviewCaptureText("ordinary clean review", "STDOUT"), /ordinary clean review/);
+// A clean Sol's follow-up list is printed up to the verdict line; none means nothing printed.
+assert.equal(
+  followUpSection("1. MED a.ts:1\n### PRE-EXISTING FOLLOW-UPS\n- HIGH [PRE-EXISTING] b.sql:2 x\nCODEX_PROOF_VERDICT: CLEAN\n"),
+  "### PRE-EXISTING FOLLOW-UPS\n- HIGH [PRE-EXISTING] b.sql:2 x",
+);
+assert.match(followUpSection("RELEASE FOLLOW-UPS\n- [LIVE-UNCHANGED] c.sql:1\nCODEX_PROOF_VERDICT: CLEAN"), /c\.sql:1$/);
+assert.equal(followUpSection("No findings.\nCODEX_PROOF_VERDICT: CLEAN\n"), "");
 
 // ── the redaction must fire on VALUES, not on variable NAMES ─────────────────
 // Narrowed 2026-09-02 (PR #563). A match replaces the WHOLE capture with a hash,

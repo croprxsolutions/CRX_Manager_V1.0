@@ -280,6 +280,17 @@ function withMetricLineEstimate(line: ChemicalLine, appliedAcres: ExactDecimal |
   return estimate == null || estimate === line.extended_cents ? line : { ...line, extended_cents: estimate };
 }
 
+// #3245: an acreage change recomputes a rated line's Total Applied and charge, as editing its rate does
+// in FieldAppChemicalEntry; Save also bills rate × acres. An unrated line keeps its typed quantity.
+function withAppliedAcres(line: ChemicalLine, totalAcres: number, appliedAcres: ExactDecimal | null): ChemicalLine {
+  if (!line.rate_per_acre || line.rate_per_acre <= 0) return withMetricLineEstimate(line, appliedAcres);
+  const quantity = Number((line.rate_per_acre * totalAcres).toFixed(2));
+  const pricingUnit = line.product_id ? (line.unit || line.rate_unit) : line.rate_unit;
+  const pricedQty = fieldAppPricedQuantity(quantity, line.rate_unit, pricingUnit, line.product_form);
+  const extended_cents = pricedQty == null ? 0 : Math.round(pricedQty * (line.unit_price_cents || 0));
+  return withMetricLineEstimate({ ...line, quantity, extended_cents }, appliedAcres);
+}
+
 // Preview's shared converter has no gram factors, so it shows $0 for every line Save prices through grams.
 function countPreviewMetricOmissions(chemicals: ChemicalLine[], appliedAcres: number): number {
   if (appliedAcres <= 0) return 0;
@@ -443,6 +454,8 @@ export default function FieldApplicationInvoice() {
   const [locations, setLocations] = useState<FieldLocation[]>([]);
   const [chemicals, setChemicals] = useState<ChemicalLine[]>([]);
   const [shares, setShares] = useState<CustomerShareResult[]>([]);
+  // #2913: only the latest field-owner lookup may set the payers and price tier.
+  const shareLookupRef = useRef(0);
 
   // §5 (Label-Rate Guardrails): the configurable policy (warn vs block). WARN is the
   // shipped/empty default and NEVER blocks the save. Loaded from app_settings once.
@@ -1110,6 +1123,7 @@ export default function FieldApplicationInvoice() {
   // turns that into the failed state.
   const loadInvoice = useCallback(async () => {
     if (!id || invoiceLoadRef.current.id !== id) return;
+    shareLookupRef.current += 1; // a lookup still running must not overwrite the loaded payers
     const request = ++invoiceLoadRef.current.request;
     const isCurrentLoad = () => invoiceLoadRef.current.id === id
       && invoiceLoadRef.current.request === request;
@@ -1598,7 +1612,10 @@ export default function FieldApplicationInvoice() {
     }
     setFiledSeason(null);
     setFiledDate(null);
-    return () => { invoiceLoadRef.current.request += 1; };
+    return () => {
+      invoiceLoadRef.current.request += 1;
+      shareLookupRef.current += 1;
+    };
   }, [id]);
 
   useEffect(() => {
@@ -1657,6 +1674,7 @@ export default function FieldApplicationInvoice() {
   }, [loadJobNotifications]);
 
   const deriveShares = useCallback(async (fieldIds: string[], appliedAcresMap: Record<string, number>) => {
+    const request = ++shareLookupRef.current;
     // Invalidate FIRST, not on the success path. Both callers are user edits to a pricing input
     // (locations picked, applied acres changed), so by the time we are here the on-screen preview
     // is already stale — and the two non-success exits below would otherwise keep it: clearing
@@ -1674,6 +1692,7 @@ export default function FieldApplicationInvoice() {
         p_field_ids: fieldIds,
         p_applied_acres_map: appliedAcresMap,
       });
+      if (request !== shareLookupRef.current) return;
       if (error) throw error;
       // Phase 1: new shape returns { rows, customers, ... }. Map customers to legacy
       // CustomerShareResult for the table; use primary's tier for chemical preview.
@@ -1689,6 +1708,7 @@ export default function FieldApplicationInvoice() {
       const primary = (result.customers || []).find((c) => c.is_primary) || result.customers?.[0];
       setPrimaryCustomerTier(primary?.tier ?? 1);
     } catch (err) {
+      if (request !== shareLookupRef.current) return;
       Sentry.captureException(err, { tags: { rpc: 'derive_customer_shares_from_fields' } });
       toast('error', 'Failed to derive customer shares');
     }
@@ -1697,8 +1717,9 @@ export default function FieldApplicationInvoice() {
   const applyLocationChanges = useCallback((newLocations: FieldLocation[]) => {
     // Save gets each location's decimal acreage separately, so sum those values exactly.
     const appliedAcres = exactDecimalSum(newLocations.map((l) => l.applied_acres ?? 0));
+    const totalAcres = newLocations.reduce((sum, l) => sum + (l.applied_acres || 0), 0);
     setLocations(newLocations);
-    setChemicals((previous) => previous.map((line) => withMetricLineEstimate(line, appliedAcres)));
+    setChemicals((previous) => previous.map((line) => withAppliedAcres(line, totalAcres, appliedAcres)));
     setDirty(true);
 
     const acresMap: Record<string, number> = {};
@@ -2273,36 +2294,38 @@ export default function FieldApplicationInvoice() {
       // Only consider the form clean when ALL writes succeeded. If any failed,
       // leave dirty=true so the leave-page warning still fires and the user can
       // retry without re-entering the rest of the form.
-      if (appliedInfoOk && billingOk) {
+      const fullySaved = appliedInfoOk && billingOk;
+      if (fullySaved) {
         setDirty(false);
       }
 
-      if (appliedInfoOk && billingOk) {
+      if (fullySaved) {
         toast('success', creating ? `Invoice created${groupNote}` : `Invoice saved${groupNote}`);
       } else if (!appliedInfoOk) {
         toast('error',
           (creating ? 'Invoice created' : 'Invoice saved') + groupNote +
-          ', but Applied Info (wind/temp/applicator) did NOT persist. Re-enter and save again.'
+          ', but Applied Info (wind/temp/applicator) did NOT persist. Your entries are still on the page: save again.'
         );
       } else {
         toast('error',
           (creating ? 'Invoice created' : 'Invoice saved') + groupNote +
-          ', but the billing details (PO / terms / due date / notes / discount) did NOT persist. Re-enter and save again.'
+          ', but the billing details (PO / terms / due date / notes / discount) did NOT persist. Your entries are still on the page: save again.'
         );
       }
 
       // The page was left while this Save ran (e.g. New was pressed): the writes are done,
       // and the user is already elsewhere, so do not move them back to this invoice.
       if (!pageActiveRef.current) return;
+      // #2911: a part failed, so neither reload nor move pages: either would replace the typed values
+      // the user needs to save again. Save sends the whole form, so the retry writes all of it, and a
+      // repeat Save on a new page updates the invoice it created (createdInvoiceIdRef), never a second.
+      if (!fullySaved) return;
 
       // Still on /invoices/field-app/new: move to the saved invoice's own page.
       const savedInvoiceId = ids[0] ?? createdInvoiceIdRef.current;
       if (isNew && savedInvoiceId) {
-        // Everything saved, so nothing is unsaved: let this navigation past the
-        // leave-page guard. After a PARTIAL failure the form stays dirty and the guard
-        // still asks; "Stay" keeps the typed values, and Save again updates the same
-        // invoice (createdInvoiceIdRef), never a new one.
-        if (appliedInfoOk && billingOk) skipUnsavedPromptRef.current = true;
+        // Everything saved, so nothing is unsaved: let this navigation past the leave-page guard.
+        skipUnsavedPromptRef.current = true;
         navigate(`/invoices/field-app/${savedInvoiceId}`, { replace: true });
       } else {
         // Keep the form frozen until the server copy has finished hydrating.
@@ -3281,14 +3304,15 @@ export default function FieldApplicationInvoice() {
       <Card>
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 p-4">
           <div>
-            <label className="block text-xs font-medium text-gray-500 mb-1">Invoice #</label>
+            <label htmlFor="field-invoice-number" className="block text-xs font-medium text-gray-500 mb-1">Invoice #</label>
+            {/* #2915: Save assigns the number and never changes it, so it is shown, not typed. */}
             <input
+              id="field-invoice-number"
               type="text"
               value={invoiceNumber}
-              onChange={(e) => { setInvoiceNumber(e.target.value); setDirty(true); }}
               placeholder="Auto-generated"
-              disabled={!canEdit}
-              className="w-full px-3 py-2 border rounded-lg text-sm disabled:bg-gray-50"
+              readOnly
+              className="w-full px-3 py-2 border rounded-lg text-sm bg-gray-50"
             />
           </div>
           <div>
@@ -3622,7 +3646,8 @@ export default function FieldApplicationInvoice() {
             )}
             {previewMetricOmissionCount > 0 && (
               <p role="status" className="mb-4 px-3 py-2 bg-amber-50 border-l-4 border-amber-300 text-sm text-amber-800 rounded">
-                {previewMetricOmissionCount} {previewMetricOmissionCount === 1 ? 'line' : 'lines'} in g/mg will be priced on Save.
+                The Grand Total below leaves out {previewMetricOmissionCount} {previewMetricOmissionCount === 1 ? 'line' : 'lines'} in g/mg
+                and any fuel surcharge on {previewMetricOmissionCount === 1 ? 'it' : 'them'}. Save prices {previewMetricOmissionCount === 1 ? 'it' : 'them'} and adds the surcharge.
               </p>
             )}
             <CustomerSharesTable

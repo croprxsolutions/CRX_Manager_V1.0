@@ -161,6 +161,16 @@ function useWorkEntrySave(draft: ApplicatorWorkEntryDraft, draftKey: string) {
   const keptHere = kept.find((each) => each.scope === keyScope);
   const retryDraft = unresolvedDrafts.get(keyScope) ?? keptHere?.draft;
 
+  function forget(scope: string) {
+    setKept((current) => current.filter((each) => each.scope !== scope));
+    setUnresolvedDrafts((current) => {
+      if (!current.has(scope)) return current;
+      const next = new Map(current);
+      next.delete(scope);
+      return next;
+    });
+  }
+
   async function send(scope: string, key: string, sent: ApplicatorWorkEntryDraft, firstTry: boolean) {
     // Kept before sending, so a reload or a closed app still retries with this key.
     writePendingSave(draftKey, { scope, key, draft: sent });
@@ -168,22 +178,18 @@ function useWorkEntrySave(draft: ApplicatorWorkEntryDraft, draftKey: string) {
       const result = await saveApplicatorWorkEntry(sent, key);
       resetKeyFor(scope);
       clearPendingSave(draftKey, scope);
-      setKept((current) => current.filter((each) => each.scope !== scope));
-      setUnresolvedDrafts((current) => {
-        if (!current.has(scope)) return current;
-        const next = new Map(current);
-        next.delete(scope);
-        return next;
-      });
+      forget(scope);
       return result;
     } catch (error) {
-      // Keep the original validated readings and key until the service confirms the save.
       if (!isUncertainApplicatorSaveError(error)) {
-        // Refused outright, so nothing was filed: it is not offered again.
-        clearPendingSave(draftKey, scope);
-        setKept((current) => current.filter((each) => each.scope !== scope));
-      } else if (firstTry) {
-        setUnresolvedDrafts((current) => new Map(current).set(scope, sent));
+        // A first try refused outright filed nothing. A refused retry (an expired sign-in, say) does not show the
+        // earlier attempt failed, so its key and readings stay until a save is confirmed or the entry is discarded.
+        if (firstTry) clearPendingSave(draftKey, scope);
+      } else {
+        // Keep the original validated readings and key until the service confirms the save, and offer it from the
+        // notice even if the form is edited before then (Luna).
+        if (firstTry) setUnresolvedDrafts((current) => new Map(current).set(scope, sent));
+        setKept((current) => [...current.filter((each) => each.scope !== scope), { scope, key, draft: sent }]);
       }
       throw error;
     }

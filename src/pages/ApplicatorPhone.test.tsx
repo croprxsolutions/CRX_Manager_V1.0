@@ -1111,7 +1111,7 @@ describe('ApplicatorPhone', () => {
     expect(Object.keys(localStorage).filter((name) => name.includes('applicator-phone'))).toEqual([]);
   });
 
-  it('keeps an earlier unconfirmed save when a later edited save goes through, and stops offering a refused one (Luna)', async () => {
+  it('keeps an earlier unconfirmed save when a later edited save goes through, and keeps offering it after a refused resend (Luna)', async () => {
     mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
     const first = renderPhone();
     await openField();
@@ -1137,8 +1137,25 @@ describe('ApplicatorPhone', () => {
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Send last save again' })); });
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(3));
     expect(mocks.saveApplicatorWorkEntry.mock.calls[2][1]).toBe(firstKey);
-    // Refused outright, so nothing was filed and it is no longer offered.
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Send last save again' })).not.toBeInTheDocument());
+    // A refused resend does not show the first save failed, so it is still offered with the same key.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send last save again' })).toBeEnabled());
+  });
+
+  it('offers an unconfirmed save at once, even after the form is edited (Luna r2)', async () => {
+    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: 'Edited' } });
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Send last save again' })); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
+    const [[firstDraft, firstKey], [resent, resentKey]] = mocks.saveApplicatorWorkEntry.mock.calls;
+    expect(resentKey).toBe(firstKey);
+    expect(resent).toEqual(firstDraft);
   });
 
   it.each([

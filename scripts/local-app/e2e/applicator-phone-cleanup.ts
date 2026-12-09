@@ -20,6 +20,11 @@ export function removeApplicatorPhoneTestRows(): number {
     -- Only tanks used by nothing but the test's jobs: a tank shared with another local job stays, losing only the test's link.
     CREATE TEMP TABLE ap_loads ON COMMIT DROP AS SELECT load_id AS id FROM public.field_load_jobs WHERE job_id IN (SELECT id FROM ap_jobs)
       AND load_id NOT IN (SELECT load_id FROM public.field_load_jobs WHERE job_id NOT IN (SELECT id FROM ap_jobs));
+    -- Only rigs the test's jobs drive, so a local rig that happens to share the name pattern is never touched (Luna).
+    CREATE TEMP TABLE ap_vehicles ON COMMIT DROP AS SELECT id FROM public.vehicles WHERE vehicle_name ~ '^Phone Test Rig ${TAG}$'
+      AND id IN (SELECT vehicle_id FROM public.jobs WHERE id IN (SELECT id FROM ap_jobs))
+      AND id NOT IN (SELECT vehicle_id FROM public.jobs WHERE vehicle_id IS NOT NULL AND id NOT IN (SELECT id FROM ap_jobs))
+      AND id NOT IN (SELECT vehicle_id FROM public.field_loads WHERE id NOT IN (SELECT id FROM ap_loads));
     CREATE TEMP TABLE ap_records ON COMMIT DROP AS SELECT id FROM public.job_applied_records WHERE job_id IN (SELECT id FROM ap_jobs);
     DELETE FROM public.idempotency_keys k USING ap_jobs j WHERE k.result::text LIKE '%' || j.id::text || '%';
     DELETE FROM public.field_work_pass_receipts r USING ap_jobs j WHERE r.result::text LIKE '%' || j.id::text || '%';
@@ -45,7 +50,7 @@ export function removeApplicatorPhoneTestRows(): number {
     DELETE FROM public.products WHERE id IN (SELECT id FROM ap_products);
     DELETE FROM public.ground_crew_members WHERE crew_id IN (SELECT id FROM ap_crews);
     DELETE FROM public.ground_crews WHERE id IN (SELECT id FROM ap_crews);
-    DELETE FROM public.vehicles WHERE vehicle_name ~ '^Phone Test Rig ${TAG}$';
+    DELETE FROM public.vehicles WHERE id IN (SELECT id FROM ap_vehicles);
     DELETE FROM public.restricted_use_state_prompts WHERE field_key ~ '^cert_${TAG}$' AND label ~ '^Certification ${TAG}$';
     DELETE FROM public.fields WHERE field_name ~ '^Phone Test Field ${TAG}$' AND customer_id IN (SELECT id FROM ap_customers);
     DELETE FROM public.customers WHERE id IN (SELECT id FROM ap_customers);

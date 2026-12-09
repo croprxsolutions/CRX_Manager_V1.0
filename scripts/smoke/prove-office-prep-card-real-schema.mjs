@@ -27,12 +27,15 @@ import { buildContainer, removeContainer, seedUsers, attempt, asUser, signIn, id
 
 const CANDIDATE = '20270420210000_office_reads_customer_prep_card.sql';
 const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
+const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'office-prep-card-reverse.sql');
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const run = (sql, flags = []) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags, '-f', '-'], { input: sql, allowFailure: true });
+// Plain psql: no ON_ERROR_STOP and no -1, so a statement that errors does not stop the ones after it (the way it could be run by hand).
+const runPlain = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-f', '-'], { input: sql, allowFailure: true });
 const RUN = randomUUID().slice(0, 8);
 const { admin: ADMIN, rep: REP, driver: DRIVER, applicator: APPLICATOR } = USERS;
 const OFFICE = id('c1a1'); const OFFICE_OFF = id('c1a2'); const OFFICE_GONE = id('c1a3');
-const C = randomUUID(); const P = randomUUID(); const INV = randomUUID();
+const C = randomUUID(); const P = randomUUID(); const P2 = randomUUID(); const INV = randomUUID();
 const SIGS = ['public.get_customer_prep_card(uuid)', 'public.get_customer_purchase_summary(uuid,text)'];
 const DENIED = /PURCHASE_INTELLIGENCE_ACCESS_DENIED/;
 
@@ -52,8 +55,11 @@ function seedAll() {
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, is_active) VALUES ('${P}', '[PC] Product ${RUN}', 'liquid', 'Gal', true);
     INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, total_amount_cents, season, created_by, salesman_id, posted_at)
       VALUES ('${INV}', 'PC-${RUN}', '${C}', 'chemical_sale', 'posted', current_date, 123400, public.current_season(), '${ADMIN}', '${REP}', now());
-    INSERT INTO public.invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents)
-      VALUES ('${INV}', '${P}', '[PC] line', 2, 61700, 123400);
+    INSERT INTO public.products (id, product_name, product_form, inventory_unit, is_active) VALUES ('${P2}', '[PC] Single unit ${RUN}', 'liquid', 'Gal', true);
+    -- P is invoiced in two units (no unit, and Lb): its summed quantity must not mix them. P2 is in one unit: summed as before.
+    INSERT INTO public.invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents, rate_unit)
+      VALUES ('${INV}', '${P}', '[PC] line', 2, 61700, 123400, NULL), ('${INV}', '${P}', '[PC] line lb', 3, 0, 0, 'Lb'),
+             ('${INV}', '${P2}', '[PC] single', 4, 250, 1000, 'Gal');
     COMMIT;`, { user: 'supabase_admin' });
 }
 
@@ -105,54 +111,89 @@ async function main() {
 
   const before = probeAll('Before');
   expect(before, false, 'before the change (Office must be refused)');
-  console.log('[before] reproduced: Office is refused by both reads the Prep card makes');
   const adminCard = before['card/admin']; const adminSummary = before['summary/admin'];
+  console.log('[before] reproduced: Office is refused by both reads the Prep card makes');
 
-  // Any drift must be refused with nothing changed: a setting on either function, the one setting a lock must never hide
-  // (search_path, on the second), and the helper both reads trust (is_office).
+  // Any drift must be refused with nothing changed, even under plain psql (no ON_ERROR_STOP, no -1: the later statements must
+  // not run once a check fails): a setting on either function, the one setting a lock must never hide (search_path), the helper
+  // both reads trust (is_office), the owner's EXECUTE (a lock must not put it back), an extra overload, and the role list.
+  const roleDef = scalar("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'profiles_role_check';");
   for (const [what, drift, undo] of [
     ['a setting on the card', `ALTER FUNCTION ${SIGS[0]} SET work_mem = '64kB';`, `ALTER FUNCTION ${SIGS[0]} RESET work_mem;`],
     ['search_path on the summary', `ALTER FUNCTION ${SIGS[1]} SET search_path = pg_catalog, public, pg_temp;`, `ALTER FUNCTION ${SIGS[1]} SET search_path = public, pg_temp;`],
     ['is_office()', `ALTER FUNCTION public.is_office() SET work_mem = '64kB';`, `ALTER FUNCTION public.is_office() RESET work_mem;`],
+    ['the owner EXECUTE on the summary', `REVOKE EXECUTE ON FUNCTION ${SIGS[1]} FROM postgres;`, `GRANT EXECUTE ON FUNCTION ${SIGS[1]} TO postgres;`],
+    ['an extra summary overload', `CREATE FUNCTION public.get_customer_purchase_summary(p_customer_id uuid) RETURNS jsonb LANGUAGE sql AS $f$ SELECT '{}'::jsonb $f$;`, 'DROP FUNCTION public.get_customer_purchase_summary(uuid);'],
+    ['the role list (office rejected)', `ALTER TABLE public.profiles DROP CONSTRAINT profiles_role_check; ALTER TABLE public.profiles ADD CONSTRAINT profiles_role_check CHECK (role <> 'office') NOT VALID;`, `ALTER TABLE public.profiles DROP CONSTRAINT profiles_role_check; ALTER TABLE public.profiles ADD CONSTRAINT profiles_role_check ${roleDef};`],
   ]) {
-    assert.equal(run(drift).status, 0);
-    const refused = run(lf(FILE), ['-1']);
-    assert.notEqual(refused.status, 0, `drift in ${what} must be refused`);
-    assert.match(refused.stderr, /OFFICE_PREP_CARD_PREFLIGHT: /, `drift in ${what} names the preflight`);
-    assert.equal(run(undo).status, 0);
+    assert.equal(run(drift).status, 0, `drift setup: ${what}`);
+    const refused = runPlain(lf(FILE));
+    assert.match(refused.stderr, /OFFICE_PREP_CARD_PREFLIGHT: /, `drift in ${what} names the preflight:\n${refused.stderr}`);
     assert.deepEqual(bodyMd5(), bodiesBefore, `a refused apply (${what}) changes nothing`);
+    assert.equal(run(undo).status, 0, `drift undo: ${what}`);
+    assert.deepEqual(meta(), metaBefore, `undo restored ${what}`);
   }
 
-  assert.match(run(lf(FILE)).stderr, /OFFICE_PREP_CARD_PREFLIGHT: run this file as one transaction/, 'autocommit apply must refuse');
   const applied = applyAsOneMessage(FILE, { allowFailure: true });
   assert.equal(applied.status, 0, `the file must apply:\n${applied.stderr}`);
   const second = applyAsOneMessage(FILE, { allowFailure: true });
   assert.notEqual(second.status, 0, 'a second apply must refuse');
   assert.match(second.stderr, /OFFICE_PREP_CARD_PREFLIGHT: /, 'second apply names the preflight');
-  assert.notDeepEqual(bodyMd5(), bodiesBefore, 'both bodies changed');
+  const bodiesAfter = bodyMd5();
+  assert.notEqual(bodiesAfter[0], bodiesBefore[0], 'the card body changed');
+  assert.notEqual(bodiesAfter[1], bodiesBefore[1], 'the summary body changed');
   assert.deepEqual(meta(), metaBefore, 'owner, SECURITY DEFINER, volatility, search_path and grants are kept');
 
   const after = probeAll('After');
   expect(after, true, 'after the change');
   assert.equal(after['card/admin'], adminCard, 'admin card payload is unchanged');
-  assert.equal(after['summary/admin'], adminSummary, 'admin summary payload is unchanged');
-  for (const k of Object.keys(after)) if (!k.endsWith('/office')) assert.equal(after[k].replace(/\s+/g, ' '), before[k].replace(/\s+/g, ' '), `${k} unchanged`);
+  // The one intended change for admin: total_qty is NULL for the product invoiced in two units (it summed 5 before).
+  const unmixed = payload(adminSummary); for (const t of unmixed.top_products) if (t.product_name === `[PC] Product ${RUN}`) t.total_qty = null;
+  assert.deepEqual(payload(after['summary/admin']), unmixed, 'admin summary is unchanged except the mixed-unit total_qty');
+  assert.deepEqual(payload(after['summary/rep']), unmixed, 'a sales rep summary is unchanged except the mixed-unit total_qty');
+  for (const k of Object.keys(after)) if (!k.endsWith('/office') && !k.startsWith('summary/admin') && !k.startsWith('summary/rep')) assert.equal(after[k].replace(/\s+/g, ' '), before[k].replace(/\s+/g, ' '), `${k} unchanged`);
 
   const card = payload(after['card/office']); const summary = payload(after['summary/office']);
   assert.equal(card.farm_name, `[PC] Farm ${RUN}`);
   assert.equal(card.balance_credit.open_ar_cents, 123400);
   assert.equal(card.balance_credit.credit_limit_cents, 500000);
   assert.equal(card.contacts[0].name, '[PC] Contact');
-  assert.deepEqual(summary.top_products.map((p) => [p.product_name, p.total_revenue_cents]), [[`[PC] Product ${RUN}`, 123400]], 'top products by revenue');
-  assert.deepEqual(card, payload(after['card/admin']), 'Office reads exactly what admin reads');
+  assert.deepEqual(summary.top_products.map((p) => [p.product_name, p.total_revenue_cents, p.total_qty === null ? null : Number(p.total_qty)]),
+    [[`[PC] Product ${RUN}`, 123400, null], [`[PC] Single unit ${RUN}`, 1000, 4]], 'top products by revenue; a mixed-unit quantity is NULL, a single-unit one is summed');
+  assert.deepEqual(card, payload(after['card/admin']), 'Office reads exactly what admin reads (card)');
+  assert.deepEqual(summary, payload(after['summary/admin']), 'Office reads exactly what admin reads (summary, incl. total_invoiced_cents)');
+  assert.deepEqual(card.top_products_by_quantity.map((p) => [p.product_name, p.unit, Number(p.total_quantity)]).sort(),
+    [[`[PC] Product ${RUN}`, null, 2], [`[PC] Product ${RUN}`, 'Lb', 3], [`[PC] Single unit ${RUN}`, 'Gal', 4]], 'the card still lists quantities per product and unit');
   const leak = [...keys(card), ...keys(summary)].filter((k) => /cost|margin|profit/i.test(k));
   assert.deepEqual(leak, [], `no cost, margin or profit key: ${leak.join(',')}`);
+
+  // p_season: Office may ask for another season, exactly as admin can (documented; the card sends none).
+  const season = (u) => attempt(u, `${signIn(u)} BEGIN ${asUser(`r := public.get_customer_purchase_summary('${C}', '2020');`)} v := 'ok ' || r::text; EXCEPTION WHEN OTHERS THEN v := 'refused ' || SQLERRM; END;`);
+  assert.equal(season(OFFICE), season(ADMIN), 'Office gets the same answer for another season as admin');
+  assert.match(season(OFFICE), /^ok\|ok /, 'Office may ask for another season');
+  assert.match(season(DRIVER), /^ok\|refused .*PURCHASE_INTELLIGENCE_ACCESS_DENIED/, 'a driver is still refused for another season');
 
   // Role change takes effect at once: an office user moved to driver is refused again.
   const moved = attempt(ADMIN, asUser(`v := public.admin_update_profile('${OFFICE_GONE}', 'driver', NULL, NULL, NULL, NULL, 'pc-role-gone-${RUN}')::text;`), { commit: true });
   assert.match(moved, /^ok\|.*"success" ?: ?true/, `the admin moves the role: ${moved}`);
   assert.match(attempt(OFFICE_GONE, READS.card(OFFICE_GONE)), /^ok\|refused .*PURCHASE_INTELLIGENCE_ACCESS_DENIED/, 'a former office user is refused');
   assert.match(attempt(OFFICE_GONE, READS.summary(OFFICE_GONE)), /^ok\|refused .*PURCHASE_INTELLIGENCE_ACCESS_DENIED/, 'a former office user is refused (summary)');
+
+  // Rollback script: the forward file's definitions are its preflight, the 20261013220000 ones its postflight.
+  const reversed = applyAsOneMessage(REVERSE, { allowFailure: true });
+  assert.equal(reversed.status, 0, `the rollback must apply:\n${reversed.stderr}`);
+  assert.deepEqual(bodyMd5(), bodiesBefore, 'the rollback restores both bodies');
+  assert.deepEqual(meta(), metaBefore, 'the rollback keeps owner, grants and settings');
+  expect(probeAll('Rolled back'), false, 'after the rollback (Office refused again)');
+  const again = applyAsOneMessage(REVERSE, { allowFailure: true });
+  assert.notEqual(again.status, 0, 'a second rollback must refuse');
+  assert.match(again.stderr, /OFFICE_PREP_CARD_REVERSE_PREFLIGHT: /, 'second rollback names its preflight');
+
+  // The forward file also applies, atomically, under plain autocommit psql (no -1, no ON_ERROR_STOP).
+  const plain = runPlain(lf(FILE));
+  assert.doesNotMatch(plain.stderr, /ERROR/, `plain psql apply:\n${plain.stderr}`);
+  assert.deepEqual(bodyMd5(), bodiesAfter, 'plain psql applies exactly the same bodies');
+  expect(probeAll('Re-applied'), true, 'after re-applying the forward file');
   console.log('OFFICE_PREP_CARD_PROOF_PASS');
 }
 

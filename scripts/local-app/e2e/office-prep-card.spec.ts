@@ -5,9 +5,12 @@ import { localSql } from './local-db';
 // Office opens a customer, sees the Call Prep card (both reads answer 200), and logs a call, at desktop, iPad and phone
 // widths. Invented data only; the lane's seeded user is moved to the office role for the test and put back.
 const email = process.env.LOCAL_TEST_EMAIL!;
-const me = `(SELECT id FROM public.profiles WHERE email = '${email}')`;
-const setMyRole = (role: 'admin' | 'office') => localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-  UPDATE public.profiles SET role = '${role}' WHERE email = '${email}'; COMMIT;`);
+const emailSql = email.replaceAll("'", "''");
+const me = `(SELECT id FROM public.profiles WHERE email = '${emailSql}')`;
+// LOW 17: put the seeded user back to the role it had, not always admin.
+let originalRole = 'admin';
+const setMyRole = (role: string) => localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+  UPDATE public.profiles SET role = '${role}' WHERE email = '${emailSql}'; COMMIT;`);
 const [customer, contact] = [randomUUID(), randomUUID()];
 const farm = `Invented Prep Card Farm ${customer.slice(0, 6)}`;
 const summary = `Invented prep card call ${customer.slice(0, 8)}`;
@@ -15,8 +18,12 @@ const summary = `Invented prep card call ${customer.slice(0, 8)}`;
 // One shared customer and user: the three widths run one after another (the lane's config already runs one worker).
 test.describe.configure({ mode: 'serial' });
 
+test.beforeEach(() => {
+  originalRole = localSql(`SELECT role FROM public.profiles WHERE email = '${emailSql}';`);
+});
+
 test.afterEach(() => {
-  setMyRole('admin');
+  setMyRole(originalRole);
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     DELETE FROM public.activity_feed WHERE related_entity_type = 'customer_interaction'
       AND related_entity_id IN (SELECT id FROM public.customer_interactions WHERE customer_id = '${customer}');
@@ -56,6 +63,7 @@ for (const [name, width, height] of [['desktop', 1280, 900], ['ipad', 820, 1180]
     await expect(page.getByText(/open quotes/)).toBeVisible();
     await expect(page.getByText(/PURCHASE_INTELLIGENCE_ACCESS_DENIED/)).toHaveCount(0);
     // The page may ask for the card more than once; every answer is 200 and both reads were made.
+    await page.waitForLoadState('networkidle');
     expect(new Set(reads)).toEqual(new Set(['get_customer_prep_card:200', 'get_customer_purchase_summary:200']));
     await page.screenshot({ path: test.info().outputPath(`office-prep-card-${name}.png`) });
 

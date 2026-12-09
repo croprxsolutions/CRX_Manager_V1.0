@@ -7,38 +7,47 @@
 -- on the card. The screen itself has no role test, so nothing in the app needs to change.
 --
 -- WHAT THIS DOES
--- Re-creates both functions from their newest bodies (20261013220000) with one change each: `public.is_office()` joins
--- `public.is_admin()` in the allow test. Reads only: no data, table, policy or grant changes.
---   * Office reads what admin reads on the card: contacts, A/R, credit limit, prepay balance, last invoice and
---     conversation, open work counts, verified facts, acres tier, and top products by revenue and volume. No cost,
---     margin or profit value is in either payload (checked by the proof). Office already reads invoices (M8).
---   * Admin and sales rep: unchanged (a rep still reads any customer's card). Driver, applicator, entity recipient and
+-- Re-creates both functions from their newest bodies (20261013220000) with `public.is_office()` added to the allow test
+-- (`is_admin() OR is_office() OR a sales rep on a real customer`). Reads only: no data, table, policy or grant change.
+--   * Office reads exactly what admin reads on the card: contacts, A/R, credit limit, prepay balance, last invoice and
+--     conversation (its type, outcome and call summary text), open work counts, the verified facts' text, acres tier, and top
+--     products by revenue and volume. No cost, margin or profit key is in either payload (checked by the proof). Taha decided
+--     on 9 Dec 2026 that Office may see the call summaries and verified-fact text; Office already logs calls and reads invoices.
+--   * p_season: the summary takes an optional season. An Office caller can ask for any season, exactly as admin and a sales rep
+--     already can (the card sends none). These are totals of invoices Office can already read.
+--   * One change beyond the role: the summary's top_products.total_qty is now NULL for a product invoiced in more than one
+--     unit, instead of a sum that mixes units (the card never shows it; per-unit totals are in top_products_by_quantity).
+--   * Admin and sales rep: unchanged otherwise (a rep still reads any customer's card). Driver, applicator, entity recipient and
 --     any inactive profile: still refused. is_office() is true only for an active office profile.
 --   * Owner, SECURITY DEFINER, STABLE, search_path and the EXECUTE grants (authenticated, service_role) are kept.
 --
--- PINS: one md5 per function over body (CR stripped), kind, language, return type, planner support, security mode,
--- strict, volatility, leakproof, cost, parallel, owner, settings, argument list and sorted EXECUTE grants. The preflight
--- refuses unless both functions are 20261013220000's and is_office() is M8's (checked after a no-op GRANT lock, so another
--- session's change is seen and refused or waits and fails, never replaced unseen) and the office role is in. The
--- postflight refuses unless both are exactly this file's. The pins were taken from a replay of every migration on
--- staging ccef10128; read the live bodies' md5 (read-only) before applying, and restamp if staging's newest stamp passes
--- this file's. Supported apply: one transaction that stops at the first error (psql -1 -v ON_ERROR_STOP=1, the Supabase
--- migration runner); plain autocommit psql is refused.
+-- HOW IT APPLIES: the whole change (lock, checks, both replacements, final checks) is ONE `DO` statement, so it is all or
+-- nothing in any apply mode: the Supabase migration runner, `psql -1`, or plain `psql -f` without ON_ERROR_STOP. The only
+-- other statement is the temp fingerprint helper; if it fails, the DO fails on the missing helper and changes nothing.
 --
--- ROLLBACK: re-apply the two 20261013220000 bodies (git, origin/main) with the same pins; Office is then refused again.
+-- PINS: one md5 per function over body (CR stripped, as applied files may carry CRLF), kind, language name, return type,
+-- planner support, security mode, strict, volatility, leakproof, cost, parallel, owner, settings, argument list and sorted
+-- EXECUTE grants. It first locks the three functions with a no-op `REVOKE GRANT OPTION FOR EXECUTE ... FROM postgres` (it
+-- rewrites the catalog row without changing any value, adds nothing back and resets no setting), so a change another session
+-- committed earlier is seen by the checks, and one it tries later waits and then fails ("tuple concurrently updated"). The
+-- checks: both functions are 20261013220000's, is_office() is M8's own definition (these definer reads trust it), there is
+-- exactly one function of each of the three names in public (an extra overload could make the card's one-argument call
+-- ambiguous), and profiles_role_check is the reviewed list with 'office' in it. A postflight refuses unless both functions are
+-- exactly this file's. The pins were taken from a replay of every migration on staging ccef10128; read the live bodies' md5
+-- (read-only) before applying, and restamp if staging's newest stamp passes this file's.
+--
+-- ROLLBACK: scripts/smoke/office-prep-card-reverse.sql (same shape: its preflight expects THIS file's two definitions, its
+-- postflight the 20261013220000 ones). Office is then refused again.
 --
 -- Proof: node scripts/smoke/prove-office-prep-card-real-schema.mjs
 -- ORDERING: after 20270420190000 (M5) and 20270420180000 (M14), above staging's newest 20270420150100.
-
-SET LOCAL lock_timeout = '5s';
-
-CREATE TEMP TABLE office_prep_card_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
 
 -- One md5 per function over its body (CR stripped) and every catalog property listed above; its own search_path and
 -- qualified catalog names keep the text the same in any session.
 CREATE OR REPLACE FUNCTION pg_temp.office_prep_card_fingerprint(p_sig text) RETURNS text LANGUAGE sql STABLE
 SET search_path = public, pg_temp AS $fp$
-  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text || '|' || p.prolang::regproc::text || '|' || p.prolang::text
+  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text
+    || '|' || (SELECT l.lanname::text FROM pg_catalog.pg_language l WHERE l.oid = p.prolang)
     || '|' || p.prorettype::regtype::text || '|' || p.proretset::text || '|' || p.prosupport::text
     || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text
     || '|' || p.proleakproof::text || '|' || p.procost::text || '|' || p.proparallel::text || '|' || p.proowner::regrole::text
@@ -50,48 +59,39 @@ SET search_path = public, pg_temp AS $fp$
     FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure(p_sig)
 $fp$;
 
-DO $guard$
+DO $apply$
 BEGIN
-  -- Under autocommit the ON COMMIT DROP marker is already gone here: refuse before any change.
-  IF to_regclass('pg_temp.office_prep_card_tx') IS NULL THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: run this file as one transaction (psql -1 or the apply script)';
-  END IF;
-  IF (SELECT transaction_id FROM pg_temp.office_prep_card_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: run this file as one transaction (psql -1 or the apply script)';
-  END IF;
-  -- Each check below reads the catalog afresh, after the locks: only READ COMMITTED does that.
+  PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
+  -- Each check below reads the catalog afresh, after the lock: only READ COMMITTED does that.
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: run at READ COMMITTED (the checks must see every committed definition)';
   END IF;
-END $guard$;
 
--- Lock the three definitions before checking them. Each GRANT gives the owner the EXECUTE it already holds: that rewrites
--- the function's catalog row without changing any value in it, so a change another session committed earlier is seen by
--- the check below, one it tries later waits for this transaction and then fails ("tuple concurrently updated"), and no
--- reviewed setting is reset by the lock itself (an ALTER ... SET would hide drift in the one setting it writes).
-GRANT EXECUTE ON FUNCTION public.get_customer_prep_card(uuid) TO postgres;
-GRANT EXECUTE ON FUNCTION public.get_customer_purchase_summary(uuid,text) TO postgres;
-GRANT EXECUTE ON FUNCTION public.is_office() TO postgres;
+  -- Lock all three definitions (a no-op: see PINS above).
+  REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.get_customer_prep_card(uuid) FROM postgres;
+  REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.get_customer_purchase_summary(uuid,text) FROM postgres;
+  REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.is_office() FROM postgres;
 
-DO $preflight$
-BEGIN
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM 'b38997681517a0665e4807dd3c9d7ef2' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '3e93406832adf4d335ca6c8a75be97cc' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: get_customer_prep_card is not the reviewed 20261013220000 definition (missing, drifted or already replaced)';
   END IF;
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM 'b28907f8df422980d56478dfea6d01a9' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM 'b59398146cac3c88823c3403f2ae48e8' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: get_customer_purchase_summary is not the reviewed 20261013220000 definition (missing, drifted or already replaced)';
   END IF;
-  -- M8 must be in, and is_office() must be M8's own definition (active office profile only), not just present: these
-  -- reads are SECURITY DEFINER and trust it. The role list must allow office.
-  IF pg_temp.office_prep_card_fingerprint('public.is_office()') IS DISTINCT FROM '27f0980ec172264b798cfbe11efbbf38' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.is_office()') IS DISTINCT FROM 'f7b491b92633e4909e9c9b76a430c9a0' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: is_office() is not the reviewed M8 definition (missing or drifted)';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'public.profiles'::regclass AND conname = 'profiles_role_check'
-                  AND pg_catalog.pg_get_constraintdef(oid) LIKE '%''office''%') THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: M8 (20270405130000_m8_office_role) is not applied: the office role is missing';
+  IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'get_customer_prep_card') <> 1
+     OR (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'get_customer_purchase_summary') <> 1
+     OR (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'is_office') <> 1 THEN
+    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: an extra overload of get_customer_prep_card, get_customer_purchase_summary or is_office exists in public (the reads would be ambiguous or bypassed)';
   END IF;
-END $preflight$;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'public.profiles'::pg_catalog.regclass AND conname = 'profiles_role_check'
+                  AND pg_catalog.pg_get_constraintdef(oid) = $pin$CHECK ((role = ANY (ARRAY['admin'::text, 'sales_rep'::text, 'driver'::text, 'applicator'::text, 'entity_recipient'::text, 'office'::text])))$pin$) THEN
+    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: profiles_role_check is not the reviewed role list with office in it (M8 missing or the list changed)';
+  END IF;
 
+  EXECUTE $create_card$
 CREATE OR REPLACE FUNCTION public.get_customer_prep_card(p_customer_id uuid)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -242,7 +242,9 @@ BEGIN
   );
 END;
 $function$;
+$create_card$;
 
+  EXECUTE $create_summary$
 CREATE OR REPLACE FUNCTION public.get_customer_purchase_summary(p_customer_id uuid, p_season text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -300,7 +302,10 @@ BEGIN
       FROM (
         SELECT
           p.product_name AS product_name,
-          SUM(ii.quantity) AS total_qty,
+          -- NULL when the product was invoiced in more than one unit: a sum must never mix units (the per-unit
+          -- totals are in get_customer_prep_card.top_products_by_quantity).
+          CASE WHEN COUNT(DISTINCT COALESCE(NULLIF(ii.unit_size, ''), NULLIF(ii.rate_unit, ''), '')) > 1
+               THEN NULL ELSE SUM(ii.quantity) END AS total_qty,
           SUM(ii.extended_cents)::bigint AS total_revenue_cents
         FROM public.invoices i
         JOIN public.invoice_items ii ON ii.invoice_id = i.id
@@ -321,14 +326,12 @@ BEGIN
   );
 END;
 $function$;
+$create_summary$;
 
-
-DO $postflight$
-BEGIN
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM 'fc3ef25ac448400bc6cf8dab475f57f6' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM 'd25c876b793e91b062a789b34825cd59' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_POSTFLIGHT: get_customer_prep_card is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM 'd18c4fabef5ffbad224b98c75493649a' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM '3aa7f2c6a00ffa36e38cba807d1cae24' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_POSTFLIGHT: get_customer_purchase_summary is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
-END $postflight$;
+END $apply$;

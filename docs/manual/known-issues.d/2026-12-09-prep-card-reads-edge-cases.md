@@ -1,0 +1,5 @@
+## 2026-12-09 — Prep card reads: small edge cases left as they were (Sol advisory, Office Prep card change)
+
+**Severity:** LOW. **Area:** customer Call Prep card (`get_customer_prep_card`, `get_customer_purchase_summary`). **Status:** OPEN. **Owner:** unassigned. **Tracked:** none yet.
+
+Sol's advisory review of the Office Prep card change listed behaviours that were already in the functions before Office was added, so they affect admin and sales rep the same and were not changed there: an inactive primary contact can still list first; the latest conversation and the six verified facts have no tie-break when timestamps are equal; the summary reads `p_season` before it checks the role (a bad season gives a number error instead of the denial); cents are sent as JSON numbers (a value above 2^53 would round in the browser) and the totals are cast back to bigint (a sum above bigint would fail the call). None is reachable with today's data sizes. Fix with a new migration when one of them matters.

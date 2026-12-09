@@ -81,7 +81,7 @@ async function closeJob(page: Page, panel: ReturnType<Page['locator']>) {
   await panel.getByRole('button', { name: 'Close job' }).click();
   await expect(page.getByText(/2 passes, 60 ac sprayed.*The crew marked this job done/)).toBeVisible();
   const closed = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/close_field_job'));
-  await page.getByRole('dialog').getByRole('button', { name: 'Close job' }).click();
+  await page.getByRole('button', { name: 'Close job' }).last().click();
   expect((await closed).ok()).toBe(true);
   await expect(page.getByText('Job closed. Spray records written.')).toBeVisible();
   await expect(panel.locator('span', { hasText: /^Closed$/ })).toBeVisible();

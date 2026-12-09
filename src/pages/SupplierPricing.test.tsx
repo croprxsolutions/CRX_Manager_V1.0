@@ -682,9 +682,9 @@ describe('SupplierPricing page', () => {
       conversion_unit: 'lb', comparison_status: 'comparable', comparison_note: null,
       link_status: 'confirmed', is_reusable: true, is_preferred: false, is_active: true,
     });
-    const approved = (linkId: string, cents: bigint, quantity: string, perLbCents: bigint) => ({
+    const approved = (linkId: string, cents: bigint, quantity: string, perLbCents: bigint, unit = 'LB') => ({
       vendor_id: 'vendor-1', vendor_name: 'The Andersons', product_supplier_link_id: linkId,
-      quoted_package_cost_cents: cents, quoted_package_quantity: quantity, normalized_cost_cents: perLbCents,
+      quoted_package_cost_cents: cents, quoted_package_quantity: quantity, quoted_price_unit: unit, normalized_cost_cents: perLbCents,
       effective_from: '2026-07-01', comparison_status: 'comparable', is_best_comparable: false,
     });
     const row = (n: number, linkId: string, cents: bigint, quantity: number) => ({
@@ -697,16 +697,18 @@ describe('SupplierPricing page', () => {
     mockGetWorkspace.mockResolvedValue({
       vendors: [{ id: 'vendor-1', name: 'The Andersons' }],
       products: [{ id: 'product-1', product_name: 'Urea', sku: 'U-1', inventory_unit: 'lb' }],
-      links: [link('link-1'), link('link-2')],
+      links: [link('link-1'), link('link-2'), link('link-3')],
       imports: [makeImportSummary('import-1', 'The Andersons')],
       aliases: [],
       evidence: [{
-        product_id: 'product-1', supplier_quote_count: 2, comparable_quote_count: 2,
+        product_id: 'product-1', supplier_quote_count: 3, comparable_quote_count: 3,
         replacement_cost_cents: 1n, replacement_cost_as_of: '2026-07-01', best_supplier: 'The Andersons',
         last_paid_cents: null, last_paid_as_of: null, recent_po_weighted_average_cents: null,
         recent_po_window: 'trailing_12_months', comparison_status: 'comparable',
         // link-1: $40.00 for 2000 lb = 2 cents/lb. link-2: $2.00 for 200 lb = 1 cent/lb.
-        suppliers: [approved('link-1', 4_000n, '2000.00000000', 2n), approved('link-2', 200n, '200.00000000', 1n)],
+        // link-3's approved quote was in another unit, so it is not compared exactly: the rounded cents (3 vs 2) warn.
+        suppliers: [approved('link-1', 4_000n, '2000.00000000', 2n), approved('link-2', 200n, '200.00000000', 1n),
+          approved('link-3', 4_000n, '1.00000000', 2n, 'ton')],
       }],
     });
     mockGetImport.mockResolvedValue({
@@ -719,16 +721,17 @@ describe('SupplierPricing page', () => {
         row(4, 'link-1', 1_200n, 1000), // 1.2 cents/lb: exactly 40% below, no warning (rounded 1 vs 2 would warn).
         row(5, 'link-1', 1_199n, 1000), // 1.199 cents/lb: just over 40% below.
         row(6, 'link-1', 2_800n, 1000), // 2.8 cents/lb: exactly 40% above, no warning.
+        row(7, 'link-3', 2_700n, 1000), // As row 2, but the approved unit differs.
       ],
     });
 
     renderSupplierPricing();
     fireEvent.click(await screen.findByRole('button', { name: /The Andersons/ }));
 
-    expect(await screen.findByText(
+    expect(await screen.findAllByText(
       'Check this price: $0.03 per lb is more than 40% above the current approved $0.02 per lb'
       + ' (effective 2026-07-01). This warning does not block approval.',
-    )).toBeInTheDocument();
+    )).toHaveLength(2);
     expect(screen.getByText(
       'Check this price: $0.01 per lb is more than 40% above the current approved $0.01 per lb'
       + ' ($1.45 for 100 lb vs $2.00 for 200 lb; effective 2026-07-01). This warning does not block approval.',
@@ -737,7 +740,7 @@ describe('SupplierPricing page', () => {
       'Check this price: $0.01 per lb is more than 40% below the current approved $0.02 per lb'
       + ' (effective 2026-07-01). This warning does not block approval.',
     )).toBeInTheDocument();
-    expect(screen.getAllByText(/^Check this price/)).toHaveLength(3);
+    expect(screen.getAllByText(/^Check this price/)).toHaveLength(4);
   });
 
   it('compares a few-cents-per-unit quote exactly, and shows a sub-cent cost as less than $0.01', async () => {

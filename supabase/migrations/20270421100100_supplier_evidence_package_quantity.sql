@@ -1,9 +1,10 @@
--- Supplier evidence returns the approved package quantity (#2561).
+-- Supplier evidence returns the approved package quantity and unit (#2561).
 -- Record: docs/reference/migrations.d/20270421100100_supplier_evidence_package_quantity.md
--- WHAT: re-creates get_supplier_market_evidence from 20260720230000 with one added key per supplier,
--- quoted_package_quantity: the same current observation's package_quantity as exact text. Supplier Pricing's 40% jump
--- warning then compares cost_cents x approved quantity with approved cost x row quantity exactly, instead of inferring
--- the approved package size from the rounded cost per unit. Same signature, owner, grants; read only; no rows written.
+-- WHAT: re-creates get_supplier_market_evidence from 20260720230000 with two added keys per supplier,
+-- quoted_package_quantity (the same current observation's package_quantity as exact text) and quoted_price_unit (its
+-- price_unit). When the pending row's unit matches, Supplier Pricing's 40% jump warning compares cost_cents x approved
+-- quantity with approved cost x row quantity exactly, instead of inferring the approved package size from the rounded
+-- cost per unit. Same signature, owner, grants; read only; no rows written.
 -- ROLLBACK (its own reviewed forward migration): CREATE OR REPLACE with the 20260720230000 body.
 SET LOCAL lock_timeout = '5s';
 
@@ -39,6 +40,7 @@ BEGIN
       o.product_supplier_link_id,
       o.cost_cents,
       o.package_quantity,
+      o.price_unit,
       o.effective_from,
       o.observed_at,
       l.inventory_units_per_supplier_unit,
@@ -83,6 +85,7 @@ BEGIN
         'product_supplier_link_id', product_supplier_link_id,
         'quoted_package_cost_cents', cost_cents,
         'quoted_package_quantity', package_quantity::text,
+        'quoted_price_unit', price_unit,
         'normalized_cost_cents', normalized_cost_cents,
         'effective_from', effective_from,
         'comparison_status', CASE WHEN normalized_cost_cents IS NULL THEN 'cannot_compare' ELSE 'comparable' END,
@@ -162,6 +165,7 @@ BEGIN
   END IF;
   IF NOT (SELECT p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_temp']
             AND position('quoted_package_quantity' IN p.prosrc) > 0
+            AND position('quoted_price_unit' IN p.prosrc) > 0
           FROM pg_catalog.pg_proc p WHERE p.oid = v_fn) THEN
     RAISE EXCEPTION 'SUPPLIER_EVIDENCE_QTY_POSTFLIGHT: security definer, search_path or new key missing';
   END IF;

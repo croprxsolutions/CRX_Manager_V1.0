@@ -184,10 +184,12 @@ function priceJumpText(
   if (!last || last.normalized_cost_cents === null) return null;
   const lastCents = last.normalized_cost_cents;
   const rounded = jumpDirection(cost.cents, lastCents);
-  // #2561: both quotes are on the same link, so in the same supplier unit and conversion. With both package sizes,
-  // compare cost per supplier unit exactly (row cost x approved size against approved cost x row size); its answer is
-  // final, warning or not, because rounded per-unit cents can both hide and invent a swing at a few cents per unit.
-  const approvedQuantity = packageQuantityUnits(last.quoted_package_quantity);
+  // #2561: with both package sizes in the same unit, compare cost per unit exactly (row cost x approved size against
+  // approved cost x row size); its answer is final, warning or not, because rounded per-unit cents can both hide and
+  // invent a swing at a few cents per unit. A different or unknown approved unit keeps the inference below.
+  const sameUnit = !!row.price_unit && !!last.quoted_price_unit
+    && row.price_unit.trim().toLowerCase() === last.quoted_price_unit.trim().toLowerCase();
+  const approvedQuantity = sameUnit ? packageQuantityUnits(last.quoted_package_quantity) : null;
   const rowQuantity = packageQuantityUnits(row.package_quantity);
   let direction: string | null;
   if (approvedQuantity !== null && rowQuantity !== null) {

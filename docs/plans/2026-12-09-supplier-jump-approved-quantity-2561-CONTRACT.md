@@ -35,6 +35,10 @@ One PR into `staging`. Live apply needs Mason's yes; staging frozen until v0.3.0
 
 None (the 40% rule and warn-not-block are Mason's 2026-11-25 decisions).
 
+## Luna round 1 (2026-12-09)
+
+- MED fixed: an approved observation may be in a different unit from the pending row (the old import accepted a supplied unit), so the function also returns `quoted_price_unit` and the exact comparison runs only when the two units match (trimmed, case-insensitive); otherwise the previous inference stays. Test row 7.
+
 ## Challenge (Astra `gpt-6.2-astra` high, 2026-12-09, 20 findings) and settlement
 
 - Fixed: #4 when the package prices are what show the swing, each is named with its own size ("$1.45 for 100 lb vs $2.00 for 200 lb"); #5 the exact comparison is final (no fallback to rounded cents once both sizes are known); #16 tests cover both directions, exactly 40% each way, and the case where rounded cents would wrongly warn.

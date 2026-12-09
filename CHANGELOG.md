@@ -111,7 +111,7 @@ Releases of CRX Manager, newest first.
 * inbox catches up after a dropped live connection (#2905) (#2989)
 
 #### 🧹 Refactors & Chore
-* back-merge main after 46875d0f0 (#3344)
+* back-merge main after eaddd1495 (resolves #3352 conflict) (#3361)
 * one skip reply covers a Sol run with repeats and new findings (#3308)
 * PROGRESS marks #2620 on staging (#3307)
 * skip-request helper session tells the PR session once the reply is recorded (#3299)

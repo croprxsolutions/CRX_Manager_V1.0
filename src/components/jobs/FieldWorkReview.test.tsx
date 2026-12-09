@@ -125,6 +125,10 @@ describe('FieldWorkReview', () => {
     await screen.findByText('Close this job?');
     view.rerender(<FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits onJobClosed={onJobClosed} />);
     await waitFor(() => expect(screen.queryByText('Close this job?')).not.toBeInTheDocument());
+    // Saving the edit must not bring the old confirmation back.
+    view.rerender(<FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={false} onJobClosed={onJobClosed} />);
+    await screen.findByRole('button', { name: 'Close job' });
+    expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
     expect(rpc.mock.calls.some((c) => c[0] === 'close_field_job')).toBe(false);
   });
 

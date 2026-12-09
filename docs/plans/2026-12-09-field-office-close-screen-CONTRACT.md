@@ -75,3 +75,10 @@ None. Authority, removal rights, close rules and undo are settled in the 2.2 con
 - MED dialogs closed after a refused save: fixed; the closure and link dialogs close only on success (unit test keeps the typed values after a refusal).
 - MED every non-open status read "Closed": fixed; completed shows Closed, or "Closed · nothing sprayed" when no acres were sprayed; cancelled and invoiced show their own words.
 - LOW e2e spec leaves test rows: refuted; the walkthrough runs on a throwaway local database rebuilt per run, every row uses a unique run suffix, and the spec never reads rows it did not create.
+
+## Luna round 2 (gpt-6-luna xhigh, head 35fcf750f5, FINDINGS 4)
+
+- MED withdrawn Close/End unsprayed confirm could reopen after the edit was saved: fixed; a job edit clears that pending confirmation (unit test rerenders clean and checks it stays closed).
+- MED spec inserts the job without `stock_path`: refuted; the batch switch is on before the insert and the spec asserts `stock_path = 'batch'` right after it (spec line 46), which passed in the recorded run at 7d704f34f8.
+- LOW Refresh left review buttons live during the read: fixed; Refresh holds the panel busy until the read lands.
+- LOW spec restored the login to admin rather than its starting role: fixed; it records and restores the starting role.

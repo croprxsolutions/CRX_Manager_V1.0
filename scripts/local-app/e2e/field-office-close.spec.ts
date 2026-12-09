@@ -89,6 +89,7 @@ async function closeJob(page: Page, panel: ReturnType<Page['locator']>) {
 
 test('the office reviews and closes a batch job; stock leaves once; an applicator cannot close', async ({ page }) => {
   test.setTimeout(240_000);
+  const startRole = localSql(`SELECT role FROM public.profiles WHERE email = '${login}';`);
   setRole(localSql(`SELECT id FROM public.profiles WHERE email = '${login}';`), 'admin');
   const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${login}' AND role = 'admin';`);
   expect(actor).toMatch(/^[0-9a-f-]{36}$/);
@@ -191,7 +192,7 @@ test('the office reviews and closes a batch job; stock leaves once; an applicato
     expect(localSql(`SELECT count(*) FROM public.application_records ar JOIN public.job_applied_records r ON r.id=ar.job_applied_record_id
       WHERE r.job_id='${two.job}';`)).toBe('2');
   } finally {
-    setRole(actor, 'admin');
+    setRole(actor, startRole);
     localSql(`UPDATE public.app_settings SET setting_value='${batchSwitch.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
   }
 });

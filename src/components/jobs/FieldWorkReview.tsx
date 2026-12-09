@@ -122,7 +122,13 @@ function useFieldWork(jobId: string, actorId: string) {
     return succeeded;
   };
 
-  return { work, createdBy, loadError, busy, setBusy, load, send };
+  // Refresh holds the buttons until the new read lands, so nothing is sent with a version the screen is replacing.
+  const refresh = async () => {
+    setBusy(true);
+    try { await load(); } finally { setBusy(false); }
+  };
+
+  return { work, createdBy, loadError, busy, setBusy, load, refresh, send };
 }
 
 function FieldAcresTable({ fields, open, busy, onCloseAcres }: {
@@ -360,9 +366,13 @@ function closedLabel(work: FieldJobWork): string {
 }
 
 export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, onJobClosed }: FieldWorkReviewProps) {
-  const { work, createdBy, loadError, busy, setBusy, load, send } = useFieldWork(jobId, actorId);
+  const { work, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
   const [pending, setPending] = useState<Pending | null>(null);
   const done = () => setPending(null);
+  // A job edit withdraws an open Close or End unsprayed for good; it must not come back once the edit is saved.
+  useEffect(() => {
+    if (hasUnsavedEdits) setPending((p) => (p?.kind === 'close' || p?.kind === 'unsprayed' ? null : p));
+  }, [hasUnsavedEdits]);
 
   /** Close re-reads first, so the confirmation describes the work as it is now, not as the page first loaded it. */
   const openClose = async () => {
@@ -404,7 +414,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
           {!open
             ? <Badge variant={work.status === 'cancelled' ? 'default' : 'success'}>{closedLabel(work)}</Badge>
             : work.ready_for_review ? <Badge variant="info">Ready for review</Badge> : <Badge variant="default">Crew still working</Badge>}
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void load(); }}>Refresh</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void refresh(); }}>Refresh</Button>
         </span>
       </div>
       <p className="text-sm text-secondary">

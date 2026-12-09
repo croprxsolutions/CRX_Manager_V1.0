@@ -288,6 +288,10 @@ $create_summary$;
   IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM 'b59398146cac3c88823c3403f2ae48e8' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_POSTFLIGHT: get_customer_purchase_summary is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
+  -- Count the overloads again after the replacement, so an extra one created meanwhile and already committed is seen.
+  IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname IN ('get_customer_prep_card', 'get_customer_purchase_summary')) <> 2 THEN
+    RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_POSTFLIGHT: an extra overload of get_customer_prep_card or get_customer_purchase_summary exists in public';
+  END IF;
   -- Leave the caller's lock_timeout as found (it is transaction-wide inside an explicit transaction).
   PERFORM pg_catalog.set_config('lock_timeout', v_lock_timeout, true);
 END $apply$;

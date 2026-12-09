@@ -1019,6 +1019,9 @@ export function writeProofFile(root, headSha, proof) {
       process.stderr.write(`WARNING: no copy of the proof was kept in the main checkout (${copy}): ${error.message}. Archiving this worktree before the merge would lose the proof.\n`);
     }
   }
+  // Every proof this script writes (a full clean review or a carried one) satisfies Codex's push
+  // gate in place of Luna (Codex App P2 on #3342: carried proofs were missed).
+  recordSolReceipt(root, headSha);
   return proofPath;
 }
 
@@ -3738,7 +3741,6 @@ export function run(argv = process.argv.slice(2)) {
       `reviewer binary ${codexRun.codexBin}${codexRun.fallbackUsed ? " — sandbox-startup fallback" : ""}).\n`,
     );
     askTahaAfterCleanSol(root, headAfter);
-    recordSolReceipt(root, headAfter);
     if (baseAfter !== proofBase) {
       process.stdout.write(
         `${target} (now ${baseAfter}) is ahead of the base this review was bound to. The clean review is kept, bound to ` +

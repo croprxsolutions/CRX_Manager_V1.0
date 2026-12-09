@@ -94,6 +94,17 @@ import { missingPrePushReviews, receiptDirFor } from "../.claude/hooks/review-re
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+  // Every proof file written, carried ones included, leaves the receipt (Codex App P2 on #3342).
+  const repo = path.join(tmpdir(), `sol-receipt-repo-${process.pid}`);
+  try {
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["init", "-q", repo]);
+    const carried = "9".repeat(40);
+    writeProofFile(repo, carried, { verdict: "clean", head_sha: carried, carry: { mode: "disjoint" } });
+    assert.deepEqual(missingPrePushReviews({ dir: receiptDirFor(path.join(repo, ".git")), head: carried }), []);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 }
 // Cross-check against the REAL guard validator so the minted proof shape can
 // never silently drift from what codex-push-guard actually accepts.

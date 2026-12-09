@@ -11,7 +11,7 @@ Terra (`gpt-6.1-terra`) is Codex's default model on Mason's account and the newe
 
 - One job Terra can finish alone in under ~30 minutes, with a clear finish line. Split anything bigger.
 - Money, stock, stored data, permissions or a lifecycle change: `plan-contract` first, and the contract goes in the brief. Mason said Codex gets the easy jobs; say so in one line if the job is not one, and suggest Claude builds it instead.
-- Nothing Terra runs may touch a live system. Migrations: Terra may write the file; Claude reviews and applies it through `ship.md`.
+- Nothing Terra runs may touch a live system. No database jobs: Claude writes and applies migrations itself (`ship.md`). Terra runs with full access to this computer (the residual the `codex-build.mjs` header documents), so the brief's boundaries and Claude's review are the limit; keep jobs where a slip cannot reach anything live.
 
 ## 2. Worktree
 
@@ -28,7 +28,7 @@ Write it to the session scratchpad, never inside the worktree (Terra would commi
 5. **Repo rules** – follow `AGENTS.md` and `docs/reference/coding-guidelines.md`; the CRX Hard Rules apply. Name the ones this job touches (money in whole cents, `assertRpcResult`, `checkMutationResult`, `src/lib/db.ts` only).
 6. **Checks to run** – the exact commands (`npm run typecheck`, the focused test file, `npm run lint` on changed files) and that new logic gets a test.
 7. **Out of scope** – what not to touch, including unrelated cleanups.
-8. **Boundaries** – do not commit, push, open PRs, call `gh`, Supabase, Vercel or any network service, or run a migration. Stop and say so if the job needs any of those or the brief is wrong.
+8. **Boundaries** – do not commit, push, open PRs, call `gh`, Supabase, Vercel or any network service, run a migration, or install, update or remove packages (`node_modules` is shared with the main checkout). Stop and say so if the job needs any of those or the brief is wrong.
 9. **Report** – end with: files changed, each command run with its result, anything unfinished or uncertain, and one line `TERRA_BUILD: DONE` or `TERRA_BUILD: STUCK <reason>`.
 
 Builder reasons why the code is safe never go to a reviewer later; the brief is for Terra only.

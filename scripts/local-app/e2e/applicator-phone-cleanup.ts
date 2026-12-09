@@ -72,8 +72,10 @@ export function rememberBatchSwitch(value: string): void {
   if (!existsSync(switchFile)) writeFileSync(switchFile, value);
 }
 
-export function batchSwitchBefore(): string {
-  return existsSync(switchFile) ? readFileSync(switchFile, 'utf8').trim() || 'false' : 'false';
+/** The value to put back, or null when no interrupted run left one (then the switch is left as it is). */
+export function batchSwitchBefore(): string | null {
+  if (!existsSync(switchFile)) return null;
+  return readFileSync(switchFile, 'utf8').trim() === 'true' ? 'true' : 'false';
 }
 
 export function forgetBatchSwitch(): void {

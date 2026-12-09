@@ -1065,108 +1065,12 @@ describe('ApplicatorPhone', () => {
     expect(keys[2]).not.toBe(keys[0]);
   });
 
-  it('retries an unconfirmed save with the same key after the page reloads (Codex App on #3334)', async () => {
-    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
-    const first = renderPhone();
-    await openField();
-    await chooseLoad();
-    const save = screen.getByRole('button', { name: 'Save work entry' });
-    await waitFor(() => expect(save).toBeEnabled());
-    await act(async () => { fireEvent.click(save); });
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
-    first.unmount();
-
-    renderPhone();
-    await openField();
-    expect(await screen.findByText(/Your unsaved entry for this field was kept/)).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByLabelText('Load and revision 1')).not.toBeDisabled());
-    fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
-    const retry = screen.getByRole('button', { name: 'Save work entry' });
-    await waitFor(() => expect(retry).toBeEnabled());
-    await act(async () => { fireEvent.click(retry); });
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
-    const [[firstDraft, firstKey], [retryDraft, retryKey]] = mocks.saveApplicatorWorkEntry.mock.calls;
-    expect(retryKey).toBe(firstKey);
-    expect(retryDraft).toEqual(firstDraft);
-    // Confirmed, so nothing is left to retry.
-    expect(Object.keys(localStorage).filter((name) => name.includes('pending-save'))).toEqual([]);
-  });
-
-  it('sends the last unconfirmed save again exactly, after a reload, from the kept-entry notice (Sol r5)', async () => {
-    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
-    const first = renderPhone();
-    await openField();
-    await chooseLoad();
-    const save = screen.getByRole('button', { name: 'Save work entry' });
-    await waitFor(() => expect(save).toBeEnabled());
-    await act(async () => { fireEvent.click(save); });
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
-    first.unmount();
-
-    renderPhone();
-    await openField();
-    // No confirmation is ticked again: the resend repeats what already went out.
-    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Send last save again' })); });
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
-    const [[firstDraft, firstKey], [resent, resentKey]] = mocks.saveApplicatorWorkEntry.mock.calls;
-    expect(resentKey).toBe(firstKey);
-    expect(resent).toEqual(firstDraft);
-    expect(Object.keys(localStorage).filter((name) => name.includes('applicator-phone'))).toEqual([]);
-  });
-
-  it('keeps an earlier unconfirmed save when a later edited save goes through, and keeps offering it after a refused resend (Luna)', async () => {
-    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
-    const first = renderPhone();
-    await openField();
-    await chooseLoad();
-    const save = screen.getByRole('button', { name: 'Save work entry' });
-    await waitFor(() => expect(save).toBeEnabled());
-    await act(async () => { fireEvent.click(save); });
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(save).toBeEnabled());
-    // An edited entry is a different pass with its own key; it goes through.
-    fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: 'Edited' } });
-    await waitFor(() => expect(save).toBeEnabled());
-    await act(async () => { fireEvent.click(save); });
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
-    const firstKey = mocks.saveApplicatorWorkEntry.mock.calls[0][1];
-    expect(mocks.saveApplicatorWorkEntry.mock.calls[1][1]).not.toBe(firstKey);
-    first.unmount();
-
-    // The first one's outcome is still unknown, so it is still offered with its own key.
-    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce({ code: '23514', message: 'refused' });
-    renderPhone();
-    await openField();
-    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Send last save again' })); });
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(3));
-    expect(mocks.saveApplicatorWorkEntry.mock.calls[2][1]).toBe(firstKey);
-    // A refused resend does not show the first save failed, so it is still offered with the same key.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Send last save again' })).toBeEnabled());
-  });
-
-  it('offers an unconfirmed save at once, even after the form is edited (Luna r2)', async () => {
-    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
-    renderPhone();
-    await openField();
-    await chooseLoad();
-    const save = screen.getByRole('button', { name: 'Save work entry' });
-    await waitFor(() => expect(save).toBeEnabled());
-    await act(async () => { fireEvent.click(save); });
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
-    fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: 'Edited' } });
-    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Send last save again' })); });
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
-    const [[firstDraft, firstKey], [resent, resentKey]] = mocks.saveApplicatorWorkEntry.mock.calls;
-    expect(resentKey).toBe(firstKey);
-    expect(resent).toEqual(firstDraft);
-  });
-
-  it('resends a typed time as the same moment after the phone changes time zone (Codex App on #3340)', async () => {
+  it('retries a typed time as the same moment after the phone changes time zone (Codex App on #3340)', async () => {
     const zone = process.env.TZ;
     process.env.TZ = 'America/Chicago';
     try {
       mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
-      const first = renderPhone();
+      renderPhone();
       await openField();
       await chooseLoad();
       fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-25T10:00' } });
@@ -1174,17 +1078,15 @@ describe('ApplicatorPhone', () => {
       await waitFor(() => expect(save).toBeEnabled());
       await act(async () => { fireEvent.click(save); });
       await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
-      first.unmount();
-
+      await waitFor(() => expect(save).toBeEnabled());
       process.env.TZ = 'America/Denver';
-      renderPhone();
-      await openField();
-      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Send last save again' })); });
+      await act(async () => { fireEvent.click(save); });
       await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
-      const [[firstDraft], [resent]] = mocks.saveApplicatorWorkEntry.mock.calls;
-      // 10:00 in Chicago, still 16:00 UTC after the move to Denver.
+      const [[firstDraft, firstKey], [retried, retryKey]] = mocks.saveApplicatorWorkEntry.mock.calls;
+      // 10:00 in Chicago, still 16:00 UTC after the move to Denver, under the same key.
       expect(firstDraft.startedNow).toEqual({ local: '2026-11-25T10:00', iso: '2026-11-25T16:00:00.000Z' });
-      expect(resent).toEqual(firstDraft);
+      expect(retried).toEqual(firstDraft);
+      expect(retryKey).toBe(firstKey);
     } finally {
       if (zone === undefined) delete process.env.TZ;
       else process.env.TZ = zone;

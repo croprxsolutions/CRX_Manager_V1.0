@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   areSegmentsReady, choiceKey, firstMissingAnswer, getSegmentDrafts, instantOf, localDateTimeValue, nowTime, SKIPPED_TIME_MESSAGE, timingProblem, type SaveReadiness,
 } from './applicatorPhoneFormUtils';
-import { clearPendingSave, forPhoneZone, isBlankSnapshot, readPendingSaves, readWorkEntrySnapshot, writePendingSave } from './applicatorWorkEntryDraft';
+import { forPhoneZone, isBlankSnapshot, readWorkEntrySnapshot } from './applicatorWorkEntryDraft';
 
 const tankA = { loadId: 'load-a', revisionId: 'rev-a', observedRevisionId: 'rev-a', vehicleId: 'rig-1', label: 'Tank A', tankGallons: 400, savedLeftoverGallons: null, mixedAt: null };
 const tankB = { ...tankA, loadId: 'load-b', revisionId: 'rev-b', observedRevisionId: 'rev-b', label: 'Tank B' };
@@ -109,29 +109,6 @@ describe('kept draft (#3294)', () => {
     expect(isBlankSnapshot({ ...blank, carrierRateGpa: '12' }, 10)).toBe(false);
     expect(isBlankSnapshot({ ...blank, crewMemberIds: ['crew-1'] }, 10)).toBe(false);
     expect(readWorkEntrySnapshot('text')).toBeNull();
-  });
-});
-
-describe('unconfirmed saves kept on the phone (Sol r5)', () => {
-  const day = 24 * 60 * 60 * 1000;
-
-  it('keeps one per payload, so an edited save never erases the first one', () => {
-    localStorage.clear();
-    writePendingSave('k', { scope: 'A', key: 'key-A', draft: { notes: 'a' } });
-    writePendingSave('k', { scope: 'B', key: 'key-B', draft: { notes: 'b' } });
-    clearPendingSave('k', 'B');
-    expect(readPendingSaves('k', day).map((each) => each.key)).toEqual(['key-A']);
-  });
-
-  it('drops one past the keep time from storage, and re-dates the rest with the form', () => {
-    localStorage.clear();
-    writePendingSave('k', { scope: 'A', key: 'key-A', draft: {} });
-    expect(readPendingSaves('k', day, Date.now() + day + 1)).toEqual([]);
-    expect(localStorage.getItem('crx_form_draft_k:pending-save')).toBeNull();
-    writePendingSave('k', { scope: 'A', key: 'key-A', draft: {} });
-    const later = Date.now() + day - 1;
-    readPendingSaves('k', day, later);
-    expect(readPendingSaves('k', day, later + day - 1)).toHaveLength(1);
   });
 });
 

@@ -308,9 +308,9 @@ async function loadBilledCustomerNames(jobIds: string[]): Promise<{ names: Map<s
   const growers = new Map<string, string>();
   if (jobIds.length === 0) return { names, growers };
   try {
-    // Sent in chunks so a long job list never meets the row cap or a long request (#3294 follow-up).
+    // Sent 50 jobs at a time, so even 20 payers a job stays under the 1,000-row cap, and the request stays short.
     const rows: BilledCustomerRpcRow[] = [];
-    for (const chunk of chunkIds(jobIds)) {
+    for (const chunk of chunkIds(jobIds, 50)) {
       const { data, error } = await supabase.rpc('get_jobs_billed_customers', { p_job_ids: chunk });
       if (error) throw error;
       for (const row of assertRpcResult<BilledCustomerRpcRow[]>(data, 'get_jobs_billed_customers')) rows.push(row);

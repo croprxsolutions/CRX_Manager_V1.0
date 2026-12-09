@@ -122,7 +122,7 @@ describe('applicatorPhoneApi', () => {
     await loadApplicatorPhoneJobs('applicator-1');
 
     const chunks = mocks.rpc.mock.calls.map((call) => (call[1] as { p_job_ids: string[] }).p_job_ids.length);
-    expect(chunks).toEqual([200, 50]);
+    expect(chunks).toEqual([50, 50, 50, 50, 50]);
     expect(fields.order).toHaveBeenCalledWith('id');
     expect(fields.range).toHaveBeenCalledWith(0, 999);
   });

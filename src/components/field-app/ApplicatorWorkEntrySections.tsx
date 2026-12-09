@@ -176,19 +176,11 @@ export function WorkEntrySaveAction({ canSave, saving, hint, onSave }: {
   );
 }
 
-export function RestoredDraftNotice({ onDiscard, onResend }: { onDiscard: () => void; onResend: (() => void) | null }) {
+export function RestoredDraftNotice({ onDiscard }: { onDiscard: () => void }) {
   return (
-    <div role="status" className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-sm text-amber-800">Your unsaved entry for this field was kept. Check it, then save. Ticked confirmations need ticking again.</p>
-        <Button variant="secondary" className="min-h-11 shrink-0" onClick={onDiscard}>Discard</Button>
-      </div>
-      {onResend && (
-        <div className="flex items-center justify-between gap-3 border-t border-amber-200 pt-3">
-          <p className="text-sm text-amber-800">Your last save did not confirm. Send it again first: if it already went through, it is not filed twice.</p>
-          <Button className="min-h-11 shrink-0" onClick={onResend}>Send last save again</Button>
-        </div>
-      )}
+    <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+      <p className="text-sm text-amber-800">Your unsaved entry for this field was kept. Check it, then save. Ticked confirmations need ticking again.</p>
+      <Button variant="secondary" className="min-h-11 shrink-0" onClick={onDiscard}>Discard</Button>
     </div>
   );
 }

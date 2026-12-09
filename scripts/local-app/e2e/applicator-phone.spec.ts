@@ -7,7 +7,7 @@ import { localSql } from './local-db';
 // field's restricted-use question (#3145's reader), records the gauge, and marks the job ready for review.
 // Invented data only, removed afterwards (#3296); the local admin login plays the applicator and is put back afterwards.
 // After a killed run: node scripts/local-app/walkthrough.mjs test applicator-phone-restore.spec.ts
-test('applicator phone saves a pass once despite a lost reply, keeps it after reload, and marks the job ready', async ({ page }) => {
+test('applicator phone saves a pass, keeps it after reload, and marks the job ready', async ({ page }) => {
   test.setTimeout(180_000);
   const email = process.env.LOCAL_TEST_EMAIL!;
   const login = email.replaceAll("'", "''");
@@ -81,21 +81,8 @@ test('applicator phone saves a pass once despite a lost reply, keeps it after re
     await page.getByLabel('Wind speed (mph)').fill('6');
     await page.getByLabel(`Certification ${tag}`).fill(answer);
     await page.screenshot({ path: test.info().outputPath('applicator-phone-before-save.png'), fullPage: true });
-    // The save reaches the database but its reply is lost (#3334): the phone keeps the save's receipt key.
-    await page.route('**/rest/v1/rpc/save_field_work_pass', async (route) => { await route.fetch(); await route.abort('failed'); });
     await page.getByRole('button', { name: 'Save work entry' }).click();
-    await expect(page.getByText(/It may or may not have saved/)).toBeVisible();
-    await page.unroute('**/rest/v1/rpc/save_field_work_pass');
-    expect(localSql(`SELECT count(*) FROM public.job_applied_records WHERE job_id='${id.job}';`)).toBe('1');
-    // After a reload, the same save is sent again with its key: the server answers with the first save, not a second pass.
-    await page.reload();
-    await page.getByRole('button', { name: new RegExp(jobNumber) }).click();
-    await page.getByRole('button', { name: new RegExp(fieldName) }).click();
-    await expect(page.getByText('Your last save did not confirm.', { exact: false })).toBeVisible();
-    await page.screenshot({ path: test.info().outputPath('applicator-phone-unconfirmed.png'), fullPage: true });
-    await page.getByRole('button', { name: 'Send last save again' }).click();
     await expect(page.getByText('Work entry saved.')).toBeVisible();
-    expect(localSql(`SELECT count(*) FROM public.job_applied_records WHERE job_id='${id.job}';`)).toBe('1');
 
     // Saved in the database with the answer, the load segment and the gauge.
     const saved = localSql(`SELECT f.applied_acres::text || '|' || (f.rup_values->0->>'value') || '|' || s.load_id::text || '|' || l.leftover_disposition || '|' || r.carrier_rate_gpa::text

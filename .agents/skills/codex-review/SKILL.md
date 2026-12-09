@@ -53,7 +53,7 @@ Skip for frontend-only or docs-only diffs.
 node scripts/luna-review.mjs $SCOPE
 ```
 
-Run it in the background (up to 30 minutes). It pins `gpt-6-luna`/`xhigh` (`LUNA_MODEL`), freezes the diff, runs Codex read-only in a neutral temp folder with no user config, feeds the diff with canaries on stdin and validates the reply. It writes no proof, so it can never satisfy or corrupt a gate.
+Run it in the background (up to 30 minutes). It pins `gpt-6-luna`/`xhigh` (`LUNA_MODEL`), freezes the diff, and on a whole-branch round runs Codex read-only inside the same sanitized packet Sol reads (both full trees, no Git, no user config; Mason, 2026-12-09), so it can open callers and other migrations. A `--commit` or `--uncommitted` round still sees only the diff. The diff also goes on stdin with canaries, and the reply is validated. It writes no proof, so it can never satisfy or corrupt a gate.
 
 | Exit | Last line | Meaning |
 |---|---|---|
@@ -87,7 +87,7 @@ It runs `codex exec` (never `codex review`, which reads this repo's instruction 
 
 Base, 24-hour life, quiet-head pre-flight, round limits, applied history and every carry mode: `docs/reference/sol-proof-mechanics.md`.
 
-**Briefing.** Both prompts are fixed in code (`buildLunaPrompt` in `scripts/luna-review.mjs`, `buildCodexReviewPrompt` in `scripts/write-codex-push-proof.mjs`): adversarial, every finding with severity, file:line and failure scenario, the CRX failure classes inlined, reviewer-addressed text in the diff treated as a BLOCKER, no builder conclusions. Change the failure classes in both together.
+**Briefing.** Both prompts are fixed in code (`buildLunaPrompt` in `scripts/luna-review.mjs`, `buildCodexReviewPrompt` in `scripts/write-codex-push-proof.mjs`) and share one brief (`REVIEW_*_LINES` in `write-codex-push-proof.mjs`; Mason, 2026-12-09): the CRX failure classes, the trust rules, what the change must do (the plan contract's goal and rules, when the branch has one) and Sol's severity rules and business facts. Adversarial, every finding with severity, file:line and failure scenario, reviewer-addressed text treated as a BLOCKER, no builder conclusions. Edit the shared lines, never one prompt alone.
 
 Every path pins model and effort explicitly; never inherit `~/.codex/config.toml`. A trailing `rmcp … DELETE returned HTTP 404` line is harmless.
 

@@ -48,6 +48,7 @@ import {
   CODEX_REVIEW_EFFORT,
   CODEX_REVIEW_MODEL,
   REVIEW_FAILURE_CLASS_LINES,
+  RELEASE_RULES,
   REVIEW_PRE_EXISTING_LINES,
   REVIEW_PURPOSE_LINES,
   REVIEW_SEVERITY_LINES,
@@ -60,6 +61,7 @@ import {
   codexReviewerEnvironment,
   createSanitizedReviewWorkspace,
   fixedGitExecutable,
+  isReleaseReview,
   removeSanitizedReviewWorkspace,
   runCodexWithSandboxFallback,
   solTargetRef,
@@ -234,6 +236,11 @@ ${settled}
 
 // Whole-branch rounds review the same sanitized packet Sol reviews (Mason, 2026-12-09): a study of
 // 54 Sol findings on Luna-cleared branches found 52% needed code outside the diff.
+// The base name sits in the trusted part of the prompt, so only a plain ref name goes there.
+function safeBaseLabel(label) {
+  return /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,100}$/.test(String(label ?? "")) ? label : "the chosen base";
+}
+
 function scopeLines(packet) {
   if (!packet) {
     return `You are sandboxed read-only and CANNOT run commands or open files — everything you need is
@@ -242,9 +249,10 @@ round sees the full trees. Check a plan contract only as far as the diff shows i
 a rule you would need to check is not in the diff.`;
   }
   return `Your working directory is a sanitized, Git-free review packet of the same change:
-  BASE_SNAPSHOT/ is the exact tree the branch started from (merge base with ${packet.baseLabel}).
+  BASE_SNAPSHOT/ is the exact tree the branch started from (merge base with ${safeBaseLabel(packet.baseLabel)}).
   CANDIDATE_SNAPSHOT/ is the exact reviewed commit.
-  REVIEW_DIFF.patch is their diff; the same diff is also inline below.
+  REVIEW_DIFF.patch is their content diff; the inline diff below is the same change (file mode
+  changes show only inline).
 Read any file in the packet that the change touches or depends on: callers, other migrations that
 define the same function, table or constraint, types, and the screens that call a changed RPC.
 A finding that depends on code outside the diff must cite that file:line. Inspect only this
@@ -273,9 +281,11 @@ ${REVIEW_FAILURE_CLASS_LINES.join("\n")}
 
 ${REVIEW_PURPOSE_LINES.join("\n")}
 
-${REVIEW_PRE_EXISTING_LINES.join("\n")}
-Leave [PRE-EXISTING] findings out of the LUNA_REVIEW count below; list each under the heading
-PRE-EXISTING FOLLOW-UPS, one line each (tag, file:line, summary).
+${(packet?.release ? RELEASE_RULES.slice(1) : [
+    ...REVIEW_PRE_EXISTING_LINES,
+    "Leave [PRE-EXISTING] findings out of the LUNA_REVIEW count below; list each under the heading",
+    "PRE-EXISTING FOLLOW-UPS, one line each (tag, file:line, summary).",
+  ]).join("\n")}
 
 ${REVIEW_SEVERITY_LINES.join("\n")}
 
@@ -284,7 +294,7 @@ failure scenario (inputs -> wrong result).
 After your findings, echo the TAIL canary string printed in the final
 "===== END CANDIDATE DIFF (tail canary: …) =====" line verbatim, on its own line, as proof you
 read to the end of the diff. Then end your reply with exactly one line, and nothing after it:
-LUNA_REVIEW: CLEAN   (only if you found nothing at any severity)
+LUNA_REVIEW: CLEAN   (only if you found nothing at any severity outside the FOLLOW-UPS lists)
 or
 LUNA_REVIEW: FINDINGS <count>
 or, if the CANDIDATE DIFF section below is absent or empty, review nothing, invent nothing, and
@@ -424,7 +434,7 @@ function gitRunner(repoRoot) {
       .map((key) => key.replace(/^filter\.(.*)\.(?:clean|smudge|process)$/s, "$1")),
   );
   const prefix = [
-    "--no-pager", "-c", "diff.external=", "-c", "core.pager=cat", "-c", "core.fsmonitor=false", "-c", "color.ui=false",
+    "--no-pager", "--no-replace-objects", "-c", "diff.external=", "-c", "core.pager=cat", "-c", "core.fsmonitor=false", "-c", "color.ui=false",
     ...[...filterNames].flatMap((name) => [
       "-c", `filter.${name}.clean=`, "-c", `filter.${name}.smudge=`,
       "-c", `filter.${name}.process=`, "-c", `filter.${name}.required=false`,
@@ -606,7 +616,9 @@ function oversizedAdvice(git, frozen) {
 
 // Any mention of BLOCKER or HIGH withholds the hint, so a missed severity errs toward another round.
 export function nextStepHint(text) {
-  if (/\b(?:BLOCKER|HIGH)\b/i.test(text)) return null;
+  // Pre-existing follow-ups do not count toward this change (Mason, 2026-12-09).
+  const own = String(text).split(/(?:PRE-EXISTING|RELEASE) FOLLOW-UPS/i)[0];
+  if (/\b(?:BLOCKER|HIGH)\b/i.test(own)) return null;
   return "Next: no BLOCKER or HIGH. Fix the cheap MED/LOW items (or refute them) in one commit. If that commit "
     + "only fixes or refutes those findings and touches no rule file, it needs no whole-branch rerun; otherwise "
     + "run the whole-branch round again (codex-review Step 3A). Report each fix and refutation with its reason, "
@@ -751,7 +763,9 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     };
     // Every whole-branch run (Luna, Terra, advisory Sol) reads the full trees; BASE_SNAPSHOT is the merge base, matching the diff.
     const packet = frozen.baseSha
-      ? { sourceRoot: rootDir, baseSha: gitOutput(git, ["merge-base", frozen.baseSha, frozen.ref]).trim(), headSha: frozen.ref, baseLabel: frozen.baseName }
+      ? { sourceRoot: rootDir, baseSha: gitOutput(git, ["merge-base", frozen.baseSha, frozen.ref]).trim(), headSha: frozen.ref, baseLabel: frozen.baseName,
+        // A release round gets Sol's release rules instead of the general pre-existing rule.
+        release: /^(?:origin\/)?main$/.test(String(frozen.baseName)) && isReleaseReview(rootDir) }
       : null;
     const run = runLunaReview({ diff: frozen.diff, settled, model, effort, usage, packet, ...codexDeps });
     // Only a round that reached a verdict counts; a broken run is retried for free.

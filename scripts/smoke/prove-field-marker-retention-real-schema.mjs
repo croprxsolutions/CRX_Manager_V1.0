@@ -123,6 +123,11 @@ try {
     }
   }
 
+  assert.equal(scalar(asAccount(admin, deleteField(otherField), 'COMMIT')), otherField);
+  assert.equal(scalar(newReceipt), '1', 'post-upgrade receipt survives field deletion');
+  assert.equal(saveState(admin, newPin, otherField), 'unavailable');
+  assertReserved(newPin, field);
+
   console.log('FIELD_MARKER_RETENTION_PROOF_PASS');
 } finally {
   removeContainer();

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useFormDraft } from '../../hooks/useFormDraft';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { useToast } from '../ui/Toast';
 import { type DropdownOption } from '../ui/Dropdown';
 import {
@@ -403,21 +404,23 @@ function useSaveRunner(onSavingChange: (saving: boolean) => void, toast: ReturnT
   return { saving, runSave };
 }
 
-function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, plannedRate: number | null) {
+function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, plannedRate: number | null, onClosedElsewhere: () => void) {
   const hasInput = !isBlankSnapshot(snapshot, plannedRate);
   // Saved or discarded in another tab: this tab stops keeping its copy, so it cannot bring the entry back (Sol r5).
   const [closedElsewhere, setClosedElsewhere] = useState(false);
+  const onClosedElsewhereRef = useLatestRef(onClosedElsewhere);
   const doneRef = useRef(false);
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key === `crx_form_draft_${draftKey}` && event.newValue === null) {
         doneRef.current = true;
         setClosedElsewhere(true);
+        onClosedElsewhereRef.current();
       }
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [draftKey]);
+  }, [draftKey, onClosedElsewhereRef]);
   const { clearDraft, flushLatest } = useFormDraft<WorkEntrySnapshot>(
     draftKey, hasInput && !closedElsewhere ? snapshot : undefined, WORK_ENTRY_DRAFT_TTL_MS,
   );
@@ -456,6 +459,8 @@ function WorkEntryForm({
 }: WorkEntryFormProps & { draftKey: string; onDiscard: () => void }) {
   const { profile } = useAuth();
   const { toast } = useToast();
+  // Typed times mean wall-clock times in the zone the form opened in, even if the phone's zone changes while it is open.
+  const [entryZone] = useState(phoneTimeZone);
   const applicatorId = profile?.id ?? '';
   const { draft: storedDraft } = useFormDraft<object>(draftKey, undefined, WORK_ENTRY_DRAFT_TTL_MS);
   const [{ snapshot: restored, timesCleared }] = useState(() => {
@@ -498,9 +503,13 @@ function WorkEntryForm({
   // Confirmation ticks are left out on purpose: a restored entry is checked again before it is saved.
   const snapshot: WorkEntrySnapshot = {
     startedAt, finishedAt, startedNow, finishedNow, weather, notes, pauseField, acresLeft, resumeNote, restrictedUseValues,
-    crewMemberIds: crew.rawIds, noCrew: crew.noCrew, segments, gaugeOutcome, gallonsLeft, carrierRateGpa, timeZone: phoneTimeZone(),
+    crewMemberIds: crew.rawIds, noCrew: crew.noCrew, segments, gaugeOutcome, gallonsLeft, carrierRateGpa, timeZone: entryZone,
   };
-  const dropDraft = useKeptDraft(draftKey, snapshot, job.carrierRateGpa);
+  // Saved or discarded in another tab: this form starts over, so later answers are kept again (Codex App on #3340).
+  const dropDraft = useKeptDraft(draftKey, snapshot, job.carrierRateGpa, () => {
+    toast('warning', 'This entry was saved or discarded in another tab, so this form started over.');
+    onDiscard();
+  });
 
   const draft: ApplicatorWorkEntryDraft = {
     jobId: job.id,

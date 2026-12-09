@@ -315,6 +315,9 @@ describe('ApplicatorPhone', () => {
     const key = Object.keys(localStorage).find((name) => name.includes('applicator-phone'))!;
     localStorage.removeItem(key);
     await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key, newValue: null })); });
+    // The form says so and starts over, so later answers are kept again.
+    expect(await screen.findByText(/saved or discarded in another tab/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('');
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
     try {
       await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
@@ -336,6 +339,27 @@ describe('ApplicatorPhone', () => {
     expect(await screen.findByText(/The mixer corrected this tank since the entry was kept/)).toBeInTheDocument();
     expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
     expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
+  });
+
+  it('keeps the zone a typed time was entered in, even if the phone changes zone while the form is open (Codex App on #3340)', async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/Chicago';
+    try {
+      renderPhone();
+      await openField();
+      fireEvent.change(await screen.findByLabelText('Start time'), { target: { value: '2026-11-25T10:00' } });
+      process.env.TZ = 'America/Denver';
+      fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: 'After the move' } });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+      // Reopened in Denver: the Chicago time is cleared to be entered again, not filed an hour later.
+      expect(await screen.findByText(/time zone changed since the entry was kept/)).toBeInTheDocument();
+      expect(screen.getByLabelText('Start time')).toHaveValue('');
+      expect(screen.getByLabelText('Work entry notes')).toHaveValue('After the move');
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
 
   it('drops the kept entry once it saves (#3294)', async () => {

@@ -21,6 +21,11 @@ describe('nearCostReportRows (#2599)', () => {
     expect(nearCostReportRows([product('A', 16.82, 17)])).toEqual([]);
   });
 
+  it('reads large whole-cent amounts exactly, and refuses one it cannot read', () => {
+    expect(nearCostReportRows([product('A', 10_000_000, 10_000_000, 20_000_000, 20_000_000)])[0]).toMatchObject({ near_cost_tiers: '1', lowest_margin_bp: 0 });
+    expect(() => nearCostReportRows([product('A', 1e20, 1)])).toThrow(/cannot be read exactly/);
+  });
+
   it('skips a product with no cost, and a tier with no price', () => {
     expect(nearCostReportRows([product('A', null, 1)])).toEqual([]);
     expect(nearCostReportRows([product('A', 5, null, null, null)])).toEqual([]);

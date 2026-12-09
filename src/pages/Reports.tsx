@@ -726,15 +726,17 @@ export default function Reports() {
     if (seq !== reportLoadSeq.current) return;
     if (error) { fail(new Error(error.message)); return; }
     let products: NearCostReportProduct[];
+    let rows: NearCostReportRow[];
     try {
       products = await withAdminCosts('products', data || [], isAdmin);
       if (products.some((p) => !('current_cost' in p))) throw new Error('near_cost: cost read missed a product');
+      rows = nearCostReportRows(products);
     } catch (err) {
       if (seq === reportLoadSeq.current) fail(err);
       return;
     }
     if (seq !== reportLoadSeq.current) return;
-    setNearCostData(nearCostReportRows(products));
+    setNearCostData(rows);
     setNearCostNoCost(products.filter((p) => p.current_cost == null).length);
     reportLoaded('operational:near_cost');
   }, [toast, isAdmin, reportLoaded, markReportFailed]);

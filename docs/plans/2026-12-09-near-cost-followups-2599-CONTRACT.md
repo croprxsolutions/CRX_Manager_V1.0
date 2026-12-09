@@ -48,6 +48,10 @@ One PR into `staging` (function already live, gains an output field). Live apply
 
 None. Mason's earlier choices stand: "record of the tick" stays screen-only (Q3) and "tick all" stays one tick per product; both go to Follow-ups.
 
+## Luna round 1 (2026-12-09)
+
+- MED fixed: the report no longer skips amounts of $10,000,000 or more. It reads whole cents (the database's whole-cent CHECKs), and any value it cannot read exactly fails the report visibly instead of leaving a product out.
+
 ## Challenge (Astra `gpt-6.2-astra` high, 2026-12-09, 26 findings) and settlement
 
 - **Exactness rule: strict, after one targeted re-check (2026-12-09).** A live read showed 266 of 784 active products store margins with float leftovers such as `0.35000000000000003` (178 at scale 17). A tolerant rule (agree to 12 decimals of a percent) kept all 784 pre-filled, but the Astra re-check showed a real money effect: at `0.19999999999999997`, a cost-only edit from $4.00 to $4.02 re-derives $5.02 from the stored margin but $5.03 from the sheet's `20`. So the rule stays strict, as #2599 asked. Live effect (read-only, same day): 583 active products are pre-filled `margin_driven` today; 317 stay pre-filled and 266 get a blank mode (the pre-#2540 behavior; the admin picks one). Follow-up: a one-time reviewed cleanup that rounds those leftover margins would restore their pre-fill.

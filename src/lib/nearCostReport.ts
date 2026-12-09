@@ -34,14 +34,14 @@ export interface NearCostReportRow {
   lowest_margin_bp: number | null;
 }
 
-const SCALE = 8;
-
-// Prices and costs are numeric dollars arriving as JSON numbers; live values are whole cents. toFixed(8)
-// restores any value of up to 8 decimals below 10^7 exactly, so the comparison below is exact.
-function scaled(value: number | null | undefined): bigint | null {
-  if (value == null || !Number.isFinite(value) || value < 0 || value >= 1e7) return null;
-  const [whole, fraction] = value.toFixed(SCALE).split('.');
-  return BigInt(whole + fraction);
+// Prices and costs are numeric dollars arriving as JSON numbers, and the database holds them to whole cents
+// (products_*_whole_cents_chk), so rounding x100 restores the exact cents. A value that cannot be read exactly
+// throws: the report then fails visibly instead of leaving the product out.
+function cents(value: number | null | undefined): bigint | null {
+  if (value == null) return null;
+  const c = Math.round(value * 100);
+  if (!Number.isSafeInteger(c) || c < 0) throw new Error(`near_cost: amount ${value} cannot be read exactly`);
+  return BigInt(c);
 }
 
 /** (price - cost) / price in hundredths of a percent, rounded half away from zero; null for a $0 price. */
@@ -58,12 +58,12 @@ function marginBasisPoints(price: bigint, cost: bigint): number | null {
 export function nearCostReportRows(products: readonly NearCostReportProduct[]): NearCostReportRow[] {
   const rows: NearCostReportRow[] = [];
   for (const p of products) {
-    const cost = scaled(p.current_cost);
+    const cost = cents(p.current_cost);
     if (cost === null) continue;
     const tiers: number[] = [];
     let lowest: number | null | undefined;
     for (const tier of [1, 2, 3] as const) {
-      const price = scaled(p[`tier${tier}_price`]);
+      const price = cents(p[`tier${tier}_price`]);
       // 99 x price <= 100 x cost is (price - cost) / price <= 1%, without dividing.
       if (price === null || 99n * price > 100n * cost) continue;
       tiers.push(tier);

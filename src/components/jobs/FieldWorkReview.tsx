@@ -50,7 +50,11 @@ type Pending =
   | { kind: 'close' }
   | { kind: 'unsprayed' };
 
-type Send = (rpc: string, args: Record<string, unknown>, scope: unknown[], done: string) => Promise<boolean>;
+type Ok = { success?: boolean };
+/** Sends one write: `call` runs the RPC with the retry key and returns its checked result. */
+type Send = (rpc: string, call: (key: string) => Promise<Ok>, scope: unknown[], done: string) => Promise<boolean>;
+/** Each call site checks its own reply (assertRpcResult) so the repo's RPC scan can match call and check. */
+const replyOf = ({ error }: { error: { message: string } | null }) => { if (error) throw error; };
 
 /** Reads the job's work (and creator) and sends writes; every write reloads, so the panel shows the database's state. */
 function useFieldWork(jobId: string, actorId: string) {
@@ -69,10 +73,9 @@ function useFieldWork(jobId: string, actorId: string) {
   const load = useCallback(async (): Promise<FieldJobWork | null> => {
     const mine = ++latestLoad.current;
     try {
-      const [{ data, error }, creator] = await Promise.all([
-        supabaseUntyped.rpc('get_field_job_work', { p_job_id: jobId }),
-        supabaseUntyped.from('jobs').select('created_by').eq('id', jobId).maybeSingle(),
-      ]);
+      const creatorRead = supabaseUntyped.from('jobs').select('created_by').eq('id', jobId).maybeSingle();
+      const { data, error } = await supabaseUntyped.rpc('get_field_job_work', { p_job_id: jobId });
+      const creator = await creatorRead;
       if (mine !== latestLoad.current) return null;
       // Only batch jobs have field passes; the reader refuses every other job, which simply has no panel.
       if (error && /^FIELD_WORK_BATCH_ONLY(?::|$)/.test(String(error.message))) {
@@ -96,7 +99,7 @@ function useFieldWork(jobId: string, actorId: string) {
 
   useEffect(() => { void load(); }, [load]);
 
-  const send: Send = async (rpc, args, scope, done) => {
+  const send: Send = async (rpc, call, scope, done) => {
     const id = JSON.stringify(scope);
     let key = keys.current.get(id);
     if (!key) {
@@ -106,9 +109,7 @@ function useFieldWork(jobId: string, actorId: string) {
     setBusy(true);
     let succeeded = false;
     try {
-      const { data, error } = await supabaseUntyped.rpc(rpc, { ...args, p_idempotency_key: key });
-      if (error) throw error;
-      if (assertRpcResult<{ success?: boolean }>(data, rpc).success !== true) throw new Error('The change was not recorded. Reload the job and try again.');
+      if ((await call(key)).success !== true) throw new Error(`The change was not recorded (${rpc}). Reload the job and try again.`);
       keys.current.delete(id);
       succeeded = true;
       toast('success', done);
@@ -240,7 +241,8 @@ function ClosureDialog({ jobId, field, busy, send, onClose }: {
   const save = () => {
     if (!field) return;
     const why = reason.trim();
-    void send('close_field_remaining_acres', { p_job_id: jobId, p_field_id: field.field_id, p_acres: amount, p_reason: why },
+    void send('close_field_remaining_acres', async (key) => { const r = await supabaseUntyped.rpc('close_field_remaining_acres',
+      { p_job_id: jobId, p_field_id: field.field_id, p_acres: amount, p_reason: why, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'close_field_remaining_acres'); },
       ['close_field_remaining_acres', jobId, field.field_id, amount, why], 'Acres closed.').then(onClose);
   };
   return (
@@ -293,7 +295,8 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
   ];
   const link = () => {
     if (!pass) return;
-    void send('link_field_work_pass_field', { p_record_id: pass.record_id, p_field_id: fieldId, p_expected_version: pass.entry_version },
+    void send('link_field_work_pass_field', async (key) => { const r = await supabaseUntyped.rpc('link_field_work_pass_field',
+      { p_record_id: pass.record_id, p_field_id: fieldId, p_expected_version: pass.entry_version, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'link_field_work_pass_field'); },
       ['link_field_work_pass_field', pass.record_id, pass.entry_version, fieldId], 'Pass linked.').then(onClose);
   };
   return (
@@ -361,11 +364,11 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     if (fresh && fresh.close_blockers.length === 0 && (fresh.status === 'scheduled' || fresh.status === 'in_progress')) setPending({ kind: 'close' });
   };
   const review = (pass: FieldWorkPass, decision: 'kept' | 'removed' | 'clear', reason: string | null, message: string) =>
-    send('review_field_work_pass',
-      { p_record_id: pass.record_id, p_decision: decision, p_reason: reason, p_expected_version: pass.entry_version },
+    send('review_field_work_pass', async (key) => { const r = await supabaseUntyped.rpc('review_field_work_pass',
+      { p_record_id: pass.record_id, p_decision: decision, p_reason: reason, p_expected_version: pass.entry_version, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'review_field_work_pass'); },
       ['review_field_work_pass', pass.record_id, pass.entry_version, decision, reason], message).then(done);
-  const finish = (rpc: string, args: Record<string, unknown>, scope: unknown[], message: string) =>
-    send(rpc, args, scope, message).then((ok) => { done(); if (ok) onJobClosed(); });
+  const finish = (rpc: string, call: (key: string) => Promise<Ok>, scope: unknown[], message: string) =>
+    send(rpc, call, scope, message).then((ok) => { done(); if (ok) onJobClosed(); });
 
   if (loadError) {
     return (
@@ -437,7 +440,8 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
       <ReasonModal
         open={pending?.kind === 'unsprayed' && !hasUnsavedEdits}
         onClose={() => { if (!busy) done(); }}
-        onConfirm={(reason) => { void finish('end_field_job_unsprayed', { p_job_id: jobId, p_reason: reason }, ['end_field_job_unsprayed', jobId, reason], 'Job ended unsprayed.'); }}
+        onConfirm={(reason) => { void finish('end_field_job_unsprayed', async (key) => { const r = await supabaseUntyped.rpc('end_field_job_unsprayed',
+          { p_job_id: jobId, p_reason: reason, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'end_field_job_unsprayed'); }, ['end_field_job_unsprayed', jobId, reason], 'Job ended unsprayed.'); }}
         title="End this job unsprayed?"
         message="The job is marked completed with no spray record. Loads, stock and leftovers stay as recorded. This cannot be undone here."
         confirmLabel="End unsprayed"
@@ -447,7 +451,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
       <ConfirmModal
         open={pending?.kind === 'close' && !hasUnsavedEdits}
         onClose={() => { if (!busy) done(); }}
-        onConfirm={() => { void finish('close_field_job', { p_job_id: jobId }, ['close_field_job', jobId], 'Job closed. Spray records written.'); }}
+        onConfirm={() => { void finish('close_field_job', async (key) => { const r = await supabaseUntyped.rpc('close_field_job', { p_job_id: jobId, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'close_field_job'); }, ['close_field_job', jobId], 'Job closed. Spray records written.'); }}
         title="Close this job?"
         message={closeMessage(work)}
         confirmLabel="Close job"

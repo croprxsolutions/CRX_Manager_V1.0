@@ -9,7 +9,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
+import { isGuardFile, isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
 import { firstAcceptedProof, headContainsBaseOnGitHub, mergeBaseOnGitHub, proofSearchDirs, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "../.claude/hooks/sol-accept-lib.mjs";
 import { solRiskOnGitHub } from "../.claude/hooks/sol-risk-lib.mjs";
@@ -198,8 +198,12 @@ export function tahaLaneLine(n, { files, tahaApproved }) {
   const problem = tahaLaneProblem({ files });
   // Where the gate ignores his Approve, asking him for one does not help.
   const unreadable = !Array.isArray(files) || files.some((e) => e && "sql" in e && e.sql === null) || !problem?.files.length;
-  if (unreadable || problem.files.some(isTahaGateWiring)) {
-    return `  TAHA LANE: needs Mason's \`taha override\` code (Taha's Approve is not enough here) - NOT READY: ${problem?.reason || "the merge gate refuses it"}`;
+  const guard = !problem?.files.length || problem.files.some(isGuardFile);
+  if (guard && (unreadable || problem.files.some(isTahaGateWiring))) {
+    return `  TAHA LANE: no agent merge and no override; Taha or Mason merges by hand after Taha's Approve - NOT READY: ${problem?.reason || "the merge gate refuses it"}`;
+  }
+  if (unreadable) {
+    return `  TAHA LANE: needs Mason's \`taha override\` code (Taha's Approve is not enough here) - NOT READY: ${problem.reason}`;
   }
   return `  TAHA LANE: needs Taha's GitHub Approve - NOT READY: ${problem.reason} (gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
@@ -289,7 +293,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       } catch {} // stays null: printed as UNREADABLE, never as 0
       const lane = view.baseRefName === "staging" ? tahaLaneLine(n, {
         files: prFilesOnGitHub({ repo: REPO, gh, number: Number(n), headSha: view.headRefOid }),
-        tahaApproved: () => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid }),
+        tahaApproved: ({ exactHead }) => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid, exactHead }),
       }) : null;
       const root = fileURLToPath(new URL("..", import.meta.url));
       const proof = /^SOL NEEDED: /.test(sol) ? findSolProof({ view, gh,

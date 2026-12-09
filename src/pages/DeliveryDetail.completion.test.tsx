@@ -934,6 +934,19 @@ describe('Email Confirmation and the server receipt queue', () => {
 });
 
 describe('Email Confirmation warning belongs to its own delivery', () => {
+  it('does not send or pause when the keyed delivery screen unmounts during the fresh read', async () => {
+    tables.data.deliveries = [{ ...OPEN_DELIVERY, status: 'completed', completed_at: '2026-10-21T15:00:00Z', signed_by: 'Pat' }];
+    let finishRead = () => {};
+    confirmationRead.hold = new Promise<void>((resolve) => { finishRead = resolve; });
+    const view = render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }, { timeout: 3000 }));
+    await waitFor(() => expect(confirmationRead.started).toBe(true));
+    view.unmount();
+    await act(async () => { finishRead(); });
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'close_delivery_receipt')).toHaveLength(0);
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+
   it('does not show a late read failure on a different delivery', async () => {
     tables.data.deliveries = [{ ...OPEN_DELIVERY, status: 'completed', completed_at: '2026-10-21T15:00:00Z', signed_by: 'Pat' }];
     let failRead = (_error: Error) => {};

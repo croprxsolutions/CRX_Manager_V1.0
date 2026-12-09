@@ -1,6 +1,6 @@
 import { supabase } from './db';
 
-const unavailable = 'This confirmation cannot be prepared because the delivery history could not be established. Contact an administrator.';
+const unavailable = 'This confirmation cannot be prepared because the delivery history could not be established. Contact an administrator. If a receipt was held earlier, it may remain on "Customer receipts to check" and the server may not send it.';
 
 type Trip = { id: string; status: string; completed_at: string | null; updated_at: string; customer_id: string; delivery_number: string; signed_by: string | null; completion_evidence: string | null };
 type Line = { id: string; quantity: number; quantity_delivered: number | null; product: { product_name: string } | null; delivery: Trip };

@@ -170,6 +170,7 @@ export default function DeliveryDetail() {
     signatureRouteIdRef.current = id;
     setSignedSignatureUrl(null);
     setSignatureUrlFailed(false);
+    return () => { signatureRouteIdRef.current = undefined; };
   }, [id]);
 
   // Driver completion state

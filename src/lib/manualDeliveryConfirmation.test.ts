@@ -10,6 +10,10 @@ const line = { id: 'l1', quantity: 4, quantity_delivered: 2, product: { product_
 describe('readManualConfirmation', () => {
   beforeEach(() => { query.result = { data: [{ ...line }], error: null, count: 1 }; });
   it('reads a partial trip', async () => { expect((await readManualConfirmation('d1', 'c1')).isPartial).toBe(true); });
+  it('warns that an earlier held receipt may still need office attention', async () => {
+    query.result = { data: null, error: new Error('failed'), count: null };
+    await expect(readManualConfirmation('d1', 'c1')).rejects.toThrow(/receipt was held earlier.*server may not send it/);
+  });
   it.each([
     ['database error', { data: null, error: new Error('failed'), count: null }],
     ['missing quantity', { data: [{ ...line, quantity_delivered: null }], error: null, count: 1 }],

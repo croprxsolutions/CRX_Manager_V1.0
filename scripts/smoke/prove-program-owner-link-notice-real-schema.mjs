@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Real-schema proof for 20270420220000_program_owner_link_notice.sql (Mason, 3 Dec: notify the program's owner, no approval;
- * Taha, 9 Dec "A A": owner = the program quote's creator, notify only the owner).
+ * Taha, 9 Dec "A A": owner = the program quote's creator, notify only the owner; "2819 A": a short notice if their Jobs
+ * page is off).
  *
  * Builds the production baseline plus every post-baseline migration before the file in a network-disabled PostgreSQL
  * container (scripts/smoke/undo-paths/harness.mjs) and seeds the harness users. Then:

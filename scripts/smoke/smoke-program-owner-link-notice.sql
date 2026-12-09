@@ -1,6 +1,7 @@
 -- Run only on a disposable migrated database. The sentinel rolls back every fixture.
 -- Program owner notice (20270420220000): when someone other than the program quote's creator links a job field to that
--- program, the creator gets exactly one bell notice. Nobody else does: not the person linking, not an admin.
+-- program, the creator gets exactly one bell notice (a short one about the quote if their Jobs page is off). Nobody else
+-- does: not the person linking, not an admin.
 DO $smoke$
 DECLARE
   v_admin uuid;
@@ -156,9 +157,29 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL step 6: admin notice is not as specified: %', v_notice.message;
   END IF;
 
-  -- 7. Every notice sent went to rep A, about job 1: rep B, admins and everyone else got none.
-  IF (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a AND related_entity_type = 'job' AND related_entity_id = v_job) <> 3 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL step 7: the three notices are not all rep A''s, about job 1';
+  -- 7. Rep A's Jobs page is turned off (the admin does it, as in Settings); rep B moves job 1 to rep A's other plan:
+  --    rep A gets the short notice about the quote, with no job number, field, farm, sender or job link (Taha, "2819 A").
+  UPDATE public.profiles SET denied_pages = ARRAY['jobs'] WHERE id = v_rep_a;
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_rep_b::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep_b, 'role', 'authenticated')::text, true);
+  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_two, v_plan_one, 'notice-b-jobs-off-' || v_tag);
+  RESET ROLE;
+  SELECT count(*) - v_all_before INTO v_seen FROM public.notifications;
+  IF v_seen <> 4 THEN RAISE EXCEPTION 'SMOKE_FAIL step 7: expected one short notice (total %)', v_seen; END IF;
+  SELECT * INTO STRICT v_notice FROM public.notifications WHERE user_id = v_rep_a AND related_entity_type = 'quote';
+  IF v_notice.title IS DISTINCT FROM 'Acres added to your program'
+     OR v_notice.message IS DISTINCT FROM format('Acres were added to your program NOTICE-PROG-%s · Unnamed plan (section 2).', v_tag)
+     OR v_notice.related_entity_id IS DISTINCT FROM v_program OR v_notice.created_by IS NOT NULL
+     OR v_notice.notification_type IS DISTINCT FROM 'payer_program_link'
+     OR concat(v_notice.title, ' ', v_notice.message) ~ ('J-NOTICE|North 40|paying farm|Rep Bo|' || v_job::text) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 7: short notice is not as specified: %', to_jsonb(v_notice);
+  END IF;
+
+  -- 8. Every notice sent went to rep A: three about job 1, one about the quote. Rep B, admins and everyone else got none.
+  IF (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a AND related_entity_type = 'job' AND related_entity_id = v_job) <> 3
+     OR (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a AND related_entity_type = 'quote' AND related_entity_id = v_program) <> 1 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 8: the four notices are not all rep A''s (3 about job 1, 1 about the quote)';
   END IF;
 
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';

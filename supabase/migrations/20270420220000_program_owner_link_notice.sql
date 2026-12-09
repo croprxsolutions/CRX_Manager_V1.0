@@ -1,6 +1,7 @@
 -- Tell a program's owner when another rep's job counts acres toward it (#2819 follow-up).
 -- Mason, 2026-12-03: "no approval from the program's owner; notify them when another rep's job adds acres".
 -- Taha, 2026-12-09 ("A A"): the owner is the program quote's creator (quotes.created_by); notify only the owner.
+-- Taha, 2026-12-09 ("2819 A"): an owner whose Jobs page is off gets a short notice with no job details.
 --
 -- WHAT THIS DOES
 -- Re-creates set_job_payer_program_link from 20270410160000 (no later migration redefines it), byte-identical except one
@@ -9,6 +10,10 @@
 --   title 'Acres added to your program', message '<who> linked <field> on job <job number> to <quote number> · <plan>
 --   (section <n>) for <paying farm>.' (the plan label the Job Detail picker shows), notification_type 'payer_program_link',
 --   related to the job (related_entity_type 'job', the job id), created_by the person saving (the bell shows "From <name>").
+--   An owner whose Jobs page is turned off (denied_pages has 'jobs'; admins are never limited, as in the page-access
+--   helpers) gets a short notice instead (Taha, 2026-12-09 "2819 A"): 'Acres were added to your program <quote number> ·
+--   <plan> (section <n>).', related to the quote (related_entity_type 'quote', the quote id), so no job id, job number,
+--   field, farm or sender name reaches them; created_by is NULL (a system notice), so the bell shows no "From <name>".
 -- No notice when: the owner links it themselves, the link is cleared, the same plan is saved again, the quote has no creator,
 -- or the call is an exact replay (a replay returns the saved receipt before any write). No admin notice. If the notice
 -- cannot be written, the link still saves and the failure goes to failed_notifications (the delivery assignment notice's
@@ -228,19 +233,27 @@ BEGIN
       BEGIN
         INSERT INTO public.notifications
           (user_id, title, message, notification_type, related_entity_type, related_entity_id, created_by)
+        -- An owner whose Jobs page is turned off (and who is not an admin, as in the page-access helpers) gets a short
+        -- notice about the quote, with no job, field, farm or sender, and no sender recorded (Taha, 2026-12-09 "2819 A").
         SELECT q.created_by, 'Acres added to your program',
-          format('%s linked %s on job %s to %s · %s (section %s) for %s.',
+          CASE WHEN owner_jobs_off THEN format('Acres were added to your program %s · %s (section %s).', q.quote_number, plan_label, plan_no)
+          ELSE format('%s linked %s on job %s to %s · %s (section %s) for %s.',
             COALESCE(NULLIF(btrim(actor.full_name), ''), 'Someone'), f.field_name, j.job_number, q.quote_number,
-            COALESCE(NULLIF(btrim(prog.section_name), ''), 'Unnamed plan'),
-            (SELECT count(*) FROM public.quote_sections prior WHERE prior.quote_id = prog.quote_id
-              AND (prior.sort_order, prior.id) <= (prog.sort_order, prog.id)), c.farm_name),
-          'payer_program_link', 'job', p_job_id, v_actor
+            plan_label, plan_no, c.farm_name) END,
+          'payer_program_link', CASE WHEN owner_jobs_off THEN 'quote' ELSE 'job' END,
+          CASE WHEN owner_jobs_off THEN q.id ELSE p_job_id END, CASE WHEN owner_jobs_off THEN NULL ELSE v_actor END
         FROM public.quotes q
         JOIN public.quote_sections prog ON prog.id = p_section_id AND prog.quote_id = q.id
         JOIN public.jobs j ON j.id = p_job_id
         JOIN public.fields f ON f.id = p_field_id
         JOIN public.customers c ON c.id = p_payer_id
         LEFT JOIN public.profiles actor ON actor.id = v_actor
+        LEFT JOIN public.profiles prog_owner ON prog_owner.id = q.created_by
+        CROSS JOIN LATERAL (SELECT
+          COALESCE(prog_owner.role IS DISTINCT FROM 'admin' AND 'jobs' = ANY (prog_owner.denied_pages), false) AS owner_jobs_off,
+          COALESCE(NULLIF(btrim(prog.section_name), ''), 'Unnamed plan') AS plan_label,
+          (SELECT count(*) FROM public.quote_sections prior WHERE prior.quote_id = prog.quote_id
+            AND (prior.sort_order, prior.id) <= (prog.sort_order, prog.id)) AS plan_no) AS lbl
         WHERE q.id = v_quote_id AND q.created_by IS NOT NULL AND q.created_by IS DISTINCT FROM v_actor;
       EXCEPTION WHEN OTHERS THEN
         -- A notice failure must not undo the saved link (the delivery assignment notice's rule): log it instead.
@@ -270,7 +283,7 @@ $function$;
 $create_link$;
 
   EXECUTE v_fp_sql INTO v_fp USING 'public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)';
-  IF v_fp IS DISTINCT FROM '304927c0cae561bb696b607549f8fb2d' THEN
+  IF v_fp IS DISTINCT FROM '2a6d5d0385ba9bb3b1fe88c60c76a966' THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_POSTFLIGHT: set_job_payer_program_link is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
   -- Count the overloads again after the replacement, so an extra one created meanwhile and already committed is seen.

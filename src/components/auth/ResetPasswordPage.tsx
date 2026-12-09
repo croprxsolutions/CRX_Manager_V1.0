@@ -183,7 +183,7 @@ function RecoveryWaiting() {
 }
 
 function RecoveryExpired() {
-  const { session } = useAuth();
+  const { session, loading } = useAuth();
   return (
     <div className="min-h-screen bg-cream flex items-center justify-center px-6">
       <div className="w-full max-w-sm text-center">
@@ -202,7 +202,7 @@ function RecoveryExpired() {
         >
           Request New Link
         </Link>
-        <p className="mt-4">
+        {!loading && <p className="mt-4">
           <Link
             to={session ? '/' : '/login'}
             className="inline-flex items-center gap-2 text-sm text-crx-green hover:text-crx-green-hover font-medium"
@@ -210,7 +210,7 @@ function RecoveryExpired() {
             <ArrowLeft className="w-4 h-4" />
             {session ? 'Back to Home' : 'Back to Sign In'}
           </Link>
-        </p>
+        </p>}
       </div>
     </div>
   );

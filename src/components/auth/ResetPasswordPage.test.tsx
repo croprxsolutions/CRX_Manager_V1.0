@@ -6,12 +6,12 @@ import ResetPasswordPage from './ResetPasswordPage';
 const recovery = vi.hoisted(() => ({ snapshot: { state: 'none' } as { state: string }, update: vi.fn() }));
 vi.mock('../../lib/passwordRecovery', () => ({ subscribe: () => () => {}, getSnapshot: () => recovery.snapshot, markRecoveryPageMounted: () => () => {}, updateRecoveryPassword: recovery.update }));
 
-const auth = vi.hoisted(() => ({ email: null as string | null, signOut: vi.fn(async () => {}) }));
+const auth = vi.hoisted(() => ({ email: null as string | null, loading: false, signOut: vi.fn(async () => {}) }));
 vi.mock('../../contexts/AuthContext', () => ({
-  useAuth: () => ({ session: auth.email ? { user: { email: auth.email } } : null, signOut: auth.signOut }),
+  useAuth: () => ({ session: auth.email ? { user: { email: auth.email } } : null, loading: auth.loading, signOut: auth.signOut }),
 }));
 
-beforeEach(() => { recovery.snapshot = { state: 'ready' }; recovery.update.mockReset(); auth.email = null; auth.signOut.mockClear(); });
+beforeEach(() => { recovery.snapshot = { state: 'ready' }; recovery.update.mockReset(); auth.email = null; auth.loading = false; auth.signOut.mockClear(); });
 function show() { render(<MemoryRouter><ResetPasswordPage /></MemoryRouter>); }
 function fill() {
   fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'password1' } });
@@ -28,6 +28,12 @@ describe('ResetPasswordPage', () => {
     recovery.snapshot = { state: 'none' };
     show();
     expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', path);
+  });
+  it('waits for session loading before showing a destination', () => {
+    auth.loading = true;
+    recovery.snapshot = { state: 'none' };
+    show();
+    expect(screen.queryByRole('link', { name: /Back to (Sign In|Home)/ })).not.toBeInTheDocument();
   });
   it('shows the form for a ready attempt', () => { show(); expect(screen.getByLabelText('New Password')).toBeInTheDocument(); });
   it('sends only one request on double submit', () => {

@@ -195,14 +195,18 @@ const tankLine = (tank: TankInfo | undefined) => (tank
   ? `Tank mixed ${new Date(tank.confirmedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: BUSINESS_TIMEZONE })} by ${tank.mixedBy}, ${tank.gallons.toLocaleString('en-US')} gal: ${tank.contents}`
   : 'Tank details not found');
 
-function PassActions({ pass, label, busy, canRemove, tanksKnown, onReview, onRemove, onLink }: {
-  pass: FieldWorkPass; label: string; busy: boolean; canRemove: boolean; tanksKnown: boolean;
+function PassActions({ pass, label, busy, canRemove, tanksKnown, fieldKnown, onReview, onRemove, onLink }: {
+  pass: FieldWorkPass; label: string; busy: boolean; canRemove: boolean; tanksKnown: boolean; fieldKnown: boolean;
   onReview: (decision: 'kept' | 'clear', done: string) => void; onRemove: () => void; onLink: () => void;
 }) {
   const removed = pass.review_decision === 'removed';
   // Choosing between look-alike passes needs their tanks on screen; without them, hold the choice.
   if (pass.duplicate && !tanksKnown) {
     return <p className="mt-2 text-sm text-nav-dark">Tank details could not load. Refresh before keeping or removing this pass.</p>;
+  }
+  // A pass on a field that shares its name with another cannot be acted on until the two can be told apart.
+  if (!fieldKnown) {
+    return <p className="mt-2 text-sm text-nav-dark">This field has the same name as another. Refresh to tell them apart before changing this pass.</p>;
   }
   return (
     <div className="mt-2 flex flex-wrap gap-2">
@@ -286,8 +290,8 @@ function PanelHeader({ work, open, busy, onRefresh }: { work: FieldJobWork; open
   );
 }
 
-function PassList({ passes, details, names, open, busy, canRemove, who, rig, onReview, onPending }: {
-  passes: FieldWorkPass[]; details: FieldWorkDetails | null; names: Names; open: boolean; busy: boolean;
+function PassList({ passes, details, names, untold, open, busy, canRemove, who, rig, onReview, onPending }: {
+  passes: FieldWorkPass[]; details: FieldWorkDetails | null; names: Names; untold: (id: string) => boolean; open: boolean; busy: boolean;
   canRemove: (pass: FieldWorkPass) => boolean; who: (pass: FieldWorkPass) => string; rig: (pass: FieldWorkPass) => string | null;
   onReview: (pass: FieldWorkPass, decision: 'kept' | 'clear', message: string) => void; onPending: (pending: Pending) => void;
 }) {
@@ -302,6 +306,7 @@ function PassList({ passes, details, names, open, busy, canRemove, who, rig, onR
             actions={open && (
               <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}`} busy={busy}
                 canRemove={canRemove(pass)} tanksKnown={details !== null && pass.segments.every((seg) => details.tanks.has(seg.load_id))}
+                fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
                 onReview={(decision, message) => onReview(pass, decision, message)}
                 onRemove={() => onPending({ kind: 'remove', pass })}
                 onLink={() => onPending({ kind: 'link', pass })} />
@@ -459,6 +464,17 @@ const closeMessage = (work: FieldJobWork) => {
     + 'Stock was already taken when the tanks were mixed; closing takes none.';
 };
 
+/**
+ * Distinct labels over every field on screen: the acreage rows plus fields named only by a pass (a removed pass on an
+ * off-plan field drops out of the rows but still shows).
+ */
+function fieldLabelsFor(work: FieldJobWork, details: FieldWorkDetails | null) {
+  const seen = new Map<string, string>();
+  for (const f of work.fields) seen.set(f.field_id, f.field_name);
+  for (const p of work.passes) if (p.field.field_id && p.field.field_name !== null && !seen.has(p.field.field_id)) seen.set(p.field.field_id, p.field.field_name);
+  return distinctLabels([...seen].map(([id, name]) => ({ id, name })), details?.fieldTags ?? new Map());
+}
+
 /** What the close confirmation was shown for: a pass added, changed or decided since withdraws it. */
 const workSeen = (work: FieldJobWork) => JSON.stringify([work.applied_acres, work.passes
   .map((p) => [p.record_id, p.entry_version, p.review_decision, p.segments.map((s) => [s.load_id, s.current_revision_id ?? null, s.applied_acres])])
@@ -537,7 +553,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
   const canRemoveAny = isAdmin || (createdBy !== null && createdBy === actorId);
   const personName = (id: string | null) => applicators.find((a) => a.id === id)?.full_name ?? 'Applicator not on the active list';
   const rigName = (id: string | null) => vehicles.find((v) => v.id === id)?.vehicle_name ?? null;
-  const fieldLabels = distinctLabels(work.fields.map((f) => ({ id: f.field_id, name: f.field_name })), details?.fieldTags ?? new Map());
+  const fieldLabels = fieldLabelsFor(work, details);
   const names = (id: string | null, name: string) => (id && fieldLabels.get(id)) || name;
 
   return (
@@ -546,7 +562,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
 
       <FieldAcresTable fields={work.fields} names={names} untold={(id) => fieldLabels.get(id) === null} open={open} busy={busy} onCloseAcres={(field) => setPending({ kind: 'closure', field })} />
 
-      <PassList passes={work.passes} details={details} names={names} open={open} busy={busy}
+      <PassList passes={work.passes} details={details} names={names} untold={(id) => fieldLabels.get(id) === null} open={open} busy={busy}
         canRemove={(pass) => canRemoveAny || pass.created_by === actorId}
         who={(pass) => personName(pass.applicator_id)} rig={(pass) => rigName(pass.vehicle_id)}
         onReview={(pass, decision, message) => { void review(pass, decision, null, message); }}

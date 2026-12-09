@@ -291,6 +291,25 @@ describe('FieldWorkReview', () => {
     expect(rpc.mock.calls.filter((c) => c[0] === 'review_field_work_pass')).toHaveLength(1);
   });
 
+  it('a removed pass on an off-plan field with the same name is told apart, or held', async () => {
+    const offPlan = pass({ record_id: 'R2', review_decision: 'removed', review_reason: 'Wrong field',
+      field: { ...pass().field, field_id: 'F2', field_name: 'North' } });
+    tables.fields = [
+      { id: 'F1', county: null, fsa_farm_number: '12', fsa_tract_number: null, fsa_field_number: null, customer: { farm_name: 'Hill Farm' } },
+      { id: 'F2', county: null, fsa_farm_number: '99', fsa_tract_number: null, fsa_field_number: null, customer: { farm_name: 'Lake Farm' } },
+    ];
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass(), offPlan] }), error: null });
+    const view = show();
+    expect(await screen.findByText(/^North \(Lake Farm · FSA farm 99\) · Dec 1, 2026/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Restore pass North \(Lake Farm/ })).toBeInTheDocument();
+    view.unmount();
+    tables.fields = [];
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass(), offPlan] }), error: null });
+    show();
+    expect(await screen.findAllByText('This field has the same name as another. Refresh to tell them apart before changing this pass.')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /^Restore pass/ })).not.toBeInTheDocument();
+  });
+
   it('End unsprayed is offered only once a tank is confirmed for the job', async () => {
     tables.field_load_jobs = [];
     rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [] }), error: null });

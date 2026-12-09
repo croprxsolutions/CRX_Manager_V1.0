@@ -45,7 +45,7 @@ Effort stays at the script's `xhigh`. Exit 124 is a timeout with partial edits k
 
 ## 5. Claude checks the work
 
-Treat every line Terra wrote as untrusted. Run `git status --short` and read every changed AND new file (`git add -N .` then `git diff` shows new files too; plain `git diff` hides them), check it against the brief's finish line and business rules, rerun the brief's checks yourself and see them pass, and for anything Mason can see, look at it running (AGENTS.md › Verification). Fix small slips yourself. Then commit on the branch.
+Treat every line Terra wrote as untrusted. Run `git status --short` and read every changed AND new file (`git add -N .` then `git diff` shows new files too; plain `git diff` hides them), check it against the brief's finish line and business rules, rerun the brief's checks yourself and see them pass, and for anything Mason can see, look at it running (AGENTS.md › Verification and Closeout). Fix small slips yourself. Then commit on the branch.
 
 ## 6. Independent review, then ship
 

@@ -9,6 +9,7 @@
 DO $apply$
 DECLARE
   v_lock_timeout text := current_setting('lock_timeout');
+  v_quote_all text := current_setting('quote_all_identifiers');
   -- One md5 over the body (CRLF read as LF) and every catalog property the forward file lists. It lives inside this
   -- statement, so no helper already in the session can stand in for it.
   v_fp_sql CONSTANT text := $fp$
@@ -27,6 +28,8 @@ DECLARE
   v_fp text;
 BEGIN
   PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
+  -- The fingerprint renders names; quoting every identifier would change it.
+  PERFORM pg_catalog.set_config('quote_all_identifiers', 'off', true);
   -- Each check below reads the catalog afresh, after the lock: only READ COMMITTED does that.
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: run at READ COMMITTED (the checks must see every committed definition)';
@@ -39,7 +42,7 @@ BEGIN
   REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text) FROM postgres;
 
   EXECUTE v_fp_sql INTO v_fp USING 'public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)';
-  IF v_fp IS DISTINCT FROM '2586c9b735c4684df29d9254e9bd9f8e' THEN
+  IF v_fp IS DISTINCT FROM '304927c0cae561bb696b607549f8fb2d' THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: set_job_payer_program_link is not the 20270420220000 definition (missing, drifted or already rolled back)';
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'set_job_payer_program_link') <> 1 THEN
@@ -197,4 +200,5 @@ $create_link$;
   END IF;
   -- Leave the caller's lock_timeout as found (it is transaction-wide inside an explicit transaction).
   PERFORM pg_catalog.set_config('lock_timeout', v_lock_timeout, true);
+  PERFORM pg_catalog.set_config('quote_all_identifiers', v_quote_all, true);
 END $apply$;

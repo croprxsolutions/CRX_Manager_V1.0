@@ -72,11 +72,20 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_rep_b::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep_b, 'role', 'authenticated')::text, true);
   PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_one, NULL, 'notice-b-link-' || v_tag);
+  RESET ROLE;
+  SELECT count(*) - v_all_before INTO v_seen FROM public.notifications;
+  IF v_seen <> 1 THEN
+    -- The link itself must have saved either way; a notice that could not be written is logged, not lost.
+    RAISE EXCEPTION 'SMOKE_FAIL step 1: expected exactly 1 notice in total, found %, link saved %, failed notices logged %', v_seen,
+      (SELECT count(*) FROM public.job_payer_program_links WHERE job_id = v_job AND section_id = v_plan_one),
+      (SELECT count(*) FROM public.failed_notifications WHERE notification_type = 'payer_program_link' AND entity_id = v_job);
+  END IF;
   -- An exact retry of the same request replays the receipt and sends nothing more.
+  SET LOCAL ROLE authenticated;
   PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_one, NULL, 'notice-b-link-' || v_tag);
   RESET ROLE;
   SELECT count(*) - v_all_before INTO v_seen FROM public.notifications;
-  IF v_seen <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL step 1: expected exactly 1 notice in total, found %', v_seen; END IF;
+  IF v_seen <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL step 1: an exact retry sent another notice (total %)', v_seen; END IF;
   SELECT * INTO STRICT v_notice FROM public.notifications WHERE user_id = v_rep_a;
   IF v_notice.title IS DISTINCT FROM 'Acres added to your program'
      OR v_notice.message IS DISTINCT FROM format('Rep Bo linked North 40 %s on job J-NOTICE-%s to NOTICE-PROG-%s · Corn program (section 1) for QA notice paying farm %s.', v_tag, v_tag, v_tag, v_tag)

@@ -10,7 +10,9 @@
 --   (section <n>) for <paying farm>.' (the plan label the Job Detail picker shows), notification_type 'payer_program_link',
 --   related to the job (related_entity_type 'job', the job id), created_by the person saving (the bell shows "From <name>").
 -- No notice when: the owner links it themselves, the link is cleared, the same plan is saved again, the quote has no creator,
--- or the call is an exact replay (a replay returns the saved receipt before any write). No admin notice. No approval step,
+-- or the call is an exact replay (a replay returns the saved receipt before any write). No admin notice. If the notice
+-- cannot be written, the link still saves and the failure goes to failed_notifications (the delivery assignment notice's
+-- rule), so a notice can never block or undo a link. No approval step,
 -- no UI change, no change to who may link, to the link, its history row, the program totals, money or stock.
 -- Owner, SECURITY DEFINER, volatility, search_path and the EXECUTE grants are kept (CREATE OR REPLACE keeps the ACL; the
 -- postflight pins it).
@@ -23,7 +25,8 @@
 -- PINS: one md5 over the function's body (CRLF read as LF, as applied files may carry CRLF), kind, language, return type,
 -- planner support, security mode, strict, volatility, leakproof, cost, parallel, owner, settings, argument list and sorted
 -- EXECUTE grants. It first locks the function with a no-op `REVOKE GRANT OPTION FOR EXECUTE ... FROM postgres` (rewrites
--- the catalog row, changes no value), so a change committed earlier is seen and a later one waits, then fails. Refuses
+-- the catalog row, changes no value), so a change committed earlier is seen and a later one waits, then fails. It turns
+-- quote_all_identifiers off for itself (the fingerprint renders names) and restores it and lock_timeout at the end. Refuses
 -- unless the function exists and is 20270410160000's, it is the only set_job_payer_program_link in public, notifications has
 -- the seven columns the insert writes, and notifications has no CHECK constraint (none today; one could refuse the notice).
 -- The postflight refuses unless the function is exactly this file's. The pins come from a replay of every migration on
@@ -39,6 +42,7 @@
 DO $apply$
 DECLARE
   v_lock_timeout text := current_setting('lock_timeout');
+  v_quote_all text := current_setting('quote_all_identifiers');
   -- One md5 over the body (CRLF read as LF) and every catalog property listed above. It lives inside this
   -- statement, so no helper already in the session can stand in for it.
   v_fp_sql CONSTANT text := $fp$
@@ -57,6 +61,8 @@ DECLARE
   v_fp text;
 BEGIN
   PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
+  -- The fingerprint renders names; quoting every identifier would change it.
+  PERFORM pg_catalog.set_config('quote_all_identifiers', 'off', true);
   -- Each check below reads the catalog afresh, after the lock: only READ COMMITTED does that.
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_PREFLIGHT: run at READ COMMITTED (the checks must see every committed definition)';
@@ -216,22 +222,34 @@ BEGIN
     -- (Mason, 2026-12-03: no approval, notify the owner). Not when the owner links it, the link is cleared,
     -- the same plan is saved again (this IF), or the quote has no creator.
     IF p_section_id IS NOT NULL THEN
-      INSERT INTO public.notifications
-        (user_id, title, message, notification_type, related_entity_type, related_entity_id, created_by)
-      SELECT q.created_by, 'Acres added to your program',
-        format('%s linked %s on job %s to %s · %s (section %s) for %s.',
-          COALESCE(NULLIF(btrim(actor.full_name), ''), 'Someone'), f.field_name, j.job_number, q.quote_number,
-          COALESCE(NULLIF(btrim(prog.section_name), ''), 'Unnamed plan'),
-          (SELECT count(*) FROM public.quote_sections prior WHERE prior.quote_id = prog.quote_id
-            AND (prior.sort_order, prior.id) <= (prog.sort_order, prog.id)), c.farm_name),
-        'payer_program_link', 'job', p_job_id, v_actor
-      FROM public.quotes q
-      JOIN public.quote_sections prog ON prog.id = p_section_id AND prog.quote_id = q.id
-      JOIN public.jobs j ON j.id = p_job_id
-      JOIN public.fields f ON f.id = p_field_id
-      JOIN public.customers c ON c.id = p_payer_id
-      LEFT JOIN public.profiles actor ON actor.id = v_actor
-      WHERE q.id = v_quote_id AND q.created_by IS NOT NULL AND q.created_by IS DISTINCT FROM v_actor;
+      BEGIN
+        INSERT INTO public.notifications
+          (user_id, title, message, notification_type, related_entity_type, related_entity_id, created_by)
+        SELECT q.created_by, 'Acres added to your program',
+          format('%s linked %s on job %s to %s · %s (section %s) for %s.',
+            COALESCE(NULLIF(btrim(actor.full_name), ''), 'Someone'), f.field_name, j.job_number, q.quote_number,
+            COALESCE(NULLIF(btrim(prog.section_name), ''), 'Unnamed plan'),
+            (SELECT count(*) FROM public.quote_sections prior WHERE prior.quote_id = prog.quote_id
+              AND (prior.sort_order, prior.id) <= (prog.sort_order, prog.id)), c.farm_name),
+          'payer_program_link', 'job', p_job_id, v_actor
+        FROM public.quotes q
+        JOIN public.quote_sections prog ON prog.id = p_section_id AND prog.quote_id = q.id
+        JOIN public.jobs j ON j.id = p_job_id
+        JOIN public.fields f ON f.id = p_field_id
+        JOIN public.customers c ON c.id = p_payer_id
+        LEFT JOIN public.profiles actor ON actor.id = v_actor
+        WHERE q.id = v_quote_id AND q.created_by IS NOT NULL AND q.created_by IS DISTINCT FROM v_actor;
+      EXCEPTION WHEN OTHERS THEN
+        -- A notice failure must not undo the saved link (the delivery assignment notice's rule): log it instead.
+        BEGIN
+          INSERT INTO public.failed_notifications (notification_type, entity_type, entity_id, error_message, payload)
+          VALUES ('payer_program_link', 'job', p_job_id,
+            'Database could not send the program owner notice (SQLSTATE ' || SQLSTATE || ')',
+            jsonb_build_object('quoteId', v_quote_id, 'sectionId', p_section_id, 'fieldId', p_field_id, 'payerId', p_payer_id));
+        EXCEPTION WHEN OTHERS THEN
+          RAISE WARNING 'Failed to record program owner notice failure (SQLSTATE %)', SQLSTATE;
+        END;
+      END;
     END IF;
   END IF;
 
@@ -249,7 +267,7 @@ $function$;
 $create_link$;
 
   EXECUTE v_fp_sql INTO v_fp USING 'public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)';
-  IF v_fp IS DISTINCT FROM '2586c9b735c4684df29d9254e9bd9f8e' THEN
+  IF v_fp IS DISTINCT FROM '304927c0cae561bb696b607549f8fb2d' THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_POSTFLIGHT: set_job_payer_program_link is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
   -- Count the overloads again after the replacement, so an extra one created meanwhile and already committed is seen.
@@ -258,4 +276,5 @@ $create_link$;
   END IF;
   -- Leave the caller's lock_timeout as found (it is transaction-wide inside an explicit transaction).
   PERFORM pg_catalog.set_config('lock_timeout', v_lock_timeout, true);
+  PERFORM pg_catalog.set_config('quote_all_identifiers', v_quote_all, true);
 END $apply$;

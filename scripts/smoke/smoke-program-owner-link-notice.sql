@@ -21,10 +21,9 @@ DECLARE
   v_tag text := substr(gen_random_uuid()::text, 1, 8);
   v_season integer := public.current_season();
   v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
-  v_admin_before integer;
+  v_all_before integer;
 BEGIN
   SELECT id INTO STRICT v_admin FROM public.profiles WHERE is_active AND role = 'admin' ORDER BY id LIMIT 1;
-  SELECT count(*) INTO v_admin_before FROM public.notifications WHERE user_id = v_admin;
   -- The fixtures are set up as the admin (the profile guard lets only an admin set a role).
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
@@ -64,6 +63,8 @@ BEGIN
     (v_job, v_field, v_owner, 50, true), (v_job, v_field, v_payer, 50, false),
     (v_own_job, v_field, v_owner, 50, true), (v_own_job, v_field, v_payer, 50, false);
 
+  -- Every notice the steps below send, to anyone, is counted from here.
+  SELECT count(*) INTO v_all_before FROM public.notifications;
   -- Every call below runs as the browser's role, signed in as the person named.
   SET LOCAL ROLE authenticated;
 
@@ -74,12 +75,11 @@ BEGIN
   -- An exact retry of the same request replays the receipt and sends nothing more.
   PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_one, NULL, 'notice-b-link-' || v_tag);
   RESET ROLE;
-  SELECT count(*) INTO v_seen FROM public.notifications WHERE user_id IN (v_rep_a, v_rep_b, v_admin);
-  v_seen := v_seen - v_admin_before;
+  SELECT count(*) - v_all_before INTO v_seen FROM public.notifications;
   IF v_seen <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL step 1: expected exactly 1 notice in total, found %', v_seen; END IF;
   SELECT * INTO STRICT v_notice FROM public.notifications WHERE user_id = v_rep_a;
   IF v_notice.title IS DISTINCT FROM 'Acres added to your program'
-     OR v_notice.message IS DISTINCT FROM format('Rep Bo linked North 40 %s on job J-NOTICE-%s to NOTICE-PROG-%s · Corn program for QA notice paying farm %s.', v_tag, v_tag, v_tag, v_tag)
+     OR v_notice.message IS DISTINCT FROM format('Rep Bo linked North 40 %s on job J-NOTICE-%s to NOTICE-PROG-%s · Corn program (section 1) for QA notice paying farm %s.', v_tag, v_tag, v_tag, v_tag)
      OR v_notice.notification_type IS DISTINCT FROM 'payer_program_link'
      OR v_notice.related_entity_type IS DISTINCT FROM 'job' OR v_notice.related_entity_id IS DISTINCT FROM v_job
      OR v_notice.created_by IS DISTINCT FROM v_rep_b OR v_notice.is_read IS DISTINCT FROM false THEN
@@ -100,46 +100,56 @@ BEGIN
 
   -- 2. Rep B saves the same plan again (a new request, same selection): nothing.
   PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_one, v_plan_one, 'notice-b-resave-' || v_tag);
-  -- 3. Rep B clears the link: nothing.
-  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, NULL, v_plan_one, 'notice-b-clear-' || v_tag);
   RESET ROLE;
-  SELECT count(*) INTO v_seen FROM public.notifications WHERE user_id IN (v_rep_a, v_rep_b, v_admin);
-  v_seen := v_seen - v_admin_before;
-  IF v_seen <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL steps 2-3: re-save or clear sent a notice (total %)', v_seen; END IF;
-  IF (SELECT count(*) FROM public.job_payer_program_link_events WHERE job_id = v_job) <> 2 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL steps 1-3: link history changed shape (expected 2 rows: link, clear)';
+  SELECT count(*) - v_all_before INTO v_seen FROM public.notifications;
+  IF v_seen <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL step 2: re-saving the same plan sent a notice (total %)', v_seen; END IF;
+
+  -- 3. Rep B switches straight from one of rep A's plans to the other (unnamed, second): rep A gets one more.
+  SET LOCAL ROLE authenticated;
+  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_two, v_plan_one, 'notice-b-switch-' || v_tag);
+  RESET ROLE;
+  SELECT count(*) - v_all_before INTO v_seen FROM public.notifications;
+  IF v_seen <> 2 OR NOT EXISTS (SELECT 1 FROM public.notifications WHERE user_id = v_rep_a AND created_by = v_rep_b
+       AND message = format('Rep Bo linked North 40 %s on job J-NOTICE-%s to NOTICE-PROG-%s · Unnamed plan (section 2) for QA notice paying farm %s.', v_tag, v_tag, v_tag, v_tag)) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 3: a direct switch to another plan must notify rep A once (total %)', v_seen;
   END IF;
 
-  -- 4. Rep A links their own job's field to their own program: nothing.
+  -- 4. Rep B clears the link: nothing.
+  SET LOCAL ROLE authenticated;
+  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, NULL, v_plan_two, 'notice-b-clear-' || v_tag);
+  RESET ROLE;
+  SELECT count(*) - v_all_before INTO v_seen FROM public.notifications;
+  IF v_seen <> 2 THEN RAISE EXCEPTION 'SMOKE_FAIL step 4: clearing the link sent a notice (total %)', v_seen; END IF;
+  IF (SELECT count(*) FROM public.job_payer_program_link_events WHERE job_id = v_job) <> 3 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL steps 1-4: link history changed shape (expected 3 rows: link, switch, clear)';
+  END IF;
+
+  -- 5. Rep A links their own job's field to their own program: nothing.
   SET LOCAL ROLE authenticated;
   PERFORM set_config('request.jwt.claim.sub', v_rep_a::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep_a, 'role', 'authenticated')::text, true);
   PERFORM public.set_job_payer_program_link(v_own_job, v_field, v_payer, v_plan_one, NULL, 'notice-a-own-' || v_tag);
   RESET ROLE;
-  SELECT count(*) INTO v_seen FROM public.notifications WHERE user_id IN (v_rep_a, v_rep_b, v_admin);
-  v_seen := v_seen - v_admin_before;
-  IF v_seen <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL step 4: the owner linking their own program sent a notice (total %)', v_seen; END IF;
+  SELECT count(*) - v_all_before INTO v_seen FROM public.notifications;
+  IF v_seen <> 2 THEN RAISE EXCEPTION 'SMOKE_FAIL step 5: the owner linking their own program sent a notice (total %)', v_seen; END IF;
 
-  -- 5. An admin links job 1's field (now unlinked) to rep A's unnamed plan: rep A gets one more, admin none.
+  -- 6. An admin links job 1's field (now unlinked) to rep A's first plan: rep A gets one more, nobody else anything.
   SET LOCAL ROLE authenticated;
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
-  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_two, NULL, 'notice-admin-' || v_tag);
+  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_one, NULL, 'notice-admin-' || v_tag);
   RESET ROLE;
-  IF (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a) <> 2
-     OR (SELECT count(*) FROM public.notifications WHERE user_id IN (v_rep_b, v_admin)) <> v_admin_before THEN
-    RAISE EXCEPTION 'SMOKE_FAIL step 5: an admin link must notify rep A once and nobody else';
-  END IF;
-  SELECT * INTO STRICT v_notice FROM public.notifications
-    WHERE user_id = v_rep_a AND created_by = v_admin;
-  IF v_notice.message NOT LIKE format('%% linked North 40 %s on job J-NOTICE-%s to NOTICE-PROG-%s · Unnamed plan for QA notice paying farm %s.', v_tag, v_tag, v_tag, v_tag)
+  SELECT count(*) - v_all_before INTO v_seen FROM public.notifications;
+  IF v_seen <> 3 THEN RAISE EXCEPTION 'SMOKE_FAIL step 6: an admin link must send exactly one notice (total %)', v_seen; END IF;
+  SELECT * INTO STRICT v_notice FROM public.notifications WHERE user_id = v_rep_a AND created_by = v_admin;
+  IF v_notice.message NOT LIKE format('%% linked North 40 %s on job J-NOTICE-%s to NOTICE-PROG-%s · Corn program (section 1) for QA notice paying farm %s.', v_tag, v_tag, v_tag, v_tag)
      OR v_notice.related_entity_id IS DISTINCT FROM v_job THEN
-    RAISE EXCEPTION 'SMOKE_FAIL step 5: admin notice is not as specified: %', v_notice.message;
+    RAISE EXCEPTION 'SMOKE_FAIL step 6: admin notice is not as specified: %', v_notice.message;
   END IF;
 
-  -- 6. Rep B, the person linking, never got a notice in any step.
-  IF EXISTS (SELECT 1 FROM public.notifications WHERE user_id = v_rep_b) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL step 6: rep B received a notice';
+  -- 7. Every notice sent went to rep A, about job 1: rep B, admins and everyone else got none.
+  IF (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a AND related_entity_type = 'job' AND related_entity_id = v_job) <> 3 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 7: the three notices are not all rep A''s, about job 1';
   END IF;
 
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';

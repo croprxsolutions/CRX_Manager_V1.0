@@ -7,7 +7,7 @@
  * container (scripts/smoke/undo-paths/harness.mjs) and seeds the harness users. Then:
  *   Before: the #2819 smoke passes; the owner-notice smoke fails (no notice is sent today: red first).
  *   Safety: drift refused with nothing changed, under plain psql (a setting, search_path, the owner's EXECUTE, an extra
- *           overload, a missing notifications column); a stale same-named temp helper cannot decide; second apply refused.
+ *           overload, a missing function, a CHECK on notifications, a missing notifications column); a stale same-named temp helper cannot decide; second apply refused.
  *   After:  the body is the old one plus only the notice block; owner, SECURITY DEFINER, volatility, search_path and grants
  *           kept; both smokes pass (scripts/smoke/smoke-program-owner-link-notice.sql signs in as rep B, rep A and an admin).
  *   Rollback: scripts/smoke/program-owner-link-notice-reverse.sql restores the old body exactly; the #2819 smoke still passes
@@ -37,12 +37,12 @@ const PINS = [...readFileSync(FILE, 'utf8').matchAll(/IS DISTINCT FROM '([0-9a-f
 
 const smoke = (file) => {
   const r = run(lf(file), ['-1']);
-  return /SMOKE_PASS_ROLLBACK/.test(r.stderr) && !/SMOKE_FAIL/.test(r.stderr) ? 'PASS' : `FAIL ${r.stderr.trim().split('\n').find((l) => /ERROR/.test(l)) ?? r.stderr.trim()}`;
+  return /ERROR:\s+SMOKE_PASS_ROLLBACK\n/.test(r.stderr) && !/SMOKE_FAIL/.test(r.stderr) ? 'PASS' : `FAIL ${r.stderr.trim().split('\n').find((l) => /ERROR/.test(l)) ?? r.stderr.trim()}`;
 };
-const body = () => scalar(`SELECT translate(encode(convert_to(replace(prosrc, chr(13), ''), 'UTF8'), 'base64'), chr(10), '') FROM pg_proc WHERE oid = '${SIG}'::regprocedure;`);
+const body = () => scalar(`SELECT translate(encode(convert_to(replace(prosrc, chr(13), ''), 'UTF8'), 'base64'), chr(10), '') FROM pg_proc WHERE oid = pg_catalog.to_regprocedure('${SIG}');`);
 const decode = (b64) => Buffer.from(b64.replace(/\s+/g, ''), 'base64').toString('utf8');
 const meta = () => scalar(`SELECT p.prosecdef::text || '|' || p.provolatile::text || '|' || p.proowner::regrole::text || '|' || COALESCE(array_to_string(p.proconfig, ','), '') || '|'
-  || COALESCE((SELECT string_agg(a.grantee::regrole::text || ':' || a.privilege_type || ':' || a.is_grantable::text, ',' ORDER BY a.grantee::regrole::text) FROM aclexplode(p.proacl) a), '') FROM pg_proc p WHERE p.oid = '${SIG}'::regprocedure;`);
+  || COALESCE((SELECT string_agg(a.grantee::regrole::text || ':' || a.privilege_type || ':' || a.is_grantable::text, ',' ORDER BY a.grantee::regrole::text) FROM aclexplode(p.proacl) a), '') FROM pg_proc p WHERE p.oid = pg_catalog.to_regprocedure('${SIG}');`);
 // The notice block as written in the file, so the body diff can be checked exactly.
 const fileText = lf(FILE);
 const BLOCK = fileText.slice(fileText.indexOf('\n    -- Tell the program\'s owner'), fileText.indexOf('    END IF;\n  END IF;\n\n  v_result :=') + '    END IF;\n'.length);
@@ -72,22 +72,27 @@ async function main() {
     ['search_path', `ALTER FUNCTION ${SIG} SET search_path = pg_catalog, public, pg_temp;`, `ALTER FUNCTION ${SIG} SET search_path = public, pg_temp;`],
     ['the owner EXECUTE', `REVOKE EXECUTE ON FUNCTION ${SIG} FROM postgres;`, `GRANT EXECUTE ON FUNCTION ${SIG} TO postgres;`],
     ['an extra overload', 'CREATE FUNCTION public.set_job_payer_program_link(p_job_id uuid) RETURNS jsonb LANGUAGE sql AS $f$ SELECT \'{}\'::jsonb $f$;', 'DROP FUNCTION public.set_job_payer_program_link(uuid);'],
+    ['a missing function', `ALTER FUNCTION ${SIG} RENAME TO set_job_payer_program_link_gone;`, 'ALTER FUNCTION public.set_job_payer_program_link_gone(uuid,uuid,uuid,uuid,uuid,text) RENAME TO set_job_payer_program_link;'],
+    ['a CHECK on notifications', "ALTER TABLE public.notifications ADD CONSTRAINT notice_type_list CHECK (notification_type <> 'payer_program_link') NOT VALID;", 'ALTER TABLE public.notifications DROP CONSTRAINT notice_type_list;'],
     ['a notifications column', 'ALTER TABLE public.notifications RENAME COLUMN related_entity_id TO related_entity_id_x;', 'ALTER TABLE public.notifications RENAME COLUMN related_entity_id_x TO related_entity_id;'],
   ]) {
     assert.equal(run(drift).status, 0, `drift setup: ${what}`);
+    const drifted = [body(), meta()];
     const refused = runPlain(lf(FILE));
     assert.match(refused.stderr, /PROGRAM_OWNER_NOTICE_PREFLIGHT: /, `drift in ${what} names the preflight:\n${refused.stderr}`);
-    assert.equal(decode(body()), bodyBefore, `a refused apply (${what}) changes nothing`);
+    // Compared before the undo, so a refused apply that "repaired" the drift would be caught.
+    assert.deepEqual([body(), meta()], drifted, `a refused apply (${what}) changes nothing`);
     assert.equal(run(undo).status, 0, `drift undo: ${what}`);
     assert.equal(meta(), metaBefore, `undo restored ${what}`);
   }
-  // A same-named temp helper already in the session that answers with the old pin must not be the one the checks use.
+  // The fingerprint lives inside the DO statement: a same-named temp helper left in the session (one that answers with the
+  // old pin) has no say.
   assert.equal(run(`ALTER FUNCTION ${SIG} SET work_mem = '64kB';`).status, 0);
   const stale = runPlain(`CREATE FUNCTION pg_temp.program_owner_notice_fingerprint(other text) RETURNS text LANGUAGE sql AS $s$ SELECT '${PINS[0]}'::text $s$;\n${lf(FILE)}`);
   assert.match(stale.stderr, /PROGRAM_OWNER_NOTICE_PREFLIGHT: /, `a stale helper must not decide:\n${stale.stderr}`);
   assert.equal(decode(body()), bodyBefore, 'a stale helper cannot make a drifted apply go through');
   assert.equal(run(`ALTER FUNCTION ${SIG} RESET work_mem;`).status, 0);
-  console.log('[safety] drift x5 and a stale helper refused, nothing changed');
+  console.log('[safety] drift x7 and a stale helper refused, nothing changed');
 
   const applied = applyAsOneMessage(FILE, { allowFailure: true });
   assert.equal(applied.status, 0, `the file must apply:\n${applied.stderr}`);

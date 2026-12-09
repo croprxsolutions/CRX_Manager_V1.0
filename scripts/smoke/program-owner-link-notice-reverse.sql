@@ -6,12 +6,13 @@
 --
 -- Proof: node scripts/smoke/prove-program-owner-link-notice-real-schema.mjs (applies this file after the forward one).
 
--- One md5 per function over its body (CR stripped) and every catalog property listed above; its own search_path and
--- qualified catalog names keep the text the same in any session.
-DROP FUNCTION IF EXISTS pg_temp.program_owner_notice_fingerprint(text);
-CREATE OR REPLACE FUNCTION pg_temp.program_owner_notice_fingerprint(p_sig text) RETURNS text LANGUAGE sql STABLE
-SET search_path = public, pg_temp AS $fp$
-  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text
+DO $apply$
+DECLARE
+  v_lock_timeout text := current_setting('lock_timeout');
+  -- One md5 over the body (CRLF read as LF) and every catalog property the forward file lists. It lives inside this
+  -- statement, so no helper already in the session can stand in for it.
+  v_fp_sql CONSTANT text := $fp$
+  SELECT md5(replace(p.prosrc, chr(13) || chr(10), chr(10)) || '|' || p.prokind::text
     || '|' || (SELECT l.lanname::text FROM pg_catalog.pg_language l WHERE l.oid = p.prolang)
     || '|' || p.prorettype::regtype::text || '|' || p.proretset::text || '|' || p.prosupport::text
     || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text
@@ -21,12 +22,9 @@ SET search_path = public, pg_temp AS $fp$
     || '|' || CASE WHEN p.proacl IS NULL THEN '<default>' ELSE COALESCE((SELECT string_agg(g, chr(31) ORDER BY g) FROM (
          SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END || ':' || a.privilege_type || ':'
            || a.is_grantable::text || ':' || a.grantor::regrole::text AS g FROM pg_catalog.aclexplode(p.proacl) a) x), '<empty>') END)
-    FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure(p_sig)
-$fp$;
-
-DO $apply$
-DECLARE
-  v_lock_timeout text := current_setting('lock_timeout');
+    FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure($1)
+  $fp$;
+  v_fp text;
 BEGIN
   PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
   -- Each check below reads the catalog afresh, after the lock: only READ COMMITTED does that.
@@ -34,10 +32,14 @@ BEGIN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: run at READ COMMITTED (the checks must see every committed definition)';
   END IF;
 
+  IF pg_catalog.to_regprocedure('public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)') IS NULL THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text) is missing';
+  END IF;
   -- Lock the definition (a no-op: see PINS in the forward file).
   REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text) FROM postgres;
 
-  IF pg_temp.program_owner_notice_fingerprint('public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)') IS DISTINCT FROM '01ea21884c64eaccc2066424d28db29e' THEN
+  EXECUTE v_fp_sql INTO v_fp USING 'public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)';
+  IF v_fp IS DISTINCT FROM '2586c9b735c4684df29d9254e9bd9f8e' THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: set_job_payer_program_link is not the 20270420220000 definition (missing, drifted or already rolled back)';
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'set_job_payer_program_link') <> 1 THEN
@@ -185,7 +187,8 @@ END;
 $function$;
 $create_link$;
 
-  IF pg_temp.program_owner_notice_fingerprint('public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)') IS DISTINCT FROM '584ca56e5a5cd4f35775ca560470e44b' THEN
+  EXECUTE v_fp_sql INTO v_fp USING 'public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)';
+  IF v_fp IS DISTINCT FROM '584ca56e5a5cd4f35775ca560470e44b' THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_POSTFLIGHT: set_job_payer_program_link is not exactly the 20270410160000 definition (body, owner, grants or settings differ)';
   END IF;
   -- Count the overloads again after the replacement, so an extra one created meanwhile and already committed is seen.

@@ -242,7 +242,7 @@ describe('FieldWorkReview', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Remove pass North/ }));
     const reason = await screen.findByRole('textbox');
     fireEvent.change(reason, { target: { value: 'Typed twice' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Remove pass', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Remove pass$/ }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This pass changed. Reload it before reviewing.'));
     expect(screen.getByRole('textbox')).toHaveValue('Typed twice');
   });

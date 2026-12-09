@@ -48,6 +48,7 @@ import {
   instantOf,
   localDateTimeValue,
   nowTime,
+  pinnedTime,
   timingProblem,
   type SegmentInput,
   type TappedTime,
@@ -166,7 +167,12 @@ function useWorkEntrySave(draft: ApplicatorWorkEntryDraft, draftKey: string) {
     setUnresolvedDrafts((current) => current.has(scope) ? new Map([...current].filter(([each]) => each !== scope)) : current);
   }
 
-  async function send(scope: string, key: string, sent: ApplicatorWorkEntryDraft, firstTry: boolean) {
+  async function send(scope: string, key: string, draftSent: ApplicatorWorkEntryDraft, firstTry: boolean) {
+    const sent = {
+      ...draftSent,
+      startedNow: pinnedTime(draftSent.startedAt, draftSent.startedNow),
+      finishedNow: pinnedTime(draftSent.finishedAt, draftSent.finishedNow),
+    };
     // Kept before sending, so a reload or a closed app still retries with this key.
     writePendingSave(draftKey, { scope, key, draft: sent });
     try {

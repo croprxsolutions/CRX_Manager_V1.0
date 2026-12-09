@@ -250,7 +250,10 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).toBeEnabled());
     await act(async () => { fireEvent.click(save); });
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalled());
-    expect(mocks.saveApplicatorWorkEntry.mock.calls[0][0]).toMatchObject({ startedAt: '2026-11-25T07:30', startedNow: null });
+    // The typed time is sent as its own exact moment, not the earlier tap's.
+    expect(mocks.saveApplicatorWorkEntry.mock.calls[0][0]).toMatchObject({
+      startedAt: '2026-11-25T07:30', startedNow: { local: '2026-11-25T07:30', iso: new Date('2026-11-25T07:30').toISOString() },
+    });
   });
 
   it('forgets an entry erased back to blank before leaving (#3294, Sol r1)', async () => {
@@ -1156,6 +1159,36 @@ describe('ApplicatorPhone', () => {
     const [[firstDraft, firstKey], [resent, resentKey]] = mocks.saveApplicatorWorkEntry.mock.calls;
     expect(resentKey).toBe(firstKey);
     expect(resent).toEqual(firstDraft);
+  });
+
+  it('resends a typed time as the same moment after the phone changes time zone (Codex App on #3340)', async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/Chicago';
+    try {
+      mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
+      const first = renderPhone();
+      await openField();
+      await chooseLoad();
+      fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-25T10:00' } });
+      const save = screen.getByRole('button', { name: 'Save work entry' });
+      await waitFor(() => expect(save).toBeEnabled());
+      await act(async () => { fireEvent.click(save); });
+      await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
+      first.unmount();
+
+      process.env.TZ = 'America/Denver';
+      renderPhone();
+      await openField();
+      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Send last save again' })); });
+      await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
+      const [[firstDraft], [resent]] = mocks.saveApplicatorWorkEntry.mock.calls;
+      // 10:00 in Chicago, still 16:00 UTC after the move to Denver.
+      expect(firstDraft.startedNow).toEqual({ local: '2026-11-25T10:00', iso: '2026-11-25T16:00:00.000Z' });
+      expect(resent).toEqual(firstDraft);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
 
   it.each([

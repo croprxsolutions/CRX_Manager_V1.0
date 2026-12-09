@@ -517,8 +517,9 @@ function WorkEntryForm({
         field={field}
         startedAt={startedAt}
         finishedAt={finishedAt}
-        onStartedAtChange={setStartedAt}
-        onFinishedAtChange={setFinishedAt}
+        // A typed time forgets the tapped moment, so retyping the same clock time means what was typed.
+        onStartedAtChange={(value) => { setStartedNow(null); setStartedAt(value); }}
+        onFinishedAtChange={(value) => { setFinishedNow(null); setFinishedAt(value); }}
         onStartedAtNow={() => { const now = nowTime(); setStartedNow(now); setStartedAt(now.local); }}
         onFinishedAtNow={() => { const now = nowTime(); setFinishedNow(now); setFinishedAt(now.local); }}
       />

@@ -79,10 +79,10 @@ export interface WorkTimes {
   finishedNow?: TappedTime | null;
 }
 
+// On the absolute clock: rebuilding from local fields would move a repeated fall-back time to its first occurrence.
+// Zone offsets are whole minutes, so this is the start of the local minute too.
 function floorToMinute(date: Date): number {
-  const copy = new Date(date);
-  copy.setSeconds(0, 0);
-  return copy.getTime();
+  return Math.floor(date.getTime() / 60_000) * 60_000;
 }
 
 const FUTURE_TIME_MESSAGE = 'The start or finish time is in the future. Enter when you sprayed.';
@@ -104,7 +104,8 @@ export function timingProblem({ startedAt, finishedAt, startedNow = null, finish
   const start = instantOf(startedAt, startedNow);
   const finish = instantOf(finishedAt, finishedNow);
   if ((startedAt !== '' && start === null) || (finishedAt !== '' && finish === null)) return SKIPPED_TIME_MESSAGE;
-  if (start !== null && finish !== null && finish < start) return 'The finish time is before the start time.';
+  // The boxes show minutes, so a finish in the start's minute is fine even when Now caught later seconds.
+  if (start !== null && finish !== null && floorToMinute(finish) < floorToMinute(start)) return 'The finish time is before the start time.';
   if (isBeforeMixed(start, mixedAt)) return `This tank was mixed at ${new Date(mixedAt as string).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}. The start time must be after that.`;
   return isFutureTime(start) || isFutureTime(finish) ? FUTURE_TIME_MESSAGE : null;
 }

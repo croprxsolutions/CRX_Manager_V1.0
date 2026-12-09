@@ -241,6 +241,18 @@ describe('ApplicatorPhone', () => {
     expect(screen.getByLabelText('When this load finished')).toHaveTextContent('Load not finished yet');
   });
 
+  it('files a typed time, not an earlier Now tap, once the box is edited (#3294, Luna r2)', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-25T07:30' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalled());
+    expect(mocks.saveApplicatorWorkEntry.mock.calls[0][0]).toMatchObject({ startedAt: '2026-11-25T07:30', startedNow: null });
+  });
+
   it('drops the kept entry once it saves (#3294)', async () => {
     renderPhone();
     await openField();

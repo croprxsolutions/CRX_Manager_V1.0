@@ -27,6 +27,9 @@ describe('load picks', () => {
   it('allow a finish in the same minute as the start, but not before it', () => {
     expect(timingProblem({ startedAt: '2026-11-25T07:30', finishedAt: '2026-11-25T07:30' })).toBeNull();
     expect(timingProblem({ startedAt: '2026-11-25T07:30', finishedAt: '2026-11-25T07:29' })).toBe('The finish time is before the start time.');
+    // Now at 07:30:45, finish typed as 07:30: the same minute on screen, so allowed (Luna r2).
+    const tapped = nowTime(new Date(2026, 10, 25, 7, 30, 45));
+    expect(timingProblem({ startedAt: tapped.local, finishedAt: '2026-11-25T07:30', startedNow: tapped })).toBeNull();
   });
 });
 

@@ -879,9 +879,6 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
 const CODEX_ADVISORY_BUDGET_MS = 75_000;
 // The pre-push review warning's share, spent only after every gate passed (PR #3063 Codex App P2).
 const REVIEW_NOTICE_BUDGET_MS = 10_000;
-// A shell segment whose command is git: optional PowerShell `&` or `.`, VAR=value prefixes, then git(.exe)
-// bare, by a path, or by a quoted path that may hold spaces ("C:\Program Files\Git\cmd\git.exe").
-const RUNS_GIT_RE = /^\s*(?:[&.]\s*)?(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:"(?:[^"]*[\\/])?git(?:\.exe)?"|'(?:[^']*[\\/])?git(?:\.exe)?'|(?:[^\s"']*[\\/])?git(?:\.exe)?)\s/i;
 
 // The hard gates' share of this hook (see createHardGateBudget). The timeout
 // mirrors this hook's entry in .codex/hooks.json and the per-call cap mirrors
@@ -1613,9 +1610,9 @@ export function evaluateProductionAction({
       if (result.blocked) return result;
     }
     // Refused without a review on record (Mason, 2026-12-09), checked at the allow point after every
-    // other gate. Only a segment that RUNS git: the push match above also catches prose that mentions
-    // a push (a reply saying "no git push happened"), which must not be refused.
-    if (RUNS_GIT_RE.test(segment)) reviewNoticeRequests.push({ segment, repoDir: pushRepoDir });
+    // other gate. Every segment the push match above catches, prose that mentions a push included:
+    // a narrower "is this really git?" test was bypassable (Luna HIGH, then the guard-round stop rule).
+    reviewNoticeRequests.push({ segment, repoDir: pushRepoDir });
   }
 
   const productionDeploy =

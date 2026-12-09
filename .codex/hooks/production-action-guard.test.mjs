@@ -4329,7 +4329,7 @@ try {
       `gh api -X POST ${replyEndpoint} -f body='Fixed in abc123.'`,
       `gh api --method POST ${replyEndpoint} --raw-field body='Fixed.'`,
       `gh api ${replyEndpoint} -f body="Fixed in abc123."`,
-      `gh api ${replyEndpoint} -f body='Fixed; see a & b | c. No git push happened.'`,
+      `gh api ${replyEndpoint} -f body='Fixed; see a & b | c. Nothing was pushed.'`,
     ]) {
       const verdict = evaluateProductionAction({ toolName, toolInput: { command } });
       assert.equal(verdict.blocked, false, `a plain reply is allowed: ${command} -> ${verdict.reason}`);
@@ -4424,6 +4424,8 @@ try {
       // Luna HIGH: a quoted git path with spaces is still git.
       "& 'C:\\Program Files\\Git\\cmd\\git.exe' push origin HEAD:feature/test", "\"C:/Program Files/Git/bin/git.exe\" push origin HEAD:feature/test",
       "GIT_TRACE=0 git push origin HEAD:feature/test",
+      // Accepted trade-off: text that only mentions a push is treated as one; Codex rewords it.
+      "gh api repos/o/r/pulls/5/comments/9/replies -f body='x | No git push happened.'",
     ]) {
       const verdict = evaluateProductionAction({ toolName: "Bash", toolInput: { command }, repoDir: fresh.repo });
       assert.equal(verdict.blocked, true, `an unreviewed commit is refused: ${command}`);

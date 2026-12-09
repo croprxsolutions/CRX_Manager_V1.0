@@ -1142,7 +1142,6 @@ export default function FieldApplicationInvoice() {
   // turns that into the failed state.
   const loadInvoice = useCallback(async () => {
     if (!id || invoiceLoadRef.current.id !== id) return;
-    shareLookupRef.current += 1; // a lookup still running must not overwrite the loaded payers
     const request = ++invoiceLoadRef.current.request;
     const isCurrentLoad = () => invoiceLoadRef.current.id === id
       && invoiceLoadRef.current.request === request;

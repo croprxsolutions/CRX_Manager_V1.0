@@ -20,7 +20,7 @@
 > advisory — it mints no proof and touches no proof artifact. Every review-proof identity check documented below is
 > unchanged and still hard-requires `gpt-6.2-sol` at `high` (`migration-apply-lib.mjs` `REQUIRED_CODEX_MODEL` /
 > `REQUIRED_CODEX_EFFORT`, `codex-push-lib.mjs` `proofValid`, and the `.codex/` mirror). That asymmetry is the point:
-> it is what makes "Luna first, then Sol" enforced in code rather than in an agent's memory. A Luna
+> it is what keeps a Luna run from ever counting as the Sol gate, enforced in code rather than in an agent's memory. A Luna
 > round must never be routed through `scripts/write-codex-push-proof.mjs`, which unlinks the existing proof for the
 > current HEAD at the start of a run. See `docs/manual/DECISION_LOG.md`, 2026-09-20.
 >

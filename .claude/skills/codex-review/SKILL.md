@@ -75,7 +75,7 @@ Run it in the background (up to 30 minutes). It pins `gpt-6-luna`/`xhigh` (`LUNA
 
 ## Step 3B: Sol — the one gate proof
 
-Only after Step 3A leaves no BLOCKER or HIGH (deferred MED/LOW are fine) and only for a change touching a file on `docs/reference/sol-required-paths.md`. Run it once, on the committed, clean head, before the PR opens. Run it bare from the repo root (the maintenance guard rejects `cd &&` chains and wrappers):
+Only for a change touching a file on `docs/reference/sol-required-paths.md`, after Step 3A leaves no BLOCKER or HIGH or after its two rounds are used and their findings fixed (deferred MED/LOW are fine). Run it on the committed, clean head, before the PR opens; if it blocks, fix and rerun it on the new head until it is clean. Run it bare from the repo root (the maintenance guard rejects `cd &&` chains and wrappers):
 
 ```bash
 node scripts/write-codex-push-proof.mjs

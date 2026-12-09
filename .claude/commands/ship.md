@@ -4,7 +4,7 @@ Drive a coding job through review, a pull request, and an authorized merge under
 
 ## Codex delivery policy
 
-Codex may push working branches and prepare PRs. Before every Codex push, including docs-only changes and follow-ups, review the full diff against the intended PR base at the exact commit being pushed. Run an adversarial GPT-6 Luna review at `xhigh` in a separate session and a read-only Claude Opus 5.5 review. Settle Luna findings under Step 6. Require Opus to return `FINAL_VERDICT: SHIP` with no actionable findings. Apply the project review stop rules to Opus and hold the push while its verdict is non-clean.
+Codex may push working branches and prepare PRs. Before every Codex push, including docs-only changes and follow-ups, review the full diff against the intended PR base at the exact commit being pushed. Run an adversarial GPT-6 Luna review at `xhigh` in a separate session and a read-only Claude Opus 5.5 review. Settle Luna findings under Step 6. On a Sol-list change whose two Luna rounds are used (Mason, 2026-12-09), a clean Sol proof on the exact pushed head stands in for this Luna review. Require Opus to return `FINAL_VERDICT: SHIP` with no actionable findings. Apply the project review stop rules to Opus and hold the push while its verdict is non-clean.
 
 Use the review tools from the trusted base. Run `scripts/luna-review.mjs` for Luna. Use `scripts/run-claude-review.mjs` with `--model claude-opus-5-5` and a scope covering the full proposed diff. Mason requested that exact model. From a clean checkout with the target ref freshly fetched, use `--scope base-staging` for the full staging feature branch or `--scope base-main` for a branch targeting main. Follow the [trusted runner check](claude-review.md#step-2---run-claude) before executing the staging command. If the trusted wrapper lacks the scope or the branch changes the wrapper, review the full frozen diff in a read-only session with the trusted runner. Required Terra and Sol reviews and all existing checks still apply.
 
@@ -37,7 +37,7 @@ Codex stops at PR readiness and never merges or enables auto-merge. Claude remai
 
 ## The review ladder
 
-Subagent reviewers (Step 3) → **Luna** (`gpt-6-luna`/xhigh, advisory, as many rounds as needed) → **Sol** (`gpt-6.2-sol`/high, once, the only proof the gates accept, Sol-list changes only) → the Codex GitHub App on the PR. Ordinary code off the Sol list gets ONE **Terra** final review (`gpt-6.1-terra`/high, `node scripts/luna-review.mjs --terra`; Mason, 2026-11-23). **Astra** (`gpt-6.2-astra`) reviews plans and designs before code (`plan-contract`, `astra-delegation`); it is advisory, never replaces Luna or Sol, and its findings count toward the `AGENTS.md` round caps. Pins: `docs/reference/codex-model-tuning.md`.
+Subagent reviewers (Step 3) → **Luna** (`gpt-6-luna`/xhigh, advisory; at most two rounds on a Sol-list change) → **Sol** (`gpt-6.2-sol`/high, rerun after each fix until clean, the only proof the gates accept, Sol-list changes only) → the Codex GitHub App on the PR. Ordinary code off the Sol list gets ONE **Terra** final review (`gpt-6.1-terra`/high, `node scripts/luna-review.mjs --terra`; Mason, 2026-11-23). **Astra** (`gpt-6.2-astra`) reviews plans and designs before code (`plan-contract`, `astra-delegation`); it is advisory, never replaces Luna or Sol, and its findings count toward the `AGENTS.md` round caps. Pins: `docs/reference/codex-model-tuning.md`.
 
 ## Step 0 — Branch
 

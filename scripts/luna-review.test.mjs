@@ -301,6 +301,9 @@ for (const counter of ["{\"feature\": 2", "null", "{\"feature\": \"bad\"}"]) {
   const header = (name) => `diff --git a/${name} b/${name}\n+x\n`;
   assert.equal(solListChange(header("docs/a.md")), null);
   assert.match(solListChange(header("src/lib/invoiceMath.ts")) ?? "", /money/);
+  // Same rule as the Sol gate: a money test alone or SQL off the listed paths does not need Sol (Sol r1 LOW).
+  assert.equal(solListChange(header("src/__tests__/paymentAllocationWriteLock.test.ts")), null);
+  assert.equal(solListChange(header("scripts/sql/x.sql")), null);
   assert.match(solListChange('diff --git "a/sp ace.ts" "b/sp ace.ts"\n') ?? "", /could not be read/);
 }
 

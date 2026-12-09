@@ -73,7 +73,7 @@ function changedNames(diff) {
   return names.length === headers.length * 2 ? names : null;
 }
 
-// Why a diff is a Sol-list change (Sol list, money code with tests, any .sql), or null.
+// Why a diff needs Sol (the rule the merge guard uses, sol-risk-lib), or null.
 // An unreadable file name counts as Sol-list, so it gets the shorter Luna budget and Sol.
 export function solListChange(diff) {
   const names = changedNames(diff);
@@ -81,16 +81,18 @@ export function solListChange(diff) {
   for (const name of names) {
     const sol = solRiskPathProblem(name);
     if (sol) return sol;
-    if (isMoneyPath(name)) return `${name} is money or inventory code`;
-    if (/\.sql$/i.test(name)) return `${name} is SQL`;
   }
   return null;
 }
 
 export function terraRefusal(diff, now = Date.now()) {
-  const sol = solListChange(diff);
-  if (sol) return `${sol}: run Luna, then Sol`;
-  for (const name of changedNames(diff)) {
+  const names = changedNames(diff);
+  if (!names) return "a changed file name could not be read";
+  for (const name of names) {
+    const sol = solRiskPathProblem(name);
+    if (sol) return `${sol}: run Luna, then Sol`;
+    if (isMoneyPath(name)) return `${name} is money or inventory code: run Luna, then Sol`;
+    if (/\.sql$/i.test(name)) return `${name} is SQL: run Luna, then Sol`;
     if (isTahaLanePath(name)) return `${name} is in Taha's lanes: run Luna`;
   }
   return null;

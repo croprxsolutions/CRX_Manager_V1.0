@@ -4396,7 +4396,11 @@ try {
     }
     assert.deepEqual(pushSourceRefs("git push -o ci.skip origin feature"), ["feature"], "-o's value is not a delete flag");
     const unnamed = /this push can send branches or tags it does not name.*the push is refused/;
-    for (const wide of ["git push --tags origin", "git push --all origin", "git push --mirror origin", "git push origin 'refs/heads/*:refs/heads/*'"]) {
+    for (const wide of [
+      "git push --tags origin", "git push --all origin", "git push --mirror origin", "git push origin 'refs/heads/*:refs/heads/*'",
+      // Codex App P2 on #3342: a bare `:` pushes every matching branch.
+      "git push origin :", "git push origin +:", "git push origin feature :",
+    ]) {
       assert.match(notice(wide), unnamed, `unnamed refs are refused: ${wide}`);
     }
     assert.doesNotMatch(notice("git push --follow-tags origin feature"), unnamed, "--follow-tags is not --tags");

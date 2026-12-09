@@ -15,6 +15,7 @@ const job = id(3416);
 const jobField = id(3417);
 const baselineField = id(3418);
 const baselinePin = id(3419);
+const newPin = id(3420);
 const markers = [[admin, cascadePin], [rep, deletedPin], [applicator, applicatorPin]];
 const assignApplicator = `INSERT INTO public.job_fields (id, job_id, field_id) VALUES ('${jobField}', '${job}', '${field}')`;
 
@@ -77,6 +78,11 @@ try {
     assert.equal(saveState(owner, pin), 'saved');
     assert.deepEqual(JSON.parse(scalar(asAccount(owner, receiptRows))).map(({ id }) => id), [pin]);
   }
+
+  // A marker first saved after the upgrade still gets a durable receipt.
+  psql(asAccount(admin, place(newPin, otherField), 'COMMIT'));
+  assert.equal(scalar(`SELECT count(*) FROM public.field_marker_create_receipts WHERE id='${newPin}' AND field_id='${otherField}' AND created_by='${admin}'`), '1');
+  assert.equal(saveState(admin, newPin, otherField), 'saved');
 
   const deletePin = `DELETE FROM public.field_obstacles WHERE id = '${deletedPin}' RETURNING id`;
   assert.equal(scalar(asAccount(rep, deletePin, 'COMMIT')), deletedPin);

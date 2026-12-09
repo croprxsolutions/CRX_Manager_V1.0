@@ -7,11 +7,12 @@ test('manual confirmation reports a partial trip without promising another shipm
   expect(actor).toMatch(/^[0-9a-f-]{36}$/);
   const id = { customer: randomUUID(), product: randomUUID(), order: randomUUID(), orderLine: randomUUID(), delivery: randomUUID(), line: randomUUID() };
   const number = `SYN-RECEIPT-${id.delivery.slice(0, 8)}`;
+  const productName = `Synthetic receipt product ${id.product.slice(0, 8)}`;
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     INSERT INTO public.customers(id,farm_name,email,is_active) VALUES ('${id.customer}','Synthetic receipt farm','receipt@example.invalid',true);
-    INSERT INTO public.products(id,product_name,product_form,inventory_unit) VALUES ('${id.product}','Synthetic receipt product','liquid','Gal');
+    INSERT INTO public.products(id,product_name,product_form,inventory_unit) VALUES ('${id.product}','${productName}','liquid','Gal');
     INSERT INTO public.orders(id,order_number,customer_id,order_date,status,booking_draw,salesman_id) VALUES ('${id.order}','${number}-ORDER','${id.customer}',CURRENT_DATE,'confirmed',false,'${actor}');
-    INSERT INTO public.order_items(id,order_id,product_id,product_name,price_per_unit,total_units_needed,total_price) VALUES ('${id.orderLine}','${id.order}','${id.product}','Synthetic receipt product',2,4,8);
+    INSERT INTO public.order_items(id,order_id,product_id,product_name,price_per_unit,total_units_needed,total_price) VALUES ('${id.orderLine}','${id.order}','${id.product}','${productName}',2,4,8);
     INSERT INTO public.deliveries(id,delivery_number,order_id,customer_id,created_by,status,completed_at,updated_at) VALUES ('${id.delivery}','${number}','${id.order}','${id.customer}','${actor}','completed',now(),now());
     INSERT INTO public.delivery_items(id,delivery_id,order_item_id,product_id,quantity,quantity_delivered) VALUES ('${id.line}','${id.delivery}','${id.orderLine}','${id.product}',4,2);
     COMMIT;`);
@@ -31,6 +32,6 @@ test('manual confirmation reports a partial trip without promising another shipm
   await page.getByRole('button', { name: /Email Confirmation/ }).click();
   await expect.poll(() => html).toContain('This was a partial delivery.');
   expect(html).not.toContain('Remaining items will be delivered separately.');
-  expect(html).toContain('Synthetic receipt product');
+  expect(html).toContain(productName);
   await expect(page.getByText(/Confirmation email sent/)).toBeVisible();
 });

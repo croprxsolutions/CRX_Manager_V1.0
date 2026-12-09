@@ -20,6 +20,15 @@ function fill() {
 
 describe('ResetPasswordPage', () => {
   it('shows expired without an attempt', () => { recovery.snapshot = { state: 'none' }; show(); expect(screen.getByText('Link Expired')).toBeInTheDocument(); });
+  it.each([
+    [null, 'Back to Sign In', '/login'],
+    ['pat@example.com', 'Back to Home', '/'],
+  ])('links an expired reset to the destination for the current session', (email, label, path) => {
+    auth.email = email;
+    recovery.snapshot = { state: 'none' };
+    show();
+    expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', path);
+  });
   it('shows the form for a ready attempt', () => { show(); expect(screen.getByLabelText('New Password')).toBeInTheDocument(); });
   it('sends only one request on double submit', () => {
     recovery.update.mockReturnValue(new Promise(() => {}));

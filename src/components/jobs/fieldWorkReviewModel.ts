@@ -34,7 +34,7 @@ export interface FieldWorkPass {
     resume_note: string | null;
   };
   created_by: string | null;
-  segments: { segment_id: string; load_id: string; applied_acres: number; changed: boolean }[];
+  segments: { segment_id: string; load_id: string; applied_acres: number; changed: boolean; current_revision_id?: string | null }[];
 }
 
 export interface FieldJobWork {

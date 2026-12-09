@@ -202,6 +202,51 @@ describe('FieldWorkReview', () => {
     expect(screen.getByText(/^North \(Hill Farm · FSA farm 12\) · Dec 1, 2026/)).toBeInTheDocument();
   });
 
+  it('same-named fields that cannot be told apart offer no acre closure', async () => {
+    tables.fields = [];
+    rpc.mockResolvedValueOnce({ data: work({ passes: [], fields: [
+      { field_id: 'F1', field_name: 'North', planned_acres: 40, sprayed_acres: 30, closed_acres: 0, acres_left: 10, reported_acres_left: 0 },
+      { field_id: 'F2', field_name: 'North', planned_acres: 40, sprayed_acres: 30, closed_acres: 0, acres_left: 10, reported_acres_left: 0 }] }), error: null });
+    show();
+    expect(await screen.findAllByText('Same name as another field: Refresh to tell them apart')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /^Close remaining acres/ })).not.toBeInTheDocument();
+  });
+
+  it('a tank that carried mix from an earlier tank says so', async () => {
+    tables.field_loads = [{ id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 50 }];
+    tables.field_load_inputs = [{ load_id: 'L1', revision_id: 'V1', product_name: 'Weedout', input_amount: 10, input_unit: 'gal', is_carried_in: false },
+      { load_id: 'L1', revision_id: 'V1', product_name: 'Grassout', input_amount: 2, input_unit: 'gal', is_carried_in: true }];
+    rpc.mockResolvedValueOnce({ data: work(), error: null });
+    show();
+    expect(await screen.findByText(/Weedout 10 gal, Grassout 2 gal \(carried in\); includes 50 gal carried in from an earlier tank$/)).toBeInTheDocument();
+  });
+
+  it('a tank corrected while the close confirmation is open withdraws it', async () => {
+    const corrected = pass({ segments: [{ segment_id: 'S1', load_id: 'L1', applied_acres: 40, changed: true, current_revision_id: 'V2' }] });
+    rpc.mockResolvedValueOnce({ data: work(), error: null })
+      .mockResolvedValueOnce({ data: work(), error: null })
+      .mockResolvedValueOnce({ data: work({ passes: [corrected] }), error: null });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
+    await screen.findByText('Close this job?');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close job' }).at(-1)!);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringContaining('changed while the confirmation was open')));
+    expect(rpc.mock.calls.some((c) => c[0] === 'close_field_job')).toBe(false);
+  });
+
+  it('a refused Remove keeps its dialog and the typed reason', async () => {
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'FIELD_PASS_CHANGED: This pass changed. Reload it before reviewing.' } })
+      .mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: /^Remove pass North/ }));
+    const reason = await screen.findByRole('textbox');
+    fireEvent.change(reason, { target: { value: 'Typed twice' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove pass', exact: true }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This pass changed. Reload it before reviewing.'));
+    expect(screen.getByRole('textbox')).toHaveValue('Typed twice');
+  });
+
   it('End unsprayed is offered only once a tank is confirmed for the job', async () => {
     tables.field_load_jobs = [];
     rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [] }), error: null });

@@ -100,3 +100,19 @@ This screen:
 - MED the picker cannot offer every field the office RPC permits (outside the plan and not crew-eligible): deferred follow-up; rare, and the pass stays blocked (visible) rather than mis-linked.
 - MED End unsprayed offered before any tank: fixed; shown only once the job has a confirmed tank.
 - LOW lost-reply test missed the committed case: fixed; new unit test.
+
+## Sol round 2 (gpt-6.2-sol high, head 193f14c408; branch round 4)
+
+Lane A code (PR #3331), not this screen: HIGH 1 (rep reprices another rep's job) and HIGH 3 (per-unit cost rounding) repeat the two findings Mason left unfixed on #3331; HIGH 4 (`JobDetail.tsx:3638`, an admin supplier switch can keep a zero cost when the unit does not convert) is new for lane A; MED `jobChemicalPayload.ts:69` (repeat) and MED `jobSourcedFrom.ts:121` (a failed stock-path read blocks ordinary saves) also belong to lane A. Handed back to the orchestrator; not changed here.
+
+This screen:
+- HIGH 2 (any office user may link another person's note-only pass): refuted; the 2.2 rule S4 makes linking an office action on any note-only pass (settlement 12), and the screen does not widen it.
+- HIGH 5 same-named fields with matching or missing tags still offered acre closure: fixed; such a row offers no closure and says why; the closure dialog names fields by their distinct label.
+- HIGH 6 tank lines omitted carried-in mix: fixed; carried-in inputs are marked and the carried-in gallons are stated.
+- MED confirm ignored tank corrections: fixed; the confirmation's snapshot includes each segment's tank revision and acres.
+- MED Link could submit a selection no longer listed: fixed; Link is enabled only for a listed choice.
+- MED a tag read failure hid the tank details and End unsprayed: fixed; tags fail on their own.
+- MED a refused Remove dropped the typed reason: fixed; the dialog stays open.
+- MED off-plan link choices: repeat of the deferred follow-up (Astra 15).
+- LOW sales-rep proof uses the same user as the job creator: kept; the separate-user rule is the database's (Remove offered by the same rule, unit-tested); a separate-user browser run is a named follow-up.
+- LOW teardown leaves rows: repeat of the refuted Luna R1 LOW (throwaway local database, unique run suffix).

@@ -66,20 +66,24 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   if (links.error) throw links.error;
   const jobLoads = ((links.data ?? []) as { load_id: string }[]).map((row) => row.load_id);
   const ids = unique([...jobLoads, ...work.passes.flatMap((pass) => pass.segments.map((segment) => segment.load_id))]);
-  const fieldTags = await readFieldTags([...work.fields.map((f) => f.field_id), ...work.passes.map((p) => p.field.field_id ?? '')]);
+  // A tag read failure only leaves same-named fields untold (and unactionable); the tanks still show.
+  const fieldTags = await readFieldTags([...work.fields.map((f) => f.field_id), ...work.passes.map((p) => p.field.field_id ?? '')])
+    .catch(() => new Map<string, string>());
   const tanks = new Map<string, TankInfo>();
   if (ids.length > 0) {
     const loads = await supabaseUntyped.from('field_loads')
-      .select('id, confirmed_at, finished_gallons, mixed_by_name, current_revision_id').in('id', ids);
+      .select('id, confirmed_at, finished_gallons, mixed_by_name, current_revision_id, carried_in_gallons').in('id', ids);
     if (loads.error) throw loads.error;
     const inputs = await supabaseUntyped.from('field_load_inputs')
-      .select('load_id, revision_id, product_name, input_amount, input_unit').in('load_id', ids);
+      .select('load_id, revision_id, product_name, input_amount, input_unit, is_carried_in').in('load_id', ids);
     if (inputs.error) throw inputs.error;
-    const inputRows = (inputs.data ?? []) as { load_id: string; revision_id: string; product_name: string; input_amount: number; input_unit: string }[];
-    for (const load of (loads.data ?? []) as { id: string; confirmed_at: string; finished_gallons: number; mixed_by_name: string; current_revision_id: string | null }[]) {
+    const inputRows = (inputs.data ?? []) as { load_id: string; revision_id: string; product_name: string; input_amount: number; input_unit: string; is_carried_in?: boolean }[];
+    for (const load of (loads.data ?? []) as { id: string; confirmed_at: string; finished_gallons: number; mixed_by_name: string; current_revision_id: string | null; carried_in_gallons?: number }[]) {
       const contents = inputRows.filter((i) => i.load_id === load.id && i.revision_id === load.current_revision_id)
-        .map((i) => `${i.product_name} ${amount(i.input_amount)} ${i.input_unit}`).join(', ');
-      tanks.set(load.id, { loadId: load.id, confirmedAt: load.confirmed_at, gallons: Number(load.finished_gallons), mixedBy: load.mixed_by_name, contents: contents || 'no products listed' });
+        .map((i) => `${i.product_name} ${amount(i.input_amount)} ${i.input_unit}${i.is_carried_in ? ' (carried in)' : ''}`).join(', ');
+      // Mix carried from an earlier tank is part of what this tank sprayed; say so even when its products are not itemized.
+      const carried = Number(load.carried_in_gallons ?? 0) > 0 ? `; includes ${amount(Number(load.carried_in_gallons))} gal carried in from an earlier tank` : '';
+      tanks.set(load.id, { loadId: load.id, confirmedAt: load.confirmed_at, gallons: Number(load.finished_gallons), mixedBy: load.mixed_by_name, contents: `${contents || 'no products listed'}${carried}` });
     }
   }
   return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags };

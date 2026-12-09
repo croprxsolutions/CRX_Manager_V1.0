@@ -141,8 +141,9 @@ function useFieldWork(jobId: string, actorId: string) {
   return { work, details, current, createdBy, loadError, busy, setBusy, load, refresh, send };
 }
 
-function FieldAcresTable({ fields, names, open, busy, onCloseAcres }: {
-  fields: FieldWorkField[]; names: (id: string | null, name: string) => string; open: boolean; busy: boolean; onCloseAcres: (field: FieldWorkField) => void;
+function FieldAcresTable({ fields, names, untold, open, busy, onCloseAcres }: {
+  fields: FieldWorkField[]; names: (id: string | null, name: string) => string; untold: (id: string) => boolean;
+  open: boolean; busy: boolean; onCloseAcres: (field: FieldWorkField) => void;
 }) {
   return (
     <div className="overflow-x-auto">
@@ -170,7 +171,8 @@ function FieldAcresTable({ fields, names, open, busy, onCloseAcres }: {
               <td className="py-2 pr-3 text-right tabular-nums">{field.reported_acres_left > 0 ? acres(field.reported_acres_left) : '-'}</td>
               {open && (
                 <td className="py-2 text-right">
-                  {(field.acres_left > 0 || field.reported_acres_left > 0 || field.closed_acres > 0) && (
+                  {untold(field.field_id) && <span className="text-nav-dark">Same name as another field: Refresh to tell them apart</span>}
+                  {!untold(field.field_id) && (field.acres_left > 0 || field.reported_acres_left > 0 || field.closed_acres > 0) && (
                     <Button size="sm" variant="secondary" disabled={busy} aria-label={`Close remaining acres on ${names(field.field_id, field.field_name)}`} onClick={() => onCloseAcres(field)}>
                       {field.closed_acres > 0 ? 'Change closed acres' : 'Close acres'}
                     </Button>
@@ -309,8 +311,8 @@ function PassList({ passes, details, names, open, busy, canRemove, who, rig, onR
   );
 }
 
-function ClosureDialog({ jobId, field, busy, send, onClose }: {
-  jobId: string; field: FieldWorkField | null; busy: boolean; send: Send; onClose: () => void;
+function ClosureDialog({ jobId, field, busy, send, names, onClose }: {
+  jobId: string; field: FieldWorkField | null; busy: boolean; send: Send; names: Names; onClose: () => void;
 }) {
   const [value, setValue] = useState('');
   const [reason, setReason] = useState('');
@@ -328,7 +330,7 @@ function ClosureDialog({ jobId, field, busy, send, onClose }: {
   };
   return (
     <Modal open={field !== null} onClose={() => { if (!busy) onClose(); }} closeDisabled={busy}
-      title={field ? `Close acres on ${field.field_name}` : 'Close acres'}
+      title={field ? `Close acres on ${names(field.field_id, field.field_name)}` : 'Close acres'}
       footer={(
         <div className="flex justify-end gap-2">
           <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
@@ -403,7 +405,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
       footer={(
         <div className="flex justify-end gap-2">
           <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button disabled={busy || !fieldId} loading={busy} onClick={link}>Link</Button>
+          <Button disabled={busy || !choices.some((c) => c.value === fieldId)} loading={busy} onClick={link}>Link</Button>
         </div>
       )}>
       <div className="space-y-3">
@@ -458,7 +460,8 @@ const closeMessage = (work: FieldJobWork) => {
 
 /** What the close confirmation was shown for: a pass added, changed or decided since withdraws it. */
 const workSeen = (work: FieldJobWork) => JSON.stringify([work.applied_acres, work.passes
-  .map((p) => [p.record_id, p.entry_version, p.review_decision]).sort()]);
+  .map((p) => [p.record_id, p.entry_version, p.review_decision, p.segments.map((s) => [s.load_id, s.current_revision_id ?? null, s.applied_acres])])
+  .sort((a, b) => String(a[0]).localeCompare(String(b[0])))]);
 
 // Only completed means closed here; an ended-unsprayed job is completed with no sprayed acres.
 function closedLabel(work: FieldJobWork): string {
@@ -500,7 +503,8 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
   const review = (pass: FieldWorkPass, decision: 'kept' | 'removed' | 'clear', reason: string | null, message: string) =>
     send('review_field_work_pass', async (key) => { const r = await supabaseUntyped.rpc('review_field_work_pass',
       { p_record_id: pass.record_id, p_decision: decision, p_reason: reason, p_expected_version: pass.entry_version, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'review_field_work_pass'); },
-      ['review_field_work_pass', pass.record_id, pass.entry_version, decision, reason], message).then(done);
+      // A refused Remove keeps its dialog and the typed reason.
+      ['review_field_work_pass', pass.record_id, pass.entry_version, decision, reason], message).then((ok) => { if (ok || decision !== 'removed') done(); });
   const finish = (rpc: string, call: (key: string) => Promise<Ok>, scope: unknown[], message: string) =>
     // A lost reply on a write that did commit still leaves the job closed: tell the page whenever the re-read says so.
     send(rpc, call, scope, message).then((ok) => {
@@ -530,7 +534,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     <section aria-labelledby="field-work-review-heading" className="space-y-4">
       <PanelHeader work={work} open={open} busy={busy} onRefresh={() => { void refresh(); }} />
 
-      <FieldAcresTable fields={work.fields} names={names} open={open} busy={busy} onCloseAcres={(field) => setPending({ kind: 'closure', field })} />
+      <FieldAcresTable fields={work.fields} names={names} untold={(id) => fieldLabels.get(id) === null} open={open} busy={busy} onCloseAcres={(field) => setPending({ kind: 'closure', field })} />
 
       <PassList passes={work.passes} details={details} names={names} open={open} busy={busy}
         canRemove={(pass) => canRemoveAny || pass.created_by === actorId}
@@ -574,7 +578,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
         variant="warning"
         loading={busy}
       />
-      <ClosureDialog jobId={jobId} field={pending?.kind === 'closure' ? pending.field : null} busy={busy} send={send} onClose={done} />
+      <ClosureDialog jobId={jobId} field={pending?.kind === 'closure' ? pending.field : null} busy={busy} send={send} names={names} onClose={done} />
       <LinkDialog jobId={jobId} pass={pending?.kind === 'link' ? pending.pass : null} plannedFields={work.fields} busy={busy} send={send} onClose={done} />
     </section>
   );

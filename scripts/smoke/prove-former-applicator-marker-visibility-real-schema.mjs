@@ -8,6 +8,7 @@ const { admin, rep, applicator } = USERS;
 const farm = id(3610), field = id(3611), job = id(3612), jobField = id(3613), pin = id(3614), record = id(3615), otherApplicator = id(3616);
 const as = (who, sql, end = 'ROLLBACK') => `BEGIN; ${claims(who)} SET LOCAL ROLE authenticated; ${sql}; ${end};`;
 const state = (who) => scalar(as(who, `SELECT public.get_field_marker_create_result('${field}', '${pin}')->>'state'`));
+const read = (who) => JSON.parse(scalar(as(who, `SELECT public.get_field_marker_read('${field}')::text`)));
 const count = (who, table) => scalar(as(who, `SELECT count(*) FROM public.${table} WHERE ${table === 'fields' ? 'id' : 'field_id'} = '${field}'`));
 
 try {
@@ -21,6 +22,7 @@ try {
     INSERT INTO public.job_fields (id,job_id,field_id) VALUES ('${jobField}','${job}','${field}'); COMMIT;`);
   psql(as(applicator, `INSERT INTO public.field_obstacles (id,field_id,kind,point_geojson) VALUES ('${pin}','${field}','washout','{"type":"Point","coordinates":[-89,40]}')`, 'COMMIT'));
   assert.equal(state(applicator), 'saved');
+  assert.equal(read(applicator).count, 1);
   assert.equal(count(applicator, 'field_obstacles'), '1');
   assert.equal(count(applicator, 'field_marker_create_receipts'), '1');
   assert.equal(state(rep), 'missing');
@@ -36,6 +38,7 @@ try {
   assert.equal(count(applicator, 'field_obstacles'), '0', 'former assignee cannot list marker');
   assert.equal(count(applicator, 'field_marker_create_receipts'), '0', 'former assignee cannot read receipt');
   assert.equal(state(applicator), 'unavailable');
+  assert.deepEqual(read(applicator), { available: false }, 'the app marker-list RPC also refuses access');
   psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.application_records SET field_id=NULL WHERE id='${record}'; COMMIT;`);
   assert.equal(count(applicator, 'fields'), '1', 'record-field link independently keeps field readable');
   assert.equal(state(applicator), 'unavailable');
@@ -49,6 +52,7 @@ try {
   assert.equal(state(applicator), 'unavailable');
   psql(`BEGIN; ${claims(admin)} UPDATE public.jobs SET applicator_id='${applicator}' WHERE id='${job}'; COMMIT;`);
   assert.equal(state(applicator), 'saved', 'reassignment restores visibility');
+  assert.equal(read(applicator).count, 1);
   psql(`BEGIN; ${claims(admin)} UPDATE public.profiles SET is_active=false WHERE id='${applicator}'; COMMIT;`);
   assert.equal(count(applicator, 'fields'), '0');
   assert.equal(state(applicator), 'unavailable');

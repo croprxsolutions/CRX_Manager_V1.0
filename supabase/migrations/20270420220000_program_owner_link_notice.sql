@@ -43,6 +43,7 @@ DO $apply$
 DECLARE
   v_lock_timeout text := current_setting('lock_timeout');
   v_quote_all text := current_setting('quote_all_identifiers');
+  v_search_path text := current_setting('search_path');
   -- One md5 over the body (CRLF read as LF) and every catalog property listed above. It lives inside this
   -- statement, so no helper already in the session can stand in for it.
   v_fp_sql CONSTANT text := $fp$
@@ -63,6 +64,8 @@ BEGIN
   PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
   -- The fingerprint renders names; quoting every identifier would change it.
   PERFORM pg_catalog.set_config('quote_all_identifiers', 'off', true);
+  -- ...and resolves its built-ins from pg_catalog first, whatever the session's search_path.
+  PERFORM pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true);
   -- Each check below reads the catalog afresh, after the lock: only READ COMMITTED does that.
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_PREFLIGHT: run at READ COMMITTED (the checks must see every committed definition)';
@@ -277,4 +280,5 @@ $create_link$;
   -- Leave the caller's lock_timeout as found (it is transaction-wide inside an explicit transaction).
   PERFORM pg_catalog.set_config('lock_timeout', v_lock_timeout, true);
   PERFORM pg_catalog.set_config('quote_all_identifiers', v_quote_all, true);
+  PERFORM pg_catalog.set_config('search_path', v_search_path, true);
 END $apply$;

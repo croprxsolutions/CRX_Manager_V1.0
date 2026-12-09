@@ -35,14 +35,14 @@ const run = (sql, flags = []) => docker(['exec', '-i', NAME, 'psql', '-U', 'post
 // Plain psql: no ON_ERROR_STOP and no -1, so a statement that errors does not stop the ones after it.
 const runPlain = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-f', '-'], { input: sql, allowFailure: true });
 // Step 1 of the notice smoke when no notice is sent and nothing is logged (the link still saves).
-const NO_NOTICE = /SMOKE_FAIL step 1: expected exactly 1 notice in total, found 0, link saved 1, failed notices logged 0/;
+const NO_NOTICE = /SMOKE_FAIL step 1: expected exactly 1 notice in total, found 0, link saved 1, failed notices logged 0(?!\d)/;
 const PINS = [...readFileSync(FILE, 'utf8').matchAll(/IS DISTINCT FROM '([0-9a-f]{32})'/g)].map((m) => m[1]);
 
 const smoke = (file) => {
   const r = run(lf(file), ['-1']);
   return /ERROR:\s+SMOKE_PASS_ROLLBACK\n/.test(r.stderr) && !/SMOKE_FAIL/.test(r.stderr) ? 'PASS' : `FAIL ${r.stderr.trim().split('\n').find((l) => /ERROR/.test(l)) ?? r.stderr.trim()}`;
 };
-const body = () => scalar(`SELECT translate(encode(convert_to(replace(prosrc, chr(13), ''), 'UTF8'), 'base64'), chr(10), '') FROM pg_proc WHERE oid = pg_catalog.to_regprocedure('${SIG}');`);
+const body = () => scalar(`SELECT translate(encode(convert_to(replace(prosrc, chr(13) || chr(10), chr(10)), 'UTF8'), 'base64'), chr(10), '') FROM pg_proc WHERE oid = pg_catalog.to_regprocedure('${SIG}');`);
 const decode = (b64) => Buffer.from(b64.replace(/\s+/g, ''), 'base64').toString('utf8');
 const meta = () => scalar(`SELECT p.prosecdef::text || '|' || p.provolatile::text || '|' || p.proowner::regrole::text || '|' || COALESCE(array_to_string(p.proconfig, ','), '') || '|'
   || COALESCE((SELECT string_agg(a.grantee::regrole::text || ':' || a.privilege_type || ':' || a.is_grantable::text, ',' ORDER BY a.grantee::regrole::text) FROM aclexplode(p.proacl) a), '') FROM pg_proc p WHERE p.oid = pg_catalog.to_regprocedure('${SIG}');`);
@@ -94,11 +94,14 @@ async function main() {
   // The fingerprint lives inside the DO statement: a same-named temp helper left in the session (one that answers with the
   // old pin) has no say.
   assert.equal(run(`ALTER FUNCTION ${SIG} SET work_mem = '64kB';`).status, 0);
-  const stale = runPlain(`CREATE FUNCTION pg_temp.program_owner_notice_fingerprint(other text) RETURNS text LANGUAGE sql AS $s$ SELECT '${PINS[0]}'::text $s$;\n${lf(FILE)}`);
-  assert.match(stale.stderr, /PROGRAM_OWNER_NOTICE_PREFLIGHT: /, `a stale helper must not decide:\n${stale.stderr}`);
-  assert.deepEqual(stale.stderr.split('\n').filter((l) => /ERROR/.test(l)).length, 1, `the stale helper itself was created (only the refusal errors):\n${stale.stderr}`);
-  assert.equal(decode(body()), bodyBefore, 'a stale helper cannot make a drifted apply go through');
-  assert.equal(run(`ALTER FUNCTION ${SIG} RESET work_mem;`).status, 0);
+  try {
+    const stale = runPlain(`CREATE FUNCTION pg_temp.program_owner_notice_fingerprint(other text) RETURNS text LANGUAGE sql AS $s$ SELECT '${PINS[0]}'::text $s$;\n${lf(FILE)}`);
+    assert.match(stale.stderr, /PROGRAM_OWNER_NOTICE_PREFLIGHT: /, `a stale helper must not decide:\n${stale.stderr}`);
+    assert.deepEqual(stale.stderr.split('\n').filter((l) => /ERROR/.test(l)).length, 1, `the stale helper itself was created (only the refusal errors):\n${stale.stderr}`);
+    assert.equal(decode(body()), bodyBefore, 'a stale helper cannot make a drifted apply go through');
+  } finally {
+    assert.equal(run(`ALTER FUNCTION ${SIG} RESET work_mem;`).status, 0);
+  }
   console.log('[safety] drift x7 and a stale helper refused, nothing changed');
 
   const applied = applyAsOneMessage(FILE, { allowFailure: true });
@@ -119,7 +122,7 @@ async function main() {
   // and the failure is logged in failed_notifications (rolled back with the smoke).
   assert.equal(run("ALTER TABLE public.notifications ADD CONSTRAINT notice_type_list CHECK (notification_type <> 'payer_program_link') NOT VALID;").status, 0);
   try {
-    assert.match(smoke(NOTICE_SMOKE), /SMOKE_FAIL step 1: expected exactly 1 notice in total, found 0, link saved 1, failed notices logged 1/, 'a failed notice keeps the link and is logged');
+    assert.match(smoke(NOTICE_SMOKE), /SMOKE_FAIL step 1: expected exactly 1 notice in total, found 0, link saved 1, failed notices logged 1(?!\d)/, 'a failed notice keeps the link and is logged');
   } finally {
     assert.equal(run('ALTER TABLE public.notifications DROP CONSTRAINT notice_type_list;').status, 0);
   }

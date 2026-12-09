@@ -1980,11 +1980,11 @@ export function solRoundLine(round, prNumber) {
 
 // ── Sol round hard stop (Mason, 2026-11-09) ─────────────────────────────────
 // PR 1653 reached Sol round 8 while the round-3 line above only warned. From
-// round 5 a full Sol run refuses, spending nothing, until the decision log on the
+// round 6 (round 5 until Mason's 2026-12-09 "max 5 Sol rounds") a full Sol run refuses, spending nothing, until the decision log on the
 // reviewed head (DECISION_LOG.md or a decision-log.d/ file) has an entry dated today
 // (Central) or later that names the PR.
 // --dry-run reports the refusal but still exits 0; carries never count rounds.
-export const SOL_ROUND_HARD_STOP = 5;
+export const SOL_ROUND_HARD_STOP = 6;
 // The stop prints a fill-in template; pasted unfilled it must not unlock the round.
 const DECISION_PLACEHOLDER = "<what Mason decided>";
 

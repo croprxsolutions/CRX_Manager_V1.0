@@ -1678,10 +1678,14 @@ export function prePushReviewNotice({ segment, repoDir, runGit = defaultRunGit, 
 
 function unnamedRefsNotice(segment, repoDir, runGit) {
   let pushDefault = "";
+  let remotePushes = "";
   try { pushDefault = String(runGit(["config", "--get", "push.default"], repoDir)); } catch { /* unset */ }
-  if (!pushSendsUnnamedRefs(segment, { pushDefault })) return "";
+  // Codex App P2 on #3342: with no refspec, a remote.<name>.push mapping decides what is sent, not HEAD.
+  try { remotePushes = String(runGit(["config", "--get-regexp", "^remote\\..*\\.push$"], repoDir)); } catch { /* none */ }
+  if (!pushSendsUnnamedRefs(segment, { pushDefault, remotePushMapping: remotePushes.trim() !== "" })) return "";
   return "CODEX PUSH GATE: this push can send branches or tags it does not name (--all, --branches, --mirror, "
-    + "--tags, a wildcard, or push.default=matching), so their reviews cannot be checked and the push is refused. "
+    + "--tags, a wildcard, push.default=matching, or a remote.<name>.push mapping when no branch is named), "
+    + "so their reviews cannot be checked and the push is refused. "
     + "Push each branch by name.\n";
 }
 

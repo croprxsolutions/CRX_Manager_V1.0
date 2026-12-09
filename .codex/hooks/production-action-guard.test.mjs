@@ -4362,7 +4362,12 @@ try {
     const head = "a".repeat(40);
     const other = "b".repeat(40);
     const refs = { "HEAD^{commit}": head, "feature^{commit}": head, "other-branch^{commit}": other };
-    const fakeGit = (args) => (args.includes("--git-common-dir") ? `${commonDir}\n` : `${refs[args.at(-1)]}\n`);
+    const fakeGit = (args) => {
+      if (args.includes("--git-common-dir")) return `${commonDir}\n`;
+      // Like real git: `git config` with no match exits non-zero.
+      if (args[0] === "config" && refs[args.at(-1)] === undefined) throw new Error("exit 1");
+      return `${refs[args.at(-1)]}\n`;
+    };
     const notice = (segment) => prePushReviewNotice({ segment, repoDir: commonDir, runGit: fakeGit });
     assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh"], "no receipts: Luna missing");
     assert.match(notice("git push origin feature"), /^CODEX PUSH GATE: no record that Luna xhigh reviewed aaaaaaaaaaaa .*The push is refused/s);
@@ -4399,6 +4404,12 @@ try {
     assert.match(notice("git push"), unnamed, "no refspec under push.default=matching is refused");
     assert.doesNotMatch(notice("git push origin feature"), unnamed, "a named refspec ignores push.default");
     delete refs["push.default"];
+    // Codex App P2 on #3342: with no refspec, a remote.<name>.push mapping picks what is sent, not HEAD.
+    refs["^remote\\..*\\.push$"] = "remote.origin.push refs/heads/unreviewed:refs/heads/x";
+    assert.match(notice("git push"), unnamed, "no refspec under a remote push mapping is refused");
+    assert.match(notice("git push origin"), unnamed, "a remote name alone still uses the mapping");
+    assert.doesNotMatch(notice("git push origin feature"), unnamed, "a named refspec overrides the mapping");
+    delete refs["^remote\\..*\\.push$"];
     assert.deepEqual(pushSourceRefs("git push -u origin HEAD:feature"), ["HEAD"]);
     assert.deepEqual(pushSourceRefs("git -C ../x push --force-with-lease=a:b origin refs/heads/a:b c"), ["refs/heads/a", "c"]);
     assert.throws(() => recordReviewReceipt({ dir, kind: "terra", head, verdict: "clean" }), /unknown review kind/);

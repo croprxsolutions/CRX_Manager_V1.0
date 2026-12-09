@@ -4,7 +4,7 @@ Each lane writes only its own section; a slice 2 or 3 lane adds its own section 
 
 **Current plan:** `NEXT-STEPS-2026-12-07.md` (lanes, pass criteria, build/review split, release checklist, 12-20 target).
 
-`JobDetail.tsx` lease: free. The paperwork lane released it 2026-11-24 when #2458 merged into staging.
+`JobDetail.tsx` lease: HELD by lane A (job editor save fix), taken 2026-12-07; released when the lane A PR merges into staging. The office close screen waits for it. (The paperwork lane released it 2026-11-24 when #2458 merged into staging.)
 
 ## Kit
 
@@ -136,7 +136,7 @@ Release dependency from settlement 25: `field_batch_stock_enabled` remains off i
 | Item | State | Note |
 |---|---|---|
 | `JobDetail.tsx` lease | HELD by lane A (taken 2026-12-07) | Released when the lane A PR merges into staging |
-| Send `chemicals_source_aware`; `FIELD_SOURCED_FROM_DB_READY` on | IN PROGRESS | Contract `docs/plans/2026-12-07-field-lane-a-job-save-CONTRACT.md`. No migration; `20270413210000` must be live and verified before this reaches `main` |
+| Send `chemicals_source_aware`; `FIELD_SOURCED_FROM_DB_READY` on | IN REVIEW (PR into staging; not merged) | Contract `docs/plans/2026-12-07-field-lane-a-job-save-CONTRACT.md`. No migration; `20270413210000` must be live and verified before this reaches `main` |
 
 ## Needs another lane
 

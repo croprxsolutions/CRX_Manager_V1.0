@@ -20,7 +20,7 @@
 > advisory — it mints no proof and touches no proof artifact. Every review-proof identity check documented below is
 > unchanged and still hard-requires `gpt-6.2-sol` at `high` (`migration-apply-lib.mjs` `REQUIRED_CODEX_MODEL` /
 > `REQUIRED_CODEX_EFFORT`, `codex-push-lib.mjs` `proofValid`, and the `.codex/` mirror). That asymmetry is the point:
-> it is what makes "Luna until clean, then exactly one Sol" enforced in code rather than in an agent's memory. A Luna
+> it is what keeps a Luna run from ever counting as the Sol gate, enforced in code rather than in an agent's memory. A Luna
 > round must never be routed through `scripts/write-codex-push-proof.mjs`, which unlinks the existing proof for the
 > current HEAD at the start of a run. See `docs/manual/DECISION_LOG.md`, 2026-09-20.
 >
@@ -37,6 +37,8 @@
 > the business rule behind the mechanism. Rerunning with `--after-simplify`, `--after-rebase` or `--after-new-approach "<reason>"`
 > allows 6 more and records the step and reason under `<branch> luna-unlocks` in the same counter file. The flag is refused
 > before the cap stops a run. The guard-change cap of 2 is unchanged. Advisory only: no gate reads the count.
+> **Sol-list changes (Mason, 2026-12-09):** when the diff touches the Sol list, money code or any `.sql` file, the cap is 2
+> (`SOL_LIST_LUNA_ROUND_LIMIT`) and the stop sends the author to Sol; no `--after-*` flag lifts it.
 >
 > **Luna runs code health first (Mason, 2026-11-06).** When the reviewed diff touches `src/`, `scripts/luna-review.mjs`
 > runs `scripts/check-code-health.mjs` before calling Codex. A `FAIL` stops the round with exit 2 (`DID NOT RUN`) and no
@@ -182,7 +184,7 @@
 > runs `scripts/check-doc-drift.mjs` (about a second) against the reviewed base and refuses on any `FAIL`, so a stale
 > "Last verified" stamp is fixed before Sol instead of voiding its proof (PR #1650, the sixth time).
 > **Sol round hard stop (Mason, 2026-11-09).** Every full run prints "Sol round N" (ledger `sol-rounds.jsonl`, counted
-> per branch commit); rounds 3–4 add the AGENTS.md stop-rule reminder. From round 5 the run refuses with no Codex call
+> per branch commit); rounds 3–5 add the AGENTS.md stop-rule reminder. From round 6 (round 5 until 2026-12-09) the run refuses with no Codex call
 > and nothing recorded (`solRoundGate()`), unless the decision log at the reviewed head (`docs/manual/DECISION_LOG.md` or any `docs/manual/decision-log.d/*.md`, each file read on its own; `decisionLogAt()`) has an entry whose
 > heading carries a real date of today (Central) or later, with a `**Decision` line naming Mason, that names the PR as `#<n>`. So: ask Mason the business
 > trade-off, record his answer naming the PR as a new `decision-log.d/` file, commit, re-run. The future-date pre-flight reads the same folder. `--dry-run` prints the would-be refusal and exits 0;

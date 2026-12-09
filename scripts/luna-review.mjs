@@ -11,7 +11,7 @@
 //                                                     the Sol list; advisory, never a gate pass)
 //   node scripts/luna-review.mjs --settled <file>     findings already refuted or deferred (Luna only;
 //                                                      without it, a plan contract in the diff supplies them)
-//   node scripts/luna-review.mjs --after-simplify "..."   past the 6-round cap (also --after-rebase,
+//   node scripts/luna-review.mjs --after-simplify "..."   past the 6-round cap, never a Sol-list one (also --after-rebase,
 //                                                         --after-new-approach); see "round caps"
 //
 // Exit codes: 0 clean, 1 findings, 2 DID NOT RUN (never a verdict).
@@ -67,10 +67,27 @@ let RESULT = "LUNA";
 
 // Terra is only for ordinary code: refuse a diff touching the Sol list, money code (tests included),
 // any .sql file, or Taha's lanes while they run (Taha's review of PR #2405). Returns why, or null.
-export function terraRefusal(diff, now = Date.now()) {
+function changedNames(diff) {
   const headers = diff.match(/^diff --git .*$/gm) ?? [];
   const names = headers.flatMap((h) => h.match(/^diff --git a\/(\S+) b\/(\S+)$/)?.slice(1) ?? []);
-  if (names.length !== headers.length * 2) return "a changed file name could not be read";
+  return names.length === headers.length * 2 ? names : null;
+}
+
+// Why a diff needs Sol (the rule the merge guard uses, sol-risk-lib), or null.
+// An unreadable file name counts as Sol-list, so it gets the shorter Luna budget and Sol.
+export function solListChange(diff) {
+  const names = changedNames(diff);
+  if (!names) return "a changed file name could not be read";
+  for (const name of names) {
+    const sol = solRiskPathProblem(name);
+    if (sol) return sol;
+  }
+  return null;
+}
+
+export function terraRefusal(diff, now = Date.now()) {
+  const names = changedNames(diff);
+  if (!names) return "a changed file name could not be read";
   for (const name of names) {
     const sol = solRiskPathProblem(name);
     if (sol) return `${sol}: run Luna, then Sol`;
@@ -435,12 +452,15 @@ function defaultBase(git) {
 // whole-branch round on anything means the same (PR #1688 ran ~12, Brand PR B 26): Mason, 2026-11-09.
 // One per-branch counter file in the shared git dir, written only here and read by nothing else;
 // it is not a proof. Keys: "<branch>" guard-change rounds, "<branch> luna-rounds" whole-branch
-// rounds, "<branch> luna-unlocks" each recorded --after-* step, worth LUNA_ROUND_LIMIT more rounds.
+// rounds, "<branch> luna-unlocks" each recorded --after-* step, worth one more cap of rounds.
+// A Sol-list change gets 2 Luna rounds, then Sol, which reruns after fixes (Mason, 2026-12-09):
+// Sol blocked about as often after a clean Luna loop as with no Luna at all.
 export const GUARD_ROUND_LIMIT = 2;
 export const LUNA_ROUND_LIMIT = 6;
+export const SOL_LIST_LUNA_ROUND_LIMIT = 2;
 const GUARD_DIFF_RE = /^diff --git (?:"?a\/\.(?:claude|codex)\/hooks\/|.* "?b\/\.(?:claude|codex)\/hooks\/)/m;
 
-function branchRounds(git, root) {
+function branchRounds(git, root, cap = LUNA_ROUND_LIMIT) {
   const file = path.join(path.resolve(root, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim()), "crx-luna-guard-rounds.json");
   const branch = gitOutput(git, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
   const lunaKey = `${branch} luna-rounds`;
@@ -474,7 +494,9 @@ function branchRounds(git, root) {
     branch,
     guard,
     luna,
-    lunaLimit: LUNA_ROUND_LIMIT * (1 + unlocks.length),
+    cap,
+    // A Sol-list change never earns more Luna rounds: past the cap the path is Sol (AGENTS.md).
+    lunaLimit: cap === SOL_LIST_LUNA_ROUND_LIMIT ? cap : cap * (1 + unlocks.length),
     recordGuard: () => save(branch, guard + 1, "guard-round count"),
     recordLuna: () => save(lunaKey, luna + 1, "whole-branch round count"),
     unlock: (entry) => save(unlockKey, [...unlocks, entry], "round-cap unlock"),
@@ -483,7 +505,16 @@ function branchRounds(git, root) {
 
 const AFTER_FLAGS = { "--after-simplify": "simplify", "--after-rebase": "rebase", "--after-new-approach": "new-approach" };
 
-function lunaCapStop(rounds) {
+function lunaCapStop(rounds, solList) {
+  if (solList) {
+    console.log(`STOP: ${rounds.luna} whole-branch Luna rounds on this Sol-list change (${solList}); its Luna budget is `
+      + `${rounds.lunaLimit} (Mason, 2026-12-09).`);
+    console.log("Next: fix every BLOCKER/HIGH from the last round, fix, refute or defer each MED/LOW, commit, then run Sol "
+      + "(/codex-review Step 3B). Fix what Sol finds and rerun Sol until it is clean; from round 6 Sol needs Mason's decision.");
+    console.log("No flag buys more Luna rounds on a Sol-list change. If the design itself keeps drawing findings, ask Mason the business rule (AGENTS.md stop rule).");
+    console.log(`${RESULT} RESULT: STOPPED after ${rounds.luna} whole-branch Luna rounds on this branch (exit ${EXIT_FINDINGS}). Codex was not called.`);
+    return EXIT_FINDINGS;
+  }
   console.log(`STOP: ${rounds.luna} whole-branch Luna rounds on this branch and the design keeps drawing findings `
     + "(AGENTS.md stop rule). Another patch round is the loop this cap exists to break.");
   console.log("Next: do ONE of these, then run Luna again with the matching flag and a one-line reason:");
@@ -631,7 +662,9 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     // Terra rounds count toward both caps like Luna rounds (Terra review of this change, 2026-11-23).
     const guardChange = !opts.sol && GUARD_DIFF_RE.test(frozen.diff);
     const wholeBranch = !opts.sol && Boolean(frozen.baseSha);
-    const rounds = guardChange || wholeBranch ? branchRounds(git, rootDir) : null;
+    // Terra refuses Sol-list diffs, so only Luna rounds take the shorter Sol-list budget.
+    const solList = opts.terra ? null : solListChange(frozen.diff);
+    const rounds = guardChange || wholeBranch ? branchRounds(git, rootDir, solList ? SOL_LIST_LUNA_ROUND_LIMIT : LUNA_ROUND_LIMIT) : null;
     if (guardChange && rounds.guard >= GUARD_ROUND_LIMIT) {
       console.log("STOP: third review round on a guard change — drop the carve-out or hand the decision to Mason (AGENTS.md stop rule).");
       console.log(`${RESULT} RESULT: STOPPED after ${rounds.guard} guard-change rounds on this branch (exit ${EXIT_FINDINGS}). Codex was not called.`);
@@ -640,9 +673,9 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     // shortcut: a detached HEAD has no branch to count against, so it is not capped; check out a branch to be capped.
     const lunaCapped = wholeBranch && rounds.branch !== "HEAD";
     if (lunaCapped && rounds.luna >= rounds.lunaLimit) {
-      if (!opts.after) return lunaCapStop(rounds);
+      if (!opts.after || solList) return lunaCapStop(rounds, solList);
       rounds.unlock({ step: opts.after.step, reason: opts.after.reason, afterRound: rounds.luna, at: new Date().toISOString() });
-      console.log(`Round cap lifted after ${opts.after.step}: ${opts.after.reason}. ${LUNA_ROUND_LIMIT} more whole-branch rounds allowed; recorded.`);
+      console.log(`Round cap lifted after ${opts.after.step}: ${opts.after.reason}. ${rounds.cap} more whole-branch rounds allowed; recorded.`);
     } else if (opts.after) {
       return reportDidNotRun(lunaCapped
         ? `--after-${opts.after.step} is only accepted once the round cap stops a run; this branch has run ${rounds.luna} of ${rounds.lunaLimit} whole-branch rounds.`

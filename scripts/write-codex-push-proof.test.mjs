@@ -74,10 +74,27 @@ import {
   run,
   runCodexWithSandboxFallback,
   safeReviewCaptureText,
+  recordSolReceipt,
   timeoutMessage,
   worktreeIsClean,
 } from "./write-codex-push-proof.mjs";
 import { gitLocalEnvironmentNames } from "../.claude/hooks/git-test-env.mjs";
+import { missingPrePushReviews, receiptDirFor } from "../.claude/hooks/review-receipt-lib.mjs";
+
+// A clean Sol leaves the receipt Codex's push guard accepts in place of Luna (Mason, 2026-12-09);
+// a git failure is reported and never writes the receipt somewhere else.
+{
+  const root = path.join(tmpdir(), `sol-receipt-${process.pid}`);
+  const head = "e".repeat(40);
+  try {
+    assert.equal(recordSolReceipt(root, head, { git: () => ".git\n" }), true);
+    assert.deepEqual(missingPrePushReviews({ dir: receiptDirFor(path.join(root, ".git")), head }), []);
+    assert.equal(recordSolReceipt(root, "f".repeat(40), { git: () => null }), false);
+    assert.equal(existsSync(path.join(root, "crx-review-receipts")), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
 // Cross-check against the REAL guard validator so the minted proof shape can
 // never silently drift from what codex-push-guard actually accepts.
 import { proofSearchDirs, proofValid, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";

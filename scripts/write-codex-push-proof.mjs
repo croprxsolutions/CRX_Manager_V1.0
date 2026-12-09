@@ -55,6 +55,22 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { carriedSolProof, proofSearchDirs, SOL_PROOF_MAX_AGE_MS } from "../.claude/hooks/codex-push-lib.mjs";
 import { askTahaAfterSol } from "../.claude/hooks/taha-ready-after-sol.mjs";
+import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
+
+// A clean Sol on a commit stands in for Codex's pre-push Luna review (Mason, 2026-12-09); a failure
+// to record it only means Codex's push guard asks for Luna, so it never fails the Sol run.
+export function recordSolReceipt(root, head, { git = (args) => runGit(args, { cwd: root, fallback: null }) } = {}) {
+  try {
+    const found = String(git(["rev-parse", "--git-common-dir"]) ?? "").trim();
+    if (!found) throw new Error("git could not name the repository folder");
+    const commonDir = path.resolve(root, found);
+    recordReviewReceipt({ dir: receiptDirFor(commonDir), kind: "sol", head, verdict: "clean" });
+    return true;
+  } catch (error) {
+    process.stderr.write(`Could not record the Sol review receipt (${error?.message || error}); Codex's push guard will ask for Luna.\n`);
+    return false;
+  }
+}
 import {
   CODEX_THREAD_PAGE_SIZE,
   CODEX_THREADS_QUERY,
@@ -3722,6 +3738,7 @@ export function run(argv = process.argv.slice(2)) {
       `reviewer binary ${codexRun.codexBin}${codexRun.fallbackUsed ? " — sandbox-startup fallback" : ""}).\n`,
     );
     askTahaAfterCleanSol(root, headAfter);
+    recordSolReceipt(root, headAfter);
     if (baseAfter !== proofBase) {
       process.stdout.write(
         `${target} (now ${baseAfter}) is ahead of the base this review was bound to. The clean review is kept, bound to ` +

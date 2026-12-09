@@ -63,6 +63,7 @@ BEGIN
               ('customers', 'id'), ('customers', 'farm_name'), ('customers', 'account_number'), ('customers', 'default_commission_split'),
               ('products', 'id'), ('products', 'product_name'), ('products', 'epa_registration'), ('products', 'manufacturer'), ('products', 'vendor'), ('products', 'category'), ('products', 'is_rup'),
               ('orders', 'id'), ('orders', 'customer_id'),
+              ('order_items', 'id'), ('order_items', 'order_id'), ('order_item_field_allocations', 'order_item_id'),
               ('order_item_shares', 'order_item_id'), ('order_item_shares', 'customer_id'), ('order_item_shares', 'split_percentage'),
               ('order_shares', 'order_id'), ('order_shares', 'customer_id'), ('order_shares', 'split_percentage'),
               ('rup_sales_records', 'invoice_id'), ('rup_sales_records', 'invoice_item_id'), ('rup_sales_records', 'voided_at'),

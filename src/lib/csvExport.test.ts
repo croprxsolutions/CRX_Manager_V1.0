@@ -98,6 +98,8 @@ describe('formatCSVCell', () => {
     expect(formatCSVCell('-4.8+1')).toBe('"\'-4.8+1"');
     expect(formatCSVCell('-1,2')).toBe('"\'-1,2"');
     expect(formatCSVCell('-')).toBe('"\'-"');
+    expect(formatCSVCell('-00042')).toBe('"\'-00042"');
+    expect(formatCSVCell('-0.5')).toBe('"-0.5"');
   });
 
   it('neutralizes tab, carriage-return, and line-feed leading values', () => {

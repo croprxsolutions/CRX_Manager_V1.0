@@ -7,8 +7,10 @@ const TAG = '[0-9A-F]{6}';
 
 export function removeApplicatorPhoneTestRows(): number {
   return Number(localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-    CREATE TEMP TABLE ap_jobs ON COMMIT DROP AS SELECT id FROM public.jobs WHERE job_number ~ '^AP-${TAG}$';
     CREATE TEMP TABLE ap_customers ON COMMIT DROP AS SELECT id FROM public.customers WHERE farm_name ~ '^Phone Test Farm ${TAG} \\(invented\\)$';
+    -- Only the invented farms' jobs, so a real local job that happens to be numbered AP-xxxxxx is never touched.
+    CREATE TEMP TABLE ap_jobs ON COMMIT DROP AS SELECT id FROM public.jobs
+      WHERE job_number ~ '^AP-${TAG}$' AND customer_id IN (SELECT id FROM ap_customers);
     CREATE TEMP TABLE ap_products ON COMMIT DROP AS SELECT id FROM public.products WHERE product_name ~ '^Phone Test Product ${TAG}$';
     CREATE TEMP TABLE ap_crews ON COMMIT DROP AS SELECT id FROM public.ground_crews WHERE name ~ '^Phone Test Crew ${TAG}$';
     CREATE TEMP TABLE ap_loads ON COMMIT DROP AS SELECT load_id AS id FROM public.field_load_jobs WHERE job_id IN (SELECT id FROM ap_jobs);

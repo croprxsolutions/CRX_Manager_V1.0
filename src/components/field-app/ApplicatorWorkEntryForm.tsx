@@ -357,6 +357,8 @@ function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, restored: W
   const [blankSnapshot] = useState(() => JSON.stringify(snapshot));
   const hasInput = restored !== null || JSON.stringify(snapshot) !== blankSnapshot;
   const { clearDraft, flushLatest } = useFormDraft<WorkEntrySnapshot>(draftKey, hasInput ? snapshot : undefined);
+  // Erasing everything typed removes the kept copy, so reopening cannot bring the erased answers back.
+  useEffect(() => { if (!hasInput) clearDraft(); }, [hasInput, clearDraft]);
   const doneRef = useRef(false);
   useEffect(() => () => { if (!doneRef.current) flushLatest(); }, [flushLatest]);
   return () => { doneRef.current = true; clearDraft(); };

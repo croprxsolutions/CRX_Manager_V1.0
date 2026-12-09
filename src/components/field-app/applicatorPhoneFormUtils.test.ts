@@ -27,7 +27,7 @@ describe('load picks', () => {
   it('allow a finish in the same minute as the start, but not before it', () => {
     expect(timingProblem({ startedAt: '2026-11-25T07:30', finishedAt: '2026-11-25T07:30' })).toBeNull();
     expect(timingProblem({ startedAt: '2026-11-25T07:30', finishedAt: '2026-11-25T07:29' })).toBe('The finish time is before the start time.');
-    // Now at 07:30:45, finish typed as 07:30: the same minute on screen, so allowed (Luna r2).
+    // Now at 07:30:45, finish typed as 07:30: the same minute on screen, so allowed (Luna r2) and never earlier (Sol r1).
     const tapped = nowTime(new Date(2026, 10, 25, 7, 30, 45));
     expect(timingProblem({ startedAt: tapped.local, finishedAt: '2026-11-25T07:30', startedNow: tapped })).toBeNull();
   });
@@ -45,6 +45,8 @@ describe('clock changes (#3294)', () => {
     const secondPass = nowTime(new Date('2026-11-01T07:30:00Z'));
     expect(secondPass.local).toBe(firstPass.local);
     expect(instantOf(secondPass.local, secondPass)?.toISOString()).toBe('2026-11-01T07:30:00.000Z');
+    // Kept to the minute the box shows (the database compares seconds; Sol r1).
+    expect(nowTime(new Date('2026-11-01T07:30:45Z')).iso).toBe('2026-11-01T07:30:00.000Z');
     // Without the tap the typed value reads as the first 01:30.
     expect(instantOf(secondPass.local)?.toISOString()).toBe('2026-11-01T06:30:00.000Z');
     // Started 01:50 CDT, finished 01:10 CST (40 minutes later): not "before the start".

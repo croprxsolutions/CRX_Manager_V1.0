@@ -56,8 +56,10 @@ export interface TappedTime {
   iso: string;
 }
 
+// The moment is kept to the minute the box shows: the database compares seconds, and a finish typed in the same minute
+// must not land before it.
 export function nowTime(date = new Date()): TappedTime {
-  return { local: localDateTimeValue(date), iso: date.toISOString() };
+  return { local: localDateTimeValue(date), iso: new Date(floorToMinute(date)).toISOString() };
 }
 
 /**
@@ -104,8 +106,7 @@ export function timingProblem({ startedAt, finishedAt, startedNow = null, finish
   const start = instantOf(startedAt, startedNow);
   const finish = instantOf(finishedAt, finishedNow);
   if ((startedAt !== '' && start === null) || (finishedAt !== '' && finish === null)) return SKIPPED_TIME_MESSAGE;
-  // The boxes show minutes, so a finish in the start's minute is fine even when Now caught later seconds.
-  if (start !== null && finish !== null && floorToMinute(finish) < floorToMinute(start)) return 'The finish time is before the start time.';
+  if (start !== null && finish !== null && finish < start) return 'The finish time is before the start time.';
   if (isBeforeMixed(start, mixedAt)) return `This tank was mixed at ${new Date(mixedAt as string).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}. The start time must be after that.`;
   return isFutureTime(start) || isFutureTime(finish) ? FUTURE_TIME_MESSAGE : null;
 }

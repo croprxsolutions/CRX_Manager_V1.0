@@ -253,6 +253,19 @@ describe('ApplicatorPhone', () => {
     expect(mocks.saveApplicatorWorkEntry.mock.calls[0][0]).toMatchObject({ startedAt: '2026-11-25T07:30', startedNow: null });
   });
 
+  it('forgets an entry erased back to blank before leaving (#3294, Sol r1)', async () => {
+    renderPhone();
+    await openField();
+    const notes = await screen.findByLabelText('Work entry notes');
+    fireEvent.change(notes, { target: { value: 'Typo' } });
+    await waitFor(() => expect(Object.keys(localStorage).some((key) => key.includes('applicator-phone'))).toBe(true), { timeout: 2000 });
+    fireEvent.change(notes, { target: { value: '' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('');
+    expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
+  });
+
   it('drops the kept entry once it saves (#3294)', async () => {
     renderPhone();
     await openField();

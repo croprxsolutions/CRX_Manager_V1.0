@@ -154,6 +154,17 @@ describe('proposeRows', () => {
     expect(restored).toMatchObject({ job_chemical_id: 'line-1', substitute_for: null, source_label: '(customer)' });
   });
 
+  it('the next tank shows and sends the line\'s current rate after an office rate edit that kept the line id (Sol on #3353)', () => {
+    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
+      product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 2, rate_unit: 'fl oz/ac', amount: 40, unit: 'fl oz', source_label: null,
+      customer_supplied: false, warehouse: 'East Shed', warehouse_id: 'w-east', originating_job_id: 'job-1',
+      originating_job_chemical_id: 'line-1', substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
+    const [row] = proposeRows([job({ rig_last_load: lastLoad, acres_left: 20 })], [line({ rate_per_acre: 4 })], warehouses).rows;
+    expect(row).toMatchObject({ job_chemical_id: 'line-1', rate_per_acre: 4, unit: 'fl oz', amount: '' });
+    expect(row.plan_hint).toBe('Plan: 4 fl oz/ac × 20 ac = 80 fl oz');
+    expect(toRequest([{ ...row, amount: '80' }])[0]).toMatchObject({ job_chemical_id: 'line-1', rate_per_acre: 4 });
+  });
+
   it('a job whose last load took every product out does not fall back to the plan (Luna r6 MED 2)', () => {
     const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 2, inputs: [{
       product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 0, unit: 'fl oz', source_label: null,

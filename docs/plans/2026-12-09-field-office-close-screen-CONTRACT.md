@@ -1,0 +1,70 @@
+# Field office review/close screen (milestone 1): behavior contract
+
+Read at `623817ff92` (lane A head, stacked on `origin/staging` `d417112a90`). Screen only: no migration, no new RPC. The database rules are the settled 2.2 contract `docs/plans/2026-11-29-field-work-entries-CONTRACT.md` (#3027, #3145, #3188, #3286); this contract covers only what the screen adds.
+
+## Facts (with source)
+
+- S1 Office = active admin, or active sales rep without `jobs` in `denied_pages` (`_field_work_is_office`, 20270417120000:302). Every write below re-checks it after the job lock.
+- S2 `get_field_job_work(p_job_id)` (newest body 20270418030000): office or crew read; refuses non-batch jobs with `FIELD_WORK_BATCH_ONLY`. Returns `status`, `ready_for_review`, `planned_acres`, `applied_acres`, `fields[]` (planned, sprayed, closed, `acres_left` = max(0, planned − sprayed − closed), `reported_acres_left`), `passes[]` (record_id, applicator_id, vehicle_id, spray_date, start/end, entry_source, `entry_version`, `review_decision/reason`, notes, `duplicate`, field {field_id, field_name, extra_field, extra_field_note, acres_left, resume_note}, segments {load_id, applied_acres, changed}), and `close_blockers[]` (plain sentences, empty once closed). No money.
+- S3 `review_field_work_pass(record, 'removed'|'kept'|'clear', reason, expected_version, key)`: office; removed needs a reason and an admin, the job's creator or whoever entered the pass (Mason 2026-12-03); stale version → `FIELD_PASS_CHANGED`. Never deletes (20270418020000:459).
+- S4 `link_field_work_pass_field(record, field, expected_version, key)`: office; note-only pass only; any field (office choice, settlement 12); refuses removed passes (20270418020000:539).
+- S5 `close_field_remaining_acres(job, field, acres, reason, key)`: office; acres ≥ 0 and finite, reason required, ≤ max(planned − sprayed, latest reported left); appends, latest wins, 0 reopens (20270417120000:1737).
+- S6 `end_field_job_unsprayed(job, reason, key)`: office; ≥ 1 load, zero active acres → `completed`, no legal record, stock unchanged (20270417120000:1793).
+- S7 `close_field_job(job, key)`: office; re-checks every blocker under the job and load locks; writes the legal `application_records` (`stock_deducted = false`), sets `completed`. Stock left at load confirm (2.1), so close moves no stock (20270417120000:2132).
+- S8 Every write takes a required retry key; same key + same payload returns the saved result; a different payload is refused.
+- S9 `field_loads` has an office SELECT policy (20270413210000:561): vehicle, confirmed_at, leftover disposition.
+- S10 Job Detail today shows the legacy as-applied editor (`AppliedRecordsManager`) and Complete Job on every job. On a batch job the database refuses both (`_field_work_guard_old_path`, and `complete_job` refuses batch, F3), so they only produce errors there.
+- S11 The tank mismatch panel (#3286) already sits in Job Detail for office roles and hides itself on non-batch jobs; an unaccepted flag is a close blocker.
+
+## 1. Outcome and authority
+
+The office opens a batch job in Job Detail and, in one "Field work review" panel, sees every pass, decides duplicates and mistakes, links note-only passes, sees acres left per field and closes leftover acres, and closes the job (or ends it unsprayed). Smallest change: one new component `src/components/jobs/FieldWorkReview.tsx` (+ test) mounted in `JobDetail.tsx` beside the tank flag panel; on batch jobs the legacy as-applied editor and Complete Job are hidden (they only fail there). Files: `FieldWorkReview.tsx`, its test, `JobDetail.tsx`, `PROGRESS.md`, this contract, a changelog note.
+
+- **Who:** the panel renders only for admin and sales rep with the Jobs page allowed, on a job Job Detail read as `batch`. Applicators, drivers and others keep today's view; the database refuses their office writes anyway (S1). Remove is offered only to an admin, the job's creator, or on a pass the viewer entered (the database rule, Mason 2026-12-03).
+- **Complete Job:** for office users it shows only once the job is read as `at_completion` (on a batch job it would start the job and then be refused). Crew views are unchanged.
+- **Locators only:** the screen sends job id, record id, field id, acres, reason, the pass's `entry_version` it saw, and a retry key. The server derives the actor, role, job state and every total.
+- **Not here:** settle a load, money, label max, waste approval (2.5); clearing Job done (follow-up); editing a pass's acres or segments (the phone and its office entry path).
+
+## 2. State and failure
+
+- **Display rules:** per field: planned, sprayed (active passes), closed, acres left (calculated, from the server) and "crew says left" (latest pass), as separate columns. Close acres is offered when either is above 0 or acres are already closed; the closure box says it replaces the field's closed total and shows the current total. Removed passes show struck through with their reason and do not count (the server already excludes them). Duplicate passes show a "Possible duplicate" badge until kept or removed. Blockers show as the server's sentences; Close is enabled only when the list is empty, the job is open and the job form has no unsaved edits (close works from the saved job); pressing it re-reads first and the confirmation names the pass count, acres and whether the crew marked the job done. The server re-checks everything under its locks. A Refresh button re-reads after someone acts elsewhere (tank acceptance, a phone save).
+- **Automatic record changes:** none added. Close and end-unsprayed are explicit office actions behind a confirm dialog (they set `completed` and, for close, write the legal records).
+- **Timing:** each action has its own retry key per (action, record or field, payload) scope, kept until a confirmed success, so a double click or lost reply replays the same operation. Buttons disable while a write is in flight. After every write (success or failure) the panel reloads from `get_field_job_work`; only the newest read may set state (as the tank panel does). Two office users: the stale one gets `FIELD_PASS_CHANGED` and the reload shows the winner's state. A changed payload under an unresolved key (e.g. closure acres edited after a lost reply): the key scope includes the payload, so it is a new operation; the server's append-only closure makes a double closure harmless (latest wins).
+- **After close:** the panel shows the job as closed, the passes read-only, no blockers, and no actions.
+- **Undo:** remove ↔ clear (server keeps history); closure 0 reopens; close itself has no undo here (slice 3 corrections, B12).
+- **Existing rows:** at-completion jobs (all production jobs) are unchanged: the panel hides on `FIELD_WORK_BATCH_ONLY`, and the legacy editor and Complete Job stay. If the stock-path read is unavailable, office users see neither the panel nor Complete Job (the legacy as-applied list stays; its writes are refused on batch jobs); a reload retries the read.
+
+## 3. Delivery
+
+Screen PR only, stacked on lane A (#3331, same `JobDetail.tsx` lease); retargeted to `staging` after #3331 lands. All RPCs are already in staging. Nothing merges (Mason 2026-12-09).
+
+## 4. Proof cases (local Docker copy, test data, browser as real roles)
+
+1. When an admin opens a batch job with two logged passes on two fields, then both passes, per-field planned/sprayed/left and any blockers show; Close is enabled only when blockers are empty.
+2. When the office closes the job, then status shows completed, one legal record per active pass exists, and stock rows for the job's products are the same before and after close (stock left once, at load confirm).
+3. When a pass is a duplicate, then the badge shows and Close is blocked; Keep clears the badge; Remove (with reason) drops its acres from the field's sprayed total; Clear restores it.
+4. When a field's crew reports acres left, then Close is blocked until the office closes at least that many with a reason; the blocker then clears (calculated plan acres left may stay above 0 and are shown separately).
+5. When a sales rep (Jobs allowed) does 1–4 on another rep's job, then it works, except that Remove is not offered on a pass they did not enter; a direct `review_field_work_pass` 'removed' call as that rep is refused (`FIELD_WORK_REMOVE_ROLE`).
+6. When an applicator opens the job, then no review panel shows, and a direct `close_field_job` call as that applicator is refused (`FIELD_WORK_OFFICE_ONLY`).
+7. When a note-only pass is linked to a job field, then it moves to that field's totals.
+8. When a batch job has a load and no acres, then End unsprayed (reason required) completes it with no legal record.
+9. When the job is at-completion, then the panel is absent and Job Detail is unchanged (Complete Job shows once the stock path reads at-completion).
+10. Double click / repeat on Close returns the same result once; a stale second tab's Keep is refused and the reload shows current state.
+
+## Astra challenge (gpt-6.2-astra high, 2026-12-09, FINDINGS 35)
+
+Full output: side-session notes `astra-challenge.md`. Dispositions:
+
+- Fixed in the contract and build: 1 (Complete hidden for office until read as at-completion), 2 (Jobs page check), 3 (Remove offered by the database rule), 5 (shown in the close confirmation; closing an unmarked job stays the office's settled authority), 7 (close and end-unsprayed wait for unsaved edits), 8 and 29 (page reloads after close; Refresh button), 10 and 12 (separate columns; replacement wording with current total), 16 (link dialog shows date, acres, note and says it cannot be moved here), 22 (Close re-reads before confirming and names the count; a valid pass saved in the instant between confirm and close is real work and is filed, which is the 2.2 close rule), 27 (a failed reload replaces the panel with the error; the panel is keyed by job).
+- Refuted with evidence: 4 (writes on an invoiced or cancelled job are refused by `_field_work_assert_access` with a plain sentence the panel shows; the panel offers actions only on scheduled/in-progress), 6 (crew never get the batch read, `jobStockPath` is office-only, so their view is unchanged), 11 (Close acres stays offered whenever reported acres are above 0), 13/14 (every write reloads the whole job; Clear's refusals are shown as sent), 19 (End unsprayed is its own action, shown at 0 sprayed acres and not gated by close blockers), 25 (each key is per actor and component, scoped to operation, job or pass, version and exact arguments), 28 (formatter covers every `FIELD_*` and `IDEMPOTENCY_*` code), 30 (settlement 1: a deferred constraint keeps exactly one field row per batch pass), 31 (`jobs.stock_path` is `NOT NULL DEFAULT 'at_completion'`, 20270413210000:206).
+- Technical choices: 17 (row shows field or note, date, times in Central, acres, applicator, rig, phone/office, tank count and "corrected since", notes, crew-left note, decision badges), 20 (End unsprayed asks for a reason, as Remove does; the database stores it), 35 (adopted: one panel, the tank panel unchanged).
+- Rare, named follow-ups (not normal work): 15 (link to a field outside the plan and eligible extras: the database allows it; the picker offers planned + eligible extras), 18 (list loads with no pass), 21 (show "ended unsprayed" vs "closed" after reload; the reader has no marker), 23/24/26 (two office users or a lost reply changing closure acres: latest closure wins and the panel shows the resulting total after reload; a key does not survive a page reload, and re-entering the same total is harmless).
+- Proof notes: 9 (tank acceptance clears the close blocker: checked in the browser proof), 32 (legal record count per active pass with acres: asserted in the proof), 33 (browser proof covers admin, rep, applicator; injected lost replies are not run), 34 (PR body states the stacking and retarget).
+
+### Targeted re-check (Astra, same day, FINDINGS 11)
+
+Fixed: 2, 5 (contract wording), 7 (an open Close or End unsprayed confirmation closes when the job form becomes dirty), 9 (closing acres does not wait for job edits), 10 (confirmation says either way), 11 (count passes with acres). Refuted: 1 (`FIELD_SOURCED_FROM_DB_READY` is a constant `true` on this branch, lane A; with it off no stock path is read and no batch job can be told apart, the pre-lane-A state), 3 (`jobStockPath` is keyed to the current job id and reads unavailable until that job's read lands, JobDetail `jobStockPathRead.jobKey`), 4 (the reader returns `created_by` per pass; `JOB_COLUMNS` includes `jobs.created_by`; browser proof), 6 (the database re-checks removal rights on submit). Proof: 8 (browser proof of dirty edits).
+
+## Open business decisions
+
+None. Authority, removal rights, close rules and undo are settled in the 2.2 contract and Mason's 2026-11-30 and 2026-12-03 answers.

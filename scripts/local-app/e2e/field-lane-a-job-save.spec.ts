@@ -30,6 +30,8 @@ let customerVendor = '';
 // The switch and the test login's role before the suite, so teardown puts them back (Luna R2 LOW).
 let startSwitch = 'false';
 let startRole = 'admin';
+// Stock on hand of the two invented products before the suite: teardown deletes the tank draws, so it restores this (Sol R1 LOW).
+let startStock = '';
 
 const sql = (text: string) => localSql(text);
 const setSwitch = (on: boolean) => sql(`UPDATE public.app_settings SET setting_value = '${on}' WHERE setting_key = 'field_batch_stock_enabled';`);
@@ -124,6 +126,8 @@ test.beforeAll(() => {
   expect(actor).toMatch(/^[0-9a-f-]{36}$/i);
   startSwitch = sql(`SELECT setting_value FROM public.app_settings WHERE setting_key = 'field_batch_stock_enabled';`);
   startRole = sql(`SELECT role FROM public.profiles WHERE id = '${actor}';`);
+  startStock = sql(`SELECT string_agg(format('(%L::uuid, %s)', id, quantity_available), ',') FROM public.inventory
+    WHERE product_id IN ('${PRODUCT}', '${OTHER_PRODUCT}');`);
   customerVendor = sql('SELECT id FROM public.vendors WHERE is_customer_source;');
   expect(customerVendor).toMatch(/^[0-9a-f-]{36}$/i);
   sql(`INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${customer}', 'Invented Lane A Farm ${run}', 1);
@@ -145,6 +149,7 @@ test.afterAll(() => {
   // Invented test rows only, in the local test database.
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
     DELETE FROM public.inventory_transactions WHERE field_load_id IN ('${load}', '${load2}', '${load3}');
+    ${startStock ? `UPDATE public.inventory i SET quantity_available = s.q FROM (VALUES ${startStock}) s(id, q) WHERE i.id = s.id;` : ''}
     DELETE FROM public.field_load_inputs WHERE load_id IN ('${load}', '${load2}', '${load3}');
     DELETE FROM public.field_load_revisions WHERE load_id IN ('${load}', '${load2}', '${load3}');
     DELETE FROM public.field_load_jobs WHERE load_id IN ('${load}', '${load2}', '${load3}');
@@ -397,12 +402,15 @@ test('supplier change after a confirmed tank load: the line changes, the load an
   await expect.poll(() => shownSources(page), { timeout: 20_000 }).toContain(OTHER_VENDOR);
   expect(api).toBeTruthy();
   // Confirm a tank load for this job as the signed-in admin, through the RPC the mixer tablet calls.
+  // The input names the vendor line, so the supplier change below must leave that input's source snapshot alone (Sol R1 LOW).
+  const tankedLine = sql(`SELECT id FROM public.job_chemicals WHERE job_id = '${job}' AND source_vendor_id = '${OTHER_VENDOR}';`);
+  expect(tankedLine).toMatch(/^[0-9a-f-]{36}$/i);
   const confirm = await page.request.post(`${api!.origin}/rest/v1/rpc/confirm_field_load`, {
     headers: api!.headers,
     data: {
       p_load_id: load, p_vehicle_id: vehicle, p_mixed_by_name: mixer, p_finished_gallons: 100, p_water_gallons: 90,
       p_leftover_gallons: 0, p_leftover_disposition: 'ran_dry', p_job_ids: [job],
-      p_inputs: [{ product_id: PRODUCT, amount: 10, unit: 'gal' }], p_idempotency_key: `lane-a-load-${run}`,
+      p_inputs: [{ product_id: PRODUCT, amount: 10, unit: 'gal', job_chemical_id: tankedLine }], p_idempotency_key: `lane-a-load-${run}`,
     },
   });
   expect(confirm.ok(), await confirm.text()).toBe(true);

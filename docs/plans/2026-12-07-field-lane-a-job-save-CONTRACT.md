@@ -25,7 +25,7 @@ Read at `origin/staging` `fa847c88d`. Acceptance test: `docs/plans/field-applica
 - **Existing rows.**
   - At-completion jobs (every job today) keep `stock_path = 'at_completion'`, are never marked, and their lines omit `source_vendor_id` (R4).
   - Batch jobs exist only where the switch was on (staging windows).
-- **Rollout.** Production runs the pre-2.1 `save_job`, so the release that carries this needs `20270413210000` live first. The PR body carries that release note.
+- **Rollout.** Production runs the pre-2.1 `save_job`, so the release that carries this needs `20270413210000` and `20270419210200` (batch saves keep line ids, #3303) live first; without the second, an office save gives batch lines new ids and the mixer's next tank is refused. The PR body carries that release note.
 
 ### Timing
 
@@ -119,3 +119,13 @@ None. Mason settled supplier ownership 2026-12-07.
 ## Settled for Luna
 
 - Luna R1 HIGH "screen release before the migration blocks every office save" (jobSourcedFrom.ts:4): refuted. `20270413210000` is on `origin/staging` and not on `origin/main`; this change lands on `staging` after it, so the release PR into `main` carries both, and `ship.md` release-day applies (enforced by the migration landing gate) apply the release's migrations live before that merge, oldest first. The staging database gets it from the `Database` workflow on its staging merge. Only a revert that holds the migration back while shipping this code would break the order; the PR's release note names that case.
+
+## Sol round 1 (gpt-6.2-sol high, head `1d67f7d65f`, 2026-12-09) settlement
+
+- HIGH 1 (a rep can change another rep's batch job, e.g. a line to Customer at $0): this is Mason's settled rule (2026-12-07, `NEXT-STEPS-2026-12-07.md` and `PROGRESS.md` Mason batches): a sales rep may change who supplied a line on any job, including another rep's; no ownership check. Ordinary jobs already let a rep tick "Customer supplied" ($0) on any job. Goes to Mason as a Sol skip, not code.
+- MED (mixer repeat-load starts from the old tank's line id after an office supplier change): the database refuses that tank (`FIELD_LOAD_JOB_LINE_INVALID`), so no wrong stock or money; the mixer screen is another lane. Follow-up in the PR.
+- MED (a pending stock-path read gives the same reload message as a failed one): already declined above (Astra 8, 12); the read takes under a second and the block happens before anything is sent.
+- LOW teardown left stock changed: fixed (restores the two invented products' stock on hand).
+- LOW tank test input named no line: fixed (the input names the vendor line, so its source snapshot is checked through the supplier change).
+- LOW completed-job test may skip the save when the picker is disabled: refuted for the database lock, which `scripts/smoke/prove-job-save-version-real-schema.mjs` proves on the real schema (`JOB_COMPLETED_CHEMICALS_LOCKED`, version unchanged); this browser case proves the screen.
+- LOW rollout named only `20270413210000`: fixed (names `20270419210200` too).

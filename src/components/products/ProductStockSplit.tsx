@@ -89,7 +89,7 @@ function SplitCostRows({ preview }: { preview: SplitPreview }) {
       <dd>
         {preview.value_change_cents == null ? 'Not known (a product has no cost)' : formatExactCentsMinus(BigInt(preview.value_change_cents))}
         <span className="block text-xs text-secondary">
-          As on Inventory, stock below zero{costMissing ? ' and a product with no cost are' : ' is'} not counted.
+          As on Inventory, stock below zero{costMissing ? ' and a product with no cost (or a zero cost) are' : ' is'} not counted.
         </span>
       </dd>
     </>
@@ -270,7 +270,7 @@ export default function ProductStockSplit({ productId, productName, profileId, d
   async function showIntentError(err: unknown) {
     const message = err instanceof Error ? err.message : '';
     // Refused because the saved split is no longer pending here (another tab may have got its receipt): look it up.
-    if (message === UNCERTAIN_MUTATION_INTENT_CONFLICT) { if (!(await lookUpSaved(false))) setError(foreignMessage); }
+    if (message === UNCERTAIN_MUTATION_INTENT_CONFLICT) { if (await lookUpSaved(false) === 'missing') setError(foreignMessage); }
     else if (message === UNCERTAIN_MUTATION_RETRY_EXPIRED) setError(UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE);
     else fail(err, 'product_stock_split_intent');
   }

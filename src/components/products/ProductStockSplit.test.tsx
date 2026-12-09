@@ -395,7 +395,7 @@ describe('Split stock', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
     expect(await screen.findByText('$10.00 → none')).toBeVisible();
     expect(screen.getByText(/90,071,992,547,409\.93/)).toBeVisible();
-    expect(screen.getByText('As on Inventory, stock below zero and a product with no cost are not counted.')).toBeVisible();
+    expect(screen.getByText('As on Inventory, stock below zero and a product with no cost (or a zero cost) are not counted.')).toBeVisible();
   });
 });
 

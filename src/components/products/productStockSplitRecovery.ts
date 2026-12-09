@@ -73,17 +73,18 @@ export function useSplitRecordCheck<T extends SavedSplit>({ intent, productId, p
   onFound: (saved: T, row: SplitRecord) => void; onMessage: (message: string) => void; onError: (err: unknown) => void;
 }) {
   const [checking, setChecking] = useState(false);
-  async function check(reportMissing: boolean): Promise<boolean> {
+  /** 'found' (receipt shown, attempt resolved), 'missing' (no record yet), or 'error' (already reported). */
+  async function check(reportMissing: boolean): Promise<'found' | 'missing' | 'error'> {
     const key = intent.getAttemptIdempotencyKey();
     const saved = intent.getUnresolvedIntent();
-    if (!key || !saved) return false;
+    if (!key || !saved) return 'missing';
     setChecking(true);
     if (reportMissing) onMessage('');
     try {
       const row = await readSplitRecord(key, profileId);
       if (!row) {
         if (reportMissing) onMessage(intent.isRetryExpired ? NOT_FOUND_EXPIRED : NOT_FOUND_YET);
-        return false;
+        return 'missing';
       }
       if (!recordMatches(row, productId, saved)) throw new Error('STOCK_SPLIT_RECORD_MISMATCH: the saved split does not match its database record');
       onFound(saved, row);
@@ -91,10 +92,10 @@ export function useSplitRecordCheck<T extends SavedSplit>({ intent, productId, p
       if (intent.getAttemptIdempotencyKey() === key) {
         await intent.resolveIntent().catch((err) => Sentry.captureException(err, { extra: { context: 'product_stock_split_lookup_resolve' } }));
       }
-      return true;
+      return 'found';
     } catch (err) {
       onError(err);
-      return false;
+      return 'error';
     } finally {
       setChecking(false);
     }

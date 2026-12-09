@@ -4409,11 +4409,18 @@ try {
     assert.doesNotMatch(notice("git push origin feature"), unnamed, "a named refspec ignores push.default");
     delete refs["push.default"];
     // Codex App P2 on #3342: with no refspec, a remote.<name>.push mapping picks what is sent, not HEAD.
-    refs["^remote\\..*\\.push$"] = "remote.origin.push refs/heads/unreviewed:refs/heads/x";
+    const remoteKey = "^remote\\..*\\.(push|mirror)$";
+    refs[remoteKey] = "remote.origin.push refs/heads/unreviewed:refs/heads/x";
     assert.match(notice("git push"), unnamed, "no refspec under a remote push mapping is refused");
     assert.match(notice("git push origin"), unnamed, "a remote name alone still uses the mapping");
     assert.doesNotMatch(notice("git push origin feature"), unnamed, "a named refspec overrides the mapping");
-    delete refs["^remote\\..*\\.push$"];
+    // Codex App P2 on #3342: a remote set to mirror sends every ref, named branch or not.
+    refs[remoteKey] = "remote.origin.mirror true";
+    assert.match(notice("git push"), unnamed, "a mirror remote is refused");
+    assert.match(notice("git push origin feature"), unnamed, "a mirror remote is refused even with a named branch");
+    refs[remoteKey] = "remote.origin.mirror false";
+    assert.equal(notice("git push origin feature"), "", "mirror=false is a normal remote");
+    delete refs[remoteKey];
     assert.deepEqual(pushSourceRefs("git push -u origin HEAD:feature"), ["HEAD"]);
     assert.deepEqual(pushSourceRefs("git -C ../x push --force-with-lease=a:b origin refs/heads/a:b c"), ["refs/heads/a", "c"]);
     assert.throws(() => recordReviewReceipt({ dir, kind: "terra", head, verdict: "clean" }), /unknown review kind/);

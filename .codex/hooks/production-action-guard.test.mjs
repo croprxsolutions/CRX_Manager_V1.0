@@ -4357,17 +4357,15 @@ try {
     const refs = { "HEAD^{commit}": head, "feature^{commit}": head, "other-branch^{commit}": other };
     const fakeGit = (args) => (args.includes("--git-common-dir") ? `${commonDir}\n` : `${refs[args.at(-1)]}\n`);
     const notice = (segment) => prePushReviewNotice({ segment, repoDir: commonDir, runGit: fakeGit });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh", "Opus 5.5 (clean)"], "no receipts: both missing");
-    assert.match(notice("git push origin feature"), /^CODEX PUSH WARNING: no record that Luna xhigh or Opus 5\.5 \(clean\) reviewed aaaaaaaaaaaa .*The push goes through/s);
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh"], "no receipts: Luna missing");
+    assert.match(notice("git push origin feature"), /^CODEX PUSH WARNING: no record that Luna xhigh reviewed aaaaaaaaaaaa .*The push goes through/s);
+    // The pre-push Opus review was dropped (Mason, 2026-12-09): no Opus receipt is asked for.
+    assert.doesNotMatch(notice("git push origin feature"), /Opus|run-claude-review/);
+    recordReviewReceipt({ dir, kind: "luna", head: "c".repeat(40), verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh"], "a Luna on another head does not count");
     recordReviewReceipt({ dir, kind: "luna", head, verdict: "findings" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "Luna with findings still counts as run");
-    recordReviewReceipt({ dir, kind: "opus", head: other, verdict: "clean" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a clean Opus on another head does not count");
-    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "findings" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a non-clean Opus does not count");
-    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "clean" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), [], "both receipts on the head");
-    assert.equal(notice("git push origin feature"), "", "both reviews: no warning");
+    assert.deepEqual(missingPrePushReviews({ dir, head }), [], "Luna with findings still counts as run");
+    assert.equal(notice("git push origin feature"), "", "Luna ran: no warning");
     assert.equal(notice("git push"), "", "no refspec pushes HEAD");
     // The pushed ref is checked, not HEAD (Luna MED on this change).
     assert.match(notice("git push origin other-branch:feature"), /Luna xhigh reviewed bbbbbbbbbbbb/, "an unreviewed pushed ref warns even when HEAD is reviewed");

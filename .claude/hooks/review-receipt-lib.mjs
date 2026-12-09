@@ -1,5 +1,6 @@
-// Head-bound receipts for the two reviews the Codex delivery policy wants before every Codex push
-// (ship.md, "Codex delivery policy"): a whole-branch Luna xhigh round and a clean Opus 5.5 review.
+// Head-bound receipts for the review the Codex delivery policy wants before every Codex push
+// (ship.md, "Codex delivery policy"): a whole-branch Luna xhigh round. The clean Opus 5.5 review was
+// dropped (Mason, 2026-12-09); its receipt is still written but no longer checked.
 // The wrappers write one when a review finishes; Codex's push guard reads them and only WARNS when
 // one is missing (Mason, 2026-12-03: "A warn"). A receipt is a reminder, not a proof: nothing gates on it.
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -34,12 +35,11 @@ export function recordReviewReceipt({ dir, kind, head, verdict }) {
   for (const { name } of aged.slice(0, aged.length - MAX_RECEIPTS)) rmSync(path.join(dir, name), { force: true });
 }
 
-// Names of the pre-push reviews with no receipt for this head: Luna with any verdict, Opus only clean.
+// Names of the pre-push reviews with no receipt for this head: Luna with any verdict.
 export function missingPrePushReviews({ dir, head }) {
   const missing = [];
   const lunaRan = ["clean", "findings"].some((verdict) => existsSync(receiptPath(dir, head, "luna", verdict)));
   if (!lunaRan) missing.push(PRE_PUSH_REVIEWS.luna);
-  if (!existsSync(receiptPath(dir, head, "opus", "clean"))) missing.push(PRE_PUSH_REVIEWS.opus);
   return missing;
 }
 
@@ -47,5 +47,5 @@ export function prePushReviewWarning(head, missing) {
   if (!missing.length) return "";
   return `CODEX PUSH WARNING: no record that ${missing.join(" or ")} reviewed ${String(head).slice(0, 12)} on this computer `
     + "(ship.md, Codex delivery policy). The push goes through. If they did not run on this exact commit, run them now: "
-    + "node scripts/luna-review.mjs, then node scripts/run-claude-review.mjs --scope base-staging --model claude-opus-5-5.\n";
+    + "node scripts/luna-review.mjs.\n";
 }

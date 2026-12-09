@@ -188,6 +188,7 @@ export const GATE_COMMIT_AS_PR = {
 export const GATE_SKIP_PRS = {
   2494: "the bot's back-merge of main into staging, squash-merged, so it isn't skipped as a merge commit and check-label strips its labels",
   3018: "the bot's back-merge of main into staging after v0.2.2 (80ae777e6), squash-merged like #2494",
+  3344: "the bot's back-merge of main into staging after hotfix #3335 (46875d0f0), squash-merged like #2494; its commit 69158cf0e changes no files",
 };
 
 // What one staging first-parent commit adds to the release list: { pr } (null = commit without a PR),

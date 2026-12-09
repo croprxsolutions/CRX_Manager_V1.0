@@ -12,6 +12,9 @@ const [customer, contact] = [randomUUID(), randomUUID()];
 const farm = `Invented Prep Card Farm ${customer.slice(0, 6)}`;
 const summary = `Invented prep card call ${customer.slice(0, 8)}`;
 
+// One shared customer and user: the three widths run one after another (the lane's config already runs one worker).
+test.describe.configure({ mode: 'serial' });
+
 test.afterEach(() => {
   setMyRole('admin');
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;

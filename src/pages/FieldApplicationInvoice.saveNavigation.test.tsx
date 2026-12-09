@@ -193,19 +193,12 @@ function editHeaderNotes(value: string) {
   fireEvent.change(headerNotes(), { target: { value } });
 }
 
-/** A Save whose billing write failed: the page stays put with the typed values and no leave prompt (#2911). */
-async function expectPartialSaveStays() {
-  await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('did NOT persist. Your entries are still on the page')));
-  await waitFor(() => expect(screen.getByRole('button', { name: /^Save$/i })).not.toBeDisabled());
-  expect(screen.queryByText('Leave without saving?')).not.toBeInTheDocument();
-  mockToast.mockClear();
-}
-
-/** First Save creates the invoice and billing fails: the page stays on the new invoice. */
+/** First Save creates the invoice, billing fails, the leave-page prompt appears, the user stays. */
 async function createWithPartialFailureAndStay() {
   editHeaderNotes('Spray north field');
   fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
-  await expectPartialSaveStays();
+  fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+  await waitFor(() => expect(screen.queryByText('Leave without saving?')).not.toBeInTheDocument());
 }
 
 describe('FieldApplicationInvoice — first Save of a new invoice', () => {
@@ -306,7 +299,8 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
     await waitFor(() => expect(billingKeys()).toHaveLength(2));
     expect(billingKeys()[1]).toBe(billingKeys()[0]);
-    await expectPartialSaveStays();
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    await waitFor(() => expect(screen.queryByText('Leave without saving?')).not.toBeInTheDocument());
 
     // Changed values: the unanswered key first (only one write per key can commit, so an older
     // write still running cannot land after this one), then the current values under a new key.
@@ -484,8 +478,8 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
 
     editHeaderNotes('Spray south field instead');
     fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
     await waitFor(() => expect(billingCalls()).toHaveLength(2));
-    await expectPartialSaveStays();
     await waitFor(() => expect(screen.getByRole('button', { name: /^Save$/i })).not.toBeDisabled());
 
     editHeaderNotes('Spray north field');
@@ -611,9 +605,9 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('billing details (PO / terms / due date / notes / discount) did NOT persist')));
     expect(mockRpc.mock.calls.some(([n]) => n === 'update_field_app_invoice_billing')).toBe(false);
-    // #2911: the page stays on the new invoice with what was typed; nothing moves it away.
-    await expectPartialSaveStays();
-    expect(headerNotes().value).toBe('Spray north field');
+    // The form is still unsaved, so leaving asks first.
+    expect(await screen.findByText('Leave without saving?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
     expect(router.state.location.pathname).toBe(NEW_PATH);
     expect(addressParam(router, 'created')).toBe(CREATED_ID);
   });

@@ -286,7 +286,15 @@ function withMetricLineEstimate(line: ChemicalLine, appliedAcres: ExactDecimal |
 function withAppliedAcres(line: ChemicalLine, appliedAcres: ExactDecimal | null): ChemicalLine {
   const rate = line.rate_per_acre ?? 0;
   if (rate <= 0 || !appliedAcres) return withMetricLineEstimate(line, appliedAcres);
-  const appliedText = fieldAppRoundedPricedQuantity(rate, appliedAcres, 1, 1);
+  // Save multiplies the full rate by the acres (only gram/mg lines are refused past four places), so
+  // pass rate × acres exactly as the "acres" with a rate of 1, which the four-place rate rounding leaves alone.
+  const exactRate = exactDecimalSum([rate]);
+  if (!exactRate) return withMetricLineEstimate(line, appliedAcres);
+  const rateTimesAcres: ExactDecimal = {
+    coefficient: exactRate.coefficient * appliedAcres.coefficient,
+    scale: exactRate.scale + appliedAcres.scale,
+  };
+  const appliedText = fieldAppRoundedPricedQuantity(1, rateTimesAcres, 1, 1);
   if (appliedText == null) return withMetricLineEstimate(line, appliedAcres);
   const pricingUnit = line.product_id ? (line.unit || line.rate_unit) : line.rate_unit;
   const trim = (unit: string) => unit.replace(/^ +| +$/g, '').toLowerCase();
@@ -294,7 +302,7 @@ function withAppliedAcres(line: ChemicalLine, appliedAcres: ExactDecimal | null)
   const rateFactor = sameUnit ? 1 : fieldAppPricedQuantity(1, line.rate_unit, 'oz', line.product_form);
   const soldFactor = sameUnit ? 1 : fieldAppPricedQuantity(1, pricingUnit, 'oz', line.product_form);
   const pricedText = rateFactor == null || soldFactor == null
-    ? null : fieldAppRoundedPricedQuantity(rate, appliedAcres, rateFactor, soldFactor);
+    ? null : fieldAppRoundedPricedQuantity(1, rateTimesAcres, rateFactor, soldFactor);
   const cents = pricedText == null ? 0 : centsTimesQuantity(line.unit_price_cents || 0, pricedText);
   return withMetricLineEstimate(
     { ...line, quantity: Number(appliedText), extended_cents: Number.isFinite(cents) ? cents : 0 },
@@ -2305,6 +2313,7 @@ export default function FieldApplicationInvoice() {
       // leave dirty=true so the leave-page warning still fires and the user can
       // retry without re-entering the rest of the form.
       const fullySaved = appliedInfoOk && billingOk;
+      const retryAdvice = isNew ? 'Re-enter and save again.' : 'Your entries are still on the page: save again.';
       if (fullySaved) {
         setDirty(false);
       }
@@ -2314,34 +2323,53 @@ export default function FieldApplicationInvoice() {
       } else if (!appliedInfoOk) {
         toast('error',
           (creating ? 'Invoice created' : 'Invoice saved') + groupNote +
-          ', but Applied Info (wind/temp/applicator) did NOT persist. Your entries are still on the page: save again.'
+          ', but Applied Info (wind/temp/applicator) did NOT persist. ' + retryAdvice
         );
       } else {
         toast('error',
           (creating ? 'Invoice created' : 'Invoice saved') + groupNote +
-          ', but the billing details (PO / terms / due date / notes / discount) did NOT persist. Your entries are still on the page: save again.'
+          ', but the billing details (PO / terms / due date / notes / discount) did NOT persist. ' + retryAdvice
         );
       }
 
       // The page was left while this Save ran (e.g. New was pressed): the writes are done,
       // and the user is already elsewhere, so do not move them back to this invoice.
       if (!pageActiveRef.current) return;
-      // #2911: a part failed, so neither reload nor move pages: either would replace the typed values
-      // the user needs to save again. Save sends the whole form, so the retry writes all of it, and a
-      // repeat Save on a new page updates the invoice it created (createdInvoiceIdRef), never a second.
-      if (!fullySaved) return;
 
       // Still on /invoices/field-app/new: move to the saved invoice's own page.
       const savedInvoiceId = ids[0] ?? createdInvoiceIdRef.current;
       if (isNew && savedInvoiceId) {
-        // Everything saved, so nothing is unsaved: let this navigation past the leave-page guard.
-        skipUnsavedPromptRef.current = true;
+        // Everything saved, so nothing is unsaved: let this navigation past the
+        // leave-page guard. After a PARTIAL failure the form stays dirty and the guard
+        // still asks; "Stay" keeps the typed values, and Save again updates the same
+        // invoice (createdInvoiceIdRef), never a new one.
+        if (fullySaved) skipUnsavedPromptRef.current = true;
         navigate(`/invoices/field-app/${savedInvoiceId}`, { replace: true });
       } else {
         // Keep the form frozen until the server copy has finished hydrating.
         // Otherwise a quick edit after the RPC but before this reload resolves
         // can be overwritten by the older fetch response.
         await fetchInvoice();
+        // #2911: the reload shows what was saved (lines, totals, number) but also the old copy of the part
+        // that failed. Put back what this Save sent for that part (the inputs were locked while it ran),
+        // so Save again retries it without re-typing. The form stays unsaved until then.
+        if (!pageActiveRef.current) return;
+        if (!appliedInfoOk) {
+          setWindDirection(windDirection);
+          setTemperature(temperature);
+          setApplicator(applicator);
+          setStartWeather(startWeather);
+          setEndWeather(endWeather);
+          setDiluentRate(diluentRate);
+        }
+        if (!billingOk) {
+          setPoRef(poRef);
+          setNotes(notes);
+          setFooterNotes(footerNotes);
+          setInternalMemo(internalMemo);
+          setTermsByCustomer(termsByCustomer);
+          setDiscountByCustomer(discountByCustomer);
+        }
       }
     } catch (err) {
       const payerChange = rpcCodeDetail(err, RpcErrorCodes.FIELD_APP_PAYER_CHANGED);
@@ -3657,7 +3685,7 @@ export default function FieldApplicationInvoice() {
             {previewMetricOmissionCount > 0 && (
               <p role="status" className="mb-4 px-3 py-2 bg-amber-50 border-l-4 border-amber-300 text-sm text-amber-800 rounded">
                 The Grand Total below leaves out {previewMetricOmissionCount} {previewMetricOmissionCount === 1 ? 'line' : 'lines'} in g/mg
-                and any fuel surcharge on {previewMetricOmissionCount === 1 ? 'it' : 'them'}. Save prices {previewMetricOmissionCount === 1 ? 'it' : 'them'} and adds the surcharge.
+                and any fuel surcharge on {previewMetricOmissionCount === 1 ? 'it' : 'them'}. Save prices {previewMetricOmissionCount === 1 ? 'it' : 'them'}, with any surcharge.
               </p>
             )}
             <CustomerSharesTable

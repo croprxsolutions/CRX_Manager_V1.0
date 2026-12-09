@@ -1274,7 +1274,7 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(screen.queryByText(/leaves out \d+ lines? in g\/mg/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
-    expect(await screen.findByText(/The Grand Total below leaves out 3 lines in g\/mg and any fuel surcharge on them\. Save prices them and adds the surcharge\./)).toBeVisible();
+    expect(await screen.findByText(/The Grand Total below leaves out 3 lines in g\/mg and any fuel surcharge on them\. Save prices them, with any surcharge\./)).toBeVisible();
     expect(screen.getByText(/Grand Total:/)).toHaveTextContent('$5.00');
 
     const dateInput = screen.getByText('Transaction Date').parentElement?.querySelector('input[type="date"]');
@@ -1370,6 +1370,10 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
         id: 'oz-line', product_id: 'oz-product', description: 'Ounce chemical', rate_per_acre: 0.0125, rate_unit: 'oz',
         quantity: 0.5, unit_size: 'oz', product_form: 'liquid', unit_price_cents: 1000, extended_cents: 500,
         cost_cents: 0, sort_order: 0,
+      }, {
+        id: 'fine-line', product_id: 'oz-product', description: 'Fine rate chemical', rate_per_acre: 0.12345, rate_unit: 'oz',
+        quantity: 4.938, unit_size: 'oz', product_form: 'liquid', unit_price_cents: 1000, extended_cents: 4938,
+        cost_cents: 0, sort_order: 1,
       }] },
     });
     mockFrom.mockImplementation((table: string) =>
@@ -1385,6 +1389,13 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     const row = screen.getByRole('button', { name: 'Ounce chemical' }).closest('tr')!;
     // 0.0125 oz × 40.5 acres = 0.50625 oz × $10 = $5.0625 → $5.06 (two-place rounding would bill 0.51 oz = $5.10).
     expect(within(row).getByText('$5.06')).toBeInTheDocument();
+
+    // Save uses the full rate on a non-gram line: 0.12345 oz × 100 acres = 12.345 oz × $10 = $123.45 (Sol round 1).
+    fireEvent.click(screen.getByRole('button', { name: /^Locations/i }));
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: /Chemicals\/Charges/i }));
+    const fine = screen.getByRole('button', { name: 'Fine rate chemical' }).closest('tr')!;
+    expect(within(fine).getByText('$123.45')).toBeInTheDocument();
   });
 
   it('#2910: a reopened line saved as 128 oz applied / 1 gal billed shows 128 oz under Total Applied', async () => {
@@ -1433,7 +1444,7 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(screen.queryByText('Old Owner Farms')).not.toBeInTheDocument();
   });
 
-  it('#2911: a save whose billing details fail keeps the typed PO on the page and does not reload over it', async () => {
+  it('#2911: a save whose billing details fail reloads the saved invoice, then puts back the typed PO to retry', async () => {
     const routeRpc = mockRpc.getMockImplementation();
     mockRpc.mockImplementation((name: string, args: unknown) => {
       if (name === 'save_field_app_invoice') return Promise.resolve({ data: { invoice_ids: ['inv-solo'], invoice_group_id: null }, error: null });
@@ -1451,6 +1462,9 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('billing details (PO / terms / due date / notes / discount) did NOT persist. Your entries are still on the page')));
     await waitFor(() => expect(screen.getByRole('button', { name: /^Save$/i })).not.toBeDisabled());
+    // The saved copy was reloaded (Print and totals read it), and the failed part kept what was typed.
+    const saveAt = mockRpc.mock.invocationCallOrder[mockRpc.mock.calls.findIndex(([n]) => n === 'save_field_app_invoice')];
+    expect(mockFrom.mock.calls.some(([t], i) => t === 'invoice_items' && mockFrom.mock.invocationCallOrder[i] > saveAt)).toBe(true);
     expect(screen.getByPlaceholderText('Customer PO #')).toHaveValue('PO-777');
   });
 

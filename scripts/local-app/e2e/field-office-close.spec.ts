@@ -55,10 +55,13 @@ function makeJob(actor: string, tag: string): Setup {
     const gauge = finished ? `'${JSON.stringify({ load_id: id.load, observed_revision_id: rev, leftover_gallons: 0, disposition: 'ran_dry' })}'::jsonb` : 'NULL';
     asUser(actor, `SELECT public.save_field_work_pass('${id.job}'::uuid,'${body}'::jsonb,NULL,NULL,${gauge},'${key}-${id.job}') \\g /dev/null`);
   };
+  // The crew logs the passes: the local login plays the job's applicator for these saves, then goes back to admin.
+  setRole(actor, 'applicator');
   pass('a', id.fieldA, 40, 15);
   pass('b', id.fieldB, 20, 17, { acres_left: 10, resume_note: 'Too wet by the creek' });
   pass('dup', id.fieldA, 40, 19, { notes: 'Typed from the paper sheet' }, true);
   asUser(actor, `SELECT public.set_field_job_done('${id.job}'::uuid,true,'done-${id.job}') \\g /dev/null`);
+  setRole(actor, 'admin');
   return { job: id.job, jobNumber, load: id.load, product: id.product, fieldA: id.fieldA, fieldB: id.fieldB, rig: id.rig };
 }
 

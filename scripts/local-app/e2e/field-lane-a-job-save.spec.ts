@@ -154,7 +154,7 @@ test.afterAll(() => {
     DELETE FROM public.field_load_revisions WHERE load_id IN ('${load}', '${load2}', '${load3}');
     DELETE FROM public.field_load_jobs WHERE load_id IN ('${load}', '${load2}', '${load3}');
     DELETE FROM public.field_loads WHERE id IN ('${load}', '${load2}', '${load3}');
-    DELETE FROM public.idempotency_keys WHERE (result->>'job_id')::uuid IN (${ids});
+    DELETE FROM public.idempotency_keys WHERE (result->>'job_id')::uuid IN (${ids}) OR result->>'load_id' IN ('${load}', '${load2}', '${load3}');
     DELETE FROM public.activity_feed WHERE related_entity_id IN (${ids});
     DELETE FROM public.job_chemicals WHERE job_id IN (${ids});
     DELETE FROM public.job_fields WHERE job_id IN (${ids});

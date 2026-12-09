@@ -2,12 +2,13 @@
 -- 20261013220000 bodies (Office is refused again; the summary's total_qty sums across units again). Not a migration (it is not
 -- in supabase/migrations/); apply it only to undo that file. Same shape as the forward file: one `DO` statement, all or nothing in
 -- any apply mode; it locks, then refuses unless both functions are exactly the forward file's definitions (preflight pins are the
--- forward POSTFLIGHT pins), replaces them, and refuses unless they are exactly the 20261013220000 definitions again.
+-- forward POSTFLIGHT pins; it does not depend on is_office() or the role list, so an unrelated role change cannot block it), replaces them, and refuses unless they are exactly the 20261013220000 definitions again.
 --
 -- Proof: node scripts/smoke/prove-office-prep-card-real-schema.mjs (applies this file after the forward one).
 
 -- One md5 per function over its body (CR stripped) and every catalog property listed above; its own search_path and
 -- qualified catalog names keep the text the same in any session.
+DROP FUNCTION IF EXISTS pg_temp.office_prep_card_fingerprint(text);
 CREATE OR REPLACE FUNCTION pg_temp.office_prep_card_fingerprint(p_sig text) RETURNS text LANGUAGE sql STABLE
 SET search_path = public, pg_temp AS $fp$
   SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text
@@ -24,6 +25,8 @@ SET search_path = public, pg_temp AS $fp$
 $fp$;
 
 DO $apply$
+DECLARE
+  v_lock_timeout text := current_setting('lock_timeout');
 BEGIN
   PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
   -- Each check below reads the catalog afresh, after the lock: only READ COMMITTED does that.
@@ -34,27 +37,17 @@ BEGIN
   -- Lock all three definitions (a no-op: see PINS above).
   REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.get_customer_prep_card(uuid) FROM postgres;
   REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.get_customer_purchase_summary(uuid,text) FROM postgres;
-  REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.is_office() FROM postgres;
 
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM 'd25c876b793e91b062a789b34825cd59' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '31dc459a2d9f67c20e370f96c66ee1b0' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_PREFLIGHT: get_customer_prep_card is not the reviewed this change definition (missing, drifted or already replaced)';
   END IF;
   IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM '3aa7f2c6a00ffa36e38cba807d1cae24' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_PREFLIGHT: get_customer_purchase_summary is not the reviewed this change definition (missing, drifted or already replaced)';
   END IF;
-  IF pg_temp.office_prep_card_fingerprint('public.is_office()') IS DISTINCT FROM 'f7b491b92633e4909e9c9b76a430c9a0' THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_PREFLIGHT: is_office() is not the reviewed M8 definition (missing or drifted)';
-  END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'get_customer_prep_card') <> 1
-     OR (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'get_customer_purchase_summary') <> 1
-     OR (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'is_office') <> 1 THEN
+     OR (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'get_customer_purchase_summary') <> 1 THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_PREFLIGHT: an extra overload of get_customer_prep_card, get_customer_purchase_summary or is_office exists in public (the reads would be ambiguous or bypassed)';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'public.profiles'::pg_catalog.regclass AND conname = 'profiles_role_check'
-                  AND pg_catalog.pg_get_constraintdef(oid) = $pin$CHECK ((role = ANY (ARRAY['admin'::text, 'sales_rep'::text, 'driver'::text, 'applicator'::text, 'entity_recipient'::text, 'office'::text])))$pin$) THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_PREFLIGHT: profiles_role_check is not the reviewed role list with office in it (M8 missing or the list changed)';
-  END IF;
-
   EXECUTE $create_card$
 CREATE OR REPLACE FUNCTION public.get_customer_prep_card(p_customer_id uuid)
  RETURNS jsonb
@@ -295,4 +288,6 @@ $create_summary$;
   IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM 'b59398146cac3c88823c3403f2ae48e8' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_POSTFLIGHT: get_customer_purchase_summary is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
+  -- Leave the caller's lock_timeout as found (it is transaction-wide inside an explicit transaction).
+  PERFORM pg_catalog.set_config('lock_timeout', v_lock_timeout, true);
 END $apply$;

@@ -9,10 +9,12 @@
 -- WHAT THIS DOES
 -- Re-creates both functions from their newest bodies (20261013220000) with `public.is_office()` added to the allow test
 -- (`is_admin() OR is_office() OR a sales rep on a real customer`). Reads only: no data, table, policy or grant change.
---   * Office reads exactly what admin reads on the card: contacts, A/R, credit limit, prepay balance, last invoice and
+--   * Office reads what admin reads on the card (except a fact's structured value, below): contacts, A/R, credit limit, prepay balance, last invoice and
 --     conversation (its type, outcome and call summary text), open work counts, the verified facts' text, acres tier, and top
 --     products by revenue and volume. No cost, margin or profit key is in either payload (checked by the proof). Taha decided
 --     on 9 Dec 2026 that Office may see the call summaries and verified-fact text; Office already logs calls and reads invoices.
+--   * Office gets a verified fact's TEXT only: its structured value_json is withheld (null), and a fact that has only a
+--     value_json (the table allows text or json, never both) is left out of Office's list. Admin and sales rep keep both.
 --   * p_season: the summary takes an optional season. An Office caller can ask for any season, exactly as admin and a sales rep
 --     already can (the card sends none). These are totals of invoices Office can already read.
 --   * One change beyond the role: the summary's top_products.total_qty is now NULL for a product invoiced in more than one
@@ -23,7 +25,9 @@
 --
 -- HOW IT APPLIES: the whole change (lock, checks, both replacements, final checks) is ONE `DO` statement, so it is all or
 -- nothing in any apply mode: the Supabase migration runner, `psql -1`, or plain `psql -f` without ON_ERROR_STOP. The only
--- other statement is the temp fingerprint helper; if it fails, the DO fails on the missing helper and changes nothing.
+-- other statement is the temp fingerprint helper (dropped first, so a same-named helper already in the session cannot be the
+-- one used). A refused apply raises an error and changes nothing, but plain `psql -f` still exits 0: apply with the
+-- migration runner or `psql -v ON_ERROR_STOP=1` so the failure shows in the exit status.
 --
 -- PINS: one md5 per function over body (CR stripped, as applied files may carry CRLF), kind, language name, return type,
 -- planner support, security mode, strict, volatility, leakproof, cost, parallel, owner, settings, argument list and sorted
@@ -44,6 +48,7 @@
 
 -- One md5 per function over its body (CR stripped) and every catalog property listed above; its own search_path and
 -- qualified catalog names keep the text the same in any session.
+DROP FUNCTION IF EXISTS pg_temp.office_prep_card_fingerprint(text);
 CREATE OR REPLACE FUNCTION pg_temp.office_prep_card_fingerprint(p_sig text) RETURNS text LANGUAGE sql STABLE
 SET search_path = public, pg_temp AS $fp$
   SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text
@@ -60,6 +65,8 @@ SET search_path = public, pg_temp AS $fp$
 $fp$;
 
 DO $apply$
+DECLARE
+  v_lock_timeout text := current_setting('lock_timeout');
 BEGIN
   PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
   -- Each check below reads the catalog afresh, after the lock: only READ COMMITTED does that.
@@ -71,6 +78,8 @@ BEGIN
   REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.get_customer_prep_card(uuid) FROM postgres;
   REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.get_customer_purchase_summary(uuid,text) FROM postgres;
   REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.is_office() FROM postgres;
+  -- Block a concurrent change to profiles_role_check until this transaction ends (it needs ACCESS EXCLUSIVE; reads and writes go on).
+  LOCK TABLE public.profiles IN SHARE UPDATE EXCLUSIVE MODE;
 
   IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '3e93406832adf4d335ca6c8a75be97cc' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: get_customer_prep_card is not the reviewed 20261013220000 definition (missing, drifted or already replaced)';
@@ -82,8 +91,7 @@ BEGIN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: is_office() is not the reviewed M8 definition (missing or drifted)';
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'get_customer_prep_card') <> 1
-     OR (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'get_customer_purchase_summary') <> 1
-     OR (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'is_office') <> 1 THEN
+     OR (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'get_customer_purchase_summary') <> 1 OR (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'is_office') <> 1 THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: an extra overload of get_customer_prep_card, get_customer_purchase_summary or is_office exists in public (the reads would be ambiguous or bypassed)';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'public.profiles'::pg_catalog.regclass AND conname = 'profiles_role_check'
@@ -176,13 +184,17 @@ BEGIN
       'top_verified_facts', COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
           'category', facts.category, 'fact_key', facts.fact_key,
-          'value_text', facts.value_text, 'value_json', facts.value_json
+          'value_text', facts.value_text,
+          -- Office sees a fact's text only: a structured value_json is withheld (Taha, 9 Dec 2026), and a fact that
+          -- has only a value_json (the table allows text OR json, never both) is left out for Office below.
+          'value_json', CASE WHEN public.is_office() THEN NULL ELSE facts.value_json END
         ) ORDER BY facts.reviewed_at DESC)
         FROM (
           SELECT cf.category, cf.fact_key, cf.value_text, cf.value_json, cf.reviewed_at
           FROM public.customer_facts cf
           WHERE cf.customer_id = c.id AND cf.status = 'verified'
             AND cf.superseded_at IS NULL AND (cf.expires_at IS NULL OR cf.expires_at > now())
+            AND (cf.value_text IS NOT NULL OR NOT public.is_office())
           ORDER BY cf.reviewed_at DESC LIMIT 6
         ) facts
       ), '[]'::jsonb),
@@ -328,10 +340,12 @@ END;
 $function$;
 $create_summary$;
 
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM 'd25c876b793e91b062a789b34825cd59' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '31dc459a2d9f67c20e370f96c66ee1b0' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_POSTFLIGHT: get_customer_prep_card is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
   IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM '3aa7f2c6a00ffa36e38cba807d1cae24' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_POSTFLIGHT: get_customer_purchase_summary is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
+  -- Leave the caller's lock_timeout as found (it is transaction-wide inside an explicit transaction).
+  PERFORM pg_catalog.set_config('lock_timeout', v_lock_timeout, true);
 END $apply$;

@@ -29,6 +29,7 @@ test.afterEach(() => {
       AND related_entity_id IN (SELECT id FROM public.customer_interactions WHERE customer_id = '${customer}');
     DELETE FROM public.customer_interactions WHERE customer_id = '${customer}';
     DELETE FROM public.customer_contacts WHERE customer_id = '${customer}';
+    DELETE FROM public.customer_facts WHERE customer_id = '${customer}';
     DELETE FROM public.customers WHERE id = '${customer}'; COMMIT;`);
 });
 
@@ -37,7 +38,12 @@ for (const [name, width, height] of [['desktop', 1280, 900], ['ipad', 820, 1180]
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       INSERT INTO public.customers (id, farm_name, is_active, credit_limit_cents) VALUES ('${customer}', '${farm}', true, 500000);
       INSERT INTO public.customer_contacts (id, customer_id, name, is_primary, is_active, phone_display, phone_e164)
-        VALUES ('${contact}', '${customer}', 'Invented Contact', true, true, '(555) 010-0000', '+15550100000'); COMMIT;`);
+        VALUES ('${contact}', '${customer}', 'Invented Contact', true, true, '(555) 010-0000', '+15550100000');
+      -- One verified fact with text, one with only a structured value (Office must see the first, never the second).
+      INSERT INTO public.customer_facts (customer_id, category, fact_key, value_text, status, reviewed_by, reviewed_at)
+        VALUES ('${customer}', 'communication', 'prefers_text', 'Prefers texts', 'verified', ${me}, now() - interval '2 minutes');
+      INSERT INTO public.customer_facts (customer_id, category, fact_key, value_json, status, reviewed_by, reviewed_at)
+        VALUES ('${customer}', 'agronomy', 'program_notes', '{"margin_cents": 4200, "note": "JSON-ONLY-MARKER"}'::jsonb, 'verified', ${me}, now() - interval '1 minute'); COMMIT;`);
     setMyRole('office');
     await page.setViewportSize({ width, height });
     const reads: string[] = [];
@@ -62,6 +68,9 @@ for (const [name, width, height] of [['desktop', 1280, 900], ['ipad', 820, 1180]
     await expect(page.getByText(/^Credit \$5,000\.00$/)).toBeVisible();
     await expect(page.getByText(/open quotes/)).toBeVisible();
     await expect(page.getByText(/PURCHASE_INTELLIGENCE_ACCESS_DENIED/)).toHaveCount(0);
+    await expect(page.getByText('prefers text:')).toBeVisible();
+    await expect(page.getByText('Prefers texts')).toBeVisible();
+    await expect(page.getByText(/JSON-ONLY-MARKER|margin cents/)).toHaveCount(0);
     // The page may ask for the card more than once; every answer is 200 and both reads were made.
     await page.waitForLoadState('networkidle');
     expect(new Set(reads)).toEqual(new Set(['get_customer_prep_card:200', 'get_customer_purchase_summary:200']));

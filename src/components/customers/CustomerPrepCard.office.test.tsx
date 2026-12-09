@@ -17,7 +17,7 @@ const card = {
   balance_credit: { open_ar_cents: 0, credit_limit_cents: 500000, prepay_balance_cents: 0 },
   last_invoice: null, last_interaction: null,
   open_workflow_counts: { quotes: 1, orders: 2, deliveries: 3 }, open_follow_ups_count: 0,
-  top_verified_facts: [], acres_tier: { assigned_tier: null, total_acres: null }, top_products_by_quantity: [],
+  top_verified_facts: [{ category: 'communication', fact_key: 'prefers_text', value_text: 'Prefers texts', value_json: null }], acres_tier: { assigned_tier: null, total_acres: null }, top_products_by_quantity: [],
 };
 
 describe('CustomerPrepCard for an Office user', () => {
@@ -30,6 +30,8 @@ describe('CustomerPrepCard for an Office user', () => {
     expect(screen.getByText('AR $0.00')).toBeInTheDocument();
     expect(screen.getByText('Credit $5,000.00')).toBeInTheDocument();
     expect(screen.getByText('2 open orders')).toBeInTheDocument();
+    // Office gets a fact's text with value_json null (the database withholds the structured value).
+    expect(screen.getByText('Prefers texts')).toBeInTheDocument();
     expect(mocks.rpc).toHaveBeenCalledWith('get_customer_prep_card', { p_customer_id: 'cust-1' });
     expect(mocks.rpc).toHaveBeenCalledWith('get_customer_purchase_summary', { p_customer_id: 'cust-1' });
     expect(mocks.toast).not.toHaveBeenCalled();

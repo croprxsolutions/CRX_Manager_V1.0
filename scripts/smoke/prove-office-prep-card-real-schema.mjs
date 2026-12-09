@@ -38,6 +38,8 @@ const OFFICE = id('c1a1'); const OFFICE_OFF = id('c1a2'); const OFFICE_GONE = id
 const C = randomUUID(); const P = randomUUID(); const P2 = randomUUID(); const INV = randomUUID();
 const SIGS = ['public.get_customer_prep_card(uuid)', 'public.get_customer_purchase_summary(uuid,text)'];
 const DENIED = /PURCHASE_INTELLIGENCE_ACCESS_DENIED/;
+// The pins in the file (old definitions and is_office), used to fake a stale helper.
+const PINS = Object.fromEntries(['oldCard', 'oldSumm', 'isOffice'].map((k, i) => [k, [...readFileSync(FILE, 'utf8').matchAll(/IS DISTINCT FROM '([0-9a-f]{32})'/g)].map((m) => m[1])[[0, 1, 2][i]]]));
 
 function seedAll() {
   psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
@@ -60,6 +62,11 @@ function seedAll() {
     INSERT INTO public.invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents, rate_unit)
       VALUES ('${INV}', '${P}', '[PC] line', 2, 61700, 123400, NULL), ('${INV}', '${P}', '[PC] line lb', 3, 0, 0, 'Lb'),
              ('${INV}', '${P2}', '[PC] single', 4, 250, 1000, 'Gal');
+    -- Verified facts: one with text, one with only a structured value (the table allows text OR json, never both).
+    INSERT INTO public.customer_facts (customer_id, category, fact_key, value_text, status, reviewed_by, reviewed_at)
+      VALUES ('${C}', 'communication', 'prefers_text', 'Prefers texts', 'verified', '${ADMIN}', now() - interval '2 minutes');
+    INSERT INTO public.customer_facts (customer_id, category, fact_key, value_json, status, reviewed_by, reviewed_at)
+      VALUES ('${C}', 'agronomy', 'program_notes', '{"margin_cents": 4200, "note": "JSON-ONLY-MARKER"}'::jsonb, 'verified', '${ADMIN}', now() - interval '1 minute');
     COMMIT;`, { user: 'supabase_admin' });
 }
 
@@ -134,6 +141,15 @@ async function main() {
     assert.deepEqual(meta(), metaBefore, `undo restored ${what}`);
   }
 
+  // A same-named temp helper already in the session (different parameter name, so CREATE OR REPLACE cannot replace it)
+  // that answers with the old pins must not be the one the checks use.
+  assert.equal(run(`ALTER FUNCTION ${SIGS[0]} SET work_mem = '64kB';`).status, 0);
+  const stale = runPlain(`CREATE FUNCTION pg_temp.office_prep_card_fingerprint(other text) RETURNS text LANGUAGE sql AS $s$ SELECT CASE other
+      WHEN '${SIGS[0]}' THEN '${PINS.oldCard}' WHEN '${SIGS[1]}' THEN '${PINS.oldSumm}' ELSE '${PINS.isOffice}' END $s$;\n${lf(FILE)}`);
+  assert.match(stale.stderr, /OFFICE_PREP_CARD_PREFLIGHT: /, `a stale helper must not decide:\n${stale.stderr}`);
+  assert.deepEqual(bodyMd5(), bodiesBefore, 'a stale helper cannot make a drifted apply go through');
+  assert.equal(run(`ALTER FUNCTION ${SIGS[0]} RESET work_mem;`).status, 0);
+
   const applied = applyAsOneMessage(FILE, { allowFailure: true });
   assert.equal(applied.status, 0, `the file must apply:\n${applied.stderr}`);
   const second = applyAsOneMessage(FILE, { allowFailure: true });
@@ -160,7 +176,16 @@ async function main() {
   assert.equal(card.contacts[0].name, '[PC] Contact');
   assert.deepEqual(summary.top_products.map((p) => [p.product_name, p.total_revenue_cents, p.total_qty === null ? null : Number(p.total_qty)]),
     [[`[PC] Product ${RUN}`, 123400, null], [`[PC] Single unit ${RUN}`, 1000, 4]], 'top products by revenue; a mixed-unit quantity is NULL, a single-unit one is summed');
-  assert.deepEqual(card, payload(after['card/admin']), 'Office reads exactly what admin reads (card)');
+  // Taha, 9 Dec: Office gets a fact's text, never its structured value_json. Admin and rep keep both.
+  const adminFacts = payload(after['card/admin']).top_verified_facts;
+  assert.deepEqual(adminFacts.map((f) => f.fact_key).sort(), ['prefers_text', 'program_notes'], 'admin sees both verified facts');
+  assert.deepEqual(adminFacts.find((f) => f.fact_key === 'program_notes').value_json, { margin_cents: 4200, note: 'JSON-ONLY-MARKER' }, 'admin sees the structured value');
+  assert.deepEqual(payload(after['card/rep']), payload(after['card/admin']), 'a sales rep still reads exactly what admin reads');
+  assert.deepEqual(card.top_verified_facts, [{ category: 'communication', fact_key: 'prefers_text', value_text: 'Prefers texts', value_json: null }], 'Office sees the text fact only, with no value_json');
+  assert.doesNotMatch(after['card/office'], /margin_cents|JSON-ONLY-MARKER|4200/, 'no part of the structured value reaches Office');
+  const adminForOffice = payload(after['card/admin']);
+  adminForOffice.top_verified_facts = adminForOffice.top_verified_facts.filter((f) => f.value_text !== null);
+  assert.deepEqual(card, adminForOffice, 'otherwise Office reads exactly what admin reads (card)');
   assert.deepEqual(summary, payload(after['summary/admin']), 'Office reads exactly what admin reads (summary, incl. total_invoiced_cents)');
   assert.deepEqual(card.top_products_by_quantity.map((p) => [p.product_name, p.unit, Number(p.total_quantity)]).sort(),
     [[`[PC] Product ${RUN}`, null, 2], [`[PC] Product ${RUN}`, 'Lb', 3], [`[PC] Single unit ${RUN}`, 'Gal', 4]], 'the card still lists quantities per product and unit');
@@ -180,8 +205,11 @@ async function main() {
   assert.match(attempt(OFFICE_GONE, READS.summary(OFFICE_GONE)), /^ok\|refused .*PURCHASE_INTELLIGENCE_ACCESS_DENIED/, 'a former office user is refused (summary)');
 
   // Rollback script: the forward file's definitions are its preflight, the 20261013220000 ones its postflight.
+  // ... and must not be blocked by an unrelated change to the role list.
+  assert.equal(run(`ALTER TABLE public.profiles DROP CONSTRAINT profiles_role_check; ALTER TABLE public.profiles ADD CONSTRAINT profiles_role_check CHECK (role IN ('admin','sales_rep','driver','applicator','entity_recipient','office','auditor')) NOT VALID;`).status, 0);
   const reversed = applyAsOneMessage(REVERSE, { allowFailure: true });
   assert.equal(reversed.status, 0, `the rollback must apply:\n${reversed.stderr}`);
+  assert.equal(run(`ALTER TABLE public.profiles DROP CONSTRAINT profiles_role_check; ALTER TABLE public.profiles ADD CONSTRAINT profiles_role_check ${roleDef};`).status, 0);
   assert.deepEqual(bodyMd5(), bodiesBefore, 'the rollback restores both bodies');
   assert.deepEqual(meta(), metaBefore, 'the rollback keeps owner, grants and settings');
   expect(probeAll('Rolled back'), false, 'after the rollback (Office refused again)');

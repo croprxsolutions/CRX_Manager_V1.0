@@ -71,3 +71,42 @@ export function isBlankSnapshot(snapshot: WorkEntrySnapshot, plannedRate: number
   return texts.every((value) => value.trim() === '') && !snapshot.pauseField && !snapshot.noCrew
     && snapshot.crewMemberIds.length === 0 && snapshot.carrierRateGpa === (plannedRate === null ? '' : String(plannedRate));
 }
+
+/**
+ * A save that went out and was not confirmed: its receipt key and the exact payload sent. Kept on the phone so a
+ * reload retries with the same key and the server returns the first save instead of filing a second pass.
+ */
+export interface PendingWorkEntrySave<D> {
+  scope: string;
+  key: string;
+  draft: D;
+}
+
+const pendingStorageKey = (draftKey: string) => `crx_form_draft_${draftKey}:pending-save`;
+
+export function readPendingSave<D>(draftKey: string, ttlMs: number, now = Date.now()): PendingWorkEntrySave<D> | null {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(pendingStorageKey(draftKey)) ?? 'null');
+    if (!isRow(stored) || typeof stored.savedAt !== 'number' || now - stored.savedAt > ttlMs) return null;
+    if (typeof stored.scope !== 'string' || typeof stored.key !== 'string' || !isRow(stored.draft)) return null;
+    return { scope: stored.scope, key: stored.key, draft: stored.draft as D };
+  } catch {
+    return null;
+  }
+}
+
+export function writePendingSave<D>(draftKey: string, pending: PendingWorkEntrySave<D>): void {
+  try {
+    localStorage.setItem(pendingStorageKey(draftKey), JSON.stringify({ ...pending, savedAt: Date.now() }));
+  } catch {
+    // Storage full or blocked: the in-memory retry still covers a retry without a reload.
+  }
+}
+
+export function clearPendingSave(draftKey: string): void {
+  try {
+    localStorage.removeItem(pendingStorageKey(draftKey));
+  } catch {
+    // Nothing kept to clear.
+  }
+}

@@ -1031,6 +1031,33 @@ describe('ApplicatorPhone', () => {
     expect(keys[2]).not.toBe(keys[0]);
   });
 
+  it('retries an unconfirmed save with the same key after the page reloads (Codex App on #3334)', async () => {
+    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
+    const first = renderPhone();
+    await openField();
+    await chooseLoad();
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
+    first.unmount();
+
+    renderPhone();
+    await openField();
+    expect(await screen.findByText(/Your unsaved entry for this field was kept/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText('Load and revision 1')).not.toBeDisabled());
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
+    const retry = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(retry).toBeEnabled());
+    await act(async () => { fireEvent.click(retry); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
+    const [[firstDraft, firstKey], [retryDraft, retryKey]] = mocks.saveApplicatorWorkEntry.mock.calls;
+    expect(retryKey).toBe(firstKey);
+    expect(retryDraft).toEqual(firstDraft);
+    // Confirmed, so nothing is left to retry.
+    expect(Object.keys(localStorage).filter((name) => name.includes('pending-save'))).toEqual([]);
+  });
+
   it.each([
     { tank: 'an unfinished tank', acres: 40, savedLeftoverGallons: null, ranDry: false, warning: /but this tank held 400 gallons/ },
     { tank: 'a tank finished on this pass', acres: 40, savedLeftoverGallons: null, ranDry: true, warning: /but this tank held 400 gallons/ },

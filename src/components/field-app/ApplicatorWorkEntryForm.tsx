@@ -51,7 +51,9 @@ import {
   type SegmentInput,
   type TappedTime,
 } from './applicatorPhoneFormUtils';
-import { isBlankSnapshot, readWorkEntrySnapshot, type WorkEntrySnapshot } from './applicatorWorkEntryDraft';
+import {
+  clearPendingSave, isBlankSnapshot, readPendingSave, readWorkEntrySnapshot, writePendingSave, type WorkEntrySnapshot,
+} from './applicatorWorkEntryDraft';
 
 function isGaugeDisposition(value: string): value is GaugeDisposition {
   return value === 'ran_dry' || value === 'carried' || value === 'to_tote';
@@ -148,19 +150,27 @@ function workEntryTankChecks(
   return { ...readings, overTank, shortTank, shortKey };
 }
 
-function useWorkEntrySave(draft: ApplicatorWorkEntryDraft) {
+function useWorkEntrySave(draft: ApplicatorWorkEntryDraft, draftKey: string) {
   const { getKeyFor, resetKeyFor } = useIdempotencyKey('field_app_work_entry', draft.applicatorId || 'signed-out');
   const [unresolvedDrafts, setUnresolvedDrafts] = useState(() => new Map<string, ApplicatorWorkEntryDraft>());
+  // A save sent before a reload whose outcome was never confirmed (Codex App on #3334).
+  const [kept, setKept] = useState(() => readPendingSave<ApplicatorWorkEntryDraft>(draftKey, WORK_ENTRY_DRAFT_TTL_MS));
   // A refreshed tank finish is validation context, so it does not change the scope of a receipt.
   const keyScope = JSON.stringify(draft, (key, value: unknown) => key === 'savedLeftoverGallons' ? undefined : value);
-  const retryDraft = unresolvedDrafts.get(keyScope);
+  const keptHere = kept?.scope === keyScope ? kept : null;
+  const retryDraft = unresolvedDrafts.get(keyScope) ?? keptHere?.draft;
 
   async function save() {
-    const idempotencyKey = getKeyFor(keyScope);
+    const idempotencyKey = keptHere?.key ?? getKeyFor(keyScope);
+    const sent = retryDraft ?? draft;
+    // Kept before sending, so a reload or a closed app still retries with this key.
+    writePendingSave(draftKey, { scope: keyScope, key: idempotencyKey, draft: sent });
     try {
-      const result = await saveApplicatorWorkEntry(retryDraft ?? draft, idempotencyKey);
+      const result = await saveApplicatorWorkEntry(sent, idempotencyKey);
       resetKeyFor(keyScope);
-      if (retryDraft) {
+      clearPendingSave(draftKey);
+      setKept(null);
+      if (unresolvedDrafts.has(keyScope)) {
         setUnresolvedDrafts((current) => {
           const next = new Map(current);
           next.delete(keyScope);
@@ -170,7 +180,9 @@ function useWorkEntrySave(draft: ApplicatorWorkEntryDraft) {
       return result;
     } catch (error) {
       // Keep the original validated readings and key until the service confirms the save.
-      if (!retryDraft && isUncertainApplicatorSaveError(error)) {
+      if (!isUncertainApplicatorSaveError(error)) {
+        clearPendingSave(draftKey);
+      } else if (!retryDraft) {
         setUnresolvedDrafts((current) => new Map(current).set(keyScope, draft));
       }
       throw error;
@@ -367,7 +379,7 @@ function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, plannedRate
   useEffect(() => { if (!hasInput) clearDraft(); }, [hasInput, clearDraft]);
   const doneRef = useRef(false);
   useEffect(() => () => { if (!doneRef.current) flushLatest(); }, [flushLatest]);
-  return () => { doneRef.current = true; clearDraft(); };
+  return () => { doneRef.current = true; clearDraft(); clearPendingSave(draftKey); };
 }
 
 interface WorkEntryFormProps {
@@ -458,7 +470,7 @@ function WorkEntryForm({
     carrierRateGpa,
     crewMemberIds: crew.ids,
   };
-  const { retryDraft, save } = useWorkEntrySave(draft);
+  const { retryDraft, save } = useWorkEntrySave(draft, draftKey);
   const acreageChecks = useWorkEntryAcreageChecks(field, segments[0].acres, pauseField, retryDraft);
   const { finishAlreadyRecorded, tankSizeProblem, mixedAt, overTank, shortTank, shortKey } =
     workEntryTankChecks(draft, retryDraft, [job, ...otherJobs], segments);

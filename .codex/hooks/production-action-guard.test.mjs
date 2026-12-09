@@ -4421,6 +4421,18 @@ try {
     refs[remoteKey] = "remote.origin.mirror false";
     assert.equal(notice("git push origin feature"), "", "mirror=false is a normal remote");
     delete refs[remoteKey];
+    // Codex App P2 on #3342: command-line config can change what a push sends.
+    const cliConfig = /sets git config on the command line/;
+    for (const viaCli of [
+      "git -c push.default=matching push", "git -C . -c remote.origin.mirror=true push origin feature",
+      "git --config-env=remote.origin.push=V push", "GIT_CONFIG_PARAMETERS=x git push origin feature",
+    ]) {
+      assert.match(notice(viaCli), cliConfig, `command-line config is refused: ${viaCli}`);
+    }
+    assert.match(prePushReviewNotice({ segment: "git push origin feature", repoDir: commonDir, runGit: fakeGit,
+      command: "export GIT_CONFIG_COUNT=1; git push origin feature" }), cliConfig, "GIT_CONFIG set earlier in the command");
+    assert.equal(notice("git -C ../x push origin feature"), "", "-C is not -c");
+    assert.equal(notice("git push -o ci.skip origin feature"), "", "a push option is not config");
     assert.deepEqual(pushSourceRefs("git push -u origin HEAD:feature"), ["HEAD"]);
     assert.deepEqual(pushSourceRefs("git -C ../x push --force-with-lease=a:b origin refs/heads/a:b c"), ["refs/heads/a", "c"]);
     assert.throws(() => recordReviewReceipt({ dir, kind: "terra", head, verdict: "clean" }), /unknown review kind/);

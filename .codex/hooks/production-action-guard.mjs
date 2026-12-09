@@ -1612,7 +1612,7 @@ export function evaluateProductionAction({
     // Refused without a review on record (Mason, 2026-12-09), checked at the allow point after every
     // other gate. Every segment the push match above catches, prose that mentions a push included:
     // a narrower "is this really git?" test was bypassable (Luna HIGH, then the guard-round stop rule).
-    reviewNoticeRequests.push({ segment, repoDir: pushRepoDir });
+    reviewNoticeRequests.push({ segment, repoDir: pushRepoDir, command });
   }
 
   const productionDeploy =
@@ -1657,10 +1657,18 @@ export function evaluateProductionAction({
 
 // The Codex delivery policy's pre-push review (ship.md): "" when every commit this push sends has a
 // Luna or clean Sol receipt, else the refusal. Fails closed: a commit it could not check is refused.
-export function prePushReviewNotice({ segment, repoDir, runGit = defaultRunGit, clock = () => Date.now(), deadlineMs = Infinity }) {
+export function prePushReviewNotice({ segment, repoDir, command = segment, runGit = defaultRunGit, clock = () => Date.now(), deadlineMs = Infinity }) {
   const outOfTime = () => clock() >= deadlineMs;
   const skipped = "CODEX PUSH GATE: ran out of time checking the pre-push review records, so the push is refused. "
     + "Try again; push one branch at a time if it keeps happening.\n";
+  // Codex App P2 on #3342: config set on the command line (`git -c …`, `--config-env`, GIT_CONFIG_*) can change
+  // which branches a push sends, and the checks below read only saved config. Refused outright: no normal push needs it.
+  const beforePush = segment.slice(0, Math.max(0, segment.search(/\spush(?:\s|$)/)));
+  // Case-sensitive on purpose: `-C <dir>` is not `-c`.
+  if (/[Gg][Ii][Tt](?:\.[Ee][Xx][Ee])?["']?\s(?:.*\s)?(?:-c\s|--config-env)/.test(beforePush) || /\bGIT_CONFIG/i.test(command)) {
+    return "CODEX PUSH GATE: this push sets git config on the command line (-c, --config-env or GIT_CONFIG_*), "
+      + "which can change which branches it sends, so the push is refused. Push without it.\n";
+  }
   try {
     if (outOfTime()) return skipped;
     const dir = receiptDirFor(path.resolve(repoDir, String(runGit(["rev-parse", "--git-common-dir"], repoDir)).trim()));

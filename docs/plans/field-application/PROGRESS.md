@@ -142,7 +142,7 @@ Release dependency from settlement 25: `field_batch_stock_enabled` remains off i
 
 | Item | State | Note |
 |---|---|---|
-| Office review/close panel in Job Detail (2.2 functions only) | IN REVIEW (PR stacked on lane A #3331; not merged) | Contract `docs/plans/2026-12-09-field-office-close-screen-CONTRACT.md`. No migration. Shares lane A's `JobDetail.tsx` lease; retarget to `staging` after #3331 lands. Not a "settled for billing" screen (2.5) |
+| Office review/close panel in Job Detail (2.2 functions only) | IN REVIEW (#3353, stacked on lane A #3331; not merged; Sol not clean yet: round 5 needs Mason) | Contract `docs/plans/2026-12-09-field-office-close-screen-CONTRACT.md`. No migration. Shares lane A's `JobDetail.tsx` lease; opened into `staging` (the guard refuses a PR into a feature branch), lands only after #3331. Not a "settled for billing" screen (2.5) |
 
 ## Needs another lane
 

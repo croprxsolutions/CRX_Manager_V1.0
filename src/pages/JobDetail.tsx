@@ -1436,7 +1436,7 @@ export default function JobDetail() {
     // WPS-notice label fetch so a retired product still prints its compliance data.
     const finished = status === 'completed' || status === 'invoiced';
     const sprayed = !isNew && id ? await readSprayedFigures(id, { office: !isCrew, finished, includeBatch }) : null;
-    const pids = [...new Set((sprayed?.batch?.products ?? chemRows).map((c) => c.product_id).filter((pid): pid is string => !!pid))];
+    const pids = sprayed?.batch ? [] : [...new Set(chemRows.map((c) => c.product_id).filter(Boolean))];
     const labelById = new Map<string, { rei_hours: number | null; phi_days: number | null; epa_registration: string | null; product_form: ProductForm | null }>();
     if (pids.length > 0) {
       const { data: lp, error: lpErr } = await supabase
@@ -1562,7 +1562,7 @@ export default function JobDetail() {
             phi_days: c.phi_days !== '' ? parseFloat(c.phi_days) : (lbl?.phi_days ?? null),
             epa_registration: lbl?.epa_registration ?? null,
           };
-        }), labelById),
+        })),
     });
   };
 

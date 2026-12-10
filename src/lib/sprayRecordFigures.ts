@@ -202,15 +202,10 @@ export function sprayedFields(figures: SprayedFigures | null, fields: RawSheetFi
 export function sprayedProducts(
   figures: SprayedFigures | null,
   planned: RawSheetProduct[],
-  labels: ReadonlyMap<string, Pick<RawSheetProduct, 'product_form' | 'rei_hours' | 'phi_days'>>,
 ): RawSheetProduct[] {
   if (!figures?.batch) return planned.map((p) => ({ ...p, total_quantity: sprayedQuantity(figures, p.total_quantity) }));
-  return figures.batch.products.map((p) => {
-    const label = labels.get(p.product_id ?? '');
-    // Filed batches preserve the EPA number but do not snapshot REI or PHI by pass.
-    return { ...p, product_form: label?.product_form ?? null,
-      rei_hours: null, phi_days: null };
-  });
+  // Filed batches preserve the applied unit and EPA number. They do not snapshot form, REI or PHI.
+  return figures.batch.products.map((p) => ({ ...p, product_form: null, rei_hours: null, phi_days: null }));
 }
 
 export async function readExtraFieldPayers(

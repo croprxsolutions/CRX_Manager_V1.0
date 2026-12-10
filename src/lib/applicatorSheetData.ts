@@ -358,7 +358,7 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
     // back to rate_unit, preserving the pre-fix output (e.g. 240 pt -> 30 gal) for those
     // rows rather than printing a dash. When unit IS set, unit always wins (the fix).
     const totalUnit = (p.unit != null && p.unit !== '') ? p.unit : p.rate_unit;
-    const conv = total != null ? toGallonOrLbEquivalent(total, totalUnit, p.product_form) : null;
+    const conv = total != null && !input.filedPasses ? toGallonOrLbEquivalent(total, totalUnit, p.product_form) : null;
     return {
       product_name: p.product_name,
       rate_per_acre: p.rate_per_acre,

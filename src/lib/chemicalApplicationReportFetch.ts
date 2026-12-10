@@ -155,7 +155,7 @@ export async function fetchChemicalApplicationReportData(
   // mirroring the JobDetail path which bails on the same failure (Codex P2).
   const finished = r.status === 'completed' || r.status === 'invoiced';
   const sprayed = await readSprayedFigures(jobId, { office, finished, includeBatch });
-  const pids = [...new Set((sprayed?.batch?.products ?? r.job_chemicals ?? []).map((c) => c.product_id).filter((x): x is string => !!x))];
+  const pids = sprayed?.batch ? [] : [...new Set((r.job_chemicals ?? []).map((c) => c.product_id).filter((x): x is string => !!x))];
   const labelById = new Map<string, ProductLabel>();
   if (pids.length > 0) {
     const { data: lp, error: lpErr } = await supabase
@@ -242,7 +242,7 @@ export async function fetchChemicalApplicationReportData(
     applicator_name: applicatorName,
     vehicle_name: strict ? null : r.vehicle?.vehicle_name ?? null,
     fields: sprayedFields(sprayed, plannedFields),
-    products: sprayedProducts(sprayed, products, labelById),
+    products: sprayedProducts(sprayed, products),
     filedPasses: sprayed?.batch?.passes,
     loader_comment: strict ? null : r.loader_comment ?? null,
   });

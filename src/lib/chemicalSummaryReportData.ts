@@ -166,7 +166,7 @@ export function buildChemicalSummaryReportData(
         // rather than guessing a gallon-vs-lb branch the divergent row never had.
         // We DON'T adopt the later form — the first row's form stays canonical for
         // the all-same case; on a conflict the form is irrelevant (we emit '—').
-        if (existing.form !== p.product_form) existing.form_conflict = true;
+        if (data.filedPasses || existing.form !== p.product_form) existing.form_conflict = true;
       } else {
         acc.set(key, {
           product_name: p.product_name,
@@ -174,7 +174,7 @@ export function buildChemicalSummaryReportData(
           total: p.total_applied,
           job_ids: new Set([job_id]),
           form: p.product_form,
-          form_conflict: false,
+          form_conflict: Boolean(data.filedPasses),
         });
       }
     }

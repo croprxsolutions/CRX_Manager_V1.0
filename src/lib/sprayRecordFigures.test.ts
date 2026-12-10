@@ -61,7 +61,7 @@ describe('readSprayedFigures', () => {
     answer([filed('a', 10, 5, 0.5), filed('b', 20, 10, 0.5), filed('c', 40, 40, 1), filed('d', 10, 10, 1, 'Lb')]);
     const figures = await readSprayedFigures('job-1', { office: false, finished: true });
     expect(figures?.fieldAcres.get('f1')).toBe(80);
-    expect(sprayedProducts(figures, [], new Map())).toMatchObject([
+    expect(sprayedProducts(figures, [])).toMatchObject([
       { total_quantity: 15, unit: 'Gal', rate_per_acre: 0.5, epa_registration: '123-4' },
       { total_quantity: 40, unit: 'Gal', rate_per_acre: 1 },
       { total_quantity: 10, unit: 'Lb', rate_per_acre: 1 },

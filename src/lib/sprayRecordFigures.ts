@@ -1,0 +1,57 @@
+/**
+ * What a finished job actually sprayed (#3242 audit, KI-185): the acres per field and each line's sprayed
+ * quantity, from the completion record billing and stock already read. The Chemical Application Report, the
+ * Chemical Summary and the applicator sheet print these, so after a partial spray they match stock and the invoice.
+ */
+import { supabase } from './db';
+
+interface SprayRecordRow {
+  id: string;
+  created_at: string;
+  sprayed_revision: number | null;
+  job_applied_record_id: string | null;
+  product_data: Array<{ job_chemical_id?: string | null; quantity?: number | string | null }> | null;
+  application_record_fields: Array<{ field_id: string | null; acres: number | string | null }> | null;
+}
+
+export interface SprayedFigures {
+  fieldAcres: Map<string, number>;
+  lineQuantity: Map<string, number | null>;
+}
+
+/**
+ * The job's sprayed record, picked as billing picks it (_job_sprayed_record_20270418): the oldest job-level record
+ * that kept what was sprayed. Null before completion, or for a job completed before KI-185: the plan stands.
+ */
+export async function readSprayedFigures(jobId: string): Promise<SprayedFigures | null> {
+  const { data, error } = await supabase
+    .from('application_records')
+    .select('id, created_at, sprayed_revision, job_applied_record_id, product_data, application_record_fields(field_id, acres)')
+    .eq('source_type', 'job')
+    .eq('source_id', jobId);
+  if (error) throw error;
+  const record = ((data ?? []) as unknown as SprayRecordRow[])
+    .filter((rec) => rec.sprayed_revision != null && rec.job_applied_record_id == null)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))[0];
+  if (!record) return null;
+  const fieldAcres = new Map<string, number>();
+  for (const rf of record.application_record_fields ?? []) {
+    if (rf.field_id) fieldAcres.set(rf.field_id, (fieldAcres.get(rf.field_id) ?? 0) + Number(rf.acres ?? 0));
+  }
+  const lineQuantity = new Map<string, number | null>();
+  for (const line of record.product_data ?? []) {
+    if (line.job_chemical_id) lineQuantity.set(line.job_chemical_id, line.quantity == null ? null : Number(line.quantity));
+  }
+  return { fieldAcres, lineQuantity };
+}
+
+/** Fields at their sprayed acres; a field with 0 sprayed is left out, as the invoice leaves it out. */
+export function sprayedFields<T extends { field_id: string; acres: number }>(figures: SprayedFigures | null, fields: T[]): T[] {
+  if (!figures) return fields;
+  return fields.map((f) => ({ ...f, acres: figures.fieldAcres.get(f.field_id) ?? 0 })).filter((f) => f.acres > 0);
+}
+
+/** A job line's sprayed quantity when the record kept it, else its planned quantity. */
+export function sprayedQuantity(figures: SprayedFigures | null, jobChemicalId: string | undefined, planned: number | null): number | null {
+  return figures && jobChemicalId && figures.lineQuantity.has(jobChemicalId) ? figures.lineQuantity.get(jobChemicalId) ?? null : planned;
+}

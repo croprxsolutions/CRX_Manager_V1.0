@@ -32,6 +32,7 @@ import { asProductForm } from './units';
 import type { ProductForm } from '../types';
 import { resolveBilledCustomers } from './billedCustomersResolver';
 import { applyKeptEpa } from './jobEpa';
+import { readSprayedFigures, sprayedFields, sprayedQuantity } from './sprayRecordFigures';
 import {
   buildApplicatorSheetData,
   requireApplicatorSheetPayers,
@@ -59,6 +60,7 @@ interface ReportJobRow {
     field: { field_name: string | null; county: string | null; state: string | null; crop_type: string | null } | null;
   }> | null;
   job_chemicals: Array<{
+    id: string;
     product_id: string | null;
     quantity: number | null;
     unit: string | null;
@@ -106,7 +108,7 @@ export async function fetchChemicalApplicationReportData(
       vehicle:vehicles(vehicle_name),
       job_fields(field_id, acres_to_treat, crop, pests, sort_order,
         field:fields(field_name, county, state, crop_type)),
-      job_chemicals(product_id, quantity, unit, rate_per_acre, rate_unit, rei_hours, phi_days, sort_order,
+      job_chemicals(id, product_id, quantity, unit, rate_per_acre, rate_unit, rei_hours, phi_days, sort_order,
         product:products(product_name))
     `)
     : supabase.from('jobs_crew').select(`
@@ -124,7 +126,7 @@ export async function fetchChemicalApplicationReportData(
     if (!office) {
       const { data: chemicals, error: chemicalError } = await supabase
         .from('job_chemicals_crew')
-        .select('product_id, quantity, unit, rate_per_acre, rate_unit, rei_hours, phi_days, sort_order, product:products(product_name)')
+        .select('id, product_id, quantity, unit, rate_per_acre, rate_unit, rei_hours, phi_days, sort_order, product:products(product_name)')
         .eq('job_id', jobId);
       if (chemicalError) throw chemicalError;
       row.job_chemicals = chemicals;
@@ -192,7 +194,9 @@ export async function fetchChemicalApplicationReportData(
         }]
       : resolvedCustomers;
 
-  const fields: RawSheetField[] = (r.job_fields || [])
+  // #3242 audit: a finished job prints what was sprayed, matching stock and the invoice.
+  const sprayed = await readSprayedFigures(jobId);
+  const fields: RawSheetField[] = sprayedFields(sprayed, (r.job_fields || [])
     .filter((f) => f.field_id)
     .map((f) => ({
       field_id: f.field_id as string,
@@ -203,7 +207,7 @@ export async function fetchChemicalApplicationReportData(
       crop: f.crop || f.field?.crop_type || null,
       pest: f.pests || null,
       sort_order: f.sort_order ?? 0,
-    }));
+    })));
 
   // Sort chemicals by their saved sort_order so the report's product order is stable
   // and matches the job's lines (PostgREST embed order is not guaranteed).
@@ -217,7 +221,7 @@ export async function fetchChemicalApplicationReportData(
         rate_per_acre: c.rate_per_acre,
         rate_unit: c.rate_unit,
         unit: c.unit,
-        total_quantity: c.quantity,
+        total_quantity: sprayedQuantity(sprayed, c.id, c.quantity),
         product_form: lbl?.product_form ?? null,
         product_id: c.product_id,
         // Prefer the per-job_chemicals override; else the product label.

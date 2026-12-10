@@ -46,6 +46,7 @@ const JOB_ROW = {
   ],
   job_chemicals: [
     {
+      id: 'jc1',
       product_id: 'p1',
       quantity: 80,
       unit: 'pt',
@@ -70,8 +71,11 @@ const PRODUCT_LABEL_ROWS = [
  *  - profile_public_view: only hit when applicator_id is set (not in these tests)
  *  - job_product_epa: .select(...).eq('job_id').in('product_id') -> { data: keptRows } (KI-195)
  */
-function wireSupabase(jobRow: unknown, labelRows: unknown, keptRows: unknown = []) {
+function wireSupabase(jobRow: unknown, labelRows: unknown, keptRows: unknown = [], sprayRecords: unknown = []) {
   mockFrom.mockImplementation((table: string) => {
+    if (table === 'application_records') {
+      return { select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: sprayRecords, error: null }) }) }) };
+    }
     if (table === 'job_product_epa') {
       return { select: () => ({ eq: () => ({ in: () => Promise.resolve({ data: keptRows, error: null }) }) }) };
     }
@@ -208,5 +212,50 @@ describe('fetchChemicalApplicationReportData — the EPA number the job kept (KI
     wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS, []);
     mockResolveBilledCustomers.mockResolvedValue(resolved);
     expect(await epaOf()).toBe('123-45');
+  });
+});
+
+describe('fetchChemicalApplicationReportData — a partly sprayed job prints what was sprayed (#3242 audit)', () => {
+  const resolved = { complete: true, customers: [{ customer_name: 'Parity Test Farm', account_number: 'PTF-11' }] };
+  // Planned 40 ac + 10 ac at 2 pt/ac (100 pt); the crew sprayed 32 ac of East 40 and none of the corner.
+  const TWO_FIELD_JOB = {
+    ...JOB_ROW,
+    job_fields: [
+      JOB_ROW.job_fields[0],
+      { ...JOB_ROW.job_fields[0], field_id: 'f2', acres_to_treat: 10, sort_order: 1,
+        field: { field_name: 'Corner 10', county: 'Story', state: 'IA', crop_type: 'Corn' } },
+    ],
+    job_chemicals: [{ ...JOB_ROW.job_chemicals[0], quantity: 100 }],
+  };
+  const SPRAYED = {
+    id: 'ar-1', created_at: '2026-06-26T15:00:00Z', sprayed_revision: 1, job_applied_record_id: null,
+    product_data: [{ job_chemical_id: 'jc1', product_id: 'p1', planned_quantity: 100, quantity: 64 }],
+    application_record_fields: [{ field_id: 'f1', acres: 32 }, { field_id: 'f2', acres: 0 }],
+  };
+
+  it('prints the sprayed acres and quantity, and leaves out a field with 0 sprayed', async () => {
+    wireSupabase(TWO_FIELD_JOB, PRODUCT_LABEL_ROWS, [], [SPRAYED]);
+    mockResolveBilledCustomers.mockResolvedValue(resolved);
+    const data = (await fetchChemicalApplicationReportData('job-1'))!;
+    expect(data.fields.map((f) => [f.field_name, f.acres])).toEqual([['East 40', 32]]);
+    expect(data.total_acres).toBe(32);
+    expect(data.products[0].total_applied).toBe(64);
+  });
+
+  it('the applicator sheet and the summary path read the same sprayed figures', async () => {
+    wireSupabase(TWO_FIELD_JOB, PRODUCT_LABEL_ROWS, [], [SPRAYED]);
+    mockResolveBilledCustomers.mockResolvedValue(resolved);
+    expect((await fetchApplicatorSheetData('job-1'))!.products[0].total_applied).toBe(64);
+    expect((await fetchChemicalApplicationReportData('job-1', { keptEpa: false }))!.total_acres).toBe(32);
+  });
+
+  it('keeps the plan when the job has no sprayed record (not finished, or finished before KI-185)', async () => {
+    const legacy = { ...SPRAYED, sprayed_revision: null };
+    const workEntry = { ...SPRAYED, id: 'ar-2', job_applied_record_id: 'jar-1' };
+    wireSupabase(TWO_FIELD_JOB, PRODUCT_LABEL_ROWS, [], [legacy, workEntry]);
+    mockResolveBilledCustomers.mockResolvedValue(resolved);
+    const data = (await fetchChemicalApplicationReportData('job-1'))!;
+    expect(data.total_acres).toBe(50);
+    expect(data.products[0].total_applied).toBe(100);
   });
 });

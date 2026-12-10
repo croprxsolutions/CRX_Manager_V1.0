@@ -1,4 +1,4 @@
--- ROLLBACK for 20270420220000_program_owner_link_notice.sql: puts set_job_payer_program_link back to its 20270410160000 body
+-- ROLLBACK for 20270422220000_program_owner_link_notice.sql: puts set_job_payer_program_link back to its 20270410160000 body
 -- (no owner notice is sent again; notices already sent stay in the owners' bells). Not a migration (it is not in
 -- supabase/migrations/); apply it only to undo that file. Same shape as the forward file: one `DO` statement, all or nothing in
 -- any apply mode; it locks, then refuses unless the function is exactly the forward file's definition (preflight pin = the
@@ -46,7 +46,7 @@ BEGIN
 
   EXECUTE v_fp_sql INTO v_fp USING 'public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)';
   IF v_fp IS DISTINCT FROM '2a6d5d0385ba9bb3b1fe88c60c76a966' THEN
-    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: set_job_payer_program_link is not the 20270420220000 definition (missing, drifted or already rolled back)';
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: set_job_payer_program_link is not the 20270422220000 definition (missing, drifted or already rolled back)';
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'set_job_payer_program_link') <> 1 THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: an extra overload of set_job_payer_program_link exists in public';

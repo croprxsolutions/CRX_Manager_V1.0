@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270420220000_program_owner_link_notice.sql (Mason, 3 Dec: notify the program's owner, no approval;
+ * Real-schema proof for 20270422220000_program_owner_link_notice.sql (Mason, 3 Dec: notify the program's owner, no approval;
  * Taha, 9 Dec "A A": owner = the program quote's creator, notify only the owner; "2819 A": a short notice if their Jobs
  * page is off).
  *
@@ -24,7 +24,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, ROOT, NAME, docker, scalar, applyAsOneMessage } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270420220000_program_owner_link_notice.sql';
+const CANDIDATE = '20270422220000_program_owner_link_notice.sql';
 const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const BASE = path.join(ROOT, 'supabase', 'migrations', '20270410160000_job_payer_program_links.sql');
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'program-owner-link-notice-reverse.sql');

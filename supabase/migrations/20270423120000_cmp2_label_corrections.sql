@@ -470,7 +470,7 @@ BEGIN
              SELECT n.replaced_by_row_id, w.depth + 1
                FROM walk w JOIN public.product_parent_ingredients n ON n.id = w.row_id
               WHERE n.parent_id = p_parent_id AND n.replaced_by_row_id IS NOT NULL AND w.depth < 1000)
-           SELECT 1 WHERE NOT EXISTS (
+           SELECT 1 WHERE EXISTS (SELECT 1 FROM walk) AND NOT EXISTS (
              SELECT 1 FROM walk w JOIN public.product_parent_ingredients e ON e.id = w.row_id
               WHERE e.parent_id = p_parent_id AND e.replaced_by_row_id IS NULL)) THEN
         v_items := v_items || jsonb_build_array(jsonb_build_object('item_id', 'ing:' || (v_ing->>'key'), 'kind', 'ingredient',

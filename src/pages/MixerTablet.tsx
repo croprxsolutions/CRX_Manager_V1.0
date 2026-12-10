@@ -239,7 +239,7 @@ const isJobNotMixable = (error: unknown) => String((error as { message?: unknown
 async function proposeTank(picked: MixableJob[], warehouses: Choice[]) {
   let recipeError: unknown = null;
   const recipe = await loadRecipe(picked.map((job) => job.job_id)).catch((error: unknown) => { recipeError = error; return null; });
-  const proposal = proposeRows(picked, recipe ?? [], warehouses);
+  const proposal = proposeRows(picked, recipe, warehouses);
   if (recipeError && (isJobNotMixable(recipeError) || proposal.noPlan.length > 0 || needsPlan(proposal.rows))) throw recipeError;
   return { ...proposal, recipe };
 }

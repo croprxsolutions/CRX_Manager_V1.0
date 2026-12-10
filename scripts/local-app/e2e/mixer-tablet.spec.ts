@@ -360,6 +360,16 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   expect(localSql(`SELECT count(*) FROM public.field_load_inputs WHERE originating_job_chemical_id = ${id('l1b')}`)).toBe('1');
   // Both products are now the customer's, so no CRX stock left.
   expect(stockRows()).toBe(herbBefore);
+
+  // 10. Codex App P2: the office empties the job's plan. The read plan is empty, so the last tank's planned rows are
+  //     dropped (the database would refuse their ids) and the mixer is told the plan changed.
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica; DELETE FROM public.job_chemicals WHERE job_id = ${id('j1')}; COMMIT;`);
+  await page.getByRole('button', { name: 'Back to jobs' }).click();
+  await page.getByLabel(`Mix for ${job1}`).check({ timeout: 20_000 });
+  await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
+  await expect(page.getByText(`The office changed a planned product on ${job1} since the last tank`)).toBeVisible();
+  await expect(page.getByLabel('Tank amount')).toHaveCount(0);
+  await shot(page, info, '13-emptied-plan-named');
 });
 
 /** Types a tank amount into the product row whose plan hint contains `hint` (rows keep the last load's order). */

@@ -216,6 +216,17 @@ describe('proposeRows', () => {
     expect(proposeRows([job({ rig_last_load: lastLoad })], plan, warehouses)).toMatchObject({ rows: [], changedPlan: ['J-1'] });
   });
 
+  it('a plan the office emptied drops the last tank\'s planned rows and is named; an unreadable plan keeps them (Codex App P2)', () => {
+    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
+      product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 40, unit: 'fl oz', source_label: null,
+      customer_supplied: false, warehouse: 'East Shed', warehouse_id: 'w-east', originating_job_id: 'job-1',
+      originating_job_chemical_id: 'line-1', substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
+    expect(proposeRows([job({ rig_last_load: lastLoad })], [], warehouses)).toMatchObject({ rows: [], changedPlan: ['J-1'] });
+    const unread = proposeRows([job({ rig_last_load: lastLoad })], null, warehouses);
+    expect(unread.rows.map((r) => r.job_chemical_id)).toEqual(['line-1']);
+    expect(unread.changedPlan).toEqual([]);
+  });
+
   it('a job whose last load took every product out does not fall back to the plan (Luna r6 MED 2)', () => {
     const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 2, inputs: [{
       product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 0, unit: 'fl oz', source_label: null,
@@ -239,7 +250,7 @@ describe('proposeRows', () => {
     const shared = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [
       input({}), input({ originating_job_id: 'job-2', originating_job_chemical_id: 'line-2' }),
       input({ product_id: 'p-x', originating_job_id: null, originating_job_chemical_id: null })] }] } as unknown as MixableJob['rig_last_load'];
-    const { rows } = proposeRows([job({ rig_last_load: shared }), job({ job_id: 'job-2', job_number: 'J-2', rig_last_load: shared })], [], warehouses);
+    const { rows } = proposeRows([job({ rig_last_load: shared }), job({ job_id: 'job-2', job_number: 'J-2', rig_last_load: shared })], null, warehouses);
     expect(rows.map((r) => r.product_id).sort()).toEqual(['p-1', 'p-1', 'p-x']);
   });
 });

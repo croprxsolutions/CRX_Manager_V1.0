@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom';
 import ResetPasswordPage from './ResetPasswordPage';
 
 const recovery = vi.hoisted(() => ({
@@ -36,17 +36,14 @@ function publish(state: string) {
   recovery.listeners.forEach((listener) => listener());
 }
 
-function show() {
-  return render(
-    <MemoryRouter initialEntries={['/reset-password']}>
-      <Routes>
-        <Route path="/reset-password" element={<ResetPasswordPage />} />
-        <Route path="/forgot-password" element={<label>Email Address<input name="email" /></label>} />
-        <Route path="/login" element={<h1>Sign In</h1>} />
-        <Route path="/" element={<h1>Home</h1>} />
-      </Routes>
-    </MemoryRouter>,
-  );
+function show(loadNewLink?: () => Promise<null>) {
+  const router = createMemoryRouter([
+    { path: '/reset-password', element: <ResetPasswordPage /> },
+    { path: '/forgot-password', loader: loadNewLink, element: <label>Email Address<input name="email" /></label> },
+    { path: '/login', element: <h1>Sign In</h1> },
+    { path: '/', element: <h1>Home</h1> },
+  ], { initialEntries: ['/reset-password'] });
+  return render(<RouterProvider router={router} />);
 }
 function fill() {
   fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'password1' } });
@@ -148,13 +145,13 @@ describe('ResetPasswordPage', () => {
     }
   });
 
-  async function showUnknown() {
+  async function showUnknown(loadNewLink?: () => Promise<null>) {
     auth.email = 'pat@example.com';
     recovery.update.mockImplementation(async () => {
       publish('unconfirmed');
       return { kind: 'unknown' };
     });
-    show(); fill(); fireEvent.click(screen.getByRole('button', { name: 'Update Password' }));
+    show(loadNewLink); fill(); fireEvent.click(screen.getByRole('button', { name: 'Update Password' }));
     return screen.findByRole('button', { name: 'Sign out pat@example.com' });
   }
 
@@ -165,6 +162,15 @@ describe('ResetPasswordPage', () => {
     fireEvent.click(button);
     expect(await screen.findByRole('heading', { name: 'Sign In' })).toBeInTheDocument();
     expect(auth.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the check screen when a remount still has an unconfirmed attempt', async () => {
+    recovery.snapshot = { state: 'unconfirmed' };
+    show();
+    expect(screen.getByRole('heading', { name: 'Check your new password' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('New Password')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('heading', { name: 'Sign In' })).toBeInTheDocument();
   });
 
   it('retires the check screen if another account takes over after an unconfirmed save', async () => {
@@ -197,5 +203,22 @@ describe('ResetPasswordPage', () => {
     fireEvent.change(screen.getByLabelText('Email Address'), { target: { value: 'keep@example.com' } });
     await act(async () => pending.resolve());
     expect(screen.getByLabelText('Email Address')).toHaveValue('keep@example.com');
+  });
+
+  it('keeps Request New Link when sign-out finishes before the new route renders', async () => {
+    const newLink = Promise.withResolvers<null>();
+    const signOut = await showUnknown(() => newLink.promise);
+    const pending = Promise.withResolvers<void>();
+    auth.signOut.mockImplementation(() => {
+      publish('none');
+      return pending.promise;
+    });
+    fireEvent.click(signOut);
+    fireEvent.click(screen.getByRole('link', { name: 'Request New Link' }));
+    expect(screen.queryByLabelText('Email Address')).not.toBeInTheDocument();
+    await act(async () => pending.resolve());
+    expect(screen.queryByRole('heading', { name: 'Sign In' })).not.toBeInTheDocument();
+    await act(async () => newLink.resolve(null));
+    expect(screen.getByLabelText('Email Address')).toBeInTheDocument();
   });
 });

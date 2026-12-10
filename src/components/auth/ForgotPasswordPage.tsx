@@ -109,7 +109,7 @@ export default function ForgotPasswordPage() {
               {sentEmail && (
                 <p role="status" className="text-secondary text-sm mb-4">
                   We requested a reset link for <strong>{sentEmail}</strong>.
-                  Select Send Reset Link to use the address below.
+                  {!loading && ' Select Send Reset Link to use the address below.'}
                 </p>
               )}
               <form onSubmit={handleSubmit} className="space-y-4">

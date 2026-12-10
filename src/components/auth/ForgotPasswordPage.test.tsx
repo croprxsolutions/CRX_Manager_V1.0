@@ -32,8 +32,12 @@ describe('ForgotPasswordPage', () => {
     expect(resetPasswordForEmail).toHaveBeenNthCalledWith(1, 'first@example.com', expect.any(Object));
     expect(resetPasswordForEmail).toHaveBeenCalledTimes(1);
 
-    resetPasswordForEmail.mockResolvedValue({ error: null });
+    const resend = Promise.withResolvers<{ error: null }>();
+    resetPasswordForEmail.mockReturnValueOnce(resend.promise);
     fireEvent.click(screen.getByRole('button', { name: 'Send Reset Link' }));
+    expect(screen.getByRole('button', { name: 'Sending…' })).toBeDisabled();
+    expect(screen.getByRole('status')).not.toHaveTextContent('Select Send Reset Link');
+    await act(async () => resend.resolve({ error: null }));
     expect(await screen.findByRole('heading', { name: 'Check Your Email' })).toBeInTheDocument();
     expect(screen.getByText('second@example.com')).toBeInTheDocument();
     expect(resetPasswordForEmail).toHaveBeenNthCalledWith(2, 'second@example.com', expect.any(Object));

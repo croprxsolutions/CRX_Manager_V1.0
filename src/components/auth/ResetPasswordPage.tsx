@@ -12,7 +12,7 @@ export default function ResetPasswordPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [unknown, setUnknown] = useState(false);
+  const [keepCheckOpen, setKeepCheckOpen] = useState(false);
   const recovery = useSyncExternalStore(subscribe, getSnapshot);
   const submitting = useRef(false);
   const mounted = useRef(true);
@@ -55,13 +55,13 @@ export default function ResetPasswordPage() {
     if (!mounted.current) return;
     setLoading(false);
     submitting.current = false;
-    const current = getSnapshot();
-    if (result.kind === 'rejected' && current.state === 'ready') setError(result.message);
-    if (result.kind === 'unknown' && current.state === 'unconfirmed') setUnknown(true);
+    if (result.kind === 'rejected' && getSnapshot().state === 'ready') setError(result.message);
   };
 
   if (recovery.state === 'interrupted') return <RecoveryExpired interrupted />;
-  if (unknown) return <RecoveryUnknown />;
+  if (keepCheckOpen || recovery.state === 'unconfirmed') {
+    return <RecoveryUnknown onSignOutStarting={() => setKeepCheckOpen(true)} />;
+  }
   if (recovery.state === 'waiting') return <RecoveryWaiting />;
   if (recovery.state === 'none') return <RecoveryExpired />;
 
@@ -223,13 +223,14 @@ function RecoveryExpired({ interrupted = false }: { interrupted?: boolean }) {
   );
 }
 
-function RecoveryUnknown() {
+function RecoveryUnknown({ onSignOutStarting }: { onSignOutStarting: () => void }) {
   const { session, signOut } = useAuth();
   const navigate = useNavigate();
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState(false);
   const signOutPending = useRef(false);
   const mounted = useRef(true);
+  const requestedNewLink = useRef(false);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -241,11 +242,12 @@ function RecoveryUnknown() {
   const signOutAndCheck = async () => {
     if (signOutPending.current || getSnapshot().state === 'interrupted') return;
     signOutPending.current = true;
+    onSignOutStarting();
     setSigningOut(true);
     setSignOutError(false);
     try {
       await signOut();
-      if (mounted.current) navigate('/login', { replace: true });
+      if (mounted.current && !requestedNewLink.current) navigate('/login', { replace: true });
     } catch {
       if (mounted.current) setSignOutError(true);
     } finally {
@@ -274,7 +276,19 @@ function RecoveryUnknown() {
           {signingOut ? 'Signing out…' : 'Sign out'}
         </button>
         {signOutError && <p role="alert" className="mt-4 text-sm text-red-600">Could not sign out. Try again.</p>}
-        <p className="mt-4"><Link to="/forgot-password" className="text-sm text-crx-green hover:text-crx-green-hover font-medium">Request New Link</Link></p>
+        <p className="mt-4">
+          <Link
+            to="/forgot-password"
+            onClick={(event) => {
+              if (event.button === 0 && !event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey) {
+                requestedNewLink.current = true;
+              }
+            }}
+            className="text-sm text-crx-green hover:text-crx-green-hover font-medium"
+          >
+            Request New Link
+          </Link>
+        </p>
       </div>
     </div>
   );

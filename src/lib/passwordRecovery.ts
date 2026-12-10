@@ -92,7 +92,10 @@ export async function updateRecoveryPassword(password: string): Promise<Recovery
       return { kind: 'rejected', message: 'Could not check your sign-in. Try again.' };
     }
     if (snapshot !== attempt) return { kind: 'expired' };
-    if (sessionUserId !== attempt.userId) { endRecoveryAttempt(); return { kind: 'expired' }; }
+    if (sessionUserId !== attempt.userId) {
+      setSnapshot({ state: 'interrupted' });
+      return { kind: 'expired' };
+    }
     const controller = new AbortController();
     timer = setTimeout(() => controller.abort(), 20000);
     // Bind the write to the recovery token, not the shared client's potentially switched session.

@@ -44,6 +44,7 @@ describe('recovery attempt', () => {
     auth.getSession.mockResolvedValue({ data: { session: { user: { id: 'two' } } } });
     const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
     expect(await recovery.updateRecoveryPassword('password1')).toEqual({ kind: 'expired' });
+    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
   it('aborts a save after 20 seconds and reports unknown', async () => {

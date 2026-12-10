@@ -1,5 +1,4 @@
 -- #3420: use the caller's Blend Ticket visibility for duplicate warnings.
-BEGIN;
 SET LOCAL lock_timeout = '5s';
 
 DO $preflight$
@@ -50,5 +49,3 @@ BEGIN
   END IF;
 END;
 $postflight$;
-
-COMMIT;

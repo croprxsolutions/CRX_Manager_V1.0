@@ -73,7 +73,7 @@ import {
 } from "../../.claude/hooks/teammate-comments-lib.mjs";
 import { agentMergeProblem, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem, mainCommitsInPrOnGitHub, solRiskOnGitHub } from "../../.claude/hooks/sol-risk-lib.mjs";
 import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipStateDirs } from "../../.claude/hooks/coderabbit-skip-lib.mjs";
-import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "../../.claude/hooks/taha-lane-lib.mjs";
+import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub, TAHA_LOGIN } from "../../.claude/hooks/taha-lane-lib.mjs";
 import { literalReadOnlySearch } from "../../.claude/hooks/read-only-search-lib.mjs";
 import { claimOrRefuse, claimsFileFor } from "../../.claude/hooks/pr-claim-lib.mjs";
 import { ownerHoldProblem } from "../../.claude/hooks/pr-owner-hold-lib.mjs";
@@ -746,6 +746,13 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
       `CODEX PRODUCTION GATE: Codex merges only into \`staging\`; this pull request targets ${JSON.stringify(String(pullRequest.baseRefName).slice(0, 80))}. ` +
       (notAgents ? `${notAgents}.` : "Merges into any other branch stay with Claude or a person (Mason, 2026-12-10).")
     );
+  }
+  // Taha's own PRs: agents only comment (AGENTS.md › Taha). An unreadable author refuses (fail closed).
+  const author = String(pullRequest.author?.login ?? "").trim().toLowerCase();
+  if (!author || author === TAHA_LOGIN) {
+    return denied(author
+      ? "CODEX PRODUCTION GATE: this is Taha's own pull request; agents only comment on his PRs, and Taha or Mason merges them (AGENTS.md › Taha)."
+      : "CODEX PRODUCTION GATE: GitHub did not return this pull request's author, so whether it is Taha's own PR could not be checked (fail closed).");
   }
   // Landing claim (pr-claim-lib.mjs, fail open; #1948) — mirror of pr-merge-guard.mjs:
   // checked here, recorded at the command's allow point, so a denied merge claims nothing.

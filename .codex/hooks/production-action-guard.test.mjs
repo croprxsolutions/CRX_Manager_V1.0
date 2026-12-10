@@ -125,7 +125,8 @@ const withTitleDefault = (runGh) => runGh && ((args, ...rest) => {
   try {
     const data = JSON.parse(out);
     if (!data || typeof data !== "object") return out;
-    return JSON.stringify({ ...data, title: "title" in data ? data.title : "feat: test change", url: "url" in data ? data.url : APP_PR_URL(data.number) });
+    return JSON.stringify({ ...data, title: "title" in data ? data.title : "feat: test change", url: "url" in data ? data.url : APP_PR_URL(data.number),
+      author: "author" in data ? data.author : { login: "masonwells1" } });
   } catch { return out; }
 });
 const evaluateProductionAction = (options) => evaluateProductionActionRaw(
@@ -2101,6 +2102,12 @@ try {
       assert.match(r.reason, /Codex merges only into `staging`/);
     }
     assert.match(withPr({ baseRefName: "main" }).reason, /Taha or Mason merges them/, "a main merge still says who does");
+    for (const login of ["TahaKhanAbdalli", "tahakhanabdalli"]) {
+      const r = withPr({ author: { login } });
+      assert.equal(r.blocked, true, `Taha's own PR is comment-only for agents: ${login}`);
+      assert.match(r.reason, /Taha's own pull request/);
+    }
+    assert.match(withPr({ author: null }).reason, /author/, "GitHub not returning the author refuses (fail closed)");
   }
 
   // Production stays off for Codex (Mason, 2026-12-10): live applies (dry runs too) and deploys are refused;

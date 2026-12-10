@@ -101,3 +101,7 @@ None: Mason settled them 2026-12-10.
   kept in step by the parity tests and the named differences above.
 - **Out of scope (#5, #10, #48):** GitHub branch rules, the workflow's secret bindings and the daily summary's
   wording are unchanged by this PR.
+
+## Sol round 1 (2026-12-10)
+
+- HIGH fixed: Codex could merge a green staging PR authored by Taha; agents only comment on his PRs. Codex's gate now refuses a PR whose author is Taha's GitHub account (and an unreadable author). Claude's gate has the same gap (pre-existing): follow-up issue.

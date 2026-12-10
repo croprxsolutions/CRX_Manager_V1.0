@@ -53,5 +53,6 @@ export const DESKTOP_CONTROL_NOTE = `
 ---
 Screen checks (added by scripts/codex-build.mjs): check screens in a hidden, headless browser first
 (\`node scripts/local-app/walkthrough.mjs test <spec>\`). Use desktop control (cua_repl) only when that
-cannot do it, and never to reach a live system (production app, Supabase, Vercel, GitHub).
+cannot do it. Never click into, type into or change anything in a signed-in live site or app
+(the CRX admin app, Supabase, Vercel, GitHub); if a needed window is one of those, stop and say so.
 `

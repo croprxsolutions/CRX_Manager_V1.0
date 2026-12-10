@@ -7,3 +7,5 @@
 - Read-only runs (`--read-only` reviews and verdicts) are launched exactly as before.
 
 **What this implies:** Codex still never merges and Claude still does every commit, push and live apply. Desktop control can reach whatever is on screen, so the brief's boundaries and Claude's diff review remain the limit there.
+
+**Accepted risk (Mason, 2026-12-10, on Taha's review of PR #3428):** nothing in code stops desktop control from clicking into an open, signed-in live site (the CRX admin app, Supabase, Vercel, GitHub); only the brief and Claude's review limit it. Mason chose "accept the risk" over a guard that turns desktop control off whenever a browser is open. A separate Windows account with no signed-in browsers for build runs (Taha's idea) is a named follow-up.

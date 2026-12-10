@@ -10,6 +10,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* Office always keeps the Customers page (#3396)
 * partial-spray reports print what was sprayed; season acres credit the payer (#3402)
 * Taha review-tooling audit fixes - follow-up heading, partial Luna rounds, cap docs (#3389)
 * Toast clears its hide timers on unmount (ApplicatorPhone CI flake); CodeQL alert audit (#3388)

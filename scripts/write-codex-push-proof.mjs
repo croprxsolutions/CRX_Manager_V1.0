@@ -1216,6 +1216,8 @@ export const REVIEW_FAILURE_CLASS_LINES = [
   "   operation's cached row).",
   "4. Migration drift: CHECK-constraint regressions (a new list must be a SUPERSET of the old),",
   "   function-overload collisions, edits to an already-applied migration, missing updated_at.",
+  "   A data migration must still apply on an empty database that replays every migration (the",
+  "   proof harnesses): raising when its expected live rows are absent aborts them all (#3382).",
   "   Valid, never a finding: has_function_privilege('public', <function>, 'EXECUTE') — PUBLIC is",
   "   an accepted role name there (also in has_table_privilege / has_schema_privilege).",
   "5. Lifecycle and inventory invariants in the quote / order / delivery / invoice / return state",

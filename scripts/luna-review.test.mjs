@@ -492,10 +492,10 @@ assert.match(nextStepHint("- MED: b.ts:2\n**PRE-EXISTING FOLLOW-UPS**\n- HIGH [P
 
 // --settled (retro, Mason, 2026-11-09): Luna re-raised one refuted finding in 4 of 8 rounds on PR #1688.
 {
-  // No flag: the prompt is fixed (hash re-pinned 2026-12-10: partial rounds drop the pre-existing rule).
+  // No flag: the prompt is fixed (hash re-pinned 2026-12-10: brief names data migrations that break empty replay, #3382; partial rounds drop the pre-existing rule).
   assert.equal(
     createHash("sha256").update(buildLunaPrompt({ diff: "+x\n", canary })).digest("hex"),
-    "36fc5b17dc2ad7b522b108e8a79b04f6b3785d3d1df375158db7ea875411e0b7",
+    "8f432044af4c3b1cd3903b6c47e48a186a051735320edcf636165466371df904",
   );
   assert.equal(buildLunaPrompt({ diff: "+x\n", canary, settled: null }), buildLunaPrompt({ diff: "+x\n", canary }));
 

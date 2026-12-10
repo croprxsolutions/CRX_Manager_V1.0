@@ -99,13 +99,12 @@ test('partial spray prints the sprayed figures; season acres credit the payer', 
   expect(summary).toMatch(/\b160(\.0+)? ?Gal/i);
   expect(summary).not.toMatch(/\b200(\.0+)? ?Gal/i);
 
-  await row.getByRole('button', { name: `Print applicator sheet for job ${jobNumber}` }).click();
+  await page.getByRole('button', { name: 'Applicator Sheets', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Print Applicator Field Sheet' });
   const sheet = await save(async () => {
     for (const label of ['Show previous applications on these fields', 'Show company banner/header', 'Print safety sheet']) {
       await dialog.getByLabel(label, { exact: false }).selectOption('no');
     }
-    await dialog.getByLabel('Map pages').selectOption('none').catch(() => {});
     await dialog.getByRole('button', { name: 'Print', exact: true }).click();
   }, 'applicator-sheet.pdf');
   test.info().annotations.push({ type: 'applicator-sheet', description: sheet.slice(0, 1500) });

@@ -367,6 +367,8 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
   const [extras, setExtras] = useState<Choice[]>([]);
   // Farm / FSA tags tell same-named fields apart; a field that still cannot be told apart is not offered.
   const [tags, setTags] = useState<Map<string, string>>(new Map());
+  // Link waits for both reads: a provisional list can make a shared field name look unique.
+  const [loaded, setLoaded] = useState(false);
   // The ids only, so a reload of the same fields (after a refused save) keeps the chosen field.
   const plannedKey = plannedFields.map((f) => f.field_id).join(',');
   useEffect(() => {
@@ -375,6 +377,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
     setFieldId('');
     setExtras([]);
     setTags(new Map());
+    setLoaded(false);
     const planned = plannedKey ? plannedKey.split(',') : [];
     void (async () => {
       let rows: { field_id: string; field_name: string; acres: number }[] = [];
@@ -392,6 +395,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
       } catch {
         // Without tags, only fields whose names are unique are offered (distinctLabels).
       }
+      if (!cancelled) setLoaded(true);
     })();
     return () => { cancelled = true; };
   }, [jobId, pass, plannedKey, toast]);
@@ -413,7 +417,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
       footer={(
         <div className="flex justify-end gap-2">
           <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button disabled={busy || !choices.some((c) => c.value === fieldId)} loading={busy} onClick={link}>Link</Button>
+          <Button disabled={busy || !loaded || !choices.some((c) => c.value === fieldId)} loading={busy || !loaded} onClick={link}>Link</Button>
         </div>
       )}>
       <div className="space-y-3">
@@ -517,11 +521,12 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     if (fresh && fresh.close_blockers.length === 0 && (fresh.status === 'scheduled' || fresh.status === 'in_progress')) setPending({ kind: 'close', seen: workSeen(fresh) });
   };
   /** close_field_job takes no version, so re-read and refuse if the passes moved since the confirmation was shown. */
+  // Busy stays on through the re-checks so Cancel cannot be pressed while the close still goes ahead.
   const confirmClose = async (seen: string) => {
     setBusy(true);
     const fresh = await load();
-    setBusy(false);
     if (!fresh || workSeen(fresh) !== seen || fresh.close_blockers.length > 0) {
+      setBusy(false);
       done();
       if (fresh) toast('error', 'The passes changed while the confirmation was open. Review them and press Close job again.');
       return;
@@ -530,6 +535,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     const saved = await supabaseUntyped.from('jobs').select('customer_id').eq('id', jobId).maybeSingle();
     const savedCustomer = (saved.data as { customer_id: string | null } | null)?.customer_id ?? null;
     if (saved.error || savedCustomer !== shownCustomerId) {
+      setBusy(false);
       done();
       toast('error', saved.error
         ? 'The job could not be re-checked before closing. Try again.'

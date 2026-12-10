@@ -15,10 +15,13 @@ describe('sales report payer calculation', () => {
       _get_sales_summary_report_cost_impl_20261019: '20261229150000_sales_reports_per_payer.sql',
       // Its page-access and cost-masking wrapper, which get_sales_report_with_total copies.
       get_sales_summary_report: '20270201100000_page_access_locks_reports.sql',
+      // The two other helpers the migration's STABLE preflight checks (Luna r1).
+      _bill_split_line_shares: '20261215110000_chem_sale_bill_split_invoices.sql',
+      _invoice_line_tax_shares_20270109: '20270109100400_sales_tax_not_revenue.sql',
     }
     for (const [name, migration] of Object.entries(expected)) {
       // A later CREATE, or an ALTER (volatility, rename), quoted or not, needs a parity review.
-      const definition = new RegExp(`\\b(?:CREATE\\s+(?:OR\\s+REPLACE\\s+)?|ALTER\\s+)FUNCTION\\s+(?:"?public"?\\.)?"?${name}"?\\s*\\(`, 'i')
+      const definition = new RegExp(`\\b(?:CREATE\\s+(?:OR\\s+REPLACE\\s+)?|ALTER\\s+)FUNCTION\\s+(?:IF\\s+EXISTS\\s+)?(?:"?public"?\\.)?"?${name}"?\\s*\\(`, 'i')
       const latest = migrations.filter(({ sql }) => definition.test(sql)).at(-1)?.file
       expect(latest, `${name} changed: recheck the report fast path against the payer calculation`).toBe(migration)
     }

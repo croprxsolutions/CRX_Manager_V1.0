@@ -241,6 +241,7 @@ export interface FiledBatchPass {
     rate: number;
     rateUnit: string;
     source: FiledProductSource;
+    vendor: string | null;
   }>;
 }
 
@@ -315,6 +316,7 @@ export interface BuildSheetInput {
   products: RawSheetProduct[];
   loader_comment: string | null;
   filedPasses?: FiledBatchPass[];
+  billingSplits?: ApplicatorSheetBillingSplit[];
 }
 
 /**
@@ -396,6 +398,7 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
     total_acres: Math.round(totalAcres * 10000) / 10000,
     loader_comment: input.loader_comment,
     ...(input.filedPasses ? { filedPasses: input.filedPasses } : {}),
+    ...(input.billingSplits ? { billingSplits: input.billingSplits } : {}),
   };
 }
 

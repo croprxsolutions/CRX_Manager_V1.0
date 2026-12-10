@@ -87,7 +87,7 @@ function drawFiledPasses(
     if (!pass.products.length) return [[place, performed, 'No products filed', '—', '—', '—', '—']];
     return pass.products.map((product) => [place, performed, product.name, product.registration || '—',
       formatRatePerAcre(product.rate, product.rateUnit), `${fmtNum(product.quantity)} ${product.unit}`.trim(),
-      FILED_SOURCE_LABELS[product.source]]);
+      [FILED_SOURCE_LABELS[product.source], product.vendor].filter(Boolean).join('\n')]);
   });
   autoTable(doc, {
     startY: y + 6,

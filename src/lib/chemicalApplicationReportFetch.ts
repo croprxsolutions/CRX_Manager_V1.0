@@ -31,8 +31,9 @@ import { readCrewJobsUnchanged } from './crewJobSnapshot';
 import { asProductForm } from './units';
 import type { ProductForm } from '../types';
 import { resolveBilledCustomers } from './billedCustomersResolver';
-import { applyKeptEpa } from './jobEpa';
-import { addExtraFieldPayers, readExtraFieldPayers, readSprayedFigures, sprayedFields, sprayedProducts } from './sprayRecordFigures';
+import { readBatchReportPayers } from './batchReportPayers';
+import { applyKeptEpa, EPA_NOT_RECORDED } from './jobEpa';
+import { readSprayedFigures, sprayedFields, sprayedProducts } from './sprayRecordFigures';
 import {
   buildApplicatorSheetData,
   requireApplicatorSheetPayers,
@@ -88,10 +89,10 @@ interface ReportFetchOptions {
   /** Defaults to true so the Chemical Application Report remains compliance-strict. */
   strict?: boolean;
   /**
-   * KI-195: print the EPA number the job kept (default). The batch mixing and usage summaries pass false: they
-   * name the product being loaded today, and Master Mix tells same-named products apart by catalog number.
+   * KI-195: prefer the EPA number the job kept. Finished totals use 'filed-only' to avoid treating a catalog
+   * correction as a historical registration. Planning summaries pass false to use today's catalog.
    */
-  keptEpa?: boolean;
+  keptEpa?: boolean | 'filed-only';
 }
 
 /**
@@ -154,6 +155,7 @@ export async function fetchChemicalApplicationReportData(
   // silently print a PDF missing EPA reg / product-form gal/lb / fallback REI/PHI —
   // mirroring the JobDetail path which bails on the same failure (Codex P2).
   const finished = r.status === 'completed' || r.status === 'invoiced';
+  const useFiledEpaOnly = keptEpa === 'filed-only' && finished;
   const sprayed = await readSprayedFigures(jobId, { office, finished, includeBatch });
   const pids = sprayed?.batch ? [] : [...new Set((r.job_chemicals ?? []).map((c) => c.product_id).filter((x): x is string => !!x))];
   const labelById = new Map<string, ProductLabel>();
@@ -166,7 +168,8 @@ export async function fetchChemicalApplicationReportData(
     (lp as Array<{ id: string; rei_hours: number | null; phi_days: number | null; epa_registration: string | null; product_form: string | null }>)
       .forEach((p) => {
         const form = asProductForm(p.product_form);
-        labelById.set(p.id, { rei_hours: p.rei_hours, phi_days: p.phi_days, epa_registration: p.epa_registration, product_form: form });
+        labelById.set(p.id, { rei_hours: p.rei_hours, phi_days: p.phi_days,
+          epa_registration: useFiledEpaOnly ? EPA_NOT_RECORDED : p.epa_registration, product_form: form });
       });
     // A short array (RLS-hidden / deleted product) returns NO error — but a missing
     // label row would silently blank that product's EPA reg / gal/lb / REI / PHI on a
@@ -183,7 +186,10 @@ export async function fetchChemicalApplicationReportData(
   // customers an applicator's customers_select RLS hides. If resolution is incomplete
   // (a billed customer with no resolvable name) this is a COMPLIANCE document — ABORT
   // (throw) so the caller never prints a silently-partial PDF or stamps printed_at.
-  const { customers: resolvedCustomers, customerIds, complete } = await resolveBilledCustomers(jobId);
+  const batchPayers = await readBatchReportPayers(jobId, sprayed, office);
+  const { customers: resolvedCustomers, complete } = batchPayers
+    ? { customers: batchPayers.customers, complete: true }
+    : await resolveBilledCustomers(jobId);
   if (strict && !complete) {
     throw new Error('Some billed customers on this job could not be resolved — the chemical report cannot be completed.');
   }
@@ -210,8 +216,6 @@ export async function fetchChemicalApplicationReportData(
       pest: f.pests || null,
       sort_order: f.sort_order ?? 0,
     }));
-  const extraPayers = await readExtraFieldPayers(sprayed, new Set(plannedFields.map((field) => field.field_id)), office);
-
   // Sort chemicals by their saved sort_order so the report's product order is stable
   // and matches the job's lines (PostgREST embed order is not guaranteed).
   const products: RawSheetProduct[] = (r.job_chemicals || [])
@@ -236,7 +240,8 @@ export async function fetchChemicalApplicationReportData(
 
   return buildApplicatorSheetData({
     job_number: r.job_number,
-    customers: addExtraFieldPayers(billedCustomers, extraPayers, customerIds),
+    customers: billedCustomers,
+    billingSplits: batchPayers?.splits,
     scheduled_date: r.job_date,
     scheduled_time: r.scheduled_time,
     applicator_name: applicatorName,

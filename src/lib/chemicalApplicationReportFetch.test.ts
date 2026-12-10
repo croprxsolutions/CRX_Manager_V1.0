@@ -215,6 +215,18 @@ describe('fetchChemicalApplicationReportData — the EPA number the job kept (KI
     mockResolveBilledCustomers.mockResolvedValue(resolved);
     expect(await epaOf()).toBe('123-45');
   });
+
+  it('keeps closed summary usage under its filed registration and identifies missing history', async () => {
+    const closed = { ...JOB_ROW, status: 'completed' };
+    const summaryEpa = async () => (await fetchChemicalApplicationReportData('job-1', { keptEpa: 'filed-only' }))!.products[0].epa_registration;
+    mockResolveBilledCustomers.mockResolvedValue(resolved);
+    wireSupabase(closed, PRODUCT_LABEL_ROWS, [{ product_id: 'p1', epa_registration: '999-1', not_recorded: false }]);
+    expect(await summaryEpa()).toBe('999-1');
+    wireSupabase(closed, PRODUCT_LABEL_ROWS);
+    expect(await summaryEpa()).toBe('Not recorded');
+    wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS);
+    expect(await summaryEpa()).toBe('123-45');
+  });
 });
 
 describe('fetchChemicalApplicationReportData — a partly sprayed job prints what was sprayed (#3242 audit)', () => {

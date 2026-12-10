@@ -7,7 +7,7 @@ import { assertRpcResult, supabase } from './db';
 import { fmtNum, type ApplicatorSheetBillingSplit, type ApplicatorSheetData, type ApplicatorSheetHazards, type ApplicatorSheetSafety, type PreviousFieldApplications } from './applicatorSheetData';
 import { type ApplicatorPrintOptions, DEFAULT_APPLICATOR_PRINT_OPTIONS, mapImageOptions } from './applicatorPrintOptions';
 import { generateApplicatorSheetPdf } from './applicatorSheetPdf';
-import { readExtraFieldPayers, readSprayedFigures, sprayedAcres, SprayReportUnavailableError } from './sprayRecordFigures';
+import { readSprayedFigures, sprayedAcres, SprayReportUnavailableError } from './sprayRecordFigures';
 import { fetchJobFieldLocations, fetchJobMapImages } from './jobMapImages';
 import { MARKER_REQUEST_TIMEOUT_MS, readFieldMarkers } from './fieldMarkerData';
 import { fieldObstacleName, fieldObstaclePinIdentity, isFieldObstaclePoint } from './fieldObstacles';
@@ -23,7 +23,9 @@ class ApplicatorPrintFieldsError extends Error {
 }
 
 export function describeApplicatorPrintFailure(error: unknown, fallback: string, mode: 'single' | 'batch' = 'single') {
-  if (error instanceof SprayReportUnavailableError) return { message: error.message, report: false };
+  if (error instanceof SprayReportUnavailableError) {
+    return { message: mode === 'batch' ? `${fallback} (${error.message})` : error.message, report: false };
+  }
   if (!(error instanceof ApplicatorPrintFieldsError)) return { message: fallback, report: true };
   const report = error.reason === 'unavailable';
   const batchReason = report ? 'saved fields could not be read' : 'could not verify saved fields';
@@ -193,13 +195,10 @@ export async function fetchApplicatorSheetBillingSplits(
     }
 
     // #3242 audit: a finished job splits the acres it sprayed, so the shares add up to the sheet's total.
-    const sprayed = await readSprayedFigures(jobId);
-    const extraPayers = await readExtraFieldPayers(sprayed, new Set(jobFields.map((field) => field.field_id)), true);
+    const sprayed = await readSprayedFigures(jobId, { includeBatch: false });
     const allocatedAcres = new Map<string, number>();
     jobFields.forEach((field) => {
-      // A pass filed as extra keeps its own payer even if the field later joins the plan.
-      const extraAcres = sprayed?.batch?.extraAcresByField.get(field.field_id) ?? 0;
-      const acres = sprayedAcres(sprayed, field.field_id, field.acres_to_treat ?? 0) - extraAcres;
+      const acres = sprayedAcres(sprayed, field.field_id, field.acres_to_treat ?? 0);
       const fieldShares = sharesByField.get(field.field_id) ?? [{ field_id: field.field_id, customer_id: primaryCustomerId, split_pct: 100 }];
       fieldShares.forEach((share) => {
         if (!customerById.has(share.customer_id)) return;
@@ -207,12 +206,6 @@ export async function fetchApplicatorSheetBillingSplits(
       });
     });
 
-    for (const payer of extraPayers) {
-      if (!customerById.has(payer.id)) customerById.set(payer.id, {
-        customer_id: payer.id, farm_name: payer.customer_name, account_number: payer.account_number, is_primary: false,
-      });
-      allocatedAcres.set(payer.id, (allocatedAcres.get(payer.id) ?? 0) + payer.acres);
-    }
     const { data: phones } = await supabase.from('customers').select('id, phone').in('id', [...customerById.keys()]);
     const phoneById = new Map((phones ?? []).map((customer) => [customer.id, customer.phone]));
     return [...customerById.values()].map((customer) => {
@@ -373,7 +366,7 @@ export async function prepareApplicatorSheetPrintData(
       ? fetchPreviousApplications(data.fields, jobId, options.previousApplicationsPerField)
       : Promise.resolve([]),
     office && options.includeBillingSplits
-      ? fetchApplicatorSheetBillingSplits(jobId, data.total_acres)
+      ? data.billingSplits ?? fetchApplicatorSheetBillingSplits(jobId, data.total_acres)
       : Promise.resolve([]),
     fetchJobFieldLocations(jobId),
     options.includeSafetySheet ? sheetSafety(data.products) : Promise.resolve(undefined),

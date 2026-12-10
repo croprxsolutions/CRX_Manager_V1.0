@@ -24,7 +24,8 @@ import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotenc
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
 import { applyKeptEpa } from '../lib/jobEpa';
-import { addExtraFieldPayers, readExtraFieldPayers, readSprayedFigures, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
+import { readSprayedFigures, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
+import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
 import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
 import PrintOptionsDialog, { type ApplicatorPrintSelection } from '../components/jobs/PrintOptionsDialog';
@@ -1462,13 +1463,12 @@ export default function JobDetail() {
     // customers an applicator's customers_select RLS hides (the #11 split-bill
     // omission). Only a SAVED job has rows to resolve; a brand-new/unsaved job (no id)
     // uses the in-memory fallback below.
-    let billedCustomers: ApplicatorSheetData['customers'] = [];
-    let billedCustomerIds: string[] = [];
-    let resolveComplete = false;
-    if (!isNew && id) {
+    const batchPayers = id ? await readBatchReportPayers(id, sprayed, !isCrew) : null;
+    let billedCustomers: ApplicatorSheetData['customers'] = batchPayers?.customers ?? [];
+    let resolveComplete = batchPayers !== null;
+    if (!batchPayers && !isNew && id) {
       const resolved = await resolveBilledCustomers(id);
       billedCustomers = isCrew ? requireApplicatorSheetPayers(resolved.customers, resolved.complete) : resolved.customers;
-      billedCustomerIds = resolved.customerIds;
       resolveComplete = resolved.complete;
     }
 
@@ -1514,10 +1514,10 @@ export default function JobDetail() {
       applicatorName = (prof as { full_name?: string | null } | null)?.full_name ?? null;
     }
 
-    const extraPayers = await readExtraFieldPayers(sprayed, new Set(fieldRows.map((field) => field.field_id)), !isCrew);
     return buildApplicatorSheetData({
       job_number: jobNumber || 'draft',
-      customers: addExtraFieldPayers(billedCustomers, extraPayers, billedCustomerIds),
+      customers: billedCustomers,
+      billingSplits: batchPayers?.splits,
       scheduled_date: jobDate,
       scheduled_time: scheduledTime || null,
       applicator_name: applicatorName,

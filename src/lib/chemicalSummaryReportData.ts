@@ -151,14 +151,13 @@ export function buildChemicalSummaryReportData(
       if (p.total_applied == null || !Number.isFinite(p.total_applied)) continue;
       const unit = (p.total_unit ?? '').trim();
       // Match the same product, registration and unit across both completion paths.
-      const registration = p.epa_registration?.trim() || null;
-      const filedRegistration = data.filedPasses ? registration : null;
-      const key = JSON.stringify([p.product_name, unit.toLowerCase(), p.product_id ?? null, registration]);
+      const printedRegistration = p.epa_registration?.trim();
+      const registration = printedRegistration && printedRegistration !== '—' ? printedRegistration : null;
+      const key = JSON.stringify([p.product_id || p.product_name, unit.toLowerCase(), registration]);
       const existing = acc.get(key);
       if (existing) {
         existing.total += p.total_applied;
         existing.job_ids.add(job_id);
-        if (filedRegistration) existing.product_name = `${p.product_name} (${filedRegistration})`;
         // Compare THIS row's form against the line's first-seen canonical form,
         // treating `null` as a distinct value (a no-form row is NOT the same as a
         // 'liquid' row). Any difference flags a conflict so gal/lb renders '—'
@@ -168,7 +167,7 @@ export function buildChemicalSummaryReportData(
         if (data.filedPasses || existing.form !== p.product_form) existing.form_conflict = true;
       } else {
         acc.set(key, {
-          product_name: filedRegistration ? `${p.product_name} (${filedRegistration})` : p.product_name,
+          product_name: registration ? `${p.product_name} (${registration})` : p.product_name,
           unit,
           total: p.total_applied,
           job_ids: new Set([job_id]),

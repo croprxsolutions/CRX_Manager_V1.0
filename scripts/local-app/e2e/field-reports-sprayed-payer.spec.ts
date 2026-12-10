@@ -125,8 +125,8 @@ test('partial spray prints the sprayed figures; season acres credit the payer', 
 });
 
 test('a finished batch uses only its filed acres and product amounts in the three reports', async ({ page }) => {
-  const [job, customer, extraPayer, north, south, extra, passA, passB, passExtra, removed, recordA, recordB, recordExtra] =
-    Array.from({ length: 13 }, () => randomUUID());
+  const [job, customer, extraPayer, north, south, extra, passA, passB, passExtra, removed, recordA, recordB, recordExtra,
+    latePayer, filedSplit, currentSplit] = Array.from({ length: 16 }, () => randomUUID());
   const tag = job.slice(0, 8);
   const number = `BATCH-REPORT-${tag}`;
   const actualOnlyProduct = 'c0ca1000-0000-4000-8000-000000000003';
@@ -135,10 +135,17 @@ test('a finished batch uses only its filed acres and product amounts in the thre
   try {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       INSERT INTO public.customers (id, farm_name) VALUES
-        ('${customer}', 'Invented Batch Report Farm'), ('${extraPayer}', 'Invented Extra Payer');
+        ('${customer}', 'Invented Batch Report Farm'), ('${extraPayer}', 'Invented Extra Payer'),
+        ('${latePayer}', 'Invented Late Payer');
       INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES
         ('${north}', '${customer}', 'Invented North', 60), ('${south}', '${customer}', 'Invented South', 40),
         ('${extra}', '${extraPayer}', 'Invented Extra Field', 5);
+      INSERT INTO public.field_billing_split_versions (id, field_id, version_number, effective_from) VALUES
+        ('${filedSplit}', '${north}', 1, '2026-12-08'), ('${currentSplit}', '${north}', 2, '2026-12-10');
+      INSERT INTO public.field_billing_split_payers (version_id, customer_id, product_share_micro_pct, application_share_micro_pct)
+        VALUES ('${filedSplit}', '${customer}', 100000000, 100000000), ('${currentSplit}', '${latePayer}', 100000000, 100000000);
+      INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, source_split_version_id)
+        VALUES ('${north}', '${latePayer}', 100, true, '${currentSplit}');
       INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, stock_path, total_acres, applied_acres)
         VALUES ('${job}', '${number}', '${customer}', current_date, 'completed', 'batch', 100, 55);
       INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES
@@ -164,7 +171,7 @@ test('a finished batch uses only its filed acres and product amounts in the thre
         ('${recordB}', 'AR-S-${tag}', 'job', '${job}', '${customer}', '${admin}', '${south}', '2026-12-09', '08:45:00', 'Invented South Operator', 20, false, '${passB}',
         '[{"product_id":"${PRODUCT}","product_name":"Filed Herbicide","quantity":2,"unit":"Gal","rate_per_acre":0.1,"rate_unit":"Gal","epa_registration":"987-654"}]'),
         ('${recordExtra}', 'AR-E-${tag}', 'job', '${job}', '${extraPayer}', '${admin}', '${extra}', '2026-12-09', '10:00:00', 'Invented South Operator', 5, false, '${passExtra}',
-        '[{"product_id":"${actualOnlyProduct}","product_name":"Filed Extra Product","quantity":6,"unit":"Gal","rate_per_acre":1.2,"rate_unit":"Gal"}]');
+        '[{"product_id":"${actualOnlyProduct}","product_name":"Filed Extra Product","quantity":6,"unit":"Gal","rate_per_acre":1.2,"rate_unit":"Gal","customer_supplied":false,"source_vendor_name":"Invented Outside Vendor"}]');
       INSERT INTO public.application_record_fields (application_record_id, field_id, acres, sort_order) VALUES
         ('${recordA}', '${north}', 30, 0), ('${recordB}', '${south}', 20, 0), ('${recordExtra}', '${extra}', 5, 0);
       COMMIT;`);
@@ -221,6 +228,7 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       expect.soft(report).toMatch(/Invented South.{0,28}\b20\b/);
       expect.soft(report).toMatch(/Invented Extra Field.{0,28}\b5\b/);
       expect.soft(report).toContain('Invented Extra Payer');
+      expect.soft(report).not.toContain('Invented Late Payer');
     }
     expect.soft(sheet).toMatch(/Billing Splits.{0,150}Invented Extra Payer 5\b/);
     expect.soft(detailSheet).toMatch(/Billing Splits.{0,150}Invented Extra Payer 5\b/);
@@ -229,7 +237,7 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       expect.soft(report).toMatch(/Filed Spray Passes.{0,180}Invented North 30 acres 12\/8\/2026 07:30 Invented North Operator AR-N-.{0,25}Filed Herbicide 987-654 0\.04 Gal\/ac 1\.2 Gal Customer-supplied/);
       expect.soft(report).toMatch(/Invented North 30 acres 12\/8\/2026 07:30 Invented North Operator AR-N-.{0,25}Filed Herbicide 987-654 0\.06 Gal\/ac 1\.8 Gal CRX stock/);
       expect.soft(report).toMatch(/Invented South 20 acres 12\/9\/2026 08:45 Invented South Operator AR-S-.{0,25}Filed Herbicide.{0,30}2 Gal Unrecorded source/);
-      expect.soft(report).toMatch(/Invented Extra Field 5 acres 12\/9\/2026 10:00 Invented South Operator AR-E-.{0,25}Filed Extra Product.{0,32}6 Gal/);
+      expect.soft(report).toMatch(/Invented Extra Field 5 acres 12\/9\/2026 10:00 Invented South Operator AR-E-.{0,25}Filed Extra Product.{0,40}6 Gal CRX stock Invented Outside Vendor/);
       expect.soft(report).toContain('The filed passes do not record REI or PHI');
     }
     expect.soft(summary).toMatch(/Filed Herbicide \(987-654\).{0,30}5 Gal/);
@@ -248,8 +256,11 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       DELETE FROM public.job_field_shares WHERE job_id = '${job}';
       DELETE FROM public.job_fields WHERE job_id = '${job}';
       DELETE FROM public.jobs WHERE id = '${job}';
+      DELETE FROM public.field_billing_defaults WHERE field_id = '${north}';
+      DELETE FROM public.field_billing_split_payers WHERE version_id IN ('${filedSplit}', '${currentSplit}');
+      DELETE FROM public.field_billing_split_versions WHERE id IN ('${filedSplit}', '${currentSplit}');
       DELETE FROM public.fields WHERE id IN ('${north}', '${south}', '${extra}');
-      DELETE FROM public.customers WHERE id IN ('${customer}', '${extraPayer}');
+      DELETE FROM public.customers WHERE id IN ('${customer}', '${extraPayer}', '${latePayer}');
       COMMIT;`);
   }
 });

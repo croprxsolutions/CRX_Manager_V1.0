@@ -5,7 +5,7 @@
  */
 import { supabase } from './db';
 import { fetchAllRows } from './pagedRead';
-import { fmtNum, type ApplicatorSheetCustomer, type FiledBatchPass, type FiledProductSource, type RawSheetField, type RawSheetProduct } from './applicatorSheetData';
+import { fmtNum, type FiledBatchPass, type FiledProductSource, type RawSheetField, type RawSheetProduct } from './applicatorSheetData';
 
 interface RecordedField {
   field_id: string | null;
@@ -32,13 +32,12 @@ interface SprayRecordRow {
 type FiledProduct = Pick<RawSheetProduct, 'product_id' | 'product_name' | 'unit' | 'rate_unit' | 'epa_registration'>
   & { total_quantity: number; rate_per_acre: number };
 
-type FiledSourceLine = { product: FiledProduct; source: FiledProductSource };
+type FiledSourceLine = { product: FiledProduct; source: FiledProductSource; vendor: string | null };
 
 interface BatchFigures {
   fields: Map<string, RawSheetField>;
   products: FiledProduct[];
-  fieldPayerAcres: Array<{ fieldId: string; customerId: string | null; acres: number; filedExtra: boolean }>;
-  extraAcresByField: Map<string, number>;
+  fieldPayerAcres: Array<{ fieldId: string; customerId: string | null; acres: number; filedExtra: boolean; date: string }>;
   passes: FiledBatchPass[];
 }
 
@@ -116,7 +115,7 @@ function jobLevelFigures(record: SprayRecordRow): SprayedFigures {
 
 function filedSourceLine(value: unknown): FiledSourceLine {
   if (!value || typeof value !== 'object') throw incompleteBatch();
-  const { product_id, product_name, quantity, unit, rate_unit, rate_per_acre, epa_registration, customer_supplied } = value as Record<string, unknown>;
+  const { product_id, product_name, quantity, unit, rate_unit, rate_per_acre, epa_registration, customer_supplied, source_vendor_name } = value as Record<string, unknown>;
   if (typeof product_id !== 'string' || typeof product_name !== 'string' || typeof unit !== 'string'
     || typeof rate_unit !== 'string' || typeof quantity !== 'number' || !Number.isFinite(quantity)
     || typeof rate_per_acre !== 'number' || !Number.isFinite(rate_per_acre)) throw incompleteBatch();
@@ -124,6 +123,7 @@ function filedSourceLine(value: unknown): FiledSourceLine {
     product: { product_id, product_name, unit, rate_unit, rate_per_acre, total_quantity: quantity,
       epa_registration: typeof epa_registration === 'string' ? epa_registration : null },
     source: customer_supplied === true ? 'customer' : customer_supplied === false ? 'crx' : 'unrecorded',
+    vendor: typeof source_vendor_name === 'string' ? source_vendor_name.trim() || null : null,
   };
 }
 
@@ -131,7 +131,6 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
   const fieldAcres = new Map<string, number>();
   const fields = new Map<string, RawSheetField>();
   const fieldPayerAcres: BatchFigures['fieldPayerAcres'] = [];
-  const extraAcresByField = new Map<string, number>();
   const products = new Map<string, FiledProduct>();
   const filedPasses: FiledBatchPass[] = [];
   for (const pass of passes) {
@@ -143,19 +142,19 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
     if (savedField?.field_id !== field.field_id) throw incompleteBatch();
     fieldAcres.set(field.field_id, (fieldAcres.get(field.field_id) ?? 0) + field.acres);
     fields.set(field.field_id, field);
-    if (savedField.extra_field) extraAcresByField.set(field.field_id, (extraAcresByField.get(field.field_id) ?? 0) + field.acres);
-    fieldPayerAcres.push({ fieldId: field.field_id, customerId: pass.customer_id, acres: field.acres, filedExtra: savedField.extra_field });
+    fieldPayerAcres.push({ fieldId: field.field_id, customerId: pass.customer_id, acres: field.acres,
+      filedExtra: savedField.extra_field, date: pass.application_date });
     if (!Array.isArray(pass.product_data)) throw incompleteBatch();
     const lines = pass.product_data.map(filedSourceLine);
     for (const product of combinePassProducts(lines)) addFiledQuantity(products, product);
     filedPasses.push({ recordNumber: pass.record_number, fieldName: field.field_name, acres: field.acres,
       date: pass.application_date, time: pass.application_time, applicatorName: pass.applicator_name,
-      products: lines.map(({ product, source }) => ({ name: product.product_name, registration: product.epa_registration,
-        quantity: product.total_quantity, unit: product.unit ?? '', rate: product.rate_per_acre, rateUnit: product.rate_unit ?? '', source })) });
+      products: lines.map(({ product, source, vendor }) => ({ name: product.product_name, registration: product.epa_registration,
+        quantity: product.total_quantity, unit: product.unit ?? '', rate: product.rate_per_acre, rateUnit: product.rate_unit ?? '', source, vendor })) });
   }
   const sprayedAcres = [...fieldAcres.values()].reduce((sum, acres) => sum + acres, 0);
   return { fieldAcres, plannedAcres: null, sprayedAcres,
-    batch: { fields, fieldPayerAcres, extraAcresByField, products: [...products.values()],
+    batch: { fields, fieldPayerAcres, products: [...products.values()],
       passes: filedPasses.sort((a, b) => a.date.localeCompare(b.date) || a.recordNumber.localeCompare(b.recordNumber)) } };
 }
 
@@ -228,36 +227,6 @@ export function sprayedProducts(
   if (!figures?.batch) return planned.map((p) => ({ ...p, total_quantity: sprayedQuantity(figures, p.total_quantity) }));
   // Filed batches preserve the applied unit and EPA number. They do not snapshot form, REI or PHI.
   return figures.batch.products.map((p) => ({ ...p, product_form: null, rei_hours: null, phi_days: null }));
-}
-
-export async function readExtraFieldPayers(
-  figures: SprayedFigures | null, plannedFieldIds: ReadonlySet<string>, office: boolean,
-): Promise<Array<ApplicatorSheetCustomer & { id: string; acres: number }>> {
-  const byCustomer = new Map<string, number>();
-  for (const row of figures?.batch?.fieldPayerAcres ?? []) {
-    if (!row.filedExtra && plannedFieldIds.has(row.fieldId)) continue;
-    if (!row.customerId) throw incompleteBatch();
-    byCustomer.set(row.customerId, (byCustomer.get(row.customerId) ?? 0) + row.acres);
-  }
-  if (byCustomer.size === 0) return [];
-  const columns = 'id, farm_name, account_number';
-  const query = office ? supabase.from('customers').select(columns) : supabase.from('customers_crew').select(columns);
-  const { data, error } = await query.in('id', [...byCustomer.keys()]);
-  if (error) throw error;
-  if (!data || data.length !== byCustomer.size) {
-    throw new SprayReportUnavailableError('A filed payer for an extra field is not available to you. Ask the office to print the complete report.');
-  }
-  return data.map((row) => {
-    if (!row.farm_name?.trim()) throw incompleteBatch();
-    return { id: row.id, customer_name: row.farm_name, account_number: row.account_number, acres: byCustomer.get(row.id) ?? 0 };
-  });
-}
-
-export function addExtraFieldPayers(
-  customers: ApplicatorSheetCustomer[], extra: Array<ApplicatorSheetCustomer & { id: string }>, plannedPayerIds: string[] = [],
-): ApplicatorSheetCustomer[] {
-  const known = new Set(plannedPayerIds);
-  return [...customers, ...extra.filter((payer) => !known.has(payer.id))];
 }
 
 /**

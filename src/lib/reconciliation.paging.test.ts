@@ -100,6 +100,13 @@ describe('check 7 (delivery-invoice quantity parity): units returned before bill
     expect((await check('Delivery-Invoice Quantity Parity')).discrepancies).toEqual([]);
   });
 
+  it('reads the billing view past row 1,000: a delivery returned in full on the last row is not flagged', async () => {
+    H.tables.delivery_items = many((i) => ({ ...delivered(`d${pad(i)}`, i === LAST ? 10 : 1), product_id: 'p1' }));
+    H.tables.invoice_items = [{ ...billed(LAST), quantity: LAST }];
+    H.tables.delivery_billing_remainders = many((i) => (i === LAST ? remainder(`d${pad(i)}`, 10, 0, 0) : remainder(`d${pad(i)}`, 1, 1, 0)));
+    expect((await check('Delivery-Invoice Quantity Parity')).discrepancies).toEqual([]);
+  });
+
   it('still flags the units left unbilled after a return, and a delivery billed outside CRX stays out', async () => {
     H.tables.delivery_items = [delivered('d1', 10), delivered('d2', 5)];
     H.tables.delivery_billing_remainders = [remainder('d1', 10, 0, 6), remainder('d2', 5, 0, 0)];

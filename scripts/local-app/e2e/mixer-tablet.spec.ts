@@ -386,6 +386,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByRole('button', { name: 'Back to jobs' }).click();
   await page.getByLabel(`Mix for ${job1}`).check({ timeout: 20_000 });
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
+  await expect(page.getByLabel('Tank amount')).toHaveCount(2);
   for (const box of await page.getByLabel('Tank amount').all()) await box.fill('1');
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
   await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('100');

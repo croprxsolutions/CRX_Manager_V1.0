@@ -43,14 +43,14 @@
 -- checks: both functions are M14's (20270420180000), is_office() is M8's own definition (these definer reads trust it), there is
 -- exactly one function of each of the three names in public (an extra overload could make the card's one-argument call
 -- ambiguous), and profiles_role_check is the reviewed list with 'office' in it. A postflight refuses unless both functions are
--- exactly this file's. The pins were taken from a replay of every migration on staging c7fa172c1; read the live bodies' md5
+-- exactly this file's. The pins were taken from a replay of every migration on staging 7f95192a0; read the live bodies' md5
 -- (read-only) before applying, and restamp if staging's newest stamp passes this file's.
 --
 -- ROLLBACK: scripts/smoke/office-prep-card-reverse.sql (same shape: its preflight expects THIS file's two definitions, its
 -- postflight M14's 20270420180000 ones). Office is then refused again.
 --
 -- Proof: node scripts/smoke/prove-office-prep-card-real-schema.mjs
--- ORDERING: after 20270420180000 (M14), whose bodies it rebuilds; above staging's newest 20270422210000.
+-- ORDERING: after 20270420180000 (M14), whose bodies it rebuilds; above staging's newest 20270423110000.
 
 -- One md5 per function over its body (CR stripped) and every catalog property listed above; its own search_path and
 -- qualified catalog names keep the text the same in any session.

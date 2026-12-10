@@ -4,7 +4,7 @@ import CustomerPrepCard from './CustomerPrepCard';
 
 // Office opens the Call Prep card (Mason, 8 Dec 2026). The card has no role test of its own and renders here with no
 // auth provider at all: whether a signed-in Office user gets the card is decided by the two reads, which
-// 20270423110000_office_reads_customer_prep_card.sql opens to Office (proved on the real schema by
+// 20270423160000_office_reads_customer_prep_card.sql opens to Office (proved on the real schema by
 // scripts/smoke/prove-office-prep-card-real-schema.mjs).
 const mocks = vi.hoisted(() => ({ rpc: vi.fn(), toast: vi.fn(), capture: vi.fn() }));
 vi.mock('../../lib/db', async (importOriginal) => ({ ...await importOriginal<typeof import('../../lib/db')>(), supabase: { rpc: mocks.rpc } }));

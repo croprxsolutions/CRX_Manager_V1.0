@@ -1,4 +1,4 @@
--- ROLLBACK for 20270423110000_office_reads_customer_prep_card.sql: puts the two Prep-card reads back to their
+-- ROLLBACK for 20270423160000_office_reads_customer_prep_card.sql: puts the two Prep-card reads back to their
 -- M14 (20270420180000) bodies (Office is refused again; the summary's total_qty sums across units again). Not a migration (it is not
 -- in supabase/migrations/); apply it only to undo that file. Same shape as the forward file: one `DO` statement, all or nothing in
 -- any apply mode; it locks, then refuses unless both functions are exactly the forward file's definitions (preflight pins are the

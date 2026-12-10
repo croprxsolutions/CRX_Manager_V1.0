@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270421100000_merge_zeta_cypermethrin_duplicates.sql (#2515,
+ * Real-schema proof for 20270422120000_merge_zeta_cypermethrin_duplicates.sql (#2515,
  * contract docs/plans/2026-12-09-zeta-cypermethrin-merge-CONTRACT.md).
  *
  * Builds the production baseline plus every post-baseline migration before the candidate in a network-disabled
@@ -22,7 +22,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, applyAsOneMessage, psql, scalar, USERS, ROOT } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270421100000_merge_zeta_cypermethrin_duplicates.sql';
+const CANDIDATE = '20270422120000_merge_zeta_cypermethrin_duplicates.sql';
 const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const body = readFileSync(FILE, 'utf8').replaceAll('\r\n', '\n');
 const MASON = '22c1fc50-4d2a-4baa-8ff8-341c0c7edd4f';

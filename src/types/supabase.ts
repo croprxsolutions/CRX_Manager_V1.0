@@ -520,11 +520,13 @@ export type Database = {
           id: string
           invoice_id: string | null
           notes: string | null
+          planned_acres: number | null
           product_data: Json
           record_number: string
           season: number | null
           source_id: string
           source_type: string
+          sprayed_revision: number | null
           total_acres: number | null
           total_volume: number | null
           total_volume_unit: string | null
@@ -545,11 +547,13 @@ export type Database = {
           id?: string
           invoice_id?: string | null
           notes?: string | null
+          planned_acres?: number | null
           product_data?: Json
           record_number: string
           season?: number | null
           source_id: string
           source_type: string
+          sprayed_revision?: number | null
           total_acres?: number | null
           total_volume?: number | null
           total_volume_unit?: string | null
@@ -570,11 +574,13 @@ export type Database = {
           id?: string
           invoice_id?: string | null
           notes?: string | null
+          planned_acres?: number | null
           product_data?: Json
           record_number?: string
           season?: number | null
           source_id?: string
           source_type?: string
+          sprayed_revision?: number | null
           total_acres?: number | null
           total_volume?: number | null
           total_volume_unit?: string | null
@@ -15206,6 +15212,7 @@ export type Database = {
           customer_id: string
           id: string
           invoice_id: string
+          kind: string
           reason: string
           reversed_at: string | null
           reversed_by: string | null
@@ -15219,6 +15226,7 @@ export type Database = {
           customer_id: string
           id?: string
           invoice_id: string
+          kind?: string
           reason: string
           reversed_at?: string | null
           reversed_by?: string | null
@@ -15232,6 +15240,7 @@ export type Database = {
           customer_id?: string
           id?: string
           invoice_id?: string
+          kind?: string
           reason?: string
           reversed_at?: string | null
           reversed_by?: string | null
@@ -20487,6 +20496,46 @@ export type Database = {
           unit_price: number | null
         }[]
       }
+      get_chemical_sale_history: {
+        Args: {
+          p_category?: string
+          p_customer_id?: string
+          p_end_date: string
+          p_manufacturer?: string
+          p_product_id?: string
+          p_start_date: string
+          p_vendor?: string
+        }
+        Returns: {
+          account_number: string | null
+          acres: number | null
+          category: string | null
+          crop: string | null
+          customer_id: string
+          customer_name: string
+          epa_registration: string | null
+          invoice_date: string
+          invoice_id: string
+          invoice_item_id: string
+          invoice_number: string
+          is_rup: boolean
+          line_order: number
+          manufacturer: string | null
+          // Manual semantic overlay: NULL for sales reps; cost and margin are admin-only (20270422180000).
+          margin_pct: number | null
+          product_id: string
+          product_name: string
+          quantity: number
+          split_group_id: string | null
+          split_pct: number | null
+          total_cents: number
+          total_cost_cents: number | null
+          unit: string | null
+          unit_cost_cents: number | null
+          unit_price_cents: number
+          vendor: string | null
+        }[]
+      }
       get_commission_balance_report: {
         Args: { p_as_of_date: string }
         Returns: {
@@ -20569,6 +20618,19 @@ export type Database = {
       get_customer_lapsed_products: {
         Args: { p_customer_id: string }
         Returns: Json
+      }
+      get_customer_opening_balances: {
+        Args: { p_customer_id: string }
+        Returns: {
+          active: boolean
+          amount_cents: number
+          as_of: string
+          entered_by_name: string | null
+          invoice_id: string | null
+          invoice_number: string | null
+          kind: string
+          prepay_credit_id: string | null
+        }[]
       }
       get_customer_prep_card: { Args: { p_customer_id: string }; Returns: Json }
       get_customer_purchase_summary: {
@@ -21018,6 +21080,10 @@ export type Database = {
       }
       get_month_end_unbilled: {
         Args: { p_period_end: string; p_period_start: string }
+        Returns: Json
+      }
+      get_invoice_early_pay: {
+        Args: { p_invoice_ids: string[] }
         Returns: Json
       }
       get_monthly_summary: {
@@ -22153,6 +22219,19 @@ export type Database = {
         }
         Returns: Json
       }
+      record_opening_balance: {
+        Args: {
+          p_allow_duplicate?: boolean
+          p_amount_cents: number
+          p_as_of: string
+          p_customer_id: string
+          p_due_date?: string
+          p_idempotency_key?: string
+          p_kind: string
+          p_note?: string
+        }
+        Returns: Json
+      }
       record_outside_refund: {
         Args: {
           p_allow_duplicate_reference?: boolean
@@ -22825,6 +22904,16 @@ export type Database = {
           p_idempotency_key?: string
           p_product_ids: string[]
           p_review_token: string
+        }
+        Returns: Json
+      }
+      set_invoice_early_pay_discount: {
+        Args: {
+          p_discount_date: string | null
+          p_idempotency_key: string
+          p_invoice_id: string
+          // 0 or NULL removes the offer.
+          p_rate_pct: number | null
         }
         Returns: Json
       }

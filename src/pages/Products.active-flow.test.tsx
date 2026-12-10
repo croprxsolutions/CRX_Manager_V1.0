@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   role: 'admin' as 'admin' | 'sales_rep',
   products: [] as Array<Record<string, unknown>>,
+  history: [] as Array<Record<string, unknown>>,
   rpc: vi.fn(),
   toast: vi.fn(),
   missingBrandsPanel: vi.fn(() => null),
@@ -28,7 +29,8 @@ vi.mock('../components/products/TypedBrandReview', () => ({ default: () => null 
 vi.mock('../components/deliveries/DeliveriesMissingBrands', () => ({ default: mocks.missingBrandsPanel }));
 vi.mock('../lib/db', async (original) => ({
   ...(await original<typeof import('../lib/db')>()),
-  supabase: { from: vi.fn(() => chainable({ data: mocks.products, error: null })) },
+  supabase: { from: vi.fn((table: string) => chainable({
+    data: table === 'product_change_history' ? mocks.history : mocks.products, error: null })) },
   supabaseUntyped: { rpc: (...args: unknown[]) => mocks.rpc(...args) },
   assertRpcResult: (data: unknown) => data,
   sanitizeError: (error: unknown) => (error as { message?: string } | null)?.message ?? String(error),
@@ -77,6 +79,19 @@ describe('product active review flow', () => {
     vi.resetAllMocks();
     mocks.role = 'admin';
     mocks.products.splice(0, mocks.products.length, active, inactive);
+    mocks.history.splice(0, mocks.history.length);
+  });
+
+  it('shows when an inactive product was last turned off, only while inactive products are listed', async () => {
+    // Newest first, as the read orders them: the 2026-08 turn-off is the latest.
+    mocks.history.push({ id: 9, product_id: inactive.id, changed_at: '2026-08-15T17:00:00Z' },
+      { id: 3, product_id: inactive.id, changed_at: '2026-01-10T17:00:00Z' });
+    await loaded();
+    expect(screen.queryByRole('columnheader', { name: /Turned off/ })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter by status' }), { target: { value: 'all' } });
+    expect(await screen.findByRole('columnheader', { name: /Turned off/ })).toBeInTheDocument();
+    expect(screen.getByText('8/15/2026')).toBeInTheDocument();
+    expect(screen.queryByText('1/10/2026')).not.toBeInTheDocument();
   });
 
   it('shows each blocker and offers no confirm action', async () => {

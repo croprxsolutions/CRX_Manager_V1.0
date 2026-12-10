@@ -20,11 +20,13 @@
  * MODEL TIERS (Codex 6 family — model names verified live 2026-09-23 against
  * codex-cli 0.156.1; needs codex-cli >= 0.156, which is what taught the CLI these
  * names — on 0.153 every `gpt-6-*` name was refused as unsupported):
- *   gpt-6.2-sol  : frontier tier → money / DB / complex units
- *   gpt-6-luna : workhorse     → standard UI units and mechanical sweeps (DEFAULT)
- *   The mission doc pins the tier per unit; the default is Luna.
- *   There is no `gpt-6-terra` or `gpt-6-spark` — the GPT-6 class ships two tiers,
- *   so the old three-tier split collapses onto Luna (volume) and Sol (money).
+ *   gpt-6.2-sol   : frontier tier → money / DB / complex units
+ *   gpt-6.1-terra : general builder → jobs handed over with the terra-build skill
+ *                   (Mason, 2026-12-09; Codex's default model on his account)
+ *   gpt-6-luna    : workhorse     → standard UI units and mechanical sweeps (DEFAULT)
+ *   The mission doc or the terra-build brief pins the tier per unit; the default is Luna.
+ *   `gpt-6-terra`, `gpt-6.2-terra` and `gpt-6-spark` are refused for this account
+ *   (probed 2026-11-03 and 2026-12-09); `gpt-6.1-terra` is the Terra that answers.
  *
  * --read-only : run with `--sandbox read-only` instead of full access — for review
  *   glances / verdict passes (e.g. the codex-push-guard verdict), where Codex must

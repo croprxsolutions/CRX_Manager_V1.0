@@ -415,13 +415,28 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData): Promise<JsPDFWith
   // Review #1873: the rows add up to BALANCE DUE as invoices.balance_cents does (a credit memo's credit used is +).
   const credit = data.credit_applied_cents ?? 0;
   if (credit > 0) totalRow('Credits Applied:', fmt(data.invoice_type === 'credit_memo' ? credit : -credit));
-  if ((data.write_off_cents ?? 0) > 0) totalRow('Write-off:', `-${fmt(data.write_off_cents ?? 0)}`);
+  // M5: the early-pay discount taken is part of write_off_cents; it prints as its own row.
+  const earlyPayCents = data.early_pay_row?.cents ?? 0;
+  if (earlyPayCents > 0) totalRow(`${data.early_pay_row?.label}:`, `-${fmt(earlyPayCents)}`);
+  if ((data.write_off_cents ?? 0) - earlyPayCents > 0) totalRow('Write-off:', `-${fmt((data.write_off_cents ?? 0) - earlyPayCents)}`);
 
   doc.setDrawColor(...black);
   doc.setLineWidth(0.6);
   doc.line(labelX, y - 4, valX, y - 4);
   y += 4;
   totalRow('BALANCE DUE:', fmt(data.balance_cents), true);
+  // M5 (chemical sales): the early-pay offer, or that it ended, under BALANCE DUE.
+  if (data.early_pay_note) {
+    doc.setFont('courier', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(90, 90, 90);
+    for (const line of doc.splitTextToSize(data.early_pay_note, valX - labelX) as string[]) {
+      doc.text(line, labelX, y);
+      y += 11;
+    }
+    doc.setTextColor(...black);
+    doc.setFontSize(9);
+  }
   // #33: informational Discount Earned line — recorded/printed, NOT deducted from the
   // balance (so Balance Due still reconciles to total − payments − prepay − write-off).
   if ((data.discount_earned_cents ?? 0) > 0) {

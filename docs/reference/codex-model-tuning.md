@@ -18,6 +18,7 @@ Mason's standing decisions: the 2026-09-20 tier split (Luna iterates, Sol is the
 | Early escalation of one review round for genuinely complex work (say why) | `gpt-6.2-sol` | `high` | `overnight-codex-gate.mjs --sol` |
 | Final exact-SHA ship gate for risky work (the only proof the push, merge, and migration guards accept) | `gpt-6.2-sol` | `high` | `scripts/write-codex-push-proof.mjs`, `.claude/hooks/codex-push-lib.mjs`, `.claude/hooks/migration-apply-lib.mjs`, `.codex/hooks/production-action-guard.mjs` |
 | Builder for a standard or mechanical unit | `gpt-6-luna` | `xhigh` | `scripts/codex-build.mjs` default |
+| Builder for a job handed over with the `terra-build` skill (Mason, 2026-12-09); reviewed by Luna, never by Terra | `gpt-6.1-terra` | `xhigh` (script default) | `.claude/skills/terra-build/SKILL.md` passes `--model gpt-6.1-terra` |
 | Builder for a money, database, or complex unit | `gpt-6.2-sol` | `xhigh` (script default) | the mission doc passes `--model gpt-6.2-sol` |
 | Read-only bug hunter | `gpt-6-luna` | not pinned (CLI default) | `scripts/codex-hunt.mjs` |
 | Plan, spec, or architecture review; a problem two review rounds could not settle | `gpt-6.2-astra` | `high`; `max` only for a foundation-wide or money-critical plan | run by hand (no script), e.g. `docs/plans/2026-09-11-open-pr-backlog-plan.md` |

@@ -261,6 +261,26 @@ export function ownerAcceptedForPr(proof, { number, url, exactHead, proofs, nowM
     && carriedChainProblem(proof, proofs, nowMs) === null;
 }
 
+/**
+ * Mason's own earlier skip behind a finding Sol labelled SAME: one on the list Sol was shown, for this
+ * pull request, in the same file, named by no other finding of the run. { on, severity } or null. It only
+ * words the request; his new reply is still what skips it.
+ */
+export function earlierSkipOf(record, f, pullRequest, pullRequestUrl) {
+  const c = (Array.isArray(record?.carry_candidates) ? record.carry_candidates : []).find((x) => x?.key === f?.same_as);
+  const file = findingFile(f?.text);
+  if (!c?.root || c.key !== carryKeyOf(c.root) || c.pull_request !== pullRequest || normUrl(c.pull_request_url) !== normUrl(pullRequestUrl) || !file || file !== findingFile(c.text)) return null;
+  if (record.findings.filter((x) => x.same_as === f.same_as).length !== 1) return null;
+  const on = c.root.accepted_at;
+  return Number.isFinite(Date.parse(on ?? "")) && SEVERITY_RANK[c.root.severity] ? { on, severity: c.root.severity } : null;
+}
+// Only a run that also has NEW findings is marked: an all-repeats run carries, or is asked as before.
+const markedSkipOf = (record, f, pullRequest, url) => (record.findings.some((x) => x.same_as === null) ? earlierSkipOf(record, f, pullRequest, url) : null);
+
+const repeatLine = (f) => `  Sol says you already skipped this on ${new Date(f.skippedEarlier.on).toLocaleDateString("en-US", { timeZone: "America/Chicago", dateStyle: "medium" })}.` +
+  (f.skippedEarlier.unchanged === true ? "" : " The file may have changed since then, so judge it again as written here.") +
+  (f.skippedEarlier.severity === f.severity ? "" : ` It was ${f.skippedEarlier.severity} then and is ${f.severity} now.`);
+
 /** The lines Mason reads before he replies to a skip request. Derived only from payload fields. */
 export function solSkipSummary(p) {
   const nums = (p.findings || []).map((f) => f.n);
@@ -268,7 +288,7 @@ export function solSkipSummary(p) {
     `${nums.length === 1 ? "This Sol finding gets fixed" : `These ${nums.length} Sol findings get fixed`} unless you skip ${nums.length === 1 ? "it" : "them"}. A skipped finding stays unfixed and the pull request may land with it.`,
     "",
     `Pull request: ${String(p.pullRequestUrl ?? "").replace(/^https:\/\/github\.com\//i, "").replace(/\/pull\//, "#")} (version ${String(p.prHead).slice(0, 12)})`,
-    ...(p.findings || []).map((f) => `Finding ${f.n} of ${p.findingCount} (${f.severity}): ${f.text}`),
+    ...(p.findings || []).flatMap((f) => [`Finding ${f.n} of ${p.findingCount} (${f.severity}): ${f.text}`, ...(f.skippedEarlier ? [repeatLine(f)] : [])]),
     "",
     `Each skipped finding's file and line go in ${DECISION_LOG_PATH}, which is public, with a fixed sentence; the finding's wording stays private.`,
     "Every other finding and every other safety check still applies.",
@@ -279,9 +299,17 @@ export function solSkipSummary(p) {
   ];
 }
 
-/** One request covering findings `numbers` of `record` (all of them when omitted). Field order is fixed. */
-export function buildSolSkipPayload({ record, numbers, pullRequest, pullRequestUrl, issuedAt, expiresAt, nonce, code, sessionId }) {
-  const want = numbers?.length ? numbers : record.findings.map((f) => f.n);
+/**
+ * One request covering findings `numbers` of `record` (all of them when omitted). Field order is fixed.
+ * In a run with NEW findings, repeats of his earlier skips are added, so he can skip them in the same reply
+ * (PR #2620, 2026-12-07). `sameChange(file, candidate)` true: the PR's change to that file is the one he
+ * skipped; otherwise the request says it may have changed. `alreadySkipped`: numbers a reply in this same
+ * Sol run already skipped; never added again, since leaving one out of a new reply would not reopen it.
+ */
+export function buildSolSkipPayload({ record, numbers, pullRequest, pullRequestUrl, issuedAt, expiresAt, nonce, code, sessionId, sameChange, alreadySkipped = [] }) {
+  const asked = numbers?.length ? numbers : record.findings.map((f) => f.n);
+  const repeats = record.findings.filter((f) => !alreadySkipped.includes(f.n) && markedSkipOf(record, f, pullRequest, pullRequestUrl)).map((f) => f.n);
+  const want = [...new Set([...asked, ...repeats])].sort((a, b) => a - b);
   const p = {
     purpose: OWNER_SOL_SKIP_PURPOSE,
     pullRequest,
@@ -289,7 +317,11 @@ export function buildSolSkipPayload({ record, numbers, pullRequest, pullRequestU
     prHead: record.head_sha,
     baseSha: record.base_sha,
     reviewedAt: record.timestamp,
-    findings: want.map((n) => record.findings[n - 1]).map(({ n, severity, text }) => ({ n, severity, text })),
+    findings: want.map((n) => record.findings[n - 1]).map((f) => {
+      const found = markedSkipOf(record, f, pullRequest, pullRequestUrl);
+      const skippedEarlier = found && { ...found, unchanged: sameChange?.(findingFile(f.text), record.carry_candidates.find((c) => c.key === f.same_as)) === true };
+      return { n: f.n, severity: f.severity, text: f.text, ...(skippedEarlier ? { skippedEarlier } : {}) };
+    }),
     findingCount: record.findings.length,
     issuedAt,
     expiresAt,
@@ -322,6 +354,8 @@ export function verifySolSkip({ approval, record, checkReply, checkShown }) {
   for (const f of p.findings) {
     const r = record.findings[f?.n - 1];
     if (!r || f.n !== r.n || f.severity !== r.severity || f.text !== r.text) return no("it shows a finding this Sol run did not report");
+    const listed = f.skippedEarlier && markedSkipOf(record, r, p.pullRequest, p.pullRequestUrl);
+    if (f.skippedEarlier && (!listed || listed.on !== f.skippedEarlier.on || listed.severity !== f.skippedEarlier.severity)) return no("it shows an earlier skip this Sol run does not list");
   }
   if (!Number.isInteger(p.pullRequest) || p.pullRequest <= 0) return no("it names no pull request");
   if (pullRequestUrlFor(p.pullRequestUrl, p.pullRequest) === null) return no("it does not name the pull request's repository");
@@ -709,6 +743,12 @@ export function carriedAcceptances({ record, prNumber, prUrl, proofs, nowMs = Da
   return { accepted };
 }
 
+/** `(file, candidate)`: is the PR's own change to `file` at the record's head the one at `candidate.from_head`? */
+export const sameChangeIn = (git, record) => (file, c) => {
+  const now = prOwnChange(git, record.base_sha, record.head_sha, file);
+  return now !== null && now === prOwnChange(git, c.from_base, c.from_head, file);
+};
+
 /**
  * The one check `owner-accept-sol-finding.mjs --log` and the proof writer share: may every BLOCKER/HIGH
  * of `record` carry Mason's earlier skip? Only a staging PR's review, and only through carriedAcceptances.
@@ -718,12 +758,7 @@ export function carryForRecord({ record, proofs, git, prNumber, prUrl, nowMs = D
   if (record?.review_ref !== "origin/staging" || record?.release_rules === true) {
     return { problem: "only a pull request into staging, reviewed against origin/staging, can carry a skip" };
   }
-  const sameChange = (file, c) => {
-    const now = prOwnChange(git, record.base_sha, record.head_sha, file);
-    const then = prOwnChange(git, c.from_base, c.from_head, file);
-    return now !== null && then !== null && now === then;
-  };
-  return carriedAcceptances({ record, prNumber, prUrl, proofs, nowMs, sameChange });
+  return carriedAcceptances({ record, prNumber, prUrl, proofs, nowMs, sameChange: sameChangeIn(git, record) });
 }
 
 /** The Sol prompt lines listing this PR's skipped findings; [] when there are none (old prompt unchanged). */

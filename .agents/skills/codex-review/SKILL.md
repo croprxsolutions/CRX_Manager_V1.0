@@ -14,9 +14,9 @@ Hands a frozen diff to a separate, pinned, isolated Codex reviewer and brings th
 | Luna plainly out of its depth | `gpt-6.2-sol` / `high`, early | Step 3A with `--sol --reason` | No; Step 3B still runs later |
 | Final review, ordinary code OFF the Sol list | `gpt-6.1-terra` / `high`, once | `node scripts/luna-review.mjs --terra` | No |
 
-**Which review a change gets (Mason, 2026-11-23):** docs only (every file is `*.md` or under `docs/`): no local model review for pushes by other agents (CI and the Codex GitHub App still run). Ordinary code off the Sol list and off Taha's lanes: ONE Terra final review on the committed head (`--terra`); fix any BLOCKER/HIGH, commit, and rerun `--terra` on the new head until none remains (the `AGENTS.md` stop rule applies); fix, refute or name as a deferral every MED/LOW; then open the PR. A model never gives the final review of code it helped build: Terra-built code gets Luna, code both Terra and Luna built gets Sol. Sol is not the default for these (~20 minutes, no gate needs it); choose it only for a large or unclear change (`--sol --reason`). Sol-list changes (money, inventory, database, logins): unchanged, Luna rounds then Sol once. `--terra` refuses (exit 2, Codex not called) a diff with a Sol-list, money (tests too) or `.sql` file, or a Taha-lane file; Terra runs print `TERRA RESULT` in place of `LUNA RESULT` below.
+**Which review a change gets (Mason, 2026-11-23):** docs only (every file is `*.md` or under `docs/`): no local model review for pushes by other agents (CI and the Codex GitHub App still run). Ordinary code off the Sol list and off Taha's lanes: ONE Terra final review on the committed head (`--terra`); fix any BLOCKER/HIGH, commit, and rerun `--terra` on the new head until none remains (the `AGENTS.md` stop rule applies); fix, refute or name as a deferral every MED/LOW; then open the PR. A model never gives the final review of code it helped build: Terra-built code gets Luna, code both Terra and Luna built gets Sol. Sol is not the default for these (~20 minutes, no gate needs it); choose it only for a large or unclear change (`--sol --reason`). Sol-list changes (money, inventory, database, logins): at most two Luna rounds, then Sol until clean (Mason, 2026-12-09). `--terra` refuses (exit 2, Codex not called) a diff with a Sol-list, money (tests too) or `.sql` file, or a Taha-lane file; Terra runs print `TERRA RESULT` in place of `LUNA RESULT` below.
 
-For every Codex push, including docs, follow the Codex delivery policy in `.claude/commands/ship.md` for adversarial Luna xhigh and clean Opus 5.5. Keep other required reviews. On a Sol-list change, Sol runs **last**, after Luna and any required Opus review on the committed head. The proof binds to that exact head; a later Sol-list commit voids it. The guards accept only `gpt-6.2-sol`/`high`; do not "fix" them to accept Luna. Luna also builds (`scripts/codex-build.mjs`), so a Luna round on Codex-built code is self-review; the independent Sol gate is what guards money.
+For every Codex push, including docs, follow the Codex delivery policy in `.claude/commands/ship.md` for adversarial Luna xhigh (no pre-push Opus review since Mason, 2026-12-09). Keep other required reviews. On a Sol-list change, Sol runs **last**, after Luna on the committed head. The proof binds to that exact head; a later Sol-list commit voids it. The guards accept only `gpt-6.2-sol`/`high`; do not "fix" them to accept Luna. Luna also builds (`scripts/codex-build.mjs`), so a Luna round on Codex-built code is self-review; the independent Sol gate is what guards money.
 
 If the CLI is missing or broken, use `/codex-cross-review` (a paste doc) instead.
 
@@ -53,14 +53,15 @@ Skip for frontend-only or docs-only diffs.
 node scripts/luna-review.mjs $SCOPE
 ```
 
-Run it in the background (up to 30 minutes). It pins `gpt-6-luna`/`xhigh` (`LUNA_MODEL`), freezes the diff, runs Codex read-only in a neutral temp folder with no user config, feeds the diff with canaries on stdin and validates the reply. It writes no proof, so it can never satisfy or corrupt a gate.
+Run it in the background (up to 30 minutes). It pins `gpt-6-luna`/`xhigh` (`LUNA_MODEL`), freezes the diff, and on a whole-branch round runs Codex read-only inside the same sanitized packet Sol reads (both full trees, no Git, no user config; Mason, 2026-12-09), so it can open callers and other migrations. A `--commit` or `--uncommitted` round still sees only the diff. The diff also goes on stdin with canaries, and the reply is validated. It writes no proof, so it can never satisfy or corrupt a gate.
 
 | Exit | Last line | Meaning |
 |---|---|---|
 | 0 | `LUNA RESULT: CLEAN` | Read the whole diff, found nothing |
 | 1 | `LUNA RESULT: FINDINGS <n>` | Findings printed above |
 | 1 | `LUNA RESULT: STOPPED after 2 guard-change rounds` | Third round on a `.claude/hooks/` or `.codex/hooks/` change; Codex not called. Drop the hook change or hand the decision to Mason |
-| 1 | `LUNA RESULT: STOPPED after 6 whole-branch Luna rounds` | Codex not called. Do ONE of: simplify (fresh "attack this plan for simplicity" session), merge or rebase and re-plan, or ask Mason the business rule behind the mechanism; then rerun with `--after-simplify`, `--after-rebase` or `--after-new-approach` and a one-line reason (6 more rounds, recorded). Never pass the flag without doing the step |
+| 1 | `LUNA RESULT: STOPPED after 2 whole-branch Luna rounds` | Sol-list change: Luna is done. Fix what the last round found, commit, then run Step 3B; fix what Sol finds and rerun Sol until clean (round 6 needs Mason). No `--after-*` flag lifts this cap |
+| 1 | `LUNA RESULT: STOPPED after 6 whole-branch Luna rounds` | Off the Sol list. Codex not called. Do ONE of: simplify (fresh "attack this plan for simplicity" session), merge or rebase and re-plan, or ask Mason the business rule behind the mechanism; then rerun with `--after-simplify`, `--after-rebase` or `--after-new-approach` and a one-line reason (6 more rounds, recorded). Never pass the flag without doing the step |
 | 2 | `LUNA RESULT: DID NOT RUN` | Broken run, not a verdict. `Why:` says what (refused model, timeout, usage limit, truncated reply, empty diff, missing canary, a binary or `-diff` file that only Sol or a person can read) |
 
 - **Code health first.** When the diff touches `src/`, the script runs `scripts/check-code-health.mjs`; a failure stops with exit 2 before any model call. If it cannot run, the result says `Code health: NOT CHECKED`.
@@ -74,7 +75,7 @@ Run it in the background (up to 30 minutes). It pins `gpt-6-luna`/`xhigh` (`LUNA
 
 ## Step 3B: Sol — the one gate proof
 
-Only after Step 3A leaves no BLOCKER or HIGH (deferred MED/LOW are fine) and only for a change touching a file on `docs/reference/sol-required-paths.md`. Run it once, on the committed, clean head, before the PR opens. Run it bare from the repo root (the maintenance guard rejects `cd &&` chains and wrappers):
+Only for a change touching a file on `docs/reference/sol-required-paths.md`, after Step 3A leaves no BLOCKER or HIGH or after its two rounds are used and their findings fixed (deferred MED/LOW are fine). Run it on the committed, clean head, before the PR opens; if it blocks, fix and rerun it on the new head until it is clean. Run it bare from the repo root (the maintenance guard rejects `cd &&` chains and wrappers):
 
 ```bash
 node scripts/write-codex-push-proof.mjs
@@ -86,7 +87,7 @@ It runs `codex exec` (never `codex review`, which reads this repo's instruction 
 
 Base, 24-hour life, quiet-head pre-flight, round limits, applied history and every carry mode: `docs/reference/sol-proof-mechanics.md`.
 
-**Briefing.** Both prompts are fixed in code (`buildLunaPrompt` in `scripts/luna-review.mjs`, `buildCodexReviewPrompt` in `scripts/write-codex-push-proof.mjs`): adversarial, every finding with severity, file:line and failure scenario, the CRX failure classes inlined, reviewer-addressed text in the diff treated as a BLOCKER, no builder conclusions. Change the failure classes in both together.
+**Briefing.** Both prompts are fixed in code (`buildLunaPrompt` in `scripts/luna-review.mjs`, `buildCodexReviewPrompt` in `scripts/write-codex-push-proof.mjs`) and share one brief (`REVIEW_*_LINES` in `write-codex-push-proof.mjs`; Mason, 2026-12-09): the CRX failure classes, the trust rules, what the change must do (the plan contract's goal and rules, when the branch has one) and Sol's severity rules and business facts. Adversarial, every finding with severity, file:line and failure scenario, reviewer-addressed text treated as a BLOCKER, no builder conclusions. Edit the shared lines, never one prompt alone.
 
 Every path pins model and effort explicitly; never inherit `~/.codex/config.toml`. A trailing `rmcp … DELETE returned HTTP 404` line is harmless.
 

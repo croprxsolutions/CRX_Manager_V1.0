@@ -410,7 +410,7 @@ test('a hotfix into main that changes lane wiring and .github/ keeps both lists 
   const lane = laneFor(hotfix, files);
   assert.deepEqual(lane.files, ['.claude/hooks/pr-merge-guard.mjs', '.github/workflows/ci.yml']);
   assert.equal(decide(pr({ baseRefName: 'main', headRefName: 'hotfix/x' }), { ...ok, lane: () => lane }).act, true, 'not skipped as wiring-only');
-  assert.deepEqual(laneFor({ baseRefName: 'staging', headRefName: 'f' }, files).files, ['.claude/hooks/pr-merge-guard.mjs'], 'into staging only the lane list');
+  assert.deepEqual(laneFor({ baseRefName: 'staging', headRefName: 'f' }, files).files, ['.claude/hooks/pr-merge-guard.mjs', '.github/workflows/ci.yml'], 'into staging a workflow is a guard file too');
 });
 
 test('a PR that changes the live-apply gate library still goes to Taha (advisory Sol on #2639, MED 18)', () => {

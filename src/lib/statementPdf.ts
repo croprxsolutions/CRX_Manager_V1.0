@@ -887,6 +887,7 @@ function buildShortDescription(tx: DetailedStatementTransaction): string {
   if (tx.invoice_type === 'chemical_sale') {
     return tx.description || 'Chemical Sale';
   }
+  if (tx.invoice_type === 'opening_balance') return tx.description || 'Opening balance';
   return tx.description || 'Misc Charge';
 }
 

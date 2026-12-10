@@ -27,6 +27,7 @@ import {
   Q_MARGIN_X, Q_MUTED, Q_NOTE_BG, Q_TABLE, Q_TEXT, Q_TOTALS_RULE, Q_TOTALS_WIDTH,
 } from "./quoteStyle.ts";
 import { CRX_GREEN, formatCents as fmt, type JsPDFWithAutoTable, type PdfLib, RED } from "./theme.ts";
+import { chicagoToday, earlyPayPdfLines } from "./earlyPay.ts";
 
 type AutoTable = PdfLib["autoTable"];
 
@@ -379,6 +380,10 @@ export interface InvoicePdfData {
   // printed as a labeled line but NEVER subtracted from total/balance (no double-count;
   // the real reduction flows through payments/write-off). Absent/0 = no line printed.
   discount_earned_cents?: number;
+  // M5 (chemical sales): the early-pay discount taken, as its own row above Balance due (part of write_off_cents),
+  // and the offer or "ended" note under it (get_invoice_early_pay; the same words for every role).
+  early_pay_row?: { label: string; cents: number } | null;
+  early_pay_note?: string | null;
 
   // Field application context
   crop_type?: string;
@@ -605,6 +610,23 @@ export async function buildInvoicePdfDataFromRow(
   const pickHeader = inv.header_notes !== undefined ? inv.header_notes : billingRow?.header_notes;
   const pickFooter = inv.footer_notes !== undefined ? inv.footer_notes : billingRow?.footer_notes;
   const pickDiscount = inv.discount_earned_cents !== undefined ? inv.discount_earned_cents : billingRow?.discount_earned_cents;
+  // M5: a chemical sale's early-pay offer is a real discount now; read it only when there can be one (an offer, or a
+  // write-off that may be the discount taken). Before the migration is applied the read does not exist: no line.
+  let earlyPay: ReturnType<typeof earlyPayPdfLines> = { note: null, row: null };
+  // Without the M5 read (not applied, or rolled back) a chemical sale's offer prints the pre-M5 "Discount Earned" line.
+  let earlyPayMissing = false;
+  if (inv.invoice_type === 'chemical_sale' && ((pickDiscount ?? 0) > 0 || (inv.write_off_cents ?? 0) > 0)) {
+    const { data: ep, error: epError } = await db.rpc('get_invoice_early_pay', { p_invoice_ids: [inv.id] })
+      .then((r) => r, () => ({ data: null, error: { code: 'fetch' } }));
+    earlyPayMissing = (epError as { code?: string } | null)?.code === 'PGRST202';
+    if ((epError && !earlyPayMissing) || (!epError && !Array.isArray(ep))) throw new InvoiceDetailsUnavailableError();
+    const row = Array.isArray(ep) ? ep[0] as { offer_cents: number; discount_date: string | null; taken_cents: number; taken_on: string | null; paid_on?: string | null; blocked?: string | null } | undefined : undefined;
+    if (row) {
+      // "paid 12/9": the last payment date counted, not the day the discount was booked (Sol r1).
+      earlyPay = earlyPayPdfLines({ offerCents: row.offer_cents, discountDate: row.discount_date, balanceCents: inv.balance_cents || 0,
+        takenCents: row.taken_cents, takenOn: row.paid_on ?? row.taken_on, blocked: row.blocked ?? null }, chicagoToday());
+    }
+  }
   // #2: diluent rate. Caller-supplied (in-editor live form) wins; a list caller omits
   // it and we fall back to the persisted column.
   const pickDiluent = inv.diluent_gpa !== undefined ? inv.diluent_gpa : billingRow?.diluent_rate_gpa;
@@ -682,8 +704,10 @@ export async function buildInvoicePdfDataFromRow(
     takes_charge_lines: takesChargeLines(inv.invoice_type, billingRow),
     credit_applied_cents: (inv.credit_applied_cents !== undefined ? inv.credit_applied_cents : billingRow?.credit_applied_cents) || 0,
     balance_cents: inv.balance_cents || 0,
-    // #33: informational Discount Earned line (does NOT change total/balance).
-    discount_earned_cents: pickDiscount || 0,
+    // #33: informational Discount Earned line (does NOT change total/balance). A chemical sale prints M5's words.
+    discount_earned_cents: inv.invoice_type === 'chemical_sale' && !earlyPayMissing ? 0 : pickDiscount || 0,
+    early_pay_row: earlyPay.row,
+    early_pay_note: earlyPay.note,
     options,
   };
 }
@@ -1318,7 +1342,9 @@ function paymentRows(data: InvoicePdfData): Array<[string, string]> {
     ['Payments', `-${fmt(data.paid_amount_cents)}`, data.paid_amount_cents],
     ['Prepay applied', `-${fmt(data.prepay_applied_cents)}`, data.prepay_applied_cents],
     ['Credits applied', fmt(data.invoice_type === 'credit_memo' ? credit : -credit), credit],
-    ['Write-off', `-${fmt(data.write_off_cents ?? 0)}`, data.write_off_cents ?? 0],
+    // M5: the early-pay discount taken is part of write_off_cents; it prints as its own row.
+    [data.early_pay_row?.label ?? '', `-${fmt(data.early_pay_row?.cents ?? 0)}`, data.early_pay_row?.cents ?? 0],
+    ['Write-off', `-${fmt((data.write_off_cents ?? 0) - (data.early_pay_row?.cents ?? 0))}`, (data.write_off_cents ?? 0) - (data.early_pay_row?.cents ?? 0)],
   ];
   return rows.filter(([, , cents]) => cents > 0).map(([label, value]) => [label, value]);
 }
@@ -1414,6 +1440,15 @@ function drawBalanceDue(p: Page, x: number): void {
     doc.text('Discount earned (if paid early)', x, p.y + 8);
     doc.text(fmt(data.discount_earned_cents ?? 0), p.pageW - Q_MARGIN_X, p.y + 8, { align: 'right' });
     p.y += 12;
+  }
+  // M5: the early-pay offer (or that it ended) under Balance due.
+  if (data.early_pay_note) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...Q_MUTED);
+    const lines = doc.splitTextToSize(data.early_pay_note, p.pageW - Q_MARGIN_X - x) as string[];
+    lines.forEach((line, i) => doc.text(line, x, p.y + 8 + i * 9));
+    p.y += 4 + lines.length * 9;
   }
 }
 

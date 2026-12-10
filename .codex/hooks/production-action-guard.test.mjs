@@ -177,6 +177,8 @@ function makeRepo(changePath, changeContent) {
   writeFileSync(target, changeContent, "utf8");
   git(repo, ["add", changePath]);
   git(repo, ["commit", "-m", "test change"]);
+  // Luna reviewed the test commit, so the pre-push review gate passes and the other gates are what is tested.
+  recordReviewReceipt({ dir: receiptDirFor(path.join(repo, ".git")), kind: "luna", head: git(repo, ["rev-parse", "HEAD"]), verdict: "clean" });
   return {
     repo,
     sha: git(repo, ["rev-parse", "HEAD"]),
@@ -209,7 +211,10 @@ for (const command of ["gh pr $'\\x6derge' 999999", "v=merge; gh pr $v 999999", 
 }
 assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "gh pr view $N --json state" } }).blocked, false);
 
+// Every Codex push needs a Luna review on record (Mason, 2026-12-09); these tests are about the other
+// gates, so the pushed HEAD gets one. The refusal itself is tested near the end of this file.
 function evaluatePush(repo, nowMs = Date.now(), command = "git push origin HEAD:main") {
+  recordReviewReceipt({ dir: receiptDirFor(path.join(repo, ".git")), kind: "luna", head: git(repo, ["rev-parse", "HEAD"]), verdict: "clean" });
   return evaluateProductionAction({
     toolName: "PowerShell",
     toolInput: { command },
@@ -4166,6 +4171,7 @@ try {
       assert.equal(mergeUpdated({ claim: realClaim("codex-A") }).blocked, false, "#1948: the holder keeps merging");
       // Ordinary pushes take no claim (Mason, 2026-11-23): a push to a claimed branch is
       // allowed and records nothing.
+      recordReviewReceipt({ dir: receiptDirFor(path.join(stale.repo, ".git")), kind: "luna", head: git(stale.repo, ["rev-parse", "HEAD"]), verdict: "clean" });
       const pushAs = (sessionId, command) => evaluateProductionAction({
         toolName: "PowerShell", toolInput: { command }, repoDir: stale.repo, nowMs: now, claim: realClaim(sessionId),
       });
@@ -4323,7 +4329,7 @@ try {
       `gh api -X POST ${replyEndpoint} -f body='Fixed in abc123.'`,
       `gh api --method POST ${replyEndpoint} --raw-field body='Fixed.'`,
       `gh api ${replyEndpoint} -f body="Fixed in abc123."`,
-      `gh api ${replyEndpoint} -f body='Fixed; see a & b | c. No git push happened.'`,
+      `gh api ${replyEndpoint} -f body='Fixed; see a & b | c. Nothing was pushed.'`,
     ]) {
       const verdict = evaluateProductionAction({ toolName, toolInput: { command } });
       assert.equal(verdict.blocked, false, `a plain reply is allowed: ${command} -> ${verdict.reason}`);
@@ -4347,7 +4353,8 @@ try {
 
   console.log(`TRANSCRIPT DENY (no proof): exit=${deniedProcess.status} stdout=${deniedProcess.stdout}`);
   console.log(`TRANSCRIPT ALLOW (valid wrapper-shaped proof): exit=${allowedProcess.status} stdout=${JSON.stringify(allowedProcess.stdout)}`);
-  // Codex pre-push reviews: receipts per head; a missing one only WARNS (Mason, 2026-12-03 "A warn").
+  // Codex pre-push review: receipts per head. A push with no Luna (or clean Sol) review on record is
+  // REFUSED (Mason, 2026-12-09: "Luna required, hard block"); it only warned before.
   {
     const commonDir = tempDir("review-receipts-");
     tempRoots.push(commonDir);
@@ -4355,53 +4362,112 @@ try {
     const head = "a".repeat(40);
     const other = "b".repeat(40);
     const refs = { "HEAD^{commit}": head, "feature^{commit}": head, "other-branch^{commit}": other };
-    const fakeGit = (args) => (args.includes("--git-common-dir") ? `${commonDir}\n` : `${refs[args.at(-1)]}\n`);
+    const fakeGit = (args) => {
+      if (args.includes("--git-common-dir")) return `${commonDir}\n`;
+      // Like real git: `git config` with no match exits non-zero.
+      if (args[0] === "config" && refs[args.at(-1)] === undefined) throw new Error("exit 1");
+      return `${refs[args.at(-1)]}\n`;
+    };
     const notice = (segment) => prePushReviewNotice({ segment, repoDir: commonDir, runGit: fakeGit });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh", "Opus 5.5 (clean)"], "no receipts: both missing");
-    assert.match(notice("git push origin feature"), /^CODEX PUSH WARNING: no record that Luna xhigh or Opus 5\.5 \(clean\) reviewed aaaaaaaaaaaa .*The push goes through/s);
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh"], "no receipts: Luna missing");
+    assert.match(notice("git push origin feature"), /^CODEX PUSH GATE: no record that Luna xhigh reviewed aaaaaaaaaaaa .*The push is refused/s);
+    // The pre-push Opus review was dropped (Mason, 2026-12-09): no Opus receipt is asked for or counted.
+    assert.doesNotMatch(notice("git push origin feature"), /Opus|run-claude-review/);
+    recordReviewReceipt({ dir, kind: "opus", head, verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh"], "an Opus receipt does not count");
+    recordReviewReceipt({ dir, kind: "luna", head: "c".repeat(40), verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh"], "a Luna on another head does not count");
+    recordReviewReceipt({ dir, kind: "sol", head: other, verdict: "findings" });
+    assert.deepEqual(missingPrePushReviews({ dir, head: other }), ["Luna xhigh"], "a Sol that was not clean does not count");
+    recordReviewReceipt({ dir, kind: "sol", head: other, verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head: other }), [], "a clean Sol stands in for Luna");
     recordReviewReceipt({ dir, kind: "luna", head, verdict: "findings" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "Luna with findings still counts as run");
-    recordReviewReceipt({ dir, kind: "opus", head: other, verdict: "clean" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a clean Opus on another head does not count");
-    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "findings" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a non-clean Opus does not count");
-    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "clean" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), [], "both receipts on the head");
-    assert.equal(notice("git push origin feature"), "", "both reviews: no warning");
+    assert.deepEqual(missingPrePushReviews({ dir, head }), [], "Luna with findings still counts as run");
+    assert.equal(notice("git push origin feature"), "", "Luna ran: allowed");
     assert.equal(notice("git push"), "", "no refspec pushes HEAD");
-    // The pushed ref is checked, not HEAD (Luna MED on this change).
-    assert.match(notice("git push origin other-branch:feature"), /Luna xhigh reviewed bbbbbbbbbbbb/, "an unreviewed pushed ref warns even when HEAD is reviewed");
-    assert.match(notice("git push origin feature +other-branch:x"), /^CODEX PUSH WARNING: [^\n]*bbbbbbbbbbbb[^\n]*\n$/, "only the unreviewed ref of two warns");
+    // The pushed ref is checked, not HEAD (Luna MED on #3063).
+    const unreviewedHead = "d".repeat(40);
+    refs["fresh^{commit}"] = unreviewedHead;
+    assert.match(notice("git push origin fresh:feature"), /Luna xhigh reviewed dddddddddddd/, "an unreviewed pushed ref is refused even when HEAD is reviewed");
+    assert.match(notice("git push origin feature +fresh:x"), /^CODEX PUSH GATE: [^\n]*dddddddddddd[^\n]*\n$/, "one unreviewed ref of two is refused");
     assert.equal(notice("git push origin :old-branch"), "", "a deletion sends no commit");
-    // Luna round 2: a --delete push sends no commit; pushes that send unnamed refs say so.
     for (const deletion of ["git push origin --delete old-branch", "git push -d origin old-branch", "git push --del origin x"]) {
       assert.equal(notice(deletion), "", `a deletion sends no commit: ${deletion}`);
     }
     assert.deepEqual(pushSourceRefs("git push -o ci.skip origin feature"), ["feature"], "-o's value is not a delete flag");
-    const unnamed = /this push can send branches or tags it does not name/;
-    for (const wide of ["git push --tags origin", "git push --all origin", "git push --mirror origin", "git push origin 'refs/heads/*:refs/heads/*'"]) {
-      assert.match(notice(wide), unnamed, `unnamed refs warn: ${wide}`);
+    const unnamed = /this push can send branches or tags it does not name.*the push is refused/;
+    for (const wide of [
+      "git push --tags origin", "git push --all origin", "git push --mirror origin", "git push origin 'refs/heads/*:refs/heads/*'",
+      // Codex App P2 on #3342: a bare `:` pushes every matching branch.
+      "git push origin :", "git push origin +:", "git push origin feature :",
+    ]) {
+      assert.match(notice(wide), unnamed, `unnamed refs are refused: ${wide}`);
     }
     assert.doesNotMatch(notice("git push --follow-tags origin feature"), unnamed, "--follow-tags is not --tags");
     refs["push.default"] = "matching";
-    assert.match(notice("git push"), unnamed, "no refspec under push.default=matching warns");
+    assert.match(notice("git push"), unnamed, "no refspec under push.default=matching is refused");
     assert.doesNotMatch(notice("git push origin feature"), unnamed, "a named refspec ignores push.default");
     delete refs["push.default"];
+    // Codex App P2 on #3342: with no refspec, a remote.<name>.push mapping picks what is sent, not HEAD.
+    const remoteKey = "^remote\\..*\\.(push|mirror)$";
+    refs[remoteKey] = "remote.origin.push refs/heads/unreviewed:refs/heads/x";
+    assert.match(notice("git push"), unnamed, "no refspec under a remote push mapping is refused");
+    assert.match(notice("git push origin"), unnamed, "a remote name alone still uses the mapping");
+    assert.doesNotMatch(notice("git push origin feature"), unnamed, "a named refspec overrides the mapping");
+    // Codex App P2 on #3342: a remote set to mirror sends every ref, named branch or not.
+    refs[remoteKey] = "remote.origin.mirror true";
+    assert.match(notice("git push"), unnamed, "a mirror remote is refused");
+    assert.match(notice("git push origin feature"), unnamed, "a mirror remote is refused even with a named branch");
+    refs[remoteKey] = "remote.origin.mirror false";
+    assert.equal(notice("git push origin feature"), "", "mirror=false is a normal remote");
+    delete refs[remoteKey];
+    // Codex App P2 on #3342: command-line config can change what a push sends.
+    const cliConfig = /sets git config on the command line/;
+    for (const viaCli of [
+      "git -c push.default=matching push", "git -C . -c remote.origin.mirror=true push origin feature",
+      "git --config-env=remote.origin.push=V push", "GIT_CONFIG_PARAMETERS=x git push origin feature",
+    ]) {
+      assert.match(notice(viaCli), cliConfig, `command-line config is refused: ${viaCli}`);
+    }
+    assert.match(prePushReviewNotice({ segment: "git push origin feature", repoDir: commonDir, runGit: fakeGit,
+      command: "export GIT_CONFIG_COUNT=1; git push origin feature" }), cliConfig, "GIT_CONFIG set earlier in the command");
+    assert.equal(notice("git -C ../x push origin feature"), "", "-C is not -c");
+    assert.equal(notice("git push -o ci.skip origin feature"), "", "a push option is not config");
     assert.deepEqual(pushSourceRefs("git push -u origin HEAD:feature"), ["HEAD"]);
     assert.deepEqual(pushSourceRefs("git -C ../x push --force-with-lease=a:b origin refs/heads/a:b c"), ["refs/heads/a", "c"]);
-    assert.throws(() => recordReviewReceipt({ dir, kind: "sol", head, verdict: "clean" }), /unknown review kind/);
+    assert.throws(() => recordReviewReceipt({ dir, kind: "terra", head, verdict: "clean" }), /unknown review kind/);
     assert.throws(() => recordReviewReceipt({ dir, kind: "luna", head: "abc", verdict: "clean" }), /40-character head/);
-    for (let i = 0; i < 405; i += 1) recordReviewReceipt({ dir, kind: "luna", head: i.toString(16).padStart(40, "0"), verdict: "clean" });
-    assert.equal(readdirSync(dir).length, 400, "only the newest 400 receipts are kept");
-    // PR #3063 Codex App P2: slow git cannot run past the notice deadline.
+    // Slow git cannot run past the deadline (PR #3063 Codex App P2), and running out of time refuses.
     let fakeNow = 0;
     const slowGit = (args) => { fakeNow += 4_000; return fakeGit(args); };
-    const timed = prePushReviewNotice({ segment: "git push origin other-branch:a other-branch:b other-branch:c", repoDir: commonDir, runGit: slowGit, clock: () => fakeNow, deadlineMs: 10_000 });
-    assert.equal((timed.match(/bbbbbbbbbbbb/g) || []).length, 2, "two refs checked before the deadline");
-    assert.match(timed, /ran out of time .*The push goes through\.\n$/, "the rest are skipped with a warning");
-    assert.match(prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: fakeGit, clock: () => 5, deadlineMs: 5 }), /^CODEX PUSH WARNING: ran out of time/);
+    const timed = prePushReviewNotice({ segment: "git push origin feature:a feature:b feature:c", repoDir: commonDir, runGit: slowGit, clock: () => fakeNow, deadlineMs: 10_000 });
+    assert.match(timed, /^CODEX PUSH GATE: ran out of time .*the push is refused/, "out of time is refused, not waved through");
+    assert.match(prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: fakeGit, clock: () => 5, deadlineMs: 5 }), /^CODEX PUSH GATE: ran out of time/);
     const broken = prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: () => { throw new Error("git missing"); } });
-    assert.match(broken, /^CODEX PUSH WARNING: could not check .*git missing.*The push goes through\.\n$/s, "a failure only warns");
+    assert.match(broken, /^CODEX PUSH GATE: could not check .*git missing.*the push is refused\.\n$/s, "a failure refuses (fails closed)");
+    for (let i = 0; i < 405; i += 1) recordReviewReceipt({ dir, kind: "luna", head: i.toString(16).padStart(40, "0"), verdict: "clean" });
+    assert.equal(readdirSync(dir).length, 400, "only the newest 400 receipts are kept");
+
+    // End to end through the guard: a real repo whose new commit has no review is refused, plain or nested.
+    const fresh = makeRepo("src/components/Fresh.tsx", "export const fresh = 1;\n");
+    writeFileSync(path.join(fresh.repo, "src", "components", "Fresh.tsx"), "export const fresh = 2;\n", "utf8");
+    git(fresh.repo, ["commit", "-am", "unreviewed change"]);
+    const unreviewed = git(fresh.repo, ["rev-parse", "HEAD"]);
+    for (const command of [
+      "git push origin HEAD:feature/test", "bash -c 'git push origin HEAD:feature/test'", "git status; git push origin feature/test",
+      // Luna HIGH: a quoted git path with spaces is still git.
+      "& 'C:\\Program Files\\Git\\cmd\\git.exe' push origin HEAD:feature/test", "\"C:/Program Files/Git/bin/git.exe\" push origin HEAD:feature/test",
+      "GIT_TRACE=0 git push origin HEAD:feature/test",
+      // Accepted trade-off: text that only mentions a push is treated as one; Codex rewords it.
+      "gh api repos/o/r/pulls/5/comments/9/replies -f body='x | No git push happened.'",
+    ]) {
+      const verdict = evaluateProductionAction({ toolName: "Bash", toolInput: { command }, repoDir: fresh.repo });
+      assert.equal(verdict.blocked, true, `an unreviewed commit is refused: ${command}`);
+      assert.match(verdict.reason, /CODEX PUSH GATE: no record that Luna xhigh reviewed/, command);
+    }
+    assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "git push origin --delete old-branch" }, repoDir: fresh.repo }).blocked, false, "deleting a branch needs no review");
+    recordReviewReceipt({ dir: receiptDirFor(path.join(fresh.repo, ".git")), kind: "luna", head: unreviewed, verdict: "findings" });
+    assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "git push origin HEAD:feature/test" }, repoDir: fresh.repo }).blocked, false, "after Luna runs on the commit, the push goes");
   }
   console.log("OK - production action guard checks passed.");
 } finally {

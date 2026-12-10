@@ -185,7 +185,8 @@ vi.mock('../lib/db', async () => {
       CUSTOMER_STALE_WRITE: 'CUSTOMER_STALE_WRITE', COMMISSION_SPLIT_CONFLICT: 'COMMISSION_SPLIT_CONFLICT',
       IDEMPOTENCY_PAYLOAD_CONFLICT: 'IDEMPOTENCY_PAYLOAD_CONFLICT',
       QUOTE_VERSION_LEGACY_UNTRUSTED: 'QUOTE_VERSION_LEGACY_UNTRUSTED',
-      QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED',
+      QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED', ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED',
+      BOOKING_FULLY_DRAWN: 'BOOKING_FULLY_DRAWN',
     },
     rpcCodeDetail: (error: { message?: string }, code: string) => (
       hasRpcCode(error, code) ? (error.message ?? '').slice(code.length + 1).trim() : null
@@ -2559,6 +2560,19 @@ describe('QuoteBuilder', () => {
       await screen.findByText(/This section is just a quote and won't reserve or buy stock/);
       fireEvent.click(screen.getAllByRole('button', { name: 'Mark as presented' }).at(-1)!);
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({ p_quote_id: fixture.quote.id })));
+    });
+
+    it('says which booking it was already rolled over to when Roll over is refused, cleaned (20270420160000, B7)', async () => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'rollover_quote_to_season'
+        ? { data: null, error: { message: 'ROLLOVER_ALREADY_ROLLED: This booking was already rolled over to Q-2028-\u202E0001. A booking can be rolled over only once; change the new booking instead.', code: 'P0001' } }
+        : { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }));
+      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+        'This booking was already rolled over to Q-2028-0001. A booking can be rolled over only once; change the new booking instead.'));
+      expect(mockToast).not.toHaveBeenCalledWith('error', 'Failed to roll over quote');
     });
 
     it('labels held stock as the booking’s (holds are per booking and product, not per section)', async () => {
@@ -6690,6 +6704,37 @@ describe('QuoteBuilder', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
       return screen.findByRole('dialog', { name: 'Preview and send' });
     }
+
+    it.each(['page', 'preview'] as const)('blocks %s PDF download for an edited saved quote', async (surface) => {
+      serveAt('draft');
+      await screen.findByDisplayValue('Version test header');
+      await makeAnEdit('Unsaved PDF regression edit');
+      if (surface === 'preview') {
+        const dialog = await openPreview();
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Download' }));
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: 'Download PDF' }));
+      }
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+        'warning', 'You have unsaved changes. Save the quote before downloading the PDF.',
+      ));
+      expect(downloadQuotePdf).not.toHaveBeenCalled();
+    });
+
+    it.each(['page', 'preview'] as const)('downloads a clean saved quote from %s', async (surface) => {
+      serveAt('draft');
+      await screen.findByDisplayValue('Version test header');
+      if (surface === 'preview') {
+        const dialog = await openPreview();
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Download' }));
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: 'Download PDF' }));
+      }
+      await waitFor(() => expect(downloadQuotePdf).toHaveBeenCalledTimes(1));
+      expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
+    });
 
     it("column chips keep today's defaults and toggle the same 12 columns", async () => {
       serveAt('draft');

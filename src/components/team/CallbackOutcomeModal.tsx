@@ -108,7 +108,7 @@ export default function CallbackOutcomeModal({ task, userId, onClose }: Callback
       const receipt = assertRpcResult<CallbackReceipt>(data, 'record_team_callback_outcome');
       void logActivity({ event: 'call_logged', description: 'Logged a Team Board callback', performedBy: userId,
         entityType: 'customer_interaction', entityId: receipt.interaction_id, customerId: receipt.customer_id });
-      // The database drops an assignee who can no longer work this task (inactive, Office, or lost page access).
+      // The database drops an assignee who can no longer work this task (inactive, a field role, or lost page access).
       toast('success', !receipt.follow_up_note_id ? 'Outcome saved'
         : task.assigned_to && !receipt.follow_up_assigned_to
           ? 'Outcome saved. The follow-up is unassigned because the old assignee cannot take it; assign it on the Team Board.'

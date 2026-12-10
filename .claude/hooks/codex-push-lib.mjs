@@ -682,13 +682,14 @@ export function pushSourceRefs(cmd) {
 }
 
 // True when the push can send commits pushSourceRefs does not name: `--all`/`--branches`/`--mirror`/`--tags`
-// a wildcard refspec, or no refspec under `push.default=matching` (the caller reads that from git config).
-// shortcut: a `remote.<name>.push` config refspec is not read; read it too if Codex pushes ever rely on one.
-export function pushSendsUnnamedRefs(cmd, { pushDefault = "" } = {}) {
+// a wildcard refspec, the bare `:` matching refspec, or no refspec under `push.default=matching` or any
+// `remote.<name>.push` mapping (git then pushes the mapping, not HEAD; the caller reads both from git config).
+export function pushSendsUnnamedRefs(cmd, { pushDefault = "", remotePushMapping = false } = {}) {
   const args = pushArgs(cmd);
   if (args == null || args.options.some(isPushDeleteOption)) return false;
-  if (args.refspecs.length === 0 && pushDefault.trim() === "matching") return true;
-  return args.options.some(isWholeSetOption) || args.refspecs.some((refspec) => refspec.includes("*"));
+  if (args.refspecs.length === 0 && (pushDefault.trim() === "matching" || remotePushMapping)) return true;
+  return args.options.some(isWholeSetOption)
+    || args.refspecs.some((refspec) => refspec.includes("*") || refspec.replace(/^\+/, "") === ":");
 }
 
 function tokensPushCurrentHeadOnly(tokens, normalizedBranch) {
@@ -2638,8 +2639,12 @@ function segmentOneReading(text, { honorQuotes, honorEscapes }) {
 // `Write-Output(…)` and backticks all run a command inside another one, and three
 // review rounds showed a parser that finds the merge inside them keeps leaking.
 // Quote and escape characters are dropped first, so `mer\ge` or `"merge"` still match.
+//
+// One exception (Mason, 2026-12-06; Taha's review of #3195): when the WHOLE command is
+// one quoted note (`cat > FILE <<'WORD'` … `WORD`), the note is not read. Anything before
+// or after it, such as running that file, keeps the whole text; see commandWithoutTextHeredocs.
 export function mergeNearNestedCommand(command) {
-  const text = String(command || "");
+  const text = commandWithoutTextHeredocs(command);
   if (!/[()`]/.test(text)) return false;
   // Line continuations (`\`, `^` or a backtick before a line break) join words, so they go first.
   const joined = text.replace(/[\\^`]\r?\n/g, "").replace(/[\\^"']/g, "");

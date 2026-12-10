@@ -161,6 +161,7 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
     await expect(page.getByRole('combobox', { name: 'Link to Purchase Order' })).toHaveValue(originalPoLabel);
     await expect(page.getByLabel('Subtotal ($) *')).toHaveValue('4.00');
     await expect(dueDays).toHaveValue('10');
+    await expect(page.getByText('the purchase order from the link you opened was not applied')).toBeVisible();
     await retryBill.click();
     await expect(page).toHaveURL(/\/accounts-payable\/bills\/[0-9a-f-]+$/);
     expect(localSql(`SELECT concat_ws('|', purchase_order_id, vendor_id, subtotal_cents, due_date - bill_date)
@@ -191,17 +192,13 @@ test('Load-Out links exact products, opens their POs, and preselects a bill for 
       await expect(retryBill).toBeDisabled();
       finishResponse();
       await expect(page.getByText('The earlier vendor bill was saved. Open it from Vendor Bills.')).toBeVisible();
-      await expect(page.getByRole('button', { name: /^(Retry Exact Bill|Create Bill)$/ })).toBeEnabled();
+      // The newer link's form starts clean once the earlier save lands: its own PO, no leftover figures or retry.
+      await expect(page.getByRole('button', { name: 'Create Bill', exact: true })).toBeEnabled();
+      await expect(retryBill).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`purchaseOrder=${secondPo}$`));
-      // A peer tab's write to the shared retry record makes this form re-read it.
-      await page.evaluate(key => window.dispatchEvent(new StorageEvent('storage', { key, storageArea: window.localStorage })),
-        `crx:uncertain-mutation:v4:${JSON.stringify(['create_vendor_bill', actor])}`);
-      // The form stays on the settled save (never the requested PO with the old figures); its exact retry opens that
-      // bill instead of creating a second one.
-      await expect(page.getByRole('combobox', { name: 'Link to Purchase Order' })).toHaveValue(originalPoLabel);
-      await expect(page.getByLabel('Bill Number *')).toHaveValue(lateBillNumber);
-      await page.getByRole('button', { name: /^(Retry Exact Bill|Create Bill)$/ }).click();
-      await expect(page).toHaveURL(/\/accounts-payable\/bills\/[0-9a-f-]+$/);
+      await expect(page.getByRole('combobox', { name: 'Link to Purchase Order' })).toHaveValue(`${secondNumber} — ${secondVendorName}`);
+      await expect(page.getByLabel('Bill Number *')).toHaveValue('');
+      await expect(page.getByLabel('Subtotal ($) *')).toHaveValue('');
       expect(localSql(`SELECT count(*) FROM public.vendor_bills WHERE bill_number='${lateBillNumber}';`)).toBe('1');
     } finally {
       finishResponse();

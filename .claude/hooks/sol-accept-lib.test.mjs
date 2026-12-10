@@ -14,6 +14,7 @@ import { carriedSolProof, proofValid } from "./codex-push-lib.mjs";
 import {
   assertReplyAlone,
   assertSkipShown,
+  assertApprovalShown,
   buildApprovalPayload,
   ownerApprovalSummary,
   recordReplyApproval,
@@ -397,7 +398,7 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
   { const v = verifySolSkip({ approval: receipts[0], record: rec3, checkReply: assertReplyAlone, checkShown: assertSkipShown }); assert.equal(v.ok, true, `verify: the receipt holds (${v.reason})`); }
   assert.match(verifySolSkip({ approval: receipts[0], record: rec3, checkReply: assertReplyAlone }).reason, /was not checked/, "verify: what he was shown must be checked");
   assert.match(verifySolSkip({ approval: { ...receipts[0], replyMark: skipMarkFor("Another request's summary", "skip 3")() }, record: rec3, checkShown: assertSkipShown }).reason,
-    /not this request's summary/, "verify: a skip sent for another request never counts");
+    /this request's summary/, "verify: a skip sent for another request never counts");
   assert.match(verifySolSkip({ approval: { ...receipts[0], selected: [1, 3] }, record: rec3 }).reason, /does not match/, "verify: an edited selection is refused");
   assert.match(verifySolSkip({ approval: { ...receipts[0], reply: "skip" }, record: rec3 }).reason, /does not match/, "verify: the reply must give the same selection");
   assert.match(verifySolSkip({ approval: receipts[0], record: { ...rec3, timestamp: iso(NOW - 1000) } }).reason, /earlier Sol run/, "verify: a re-run of Sol voids it");
@@ -482,6 +483,39 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
     assert.match(verifySolSkip({ approval: { ...rc, reply: "skip 3\nexcept 3", replyMark: { ...rc.replyMark, words: "skip 3\nexcept 3" } }, record: rec3 }).reason, /does not hold/,
       "verify: a receipt whose reply has a second line never holds");
   }
+  // Mason, 2026-12-08 ("Yes, do 1"; #2835, #3169, #3242): he asks about the request, the agent
+  // answers, and his `skip` still counts. Three messages back, or a last message that is a tool call, does not.
+  {
+    const r7 = skipReq([3]);
+    const summary7 = r7.payload.summary.join("\n");
+    const txs = (...entries) => writeFileSync(transcript, `${entries.map(line).join("\n")}\n`);
+    const agent = (text) => ({ type: "assistant", message: { id: `m${codeSeq++}`, role: "assistant", content: [{ type: "text", text }] } });
+    const mason = (text) => ({ type: "user", message: { role: "user", content: text } });
+    const toolCall = (id) => ({ type: "assistant", message: { id: `m${codeSeq++}`, role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: {} }] } });
+    const toolResult = (id) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+    txs(mason("fix it"), agent(summary7), mason("why?"), agent("Because."), mason("really?"), agent("Yes."));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: a request three messages back does not count");
+    txs(mason("fix it"), agent(summary7), mason("why?"), toolCall("t1"));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: a last message that is a tool call leaves nothing shown");
+    txs(mason("fix it"), agent(summary7), mason("check the deployment"), agent("The deployment is still running."));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: an answer that is not about the skip does not revive the request (Terra HIGH)");
+    txs(mason("fix it"), agent(summary7), mason("check the deployment"), agent("You can skip the deployment for now."));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: an answer that says skip about something else does not revive it (Terra HIGH round 2)");
+    txs(mason("fix it"), agent(summary7), mason("should we fix these?"), agent("No. Reply skip. (Reference 999999.)"));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: an answer naming another request's reference does not count");
+    txs(mason("fix it"), agent(summary7), mason("should we fix these?"), toolCall("t2"), toolResult("t2"), agent(`No: all known. Reply skip to leave them. (Reference ${r7.code}.)`));
+    const out7 = hook("skip");
+    assert.match(out7, /SOL FINDINGS SKIPPED — Mason skipped finding\(s\) 3 of 3/, `hook: the request one answer back counts (${out7})`);
+    writeFileSync(transcript, `${line(mason("skip"))}\n`, { flag: "a" });
+    const rc7 = readSkipReceipts(stateDir, H3).find((r) => JSON.parse(r.payload).code === r7.code);
+    assert.ok(rc7, "hook: a receipt was written");
+    assert.doesNotThrow(() => assertSkipShown(rc7.replyMark, JSON.parse(rc7.payload)), "proof: the request one answer back still counts");
+    assert.throws(() => assertApprovalShown(rc7.replyMark, JSON.parse(rc7.payload)), /last message/,
+      "proof: the migration approval check stays last-message-only (Codex P2, #3326)");
+    const far = Buffer.byteLength(`${[mason("fix it"), agent(summary7), mason("a"), agent("b"), mason("c"), agent("d")].map(line).join("\n")}\n`);
+    txs(mason("fix it"), agent(summary7), mason("a"), agent("b"), mason("c"), agent("d"), mason("skip"));
+    assert.throws(() => assertSkipShown({ ...rc7.replyMark, from: far }, JSON.parse(rc7.payload)), /last two/, "proof: three messages back does not count");
+  }
   // A skip request still waiting must not swallow a plain `yes` to the migration request he
   // was just shown (Codex P2, #2199).
   skipReq([1]);
@@ -559,6 +593,48 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
   }
   t("hook: a question still skips nothing", () => { const r = skipReq([1, 2]); tx(r.payload.summary.join("\n")); assert.match(hook("Skip I agree skip it?"), /NOT SKIPPED/); });
   assert.equal(fails.length, 0, `natural skip replies:\n  ${fails.join("\n  ")}`);
+  // A mixed run (2 repeats of his skips + 2 NEW): asking for the NEW numbers lists the repeats too, so one
+  // `skip` covers the run and --log has every finding (PR #2620, Sol r22, 2026-12-07).
+  {
+    const H9 = "9".repeat(40);
+    const when = "2026-12-07T18:00:00.000Z";
+    const cand = (n, severity, text) => ({ key: `d240b31a7419/${n}`, root: { head_sha: H2, ref: "d240b31a7419aaaa", n, accepted_at: when, severity }, severity, text, pull_request: 2200, pull_request_url: "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2200" });
+    const rec9 = buildBlockersRecord({ headSha: H9, baseSha: BASE, timestamp: iso(NOW - 20 * 60 * 1000), findings: [
+      { n: 1, severity: "HIGH", text: "src/a.ts:1 - one", same_as: "d240b31a7419/1" },
+      { n: 2, severity: "BLOCKER", text: "src/b.ts:2 - two", same_as: "d240b31a7419/2" },
+      { n: 3, severity: "HIGH", text: "src/c.ts:3 - three", same_as: null },
+      { n: 4, severity: "HIGH", text: "src/d.ts:4 - four", same_as: null },
+    ], carryCandidates: [cand(1, "HIGH", "src/a.ts:9 - one then"), cand(2, "HIGH", "src/b.ts:2 - two then")] });
+    const code = reqFor(rec9, [3, 4]);
+    const shown = shownFor[code];
+    assert.deepEqual([...shown.matchAll(/^Finding (\d) of 4/gm)].map((m) => m[1]), ["1", "2", "3", "4"], "mixed: the repeats are listed too");
+    assert.match(shown, /Finding 1 of 4 .*\n {2}Sol says you already skipped this on Dec 7, 2026\. The file may have changed since then, so judge it again as written here\.\n/, "mixed: no proof the code is unchanged, so it says so");
+    assert.match(shown, /Finding 2 of 4 .*\n {2}Sol says you already skipped this on Dec 7, 2026\. The file may have changed[^.]*\. It was HIGH then and is BLOCKER now\.\n/, "mixed: a raised severity is said");
+    assert.doesNotMatch(shown, /Finding 3 of 4 .*\n {2}Sol says/, "mixed: a NEW finding is not marked");
+    assert.match(shown, /\nTo skip only some, reply skip and their numbers \(for example: skip 1\)/, "mixed: the example never names the whole list");
+    const same = buildSolSkipPayload({ record: rec9, numbers: [3], pullRequest: 2200, pullRequestUrl: "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2200", sameChange: (file) => file === "src/a.ts", expiresAt: iso(NOW) });
+    assert.match(JSON.parse(same).summary.join("\n"), /Finding 1 of 4 .*\n  Sol says you already skipped this on Dec 7, 2026\.\n/, "mixed: unchanged code gets the plain line");
+    const twice = { ...rec9, findings: rec9.findings.map((f) => (f.n === 2 ? { ...f, same_as: "d240b31a7419/1" } : f)) };
+    assert.doesNotMatch(shownFor[reqFor(twice, [3, 4])], /already skipped|Finding [12] of/, "mixed: one earlier skip claimed twice counts for neither");
+    assert.equal(skipReply(code, "skip").ok, true, "mixed: one skip");
+    const receipts9 = () => readSkipReceipts(stateDir, H9);
+    const got = collectAcceptances({ record: rec9, readAcceptance: () => null, readSkips: receipts9, checkReply: assertReplyAlone, checkShown: assertSkipShown });
+    assert.equal(got.problem, undefined, `mixed: --log has every finding (${got.problem})`);
+    assert.match(decisionLogEntry({ record: rec9, accepted: got.accepted }), /owner-accepted 4 Sol finding/, "mixed: the entry is written");
+    assert.match(verifySolSkip({ approval: receipts9()[0], record: { ...rec9, carry_candidates: [] }, checkShown: assertSkipShown }).reason, /earlier skip/,
+      "mixed: a shown date must match the run's own list");
+    // Never marked or added without his skip behind it: a label naming nothing shown, another file, or another PR.
+    const bare = { ...rec9, carry_candidates: [cand(1, "HIGH", "src/z.ts:1 - elsewhere"), { ...cand(2, "HIGH", "src/b.ts:2 - two then"), pull_request: 1 }] };
+    assert.doesNotMatch(shownFor[reqFor(bare, [3, 4])], /already skipped|Finding [12] of/, "mixed: an unproven repeat is left out");
+    const fork = { ...rec9, carry_candidates: rec9.carry_candidates.map((c) => ({ ...c, pull_request_url: "https://github.com/someone/fork/pull/2200" })) };
+    assert.doesNotMatch(shownFor[reqFor(fork, [3, 4])], /already skipped/, "mixed: a skip from another repository is not counted");
+    // A repeat a reply in this run already skipped is not put in front of him again.
+    const later = JSON.parse(buildSolSkipPayload({ record: rec9, numbers: [3], pullRequest: 2200, pullRequestUrl: "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2200", alreadySkipped: [1], expiresAt: iso(NOW) }));
+    assert.deepEqual(later.findings.map((f) => f.n), [2, 3], "mixed: an already skipped repeat is not re-added");
+    // All repeats (no NEW): unchanged, only what was asked.
+    const allSame = { ...rec9, findings: rec9.findings.slice(0, 2) };
+    assert.doesNotMatch(shownFor[reqFor(allSame, [1])], /already skipped|Finding 2 of/, "all repeats: the request is unchanged");
+  }
 
 }
 

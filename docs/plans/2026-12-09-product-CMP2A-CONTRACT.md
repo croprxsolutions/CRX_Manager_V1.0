@@ -264,3 +264,9 @@ This is the single re-check `plan-contract` allows. There is no further loop.
 - P1 uses these label values.
 
 The contract is now settled. The build waits for: the release (named release PR merged and deployed), the worksheet entries (Mason's "worksheet yes"), and then PR 1.
+
+## Mason's decisions CMP2-9 / CMP2-10 (2026-12-09)
+
+The live `_edit_active_ingredient` refuses acid-field edits on any ingredient an EPA-numbered product uses (D-Z), and all 280 products with chemistry are EPA-numbered. So the worksheet cannot go through the screens.
+- **CMP2-9 "one-time update":** acid links, acid shares, new acid records and the Glufosinate rename ship as one reviewed, ingredient-only data migration. No product row changes.
+- **CMP2-10 "label corrections":** a new admin-only "correct from label" action for EPA products (label link required as evidence, logged; a later EPA refresh shows the difference for review instead of overwriting). It gets its own `plan-contract` in a fresh session. Part B and the label lb/gal ("label everywhere") are entered through it once it is live.

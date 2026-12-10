@@ -7,9 +7,14 @@ DECLARE
   v_customer uuid;
   v_field uuid;
   v_product uuid;
+  v_other_product uuid;
+  v_liquid_product uuid;
   v_job uuid;
   v_subcent_job uuid;
+  v_replace_job uuid;
   v_line uuid;
+  v_original_line uuid;
+  v_replaced_line uuid;
   v_result jsonb;
   v_job_payload jsonb;
   v_edit_payload jsonb;
@@ -33,8 +38,14 @@ BEGIN
     VALUES (v_customer, 'Invented job cost field', 10) RETURNING id INTO v_field;
   INSERT INTO public.products (product_name, product_form, inventory_unit)
     VALUES ('Invented job cost product ' || v_tag, 'dry', 'LB') RETURNING id INTO v_product;
+  INSERT INTO public.products (product_name, product_form, inventory_unit)
+    VALUES ('Invented replacement product ' || v_tag, 'dry', 'LB') RETURNING id INTO v_other_product;
+  INSERT INTO public.products (product_name, product_form, inventory_unit)
+    VALUES ('Invented liquid cost product ' || v_tag, 'liquid', 'GAL') RETURNING id INTO v_liquid_product;
   SET LOCAL session_replication_role = replica;
   UPDATE public.products SET current_cost = 10 WHERE id = v_product;
+  UPDATE public.products SET current_cost = 2 WHERE id = v_other_product;
+  UPDATE public.products SET current_cost = 80 WHERE id = v_liquid_product;
   UPDATE public.profiles SET role = 'sales_rep' WHERE id = v_actor;
   SET LOCAL session_replication_role = origin;
   PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
@@ -150,19 +161,36 @@ BEGIN
     END IF;
     SELECT id INTO STRICT v_line FROM public.job_chemicals WHERE job_id = v_job;
     v_edit_payload := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_job));
-    BEGIN
+    v_lines := jsonb_build_array(
+      v_create_lines->0 || jsonb_build_object('id', v_line),
+      v_create_lines->0 || jsonb_build_object('id', v_line, 'sort_order', 1));
+    IF v_mode = 'batch' THEN
       SET LOCAL ROLE authenticated;
-      PERFORM public.save_job(v_job, v_edit_payload, v_fields, jsonb_build_array(
-        v_create_lines->0 || jsonb_build_object('id', v_line),
-        v_create_lines->0 || jsonb_build_object('id', v_line, 'sort_order', 1)),
-        v_actor, v_key || ':duplicate-id');
-      RAISE EXCEPTION '%: a repeated line ID was accepted', v_mode;
-    EXCEPTION WHEN raise_exception THEN
-      IF SQLERRM NOT LIKE 'CHEM_COST_DUPLICATE_LINE_ID:%' THEN RAISE; END IF;
-    END;
-    RESET ROLE;
-    IF EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = v_key || ':duplicate-id') THEN
-      RAISE EXCEPTION '%: a repeated line ID wrote a receipt', v_mode;
+      PERFORM public.save_job(v_job, v_edit_payload, v_fields, v_lines, v_actor, v_key || ':duplicate-id');
+      BEGIN
+        PERFORM public.save_job(v_job, v_edit_payload, v_fields, jsonb_build_array(v_lines->1, v_lines->0),
+          v_actor, v_key || ':duplicate-id');
+        RAISE EXCEPTION 'Reordering repeated batch IDs replayed the earlier save';
+      EXCEPTION WHEN invalid_parameter_value THEN
+        IF SQLERRM NOT LIKE 'IDEMPOTENCY_INTENT_MISMATCH%' THEN RAISE; END IF;
+      END;
+      RESET ROLE;
+      IF (SELECT count(*) FROM public.job_chemicals WHERE job_id = v_job) <> 2
+         OR NOT EXISTS (SELECT 1 FROM public.job_chemicals WHERE id = v_line AND sort_order = 0) THEN
+        RAISE EXCEPTION 'Batch save did not keep the first eligible line ID and assign a new one';
+      END IF;
+    ELSE
+      BEGIN
+        SET LOCAL ROLE authenticated;
+        PERFORM public.save_job(v_job, v_edit_payload, v_fields, v_lines, v_actor, v_key || ':duplicate-id');
+        RAISE EXCEPTION 'An ordinary request accepted a repeated line ID';
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM NOT LIKE 'CHEM_COST_DUPLICATE_LINE_ID:%' THEN RAISE; END IF;
+      END;
+      RESET ROLE;
+      IF EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = v_key || ':duplicate-id') THEN
+        RAISE EXCEPTION 'An ordinary request with a repeated line ID wrote a receipt';
+      END IF;
     END IF;
     UPDATE public.job_chemicals SET cost_per_unit_cents = 64 WHERE job_id = v_job;
     IF EXISTS (SELECT 1 FROM public.job_chemicals WHERE job_id = v_job
@@ -170,10 +198,47 @@ BEGIN
       RAISE EXCEPTION '%: an in-place cost override left the old basis', v_mode;
     END IF;
 
+    IF v_mode = 'at_completion' THEN
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.products SET current_cost = 10 WHERE id = v_product;
+      SET LOCAL session_replication_role = origin;
+      v_lines := jsonb_build_array(
+        v_create_lines->0 || '{"unit":"dry oz","rate_unit":"dry oz/ac"}',
+        v_create_lines->0 || jsonb_build_object('product_id', v_other_product, 'sort_order', 1));
+      SET LOCAL ROLE authenticated;
+      v_replace_job := (public.save_job(NULL, v_job_payload, v_fields, v_lines, v_actor, v_key || ':before-replace')->>'job_id')::uuid;
+      RESET ROLE;
+      SELECT id INTO STRICT v_original_line FROM public.job_chemicals WHERE job_id = v_replace_job AND sort_order = 0;
+      SELECT id INTO STRICT v_replaced_line FROM public.job_chemicals WHERE job_id = v_replace_job AND sort_order = 1;
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.products SET current_cost = 20 WHERE id = v_product;
+      SET LOCAL session_replication_role = origin;
+      v_lines := jsonb_build_array(
+        (v_lines->0) || jsonb_build_object('id', v_original_line),
+        v_create_lines->0 || jsonb_build_object('id', v_replaced_line, 'unit', 'oz', 'rate_unit', 'oz/ac', 'sort_order', 1),
+        (v_lines->0) || jsonb_build_object('id', NULL, 'sort_order', 2));
+      v_edit_payload := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_replace_job));
+      SET LOCAL ROLE authenticated;
+      PERFORM public.save_job(v_replace_job, v_edit_payload, v_fields, v_lines, v_actor, v_key || ':replace');
+      RESET ROLE;
+      IF (SELECT array_agg(catalog_cost_stock_cents ORDER BY sort_order) FROM public.job_chemicals WHERE job_id = v_replace_job)
+         IS DISTINCT FROM ARRAY[1000,2000,2000]::bigint[] THEN
+        RAISE EXCEPTION 'A replacement or new line borrowed the neighboring line''s historical cost';
+      END IF;
+    END IF;
+
     SET LOCAL session_replication_role = replica;
     UPDATE public.profiles SET role = 'admin' WHERE id = v_actor;
     UPDATE public.products SET current_cost = 10 WHERE id = v_product;
     SET LOCAL session_replication_role = origin;
+    v_lines := jsonb_build_array(v_create_lines->0 ||
+      '{"cost_per_unit_cents":500,"cost_from_catalog":true,"unit":"lb","rate_unit":"lb/ac"}');
+    SET LOCAL ROLE authenticated;
+    v_result := public.save_job(NULL, v_job_payload, v_fields, v_lines, v_actor, v_key || ':admin-same-unit');
+    RESET ROLE;
+    IF (SELECT total_cost_cents FROM public.jobs WHERE id = (v_result->>'job_id')::uuid) IS DISTINCT FROM 1600000::bigint THEN
+      RAISE EXCEPTION '%: matching-unit auto-fill kept a stale cost', v_mode;
+    END IF;
     v_lines := jsonb_build_array(v_create_lines->0 ||
       '{"cost_per_unit_cents":63,"cost_from_catalog":true,"unit":"dry oz","rate_unit":"dry oz/ac"}');
     SET LOCAL ROLE authenticated;
@@ -216,6 +281,13 @@ BEGIN
     UPDATE public.job_chemicals SET unit = 'dry oz' WHERE job_id = v_job;
     IF (SELECT catalog_cost_stock_cents FROM public.job_chemicals WHERE job_id = v_job) IS DISTINCT FROM 1000::bigint THEN
       RAISE EXCEPTION '%: an in-place dry ounce alias edit discarded the saved basis', v_mode;
+    END IF;
+    IF v_mode = 'at_completion' THEN
+      UPDATE public.job_chemicals SET customer_supplied = true WHERE job_id = v_job;
+      UPDATE public.job_chemicals SET customer_supplied = false WHERE job_id = v_job;
+      IF (SELECT catalog_cost_stock_cents FROM public.job_chemicals WHERE job_id = v_job) IS DISTINCT FROM 1000::bigint THEN
+        RAISE EXCEPTION 'An ordinary in-place customer toggle discarded the saved basis';
+      END IF;
     END IF;
     SELECT id INTO STRICT v_line FROM public.job_chemicals WHERE job_id = v_job;
     v_lines := jsonb_build_array(v_create_lines->0 || jsonb_build_object(
@@ -268,6 +340,14 @@ BEGIN
     RESET ROLE;
     IF (SELECT total_cost_cents FROM public.jobs WHERE id = (v_result->>'job_id')::uuid) IS DISTINCT FROM 1600000::bigint THEN
       RAISE EXCEPTION '%: equivalent metric units failed to use the catalog rate', v_mode;
+    END IF;
+    v_lines := jsonb_build_array(v_create_lines->0 ||
+      jsonb_build_object('product_id', v_liquid_product, 'unit', 'fl. oz', 'rate_unit', 'fl. oz/ac'));
+    SET LOCAL ROLE authenticated;
+    v_result := public.save_job(NULL, v_job_payload, v_fields, v_lines, v_actor, v_key || ':dotted-ounce');
+    RESET ROLE;
+    IF (SELECT total_cost_cents FROM public.jobs WHERE id = (v_result->>'job_id')::uuid) IS DISTINCT FROM 100000::bigint THEN
+      RAISE EXCEPTION '%: dotted fluid ounces failed to use the catalog rate', v_mode;
     END IF;
     SET LOCAL session_replication_role = replica;
     UPDATE public.products SET inventory_unit = 'LB' WHERE id = v_product;

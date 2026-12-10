@@ -618,7 +618,7 @@ function convertedCatalogCostText(
   if (catalogCost == null || !stockUnit || !lineUnit.trim()) return null;
   const stock = normalizeRateUnit(stockUnit);
   const form = productForm ?? (stock === 'lb' || stock === 'ton' ? 'dry' : null);
-  const factor = fieldAppPricedQuantity(1, lineUnit, stockUnit, form);
+  const factor = normalizeRateUnit(lineUnit) === stock ? 1 : fieldAppPricedQuantity(1, lineUnit, stockUnit, form);
   // Older saves read the whole-cent field; current saves cost from the original stock rate.
   return factor == null ? null : quantityTimesDollarsCents(factor, catalogCost).toString();
 }
@@ -636,7 +636,7 @@ function costWhenBillableAgain(
   const stockUnit = product?.inventory_unit?.trim() || product?.unit_size?.trim();
   const catalogCost = product?.current_cost ?? (wasSupplied ? null : 0);
   const fieldCost = costTextWhenBillableAgain(rawCost, stockUnit, row.unit, catalogCost, costIsTyped);
-  if (!costIsTyped || !wasSupplied || row.cost_manually_entered || fieldCost !== '') {
+  if (!costIsTyped || !wasSupplied || row.cost_manually_entered) {
     return { cost_per_unit_cents: fieldCost };
   }
   const convertedCost = convertedCatalogCostText(catalogCost, stockUnit, row.unit, product?.product_form);
@@ -3686,7 +3686,8 @@ export default function JobDetail() {
         sort_order: i,
       }));
 
-      const chemsPayload = buildJobChemicalsPayload(billedChemRows, sourceAwareSave);
+      const chemsPayload = buildJobChemicalsPayload(billedChemRows, sourceAwareSave)
+        .map((chemical) => ({ ...chemical, id: chemical.id ?? null }));
 
       const newAssigneeIsApplicator = applicators.some((p) => p.id === applicatorId && p.role === 'applicator');
       // Mirrors the trigger's role='applicator' + active guard; the picker is active-only, so we never notify about a displacement that didn't happen.
@@ -4757,7 +4758,7 @@ export default function JobDetail() {
         if (p.product_form === 'seed' || p.product_form === 'each') updated[i].unit = p.inventory_unit || '';
         const costInStockUnit = normalizeRateUnit(p.inventory_unit || p.unit_size) === normalizeRateUnit(updated[i].unit);
         updated[i].cost_per_unit_cents = (costInStockUnit ? costPerStockCents : reconciled.costPerUnitCents).toString();
-        updated[i].cost_from_catalog = isAdmin && p.current_cost != null && !costInStockUnit;
+        updated[i].cost_from_catalog = isAdmin && p.current_cost != null;
         // A product that states no price, or one whose price is not whole cents in the line's
         // unit, blanks the line's price rather than keeping the previous product's (or a rounded
         // one): chemRowDefects then refuses the save until a price is typed.

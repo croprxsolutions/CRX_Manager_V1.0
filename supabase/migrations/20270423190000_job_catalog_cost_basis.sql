@@ -54,6 +54,18 @@ BEGIN
   COMMENT ON COLUMN public.job_chemicals.catalog_cost_stock_cents IS 'Saved catalog cost in whole cents per stock unit, when the job used a unit conversion.';
   COMMENT ON COLUMN public.job_chemicals.catalog_cost_factor IS 'Stock units per job line unit, saved with the catalog cost for later quantity edits.';
 
+  CREATE FUNCTION public._job_cost_unit_key(p_unit text)
+  RETURNS text
+  LANGUAGE sql IMMUTABLE
+  SET search_path = public, pg_temp
+  AS $unit_key$
+    SELECT CASE WHEN unit_key IN ('oz', 'fl oz') AND public.unit_names_fluid_ounce(p_unit)
+      THEN 'fl oz' ELSE unit_key END
+    FROM (SELECT public.normalize_rate_unit(p_unit) AS unit_key) normalized;
+  $unit_key$;
+  REVOKE ALL ON FUNCTION public._job_cost_unit_key(text) FROM PUBLIC, anon, authenticated, service_role;
+  GRANT EXECUTE ON FUNCTION public._job_cost_unit_key(text) TO service_role;
+
   CREATE FUNCTION public._job_cost_units_match(p_left text, p_right text, p_form text)
   RETURNS boolean
   LANGUAGE sql IMMUTABLE
@@ -61,9 +73,7 @@ BEGIN
   AS $units$
     SELECT lower(btrim(coalesce(p_left, ''))) = lower(btrim(coalesce(p_right, '')))
       OR coalesce(public.field_app_priced_quantity(1,
-      CASE WHEN public.unit_names_fluid_ounce(p_left) THEN 'fl oz' ELSE public.normalize_rate_unit(p_left) END,
-      CASE WHEN public.unit_names_fluid_ounce(p_right) THEN 'fl oz' ELSE public.normalize_rate_unit(p_right) END,
-      p_form) = 1, false);
+        public._job_cost_unit_key(p_left), public._job_cost_unit_key(p_right), p_form) = 1, false);
   $units$;
   REVOKE ALL ON FUNCTION public._job_cost_units_match(text,text,text) FROM PUBLIC, anon, authenticated, service_role;
   GRANT EXECUTE ON FUNCTION public._job_cost_units_match(text,text,text) TO service_role;
@@ -82,9 +92,10 @@ BEGIN
         coalesce(nullif(btrim(p.inventory_unit), ''), p.unit_size)) IN ('lb','ton') THEN 'dry' END)
       INTO v_form FROM public.products p WHERE p.id = old.product_id;
     END IF;
-    IF ROW(old.job_id, old.product_id, old.source_vendor_id, old.customer_supplied, old.cost_per_unit_cents)
+    IF ROW(old.job_id, old.product_id, old.source_vendor_id, old.cost_per_unit_cents)
        IS DISTINCT FROM
-       ROW(new.job_id, new.product_id, new.source_vendor_id, new.customer_supplied, new.cost_per_unit_cents)
+       ROW(new.job_id, new.product_id, new.source_vendor_id, new.cost_per_unit_cents)
+       OR (old.source_vendor_id IS NOT NULL AND old.customer_supplied IS DISTINCT FROM new.customer_supplied)
        OR (old.unit IS DISTINCT FROM new.unit AND NOT public._job_cost_units_match(old.unit, new.unit, v_form)) THEN
       new.catalog_cost_stock_cents := NULL;
       new.catalog_cost_factor := NULL;
@@ -138,9 +149,16 @@ BEGIN
       v_line_id := public._cost_step2_try_uuid(v_line->>'id');
       IF p_job_id IS NOT NULL AND v_line_id IS NOT NULL THEN
         IF v_line_id = ANY(v_used_ids) THEN
-          RAISE EXCEPTION 'CHEM_COST_DUPLICATE_LINE_ID: a saved line can only be edited once per request';
+          IF NOT p_batch THEN
+            RAISE EXCEPTION 'CHEM_COST_DUPLICATE_LINE_ID: a saved line can only be edited once per request';
+          END IF;
+          v_line_id := NULL;
+        ELSIF NOT p_batch OR EXISTS (
+          SELECT 1 FROM public.job_chemicals jc WHERE jc.job_id = p_job_id AND jc.id = v_line_id
+            AND jc.product_id = v_product_id AND jc.source_vendor_id IS NOT DISTINCT FROM v_supplier
+        ) THEN
+          v_used_ids := v_used_ids || v_line_id;
         END IF;
-        v_used_ids := v_used_ids || v_line_id;
       END IF;
       v_manual := v_admin AND coalesce(v_line->'cost_manually_entered' = 'true'::jsonb, false);
       v_use_catalog := NOT v_admin
@@ -167,10 +185,11 @@ BEGIN
               AND jc.source_vendor_id IS NOT DISTINCT FROM v_supplier
               AND (NOT p_batch OR NOT coalesce(jc.customer_supplied, false));
           END IF;
-          IF v_saved.cost_per_unit_cents IS NULL AND (NOT v_admin OR v_line_id IS NULL) THEN
+          -- Older requests omitted the ID key. A current request names its own saved row or sends null for a new row.
+          IF v_saved.cost_per_unit_cents IS NULL AND NOT (v_line ? 'id') THEN
             SELECT jc.* INTO v_saved FROM public.job_chemicals jc
             WHERE jc.job_id = p_job_id AND jc.product_id = v_product_id
-              AND public._job_cost_units_match(jc.unit, v_unit, v_form)
+              AND lower(btrim(coalesce(jc.unit, ''))) = v_unit
               AND jc.source_vendor_id IS NOT DISTINCT FROM v_supplier
               AND (NOT p_batch OR NOT coalesce(jc.customer_supplied, false))
               AND (NOT v_admin OR (
@@ -179,7 +198,7 @@ BEGIN
                   WHERE other.job_id = p_job_id AND other.product_id = v_product_id AND other.id <> jc.id
                     AND other.source_vendor_id IS NOT DISTINCT FROM v_supplier
                     AND (NOT p_batch OR NOT coalesce(other.customer_supplied, false))
-                    AND public._job_cost_units_match(other.unit, v_unit, v_form)
+                    AND lower(btrim(coalesce(other.unit, ''))) = v_unit
                 )
               ))
             ORDER BY (jc.sort_order IS NOT DISTINCT FROM v_sort) DESC, jc.sort_order, jc.id LIMIT 1;
@@ -198,8 +217,8 @@ BEGIN
           v_quantity_factor := CASE
             WHEN v_unit = '' OR v_stock_unit = '' THEN NULL
             WHEN public._job_cost_units_match(v_unit, v_stock_unit, v_form) THEN 1
-            ELSE public.field_app_priced_quantity(1, public.unit_fold_invisible(v_unit),
-              public.unit_fold_invisible(v_stock_unit), v_form)
+            ELSE public.field_app_priced_quantity(1, public._job_cost_unit_key(v_unit),
+              public._job_cost_unit_key(v_stock_unit), v_form)
           END;
           IF v_quantity_factor IS NULL THEN
             RAISE EXCEPTION 'CHEM_COST_UNIT_UNCONVERTIBLE: catalog and line units have no supported conversion';
@@ -242,6 +261,8 @@ DECLARE
   v_job_date date;
   v_existing jsonb;
   v_fingerprint text;
+  v_legacy_receipt boolean;
+  v_order_matters boolean;
   v_result jsonb;
   v_share_total numeric;
   -- Chemical-unit invariant + derived totals (this migration).
@@ -348,6 +369,21 @@ BEGIN
   -- review; save_job is not named there, and it takes no barrier or row lock ahead of
   -- this point.)
   IF p_idempotency_key IS NOT NULL THEN
+    v_legacy_receipt := EXISTS (
+      SELECT 1 FROM public.idempotency_keys k
+      WHERE k.idempotency_key = p_idempotency_key AND k.operation = 'save_job'
+        AND (k.expires_at IS NULL OR k.expires_at >= now())
+        AND coalesce(k.request_fingerprint, '') NOT LIKE 'job-cost-v2:%'
+    );
+    -- A repeated existing line ID is kept by its first eligible batch row.
+    v_order_matters := NOT v_legacy_receipt AND p_job_id IS NOT NULL AND EXISTS (
+      SELECT 1
+      FROM (
+        SELECT public._cost_step2_try_uuid(e->>'id') AS id
+        FROM jsonb_array_elements(COALESCE(p_chemicals, '[]'::jsonb)) e
+      ) ids
+      WHERE id IS NOT NULL GROUP BY id HAVING count(*) > 1
+    );
     v_fingerprint := encode(
       extensions.digest(
         convert_to(
@@ -371,8 +407,8 @@ BEGIN
                 FROM jsonb_array_elements(COALESCE(p_fields, '[]'::jsonb)) e
             ),
             'chemicals', (
-              SELECT COALESCE(jsonb_agg(e ORDER BY e::text), '[]'::jsonb)
-                FROM jsonb_array_elements(COALESCE(p_chemicals, '[]'::jsonb)) e
+              SELECT COALESCE(jsonb_agg(e ORDER BY (CASE WHEN v_order_matters THEN ord END), e::text), '[]'::jsonb)
+                FROM jsonb_array_elements(COALESCE(p_chemicals, '[]'::jsonb)) WITH ORDINALITY AS lines(e, ord)
             )
           )::text,
           'UTF8'
@@ -387,12 +423,7 @@ BEGIN
     -- returns. Returning it unwrapped would hand the browser a payload shaped nothing
     -- like a save result, and assertRpcResult would reject it. Read from the installed
     -- body on 2026-08-24, not assumed from the name.
-    IF NOT EXISTS (
-      SELECT 1 FROM public.idempotency_keys k
-      WHERE k.idempotency_key = p_idempotency_key AND k.operation = 'save_job'
-        AND (k.expires_at IS NULL OR k.expires_at >= now())
-        AND coalesce(k.request_fingerprint, '') NOT LIKE 'job-cost-v2:%'
-    ) THEN
+    IF NOT v_legacy_receipt THEN
       v_fingerprint := 'job-cost-v2:' || v_fingerprint;
     END IF;
     v_existing := check_idempotency_intent(p_idempotency_key, 'save_job', v_actor, v_fingerprint);

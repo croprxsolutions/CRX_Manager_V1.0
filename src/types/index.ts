@@ -2144,6 +2144,8 @@ export interface ProductParentIngredient {
   source: ChemistrySource;
   source_note: string | null;
   status: ChemistryRowStatus;
+  /** CMP2-10: on a retired row, the row a label form move replaced it with. */
+  replaced_by_row_id: string | null;
   row_version: number;
   created_by: string;
   updated_by: string;
@@ -2425,6 +2427,19 @@ export interface ParentChemistryPreview {
   changed: boolean;
   refusal: string | null;
   sizes: ChemistryParentSize[];
+}
+
+/** preview_parent_label_correction (admin, CMP2-10). A refused preview has `refusal` and no fingerprint. */
+export interface LabelCorrectionPreview {
+  parent_id: string;
+  parent_name: string;
+  is_active: boolean;
+  chemistry_version: number;
+  preview_fingerprint: string | null;
+  before: ParentChemistryValues;
+  after: ParentChemistryValues | null;
+  refusal: string | null;
+  sizes: Array<ChemistryParentSize & { epa_registration: string | null }>;
 }
 
 export interface ActiveCostRow {

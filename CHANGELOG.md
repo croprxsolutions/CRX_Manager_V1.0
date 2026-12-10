@@ -5,7 +5,6 @@ Releases of CRX Manager, newest first.
 ## v0.4.0 (2026-12-10)
 
 #### ✨ New Features
-* office review and close screen for batch field jobs, stacked on 3331 (#3353)
 * MSRP staff-only step 1 — staff read function, MSRP versioning, staff-only history (#3401)
 * M15 chemical history shows what was billed, one row per payer (#3306)
 * M14 opening balances carried over from Chem Man (#3146)

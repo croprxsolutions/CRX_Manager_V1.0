@@ -813,11 +813,14 @@ for (const [body, expected] of [
   ["SOL_FINDING_COUNT: 1", null],
   ["BLOCKERS: 1\nHIGH: 0\nMED: 0\n\n[B1] Fixture finding\n  File: supabase/migrations/fixture.sql:42", null],
   ["BLOCKERS: 0\nHIGH: 1\nMED: 0\n\n[H1] Fixture finding\n  File: supabase/migrations/fixture.sql:42", null],
+  ["BLOCKERS: 0\nHIGH: 0\nMED: 0\n\n[B1] Fixture finding\n  File: supabase/migrations/fixture.sql:42", null],
+  ["BLOCKERS: 0\nHIGH: 0\nMED: 0\n\n**[H1] Fixture finding**\n  File: supabase/migrations/fixture.sql:42", null],
   ["- **BLOCKERS:** 0\n| HIGH | 2 |", null],
   ["BLOCKERS:\n1. scripts/tool.mjs:15 - numbered on the next line\nHIGH: 0", "clean"],
   ["BLOCKERS: 0\nHIGH: 0\nMED: 1\n\n[M1] Fixture finding\n  File: supabase/migrations/fixture.sql:42", "clean"],
   ["PRE-EXISTING FOLLOW-UPS\n- HIGH [PRE-EXISTING] scripts/tool.mjs:15 - unchanged defect\nSOL_FINDING_COUNT 0", "clean"],
   ["RELEASE FOLLOW-UPS\n- HIGH [LIVE-UNCHANGED] scripts/tool.mjs:15 - unchanged defect\nSOL_FINDING_COUNT 0", "clean"],
+  ["BLOCKERS: 0\nHIGH: 0\nMED: 0\n\nPRE-EXISTING FOLLOW-UPS\n[H1] [PRE-EXISTING] Fixture finding\n  File: supabase/migrations/fixture.sql:42", "clean"],
 ]) {
   assert.equal(codexReviewProofVerdict({ status: 0, stdout: `${body}\nCODEX_PROOF_VERDICT: CLEAN` }), expected, body);
 }

@@ -950,12 +950,18 @@ const SEVERITY_LABEL_RE = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__|`|\[|\()?\s*(?
 // Migration charters summarise as `BLOCKERS: <n>` / `HIGH: <n>` rows (Markdown bullets, bold or table
 // pipes allowed); the count must sit on the labelled line itself.
 const SEVERITY_COUNT_RE = /^[ \t]*(?:[-*+][ \t]+|\|[ \t]*)?(?:\*\*|__|`)?[ \t]*(?:BLOCKERS?|HIGHS?)[ \t]*(?:\*\*|__|`)?[ \t]*[:=|][ \t]*(?:\*\*|__|`)?[ \t]*(\d+)\b/i;
+// Charter finding IDs (`[B1] CHECK ...`, `[H2] ...`) mark the severity by themselves; the file
+// location sits on a later line, so the ID alone counts even under a zero summary.
+const CHARTER_FINDING_ID_RE = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__|`)?\s*\[[BH]\d+\]/i;
 function listsCurrentBlockerOrHigh(stdout) {
   const text = String(stdout || "");
   if (SOL_FINDING_LINE_RE.test(text)) return true;
   if ([...text.matchAll(SOL_FINDING_COUNT_RE)].some((m) => Number(m[1]) > 0)) return true;
   return splitFollowUps(text).own.split(/\r?\n/).some(
-    (line) => (SEVERITY_LABEL_RE.test(line) && FILE_LINE_RE.test(line)) || Number(line.match(SEVERITY_COUNT_RE)?.[1]) > 0,
+    (line) =>
+      (SEVERITY_LABEL_RE.test(line) && FILE_LINE_RE.test(line)) ||
+      Number(line.match(SEVERITY_COUNT_RE)?.[1]) > 0 ||
+      CHARTER_FINDING_ID_RE.test(line),
   );
 }
 

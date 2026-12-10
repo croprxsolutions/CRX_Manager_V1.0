@@ -1,5 +1,5 @@
 -- Supplier evidence returns the approved package quantity and unit (#2561).
--- Record: docs/reference/migrations.d/20270421100100_supplier_evidence_package_quantity.md
+-- Record: docs/reference/migrations.d/20270422130000_supplier_evidence_package_quantity.md
 -- WHAT: re-creates get_supplier_market_evidence from 20260720230000 with two added keys per supplier,
 -- quoted_package_quantity (the same current observation's package_quantity as exact text) and quoted_price_unit (its
 -- price_unit). When the pending row's unit matches, Supplier Pricing's 40% jump warning compares cost_cents x approved

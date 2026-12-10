@@ -84,9 +84,9 @@ export interface SupplierEvidenceDetail {
   vendor_name: string;
   product_supplier_link_id: string;
   quoted_package_cost_cents: bigint;
-  /** The same observation's package_quantity as exact text (20270421100100); absent from older responses. */
+  /** The same observation's package_quantity as exact text (20270422130000); absent from older responses. */
   quoted_package_quantity?: string | null;
-  /** The same observation's price_unit (20270421100100); absent from older responses. */
+  /** The same observation's price_unit (20270422130000); absent from older responses. */
   quoted_price_unit?: string | null;
   normalized_cost_cents: bigint | null;
   effective_from: string;

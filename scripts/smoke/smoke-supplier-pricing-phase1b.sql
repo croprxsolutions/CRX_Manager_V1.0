@@ -451,7 +451,7 @@ BEGIN
   v_history := public.get_product_price_history(v_product);
   v_normalized := (v_market->0->>'replacement_cost_cents')::bigint;
   IF v_normalized IS DISTINCT FROM 6173
-     -- 20270421100100 (#2561): each supplier also carries its observation's exact package size and unit.
+     -- 20270422130000 (#2561): each supplier also carries its observation's exact package size and unit.
      OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_market->0->'suppliers') x
                      WHERE (x->>'product_supplier_link_id')::uuid = v_link_id
                        AND x->>'quoted_package_quantity' = (SELECT o.package_quantity::text FROM public.supplier_price_observations o WHERE o.id = v_observation_id)

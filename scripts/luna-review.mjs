@@ -783,7 +783,14 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
       : null;
     const run = runLunaReview({ diff: frozen.diff, settled, model, effort, usage, packet, ...codexDeps });
     // Only a round that reached a verdict counts; a broken run is retried for free.
-    if (rounds && run.outcome !== "void") rounds.record(guardChange, wholeBranch);
+    if (rounds && run.outcome !== "void") {
+      try {
+        rounds.record(guardChange, wholeBranch);
+      } catch (error) {
+        if (run.outcome === "findings") console.log(run.text);
+        return reportDidNotRun(`The reviewer finished, but its round could not be recorded. The review slot stays reserved. ${error.message}`);
+      }
+    }
     // Whole-branch Luna rounds leave a head receipt so Codex's push guard can warn when one is missing.
     // A stubbed spawn is a test: it must not record a review of the real head.
     if (run.outcome !== "void" && wholeBranch && !opts.terra && !codexDeps.spawn) {

@@ -165,7 +165,7 @@ assert.match(printed.join("\n"), /max_output_tokens/);
 
 // Guard-change round cap: the third Luna round on a branch whose diff touches a hook is a STOP,
 // exits as findings and never reaches Codex. Other branches run as often as asked.
-function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = () => ({ state: "skipped" }), { detached = false, overlap = false } = {}) {
+function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = () => ({ state: "skipped" }), { detached = false, overlap = false, breakCounterSave = false } = {}) {
   const dir = tempDir("crx-luna-cap-");
   const git = (...gitArgs) => execFileSync(fixedGitExecutable(), ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", ...gitArgs], { cwd: dir, encoding: "utf8" });
   git("init", "-q");
@@ -199,6 +199,7 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
         spawn: (bin, spawnArgs, options) => {
           spawned += 1;
           if (overlap && spawned === 1) overlappingExit = main(args, deps, { codeHealth: health });
+          if (breakCounterSave) mkdirSync(path.join(dir, ".git", "crx-luna-guard-rounds.json"));
           const tailCanary = /tail canary: (CRXDIFF-[^)\s]+)\) =====\s*$/.exec(options.input)[1];
           writeFileSync(spawnArgs[spawnArgs.indexOf("-o") + 1], `MED x\n${tailCanary}\nLUNA_REVIEW: FINDINGS 1\n`);
           // Whole-branch rounds run in Sol's packet sandbox (--model); partial rounds keep -m.
@@ -236,6 +237,9 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
     [2, 1, EXIT_DID_NOT_RUN, 6],
     "detached Sol-list reviews use two rounds and overlapping reviews cannot share the final slot",
   );
+  const unsaved = lunaRoundsOn("docs/a.md", undefined, ["luna", "luna"], undefined, { breakCounterSave: true });
+  assert.deepEqual([unsaved.spawned, unsaved.exits], [1, [EXIT_DID_NOT_RUN, EXIT_DID_NOT_RUN]]);
+  assert.match(unsaved.printed, /MED x[\s\S]*reviewer finished, but its round could not be recorded/);
 }
 for (const hook of [".claude/hooks/x.mjs", ".codex/hooks/y.mjs"]) {
   const capped = lunaRoundsOn(hook);

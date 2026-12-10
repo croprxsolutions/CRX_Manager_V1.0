@@ -538,6 +538,95 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     });
   });
 
+  it.each(['loads', 'fails'] as const)('blocks Save from the duplicate link while the destination %s its fields', async (outcome) => {
+    const source = { ...baseTicket, notes: 'Original ticket notes' };
+    const destination = {
+      ...baseTicket, id: 'tk-2', ticket_number: 'BT-2002', ticket_date: '2026-04-30',
+      total_acres: 83, notes: 'Duplicate ticket notes', customer_id: 'cust-2', review_status: 'unreviewed',
+      customer: { id: 'cust-2', farm_name: 'Farm Beta' },
+    };
+    const destinationProduct = {
+      ...baseProduct, id: '22222222-2222-4222-8222-222222222222',
+      blend_ticket_id: destination.id, product_name: 'Duplicate ticket product',
+    };
+    let finishFields!: (result: { data: []; error: { message: string } | null }) => void;
+    const destinationFields = new Promise((resolve) => { finishFields = resolve; });
+    let destinationFieldsRequested = false;
+    const router = createMemoryRouter([{ path: '/blend-tickets/:id', element: <BlendTicketDetail /> }], {
+      initialEntries: [`/blend-tickets/${source.id}`],
+    });
+    mockNavigate.mockImplementationOnce((path: string) => router.navigate(path));
+    mockFrom.mockImplementation((table: string) => {
+      const onDestination = router.state.location.pathname.endsWith(`/${destination.id}`);
+      if (table === 'blend_tickets') return buildChain({ data: onDestination ? destination : source, error: null });
+      if (table === 'blend_ticket_products') return buildChain({ data: [onDestination ? destinationProduct : baseProduct], error: null });
+      if (table === 'unit_conversions') return buildChain({ data: unitConversions, error: null });
+      const chain = buildChain({ data: [], error: null });
+      if (table === 'blend_ticket_fields' && onDestination && !destinationFieldsRequested) {
+        destinationFieldsRequested = true;
+        chain.then = destinationFields.then.bind(destinationFields);
+      }
+      return chain;
+    });
+    mockRpc.mockImplementation(async (name: string, args: { p_ticket_number?: string }) => {
+      if (name === 'check_duplicate_blend_ticket' && args.p_ticket_number === source.ticket_number) {
+        return { data: [destination], error: null };
+      }
+      return { data: name === 'save_blend_ticket' ? { success: true } : [], error: null };
+    });
+    const saves = () => mockRpc.mock.calls.filter(([name]) => name === 'save_blend_ticket');
+
+    render(<RouterProvider router={router} />);
+    const viewDuplicate = await screen.findByRole('button', { name: `View ${destination.ticket_number}` });
+    await act(async () => { fireEvent.click(viewDuplicate); });
+    await waitFor(() => expect(destinationFieldsRequested).toBe(true));
+    const save = screen.getByRole('button', { name: 'Save Changes' });
+    await act(async () => { fireEvent.click(save); });
+    expect(saves()).toEqual([]);
+    expect(save).toBeDisabled();
+    expect(screen.queryByRole('combobox', { name: 'Customer' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add Field' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save Fields' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create App Record' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create Invoice' })).not.toBeInTheDocument();
+
+    await act(async () => {
+      finishFields({ data: [], error: outcome === 'fails' ? { message: 'Fields failed to load' } : null });
+    });
+    if (outcome === 'fails') {
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/failed to load blend ticket/i));
+      expect(screen.queryByRole('button', { name: 'Save Changes' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Back to Tickets' })).toBeInTheDocument();
+      expect(saves()).toEqual([]);
+      await act(async () => { await router.navigate(`/blend-tickets/${source.id}`); });
+      await act(async () => { await router.navigate(`/blend-tickets/${destination.id}`); });
+    }
+
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('Farm Beta');
+    const readySave = screen.getByRole('button', { name: 'Save Changes' });
+    expect(readySave).toBeEnabled();
+    await act(async () => { fireEvent.click(readySave); });
+    expect(saves()).toEqual([['save_blend_ticket', expect.objectContaining({
+      p_ticket_id: destination.id,
+      p_ticket_payload: expect.objectContaining({
+        customer_id: destination.customer_id,
+        ticket_date: destination.ticket_date,
+        total_acres: destination.total_acres,
+        notes: destination.notes,
+      }),
+      p_products: [expect.objectContaining({ id: destinationProduct.id, product_name: destinationProduct.product_name })],
+    })]]);
+  });
+
+  it('keeps a fully loaded ticket editable if duplicate detection fails', async () => {
+    mockRpc.mockResolvedValue({ data: null, error: { message: 'Duplicate lookup failed' } });
+    renderTicket();
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('Farm Alpha');
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+    expect(mockToast).not.toHaveBeenCalledWith('error', expect.stringMatching(/failed to load blend ticket/i));
+  });
+
   it('disables every editor control while Save and its hydration are in flight', async () => {
     let resolveSave!: (value: { data: unknown; error: null }) => void;
     const pendingSave = new Promise<{ data: unknown; error: null }>((resolve) => {
@@ -967,15 +1056,9 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
 
     onSecond = true;
     await act(async () => { await router.navigate('/blend-tickets/tk-2'); });
-    // The second ticket's header is up while its images are still signing.
-    await screen.findByRole('heading', { name: 'BT-2002' });
-    const undo = screen.queryByRole('button', { name: 'Undo Filing' });
-    if (undo) {
-      fireEvent.click(undo);
-      const confirm = screen.queryAllByRole('button', { name: 'Undo Filing' })[1];
-      if (confirm) fireEvent.click(confirm);
-    }
-    await act(async () => { await Promise.resolve(); });
+    // The new editor is still waiting for its images to sign.
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Undo Filing' })).not.toBeInTheDocument();
     expect(mockRpc).not.toHaveBeenCalledWith('reverse_application_record', expect.objectContaining({ p_application_record_id: 'app-record-1' }));
 
     await act(async () => { finishSigning({ data: { signedUrl: 'http://test/signed-2' }, error: null }); });
@@ -985,7 +1068,7 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     expect(mockRpc).not.toHaveBeenCalledWith('reverse_application_record', expect.objectContaining({ p_application_record_id: 'app-record-1' }));
   });
 
-  it('refuses a filing clicked after leaving for another ticket while the first is still shown (Sol r9 HIGH)', async () => {
+  it('removes the previous ticket’s filing action as soon as navigation starts (Sol r9 HIGH)', async () => {
     mockFrom.mockReset();
     let onSecond = false;
     let releaseSecond: () => void = () => {};
@@ -1009,11 +1092,8 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
 
     onSecond = true;
     await act(async () => { await router.navigate('/blend-tickets/tk-2'); });
-    // The route is tk-2, but tk-1 is still on screen.
-    expect(screen.getByRole('heading', { name: 'BT-2001' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Create App Record' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Create Record' }));
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', expect.stringContaining('nothing was filed')));
+    expect(screen.queryByRole('heading', { name: 'BT-2001' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create App Record' })).not.toBeInTheDocument();
     expect(mockRpc).not.toHaveBeenCalledWith('create_application_record_from_blend_ticket', expect.anything());
 
     await act(async () => { releaseSecond(); });

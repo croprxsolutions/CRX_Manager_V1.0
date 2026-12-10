@@ -73,8 +73,15 @@ function undoFilingErrorMessage(err: unknown): string {
   return `Nothing was undone. ${invoiced === 'JOB' ? 'This ticket’s job is already invoiced' : 'This ticket has an active invoice'}, so it must be corrected through billing: void the invoice first, then undo the filing.`;
 }
 
-export function BlendTicketDetail() {
+export { BlendTicketDetailRoute as BlendTicketDetail };
+
+function BlendTicketDetailRoute() {
   const { id } = useParams<{ id: string }>();
+  // A new ticket must never inherit the previous editor's form or pending actions.
+  return <BlendTicketDetail key={id} id={id} />;
+}
+
+function BlendTicketDetail({ id }: { id: string | undefined }) {
   const navigate = useNavigate();
   const { profile } = useAuth();
   usePageMeta();
@@ -120,10 +127,12 @@ export function BlendTicketDetail() {
   const [hasActiveInvoice, setHasActiveInvoice] = useState(false);
   const initialLoadDone = useRef(false);
   const loadSeqRef = useRef(0);
-  // The ticket the route shows now, for actions that finish after the admin may have moved to another ticket.
+  // Ignore late action replies after this ticket's editor leaves the route.
   const routeIdRef = useRef(id);
-  // Layout effect: updated in the same commit as the new route, before any late reply can run (Luna r8).
-  useLayoutEffect(() => { routeIdRef.current = id; }, [id]);
+  useLayoutEffect(() => {
+    routeIdRef.current = id;
+    return () => { routeIdRef.current = undefined; };
+  }, [id]);
   const hasUnsavedChanges = isDirty || fieldsDirty || saveHydrationRequired;
   const blocker = useUnsavedChanges(hasUnsavedChanges);
 
@@ -228,11 +237,11 @@ export function BlendTicketDetail() {
     && !hasUnsavedChanges;
 
   const loadTicketData = useCallback(async () => {
-    // Only the newest load may apply its results: a slower load of the previous ticket
-    // (the route id changed, or an earlier refresh) must never overwrite this one.
+    if (routeIdRef.current !== id) return;
+    // Only the newest load for this mounted editor may apply its results.
     const seq = ++loadSeqRef.current;
     const ensureCurrent = () => {
-      if (seq !== loadSeqRef.current) throw STALE_TICKET_LOAD;
+      if (seq !== loadSeqRef.current || routeIdRef.current !== id) throw STALE_TICKET_LOAD;
     };
     const wasTrackingDirty = initialLoadDone.current;
     // Every call is a server hydration (initial load or an explicit refetch),
@@ -321,8 +330,6 @@ export function BlendTicketDetail() {
         reviewer: tdata?.reviewed_by ? profMap[tdata.reviewed_by] || null : null,
         salesman: tdata?.salesman_id ? profMap[tdata.salesman_id] || null : null,
       };
-      setTicket(enrichedTicket as BlendTicket);
-
       const fetchedImages = imagesResult.data || [];
       let unavailableImageCount = 0;
       const imagesWithSignedUrls = await Promise.all(
@@ -429,27 +436,34 @@ export function BlendTicketDetail() {
       };
       hydratedStateRef.current.formData = hydratedForm;
       setFormData(hydratedForm);
+      // Publish the header only after the required editor data has loaded.
+      setTicket(enrichedTicket as BlendTicket);
       setWeightPageRead({ header: ticketResult.data as Record<string, unknown>, lines: hydratedProducts as unknown as Record<string, unknown>[] });
       setSaveHydrationRequired(false);
       // Mark initial load complete so future changes trigger isDirty
       requestAnimationFrame(() => { initialLoadDone.current = true; });
-      // Duplicate detection (informational only)
+      // Duplicate detection is informational and can fail independently of the editor load.
+      setDuplicateWarning(null);
       if (ticketResult.data.ticket_number && ticketResult.data.ticket_date) {
-        const { data: dupeData, error: dupeError } = await supabase.rpc('check_duplicate_blend_ticket', {
-          p_ticket_number: ticketResult.data.ticket_number,
-          p_ticket_date: ticketResult.data.ticket_date,
-        });
-        ensureCurrent();
-        if (dupeError) throw dupeError;
-        assertRpcResult(dupeData, 'check_duplicate_blend_ticket');
-        const otherDupes = (dupeData || []).filter((d: { id: string }) => d.id !== ticketResult.data.id);
-        if (otherDupes.length > 0) {
-          const dupe = otherDupes[0] as { id: string; ticket_number: string };
-          setDuplicateWarning({
-            message: `A ticket with this number and date already exists (${dupe.ticket_number}). This may be a duplicate.`,
-            dupeId: dupe.id,
-            dupeNumber: dupe.ticket_number,
+        try {
+          const { data: dupeData, error: dupeError } = await supabase.rpc('check_duplicate_blend_ticket', {
+            p_ticket_number: ticketResult.data.ticket_number,
+            p_ticket_date: ticketResult.data.ticket_date,
           });
+          ensureCurrent();
+          if (dupeError) throw dupeError;
+          assertRpcResult(dupeData, 'check_duplicate_blend_ticket');
+          const dupe = (dupeData || []).find((d: { id: string }) => d.id !== ticketResult.data.id) as { id: string; ticket_number: string } | undefined;
+          if (dupe) {
+            setDuplicateWarning({
+              message: `A ticket with this number and date already exists (${dupe.ticket_number}). This may be a duplicate.`,
+              dupeId: dupe.id,
+              dupeNumber: dupe.ticket_number,
+            });
+          }
+        } catch (error) {
+          ensureCurrent();
+          Sentry.captureException(error, { level: 'warning', extra: { context: 'blend_ticket_duplicate_check' } });
         }
       }
     } catch (error) {
@@ -460,7 +474,7 @@ export function BlendTicketDetail() {
       Sentry.captureException(error, { tags: { source: 'fetch', page: 'blend_ticket_detail' } });
       toast('error', 'Failed to load blend ticket. Please try again.');
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (seq === loadSeqRef.current && routeIdRef.current === id) setLoading(false);
     }
   }, [id, toast, resetFilingKey]);
 
@@ -1164,9 +1178,15 @@ export function BlendTicketDetail() {
 
   if (loading) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-6" aria-busy="true">
         <Skeleton className="h-12 w-64" />
         <Skeleton className="h-96 w-full" />
+        <div className="flex justify-end">
+          <Button disabled>
+            <Save className="h-4 w-4" />
+            Save Changes
+          </Button>
+        </div>
       </div>
     );
   }

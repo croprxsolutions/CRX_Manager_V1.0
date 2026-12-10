@@ -107,6 +107,10 @@ try {
   const combinedMs = timings(combined), summaryMs = timings(summary);
   assert.equal(as(admin, `SELECT jsonb_array_length(public.get_sales_report_with_total()->'groups')`), '1003');
   assert.equal(as(admin, `SELECT public.get_sales_report_with_total()->>'order_total'`), '2');
+  assert.equal(as(admin, `SELECT count(*) FROM (
+    SELECT ord, row_number() OVER (ORDER BY (r->>'total_revenue')::numeric DESC, r->>'group_key', (r->>'group_id')::uuid NULLS LAST) AS expected
+    FROM jsonb_array_elements(public.get_sales_report_with_total()->'groups') WITH ORDINALITY AS rows(r, ord)
+  ) ordered WHERE ord <> expected`), '0', 'groups retain the documented ordering');
   for (const by of ['product', 'customer', 'sales_rep', 'month', 'category']) assert.equal(as(admin, `WITH old_rows AS MATERIALIZED (SELECT * FROM public.get_sales_summary_report(p_group_by => '${by}')),
     new_rows AS MATERIALIZED (SELECT * FROM jsonb_to_recordset(public.get_sales_report_with_total(p_group_by => '${by}')->'groups') AS r(
       group_key text,group_id uuid,total_quantity numeric,total_revenue numeric,total_cost numeric,total_profit numeric,margin_pct numeric,order_count bigint,line_count bigint))

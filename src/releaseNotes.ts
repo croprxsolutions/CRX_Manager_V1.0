@@ -9,6 +9,7 @@ export const releaseNotes: ReleaseNotes = {
   "version": "0.4.0",
   "date": "2026-12-11",
   "items": [
+    "Office staff can complete a job when optional weather or gallons are blank.",
     "Admins can correct an EPA product's ingredients from its own label (form, strength incl. lb/gal, a.i. or acid equivalent), with the label link and a reason; later EPA lookups show the difference instead of overwriting it.",
     "after you send a rolled-over booking, CRX offers to close the rest of last season's booking so its stock is released, and reminds you until you do."
   ]

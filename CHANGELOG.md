@@ -41,6 +41,8 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Fix Luna verdict parsing and review receipt scope (#3451)
+* Fix blank optional values on office job completion (#3440)
 * Fix Field Profitability footer margin per acre (#3417)
 * Fix password recovery screen races and navigation (#3418)
 * Clear this device when server sign-out hangs (#3411)

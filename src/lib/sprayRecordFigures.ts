@@ -5,7 +5,7 @@
  */
 import { supabase } from './db';
 import { fetchAllRows } from './pagedRead';
-import type { ApplicatorSheetCustomer, FiledBatchPass, RawSheetField, RawSheetProduct } from './applicatorSheetData';
+import { fmtNum, type ApplicatorSheetCustomer, type FiledBatchPass, type FiledProductSource, type RawSheetField, type RawSheetProduct } from './applicatorSheetData';
 
 interface RecordedField {
   field_id: string | null;
@@ -31,6 +31,8 @@ interface SprayRecordRow {
 
 type FiledProduct = Pick<RawSheetProduct, 'product_id' | 'product_name' | 'unit' | 'rate_unit' | 'epa_registration'>
   & { total_quantity: number; rate_per_acre: number };
+
+type FiledSourceLine = { product: FiledProduct; source: FiledProductSource };
 
 interface BatchFigures {
   fields: Map<string, RawSheetField>;
@@ -112,14 +114,17 @@ function jobLevelFigures(record: SprayRecordRow): SprayedFigures {
   return { fieldAcres, plannedAcres: record.planned_acres == null ? null : Number(record.planned_acres), sprayedAcres };
 }
 
-function filedProduct(value: unknown): FiledProduct {
+function filedSourceLine(value: unknown): FiledSourceLine {
   if (!value || typeof value !== 'object') throw incompleteBatch();
-  const { product_id, product_name, quantity, unit, rate_unit, rate_per_acre, epa_registration } = value as Record<string, unknown>;
+  const { product_id, product_name, quantity, unit, rate_unit, rate_per_acre, epa_registration, customer_supplied } = value as Record<string, unknown>;
   if (typeof product_id !== 'string' || typeof product_name !== 'string' || typeof unit !== 'string'
     || typeof rate_unit !== 'string' || typeof quantity !== 'number' || !Number.isFinite(quantity)
     || typeof rate_per_acre !== 'number' || !Number.isFinite(rate_per_acre)) throw incompleteBatch();
-  return { product_id, product_name, unit, rate_unit, rate_per_acre, total_quantity: quantity,
-    epa_registration: typeof epa_registration === 'string' ? epa_registration : null };
+  return {
+    product: { product_id, product_name, unit, rate_unit, rate_per_acre, total_quantity: quantity,
+      epa_registration: typeof epa_registration === 'string' ? epa_registration : null },
+    source: customer_supplied === true ? 'customer' : customer_supplied === false ? 'crx' : 'unrecorded',
+  };
 }
 
 function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
@@ -141,12 +146,12 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
     if (savedField.extra_field) extraAcresByField.set(field.field_id, (extraAcresByField.get(field.field_id) ?? 0) + field.acres);
     fieldPayerAcres.push({ fieldId: field.field_id, customerId: pass.customer_id, acres: field.acres, filedExtra: savedField.extra_field });
     if (!Array.isArray(pass.product_data)) throw incompleteBatch();
-    const lines = combinePassProducts(pass.product_data);
-    for (const product of lines) addFiledQuantity(products, product);
+    const lines = pass.product_data.map(filedSourceLine);
+    for (const product of combinePassProducts(lines)) addFiledQuantity(products, product);
     filedPasses.push({ recordNumber: pass.record_number, fieldName: field.field_name, acres: field.acres,
       date: pass.application_date, time: pass.application_time, applicatorName: pass.applicator_name,
-      products: lines.map((line) => ({ name: line.product_name, registration: line.epa_registration,
-        quantity: line.total_quantity, unit: line.unit ?? '', rate: line.rate_per_acre, rateUnit: line.rate_unit ?? '' })) });
+      products: lines.map(({ product, source }) => ({ name: product.product_name, registration: product.epa_registration,
+        quantity: product.total_quantity, unit: product.unit ?? '', rate: product.rate_per_acre, rateUnit: product.rate_unit ?? '', source })) });
   }
   const sprayedAcres = [...fieldAcres.values()].reduce((sum, acres) => sum + acres, 0);
   return { fieldAcres, plannedAcres: null, sprayedAcres,
@@ -158,10 +163,9 @@ function filedProductKey(product: FiledProduct): unknown[] {
   return [product.product_id, product.epa_registration, product.unit, product.rate_unit];
 }
 
-function combinePassProducts(values: unknown[]): FiledProduct[] {
+function combinePassProducts(lines: FiledSourceLine[]): FiledProduct[] {
   const products = new Map<string, FiledProduct>();
-  for (const value of values) {
-    const product = filedProduct(value);
+  for (const { product } of lines) {
     const key = JSON.stringify(filedProductKey(product));
     const previous = products.get(key);
     // Several sources of the same chemical on one pass contribute to its full dose.
@@ -175,7 +179,7 @@ function combinePassProducts(values: unknown[]): FiledProduct[] {
 
 function addFiledQuantity(products: Map<string, FiledProduct>, product: FiledProduct): void {
   // Rates can differ by pass. Keep each recorded rate and measure on its own line.
-  const key = JSON.stringify([...filedProductKey(product), product.product_name, product.rate_per_acre]);
+  const key = JSON.stringify([...filedProductKey(product), product.product_name, fmtNum(product.rate_per_acre)]);
   const existing = products.get(key);
   products.set(key, { ...product, total_quantity: (existing?.total_quantity ?? 0) + product.total_quantity });
 }

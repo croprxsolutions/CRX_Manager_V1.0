@@ -31,7 +31,13 @@ import {
   formatRatePerAcre,
   type ChemicalApplicationReportData,
 } from './chemicalApplicationReportData';
-import type { ApplicatorSheetData } from './applicatorSheetData';
+import type { ApplicatorSheetData, FiledProductSource } from './applicatorSheetData';
+
+const FILED_SOURCE_LABELS: Record<FiledProductSource, string> = {
+  customer: 'Customer-supplied',
+  crx: 'CRX stock',
+  unrecorded: 'Unrecorded source',
+};
 
 /** Format a YYYY-MM-DD as a local date string (no timezone shift). */
 function fmtDate(d: string): string {
@@ -78,15 +84,17 @@ function drawFiledPasses(
   const rows = passes.flatMap((pass) => {
     const place = `${pass.fieldName}\n${fmtNum(pass.acres)} acres`;
     const performed = `${fmtDate(pass.date)}${pass.time ? ` ${pass.time.slice(0, 5)}` : ''}\n${pass.applicatorName || 'Applicator not recorded'}\n${pass.recordNumber}`;
-    if (!pass.products.length) return [[place, performed, 'No products filed', '—', '—', '—']];
+    if (!pass.products.length) return [[place, performed, 'No products filed', '—', '—', '—', '—']];
     return pass.products.map((product) => [place, performed, product.name, product.registration || '—',
-      formatRatePerAcre(product.rate, product.rateUnit), `${fmtNum(product.quantity)} ${product.unit}`.trim()]);
+      formatRatePerAcre(product.rate, product.rateUnit), `${fmtNum(product.quantity)} ${product.unit}`.trim(),
+      FILED_SOURCE_LABELS[product.source]]);
   });
   autoTable(doc, {
     startY: y + 6,
     margin: { left: margin, right: margin, bottom: 60 },
-    head: [['Field / Acres', 'Applied / Applicator / Record', 'Product', 'EPA Reg. No.', 'Rate / Acre', 'Applied']],
+    head: [['Field / Acres', 'Applied / Applicator / Record', 'Product', 'EPA Reg. No.', 'Rate / Acre', 'Applied', 'Source']],
     body: rows,
+    columnStyles: { 6: { cellWidth: 82 } },
     styles: { fontSize: 8, cellPadding: 4 },
     headStyles: { fillColor: CRX_GREEN, textColor: 255, fontStyle: 'bold' },
     alternateRowStyles: { fillColor: ALT_ROW_BG },

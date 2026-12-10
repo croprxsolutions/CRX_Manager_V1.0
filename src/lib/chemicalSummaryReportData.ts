@@ -150,13 +150,15 @@ export function buildChemicalSummaryReportData(
       // filter), but a null total simply has nothing to add to a usage SUM.
       if (p.total_applied == null || !Number.isFinite(p.total_applied)) continue;
       const unit = (p.total_unit ?? '').trim();
-      // Keep the first unit spelling for display. Filed lines also carry the product and EPA identity.
-      const filedRegistration = data.filedPasses ? p.epa_registration?.trim() : null;
-      const key = JSON.stringify([p.product_name, unit.toLowerCase(), data.filedPasses ? p.product_id : null, filedRegistration]);
+      // Match the same product, registration and unit across both completion paths.
+      const registration = p.epa_registration?.trim() || null;
+      const filedRegistration = data.filedPasses ? registration : null;
+      const key = JSON.stringify([p.product_name, unit.toLowerCase(), p.product_id ?? null, registration]);
       const existing = acc.get(key);
       if (existing) {
         existing.total += p.total_applied;
         existing.job_ids.add(job_id);
+        if (filedRegistration) existing.product_name = `${p.product_name} (${filedRegistration})`;
         // Compare THIS row's form against the line's first-seen canonical form,
         // treating `null` as a distinct value (a no-form row is NOT the same as a
         // 'liquid' row). Any difference flags a conflict so gal/lb renders '—'

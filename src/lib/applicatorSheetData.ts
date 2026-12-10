@@ -224,6 +224,8 @@ export interface ApplicatorSheetSafety {
 }
 
 /** The full, format-agnostic sheet payload. All three layouts read this. */
+export type FiledProductSource = 'customer' | 'crx' | 'unrecorded';
+
 export interface FiledBatchPass {
   recordNumber: string;
   fieldName: string;
@@ -231,7 +233,15 @@ export interface FiledBatchPass {
   date: string;
   time: string | null;
   applicatorName: string | null;
-  products: Array<{ name: string; registration: string | null; quantity: number; unit: string; rate: number; rateUnit: string }>;
+  products: Array<{
+    name: string;
+    registration: string | null;
+    quantity: number;
+    unit: string;
+    rate: number;
+    rateUnit: string;
+    source: FiledProductSource;
+  }>;
 }
 
 export interface ApplicatorSheetData {

@@ -4,6 +4,8 @@ const { mockFrom } = vi.hoisted(() => ({ mockFrom: vi.fn() }));
 vi.mock('./db', () => ({ supabase: { from: mockFrom } }));
 
 import { readSprayedFigures, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
+import { buildApplicatorSheetData, type BuildSheetInput } from './applicatorSheetData';
+import { buildChemicalSummaryReportData } from './chemicalSummaryReportData';
 
 const answer = (rows: unknown[], appliedAcres = 80, endedUnsprayed: string | null = null, status = 'completed') => mockFrom.mockImplementation((table: string) => {
   if (table === 'application_records') return {
@@ -65,6 +67,34 @@ describe('readSprayedFigures', () => {
       { total_quantity: 15, unit: 'Gal', rate_per_acre: 0.5, epa_registration: '123-4' },
       { total_quantity: 40, unit: 'Gal', rate_per_acre: 1 },
       { total_quantity: 10, unit: 'Lb', rate_per_acre: 1 },
+    ]);
+  });
+
+  it('preserves each filed source and combines matching products in the cross-job summary', async () => {
+    const pass = filed('a', 80, 5, 0.0625);
+    const [line] = pass.product_data;
+    answer([{ ...pass, product_data: [
+      { ...line, quantity: 2, rate_per_acre: 0.025, customer_supplied: true },
+      { ...line, quantity: 3, rate_per_acre: 0.0375, customer_supplied: false },
+    ] }]);
+    const figures = await readSprayedFigures('batch');
+    expect(figures?.batch?.passes[0].products).toMatchObject([
+      { source: 'customer', quantity: 2, rate: 0.025 },
+      { source: 'crx', quantity: 3, rate: 0.0375 },
+    ]);
+    const products = sprayedProducts(figures, []);
+    const plan: BuildSheetInput = { job_number: 'JOB', customers: [], scheduled_date: '2026-12-10', scheduled_time: null,
+      applicator_name: null, vehicle_name: null, loader_comment: null, fields: [], products };
+    const batch = buildApplicatorSheetData({ ...plan, filedPasses: figures?.batch?.passes });
+    const ordinary = buildApplicatorSheetData({ ...plan, products: [{ ...products[0], total_quantity: 10 }] });
+    const replacement = buildApplicatorSheetData({ ...plan, filedPasses: [], products: [
+      { ...products[0], total_quantity: 2, epa_registration: '123-5' },
+    ] });
+    const summary = buildChemicalSummaryReportData([
+      { job_id: 'ordinary', data: ordinary }, { job_id: 'batch', data: batch }, { job_id: 'replacement', data: replacement },
+    ]);
+    expect(summary.rows.map(({ product_name, total_quantity, job_count }) => [product_name, total_quantity, job_count])).toEqual([
+      ['Herbicide (123-4)', 15, 2], ['Herbicide (123-5)', 2, 1],
     ]);
   });
 

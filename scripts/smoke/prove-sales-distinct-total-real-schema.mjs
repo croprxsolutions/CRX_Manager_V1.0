@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { USERS, buildContainer, claims, id, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
-const migration = '20270421110200_sales_report_distinct_total.sql';
+const migration = '20270422220000_sales_report_distinct_total.sql';
 const { admin, rep, applicator, driver } = USERS;
 const farm = id(8210), landlord = id(8211), product1 = id(8212), product2 = id(8213), order = id(8214), line1 = id(8215), line2 = id(8216);
 const invoice = id(8217), scaleOrder = id(8218);

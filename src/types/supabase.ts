@@ -20518,7 +20518,7 @@ export type Database = {
           is_rup: boolean
           line_order: number
           manufacturer: string | null
-          // Manual semantic overlay: NULL for sales reps; cost and margin are admin-only (20270420100000).
+          // Manual semantic overlay: NULL for sales reps; cost and margin are admin-only (20270420200000).
           margin_pct: number | null
           product_id: string
           product_name: string

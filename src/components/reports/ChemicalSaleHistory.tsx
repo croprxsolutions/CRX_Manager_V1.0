@@ -1,5 +1,5 @@
 // M15: Reports › Operational › Chemical History, Sales view. What was billed: posted, overdue and paid chemical-sale invoice lines,
-// one row per payer (get_chemical_sale_history, 20270420100000). Cost and margin are admin-only; the database
+// one row per payer (get_chemical_sale_history, 20270420200000). Cost and margin are admin-only; the database
 // already returns them empty for a sales rep, and the columns are not drawn either.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';

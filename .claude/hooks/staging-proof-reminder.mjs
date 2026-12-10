@@ -47,9 +47,9 @@ export function dueNote(numbers) {
     + "Docs- or .claude/-only merges build nothing: say so in the proof comment and link the merged PR's files tab.";
 }
 
-function readPr(n, cwd) {
+function readPr(n, cwd, timeout = GH_TIMEOUT_MS) {
   const args = ["pr", "view", ...(n ? [String(n)] : []), "--json", "number,state,baseRefName,headRefName,labels,body,comments"];
-  const run = spawnSync("gh", args, { cwd, encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  const run = spawnSync("gh", args, { cwd, encoding: "utf8", timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   if (run.error || run.status !== 0) return null;
   try { return JSON.parse(run.stdout); } catch { return null; }
 }
@@ -76,7 +76,9 @@ if (input) {
     const deadline = Date.now() + STOP_BUDGET_MS;
     // A failed lookup, or one past the deadline, keeps the PR due rather than dropping it (Luna LOW 1).
     const open = readPending(file).filter((n) => {
-      const pr = Date.now() < deadline ? readPr(n, cwd) : null;
+      // Each lookup gets only what is left of the budget, so a slow GitHub cannot run past the hook's limit.
+      const left = Math.min(GH_TIMEOUT_MS, deadline - Date.now());
+      const pr = left > 0 ? readPr(n, cwd, left) : null;
       return !pr || !["verified", "held", "not-staging"].includes(stagingProofState(pr));
     });
     writePending(file, open);

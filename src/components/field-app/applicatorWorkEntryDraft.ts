@@ -1,5 +1,5 @@
 import type { WorkEntryWeatherDraft } from './applicatorPhoneApi';
-import type { SegmentInput, TappedTime } from './applicatorPhoneFormUtils';
+import { localDateTimeValue, type SegmentInput, type TappedTime } from './applicatorPhoneFormUtils';
 
 /** The unsaved work entry kept on the phone (useFormDraft), restored when the applicator reopens the field. */
 export interface WorkEntrySnapshot {
@@ -19,6 +19,8 @@ export interface WorkEntrySnapshot {
   gaugeOutcome: string;
   gallonsLeft: string;
   carrierRateGpa: string;
+  /** The phone's time zone when the entry was kept: a typed time means a wall-clock time there. */
+  timeZone: string;
 }
 
 type Row = Record<string, unknown>;
@@ -58,7 +60,35 @@ export function readWorkEntrySnapshot(stored: unknown): WorkEntrySnapshot | null
     gaugeOutcome: text(stored.gaugeOutcome),
     gallonsLeft: text(stored.gallonsLeft),
     carrierRateGpa: text(stored.carrierRateGpa),
+    timeZone: text(stored.timeZone),
   };
+}
+
+export function phoneTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
+}
+
+/**
+ * A typed time is a wall-clock time in the zone it was typed in. If the phone's zone has changed since, the typed
+ * times are cleared to be entered again rather than filing a shifted time (Sol r5); a tapped Now keeps its exact
+ * moment and is shown again in the phone's new zone (Luna).
+ */
+export function forPhoneZone(snapshot: WorkEntrySnapshot, zone: string): { snapshot: WorkEntrySnapshot; timesCleared: boolean } {
+  if (snapshot.timeZone === '' || snapshot.timeZone === zone) return { snapshot, timesCleared: false };
+  const started = inNewZone(snapshot.startedAt, snapshot.startedNow);
+  const finished = inNewZone(snapshot.finishedAt, snapshot.finishedNow);
+  return {
+    snapshot: { ...snapshot, timeZone: zone, startedAt: started.value, startedNow: started.tapped, finishedAt: finished.value, finishedNow: finished.tapped },
+    timesCleared: started.cleared || finished.cleared,
+  };
+}
+
+function inNewZone(value: string, tapped: TappedTime | null): { value: string; tapped: TappedTime | null; cleared: boolean } {
+  if (tapped && tapped.local === value) {
+    const local = localDateTimeValue(new Date(tapped.iso));
+    return { value: local, tapped: { local, iso: tapped.iso }, cleared: false };
+  }
+  return { value: '', tapped: null, cleared: value !== '' };
 }
 
 /** Nothing typed or picked yet (the planned rate prefill does not count), so there is nothing to keep. */
@@ -70,43 +100,4 @@ export function isBlankSnapshot(snapshot: WorkEntrySnapshot, plannedRate: number
   ];
   return texts.every((value) => value.trim() === '') && !snapshot.pauseField && !snapshot.noCrew
     && snapshot.crewMemberIds.length === 0 && snapshot.carrierRateGpa === (plannedRate === null ? '' : String(plannedRate));
-}
-
-/**
- * A save that went out and was not confirmed: its receipt key and the exact payload sent. Kept on the phone so a
- * reload retries with the same key and the server returns the first save instead of filing a second pass.
- */
-export interface PendingWorkEntrySave<D> {
-  scope: string;
-  key: string;
-  draft: D;
-}
-
-const pendingStorageKey = (draftKey: string) => `crx_form_draft_${draftKey}:pending-save`;
-
-export function readPendingSave<D>(draftKey: string, ttlMs: number, now = Date.now()): PendingWorkEntrySave<D> | null {
-  try {
-    const stored: unknown = JSON.parse(localStorage.getItem(pendingStorageKey(draftKey)) ?? 'null');
-    if (!isRow(stored) || typeof stored.savedAt !== 'number' || now - stored.savedAt > ttlMs) return null;
-    if (typeof stored.scope !== 'string' || typeof stored.key !== 'string' || !isRow(stored.draft)) return null;
-    return { scope: stored.scope, key: stored.key, draft: stored.draft as D };
-  } catch {
-    return null;
-  }
-}
-
-export function writePendingSave<D>(draftKey: string, pending: PendingWorkEntrySave<D>): void {
-  try {
-    localStorage.setItem(pendingStorageKey(draftKey), JSON.stringify({ ...pending, savedAt: Date.now() }));
-  } catch {
-    // Storage full or blocked: the in-memory retry still covers a retry without a reload.
-  }
-}
-
-export function clearPendingSave(draftKey: string): void {
-  try {
-    localStorage.removeItem(pendingStorageKey(draftKey));
-  } catch {
-    // Nothing kept to clear.
-  }
 }

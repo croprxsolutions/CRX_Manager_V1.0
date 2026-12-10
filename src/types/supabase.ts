@@ -20499,6 +20499,46 @@ export type Database = {
           unit_price: number | null
         }[]
       }
+      get_chemical_sale_history: {
+        Args: {
+          p_category?: string
+          p_customer_id?: string
+          p_end_date: string
+          p_manufacturer?: string
+          p_product_id?: string
+          p_start_date: string
+          p_vendor?: string
+        }
+        Returns: {
+          account_number: string | null
+          acres: number | null
+          category: string | null
+          crop: string | null
+          customer_id: string
+          customer_name: string
+          epa_registration: string | null
+          invoice_date: string
+          invoice_id: string
+          invoice_item_id: string
+          invoice_number: string
+          is_rup: boolean
+          line_order: number
+          manufacturer: string | null
+          // Manual semantic overlay: NULL for sales reps; cost and margin are admin-only (20270422180000).
+          margin_pct: number | null
+          product_id: string
+          product_name: string
+          quantity: number
+          split_group_id: string | null
+          split_pct: number | null
+          total_cents: number
+          total_cost_cents: number | null
+          unit: string | null
+          unit_cost_cents: number | null
+          unit_price_cents: number
+          vendor: string | null
+        }[]
+      }
       get_commission_balance_report: {
         Args: { p_as_of_date: string }
         Returns: {

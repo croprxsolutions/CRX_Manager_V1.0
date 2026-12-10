@@ -43,8 +43,10 @@ After a stop, it restarts the saved database, services and frontend. It refuses 
 inventory unit, and verifies those choices after reloading it. Close the app with
 `node scripts/local-app/walkthrough.mjs stop`. `status` shows the database build and any saved browser proof separately.
 The applicator phone proof (`applicator-phone.spec.ts`) removes its invented rows when it ends. If a run is killed
-partway, `node scripts/local-app/walkthrough.mjs test applicator-phone-restore.spec.ts` puts the local admin role back
-and removes what that run left.
+partway, `node scripts/local-app/walkthrough.mjs test applicator-phone-restore.spec.ts` puts the local admin role back,
+sets the batch switch back to its value before that run, and removes what that run left (a tank shared with another
+local job is kept). If the killed command left its lock behind, clear it first as described under interrupted commands
+below. The restore run replaces the saved proof record, so run the applicator phone proof again when one is needed.
 The shared `app.mjs` copy, sales gauntlet and document-proof stack retain their existing names, ports, volumes and state.
 Each walkthrough's generated login, local keys and browser evidence stay under its ignored
 `scripts/local-app/.state/screen-walk/` folder. Each test attempt that starts clears the old proof

@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  areSegmentsReady, choiceKey, firstMissingAnswer, getSegmentDrafts, instantOf, nowTime, SKIPPED_TIME_MESSAGE, timingProblem, type SaveReadiness,
+  areSegmentsReady, choiceKey, firstMissingAnswer, getSegmentDrafts, instantOf, localDateTimeValue, nowTime, SKIPPED_TIME_MESSAGE, timingProblem, type SaveReadiness,
 } from './applicatorPhoneFormUtils';
-import { isBlankSnapshot, readWorkEntrySnapshot } from './applicatorWorkEntryDraft';
+import { forPhoneZone, isBlankSnapshot, readWorkEntrySnapshot } from './applicatorWorkEntryDraft';
 
 const tankA = { loadId: 'load-a', revisionId: 'rev-a', observedRevisionId: 'rev-a', vehicleId: 'rig-1', label: 'Tank A', tankGallons: 400, savedLeftoverGallons: null, mixedAt: null };
 const tankB = { ...tankA, loadId: 'load-b', revisionId: 'rev-b', observedRevisionId: 'rev-b', label: 'Tank B' };
@@ -109,5 +109,22 @@ describe('kept draft (#3294)', () => {
     expect(isBlankSnapshot({ ...blank, carrierRateGpa: '12' }, 10)).toBe(false);
     expect(isBlankSnapshot({ ...blank, crewMemberIds: ['crew-1'] }, 10)).toBe(false);
     expect(readWorkEntrySnapshot('text')).toBeNull();
+  });
+});
+
+describe('kept entry after a time zone change (Sol r5)', () => {
+  it('clears typed times but keeps a tapped Now when the phone changed zone', () => {
+    const kept = readWorkEntrySnapshot({
+      startedAt: '2026-11-25T23:30', finishedAt: '2026-11-26T01:00',
+      finishedNow: { local: '2026-11-26T01:00', iso: '2026-11-26T08:00:00.000Z' }, timeZone: 'America/Denver',
+    })!;
+    const moved = forPhoneZone(kept, 'America/Chicago');
+    expect(moved.timesCleared).toBe(true);
+    // The tapped finish keeps its exact moment, shown in the phone's zone now.
+    const shown = localDateTimeValue(new Date('2026-11-26T08:00:00.000Z'));
+    expect(moved.snapshot).toMatchObject({ startedAt: '', finishedAt: shown, finishedNow: { local: shown, iso: '2026-11-26T08:00:00.000Z' }, timeZone: 'America/Chicago' });
+    expect(forPhoneZone(kept, 'America/Denver')).toEqual({ snapshot: kept, timesCleared: false });
+    // An entry kept by an older build has no zone recorded, so it is left alone.
+    expect(forPhoneZone({ ...kept, timeZone: '' }, 'America/Chicago').timesCleared).toBe(false);
   });
 });

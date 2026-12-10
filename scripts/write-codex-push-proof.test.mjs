@@ -2959,7 +2959,7 @@ not json
     assert.equal(added.length, 1, `owner-accepted e2e (staging): one new file (${added})`);
     const FRAG = added[0];
     assert.match(FRAG, new RegExp(`^docs/manual/decision-log\\.d/\\d{4}-\\d{2}-\\d{2}-pr4242-sol-skip-${reviewedS.slice(0, 12)}\\.md$`), "owner-accepted e2e (staging): dated, PR-named fragment");
-    assert.match(loggedS.stdout, new RegExp(`Wrote the entry to ${FRAG.replace(/[.]/g, "\\.")}`));
+    assert.ok(loggedS.stdout.includes(`Wrote the entry to ${FRAG}`));
     assert.match(readFileSync(file(FRAG), "utf8"), /^## \d{4}-\d{2}-\d{2} — #4242: Mason owner-accepted 2 Sol finding\(s\)[\s\S]*not a live SaaS yet \(ref [^)]+\)\n$/,"owner-accepted e2e (staging): one entry, one trailing newline");
     const fragHead = commitAll("docs: Mason skipped Sol findings");
     const okS = run(scriptPath, "--carry-owner-accepted");

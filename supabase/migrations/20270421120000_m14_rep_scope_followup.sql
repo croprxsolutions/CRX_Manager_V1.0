@@ -269,20 +269,22 @@ END;
 $function$;
 
 -- 3. Backfill: opening balances already recorded with no rep take the customer's rep on record (same rule) ------------
--- The reps are locked FOR SHARE first, so a deactivation or demotion running alongside waits for this commit (Luna r1).
+-- The customers and their reps are locked FOR SHARE first, so a reassignment, deactivation or demotion running alongside
+-- waits for this commit and the rep named is the one on record now (Luna r1, r2).
 WITH reps AS (
-  SELECT p.id FROM public.profiles p
+  SELECT c.id AS customer_id, c.assigned_sales_rep AS rep_id
+    FROM public.customers c
+    JOIN public.profiles p ON p.id = c.assigned_sales_rep
    WHERE p.role = 'sales_rep' AND p.is_active
-     AND p.id IN (SELECT c.assigned_sales_rep FROM public.customers c JOIN public.invoices i ON i.customer_id = c.id
-                   WHERE i.invoice_type = 'opening_balance' AND i.salesman_id IS NULL)
-     FOR SHARE)
+     AND EXISTS (SELECT 1 FROM public.invoices i
+                  WHERE i.customer_id = c.id AND i.invoice_type = 'opening_balance' AND i.salesman_id IS NULL)
+     FOR SHARE OF c, p)
 UPDATE public.invoices i
-   SET salesman_id = c.assigned_sales_rep
-  FROM public.customers c
-  JOIN reps r ON r.id = c.assigned_sales_rep
- WHERE i.invoice_type = 'opening_balance'
-   AND i.salesman_id IS NULL
-   AND c.id = i.customer_id;
+   SET salesman_id = r.rep_id
+  FROM reps r
+ WHERE i.customer_id = r.customer_id
+   AND i.invoice_type = 'opening_balance'
+   AND i.salesman_id IS NULL;
 
 DO $postflight$
 DECLARE v_bad text;

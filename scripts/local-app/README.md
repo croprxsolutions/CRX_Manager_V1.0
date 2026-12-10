@@ -42,6 +42,9 @@ Run the focused localhost-only feature proof with, for example,
 After a stop, it restarts the saved database, services and frontend. It refuses the sales-only scenario. The product unit proof signs in, creates a liquid product with a gallon
 inventory unit, and verifies those choices after reloading it. Close the app with
 `node scripts/local-app/walkthrough.mjs stop`. `status` shows the database build and any saved browser proof separately.
+The applicator phone proof (`applicator-phone.spec.ts`) removes its invented rows when it ends. If a run is killed
+partway, `node scripts/local-app/walkthrough.mjs test applicator-phone-restore.spec.ts` puts the local admin role back
+and removes what that run left.
 The shared `app.mjs` copy, sales gauntlet and document-proof stack retain their existing names, ports, volumes and state.
 Each walkthrough's generated login, local keys and browser evidence stay under its ignored
 `scripts/local-app/.state/screen-walk/` folder. Each test attempt that starts clears the old proof

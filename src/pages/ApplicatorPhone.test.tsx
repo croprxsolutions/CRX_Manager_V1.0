@@ -116,6 +116,8 @@ describe('ApplicatorPhone', () => {
 
   afterEach(() => {
     cleanup();
+    // Unsaved entries are kept in browser storage; each test starts with none.
+    localStorage.clear();
     mocks.untypedRpc.mockReset();
     vi.clearAllMocks();
   });
@@ -193,6 +195,130 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).not.toBeDisabled());
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ carrierRateGpa: '12' }), expect.any(String)));
+  });
+
+  it('keeps an unsaved entry when the applicator leaves the field, until it is saved or discarded (#3294)', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: 'Drift to the east' } });
+    // Restricted-use answers are optional (Mason 2026-12-06), so Save opens.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save work entry' })).toBeEnabled());
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+
+    expect(await screen.findByText(/Your unsaved entry for this field was kept/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('Drift to the east');
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+    expect(screen.getByRole('checkbox', { name: /Sam Helper/ })).toBeChecked();
+    await waitFor(() => expect(screen.getByLabelText('Load and revision 1')).toHaveTextContent('Load 1 · Roundup'));
+    // Ticks are asked again, and the hint points at that one answer.
+    expect(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' })).not.toBeChecked();
+    expect(screen.getByText('Tick I sprayed at this rate.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('');
+    expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the restored tank when the load list arrives late (#3294, Luna r1)', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    let deliver: (choices: typeof loadChoice[]) => void = () => {};
+    mocks.loadApplicatorLoadChoices.mockImplementation(() => new Promise((resolve) => { deliver = resolve; }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    // Still loading: the kept answers wait for the list instead of being cleared.
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+    await act(async () => { deliver([loadChoice]); });
+    await waitFor(() => expect(screen.getByLabelText('Load and revision 1')).toHaveTextContent('Load 1 · Roundup'));
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+    expect(screen.getByLabelText('When this load finished')).toHaveTextContent('Load not finished yet');
+  });
+
+  it('files a typed time, not an earlier Now tap, once the box is edited (#3294, Luna r2)', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-25T07:30' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalled());
+    expect(mocks.saveApplicatorWorkEntry.mock.calls[0][0]).toMatchObject({ startedAt: '2026-11-25T07:30', startedNow: null });
+  });
+
+  it('forgets an entry erased back to blank before leaving (#3294, Sol r1)', async () => {
+    renderPhone();
+    await openField();
+    const notes = await screen.findByLabelText('Work entry notes');
+    fireEvent.change(notes, { target: { value: 'Typo' } });
+    await waitFor(() => expect(Object.keys(localStorage).some((key) => key.includes('applicator-phone'))).toBe(true), { timeout: 2000 });
+    fireEvent.change(notes, { target: { value: '' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('');
+    expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
+  });
+
+  it('forgets a restored entry erased back to blank (#3294, Sol r2)', async () => {
+    renderPhone();
+    await openField();
+    fireEvent.change(await screen.findByLabelText('Work entry notes'), { target: { value: 'Only a note' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(await screen.findByText(/Your unsaved entry for this field was kept/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: '' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
+  });
+
+  it('keeps restored acres typed before a tank was chosen (#3294, Sol r4)', async () => {
+    renderPhone();
+    await openField();
+    const acres = await screen.findByLabelText('Acres for load 1');
+    await waitFor(() => expect(acres).not.toBeDisabled());
+    fireEvent.change(acres, { target: { value: '18' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    await waitFor(() => expect(screen.getByLabelText('Load and revision 1')).not.toBeDisabled());
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+  });
+
+  it('keeps an unsaved entry for a whole day, not only four hours (#3294, Sol r4)', async () => {
+    renderPhone();
+    await openField();
+    fireEvent.change(await screen.findByLabelText('Work entry notes'), { target: { value: 'Morning pass' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    const key = Object.keys(localStorage).find((name) => name.includes('applicator-phone'))!;
+    const stored = JSON.parse(localStorage.getItem(key)!);
+    // Saved ten hours ago, as after a long shift.
+    localStorage.setItem(key, JSON.stringify({ ...stored, savedAt: Date.now() - 10 * 60 * 60 * 1000 }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('Morning pass');
+  });
+
+  it('drops the kept entry once it saves (#3294)', async () => {
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    fireEvent.change(screen.getByLabelText('Work entry notes'), { target: { value: 'Saved note' } });
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalled());
+    // The Now tap travels with the pass, so the save files that exact moment.
+    expect(mocks.saveApplicatorWorkEntry.mock.calls[0][0].startedNow).toMatchObject({ iso: expect.any(String) });
+    await screen.findByRole('button', { name: /North 40/ });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(screen.getByLabelText('Work entry notes')).toHaveValue('');
+    expect(screen.queryByText(/Your unsaved entry for this field was kept/)).not.toBeInTheDocument();
   });
 
   it('sends the checked crew members with the pass', async () => {
@@ -903,6 +1029,33 @@ describe('ApplicatorPhone', () => {
     const keys = mocks.saveApplicatorWorkEntry.mock.calls.map((call) => call[1]);
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it('retries an unconfirmed save with the same key after the page reloads (Codex App on #3334)', async () => {
+    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
+    const first = renderPhone();
+    await openField();
+    await chooseLoad();
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
+    first.unmount();
+
+    renderPhone();
+    await openField();
+    expect(await screen.findByText(/Your unsaved entry for this field was kept/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText('Load and revision 1')).not.toBeDisabled());
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
+    const retry = screen.getByRole('button', { name: 'Save work entry' });
+    await waitFor(() => expect(retry).toBeEnabled());
+    await act(async () => { fireEvent.click(retry); });
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
+    const [[firstDraft, firstKey], [retryDraft, retryKey]] = mocks.saveApplicatorWorkEntry.mock.calls;
+    expect(retryKey).toBe(firstKey);
+    expect(retryDraft).toEqual(firstDraft);
+    // Confirmed, so nothing is left to retry.
+    expect(Object.keys(localStorage).filter((name) => name.includes('pending-save'))).toEqual([]);
   });
 
   it.each([

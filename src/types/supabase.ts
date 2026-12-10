@@ -15212,6 +15212,7 @@ export type Database = {
           customer_id: string
           id: string
           invoice_id: string
+          kind: string
           reason: string
           reversed_at: string | null
           reversed_by: string | null
@@ -15225,6 +15226,7 @@ export type Database = {
           customer_id: string
           id?: string
           invoice_id: string
+          kind?: string
           reason: string
           reversed_at?: string | null
           reversed_by?: string | null
@@ -15238,6 +15240,7 @@ export type Database = {
           customer_id?: string
           id?: string
           invoice_id?: string
+          kind?: string
           reason?: string
           reversed_at?: string | null
           reversed_by?: string | null
@@ -20616,6 +20619,19 @@ export type Database = {
         Args: { p_customer_id: string }
         Returns: Json
       }
+      get_customer_opening_balances: {
+        Args: { p_customer_id: string }
+        Returns: {
+          active: boolean
+          amount_cents: number
+          as_of: string
+          entered_by_name: string | null
+          invoice_id: string | null
+          invoice_number: string | null
+          kind: string
+          prepay_credit_id: string | null
+        }[]
+      }
       get_customer_prep_card: { Args: { p_customer_id: string }; Returns: Json }
       get_customer_purchase_summary: {
         Args: { p_customer_id: string; p_season?: string }
@@ -21064,6 +21080,10 @@ export type Database = {
       }
       get_month_end_unbilled: {
         Args: { p_period_end: string; p_period_start: string }
+        Returns: Json
+      }
+      get_invoice_early_pay: {
+        Args: { p_invoice_ids: string[] }
         Returns: Json
       }
       get_monthly_summary: {
@@ -22199,6 +22219,19 @@ export type Database = {
         }
         Returns: Json
       }
+      record_opening_balance: {
+        Args: {
+          p_allow_duplicate?: boolean
+          p_amount_cents: number
+          p_as_of: string
+          p_customer_id: string
+          p_due_date?: string
+          p_idempotency_key?: string
+          p_kind: string
+          p_note?: string
+        }
+        Returns: Json
+      }
       record_outside_refund: {
         Args: {
           p_allow_duplicate_reference?: boolean
@@ -22871,6 +22904,16 @@ export type Database = {
           p_idempotency_key?: string
           p_product_ids: string[]
           p_review_token: string
+        }
+        Returns: Json
+      }
+      set_invoice_early_pay_discount: {
+        Args: {
+          p_discount_date: string | null
+          p_idempotency_key: string
+          p_invoice_id: string
+          // 0 or NULL removes the offer.
+          p_rate_pct: number | null
         }
         Returns: Json
       }

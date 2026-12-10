@@ -24,7 +24,7 @@ import { DATE_PRESETS } from '../lib/chemicalSaleHistory';
 import ProductSearchPicker from '../components/products/ProductSearchPicker';
 import YearEndSummaryDialog from '../components/reports/YearEndSummaryDialog';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
-import { downloadYearEndSummaryPdf, downloadBatchYearEndSummaries } from '../lib/yearEndSummaryPdf';
+import { downloadYearEndSummaryPdf, downloadBatchYearEndSummaries, yearEndScopeRefusal } from '../lib/yearEndSummaryPdf';
 import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
 import { localToday, formatLocalDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { Sentry } from '../lib/sentry';
@@ -909,8 +909,12 @@ export default function Reports() {
       }
       setShowYeDialog(false);
     } catch (err: unknown) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'generate_year_end_summary' } });
-      toast('error', sanitizeError(err));
+      const scope = yearEndScopeRefusal(err);
+      if (scope) toast('error', scope);
+      else {
+        Sentry.captureException(toSentryError(err), { extra: { context: 'generate_year_end_summary' } });
+        toast('error', sanitizeError(err));
+      }
     }
     setYeLoading(false);
   };

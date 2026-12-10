@@ -2896,7 +2896,7 @@ export interface BlendRecipeItem {
 
 // Phase 2: Billing / Invoices
 
-export type InvoiceType = 'chemical_sale' | 'field_application' | 'misc_charge' | 'credit_memo';
+export type InvoiceType = 'chemical_sale' | 'field_application' | 'misc_charge' | 'credit_memo' | 'opening_balance';
 /** invoice_items.charge_type (CHECK invoice_items_charge_type_check, mig 20261021050000). */
 // 'standing_discount' (billing plan M4b) and 'sales_tax' (M4a) are written only by the database; never offered as types to pick.
 export type InvoiceChargeType = 'freight' | 'application_fee' | 'service' | 'other' | 'standing_discount' | 'sales_tax';
@@ -5224,6 +5224,12 @@ export interface PaymentAllocationEntry {
   balance_cents: number;
   days_aged: number;
   allocated_cents: number; // user-editable
+  /** M5: the early-pay offer printed on the invoice (invoices.discount_earned_cents) and its date. */
+  discount_earned_cents?: number;
+  discount_date?: string | null;
+  /** M5: get_invoice_early_pay's reason the offer can no longer be earned, and a discount already taken. */
+  early_pay_blocked?: string | null;
+  early_pay_taken_cents?: number;
 }
 
 export interface PaymentAllocationResult {
@@ -5270,7 +5276,10 @@ export interface YearEndSummaryData {
   season_start: string;
   season_end: string;
   financial: {
+    /** Sales only (M14): an opening balance is opening_balance_cents. */
     total_invoiced_cents: number;
+    /** M14: opening balances carried over from Chem Man this season (absent before M14). */
+    opening_balance_cents?: number;
     total_paid_cents: number;
     prepay_applied_cents: number;
     outstanding_balance_cents: number;
@@ -5285,6 +5294,8 @@ export interface YearEndSummaryData {
   shares: YearEndShareRow[];
   prior_season: {
     total_invoiced_cents: number;
+    /** M14: carried over from Chem Man in that season (not in invoiced or the count; its payments are in paid). */
+    opening_balance_cents?: number;
     total_paid_cents: number;
     invoice_count: number;
     total_acres: number;

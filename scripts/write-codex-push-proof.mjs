@@ -937,7 +937,21 @@ export function codexReviewProofVerdict({ status, stdout } = {}) {
   const lastLine = nonEmpty[nonEmpty.length - 1];
   const match = lastLine.match(VERDICT_LINE_RE);
   if (!match) return null;
-  return match[1].toUpperCase() === "CLEAN" ? "clean" : null;
+  if (match[1].toUpperCase() !== "CLEAN") return null;
+  return listsCurrentBlockerOrHigh(stdout) ? null : "clean";
+}
+
+// A CLEAN token after a listed current BLOCKER/HIGH contradicts itself: refuse (#3337, 2026-12-10).
+// SOL_FINDING lines and a positive count are read anywhere; a Markdown severity label with a file
+// location counts only outside the PRE-EXISTING / RELEASE FOLLOW-UPS lists (splitFollowUps).
+const SOL_FINDING_LINE_RE = new RegExp(`\\b${SOL_FINDING_TOKEN}\\s+\\d+\\s+(?:BLOCKER|HIGH)\\b`, "i");
+const SOL_FINDING_COUNT_RE = new RegExp(`\\b${SOL_FINDING_COUNT_TOKEN}\\b\\W*(\\d+)`, "gi");
+const SEVERITY_LABEL_RE = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__|`|\[|\()?\s*(?:BLOCKER|HIGH)S?\b/i;
+function listsCurrentBlockerOrHigh(stdout) {
+  const text = String(stdout || "");
+  if (SOL_FINDING_LINE_RE.test(text)) return true;
+  if ([...text.matchAll(SOL_FINDING_COUNT_RE)].some((m) => Number(m[1]) > 0)) return true;
+  return splitFollowUps(text).own.split(/\r?\n/).some((line) => SEVERITY_LABEL_RE.test(line) && FILE_LINE_RE.test(line));
 }
 
 // True only for a well-formed terminal BLOCKERS verdict (same rules as above).

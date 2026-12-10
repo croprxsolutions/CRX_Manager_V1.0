@@ -805,6 +805,17 @@ assert.equal(
 // as the terminal line. This is the only mint signal — free-form prose is ignored.
 const cleanOut = "Reviewed the diff. Only minor nits.\n\n- [P3] add a comment\n\nCODEX_PROOF_VERDICT: CLEAN";
 assert.equal(codexReviewProofVerdict({ status: 0, stdout: cleanOut }), "clean", "terminal CLEAN token → clean");
+for (const [body, expected] of [
+  ["- MED scripts/tool.mjs:15 - confusing diagnostic\nSOL_FINDING_COUNT 0", "clean"],
+  ["- **HIGH** scripts/tool.mjs:15 - serious defect", null],
+  ["1. [BLOCKER] scripts/tool.mjs:15 - serious defect", null],
+  ["SOL_FINDING 1 HIGH: scripts/tool.mjs:15 - serious defect\nSOL_FINDING_COUNT 1", null],
+  ["SOL_FINDING_COUNT: 1", null],
+  ["PRE-EXISTING FOLLOW-UPS\n- HIGH [PRE-EXISTING] scripts/tool.mjs:15 - unchanged defect\nSOL_FINDING_COUNT 0", "clean"],
+  ["RELEASE FOLLOW-UPS\n- HIGH [LIVE-UNCHANGED] scripts/tool.mjs:15 - unchanged defect\nSOL_FINDING_COUNT 0", "clean"],
+]) {
+  assert.equal(codexReviewProofVerdict({ status: 0, stdout: `${body}\nCODEX_PROOF_VERDICT: CLEAN` }), expected, body);
+}
 assert.equal(
   codexReviewProofVerdict({ status: 0, stdout: "Found a SQL injection.\n\nCODEX_PROOF_VERDICT: BLOCKERS" }),
   null,

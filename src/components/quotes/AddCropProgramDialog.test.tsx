@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import type { Product } from '../../types';
@@ -102,17 +102,19 @@ describe('AddCropProgramDialog', () => {
     expect(opener).toHaveFocus();
   });
 
-  it('disarms the program focus listener after a reload that finishes while Cancel has focus', async () => {
-    const { update } = openDialog();
-    await waitFor(() => expect(programChoice()).toHaveFocus());
-    const cancel = screen.getByRole('button', { name: 'Cancel' });
-    cancel.focus();
-    update({ programsRead: { status: 'loading' } });
-    update({ programsRead: base.programsRead });
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    expect(cancel).toHaveFocus();
+  it('disarms the program focus listener even when opening focus skips the group', async () => {
+    openDialog();
     const group = screen.getByRole('group', { name: 'Saved crop programs' });
-    group.focus();
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    // Keep the one-time listener armed by sending the modal's opening focus elsewhere.
+    group.removeAttribute('data-autofocus');
+    cancel.setAttribute('data-autofocus', '');
+    await act(async () => {
+      await Promise.resolve();
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+    expect(cancel).toHaveFocus();
+    act(() => group.focus());
     expect(group).toHaveFocus();
   });
 
@@ -218,6 +220,23 @@ describe('AddCropProgramDialog', () => {
     fireEvent.keyDown(acresBox(), { key: 'Enter' });
     expect(onConfirm).toHaveBeenCalledOnce();
     expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 0.5 });
+  });
+
+  it('keeps focus on acres when the typed amount is too large and then corrected', () => {
+    openDialog();
+    pick();
+    const input = acresBox();
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: '1e2' } });
+    expect(input).toHaveFocus();
+    expect(confirmButton()).toBeEnabled();
+    fireEvent.change(input, { target: { value: '1e20' } });
+    expect(screen.getByText(/Amount too large/)).toBeVisible();
+    expect(input).toHaveFocus();
+    expect(confirmButton()).toBeDisabled();
+    fireEvent.change(input, { target: { value: '1e2' } });
+    expect(input).toHaveFocus();
+    expect(confirmButton()).toBeEnabled();
   });
 
   it('lets a rep start with a decimal point without showing an error or allowing Confirm', () => {
@@ -334,7 +353,7 @@ describe('AddCropProgramDialog', () => {
     expect(onConfirm).toHaveBeenCalledOnce();
   });
 
-  it('clears visible acres on a tier-changing customer switch and keeps the notice through edits', () => {
+  it('clears visible acres on a tier-changing customer switch and clears a seen notice on edit', () => {
     const { update, onConfirm } = openDialog();
     pick();
     fireEvent.change(acresBox(), { target: { value: '5e' } });
@@ -344,10 +363,31 @@ describe('AddCropProgramDialog', () => {
     expect(screen.getByText('32 fl oz/acre · $10.00/Gal')).toBeVisible();
     expect(screen.getByText('Prices or products changed. Check and confirm again.')).toBeVisible();
     expect(onConfirm).not.toHaveBeenCalled();
+    clock += 400;
     fireEvent.change(acresBox(), { target: { value: '10' } });
-    expect(screen.getByText(/Prices or products changed/)).toBeVisible();
-    clickAfterReview();
+    expect(screen.queryByText(/Prices or products changed/)).not.toBeInTheDocument();
+    fireEvent.keyDown(acresBox(), { key: 'Enter' });
+    expect(onConfirm).toHaveBeenCalledOnce();
     expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 10, total_price: 25 });
+  });
+
+  it('counts review time while a price change leaves no addable rows', () => {
+    const { update, onConfirm } = openDialog();
+    pick();
+    const input = acresBox();
+    fireEvent.change(input, { target: { value: '4.75e13' } });
+    expect(confirmButton()).toBeEnabled();
+    update({ products: [{ ...product, tier1_price: 8 }] });
+    fireEvent.click(confirmButton());
+    expect(screen.getByText(/Amount too large/)).toBeVisible();
+    expect(screen.getByText(/Prices or products changed/)).toBeVisible();
+    expect(confirmButton()).toBeDisabled();
+    clock += 400;
+    fireEvent.change(input, { target: { value: '80' } });
+    expect(screen.queryByText(/Prices or products changed/)).not.toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onConfirm).toHaveBeenCalledOnce();
+    expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 80, total_price: 160 });
   });
 
   it('clears acres and requires fresh review when switching to a different customer at the same price', () => {

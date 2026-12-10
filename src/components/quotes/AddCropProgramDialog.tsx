@@ -193,6 +193,8 @@ type Review = {
   showReviewHint: boolean;
 };
 
+type CommittedVersion = { version: number; shownAt: number };
+
 function reviewAfterInputChange(review: Review, customerId: string | null, programsReady: boolean, fresh: PreviewSnapshot | null): Review {
   const customerChanged = review.customerId !== customerId;
   const readyChanged = review.programsReady !== programsReady;
@@ -213,7 +215,10 @@ function reviewAfterInputChange(review: Review, customerId: string | null, progr
   };
 }
 
-function useProgramReview(props: Props, settingValue: string | null | undefined, programsReady: boolean, priceBlock: string | null) {
+function useProgramReview(
+  props: Props, settingValue: string | null | undefined, programsReady: boolean, priceBlock: string | null,
+  committedVersion: RefObject<CommittedVersion | null>,
+) {
   const customerId = props.customerId || null;
   const [review, setReview] = useState<Review>({
     customerId, customerPreviewPending: false, settingValue: settingValue ?? null, programsReady, program: null, acresText: '',
@@ -249,10 +254,13 @@ function useProgramReview(props: Props, settingValue: string | null | undefined,
     const fresh = buildPreview(program, acres);
     const sameProgram = program === review.program;
     const backgroundChanged = fresh && review.snapshot && previewRowsChanged(review.snapshot, fresh);
+    const current = committedVersion.current;
+    const carryReview = sameProgram && review.requiresReview
+      && (current?.version !== review.version || performance.now() - current.shownAt < CONFIRM_REVIEW_MS);
     setReview({
       ...review, program, acresText, snapshot: fresh ?? (sameProgram ? review.snapshot : null),
-      version: review.version + 1, requiresReview: !!backgroundChanged || (sameProgram && review.requiresReview),
-      message: backgroundChanged ? PRICES_CHANGED : sameProgram ? review.message : null, showReviewHint: false,
+      version: review.version + 1, requiresReview: !!backgroundChanged || carryReview,
+      message: backgroundChanged ? PRICES_CHANGED : carryReview ? review.message : null, showReviewHint: false,
     });
   };
   const select = (program: Program) => updateFromRep(program, review.acresText, acres.acres);
@@ -281,7 +289,7 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   const acresId = useId();
   const appended = useRef(false);
   const appending = useRef(false);
-  const committedVersion = useRef<{ version: number; shownAt: number } | null>(null);
+  const committedVersion = useRef<CommittedVersion | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const restoreConfirmFocus = useRef(false);
   const acresRef = useRef<HTMLInputElement>(null);
@@ -308,13 +316,14 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   const programsReady = programsRead.status === 'loaded' && parsed.kind === 'parsed' && parsed.programs.length > 0;
   const priceBlock = pricingBlock(props);
   const { review, acres, buildPreview, select, changeAcres, replaceReview, showReviewMessage }
-    = useProgramReview(props, settingValue, programsReady, priceBlock);
+    = useProgramReview(props, settingValue, programsReady, priceBlock, committedVersion);
   const block = priceBlock ?? (props.saving ? 'Wait for the save to finish' : null);
   const preview = review.snapshot?.preview;
   const visiblePreview = programsReady && !priceBlock ? preview : null;
   const showAcres = !!review.program && programsReady;
-  const acresBlocked = !!block || visiblePreview?.acceptedCount === 0;
-  const canConfirm = props.canEdit && !acresBlocked && !acres.error && !acres.incomplete && visiblePreview != null;
+  const acresBlocked = !!block;
+  const reviewVisible = visiblePreview != null && !acresBlocked && !acres.error;
+  const canConfirm = props.canEdit && reviewVisible && !acres.incomplete && visiblePreview.acceptedCount > 0;
 
   useLayoutEffect(() => {
     // An external block can strand focus. Keep it in the input for ordinary typing errors.
@@ -325,10 +334,10 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   }, [acresBlocked, showAcres]);
 
   useLayoutEffect(() => {
-    if (!canConfirm) return;
+    if (!reviewVisible) return;
     committedVersion.current = { version: review.version, shownAt: performance.now() };
     return () => { committedVersion.current = null; };
-  }, [canConfirm, review.version]);
+  }, [reviewVisible, review.version]);
 
   const confirm = () => {
     const current = committedVersion.current;

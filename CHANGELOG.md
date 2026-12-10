@@ -11,6 +11,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* close deferred recipe-panel findings (mr-a, b, c, e, g, h) (#3481)
 * drop removed field marker receipt link from generated types (#3478)
 * clear message when no remainders can be scheduled (#3464)
 * strip ChatGPT connectors from Codex read-only runs (#3462)

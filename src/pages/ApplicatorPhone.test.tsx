@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ToastProvider } from '../components/ui/Toast';
 import ApplicatorPhone from './ApplicatorPhone';
@@ -121,6 +121,11 @@ describe('ApplicatorPhone', () => {
     mocks.untypedRpc.mockReset();
     vi.clearAllMocks();
   });
+
+  // Toast hides itself on a 4 s timer that unmounting does not clear. The last tests here end on a
+  // toast, so let those timers fire while jsdom still exists; otherwise one could fire after the
+  // file's teardown and fail CI with "window is not defined" (release PR #3314, Dec 9).
+  afterAll(() => new Promise((resolve) => { setTimeout(resolve, 4100); }), 10_000);
 
   it('shows assigned jobs and opens a one-handed field entry form with Now and pause proposal controls', async () => {
     renderPhone();

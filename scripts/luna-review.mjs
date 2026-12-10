@@ -36,7 +36,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
 import { withFileLock } from "../.claude/hooks/ledger-lock-lib.mjs";
 import { tmpdir } from "node:os";
@@ -467,7 +467,7 @@ function readUncommittedDiff(git) {
   return diff;
 }
 
-function freezeDiff(git, opts) {
+function freezeDiff(git, opts, branch) {
   if (opts.uncommitted) return { label: "uncommitted changes", diff: readUncommittedDiff(git) };
   if (opts.commit) {
     const sha = resolveCommit(git, opts.commit);
@@ -481,10 +481,10 @@ function freezeDiff(git, opts) {
   }
   // The default base is the one Sol reviews against (#1914): a feature branch bound for staging
   // reads only its own changes, not the whole unreleased staging week.
-  const base = opts.base ?? defaultBase(git);
+  const base = opts.base ?? defaultBase(git, branch);
   const baseSha = resolveCommit(git, base);
   // Freeze the head too, so the printed result names exactly what was read.
-  const headSha = resolveCommit(git, "HEAD");
+  const headSha = resolveCommit(git, branch === "HEAD" ? "HEAD" : `refs/heads/${branch}`);
   return {
     label: `branch against ${base} (${baseSha.slice(0, 9)}) at head ${headSha}`,
     baseSha,
@@ -495,11 +495,9 @@ function freezeDiff(git, opts) {
   };
 }
 
-function defaultBase(git) {
-  const branch = git(["branch", "--show-current"]);
+function defaultBase(git, branch) {
   const staging = git(["rev-parse", "--verify", "--quiet", `${STAGING_BASE}^{commit}`]);
-  const ok = (r) => !r.error && r.status === 0;
-  return solTargetRef(ok(branch) ? branch.stdout.trim() : "", ok(staging) && /^[0-9a-f]{40}$/i.test(staging.stdout.trim()));
+  return solTargetRef(branch === "HEAD" ? "" : branch, !staging.error && staging.status === 0 && /^[0-9a-f]{40}$/i.test(staging.stdout.trim()));
 }
 
 // ── round caps ───────────────────────────────────────────────────────────────
@@ -515,13 +513,11 @@ export const LUNA_ROUND_LIMIT = 6;
 export const SOL_LIST_LUNA_ROUND_LIMIT = 2;
 const GUARD_DIFF_RE = /^diff --git (?:"?a\/\.(?:claude|codex)\/hooks\/|.* "?b\/\.(?:claude|codex)\/hooks\/)/m;
 
-function branchRounds(git, root, cap, head) {
+function branchRounds(git, root, cap, { branch, head, guardChange, wholeBranch }) {
   const file = path.join(path.resolve(root, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim()), "crx-luna-guard-rounds.json");
-  const branch = gitOutput(git, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
   const scope = branch === "HEAD" ? `detached ${head}` : branch;
   const lunaKey = `${scope} luna-rounds`;
   const unlockKey = `${scope} luna-unlocks`;
-  const branchLock = `${file}.${createHash("sha256").update(branch).digest("hex")}.lock`;
   const underCounterLock = (fn) => withFileLock(`${file}.lock`, (locked) => {
     if (!locked) throw new Error("Luna's round counter is busy. Retry when the other review has saved its count.");
     return fn();
@@ -539,15 +535,33 @@ function branchRounds(git, root, cap, head) {
     if (bad) throw new Error(`Luna round counter is unreadable: ${file}. Check it by hand; do not delete it to get another round.`);
     return counts;
   };
-  // Hold the branch slot across the model call. Detached runs retain their shared guard cap.
-  try { writeFileSync(branchLock, `${process.pid}\n`, { flag: "wx" }); } catch (error) {
-    if (error?.code !== "EEXIST") throw error;
-    throw new Error(`This review slot is reserved (${branchLock}). Retry after the running review finishes. If it has stopped, check the recorded process and counter before recovering the slot.`);
-  }
+  // Reserve only the counters this review uses, in the same order across worktrees.
+  const slots = [];
   let canRelease = true;
-  const release = () => { if (canRelease) unlinkSync(branchLock); };
-  const save = (patch) => underCounterLock(() => writeFileSync(file, JSON.stringify({ ...readCounts(), ...patch }, null, 2)));
+  const release = () => {
+    if (!canRelease) return;
+    for (const slot of slots) unlinkSync(slot);
+  };
+  const save = (patch) => underCounterLock(() => {
+    const next = { ...readCounts(), ...patch };
+    const temporary = `${file}.${randomBytes(8).toString("hex")}.tmp`;
+    try {
+      writeFileSync(temporary, JSON.stringify(next, null, 2), { flag: "wx" });
+      renameSync(temporary, file);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+  });
   try {
+    const keys = [guardChange ? branch : null, wholeBranch ? lunaKey : null].filter(Boolean);
+    for (const key of keys) {
+      const slot = `${file}.${createHash("sha256").update(key).digest("hex")}.lock`;
+      try { writeFileSync(slot, `${process.pid}\n`, { flag: "wx" }); } catch (error) {
+        if (error?.code !== "EEXIST") throw error;
+        throw new Error(`This review slot is reserved (${slot}). Retry after the running review finishes. If it has stopped, check the recorded process and counter before recovering the slot.`);
+      }
+      slots.push(slot);
+    }
     const counts = underCounterLock(readCounts);
     const guard = counts[branch] ?? 0;
     const luna = counts[lunaKey] ?? 0;
@@ -703,7 +717,12 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
         "Next: resolve and commit the merge (or abort it), then run Luna again.",
       );
     }
-    const frozen = freezeDiff(git, opts);
+    const currentBranch = () => gitOutput(git, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
+    const branch = currentBranch();
+    const frozen = freezeDiff(git, opts, branch);
+    if (currentBranch() !== branch || (frozen.baseSha && resolveCommit(git, "HEAD") !== frozen.ref)) {
+      return reportDidNotRun("The checkout changed while the review diff was being selected. Retry on the intended branch or commit.");
+    }
     let settled = opts.settled ? readSettled(opts.settled) : null;
     let settledNote = settled
       ? `Settled list: ${opts.settled} (${settled.split("\n").filter((line) => line.trim()).length} line(s)) was given to Luna; it never goes to Sol.`
@@ -739,7 +758,7 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     // Terra refuses Sol-list diffs, so only Luna rounds take the shorter Sol-list budget.
     const solList = opts.terra ? null : solListChange(frozen.diff);
     if (guardChange || wholeBranch) {
-      rounds = branchRounds(git, rootDir, solList ? SOL_LIST_LUNA_ROUND_LIMIT : LUNA_ROUND_LIMIT, frozen.ref);
+      rounds = branchRounds(git, rootDir, solList ? SOL_LIST_LUNA_ROUND_LIMIT : LUNA_ROUND_LIMIT, { branch, head: frozen.ref, guardChange, wholeBranch });
     }
     if (guardChange && rounds.guard >= GUARD_ROUND_LIMIT) {
       console.log("STOP: third review round on a guard change — drop the carve-out or hand the decision to Mason (AGENTS.md stop rule).");

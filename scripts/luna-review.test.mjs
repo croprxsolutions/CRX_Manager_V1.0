@@ -165,7 +165,7 @@ assert.match(printed.join("\n"), /max_output_tokens/);
 
 // Guard-change round cap: the third Luna round on a branch whose diff touches a hook is a STOP,
 // exits as findings and never reaches Codex. Other branches run as often as asked.
-function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = () => ({ state: "skipped" }), { detached = false, overlap = false, breakCounterSave = false } = {}) {
+function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = () => ({ state: "skipped" }), { detached = false, overlap = false, breakCounterSave = false, differentDetachedCommit = false } = {}) {
   const dir = tempDir("crx-luna-cap-");
   const git = (...gitArgs) => execFileSync(fixedGitExecutable(), ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", ...gitArgs], { cwd: dir, encoding: "utf8" });
   git("init", "-q");
@@ -179,6 +179,8 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
   git("add", file);
   git("commit", "-q", "-m", "change");
   if (detached) git("checkout", "-q", "--detach");
+  const current = git("rev-parse", "HEAD").trim();
+  const other = differentDetachedCommit ? git("commit-tree", "HEAD^{tree}", "-p", base, "-m", "other").trim() : null;
   if (counter !== undefined) writeFileSync(path.join(dir, ".git", "crx-luna-guard-rounds.json"), counter);
   const out = [];
   let spawned = 0;
@@ -198,7 +200,11 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
         resolveCodex: () => "codex-stub",
         spawn: (bin, spawnArgs, options) => {
           spawned += 1;
-          if (overlap && spawned === 1) overlappingExit = main(args, deps, { codeHealth: health });
+          if (overlap && spawned === 1) {
+            if (other) git("checkout", "-q", "--detach", other);
+            overlappingExit = main(args, deps, { codeHealth: health });
+            if (other) git("checkout", "-q", "--detach", current);
+          }
           if (breakCounterSave) mkdirSync(path.join(dir, ".git", "crx-luna-guard-rounds.json"));
           const tailCanary = /tail canary: (CRXDIFF-[^)\s]+)\) =====\s*$/.exec(options.input)[1];
           writeFileSync(spawnArgs[spawnArgs.indexOf("-o") + 1], `MED x\n${tailCanary}\nLUNA_REVIEW: FINDINGS 1\n`);
@@ -238,6 +244,9 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
     "detached Sol-list reviews use two rounds and overlapping reviews cannot share the final slot",
   );
   assert.match(detached.printed, /STOPPED after 2 whole-branch Luna rounds for this detached commit/);
+  const independent = lunaRoundsOn("docs/a.md", undefined, ["luna"], undefined, { detached: true, overlap: true, differentDetachedCommit: true });
+  assert.deepEqual([independent.spawned, independent.overlappingExit], [2, EXIT_FINDINGS]);
+  assert.deepEqual(Object.values(independent.counter), [1, 1], "different detached commits save independently");
   const unsaved = lunaRoundsOn("docs/a.md", undefined, ["luna", "luna"], undefined, { breakCounterSave: true });
   assert.deepEqual([unsaved.spawned, unsaved.exits], [1, [EXIT_DID_NOT_RUN, EXIT_DID_NOT_RUN]]);
   assert.match(unsaved.printed, /MED x[\s\S]*reviewer finished, but its round could not be recorded/);

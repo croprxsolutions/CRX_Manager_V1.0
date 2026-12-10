@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270422150000_ingredient_acid_links_fill.sql (CMP-2 data job, Mason 2026-12-09).
+ * Real-schema proof for 20270422190000_ingredient_acid_links_fill.sql (CMP-2 data job, Mason 2026-12-09).
  *
  * Builds the production baseline plus every migration before the candidate in a network-disabled PostgreSQL
  * container (scripts/smoke/undo-paths/harness.mjs). Fixture mirrors live 2026-12-09: the 31 salt / ester forms with
@@ -20,7 +20,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, psql, scalar, USERS, ROOT, NAME, docker } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270422150000_ingredient_acid_links_fill.sql';
+const CANDIDATE = '20270422190000_ingredient_acid_links_fill.sql';
 const candidate = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 const PSQL = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
 const apply = () => docker([...PSQL, '-1'], { input: candidate, allowFailure: true });

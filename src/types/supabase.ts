@@ -20579,6 +20579,19 @@ export type Database = {
         Args: { p_customer_id: string }
         Returns: Json
       }
+      get_customer_opening_balances: {
+        Args: { p_customer_id: string }
+        Returns: {
+          active: boolean
+          amount_cents: number
+          as_of: string
+          entered_by_name: string | null
+          invoice_id: string | null
+          invoice_number: string | null
+          kind: string
+          prepay_credit_id: string | null
+        }[]
+      }
       get_customer_prep_card: { Args: { p_customer_id: string }; Returns: Json }
       get_customer_purchase_summary: {
         Args: { p_customer_id: string; p_season?: string }
@@ -22163,6 +22176,19 @@ export type Database = {
           p_message: string
           p_performed_by?: string
           p_subject: string
+        }
+        Returns: Json
+      }
+      record_opening_balance: {
+        Args: {
+          p_allow_duplicate?: boolean
+          p_amount_cents: number
+          p_as_of: string
+          p_customer_id: string
+          p_due_date?: string
+          p_idempotency_key?: string
+          p_kind: string
+          p_note?: string
         }
         Returns: Json
       }

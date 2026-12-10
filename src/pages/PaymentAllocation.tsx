@@ -1082,7 +1082,10 @@ export default function PaymentAllocation() {
                           return (
                             <Fragment key={inv.invoice_id}>
                             <tr className={`${earlyPay.kind === 'none' ? 'border-b border-gray-50' : ''} hover:bg-gray-25`}>
-                              <td className="py-2.5 px-3 font-medium text-nav-dark">{inv.invoice_number}</td>
+                              <td className="py-2.5 px-3 font-medium text-nav-dark">
+                                {inv.invoice_number}
+                                {inv.invoice_type === 'opening_balance' && <span className="block text-xs font-normal text-secondary">Opening balance</span>}
+                              </td>
                               <td className="py-2.5 px-3 text-secondary">{new Date(inv.invoice_date + 'T00:00:00').toLocaleDateString()}</td>
                               <td className="py-2.5 px-3 text-secondary">
                                 {inv.due_date ? new Date(inv.due_date + 'T00:00:00').toLocaleDateString() : '—'}

@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { buildInMemoryQuery, SERVER_ROW_CAP } from '../test-utils/inMemoryQuery';
 
@@ -570,6 +570,33 @@ describe('CustomerDetail stale whole-record save', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
     expect(await screen.findByText('Financials could not be loaded. Reload the page to try again.')).toBeInTheDocument();
     expect(screen.queryByText('Outstanding')).not.toBeInTheDocument();
+  });
+
+  it('offers Opening balance… to an admin only (M14: record_opening_balance is admin only)', async () => {
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return customerQuery(() => original);
+      return query({ data: [], error: null });
+    });
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'get_ar_aging') return { eq: () => Promise.resolve({ data: [], error: null }) };
+      if (name === 'get_customer_ar_aging') return Promise.resolve({ data: [], error: null });
+      return Promise.resolve({ data: [], error: null });
+    });
+    renderDetail();
+    await screen.findByDisplayValue('Original Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+    expect(await screen.findByRole('button', { name: 'Opening balance…' })).toBeInTheDocument();
+    cleanup();
+    for (const role of ['sales_rep', 'office']) {
+      mockProfile.current = { id: `${role}-1`, role, full_name: role };
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('Outstanding')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Opening balance…' })).not.toBeInTheDocument();
+      cleanup();
+    }
+    mockProfile.current = { id: 'admin-1', role: 'admin', full_name: 'Admin' };
   });
 
   describe('a sales rep (X8: own customers by commission split)', () => {

@@ -328,13 +328,18 @@ test("only Taha's hotfix-backport label, added after the latest push, lets a bac
   assert.equal(backportAllowed({ events: [commit('h2'), lab('labeled', 'TahaKhanAbdalli')], labels: [], head: 'h2' }), false);
 });
 
-test('release-gate exemptions name exactly one commit (as #2422) and one back-merge PR (#2494)', () => {
+test('release-gate exemptions name exactly two commits (as #2422, #3011) and three back-merge PRs (#2494, #3018, #3344)', () => {
   const unlinked = '54b58ab17f811e41bb05436c98b69e2abb8f2f7f';
   assert.deepEqual(gateEntry(unlinked, []), { prNumber: 2422 });
+  assert.deepEqual(gateEntry('cc45e7d5d07a61136196cc93a806ca2ca4a0b9f8', []), { prNumber: 3011 });
   assert.deepEqual(gateEntry('54b58ab17f811e41bb05436c98b69e2abb8f2f7e', []), { pr: null }, 'any other unlinked commit stays an orphan');
   assert.deepEqual(gateEntry('54b58ab17', []), { pr: null }, 'a short sha is not the exemption');
   const pr = (number, head) => ({ number, merge_commit_sha: 'abc', base: { ref: 'staging' }, merged_at: 'x', head: { ref: head } });
   assert.deepEqual(gateEntry('abc', [pr(2494, 'main')]), { skip: true });
+  assert.deepEqual(gateEntry('abc', [pr(3018, 'main')]), { skip: true });
+  assert.deepEqual(gateEntry('abc', [pr(3344, 'main')]), { skip: true });
+  assert.deepEqual(gateEntry('abc', [pr(3344, 'feature/x')]), { pr: pr(3344, 'feature/x') }, '#3344 is skipped only as a back-merge');
+  assert.deepEqual(gateEntry('abc', [pr(3018, 'feature/x')]), { pr: pr(3018, 'feature/x') }, '#3018 is skipped only as a back-merge');
   assert.deepEqual(gateEntry('abc', [pr(2495, 'main')]), { pr: pr(2495, 'main') }, 'no other back-merge number is skipped');
   assert.deepEqual(gateEntry('abc', [pr(2494, 'feature/x')]), { pr: pr(2494, 'feature/x') }, '#2494 is skipped only as a back-merge');
   assert.deepEqual(gateEntry('abc', [pr(2600, 'feature/x')]), { pr: pr(2600, 'feature/x') });

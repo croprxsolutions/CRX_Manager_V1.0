@@ -11,6 +11,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* strip ChatGPT connectors from Codex read-only runs (#3462)
 * Office always keeps the Customers page (#3396)
 * partial-spray reports print what was sprayed; season acres credit the payer (#3402)
 * Taha review-tooling audit fixes - follow-up heading, partial Luna rounds, cap docs (#3389)
@@ -42,6 +43,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Check migration timestamp warnings by statement (#3460)
 * Enforce Luna round limits in detached and concurrent reviews (#3458)
 * Fix Luna verdict parsing and review receipt scope (#3451)
 * Fix blank optional values on office job completion (#3440)

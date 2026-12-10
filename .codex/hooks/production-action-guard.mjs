@@ -747,11 +747,11 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
       (notAgents ? `${notAgents}.` : "Merges into any other branch stay with Claude or a person (Mason, 2026-12-10).")
     );
   }
-  // Taha's own PRs: agents only comment (AGENTS.md › Taha). An unreadable author refuses (fail closed).
+  // Taha's own PRs: agents only comment (AGENTS.md, Staging-first: Taha's PRs are comment only). An unreadable author refuses (fail closed).
   const author = String(pullRequest.author?.login ?? "").trim().toLowerCase();
   if (!author || author === TAHA_LOGIN) {
     return denied(author
-      ? "CODEX PRODUCTION GATE: this is Taha's own pull request; agents only comment on his PRs, and Taha or Mason merges them (AGENTS.md › Taha)."
+      ? "CODEX PRODUCTION GATE: this is Taha's own pull request; agents only comment on his PRs, and Taha or Mason merges them (AGENTS.md, Staging-first: Taha's PRs are comment only)."
       : "CODEX PRODUCTION GATE: GitHub did not return this pull request's author, so whether it is Taha's own PR could not be checked (fail closed).");
   }
   // A hold cleared by a title edit is not proof of Mason's yes, which only the session he told can check:

@@ -35,7 +35,7 @@ DO $preflight$
 DECLARE v_bad text; v_policy text;
 BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.get_customer_statement(uuid,date,date)')) = 'd1618a04919c5240c1c52f9810276a89'
-     AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)')) = 'dd91625defa3afa82609c87d1fe50b63' THEN
+     AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)')) = '2e5882cbb0b293292d2420cf118c7646' THEN
     RAISE EXCEPTION 'M14_REP_SCOPE_PREFLIGHT: already applied';
   END IF;
   SELECT string_agg(f.sig, ', ') INTO v_bad
@@ -214,9 +214,9 @@ BEGIN
   IF p_kind = 'owed' THEN
     -- The customer's own rep (its rep on record, while an active sales rep) is the invoice's rep, so they open it and
     -- take a payment on it as on their other invoices (invoices_select reads salesman_id; Mason, #3146, 8 Dec).
-    IF v_rep IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = v_rep AND p.role = 'sales_rep' AND p.is_active) THEN
-      v_rep := NULL;
-    END IF;
+    -- FOR SHARE holds off that rep's deactivation or demotion until this call commits (Luna r1).
+    PERFORM 1 FROM public.profiles p WHERE p.id = v_rep AND p.role = 'sales_rep' AND p.is_active FOR SHARE;
+    IF NOT FOUND THEN v_rep := NULL; END IF;
     -- Insert as a draft (enforce_invoice_draft_on_insert), one charge line, then the real post.
     PERFORM set_config('crx.m14_opening_balance_insert', p_customer_id::text, true);
     INSERT INTO public.invoices (customer_id, invoice_type, status, season, invoice_date, due_date, due_date_is_custom,
@@ -269,10 +269,17 @@ END;
 $function$;
 
 -- 3. Backfill: opening balances already recorded with no rep take the customer's rep on record (same rule) ------------
+-- The reps are locked FOR SHARE first, so a deactivation or demotion running alongside waits for this commit (Luna r1).
+WITH reps AS (
+  SELECT p.id FROM public.profiles p
+   WHERE p.role = 'sales_rep' AND p.is_active
+     AND p.id IN (SELECT c.assigned_sales_rep FROM public.customers c JOIN public.invoices i ON i.customer_id = c.id
+                   WHERE i.invoice_type = 'opening_balance' AND i.salesman_id IS NULL)
+     FOR SHARE)
 UPDATE public.invoices i
    SET salesman_id = c.assigned_sales_rep
   FROM public.customers c
-  JOIN public.profiles p ON p.id = c.assigned_sales_rep AND p.role = 'sales_rep' AND p.is_active
+  JOIN reps r ON r.id = c.assigned_sales_rep
  WHERE i.invoice_type = 'opening_balance'
    AND i.salesman_id IS NULL
    AND c.id = i.customer_id;
@@ -283,7 +290,7 @@ BEGIN
   SELECT string_agg(f.sig, ', ') INTO v_bad
     FROM (VALUES
       ('public.get_customer_statement(uuid,date,date)', 'd1618a04919c5240c1c52f9810276a89'),
-      ('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)', 'dd91625defa3afa82609c87d1fe50b63')) AS f(sig, md5)
+      ('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)', '2e5882cbb0b293292d2420cf118c7646')) AS f(sig, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure(f.sig)) IS DISTINCT FROM f.md5
       OR (SELECT NOT prosecdef OR proowner <> 'postgres'::regrole OR proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
             FROM pg_proc WHERE oid = to_regprocedure(f.sig))

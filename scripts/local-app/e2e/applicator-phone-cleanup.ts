@@ -1,3 +1,7 @@
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { STATE_FOLDER } from '../target.mjs';
 import { localSql } from './local-db';
 
 // #3296: the applicator phone test's invented rows, found by the tags it names them with (AP-1A2B3C, "Phone Test ... 1A2B3C").
@@ -13,7 +17,14 @@ export function removeApplicatorPhoneTestRows(): number {
       WHERE job_number ~ '^AP-${TAG}$' AND customer_id IN (SELECT id FROM ap_customers);
     CREATE TEMP TABLE ap_products ON COMMIT DROP AS SELECT id FROM public.products WHERE product_name ~ '^Phone Test Product ${TAG}$';
     CREATE TEMP TABLE ap_crews ON COMMIT DROP AS SELECT id FROM public.ground_crews WHERE name ~ '^Phone Test Crew ${TAG}$';
-    CREATE TEMP TABLE ap_loads ON COMMIT DROP AS SELECT load_id AS id FROM public.field_load_jobs WHERE job_id IN (SELECT id FROM ap_jobs);
+    -- Only tanks used by nothing but the test's jobs: a tank shared with another local job stays, losing only the test's link.
+    CREATE TEMP TABLE ap_loads ON COMMIT DROP AS SELECT load_id AS id FROM public.field_load_jobs WHERE job_id IN (SELECT id FROM ap_jobs)
+      AND load_id NOT IN (SELECT load_id FROM public.field_load_jobs WHERE job_id NOT IN (SELECT id FROM ap_jobs));
+    -- Only rigs the test's jobs drive, so a local rig that happens to share the name pattern is never touched (Luna).
+    CREATE TEMP TABLE ap_vehicles ON COMMIT DROP AS SELECT id FROM public.vehicles WHERE vehicle_name ~ '^Phone Test Rig ${TAG}$'
+      AND id IN (SELECT vehicle_id FROM public.jobs WHERE id IN (SELECT id FROM ap_jobs))
+      AND id NOT IN (SELECT vehicle_id FROM public.jobs WHERE vehicle_id IS NOT NULL AND id NOT IN (SELECT id FROM ap_jobs))
+      AND id NOT IN (SELECT vehicle_id FROM public.field_loads WHERE id NOT IN (SELECT id FROM ap_loads));
     CREATE TEMP TABLE ap_records ON COMMIT DROP AS SELECT id FROM public.job_applied_records WHERE job_id IN (SELECT id FROM ap_jobs);
     DELETE FROM public.idempotency_keys k USING ap_jobs j WHERE k.result::text LIKE '%' || j.id::text || '%';
     DELETE FROM public.field_work_pass_receipts r USING ap_jobs j WHERE r.result::text LIKE '%' || j.id::text || '%';
@@ -26,7 +37,7 @@ export function removeApplicatorPhoneTestRows(): number {
       OR product_id IN (SELECT id FROM ap_products);
     DELETE FROM public.inventory_holds WHERE customer_id IN (SELECT id FROM ap_customers) OR product_id IN (SELECT id FROM ap_products);
     DELETE FROM public.field_load_inputs WHERE load_id IN (SELECT id FROM ap_loads);
-    DELETE FROM public.field_load_jobs WHERE load_id IN (SELECT id FROM ap_loads);
+    DELETE FROM public.field_load_jobs WHERE load_id IN (SELECT id FROM ap_loads) OR job_id IN (SELECT id FROM ap_jobs);
     DELETE FROM public.field_load_revisions WHERE load_id IN (SELECT id FROM ap_loads);
     DELETE FROM public.field_loads WHERE id IN (SELECT id FROM ap_loads);
     DELETE FROM public.job_epa_sprayed WHERE job_id IN (SELECT id FROM ap_jobs);
@@ -39,7 +50,7 @@ export function removeApplicatorPhoneTestRows(): number {
     DELETE FROM public.products WHERE id IN (SELECT id FROM ap_products);
     DELETE FROM public.ground_crew_members WHERE crew_id IN (SELECT id FROM ap_crews);
     DELETE FROM public.ground_crews WHERE id IN (SELECT id FROM ap_crews);
-    DELETE FROM public.vehicles WHERE vehicle_name ~ '^Phone Test Rig ${TAG}$';
+    DELETE FROM public.vehicles WHERE id IN (SELECT id FROM ap_vehicles);
     DELETE FROM public.restricted_use_state_prompts WHERE field_key ~ '^cert_${TAG}$' AND label ~ '^Certification ${TAG}$';
     DELETE FROM public.fields WHERE field_name ~ '^Phone Test Field ${TAG}$' AND customer_id IN (SELECT id FROM ap_customers);
     DELETE FROM public.customers WHERE id IN (SELECT id FROM ap_customers);
@@ -51,4 +62,22 @@ export function removeApplicatorPhoneTestRows(): number {
 export function restoreLocalAdmin(email: string): void {
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     UPDATE public.profiles SET role = 'admin' WHERE email = '${email.replaceAll("'", "''")}' AND role = 'applicator'; COMMIT;`);
+}
+
+// The batch switch's value before the test turned it on, kept on disk so a recovery after a killed run puts back that
+// value rather than assuming off.
+const switchFile = join(fileURLToPath(new URL('..', import.meta.url)), STATE_FOLDER, 'applicator-phone-switch-before.txt');
+
+export function rememberBatchSwitch(value: string): void {
+  if (!existsSync(switchFile)) writeFileSync(switchFile, value);
+}
+
+/** The value to put back, or null when no interrupted run left one (then the switch is left as it is). */
+export function batchSwitchBefore(): string | null {
+  if (!existsSync(switchFile)) return null;
+  return readFileSync(switchFile, 'utf8').trim() === 'true' ? 'true' : 'false';
+}
+
+export function forgetBatchSwitch(): void {
+  rmSync(switchFile, { force: true });
 }

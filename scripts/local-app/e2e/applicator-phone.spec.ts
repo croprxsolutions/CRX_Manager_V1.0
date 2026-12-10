@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { removeApplicatorPhoneTestRows, restoreLocalAdmin } from './applicator-phone-cleanup';
+import { forgetBatchSwitch, rememberBatchSwitch, removeApplicatorPhoneTestRows, restoreLocalAdmin } from './applicator-phone-cleanup';
 import { localSql } from './local-db';
 
 // #2620: an applicator saves a field pass from the phone on a batch job with a confirmed tank load, answers the
@@ -22,6 +22,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
   const fieldName = `Phone Test Field ${tag}`;
   const answer = `IA-${tag}`;
   const batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
+  rememberBatchSwitch(batchSwitch);
   try {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${id.customer}','Phone Test Farm ${tag} (invented)',true,1);
@@ -110,6 +111,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
     localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.profiles SET role = 'admin' WHERE id = '${actor}'; COMMIT;
       UPDATE public.app_settings SET setting_value='${batchSwitch.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
     removeApplicatorPhoneTestRows();
+    forgetBatchSwitch();
     expect(localSql(`SELECT count(*) FROM public.jobs WHERE id='${id.job}';`)).toBe('0');
   }
 });

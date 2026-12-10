@@ -168,6 +168,29 @@ describe('PurchaseOrderSearchPicker', () => {
     }
   });
 
+  it.each(['disabled', 'unmounted'])('ignores an in-flight PO failure after the picker is %s', async (state) => {
+    vi.useFakeTimers();
+    const pending = Promise.withResolvers<SearchResult>();
+    results.purchase_orders = [pending.promise];
+    const renderPicker = (disabled = false) => (
+      <PurchaseOrderSearchPicker value="" selectedLabel="" onSelect={vi.fn()} statuses={['submitted']} isAdmin ariaLabel="PO" disabled={disabled} />
+    );
+    try {
+      const { rerender, unmount } = render(renderPicker());
+      type('PO', 'pending');
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(calls.purchase_orders).toContainEqual(['limit', 20]);
+      if (state === 'disabled') rerender(renderPicker(true));
+      else unmount();
+
+      await act(async () => pending.resolve({ data: null, error: new Error('old search failed') }));
+      expect(mocks.toast).not.toHaveBeenCalled();
+      expect(mocks.captureException).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('searches PO number and vendor in the old statuses and gives an admin the PO total', async () => {
     results.purchase_orders = [{ data: [{ id: 'po-250', po_number: 'SEED-PO-0250', vendor: 'Seed Vendor', status: 'submitted' }], error: null }];
     const onSelect = vi.fn();

@@ -39,6 +39,18 @@ function buildCorrections(rows: ParentChemistryIngredientRow[], drafts: Record<s
   return { corrections, problem: corrections.length === 0 ? 'Tick the rows the label corrects.' : null };
 }
 
+/** The draft's corrections, its first problem, and the key a preview must match (the draft, number and link). */
+function draftOf(chem: ParentChemistry, drafts: Record<string, RowDraft>, registration: string, labelUrl: string) {
+  const { corrections, problem: rowProblem } = buildCorrections(chem.chemistry.ingredients, drafts);
+  const url = labelUrl.trim();
+  const problem = rowProblem ?? (registration === '' ? 'Pick which EPA number this label is for.'
+    : !/^https?:\/\/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:\d+)?([/?#]\S*)?$/.test(url) ? 'Paste the link to this product’s label (http or https).' : null);
+  return { corrections, problem, url, draftKey: JSON.stringify([corrections, registration, url]) };
+}
+
+const saveAllowed = (shown: LabelCorrectionPreview | null): shown is LabelCorrectionPreview =>
+  shown !== null && shown.refusal === null && shown.preview_fingerprint !== null;
+
 function RowCard({ row, draft, form, busy, patch }: {
   row: ParentChemistryIngredientRow; draft: RowDraft; form: string; busy: boolean; patch: (patch: Partial<RowDraft>) => void;
 }) {
@@ -153,14 +165,9 @@ export default function LabelCorrectionModal({ parentId, profileId, onClose, onF
   void pendingTick;
   const pending = pendingSaves(profileId, chem.parent_id);
   const numbers = epaNumbersOf(chem.epa_refusal);
-  const { corrections, problem: rowProblem } = buildCorrections(chem.chemistry.ingredients, drafts);
-  const url = labelUrl.trim();
-  const problem = rowProblem ?? (registration === '' ? 'Pick which EPA number this label is for.'
-    : !/^https?:\/\/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:\d+)?([/?#]\S*)?$/.test(url) ? 'Paste the link to this product’s label (http or https).' : null);
-  // The preview counts only for exactly this draft, number and link.
-  const draftKey = JSON.stringify([corrections, registration, url]);
+  const { corrections, problem, url, draftKey } = draftOf(chem, drafts, registration, labelUrl);
   const shown = preview?.forDraft === draftKey ? preview.result : null;
-  const ready = !problem && pending.length === 0 && shown !== null && shown.refusal === null && shown.preview_fingerprint !== null && reason.trim() !== '';
+  const ready = !problem && pending.length === 0 && saveAllowed(shown) && reason.trim() !== '';
   const busy = saving || previewing;
 
   const runPreview = async () => {

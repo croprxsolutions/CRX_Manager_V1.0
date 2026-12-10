@@ -710,6 +710,6 @@ describe('CustomerContacts Add retry protection', () => {
       ['set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: savedContact.id }],
       ['set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: savedContact.id }],
     ]);
-    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: savedContact.id }));
+    expect(mocks.logActivity.mock.calls.map(([entry]) => [entry.event, entry.entityId])).toEqual([['contact_added', savedContact.id], ['contact_updated', savedContact.id]]);
   });
 });

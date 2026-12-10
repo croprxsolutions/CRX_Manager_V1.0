@@ -244,6 +244,11 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
     loggedAddActivityId.current = contactId;
   };
 
+  const logUpdatedContact = (contactId: string | undefined, updateDraft: ContactDraft) => logActivity({
+    event: 'contact_updated', description: `Updated contact ${updateDraft.name.trim() || updateDraft.phone_display.trim() || updateDraft.email.trim()}`,
+    performedBy, entityType: 'customer_contact', entityId: contactId, customerId,
+  });
+
   const save = async () => {
     if (saveInFlight.current) return;
     saveInFlight.current = true;
@@ -309,7 +314,11 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
         if (writePrimaryFlag && !isPrimary) update = update.eq('is_primary', false);
         const result = await update.select();
         checkMutationResult(result, 'update contact');
-        if (savedNewContactDraft) setSavedNewContactDraft(draft);
+        if (savedNewContactDraft) {
+          // An edit after a failed promotion changes the saved row; log it now, since Cancel may follow.
+          setSavedNewContactDraft(draft);
+          await logUpdatedContact(contactId, draft);
+        }
       }
       // Log the Add as soon as the row exists, so a failed promotion followed by Cancel still leaves a history entry.
       if (adding && contactId) await logAddedContact(contactId, draft);
@@ -321,7 +330,7 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
         promoting = false;
       }
       if (!adding) {
-        await logActivity({ event: 'contact_updated', description: `Updated contact ${draft.name.trim() || draft.phone_display.trim() || draft.email.trim()}`, performedBy, entityType: 'customer_contact', entityId: contactId, customerId });
+        await logUpdatedContact(contactId, draft);
       }
       toast('success', adding ? 'Contact added' : 'Contact updated');
       pendingAddId.current = null;

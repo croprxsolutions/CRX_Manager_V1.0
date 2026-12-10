@@ -237,6 +237,7 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
     [2, 1, EXIT_DID_NOT_RUN, 6],
     "detached Sol-list reviews use two rounds and overlapping reviews cannot share the final slot",
   );
+  assert.match(detached.printed, /STOPPED after 2 whole-branch Luna rounds for this detached commit/);
   const unsaved = lunaRoundsOn("docs/a.md", undefined, ["luna", "luna"], undefined, { breakCounterSave: true });
   assert.deepEqual([unsaved.spawned, unsaved.exits], [1, [EXIT_DID_NOT_RUN, EXIT_DID_NOT_RUN]]);
   assert.match(unsaved.printed, /MED x[\s\S]*reviewer finished, but its round could not be recorded/);

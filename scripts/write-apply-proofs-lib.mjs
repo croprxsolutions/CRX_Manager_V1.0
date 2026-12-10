@@ -16,6 +16,7 @@ import {
   MIGRATION_RECORDS_DIR,
   migrationRecordNames,
 } from '../.claude/hooks/migration-records-lib.mjs';
+import { solReportFormatLines } from './write-codex-push-proof.mjs';
 
 export const REVIEW_TIMEOUT_MS = 15 * 60 * 1000;
 
@@ -250,10 +251,13 @@ export function buildReviewerCharterPrompt(
     numberMigrationSource(migrationSql),
     `───────── END ${evidenceLabel} ─────────`,
     '',
-    'Produce the findings report the charter asks for (briefly). Then end your reply with',
-    'EXACTLY ONE final line, and NOTHING after it, choosing based ONLY on your own judgement:',
-    '  CODEX_PROOF_VERDICT: CLEAN     — no BLOCKER/HIGH findings',
-    '  CODEX_PROOF_VERDICT: BLOCKERS  — at least one BLOCKER/HIGH finding',
-    'Output the CODEX_PROOF_VERDICT token exactly once, on the last line only.',
+    ...solReportFormatLines({
+      cleanWhen: 'no BLOCKER/HIGH findings',
+      blockersWhen: 'at least one BLOCKER/HIGH finding',
+      blockersReport: [
+        "  Produce the findings report the charter asks for (briefly). The charter's own report format",
+        '  (its count summary and finding IDs) belongs to this BLOCKERS report only, never to a CLEAN report.',
+      ],
+    }),
   ].join('\n');
 }

@@ -1,7 +1,14 @@
-## 2026-12-10 - Sol proof refuses a CLEAN that lists a current BLOCKER or HIGH (#3337)
+## 2026-12-10 - Sol clean proofs need a strict report format (#3337)
 
-The Sol proof writer refuses a CLEAN verdict when the same reply reports a current BLOCKER or HIGH. It checks structured Sol findings and counts, migration-review summary counts, migration charter finding IDs such as `[B1]` or `[H1]` at the start of a line (even when the summary counts say zero), and findings labelled with a severity and source location. The push review, merge-collision review, and migration reviewers share this check.
+Three reports each found a different way a reply ending in `CODEX_PROOF_VERDICT: CLEAN` could still list a current BLOCKER or HIGH, so Mason approved replacing the free-form checks with one fixed format. A Sol run now mints a clean proof only when its whole reply is:
 
-A clean reply can include zero counts, MED or LOW findings, and properly tagged pre-existing or release follow-ups.
+- first line `SOL_REVIEW_REPORT v1`;
+- zero or more `FINDING MED: <file:line> - <summary>` or `FINDING LOW: <file:line> - <summary>` lines;
+- `FOLLOW_UP <severity> [<tag>]: <file:line> - <summary>` lines, only where that review allows the tag: `[PRE-EXISTING]` for a normal whole-branch review; `[LIVE-UNCHANGED]`, `[SELF-ABORT]` and each `[KNOWN-ISSUE #<id>]` in `RELEASE_KNOWN_ISSUES` for a release review; none for the merge-collision check, the post-apply records check, or the migration reviewer charters;
+- last line `CODEX_PROOF_VERDICT: CLEAN`.
 
-`node scripts/write-codex-push-proof.test.mjs` exercises both the accepted and refused review formats.
+Blank lines do not count. Any other line refuses the proof: prose, Markdown, indentation, a BLOCKER or HIGH `FINDING`, an unknown severity or tag, a second header or verdict line, or a case variant. Nothing falls back to the old free-form CLEAN. A genuine clean review in the wrong shape is refused and the wrapper says to rerun it.
+
+A BLOCKERS reply keeps its free-form shape, its `SOL_FINDING` lines and its `SOL_FINDING_COUNT`, so Mason's skip path is unchanged; it never mints a clean proof. All four prompts (`buildCodexReviewPrompt`, `buildCollisionCheckPrompt`, `buildPostApplyCheckPrompt`, `buildReviewerCharterPrompt`) end with the same two-form block (`solReportFormatLines`), which sits with the shared parser (`parseSolCleanReport`) in the protected `scripts/write-codex-push-proof.mjs`. The clean summary prints the `FOLLOW_UP` lines. Luna's own format does not change.
+
+Checks: `node scripts/write-codex-push-proof.test.mjs` and `node scripts/write-apply-proofs.test.mjs`.

@@ -108,8 +108,9 @@ test('partial spray prints the sprayed figures; season acres credit the payer', 
     await dialog.getByRole('button', { name: 'Print', exact: true }).click();
   }, 'applicator-sheet.pdf');
   test.info().annotations.push({ type: 'applicator-sheet', description: sheet.slice(0, 1500) });
-  expect(sheet).toMatch(/\b160(\.0+)? ?Gal/i);
-  expect(sheet).not.toMatch(/\b200(\.0+)? ?Gal/i);
+  // This sheet format prints the rate, not a total; its acres and the billing split must follow the spray.
+  expect(sheet).toMatch(/Total acres: 80\b/);
+  expect(sheet).toMatch(new RegExp(`Billing Splits Customer Acres % of Job Phone ${growerB} 80 100%`));
 
   // Season acres report as the signed-in admin (authenticated role, the admin's id), as the app's call runs.
   const seasonRows = JSON.parse(localSql(`BEGIN;

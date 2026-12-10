@@ -45,10 +45,17 @@ export async function readSprayedFigures(jobId: string): Promise<SprayedFigures 
   return { fieldAcres, lineQuantity };
 }
 
-/** Fields at their sprayed acres; a field with 0 sprayed is left out, as the invoice leaves it out. */
+/** A job field's sprayed acres when the record kept them, else its planned acres. */
+export function sprayedAcres(figures: SprayedFigures | null, fieldId: string, planned: number): number {
+  return figures ? figures.fieldAcres.get(fieldId) ?? 0 : planned;
+}
+
+/**
+ * Fields at their sprayed acres. A field with 0 sprayed stays listed at 0: the record shows it was not sprayed, and the
+ * applicator sheet refuses to print when its field list differs from the saved job's.
+ */
 export function sprayedFields<T extends { field_id: string; acres: number }>(figures: SprayedFigures | null, fields: T[]): T[] {
-  if (!figures) return fields;
-  return fields.map((f) => ({ ...f, acres: figures.fieldAcres.get(f.field_id) ?? 0 })).filter((f) => f.acres > 0);
+  return figures ? fields.map((f) => ({ ...f, acres: sprayedAcres(figures, f.field_id, f.acres) })) : fields;
 }
 
 /** A job line's sprayed quantity when the record kept it, else its planned quantity. */

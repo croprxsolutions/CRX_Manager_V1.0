@@ -233,11 +233,11 @@ describe('fetchChemicalApplicationReportData — a partly sprayed job prints wha
     application_record_fields: [{ field_id: 'f1', acres: 32 }, { field_id: 'f2', acres: 0 }],
   };
 
-  it('prints the sprayed acres and quantity, and leaves out a field with 0 sprayed', async () => {
+  it('prints the sprayed acres and quantity; a field with 0 sprayed shows 0', async () => {
     wireSupabase(TWO_FIELD_JOB, PRODUCT_LABEL_ROWS, [], [SPRAYED]);
     mockResolveBilledCustomers.mockResolvedValue(resolved);
     const data = (await fetchChemicalApplicationReportData('job-1'))!;
-    expect(data.fields.map((f) => [f.field_name, f.acres])).toEqual([['East 40', 32]]);
+    expect(data.fields.map((f) => [f.field_name, f.acres])).toEqual([['East 40', 32], ['Corner 10', 0]]);
     expect(data.total_acres).toBe(32);
     expect(data.products[0].total_applied).toBe(64);
   });

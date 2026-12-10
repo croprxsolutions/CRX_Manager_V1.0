@@ -7,6 +7,7 @@ import { assertRpcResult, supabase } from './db';
 import { fmtNum, type ApplicatorSheetBillingSplit, type ApplicatorSheetData, type ApplicatorSheetHazards, type ApplicatorSheetSafety, type PreviousFieldApplications } from './applicatorSheetData';
 import { type ApplicatorPrintOptions, DEFAULT_APPLICATOR_PRINT_OPTIONS, mapImageOptions } from './applicatorPrintOptions';
 import { generateApplicatorSheetPdf } from './applicatorSheetPdf';
+import { readSprayedFigures, sprayedAcres } from './sprayRecordFigures';
 import { fetchJobFieldLocations, fetchJobMapImages } from './jobMapImages';
 import { MARKER_REQUEST_TIMEOUT_MS, readFieldMarkers } from './fieldMarkerData';
 import { fieldObstacleName, fieldObstaclePinIdentity, isFieldObstaclePoint } from './fieldObstacles';
@@ -196,9 +197,11 @@ export async function fetchApplicatorSheetBillingSplits(
       });
     }
 
+    // #3242 audit: a finished job splits the acres it sprayed, so the shares add up to the sheet's total.
+    const sprayed = await readSprayedFigures(jobId);
     const allocatedAcres = new Map<string, number>();
     jobFields.forEach((field) => {
-      const acres = field.acres_to_treat ?? 0;
+      const acres = sprayedAcres(sprayed, field.field_id, field.acres_to_treat ?? 0);
       const fieldShares = sharesByField.get(field.field_id) ?? [{ field_id: field.field_id, customer_id: primaryCustomerId, split_pct: 100 }];
       fieldShares.forEach((share) => {
         if (!customerById.has(share.customer_id)) return;

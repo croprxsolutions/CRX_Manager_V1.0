@@ -231,6 +231,9 @@ function PassActions({ pass, label, busy, canRemove, tanksKnown, fieldKnown, onR
   );
 }
 
+const rateText = (rate: number | null | undefined) => (rate === undefined ? ''
+  : ` · ${rate === null ? 'no gallons per acre recorded' : `${rate.toLocaleString('en-US', { maximumFractionDigits: 3 })} gal/acre`}`);
+
 function PassCard({ pass, where, who, rig, tanks, rate, actions }: {
   pass: FieldWorkPass; where: string; who: string; rig: string | null; tanks: Map<string, TankInfo> | null; rate: number | null | undefined; actions: ReactNode;
 }) {
@@ -252,7 +255,7 @@ function PassCard({ pass, where, who, rig, tanks, rate, actions }: {
       </div>
       <p className="mt-1 text-secondary">
         {who}{rig ? ` · ${rig}` : ''} · {pass.entry_source === 'office' ? 'typed by the office' : 'logged on the phone'} · {tankCount}
-        {rate !== undefined && ` · ${rate === null ? 'no gallons per acre recorded' : `${rate.toLocaleString('en-US', { maximumFractionDigits: 3 })} gal/acre`}`}
+        {rateText(rate)}
         {pass.segments.some((s) => s.changed) ? ' (a tank was corrected since)' : ''}
       </p>
       {tanks && pass.segments.length > 0 && (

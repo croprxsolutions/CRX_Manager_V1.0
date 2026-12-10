@@ -65,6 +65,18 @@ export function distinctLabels(items: { id: string; name: string }[], tags: Map<
   return labels;
 }
 
+/** Pass record id → gallons per acre (null when none was recorded). A pass missing from the map could not be read. */
+async function readPassRates(recordIds: string[]): Promise<Map<string, number | null>> {
+  const rates = new Map<string, number | null>();
+  if (recordIds.length === 0) return rates;
+  const records = await supabaseUntyped.from('job_applied_records').select('id, carrier_rate_gpa').in('id', recordIds);
+  if (records.error) throw records.error;
+  for (const r of (records.data ?? []) as { id: string; carrier_rate_gpa: number | null }[]) {
+    rates.set(r.id, r.carrier_rate_gpa == null || Number(r.carrier_rate_gpa) <= 0 ? null : Number(r.carrier_rate_gpa));
+  }
+  return rates;
+}
+
 export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): Promise<FieldWorkDetails> {
   const links = await supabaseUntyped.from('field_load_jobs').select('load_id').eq('job_id', jobId);
   if (links.error) throw links.error;
@@ -73,15 +85,7 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   // A tag read failure only leaves same-named fields untold (and unactionable); the tanks still show.
   const fieldTags = await readFieldTags([...work.fields.map((f) => f.field_id), ...work.passes.map((p) => p.field.field_id ?? '')])
     .catch(() => new Map<string, string>());
-  const rates = new Map<string, number | null>();
-  const recordIds = work.passes.map((p) => p.record_id);
-  if (recordIds.length > 0) {
-    const records = await supabaseUntyped.from('job_applied_records').select('id, carrier_rate_gpa').in('id', recordIds);
-    if (records.error) throw records.error;
-    for (const r of (records.data ?? []) as { id: string; carrier_rate_gpa: number | null }[]) {
-      rates.set(r.id, r.carrier_rate_gpa == null || Number(r.carrier_rate_gpa) <= 0 ? null : Number(r.carrier_rate_gpa));
-    }
-  }
+  const rates = await readPassRates(work.passes.map((p) => p.record_id));
   const tanks = new Map<string, TankInfo>();
   if (ids.length > 0) {
     const loads = await supabaseUntyped.from('field_loads')

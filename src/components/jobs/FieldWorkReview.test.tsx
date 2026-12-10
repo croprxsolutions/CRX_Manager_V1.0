@@ -367,6 +367,18 @@ describe('FieldWorkReview', () => {
     expect(screen.getByText(/Save or discard your job edits/)).toBeInTheDocument();
   });
 
+  it('unsaved job edits hold Link: the link takes its payer from the saved customer', async () => {
+    const noteOnly = pass({ field: { ...pass().field, field_id: null, field_name: null, extra_field: true, extra_field_note: 'corner by the creek' } } as Partial<FieldWorkPass>);
+    rpc.mockResolvedValueOnce({ data: work({ passes: [noteOnly] }), error: null })
+      .mockResolvedValueOnce({ data: [], error: null });
+    show({ hasUnsavedEdits: true });
+    fireEvent.click(await screen.findByRole('button', { name: /^Link pass .* to a field/ }));
+    fireEvent.change(await screen.findByLabelText('Field'), { target: { value: 'F1' } });
+    expect(screen.getByText(/Save or discard your job edits before linking/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Link' })).toBeDisabled());
+    expect(rpc.mock.calls.some((c) => c[0] === 'link_field_work_pass_field')).toBe(false);
+  });
+
   it('Keep sends the pass version it saw; Remove asks for a reason', async () => {
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null })
       .mockResolvedValueOnce({ data: { success: true }, error: null })

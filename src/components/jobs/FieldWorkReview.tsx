@@ -363,8 +363,8 @@ function ClosureDialog({ jobId, field, busy, send, names, onClose }: {
 
 interface Choice { id: string; name: string; kind: string }
 
-function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
-  jobId: string; pass: FieldWorkPass | null; plannedFields: FieldWorkField[]; busy: boolean; send: Send; onClose: () => void;
+function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, onClose }: {
+  jobId: string; pass: FieldWorkPass | null; plannedFields: FieldWorkField[]; busy: boolean; hasUnsavedEdits: boolean; send: Send; onClose: () => void;
 }) {
   const { toast } = useToast();
   const [fieldId, setFieldId] = useState('');
@@ -431,7 +431,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
       footer={(
         <div className="flex justify-end gap-2">
           <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button disabled={busy || !loaded || !choices.some((c) => c.value === fieldId)} loading={busy || (!loaded && !extrasFailed)} onClick={link}>Link</Button>
+          <Button disabled={busy || hasUnsavedEdits || !loaded || !choices.some((c) => c.value === fieldId)} loading={busy || (!loaded && !extrasFailed)} onClick={link}>Link</Button>
         </div>
       )}>
       <div className="space-y-3">
@@ -447,6 +447,8 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
             {hidden} field{hidden === 1 ? '' : 's'} share a name and could not be told apart, so {hidden === 1 ? 'it is' : 'they are'} not listed. Close and try again.
           </p>
         )}
+        {/* Linking an extra field picks its payer from the saved customer, so an unsaved customer change would be lost on it. */}
+        {hasUnsavedEdits && <p className="text-sm text-nav-dark">Save or discard your job edits before linking: the link uses the saved job's customer.</p>}
         {extrasFailed && (
           <p role="alert" className="text-sm text-red-700">
             The extra fields could not load, so Link stays off until they do.{' '}
@@ -645,7 +647,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
         loading={busy}
       />
       <ClosureDialog jobId={jobId} field={pending?.kind === 'closure' ? pending.field : null} busy={busy} send={send} names={names} onClose={done} />
-      <LinkDialog jobId={jobId} pass={pending?.kind === 'link' ? pending.pass : null} plannedFields={work.fields} busy={busy} send={send} onClose={done} />
+      <LinkDialog jobId={jobId} pass={pending?.kind === 'link' ? pending.pass : null} plannedFields={work.fields} busy={busy} hasUnsavedEdits={hasUnsavedEdits} send={send} onClose={done} />
     </section>
   );
 }

@@ -104,6 +104,19 @@ interface AddContactSaveResult {
   needsPromotion: boolean;
 }
 
+async function openRecoveredForEdit(context: AddContactSaveContext, savedContact: CustomerContact): Promise<void> {
+  const { draft, details } = context;
+  context.setEditing({ id: savedContact.id, is_primary: savedContact.is_primary });
+  context.setSavedNewContactDraft(null);
+  context.retirePendingId();
+  // The Add did create this row; later edits must not be its only history.
+  await context.logAddedContact(savedContact.id, {
+    ...draft, name: savedContact.name || '', phone_display: savedContact.phone_display || '', email: savedContact.email || '',
+  });
+  context.toast('info', recoveredEditMessage(savedContact, details, draft.is_primary));
+  void context.loadContacts();
+}
+
 async function insertOrRecoverAdd(context: AddContactSaveContext): Promise<AddContactSaveResult> {
   const { customerId, pendingId, draft, details } = context;
   const result = await contactsTable().insert({
@@ -127,15 +140,7 @@ async function insertOrRecoverAdd(context: AddContactSaveContext): Promise<AddCo
     const savedContact = savedData as CustomerContact | null;
     if (!savedContact) throw insertError;
     if (!matchesContactDetails(savedContact, details) || (savedContact.is_primary && !draft.is_primary)) {
-      context.setEditing({ id: savedContact.id, is_primary: savedContact.is_primary });
-      context.setSavedNewContactDraft(null);
-      context.retirePendingId();
-      // The Add did create this row; later edits must not be its only history.
-      await context.logAddedContact(savedContact.id, {
-        ...draft, name: savedContact.name || '', phone_display: savedContact.phone_display || '', email: savedContact.email || '',
-      });
-      context.toast('info', recoveredEditMessage(savedContact, details, draft.is_primary));
-      void context.loadContacts();
+      await openRecoveredForEdit(context, savedContact);
       return { handled: true, needsPromotion };
     }
     addedContact = savedContact;

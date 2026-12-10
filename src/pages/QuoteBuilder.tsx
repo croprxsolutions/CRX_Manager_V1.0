@@ -72,6 +72,7 @@ import { PRODUCT_COLUMNS, QUOTE_COLUMNS, QUOTE_ITEM_COLUMNS, fetchAdminCostField
 import { formatUSD, formatCents } from '../lib/money';
 import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
+import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, validateCommissionSplits } from '../lib/quoteCalc';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
@@ -3192,7 +3193,10 @@ export default function QuoteBuilder() {
     });
     if (error) {
       if (hasRpcCode(error, RpcErrorCodes.BOOKING_FULLY_DRAWN)) {
-        toast('error', 'This booking is fully drawn. All quantities are already on orders. Nothing left to roll over.');
+        toast('error', 'This booking is fully drawn. All quantities are already drawn on orders or jobs. Nothing left to roll over.');
+      } else if (hasRpcCode(error, RpcErrorCodes.ROLLOVER_ALREADY_ROLLED)) {
+        // The server names the booking it was already rolled over to; cleaned like the Send path (Sol B7 r2 LOW 21).
+        toast('error', sanitizeError(error));
       } else {
         toast('error', 'Failed to roll over quote');
       }
@@ -5014,6 +5018,10 @@ export default function QuoteBuilder() {
         </Notice>
       )}
 
+      {isEditing && quoteId && (
+        <RolloverClosePrompt quoteId={quoteId} quoteNumber={quoteNumber} status={currentStatus} userId={profile?.id || ''} />
+      )}
+
       {isEditing && !canEdit && !draftEditLocked && currentStatus !== 'sent' && (
         <Notice tone="warn" icon={<Lock className="h-4.5 w-4.5" aria-hidden="true" />}>
           <span>This quote is in <strong>{quoteStatusLabel(currentStatus)}</strong> status and cannot be edited.</span>
@@ -6713,7 +6721,9 @@ export default function QuoteBuilder() {
             <p className="text-sm text-secondary">
               Creates a new draft quote with the same products and program structure,
               but with updated pricing from current product prices.
-              Need dates will be reset.
+              An open booking's sections keep their level (Firm, Maybe or Just quoting), and their
+              need dates move to the target season; Firm holds stock once the new quote is sent.
+              A finished booking starts as Just quoting with no need dates.
             </p>
             <div>
               <label className="block text-sm font-medium mb-1">Target season</label>

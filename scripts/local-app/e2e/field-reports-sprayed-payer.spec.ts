@@ -159,9 +159,10 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       INSERT INTO public.application_records (id, record_number, source_type, source_id, customer_id, applicator_id,
         field_id, application_date, application_time, applicator_name, total_acres, stock_deducted, job_applied_record_id, product_data)
       VALUES ('${recordA}', 'AR-N-${tag}', 'job', '${job}', '${customer}', '${admin}', '${north}', '2026-12-08', '07:30:00', 'Invented North Operator', 30, false, '${passA}',
-        '[{"product_id":"${PRODUCT}","product_name":"Filed Herbicide","quantity":3,"unit":"Gal","rate_per_acre":0.1,"rate_unit":"Gal"}]'),
+        '[{"product_id":"${PRODUCT}","product_name":"Filed Herbicide","quantity":1.5,"unit":"Gal","rate_per_acre":0.05,"rate_unit":"Gal","epa_registration":"987-654","customer_supplied":true},
+          {"product_id":"${PRODUCT}","product_name":"Filed Herbicide","quantity":1.5,"unit":"Gal","rate_per_acre":0.05,"rate_unit":"Gal","epa_registration":"987-654","customer_supplied":false}]'),
         ('${recordB}', 'AR-S-${tag}', 'job', '${job}', '${customer}', '${admin}', '${south}', '2026-12-09', '08:45:00', 'Invented South Operator', 20, false, '${passB}',
-        '[{"product_id":"${PRODUCT}","product_name":"Filed Herbicide","quantity":2,"unit":"Gal","rate_per_acre":0.1,"rate_unit":"Gal"}]'),
+        '[{"product_id":"${PRODUCT}","product_name":"Filed Herbicide","quantity":2,"unit":"Gal","rate_per_acre":0.1,"rate_unit":"Gal","epa_registration":"987-654"}]'),
         ('${recordExtra}', 'AR-E-${tag}', 'job', '${job}', '${extraPayer}', '${admin}', '${extra}', '2026-12-09', '10:00:00', 'Invented South Operator', 5, false, '${passExtra}',
         '[{"product_id":"${actualOnlyProduct}","product_name":"Filed Extra Product","quantity":6,"unit":"Gal","rate_per_acre":1.2,"rate_unit":"Gal"}]');
       INSERT INTO public.application_record_fields (application_record_id, field_id, acres, sort_order) VALUES
@@ -205,10 +206,12 @@ test('a finished batch uses only its filed acres and product amounts in the thre
         VALUES ('${job}', '${extra}', 5, 2);
       INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct)
         VALUES ('${job}', '${extra}', '${customer}', 100);
+      DELETE FROM public.job_chemicals WHERE job_id = '${job}';
       UPDATE public.jobs SET total_acres = 105 WHERE id = '${job}';
       COMMIT;`);
     await page.goto(`/jobs/${job}`);
     await expect(page.getByRole('heading', { name: number, exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'WPS Notice', exact: true })).toHaveCount(0);
     const detailChemical = await print(() => page.getByRole('button', { name: 'Chem Report', exact: true }).click(), 'batch-detail-chemical.pdf');
     await page.getByRole('button', { name: 'Field Sheet', exact: true }).click();
     const detailSheet = await print(printEnhanced, 'batch-detail-sheet.pdf');
@@ -223,11 +226,12 @@ test('a finished batch uses only its filed acres and product amounts in the thre
     expect.soft(detailSheet).toMatch(/Billing Splits.{0,150}Invented Extra Payer 5\b/);
     expect.soft(detailSheet).toMatch(/Billing Splits.{0,150}Invented Batch Report Farm 50\b/);
     for (const report of [chemical, detailChemical]) {
-      expect.soft(report).toMatch(/Filed Spray Passes.{0,180}Invented North 30 acres 12\/8\/2026 07:30 Invented North Operator AR-N-.{0,25}Filed Herbicide.{0,30}3 Gal/);
+      expect.soft(report).toMatch(/Filed Spray Passes.{0,180}Invented North 30 acres 12\/8\/2026 07:30 Invented North Operator AR-N-.{0,25}Filed Herbicide 987-654 0\.1 Gal\/ac 3 Gal/);
       expect.soft(report).toMatch(/Invented South 20 acres 12\/9\/2026 08:45 Invented South Operator AR-S-.{0,25}Filed Herbicide.{0,30}2 Gal/);
       expect.soft(report).toMatch(/Invented Extra Field 5 acres 12\/9\/2026 10:00 Invented South Operator AR-E-.{0,25}Filed Extra Product.{0,32}6 Gal/);
       expect.soft(report).toContain('The filed passes do not record REI or PHI');
     }
+    expect.soft(summary).toMatch(/Filed Herbicide \(987-654\).{0,30}5 Gal/);
     for (const report of [chemical, summary, originalSheet, sheet, detailChemical, detailSheet]) {
       expect.soft(report).toMatch(/Filed Herbicide.{0,60}\b5\s*Gal/i);
       expect.soft(report).toMatch(/Filed Extra Product.{0,60}\b6\s*Gal/i);

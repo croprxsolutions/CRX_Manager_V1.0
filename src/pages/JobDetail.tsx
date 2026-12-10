@@ -1578,7 +1578,7 @@ export default function JobDetail() {
     try {
       // The crew path requires all payer identities even in field-sheet mode.
       const sheetData = await buildSheetDataFromState(false);
-      if (!sheetData) {
+      if (!sheetData || (!sheetData.filedPasses && (sheetData.products.length === 0 || sheetData.fields.length === 0))) {
         toast('error', 'Could not load product data — try again before printing the field sheet.');
         setGeneratingSheet(null);
         return;
@@ -1663,7 +1663,7 @@ export default function JobDetail() {
       // billed customer could not be fully resolved; refuse to print a partial record
       // and do NOT stamp printed_at.
       const sheetData = await buildSheetDataFromState(true);
-      if (!sheetData) {
+      if (!sheetData || (!sheetData.filedPasses && (sheetData.products.length === 0 || sheetData.fields.length === 0))) {
         toast('error', 'Could not complete the chemical report — some product or billed-customer data could not be resolved. Try again.');
         setGeneratingChemReport(false);
         return;
@@ -4814,28 +4814,26 @@ export default function JobDetail() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2 md:justify-end">
-          {!isNew && !isDeleted && fieldRows.some((f) => f.field_id)
-            && (chemRows.some((c) => c.product_id) || status === 'completed' || status === 'invoiced') && (
+          {!isNew && !isDeleted && ((fieldRows.some((f) => f.field_id) && chemRows.some((c) => c.product_id))
+            || status === 'completed' || status === 'invoiced') && (
             <>
               <Button icon={<ClipboardList className="w-4 h-4" />} variant="secondary" onClick={() => setPrintOptionsOpen(true)} loading={generatingSheet !== null}>
                 
                 Field Sheet
               </Button>
-              <Button icon={<MapIcon className="w-4 h-4" />} variant="secondary" onClick={handleMapPagesOnly} loading={generatingSheet !== null}>
+              {fieldRows.some((f) => f.field_id) && chemRows.some((c) => c.product_id) && <Button icon={<MapIcon className="w-4 h-4" />} variant="secondary" onClick={handleMapPagesOnly} loading={generatingSheet !== null}>
                 Maps Only
-              </Button>
+              </Button>}
               <Button icon={<FlaskConical className="w-4 h-4" />} variant="secondary" onClick={handleChemicalReport} loading={generatingChemReport}>
                 
                 Chem Report
               </Button>
-              {chemRows.some((c) => c.product_id) && <Button icon={<Truck className="w-4 h-4" />} variant="secondary" onClick={handleLoaderWorksheet} loading={printingLoader}>
-                
-                Loader
-              </Button>}
-              <Button icon={<Printer className="w-4 h-4" />} variant="secondary" onClick={handleWpsNotice} loading={printingWps}>
-                
-                WPS Notice
-              </Button>
+              {fieldRows.some((f) => f.field_id) && chemRows.some((c) => c.product_id) && (
+                <>
+                  <Button icon={<Truck className="w-4 h-4" />} variant="secondary" onClick={handleLoaderWorksheet} loading={printingLoader}>Loader</Button>
+                  <Button icon={<Printer className="w-4 h-4" />} variant="secondary" onClick={handleWpsNotice} loading={printingWps}>WPS Notice</Button>
+                </>
+              )}
             </>
           )}
           {canCancel && (

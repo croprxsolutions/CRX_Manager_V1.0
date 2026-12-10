@@ -141,7 +141,7 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
     if (savedField.extra_field) extraAcresByField.set(field.field_id, (extraAcresByField.get(field.field_id) ?? 0) + field.acres);
     fieldPayerAcres.push({ fieldId: field.field_id, customerId: pass.customer_id, acres: field.acres, filedExtra: savedField.extra_field });
     if (!Array.isArray(pass.product_data)) throw incompleteBatch();
-    const lines = pass.product_data.map(filedProduct);
+    const lines = combinePassProducts(pass.product_data);
     for (const product of lines) addFiledQuantity(products, product);
     filedPasses.push({ recordNumber: pass.record_number, fieldName: field.field_name, acres: field.acres,
       date: pass.application_date, time: pass.application_time, applicatorName: pass.applicator_name,
@@ -154,10 +154,28 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
       passes: filedPasses.sort((a, b) => a.date.localeCompare(b.date) || a.recordNumber.localeCompare(b.recordNumber)) } };
 }
 
+function filedProductKey(product: FiledProduct): unknown[] {
+  return [product.product_id, product.epa_registration, product.unit, product.rate_unit];
+}
+
+function combinePassProducts(values: unknown[]): FiledProduct[] {
+  const products = new Map<string, FiledProduct>();
+  for (const value of values) {
+    const product = filedProduct(value);
+    const key = JSON.stringify(filedProductKey(product));
+    const previous = products.get(key);
+    // Several sources of the same chemical on one pass contribute to its full dose.
+    products.set(key, { ...product,
+      total_quantity: (previous?.total_quantity ?? 0) + product.total_quantity,
+      rate_per_acre: (previous?.rate_per_acre ?? 0) + product.rate_per_acre,
+    });
+  }
+  return [...products.values()];
+}
+
 function addFiledQuantity(products: Map<string, FiledProduct>, product: FiledProduct): void {
   // Rates can differ by pass. Keep each recorded rate and measure on its own line.
-  const key = JSON.stringify([product.product_id, product.product_name, product.epa_registration,
-    product.unit, product.rate_unit, product.rate_per_acre]);
+  const key = JSON.stringify([...filedProductKey(product), product.product_name, product.rate_per_acre]);
   const existing = products.get(key);
   products.set(key, { ...product, total_quantity: (existing?.total_quantity ?? 0) + product.total_quantity });
 }

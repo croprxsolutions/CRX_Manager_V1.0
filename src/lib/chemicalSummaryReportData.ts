@@ -150,12 +150,9 @@ export function buildChemicalSummaryReportData(
       // filter), but a null total simply has nothing to add to a usage SUM.
       if (p.total_applied == null || !Number.isFinite(p.total_applied)) continue;
       const unit = (p.total_unit ?? '').trim();
-      // Key on name + a case-folded unit so "PT" and "pt" sum together, but keep the
-      // first-seen original unit casing for display. Delimit with NUL (\u0000), NOT a
-      // space: a space-joined key would conflate "Roundup fl"+"oz" with "Roundup"+"fl oz"
-      // and silently sum two different products (parked #14 NUL hardening, mirrors
-      // masterMixSummaryData.productUnitKey). NUL never appears in a product name/unit.
-      const key = `${p.product_name}\u0000${unit.toLowerCase()}`;
+      // Keep the first unit spelling for display. Filed lines also carry the product and EPA identity.
+      const filedRegistration = data.filedPasses ? p.epa_registration?.trim() : null;
+      const key = JSON.stringify([p.product_name, unit.toLowerCase(), data.filedPasses ? p.product_id : null, filedRegistration]);
       const existing = acc.get(key);
       if (existing) {
         existing.total += p.total_applied;
@@ -169,7 +166,7 @@ export function buildChemicalSummaryReportData(
         if (data.filedPasses || existing.form !== p.product_form) existing.form_conflict = true;
       } else {
         acc.set(key, {
-          product_name: p.product_name,
+          product_name: filedRegistration ? `${p.product_name} (${filedRegistration})` : p.product_name,
           unit,
           total: p.total_applied,
           job_ids: new Set([job_id]),

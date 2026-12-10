@@ -237,12 +237,6 @@ interface ProductSafetyRow {
   phi_days: number | null;
 }
 
-function safetyForPrint(data: ApplicatorSheetData): Promise<ApplicatorSheetSafety[] | null> {
-  if (!data.filedPasses) return sheetSafety(data.products);
-  return Promise.resolve(data.products.map((product) => ({ product_name: product.product_name,
-    epa_registration: product.epa_registration, signal_word: null, rei_hours: null, phi_days: null })));
-}
-
 /**
  * Safety for the optional safety sheet: exactly the job order's product lines, in
  * order. Every value (EPA no., signal word, REI, PHI) comes from that line's own
@@ -382,9 +376,12 @@ export async function prepareApplicatorSheetPrintData(
       ? fetchApplicatorSheetBillingSplits(jobId, data.total_acres)
       : Promise.resolve([]),
     fetchJobFieldLocations(jobId),
-    options.includeSafetySheet ? safetyForPrint(data) : Promise.resolve(undefined),
+    options.includeSafetySheet ? sheetSafety(data.products) : Promise.resolve(undefined),
     Promise.all(data.fields.map(({ field_id }) => field_id ? hazardSnapshot.get(field_id) : undefined)),
   ]);
+  if (data.filedPasses && data.total_acres > 0 && office && options.includeBillingSplits && billingSplits.length === 0) {
+    throw new SprayReportUnavailableError('The batch billing splits could not be confirmed. Try printing again.');
+  }
   const fields = data.fields.map((field, index) => {
     const snapshot = hazards[index];
     return {

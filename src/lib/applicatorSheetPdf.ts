@@ -571,8 +571,7 @@ function appendSafetySheet(doc: JsPDFWithAutoTable, autoTable: typeof import('js
   doc.setTextColor(...GRAY);
   const printed = new Date().toLocaleDateString();
   // Name the source only when the records were actually read.
-  const source = data.filedPasses ? ' · Intervals and signal words were not filed with these passes'
-    : data.safety === null ? '' : ` · From product records on ${printed}`;
+  const source = data.safety === null ? '' : ` · From product records on ${printed}`;
   const intro = doc.splitTextToSize(`${heading}${source} · Always read and follow the product label.`, width) as string[];
   doc.text(intro, margin, margin + 26);
   const startY = margin + 30 + intro.length * 11;

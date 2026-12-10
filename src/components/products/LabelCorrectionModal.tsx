@@ -156,7 +156,7 @@ export default function LabelCorrectionModal({ parentId, profileId, onClose, onF
   const { corrections, problem: rowProblem } = buildCorrections(chem.chemistry.ingredients, drafts);
   const url = labelUrl.trim();
   const problem = rowProblem ?? (registration === '' ? 'Pick which EPA number this label is for.'
-    : !/^https?:\/\/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:\d+)?(\/\S*)?$/.test(url) ? 'Paste the link to this product’s label (http or https).' : null);
+    : !/^https?:\/\/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:\d+)?([/?#]\S*)?$/.test(url) ? 'Paste the link to this product’s label (http or https).' : null);
   // The preview counts only for exactly this draft, number and link.
   const draftKey = JSON.stringify([corrections, registration, url]);
   const shown = preview?.forDraft === draftKey ? preview.result : null;

@@ -268,25 +268,29 @@ function useProgramReview(
     if (!review.program) return;
     updateFromRep(review.program, acresText, parseQuoteProgramAcres(acresText).acres);
   };
-  const replaceReview = (snapshot: PreviewSnapshot, message: string) => setReview({
+  const replaceReview = (snapshot: PreviewSnapshot, message: string | null) => setReview({
     ...review, snapshot, message, version: review.version + 1, requiresReview: true, showReviewHint: false,
   });
   const showReviewMessage = () => setReview({ ...review, showReviewHint: true });
   return { review, acres, buildPreview, select, changeAcres, replaceReview, showReviewMessage };
 }
 
-function ProgramReviewNotice({ review, block, acresError }: { review: Review; block: string | null; acresError?: string }) {
+function ProgramReviewNotice({ review, block, acresError, confirmRefused }: {
+  review: Review; block: string | null; acresError?: string; confirmRefused: boolean;
+}) {
+  const showReview = review.programsReady && !block && !acresError;
+  const notice = review.programsReady ? block ?? (showReview ? review.message : null) : null;
   return <p role="status" className="min-h-12 text-sm font-medium text-amber-800 sm:min-h-10">
-    {review.programsReady && (block ?? (!acresError && <>
-      {review.message}
-      {review.showReviewHint && <span className="block">{CHECK_PREVIEW}</span>}
-    </>))}
+    {confirmRefused ? CONFIRM_REFUSED : notice}
+    {confirmRefused && notice && <span className="block">{notice}</span>}
+    {showReview && review.showReviewHint && <span className="block">{CHECK_PREVIEW}</span>}
   </p>;
 }
 
 function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   const { programsRead, onClose, closed } = props;
   const acresId = useId();
+  const [confirmRefused, setConfirmRefused] = useState(false);
   const appended = useRef(false);
   const appending = useRef(false);
   const committedVersion = useRef<CommittedVersion | null>(null);
@@ -323,7 +327,8 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   const showAcres = !!review.program && programsReady;
   const acresBlocked = !!block;
   const reviewVisible = visiblePreview != null && !acresBlocked && !acres.error;
-  const canConfirm = props.canEdit && reviewVisible && !acres.incomplete && visiblePreview.acceptedCount > 0;
+  const reviewable = reviewVisible && visiblePreview.acceptedCount > 0;
+  const canConfirm = props.canEdit && reviewable && !acres.incomplete;
 
   useLayoutEffect(() => {
     // An external block can strand focus. Keep it in the input for ordinary typing errors.
@@ -334,10 +339,10 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   }, [acresBlocked, showAcres]);
 
   useLayoutEffect(() => {
-    if (!reviewVisible) return;
+    if (!reviewable) return;
     committedVersion.current = { version: review.version, shownAt: performance.now() };
     return () => { committedVersion.current = null; };
-  }, [reviewVisible, review.version]);
+  }, [reviewable, review.version]);
 
   const confirm = () => {
     const current = committedVersion.current;
@@ -363,7 +368,8 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
         onClose();
       } else {
         committedVersion.current = null;
-        replaceReview(fresh, CONFIRM_REFUSED);
+        setConfirmRefused(true);
+        replaceReview(fresh, null);
       }
     } finally {
       appending.current = false;
@@ -402,7 +408,7 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
           <p id={acresId + '-error'} role="status" className="mt-1 min-h-4 text-xs text-red-600">{acres.error}</p>
         </div>
       )}
-      <ProgramReviewNotice review={review} block={block} acresError={acres.error} />
+      <ProgramReviewNotice review={review} block={block} acresError={acres.error} confirmRefused={confirmRefused} />
       {visiblePreview && <ProgramPreview preview={visiblePreview} version={review.version} />}
     </div>
   </Modal>;

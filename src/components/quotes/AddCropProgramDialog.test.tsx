@@ -371,7 +371,7 @@ describe('AddCropProgramDialog', () => {
     expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 10, total_price: 25 });
   });
 
-  it('counts review time while a price change leaves no addable rows', () => {
+  it('waits to count review time until addable rows return after a price change', () => {
     const { update, onConfirm } = openDialog();
     pick();
     const input = acresBox();
@@ -384,8 +384,15 @@ describe('AddCropProgramDialog', () => {
     expect(confirmButton()).toBeDisabled();
     clock += 400;
     fireEvent.change(input, { target: { value: '80' } });
-    expect(screen.queryByText(/Prices or products changed/)).not.toBeInTheDocument();
+    expect(screen.getByText('$160.00')).toBeVisible();
+    expect(screen.getByText(/Prices or products changed/)).toBeVisible();
+    expect(confirmButton()).toBeEnabled();
+    clock += 399;
     fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.getByText('Check the preview, then confirm.')).toBeVisible();
+    clock += 1;
+    fireEvent.click(confirmButton());
     expect(onConfirm).toHaveBeenCalledOnce();
     expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 80, total_price: 160 });
   });
@@ -580,6 +587,31 @@ describe('AddCropProgramDialog', () => {
     pick();
     clickAfterReview();
     expect(onConfirm).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the refused Confirm notice through acres edits and clears it on reopening', () => {
+    const { update, onConfirm, onClose } = openDialog();
+    const notice = 'This quote can no longer be edited. Close and reopen it.';
+    onConfirm.mockReturnValueOnce(false);
+    pick();
+    fireEvent.click(confirmButton());
+    expect(screen.getByText(notice)).toBeVisible();
+
+    clock += 400;
+    fireEvent.change(acresBox(), { target: { value: '80' } });
+    expect(screen.getByText('$145.00')).toBeVisible();
+    expect(screen.getByText(notice)).toBeVisible();
+    fireEvent.change(acresBox(), { target: { value: 'abc' } });
+    expect(acresBox()).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText(notice)).toBeVisible();
+    expect(onConfirm).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onClose).toHaveBeenCalledOnce();
+    update({ open: false });
+    update({ open: true });
+    pick();
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
   });
 
   it('ignores repeat Enter on both the Acres box and the Confirm button', () => {

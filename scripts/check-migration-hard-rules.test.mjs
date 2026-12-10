@@ -186,6 +186,11 @@ eq(comparesStatementWithTransactionTimestamp('SELECT café$tag$part FROM t WHERE
 eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS 'BEGIN IF statement_timestamp() '\n  '= transaction_timestamp() THEN NULL; END IF; END;';"), true, 'a single-quoted AS body split over newline-separated strings is joined before scanning');
 eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS 'BEGIN v_a := statement_timestamp(); '\n  'v_b := transaction_timestamp(); END;';"), false, 'DENY canary: a joined body still splits its own PL/pgSQL statements');
 eq(comparesStatementWithTransactionTimestamp("SELECT 'statement_timestamp() '\n'= transaction_timestamp()';"), false, 'DENY canary: newline-joined data strings stay data');
+// #3235 Terra round: exact quoted lower-case function names are code; E-string \n, \r, \t escapes are whitespace.
+eq(comparesStatementWithTransactionTimestamp('SELECT "statement_timestamp"() = pg_catalog."transaction_timestamp"();'), true, 'exact quoted lower-case function names are executable identifiers');
+eq(comparesStatementWithTransactionTimestamp('SELECT "Statement_Timestamp"() = "transaction_timestamp ()";'), false, 'DENY canary: other quoted identifiers stay masked');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS E'BEGIN IF statement_timestamp\\n() =\\ttransaction_timestamp() THEN NULL; END IF; END;';"), true, 'E-string \\n and \\t escapes in an AS body become whitespace');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS E'BEGIN v_a := statement_timestamp();\\r\\nv_b := transaction_timestamp(); END;';"), false, 'DENY canary: an E-string \\r\\n escape does not join separate PL/pgSQL statements');
 
 // ---------------------------------------------------------------------------
 // Pure: change classification

@@ -168,11 +168,13 @@ export function analyzeMigrationSql(sql) {
 // on the real single-transaction apply (the #3150 bug). Both calls inside ONE SQL or PL/pgSQL statement, in
 // either order, is the heuristic (#3235; it was a 300-character window). A quote-aware token pass drops
 // comments and blanks literal values (single, E'...', dollar-quoted, quoted identifiers) so their text and
-// semicolons never count; a quoted body right after AS or DO [LANGUAGE x] is executable, so it is unwrapped
-// and run through the same pass, and its own semicolons split its PL/pgSQL statements.
+// semicolons never count, except the exact quoted names "statement_timestamp" and "transaction_timestamp";
+// a quoted body right after AS or DO [LANGUAGE x] is executable, so it is unwrapped (E'...' \n \r \t \f become
+// whitespace) and run through the same pass, and its own semicolons split its PL/pgSQL statements.
 // shortcut: a token pass, not a parser; dynamic SQL inside EXECUTE '...' is treated as data, and AS/DO is the
-// only signal for an executable body; U&'...' bodies are read literally (no \XXXX decoding), and only plain
-// whitespace (no comments) between newline-continued strings joins them. Upgrade if a missed or false warning
+// only signal for an executable body; hex, octal and Unicode escapes (E'\x..', U&'\XXXX', U&"...") are not
+// decoded, only plain whitespace (no comments) between newline-continued strings joins them, and a compound
+// PL/pgSQL statement (IF ... END IF) is split at its inner semicolons. Upgrade if a missed or false warning
 // ever matters.
 // PostgreSQL identifier characters after the first: letters, digits, _, $ and every non-ASCII character.
 const IDENT_CHAR = String.raw`[\w$\u0080-￿]`;
@@ -187,6 +189,9 @@ const EXECUTABLE_BODY_HEAD_RE = new RegExp(
 const DOLLAR_TAG_RE = /\$(?:[A-Za-z_\u0080-￿][\w\u0080-￿]*)?\$/y;
 // Two single-quoted strings separated only by whitespace holding a newline are one string in PostgreSQL.
 const STRING_CONTINUATION_RE = /[ \t\f\r]*\n\s*'/y;
+// Quoted identifiers are case-sensitive, so only these exact spellings name the two functions.
+const EXECUTABLE_QUOTED_NAMES = new Set(['statement_timestamp', 'transaction_timestamp']);
+const E_STRING_WHITESPACE = { n: '\n', r: '\r', t: '\t', f: '\f' };
 function sqlCodeOnly(sql) {
   let out = '';
   let i = 0;
@@ -226,7 +231,8 @@ function sqlCodeOnly(sql) {
       i += 1;
       while (i < sql.length) {
         if (escapes && sql[i] === '\\') {
-          body += sql[i + 1] ?? '';
+          const next = sql[i + 1] ?? '';
+          body += E_STRING_WHITESPACE[next] ?? next;
           i += 2;
         } else if (sql[i] === c && sql[i + 1] === c) {
           body += c;
@@ -243,7 +249,7 @@ function sqlCodeOnly(sql) {
         }
       }
       i += 1;
-      out += c === '"' ? '""' : literal(body);
+      out += c === '"' ? (EXECUTABLE_QUOTED_NAMES.has(body) ? body : '""') : literal(body);
     } else if (c === '$' && dollarTagAt(i) !== null) {
       const tag = dollarTagAt(i);
       const end = sql.indexOf(tag, i + tag.length);

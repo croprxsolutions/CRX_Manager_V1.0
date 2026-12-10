@@ -167,6 +167,7 @@ function OpeningBalanceForm({ open, onClose, onRecorded, customerId, farmName, e
           )}
           <Button variant="ghost" onClick={close} disabled={saving} className="max-md:order-first max-md:min-h-11">Cancel</Button>
           {/* Record waits for the earlier balances: it says so with a spinner, never a pale label that reads as broken (Test 1). */}
+          <span role="status" className="sr-only">{existingState === 'loading' ? 'Checking earlier opening balances. Record opens when done.' : ''}</span>
           <Button onClick={record} loading={saving || existingState === 'loading'} disabled={duplicate && !secondOk} className="max-md:min-h-11">
             {recordLabel(saving, existingState === 'loading', secondOk, !!latest)}
           </Button>

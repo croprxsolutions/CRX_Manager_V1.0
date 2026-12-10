@@ -10,4 +10,4 @@ Stock effect: when the stored date passes, the booking-expiry job (`202703081300
 
 Planned rule (after Dec 15, needs a migration): a quote expires at the end of its own season unless the rep picks a date. The screen and the PDF change with it.
 
-**Workaround:** on a quote rolled over to a later season, the rep picks the expiry date ("Pick a date", for example the target season's Sept 30) before sending.
+**Workaround:** on a quote rolled over to a later season, the rep picks the expiry date ("Pick a date", for example the target season's Sept 30), saves the quote, then sends it.

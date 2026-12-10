@@ -2616,6 +2616,26 @@ describe('QuoteBuilder', () => {
       expect(screen.getByText('Roll over to new season')).toBeInTheDocument();
     });
 
+    it('a late rollover reply never closes the same quote\'s dialog once it was cancelled and opened again (Sol r2 MED)', async () => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      let finish!: (v: unknown) => void;
+      mockRpc.mockImplementation((name: string) => (name === 'rollover_quote_to_season'
+        ? new Promise((resolve) => { finish = resolve; })
+        : Promise.resolve({ data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null })));
+      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      expect(await screen.findByText('Roll over to new season')).toBeInTheDocument();
+      await act(async () => {
+        finish({ data: { quote_id: 'quote-new', quote_number: 'Q-2026-0003', season: 2028, remainder_rollover: false }, error: null });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(screen.getByText('Roll over to new season')).toBeInTheDocument();
+    });
+
     it('labels held stock as the booking’s (holds are per booking and product, not per section)', async () => {
       const fixture = makeQuoteFixture('sent', 7);
       const section = { ...fixture.section, confidence: 'firm' };

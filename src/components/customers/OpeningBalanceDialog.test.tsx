@@ -131,10 +131,12 @@ describe('OpeningBalanceDialog', () => {
     const waiting = screen.getByRole('button', { name: /Checking earlier balances/ });
     expect(waiting).toBeDisabled();
     expect(waiting.querySelector('.animate-spin')).not.toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Checking earlier opening balances. Record opens when done.');
     rerender('ready');
     const record = screen.getByRole('button', { name: 'Record opening balance' });
     expect(record).toBeEnabled();
     expect(record.querySelector('.animate-spin')).toBeNull();
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
   });
 
   it('an earlier credit points to Prepayment Manager', () => {

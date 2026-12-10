@@ -905,6 +905,8 @@ export default function QuoteBuilder() {
   const [templateName, setTemplateName] = useState('');
   const [templateDescription, setTemplateDescription] = useState('');
   const [showRolloverModal, setShowRolloverModal] = useState(false);
+  // Counts each opening of the Roll over dialog: a reply closes only the opening it was sent from (Sol r1/r2 MED).
+  const rolloverOpeningRef = useRef(0);
   const [rolloverSeason, setRolloverSeason] = useState(() => computeSeason() + 1);
   const isPhone = useIsPhone();
   // The line table needs 1280 px (at 1024 with the sidebar open its number boxes cut values off); below that each line is a card.
@@ -3185,6 +3187,7 @@ export default function QuoteBuilder() {
     // One key per source quote until confirmed: this RPC checks only the key, so a changed season after a lost
     // reply must replay the rollover it already made rather than create a second quote.
     const rollScope = quoteId;
+    const opening = rolloverOpeningRef.current;
     const { data, error } = await supabase.rpc('rollover_quote_to_season', {
       p_quote_id: quoteId,
       p_new_season: rolloverSeason,
@@ -3205,8 +3208,8 @@ export default function QuoteBuilder() {
     const result = assertRpcResult<{ quote_id: string; quote_number: string; season: number; remainder_rollover: boolean }>(data, 'rollover_quote_to_season');
     rolloverIdem.resetKeyFor(rollScope);
     // The page stays mounted on the new quote: a dialog left open would roll the new draft over on the next press.
-    // Only while the screen is still on the source: a late reply never closes another quote's dialog (Sol MED).
-    if (routeQuoteIdRef.current === rollScope) setShowRolloverModal(false);
+    // Only the opening that sent it: a late reply never closes a dialog opened again, on this quote or another.
+    if (rolloverOpeningRef.current === opening) setShowRolloverModal(false);
     toast('success', `Rolled over to season ${result.season}: ${result.quote_number}`);
     navigate(`/quotes/${result.quote_id}`);
   };
@@ -4773,7 +4776,7 @@ export default function QuoteBuilder() {
       onAction: () => setCustomerView(!customerView),
     },
     ...(quoteId ? [{ id: 'template', label: 'Save as template', icon: <Copy className="w-4 h-4" />, onAction: () => setShowSaveTemplateModal(true) }] : []),
-    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => setShowRolloverModal(true) }] : []),
+    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => { rolloverOpeningRef.current += 1; setShowRolloverModal(true); } }] : []),
     ...(isEditing && !!quoteId && currentStatus === 'draft' && !draftEditLocked && !isDirty ? [{
       id: 'book', label: 'Book and draw all', icon: <ShoppingCart className="w-4 h-4" />,
       onAction: () => setConfirmBookAsOrderOpen(true), disabled: bookingAsOrder,

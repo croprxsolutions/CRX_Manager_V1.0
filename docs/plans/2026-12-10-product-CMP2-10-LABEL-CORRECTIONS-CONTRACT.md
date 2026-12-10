@@ -113,7 +113,7 @@ Declined with reason: #3 (any active row on a gated product may be corrected fro
 
 ## Challenge round 2 (Astra, high, targeted re-check, 2026-12-10): 40 findings, settled
 
-Fixed: #14/#15 (the preview fingerprint now also binds the EPA number, the label link and each size's name, role, active flag and EPA number: `_label_correction_fingerprint`; a swapped link is refused `CHEMISTRY_PREVIEW_CHANGED`, proof P9); #19 (the link needs a host); #20 (IDs must be the canonical lowercase spelling, so the fingerprint covers exactly what is written); #1/#11/#12 (the chain only follows rows of the same product, up to 1000 moves, and history that leads to no active row is an unticked `epa_conflict`, never an `add`, proof P12); #17/#18 (wording: the event's `label_accepted_on` is the registration's recorded label date at save, and the label link is the admin's attestation that it is this product's label; the server checks only that the EPA number belongs to the product).
+Fixed: #14/#15 (the preview fingerprint now also binds the EPA number, the label link and each size's name, role, active flag and EPA number: `_label_correction_fingerprint`; a swapped link is refused `CHEMISTRY_PREVIEW_CHANGED`, proof P9); #19 (the link needs a host; a query or fragment may follow it directly, Luna r1 #3); #20 (IDs must be the canonical lowercase spelling, so the fingerprint covers exactly what is written); #1/#11/#12 (the chain only follows rows of the same product, up to 1000 moves, and history that never ends (a loop or over 1000 moves) is an unticked `epa_conflict`, never an `add`; a chain whose last row was retired on purpose counts as no history, so EPA offers the chemical again as an add (Luna r1 #2), proof P12); #17/#18 (wording: the event's `label_accepted_on` is the registration's recorded label date at save, and the label link is the admin's attestation that it is this product's label; the server checks only that the EPA number belongs to the product).
 
 Refuted by the run or the code: #24/#25 (preview succeeds with a null reason and rolls everything back, P1/P9; like the existing chemistry preview it skips event ID numbers, which carry no meaning); #31 (the table has RLS with SELECT-only policies: no client can write the column); #32 (`is_admin()` returns a boolean from `EXISTS`, never null; a signed-in non-admin is refused, P3); #26 (a target form cannot already be on the product, so it has no mode rows to collide with); #37 (478 live ingredient rows).
 
@@ -122,3 +122,7 @@ Declined as rare, named follow-ups (only reachable after repeated or unusual cor
 ## Coordination
 
 - CMP-2 package A (Brand vs Generic) was not started (2026-12-10). When it is, its reader must use active rows only: a row with `replaced_by_row_id` is always `retired` (CHECK).
+
+## Settled for Luna
+
+- Luna r1 #1 (history matched by the replaced ingredient's current CAS; a later catalog CAS edit of that unused record loses the match): deferred, rare. Same as Astra round 2 #2/#3/#9. Follow-up: match history against the CAS and name recorded in the move's event.

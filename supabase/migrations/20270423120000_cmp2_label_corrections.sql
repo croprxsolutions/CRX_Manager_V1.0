@@ -128,7 +128,7 @@ BEGIN
   IF jsonb_array_length(p_corrections) > 50 THEN
     RAISE EXCEPTION 'CHEMISTRY_CHANGE_INVALID: at most 50 corrections in one save';
   END IF;
-  IF p_label_url IS NULL OR p_label_url !~ '^https?://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]+)?(/[^[:space:]]*)?$' OR length(p_label_url) > 1000 THEN
+  IF p_label_url IS NULL OR p_label_url !~ '^https?://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]+)?([/?#][^[:space:]]*)?$' OR length(p_label_url) > 1000 THEN
     RAISE EXCEPTION 'LABEL_LINK_REQUIRED: give the link to this product''s label (http or https, up to 1000 characters)';
   END IF;
   SELECT id, name, is_active INTO v_parent FROM public.product_parents WHERE id = p_parent_id;
@@ -457,15 +457,25 @@ BEGIN
            WHERE n.parent_id = p_parent_id AND n.replaced_by_row_id IS NOT NULL AND c.depth < 1000)
         SELECT DISTINCT ppi.id FROM chain c JOIN public.product_parent_ingredients ppi ON ppi.id = c.row_id
          WHERE ppi.parent_id = p_parent_id AND ppi.status = 'active' ORDER BY ppi.id);
-      -- History that leads nowhere active (a damaged or retired chain) is never treated as "no history".
+      -- History that never ends (a cycle or over 1000 moves) is a conflict for review. A chain whose last row was
+      -- retired on purpose (the normal correction) counts as no history, so EPA offers the chemical as an add.
       IF cardinality(v_ids) = 0 AND EXISTS (
-           SELECT 1 FROM public.product_parent_ingredients r JOIN public.active_ingredients a ON a.id = r.ingredient_id
-            WHERE r.parent_id = p_parent_id AND r.status = 'retired' AND r.replaced_by_row_id IS NOT NULL
-              AND CASE WHEN v_ing->>'cas' IS NOT NULL THEN a.cas = v_ing->>'cas'
-                       ELSE lower(regexp_replace(btrim(a.name), '\s+', ' ', 'g')) = lower(v_ing->>'name') END) THEN
+           WITH RECURSIVE walk(row_id, depth) AS (
+             SELECT r.replaced_by_row_id, 1
+               FROM public.product_parent_ingredients r JOIN public.active_ingredients a ON a.id = r.ingredient_id
+              WHERE r.parent_id = p_parent_id AND r.status = 'retired' AND r.replaced_by_row_id IS NOT NULL
+                AND CASE WHEN v_ing->>'cas' IS NOT NULL THEN a.cas = v_ing->>'cas'
+                         ELSE lower(regexp_replace(btrim(a.name), '\s+', ' ', 'g')) = lower(v_ing->>'name') END
+             UNION
+             SELECT n.replaced_by_row_id, w.depth + 1
+               FROM walk w JOIN public.product_parent_ingredients n ON n.id = w.row_id
+              WHERE n.parent_id = p_parent_id AND n.replaced_by_row_id IS NOT NULL AND w.depth < 1000)
+           SELECT 1 WHERE NOT EXISTS (
+             SELECT 1 FROM walk w JOIN public.product_parent_ingredients e ON e.id = w.row_id
+              WHERE e.parent_id = p_parent_id AND e.replaced_by_row_id IS NULL)) THEN
         v_items := v_items || jsonb_build_array(jsonb_build_object('item_id', 'ing:' || (v_ing->>'key'), 'kind', 'ingredient',
           'class', 'epa_conflict', 'epa', v_ing, 'current', NULL, 'accept_default', false,
-          'note', 'A label correction replaced ' || (v_ing->>'name') || ' on this product, but its replacement is no longer active; review by hand.'));
+          'note', 'The label-correction history of ' || (v_ing->>'name') || ' on this product cannot be followed; review by hand.'));
         CONTINUE;
       ELSIF cardinality(v_ids) > 1 THEN
         v_matched := v_matched || v_ids;

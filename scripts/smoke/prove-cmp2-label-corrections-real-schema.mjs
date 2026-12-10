@@ -210,11 +210,20 @@ try {
   assert.equal(repeat.length, 1); assert.equal(repeat[0].class, 'differs_identity'); assert.equal(repeat[0].current.name, 'Glyphosate, potassium salt');
   console.log('[P12] after a second move (IPA -> potassium salt) EPA\'s acid entry follows the chain to the current row');
   // History whose replacement is no longer active is a conflict for review, never a fresh "add" (checked, then undone).
-  const broken = JSON.parse(scalar(`BEGIN; SET session_replication_role = replica;
+  // The current row retired on purpose (normal correction): EPA offers the chemical again as an ordinary add.
+  const retired = JSON.parse(scalar(`BEGIN; SET session_replication_role = replica;
     UPDATE public.product_parent_ingredients SET status = 'retired' WHERE id = '${rowOf(ROUNDUP, 'k')}';
     SELECT public._epa_proposal_items('${ROUNDUP}', '55467-15', ${J(RU_EPA)})::text; ROLLBACK;`)).filter((i) => i.kind === 'ingredient');
-  assert.equal(broken.length, 1); assert.equal(broken[0].class, 'epa_conflict', JSON.stringify(broken)); assert.equal(broken[0].accept_default, false);
-  console.log('[P12] a chain whose replacement is no longer active gives an unticked conflict, not an add');
+  assert.equal(retired.length, 1); assert.equal(retired[0].class, 'add', JSON.stringify(retired));
+  // History that loops back on itself (damaged) is an unticked conflict, never an add.
+  const looped = JSON.parse(scalar(`BEGIN; SET session_replication_role = replica;
+    UPDATE public.product_parent_ingredients SET status = 'retired',
+      replaced_by_row_id = (SELECT id FROM public.product_parent_ingredients WHERE parent_id = '${ROUNDUP}' AND replaced_by_row_id IS NOT NULL
+                             AND ingredient_id = (SELECT id FROM public.active_ingredients WHERE cas = '${CAS.gly}'))
+     WHERE id = '${rowOf(ROUNDUP, 'k')}';
+    SELECT public._epa_proposal_items('${ROUNDUP}', '55467-15', ${J(RU_EPA)})::text; ROLLBACK;`)).filter((i) => i.kind === 'ingredient');
+  assert.equal(looped.length, 1); assert.equal(looped[0].class, 'epa_conflict', JSON.stringify(looped)); assert.equal(looped[0].accept_default, false);
+  console.log('[P12] current row retired on purpose -> EPA offers an add again; looping history -> unticked conflict');
 
   // P6/P7/P8: refusals, nothing written.
   const v0 = version(HALEX);
@@ -234,6 +243,7 @@ try {
     [HALEX, [fix(g, 'gly', 2, 'lb_per_gal', 'acid_equivalent')], { url: null }, /LABEL_LINK_REQUIRED/, 'no link'],
     [HALEX, [fix(g, 'gly', 2, 'lb_per_gal', 'acid_equivalent')], { url: 'ftp://x/y' }, /LABEL_LINK_REQUIRED/, 'non-http link'],
     [HALEX, [fix(g, 'gly', 2, 'lb_per_gal', 'acid_equivalent')], { url: 'https:///label.pdf' }, /LABEL_LINK_REQUIRED/, 'link without a host'],
+    [HALEX, [fix(g, 'gly', 2.09, 'lb_per_gal', 'acid_equivalent')], { url: 'https://www.cdms.net?doc=100-1282' }, /CHEMISTRY_NO_CHANGE|^ok/, 'root query link passes the link check'],
     [HALEX, [{ ...fix(g, 'gly', 2, 'lb_per_gal', 'acid_equivalent'), ingredient_id: fix(g, 'gly', 2, 'lb_per_gal', 'acid_equivalent').ingredient_id.toUpperCase() }], {}, /CHEMISTRY_CHANGE_INVALID: IDs must be lowercase/, 'uppercase ID'],
     [HALEX, [fix(g, 'gly', 2, 'lb_per_gal', 'acid_equivalent')], { reason: '  ' }, /REASON_REQUIRED/, 'blank reason'],
     [HALEX, [fix(g, 'gly', 2, 'lb_per_gal', 'acid_equivalent')], { reg: '55467-15' }, /LABEL_REGISTRATION_NOT_ON_PRODUCT/, 'another product\'s registration'],
@@ -259,6 +269,11 @@ try {
     /INGREDIENT_ALREADY_ON_PARENT/, 'A->B then B->C');
   assert.match(labelSave(PREMIX, [fix(rowOf(PREMIX, 'k'), 'k', 3, 'lb_per_gal', 'active_ingredient'), fix(rowOf(PREMIX, 'gly'), 'dicamba', 5, 'pct_ww', 'active_ingredient')], { reg: '100-9997' }),
     /LABEL_FORM_NOT_SAME_CHEMICAL/, 'second row bad');
+  // The save itself (fingerprint computed directly, no preview) also refuses and keeps the first row.
+  const bad = [fix(rowOf(PREMIX, 'k'), 'k', 3, 'lb_per_gal', 'active_ingredient'), fix(rowOf(PREMIX, 'gly'), 'dicamba', 5, 'pct_ww', 'active_ingredient')];
+  assert.match(attempt(ADMIN, `t := public._label_correction_fingerprint('${PREMIX}', ${J(bad)}, '100-9997', ${q(LABEL)});
+    ${asUser(`r := public.correct_parent_chemistry_from_label('${PREMIX}', ${pv}, t, ${J(bad)}, '100-9997', ${q(LABEL)}, 'r', 'p14-direct');`)} v := r::text;`, { commit: true }),
+    /LABEL_FORM_NOT_SAME_CHEMICAL/, 'direct save, second row bad');
   assert.match(rowText(PREMIX, 'k'), /^30\|pct_ww\|active_ingredient\|epa_lookup\|/, 'first row untouched after the second failed');
   assert.equal(version(PREMIX), pv);
   console.log('[P14] a save whose second row fails changes nothing; A->B with B->C is refused in either order');

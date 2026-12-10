@@ -69,33 +69,40 @@ test('customer document upload completion leaves the next file and its fields in
     const expires = page.getByLabel('Expiration date', { exact: true });
     const notes = page.getByLabel('Notes (optional)', { exact: true });
     const upload = page.getByRole('button', { name: 'Upload document', exact: true });
-    const fillDocument = async (draft: typeof first) => {
-      await file.setInputFiles({ name: draft.filename, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\nInvented proof') });
-      await type.selectOption(draft.document_type);
-      await effective.fill(draft.effective_date);
-      await expires.fill(draft.expiration_date);
-      await notes.fill(draft.notes);
-    };
-    await fillDocument(first);
+    const selectFile = (draft: typeof first) => file.setInputFiles({
+      name: draft.filename, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\nInvented proof'),
+    });
+    await selectFile(first);
+    await type.selectOption(first.document_type);
+    await effective.fill(first.effective_date);
+    await expires.fill(first.expiration_date);
+    await notes.fill(first.notes);
     await upload.click();
     await firstStarted.promise;
     await expect(upload).toBeDisabled();
-    await fillDocument(second);
+    await selectFile(second);
+    await type.selectOption(second.document_type);
+    await effective.fill(second.effective_date);
+    await notes.fill(second.notes);
     releaseFirst.resolve();
     await expect(page.getByRole('button', { name: `Download ${first.filename}` })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('first-saved-next-selection.png') });
     await expect(page.getByText(`Selected: ${second.filename}`, { exact: false })).toBeVisible();
     await expect(type).toHaveValue(second.document_type);
     await expect(effective).toHaveValue(second.effective_date);
-    await expect(expires).toHaveValue(second.expiration_date);
+    await expect(expires).toHaveValue('');
     await expect(notes).toHaveValue(second.notes);
 
+    await expires.fill(second.expiration_date);
     await upload.click();
     await secondStarted.promise;
     await notes.fill('Notes for a later file');
     releaseSecond.resolve();
     await expect(page.getByRole('button', { name: `Download ${second.filename}` })).toBeVisible();
     await expect(file).toHaveValue('');
+    await expect(type).toHaveValue('other');
+    await expect(effective).toHaveValue('');
+    await expect(expires).toHaveValue('');
     await expect(notes).toHaveValue('Notes for a later file');
     expect(transfers).toEqual([first.filename, second.filename]);
     const saved = localSql(`SELECT json_agg(row_to_json(d) ORDER BY d.filename) FROM (

@@ -7,7 +7,7 @@ stamp order, M4 billing switch still OFF. Per-batch notes are the "Applied live"
 
 - The 49 records in `docs/reference/migrations.d/` now open with APPLIED LIVE, the UTC and Central time
   and the ledger version. Rows 37-40 ran in one batch ending at `20261210052217` (row 41); their own
-  versions were not copied into the apply notes, so those four records give the batch and its bound.
+  versions (`20261210052213`-`052216`) come from a read-only live `list_migrations` on 10 Dec.
 - Row 23 (`20270417140000_office_calls_and_returned_unbilled`) ran with one line changed in its
   fingerprint helper, because plpgsql's language OID is 13619 on staging and 13573 on live. Its record
   gives the line, both sha256 values (file `629a8bc6…`, ledger `c6045c0b…`) and Taha's approval.

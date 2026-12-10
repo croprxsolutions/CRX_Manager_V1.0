@@ -26,6 +26,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* pilot-log row for Office keeps Customers (#3456)
 * clarify blank-acre completion and re-verify three manuals (#3452)
 * repair stale plan, loop and research links (#3400)
 * refresh schema registry after v0.3.0 and settle registry-reading checks (#3416)

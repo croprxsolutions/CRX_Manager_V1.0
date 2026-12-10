@@ -666,6 +666,7 @@ test('admin: moving a Customer line to CRX stock uses a valid catalog conversion
 });
 
 test('admin: a converted catalog cost survives choosing a supplier and reopening the job', async ({ page }) => {
+  test.setTimeout(150_000);
   setRole('admin');
   setSwitch(true);
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -686,9 +687,53 @@ test('admin: a converted catalog cost survives choosing a supplier and reopening
   await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
   const job = page.url().split('/').at(-1)!;
   expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('100000');
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = 160 WHERE id = '${galProduct}';
+    COMMIT;`);
   await page.reload();
   await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([OTHER_VENDOR]);
   await expect(page.getByText('Total Cost: $1,000.00', { exact: true })).toBeVisible();
+  const source = chemRow(page, 0).getByLabel('Sourced from', { exact: true });
+  await source.selectOption(customerVendor);
+  await field(page, 0, 'Price ¢/unit').fill('0');
+  await source.selectOption(OTHER_VENDOR);
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', '63 rounded');
+  await expect(field(page, 0, 'Price ¢/unit')).toHaveValue('');
+  await field(page, 0, 'Price ¢/unit').fill('101');
+  const restored = await save(page, /Save Changes/);
+  expect(restored.res.ok(), await restored.res.text()).toBe(true);
+  expect(restored.body.p_chemicals[0]).not.toHaveProperty('cost_from_catalog');
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('100000');
+
+  await page.reload();
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', '63 rounded');
+  await field(page, 0, 'Cost ¢/unit').fill('63');
+  const override = await save(page, /Save Changes/);
+  expect(override.res.ok(), await override.res.text()).toBe(true);
+  expect(override.body.p_chemicals[0]).toMatchObject({ cost_manually_entered: true, cost_per_unit_cents: 63 });
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('100800');
+});
+
+test('admin: changing the unit of a sub-cent catalog line asks for a replacement cost', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = .40, tier1_price = 0 WHERE id = '${galProduct}';
+    COMMIT;`);
+  await signIn(page);
+  await newJob(page);
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
+  await page.getByRole('option', { name: galProductName }).first().click();
+  expect((await save(page, /Save Job/)).res.ok()).toBe(true);
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+  const job = page.url().split('/').at(-1)!;
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('500');
+  await page.reload();
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', '0 rounded');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select').selectOption('Gal');
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveValue('');
+  await expect(field(page, 0, 'Cost ¢/unit')).not.toHaveAttribute('placeholder', '0 rounded');
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
     UPDATE public.products SET rate_per_acre = NULL, rate_unit = NULL WHERE id = '${galProduct}';
     COMMIT;`);

@@ -319,6 +319,7 @@ interface ChemRow {
   rate_unit: string;
   cost_per_unit_cents: string;
   catalog_cost_per_line_unit_dollars?: string | null;
+  saved_cost_source_vendor_id?: string | null;
   cost_manually_entered?: boolean;
   cost_from_catalog?: boolean;
   price_per_unit_cents: string;
@@ -618,24 +619,20 @@ function costWhenBillableAgain(
 // a $0 or blank price is re-priced from the catalog at the customer's tier (a stated $0 included);
 // with no stated price or no known tier it is blanked and chemRowDefects asks for one, instead of
 // billing it at $0. On a batch job a $0 cost is re-costed the way save_job costs it.
-function amountsWhenBillableAgain(
-  row: ChemRow, p: PickerProduct | undefined, pricingTier: unknown, batchJob: boolean,
-  options: { costIsTyped: boolean; wasSupplied: boolean },
-): Pick<ChemRow, 'price_per_unit_cents' | 'cost_per_unit_cents' | 'cost_from_catalog'> {
-  let price = row.price_per_unit_cents;
-  if (row.product_id && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) {
-    const tier = pricingTier === 1 || pricingTier === 2 || pricingTier === 3 ? pricingTier : null;
-    const statedCents = p && tier != null ? getStatedTierPriceCents(p, tier) : null;
-    // Priced per the line's own billed unit (its quantity is in it), not the rate's.
-    price = p ? priceTextInLineUnit(p.unit_size, row.unit, statedCents) : '';
-  }
-  return { price_per_unit_cents: price, ...costWhenBillableAgain(row, p, batchJob, options) };
+function priceWhenBillableAgain(row: ChemRow, product: PickerProduct | undefined, pricingTier: unknown): string {
+  if (!row.product_id || !isBlankOrZeroAmount(row.price_per_unit_cents.trim())) return row.price_per_unit_cents;
+  if (!product) return '';
+  const tier = pricingTier === 1 || pricingTier === 2 || pricingTier === 3 ? pricingTier : null;
+  const statedCents = tier == null ? null : getStatedTierPriceCents(product, tier);
+  return priceTextInLineUnit(product.unit_size, row.unit, statedCents);
 }
 
 function jobCostInput(row: ChemRow) {
-  return row.cost_from_catalog
-    ? { value: '', placeholder: 'Calculated on save' }
-    : { value: row.cost_per_unit_cents };
+  if (row.cost_from_catalog) return { value: '', placeholder: 'Calculated on save' };
+  if (row.catalog_cost_per_line_unit_dollars != null) {
+    return { value: '', placeholder: `${row.cost_per_unit_cents} rounded` };
+  }
+  return { value: row.cost_per_unit_cents };
 }
 
 function customerSuppliedLabel(isCrew: boolean, vendorSourcingOn: boolean): string {
@@ -2870,6 +2867,7 @@ export default function JobDetail() {
         const quantity = c.quantity?.toString() || '0';
         const rate_per_acre = c.rate_per_acre?.toString() || '';
         const driver = c.driver === 'rate' || c.driver === 'qty' ? c.driver : undefined;
+        const sourceVendorId = sourceReadCoversRows ? sourceRead.sourcesByChemicalId[c.id] ?? null : null;
         return {
           id: c.id,
           driver,
@@ -2887,7 +2885,8 @@ export default function JobDetail() {
           warehouse: c.warehouse || '',
           vendor: c.vendor || '',
           customer_supplied: c.customer_supplied ?? false,
-          source_vendor_id: sourceReadCoversRows ? sourceRead.sourcesByChemicalId[c.id] ?? null : null,
+          source_vendor_id: sourceVendorId,
+          saved_cost_source_vendor_id: sourceVendorId,
           sort_order: c.sort_order,
         };
       })
@@ -4640,17 +4639,19 @@ export default function JobDetail() {
     if (!row) return;
     // As it bills now: on a batch job the vendor, not the stored tick, decides.
     const wasSupplied = billedChemRows[i]?.customer_supplied ?? row.customer_supplied;
-    updated[i] = { ...row, ...patch, customer_supplied: nextSupplied };
-    if (updated[i].source_vendor_id !== row.source_vendor_id) {
-      updated[i].catalog_cost_per_line_unit_dollars = null;
-      updated[i].cost_from_catalog = row.cost_from_catalog || row.catalog_cost_per_line_unit_dollars != null;
+    const next = { ...row, ...patch, customer_supplied: nextSupplied };
+    const savedCatalogRate = row.catalog_cost_per_line_unit_dollars != null;
+    if (savedCatalogRate) {
+      next.cost_from_catalog = (next.source_vendor_id ?? null) !== (row.saved_cost_source_vendor_id ?? null);
     }
-    if (!nextSupplied && (wasSupplied || returningToCrxStock) && !updated[i].cost_from_catalog) {
+    if (!nextSupplied && (wasSupplied || returningToCrxStock)) {
       const p = allProducts.find((ap) => ap.id === row.product_id);
-      updated[i] = { ...updated[i], ...amountsWhenBillableAgain(row, p, customerPricingTier, vendorSourcingOn, {
-        costIsTyped: isAdmin, wasSupplied,
-      }) };
+      next.price_per_unit_cents = priceWhenBillableAgain(row, p, customerPricingTier);
+      if (!savedCatalogRate && !next.cost_from_catalog) {
+        Object.assign(next, costWhenBillableAgain(row, p, vendorSourcingOn, { costIsTyped: isAdmin, wasSupplied }));
+      }
     }
+    updated[i] = next;
     setChemRows(updated);
   };
   const toggleChemSupplied = (i: number) => {
@@ -4690,7 +4691,8 @@ export default function JobDetail() {
       const afterNorm = normalizeRateUnit(value);
       lineUnitChanged = beforeNorm !== afterNorm
         && fieldAppPricedQuantity(1, beforeNorm, afterNorm, productFormFor(updated[i].product_id)) !== 1;
-      const carriesMoney = (parseInt(updated[i].cost_per_unit_cents) || 0) !== 0
+      const carriesMoney = updated[i].catalog_cost_per_line_unit_dollars != null || updated[i].cost_from_catalog
+        || (parseInt(updated[i].cost_per_unit_cents) || 0) !== 0
         || (parseInt(updated[i].price_per_unit_cents) || 0) !== 0;
       if (carriesMoney && beforeNorm != null && afterNorm != null && lineUnitChanged) {
         // A non-admin cannot see or enter cost (the server derives it on save), so their line resets
@@ -5601,7 +5603,9 @@ export default function JobDetail() {
                         <input type="number" {...jobCostInput(c)}
                           onChange={(e) => updateChemRow(i, 'cost_per_unit_cents', e.target.value)}
                           disabled={!canEdit} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
-                        {c.catalog_cost_per_line_unit_dollars != null && <p className="text-xs text-secondary">The total uses the full catalog rate.</p>}
+                        {c.catalog_cost_per_line_unit_dollars != null && !c.cost_from_catalog && (
+                          <p className="text-xs text-secondary">The total uses the full catalog rate. Type a cost to override it.</p>
+                        )}
                       </div>
                       )}
                       {!isCrew && (

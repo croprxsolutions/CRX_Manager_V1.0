@@ -59,7 +59,8 @@ BEGIN
   LANGUAGE sql IMMUTABLE
   SET search_path = public, pg_temp
   AS $units$
-    SELECT coalesce(public.field_app_priced_quantity(1,
+    SELECT lower(btrim(coalesce(p_left, ''))) = lower(btrim(coalesce(p_right, '')))
+      OR coalesce(public.field_app_priced_quantity(1,
       CASE WHEN public.unit_names_fluid_ounce(p_left) THEN 'fl oz' ELSE public.normalize_rate_unit(p_left) END,
       CASE WHEN public.unit_names_fluid_ounce(p_right) THEN 'fl oz' ELSE public.normalize_rate_unit(p_right) END,
       p_form) = 1, false);
@@ -135,6 +136,12 @@ BEGIN
       v_unit := lower(btrim(coalesce(v_line->>'unit', '')));
       v_sort := CASE WHEN (v_line->>'sort_order') ~ '^-?[0-9]{1,9}$' THEN (v_line->>'sort_order')::integer END;
       v_line_id := public._cost_step2_try_uuid(v_line->>'id');
+      IF p_job_id IS NOT NULL AND v_line_id IS NOT NULL THEN
+        IF v_line_id = ANY(v_used_ids) THEN
+          RAISE EXCEPTION 'CHEM_COST_DUPLICATE_LINE_ID: a saved line can only be edited once per request';
+        END IF;
+        v_used_ids := v_used_ids || v_line_id;
+      END IF;
       v_manual := v_admin AND coalesce(v_line->'cost_manually_entered' = 'true'::jsonb, false);
       v_use_catalog := NOT v_admin
         OR (NOT v_manual AND coalesce(v_line->'cost_from_catalog' = 'true'::jsonb, false));
@@ -153,8 +160,7 @@ BEGIN
         FROM public.products p WHERE p.id = v_product_id;
         v_form := coalesce(v_form, CASE WHEN public.normalize_rate_unit(v_stock_unit) IN ('lb','ton') THEN 'dry' END);
         IF p_job_id IS NOT NULL AND NOT v_manual AND (NOT v_admin OR NOT v_use_catalog) THEN
-          IF v_line_id IS NOT NULL AND NOT (v_line_id = ANY(v_used_ids)) THEN
-            v_used_ids := v_used_ids || v_line_id;
+          IF v_line_id IS NOT NULL THEN
             SELECT jc.* INTO v_saved FROM public.job_chemicals jc
             WHERE jc.id = v_line_id AND jc.job_id = p_job_id AND jc.product_id = v_product_id
               AND public._job_cost_units_match(jc.unit, v_unit, v_form)
@@ -189,8 +195,10 @@ BEGIN
           IF v_admin AND v_stock_cost IS NULL THEN
             RAISE EXCEPTION 'CHEM_COST_CATALOG_MISSING: enter the cost in the line unit';
           END IF;
-          v_quantity_factor := CASE WHEN v_unit <> '' AND v_stock_unit <> '' THEN
-            public.field_app_priced_quantity(1, public.unit_fold_invisible(v_unit),
+          v_quantity_factor := CASE
+            WHEN v_unit = '' OR v_stock_unit = '' THEN NULL
+            WHEN public._job_cost_units_match(v_unit, v_stock_unit, v_form) THEN 1
+            ELSE public.field_app_priced_quantity(1, public.unit_fold_invisible(v_unit),
               public.unit_fold_invisible(v_stock_unit), v_form)
           END;
           IF v_quantity_factor IS NULL THEN

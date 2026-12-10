@@ -22,6 +22,9 @@ DECLARE
   v_mode text;
   v_errors text[] := '{}';
 BEGIN
+  IF NOT public._job_cost_units_match(NULL, '', 'dry') THEN
+    RAISE EXCEPTION 'An unchanged blank unit must match the saved legacy unit';
+  END IF;
   SELECT id INTO STRICT v_actor FROM public.profiles
     WHERE is_active AND role = 'admin' ORDER BY created_at LIMIT 1;
   INSERT INTO public.customers (farm_name, assigned_tier)
@@ -145,6 +148,22 @@ BEGIN
     IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM 200000::bigint THEN
       RAISE EXCEPTION '%: quantity edit lost the original stock cost basis', v_mode;
     END IF;
+    SELECT id INTO STRICT v_line FROM public.job_chemicals WHERE job_id = v_job;
+    v_edit_payload := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_job));
+    BEGIN
+      SET LOCAL ROLE authenticated;
+      PERFORM public.save_job(v_job, v_edit_payload, v_fields, jsonb_build_array(
+        v_create_lines->0 || jsonb_build_object('id', v_line),
+        v_create_lines->0 || jsonb_build_object('id', v_line, 'sort_order', 1)),
+        v_actor, v_key || ':duplicate-id');
+      RAISE EXCEPTION '%: a repeated line ID was accepted', v_mode;
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM NOT LIKE 'CHEM_COST_DUPLICATE_LINE_ID:%' THEN RAISE; END IF;
+    END;
+    RESET ROLE;
+    IF EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = v_key || ':duplicate-id') THEN
+      RAISE EXCEPTION '%: a repeated line ID wrote a receipt', v_mode;
+    END IF;
     UPDATE public.job_chemicals SET cost_per_unit_cents = 64 WHERE job_id = v_job;
     IF EXISTS (SELECT 1 FROM public.job_chemicals WHERE job_id = v_job
       AND (catalog_cost_stock_cents IS NOT NULL OR catalog_cost_factor IS NOT NULL)) THEN
@@ -241,6 +260,17 @@ BEGIN
     END IF;
     SET LOCAL session_replication_role = replica;
     UPDATE public.profiles SET role = 'sales_rep' WHERE id = v_actor;
+    UPDATE public.products SET current_cost = 10, inventory_unit = 'grams' WHERE id = v_product;
+    SET LOCAL session_replication_role = origin;
+    v_lines := jsonb_build_array(v_create_lines->0 || '{"unit":"g","rate_unit":"g/ac"}');
+    SET LOCAL ROLE authenticated;
+    v_result := public.save_job(NULL, v_job_payload, v_fields, v_lines, v_actor, v_key || ':metric-alias');
+    RESET ROLE;
+    IF (SELECT total_cost_cents FROM public.jobs WHERE id = (v_result->>'job_id')::uuid) IS DISTINCT FROM 1600000::bigint THEN
+      RAISE EXCEPTION '%: equivalent metric units failed to use the catalog rate', v_mode;
+    END IF;
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET inventory_unit = 'LB' WHERE id = v_product;
     SET LOCAL session_replication_role = origin;
   END LOOP;
 

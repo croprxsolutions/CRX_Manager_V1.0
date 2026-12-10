@@ -86,7 +86,7 @@ export function calculateJobChemicalTotals(
     return {
       totalCostCents: totals.totalCostCents + (isNonBillable
         ? 0
-        : row.catalog_cost_per_line_unit_dollars == null
+        : row.catalog_cost_per_line_unit_dollars == null || row.cost_from_catalog
           ? centsTimesQuantity(parseInt(row.cost_per_unit_cents) || 0, row.quantity)
           : quantityTimesDollarsCents(row.quantity, row.catalog_cost_per_line_unit_dollars)),
       totalPriceCents: totals.totalPriceCents + (isNonBillable

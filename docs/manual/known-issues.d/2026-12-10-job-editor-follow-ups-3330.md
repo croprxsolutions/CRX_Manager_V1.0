@@ -7,3 +7,5 @@
 - **Retry after changing a pending save.** Resolve the earlier save's receipt before replacing its retry key.
 - **Canceled recipe import.** Keep the current chemical lines if a canceled recipe import finishes after the dialog closes.
 - **Cost read ownership.** Keep the current load's retry panel when an older cost read finishes.
+- **Catalog freshness on matching-unit admin fills.** Matching-unit selections still use the catalog rate loaded by the editor. Move these fills to the same save-time catalog lookup as converted rates after deciding how to show a catalog change to staff.
+- **Registered job-cost smoke chain.** Add a release-safe version of the #3330 smoke to the registered `save_job` chain. The current local fixture changes a synthetic login's role and the local stock-path switch to exercise both writers. Keep those changes in local Docker.

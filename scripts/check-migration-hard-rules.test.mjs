@@ -179,6 +179,13 @@ eq(comparesStatementWithTransactionTimestamp('DO LANGUAGE plpgsql $body$ BEGIN I
 eq(comparesStatementWithTransactionTimestamp('DO $outer$ BEGIN PERFORM $x$statement_timestamp() = transaction_timestamp()$x$; END $outer$;'), false, 'DENY canary: a dollar-quoted value inside a DO body is data, tags matched as pairs');
 eq(comparesStatementWithTransactionTimestamp(`CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS${' '.repeat(90)}$body$ BEGIN IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF; END $body$;`), true, 'more than 80 spaces between AS and its quoted body still treat the body as code');
 eq(comparesStatementWithTransactionTimestamp('SELECT a$b$ FROM t WHERE statement_timestamp() = transaction_timestamp();'), true, 'a $ inside an identifier is not a dollar quote');
+// #3235 Luna round 2: quoted DO language, U&'...' bodies, non-ASCII identifiers, newline-continued body strings.
+eq(comparesStatementWithTransactionTimestamp('DO LANGUAGE "plpgsql" $body$ BEGIN IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF; END $body$;'), true, 'DO with a quoted LANGUAGE name still treats its body as code');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS U&'BEGIN IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF; END;';"), true, "a U&'...' AS body that spells the names literally warns");
+eq(comparesStatementWithTransactionTimestamp('SELECT café$tag$part FROM t WHERE statement_timestamp() = transaction_timestamp();'), true, 'a $ after a non-ASCII identifier character is not a dollar quote');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS 'BEGIN IF statement_timestamp() '\n  '= transaction_timestamp() THEN NULL; END IF; END;';"), true, 'a single-quoted AS body split over newline-separated strings is joined before scanning');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS 'BEGIN v_a := statement_timestamp(); '\n  'v_b := transaction_timestamp(); END;';"), false, 'DENY canary: a joined body still splits its own PL/pgSQL statements');
+eq(comparesStatementWithTransactionTimestamp("SELECT 'statement_timestamp() '\n'= transaction_timestamp()';"), false, 'DENY canary: newline-joined data strings stay data');
 
 // ---------------------------------------------------------------------------
 // Pure: change classification

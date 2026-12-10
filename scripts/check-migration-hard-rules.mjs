@@ -171,18 +171,29 @@ export function analyzeMigrationSql(sql) {
 // semicolons never count; a quoted body right after AS or DO [LANGUAGE x] is executable, so it is unwrapped
 // and run through the same pass, and its own semicolons split its PL/pgSQL statements.
 // shortcut: a token pass, not a parser; dynamic SQL inside EXECUTE '...' is treated as data, and AS/DO is the
-// only signal for an executable body. Upgrade if a missed or false warning ever matters.
-const STATEMENT_TS_RE = /\bstatement_timestamp\s*\(\s*\)/i;
-const TRANSACTION_TS_RE = /\btransaction_timestamp\s*\(\s*\)/i;
-const EXECUTABLE_BODY_HEAD_RE = /\b(?:AS|DO(?:\s+LANGUAGE\s+(?:\w+|''|""))?)\s*E?$/i;
+// only signal for an executable body; U&'...' bodies are read literally (no \XXXX decoding), and only plain
+// whitespace (no comments) between newline-continued strings joins them. Upgrade if a missed or false warning
+// ever matters.
+// PostgreSQL identifier characters after the first: letters, digits, _, $ and every non-ASCII character.
+const IDENT_CHAR = String.raw`[\w$\u0080-￿]`;
+const IDENT_CHAR_RE = new RegExp(IDENT_CHAR);
+const NOT_AFTER_IDENT = `(?<!${IDENT_CHAR})`;
+const STATEMENT_TS_RE = new RegExp(String.raw`${NOT_AFTER_IDENT}statement_timestamp\s*\(\s*\)`, 'i');
+const TRANSACTION_TS_RE = new RegExp(String.raw`${NOT_AFTER_IDENT}transaction_timestamp\s*\(\s*\)`, 'i');
+const EXECUTABLE_BODY_HEAD_RE = new RegExp(
+  String.raw`${NOT_AFTER_IDENT}(?:AS|DO(?:\s+LANGUAGE\s+(?:${IDENT_CHAR}+|''|""))?)\s*(?:E|U&)?$`,
+  'i',
+);
 const DOLLAR_TAG_RE = /\$(?:[A-Za-z_\u0080-￿][\w\u0080-￿]*)?\$/y;
+// Two single-quoted strings separated only by whitespace holding a newline are one string in PostgreSQL.
+const STRING_CONTINUATION_RE = /[ \t\f\r]*\n\s*'/y;
 function sqlCodeOnly(sql) {
   let out = '';
   let i = 0;
   const literal = (body) => (EXECUTABLE_BODY_HEAD_RE.test(out) ? ` ${sqlCodeOnly(body)} ` : "''");
-  // A $ that follows a word character or another $ is part of an identifier, not a dollar quote.
+  // A $ that follows an identifier character is part of that identifier, not a dollar quote.
   const dollarTagAt = (start) => {
-    if (/[\w$]/.test(sql[start - 1] ?? '')) {
+    if (IDENT_CHAR_RE.test(sql[start - 1] ?? '')) {
       return null;
     }
     DOLLAR_TAG_RE.lastIndex = start;
@@ -210,7 +221,7 @@ function sqlCodeOnly(sql) {
       } while (depth > 0 && i < sql.length);
       out += ' ';
     } else if (c === '"' || c === "'") {
-      const escapes = c === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !/[\w$]/.test(sql[i - 2] ?? '');
+      const escapes = c === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !IDENT_CHAR_RE.test(sql[i - 2] ?? '');
       let body = '';
       i += 1;
       while (i < sql.length) {
@@ -221,7 +232,11 @@ function sqlCodeOnly(sql) {
           body += c;
           i += 2;
         } else if (sql[i] === c) {
-          break;
+          STRING_CONTINUATION_RE.lastIndex = i + 1;
+          if (c !== "'" || !STRING_CONTINUATION_RE.test(sql)) {
+            break;
+          }
+          i = STRING_CONTINUATION_RE.lastIndex;
         } else {
           body += sql[i];
           i += 1;

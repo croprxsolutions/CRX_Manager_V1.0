@@ -39,6 +39,8 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Fix password recovery screen races and navigation (#3418)
+* Clear this device when server sign-out hangs (#3411)
 * CMP2-10: Correct from label screen (screen half) (#3435)
 * CMP2-10: label corrections on EPA products (database half) (#3410)
 * Fix expired reset link return destination (#3362)

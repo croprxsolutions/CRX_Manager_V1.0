@@ -32,7 +32,7 @@ $preflight$;
 ALTER TABLE public.job_chemicals ADD COLUMN saved_at timestamptz NOT NULL DEFAULT now();
 ALTER TABLE public.job_chemicals ALTER COLUMN saved_at SET DEFAULT clock_timestamp();
 COMMENT ON COLUMN public.job_chemicals.saved_at IS
-  'When this planned line was last saved: insert time (save_job re-inserts a job''s lines) or the last in-place change to a planned field. The mixer starts a fresh tank from the plan when it is later than the last tank (20270422140000).';
+  'When this planned line was last saved: insert time (save_job re-inserts a job''s lines) or the last in-place change to a planned field. The mixer starts a fresh tank from the plan when it is later than the last tank (20270422200000).';
 GRANT SELECT (saved_at) ON public.job_chemicals TO authenticated;
 GRANT REFERENCES (saved_at) ON public.job_chemicals TO authenticated;
 
@@ -98,4 +98,4 @@ ALTER FUNCTION public.get_mixable_job_recipe(uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.get_mixable_job_recipe(uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.get_mixable_job_recipe(uuid) TO authenticated;
 COMMENT ON FUNCTION public.get_mixable_job_recipe(uuid) IS
-  'Mixer tank recipe for one open batch job get_mixable_jobs lists: planned lines with product, rate, unit, diluent, stock location, source (customer_supplied from vendors.is_customer_source, as confirm_field_load) and when each line was last saved. Active admin, jobs-page sales rep or applicator; no prices or costs (20270417200000, saved_at 20270422140000).';
+  'Mixer tank recipe for one open batch job get_mixable_jobs lists: planned lines with product, rate, unit, diluent, stock location, source (customer_supplied from vendors.is_customer_source, as confirm_field_load) and when each line was last saved. Active admin, jobs-page sales rep or applicator; no prices or costs (20270417200000, saved_at 20270422200000).';

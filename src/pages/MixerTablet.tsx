@@ -134,6 +134,7 @@ export default function MixerTablet() {
         // A retry may follow a lost reply: if the tank was saved, show it instead of saying nothing was saved.
         if (sentTanks.current.has(request.loadId) && await showIfSaved(request.loadId) !== 'free') return;
         toast('error', 'The office changed the plan for this job while this tank was open, or it could not be checked. Go back to jobs and start this tank again: it will show the current plan. Nothing was saved.');
+        void refresh(); // the restart also gets the job's current acres (Sol r5 MED)
         return;
       }
       sentTanks.current.add(request.loadId);
@@ -150,13 +151,14 @@ export default function MixerTablet() {
     }
   }
 
-  // A form opened on an unreadable plan leaves the confirm to the database's own checks. A form opened on a read plan
-  // must read it again: a failed re-read refuses the confirm, as a change could not be ruled out (Luna HIGH).
+  // The plan is read again at Confirm. A form opened on a read plan is refused if that read fails or differs (Luna HIGH);
+  // one opened on an unreadable plan is refused once the plan can be read, so the tank starts from it (Sol r5 MED), and
+  // otherwise left to the database's own checks.
   async function planChangedWhileOpen(): Promise<boolean> {
-    if (view.kind !== 'mix' || !view.recipe) return false;
-    const opened = view.recipe;
+    if (view.kind !== 'mix') return false;
     const now = await loadRecipe(view.jobs.map((job) => job.job_id)).catch(() => null);
-    return now == null || planFingerprint(now) !== planFingerprint(opened);
+    if (!view.recipe) return now != null;
+    return now == null || planFingerprint(now) !== planFingerprint(view.recipe);
   }
 
   async function afterLoadChange(loadId: string, fallback: FieldLoad | null, message: string) {

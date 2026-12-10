@@ -182,8 +182,14 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByRole('button', { name: 'Back to jobs' }).click();
   // The office doubles the herbicide rate and moves it to another warehouse after the first tank; its save keeps the
   // line id (lane A), as here.
-  localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-    UPDATE public.job_chemicals SET rate_per_acre = 0.5, quantity = 20, warehouse = 'Invented Shed ${tag}', saved_at = now() WHERE id = ${id('l1')}; COMMIT;`);
+  // Only the migration's saved_at trigger runs (ENABLE ALWAYS survives the replica role), so the real trigger stamps it.
+  const savedAt = () => localSql(`SELECT saved_at FROM public.job_chemicals WHERE id = ${id('l1')}`);
+  const savedBefore = savedAt();
+  localSql(`BEGIN; ALTER TABLE public.job_chemicals ENABLE ALWAYS TRIGGER job_chemicals_touch_saved_at;
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.job_chemicals SET rate_per_acre = 0.5, quantity = 20, warehouse = 'Invented Shed ${tag}' WHERE id = ${id('l1')};
+    ALTER TABLE public.job_chemicals ENABLE TRIGGER job_chemicals_touch_saved_at; COMMIT;`);
+  expect(savedAt() > savedBefore).toBe(true);
   await page.getByLabel(`Mix for ${job1}`).check();
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
   // The office saved the plan since the last tank, so this tank starts fresh from it (Mason 12-10, option A), amounts

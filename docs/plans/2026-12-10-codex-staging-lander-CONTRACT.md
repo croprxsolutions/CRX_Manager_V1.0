@@ -108,6 +108,14 @@ None: Mason settled them 2026-12-10.
 
 ## Sol round 2 (2026-12-10)
 
-- HIGH fixed: a retarget in the same shell command could land the merge outside staging after the check. A merge may no longer share a command with a PR edit.
+- HIGH fixed: a retarget in the same shell command could land the merge outside staging after the check. A merge may no longer share a command with a PR edit (widened in round 3 to: a merge must be alone in its command).
 - HIGH fixed: removing the hold marker from the title erased the hold. Codex now reads the PR title history and hands any PR that ever carried the marker to Claude (unreadable history refuses).
 - Pre-existing in Claude's gate (title-only hold, retarget race, full-URL repository): follow-up issue.
+
+## Sol round 3 (2026-12-10)
+
+- HIGH fixed: a REST retarget beside the merge (same mechanism as round 2). The round-2 text check is replaced by one structural rule: a command that merges must be exactly one merge, with nothing beside it, no second merge, no nested shell and no `;`, `&` or `|` even inside its body text.
+- MED fixed: a full-URL merge now binds the repository to the PR's own; an armed auto-merge is refused; the invalid-proof hint names the PR's base.
+- MED not fixed (accepted): a hold added after the check but before the merge runs. The window is the merge call itself; Claude's gate has the same window.
+- LOW fixed: ship.md now says a held PR is landed by Claude; Codex never clears the marker.
+- Pre-existing, outside this PR: GraphQL auto-merge and re-running an old Database run; follow-up issue.

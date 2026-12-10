@@ -611,9 +611,10 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
       headSha,
       riskDescription,
       authoritativeBaseSha
-        ? `Sol proof is stale, future-dated, bound to a different HEAD, bound to a base the head does not contain or that is not the merge-base of the reviewed head and ${baseSha}, lacks the required gpt-6.2-sol/high identity, has the wrong verdict/ran key, or is otherwise invalid. A head that does not contain main needs origin/main merged in before Sol can review it.`
+        ? `Sol proof is stale, future-dated, bound to a different HEAD, bound to a base the head does not contain or that is not the merge-base of the reviewed head and ${baseSha}, lacks the required gpt-6.2-sol/high identity, has the wrong verdict/ran key, or is otherwise invalid. A head that does not contain ${pullRequest?.baseRefName || "main"} needs origin/${pullRequest?.baseRefName || "main"} merged in before Sol can review it.`
         : `Sol proof is stale, future-dated, bound to a different HEAD or to a base other than ${baseSha}, lacks the required gpt-6.2-sol/high identity, has the wrong verdict/ran key, or is otherwise invalid.`,
-      baseSha
+      baseSha,
+      pullRequest?.baseRefName || "main"
     );
   }
 
@@ -746,6 +747,12 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
       `CODEX PRODUCTION GATE: Codex merges only into \`staging\`; this pull request targets ${JSON.stringify(String(pullRequest.baseRefName).slice(0, 80))}. ` +
       (notAgents ? `${notAgents}.` : "Merges into any other branch stay with Claude or a person (Mason, 2026-12-10).")
     );
+  }
+  // Every later lookup reads the PR's own repository, also when the command named it by full URL (Sol round 3).
+  if (!request.repo) request = { ...request, repo: prRepo };
+  // Auto-merge must already be off (ship.md Step 8 item 6): GitHub would land an armed PR on its own later.
+  if (pullRequest.autoMergeRequest) {
+    return denied("CODEX PRODUCTION GATE: auto-merge is armed on this pull request, and ship.md requires it off before a merge. Only Mason arms it, so Codex does not land this PR: hand it to Claude or Mason.");
   }
   // Taha's own PRs: agents only comment (AGENTS.md, Staging-first: Taha's PRs are comment only). An unreadable author refuses (fail closed).
   const author = String(pullRequest.author?.login ?? "").trim().toLowerCase();
@@ -1493,11 +1500,28 @@ export function evaluateProductionAction({
   // 2026-09-08, SEC-001).
   if (mergeNearNestedCommand(command)) return denied(`CODEX PRODUCTION GATE: ${MERGE_NEAR_NESTED_REASON}`);
   const commandSegments = splitCommandSegments(command);
-  // The gate reads the PR before the command runs, so an edit in the same command (a retarget away from
-  // staging, a title change) would land after the check (Sol round 2, 2026-12-10). Text-based on purpose.
-  if (/\bpr\s+edit\b/i.test(command) &&
-      (/\bpr\s+merge\b|\/pulls\/[^/\s]+\/merge\b/i.test(command) || commandSegments.some((s) => ghMergeRequest(s) || ghApiMergeRequest(s)))) {
-    return denied("CODEX PRODUCTION GATE: a merge cannot share a command with `gh pr edit` (a base or title change would land after this check). Run the edit on its own first, then the merge as its own command.");
+  // The gate reads the PR before the command runs, so anything else in the same command (a retarget away from
+  // staging by any route, a title change, a second merge) would act after the check (Sol rounds 2-3,
+  // 2026-12-10). A command that mentions a merge must therefore be exactly one merge and nothing else.
+  const mergeRequests = commandSegments.map((s) => ghMergeRequest(s) || ghApiMergeRequest(s));
+  const nestedCommands = expandNestedCommands(command).commands;
+  const mentionsMerge = mergeRequests.some(Boolean) ||
+    nestedCommands.some((inner) => splitCommandSegments(inner).some((s) => ghMergeRequest(s) || ghApiMergeRequest(s)));
+  // Merges the loop below refuses with a more specific reason (raw REST or GraphQL, --admin, a non-literal
+  // subcommand, a substitution) keep that reason; every one of them is still refused.
+  const refusedBelow = commandSegments.some((s, i) => rawMergeEndpointCount(s) > (ghApiMergeRequest(s)?.selector ? 1 : 0) ||
+    mentionsMergePullRequest(s) || ghSubcommandNotLiteral(s) || mergeRequests[i]?.admin || mergeRequests[i]?.unsupportedGraphql ||
+    (mergeRequests[i] && /\$\(|`|\$\{/.test(s)));
+  if (mentionsMerge && !refusedBelow) {
+    const keys = new Set(mergeRequests.map((r) => (r ? mergeRequestKey(r) : null)));
+    if (keys.has(null) || keys.size !== 1 || nestedCommands.length > 0) {
+      return denied(
+        "CODEX PRODUCTION GATE: a merge must be the only thing in its command — no other step, no second merge, no " +
+        "nested shell — because this check reads the PR before the command runs and anything beside it would act " +
+        "after the check. Run any edit or other step on its own first, then the plain `gh pr merge` command alone, " +
+        "with no `;`, `&` or `|` even inside its --body or --subject text."
+      );
+    }
   }
   // Merge requests that cleared every hard gate; their advisory lookups run
   // together at the very end, after the push segments too (Codex round 8).

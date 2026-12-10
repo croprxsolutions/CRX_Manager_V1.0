@@ -876,7 +876,8 @@ try {
     assert.equal(verdict.blocked, expectBlocked, label);
     // Refused at the earlier-commit search itself, not later when the found proof is checked.
     if (reviewRef) assert.match(verdict.reason, /Missing required Sol high-effort proof/, `${label}: never picked as the earlier proof`);
-    if (!reviewRef) assert.ok(compared.includes(`repos/{owner}/{repo}/compare/${branch.sha}...${head}`), `the later commits were compared (${later})`);
+    // The PR's own repository, read from its URL (Sol round 3), not the checkout's `{owner}/{repo}`.
+    if (!reviewRef) assert.ok(compared.includes(`repos/croprxsolutions/CRX_Manager_V1.0/compare/${branch.sha}...${head}`), `the later commits were compared (${later})`);
   }
   // Money PRs need a completed CodeRabbit review of the head (Mason, 2026-10-21).
   // Same merge-ready, Sol-proven PR; only the requirement answer changes.
@@ -2120,17 +2121,26 @@ try {
     assert.match(cleared.reason, /once carried \[HOLD FOR MASON\]/);
     assert.equal(withPr({ title: "feat: x" }, { renames: "fix typo in title\n" }).blocked, false, "an ordinary rename does not block");
     assert.match(withPr({}, { renames: new Error("offline") }).reason, /title history could not be read/, "unreadable history refuses (fail closed)");
-    // A merge sharing a command with `gh pr edit` is refused before any lookup (retarget or title change after the check).
+    // A merge must be the only thing in its command: any other step (a retarget by gh or by raw REST, a title
+    // change, a second merge) would act after the check (Sol rounds 2-3).
     for (const command of [
       `gh pr edit 123 --base feature/x && gh pr merge 123 --squash${PIN}`,
       `gh pr edit 123 --title "feat: x"; gh pr merge 123 --squash${PIN}`,
-      `bash -c "gh pr edit 123 -B feature/x && gh pr merge 123 --squash${PIN}"`,
+      `curl -X PATCH -d "{\\"base\\":\\"feature/x\\"}" https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/123; gh pr merge 123 --squash${PIN}`,
+      `Invoke-RestMethod -Method Patch -Uri https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/123 -Body x; gh pr merge 123 --squash${PIN}`,
+      `gh pr merge 123 --squash${PIN}; gh pr merge 124 --squash${PIN}`,
+      `echo ready && gh pr merge 123 --squash${PIN}`,
     ]) {
       const calls = [];
       const r = evaluateProductionAction({ toolName: "PowerShell", toolInput: { command }, repoDir: risky.repo, nowMs: now, runGh: (args) => { calls.push(args); return JSON.stringify(mainPr); } });
-      assert.equal(r.blocked, true, `merge plus pr edit in one command is refused: ${command}`);
-      assert.match(r.reason, /cannot share a command with `gh pr edit`/);
+      assert.equal(r.blocked, true, `a merge beside anything else is refused: ${command}`);
+      assert.match(r.reason, /a merge must be the only thing in its command/, command);
+      assert.equal(calls.length, 0, "refused before any GitHub lookup");
     }
+    // A merge inside a nested shell beside an outer step is refused too.
+    assert.match(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: `gh pr edit 123 -B feature/x; bash -c "gh pr merge 123 --squash${PIN}"` }, repoDir: risky.repo, nowMs: now, runGh: () => JSON.stringify(mainPr) }).reason || "", /a merge must be the only thing in its command/, "outer edit beside a nested merge refused");
+    // Nested: the inner command is judged by the same rule.
+    assert.equal(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: `bash -c "gh pr edit 123 -B feature/x && gh pr merge 123 --squash${PIN}"` }, repoDir: risky.repo, nowMs: now, runGh: () => JSON.stringify(mainPr) }).blocked, true, "nested merge plus edit refused");
     assert.equal(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: "gh pr edit 123 --base staging" } }).blocked, false, "an edit on its own is allowed");
   }
 
@@ -2191,7 +2201,7 @@ try {
     const calls = [];
     assert.equal(mergeDocs({ calls }).blocked, false, "a notes PR merges without a Sol proof once checks are green");
     assert.ok(
-      calls.some((args) => args[0] === "api" && args[1] === `repos/{owner}/{repo}/compare/${docs.base}...${docs.sha}`),
+      calls.some((args) => args[0] === "api" && args[1] === `repos/croprxsolutions/CRX_Manager_V1.0/compare/${docs.base}...${docs.sha}`),
       "the list asked GitHub to compare the real base with the exact head",
     );
     for (const file of [
@@ -2753,8 +2763,10 @@ try {
     nowMs: now,
     runGh: chainedGh,
   });
-  assert.equal(chainedVerdict.blocked, true, "the second merge's objection denies the whole command");
-  assert.match(String(chainedVerdict.reason), /CHANGES_REQUESTED/, "the denial is the objection, not an advisory or a fail-open notice");
+  // Since 2026-12-10 (Sol round 3) two merges in one command are refused before
+  // either PR is read: a merge must be the only thing in its command.
+  assert.equal(chainedVerdict.blocked, true, "a chained second merge denies the whole command");
+  assert.match(String(chainedVerdict.reason), /a merge must be the only thing in its command/, "the denial is the single-merge rule, not an advisory or a fail-open notice");
   assert.equal(
     chainedAttempts,
     0,
@@ -2784,9 +2796,8 @@ try {
     nowMs: now,
     runGh: chainedControlGh,
   });
-  assert.equal(chainedControlVerdict.blocked, false, "CONTROL: two clean merges are allowed");
-  // Two reads per merge: the review threads, then the teammate comments.
-  assert.equal(chainedControlAttempts, 4, "CONTROL: the advisory runs once per merge AFTER both cleared their hard gates — deferred, not dropped");
+  assert.equal(chainedControlVerdict.blocked, true, "even two clean merges are refused together: one merge per command (2026-12-10)");
+  assert.equal(chainedControlAttempts, 0, "no PR or advisory is read for a refused two-merge command");
 
   // ── round 6: ONE request, gated once, however many readings name it ────────
   // splitCommandSegments returns a UNION of readings, so any command carrying a
@@ -2820,7 +2831,19 @@ try {
     nowMs: now,
     runGh: dedupeGh,
   });
-  assert.equal(dedupeVerdict.blocked, false, "a clean quoted-body merge is allowed");
+  // Since 2026-12-10 a separator inside the body is refused outright (fail closed:
+  // one reading splits there, so the command is not provably a lone merge).
+  assert.match(dedupeVerdict.reason || "", /a merge must be the only thing in its command/, "a body carrying `&` is refused");
+  assert.equal(dedupePrViews + dedupeAdvisoryAttempts, 0, "nothing is read for a refused command");
+  // A quoted body with no separator still resolves to ONE request, gated once.
+  const plainBodyVerdict = evaluateProductionAction({
+    toolName: "PowerShell",
+    toolInput: { command: `gh pr merge 123 --squash${PIN} --body 'note more'` },
+    repoDir: risky.repo,
+    nowMs: now,
+    runGh: dedupeGh,
+  });
+  assert.equal(plainBodyVerdict.blocked, false, "a clean quoted-body merge is allowed");
   assert.equal(dedupeAdvisoryAttempts, 1, "the advisory runs ONCE for one merge request, not once per reading of it");
   assert.equal(dedupePrViews, 1, "the PR is resolved ONCE for one merge request, not once per reading of it");
 
@@ -2847,7 +2870,10 @@ try {
   // still to come into an allow. A virtual clock stands in for the slow GitHub:
   // a real sleep would make this suite as slow as the attack it models.
   const threeMerges = `gh pr merge 123 --squash${PIN} && gh pr merge 456 --squash${PIN} && gh pr merge 789 --squash${PIN}`;
-  const budgetRun = (msPerGhCall) => {
+  // Since 2026-12-10 a chain of merges is refused outright (one merge per
+  // command), so the budget is now proven on ONE merge whose calls are slow.
+  assert.match(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: threeMerges }, repoDir: risky.repo, nowMs: now, runGh: () => mainPrJson }).reason || "", /a merge must be the only thing in its command/, "a merge chain is refused before any read");
+  const budgetRun = (msPerGhCall, command = `gh pr merge 123 --squash${PIN}`) => {
     let virtualNow = 1_000_000;
     const resolved = [];
     const slowGh = (args) => {
@@ -2859,7 +2885,7 @@ try {
     };
     const verdict = evaluateProductionAction({
       toolName: "PowerShell",
-      toolInput: { command: threeMerges },
+      toolInput: { command },
       repoDir: risky.repo,
       nowMs: now,
       runGh: slowGh,
@@ -2869,16 +2895,16 @@ try {
     return { verdict, resolved: resolved.filter(Boolean) };
   };
 
-  const slow = budgetRun(120_000);
+  const slow = budgetRun(250_000);
   assert.equal(slow.verdict.blocked, true, "merges whose calls would outrun the hook are DENIED, not left for the hook to be killed mid-call");
   assert.match(String(slow.verdict.reason), /time limit/, "the denial is the budget's — not a fail-open notice or an unrelated gate");
-  assert.equal(slow.resolved.includes("789"), false, "the budget refuses BEFORE a call that could not finish, so the last merge is never started");
+  assert.ok(slow.resolved.length <= 1, "the budget refuses BEFORE a call that could not finish");
 
   // CONTROL: the same three merges on a responsive GitHub are allowed, and each
   // is resolved. The budget bounds the series; it does not forbid a chain.
   const fast = budgetRun(10);
-  assert.equal(fast.verdict.blocked, false, "CONTROL: three clean merges on a fast GitHub are allowed");
-  assert.deepEqual([...new Set(fast.resolved)].sort(), ["123", "456", "789"], "CONTROL: every merge in the chain is resolved and gated");
+  assert.equal(fast.verdict.blocked, false, "CONTROL: a clean merge on a fast GitHub is allowed");
+  assert.deepEqual([...new Set(fast.resolved)], ["123"], "CONTROL: the merge is resolved and gated");
 
   // ── push segments share the same budget (CodeRabbit on PR #630, 2026-09-21) ──
   // The push loop called the RAW runGit for its branch lookup and for every git
@@ -2952,7 +2978,10 @@ try {
   // CONTROL: a nested PLAIN merge reaches the normal gate and is allowed, so the
   // refusals above are the --admin, not the nesting.
   // Carries the head pin every agent merge needs since #804.
-  assert.equal(evaluateReady(`bash -c "gh pr merge 123 --squash${PIN}"`).blocked, false, "CONTROL: a nested ordinary merge is gated, not refused");
+  // Since 2026-12-10 a nested plain merge is refused too (one merge, alone, never nested),
+  // with the single-merge reason rather than the --admin one.
+  assert.match(evaluateReady(`bash -c "gh pr merge 123 --squash${PIN}"`).reason || "", /a merge must be the only thing in its command/, "a nested ordinary merge is refused by the single-merge rule");
+  assert.equal(evaluateReady(`gh pr merge 123 --squash${PIN}`).blocked, false, "CONTROL: the same merge, run plainly, is gated and allowed");
   assert.equal(evaluateReady('pwsh -NoProfile -Command "Get-ChildItem"').blocked, false, "CONTROL: an unrelated nested command passes");
 
   for (const command of ["gh alias list", "gh pr checkout 123", "gh pr view 123", "gh --version", "echo gh mm"]) {

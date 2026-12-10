@@ -32,7 +32,7 @@ never have to type it yourself.
    written proof file, and — for the riskiest actions — your own explicit yes,
    typed in the conversation.
 
-**Codex prepares the pull request. Claude handles eligible staging merges and protected live migration applies. Taha or Mason merges releases and hotfixes into production.** Your approval is still required for the protected actions listed below.
+**Codex prepares the pull request. Claude or Codex handles eligible staging merges; Claude alone handles protected live migration applies. Taha or Mason merges releases and hotfixes into production.** Your approval is still required for the protected actions listed below.
 
 ---
 
@@ -72,7 +72,7 @@ Helpful extras are what you saw, what you expected, and any firm limit. A few sh
 | "Is my data backed up?" | Checks both backup channels — the local backup files and the scheduled off-site backup that runs as a GitHub Action in your private `CRX_Backups` repo — and reports the newest good one. No new backup runs. | Quick reassurance check |
 | "What's the status of everything" | Shows every parallel worktree (a worktree is a separate folder/session working on its own piece of code) and every background loop at once — what's finished, what's still in progress, what's merged into the live app already. (`fleet`) Pair with "anything waiting on me" to see every written-but-not-yet-applied database change across all of them. (`parked`) | When you've had several sessions running and want the big picture |
 | "Review this before it ships" | Runs the code through the right combination of automated reviewers (security, database-drift, money-math, PDF-output checks) plus a genuinely independent second AI model, Codex, so nothing ships on one model's opinion alone. (`preflight` for the quick pre-commit check; `codex-gauntlet`/`codex-review` for the fuller adversarial pass) | Before committing or before anything you're nervous about |
-| "Ship it" | The agent builds the change, verifies it, completes required reviews, and opens a pull request. Claude handles eligible staging merges once checks and any holds clear. Release and hotfix merges into production belong to Taha or Mason. (`ship`) | The standard feature or fix workflow |
+| "Ship it" | The agent builds the change, verifies it, completes required reviews, and opens a pull request. Claude or Codex handles eligible staging merges once checks and any holds clear. Release and hotfix merges into production belong to Taha or Mason. (`ship`) | The standard feature or fix workflow |
 | "Something looks wrong in the live app" | Pulls recent errors from Sentry (error tracking), Vercel (the website host), and Supabase (the database) logs, explains each one in plain English, and suggests a fix. If the real fix is "undo the last change" rather than "patch forward," it hands you to the rollback flow instead. (`quick-fix`) | The moment something looks broken |
 | "Undo the last change" / "roll back" | Walks you through exactly one of three fixes depending on what broke: a bad website deploy (one click in Vercel), a bad database change (a new corrective migration, never editing history), or a bad background job (redeploying its last good version). Every path shows you what happened and waits for your yes before doing anything live. (`rollback`) | Right after a change breaks something |
 | "Are we done?" / "wrap up" / "good to archive?" | A read-only close-out check: is every change from this session committed, pushed, merged, and live? You get one verdict — safe to archive, or the exact steps still left. It never commits or merges anything on its own to make the answer green. (`wrap-session`, a Claude skill) | Before closing a session or your laptop |
@@ -106,7 +106,7 @@ A website rollback and a database repair are separate actions. Agents use the [r
 
 ## Which AI does what
 
-- **Claude** (Anthropic) plans, builds, runs specialist reviews, and handles eligible staging merges and live applies.
+- **Claude** (Anthropic) plans, builds, runs specialist reviews, and handles eligible staging merges and all live applies.
 - **Codex** (OpenAI) can build or review. **Luna** handles the independent pre-push review for Codex, **Terra** reviews ordinary qualifying code, **Sol** is the final gate on listed risks, and **Astra** reviews plans and complex designs.
 - The [Claude model guide](../reference/claude-model-tuning.md) and [Codex model guide](../reference/codex-model-tuning.md) cover the exact assignments.
 

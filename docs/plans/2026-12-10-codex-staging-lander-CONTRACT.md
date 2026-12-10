@@ -119,3 +119,9 @@ None: Mason settled them 2026-12-10.
 - MED not fixed (accepted): a hold added after the check but before the merge runs. The window is the merge call itself; Claude's gate has the same window.
 - LOW fixed: ship.md now says a held PR is landed by Claude; Codex never clears the marker.
 - Pre-existing, outside this PR: GraphQL auto-merge and re-running an old Database run; follow-up issue.
+
+## Sol round 4 (2026-12-10): CLEAN
+
+- No BLOCKER or HIGH. LOW fixed (docs only): the owner playbook now names both staging landers.
+- Deferred to a follow-up issue (all MED/LOW in the guard; each needs an unlikely combination or only blocks): a retarget race with an unchanged head, a head pin hidden in a shell comment, a command-local repository override, reuse of the old personal repository name, a hook event naming another checkout, the proof hint from another branch, a repeated identical merge, and the hold refusal's "clear the marker" wording.
+- Pre-existing Claude-gate items repeat the round 1-3 follow-ups.

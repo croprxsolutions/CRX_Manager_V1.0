@@ -68,6 +68,7 @@ GRANT EXECUTE ON FUNCTION public.get_product_msrp(uuid[]) TO authenticated;
 -- save keeps its stale-page guard (it already matches the loaded pricing_version) without reading MSRP back.
 -- Named to run straight after trigger_z_guard_version_product_pricing, which sets pricing_version for every
 -- other field and refuses a client-set version; this only adds the one step that trigger left out.
+-- UPDATE OF fires only when the statement names msrp_cents: anything that changes MSRP must name it in its UPDATE.
 CREATE FUNCTION public.version_product_msrp()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -93,3 +94,25 @@ CREATE POLICY product_change_history_select ON public.product_change_history
   USING ((SELECT public.is_active_profile())
          AND (field_name IS DISTINCT FROM 'msrp_cents'
               OR (SELECT public.is_admin()) OR (SELECT public.is_sales_rep()) OR (SELECT public.is_office())));
+
+-- Postflight: only authenticated may call the getter, the trigger fires straight after the version guard, and the
+-- history rule is the staff-only one.
+DO $postflight$
+BEGIN
+  IF has_function_privilege('anon', 'public.get_product_msrp(uuid[])', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.get_product_msrp(uuid[])', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.version_product_msrp()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'MSRP_STAFF_ONLY_POSTFLIGHT: function grants are wrong';
+  END IF;
+  IF (SELECT array_agg(tgname::text ORDER BY tgname::text COLLATE "C") FROM pg_trigger
+       WHERE tgrelid = 'public.products'::regclass AND NOT tgisinternal AND tgname::text LIKE 'trigger\_z\_%')
+     IS DISTINCT FROM ARRAY['trigger_z_guard_version_product_pricing', 'trigger_z_version_product_msrp'] THEN
+    RAISE EXCEPTION 'MSRP_STAFF_ONLY_POSTFLIGHT: another trigger sorts between the version guard and the MSRP trigger';
+  END IF;
+  IF (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'product_change_history') <> 1
+     OR NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'product_change_history'
+                     AND policyname = 'product_change_history_select' AND qual LIKE '%msrp_cents%') THEN
+    RAISE EXCEPTION 'MSRP_STAFF_ONLY_POSTFLIGHT: product_change_history rule is not the staff-only one';
+  END IF;
+END;
+$postflight$;

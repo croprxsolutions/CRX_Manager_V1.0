@@ -21406,6 +21406,19 @@ export type Database = {
           unit_price: number
         }[]
       }
+      get_sales_report_with_total: {
+        Args: {
+          p_category?: string
+          p_customer_ids?: string[]
+          p_end_date?: string
+          p_group_by?: string
+          p_product_id?: string
+          p_sales_rep_id?: string
+          p_season?: number
+          p_start_date?: string
+        }
+        Returns: Json
+      }
       get_sales_summary_report: {
         Args: {
           p_category?: string

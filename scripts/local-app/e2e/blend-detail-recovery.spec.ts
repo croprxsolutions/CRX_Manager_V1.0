@@ -67,9 +67,16 @@ test('Blend Ticket keeps its saved service while service options are unavailable
         json: { code: 'P0001', message: 'Invented unavailable service read' },
       });
     });
-    await openTicket(page, fixture.first, fixture.numberA);
-    await expect(page.getByText('Application services could not be loaded.', { exact: true })).toBeVisible();
     const service = page.getByRole('combobox', { name: 'Application Service' });
+    const serviceError = page.getByText('Application services could not be loaded.', { exact: true });
+    await openTicket(page, fixture.second, fixture.numberB);
+    await expect(serviceError).toBeVisible();
+    await expect(service).toBeDisabled();
+    await expect(service.locator('option:checked')).toHaveText('None (no application fee)');
+
+    await page.goto(`/blend-tickets/${fixture.first}`);
+    await expect(page.getByRole('heading', { name: fixture.numberA, exact: true })).toBeVisible();
+    await expect(serviceError).toBeVisible();
     await expect(service).toBeDisabled();
     await expect(service).toHaveValue(fixture.service);
     const notes = page.getByPlaceholder('Add notes...');

@@ -1564,9 +1564,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
                 onChange={(e) => setFormData({ ...formData, application_service_id: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
               >
-                <option value="">
-                  {appServicesStatus === 'ready' ? 'None (no application fee)' : 'Service options unavailable'}
-                </option>
+                <option value="">None (no application fee)</option>
                 {formData.application_service_id && !appServices.some((svc) => svc.id === formData.application_service_id) && (
                   <option value={formData.application_service_id}>Saved service unavailable</option>
                 )}

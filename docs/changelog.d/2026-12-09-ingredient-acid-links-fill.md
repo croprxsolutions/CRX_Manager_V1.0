@@ -1,6 +1,6 @@
 ## 2026-12-09 - salt and ester ingredients linked to their acid (CMP-2 data job)
 
-`20270422100000_ingredient_acid_links_fill.sql` (data only). Approved by Mason 2026-12-09 (CMP2-9 "one time update", "worksheet yes").
+`20270422150000_ingredient_acid_links_fill.sql` (data only). Approved by Mason 2026-12-09 (CMP2-9 "one time update", "worksheet yes").
 
 **What changes:**
 - The 31 salt and ester ingredient forms now point at their acid, with the acid share. Examples: glyphosate isopropylamine salt → glyphosate, 0.741; 2,4-D choline salt → 2,4-D, 0.6818.

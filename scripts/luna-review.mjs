@@ -38,7 +38,6 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
-import { withFileLock } from "../.claude/hooks/ledger-lock-lib.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -513,15 +512,29 @@ export const LUNA_ROUND_LIMIT = 6;
 export const SOL_LIST_LUNA_ROUND_LIMIT = 2;
 const GUARD_DIFF_RE = /^diff --git (?:"?a\/\.(?:claude|codex)\/hooks\/|.* "?b\/\.(?:claude|codex)\/hooks\/)/m;
 
+function withCounterLock(file, fn) {
+  const lock = `${file}.lock`;
+  const deadline = Date.now() + 2000;
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      writeFileSync(lock, `${process.pid}\n`, { flag: "wx" });
+      break;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      if (Date.now() >= deadline) throw new Error(`Luna's counter is busy (${lock}). Retry after the owner finishes. If it stopped, check the recorded process before recovering the lock.`);
+      // A paused owner can still resume and save. Wait briefly for it; never steal its lock.
+      Atomics.wait(wait, 0, 0, 25);
+    }
+  }
+  try { return fn(); } finally { unlinkSync(lock); }
+}
+
 function branchRounds(git, root, cap, { branch, head, guardChange, wholeBranch }) {
   const file = path.join(path.resolve(root, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim()), "crx-luna-guard-rounds.json");
   const scope = branch === "HEAD" ? `detached ${head}` : branch;
   const lunaKey = `${scope} luna-rounds`;
   const unlockKey = `${scope} luna-unlocks`;
-  const underCounterLock = (fn) => withFileLock(`${file}.lock`, (locked) => {
-    if (!locked) throw new Error("Luna's round counter is busy. Retry when the other review has saved its count.");
-    return fn();
-  });
   const readCounts = () => {
     let counts;
     try { counts = JSON.parse(readFileSync(file, "utf8")); } catch (error) {
@@ -542,7 +555,7 @@ function branchRounds(git, root, cap, { branch, head, guardChange, wholeBranch }
     if (!canRelease) return;
     for (const slot of slots) unlinkSync(slot);
   };
-  const save = (patch) => underCounterLock(() => {
+  const save = (patch) => withCounterLock(file, () => {
     const next = { ...readCounts(), ...patch };
     const temporary = `${file}.${randomBytes(8).toString("hex")}.tmp`;
     try {
@@ -562,7 +575,7 @@ function branchRounds(git, root, cap, { branch, head, guardChange, wholeBranch }
       }
       slots.push(slot);
     }
-    const counts = underCounterLock(readCounts);
+    const counts = withCounterLock(file, readCounts);
     const guard = counts[branch] ?? 0;
     const luna = counts[lunaKey] ?? 0;
     const unlocks = counts[unlockKey] ?? [];

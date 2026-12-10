@@ -2769,9 +2769,9 @@ function registryMigrationHighWater(): string {
   return registry._meta?.migrations_high_water || '';
 }
 
-// The full live type refresh now represents production migration RPCs. Keep only
-// the staging-only M4 candidates below the applied-name high-water; production
-// has not applied these definitions, so their staging overlay stays explicit.
+// Migrations below the applied-name high-water whose RPCs src/types/supabase.ts does
+// not yet reflect (it was last fully regenerated before them). Prune each once the
+// types are regenerated from production.
 const MIGRATIONS_AWAITING_TYPE_REGENERATION = new Set<string>([
   '20270307205900', // Liquid-weight draft rejection.
   '20270109100100',

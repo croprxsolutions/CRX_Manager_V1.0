@@ -23,7 +23,7 @@ test('customer document upload completion leaves the next file and its fields in
   const transfers: string[] = [];
   const cors = {
     'access-control-allow-origin': '*',
-    'access-control-allow-headers': '*',
+    'access-control-allow-headers': 'authorization, apikey, content-type, x-client-info, x-upsert',
     'access-control-allow-methods': 'POST, PUT, OPTIONS',
   };
   localSql(`INSERT INTO public.customers (id, farm_name) VALUES ('${customer}', '${name}');`);

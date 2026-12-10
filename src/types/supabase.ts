@@ -1937,6 +1937,7 @@ export type Database = {
           customer_id: string
           customer_name: string | null
           deleted_at: string | null
+          discount_settled_at: string | null
           id: string
           invoice_id: string | null
           job_id: string | null
@@ -1961,6 +1962,7 @@ export type Database = {
           customer_id: string
           customer_name?: string | null
           deleted_at?: string | null
+          discount_settled_at?: string | null
           id?: string
           invoice_id?: string | null
           job_id?: string | null
@@ -1985,6 +1987,7 @@ export type Database = {
           customer_id?: string
           customer_name?: string | null
           deleted_at?: string | null
+          discount_settled_at?: string | null
           id?: string
           invoice_id?: string | null
           job_id?: string | null
@@ -7757,7 +7760,9 @@ export type Database = {
       jobs: {
         Row: {
           additional_info: string | null
+          application_service_bills_customer: boolean | null
           application_service_id: string | null
+          application_service_vendor_id: string | null
           applicator_id: string | null
           applied_acres: number
           batch_id: string | null
@@ -7774,6 +7779,12 @@ export type Database = {
           date_proposed: string | null
           deleted_at: string | null
           estimated_hours: number | null
+          field_ended_unsprayed_at: string | null
+          field_ended_unsprayed_by: string | null
+          field_ended_unsprayed_reason: string | null
+          field_price_captured_on: string | null
+          field_work_done_at: string | null
+          field_work_done_by: string | null
           ground_crew_id: string | null
           id: string
           internal_memo: string | null
@@ -7793,8 +7804,8 @@ export type Database = {
           schedule_date: string | null
           scheduled_time: string | null
           season: number | null
-          stock_path: string
           status: string
+          stock_path: string
           tags: string[] | null
           time_proposed: string | null
           total_acres: number | null
@@ -7806,7 +7817,9 @@ export type Database = {
         }
         Insert: {
           additional_info?: string | null
+          application_service_bills_customer?: boolean | null
           application_service_id?: string | null
+          application_service_vendor_id?: string | null
           applicator_id?: string | null
           applied_acres?: number
           batch_id?: string | null
@@ -7823,6 +7836,12 @@ export type Database = {
           date_proposed?: string | null
           deleted_at?: string | null
           estimated_hours?: number | null
+          field_ended_unsprayed_at?: string | null
+          field_ended_unsprayed_by?: string | null
+          field_ended_unsprayed_reason?: string | null
+          field_price_captured_on?: string | null
+          field_work_done_at?: string | null
+          field_work_done_by?: string | null
           ground_crew_id?: string | null
           id?: string
           internal_memo?: string | null
@@ -7842,8 +7861,8 @@ export type Database = {
           schedule_date?: string | null
           scheduled_time?: string | null
           season?: number | null
-          stock_path?: string
           status?: string
+          stock_path?: string
           tags?: string[] | null
           time_proposed?: string | null
           total_acres?: number | null
@@ -7855,7 +7874,9 @@ export type Database = {
         }
         Update: {
           additional_info?: string | null
+          application_service_bills_customer?: boolean | null
           application_service_id?: string | null
+          application_service_vendor_id?: string | null
           applicator_id?: string | null
           applied_acres?: number
           batch_id?: string | null
@@ -7872,6 +7893,12 @@ export type Database = {
           date_proposed?: string | null
           deleted_at?: string | null
           estimated_hours?: number | null
+          field_ended_unsprayed_at?: string | null
+          field_ended_unsprayed_by?: string | null
+          field_ended_unsprayed_reason?: string | null
+          field_price_captured_on?: string | null
+          field_work_done_at?: string | null
+          field_work_done_by?: string | null
           ground_crew_id?: string | null
           id?: string
           internal_memo?: string | null
@@ -7891,8 +7918,8 @@ export type Database = {
           schedule_date?: string | null
           scheduled_time?: string | null
           season?: number | null
-          stock_path?: string
           status?: string
+          stock_path?: string
           tags?: string[] | null
           time_proposed?: string | null
           total_acres?: number | null

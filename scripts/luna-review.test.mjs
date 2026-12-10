@@ -22,6 +22,7 @@ import {
   buildLunaPrompt,
   nextStepHint,
   scopeHint,
+  shouldRecordLunaReceipt,
   parseArgs,
   readSettled,
   contractSettled,
@@ -38,6 +39,21 @@ const good = {
   canary,
   finalText: `No defects.\n${canary}-END\nLUNA_REVIEW: CLEAN\n`,
 };
+const quotedNoDiff = `- LOW scripts/luna-review.mjs:335 mentions \`LUNA_REVIEW: NO_DIFF\` in prose.\n${canary}-END\nLUNA_REVIEW: FINDINGS 1\n`;
+assert.deepEqual(classifyLunaRun({ ...good, finalText: quotedNoDiff }), { outcome: "findings", count: 1, text: quotedNoDiff });
+
+const receiptRound = { outcome: "clean", wholeBranch: true, defaultBase: true, terra: false, stubbed: false };
+for (const [changes, expected, name] of [
+  [{}, true, "default whole-branch review"],
+  [{ outcome: "findings" }, true, "default whole-branch review with findings"],
+  [{ defaultBase: false }, false, "explicit base review"],
+  [{ wholeBranch: false }, false, "partial review"],
+  [{ outcome: "void" }, false, "review did not run"],
+  [{ terra: true }, false, "Terra review"],
+  [{ stubbed: true }, false, "mock review"],
+]) {
+  assert.equal(shouldRecordLunaReceipt({ ...receiptRound, ...changes }), expected, name);
+}
 // The exact tail of the 2026-10-29 void on PR #1248's 960-line diff.
 const realVoidTail = "ERROR: Incomplete response returned, reason: max_output_tokens\n".repeat(2) + "tokens used\n157,594\n";
 

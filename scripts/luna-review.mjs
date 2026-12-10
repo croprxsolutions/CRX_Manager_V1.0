@@ -332,15 +332,16 @@ export function classifyLunaRun({ status, error, stdout, stderr, finalText, cana
   if (!/^tokens used\s*$/m.test(log)) return didNotRun("no-tokens", "Codex never started: no tokens were used.");
   const text = String(finalText ?? "").replace(/\r/g, "");
   if (!text.trim()) return didNotRun("no-final", "Codex wrote no final message: the run was truncated.");
-  if (text.includes("LUNA_REVIEW: NO_DIFF")) return didNotRun("no-diff", "The reviewer reported it received no diff.");
-  if (!text.split("\n").some((line) => line.trim() === `${canary}-END`)) {
+  const lines = text.trimEnd().split("\n");
+  const last = lines.at(-1);
+  if (last === "LUNA_REVIEW: NO_DIFF") return didNotRun("no-diff", "The reviewer reported it received no diff.");
+  if (!lines.some((line) => line.trim() === `${canary}-END`)) {
     return didNotRun("canary", "The tail canary is missing: the reviewer did not read to the end of the diff.");
   }
   // A diff can induce a second, contradicting verdict.
-  if (text.split("\n").filter((line) => line.startsWith("LUNA_REVIEW: ")).length !== 1) {
+  if (lines.filter((line) => line.startsWith("LUNA_REVIEW: ")).length !== 1) {
     return didNotRun("verdict", "The reply does not hold exactly one LUNA_REVIEW line.");
   }
-  const last = text.split("\n").filter((line) => line.trim()).at(-1).trimEnd();
   const verdict = /^LUNA_REVIEW: (?:CLEAN|FINDINGS ([1-9][0-9]*))$/.exec(last);
   if (!verdict) return didNotRun("verdict", `The verdict is not the final line of the reply: '${last}'`);
   return verdict[1]
@@ -664,6 +665,10 @@ function report(run, { label, defaultBase, diffLines, files, model, effort, dirt
   return exitCode;
 }
 
+export function shouldRecordLunaReceipt({ outcome, wholeBranch, defaultBase, terra, stubbed }) {
+  return outcome !== "void" && wholeBranch && defaultBase && !terra && !stubbed;
+}
+
 export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth = codeHealthGate } = {}) {
   try {
     const opts = parseArgs(argv);
@@ -772,9 +777,11 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
       if (guardChange) rounds.recordGuard();
       if (lunaCapped) rounds.recordLuna();
     }
-    // Whole-branch Luna rounds leave a head receipt so Codex's push guard can warn when one is missing.
+    // Only a default-base, whole-branch Luna round counts for the pre-push review.
     // A stubbed spawn is a test: it must not record a review of the real head.
-    if (run.outcome !== "void" && wholeBranch && !opts.terra && !codexDeps.spawn) {
+    if (shouldRecordLunaReceipt({
+      outcome: run.outcome, wholeBranch, defaultBase: frozen.defaultBase, terra: opts.terra, stubbed: Boolean(codexDeps.spawn),
+    })) {
       try {
         const commonDir = path.resolve(rootDir, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim());
         recordReviewReceipt({ dir: receiptDirFor(commonDir), kind: "luna", head: frozen.ref, verdict: run.outcome });

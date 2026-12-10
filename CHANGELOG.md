@@ -41,6 +41,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Enforce Luna round limits in detached and concurrent reviews (#3458)
 * Fix Luna verdict parsing and review receipt scope (#3451)
 * Fix blank optional values on office job completion (#3440)
 * Fix Field Profitability footer margin per acre (#3417)

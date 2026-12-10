@@ -1,9 +1,12 @@
-import { createClient } from '@supabase/supabase-js';
 import { describe, it, expect, vi } from 'vitest';
 
-// Mock createClient so db.ts doesn't fail on missing env vars
+const configured = vi.hoisted(() => ({ fetch: undefined as typeof fetch | undefined }));
+
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn().mockReturnValue({}),
+  createClient: vi.fn((_url: string, _key: string, options: { global: { fetch: typeof fetch } }) => {
+    configured.fetch = options.global.fetch;
+    return {};
+  }),
 }));
 
 import {
@@ -20,7 +23,7 @@ import {
 } from './db';
 
 it('adds a deadline only to Supabase logout POSTs without an existing signal', async () => {
-  const clientFetch = vi.mocked(createClient).mock.calls[0][2]?.global?.fetch;
+  const clientFetch = configured.fetch;
   if (!clientFetch) throw new Error('Missing Supabase fetch wrapper');
   const logoutUrl = new URL('/auth/v1/logout?scope=global', import.meta.env.VITE_SUPABASE_URL).href;
   const expirySignal = new AbortController().signal;

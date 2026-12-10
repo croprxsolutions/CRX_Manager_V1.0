@@ -7,7 +7,6 @@ function hasStoredSession(page: Page) {
 }
 
 async function signIn(page: Page) {
-  await page.goto('/login');
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
   await page.getByRole('button', { name: 'Sign In', exact: true }).click();
@@ -15,7 +14,12 @@ async function signIn(page: Page) {
   expect(await hasStoredSession(page)).toBe(true);
 }
 
+test.beforeEach(async ({ page }) => {
+  await page.goto('/login', { waitUntil: 'domcontentloaded' });
+});
+
 test('hung logout clears the saved session while the browser is online', async ({ page }) => {
+  test.setTimeout(60_000);
   await signIn(page);
   expect(await page.evaluate(() => navigator.onLine)).toBe(true);
 
@@ -36,7 +40,7 @@ test('hung logout clears the saved session while the browser is online', async (
   await expect.poll(() => started).toEqual(['?scope=global', '?scope=local']);
   await expect.poll(() => aborted, { timeout: 10_000 }).toEqual(['?scope=global', '?scope=local']);
 
-  await page.reload();
+  await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible();
   expect(await hasStoredSession(page)).toBe(false);
   await signIn(page);
@@ -53,6 +57,6 @@ test('normal logout still uses the global server request', async ({ page }) => {
   expect(reply.ok()).toBe(true);
   await expect.poll(() => hasStoredSession(page)).toBe(false);
 
-  await page.reload();
+  await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible();
 });

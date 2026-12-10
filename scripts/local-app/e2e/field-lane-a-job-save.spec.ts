@@ -70,8 +70,19 @@ function saveJobRequests(page: Page): Request[] {
 }
 
 async function save(page: Page, button: RegExp) {
-  const response = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/save_job'), { timeout: 10_000 });
-  await page.getByRole('button', { name: button }).click();
+  const saveButton = page.getByRole('button', { name: button });
+  const policyLoading = page.getByText('Checking the label-rate policy — try Save again in a moment.', { exact: true });
+  const response = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/save_job'), { timeout: 20_000 });
+  await saveButton.click();
+  const readyMessage = await Promise.race([
+    response.then(() => false),
+    policyLoading.waitFor({ state: 'visible', timeout: 1000 }).then(() => true, () => false),
+  ]);
+  if (readyMessage) {
+    // The editor refused this click before sending an RPC. Retry after its loading message.
+    await policyLoading.waitFor({ state: 'hidden' });
+    await saveButton.click();
+  }
   const res = await response.catch(async () => {
     // Say why the screen did not send it (a refusal toast or a confirm dialog).
     const shown = await page.evaluate(() => (window as unknown as { __added?: string[] }).__added?.slice(-15) ?? []);

@@ -76,7 +76,7 @@ BEGIN
     END IF;
 
     SET LOCAL session_replication_role = replica;
-    UPDATE public.products SET current_cost = 0.01 WHERE id = v_product;
+    UPDATE public.products SET current_cost = 0.01, tier1_price = 0 WHERE id = v_product;
     SET LOCAL session_replication_role = origin;
     v_lines := jsonb_build_array(v_create_lines->0 || '{"price_per_unit_cents":0}');
     SET LOCAL ROLE authenticated;

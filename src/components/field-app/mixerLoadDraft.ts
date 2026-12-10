@@ -152,10 +152,12 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[] | null, war
 
 /**
  * Whether the office saved the job's products after its last tank: a line saved later (save_job re-inserts every line,
- * 20270422140000), a line the last tank named that is gone, or a line with no saved time (that database change not
- * applied yet), which errs toward the plan.
+ * 20270422140000), a line the last tank named that is gone, a line with no saved time (that database change not
+ * applied yet), which errs toward the plan, or an emptied plan. A first tank needs a plan, so an empty plan after a
+ * tank was emptied by the office, even when that tank used only off-plan products (Codex App P2).
  */
 function planChangedSince(lines: RecipeLine[], lastInputs: MixInput[], jobId: string, confirmedAt: string): boolean {
+  if (lines.length === 0) return true;
   const tankTime = Date.parse(confirmedAt);
   if (lines.some((line) => !line.saved_at || !(Date.parse(line.saved_at) <= tankTime))) return true;
   const current = new Set(lines.map((line) => line.id));

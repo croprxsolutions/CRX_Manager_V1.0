@@ -11,7 +11,7 @@ HIGH 4 and 5). Now:
 - If the plan cannot be read, the last tank is followed as before.
 
 Migration `20270422140000_job_lines_saved_at.sql`:
-- adds `job_chemicals.saved_at` (default `now()`; save_job re-inserts a job's lines on every save);
+- adds `job_chemicals.saved_at` (existing rows get the migration time; new rows and edits get `clock_timestamp()`, the moment the row is written; save_job re-inserts a job's lines on every save);
 - adds a trigger that bumps it when a planned field changes in place;
 - returns it from `get_mixable_job_recipe` (dropped and created again with the same checks, grants and comment).
 

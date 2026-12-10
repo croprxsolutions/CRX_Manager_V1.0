@@ -7,10 +7,17 @@
 -- No price, cost or stock change. job_chemicals grants reads column by column (20261022101000), so saved_at gets the
 -- same read grants as the table's other plain columns; it is a time, not a price.
 
+SET LOCAL lock_timeout = '5s';
+
 DO $preflight$
 BEGIN
   IF to_regprocedure('public.get_mixable_job_recipe(uuid)') IS NULL THEN
     RAISE EXCEPTION 'PREFLIGHT: get_mixable_job_recipe(uuid) (20270417200000) must be applied first';
+  END IF;
+  -- Replace only the body 20270417200000 installed, so a later change to it is never silently undone.
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc
+       WHERE oid = 'public.get_mixable_job_recipe(uuid)'::regprocedure) IS DISTINCT FROM 'd281c242ae5eecc7c319bc481a47ce3e' THEN
+    RAISE EXCEPTION 'PREFLIGHT: get_mixable_job_recipe(uuid) is not the 20270417200000 body; rebase and review';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.job_chemicals'::regclass
               AND a.attname = 'saved_at' AND NOT a.attisdropped) THEN
@@ -19,9 +26,11 @@ BEGIN
 END
 $preflight$;
 
--- now() is stable, so existing rows take the migration's time without a table rewrite. Every job therefore starts its
--- next tank from the plan once after this applies.
+-- Existing rows take the migration's time (now() is stable, so no table rewrite); every job therefore starts its next
+-- tank from the plan once after this applies. New rows and edits then take clock_timestamp(), the moment the row is
+-- written, not the start of a long save, so a tank confirmed during an office save is not ordered after it (Luna MED).
 ALTER TABLE public.job_chemicals ADD COLUMN saved_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE public.job_chemicals ALTER COLUMN saved_at SET DEFAULT clock_timestamp();
 COMMENT ON COLUMN public.job_chemicals.saved_at IS
   'When this planned line was last saved: insert time (save_job re-inserts a job''s lines) or the last in-place change to a planned field. The mixer starts a fresh tank from the plan when it is later than the last tank (20270422140000).';
 GRANT SELECT (saved_at) ON public.job_chemicals TO authenticated;
@@ -33,18 +42,19 @@ LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $function$
 BEGIN
-  NEW.saved_at := now();
+  NEW.saved_at := clock_timestamp();
   RETURN NEW;
 END;
 $function$;
+ALTER FUNCTION public._job_chemicals_touch_saved_at() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._job_chemicals_touch_saved_at() FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE TRIGGER job_chemicals_touch_saved_at
-  BEFORE UPDATE OF product_id, rate_per_acre, rate_unit, unit, warehouse, source_vendor_id, customer_supplied
+  BEFORE UPDATE OF product_id, rate_per_acre, rate_unit, unit, warehouse, source_vendor_id, customer_supplied, sort_order, diluent_rate
   ON public.job_chemicals
   FOR EACH ROW
-  WHEN ((OLD.product_id, OLD.rate_per_acre, OLD.rate_unit, OLD.unit, OLD.warehouse, OLD.source_vendor_id, OLD.customer_supplied)
-        IS DISTINCT FROM (NEW.product_id, NEW.rate_per_acre, NEW.rate_unit, NEW.unit, NEW.warehouse, NEW.source_vendor_id, NEW.customer_supplied))
+  WHEN ((OLD.product_id, OLD.rate_per_acre, OLD.rate_unit, OLD.unit, OLD.warehouse, OLD.source_vendor_id, OLD.customer_supplied, OLD.sort_order, OLD.diluent_rate)
+        IS DISTINCT FROM (NEW.product_id, NEW.rate_per_acre, NEW.rate_unit, NEW.unit, NEW.warehouse, NEW.source_vendor_id, NEW.customer_supplied, NEW.sort_order, NEW.diluent_rate))
   EXECUTE FUNCTION public._job_chemicals_touch_saved_at();
 
 -- The return shape gains a column, so the function is dropped and created again in this transaction with the same

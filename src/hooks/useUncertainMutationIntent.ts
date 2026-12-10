@@ -1127,10 +1127,13 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
       return;
     }
     const attempt = attemptRecordRef.current;
+    // With no attempt of its own, a screen may settle the unanswered request it shows (another tab of this screen
+    // saved it after this one opened), and only that exact version.
+    const shown = intentRef.current !== null && recordRef.current?.status === 'pending' ? recordRef.current : null;
     const resolved = await resolveCoordinatedRecord(
       storageKey,
       options,
-      attempt?.requestVersion ?? null,
+      attempt?.requestVersion ?? shown?.requestVersion ?? null,
     );
     if (resolved) {
       if (storageKey) writeDurableRecord(storageKey, resolved);
@@ -1336,12 +1339,16 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
       ? idempotencyKeyRef.current : null),
     [],
   );
-  // This screen's own unanswered attempt's key, even after a peer tab resolved the shared record; for a read-only
+  // This screen's own unanswered attempt's key, even after a peer tab resolved the shared record, else the key of the
+  // unanswered request it shows (another tab of this screen saved it after this one opened); for a read-only
   // "was it recorded?" lookup, never for sending (getIdempotencyKey guards sends).
   const getAttemptIdempotencyKey = useCallback(() => {
     const attempt = attemptRecordRef.current;
-    return attempt?.status === 'pending' && attempt.surface === surface && attempt.scope === scope
-      ? attempt.idempotencyKey : null;
+    if (attempt) {
+      return attempt.status === 'pending' && attempt.surface === surface && attempt.scope === scope
+        ? attempt.idempotencyKey : null;
+    }
+    return intentRef.current !== null && recordRef.current?.status === 'pending' ? idempotencyKeyRef.current : null;
   }, [scope, surface]);
   const getIsIntentResolved = useCallback(() => {
     const record = recordRef.current;

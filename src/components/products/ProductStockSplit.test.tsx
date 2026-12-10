@@ -376,6 +376,43 @@ describe('Split stock', () => {
     expect(rpc.mock.calls.filter(([name]) => name === 'split_product_stock')).toHaveLength(2);
   }, 20000);
 
+  it('a copy open before another tab sent its split can check that split and clear its lock', async () => {
+    // This copy is already open (dialog closed) when another copy sends its split.
+    const open = render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    const sender = render(<ProductStockSplit productId="s1" productName="Gen Blazer 2.5 gal" profileId="u1" disabled={false} onStockChanged={vi.fn()} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Split stock…' }).at(-1)!);
+    fireEvent.change(await screen.findByLabelText('Move stock to'), { target: { value: 't1' } });
+    fireEvent.change(screen.getByLabelText('Containers to move'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'Player stock' } });
+    rpc.mockResolvedValueOnce({ data: preview, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await screen.findByTestId('split-preview');
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split' }));
+    await screen.findByRole('alert', {}, SLOW);
+    const key = rpc.mock.calls.find(([name]) => name === 'split_product_stock')?.[1].p_idempotency_key;
+    sender.unmount();
+    // The open copy hears about the saved split as another tab would (a storage event).
+    for (const k of Object.keys(window.localStorage).filter((x) => x.startsWith('crx:uncertain-mutation:'))) {
+      window.dispatchEvent(new StorageEvent('storage', { key: k, storageArea: window.localStorage }));
+    }
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    fireEvent.click(open.getByRole('button', { name: 'Split stock…' }));
+    lookup.reply.mockResolvedValueOnce({ data: record, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: 'Check whether it was recorded' }, SLOW));
+    expect(await screen.findByText(/Split already recorded/, {}, SLOW)).toBeVisible();
+    expect(lookup.eqs.at(-2)).toEqual(['idempotency_key', key]);
+    // The lock is gone: reopening starts clean.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Done' })).toBeEnabled(), SLOW);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    rpc.mockResolvedValueOnce({ data: { targets: [{ product_id: 't1', product_name: 'Player 2.5 gal' }] }, error: null });
+    fireEvent.click(open.getByRole('button', { name: 'Split stock…' }));
+    await waitFor(() => expect(screen.getByLabelText('Containers to move')).not.toBeDisabled(), SLOW);
+    expect(screen.getByLabelText('Containers to move')).toHaveValue('');
+    expect(rpc.mock.calls.filter(([name]) => name === 'split_product_stock')).toHaveLength(1);
+  }, 20000);
+
   it('names the product a saved split belongs to when this dialog is on another product', async () => {
     await fillAndPreview();
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });

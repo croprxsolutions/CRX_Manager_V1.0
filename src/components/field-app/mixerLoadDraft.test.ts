@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changeProduct, draftFromInputs, needsPlan, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
+import { changeProduct, draftFromInputs, needsPlan, planFingerprint, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
 import { mixerErrorMessage, type MixInput, type MixableJob, type RecipeLine } from './mixerTabletApi';
 
 const BEFORE_TANK = '2026-12-01T10:00:00Z';
@@ -241,5 +241,15 @@ describe('proposeRows', () => {
       input({ product_id: 'p-x', originating_job_id: null, originating_job_chemical_id: null })] }] } as unknown as MixableJob['rig_last_load'];
     const { rows } = proposeRows([job({ rig_last_load: shared }), job({ job_id: 'job-2', job_number: 'J-2', rig_last_load: shared })], null, warehouses);
     expect(rows.map((r) => r.product_id).sort()).toEqual(['p-1', 'p-1', 'p-x']);
+  });
+});
+
+describe('planFingerprint', () => {
+  it('changes when the office adds, removes or re-saves a line, not when the order of reading changes (Luna HIGH)', () => {
+    const plan = [line(), line({ id: 'line-2' })];
+    expect(planFingerprint([...plan].reverse())).toBe(planFingerprint(plan));
+    expect(planFingerprint([...plan, line({ id: 'line-3' })])).not.toBe(planFingerprint(plan));
+    expect(planFingerprint([plan[0]])).not.toBe(planFingerprint(plan));
+    expect(planFingerprint([plan[0], line({ id: 'line-2', saved_at: AFTER_TANK })])).not.toBe(planFingerprint(plan));
   });
 });

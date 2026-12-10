@@ -9,7 +9,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import MixerJobList from '../components/field-app/MixerJobList';
 import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
-import { needsPlan, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
+import { needsPlan, planFingerprint, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
 import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
@@ -128,6 +128,10 @@ export default function MixerTablet() {
   async function confirm(request: ConfirmLoadRequest) {
     setSaving(true);
     try {
+      if (await planChangedWhileOpen()) {
+        toast('error', 'The office changed the plan for this job while this tank was open. Go back to jobs and start this tank again: it will show the new plan. Nothing was saved.');
+        return;
+      }
       const load = await confirmLoad(request, tankConfirmKey(request.loadId));
       setUnsettledLoadId(null);
       toast('success', 'Load confirmed. CRX stock was taken from the confirmed amounts.');
@@ -139,6 +143,14 @@ export default function MixerTablet() {
     } finally {
       setSaving(false);
     }
+  }
+
+  // A plan that cannot be read again leaves the confirm to the database's own checks, as when the form opened unread.
+  async function planChangedWhileOpen(): Promise<boolean> {
+    if (view.kind !== 'mix' || !view.recipe) return false;
+    const opened = view.recipe;
+    const now = await loadRecipe(view.jobs.map((job) => job.job_id)).catch(() => null);
+    return now != null && planFingerprint(now) !== planFingerprint(opened);
   }
 
   async function afterLoadChange(loadId: string, fallback: FieldLoad | null, message: string) {

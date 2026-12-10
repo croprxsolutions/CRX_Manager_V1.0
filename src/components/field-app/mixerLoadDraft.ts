@@ -151,6 +151,15 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[] | null, war
 }
 
 /**
+ * A fingerprint of the plan a tank form was opened on: its lines and their save times. The tablet compares it again at
+ * Confirm, so a tank mixed from a plan the office changed while the form was open is started again from the new plan,
+ * not saved and repeated (Luna HIGH on option A).
+ */
+export function planFingerprint(lines: RecipeLine[]): string {
+  return lines.map((line) => `${line.id}@${line.saved_at ?? ''}`).sort().join(',');
+}
+
+/**
  * Whether the office saved the job's products after its last tank: a line saved later (save_job re-inserts every line,
  * 20270422140000), a line the last tank named that is gone, a line with no saved time (that database change not
  * applied yet), which errs toward the plan, a planned line whose rate differs from what the last tank sent, or an

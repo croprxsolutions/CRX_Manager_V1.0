@@ -379,6 +379,30 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   // Both products are now the customer's, so no CRX stock left.
   expect(stockRows()).toBe(herbBefore);
 
+  // 9b. Luna HIGH on option A: the office adds a product while a tank form is open. Confirm is refused before anything
+  //     is sent, so a tank mixed from the old plan is never saved and then repeated; starting again shows the new plan.
+  const job1Loads = () => localSql(`SELECT count(*) FROM public.field_load_jobs WHERE job_id = ${id('j1')}`);
+  const loadsBefore = job1Loads();
+  await page.getByRole('button', { name: 'Back to jobs' }).click();
+  await page.getByLabel(`Mix for ${job1}`).check({ timeout: 20_000 });
+  await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
+  for (const box of await page.getByLabel('Tank amount').all()) await box.fill('1');
+  await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
+  await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('100');
+  await page.getByLabel('Water gallons').fill('98');
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id)
+      VALUES (${id('l6')}, ${id('j1')}, ${id('gran')}, 40, 'lb', 1, 'lb/ac', 3, 'Main Warehouse', false, NULL); COMMIT;`);
+  await page.getByRole('button', { name: 'Confirm load' }).click();
+  await expect(page.getByText(/The office changed the plan for this job while this tank was open/)).toBeVisible({ timeout: 20_000 });
+  expect(job1Loads()).toBe(loadsBefore);
+  await shot(page, info, '12b-plan-changed-while-open');
+  await page.getByRole('button', { name: 'Back to jobs' }).click();
+  await page.getByLabel(`Mix for ${job1}`).check({ timeout: 20_000 });
+  await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
+  await expect(page.getByText(`The office changed the plan for ${job1} since the last tank`)).toBeVisible();
+  await expect(page.getByRole('listitem').filter({ hasText: '1 lb/ac × ' })).toHaveCount(2);
+
   // 10. Codex App P2: the office empties the job's plan. The read plan is empty, so the last tank's planned rows are
   //     dropped (the database would refuse their ids) and the mixer is told the plan changed.
   localSql(`BEGIN; SET LOCAL session_replication_role = replica; DELETE FROM public.job_chemicals WHERE job_id = ${id('j1')}; COMMIT;`);

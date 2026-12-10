@@ -1,5 +1,5 @@
 -- Disposable migrated database only (scripts/smoke/prove-product-stock-split-followups-real-schema.mjs).
--- Proves 20270422160000_product_stock_split_followups.sql (#2998); the final sentinel rolls back every fixture row.
+-- Proves 20270422210000_product_stock_split_followups.sql (#2998); the final sentinel rolls back every fixture row.
 DO $smoke$
 DECLARE
   v_admin uuid;

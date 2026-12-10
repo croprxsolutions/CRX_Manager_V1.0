@@ -66,7 +66,7 @@ describe('MixerTablet start of a tank', () => {
     });
     await pickAndMix(['j-1', 'j-2']);
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.any(String)));
-    // The closed answer wins, so the list is refreshed (a third read of the list after the two at the start).
-    await waitFor(() => expect(api.loadMixableJobs.mock.calls.length).toBeGreaterThanOrEqual(4));
+    // The closed answer wins, so the list is refreshed (a third read of the list after the mount and the start read).
+    await waitFor(() => expect(api.loadMixableJobs.mock.calls.length).toBeGreaterThanOrEqual(3));
   });
 });

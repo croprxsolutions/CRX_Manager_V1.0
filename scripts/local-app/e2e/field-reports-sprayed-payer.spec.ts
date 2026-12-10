@@ -70,7 +70,7 @@ test.beforeAll(() => {
 test('partial spray prints the sprayed figures; season acres credit the payer', async ({ page }) => {
   expect(localSql(`SELECT ar.sprayed_revision || '|' || (SELECT sum(acres) FROM public.application_record_fields WHERE application_record_id = ar.id)
     || '|' || (ar.product_data->0->>'quantity') FROM public.application_records ar WHERE ar.source_type = 'job' AND ar.source_id = '${ids.job}';`))
-    .toBe('1|80.00|160.0000');
+    .toMatch(/^1\|80(\.0+)?\|160(\.0+)?$/);
   await signIn(page);
   await page.goto('/jobs');
   const filter = page.getByRole('textbox', { name: 'Filter by job number' });

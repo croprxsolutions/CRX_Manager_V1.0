@@ -109,7 +109,7 @@ Briefs (2026-11-25, from the merged slice 1 code): `docs/loops/field-app-s2-db.m
 | 2.1 Loads and stock | MERGED (#2769, 2026-12-03, `20270413210000_field_loads_and_stock`; switch off) | Must be live and verified before lane A's job editor fix reaches `main`. Merged on the rule that `jobs.stock_path` is set by a `jobs` insert trigger (no quote or booking writer edited). Non-Customer vendor job lines stay `customer_supplied = false` and count as CRX demand; Customer lines derive true and are already skipped by existing holds, purchasing-plan and booking-draw paths, so no Taha skip change is needed for 2.1 job lines. Customer drop-off stock remains Part B and outside `inventory` (2026-11-29 #2738) |
 | 2.2 Work entries and statuses | MERGED into staging (#3027, 2026-12-06) | Contract `docs/plans/2026-11-29-field-work-entries-CONTRACT.md`; D5c keeps stored status `in_progress` and uses `field_work_done_at` for “Ready for review”; no `ready_for_review` status. Extra-field permission: “Yes, allow it” (2026-11-29). |
 | 2.3 Application services | MERGED (#3150, 2026-12-07, `20270419180000_field_application_services`) | Must not change commission writers (Taha's #2525). Migration: service flag + outside company, rig carrier default, job copy trigger, office reports, including the parts that read 2.2's work-pass links (products in the tank per entry, each load's linked work, review-removed passes left out) |
-| Unbilled-service invoice fee (follow-up to 2.3) | PARKED (Mason, 2026-12-04: "Yes, park it") | Branch `claude/field-unbilled-service-fee` (`f2a40c6ce`), not a PR. Re-emits invoice writers in Taha's lane, so it waits until after 2026-12-15 and goes through Taha's review. Early Sol result and resume steps are in its contract `docs/plans/2026-12-04-unbilled-service-fee-CONTRACT.md`. Open Mason question: fuel surcharge when CRX does not bill the service |
+| Unbilled-service invoice fee (follow-up to 2.3) | PARKED (Mason, 2026-12-04: "Yes, park it") | Branch `claude/field-unbilled-service-fee` (`f2a40c6ce`), not a PR. Re-emits invoice writers in Taha's lane, so it waits until after 2026-12-15 and goes through Taha's review. The [parked fee contract](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/f2a40c6ce2adfa7ee2612a87b52e54c99dbbc34c/docs/plans/2026-12-04-unbilled-service-fee-CONTRACT.md) records the early Sol result and resume steps. Open Mason question: fuel surcharge when CRX does not bill the service |
 | 2.4 FP-4 jobs carry splits | PARKED (Mason 2026-11-27, orchestrator chat: "hold off on that work"; it edits Taha's writers, against the 11-22 promise to Taha) | Quote-to-job writer and `transfer_job_to_invoice` (Taha); needs FP-2 |
 | 2.2 follow-up: pass save vs office closure race, crew restricted-use questions | MERGED (#3145, 2026-12-07) | |
 | 2.2 tank check flags a mismatch instead of refusing work | MERGED (#3188, 2026-12-07, `20270419170000_field_tank_flag_not_refuse`) | Goes live only in the same release as #3286 or after it (Mason 2026-12-07); a release cut at or after `56f77d57a` satisfies it |
@@ -138,6 +138,12 @@ Release dependency from settlement 25: `field_batch_stock_enabled` remains off i
 |---|---|---|
 | `JobDetail.tsx` lease | HELD by lane A (taken 2026-12-07) | Released when the lane A PR merges into staging |
 | Send `chemicals_source_aware`; `FIELD_SOURCED_FROM_DB_READY` on | IN REVIEW (PR into staging; not merged) | Contract `docs/plans/2026-12-07-field-lane-a-job-save-CONTRACT.md`. Migration `20270422230000_job_lines_saved_at` (job line save time for the mixer's fresh-tank rule, Mason 2026-12-10 option A); `20270413210000` and `20270419210200` must be live and verified before this reaches `main` |
+
+## Slice 2 · office close screen (milestone 1)
+
+| Item | State | Note |
+|---|---|---|
+| Office review/close panel in Job Detail (2.2 functions only) | IN REVIEW (#3353, stacked on lane A #3331; not merged; Sol proof at 476afe26a4: final round with its 4 HIGHs skipped by Mason 2026-12-09) | Contract `docs/plans/2026-12-09-field-office-close-screen-CONTRACT.md`. No migration. Shares lane A's `JobDetail.tsx` lease; opened into `staging` (the guard refuses a PR into a feature branch), lands only after #3331. Not a "settled for billing" screen (2.5) |
 
 ## Needs another lane
 

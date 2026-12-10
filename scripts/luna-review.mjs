@@ -50,6 +50,7 @@ import {
   REVIEW_FAILURE_CLASS_LINES,
   RELEASE_RULES,
   REVIEW_PRE_EXISTING_LINES,
+  splitFollowUps,
   REVIEW_PURPOSE_LINES,
   REVIEW_SEVERITY_LINES,
   REVIEW_TRUST_LINES,
@@ -281,13 +282,11 @@ ${REVIEW_FAILURE_CLASS_LINES.join("\n")}
 
 ${REVIEW_PURPOSE_LINES.join("\n")}
 
-${(packet?.release ? RELEASE_RULES.slice(1) : [
+${packet ? `${(packet.release ? RELEASE_RULES.slice(1) : [
     ...REVIEW_PRE_EXISTING_LINES,
     "Leave [PRE-EXISTING] findings out of the LUNA_REVIEW count below; list each under the heading",
     "PRE-EXISTING FOLLOW-UPS, one line each (tag, file:line, summary).",
-  ]).join("\n")}
-
-${REVIEW_SEVERITY_LINES.join("\n")}
+  ]).join("\n")}\n\n` : ""}${REVIEW_SEVERITY_LINES.join("\n")}
 
 For each finding give: severity (BLOCKER/HIGH/MED/LOW), file:line, what breaks, and a concrete
 failure scenario (inputs -> wrong result).
@@ -617,7 +616,7 @@ function oversizedAdvice(git, frozen) {
 // Any mention of BLOCKER or HIGH withholds the hint, so a missed severity errs toward another round.
 export function nextStepHint(text) {
   // Pre-existing follow-ups do not count toward this change (Mason, 2026-12-09).
-  const own = String(text).split(/(?:PRE-EXISTING|RELEASE) FOLLOW-UPS/i)[0];
+  const { own } = splitFollowUps(text);
   if (/\b(?:BLOCKER|HIGH)\b/i.test(own)) return null;
   return "Next: no BLOCKER or HIGH. Fix the cheap MED/LOW items (or refute them) in one commit. If that commit "
     + "only fixes or refutes those findings and touches no rule file, it needs no whole-branch rerun; otherwise "

@@ -1447,11 +1447,35 @@ export function safeReviewCaptureText(value, label) {
 
 // A clean Sol can still list problems the change did not create; they need tracked issues, so the
 // clean path prints them instead of leaving them only in the capture (Terra, 2026-12-09).
+// The heading opens the list only at the start of its own line, and the first finding line without a
+// follow-up tag closes it, so "FOLLOW-UPS: none" or a quoted heading never hides a later finding
+// (Taha audit, 2026-12-10).
+const FOLLOW_UP_HEADING_RE = /^[\s#*_>-]*(?:PRE-EXISTING|RELEASE) FOLLOW-UPS\b/i;
+const FOLLOW_UP_TAG_RE = /\[(?:PRE-EXISTING|LIVE-UNCHANGED|SELF-ABORT|KNOWN-ISSUE\b[^\]]*)\]/i;
+const SEVERITY_WORD_RE = /\b(?:BLOCKER|HIGH|MED|LOW)\b/i;
+const FILE_LINE_RE = /\S+\.[A-Za-z]\w*:\d+/;
+
+// A follow-up line is "tag, file:line, summary": a tag only in the summary is not one.
+function followUpTagged(line) {
+  const tag = line.search(FOLLOW_UP_TAG_RE);
+  const location = line.search(FILE_LINE_RE);
+  return tag >= 0 && (location < 0 || tag < location);
+}
+
+export function splitFollowUps(text) {
+  const own = [];
+  const followUps = [];
+  let inList = false;
+  for (const line of String(text || "").split(/\r?\n/)) {
+    if (FOLLOW_UP_HEADING_RE.test(line)) inList = true;
+    else if (inList && SEVERITY_WORD_RE.test(line) && !followUpTagged(line)) inList = false;
+    (inList ? followUps : own).push(line);
+  }
+  return { own: own.join("\n"), followUps: followUps.join("\n") };
+}
+
 export function followUpSection(stdout) {
-  const text = String(stdout || "");
-  const start = text.search(/^.*(?:PRE-EXISTING|RELEASE) FOLLOW-UPS.*$/im);
-  if (start < 0) return "";
-  const rest = text.slice(start);
+  const rest = splitFollowUps(stdout).followUps;
   const end = rest.search(new RegExp(`^${CODEX_VERDICT_TOKEN}:`, "im"));
   return safeReviewCaptureText((end < 0 ? rest : rest.slice(0, end)).trim(), "Follow-up list");
 }

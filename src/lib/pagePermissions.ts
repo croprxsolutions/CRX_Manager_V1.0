@@ -81,10 +81,21 @@ export function isExemptRoute(pathname: string): boolean {
 }
 
 /**
+ * Pages a role always keeps: Page Access cannot turn them off (Mason, 2026-12-10: Office always views
+ * customers' contact details and logs calls). Contract: docs/plans/2026-12-10-office-keeps-customers-CONTRACT.md.
+ */
+const ALWAYS_ALLOWED: Partial<Record<UserRole, readonly string[]>> = { office: ['customers'] };
+
+export function isAlwaysAllowed(role: UserRole | null, pageKey: string): boolean {
+  return !!role && (ALWAYS_ALLOWED[role]?.includes(pageKey) ?? false);
+}
+
+/**
  * Check if a user has access to a specific page.
  * 1. Admins always have access
  * 2. Role must be in the page's allowed roles
- * 3. Page must not be in the user's denied_pages list
+ * 3. A page the role always keeps ignores the deny list
+ * 4. Page must not be in the user's denied_pages list
  */
 export function hasPageAccess(
   role: UserRole | null,
@@ -98,6 +109,7 @@ export function hasPageAccess(
   if (!page) return false;
 
   if (!page.roles.includes(role)) return false;
+  if (isAlwaysAllowed(role, pageKey)) return true;
   // Preserve profile restrictions saved under route keys that existed before
   // these standalone pages were consolidated.
   if (pageKey === 'receiving' && deniedPages.includes('receiving-hub')) return false;
@@ -111,6 +123,11 @@ export function hasPageAccess(
 export function getPagesForRole(role: UserRole): PagePermission[] {
   if (role === 'admin') return PAGE_PERMISSIONS;
   return PAGE_PERMISSIONS.filter((p) => p.roles.includes(role));
+}
+
+/** The pages Settings > Page Access can switch off for a role: its pages minus the ones it always keeps. */
+export function getSwitchablePagesForRole(role: UserRole): PagePermission[] {
+  return getPagesForRole(role).filter((p) => !isAlwaysAllowed(role, p.key));
 }
 
 /** Get unique categories from a list of pages, preserving order. */

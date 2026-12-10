@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for M15, the chemical sale history report: 20270420200000_m15_chemical_sale_history.sql.
+ * Real-schema proof for M15, the chemical sale history report: 20270421110000_m15_chemical_sale_history.sql.
  * Plan: vault Plans/2026-12-03 M15 chemical history report plan.md, section 8. Written first: before the apply every
  * case fails (get_chemical_sale_history does not exist); after it every case passes; a second apply stops at its
  * preflight; the reverse script drops it and the migration applies again; get_chemical_history is byte-identical.
@@ -41,7 +41,7 @@ if (REUSE) process.env.UNDO_PATHS_CONTAINER = REUSE;
 const H = await import('./undo-paths/harness.mjs');
 const { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, psql, scalar, id, attempt, asUser, refuse, signIn, applyAsOneMessage } = H;
 
-const FILE = '20270420200000_m15_chemical_sale_history.sql';
+const FILE = '20270421110000_m15_chemical_sale_history.sql';
 const MIGRATION_PATH = path.join(ROOT, 'supabase/migrations', FILE);
 const REVERSE = readFileSync(path.join(ROOT, 'scripts/smoke/chemical-sale-history-reverse.sql'), 'utf8').replaceAll('\r\n', '\n');
 const KEEP = REUSE !== null || process.env.CRX_M15_KEEP === '1';

@@ -1,6 +1,6 @@
--- 20270420200000_m15_chemical_sale_history.sql
+-- 20270421110000_m15_chemical_sale_history.sql
 -- Written 2026-12-08. STATUS: NOT APPLIED (local candidate). Working stamp; restamped at merge.
--- Record: docs/reference/migrations.d/20270420200000_m15_chemical_sale_history.md
+-- Record: docs/reference/migrations.d/20270421110000_m15_chemical_sale_history.md
 --
 -- WHAT (billing plan M15, 4 Nov: "Chemical history report: ... vendor filters, manufacturer and crop columns, one row
 --   per payer on split sales"; plan Plans/2026-12-03 M15 chemical history report plan.md, OK'd by Taha 3 Dec):

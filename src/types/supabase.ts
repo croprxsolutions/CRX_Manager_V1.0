@@ -6988,6 +6988,7 @@ export type Database = {
           rate_per_acre: number | null
           rate_unit: string | null
           rei_hours: number | null
+          saved_at: string
           source_vendor_id: string | null
           sort_order: number | null
           unit: string | null
@@ -7008,6 +7009,7 @@ export type Database = {
           rate_per_acre?: number | null
           rate_unit?: string | null
           rei_hours?: number | null
+          saved_at?: string
           source_vendor_id?: string | null
           sort_order?: number | null
           unit?: string | null
@@ -7028,6 +7030,7 @@ export type Database = {
           rate_per_acre?: number | null
           rate_unit?: string | null
           rei_hours?: number | null
+          saved_at?: string
           source_vendor_id?: string | null
           sort_order?: number | null
           unit?: string | null

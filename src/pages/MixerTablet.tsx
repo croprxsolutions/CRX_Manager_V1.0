@@ -63,7 +63,7 @@ export default function MixerTablet() {
         return;
       }
       const note = 'Enter what really went in the tank. The plan for the acres left is shown under each product.'
-        + (changedPlan.length > 0 ? ` The office changed a planned product on ${changedPlan.join(', ')} since the last tank: check the job recipe and ask the office if a product is missing.` : '');
+        + (changedPlan.length > 0 ? ` The office changed the plan for ${changedPlan.join(', ')} since the last tank, so this tank starts from the current plan: pick again any product you swapped last time, and check each warehouse.` : '');
       // The tank's id is kept on the tablet from now until the database confirms it (mt-b).
       // A saved tank that can no longer be opened is retired, so this tank gets a fresh id (Codex App P2).
       const tankId = earlier === 'free' && unsettledLoadId ? unsettledLoadId : crypto.randomUUID();

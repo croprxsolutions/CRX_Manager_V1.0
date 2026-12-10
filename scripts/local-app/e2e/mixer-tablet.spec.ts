@@ -183,17 +183,23 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   // The office doubles the herbicide rate and moves it to another warehouse after the first tank; its save keeps the
   // line id (lane A), as here.
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-    UPDATE public.job_chemicals SET rate_per_acre = 0.5, quantity = 20, warehouse = 'Invented Shed ${tag}' WHERE id = ${id('l1')}; COMMIT;`);
+    UPDATE public.job_chemicals SET rate_per_acre = 0.5, quantity = 20, warehouse = 'Invented Shed ${tag}', saved_at = now() WHERE id = ${id('l1')}; COMMIT;`);
   await page.getByLabel(`Mix for ${job1}`).check();
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
-  // Rows come from the job's last load (line ids kept), amounts blank with the plan for the acres left. The recipe
-  // panel shows the office's plan to this mixer, who is not on the job's crew (get_mixable_job_recipe).
+  // The office saved the plan since the last tank, so this tank starts fresh from it (Mason 12-10, option A), amounts
+  // blank with the plan for the acres left. The recipe panel shows the office's plan to this mixer, who is not on the job's crew (get_mixable_job_recipe).
   await expect(page.locator('#mixer-recipe').getByRole('listitem').filter({ hasText: `Invented Herbicide ${tag}` })).toContainText('0.5 gal/ac · 20 gal for 40 ac');
   await shot(page, info, '06a-unassigned-mixer-sees-recipe');
   // The tank row shows the new plan, not the last tank's 0.25 (Sol on #3353).
   await expect(page.getByText('0.25 gal/ac × 40 ac')).toHaveCount(0);
   await fillByHint(page, '0.5 gal/ac × 40 ac = 20 gal', '10');
   await fillByHint(page, '0.1 gal/ac × 40 ac = 4 gal', '4');
+  await expect(page.getByText(`The office changed the plan for ${job1} since the last tank`)).toBeVisible();
+  // The fresh tank proposes the line's new warehouse; this crew draws from Main Warehouse instead.
+  const herbTankRow = page.getByRole('listitem').filter({ hasText: '0.5 gal/ac × 40 ac = 20 gal' });
+  await expect(herbTankRow.getByRole('button', { name: /Warehouse/ })).toContainText(`Invented Shed ${tag}`);
+  await herbTankRow.getByRole('button', { name: /Warehouse/ }).click();
+  await page.getByRole('option', { name: 'Main Warehouse' }).click();
   await expect(page.getByText(/20 gal carried in from its last load/)).toBeVisible();
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
   await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('300');
@@ -203,8 +209,8 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await shot(page, info, '06-unassigned-mixer-load-with-carry');
   expect(localSql(`SELECT l.carried_in_gallons::numeric(10,2) || ' by ' || l.confirmed_by FROM public.field_loads l
     WHERE l.confirmed_by = '${mixerAnn.id}'`)).toBe(`20.00 by ${mixerAnn.id}`);
-  // The second tank's herbicide left the line's new warehouse, not the first tank's (Sol on #3353).
-  expect(stockRows().endsWith(`Invented Herbicide ${tag} Invented Shed ${tag} 10.00`)).toBe(true);
+  // The second tank's herbicide left the warehouse the crew picked.
+  expect(stockRows().endsWith(`Invented Herbicide ${tag} Main Warehouse 10.00`)).toBe(true);
   // A first load on a job this mixer is not crew on now starts from the job's plan (it used to be refused).
   await page.getByRole('button', { name: 'Back to jobs' }).click();
   await page.getByLabel(`Mix for ${job2}`).check();
@@ -333,6 +339,15 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   expect(stockRows().endsWith(`Invented Herbicide ${tag} Main Warehouse 4.00; Invented Herbicide ${tag} +Main Warehouse 4.00`)).toBe(true);
   expect(stockRows()).not.toContain('Invented Adjuvant');
 
+  // 8b. Sol r4 HIGH 4 on #3331: the office saved nothing since that tank, so the next one repeats it exactly, keeping the
+  //     crew's Main Warehouse although the plan says Invented Shed.
+  await page.goto('/mixer');
+  await page.getByLabel(`Mix for ${job1}`).check({ timeout: 20_000 });
+  await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
+  await expect(page.getByText('since the last tank')).toHaveCount(0);
+  await expect(page.getByRole('listitem').filter({ hasText: '0.5 gal/ac × 40 ac = 20 gal' }).getByRole('button', { name: /Warehouse/ })).toContainText('Main Warehouse');
+  await shot(page, info, '11b-repeat-keeps-crew-warehouse');
+
   // 9. Codex App P2 on #3331: the office switches the herbicide to the customer's own, so save_job gives that line a
   //    new id (it deletes and re-inserts the job's lines, as here). The next tank takes the new line from the plan
   //    instead of the last tank's old id, which the database would refuse every time.
@@ -341,14 +356,17 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
       SELECT ${id('l1b')}, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, true,
         (SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1) FROM public.job_chemicals WHERE id = ${id('l1')};
     DELETE FROM public.job_chemicals WHERE id = ${id('l1')};
-    -- A granule line no tank on this job ever named stands in for a product the crew removed: it stays out (Codex App P2 on #3353).
+    -- A granule line no tank on this job named: a fresh tank proposes the whole plan, and the crew removes what it skips.
     INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id)
       VALUES (${id('l5')}, ${id('j1')}, ${id('gran')}, 40, 'lb', 1, 'lb/ac', 2, 'Main Warehouse', false, NULL); COMMIT;`);
   const herbBefore = stockRows();
   await page.goto('/mixer');
   await page.getByLabel(`Mix for ${job1}`).check({ timeout: 20_000 });
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
+  await expect(page.getByText(`The office changed the plan for ${job1} since the last tank`)).toBeVisible();
   await expect(page.getByText('Source: (customer)')).toHaveCount(2);
+  await expect(page.getByLabel('Tank amount')).toHaveCount(3);
+  await page.getByRole('button', { name: `Remove Invented Granule ${tag}` }).click();
   await expect(page.getByLabel('Tank amount')).toHaveCount(2);
   for (const box of await page.getByLabel('Tank amount').all()) await box.fill('1');
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
@@ -367,7 +385,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByRole('button', { name: 'Back to jobs' }).click();
   await page.getByLabel(`Mix for ${job1}`).check({ timeout: 20_000 });
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
-  await expect(page.getByText(`The office changed a planned product on ${job1} since the last tank`)).toBeVisible();
+  await expect(page.getByText(`The office changed the plan for ${job1} since the last tank`)).toBeVisible();
   await expect(page.getByLabel('Tank amount')).toHaveCount(0);
   await shot(page, info, '13-emptied-plan-named');
 });

@@ -5,7 +5,8 @@ import { assertRpcResult, supabase } from './db';
 import { SprayReportUnavailableError, type SprayedFigures } from './sprayRecordFigures';
 
 type BatchPass = NonNullable<SprayedFigures['batch']>['fieldPayerAcres'][number];
-type PayerShare = { id: string; fraction: number };
+type PayerShare = { id: string; microPct: number };
+type SavedShare = { field_id: string; customer_id: string; split_pct: number };
 type DatedSplits = { field_id: string; has_split: boolean; version_id: string | null; history_known: boolean | null; payers: unknown };
 
 interface BatchPayers {
@@ -14,7 +15,7 @@ interface BatchPayers {
 }
 
 function payerUnavailable() {
-  return new SprayReportUnavailableError('The filed batch payers could not be confirmed. Ask the office to print the complete report.');
+  return new SprayReportUnavailableError('Ask the office to confirm the batch payers before printing the official report.');
 }
 
 function requireCustomerId(pass: BatchPass): string {
@@ -22,67 +23,84 @@ function requireCustomerId(pass: BatchPass): string {
   return pass.customerId;
 }
 
-function readVersionShares(payers: unknown): PayerShare[] {
+function groupSavedShares(rows: SavedShare[]) {
+  const byField = new Map<string, PayerShare[]>();
+  for (const row of rows) {
+    const shares = byField.get(row.field_id) ?? [];
+    shares.push({ id: row.customer_id, microPct: Math.round(row.split_pct * 1_000_000) });
+    byField.set(row.field_id, shares);
+  }
+  return byField;
+}
+
+function matchesInvoiceFallback(payers: unknown, current: PayerShare[]): boolean {
   if (!Array.isArray(payers) || payers.length === 0) throw payerUnavailable();
-  return payers.flatMap((value) => {
-    const { customer_id, product_share_micro_pct, application_share_micro_pct } = value ?? {};
-    if (typeof customer_id !== 'string' || typeof product_share_micro_pct !== 'number'
-      || typeof application_share_micro_pct !== 'number') throw payerUnavailable();
-    return product_share_micro_pct > 0 || application_share_micro_pct > 0
-      ? [{ id: customer_id, fraction: product_share_micro_pct / 100_000_000 }] : [];
+  return payers.length === current.length && current.every((share) => {
+    return payers.some((value: unknown) => {
+      if (!value || typeof value !== 'object') return false;
+      const row = value as Record<string, unknown>;
+      return row.customer_id === share.id && row.product_share_micro_pct === share.microPct
+        && row.application_share_micro_pct === share.microPct;
+    });
   });
 }
 
 async function verifyImportedHistory(records: DatedSplits[], date: string) {
   const imported = records.filter((row) => row.has_split && row.history_known !== true);
   if (imported.length === 0) return;
-  const ids = imported.flatMap((row) => row.version_id ?? []);
+  const ids = [...new Set(imported.flatMap((row) => row.version_id ?? []))];
+  if (imported.some((row) => !row.version_id)) throw payerUnavailable();
   const { data, error } = await supabase.from('field_billing_split_versions').select('id, created_at').in('id', ids);
-  if (ids.length !== imported.length || error || data?.length !== ids.length) throw payerUnavailable();
+  if (error || data?.length !== ids.length) throw payerUnavailable();
   // Imported splits reflect the split on the day of import. Earlier or same-day spray dates cannot prove it.
   if (data.some((row) => date <= todayInBusinessTz(new Date(row.created_at)))) {
-    throw new SprayReportUnavailableError('The spray date predates verified payer history. The office must confirm the filed payers before printing.');
+    throw new SprayReportUnavailableError('The spray date is on or before the start of verified payer history. Ask the office to confirm the batch payers before printing.');
   }
 }
 
-async function historyForPasses(passes: BatchPass[], overrides: Map<string, PayerShare[]>) {
+async function addVerifiedInvoiceFallbacks(passes: BatchPass[], sharesByField: Map<string, PayerShare[]>) {
   const byDate = new Map<string, Set<string>>();
   for (const pass of passes) {
-    if (pass.filedExtra || overrides.has(pass.fieldId)) continue;
+    if (pass.filedExtra || sharesByField.has(pass.fieldId)) continue;
     const fields = byDate.get(pass.date) ?? new Set<string>();
     fields.add(pass.fieldId);
     byDate.set(pass.date, fields);
   }
-  const dated = new Map<string, Map<string, PayerShare[] | null>>();
+  if (byDate.size === 0) return;
+  // Billing uses Field Setup only when the job has no saved split.
+  const fallbackFields = [...new Set([...byDate.values()].flatMap((fields) => [...fields]))];
+  const { data: defaults, count, error: defaultsError } = await supabase.from('field_billing_defaults')
+    .select('field_id, customer_id, split_pct', { count: 'exact' }).in('field_id', fallbackFields);
+  if (defaultsError || !defaults || defaults.length !== count) throw payerUnavailable();
+  const current = groupSavedShares(defaults);
   for (const [date, fields] of byDate) {
     const { data, error } = await supabase.rpc('field_split_as_of', { p_field_ids: [...fields], p_on_date: date });
-    if (error) throw payerUnavailable();
+    if (error || !data) throw payerUnavailable();
     const records = assertRpcResult<DatedSplits[]>(data, 'field_split_as_of');
     await verifyImportedHistory(records, date);
-    const shares = new Map(records.map((row) => [row.field_id, row.has_split ? readVersionShares(row.payers) : null]));
-    if ([...fields].some((fieldId) => !shares.has(fieldId))) throw payerUnavailable();
-    dated.set(date, shares);
+    const dated = new Map(records.map((row) => [row.field_id, row]));
+    for (const fieldId of fields) {
+      const row = dated.get(fieldId);
+      const split = current.get(fieldId);
+      if (!row?.has_split || !split || !matchesInvoiceFallback(row.payers, split)) throw payerUnavailable();
+      sharesByField.set(fieldId, split);
+    }
   }
-  return dated;
 }
 
 async function officeBatchPayers(jobId: string, passes: BatchPass[], totalAcres: number): Promise<BatchPayers> {
   const { data: saved, count, error } = await supabase.from('job_field_shares')
     .select('field_id, customer_id, split_pct', { count: 'exact' }).eq('job_id', jobId);
   if (error || !saved || saved.length !== count) throw payerUnavailable();
-  const overrides = new Map<string, PayerShare[]>();
-  for (const row of saved) {
-    const shares = overrides.get(row.field_id) ?? [];
-    shares.push({ id: row.customer_id, fraction: row.split_pct / 100 });
-    overrides.set(row.field_id, shares);
-  }
-  const dated = await historyForPasses(passes, overrides);
+  const sharesByField = groupSavedShares(saved);
+  await addVerifiedInvoiceFallbacks(passes, sharesByField);
   const acresByPayer = new Map<string, number>();
   for (const pass of passes) {
     // The filed extra payer wins even when that field has since joined the plan.
-    const shares = pass.filedExtra ? null : overrides.get(pass.fieldId) ?? dated.get(pass.date)?.get(pass.fieldId);
-    for (const payer of shares ?? [{ id: requireCustomerId(pass), fraction: 1 }]) {
-      acresByPayer.set(payer.id, (acresByPayer.get(payer.id) ?? 0) + pass.acres * payer.fraction);
+    const shares = pass.filedExtra ? [{ id: requireCustomerId(pass), microPct: 100_000_000 }] : sharesByField.get(pass.fieldId);
+    if (!shares) throw payerUnavailable();
+    for (const payer of shares) {
+      acresByPayer.set(payer.id, (acresByPayer.get(payer.id) ?? 0) + pass.acres * payer.microPct / 100_000_000);
     }
   }
   if (acresByPayer.size === 0) throw payerUnavailable();
@@ -104,7 +122,7 @@ async function crewBatchPayers(jobId: string, passes: BatchPass[]): Promise<Batc
     .select('field_id, customer_id', { count: 'exact' }).eq('job_id', jobId);
   if (error || !saved || saved.length !== count) throw payerUnavailable();
   const savedFields = new Set(saved.map((share) => share.field_id));
-  // Historical field splits are office-only. The crew can prove a planned pass only from explicit job shares.
+  // Historical field splits are office-only. The crew can prove a planned pass from saved job shares.
   const plannedIds = new Set(passes.filter((pass) => !pass.filedExtra).map((pass) => pass.fieldId));
   if ([...plannedIds].some((fieldId) => !savedFields.has(fieldId))) throw payerUnavailable();
   const needed = new Set(saved.filter((row) => plannedIds.has(row.field_id)).map((row) => row.customer_id));
@@ -129,8 +147,17 @@ async function crewBatchPayers(jobId: string, passes: BatchPass[]): Promise<Batc
   return { customers: [...people.values()] };
 }
 
-export async function readBatchReportPayers(jobId: string, figures: SprayedFigures | null, office: boolean): Promise<BatchPayers | null> {
+export async function readBatchReportPayers(
+  jobId: string,
+  figures: SprayedFigures | null,
+  { office, required }: { office: boolean; required: boolean },
+): Promise<BatchPayers | null> {
   if (!figures?.batch?.fieldPayerAcres.length) return null;
   const passes = figures.batch.fieldPayerAcres;
-  return office ? officeBatchPayers(jobId, passes, figures.sprayedAcres) : crewBatchPayers(jobId, passes);
+  try {
+    return await (office ? officeBatchPayers(jobId, passes, figures.sprayedAcres) : crewBatchPayers(jobId, passes));
+  } catch (error) {
+    if (required) throw error;
+    return { customers: [{ customer_name: 'Payer not verified. Ask the office.', account_number: null }], splits: [] };
+  }
 }

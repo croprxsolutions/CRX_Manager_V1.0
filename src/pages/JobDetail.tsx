@@ -1429,8 +1429,8 @@ export default function JobDetail() {
   // verified the job is saved (not dirty).
   // `strict` (default) = COMPLIANCE mode (#11 chemical report): billed customers are
   // resolved via the SECURITY DEFINER RPC and an incomplete resolution stops the
-  // report. All crew prints require a complete payer list. Office field sheets
-  // retain their existing placeholder and primary-customer fallbacks.
+  // report. A finished batch field sheet can label unverified payers. Ordinary
+  // crew sheets and office sheets keep their existing payer rules.
   const buildSheetDataFromState = async (strict = true, includeBatch = true): Promise<ApplicatorSheetData | null> => {
     // Pull REI/PHI/EPA/product_form for EVERY product on the job, including any
     // since-deactivated ones (allProducts is is_active=true only) — mirrors the
@@ -1463,7 +1463,7 @@ export default function JobDetail() {
     // customers an applicator's customers_select RLS hides (the #11 split-bill
     // omission). Only a SAVED job has rows to resolve; a brand-new/unsaved job (no id)
     // uses the in-memory fallback below.
-    const batchPayers = id ? await readBatchReportPayers(id, sprayed, !isCrew) : null;
+    const batchPayers = id ? await readBatchReportPayers(id, sprayed, { office: !isCrew, required: strict }) : null;
     let billedCustomers: ApplicatorSheetData['customers'] = batchPayers?.customers ?? [];
     let resolveComplete = batchPayers !== null;
     if (!batchPayers && !isNew && id) {

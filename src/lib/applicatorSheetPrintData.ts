@@ -372,9 +372,6 @@ export async function prepareApplicatorSheetPrintData(
     options.includeSafetySheet ? sheetSafety(data.products) : Promise.resolve(undefined),
     Promise.all(data.fields.map(({ field_id }) => field_id ? hazardSnapshot.get(field_id) : undefined)),
   ]);
-  if (data.filedPasses && data.total_acres > 0 && office && options.includeBillingSplits && billingSplits.length === 0) {
-    throw new SprayReportUnavailableError('The batch billing splits could not be confirmed. Try printing again.');
-  }
   const fields = data.fields.map((field, index) => {
     const snapshot = hazards[index];
     return {

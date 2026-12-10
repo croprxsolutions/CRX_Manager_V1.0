@@ -125,7 +125,7 @@ test('partial spray prints the sprayed figures; season acres credit the payer', 
 });
 
 test('a finished batch uses only its filed acres and product amounts in the three reports', async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   const [job, customer, extraPayer, north, south, extra, passA, passB, passExtra, removed, recordA, recordB, recordExtra,
     latePayer, filedSplit, currentSplit] = Array.from({ length: 16 }, () => randomUUID());
   const tag = job.slice(0, 8);
@@ -143,7 +143,7 @@ test('a finished batch uses only its filed acres and product amounts in the thre
         ('${extra}', '${extraPayer}', 'Invented Extra Field', 5);
       INSERT INTO public.field_billing_split_versions (id, field_id, version_number, effective_from, history_known, created_at) VALUES
         ('${filedSplit}', '${north}', 1, '1900-01-01', false, '2026-12-08T03:00:00Z'),
-        ('${currentSplit}', '${north}', 2, '2026-12-10', true, '2026-12-10T17:00:00Z');
+        ('${currentSplit}', '${north}', 2, '2026-12-08', true, '2026-12-08T12:00:00Z');
       INSERT INTO public.field_billing_split_payers (version_id, customer_id, product_share_micro_pct, application_share_micro_pct)
         VALUES ('${filedSplit}', '${customer}', 100000000, 100000000), ('${currentSplit}', '${latePayer}', 100000000, 100000000);
       INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, source_split_version_id)
@@ -152,6 +152,9 @@ test('a finished batch uses only its filed acres and product amounts in the thre
         VALUES ('${job}', '${number}', '${customer}', current_date, 'completed', 'batch', 100, 55);
       INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES
         ('${job}', '${north}', 60, 0), ('${job}', '${south}', 40, 1);
+      INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary, created_at) VALUES
+        ('${job}', '${north}', '${customer}', 100, true, '2026-12-07T20:00:00Z'),
+        ('${job}', '${south}', '${customer}', 100, true, '2026-12-07T20:00:00Z');
       INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, customer_supplied)
         VALUES ('${job}', '${PRODUCT}', 200, 'Gal', 2, 'Gal', true);
       INSERT INTO public.job_applied_records (id, job_id, application_date, applied_acres, review_decision, review_by, review_at)
@@ -177,6 +180,9 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       INSERT INTO public.application_record_fields (application_record_id, field_id, acres, sort_order) VALUES
         ('${recordA}', '${north}', 30, 0), ('${recordB}', '${south}', 20, 0), ('${recordExtra}', '${extra}', 5, 0);
       COMMIT;`);
+    const northInvoicePayer = () => localSql(`SELECT customer_id FROM public._job_transfer_shares_20270207('${job}')
+      WHERE field_id = '${north}';`);
+    expect(northInvoicePayer()).toBe(customer);
     await signIn(page);
     await page.goto('/jobs');
     const filter = page.getByRole('textbox', { name: 'Filter by job number' });
@@ -248,11 +254,40 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       expect.soft(report).toMatch(/Filed Extra Product.{0,60}\b6\s*Gal/i);
       expect.soft(report).not.toMatch(/\b200\s*Gal/i);
     }
+    // Exercise a legacy field with no saved split and a current default that differs from the spray date.
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      DELETE FROM public.job_field_shares WHERE job_id = '${job}' AND field_id = '${north}';
+      UPDATE public.field_billing_split_versions SET effective_from = '2026-12-10' WHERE id = '${currentSplit}';
+      COMMIT;`);
+    expect(northInvoicePayer()).toBe(latePayer);
+    await page.getByRole('button', { name: 'Chem Report', exact: true }).click();
+    await expect(page.getByText(/Ask the office to confirm the batch payers/)).toBeVisible();
+    await page.getByRole('button', { name: 'Field Sheet', exact: true }).click();
+    const unverifiedSheet = await print(printEnhanced, 'batch-unverified-sheet.pdf');
+    expect(unverifiedSheet).toContain('Payer not verified');
+    expect(unverifiedSheet).toMatch(/Filed Herbicide.{0,60}\b5\s*Gal/i);
+    expect(unverifiedSheet).not.toContain('Billing Splits');
+
+    await page.goto('/jobs');
+    await filter.fill(number);
+    await filter.press('Enter');
+    await row.getByRole('checkbox').check();
+    const unverifiedSummary = await print(() => page.getByRole('button', { name: 'Chemical Summary Report', exact: true }).click(), 'batch-unverified-summary.pdf');
+    expect(unverifiedSummary).toContain('Payer not verified');
+    expect(unverifiedSummary).toMatch(/Filed Herbicide \(987-654\).{0,30}5 Gal/);
+
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.field_billing_defaults SET customer_id = '${customer}' WHERE field_id = '${north}';
+      COMMIT;`);
+    const matching = await print(() => row.getByRole('button', { name: `Print chemical application report for job ${number}` }).click(), 'batch-matching-fallback.pdf');
+    expect(matching).toContain('Invented Batch Report Farm');
+
+    // Only this invented fixture changes an import timestamp to exercise a period with unverified history.
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       UPDATE public.field_billing_split_versions SET created_at = '2026-12-09T03:00:00Z' WHERE id = '${filedSplit}';
       COMMIT;`);
-    await page.getByRole('button', { name: 'Chem Report', exact: true }).click();
-    await expect(page.getByText(/The spray date predates verified payer history/)).toBeVisible();
+    await row.getByRole('button', { name: `Print chemical application report for job ${number}` }).click();
+    await expect(page.getByText(/Ask the office to confirm the batch payers/)).toBeVisible();
   } finally {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       DELETE FROM public.application_record_fields WHERE application_record_id IN ('${recordA}', '${recordB}', '${recordExtra}');

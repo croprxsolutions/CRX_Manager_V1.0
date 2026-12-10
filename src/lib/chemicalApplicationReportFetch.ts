@@ -88,6 +88,7 @@ interface ReportFetchOptions {
   includeBatch?: boolean;
   /** Defaults to true so the Chemical Application Report remains compliance-strict. */
   strict?: boolean;
+  allowUnverifiedBatchPayers?: boolean;
   /**
    * KI-195: prefer the EPA number the job kept. Finished totals use 'filed-only' to avoid treating a catalog
    * correction as a historical registration. Planning summaries pass false to use today's catalog.
@@ -102,7 +103,7 @@ interface ReportFetchOptions {
  */
 export async function fetchChemicalApplicationReportData(
   jobId: string,
-  { strict = true, keptEpa = true, office = true, includeBatch = true }: ReportFetchOptions = {},
+  { strict = true, keptEpa = true, office = true, includeBatch = true, allowUnverifiedBatchPayers = !strict }: ReportFetchOptions = {},
 ): Promise<ApplicatorSheetData | null> {
   const query = office
     ? supabase.from('jobs').select(`
@@ -186,7 +187,7 @@ export async function fetchChemicalApplicationReportData(
   // customers an applicator's customers_select RLS hides. If resolution is incomplete
   // (a billed customer with no resolvable name) this is a COMPLIANCE document — ABORT
   // (throw) so the caller never prints a silently-partial PDF or stamps printed_at.
-  const batchPayers = await readBatchReportPayers(jobId, sprayed, office);
+  const batchPayers = await readBatchReportPayers(jobId, sprayed, { office, required: !allowUnverifiedBatchPayers });
   const { customers: resolvedCustomers, complete } = batchPayers
     ? { customers: batchPayers.customers, complete: true }
     : await resolveBilledCustomers(jobId);

@@ -995,7 +995,7 @@ function Rebates() {
       />
 
       {/* ========== CLAIM MODAL ========== */}
-      <Modal open={cModalOpen} onClose={() => setCModalOpen(false)} title="New Rebate Claim">
+      <Modal open={cModalOpen} onClose={() => { if (!saving) setCModalOpen(false); }} title="New Rebate Claim">
         <div className="space-y-4">
           <UnconfirmedClaimNotice show={claimUnconfirmed} onStartNew={startFreshClaim} />
           <div>
@@ -1092,7 +1092,7 @@ function Rebates() {
           />
 
           <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setCModalOpen(false)}>
+            <Button variant="ghost" disabled={saving} onClick={() => setCModalOpen(false)}>
               Cancel
             </Button>
             <Button onClick={handleSaveClaim} loading={saving}>

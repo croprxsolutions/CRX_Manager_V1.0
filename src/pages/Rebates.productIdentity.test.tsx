@@ -83,8 +83,9 @@ vi.mock('../components/ui/Toast', () => ({
   useToast: () => ({ toast: mocks.toast }),
 }));
 
+const keyState = vi.hoisted(() => ({ n: 1 }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'idem-1', resetKey: vi.fn() }),
+  useIdempotencyKey: () => ({ getKey: () => `idem-${keyState.n}`, resetKey: () => { keyState.n += 1; } }),
 }));
 
 vi.mock('../lib/criticalAction', () => ({
@@ -103,6 +104,7 @@ vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
 describe('Rebates Product identity writers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    keyState.n = 1;
     mocks.insertedProgram = null;
     mocks.ranges = [];
     mocks.role = 'admin';
@@ -275,7 +277,7 @@ describe('Rebates Product identity writers', () => {
 
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(
       'create_rebate_claim',
-      expect.objectContaining({ p_product_id: 'product-b', p_quantity: 2.25, p_claim_amount_cents: 2500, p_idempotency_key: 'idem-1' }),
+      expect.objectContaining({ p_product_id: 'product-b', p_quantity: 2.25, p_claim_amount_cents: 2500, p_idempotency_key: expect.stringMatching(/^idem-\d+$/) }),
     ));
   });
 

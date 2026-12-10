@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { buildRunOverrides, flattenOverrides, NO_LIVE_TOOL_OVERRIDES } from './codex-computer-use.mjs'
+import { buildRunOverrides, flattenOverrides, NO_LIVE_TOOL_ARGS, NO_LIVE_TOOL_OVERRIDES } from './codex-computer-use.mjs'
 import { tempDir, removeTree } from './test-temp-dir.mjs'
 
 assert.deepEqual(flattenOverrides('mcp_servers.x', { command: 'C:\\a b\\n.exe', args: ['--y'], env: { K: 'v"q', 'a.b': 1 }, enabled: true }), [
@@ -11,6 +11,8 @@ assert.deepEqual(flattenOverrides('mcp_servers.x', { command: 'C:\\a b\\n.exe', 
   'mcp_servers.x.env."a.b"=1',
   'mcp_servers.x.enabled=true',
 ])
+
+assert.deepEqual(NO_LIVE_TOOL_ARGS, ['-c', 'features.apps=false', '-c', 'features.plugins=false', '-c', 'features.remote_plugin=false'])
 
 const home = tempDir('codex-cu-')
 try {

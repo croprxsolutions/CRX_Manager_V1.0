@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { NO_LIVE_TOOL_ARGS } from './lib/codex-computer-use.mjs';
 import {
   MIGRATION_HISTORY_FILE,
   MIGRATION_RECORDS_DIR,
@@ -180,6 +181,8 @@ export function buildReviewerCodexArgs({
     '--skip-git-repo-check',
     '--ephemeral',
     '--ignore-user-config',
+    // The flag alone leaves the ChatGPT connectors (Supabase, Vercel, GitHub) and remote plugins on.
+    ...NO_LIVE_TOOL_ARGS,
     '--model',
     model,
     '-c',

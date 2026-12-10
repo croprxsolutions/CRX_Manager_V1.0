@@ -7,7 +7,7 @@ const TANK = '2026-12-05T10:00:00Z';
 const AFTER_TANK = '2026-12-06T10:00:00Z';
 const warehouses = [{ id: 'w-main', name: 'Main Warehouse' }, { id: 'w-east', name: 'East Shed' }];
 const line = (patch: Partial<RecipeLine> = {}): RecipeLine => ({
-  id: 'line-1', job_id: 'job-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac',
+  id: 'line-1', job_id: 'job-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', unit: null,
   warehouse: 'East Shed', source_label: null, customer_supplied: false, saved_at: BEFORE_TANK, ...patch,
 });
 
@@ -26,7 +26,7 @@ describe('needsPlan', () => {
     const [planned] = draftFromRecipe([line()], 10, warehouses);
     expect(needsPlan([planned])).toBe(false);
     expect(needsPlan([{ ...planned, job_chemical_id: null, substitute_for: 'line-1', planned_product_id: null }])).toBe(true);
-    expect(needsPlan([withPlannedProduct({ ...planned, job_chemical_id: null, substitute_for: 'line-1', planned_product_id: null }, [line()])])).toBe(false);
+    expect(needsPlan([withPlannedProduct({ ...planned, job_chemical_id: null, substitute_for: 'line-1', planned_product_id: null }, [line()], warehouses)])).toBe(false);
   });
 });
 
@@ -36,6 +36,11 @@ describe('draftFromRecipe', () => {
     expect(row).toMatchObject({ amount: '', unit: 'fl oz', job_id: 'job-1', job_chemical_id: 'line-1', warehouse_id: 'w-east' });
     expect(row.plan_hint).toBe('Plan: 32 fl oz/ac × 40 ac = 1280 fl oz');
     expect(draftFromRecipe([line({ rate_per_acre: 0.004, rate_unit: 'gal/ac' })], 1, warehouses)[0].plan_hint).toBe('Plan: 0.004 gal/ac × 1 ac = 0.004 gal');
+  });
+
+  it('falls back to the line\'s own unit when it has no rate unit (mr-h)', () => {
+    expect(draftFromRecipe([line({ rate_per_acre: null, rate_unit: null, unit: 'gal' })], 10, warehouses)[0].unit).toBe('gal');
+    expect(draftFromRecipe([line({ rate_unit: 'fl oz/ac', unit: 'gal' })], 10, warehouses)[0].unit).toBe('fl oz');
   });
 
   it('marks a Customer-supplied line and falls back to Main Warehouse', () => {
@@ -85,9 +90,18 @@ describe('draftFromInputs', () => {
 
   it('a corrected substitute picked back to the planned product restores its line and source (Codex App P2)', () => {
     const [row] = draftFromInputs([input({ product_id: 'p-2', substitute_for: 'line-1', originating_job_chemical_id: 'line-1' })], warehouses);
-    const restored = changeProduct(withPlannedProduct(row, [line({ customer_supplied: true })]), { id: 'p-1', name: 'Herbicide' });
+    const restored = changeProduct(withPlannedProduct(row, [line({ customer_supplied: true })], warehouses), { id: 'p-1', name: 'Herbicide' });
     expect(restored).toMatchObject({ product_id: 'p-1', job_chemical_id: 'line-1', substitute_for: null, source_label: '(customer)' });
     expect(changeProduct(row, { id: 'p-1', name: 'Herbicide' })).toMatchObject({ substitute_for: 'line-1', job_chemical_id: null });
+  });
+
+  it('restoring the planned product also restores the planned line\'s warehouse, not the substitute\'s (mr-e)', () => {
+    const [row] = draftFromInputs([input({ product_id: 'p-2', substitute_for: 'line-1', originating_job_chemical_id: 'line-1', warehouse_id: 'w-main' })], warehouses);
+    const restored = changeProduct(withPlannedProduct(row, [line({ warehouse: 'East Shed' })], warehouses), { id: 'p-1', name: 'Herbicide' });
+    expect(restored).toMatchObject({ product_id: 'p-1', job_chemical_id: 'line-1', warehouse_id: 'w-east' });
+    // A fresh planned row swapped and swapped back keeps its own warehouse.
+    const [planned] = draftFromRecipe([line()], 10, warehouses);
+    expect(changeProduct(changeProduct(planned, { id: 'p-2', name: 'Other' }), { id: 'p-1', name: 'Herbicide' }).warehouse_id).toBe('w-east');
   });
 });
 

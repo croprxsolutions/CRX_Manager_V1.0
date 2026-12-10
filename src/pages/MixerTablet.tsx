@@ -14,7 +14,7 @@ import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
 import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
-  confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadRecipe,
+  confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadMixableJobs, loadRecipe,
   mixerErrorMessage, recordLeftover,
   type Choice, type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob, type RecipeLine,
 } from '../components/field-app/mixerTabletApi';
@@ -52,10 +52,16 @@ export default function MixerTablet() {
 
   async function startMix() {
     if (!choices || saving) return;
-    const picked = jobs.filter((job) => selected.has(job.job_id));
-    if (picked.length === 0) return;
+    const ticked = jobs.filter((job) => selected.has(job.job_id));
+    if (ticked.length === 0) return;
     setSaving(true);
     try {
+      const picked = await readTicked(ticked);
+      if (!picked) {
+        toast('error', 'A ticked job is no longer open to mix. The list was refreshed; tick the jobs again.');
+        void refresh();
+        return;
+      }
       const earlier = unsettledLoadId ? await showIfSaved(unsettledLoadId) : 'free';
       if (earlier === 'shown') return;
       const { rows, noPlan, changedPlan, recipe } = await proposeTank(picked, choices.warehouses);
@@ -249,6 +255,13 @@ export default function MixerTablet() {
   );
 }
 
+/** The ticked jobs as they are now, so the plan's acres are today's, not from when the list loaded (mr-a); null if one has closed. */
+async function readTicked(ticked: MixableJob[]): Promise<MixableJob[] | null> {
+  const fresh = await loadMixableJobs();
+  const picked = ticked.flatMap((job) => fresh.find((f) => f.job_id === job.job_id) ?? []);
+  return picked.length === ticked.length ? picked : null;
+}
+
 const isJobNotMixable = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '').startsWith('JOB_NOT_MIXABLE');
 
 /**
@@ -257,8 +270,25 @@ const isJobNotMixable = (error: unknown) => String((error as { message?: unknown
  * lost its planned product (Codex App P2). Then the read's error is thrown for the caller to show.
  */
 async function proposeTank(picked: MixableJob[], warehouses: Choice[]) {
-  let recipeError: unknown = null;
-  const recipe = await loadRecipe(picked.map((job) => job.job_id)).catch((error: unknown) => { recipeError = error; return null; });
+  // Every job's answer is read before deciding, so one job's timeout never hides another's "closed" (mr-g).
+  // A "closed" answer ends the wait at once, so one job that never answers cannot hold the screen (Luna MED).
+  const reads = await new Promise<PromiseSettledResult<RecipeLine[]>[]>((resolve) => {
+    const settled: PromiseSettledResult<RecipeLine[]>[] = [];
+    let waiting = picked.length;
+    picked.forEach((job, index) => {
+      loadRecipe([job.job_id]).then(
+        (value): PromiseSettledResult<RecipeLine[]> => ({ status: 'fulfilled', value }),
+        (reason: unknown): PromiseSettledResult<RecipeLine[]> => ({ status: 'rejected', reason }),
+      ).then((result) => {
+        settled[index] = result;
+        waiting -= 1;
+        if (waiting === 0 || (result.status === 'rejected' && isJobNotMixable(result.reason))) resolve(settled);
+      });
+    });
+  });
+  const errors = reads.flatMap((read) => (read.status === 'rejected' ? [read.reason as unknown] : []));
+  const recipeError = errors.find(isJobNotMixable) ?? errors[0] ?? null;
+  const recipe = errors.length > 0 ? null : reads.flatMap((read) => (read.status === 'fulfilled' ? read.value : []));
   const proposal = proposeRows(picked, recipe, warehouses);
   if (recipeError && (isJobNotMixable(recipeError) || proposal.noPlan.length > 0 || needsPlan(proposal.rows))) throw recipeError;
   return { ...proposal, recipe };

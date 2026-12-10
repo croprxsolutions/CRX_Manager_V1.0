@@ -212,7 +212,8 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData, into?: JsPDFWithAu
       doc.setFont('courier', 'normal');
       doc.setTextColor(120, 120, 120);
       doc.text(
-        [COMPANY_LEGAL_NAME, company.email, '(Old Print format)', `Generated ${generatedDateLabel()}`].filter(Boolean).join('   '),
+        // The invoice number on every sheet, so a sheet of a combined file goes to the right payer (M10 Sol HIGH).
+        [data.invoice_number, COMPANY_LEGAL_NAME, company.email, '(Old Print format)', `Generated ${generatedDateLabel()}`].filter(Boolean).join('   '),
         pageW / 2,
         footerY,
         { align: 'center' },
@@ -532,6 +533,8 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData, into?: JsPDFWithAu
     doc.setFontSize(8);
     doc.setTextColor(80, 80, 80);
     const lines = doc.splitTextToSize(data.footer_notes, pageW - margin * 2);
+    // Never over the footer: the activity log and pay-by line can end near the foot of the page (Sol MED).
+    if (y + (lines.length - 1) * 10 > pageH - 48) { drawLegacyFooter(); doc.addPage(); y = margin; }
     doc.text(lines, margin, y);
     y += lines.length * 10;
   }
@@ -540,7 +543,7 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData, into?: JsPDFWithAu
   if (owesNow(data)) {
     const stubTop = pageH - 48 - STUB_HEIGHT;
     if (y + 8 > stubTop) { drawLegacyFooter(); doc.addPage(); }
-    drawRemittanceStub(doc, data, company, 'courier', margin, stubTop);
+    drawRemittanceStub(doc, data, 'courier', margin, stubTop);
   }
 
   drawLegacyFooter();

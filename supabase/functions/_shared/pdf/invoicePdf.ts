@@ -933,10 +933,10 @@ export function drawInvoicePdf({ jsPDF, autoTable }: PdfLib, data: InvoicePdfDat
   }
   if (owesNow(data)) {
     if (p.y + 8 > p.bottom - STUB_HEIGHT) newPage(p);
-    drawRemittanceStub(doc, data, company, 'helvetica', Q_MARGIN_X, p.bottom - STUB_HEIGHT);
+    drawRemittanceStub(doc, data, 'helvetica', Q_MARGIN_X, p.bottom - STUB_HEIGHT);
   }
   // The legal name, as the old footer printed it: a paid invoice has no pay note to carry it.
-  drawPageFooters(doc, [COMPANY_LEGAL_NAME, company.email, company.phone && `Questions? Call ${company.phone}.`].filter(Boolean).join(' · '), firstPage);
+  drawPageFooters(doc, [COMPANY_LEGAL_NAME, company.email, company.phone && `Questions? Call ${company.phone}.`].filter(Boolean).join(' · '), firstPage, `${data.invoice_number} · `);
   return doc;
 }
 
@@ -1524,7 +1524,7 @@ export const STUB_HEIGHT = 128;
  * Total due on the right, and "Amount enclosed". Printed only while the invoice is owed (owesNow); both layouts draw it.
  */
 export function drawRemittanceStub(
-  doc: JsPDFWithAutoTable, data: InvoicePdfData, company: CompanyInfo, font: 'helvetica' | 'courier', margin: number, top: number,
+  doc: JsPDFWithAutoTable, data: InvoicePdfData, font: 'helvetica' | 'courier', margin: number, top: number,
 ): void {
   const pageW = doc.internal.pageSize.getWidth();
   const right = pageW - margin;
@@ -1544,11 +1544,9 @@ export function drawRemittanceStub(
   doc.text('PLEASE MAIL WITH PAYMENT TO', margin, y);
   doc.setTextColor(...Q_TEXT);
   doc.setFontSize(8.25);
-  // Settings' address is where checks go; without one (blank, or the default after a failed read) use the statement's
-  // remit-to, never the letterhead town (DEFAULT_COMPANY_INFO.address is a different place, Mason 2026-05-30).
-  const saved = company.address.trim();
-  const street = saved && saved !== DEFAULT_COMPANY_INFO.address ? [saved] : COMPANY_REMIT_ADDRESS.split('\n').slice(1);
-  const remit = [COMPANY_LEGAL_NAME, ...street].flatMap((text) => doc.splitTextToSize(text, colW) as string[]);
+  // The statement's remit-to (Mason confirmed it 2026-05-30), so an invoice and a statement never send checks to
+  // different places; Settings' Address may hold the letterhead or office town (gate F2, Sol MED).
+  const remit = COMPANY_REMIT_ADDRESS.split('\n').flatMap((text) => doc.splitTextToSize(text, colW) as string[]);
   remit.forEach((line, i) => {
     doc.setFont(font, i === 0 ? 'bold' : 'normal');
     y += 12;

@@ -72,9 +72,10 @@ export function drawCompanyBlock(doc: jsPDF, company: CompanyInfo, top: number, 
 /**
  * Every page from `firstPage`: the small logo top-right from its second page, a dashed rule, the footer text and
  * "Page X of Y". `firstPage` > 1 when the document already holds other invoices (one page per payer, M10): each
- * invoice numbers its own pages.
+ * invoice numbers its own pages. `pagePrefix` (an invoice number) names the document on every sheet, so a sheet of a
+ * combined file is never mailed to the wrong payer (M10 Sol HIGH).
  */
-export function drawPageFooters(doc: jsPDF, footerText: string, firstPage = 1): void {
+export function drawPageFooters(doc: jsPDF, footerText: string, firstPage = 1, pagePrefix = ""): void {
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
   const margin = Q_MARGIN_X;
@@ -83,7 +84,7 @@ export function drawPageFooters(doc: jsPDF, footerText: string, firstPage = 1): 
     doc.setPage(page);
     if (page > firstPage) drawLogo(doc, pageW - margin - Q_LOGO_SMALL_WIDTH, 24, Q_LOGO_SMALL_WIDTH);
     const footerY = pageH - Q_FOOTER_BASELINE;
-    const pageLabel = `Page ${page - firstPage + 1} of ${lastPage - firstPage + 1}`;
+    const pageLabel = `${pagePrefix}Page ${page - firstPage + 1} of ${lastPage - firstPage + 1}`;
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7.5);
     doc.setTextColor(...Q_FOOTER_TEXT);

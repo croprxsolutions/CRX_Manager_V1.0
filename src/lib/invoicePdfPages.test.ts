@@ -61,7 +61,7 @@ describe('invoice PDF page breaks (real jsPDF)', () => {
     expect(at('Delivery total').page).toBe(lastPage);
     expect(note.y).toBeGreaterThan(at('Delivery total').y);
     expect(at('INVOICE ACTIVITY LOG').y).toBeGreaterThan(note.y);
-    expect(at(`Page ${lastPage} of ${lastPage}`).page).toBe(lastPage);
+    expect(at(`CS-2026-0005-1 · Page ${lastPage} of ${lastPage}`).page).toBe(lastPage);
   });
 });
 
@@ -214,13 +214,17 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
     expect(texts.some((t) => t.startsWith('Paid in full'))).toBe(false);
   });
 
-  it("the stub's remit-to is the check mailing address, never the letterhead town, when Settings has none (gate F2)", () => {
-    const { texts } = draw({ ...page1, company: { name: 'Crop RX', phone: '', email: '', address: '' } });
-    const from = texts.indexOf('PLEASE MAIL WITH PAYMENT TO');
-    const remit = texts.slice(from, from + 4).join(' | ');
-    expect(remit).toContain('9100 E 2000th Ave');
-    expect(remit).not.toContain('West York');
-  });
+  // Gate F2 + Sol MED: the stub sends checks where the statement does, whatever Settings' Address holds.
+  for (const address of ['', 'West York, IL', '210 Main St, West York, IL 62478']) {
+    it(`the stub's remit-to is the statement's check mailing address (Settings address "${address}")`, () => {
+      const { texts } = draw({ ...page1, company: { name: 'Crop RX', phone: '', email: '', address } });
+      const from = texts.indexOf('PLEASE MAIL WITH PAYMENT TO');
+      const remit = texts.slice(from, from + 5).join(' | ');
+      expect(remit).toContain('9100 E 2000th Ave');
+      expect(remit).toContain('Annapolis, IL 62413');
+      expect(remit).not.toContain('West York');
+    });
+  }
 
   it('Old Print keeps the pay-by line above the footer however long the activity log runs (Luna r1 L3)', async () => {
     for (let n = 20; n <= 90; n += 1) {
@@ -270,6 +274,44 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
     expect(draw(credited).texts.some((t) => t.startsWith('Paid in full'))).toBe(false);
   });
 
+  it('every sheet of a combined file names its invoice, a continuation sheet too (Sol HIGH)', () => {
+    const many = { ...page1, items: Array.from({ length: 60 }, (_, i) => ({ ...page1.items[0], description: `Line ${i}`, product_name: `Line ${i}`, extended_cents: i === 0 ? 280794 : 0 })) };
+    const first = draw(many);
+    drawInvoicePdf({ jsPDF: recordingPdf([]), autoTable }, page2, first.doc);
+    const sheets = first.doc.getNumberOfPages();
+    expect(sheets).toBeGreaterThan(2); // payer A ran over a sheet
+    const labels = first.log.filter((d) => d.text.includes('Page ')).map((d) => [d.page, d.text]);
+    expect(labels).toHaveLength(sheets);
+    expect(labels.slice(0, -1).every(([, t]) => String(t).startsWith('CS-2026-0012-1 · '))).toBe(true);
+    expect(labels[labels.length - 1]).toEqual([sheets, 'CS-2026-0012-2 · Page 1 of 1']);
+  });
+
+  it('Old Print names the invoice in every footer (Sol HIGH)', async () => {
+    const log: Drawn[] = [];
+    const into = new (recordingPdf(log))({ orientation: 'portrait', unit: 'pt', format: 'letter' });
+    await generateInvoicePdf({ ...page1, company: { name: 'Crop RX', phone: '', email: '', address: '' }, options: { ...page1.options!, format: 'legacy' } }, into as never);
+    const footers = log.filter((d) => d.text.includes('(Old Print format)'));
+    expect(footers.length).toBeGreaterThan(0);
+    expect(footers.every((d) => d.text.includes('CS-2026-0012-1'))).toBe(true);
+  });
+
+  it('Old Print keeps a two-line footer note above the footer however long the activity log runs (Sol MED)', async () => {
+    const note = 'Thank you for your business. Questions about this invoice: call the office before the due date please.';
+    for (let n = 20; n <= 90; n += 1) {
+      const log: Drawn[] = [];
+      const into = new (recordingPdf(log))({ orientation: 'portrait', unit: 'pt', format: 'letter' });
+      await generateInvoicePdf({
+        ...page1, paid_amount_cents: n * 1000, credit_applied_cents: 0, balance_cents: 280794 - n * 1000, footer_notes: `${note} ${note}`,
+        activity: Array.from({ length: n }, (_, i) => ({ kind: 'PAY' as const, date: '2026-11-20', cents: 1000, description: `Payment, check #${i}` })),
+        company: { name: 'Crop RX', phone: '', email: '', address: '' }, options: { ...page1.options!, format: 'legacy' },
+      }, into as never);
+      const limit = into.internal.pageSize.getHeight() - 48;
+      for (const d of log.filter((t) => t.text.includes('Questions about this invoice') || t.text.includes('the due date please'))) {
+        expect(d.y, `${n} payments`).toBeLessThanOrEqual(limit);
+      }
+    }
+  });
+
   it('a draft that owes prints no stub (not yet billed)', () => {
     expect(draw({ ...page1, status: 'draft' }).texts).not.toContain('Detach and return this part with your payment');
   });
@@ -279,7 +321,7 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
     // The second invoice draws into the first's document, so its text lands in the first's record.
     expect(drawInvoicePdf({ jsPDF: recordingPdf([]), autoTable }, page2, first.doc)).toBe(first.doc);
     expect(first.doc.getNumberOfPages()).toBe(2);
-    expect(first.log.filter((d) => d.text.startsWith('Page ')).map((d) => [d.text, d.page])).toEqual([['Page 1 of 1', 1], ['Page 1 of 1', 2]]);
+    expect(first.log.filter((d) => d.text.includes('Page ')).map((d) => [d.text, d.page])).toEqual([['CS-2026-0012-1 · Page 1 of 1', 1], ['CS-2026-0012-2 · Page 1 of 1', 2]]);
     expect(first.at('159.00 GL')!.page).toBe(1);
     expect(first.at('106.00 GL')!.page).toBe(2);
     expect(first.log.filter((d) => d.text === 'Write CS-2026-0012-2 on your check.')).toEqual([]); // paid: no stub on page 2

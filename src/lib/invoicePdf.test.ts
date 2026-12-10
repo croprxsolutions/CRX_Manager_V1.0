@@ -1069,11 +1069,12 @@ describe('invoice PDF in the quote style', () => {
     expect((await tables()).some((t) => t.head[0] === 'Payer')).toBe(false);
   });
 
-  it('numbers every page "Page n of m" and draws the logo small from page 2', async () => {
+  it('numbers every page "<invoice> · Page n of m" and draws the logo small from page 2', async () => {
     mockDoc.getNumberOfPages.mockReturnValue(2);
-    await generateInvoicePdf(split());
-    expect(texts()).toContain('Page 1 of 2');
-    expect(texts()).toContain('Page 2 of 2');
+    const data = split();
+    await generateInvoicePdf(data);
+    expect(texts()).toContain(`${data.invoice_number} · Page 1 of 2`);
+    expect(texts()).toContain(`${data.invoice_number} · Page 2 of 2`);
     expect(mockDoc.setPage.mock.calls.map((c) => c[0])).toEqual([1, 2]);
     expect(mockDoc.addImage).toHaveBeenCalledTimes(2);
   });
@@ -1083,7 +1084,7 @@ describe('invoice PDF in the quote style', () => {
       vi.clearAllMocks();
       await generateInvoicePdf(moneyFixtures[name]);
       expect(texts()).toContain('Invoice total');
-      expect(texts()).toContain('Page 1 of 1');
+      expect(texts()).toContain(`${moneyFixtures[name].invoice_number} · Page 1 of 1`);
     }
     vi.clearAllMocks();
     await generateInvoicePdf(moneyFixtures.fieldApplication);

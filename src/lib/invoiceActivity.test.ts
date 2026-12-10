@@ -1,7 +1,7 @@
 /**
  * M10 Invoice Activity Log: the rows end at the invoice's Total due to the cent, whatever the ledger reads return.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   invoiceActivityLog, loadInvoiceActivity, takenDiscountCents, type ActivityInvoice,
 } from '../../supabase/functions/_shared/pdf/invoiceActivity.ts';
@@ -132,6 +132,20 @@ describe('loadInvoiceActivity', () => {
   it('leaves out a kind whose read fails (a rep cannot read write_offs) instead of refusing the PDF', async () => {
     const entries = await loadInvoiceActivity(fakeDb({ write_offs: { data: null, error: { message: 'permission denied' } } }), 'inv-1', 'chemical_sale');
     expect(entries).toEqual([]);
+  });
+});
+
+describe('loadInvoiceActivity business day (Sol MED)', () => {
+  it('builds the ISO day from date parts, not from a locale string a runtime may print differently', async () => {
+    const spy = vi.spyOn(Date.prototype, 'toLocaleDateString').mockReturnValue('11/25/2026');
+    try {
+      const rows = await loadInvoiceActivity(fakeDb({
+        prepay_applications: { data: [{ applied_amount_cents: 500, applied_at: '2026-11-26T03:00:00Z' }], error: null },
+      }), 'inv-1', 'chemical_sale');
+      expect(rows).toEqual([expect.objectContaining({ kind: 'PREPAY', date: '2026-11-25' })]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

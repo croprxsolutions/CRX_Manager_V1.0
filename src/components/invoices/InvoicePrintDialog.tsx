@@ -176,9 +176,10 @@ function SplitSaleOption({ payerPages, checked, onChange, disabled }: {
   disabled: boolean;
 }) {
   const pct = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
-  const pages = payerPages
-    .map((p, i) => `Page ${i + 1}: ${p.customer_name}${p.invoice_number ? `, ${p.invoice_number}` : ''} (${pct.format(p.split_percentage)}%).`)
-    .join(' ');
+  // Invoices, not sheet numbers: one can run over a sheet (Sol HIGH); each sheet's footer names its invoice.
+  const invoices = payerPages
+    .map((p) => `${p.customer_name}${p.invoice_number ? `, ${p.invoice_number}` : ''} (${pct.format(p.split_percentage)}%)`)
+    .join('; ');
   return (
     <fieldset disabled={disabled}>
       <legend className="text-xs font-medium text-secondary mb-1.5">Split sale</legend>
@@ -192,7 +193,9 @@ function SplitSaleOption({ payerPages, checked, onChange, disabled }: {
         <div>
           <div className="text-sm font-medium text-nav-dark">One page per customer on split sales</div>
           <div className="text-xs text-secondary">
-            {pages} Mail each page to its payer. One file holds all {payerPages.length} invoices: print it. To email one payer, turn this off.
+            {checked
+              ? `One file holds all ${payerPages.length} invoices, each starting on a new page: ${invoices}. Every page's footer names its invoice; mail each invoice's pages to its payer.`
+              : 'Prints this payer\'s invoice only, for emailing or mailing to them.'}
           </div>
         </div>
       </label>

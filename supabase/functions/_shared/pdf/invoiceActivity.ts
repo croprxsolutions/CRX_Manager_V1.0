@@ -129,7 +129,11 @@ function businessDay(ts: string | null | undefined): string | null {
   if (!ts) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(ts)) return ts;
   const d = new Date(ts);
-  return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  if (Number.isNaN(d.getTime())) return null;
+  // From the parts, not a locale string: a runtime may print en-CA as something other than YYYY-MM-DD (Sol MED).
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(d).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
 type Read = { data: unknown; error: unknown };

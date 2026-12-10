@@ -218,7 +218,10 @@ describe('InvoicePrintDialog', () => {
       const onPrint = vi.fn();
       render(<InvoicePrintDialog {...bill} onPrint={onPrint} />);
       expect(screen.getByRole('checkbox', { name: /one page per customer on split sales/i })).toBeChecked();
-      expect(screen.getByText(/Page 1: Maple Hollow Farms, CS-2026-0012-1 \(60%\)\. Page 2: Cedar Ridge Ag, CS-2026-0012-2 \(40%\)\./)).toBeInTheDocument();
+      // Sol HIGH: an invoice can run over a sheet, so the dialog names invoices, never sheet numbers.
+      const help = screen.getByText(/Maple Hollow Farms, CS-2026-0012-1 \(60%\); Cedar Ridge Ag, CS-2026-0012-2 \(40%\)\./);
+      expect(help.textContent).not.toMatch(/Page \d/);
+      expect(help.textContent).toMatch(/footer names its invoice/);
       const whoPays = screen.getByRole('checkbox', { name: /show who pays/i });
       expect(whoPays).toBeChecked();
       expect(whoPays).toBeDisabled();
@@ -231,6 +234,8 @@ describe('InvoicePrintDialog', () => {
       render(<InvoicePrintDialog {...bill} onPrint={onPrint} />);
       fireEvent.click(screen.getByRole('checkbox', { name: /one page per customer on split sales/i }));
       expect(screen.getByRole('checkbox', { name: /show who pays/i })).toBeEnabled();
+      // Sol LOW: no mailing directions for a file that holds one invoice.
+      expect(screen.queryByText(/Maple Hollow Farms, CS-2026-0012-1/)).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
       expect(onPrint.mock.calls[0][0]).not.toHaveProperty('one_page_per_payer');
     });

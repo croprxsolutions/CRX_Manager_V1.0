@@ -2806,7 +2806,7 @@ describe('InvoiceDetail — one main action per status, same actions and people 
     });
     const payers = [payer(3, 'Maple Hollow Farms'), payer(4, 'Cedar Ridge Ag')];
     vi.mocked(loadBillSplitPayers).mockResolvedValueOnce(payers);
-    vi.mocked(readablePayerPages).mockResolvedValueOnce(payers);
+    vi.mocked(readablePayerPages).mockResolvedValueOnce(payers).mockResolvedValueOnce(payers); // on load, then at download
     vi.mocked(loadInvoicePdfDataById).mockImplementation(async (id: string) => ({ invoice_number: id }) as never);
     renderInvoiceDetail();
     expect(await screen.findByText('Split invoice 1 of 2')).toBeInTheDocument();
@@ -2815,6 +2815,35 @@ describe('InvoiceDetail — one main action per status, same actions and people 
     await waitFor(() => expect(downloadInvoicePdfPages).toHaveBeenCalledWith([
       expect.objectContaining({ invoice_number: 'inv-123', options: { one_page_per_payer: true } }),
       expect.objectContaining({ invoice_number: 'inv-124', options: { one_page_per_payer: true } }),
+    ]));
+  });
+
+  // Sol MED: who may get a page is read again at download, so a payer voided since the screen loaded is left out.
+  it('one page per payer re-reads which payers are open at download', async () => {
+    const grouped = { ...draft, order_id: null, delivery_id: 'del-1', invoice_group_id: 'grp-1', customer: { farm_name: 'Maple Hollow Farms' } };
+    let reads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'invoices') {
+        reads += 1;
+        return buildChain({ data: reads === 3 ? ['inv-123', 'inv-124', 'inv-125'].map((id) => ({ id, invoice_post_version: 'v1' })) : grouped, error: null });
+      }
+      if (table === 'invoice_items') return buildChain({ data: lines, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    const payer = (n: number, name: string) => ({
+      invoice_id: `inv-12${n}`, invoice_number: `INV-0500-${n - 2}`, customer_name: name, split_percentage: 33.33, acres: null, amount_cents: 2000,
+    });
+    const payers = [payer(3, 'Maple Hollow Farms'), payer(4, 'Cedar Ridge Ag'), payer(5, 'Birch Lane Farms')];
+    vi.mocked(loadBillSplitPayers).mockResolvedValueOnce(payers);
+    vi.mocked(readablePayerPages).mockResolvedValueOnce(payers).mockResolvedValueOnce([payers[0], payers[2]]);
+    vi.mocked(loadInvoicePdfDataById).mockImplementation(async (id: string) => ({ invoice_number: id }) as never);
+    vi.mocked(downloadInvoicePdfPages).mockClear();
+    renderInvoiceDetail();
+    expect(await screen.findByText('Split invoice 1 of 3')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Print…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Print a page per payer' }));
+    await waitFor(() => expect(downloadInvoicePdfPages).toHaveBeenCalledWith([
+      expect.objectContaining({ invoice_number: 'inv-123' }), expect.objectContaining({ invoice_number: 'inv-125' }),
     ]));
   });
 

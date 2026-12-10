@@ -1,6 +1,6 @@
 **LOCAL CANDIDATE — NOT APPLIED.** No PR yet: `20270422150000_ingredient_acid_links_fill.sql` (SQL sha256: `549736d9d930d42cc99e7c78b21caae198145f9b722278a902d9a9691a8d55df`). Data only: links the 31 salt and ester ingredient forms to their acid with the acid share, creates 16 acid records, flags 5 existing ones as acids, and renames the glufosinate-ammonium record (Mason, 2026-12-09, CMP2-9). No product ingredient row changes.
 
-Apply after `20270421100000_merge_zeta_cypermethrin_duplicates.sql` if that lands first (stamp order). Pre-apply read-only checks (2026-12-09, live):
+Stamped after `20270422120000_merge_zeta_cypermethrin_duplicates.sql` (no shared rows). Pre-apply read-only checks (2026-12-09, live):
 - 30/30 form CAS found once;
 - the CAS-less form found once by name;
 - no new acid CAS or name taken;

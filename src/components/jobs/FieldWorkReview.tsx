@@ -369,6 +369,9 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
   const [tags, setTags] = useState<Map<string, string>>(new Map());
   // Link waits for both reads: a provisional list can make a shared field name look unique.
   const [loaded, setLoaded] = useState(false);
+  // A failed extra-field read keeps Link off: a missing same-named extra would make a planned name look unique.
+  const [extrasFailed, setExtrasFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   // The ids only, so a reload of the same fields (after a refused save) keeps the chosen field.
   const plannedKey = plannedFields.map((f) => f.field_id).join(',');
   useEffect(() => {
@@ -378,6 +381,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
     setExtras([]);
     setTags(new Map());
     setLoaded(false);
+    setExtrasFailed(false);
     const planned = plannedKey ? plannedKey.split(',') : [];
     void (async () => {
       let rows: { field_id: string; field_name: string; acres: number }[] = [];
@@ -387,7 +391,11 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
         rows = assertRpcResult<{ field_id: string; field_name: string; acres: number }[] | null>(data, 'get_field_extra_field_choices') ?? [];
         if (!cancelled) setExtras(rows.map((f) => ({ id: f.field_id, name: f.field_name, kind: `extra, ${acres(f.acres)}` })));
       } catch (error) {
-        if (!cancelled) toast('error', `Extra fields could not load: ${fieldWorkErrorMessage(error)}. Planned fields are still listed.`);
+        if (!cancelled) {
+          toast('error', `Extra fields could not load: ${fieldWorkErrorMessage(error)}.`);
+          setExtrasFailed(true);
+        }
+        return;
       }
       try {
         const read = await readFieldTags([...planned, ...rows.map((f) => f.field_id)]);
@@ -398,7 +406,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
       if (!cancelled) setLoaded(true);
     })();
     return () => { cancelled = true; };
-  }, [jobId, pass, plannedKey, toast]);
+  }, [jobId, pass, plannedKey, toast, attempt]);
   const all: Choice[] = [
     ...plannedFields.filter((f) => f.planned_acres > 0).map((f) => ({ id: f.field_id, name: f.field_name, kind: `planned, ${acres(f.planned_acres)}` })),
     ...extras,
@@ -417,7 +425,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
       footer={(
         <div className="flex justify-end gap-2">
           <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button disabled={busy || !loaded || !choices.some((c) => c.value === fieldId)} loading={busy || !loaded} onClick={link}>Link</Button>
+          <Button disabled={busy || !loaded || !choices.some((c) => c.value === fieldId)} loading={busy || (!loaded && !extrasFailed)} onClick={link}>Link</Button>
         </div>
       )}>
       <div className="space-y-3">
@@ -430,6 +438,12 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
         {hidden > 0 && (
           <p className="text-sm text-nav-dark">
             {hidden} field{hidden === 1 ? '' : 's'} share a name and could not be told apart, so {hidden === 1 ? 'it is' : 'they are'} not listed. Close and try again.
+          </p>
+        )}
+        {extrasFailed && (
+          <p role="alert" className="text-sm text-red-700">
+            The extra fields could not load, so Link stays off until they do.{' '}
+            <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
           </p>
         )}
         <Select label="Field" disabled={busy} value={fieldId} onChange={(e) => setFieldId(e.target.value)} options={choices} placeholder="Choose a field" />

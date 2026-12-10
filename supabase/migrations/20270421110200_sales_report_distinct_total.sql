@@ -39,13 +39,31 @@ BEGIN
     RAISE EXCEPTION 'Access denied: admin or sales_rep role required';
   END IF;
 
-  WITH filtered AS MATERIALIZED (
+  WITH report_orders AS MATERIALIZED (
+    SELECT o.*, public._order_has_bill_split(o.id) AS report_split
+    FROM public.orders o
+    WHERE o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided')
+      AND (p_start_date IS NULL OR o.order_date >= p_start_date)
+      AND (p_end_date IS NULL OR o.order_date <= p_end_date)
+      AND (p_sales_rep_id IS NULL OR o.salesman_id = p_sales_rep_id)
+      AND (p_season IS NULL OR o.season = p_season)
+  ), filtered AS MATERIALIZED (
     SELECT oi.id AS order_item_id, oi.product_id, oi.product_name, lp.customer_id, c.farm_name,
            o.salesman_id, COALESCE(rep.full_name, 'Unassigned') AS rep_name, p.category, o.order_date,
            o.id AS order_id, lp.quantity, lp.revenue, lp.cost, lp.revenue - lp.cost AS profit
     FROM public.order_items oi
-    JOIN public.orders o ON o.id = oi.order_id
-    CROSS JOIN LATERAL public._sales_line_payers(oi.id) lp
+    JOIN report_orders o ON o.id = oi.order_id
+    CROSS JOIN LATERAL (
+      SELECT o.customer_id, ROUND(oi.total_price, 2) AS revenue, oi.total_units_needed AS quantity,
+             ROUND(COALESCE(oi.cost_at_time_cents / 100.0, oi.cost_per_unit, 0) * oi.total_units_needed, 2) AS cost
+      WHERE NOT o.report_split
+        AND NOT EXISTS (SELECT 1 FROM public.invoice_items ii WHERE ii.order_item_id = oi.id)
+      UNION ALL
+      SELECT payer.customer_id, payer.revenue, payer.quantity, payer.cost
+      FROM public._sales_line_payers(oi.id) payer
+      WHERE o.report_split
+         OR EXISTS (SELECT 1 FROM public.invoice_items ii WHERE ii.order_item_id = oi.id)
+    ) lp
     JOIN public.customers c ON c.id = lp.customer_id
     JOIN public.products p ON p.id = oi.product_id
     LEFT JOIN public.profiles rep ON rep.id = o.salesman_id

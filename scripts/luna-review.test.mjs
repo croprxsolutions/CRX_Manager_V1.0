@@ -482,10 +482,10 @@ assert.match(nextStepHint("- LOW: b.ts:2\nRELEASE FOLLOW-UPS\n- HIGH [LIVE-UNCHA
 
 // --settled (retro, Mason, 2026-11-09): Luna re-raised one refuted finding in 4 of 8 rounds on PR #1688.
 {
-  // No flag: the prompt is fixed (hash re-pinned 2026-12-09 when Luna took Sol's shared brief).
+  // No flag: the prompt is fixed (hash re-pinned 2026-12-10: brief names data migrations that break empty replay, #3382).
   assert.equal(
     createHash("sha256").update(buildLunaPrompt({ diff: "+x\n", canary })).digest("hex"),
-    "947ab20bd2523a896b19aca81b9e5558ece0c0e91bc6dcb99908d0d8c60f86c1",
+    "cf4c7b54fd96c4379662d017dbb5ae2ac61decaaae1217c58aa3616b223565b4",
   );
   assert.equal(buildLunaPrompt({ diff: "+x\n", canary, settled: null }), buildLunaPrompt({ diff: "+x\n", canary }));
 

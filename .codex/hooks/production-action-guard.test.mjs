@@ -119,7 +119,13 @@ const withMainCompareDefault = (runGh, answer = MAIN_INSIDE_STAGING, prFiles = "
 // The merge gate refuses a PR with no title (owner hold) or no app-repository URL (fail closed). Fixtures written
 // before those were read get plain ones, unless a test passes `rawTitle` to see GitHub's answer as is.
 const APP_PR_URL = (n) => `https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/${n ?? 1}`;
-const withTitleDefault = (runGh) => runGh && ((args, ...rest) => {
+// The owner-hold title history (issue events) answers "never renamed" unless a test passes `renames`.
+const isRenameHistory = (args) => args?.[0] === "api" && args?.[1] === "--paginate" && /\/issues\/\d+\/events\?per_page=100$/.test(String(args?.[2] ?? ""));
+const withTitleDefault = (runGh, renames = "") => runGh && ((args, ...rest) => {
+  if (isRenameHistory(args)) {
+    if (renames instanceof Error) throw renames;
+    return renames;
+  }
   const out = runGh(args, ...rest);
   if (args?.[0] !== "pr" || args?.[1] !== "view") return out;
   try {
@@ -131,7 +137,7 @@ const withTitleDefault = (runGh) => runGh && ((args, ...rest) => {
 });
 const evaluateProductionAction = (options) => evaluateProductionActionRaw(
   { ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
-    ((threaded) => (options?.rawTitle ? threaded : withTitleDefault(threaded)))(options?.rawThreads ? options?.runGh : withThreadDefault(options?.runGh))) },
+    ((threaded) => (options?.rawTitle ? threaded : withTitleDefault(threaded, options?.renames)))(options?.rawThreads ? options?.runGh : withThreadDefault(options?.runGh))) },
 );
 
 // Codex lands staging PRs through the merge gate (Mason, 2026-12-10). A gh or connector merge now reads the PR
@@ -2108,6 +2114,24 @@ try {
       assert.match(r.reason, /Taha's own pull request/);
     }
     assert.match(withPr({ author: null }).reason, /author/, "GitHub not returning the author refuses (fail closed)");
+    // A hold cleared by a title edit goes to Claude; an unreadable title history refuses (Sol round 2).
+    const cleared = withPr({ title: "feat: x" }, { renames: "[HOLD FOR MASON] feat: x\n" });
+    assert.equal(cleared.blocked, true, "a PR whose title once carried the hold is not Codex's to land");
+    assert.match(cleared.reason, /once carried \[HOLD FOR MASON\]/);
+    assert.equal(withPr({ title: "feat: x" }, { renames: "fix typo in title\n" }).blocked, false, "an ordinary rename does not block");
+    assert.match(withPr({}, { renames: new Error("offline") }).reason, /title history could not be read/, "unreadable history refuses (fail closed)");
+    // A merge sharing a command with `gh pr edit` is refused before any lookup (retarget or title change after the check).
+    for (const command of [
+      `gh pr edit 123 --base feature/x && gh pr merge 123 --squash${PIN}`,
+      `gh pr edit 123 --title "feat: x"; gh pr merge 123 --squash${PIN}`,
+      `bash -c "gh pr edit 123 -B feature/x && gh pr merge 123 --squash${PIN}"`,
+    ]) {
+      const calls = [];
+      const r = evaluateProductionAction({ toolName: "PowerShell", toolInput: { command }, repoDir: risky.repo, nowMs: now, runGh: (args) => { calls.push(args); return JSON.stringify(mainPr); } });
+      assert.equal(r.blocked, true, `merge plus pr edit in one command is refused: ${command}`);
+      assert.match(r.reason, /cannot share a command with `gh pr edit`/);
+    }
+    assert.equal(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: "gh pr edit 123 --base staging" } }).blocked, false, "an edit on its own is allowed");
   }
 
   // Production stays off for Codex (Mason, 2026-12-10): live applies (dry runs too) and deploys are refused;

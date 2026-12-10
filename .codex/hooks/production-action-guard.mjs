@@ -754,6 +754,24 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
       ? "CODEX PRODUCTION GATE: this is Taha's own pull request; agents only comment on his PRs, and Taha or Mason merges them (AGENTS.md › Taha)."
       : "CODEX PRODUCTION GATE: GitHub did not return this pull request's author, so whether it is Taha's own PR could not be checked (fail closed).");
   }
+  // A hold cleared by a title edit is not proof of Mason's yes, which only the session he told can check:
+  // a PR whose title ever carried the marker is Claude's to land (Sol round 2, 2026-12-10).
+  const holdNumber = Number(pullRequest.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? request.selector : NaN));
+  if (!Number.isInteger(holdNumber)) {
+    return denied("CODEX PRODUCTION GATE: GitHub did not return this pull request's number, so its owner-hold history could not be read (fail closed).");
+  }
+  let renamedFrom;
+  try {
+    renamedFrom = String(runGh(["api", "--paginate", `repos/${prRepo}/issues/${holdNumber}/events?per_page=100`, "--jq", '.[] | select(.event == "renamed") | .rename.from'], repoDir));
+  } catch (error) {
+    return denied(`CODEX PRODUCTION GATE: this pull request's title history could not be read, so a cleared owner hold could not be ruled out (fail closed). ${error?.message || error}`);
+  }
+  if (/\[HOLD FOR MASON\]/i.test(renamedFrom)) {
+    return denied(
+      "CODEX PRODUCTION GATE: this pull request's title once carried [HOLD FOR MASON]. Only the session Mason told can check " +
+      "that his yes covers the current head, so Codex does not land it: hand it to Claude."
+    );
+  }
   // Landing claim (pr-claim-lib.mjs, fail open; #1948) — mirror of pr-merge-guard.mjs:
   // checked here, recorded at the command's allow point, so a denied merge claims nothing.
   const claimed = claim ? claim(pullRequest.headRefName, "merge", false) : "";
@@ -1475,6 +1493,12 @@ export function evaluateProductionAction({
   // 2026-09-08, SEC-001).
   if (mergeNearNestedCommand(command)) return denied(`CODEX PRODUCTION GATE: ${MERGE_NEAR_NESTED_REASON}`);
   const commandSegments = splitCommandSegments(command);
+  // The gate reads the PR before the command runs, so an edit in the same command (a retarget away from
+  // staging, a title change) would land after the check (Sol round 2, 2026-12-10). Text-based on purpose.
+  if (/\bpr\s+edit\b/i.test(command) &&
+      (/\bpr\s+merge\b|\/pulls\/[^/\s]+\/merge\b/i.test(command) || commandSegments.some((s) => ghMergeRequest(s) || ghApiMergeRequest(s)))) {
+    return denied("CODEX PRODUCTION GATE: a merge cannot share a command with `gh pr edit` (a base or title change would land after this check). Run the edit on its own first, then the merge as its own command.");
+  }
   // Merge requests that cleared every hard gate; their advisory lookups run
   // together at the very end, after the push segments too (Codex round 8).
   const deferredAdvisories = [];

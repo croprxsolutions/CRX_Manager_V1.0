@@ -105,3 +105,9 @@ None: Mason settled them 2026-12-10.
 ## Sol round 1 (2026-12-10)
 
 - HIGH fixed: Codex could merge a green staging PR authored by Taha; agents only comment on his PRs. Codex's gate now refuses a PR whose author is Taha's GitHub account (and an unreadable author). Claude's gate has the same gap (pre-existing): follow-up issue.
+
+## Sol round 2 (2026-12-10)
+
+- HIGH fixed: a retarget in the same shell command could land the merge outside staging after the check. A merge may no longer share a command with a PR edit.
+- HIGH fixed: removing the hold marker from the title erased the hold. Codex now reads the PR title history and hands any PR that ever carried the marker to Claude (unreadable history refuses).
+- Pre-existing in Claude's gate (title-only hold, retarget race, full-URL repository): follow-up issue.

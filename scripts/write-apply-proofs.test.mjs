@@ -62,6 +62,9 @@ assert.ok(!args.includes(prompt), 'migration SQL must never be placed in argv');
 assert.ok(args.length < 40, 'review argv should stay small regardless of migration size');
 assert.ok(args.includes('windows.sandbox="elevated"'), 'Windows reviewer must use the restricted native backend');
 assert.ok(args.includes('default_permissions="packet-review"'), 'reviewer must use the read-only packet profile');
+for (const o of ['features.apps=false', 'features.plugins=false', 'features.remote_plugin=false']) {
+  assert.equal(args[args.indexOf(o) - 1], '-c', `reviewer must switch off ChatGPT connectors: ${o}`);
+}
 assert.equal(REVIEW_TIMEOUT_MS, 900_000, 'large migration corpus reviews need the bounded 15-minute ceiling');
 assert.deepEqual(
   applyProofPaths('state', 'safe-name'),

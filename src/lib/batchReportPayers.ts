@@ -1,11 +1,12 @@
 import type { ApplicatorSheetBillingSplit, ApplicatorSheetCustomer } from './applicatorSheetData';
 import { fetchJobBilledCustomerRows } from './billedCustomersResolver';
+import { todayInBusinessTz } from './dateUtils';
 import { assertRpcResult, supabase } from './db';
 import { SprayReportUnavailableError, type SprayedFigures } from './sprayRecordFigures';
 
 type BatchPass = NonNullable<SprayedFigures['batch']>['fieldPayerAcres'][number];
 type PayerShare = { id: string; fraction: number };
-type DatedSplits = { field_id: string; has_split: boolean; payers: unknown };
+type DatedSplits = { field_id: string; has_split: boolean; version_id: string | null; history_known: boolean | null; payers: unknown };
 
 interface BatchPayers {
   customers: ApplicatorSheetCustomer[];
@@ -32,6 +33,18 @@ function readVersionShares(payers: unknown): PayerShare[] {
   });
 }
 
+async function verifyImportedHistory(records: DatedSplits[], date: string) {
+  const imported = records.filter((row) => row.has_split && row.history_known !== true);
+  if (imported.length === 0) return;
+  const ids = imported.flatMap((row) => row.version_id ?? []);
+  const { data, error } = await supabase.from('field_billing_split_versions').select('id, created_at').in('id', ids);
+  if (ids.length !== imported.length || error || data?.length !== ids.length) throw payerUnavailable();
+  // Imported splits reflect the split on the day of import. Earlier or same-day spray dates cannot prove it.
+  if (data.some((row) => date <= todayInBusinessTz(new Date(row.created_at)))) {
+    throw new SprayReportUnavailableError('The spray date predates verified payer history. The office must confirm the filed payers before printing.');
+  }
+}
+
 async function historyForPasses(passes: BatchPass[], overrides: Map<string, PayerShare[]>) {
   const byDate = new Map<string, Set<string>>();
   for (const pass of passes) {
@@ -45,6 +58,7 @@ async function historyForPasses(passes: BatchPass[], overrides: Map<string, Paye
     const { data, error } = await supabase.rpc('field_split_as_of', { p_field_ids: [...fields], p_on_date: date });
     if (error) throw payerUnavailable();
     const records = assertRpcResult<DatedSplits[]>(data, 'field_split_as_of');
+    await verifyImportedHistory(records, date);
     const shares = new Map(records.map((row) => [row.field_id, row.has_split ? readVersionShares(row.payers) : null]));
     if ([...fields].some((fieldId) => !shares.has(fieldId))) throw payerUnavailable();
     dated.set(date, shares);

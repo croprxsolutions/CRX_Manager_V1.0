@@ -125,6 +125,7 @@ test('partial spray prints the sprayed figures; season acres credit the payer', 
 });
 
 test('a finished batch uses only its filed acres and product amounts in the three reports', async ({ page }) => {
+  test.setTimeout(90_000);
   const [job, customer, extraPayer, north, south, extra, passA, passB, passExtra, removed, recordA, recordB, recordExtra,
     latePayer, filedSplit, currentSplit] = Array.from({ length: 16 }, () => randomUUID());
   const tag = job.slice(0, 8);
@@ -140,8 +141,9 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES
         ('${north}', '${customer}', 'Invented North', 60), ('${south}', '${customer}', 'Invented South', 40),
         ('${extra}', '${extraPayer}', 'Invented Extra Field', 5);
-      INSERT INTO public.field_billing_split_versions (id, field_id, version_number, effective_from) VALUES
-        ('${filedSplit}', '${north}', 1, '2026-12-08'), ('${currentSplit}', '${north}', 2, '2026-12-10');
+      INSERT INTO public.field_billing_split_versions (id, field_id, version_number, effective_from, history_known, created_at) VALUES
+        ('${filedSplit}', '${north}', 1, '1900-01-01', false, '2026-12-08T03:00:00Z'),
+        ('${currentSplit}', '${north}', 2, '2026-12-10', true, '2026-12-10T17:00:00Z');
       INSERT INTO public.field_billing_split_payers (version_id, customer_id, product_share_micro_pct, application_share_micro_pct)
         VALUES ('${filedSplit}', '${customer}', 100000000, 100000000), ('${currentSplit}', '${latePayer}', 100000000, 100000000);
       INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, source_split_version_id)
@@ -246,6 +248,11 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       expect.soft(report).toMatch(/Filed Extra Product.{0,60}\b6\s*Gal/i);
       expect.soft(report).not.toMatch(/\b200\s*Gal/i);
     }
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.field_billing_split_versions SET created_at = '2026-12-09T03:00:00Z' WHERE id = '${filedSplit}';
+      COMMIT;`);
+    await page.getByRole('button', { name: 'Chem Report', exact: true }).click();
+    await expect(page.getByText(/The spray date predates verified payer history/)).toBeVisible();
   } finally {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       DELETE FROM public.application_record_fields WHERE application_record_id IN ('${recordA}', '${recordB}', '${recordExtra}');

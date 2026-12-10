@@ -1,7 +1,7 @@
--- Reverse of 20270420160000_product_stock_split_followups.sql. Run as one transaction.
+-- Reverse of 20270422110000_product_stock_split_followups.sql. Run as one transaction.
 -- Restores the 20270416060000 preview body, the 20270417091500 caller_page_allowed body and the 20270416060000 read
 -- policy (which again lets Office with Products turned off read split history). Refuses unless both functions are
--- still the 20270420160000 bodies, so it never undoes a later change.
+-- still the 20270422110000 bodies, so it never undoes a later change.
 -- To remove Split stock entirely (only while no split is recorded), run this first, then product-stock-split-products-page-reverse.sql, then
 -- product-stock-split-reverse.sql, all in the same transaction.
 DO $precheck$
@@ -12,7 +12,7 @@ BEGIN
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
       WHERE p.oid = to_regprocedure('public.caller_page_allowed(text)'))
      IS DISTINCT FROM 'd89f6163ca80f9c4cbee9fecbd181adb' THEN
-    RAISE EXCEPTION 'REVERSE_SPLIT_FOLLOWUPS_DRIFT: a function is not the 20270420160000 body';
+    RAISE EXCEPTION 'REVERSE_SPLIT_FOLLOWUPS_DRIFT: a function is not the 20270422110000 body';
   END IF;
 END;
 $precheck$;

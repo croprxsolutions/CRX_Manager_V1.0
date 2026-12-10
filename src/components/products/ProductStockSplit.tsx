@@ -36,10 +36,10 @@ interface SplitPreview {
   source_free_before: number;
   target_before: number;
   target_after: number;
-  /** Admins only (catalog cost, never changed by a split); whole cents as text (20270420160000), a number before it. */
+  /** Admins only (catalog cost, never changed by a split); whole cents as text (20270422110000), a number before it. */
   source_cost_cents?: Cents;
   target_cost_cents?: Cents;
-  /** The change in the Inventory Value total; null only from the database before 20270420160000 (a product had no cost). */
+  /** The change in the Inventory Value total; null only from the database before 20270422110000 (a product had no cost). */
   value_change_cents?: Cents;
 }
 

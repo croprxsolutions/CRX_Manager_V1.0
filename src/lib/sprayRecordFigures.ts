@@ -19,6 +19,7 @@ interface SprayRecordRow {
   sprayed_revision: number | null;
   planned_acres: number | string | null;
   job_applied_record_id: string | null;
+  job_applied_record: { job_applied_record_fields: Array<{ field_id: string | null; extra_field: boolean }> } | null;
   customer_id: string | null;
   product_data: unknown;
   application_record_fields: RecordedField[] | null;
@@ -30,7 +31,8 @@ type FiledProduct = Pick<RawSheetProduct, 'product_id' | 'product_name' | 'unit'
 interface BatchFigures {
   fields: Map<string, RawSheetField>;
   products: FiledProduct[];
-  fieldPayerAcres: Array<{ fieldId: string; customerId: string | null; acres: number }>;
+  fieldPayerAcres: Array<{ fieldId: string; customerId: string | null; acres: number; filedExtra: boolean }>;
+  extraAcresByField: Map<string, number>;
 }
 
 export interface SprayedFigures {
@@ -50,7 +52,9 @@ function incompleteBatch(): Error {
 async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
   const { data, error } = await fetchAllRows((from, to) => supabase
     .from('application_records')
-    .select('id, created_at, sprayed_revision, planned_acres, job_applied_record_id, customer_id, product_data, application_record_fields(field_id, acres, field:fields(field_name, county, state, crop_type))', { count: 'exact' })
+    .select(`id, created_at, sprayed_revision, planned_acres, job_applied_record_id, customer_id, product_data,
+      job_applied_record:job_applied_records(job_applied_record_fields(field_id, extra_field)),
+      application_record_fields(field_id, acres, field:fields(field_name, county, state, crop_type))`, { count: 'exact' })
     .eq('source_type', 'job')
     .eq('source_id', jobId)
     .order('id')
@@ -105,15 +109,19 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
   const fieldAcres = new Map<string, number>();
   const fields = new Map<string, RawSheetField>();
   const fieldPayerAcres: BatchFigures['fieldPayerAcres'] = [];
+  const extraAcresByField = new Map<string, number>();
   const products = new Map<string, FiledProduct>();
   for (const pass of passes) {
     // Batch close files one legal row per pass and field.
     if (pass.application_record_fields?.length !== 1) throw incompleteBatch();
     const recordField = pass.application_record_fields[0];
     const field = filedField(recordField);
+    const savedField = pass.job_applied_record?.job_applied_record_fields[0];
+    if (savedField?.field_id !== field.field_id) throw incompleteBatch();
     fieldAcres.set(field.field_id, (fieldAcres.get(field.field_id) ?? 0) + field.acres);
     fields.set(field.field_id, field);
-    fieldPayerAcres.push({ fieldId: field.field_id, customerId: pass.customer_id, acres: field.acres });
+    if (savedField.extra_field) extraAcresByField.set(field.field_id, (extraAcresByField.get(field.field_id) ?? 0) + field.acres);
+    fieldPayerAcres.push({ fieldId: field.field_id, customerId: pass.customer_id, acres: field.acres, filedExtra: savedField.extra_field });
     if (!Array.isArray(pass.product_data)) throw incompleteBatch();
     for (const value of pass.product_data) {
       const product = filedProduct(value);
@@ -126,7 +134,8 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
     }
   }
   const sprayedAcres = [...fieldAcres.values()].reduce((sum, acres) => sum + acres, 0);
-  return { fieldAcres, plannedAcres: null, sprayedAcres, batch: { fields, fieldPayerAcres, products: [...products.values()] } };
+  return { fieldAcres, plannedAcres: null, sprayedAcres,
+    batch: { fields, fieldPayerAcres, extraAcresByField, products: [...products.values()] } };
 }
 
 function filedField({ field_id, acres: value, field }: RecordedField): RawSheetField {
@@ -186,7 +195,7 @@ export async function readExtraFieldPayers(
 ): Promise<Array<ApplicatorSheetCustomer & { id: string; acres: number }>> {
   const byCustomer = new Map<string, number>();
   for (const row of figures?.batch?.fieldPayerAcres ?? []) {
-    if (plannedFieldIds.has(row.fieldId)) continue;
+    if (!row.filedExtra && plannedFieldIds.has(row.fieldId)) continue;
     if (!row.customerId) throw incompleteBatch();
     byCustomer.set(row.customerId, (byCustomer.get(row.customerId) ?? 0) + row.acres);
   }

@@ -196,7 +196,9 @@ export async function fetchApplicatorSheetBillingSplits(
     const extraPayers = await readExtraFieldPayers(sprayed, new Set(jobFields.map((field) => field.field_id)), true);
     const allocatedAcres = new Map<string, number>();
     jobFields.forEach((field) => {
-      const acres = sprayedAcres(sprayed, field.field_id, field.acres_to_treat ?? 0);
+      // A pass filed as extra keeps its own payer even if the field later joins the plan.
+      const extraAcres = sprayed?.batch?.extraAcresByField.get(field.field_id) ?? 0;
+      const acres = sprayedAcres(sprayed, field.field_id, field.acres_to_treat ?? 0) - extraAcres;
       const fieldShares = sharesByField.get(field.field_id) ?? [{ field_id: field.field_id, customer_id: primaryCustomerId, split_pct: 100 }];
       fieldShares.forEach((share) => {
         if (!customerById.has(share.customer_id)) return;

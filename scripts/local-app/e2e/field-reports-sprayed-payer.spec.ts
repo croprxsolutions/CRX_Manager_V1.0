@@ -198,6 +198,14 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       await dialog.getByRole('button', { name: 'Print', exact: true }).click();
     };
     const sheet = await print(printEnhanced, 'batch-sheet.pdf');
+    // A plan edit must not transfer a pass that was saved as extra to a new payer.
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
+        VALUES ('${job}', '${extra}', 5, 2);
+      INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct)
+        VALUES ('${job}', '${extra}', '${customer}', 100);
+      UPDATE public.jobs SET total_acres = 105 WHERE id = '${job}';
+      COMMIT;`);
     await page.goto(`/jobs/${job}`);
     await expect(page.getByRole('heading', { name: number, exact: true })).toBeVisible();
     const detailChemical = await print(() => page.getByRole('button', { name: 'Chem Report', exact: true }).click(), 'batch-detail-chemical.pdf');
@@ -211,6 +219,8 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       expect.soft(report).toContain('Invented Extra Payer');
     }
     expect.soft(sheet).toMatch(/Billing Splits.{0,150}Invented Extra Payer 5\b/);
+    expect.soft(detailSheet).toMatch(/Billing Splits.{0,150}Invented Extra Payer 5\b/);
+    expect.soft(detailSheet).toMatch(/Billing Splits.{0,150}Invented Batch Report Farm 50\b/);
     for (const report of [chemical, summary, sheet, detailChemical, detailSheet]) {
       expect.soft(report).toMatch(/Filed Herbicide.{0,60}\b5\s*Gal/i);
       expect.soft(report).toMatch(/Filed Extra Product.{0,60}\b6\s*Gal/i);
@@ -223,6 +233,7 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       DELETE FROM public.job_applied_record_fields WHERE application_record_id IN ('${passA}', '${passB}', '${passExtra}', '${removed}');
       DELETE FROM public.job_applied_records WHERE id IN ('${passA}', '${passB}', '${passExtra}', '${removed}');
       DELETE FROM public.job_chemicals WHERE job_id = '${job}';
+      DELETE FROM public.job_field_shares WHERE job_id = '${job}';
       DELETE FROM public.job_fields WHERE job_id = '${job}';
       DELETE FROM public.jobs WHERE id = '${job}';
       DELETE FROM public.fields WHERE id IN ('${north}', '${south}', '${extra}');

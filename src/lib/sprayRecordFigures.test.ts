@@ -49,6 +49,7 @@ describe('readSprayedFigures', () => {
 
   const filed = (id: string, acres: number, quantity: number, rate: number, unit = 'Gal') => ({
     ...SPRAYED, id, job_applied_record_id: id,
+    job_applied_record: { job_applied_record_fields: [{ field_id: 'f1', extra_field: false }] },
     application_record_fields: [{ field_id: 'f1', acres }],
     product_data: [{ product_id: 'p1', product_name: 'Herbicide', unit, rate_unit: `${unit}/ac`,
       quantity, rate_per_acre: rate, epa_registration: '123-4' }],

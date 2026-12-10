@@ -125,6 +125,7 @@ export interface ApplicatorSheetHazards {
 export interface ApplicatorSheetField {
   /** Saved field id, used to attach optional application-history sections. */
   field_id?: string;
+  recordedExtraField?: boolean;
   /** 1-based stop number = sort_order + 1. */
   stop: number;
   field_name: string;
@@ -251,6 +252,7 @@ export interface ApplicatorSheetData {
 
 export interface RawSheetField {
   field_id: string;
+  recordedExtraField?: boolean;
   field_name: string;
   county: string | null;
   state: string | null;
@@ -314,6 +316,7 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
   const orderedFields = [...input.fields].sort((a, b) => a.sort_order - b.sort_order);
   const fields: ApplicatorSheetField[] = orderedFields.map((f, i) => ({
     field_id: f.field_id,
+    ...(f.recordedExtraField ? { recordedExtraField: true } : {}),
     stop: i + 1,
     field_name: f.field_name,
     county: f.county,

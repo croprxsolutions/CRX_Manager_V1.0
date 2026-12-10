@@ -4,6 +4,14 @@
  * Chemical Summary and the applicator sheet print these, so after a partial spray they match stock and the invoice.
  */
 import { supabase } from './db';
+import { fetchAllRows } from './pagedRead';
+import type { ApplicatorSheetCustomer, RawSheetField, RawSheetProduct } from './applicatorSheetData';
+
+interface RecordedField {
+  field_id: string | null;
+  acres: number | string | null;
+  field: { field_name: string; county: string | null; state: string | null; crop_type: string | null } | null;
+}
 
 interface SprayRecordRow {
   id: string;
@@ -11,7 +19,18 @@ interface SprayRecordRow {
   sprayed_revision: number | null;
   planned_acres: number | string | null;
   job_applied_record_id: string | null;
-  application_record_fields: Array<{ field_id: string | null; acres: number | string | null }> | null;
+  customer_id: string | null;
+  product_data: unknown;
+  application_record_fields: RecordedField[] | null;
+}
+
+type FiledProduct = Pick<RawSheetProduct, 'product_id' | 'product_name' | 'unit' | 'rate_unit' | 'epa_registration'>
+  & { total_quantity: number; rate_per_acre: number };
+
+interface BatchFigures {
+  fields: Map<string, RawSheetField>;
+  products: FiledProduct[];
+  fieldPayerAcres: Array<{ fieldId: string; customerId: string | null; acres: number }>;
 }
 
 export interface SprayedFigures {
@@ -19,38 +38,112 @@ export interface SprayedFigures {
   /** The record's planned and sprayed acre totals: each line's sprayed quantity is its plan scaled by them. */
   plannedAcres: number | null;
   sprayedAcres: number;
+  batch?: BatchFigures;
 }
 
-/**
- * The job's sprayed record, picked as billing picks it (_job_sprayed_record_20270418): the oldest job-level record
- * that kept what was sprayed. Null before completion, or for a job completed before KI-185: the plan stands.
- * `finishedForCrew`: a crew print of a finished job. Record access can hide the record from a crew member who is
- * not the job's applicator; when no record of the job is visible at all, the print is refused rather than silently
- * showing the plan (Luna 2026-12-10). A batch job keeps only per-pass records (close_field_job), so a crew member who
- * sees those passes prints as before (#3397 tracks batch figures).
- */
-export async function readSprayedFigures(jobId: string, finishedForCrew = false): Promise<SprayedFigures | null> {
-  const { data, error } = await supabase
+interface SprayedReadOptions { office?: boolean; finished?: boolean; includeBatch?: boolean }
+
+function incompleteBatch(): Error {
+  return new Error('The filed batch spray records are incomplete or unavailable. Ask the office to verify the job before printing.');
+}
+
+async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
+  const { data, error } = await fetchAllRows((from, to) => supabase
     .from('application_records')
-    .select('id, created_at, sprayed_revision, planned_acres, job_applied_record_id, application_record_fields(field_id, acres)')
+    .select('id, created_at, sprayed_revision, planned_acres, job_applied_record_id, customer_id, product_data, application_record_fields(field_id, acres, field:fields(field_name, county, state, crop_type))', { count: 'exact' })
     .eq('source_type', 'job')
-    .eq('source_id', jobId);
+    .eq('source_id', jobId)
+    .order('id')
+    .range(from, to));
   if (error) throw error;
-  const rows = (data ?? []) as unknown as SprayRecordRow[];
-  const jobRecords = rows.filter((rec) => rec.job_applied_record_id == null);
-  if (finishedForCrew && rows.length === 0) {
+  return (data ?? []) as unknown as SprayRecordRow[];
+}
+
+/** The oldest sprayed job-level record for ordinary jobs, or all filed passes for a closed batch. */
+export async function readSprayedFigures(jobId: string, options: SprayedReadOptions = {}): Promise<SprayedFigures | null> {
+  const { office = true, finished = false, includeBatch = true } = options;
+  const rows = await readFiledRecords(jobId);
+  if (!office && finished && rows.length === 0) {
     throw new Error('This finished job\'s spray record is not available to you. Ask the office to print it.');
   }
-  const record = jobRecords
-    .filter((rec) => rec.sprayed_revision != null)
+  const record = rows
+    .filter((rec) => rec.job_applied_record_id == null && rec.sprayed_revision != null)
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))[0];
-  if (!record) return null;
+  const filedPasses = rows.filter((rec) => rec.job_applied_record_id != null);
+  if (includeBatch && filedPasses.length > 0) return readBatchFigures(jobId, filedPasses, office);
+  if (record) return jobLevelFigures(record);
+  if (includeBatch && office && finished) {
+    const { data: job, error: jobError } = await supabase.from('jobs')
+      .select('stock_path, field_ended_unsprayed_at').eq('id', jobId).maybeSingle();
+    if (jobError) throw jobError;
+    if (job?.stock_path === 'batch' && job.field_ended_unsprayed_at) return gatherBatchFigures([]);
+    if (job?.stock_path === 'batch') throw incompleteBatch();
+  }
+  return null;
+}
+
+function jobLevelFigures(record: SprayRecordRow): SprayedFigures {
   const fieldAcres = new Map<string, number>();
   for (const rf of record.application_record_fields ?? []) {
     if (rf.field_id) fieldAcres.set(rf.field_id, (fieldAcres.get(rf.field_id) ?? 0) + Number(rf.acres ?? 0));
   }
   const sprayedAcres = [...fieldAcres.values()].reduce((sum, acres) => sum + acres, 0);
   return { fieldAcres, plannedAcres: record.planned_acres == null ? null : Number(record.planned_acres), sprayedAcres };
+}
+
+function filedProduct(value: unknown): FiledProduct {
+  if (!value || typeof value !== 'object') throw incompleteBatch();
+  const { product_id, product_name, quantity, unit, rate_unit, rate_per_acre, epa_registration } = value as Record<string, unknown>;
+  if (typeof product_id !== 'string' || typeof product_name !== 'string' || typeof unit !== 'string'
+    || typeof rate_unit !== 'string' || typeof quantity !== 'number' || !Number.isFinite(quantity)
+    || typeof rate_per_acre !== 'number' || !Number.isFinite(rate_per_acre)) throw incompleteBatch();
+  return { product_id, product_name, unit, rate_unit, rate_per_acre, total_quantity: quantity,
+    epa_registration: typeof epa_registration === 'string' ? epa_registration : null };
+}
+
+function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
+  const fieldAcres = new Map<string, number>();
+  const fields = new Map<string, RawSheetField>();
+  const fieldPayerAcres: BatchFigures['fieldPayerAcres'] = [];
+  const products = new Map<string, FiledProduct>();
+  for (const pass of passes) {
+    // Batch close files one legal row per pass and field.
+    if (pass.application_record_fields?.length !== 1) throw incompleteBatch();
+    const recordField = pass.application_record_fields[0];
+    const field = filedField(recordField);
+    fieldAcres.set(field.field_id, (fieldAcres.get(field.field_id) ?? 0) + field.acres);
+    fields.set(field.field_id, field);
+    fieldPayerAcres.push({ fieldId: field.field_id, customerId: pass.customer_id, acres: field.acres });
+    if (!Array.isArray(pass.product_data)) throw incompleteBatch();
+    for (const value of pass.product_data) {
+      const product = filedProduct(value);
+      // Rates can differ by pass. Keep each recorded rate and measure on its own line.
+      const key = JSON.stringify([product.product_id, product.product_name, product.epa_registration,
+        product.unit, product.rate_unit, product.rate_per_acre]);
+      const existing = products.get(key);
+      if (existing) existing.total_quantity += product.total_quantity;
+      else products.set(key, product);
+    }
+  }
+  const sprayedAcres = [...fieldAcres.values()].reduce((sum, acres) => sum + acres, 0);
+  return { fieldAcres, plannedAcres: null, sprayedAcres, batch: { fields, fieldPayerAcres, products: [...products.values()] } };
+}
+
+function filedField({ field_id, acres: value, field }: RecordedField): RawSheetField {
+  const acres = Number(value);
+  if (!field_id || !Number.isFinite(acres) || acres <= 0) throw incompleteBatch();
+  return { field_id, field_name: field?.field_name ?? 'Field', county: field?.county ?? null,
+    state: field?.state ?? null, crop: field?.crop_type ?? null, pest: null, acres, sort_order: 0 };
+}
+
+async function readBatchFigures(jobId: string, passes: SprayRecordRow[], office: boolean): Promise<SprayedFigures> {
+  const query = office ? supabase.from('jobs').select('applied_acres') : supabase.from('jobs_crew').select('applied_acres');
+  const { data: job, error } = await query.eq('id', jobId).maybeSingle();
+  if (error) throw error;
+  const figures = gatherBatchFigures(passes);
+  // RLS can let crew read their own records while hiding another applicator's passes.
+  if (job?.applied_acres == null || Math.abs(Number(job.applied_acres) - figures.sprayedAcres) > 0.000001) throw incompleteBatch();
+  return figures;
 }
 
 /** A job field's sprayed acres when the record kept them, else its planned acres. */
@@ -62,8 +155,55 @@ export function sprayedAcres(figures: SprayedFigures | null, fieldId: string, pl
  * Fields at their sprayed acres. A field with 0 sprayed stays listed at 0: the record shows it was not sprayed, and the
  * applicator sheet refuses to print when its field list differs from the saved job's.
  */
-export function sprayedFields<T extends { field_id: string; acres: number }>(figures: SprayedFigures | null, fields: T[]): T[] {
-  return figures ? fields.map((f) => ({ ...f, acres: sprayedAcres(figures, f.field_id, f.acres) })) : fields;
+export function sprayedFields(figures: SprayedFigures | null, fields: RawSheetField[]): RawSheetField[] {
+  if (!figures) return fields;
+  const planned = fields.map((f) => ({ ...f, acres: sprayedAcres(figures, f.field_id, f.acres) }));
+  const plannedIds = new Set(fields.map((f) => f.field_id));
+  const extra = [...(figures.batch?.fields.values() ?? [])].filter((f) => !plannedIds.has(f.field_id));
+  return [...planned, ...extra.sort((a, b) => a.field_name.localeCompare(b.field_name)).map((f) => ({
+    ...f, recordedExtraField: true, sort_order: Number.MAX_SAFE_INTEGER, acres: figures.fieldAcres.get(f.field_id) ?? 0,
+  }))];
+}
+
+export function sprayedProducts(
+  figures: SprayedFigures | null,
+  planned: RawSheetProduct[],
+  labels: ReadonlyMap<string, Pick<RawSheetProduct, 'product_form' | 'rei_hours' | 'phi_days'>>,
+): RawSheetProduct[] {
+  if (!figures?.batch) return planned.map((p) => ({ ...p, total_quantity: sprayedQuantity(figures, p.total_quantity) }));
+  const plannedById = new Map(planned.map((p) => [p.product_id, p]));
+  return figures.batch.products.map((p) => {
+    const label = labels.get(p.product_id ?? '');
+    const overrides = plannedById.get(p.product_id);
+    return { ...p, product_form: label?.product_form ?? null,
+      rei_hours: overrides?.rei_hours ?? label?.rei_hours ?? null, phi_days: overrides?.phi_days ?? label?.phi_days ?? null };
+  });
+}
+
+export async function readExtraFieldPayers(
+  figures: SprayedFigures | null, plannedFieldIds: ReadonlySet<string>, office: boolean,
+): Promise<Array<ApplicatorSheetCustomer & { id: string; acres: number }>> {
+  const byCustomer = new Map<string, number>();
+  for (const row of figures?.batch?.fieldPayerAcres ?? []) {
+    if (plannedFieldIds.has(row.fieldId)) continue;
+    if (!row.customerId) throw incompleteBatch();
+    byCustomer.set(row.customerId, (byCustomer.get(row.customerId) ?? 0) + row.acres);
+  }
+  if (byCustomer.size === 0) return [];
+  const columns = 'id, farm_name, account_number';
+  const query = office ? supabase.from('customers').select(columns) : supabase.from('customers_crew').select(columns);
+  const { data, error } = await query.in('id', [...byCustomer.keys()]);
+  if (error) throw error;
+  if (!data || data.length !== byCustomer.size) throw incompleteBatch();
+  return data.map((row) => {
+    if (!row.farm_name?.trim()) throw incompleteBatch();
+    return { id: row.id, customer_name: row.farm_name, account_number: row.account_number, acres: byCustomer.get(row.id) ?? 0 };
+  });
+}
+
+export function addExtraFieldPayers(customers: ApplicatorSheetCustomer[], extra: ApplicatorSheetCustomer[]): ApplicatorSheetCustomer[] {
+  return [...customers, ...extra.filter((payer) => !customers.some((current) =>
+    current.customer_name === payer.customer_name && current.account_number === payer.account_number))];
 }
 
 /**

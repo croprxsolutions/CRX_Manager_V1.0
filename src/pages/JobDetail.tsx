@@ -24,7 +24,7 @@ import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotenc
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
 import { applyKeptEpa } from '../lib/jobEpa';
-import { readSprayedFigures, sprayedFields, sprayedQuantity } from '../lib/sprayRecordFigures';
+import { addExtraFieldPayers, readExtraFieldPayers, readSprayedFigures, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
 import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
 import PrintOptionsDialog, { type ApplicatorPrintSelection } from '../components/jobs/PrintOptionsDialog';
@@ -1434,7 +1434,9 @@ export default function JobDetail() {
     // Pull REI/PHI/EPA/product_form for EVERY product on the job, including any
     // since-deactivated ones (allProducts is is_active=true only) — mirrors the
     // WPS-notice label fetch so a retired product still prints its compliance data.
-    const pids = chemRows.filter((c) => c.product_id).map((c) => c.product_id);
+    const finished = status === 'completed' || status === 'invoiced';
+    const sprayed = !isNew && id ? await readSprayedFigures(id, { office: !isCrew, finished }) : null;
+    const pids = [...new Set((sprayed?.batch?.products ?? chemRows).map((c) => c.product_id).filter((pid): pid is string => !!pid))];
     const labelById = new Map<string, { rei_hours: number | null; phi_days: number | null; epa_registration: string | null; product_form: ProductForm | null }>();
     if (pids.length > 0) {
       const { data: lp, error: lpErr } = await supabase
@@ -1452,7 +1454,7 @@ export default function JobDetail() {
       // with missing label data (Codex P2; mirrors the WPS-notice path).
       if (pids.some((pid) => !labelById.has(pid))) return null;
       // KI-195: the EPA number the job kept; a failed read throws to the caller's catch (no PDF).
-      if (!isNew && id) await applyKeptEpa(id, labelById, isEditable);
+      if (!isNew && id && !sprayed?.batch) await applyKeptEpa(id, labelById, isEditable);
     }
 
     // Billed customers via the SECURITY DEFINER RPC (saved job_field_shares →
@@ -1510,11 +1512,10 @@ export default function JobDetail() {
       applicatorName = (prof as { full_name?: string | null } | null)?.full_name ?? null;
     }
 
-    // #3242 audit: a finished job prints what was sprayed, matching stock and the invoice.
-    const sprayed = !isNew && id ? await readSprayedFigures(id, isCrew && (status === 'completed' || status === 'invoiced')) : null;
+    const extraPayers = await readExtraFieldPayers(sprayed, new Set(fieldRows.map((field) => field.field_id)), !isCrew);
     return buildApplicatorSheetData({
       job_number: jobNumber || 'draft',
-      customers: billedCustomers,
+      customers: addExtraFieldPayers(billedCustomers, extraPayers),
       scheduled_date: jobDate,
       scheduled_time: scheduledTime || null,
       applicator_name: applicatorName,
@@ -1535,7 +1536,7 @@ export default function JobDetail() {
             sort_order: f.sort_order,
           };
         })),
-      products: chemRows
+      products: sprayedProducts(sprayed, chemRows
         .filter((c) => c.product_id)
         .map((c) => {
           const lbl = labelById.get(c.product_id);
@@ -1552,13 +1553,13 @@ export default function JobDetail() {
             // convention the fetch path uses — so JobDetail's #11 report and the Jobs-list
             // report print byte-identical totals for a zero-quantity line (was
             // `parseFloat(c.quantity) || null`, which coerced a real 0 → null).
-            total_quantity: sprayedQuantity(sprayed, c.quantity.trim() === '' ? null : parseFloat(c.quantity)),
+            total_quantity: c.quantity.trim() === '' ? null : parseFloat(c.quantity),
             product_form: lbl?.product_form ?? null,
             rei_hours: c.rei_hours !== '' ? parseFloat(c.rei_hours) : (lbl?.rei_hours ?? null),
             phi_days: c.phi_days !== '' ? parseFloat(c.phi_days) : (lbl?.phi_days ?? null),
             epa_registration: lbl?.epa_registration ?? null,
           };
-        }),
+        }), labelById),
     });
   };
 

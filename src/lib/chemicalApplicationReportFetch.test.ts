@@ -74,7 +74,9 @@ const PRODUCT_LABEL_ROWS = [
 function wireSupabase(jobRow: unknown, labelRows: unknown, keptRows: unknown = [], sprayRecords: unknown = []) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'application_records') {
-      return { select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: sprayRecords, error: null }) }) }) };
+      return { select: () => ({ eq: () => ({ eq: () => ({ order: () => ({
+        range: async () => ({ data: sprayRecords, error: null, count: (sprayRecords as unknown[]).length }),
+      }) }) }) }) };
     }
     if (table === 'job_product_epa') {
       return { select: () => ({ eq: () => ({ in: () => Promise.resolve({ data: keptRows, error: null }) }) }) };
@@ -251,10 +253,17 @@ describe('fetchChemicalApplicationReportData — a partly sprayed job prints wha
 
   it('keeps the plan when the job has no sprayed record (not finished, or finished before KI-185)', async () => {
     const legacy = { ...SPRAYED, sprayed_revision: null };
-    const workEntry = { ...SPRAYED, id: 'ar-2', job_applied_record_id: 'jar-1' };
-    wireSupabase(TWO_FIELD_JOB, PRODUCT_LABEL_ROWS, [], [legacy, workEntry]);
+    wireSupabase(TWO_FIELD_JOB, PRODUCT_LABEL_ROWS, [], [legacy]);
     mockResolveBilledCustomers.mockResolvedValue(resolved);
     const data = (await fetchChemicalApplicationReportData('job-1'))!;
+    expect(data.total_acres).toBe(50);
+    expect(data.products[0].total_applied).toBe(100);
+  });
+
+  it('leaves filed batch usage out of planning reports', async () => {
+    wireSupabase(TWO_FIELD_JOB, PRODUCT_LABEL_ROWS, [], [{ ...SPRAYED, id: 'ar-2', job_applied_record_id: 'jar-1' }]);
+    mockResolveBilledCustomers.mockResolvedValue(resolved);
+    const data = (await fetchChemicalApplicationReportData('job-1', { keptEpa: false, includeBatch: false }))!;
     expect(data.total_acres).toBe(50);
     expect(data.products[0].total_applied).toBe(100);
   });

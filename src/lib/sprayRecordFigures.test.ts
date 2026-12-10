@@ -3,10 +3,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { mockFrom } = vi.hoisted(() => ({ mockFrom: vi.fn() }));
 vi.mock('./db', () => ({ supabase: { from: mockFrom } }));
 
-import { readSprayedFigures, sprayedQuantity } from './sprayRecordFigures';
+import { readSprayedFigures, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
 
-const answer = (rows: unknown[]) => mockFrom.mockReturnValue({
-  select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: rows, error: null }) }) }),
+const answer = (rows: unknown[], appliedAcres = 80, endedUnsprayed: string | null = null) => mockFrom.mockImplementation((table: string) => {
+  if (table === 'application_records') return {
+    select: () => ({ eq: () => ({ eq: () => ({ order: () => ({
+      range: async () => ({ data: rows, error: null, count: rows.length }),
+    }) }) }) }),
+  };
+  return { select: () => ({ eq: () => ({ maybeSingle: async () => ({
+    data: { stock_path: 'batch', applied_acres: appliedAcres, field_ended_unsprayed_at: endedUnsprayed }, error: null,
+  }) }) }) };
 });
 const SPRAYED = {
   id: 'ar-1', created_at: '2026-06-26T15:00:00Z', sprayed_revision: 1, planned_acres: '100', job_applied_record_id: null,
@@ -36,17 +43,42 @@ describe('readSprayedFigures', () => {
 
   it('refuses a crew print of a finished job whose record it cannot see, never printing the plan', async () => {
     answer([]);
-    await expect(readSprayedFigures('job-1', true)).rejects.toThrow(/not available to you/);
-    await expect(readSprayedFigures('job-1', false)).resolves.toBeNull();
+    await expect(readSprayedFigures('job-1', { office: false, finished: true })).rejects.toThrow(/not available to you/);
+    await expect(readSprayedFigures('job-1')).resolves.toBeNull();
   });
 
-  it('a crew print of a finished batch job (per-pass records only) prints as before, not refused', async () => {
-    answer([{ ...SPRAYED, id: 'ar-pass', job_applied_record_id: 'jar-1' }]);
-    await expect(readSprayedFigures('job-1', true)).resolves.toBeNull();
+  const filed = (id: string, acres: number, quantity: number, rate: number, unit = 'Gal') => ({
+    ...SPRAYED, id, job_applied_record_id: id,
+    application_record_fields: [{ field_id: 'f1', acres }],
+    product_data: [{ product_id: 'p1', product_name: 'Herbicide', unit, rate_unit: `${unit}/ac`,
+      quantity, rate_per_acre: rate, epa_registration: '123-4' }],
+  });
+
+  it('adds batch passes by matching unit and rate, and preserves recorded rates and EPA number', async () => {
+    answer([filed('a', 10, 5, 0.5), filed('b', 20, 10, 0.5), filed('c', 40, 40, 1), filed('d', 10, 10, 1, 'Lb')]);
+    const figures = await readSprayedFigures('job-1', { office: false, finished: true });
+    expect(figures?.fieldAcres.get('f1')).toBe(80);
+    expect(sprayedProducts(figures, [], new Map())).toMatchObject([
+      { total_quantity: 15, unit: 'Gal', rate_per_acre: 0.5, epa_registration: '123-4' },
+      { total_quantity: 40, unit: 'Gal', rate_per_acre: 1 },
+      { total_quantity: 10, unit: 'Lb', rate_per_acre: 1 },
+    ]);
+  });
+
+  it('refuses a batch print when crew can see only their own part of the job', async () => {
+    answer([filed('a', 60, 30, 0.5)], 80);
+    await expect(readSprayedFigures('job-1', { office: false, finished: true })).rejects.toThrow(/incomplete or unavailable/);
+  });
+
+  it('prints zero for a batch explicitly ended unsprayed and refuses missing filed passes otherwise', async () => {
+    answer([], 0, '2026-12-10T17:00:00Z');
+    await expect(readSprayedFigures('job-1', { finished: true })).resolves.toMatchObject({ sprayedAcres: 0, batch: { products: [] } });
+    answer([], 80);
+    await expect(readSprayedFigures('job-1', { finished: true })).rejects.toThrow(/incomplete or unavailable/);
   });
 
   it('a crew print of a job finished before KI-185 (a record with no sprayed figures) prints the plan', async () => {
     answer([{ ...SPRAYED, sprayed_revision: null }]);
-    await expect(readSprayedFigures('job-1', true)).resolves.toBeNull();
+    await expect(readSprayedFigures('job-1', { office: false, finished: true })).resolves.toBeNull();
   });
 });

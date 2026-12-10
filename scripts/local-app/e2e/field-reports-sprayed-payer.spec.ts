@@ -123,3 +123,110 @@ test('partial spray prints the sprayed figures; season acres credit the payer', 
   test.info().annotations.push({ type: 'season-acres-rows', description: JSON.stringify(seasonRows) });
   expect(seasonRows.map((r: { grower_name: string; acres: number }) => `${r.grower_name}|${Number(r.acres)}`)).toEqual([`${growerB}|80`]);
 });
+
+test('a finished batch uses only its filed acres and product amounts in the three reports', async ({ page }) => {
+  const [job, customer, extraPayer, north, south, extra, passA, passB, passExtra, removed, recordA, recordB, recordExtra] =
+    Array.from({ length: 13 }, () => randomUUID());
+  const tag = job.slice(0, 8);
+  const number = `BATCH-REPORT-${tag}`;
+  const actualOnlyProduct = 'c0ca1000-0000-4000-8000-000000000003';
+  const admin = localSql(`SELECT id FROM public.profiles WHERE email = '${process.env.LOCAL_TEST_EMAIL}' AND role = 'admin';`);
+  expect(admin).toMatch(/^[0-9a-f-]{36}$/);
+  try {
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      INSERT INTO public.customers (id, farm_name) VALUES
+        ('${customer}', 'Invented Batch Report Farm'), ('${extraPayer}', 'Invented Extra Payer');
+      INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES
+        ('${north}', '${customer}', 'Invented North', 60), ('${south}', '${customer}', 'Invented South', 40),
+        ('${extra}', '${extraPayer}', 'Invented Extra Field', 5);
+      INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, stock_path, total_acres, applied_acres)
+        VALUES ('${job}', '${number}', '${customer}', current_date, 'completed', 'batch', 100, 55);
+      INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES
+        ('${job}', '${north}', 60, 0), ('${job}', '${south}', 40, 1);
+      INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, customer_supplied)
+        VALUES ('${job}', '${PRODUCT}', 200, 'Gal', 2, 'Gal', true);
+      INSERT INTO public.job_applied_records (id, job_id, application_date, applied_acres, review_decision, review_by, review_at)
+      VALUES ('${passA}', '${job}', current_date, 30, 'kept', '${admin}', now()),
+        ('${passB}', '${job}', current_date, 20, 'kept', '${admin}', now()),
+        ('${passExtra}', '${job}', current_date, 5, 'kept', '${admin}', now()),
+        ('${removed}', '${job}', current_date, 10, 'removed', '${admin}', now());
+      INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres)
+      VALUES ('${passA}', '${north}', 30), ('${passB}', '${south}', 20), ('${removed}', '${north}', 10);
+      INSERT INTO public.job_applied_record_fields
+        (application_record_id, field_id, applied_acres, extra_field, extra_added_under_customer_id)
+        VALUES ('${passExtra}', '${extra}', 5, true, '${extraPayer}');
+      -- These are the final record snapshots close_field_job writes. A removed pass has no final record.
+      INSERT INTO public.application_records (id, record_number, source_type, source_id, customer_id, applicator_id,
+        field_id, application_date, total_acres, stock_deducted, job_applied_record_id, product_data)
+      VALUES ('${recordA}', 'AR-N-${tag}', 'job', '${job}', '${customer}', '${admin}', '${north}', current_date, 30, false, '${passA}',
+        '[{"product_id":"${PRODUCT}","product_name":"Filed Herbicide","quantity":3,"unit":"Gal","rate_per_acre":0.1,"rate_unit":"Gal"}]'),
+        ('${recordB}', 'AR-S-${tag}', 'job', '${job}', '${customer}', '${admin}', '${south}', current_date, 20, false, '${passB}',
+        '[{"product_id":"${PRODUCT}","product_name":"Filed Herbicide","quantity":2,"unit":"Gal","rate_per_acre":0.1,"rate_unit":"Gal"}]'),
+        ('${recordExtra}', 'AR-E-${tag}', 'job', '${job}', '${extraPayer}', '${admin}', '${extra}', current_date, 5, false, '${passExtra}',
+        '[{"product_id":"${actualOnlyProduct}","product_name":"Filed Extra Product","quantity":6,"unit":"Gal","rate_per_acre":1.2,"rate_unit":"Gal"}]');
+      INSERT INTO public.application_record_fields (application_record_id, field_id, acres, sort_order) VALUES
+        ('${recordA}', '${north}', 30, 0), ('${recordB}', '${south}', 20, 0), ('${recordExtra}', '${extra}', 5, 0);
+      COMMIT;`);
+    await signIn(page);
+    await page.goto('/jobs');
+    const filter = page.getByRole('textbox', { name: 'Filter by job number' });
+    await filter.fill(number);
+    await filter.press('Enter');
+    const row = page.locator('tbody tr').filter({ has: page.getByRole('button', { name: number, exact: true }) });
+    await expect(row).toHaveCount(1);
+
+    const print = async (click: () => Promise<void>, name: string) => {
+      const download = page.waitForEvent('download', { timeout: 60_000, predicate: (d) => d.suggestedFilename().toLowerCase().endsWith('.pdf') });
+      await click();
+      const path = test.info().outputPath(name);
+      await (await download).saveAs(path);
+      const result = await pdfText(path);
+      test.info().annotations.push({ type: name, description: result.slice(0, 1850) });
+      return result;
+    };
+    const chemical = await print(() => row.getByRole('button', { name: `Print chemical application report for job ${number}` }).click(), 'batch-chemical.pdf');
+    await row.getByRole('checkbox').check();
+    const summary = await print(() => page.getByRole('button', { name: 'Chemical Summary Report', exact: true }).click(), 'batch-summary.pdf');
+    await page.getByRole('button', { name: 'Applicator Sheets', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Print Applicator Field Sheet' });
+    const printEnhanced = async () => {
+      await dialog.getByRole('combobox', { name: 'Sheet format' }).selectOption('enhanced');
+      await dialog.getByRole('combobox', { name: 'Map pages' }).selectOption('none');
+      for (const label of ['Show previous applications on these fields', 'Show company banner/header', 'Print safety sheet']) {
+        await dialog.getByLabel(label, { exact: false }).selectOption('no');
+      }
+      await dialog.getByRole('button', { name: 'Print', exact: true }).click();
+    };
+    const sheet = await print(printEnhanced, 'batch-sheet.pdf');
+    await page.goto(`/jobs/${job}`);
+    await expect(page.getByRole('heading', { name: number, exact: true })).toBeVisible();
+    const detailChemical = await print(() => page.getByRole('button', { name: 'Chem Report', exact: true }).click(), 'batch-detail-chemical.pdf');
+    await page.getByRole('button', { name: 'Field Sheet', exact: true }).click();
+    const detailSheet = await print(printEnhanced, 'batch-detail-sheet.pdf');
+    for (const report of [chemical, sheet, detailChemical, detailSheet]) {
+      expect.soft(report).toMatch(/Total acres: 55\b/);
+      expect.soft(report).toMatch(/Invented North.{0,28}\b30\b/);
+      expect.soft(report).toMatch(/Invented South.{0,28}\b20\b/);
+      expect.soft(report).toMatch(/Invented Extra Field.{0,28}\b5\b/);
+      expect.soft(report).toContain('Invented Extra Payer');
+    }
+    expect.soft(sheet).toMatch(/Billing Splits.{0,150}Invented Extra Payer 5\b/);
+    for (const report of [chemical, summary, sheet, detailChemical, detailSheet]) {
+      expect.soft(report).toMatch(/Filed Herbicide.{0,60}\b5\s*Gal/i);
+      expect.soft(report).toMatch(/Filed Extra Product.{0,60}\b6\s*Gal/i);
+      expect.soft(report).not.toMatch(/\b200\s*Gal/i);
+    }
+  } finally {
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      DELETE FROM public.application_record_fields WHERE application_record_id IN ('${recordA}', '${recordB}', '${recordExtra}');
+      DELETE FROM public.application_records WHERE id IN ('${recordA}', '${recordB}', '${recordExtra}');
+      DELETE FROM public.job_applied_record_fields WHERE application_record_id IN ('${passA}', '${passB}', '${passExtra}', '${removed}');
+      DELETE FROM public.job_applied_records WHERE id IN ('${passA}', '${passB}', '${passExtra}', '${removed}');
+      DELETE FROM public.job_chemicals WHERE job_id = '${job}';
+      DELETE FROM public.job_fields WHERE job_id = '${job}';
+      DELETE FROM public.jobs WHERE id = '${job}';
+      DELETE FROM public.fields WHERE id IN ('${north}', '${south}', '${extra}');
+      DELETE FROM public.customers WHERE id IN ('${customer}', '${extraPayer}');
+      COMMIT;`);
+  }
+});

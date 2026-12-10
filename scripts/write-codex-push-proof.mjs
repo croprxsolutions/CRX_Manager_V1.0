@@ -135,18 +135,24 @@ export const CODEX_VERDICT_TOKEN = "CODEX_PROOF_VERDICT";
 export const SOL_REPORT_HEADER = "SOL_REVIEW_REPORT v1";
 export const SOL_CLEAN_LINE = `${CODEX_VERDICT_TOKEN}: CLEAN`;
 
-const SOL_REPORT_LOCATION = String.raw`\S+:\d+(?:-\d+)?`;
-const SOL_FINDING_ROW_RE = new RegExp(String.raw`^FINDING (MED|LOW): (${SOL_REPORT_LOCATION}) - (\S.*)$`);
+// Plain-ASCII grammar (Luna on 3877e70b5d): the parser never normalizes text. Every nonblank line must be
+// printable ASCII (no control, zero-width or non-ASCII character), a file:line is a repo-relative path of
+// ASCII path characters (non-ASCII or spaces arrive percent-encoded), and a summary is plain words and
+// sentence punctuation, so no Markdown, HTML, entity, underscore or homoglyph can split or hide a word.
+const SOL_REPORT_NON_ASCII_RE = /[^\x20-\x7E]/;
+const SOL_REPORT_LOCATION = String.raw`(?!/)[A-Za-z0-9._%+@/-]+:\d+(?:-\d+)?`;
+const SOL_REPORT_SUMMARY = String.raw`[A-Za-z0-9.,:;!?()'"/=+%-][A-Za-z0-9 .,:;!?()'"/=+%-]*`;
+const SOL_FINDING_ROW_RE = new RegExp(String.raw`^FINDING (MED|LOW): (${SOL_REPORT_LOCATION}) - (${SOL_REPORT_SUMMARY})$`);
 const SOL_FOLLOW_UP_ROW_RE = new RegExp(
-  String.raw`^FOLLOW_UP (BLOCKER|HIGH|MED|LOW) \[([^\]]+)\]: (${SOL_REPORT_LOCATION}) - (\S.*)$`,
+  String.raw`^FOLLOW_UP (BLOCKER|HIGH|MED|LOW) \[([^\]]+)\]: (${SOL_REPORT_LOCATION}) - (${SOL_REPORT_SUMMARY})$`,
 );
 // Reserved control words (Terra on 93755c7d4c): a row's severity lives only in its severity field, and the
-// machine tokens only on their own framing or BLOCKERS-report lines. Whole words, any case; `_` counts as part
-// of a word, so names like highlighter, blocker_list or SOL_FINDINGS_TABLE stay allowed.
+// machine tokens only on their own framing or BLOCKERS-report lines. Whole words, any case, so highlighter
+// stays allowed. Every machine token holds an underscore, which a summary cannot, so only paths need that check.
 const SOL_REPORT_MACHINE_TOKEN_RE = /\b(?:CODEX_PROOF_VERDICT|SOL_REVIEW_REPORT|SOL_FINDING|SOL_FINDING_COUNT)\b/i;
 const SOL_REPORT_SEVERITY_WORD_RE = /\b(?:BLOCKER|HIGH)S?\b/i;
 const usesReservedWord = (location, summary) =>
-  SOL_REPORT_MACHINE_TOKEN_RE.test(location) || SOL_REPORT_MACHINE_TOKEN_RE.test(summary) || SOL_REPORT_SEVERITY_WORD_RE.test(summary);
+  SOL_REPORT_MACHINE_TOKEN_RE.test(location) || SOL_REPORT_SEVERITY_WORD_RE.test(summary);
 const RESERVED_WORD_PROBLEM = "uses a reserved report word in its location or summary";
 
 // Returns { findings, followUps } for a valid report, or { problem } naming the first fault.
@@ -158,6 +164,8 @@ export function parseSolCleanReport(stdout, { followUpTags = [] } = {}) {
     .filter((row) => row.text.trim());
   const padded = rows.find((row) => row.text !== row.text.trimEnd());
   if (padded) return { problem: `line ${padded.n} has trailing spaces or tabs` };
+  const nonAscii = rows.find((row) => SOL_REPORT_NON_ASCII_RE.test(row.text));
+  if (nonAscii) return { problem: `line ${nonAscii.n} has a control, invisible or non-ASCII character` };
   if (rows[0]?.text !== SOL_REPORT_HEADER) return { problem: `the first line is not exactly "${SOL_REPORT_HEADER}"` };
   if (rows.length < 2 || rows.at(-1).text !== SOL_CLEAN_LINE) return { problem: `the last line is not exactly "${SOL_CLEAN_LINE}"` };
   const findings = [];
@@ -210,6 +218,11 @@ export function solReportFormatLines({ cleanWhen, blockersWhen, blockersReport, 
     "Reserved control words: never write BLOCKER or HIGH (any case, singular or plural) in a summary, and never",
     `write ${CODEX_VERDICT_TOKEN}, SOL_REVIEW_REPORT, SOL_FINDING or SOL_FINDING_COUNT in a summary or a`,
     "file:line. A row's severity goes only in its severity field; a summary that uses one of these words refuses the report.",
+    "Plain ASCII only, because the wrapper checks characters mechanically and never cleans text up: no tabs,",
+    "control, zero-width or non-ASCII characters on any line. A summary uses only letters, digits, spaces and",
+    ". , : ; ! ? ( ) ' \" / - = + %, with no Markdown, HTML or entities (so no [ ] _ * ` \\ < > & # ~).",
+    "A file:line is a repo-relative path of letters, digits and / . - _ % + @ with no leading slash; write any",
+    "space or non-ASCII character in a file name as percent-encoded UTF-8 (for example caf%C3%A9%20notes.md:3).",
     tags
       ? `This review allows only these follow-up tags: ${tags}. A finding that carries one is a FOLLOW_UP line at its real severity, never a FINDING line.`
       : "This review allows no follow-up tags: write every minor note as a FINDING MED or FINDING LOW line.",

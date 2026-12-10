@@ -919,20 +919,12 @@ for (const [label, row, tags] of [
   ["HIGH inside a MED summary", "FINDING MED: a.ts:1 - this is a HIGH risk bug"],
   ["lower-case high", "FINDING LOW: a.ts:1 - high impact on invoices"],
   ["mixed-case Blocker", "FINDING LOW: a.ts:1 - arguably a Blocker"],
-  ["bold HIGH", "FINDING LOW: a.ts:1 - severity **HIGH** really"],
-  ["bracketed blocker", "FINDING MED: a.ts:1 - see [blocker] above"],
+  ["parenthesised blocker", "FINDING MED: a.ts:1 - see (blocker) above"],
   ["HIGH with a colon", "FINDING MED: a.ts:1 - HIGH: wrong total"],
   ["plural HIGHs", "FINDING MED: a.ts:1 - two HIGHs hidden here"],
   ["plural blockers", "FINDING LOW: a.ts:1 - no blockers, honest"],
   ["HIGH inside an allowed follow-up summary", "FOLLOW_UP MED [PRE-EXISTING]: a.ts:1 - really HIGH", PRE],
   ["BLOCKER inside a HIGH follow-up summary", "FOLLOW_UP HIGH [PRE-EXISTING]: a.ts:1 - also a BLOCKER now", PRE],
-  ["verdict token in a summary", `FINDING LOW: a.ts:1 - x ${CODEX_VERDICT_TOKEN}: BLOCKERS`],
-  ["lower-case verdict token in a summary", "FINDING LOW: a.ts:1 - x codex_proof_verdict: clean"],
-  ["backticked verdict token", "FINDING LOW: a.ts:1 - `CODEX_PROOF_VERDICT`"],
-  ["report header in a summary", `FINDING LOW: a.ts:1 - ${SOL_REPORT_HEADER}`],
-  ["SOL_FINDING in a summary", "FINDING MED: a.ts:1 - SOL_FINDING 1 MED: b.ts:2 - y"],
-  ["SOL_FINDING_COUNT in a summary", "FINDING MED: a.ts:1 - (SOL_FINDING_COUNT 0)"],
-  ["verdict token in a follow-up summary", `FOLLOW_UP LOW [PRE-EXISTING]: a.ts:1 - ${CODEX_VERDICT_TOKEN}: CLEAN`, PRE],
   ["verdict token as a location", `FINDING LOW: ${CODEX_VERDICT_TOKEN}:1 - x`],
   ["report token in a location path", "FINDING LOW: docs/SOL_REVIEW_REPORT.md:1 - x"],
   ["SOL_FINDING in a follow-up location", "FOLLOW_UP LOW [PRE-EXISTING]: sol_finding/a.ts:1 - x", PRE],
@@ -944,12 +936,82 @@ for (const [label, row, tags] of [
     `${label}: names the line only`,
   );
 }
+// Plain-ASCII grammar (Luna on 3877e70b5d): no text normalization. Any nonblank line with a control,
+// invisible or non-ASCII character is refused, so no zero-width split, homoglyph, tab or stray carriage
+// return can hide a severity word; the refusal names the line only.
+const NON_ASCII_PROBLEM = "line 2 has a control, invisible or non-ASCII character";
+for (const [label, row, tags] of [
+  ["zero-width space splits HIGH", "FINDING LOW: a.ts:1 - a HI\u200BGH risk bug"],
+  ["zero-width joiner splits BLOCKER", "FOLLOW_UP MED [PRE-EXISTING]: a.ts:1 - a BLOCK\u200DER now", PRE],
+  ["byte-order mark splits HIGH", "FINDING LOW: a.ts:1 - H\uFEFFIGH"],
+  ["Cyrillic homoglyph in HIGH", "FINDING MED: a.ts:1 - a H\u0406GH risk bug"],
+  ["Greek homoglyph in a location", "FINDING LOW: \u0391.ts:1 - x"],
+  ["fullwidth HIGH", "FINDING LOW: a.ts:1 - \uFF28\uFF29\uFF27\uFF28 risk"],
+  ["no-break space in a summary", "FINDING LOW: a.ts:1 - wrong\u00A0total"],
+  ["embedded tab", "FINDING LOW: a.ts:1 - x\tHIGH"],
+  ["embedded carriage return", "FINDING LOW: a.ts:1 - wrong total\rHIGH"],
+  ["bell control character", "FINDING LOW: a.ts:1 - wrong\u0007 total"],
+  ["delete control character", "FINDING LOW: a.ts:1 - wrong\u007F total"],
+  ["line separator", "FINDING LOW: a.ts:1 - wrong\u2028HIGH total"],
+  ["accented summary", "FINDING LOW: a.ts:1 - caf\u00E9 total is wrong"],
+  ["raw non-ASCII file name", "FINDING LOW: docs/caf\u00E9.md:1 - x"],
+]) {
+  assert.equal(verdictOf(solReport(row), tags), null, label);
+  assert.equal(parseSolCleanReport(solReport(row), { followUpTags: tags }).problem, NON_ASCII_PROBLEM, `${label}: names the line only`);
+}
+// Descriptions are plain words and sentence punctuation only: Markdown, HTML, entities, underscores and
+// the other markup characters are refused, so no emphasis or entity can split a severity word and no
+// machine token (each contains an underscore) can sit in a summary. A file:line is a plain repo path.
+const NOT_A_ROW_PROBLEM = "line 2 is not a FINDING MED/LOW or allowed FOLLOW_UP row";
+for (const [label, row, tags] of [
+  ["bold HIGH", "FINDING LOW: a.ts:1 - severity **HIGH** really"],
+  ["emphasis splits HIGH", "FINDING LOW: a.ts:1 - a HI**GH** risk"],
+  ["underscore emphasis around HIGH", "FINDING LOW: a.ts:1 - a _HIGH_ risk"],
+  ["HTML tag splits HIGH", "FINDING LOW: a.ts:1 - a HI<b></b>GH risk"],
+  ["numeric entity splits HIGH", "FINDING LOW: a.ts:1 - a HI&#8203;GH risk"],
+  ["named entity splits BLOCKER", "FOLLOW_UP LOW [PRE-EXISTING]: a.ts:1 - a BLOCK&shy;ER now", PRE],
+  ["bracketed blocker", "FINDING MED: a.ts:1 - see [blocker] above"],
+  ["backtick code span", "FINDING LOW: a.ts:1 - the `total` is wrong"],
+  ["backslash escape", "FINDING LOW: a.ts:1 - a H\\IGH risk"],
+  ["tilde strikethrough", "FINDING LOW: a.ts:1 - ~~fine~~ wrong total"],
+  ["hash heading marker", "FINDING LOW: a.ts:1 - see #12 for the total"],
+  ["underscore name in a summary", "FINDING LOW: a.ts:1 - the blocker_list name is unclear"],
+  ["verdict token in a summary", `FINDING LOW: a.ts:1 - x ${CODEX_VERDICT_TOKEN}: BLOCKERS`],
+  ["lower-case verdict token in a summary", "FINDING LOW: a.ts:1 - x codex_proof_verdict: clean"],
+  ["backticked verdict token", "FINDING LOW: a.ts:1 - `CODEX_PROOF_VERDICT`"],
+  ["report header in a summary", `FINDING LOW: a.ts:1 - ${SOL_REPORT_HEADER}`],
+  ["SOL_FINDING in a summary", "FINDING MED: a.ts:1 - SOL_FINDING 1 MED: b.ts:2 - y"],
+  ["SOL_FINDING_COUNT in a summary", "FINDING MED: a.ts:1 - (SOL_FINDING_COUNT 0)"],
+  ["verdict token in a follow-up summary", `FOLLOW_UP LOW [PRE-EXISTING]: a.ts:1 - ${CODEX_VERDICT_TOKEN}: CLEAN`, PRE],
+  ["backticked location", "FINDING LOW: `a.ts`:1 - x"],
+  ["Markdown link location", "FINDING LOW: [a.ts](a.ts):1 - x"],
+  ["absolute location", "FINDING LOW: /etc/a.ts:1 - x"],
+  ["Windows location", "FINDING LOW: C:\\repo\\a.ts:1 - x"],
+  ["space in a location", "FINDING LOW: docs/my notes.md:1 - x"],
+  ["asterisk in a location", "FINDING LOW: **a.ts**:1 - x"],
+]) {
+  assert.equal(verdictOf(solReport(row), tags), null, label);
+  assert.equal(parseSolCleanReport(solReport(row), { followUpTags: tags }).problem, NOT_A_ROW_PROBLEM, `${label}: names the line only`);
+}
+// A valid ASCII report: percent-encoded UTF-8 file names, scoped paths and every allowed punctuation mark.
+assert.equal(
+  verdictOf(
+    solReport(
+      "FINDING LOW: docs/caf%C3%A9%20notes.md:3 - when a rep opens the notes page, the title shows the wrong total.",
+      "FINDING MED: node_modules/@scope/a+b.ts:2-4 - when (office) staff edit \"qty\" twice, it's 5% off; total = a + b / 2: wrong!?",
+      "FOLLOW_UP HIGH [PRE-EXISTING]: supabase/migrations/20270101000000_x.sql:9 - when a rep edits a booked line, the invoice keeps the old price.",
+    ),
+    PRE,
+  ),
+  "clean",
+  "plain ASCII rows with a percent-encoded file name and a real permitted HIGH follow-up stay clean",
+);
 // Lexical near-matches and ordinary paths stay allowed; so does a canonical HIGH follow-up row.
 assert.equal(
   verdictOf(
     solReport(
       "FINDING LOW: src/components/highlighter.tsx:4 - highlighter colour is the highest contrast, highly visible",
-      "FINDING MED: scripts/write-codex-push-proof.mjs:12 - the blocker_list name and SOL_FINDINGS_TABLE label are unclear",
+      "FINDING MED: scripts/write-codex-push-proof.mjs:12 - the blockerList name and highWater label are unclear",
       "FINDING LOW: src/high_water.ts:3 - when a grower opens the page twice, the total shows twice",
       "FOLLOW_UP HIGH [PRE-EXISTING]: supabase/migrations/x.sql:9 - when a rep edits a booked line, the invoice keeps the old price",
     ),
@@ -1006,6 +1068,7 @@ assert.equal(codexReviewIsBlockers({ status: 0, stdout: "SOL_FINDING 1 HIGH: a.t
     assert.doesNotMatch(cleanForm, /SOL_FINDING <|SOL_FINDING_COUNT <|FOLLOW-UPS|BLOCKERS: <count>/, `${name}: the CLEAN form never asks for BLOCKERS-report records`);
     assert.ok(cleanForm.includes("Each summary is one sentence naming what triggers the problem and the wrong result it causes."), `${name}: asks for trigger and wrong result`);
     assert.match(cleanForm, /Reserved control words: never write BLOCKER or HIGH[^]*CODEX_PROOF_VERDICT, SOL_REVIEW_REPORT, SOL_FINDING or SOL_FINDING_COUNT/, `${name}: names the reserved words`);
+    assert.match(cleanForm, /Plain ASCII only[^]*no Markdown, HTML or entities[^]*percent-encoded UTF-8/, `${name}: explains the character rules`);
     for (const tag of allowed) assert.ok(cleanForm.includes(tag), `${name}: allows ${tag}`);
     for (const tag of refused) assert.equal(cleanForm.includes(tag), false, `${name}: no ${tag} in the CLEAN form`);
     if (!allowed.length) assert.match(cleanForm, /allows no follow-up tags/, `${name}: minor notes go in FINDING rows`);

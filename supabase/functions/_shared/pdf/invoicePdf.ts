@@ -581,9 +581,12 @@ export async function loadEarlyPayForPdf(
   if (missing) return none;
   if (!row) return { ...none, discount_earned_cents: 0 };
   const on = row.paid_on ?? row.taken_on;
+  // The discount is part of write_off_cents: one taken after these totals were read is left out, so the rows still add
+  // up to the total due printed (a list print's cached totals, Sol r4 MED).
+  const taken = row.taken_cents <= (inv.write_off_cents ?? 0) ? row.taken_cents : 0;
   const lines = earlyPayPdfLines({ offerCents: row.offer_cents, discountDate: row.discount_date, balanceCents: inv.balance_cents || 0,
-    takenCents: row.taken_cents, takenOn: on, blocked: row.blocked ?? null }, chicagoToday());
-  return { discount_earned_cents: 0, early_pay_row: lines.row, early_pay_note: lines.note, early_pay_on: row.taken_cents > 0 ? on : null };
+    takenCents: taken, takenOn: on, blocked: row.blocked ?? null }, chicagoToday());
+  return { discount_earned_cents: 0, early_pay_row: lines.row, early_pay_note: lines.note, early_pay_on: taken > 0 ? on : null };
 }
 
 /**

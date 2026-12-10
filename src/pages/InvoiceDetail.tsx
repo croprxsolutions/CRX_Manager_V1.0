@@ -2143,12 +2143,15 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       // M5 (Mason's review MED 2): Print shows the same early-pay row and note as the emailed PDF, from the read loaded
       // with the page.
       ...(invoice.invoice_type === 'chemical_sale' && earlyPay ? (() => {
+        // Part of write_off_cents: never more than the totals this print uses (Sol r4 MED, as the shared loader).
+        const taken = earlyPay.takenCents <= (invoice.write_off_cents ?? 0) ? earlyPay.takenCents : 0;
         const lines = earlyPayPdfLines({ offerCents: earlyPay.offerCents, discountDate: earlyPay.discountDate, balanceCents: invoice.balance_cents ?? 0,
-          takenCents: earlyPay.takenCents, takenOn: earlyPay.takenOn, blocked: earlyPay.blocked ?? null }, todayInBusinessTz());
-        return { early_pay_row: lines.row, early_pay_note: lines.note, early_pay_on: earlyPay.takenCents > 0 ? earlyPay.takenOn : null };
+          takenCents: taken, takenOn: earlyPay.takenOn, blocked: earlyPay.blocked ?? null }, todayInBusinessTz());
+        return { early_pay_row: lines.row, early_pay_note: lines.note, early_pay_on: taken > 0 ? earlyPay.takenOn : null };
       })() : {}),
-      // Without M5's read (not applied, or it failed) the offer prints the pre-M5 line, as email does; with it, M5's words.
-      discount_earned_cents: invoice.invoice_type === 'chemical_sale' && earlyPay ? 0 : invoice.discount_earned_cents ?? 0,
+      // A chemical sale prints M5's words only: a failed M5 read must not print an offer that ended or is blocked (Sol r4
+      // MED). A field application keeps its printed-only "Discount Earned" line (#33).
+      discount_earned_cents: invoice.invoice_type === 'chemical_sale' ? 0 : invoice.discount_earned_cents ?? 0,
       // M10: the activity log's dated rows; it reconciles to the stored totals above, whatever this read returns.
       activity: await loadInvoiceActivity(id!, invoice.invoice_type),
       options,

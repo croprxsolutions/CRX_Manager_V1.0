@@ -138,6 +138,15 @@ describe('Invoices — Print Selected', () => {
     });
   });
 
+  // Sol r4 MED: a discount taken after the list loaded its totals is left out, so the rows add up to the total due.
+  it('leaves out an M5 discount the cached totals do not include yet', async () => {
+    H.tables.invoices = [{ ...posted, discount_earned_cents: 300 }];
+    H.earlyPay = { data: [{ offer_cents: 300, discount_date: '2026-10-20', taken_cents: 300, taken_on: '2026-10-07', paid_on: '2026-10-06', blocked: null }], error: null };
+    await printSelected();
+    await waitFor(() => expect(H.printed).toHaveBeenCalledTimes(1));
+    expect(H.printed.mock.calls[0][0][0]).toMatchObject({ early_pay_row: null, early_pay_on: null });
+  });
+
   it('before the M5 read exists, the offer prints the pre-M5 Discount Earned line', async () => {
     H.tables.invoices = [{ ...posted, discount_earned_cents: 300 }];
     H.earlyPay = { data: null, error: { code: 'PGRST202', message: 'not found' } };

@@ -2,6 +2,7 @@
  * M10 Invoice Activity Log: the rows end at the invoice's Total due to the cent, whatever the ledger reads return.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { chicagoToday } from '../../supabase/functions/_shared/pdf/earlyPay.ts';
 import {
   invoiceActivityLog, loadInvoiceActivity, type ActivityInvoice,
 } from '../../supabase/functions/_shared/pdf/invoiceActivity.ts';
@@ -181,6 +182,17 @@ describe('loadInvoiceActivity business day (Sol MED)', () => {
         prepay_applications: { data: [{ applied_amount_cents: 500, applied_at: '2026-11-26T03:00:00Z' }], error: null },
       }), 'inv-1', 'chemical_sale');
       expect(rows).toEqual([expect.objectContaining({ kind: 'PREPAY', date: '2026-11-25' })]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('chicagoToday (Sol r4 MED)', () => {
+  it('builds the ISO day from date parts, not from a locale string', () => {
+    const spy = vi.spyOn(Date.prototype, 'toLocaleDateString').mockReturnValue('12/10/2026');
+    try {
+      expect(chicagoToday(new Date('2026-12-11T03:00:00Z'))).toBe('2026-12-10');
     } finally {
       spy.mockRestore();
     }

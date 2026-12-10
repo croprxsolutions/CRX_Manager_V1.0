@@ -2285,14 +2285,14 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
     }
   });
 
-  // Luna r1 L1: the early-pay offer reaches Print as it reaches email. Without M5's read (this mock has none) it is the
-  // pre-M5 line; with it, M5's early_pay_row/note (M5's own tests).
-  it('prints the early-pay discount earned', async () => {
+  // Sol r4 MED: a chemical sale prints M5's words only. With M5's read failing (this mock has none) Print must not print
+  // the pre-M5 offer line, which ignores an ended or blocked offer.
+  it('a chemical sale whose M5 read failed prints no pre-M5 offer line', async () => {
     const { downloadInvoicePdf } = await import('../lib/invoicePdf');
     Object.assign(savedInvoice, { discount_earned_cents: 3744 });
     try {
       await printWithCustomerRead(() => buildChain({ data: { billing_address: '9 Barn Rd' }, error: null }));
-      await waitFor(() => expect(downloadInvoicePdf).toHaveBeenCalledWith(expect.objectContaining({ discount_earned_cents: 3744 })));
+      await waitFor(() => expect(downloadInvoicePdf).toHaveBeenCalledWith(expect.objectContaining({ discount_earned_cents: 0 })));
     } finally {
       Object.assign(savedInvoice, { discount_earned_cents: 0 });
     }

@@ -540,8 +540,6 @@ export default function Invoices() {
     // A split invoice printed without its shares would hide who owes what.
     if (sharesError || !Array.isArray(shares)) throw new InvoiceDetailsUnavailableError();
     const pdfShares = await batchPdfShares(inv, shares as InvoiceShareRow[]);
-    // M5's early-pay row and note, as the invoice page and email print them (M10, Sol r2).
-    const earlyPay = await loadEarlyPayForPdf(inv, Number(inv.discount_earned_cents ?? 0));
 
     return {
       ...invoiceRowPdfFields(inv),
@@ -554,13 +552,18 @@ export default function Invoices() {
       payment_terms: inv.payment_terms || cust.payment_terms || undefined,
       shares: pdfShares,
       items: groupReturnCreditDisplayItems(inv.invoice_type, (items || []).map(mapInvoicePdfItem)),
-      // M10: the same ledger rows and early-pay words as the invoice page and email (Sol r2; M5's read, else the
-      // pre-M5 offer line, as the shared builder does).
-      ...earlyPay,
-      activity: await loadInvoiceActivity(inv.id, inv.invoice_type),
       options,
     };
   };
+
+  // M10: Print adds the same ledger rows and early-pay words as the invoice page and email (Sol r2; M5's read, else
+  // the pre-M5 offer line, as the shared builder does). Bulk email skips these reads: the server draws its own PDF
+  // and the email check uses only the money totals (Sol r4 MED).
+  const loadPrintPdfData = async (inv: InvoiceRow, options?: InvoicePrintOptions): Promise<InvoicePdfData> => ({
+    ...await loadInvoicePdfData(inv, options),
+    ...await loadEarlyPayForPdf(inv, Number(inv.discount_earned_cents ?? 0)),
+    activity: await loadInvoiceActivity(inv.id, inv.invoice_type),
+  });
 
   // Bulk email (To-Do 9.6): one invoice at a time through the same send-email path and
   // checks as the invoice page's Email button. Every invoice gets its own result.
@@ -660,7 +663,7 @@ export default function Invoices() {
       action: async () => {
         // Fetch full data for each selected invoice. An invoice whose lines could not be
         // read is skipped and named; the rest still print.
-        const { list: pdfDataList, skipped } = await buildBatchInvoicePdfData(selectedInvoices, (inv) => loadInvoicePdfData(inv, options));
+        const { list: pdfDataList, skipped } = await buildBatchInvoicePdfData(selectedInvoices, (inv) => loadPrintPdfData(inv, options));
 
         if (pdfDataList.length === 0) {
           throw new Error('No invoices to print');

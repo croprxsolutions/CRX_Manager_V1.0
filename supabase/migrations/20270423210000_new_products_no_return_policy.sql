@@ -19,13 +19,56 @@
 -- assert no active return -> authorize -> UPDATE -> de-authorize -> post-check.
 -- Re-runnable: rows already at their final value are accepted and left alone.
 --
--- REVERT (run as the migration role, with the same two literal id lists). It
--- resets only rows still at the values set here:
---   lock_phase3_product_policy_products(v_all); assert_phase3_product_metadata_change_safe
---   for each such row; set app.phase3_metadata_authorized = 'true'; UPDATE
---   public.products SET return_policy='unknown', is_full_tote_only=false,
---   updated_at=now() WHERE id = ANY (v_all) AND return_policy='no_return'
---   AND is_full_tote_only = (id = ANY (v_totes)); set the setting back to 'false'.
+-- REVERT (run as the migration role). It resets only rows still at the values
+-- set here, so a later, different decision on any of them is left alone.
+--   DO $revert$
+--   DECLARE
+--     v_totes uuid[] := ARRAY[
+--       'd0b00411-6f0a-433f-82dd-6f15b4ad6ef4',
+--       '4fc02ae2-73bd-4525-bfa7-f4e1cf7a496e',
+--       'b3bf1562-1a0d-4f72-ad2f-dfa5297e33c0',
+--       'bef26ef5-becf-42d5-9323-fb2a53abb357',
+--       '7db7a012-c835-408f-9c7f-0ff7b2f052c9',
+--       '0066cd31-943f-4ad6-92e6-27ebe066717b',
+--       '037633d7-ad30-4238-af15-e03e1f7a4198',
+--       '33207b74-efe6-43dd-a263-bd584575e8cd',
+--       '1b484ce7-950b-4697-bbfe-69861a90256d',
+--       '5b09df1c-072c-41b0-a03c-93dbfd73aa94',
+--       'cbfbac69-5295-46ed-a066-5bcd5184f11e'
+--     ]::uuid[];
+--     v_all uuid[] := ARRAY[
+--       'd0b00411-6f0a-433f-82dd-6f15b4ad6ef4',
+--       '4fc02ae2-73bd-4525-bfa7-f4e1cf7a496e',
+--       'b3bf1562-1a0d-4f72-ad2f-dfa5297e33c0',
+--       'bef26ef5-becf-42d5-9323-fb2a53abb357',
+--       '7db7a012-c835-408f-9c7f-0ff7b2f052c9',
+--       '0066cd31-943f-4ad6-92e6-27ebe066717b',
+--       '037633d7-ad30-4238-af15-e03e1f7a4198',
+--       '33207b74-efe6-43dd-a263-bd584575e8cd',
+--       '1b484ce7-950b-4697-bbfe-69861a90256d',
+--       '5b09df1c-072c-41b0-a03c-93dbfd73aa94',
+--       'cbfbac69-5295-46ed-a066-5bcd5184f11e',
+--       '4071422b-0109-48fe-81f2-66146704d4e2',
+--       'f793f9ff-0922-42ce-8a01-e4f37e8eea4c',
+--       '74eeac2c-fb91-470f-ab0c-8272a0d8f73f',
+--       'a314ae7b-b9cf-4ce9-aa35-3e4eef019a4f',
+--       '60b0adb0-bb50-43c9-976b-cb191de14353',
+--       '2c06c43e-31aa-47d4-a265-ac8ced7faa0a',
+--       '01afe582-c5ff-4ab5-9c6d-544c7bbd14f8',
+--       '1d2417de-5912-4ecc-a87d-8b5e98382a10'
+--     ]::uuid[];
+--   BEGIN
+--     PERFORM set_config('lock_timeout', '10s', true);
+--     PERFORM public.lock_phase3_product_policy_products(v_all);
+--     PERFORM public.assert_phase3_product_metadata_change_safe(p.id) FROM public.products p
+--      WHERE p.id = ANY (v_all) AND p.return_policy = 'no_return'
+--        AND p.is_full_tote_only = (p.id = ANY (v_totes));
+--     PERFORM set_config('app.phase3_metadata_authorized', 'true', true);
+--     UPDATE public.products SET return_policy = 'unknown', is_full_tote_only = false, updated_at = now()
+--      WHERE id = ANY (v_all) AND return_policy = 'no_return'
+--        AND is_full_tote_only = (id = ANY (v_totes));
+--     PERFORM set_config('app.phase3_metadata_authorized', 'false', true);
+--   END $revert$;
 
 DO $$
 DECLARE

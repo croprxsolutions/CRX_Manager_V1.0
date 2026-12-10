@@ -1,5 +1,6 @@
-import { customerSuppliedFromSourceVendor, FIELD_SOURCED_FROM_DB_READY, type JobSourceVendor } from './jobSourcedFrom';
-import { centsTimesQuantity } from './money';
+import { customerSuppliedFromSourceVendor, type JobSourceVendor } from './jobSourcedFrom';
+import { centsTimesQuantity, quantityTimesDollarsCents } from './money';
+import { priceTextInLineUnit } from './chemCalculator';
 
 export interface JobChemicalPayloadSource {
   product_id: string;
@@ -15,6 +16,8 @@ export interface JobChemicalPayloadSource {
   warehouse: string;
   vendor: string;
   customer_supplied: boolean;
+  /** The saved job_chemicals id; a batch save sends it so the line keeps its id (lane A). */
+  id?: string;
   source_vendor_id?: string | null;
   /** F06: which field the operator typed ('rate' | 'qty'); undefined = unknown. */
   driver?: 'rate' | 'qty';
@@ -43,6 +46,23 @@ export function withVendorDecidedSupply<T extends JobChemicalPayloadSource>(
   });
 }
 
+/**
+ * The cost of a batch line moved off "Customer" whose cost is $0 or blank: the catalog cost in the
+ * line's unit. When the catalog unit does not convert to the line's (fl oz against gal), an admin,
+ * whose typed cost save_job stores, gets a blank cost that the line check asks them to fill, never a
+ * silent $0. A rep cannot see the cost and save_job sets it, so that row keeps what it had.
+ */
+export function costTextWhenBillableAgain(
+  rawCost: string,
+  stockUnit: string | null | undefined,
+  lineUnit: string | null | undefined,
+  currentCostDollars: number,
+  costIsTyped: boolean,
+): string {
+  return priceTextInLineUnit(stockUnit, lineUnit, quantityTimesDollarsCents(1, currentCostDollars))
+    || (costIsTyped ? '' : rawCost);
+}
+
 // Only a customer-supplied line is $0. A line from any other vendor bills normally (Mason, 2026-11-30).
 // On a batch job pass the rows through withVendorDecidedSupply first.
 export function calculateJobChemicalTotals(
@@ -61,9 +81,16 @@ export function calculateJobChemicalTotals(
   }, { totalCostCents: 0, totalPriceCents: 0 });
 }
 
+// A source-aware batch save sends each line's supplier, and its saved id so the line keeps it (lane A).
+function sourceAwareLineFields(row: JobChemicalPayloadSource) {
+  const supplier = { source_vendor_id: row.source_vendor_id || null };
+  return row.id ? { ...supplier, id: row.id } : supplier;
+}
+
 export function buildJobChemicalsPayload(
   rows: JobChemicalPayloadSource[],
-  includeSourceVendor = FIELD_SOURCED_FROM_DB_READY,
+  // Opt-in: only a source-aware batch save sends line suppliers (the caller decides; lane A).
+  includeSourceVendor = false,
 ) {
   return rows.map((row, index) => {
     const parsedRatePerAcre = Number.parseFloat(row.rate_per_acre);
@@ -88,7 +115,7 @@ export function buildJobChemicalsPayload(
     // client leaves exactly as saved. save_job refuses any other string
     // (CHEM_DRIVER_INVALID), so this narrowing is what keeps a stale tab from being refused.
     driver: row.driver === 'rate' || row.driver === 'qty' ? row.driver : null,
-    ...(includeSourceVendor ? { source_vendor_id: row.source_vendor_id || null } : {}),
+    ...(includeSourceVendor ? sourceAwareLineFields(row) : {}),
     };
   });
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import PageHeader from '../components/ui/PageHeader';
 import PinnedAction from '../components/ui/PinnedAction';
 import { LoadFailedState } from '../components/ui/EmptyState';
@@ -9,7 +9,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import MixerJobList from '../components/field-app/MixerJobList';
 import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
-import { needsPlan, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
+import { needsPlan, planFingerprint, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
 import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
@@ -41,6 +41,8 @@ export default function MixerTablet() {
   const [saving, setSaving] = useState(false);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
   const [unsettledLoadId, setUnsettledLoadId] = useUnsettledLoadId(profile?.id);
+  // Tanks whose confirm was already sent: a retry on a changed plan first asks whether that tank was saved (Luna MED, HIGH).
+  const sentTanks = useRef(new Set<string>());
 
   function toggle(jobId: string) {
     setSelected((current) => (current.has(jobId)
@@ -56,13 +58,14 @@ export default function MixerTablet() {
     try {
       const earlier = unsettledLoadId ? await showIfSaved(unsettledLoadId) : 'free';
       if (earlier === 'shown') return;
-      const { rows, noPlan, recipe } = await proposeTank(picked, choices.warehouses);
+      const { rows, noPlan, changedPlan, recipe } = await proposeTank(picked, choices.warehouses);
       // A first load needs the plan (Luna r3 MED); every mixer can now read it, so an empty plan is the office's to fill.
       if (noPlan.length > 0) {
         toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);
         return;
       }
-      const note = 'Enter what really went in the tank. The plan for the acres left is shown under each product.';
+      const note = 'Enter what really went in the tank. The plan for the acres left is shown under each product.'
+        + (changedPlan.length > 0 ? ` The office changed the plan for ${changedPlan.join(', ')} since the last tank, so this tank starts from the current plan: pick again any product you swapped last time, and check each warehouse.` : '');
       // The tank's id is kept on the tablet from now until the database confirms it (mt-b).
       // A saved tank that can no longer be opened is retired, so this tank gets a fresh id (Codex App P2).
       const tankId = earlier === 'free' && unsettledLoadId ? unsettledLoadId : crypto.randomUUID();
@@ -127,6 +130,14 @@ export default function MixerTablet() {
   async function confirm(request: ConfirmLoadRequest) {
     setSaving(true);
     try {
+      if (await planChangedWhileOpen()) {
+        // A retry may follow a lost reply: if the tank was saved, show it instead of saying nothing was saved.
+        if (sentTanks.current.has(request.loadId) && await showIfSaved(request.loadId) !== 'free') return;
+        toast('error', 'The office changed the plan for this job while this tank was open, or it could not be checked. Go back to jobs and start this tank again: it will show the current plan. Nothing was saved.');
+        void refresh(); // the restart also gets the job's current acres (Sol r5 MED)
+        return;
+      }
+      sentTanks.current.add(request.loadId);
       const load = await confirmLoad(request, tankConfirmKey(request.loadId));
       setUnsettledLoadId(null);
       toast('success', 'Load confirmed. CRX stock was taken from the confirmed amounts.');
@@ -138,6 +149,16 @@ export default function MixerTablet() {
     } finally {
       setSaving(false);
     }
+  }
+
+  // The plan is read again at Confirm. A form opened on a read plan is refused if that read fails or differs (Luna HIGH);
+  // one opened on an unreadable plan is refused once the plan can be read, so the tank starts from it (Sol r5 MED), and
+  // otherwise left to the database's own checks.
+  async function planChangedWhileOpen(): Promise<boolean> {
+    if (view.kind !== 'mix') return false;
+    const now = await loadRecipe(view.jobs.map((job) => job.job_id)).catch(() => null);
+    if (!view.recipe) return now != null;
+    return now == null || planFingerprint(now) !== planFingerprint(view.recipe);
   }
 
   async function afterLoadChange(loadId: string, fallback: FieldLoad | null, message: string) {
@@ -238,7 +259,7 @@ const isJobNotMixable = (error: unknown) => String((error as { message?: unknown
 async function proposeTank(picked: MixableJob[], warehouses: Choice[]) {
   let recipeError: unknown = null;
   const recipe = await loadRecipe(picked.map((job) => job.job_id)).catch((error: unknown) => { recipeError = error; return null; });
-  const proposal = proposeRows(picked, recipe ?? [], warehouses);
+  const proposal = proposeRows(picked, recipe, warehouses);
   if (recipeError && (isJobNotMixable(recipeError) || proposal.noPlan.length > 0 || needsPlan(proposal.rows))) throw recipeError;
   return { ...proposal, recipe };
 }

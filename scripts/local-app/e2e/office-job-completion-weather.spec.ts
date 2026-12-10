@@ -20,7 +20,8 @@ for (const { name, status, wind, temperature, humidity, gallons, direction, note
     );`)).toBe('false');
     page.on('request', (request) => {
       if (/\/rpc\/(start_job|complete_job)$/.test(new URL(request.url()).pathname)) {
-        keys.push(request.postDataJSON().p_idempotency_key);
+        const key = request.postDataJSON().p_idempotency_key;
+        if (typeof key === 'string') keys.push(key);
       }
     });
 

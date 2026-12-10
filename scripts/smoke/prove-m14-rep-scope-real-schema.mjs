@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for the M14 follow-up: 20270422170000_m14_rep_scope_followup.sql (Mason's answers on #3146, 8 Dec).
+ * Real-schema proof for the M14 follow-up: 20270422190000_m14_rep_scope_followup.sql (Mason's answers on #3146, 8 Dec).
  * Written first: before the apply every case fails; after it every case passes; a second apply stops at its preflight.
  *
  * Container: undo-paths/harness.mjs replays every post-baseline migration up to this file (network none). Users: admin,
@@ -14,6 +14,8 @@
  *      lists it and the rep records a $100.00 payment on it, sending the open-invoice list as the browser does; another
  *      customer's stays hidden from the rep. With no active sales rep on record (none, a driver, an inactive rep) the
  *      invoice has no rep.
+ *   3) Summary bar (get_customer_summary): a rep gets ar_balance_cents for an own customer and null for another's (the
+ *      other figures still returned); Office and admin any (Mason, #51 Q9; Taha 10 Dec).
  * Backfill: an opening balance recorded before the apply (c6) takes the rep on record; one for a driver's customer (c7)
  * stays without one.
  *
@@ -27,7 +29,7 @@ import path from 'node:path';
 const H = await import('./undo-paths/harness.mjs');
 const { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, psql, scalar, id, attempt, asUser, refuse, signIn } = H;
 
-const FILE = '20270422170000_m14_rep_scope_followup.sql';
+const FILE = '20270422190000_m14_rep_scope_followup.sql';
 const MIGRATION = readFileSync(path.join(ROOT, 'supabase/migrations', FILE), 'utf8').replaceAll('\r\n', '\n');
 const OFFICE = id('a5'), OLD_REP = id('a6');
 const ADMIN = USERS.admin, REP = USERS.rep, DRIVER = USERS.driver;
@@ -97,6 +99,14 @@ const CASES = [
       (SELECT balance_cents FROM public.invoices WHERE id = u),
       (SELECT count(*) FROM public.invoices WHERE id IN (f0::uuid, f1::uuid, f2::uuid) AND salesman_id IS NULL));`,
     'true|1|0|1|20000|3'],
+  ['3 summary bar: a rep sees AR balance on an own customer only (null for another\'s, the rest still shown); Office and admin any', `
+    ${ob(C.c5, 30000)} ${ob(C.c1, 20000)}
+    ${signIn(REP)}
+    ${asUser(`r2 := public.get_customer_summary('${C.c5}'); r3 := public.get_customer_summary('${C.c1}');`)}
+    ${signIn(OFFICE)} ${asUser(`t := public.get_customer_summary('${C.c1}') ->> 'ar_balance_cents';`)}
+    ${signIn(ADMIN)} ${asUser(`t2 := public.get_customer_summary('${C.c1}') ->> 'ar_balance_cents';`)}
+    v := concat_ws('|', r2 ->> 'ar_balance_cents', jsonb_typeof(r3 -> 'ar_balance_cents'), r3 ? 'order_count', r3 ->> 'credit_tier' IS NOT DISTINCT FROM (SELECT assigned_tier::text FROM public.customers WHERE id = '${C.c1}'), t, t2);`,
+    '30000|null|true|true|20000|20000'],
 ];
 
 function runCases(stage) {

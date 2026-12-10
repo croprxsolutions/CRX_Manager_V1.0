@@ -5,6 +5,9 @@
 --      "own customers" (Q9, M14); prepay credits stay open to every rep (29 Nov rule).
 --   2. The customer's own rep should be able to open the opening-balance invoice and record a payment on it, like their
 --      other invoices. M14 left its salesman_id empty and created_by is the admin, so invoices_select hid it from them.
+--   3. (Taha, 10 Dec) The Customer page summary bar's AR balance follows the same "own customers" rule (Q9).
+--   The opening invoice keeps the rep it was recorded with when the customer is later reassigned, as every invoice
+--   keeps its sale's rep (Taha, 10 Dec: "keep recorded rep").
 -- WHAT:
 --   1. get_customer_statement: a sales rep gets CUSTOMER_SCOPE_DENIED for a customer whose commission split doesn't name
 --      them (the X8 check, verbatim from get_customer_ar_aging). Admin and Office unchanged. Nothing else in the body.
@@ -13,13 +16,17 @@
 --      only). invoices_select (salesman_id = the rep) then lets them open it, list it in Record Payment and pay it
 --      (allocate_payment checks the same rule). Nothing else in the body; the replay fingerprint is unchanged.
 --   3. Backfill: an opening-balance invoice already recorded with no rep takes its customer's rep on record by the same
---      rule (none can exist unless M14 was applied and used before this).
+--      rule (none can exist unless M14 was applied and used before this). Customer and rep rows locked FOR SHARE first.
+--   4. get_customer_summary: for a sales rep not in the customer's commission split, ar_balance_cents is null (as
+--      get_customer_prep_card's open_ar_cents); order and delivery counts, tier and last activity unchanged. Admin and
+--      Office unchanged. Nothing else in the body.
 -- NOT CHANGED: the opening-balance guards (salesman_id is outside their column lists), commission (follows the
 --   commission split and only chemical_sale/misc_charge), Gross Sales by salesman (reads orders), grants.
 -- BASE BODIES md5 (prosrc, CR stripped): get_customer_statement 4d799d9044d949e6a2a1ea2763b4c6e7 (M8 20270405130000);
---   record_opening_balance 3533cd0da1107f187fd7d0210f21c7d7 (M14 20270420180000).
--- ROLLBACK: a reviewed forward migration re-emitting the two base bodies (the backfilled reps can stay or be cleared).
--- ORDERING: after 20270420180000 (M14); preflight pins both bodies, the invoices read policy and the grants.
+--   record_opening_balance 3533cd0da1107f187fd7d0210f21c7d7 (M14 20270420180000); get_customer_summary
+--   2fbdbc205dc2fa04df5f804c0c8ef6b2 (20270416010000).
+-- ROLLBACK: a reviewed forward migration re-emitting the three base bodies (the backfilled reps can stay or be cleared).
+-- ORDERING: after 20270420180000 (M14) and 20270416010000; preflight pins the three bodies, the invoices read policy and the grants.
 SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE m14_rep_scope_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
 DO $tx$
@@ -35,18 +42,20 @@ DO $preflight$
 DECLARE v_bad text; v_policy text;
 BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.get_customer_statement(uuid,date,date)')) = 'd1618a04919c5240c1c52f9810276a89'
-     AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)')) = '2e5882cbb0b293292d2420cf118c7646' THEN
+     AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)')) = '2e5882cbb0b293292d2420cf118c7646'
+     AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.get_customer_summary(uuid)')) = '674d93046053c0707743e4b54e1e596a' THEN
     RAISE EXCEPTION 'M14_REP_SCOPE_PREFLIGHT: already applied';
   END IF;
   SELECT string_agg(f.sig, ', ') INTO v_bad
     FROM (VALUES
       ('public.get_customer_statement(uuid,date,date)', '4d799d9044d949e6a2a1ea2763b4c6e7'),
-      ('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)', '3533cd0da1107f187fd7d0210f21c7d7')) AS f(sig, md5)
+      ('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)', '3533cd0da1107f187fd7d0210f21c7d7'),
+      ('public.get_customer_summary(uuid)', '2fbdbc205dc2fa04df5f804c0c8ef6b2')) AS f(sig, md5)
    WHERE to_regprocedure(f.sig) IS NULL
       OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure(f.sig)) IS DISTINCT FROM f.md5;
   IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'M14_REP_SCOPE_PREFLIGHT: drifted: %', v_bad; END IF;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-       AND proname IN ('get_customer_statement', 'record_opening_balance')) <> 2 THEN
+       AND proname IN ('get_customer_statement', 'record_opening_balance', 'get_customer_summary')) <> 3 THEN
     RAISE EXCEPTION 'M14_REP_SCOPE_PREFLIGHT: an unexpected overload of a replaced function exists';
   END IF;
   -- The rep's access to the opening invoice rests on the invoices read rule (M8), exactly.
@@ -268,6 +277,93 @@ BEGIN
 END;
 $function$;
 
+-- 2b. The Customer page summary bar: a rep's AR balance on an own customer only ------------------------------------------
+CREATE OR REPLACE FUNCTION public.get_customer_summary(p_customer_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_result jsonb;
+  v_ar_balance bigint;
+  v_order_count int;
+  v_delivery_count int;
+  v_credit_tier int;
+  v_last_activity timestamptz;
+  v_season_start date;
+  v_season_end date;
+BEGIN
+  -- Office staff only (active admin or sales rep); every other account is refused (row 11.4).
+  PERFORM public.require_admin_sales_rep_or_office();
+  IF extract(month FROM (now() AT TIME ZONE 'America/Chicago')::date) >= 10 THEN
+    v_season_start := make_date(extract(year FROM (now() AT TIME ZONE 'America/Chicago')::date)::int, 10, 1);
+    v_season_end := make_date(extract(year FROM (now() AT TIME ZONE 'America/Chicago')::date)::int + 1, 9, 30);
+  ELSE
+    v_season_start := make_date(extract(year FROM (now() AT TIME ZONE 'America/Chicago')::date)::int - 1, 10, 1);
+    v_season_end := make_date(extract(year FROM (now() AT TIME ZONE 'America/Chicago')::date)::int, 9, 30);
+  END IF;
+
+  -- M14 follow-up (Mason, #51 Q9; Taha 10 Dec): a sales rep sees amount owed only on an own customer (a recipient in
+  -- its commission split, the X8 check of get_customer_ar_aging); null for another's, as get_customer_prep_card does.
+  -- The other figures stay open to every rep.
+  IF EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = auth.uid() AND pr.role = 'sales_rep')
+     AND NOT EXISTS (
+       SELECT 1
+         FROM public.customers c
+        CROSS JOIN LATERAL jsonb_array_elements(
+                CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
+                     THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS s(elem)
+        WHERE c.id = p_customer_id
+          AND jsonb_typeof(s.elem) = 'object'
+          AND lower(btrim(s.elem ->> 'recipient_user_id')) = auth.uid()::text) THEN
+    v_ar_balance := NULL;
+  ELSE
+    SELECT COALESCE(sum(balance_cents), 0)
+    INTO v_ar_balance
+    FROM invoices
+    WHERE customer_id = p_customer_id
+      AND status IN ('posted', 'overdue');
+  END IF;
+
+  SELECT count(*)
+  INTO v_order_count
+  FROM orders
+  WHERE customer_id = p_customer_id
+    AND order_date >= v_season_start
+    AND order_date <= v_season_end
+    AND status NOT IN ('cancelled', 'voided');
+
+  SELECT count(*)
+  INTO v_delivery_count
+  FROM deliveries
+  WHERE customer_id = p_customer_id
+    AND status = 'completed'
+    AND (completed_at AT TIME ZONE 'America/Chicago')::date >= v_season_start
+    AND (completed_at AT TIME ZONE 'America/Chicago')::date <= v_season_end;
+
+  SELECT assigned_tier
+  INTO v_credit_tier
+  FROM customers
+  WHERE id = p_customer_id;
+
+  SELECT max(created_at)
+  INTO v_last_activity
+  FROM activity_feed
+  WHERE customer_id = p_customer_id AND NOT public._activity_row_hidden_from_caller(event_type, related_entity_type);
+
+  v_result := jsonb_build_object(
+    'ar_balance_cents', v_ar_balance,
+    'order_count', v_order_count,
+    'delivery_count', v_delivery_count,
+    'credit_tier', v_credit_tier,
+    'last_activity', v_last_activity
+  );
+
+  RETURN v_result;
+END;
+$function$;
+
 -- 3. Backfill: opening balances already recorded with no rep take the customer's rep on record (same rule) ------------
 -- The customers and their reps are locked FOR SHARE first, so a reassignment, deactivation or demotion running alongside
 -- waits for this commit and the rep named is the one on record now (Luna r1, r2).
@@ -292,7 +388,8 @@ BEGIN
   SELECT string_agg(f.sig, ', ') INTO v_bad
     FROM (VALUES
       ('public.get_customer_statement(uuid,date,date)', 'd1618a04919c5240c1c52f9810276a89'),
-      ('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)', '2e5882cbb0b293292d2420cf118c7646')) AS f(sig, md5)
+      ('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)', '2e5882cbb0b293292d2420cf118c7646'),
+      ('public.get_customer_summary(uuid)', '674d93046053c0707743e4b54e1e596a')) AS f(sig, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure(f.sig)) IS DISTINCT FROM f.md5
       OR (SELECT NOT prosecdef OR proowner <> 'postgres'::regrole OR proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
             FROM pg_proc WHERE oid = to_regprocedure(f.sig))

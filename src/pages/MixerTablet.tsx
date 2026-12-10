@@ -56,13 +56,14 @@ export default function MixerTablet() {
     try {
       const earlier = unsettledLoadId ? await showIfSaved(unsettledLoadId) : 'free';
       if (earlier === 'shown') return;
-      const { rows, noPlan, recipe } = await proposeTank(picked, choices.warehouses);
+      const { rows, noPlan, changedPlan, recipe } = await proposeTank(picked, choices.warehouses);
       // A first load needs the plan (Luna r3 MED); every mixer can now read it, so an empty plan is the office's to fill.
       if (noPlan.length > 0) {
         toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);
         return;
       }
-      const note = 'Enter what really went in the tank. The plan for the acres left is shown under each product.';
+      const note = 'Enter what really went in the tank. The plan for the acres left is shown under each product.'
+        + (changedPlan.length > 0 ? ` The office changed a planned product on ${changedPlan.join(', ')} since the last tank: check the job recipe and ask the office if a product is missing.` : '');
       // The tank's id is kept on the tablet from now until the database confirms it (mt-b).
       // A saved tank that can no longer be opened is retired, so this tank gets a fresh id (Codex App P2).
       const tankId = earlier === 'free' && unsettledLoadId ? unsettledLoadId : crypto.randomUUID();

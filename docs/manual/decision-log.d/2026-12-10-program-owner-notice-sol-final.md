@@ -1,0 +1,5 @@
+## 2026-12-10 — Program owner notice: only the server writes it; notices keep their text after Page Access changes
+
+**Decision (Taha, 2026-12-10, answering Sol's final review of the program owner notice):** (1) only `set_job_payer_program_link` may write a `payer_program_link` notice: a restrictive insert policy on `notifications` refuses that type from the browser's role, as `po_damaged_received` already is. (2) Accepted as a known limit: a notice keeps the text it was sent with. If an admin turns the owner's Jobs page off after a full notice was sent, the owner can still read that notice (the bell's read rule checks only the recipient), as with every other notice in the app.
+**Why:** a rep must not be able to send a notice that looks like a real program link; redacting stored notices on read would change every notice type, not this one.
+**What this forbids/implies:** no browser insert of `payer_program_link`; the short-notice rule (`2026-12-09-program-owner-notice-jobs-page-off.md`) applies when the notice is sent, not when it is read.

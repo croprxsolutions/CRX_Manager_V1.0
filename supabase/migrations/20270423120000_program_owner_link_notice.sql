@@ -19,6 +19,10 @@
 -- cannot be written, the link still saves and the failure goes to failed_notifications (the delivery assignment notice's
 -- rule), so a notice can never block or undo a link. No approval step,
 -- no UI change, no change to who may link, to the link, its history row, the program totals, money or stock.
+-- Only this function writes the notice type (Sol MED, Taha 2026-12-10): a RESTRICTIVE insert policy on notifications,
+-- notifications_payer_program_link_workflow_only, refuses a 'payer_program_link' row from the browser's role (a rep could
+-- otherwise write one that looks like a real link), the same way notifications_damage_workflow_only reserves
+-- 'po_damaged_received'. Every other notice a rep may send is unchanged; the SECURITY DEFINER function is not subject to it.
 -- Owner, SECURITY DEFINER, volatility, search_path and the EXECUTE grants are kept (CREATE OR REPLACE keeps the ACL; the
 -- postflight pins it).
 --
@@ -33,16 +37,17 @@
 -- the catalog row, changes no value), so a change committed earlier is seen and a later one waits, then fails. It turns
 -- quote_all_identifiers off for itself (the fingerprint renders names) and restores it and lock_timeout at the end. Refuses
 -- unless the function exists and is 20270410160000's, it is the only set_job_payer_program_link in public, notifications has
--- the seven columns the insert writes, and notifications has no CHECK constraint (none today; one could refuse the notice).
--- The postflight refuses unless the function is exactly this file's. The pins come from a replay of every migration on
--- staging d417112a9; read the live md5 (read-only) before applying, and restamp if staging's
+-- the seven columns the insert writes, notifications has no CHECK constraint (none today; one could refuse the notice), row
+-- security is on for notifications and the reserving policy does not exist yet. The postflight refuses unless the function
+-- is exactly this file's and the policy is exactly the one above. The pins come from a replay of every migration on
+-- staging c7fa172c1; read the live md5 (read-only) before applying, and restamp if staging's
 -- newest stamp passes this file's.
 --
 -- ROLLBACK: scripts/smoke/program-owner-link-notice-reverse.sql (preflight expects THIS file's definition, postflight the
--- 20270410160000 one). Notices already sent stay in the owners' bells (they are ordinary notifications rows).
+-- 20270410160000 one; it also drops the reserving policy). Notices already sent stay in the owners' bells (they are ordinary notifications rows).
 --
 -- Proof: node scripts/smoke/prove-program-owner-link-notice-real-schema.mjs; smoke: scripts/smoke/smoke-program-owner-link-notice.sql
--- ORDERING: after 20270420210000 (Office Prep card), above staging's newest 20270420150100.
+-- ORDERING: above staging's newest 20270422210000.
 
 DO $apply$
 DECLARE
@@ -97,6 +102,13 @@ BEGIN
   -- A CHECK (say, a list of notification types) could refuse the notice and so the link save; there is none today.
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'public.notifications'::pg_catalog.regclass AND contype = 'c') THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_PREFLIGHT: notifications has a CHECK constraint the notice was not reviewed against';
+  END IF;
+  IF NOT (SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = 'public.notifications'::pg_catalog.regclass) THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_PREFLIGHT: row security is off on notifications (the reserving policy would do nothing)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_policy WHERE polrelid = 'public.notifications'::pg_catalog.regclass
+               AND polname = 'notifications_payer_program_link_workflow_only') THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_PREFLIGHT: notifications_payer_program_link_workflow_only already exists';
   END IF;
 
   EXECUTE $create_link$
@@ -282,6 +294,10 @@ END;
 $function$;
 $create_link$;
 
+  -- Only the function above writes this notice type; the browser's role cannot insert one itself.
+  CREATE POLICY notifications_payer_program_link_workflow_only ON public.notifications AS RESTRICTIVE
+    FOR INSERT TO authenticated WITH CHECK (notification_type IS DISTINCT FROM 'payer_program_link');
+
   EXECUTE v_fp_sql INTO v_fp USING 'public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)';
   IF v_fp IS DISTINCT FROM '2a6d5d0385ba9bb3b1fe88c60c76a966' THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_POSTFLIGHT: set_job_payer_program_link is not exactly this file''s definition (body, owner, grants or settings differ)';
@@ -289,6 +305,12 @@ $create_link$;
   -- Count the overloads again after the replacement, so an extra one created meanwhile and already committed is seen.
   IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'set_job_payer_program_link') <> 1 THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_POSTFLIGHT: an extra overload of set_job_payer_program_link exists in public';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol WHERE pol.polrelid = 'public.notifications'::pg_catalog.regclass
+       AND pol.polname = 'notifications_payer_program_link_workflow_only' AND NOT pol.polpermissive AND pol.polcmd = 'a'
+       AND pol.polroles = ARRAY['authenticated'::pg_catalog.regrole::pg_catalog.oid]
+       AND pg_catalog.pg_get_expr(pol.polwithcheck, pol.polrelid) = '(notification_type IS DISTINCT FROM ''payer_program_link''::text)') THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_POSTFLIGHT: the reserving policy on notifications is not as this file creates it';
   END IF;
   -- Leave the caller's lock_timeout as found (it is transaction-wide inside an explicit transaction).
   PERFORM pg_catalog.set_config('lock_timeout', v_lock_timeout, true);

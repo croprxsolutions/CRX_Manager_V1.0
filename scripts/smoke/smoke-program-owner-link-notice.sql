@@ -1,5 +1,5 @@
 -- Run only on a disposable migrated database. The sentinel rolls back every fixture.
--- Program owner notice (20270422220000): when someone other than the program quote's creator links a job field to that
+-- Program owner notice (20270423120000): when someone other than the program quote's creator links a job field to that
 -- program, the creator gets exactly one bell notice (a short one about the quote if their Jobs page is off). Nobody else
 -- does: not the person linking, not an admin.
 DO $smoke$
@@ -180,6 +180,24 @@ BEGIN
   IF (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a AND related_entity_type = 'job' AND related_entity_id = v_job) <> 3
      OR (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a AND related_entity_type = 'quote' AND related_entity_id = v_program) <> 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL step 8: the four notices are not all rep A''s (3 about job 1, 1 about the quote)';
+  END IF;
+
+  -- 9. Only set_job_payer_program_link writes this notice type (Sol MED, Taha 2026-12-10): rep B writing one straight into
+  --    notifications is refused, while the notice types a rep could already send still go through.
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_rep_b::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep_b, 'role', 'authenticated')::text, true);
+  BEGIN
+    INSERT INTO public.notifications (user_id, title, message, notification_type, related_entity_type, related_entity_id)
+      VALUES (v_rep_a, 'Acres added to your program', 'forged', 'payer_program_link', 'job', v_job);
+    RAISE EXCEPTION 'SMOKE_FAIL step 9: a rep wrote a payer_program_link notice straight into notifications';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  INSERT INTO public.notifications (user_id, title, message, notification_type)
+    VALUES (v_rep_a, 'QA note ' || v_tag, 'still allowed', 'team_note');
+  RESET ROLE;
+  IF (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a AND notification_type = 'payer_program_link') <> 4 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 9: the refused insert left a payer_program_link row';
   END IF;
 
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';

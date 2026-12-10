@@ -1,8 +1,10 @@
--- ROLLBACK for 20270422220000_program_owner_link_notice.sql: puts set_job_payer_program_link back to its 20270410160000 body
+-- ROLLBACK for 20270423120000_program_owner_link_notice.sql: puts set_job_payer_program_link back to its 20270410160000 body
 -- (no owner notice is sent again; notices already sent stay in the owners' bells). Not a migration (it is not in
 -- supabase/migrations/); apply it only to undo that file. Same shape as the forward file: one `DO` statement, all or nothing in
 -- any apply mode; it locks, then refuses unless the function is exactly the forward file's definition (preflight pin = the
--- forward POSTFLIGHT pin), replaces it, and refuses unless it is exactly the 20270410160000 definition again.
+-- forward POSTFLIGHT pin), replaces it, and refuses unless it is exactly the 20270410160000 definition again. It also drops
+-- the forward file's notifications_payer_program_link_workflow_only policy (refuses if it is missing), so a rep may again
+-- insert that notice type, as before the forward file.
 --
 -- Proof: node scripts/smoke/prove-program-owner-link-notice-real-schema.mjs (applies this file after the forward one).
 
@@ -46,10 +48,14 @@ BEGIN
 
   EXECUTE v_fp_sql INTO v_fp USING 'public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)';
   IF v_fp IS DISTINCT FROM '2a6d5d0385ba9bb3b1fe88c60c76a966' THEN
-    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: set_job_payer_program_link is not the 20270422220000 definition (missing, drifted or already rolled back)';
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: set_job_payer_program_link is not the 20270423120000 definition (missing, drifted or already rolled back)';
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'set_job_payer_program_link') <> 1 THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: an extra overload of set_job_payer_program_link exists in public';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy WHERE polrelid = 'public.notifications'::pg_catalog.regclass
+                   AND polname = 'notifications_payer_program_link_workflow_only') THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_PREFLIGHT: notifications_payer_program_link_workflow_only is missing';
   END IF;
 
   EXECUTE $create_link$
@@ -193,6 +199,8 @@ END;
 $function$;
 $create_link$;
 
+  DROP POLICY notifications_payer_program_link_workflow_only ON public.notifications;
+
   EXECUTE v_fp_sql INTO v_fp USING 'public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)';
   IF v_fp IS DISTINCT FROM '584ca56e5a5cd4f35775ca560470e44b' THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_POSTFLIGHT: set_job_payer_program_link is not exactly the 20270410160000 definition (body, owner, grants or settings differ)';
@@ -200,6 +208,10 @@ $create_link$;
   -- Count the overloads again after the replacement, so an extra one created meanwhile and already committed is seen.
   IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'set_job_payer_program_link') <> 1 THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_POSTFLIGHT: an extra overload of set_job_payer_program_link exists in public';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_policy WHERE polrelid = 'public.notifications'::pg_catalog.regclass
+               AND polname = 'notifications_payer_program_link_workflow_only') THEN
+    RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_REVERSE_POSTFLIGHT: notifications_payer_program_link_workflow_only still exists';
   END IF;
   -- Leave the caller's lock_timeout as found (it is transaction-wide inside an explicit transaction).
   PERFORM pg_catalog.set_config('lock_timeout', v_lock_timeout, true);

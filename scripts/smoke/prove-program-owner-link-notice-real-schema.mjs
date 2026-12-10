@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270422220000_program_owner_link_notice.sql (Mason, 3 Dec: notify the program's owner, no approval;
+ * Real-schema proof for 20270423120000_program_owner_link_notice.sql (Mason, 3 Dec: notify the program's owner, no approval;
  * Taha, 9 Dec "A A": owner = the program quote's creator, notify only the owner; "2819 A": a short notice if their Jobs
  * page is off).
  *
@@ -8,12 +8,14 @@
  * container (scripts/smoke/undo-paths/harness.mjs) and seeds the harness users. Then:
  *   Before: the #2819 smoke passes; the owner-notice smoke fails (no notice is sent today: red first).
  *   Safety: drift refused with nothing changed, under plain psql (a setting, search_path, the owner's EXECUTE, an extra
- *           overload, a missing function, a CHECK on notifications, a missing notifications column); a stale same-named temp helper cannot decide; second apply refused.
+ *           overload, a missing function, a CHECK on notifications, the reserving policy already there, a missing
+ *           notifications column); a stale same-named temp helper cannot decide; second apply refused.
  *   After:  a notice that cannot be written (a CHECK added after the apply) leaves the link saved and logs the failure;
  *           the body is the old one plus only the notice block; owner, SECURITY DEFINER, volatility, search_path and grants
- *           kept; both smokes pass (scripts/smoke/smoke-program-owner-link-notice.sql signs in as rep B, rep A and an admin).
- *   Rollback: scripts/smoke/program-owner-link-notice-reverse.sql restores the old body exactly; the #2819 smoke still passes
- *           and the notice smoke fails again; a second rollback is refused; the forward file then re-applies under plain psql.
+ *           kept; the reserving insert policy is in place; both smokes pass (scripts/smoke/smoke-program-owner-link-notice.sql
+ *           signs in as rep B, rep A and an admin, and a rep's own 'payer_program_link' insert is refused).
+ *   Rollback: scripts/smoke/program-owner-link-notice-reverse.sql restores the old body exactly and drops the policy; the
+ *           #2819 smoke still passes and the notice smoke fails again; a second rollback is refused; the forward file then re-applies under plain psql.
  *
  * Run: node scripts/smoke/prove-program-owner-link-notice-real-schema.mjs   (needs Docker; never touches live)
  * Prints PROGRAM_OWNER_NOTICE_PROOF_PASS on success. CRX_PROVER_KEEP_CONTAINER=1 keeps the container;
@@ -24,7 +26,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, ROOT, NAME, docker, scalar, applyAsOneMessage } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270422220000_program_owner_link_notice.sql';
+const CANDIDATE = '20270423120000_program_owner_link_notice.sql';
 const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const BASE = path.join(ROOT, 'supabase', 'migrations', '20270410160000_job_payer_program_links.sql');
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'program-owner-link-notice-reverse.sql');
@@ -44,6 +46,11 @@ const smoke = (file) => {
   return /ERROR:\s+SMOKE_PASS_ROLLBACK\n/.test(r.stderr) && !/SMOKE_FAIL/.test(r.stderr) ? 'PASS' : `FAIL ${r.stderr.trim().split('\n').find((l) => /ERROR/.test(l)) ?? r.stderr.trim()}`;
 };
 const body = () => scalar(`SELECT translate(encode(convert_to(replace(prosrc, chr(13) || chr(10), chr(10)), 'UTF8'), 'base64'), chr(10), '') FROM pg_proc WHERE oid = pg_catalog.to_regprocedure('${SIG}');`);
+// The reserving policy (only the function writes 'payer_program_link' notices): its name, kind, command, roles and check.
+const policy = () => scalar(`SELECT COALESCE((SELECT pol.polname || '|' || pol.polpermissive::text || '|' || pol.polcmd::text || '|'
+  || (SELECT string_agg(r::regrole::text, ',') FROM unnest(pol.polroles) r) || '|' || pg_get_expr(pol.polwithcheck, pol.polrelid)
+  FROM pg_policy pol WHERE pol.polrelid = 'public.notifications'::regclass AND pol.polname = 'notifications_payer_program_link_workflow_only'), '<none>');`);
+const POLICY = "notifications_payer_program_link_workflow_only|false|a|authenticated|(notification_type IS DISTINCT FROM 'payer_program_link'::text)";
 const decode = (b64) => Buffer.from(b64.replace(/\s+/g, ''), 'base64').toString('utf8');
 const meta = () => scalar(`SELECT p.prosecdef::text || '|' || p.provolatile::text || '|' || p.proowner::regrole::text || '|' || COALESCE(array_to_string(p.proconfig, ','), '') || '|'
   || COALESCE((SELECT string_agg(a.grantee::regrole::text || ':' || a.privilege_type || ':' || a.is_grantable::text, ',' ORDER BY a.grantee::regrole::text) FROM aclexplode(p.proacl) a), '') FROM pg_proc p WHERE p.oid = pg_catalog.to_regprocedure('${SIG}');`);
@@ -78,6 +85,7 @@ async function main() {
     ['an extra overload', 'CREATE FUNCTION public.set_job_payer_program_link(p_job_id uuid) RETURNS jsonb LANGUAGE sql AS $f$ SELECT \'{}\'::jsonb $f$;', 'DROP FUNCTION public.set_job_payer_program_link(uuid);'],
     ['a missing function', `ALTER FUNCTION ${SIG} RENAME TO set_job_payer_program_link_gone;`, 'ALTER FUNCTION public.set_job_payer_program_link_gone(uuid,uuid,uuid,uuid,uuid,text) RENAME TO set_job_payer_program_link;'],
     ['a CHECK on notifications', "ALTER TABLE public.notifications ADD CONSTRAINT notice_type_list CHECK (notification_type <> 'payer_program_link') NOT VALID;", 'ALTER TABLE public.notifications DROP CONSTRAINT notice_type_list;'],
+    ['the reserving policy already there', "CREATE POLICY notifications_payer_program_link_workflow_only ON public.notifications AS RESTRICTIVE FOR INSERT TO authenticated WITH CHECK (true);", 'DROP POLICY notifications_payer_program_link_workflow_only ON public.notifications;'],
     ['a notifications column', 'ALTER TABLE public.notifications RENAME COLUMN related_entity_id TO related_entity_id_x;', 'ALTER TABLE public.notifications RENAME COLUMN related_entity_id_x TO related_entity_id;'],
   ]) {
     assert.equal(run(drift).status, 0, `drift setup: ${what}`);
@@ -103,7 +111,7 @@ async function main() {
   } finally {
     assert.equal(run(`ALTER FUNCTION ${SIG} RESET work_mem;`).status, 0);
   }
-  console.log('[safety] drift x7 and a stale helper refused, nothing changed');
+  console.log('[safety] drift x8 and a stale helper refused, nothing changed');
 
   const applied = applyAsOneMessage(FILE, { allowFailure: true });
   assert.equal(applied.status, 0, `the file must apply:\n${applied.stderr}`);
@@ -114,6 +122,7 @@ async function main() {
   assert.notEqual(bodyAfter, bodyBefore, 'the body changed');
   assert.equal(bodyAfter.replace(BLOCK, ''), bodyBefore, 'the new body is the old one plus only the notice block');
   assert.equal(meta(), metaBefore, 'owner, SECURITY DEFINER, volatility, search_path and grants are kept');
+  assert.equal(policy(), POLICY, 'the reserving policy is in place');
   console.log(`[after] applied; second apply refused; body = old + notice block; meta kept: ${metaBefore}`);
 
   assert.equal(smoke(OLD_SMOKE), 'PASS', 'after: the #2819 smoke still passes');
@@ -133,6 +142,7 @@ async function main() {
   assert.equal(reversed.status, 0, `the rollback must apply:\n${reversed.stderr}`);
   assert.equal(decode(body()), bodyBefore, 'the rollback restores the 20270410160000 body');
   assert.equal(meta(), metaBefore, 'the rollback keeps owner, grants and settings');
+  assert.equal(policy(), '<none>', 'the rollback drops the reserving policy');
   assert.equal(smoke(OLD_SMOKE), 'PASS', 'rolled back: the #2819 smoke passes');
   assert.match(smoke(NOTICE_SMOKE), NO_NOTICE, 'rolled back: no notice again');
   const again = applyAsOneMessage(REVERSE, { allowFailure: true });
@@ -145,6 +155,7 @@ async function main() {
   const plain = runPlain(`SET quote_all_identifiers = on;\n${lf(FILE)}`);
   assert.doesNotMatch(plain.stderr, /ERROR/, `plain psql apply:\n${plain.stderr}`);
   assert.equal(decode(body()), bodyAfter, 'plain psql applies exactly the same body');
+  assert.equal(policy(), POLICY, 'plain psql re-creates the reserving policy');
   assert.equal(smoke(NOTICE_SMOKE), 'PASS', 're-applied: the owner-notice smoke passes');
   console.log('PROGRAM_OWNER_NOTICE_PROOF_PASS');
 }

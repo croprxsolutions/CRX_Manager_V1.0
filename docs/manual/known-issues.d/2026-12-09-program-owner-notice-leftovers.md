@@ -1,6 +1,6 @@
 ## 2026-12-09 — Program owner notice: review leftovers not changed (Sol advisory, #2819 follow-up)
 
-**Severity:** LOW (one MED waits on Taha). **Area:** `set_job_payer_program_link` owner notice (`20270422220000`). **Status:** OPEN. **Owner:** Taha. **Tracked:** none yet.
+**Severity:** HIGH accepted by Taha (2026-12-10), MEDs and LOWs below. **Area:** `set_job_payer_program_link` owner notice (`20270423120000`). **Status:** OPEN. **Owner:** Taha. **Tracked:** none yet.
 
 - RESOLVED (Taha, 2026-12-09 "2819 A"): an owner whose Jobs page is off now gets a short notice about the quote with no job details (`decision-log.d/2026-12-09-program-owner-notice-jobs-page-off.md`).
 - MED: the apply locks the existing function but cannot lock a new overload another session creates in the same instant; the postflight recounts overloads, so only a commit between the recount and this commit slips through. Live applies run one at a time. Same as the Office Prep card file.
@@ -11,3 +11,12 @@
 - MED (Luna, 2026-12-10, question for Taha): the short notice follows Taha's "2819 A" rule exactly (`jobs` in `denied_pages`, not an admin). An owner whose role has no Jobs page at all (for example a sales rep later moved to `office` or `driver`, with `denied_pages` empty) still gets the full message with job details. Matching the app's role list (`src/appPages.tsx`: Jobs is admin, sales_rep, applicator) would be a body change.
 - MED (Luna, 2026-12-10): the owner's profile is read without a row lock, so an admin turning the owner's Jobs page off in the same instant as the save can still let one full notice through.
 - LOW (test only): the notice smoke counts every new `notifications` row, so another session writing a notice during the run would fail it. It runs only on a disposable database.
+- HIGH accepted as a known limit (Sol final, Taha 2026-12-10; `decision-log.d/2026-12-10-program-owner-notice-sol-final.md`): a notice keeps the text it was sent with. A full notice (job number, field, farm, sender) sent while the owner's Jobs page was on stays readable after an admin turns that page off, because the bell's read rule (`notif_select`) checks only the recipient. Every notice in the app works this way.
+- FIXED (Sol final MED, Taha 2026-12-10): only `set_job_payer_program_link` writes a `payer_program_link` notice now; the restrictive insert policy `notifications_payer_program_link_workflow_only` reserves the type.
+- MED (Sol final): an owner moved to applicator still gets the full notice for jobs outside their own assignments (same rule as the role item above).
+- MED (Sol final): "Acres were added" is sent when the link is saved, before any acres are applied; the tracker counts acres only from a saved as-applied record, and nothing is sent when they are applied later.
+- MED (Sol final): the short notice's "no sender" relies on the notification sender trigger leaving server inserts alone; the preflight does not pin that trigger, so a later trigger change could stamp the linking rep on the short notice.
+- LOW (Sol final): on a narrow screen the bell and inbox clamp the message to two lines, which can hide the section number and farm; opening the bell item does not expand it.
+- LOW (Sol final, proof only): the failure-path proof checks the link and the failure row inside the smoke's transaction and stops before a commit or a replay.
+- LOW (Sol final): the apply and rollback capture the caller's settings with an unqualified `current_setting` before pinning `search_path`; a session with a shadowing function earlier on its path could capture and restore the wrong values.
+- Pre-existing (Sol final, not this change): Job Detail's picker loses its retry key if you leave before a save is confirmed; a late link reply can still show a save toast after switching jobs; an older inbox click can still navigate after a newer one; a late Mark All Read reply can mark a newer notice read on screen only.

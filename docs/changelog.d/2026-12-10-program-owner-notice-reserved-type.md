@@ -1,0 +1,5 @@
+## 2026-12-10 — Program owner notice: only the server can write it (#2819 follow-up)
+
+- `20270423120000_program_owner_link_notice.sql` (local candidate, restamped from `20270422220000` above staging's `20270422210000`): also creates the restrictive insert policy `notifications_payer_program_link_workflow_only` on `notifications`, so the browser's role cannot insert a `payer_program_link` notice (Sol MED, Taha 2026-12-10). Preflight refuses if row security is off on `notifications` or the policy already exists; postflight checks the policy exactly. Function body and pins unchanged.
+- Rollback `scripts/smoke/program-owner-link-notice-reverse.sql` drops the policy. The notice smoke adds step 9 (a rep's own insert of that type is refused; a `team_note` still goes through; red before the policy). The prover checks the policy after apply, after rollback and after the plain-psql re-apply, and refuses an apply when the policy already exists.
+- Known limits recorded (`docs/manual/known-issues.d/2026-12-09-program-owner-notice-leftovers.md`), including the accepted HIGH: a full notice stays readable after the owner's Jobs page is turned off later.

@@ -134,7 +134,7 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses
     const offPlan = last != null && !sharedLoads.has(last.load_id);
     if (last) sharedLoads.add(last.load_id);
     const fromLast = draftFromInputs(lastInputs, warehouses, { jobId: job.job_id, acres: job.acres_left, offPlan })
-      .map((row) => withCurrentRate(withPlannedProduct(row, lines), lines, job.acres_left));
+      .map((row) => withCurrentLine(withPlannedProduct(row, lines), lines, job.acres_left, warehouses));
     // A job with a last load follows it, even when the crew took every product out or used only off-plan products; the
     // plan is for a first load only (Luna r6 MED 2, Codex App P2).
     if (last) rows.push(...fromLast);
@@ -154,10 +154,11 @@ export function withPlannedProduct(row: DraftInput, lines: RecipeLine[]): DraftI
 }
 
 /**
- * A row from the last tank that still names a planned line takes that line's current rate: an office save keeps the
- * line id through a rate edit (lane A), so the last tank's rate would show and send the old plan (Sol on #3353).
+ * A row from the last tank that still names a planned line takes that line's current rate and warehouse: an office
+ * save keeps the line id through a rate or warehouse edit (lane A), so the last tank's values would show the old plan
+ * and take stock from the old warehouse (Sol on #3353).
  */
-function withCurrentRate(row: DraftInput, lines: RecipeLine[], acres: number): DraftInput {
+function withCurrentLine(row: DraftInput, lines: RecipeLine[], acres: number, warehouses: Choice[]): DraftInput {
   const line = row.job_chemical_id ? lines.find((l) => l.id === row.job_chemical_id) : undefined;
   if (!line) return row;
   const planUnit = line.rate_per_acre != null && line.rate_unit != null;
@@ -166,6 +167,7 @@ function withCurrentRate(row: DraftInput, lines: RecipeLine[], acres: number): D
     rate_per_acre: line.rate_per_acre,
     rate_unit: line.rate_unit,
     unit: planUnit ? tankUnit(line.rate_unit) : row.unit,
+    warehouse_id: warehouseIdFor(line.warehouse, warehouses),
     plan_hint: planHint(line.rate_per_acre, line.rate_unit, acres),
   };
 }

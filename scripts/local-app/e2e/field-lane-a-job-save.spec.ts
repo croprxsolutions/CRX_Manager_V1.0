@@ -658,6 +658,35 @@ test('admin: a line moved off Customer whose catalog cost cannot convert asks fo
   expect(sql(`SELECT concat_ws('|', coalesce(source_vendor_id::text, 'crx'), cost_per_unit_cents, customer_supplied) FROM public.job_chemicals WHERE job_id = '${job}';`)).toBe('crx|5|f');
 });
 
+test('admin: a converted catalog cost survives choosing a supplier and reopening the job', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = 80, rate_per_acre = 160, rate_unit = 'fl oz' WHERE id = '${galProduct}';
+    COMMIT;`);
+  await signIn(page);
+  await newJob(page);
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
+  await page.getByRole('option', { name: galProductName }).first().click();
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
+  await chemRow(page, 0).getByLabel('Sourced from', { exact: true }).selectOption(OTHER_VENDOR);
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
+  await field(page, 0, 'Price ¢/unit').fill('100');
+  const saved = await save(page, /Save Job/);
+  expect(saved.res.ok(), await saved.res.text()).toBe(true);
+  expect(saved.body.p_chemicals[0]).toMatchObject({ quantity: 1600, cost_from_catalog: true });
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+  const job = page.url().split('/').at(-1)!;
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('100000');
+  await page.reload();
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([OTHER_VENDOR]);
+  await expect(page.getByText('Total Cost: $1,000.00', { exact: true })).toBeVisible();
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET rate_per_acre = NULL, rate_unit = NULL WHERE id = '${galProduct}';
+    COMMIT;`);
+});
+
 test('admin: moving a Customer line to CRX stock asks for a missing catalog cost', async ({ page }) => {
   setRole('admin');
   setSwitch(true);

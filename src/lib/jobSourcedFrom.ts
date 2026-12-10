@@ -35,6 +35,9 @@ export function jobSaveErrorMessage(error: unknown): string | null {
   if (hasErrorCodePrefix(error, 'CHEM_COST_UNIT_UNCONVERTIBLE')) {
     return 'Nothing was saved. The catalog cost could not be converted to a chemical line’s unit. Use the product’s stock unit or ask an admin to enter the cost in the line’s unit.';
   }
+  if (hasErrorCodePrefix(error, 'CHEM_COST_CATALOG_MISSING')) {
+    return 'Nothing was saved. Enter a cost for the chemical line whose catalog cost is missing.';
+  }
   return null;
 }
 

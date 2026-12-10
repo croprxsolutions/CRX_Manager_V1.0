@@ -40,7 +40,7 @@ BEGIN
       OR (
         catalog_cost_stock_cents IS NOT NULL AND catalog_cost_stock_cents >= 0
         AND catalog_cost_factor IS NOT NULL AND catalog_cost_factor > 0 AND catalog_cost_factor < 'Infinity'::numeric
-        AND NOT coalesce(customer_supplied, false)
+        AND (source_vendor_id IS NULL OR NOT coalesce(customer_supplied, false))
         AND cost_per_unit_cents IS NOT DISTINCT FROM round(catalog_cost_stock_cents * catalog_cost_factor)
       )
     );
@@ -60,9 +60,9 @@ BEGIN
   SET search_path = public, pg_temp
   AS $invalidate$
   BEGIN
-    IF ROW(old.job_id, old.product_id, old.unit, old.source_vendor_id, old.customer_supplied, old.cost_per_unit_cents)
+    IF ROW(old.job_id, old.product_id, public.normalize_rate_unit(old.unit), old.source_vendor_id, old.customer_supplied, old.cost_per_unit_cents)
        IS DISTINCT FROM
-       ROW(new.job_id, new.product_id, new.unit, new.source_vendor_id, new.customer_supplied, new.cost_per_unit_cents) THEN
+       ROW(new.job_id, new.product_id, public.normalize_rate_unit(new.unit), new.source_vendor_id, new.customer_supplied, new.cost_per_unit_cents) THEN
       new.catalog_cost_stock_cents := NULL;
       new.catalog_cost_factor := NULL;
     END IF;
@@ -111,7 +111,7 @@ BEGIN
       v_customer := coalesce((v_line->>'customer_supplied')::boolean, false);
       v_unit := lower(btrim(coalesce(v_line->>'unit', '')));
       v_sort := CASE WHEN (v_line->>'sort_order') ~ '^-?[0-9]{1,9}$' THEN (v_line->>'sort_order')::integer END;
-      v_line_id := CASE WHEN p_batch OR v_admin THEN public._cost_step2_try_uuid(v_line->>'id') END;
+      v_line_id := public._cost_step2_try_uuid(v_line->>'id');
       v_manual := v_admin AND coalesce(v_line->'cost_manually_entered' = 'true'::jsonb, false);
       v_use_catalog := NOT v_admin
         OR (NOT v_manual AND coalesce(v_line->'cost_from_catalog' = 'true'::jsonb, false));
@@ -120,23 +120,36 @@ BEGIN
       v_quantity_factor := NULL;
       v_saved := NULL;
 
-      IF v_customer THEN
+      IF v_customer AND p_batch THEN
         v_cost := 0;
       ELSIF v_product_id IS NOT NULL THEN
-        IF p_job_id IS NOT NULL AND NOT v_manual THEN
+        IF p_job_id IS NOT NULL AND NOT v_manual AND (NOT v_admin OR NOT v_use_catalog) THEN
           IF v_line_id IS NOT NULL AND NOT (v_line_id = ANY(v_used_ids)) THEN
             v_used_ids := v_used_ids || v_line_id;
             SELECT jc.* INTO v_saved FROM public.job_chemicals jc
             WHERE jc.id = v_line_id AND jc.job_id = p_job_id AND jc.product_id = v_product_id
-              AND lower(btrim(coalesce(jc.unit, ''))) = v_unit
-              AND jc.source_vendor_id IS NOT DISTINCT FROM v_supplier AND NOT coalesce(jc.customer_supplied, false);
+              AND (lower(btrim(coalesce(jc.unit, ''))) = v_unit
+                OR public.normalize_rate_unit(jc.unit) = public.normalize_rate_unit(v_unit))
+              AND jc.source_vendor_id IS NOT DISTINCT FROM v_supplier
+              AND (NOT p_batch OR NOT coalesce(jc.customer_supplied, false));
           END IF;
           IF v_saved.cost_per_unit_cents IS NULL AND (NOT v_admin OR v_line_id IS NULL) THEN
             SELECT jc.* INTO v_saved FROM public.job_chemicals jc
             WHERE jc.job_id = p_job_id AND jc.product_id = v_product_id
-              AND lower(btrim(coalesce(jc.unit, ''))) = v_unit
-              AND jc.source_vendor_id IS NOT DISTINCT FROM v_supplier AND NOT coalesce(jc.customer_supplied, false)
-              AND (NOT v_admin OR jc.sort_order IS NOT DISTINCT FROM v_sort)
+              AND (lower(btrim(coalesce(jc.unit, ''))) = v_unit
+                OR public.normalize_rate_unit(jc.unit) = public.normalize_rate_unit(v_unit))
+              AND jc.source_vendor_id IS NOT DISTINCT FROM v_supplier
+              AND (NOT p_batch OR NOT coalesce(jc.customer_supplied, false))
+              AND (NOT v_admin OR (
+                jc.sort_order IS NOT DISTINCT FROM v_sort AND NOT EXISTS (
+                  SELECT 1 FROM public.job_chemicals other
+                  WHERE other.job_id = p_job_id AND other.product_id = v_product_id AND other.id <> jc.id
+                    AND other.source_vendor_id IS NOT DISTINCT FROM v_supplier
+                    AND (NOT p_batch OR NOT coalesce(other.customer_supplied, false))
+                    AND (lower(btrim(coalesce(other.unit, ''))) = v_unit
+                      OR public.normalize_rate_unit(other.unit) = public.normalize_rate_unit(v_unit))
+                )
+              ))
             ORDER BY (jc.sort_order IS NOT DISTINCT FROM v_sort) DESC, jc.sort_order, jc.id LIMIT 1;
           END IF;
         END IF;
@@ -152,6 +165,9 @@ BEGIN
           INTO v_stock_cost, v_stock_unit, v_form
           FROM public.products p WHERE p.id = v_product_id;
           IF FOUND THEN
+            IF v_admin AND v_stock_cost IS NULL THEN
+              RAISE EXCEPTION 'CHEM_COST_CATALOG_MISSING: enter the cost in the line unit';
+            END IF;
             v_form := coalesce(v_form, CASE WHEN v_stock_unit IN ('lb','lbs','pound','pounds','ton','tons') THEN 'dry' END);
             v_quantity_factor := CASE WHEN v_unit <> '' AND v_stock_unit <> '' THEN
               public.field_app_priced_quantity(1, public.unit_fold_invisible(v_unit),
@@ -686,7 +702,7 @@ BEGIN
     -- with a cost and no price is still a wrong number.
     IF v_qty_unit IS NULL OR v_price_unit IS NULL THEN
       CONTINUE WHEN COALESCE((v_chem->>'customer_supplied')::boolean, false);
-      CONTINUE WHEN COALESCE(NULLIF(v_chem->>'cost_per_unit_cents', '')::bigint, 0) = 0
+      CONTINUE WHEN COALESCE((v_chem->>'catalog_cost_stock_cents')::bigint, NULLIF(v_chem->>'cost_per_unit_cents', '')::bigint, 0) = 0
                 AND COALESCE(NULLIF(v_chem->>'price_per_unit_cents', '')::bigint, 0) = 0;
 
       SELECT p.product_name INTO v_product_name
@@ -1940,7 +1956,7 @@ BEGIN
     -- with a cost and no price is still a wrong number.
     IF v_qty_unit IS NULL OR v_price_unit IS NULL THEN
       CONTINUE WHEN COALESCE((v_chem->>'customer_supplied')::boolean, false);
-      CONTINUE WHEN COALESCE(NULLIF(v_chem->>'cost_per_unit_cents', '')::bigint, 0) = 0
+      CONTINUE WHEN COALESCE((v_chem->>'catalog_cost_stock_cents')::bigint, NULLIF(v_chem->>'cost_per_unit_cents', '')::bigint, 0) = 0
                 AND COALESCE(NULLIF(v_chem->>'price_per_unit_cents', '')::bigint, 0) = 0;
 
       SELECT p.product_name INTO v_product_name

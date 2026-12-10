@@ -101,9 +101,7 @@ function jobChemicalIdentityFields(
   row: JobChemicalPayloadSource, includeSourceVendor: boolean,
 ): { id?: string; source_vendor_id?: string | null } {
   const supplier = includeSourceVendor ? { source_vendor_id: row.source_vendor_id || null } : {};
-  return row.id && (includeSourceVendor || row.catalog_cost_per_line_unit_dollars != null)
-    ? { ...supplier, id: row.id }
-    : supplier;
+  return row.id ? { ...supplier, id: row.id } : supplier;
 }
 
 function jobChemicalCostIntent(row: JobChemicalPayloadSource) {

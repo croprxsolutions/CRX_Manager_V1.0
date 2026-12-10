@@ -45,8 +45,8 @@ BEGIN
       WHERE setting_key = 'field_batch_stock_enabled';
     v_job_payload := jsonb_build_object(
       'customer_id', v_customer, 'job_date', current_date::text, 'chemicals_source_aware', true);
-    v_lines := jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 1600, 'unit', 'dry oz',
-      'rate_per_acre', 160, 'rate_unit', 'dry oz/ac', 'price_per_unit_cents', 100, 'cost_per_unit_cents', 0,
+    v_lines := jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 1600, 'unit', 'ounce',
+      'rate_per_acre', 160, 'rate_unit', 'ounce/ac', 'price_per_unit_cents', 100, 'cost_per_unit_cents', 0,
       'sort_order', 0, 'source_vendor_id', null, 'customer_supplied', false));
     v_create_lines := v_lines;
     v_key := 'job-cost-3330:' || v_tag || ':' || v_mode;
@@ -159,6 +159,16 @@ BEGIN
     END IF;
     RESET ROLE;
     v_lines := jsonb_build_array(v_create_lines->0 || jsonb_build_object(
+      'id', v_line, 'cost_per_unit_cents', 63, 'unit', 'oz', 'rate_unit', 'oz/ac'));
+    v_edit_payload := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_job));
+    SET LOCAL ROLE authenticated;
+    PERFORM public.save_job(v_job, v_edit_payload, v_fields, v_lines, v_actor, v_key || ':unit-alias');
+    RESET ROLE;
+    IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM 100000::bigint THEN
+      RAISE EXCEPTION '%: changing only the unit spelling discarded the exact basis', v_mode;
+    END IF;
+    SELECT id INTO STRICT v_line FROM public.job_chemicals WHERE job_id = v_job;
+    v_lines := jsonb_build_array(v_create_lines->0 || jsonb_build_object(
       'id', v_line, 'cost_per_unit_cents', 63, 'cost_manually_entered', true));
     v_edit_payload := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_job));
     SET LOCAL ROLE authenticated;
@@ -166,6 +176,34 @@ BEGIN
     RESET ROLE;
     IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM 100800::bigint THEN
       RAISE EXCEPTION '%: explicit admin override equal to the displayed rate was ignored', v_mode;
+    END IF;
+    IF v_mode = 'at_completion' THEN
+      v_lines := jsonb_build_array(
+        v_create_lines->0 || '{"cost_per_unit_cents":63,"cost_from_catalog":true}',
+        v_create_lines->0 || '{"cost_per_unit_cents":63,"cost_manually_entered":true,"sort_order":1}');
+      SET LOCAL ROLE authenticated;
+      v_result := public.save_job(NULL, v_job_payload, v_fields, v_lines, v_actor, v_key || ':duplicate-lines');
+      RESET ROLE;
+      v_job := (v_result->>'job_id')::uuid;
+      SELECT id INTO STRICT v_line FROM public.job_chemicals WHERE job_id = v_job AND sort_order = 1;
+      v_lines := jsonb_build_array(v_create_lines->0 || jsonb_build_object('id', v_line, 'cost_per_unit_cents', 63));
+      v_edit_payload := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_job));
+      SET LOCAL ROLE authenticated;
+      PERFORM public.save_job(v_job, v_edit_payload, v_fields, v_lines, v_actor, v_key || ':delete-catalog-line');
+      RESET ROLE;
+      IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM 100800::bigint THEN
+        RAISE EXCEPTION 'Deleting the catalog line changed the surviving manual line cost';
+      END IF;
+      SELECT id INTO STRICT v_line FROM public.job_chemicals WHERE job_id = v_job;
+      v_lines := jsonb_build_array(v_lines->0 || jsonb_build_object('id', v_line, 'customer_supplied', true));
+      v_edit_payload := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_job));
+      SET LOCAL ROLE authenticated;
+      PERFORM public.save_job(v_job, v_edit_payload, v_fields, v_lines, v_actor, v_key || ':ordinary-customer');
+      RESET ROLE;
+      IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM 0::bigint
+         OR (SELECT cost_per_unit_cents FROM public.job_chemicals WHERE job_id = v_job) IS DISTINCT FROM 63::bigint THEN
+        RAISE EXCEPTION 'An ordinary Customer-supplied line should contribute zero and retain its entered rate';
+      END IF;
     END IF;
     SET LOCAL session_replication_role = replica;
     UPDATE public.profiles SET role = 'sales_rep' WHERE id = v_actor;

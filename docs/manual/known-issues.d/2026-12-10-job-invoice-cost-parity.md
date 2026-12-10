@@ -1,5 +1,5 @@
 ## 2026-12-10 — Job and invoice cost can differ after catalog conversion (#3330)
 
-Job saves use the full converted catalog rate for the job's internal cost. Job-to-invoice transfer still calculates invoice cost from the displayed whole-cent rate, including paths that use the sprayed quantity. For example, a 62.5¢/oz catalog conversion on 1,600 oz produces $1,000 on the job and $1,008 of internal cost on an invoice using 63¢/oz. Customer price is independent of this calculation.
+Job saves use the saved catalog rate for the job's internal cost. The job invoice transfer computes its cost from the catalog at invoice time after converting the billable quantity to the sold unit. A job with 1,600 oz at a saved $10/lb remains $1,000 in the job. If the catalog later rises to $20/lb, an invoice for the same 100 lb records $2,000 of internal cost.
 
-Follow-up for the invoice lane. Use the saved job cost basis with the invoice's actual billed quantity and verify split allocations and the cost shown in margin reports. Keep posted invoice history as recorded pending a separate decision.
+Follow-up for the invoice lane. Decide whether invoicing should keep using then-current catalog cost or use the job's saved cost basis. Verify the actual billed quantity, split allocations and margin reports for the chosen rule.

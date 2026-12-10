@@ -4612,9 +4612,9 @@ export default function JobDetail() {
     updated[i] = { ...row, ...patch, customer_supplied: nextSupplied };
     if (updated[i].source_vendor_id !== row.source_vendor_id) {
       updated[i].catalog_cost_per_line_unit_dollars = null;
-      updated[i].cost_from_catalog = false;
+      updated[i].cost_from_catalog = row.cost_from_catalog || row.catalog_cost_per_line_unit_dollars != null;
     }
-    if (!nextSupplied && (wasSupplied || returningToCrxStock)) {
+    if (!nextSupplied && (wasSupplied || returningToCrxStock) && !updated[i].cost_from_catalog) {
       const p = allProducts.find((ap) => ap.id === row.product_id);
       updated[i] = { ...updated[i], ...amountsWhenBillableAgain(row, p, customerPricingTier, vendorSourcingOn, {
         costIsTyped: isAdmin, wasSupplied,
@@ -4652,10 +4652,12 @@ export default function JobDetail() {
     // Labelling a BLANK or unrecognised unit is not a relabel — the operator is naming the
     // unit their amounts were always meant in (the blank-unit defect's own remedy), so
     // entered amounts are kept.
+    let lineUnitChanged = false;
     if (key === 'unit') {
       const beforeRaw = updated[i]?.unit;
       const beforeNorm = normalizeRateUnit(beforeRaw);
       const afterNorm = normalizeRateUnit(value);
+      lineUnitChanged = beforeNorm !== afterNorm;
       const carriesMoney = (parseInt(updated[i].cost_per_unit_cents) || 0) !== 0
         || (parseInt(updated[i].price_per_unit_cents) || 0) !== 0;
       if (carriesMoney && beforeNorm != null && afterNorm != null && beforeNorm !== afterNorm) {
@@ -4670,7 +4672,7 @@ export default function JobDetail() {
       }
     }
     updated[i] = { ...updated[i], [key]: value };
-    if (key === 'cost_per_unit_cents' || key === 'unit' || key === 'product_id') {
+    if (key === 'cost_per_unit_cents' || lineUnitChanged || key === 'product_id') {
       updated[i].catalog_cost_per_line_unit_dollars = null;
       updated[i].cost_manually_entered = key === 'cost_per_unit_cents';
       updated[i].cost_from_catalog = false;

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
 
 type ToastType = 'success' | 'error' | 'info' | 'warning';
@@ -54,13 +54,22 @@ export function toastOutsideReact(type: ToastType, message: string) {
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  // Hide timers are cleared on unmount so none fires after the provider (or a test's DOM) is gone.
+  const hideTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
 
   const addToast = useCallback((type: ToastType, message: string) => {
     const id = nextId++;
     setToasts((prev) => [...prev, { id, type, message }]);
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      hideTimers.current.delete(timer);
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4000);
+    hideTimers.current.add(timer);
+  }, []);
+
+  useEffect(() => {
+    const timers = hideTimers.current;
+    return () => { timers.forEach(clearTimeout); timers.clear(); };
   }, []);
 
   const removeToast = useCallback((id: number) => {

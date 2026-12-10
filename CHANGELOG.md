@@ -11,6 +11,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* clear message when no remainders can be scheduled (#3464)
 * strip ChatGPT connectors from Codex read-only runs (#3462)
 * Office always keeps the Customers page (#3396)
 * partial-spray reports print what was sprayed; season acres credit the payer (#3402)

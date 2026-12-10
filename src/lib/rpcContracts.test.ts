@@ -2948,6 +2948,7 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 // client types or the schema overlay carry them.
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
+  'correct_parent_chemistry_from_label', // 20270423120000 (CMP2-10). Prune once generated types cover this RPC.
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
   // 20270413210000 (field loads candidate): keyed writers are not in generated live types yet.
   // Prune each entry once the generated types cover its current signature.
@@ -3178,6 +3179,10 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _resolve_active_ingredient: 'internal DM-1 helper (20261209100000): finds or creates one ingredient by CAS or name inside the calling keyed writer; every API-role EXECUTE is revoked',
   preview_active_ingredient_change:
     'admin read-only preview (DM-1, 20261209100000): runs the real edit inside a subtransaction it always rolls back (CRX_PREVIEW_ROLLBACK), so nothing is ever kept and no key is needed',
+  // CMP2-10 label corrections (20270423120000): private writer and rolled-back preview.
+  _apply_label_correction: 'internal CMP2-10 helper (20270423120000): the label-correction row writer, called only by correct_parent_chemistry_from_label after its replay check and by the preview inside a rolled-back subtransaction; every API-role EXECUTE is revoked',
+  preview_parent_label_correction:
+    'admin read-only preview (CMP2-10, 20270423120000): runs the real label correction inside a subtransaction it always rolls back (CRX_PREVIEW_ROLLBACK), so nothing is ever kept and no key is needed',
   preview_parent_chemistry_correction:
     'admin read-only preview (DM-1, 20261209100000): runs the real correction inside a subtransaction it always rolls back (CRX_PREVIEW_ROLLBACK), so nothing is ever kept and no key is needed',
   // DM-1b private helpers and dry-run previews, applied live and present in the refreshed generated names.

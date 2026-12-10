@@ -10,7 +10,7 @@ Hands a frozen diff to a separate, pinned, isolated Codex reviewer and brings th
 | Round | Model | Path | Mints a gate proof? |
 |---|---|---|---|
 | Every iterating round | `gpt-6-luna` / `xhigh` | Step 3A | No |
-| Final gate, Sol-list change only (`docs/reference/sol-required-paths.md`), once Luna is clean | `gpt-6.2-sol` / `high` | Step 3B | Yes |
+| Final gate, Sol-list change only (`docs/reference/sol-required-paths.md`), after at most two Luna rounds | `gpt-6.2-sol` / `high` | Step 3B | Yes |
 | Luna plainly out of its depth | `gpt-6.2-sol` / `high`, early | Step 3A with `--sol --reason` | No; Step 3B still runs later |
 | Final review, ordinary code OFF the Sol list | `gpt-6.1-terra` / `high`, once | `node scripts/luna-review.mjs --terra` | No |
 

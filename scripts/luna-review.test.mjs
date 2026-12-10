@@ -60,19 +60,19 @@ assert.ok(prompt.indexOf("has_function_privilege('public'") < prompt.indexOf("==
 // and Sol's gate prompt carries the same sections.
 {
   const sol = buildCodexReviewPrompt();
+  const packed = buildLunaPrompt({ diff: "+x", canary, packet: { baseLabel: "origin/staging" } });
   for (const section of [REVIEW_FAILURE_CLASS_LINES, REVIEW_TRUST_LINES, REVIEW_PURPOSE_LINES, REVIEW_PRE_EXISTING_LINES, REVIEW_SEVERITY_LINES]) {
     const text = section.join("\n");
-    assert.ok(prompt.includes(text) && prompt.indexOf(text) < prompt.indexOf("===== CANDIDATE DIFF (canary:"), section[0]);
+    assert.ok(packed.includes(text) && packed.indexOf(text) < packed.indexOf("===== CANDIDATE DIFF (canary:"), section[0]);
     assert.ok(sol.includes(text), `Sol: ${section[0]}`);
   }
   assert.match(prompt, /CANNOT run commands or open files[\s\S]*only a whole-branch\nround sees the full trees/);
-  const packed = buildLunaPrompt({ diff: "+x", canary, packet: { baseLabel: "origin/staging" } });
   assert.match(packed, /BASE_SNAPSHOT\/ is the exact tree the branch started from \(merge base with origin\/staging\)/);
   assert.match(packed, /must cite that file:line/);
   assert.doesNotMatch(packed, /CANNOT run commands or open files/);
   // Problems the change did not create are follow-ups, not blockers (Mason, 2026-12-09), in both
   // prompts; a release review keeps its own release rules instead of a second copy.
-  assert.match(prompt, /Leave \[PRE-EXISTING\] findings out of the LUNA_REVIEW count/);
+  assert.match(packed, /Leave \[PRE-EXISTING\] findings out of the LUNA_REVIEW count/);
   assert.match(sol, /Leave \[PRE-EXISTING\] findings out of the numbered finding lines, the count and the verdict/);
   assert.ok(sol.indexOf("PRE-EXISTING (Mason") < sol.indexOf("Then end your reply"));
   assert.match(sol, /makes newly reachable or copies into a new place, or one you cannot show is\nidentical in the base, is not covered/);
@@ -469,9 +469,19 @@ assert.equal(nextStepHint("- BLOCKER: a.sql:3 — grants anon\n- MED: b.ts:2\nLU
 // A HIGH that is only a pre-existing or release follow-up does not hide the MED/LOW next step.
 assert.match(nextStepHint("- MED: b.ts:2\nPRE-EXISTING FOLLOW-UPS\n- HIGH [PRE-EXISTING] c.ts:1\nLUNA_REVIEW: FINDINGS 1\n"), /^Next: no BLOCKER or HIGH/);
 assert.match(nextStepHint("- LOW: b.ts:2\nRELEASE FOLLOW-UPS\n- HIGH [LIVE-UNCHANGED] c.sql:1\nLUNA_REVIEW: FINDINGS 1\n"), /^Next: no BLOCKER or HIGH/);
+// A heading with no items, or one a finding quotes, never hides a later HIGH (Taha audit, 2026-12-10).
+assert.equal(nextStepHint("PRE-EXISTING FOLLOW-UPS: none\n1. HIGH a.ts:1 wrong total\nLUNA_REVIEW: FINDINGS 1\n"), null);
+assert.equal(nextStepHint("1. MED ship.md:3 says PRE-EXISTING FOLLOW-UPS twice\n2. HIGH a.ts:1 wrong total\nLUNA_REVIEW: FINDINGS 2\n"), null);
+assert.equal(nextStepHint("### PRE-EXISTING FOLLOW-UPS\n- HIGH [PRE-EXISTING] c.ts:1\n3. HIGH a.ts:9 new bug\nLUNA_REVIEW: FINDINGS 1\n"), null);
+assert.match(nextStepHint("- MED: b.ts:2\n**PRE-EXISTING FOLLOW-UPS**\n- HIGH [PRE-EXISTING] c.ts:1\nLUNA_REVIEW: FINDINGS 1\n"), /^Next: no BLOCKER or HIGH/);
 // A release round gets Sol's release rules, not the general pre-existing rule; an odd base name stays out of the prompt.
 {
   const canary = "CRXDIFF-1-abcd";
+  // Partial rounds have no BASE_SNAPSHOT, so they get no pre-existing rule (Taha audit, 2026-12-10).
+  const partial = buildLunaPrompt({ diff: "+x", canary });
+  assert.doesNotMatch(partial, /PRE-EXISTING/);
+  assert.doesNotMatch(partial, /BASE_SNAPSHOT/);
+  assert.match(buildLunaPrompt({ diff: "+x", canary, packet: { baseLabel: "origin/staging" } }), /PRE-EXISTING FOLLOW-UPS/);
   const release = buildLunaPrompt({ diff: "+x", canary, packet: { baseLabel: "origin/main", release: true } });
   assert.match(release, /RELEASE RULES \(this is a release review/);
   assert.doesNotMatch(release, /PRE-EXISTING \(Mason/);
@@ -482,10 +492,10 @@ assert.match(nextStepHint("- LOW: b.ts:2\nRELEASE FOLLOW-UPS\n- HIGH [LIVE-UNCHA
 
 // --settled (retro, Mason, 2026-11-09): Luna re-raised one refuted finding in 4 of 8 rounds on PR #1688.
 {
-  // No flag: the prompt is fixed (hash re-pinned 2026-12-09 when Luna took Sol's shared brief).
+  // No flag: the prompt is fixed (hash re-pinned 2026-12-10: partial rounds drop the pre-existing rule).
   assert.equal(
     createHash("sha256").update(buildLunaPrompt({ diff: "+x\n", canary })).digest("hex"),
-    "947ab20bd2523a896b19aca81b9e5558ece0c0e91bc6dcb99908d0d8c60f86c1",
+    "36fc5b17dc2ad7b522b108e8a79b04f6b3785d3d1df375158db7ea875411e0b7",
   );
   assert.equal(buildLunaPrompt({ diff: "+x\n", canary, settled: null }), buildLunaPrompt({ diff: "+x\n", canary }));
 

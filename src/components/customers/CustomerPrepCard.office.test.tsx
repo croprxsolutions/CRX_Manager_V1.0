@@ -4,7 +4,7 @@ import CustomerPrepCard from './CustomerPrepCard';
 
 // Office opens the Call Prep card (Mason, 8 Dec 2026). The card has no role test of its own and renders here with no
 // auth provider at all: whether a signed-in Office user gets the card is decided by the two reads, which
-// 20270422210000_office_reads_customer_prep_card.sql opens to Office (proved on the real schema by
+// 20270423110000_office_reads_customer_prep_card.sql opens to Office (proved on the real schema by
 // scripts/smoke/prove-office-prep-card-real-schema.mjs).
 const mocks = vi.hoisted(() => ({ rpc: vi.fn(), toast: vi.fn(), capture: vi.fn() }));
 vi.mock('../../lib/db', async (importOriginal) => ({ ...await importOriginal<typeof import('../../lib/db')>(), supabase: { rpc: mocks.rpc } }));
@@ -35,6 +35,21 @@ describe('CustomerPrepCard for an Office user', () => {
     expect(mocks.rpc).toHaveBeenCalledWith('get_customer_prep_card', { p_customer_id: 'cust-1' });
     expect(mocks.rpc).toHaveBeenCalledWith('get_customer_purchase_summary', { p_customer_id: 'cust-1' });
     expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('shows no open-quote badge when the count is null (Office cannot read quotes; Taha, 10 Dec)', async () => {
+    mocks.rpc.mockImplementation(async (name: string) => ({ error: null, data: name === 'get_customer_prep_card'
+      ? { ...card, open_workflow_counts: { quotes: null, orders: 2, deliveries: 3 } } : { top_products: [] } }));
+    render(<CustomerPrepCard customerId="cust-1" />);
+    expect(await screen.findByText('2 open orders')).toBeInTheDocument();
+    expect(screen.getByText('3 open deliveries')).toBeInTheDocument();
+    expect(screen.queryByText(/open quotes/)).not.toBeInTheDocument();
+  });
+
+  it('still shows the open-quote count when the read returns one (admin and sales rep)', async () => {
+    mocks.rpc.mockImplementation(async (name: string) => ({ error: null, data: name === 'get_customer_prep_card' ? card : { top_products: [] } }));
+    render(<CustomerPrepCard customerId="cust-1" />);
+    expect(await screen.findByText('1 open quotes')).toBeInTheDocument();
   });
 
   it('shows the retry state, not customer data, while the read still refuses the role', async () => {

@@ -4,7 +4,7 @@
 -- The "Call Prep" card on a customer page (src/components/customers/CustomerPrepCard.tsx) reads two functions,
 -- get_customer_prep_card and get_customer_purchase_summary. Both allow only an active admin or an active sales rep
 -- (20261013220000_reps_work_any_customer.sql), so an Office user opened the page and got PURCHASE_INTELLIGENCE_ACCESS_DENIED
--- on the card. The screen itself has no role test, so nothing in the app needs to change.
+-- on the card. The screen itself has no role test; it only hides the open-quote badge when the count is null (below).
 --
 -- WHAT THIS DOES
 -- Re-creates both functions from their newest bodies (20270420180000, M14 opening balances) with `public.is_office()` added
@@ -12,10 +12,13 @@
 -- grant change. M14's behaviour is kept as it is: an opening-balance invoice is not buying (left out of last invoice, totals
 -- and top products), and a sales rep sees open_ar_cents only on an own customer (on its commission split), null for
 -- another's; Office is not a sales rep, so Office sees open_ar_cents as admin does.
---   * Office reads what admin reads on the card (except a fact's structured value, below): contacts, A/R, credit limit, prepay balance, last invoice and
+--   * Office reads what admin reads on the card (except a fact's structured value and the open-quote count, below): contacts, A/R, credit limit, prepay balance, last invoice and
 --     conversation (its type, outcome and call summary text), open work counts, the verified facts' text, acres tier, and top
 --     products by revenue and volume. No cost, margin or profit key is in either payload (checked by the proof). Taha decided
 --     on 9 Dec 2026 that Office may see the call summaries and verified-fact text; Office already logs calls and reads invoices.
+--   * Office gets no open-quote count (null): Office cannot read quotes (quotes_select is admin or sales rep), and a count
+--     of a rep's unsent drafts is quote activity (Taha, 10 Dec 2026, Sol r4 HIGH). Orders and deliveries, which Office reads,
+--     keep their counts. The card hides the quote badge when the count is null.
 --   * Office gets a verified fact's TEXT only: its structured value_json is withheld (null), and a fact that has only a
 --     value_json (the table allows text or json, never both) is left out of Office's list. Admin and sales rep keep both.
 --   * p_season: the summary takes an optional season. An Office caller can ask for any season, exactly as admin and a sales rep
@@ -40,14 +43,14 @@
 -- checks: both functions are M14's (20270420180000), is_office() is M8's own definition (these definer reads trust it), there is
 -- exactly one function of each of the three names in public (an extra overload could make the card's one-argument call
 -- ambiguous), and profiles_role_check is the reviewed list with 'office' in it. A postflight refuses unless both functions are
--- exactly this file's. The pins were taken from a replay of every migration on staging 9815d6bf1; read the live bodies' md5
+-- exactly this file's. The pins were taken from a replay of every migration on staging c7fa172c1; read the live bodies' md5
 -- (read-only) before applying, and restamp if staging's newest stamp passes this file's.
 --
 -- ROLLBACK: scripts/smoke/office-prep-card-reverse.sql (same shape: its preflight expects THIS file's two definitions, its
 -- postflight M14's 20270420180000 ones). Office is then refused again.
 --
 -- Proof: node scripts/smoke/prove-office-prep-card-real-schema.mjs
--- ORDERING: after 20270420180000 (M14), whose bodies it rebuilds; above staging's newest 20270422190000.
+-- ORDERING: after 20270420180000 (M14), whose bodies it rebuilds; above staging's newest 20270422210000.
 
 -- One md5 per function over its body (CR stripped) and every catalog property listed above; its own search_path and
 -- qualified catalog names keep the text the same in any session.
@@ -178,11 +181,12 @@ BEGIN
       ),
       -- Open workflow counts (Sol amendment 8): what is in flight right now.
       'open_workflow_counts', jsonb_build_object(
-        'quotes', (
+        -- Office cannot read quotes (quotes_select: admin or sales rep), so Office gets no count (Taha, 10 Dec 2026).
+        'quotes', CASE WHEN public.is_office() THEN NULL ELSE (
           SELECT COUNT(*) FROM public.quotes q
           WHERE q.customer_id = c.id AND q.deleted_at IS NULL
             AND q.status IN ('draft', 'sent', 'revised')
-        ),
+        ) END,
         'orders', (
           SELECT COUNT(*) FROM public.orders o
           WHERE o.customer_id = c.id AND o.deleted_at IS NULL
@@ -354,7 +358,7 @@ END;
 $function$;
 $create_summary$;
 
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '21c2566ba8e5c397ecd4fc402ca10803' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '918fa5be208e4d5797ab865563723556' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_POSTFLIGHT: get_customer_prep_card is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
   IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM '55edf471cebe50c5f6cf3ba30e95e99c' THEN

@@ -66,7 +66,9 @@ for (const [name, width, height] of [['desktop', 1280, 900], ['ipad', 820, 1180]
     await expect(page.getByText('Invented Contact', { exact: false }).first()).toBeVisible();
     await expect(page.getByText(/^AR \$0\.00$/)).toBeVisible();
     await expect(page.getByText(/^Credit \$5,000\.00$/)).toBeVisible();
-    await expect(page.getByText(/open quotes/)).toBeVisible();
+    await expect(page.getByText(/open orders/)).toBeVisible();
+    // Office cannot read quotes: no open-quote badge (Taha, 10 Dec).
+    await expect(page.getByText(/open quotes/)).toHaveCount(0);
     await expect(page.getByText(/PURCHASE_INTELLIGENCE_ACCESS_DENIED/)).toHaveCount(0);
     await expect(page.getByText('prefers text:')).toBeVisible();
     await expect(page.getByText('Prefers texts')).toBeVisible();

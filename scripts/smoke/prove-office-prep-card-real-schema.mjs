@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270422210000_office_reads_customer_prep_card.sql (Mason, 8 Dec: Office opens the Prep card).
+ * Real-schema proof for 20270423110000_office_reads_customer_prep_card.sql (Mason, 8 Dec: Office opens the Prep card).
  * Written first: on staging's schema an Office user is refused PURCHASE_INTELLIGENCE_ACCESS_DENIED by both reads the
  * card makes (get_customer_prep_card and get_customer_purchase_summary). This script asserts that before applying the file.
  *
@@ -25,7 +25,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, attempt, asUser, signIn, id, USERS, ROOT, NAME, docker, psql, scalar, applyAsOneMessage } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270422210000_office_reads_customer_prep_card.sql';
+const CANDIDATE = '20270423110000_office_reads_customer_prep_card.sql';
 const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'office-prep-card-reverse.sql');
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
@@ -64,6 +64,8 @@ function seedAll() {
     INSERT INTO public.invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents, rate_unit)
       VALUES ('${INV}', '${P}', '[PC] line', 2, 61700, 123400, NULL), ('${INV}', '${P}', '[PC] line lb', 3, 0, 0, 'Lb'),
              ('${INV}', '${P2}', '[PC] single', 4, 250, 1000, 'Gal');
+    -- A rep's unsent draft quote: Office cannot read quotes, so its open-quote count is null (Taha, 10 Dec; Sol r4 HIGH).
+    INSERT INTO public.quotes (quote_number, customer_id, created_by, salesman_id, status) VALUES ('PC-Q-${RUN}', '${C}', '${REP}', '${REP}', 'draft');
     -- Verified facts: one with text, one with only a structured value (the table allows text OR json, never both).
     INSERT INTO public.customer_facts (customer_id, category, fact_key, value_text, status, reviewed_by, reviewed_at)
       VALUES ('${C}', 'communication', 'prefers_text', 'Prefers texts', 'verified', '${ADMIN}', now() - interval '2 minutes');
@@ -186,7 +188,12 @@ async function main() {
   assert.deepEqual(payload(after['card/rep']), payload(after['card/admin']), 'a sales rep still reads exactly what admin reads');
   assert.deepEqual(card.top_verified_facts, [{ category: 'communication', fact_key: 'prefers_text', value_text: 'Prefers texts', value_json: null }], 'Office sees the text fact only, with no value_json');
   assert.doesNotMatch(after['card/office'], /margin_cents|JSON-ONLY-MARKER|4200/, 'no part of the structured value reaches Office');
+  // Taha, 10 Dec (Sol r4 HIGH): Office cannot read quotes, so its open-quote count is null; admin and rep still count the draft.
+  assert.equal(card.open_workflow_counts.quotes, null, 'Office gets no open-quote count');
+  assert.equal(Number(payload(after['card/admin']).open_workflow_counts.quotes), 1, 'admin still counts the draft quote');
+  assert.equal(Number(payload(after['card/rep']).open_workflow_counts.quotes), 1, 'a sales rep still counts the draft quote');
   const adminForOffice = payload(after['card/admin']);
+  adminForOffice.open_workflow_counts.quotes = null;
   adminForOffice.top_verified_facts = adminForOffice.top_verified_facts.filter((f) => f.value_text !== null);
   assert.deepEqual(card, adminForOffice, 'otherwise Office reads exactly what admin reads (card)');
   assert.deepEqual(summary, payload(after['summary/admin']), 'Office reads exactly what admin reads (summary, incl. total_invoiced_cents)');

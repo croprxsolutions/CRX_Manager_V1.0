@@ -1,4 +1,4 @@
--- ROLLBACK for 20270422210000_office_reads_customer_prep_card.sql: puts the two Prep-card reads back to their
+-- ROLLBACK for 20270423110000_office_reads_customer_prep_card.sql: puts the two Prep-card reads back to their
 -- M14 (20270420180000) bodies (Office is refused again; the summary's total_qty sums across units again). Not a migration (it is not
 -- in supabase/migrations/); apply it only to undo that file. Same shape as the forward file: one `DO` statement, all or nothing in
 -- any apply mode; it locks, then refuses unless both functions are exactly the forward file's definitions (preflight pins are the
@@ -38,7 +38,7 @@ BEGIN
   REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.get_customer_prep_card(uuid) FROM postgres;
   REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.get_customer_purchase_summary(uuid,text) FROM postgres;
 
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '21c2566ba8e5c397ecd4fc402ca10803' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '918fa5be208e4d5797ab865563723556' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_PREFLIGHT: get_customer_prep_card is not the reviewed definition of this change (missing, drifted or already replaced)';
   END IF;
   IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM '55edf471cebe50c5f6cf3ba30e95e99c' THEN

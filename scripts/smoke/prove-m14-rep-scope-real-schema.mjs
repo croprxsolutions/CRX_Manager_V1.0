@@ -1,23 +1,25 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for the M14 follow-up: 20270422190000_m14_rep_scope_followup.sql (Mason's answers on #3146, 8 Dec).
+ * Real-schema proof for the M14 follow-up: 20270423100000_m14_rep_scope_followup.sql (Mason's answers on #3146, 8 Dec).
  * Written first: before the apply every case fails; after it every case passes; a second apply stops at its preflight.
  *
  * Container: undo-paths/harness.mjs replays every post-baseline migration up to this file (network none). Users: admin,
  * rep, driver (harness), Office and an inactive rep.
  * Customers: c1 no rep; c5 the rep's own (its commission split names the rep, and the rep is its rep on record);
- * c6 the rep on record only; c7 a driver on record; c8 an inactive rep on record.
+ * c6 the rep on record only (off the split); c7 a driver on record; c8 an inactive rep on record; c9 like c5 (backfill).
  * Cases (each rolled back):
  *   1) Statement: the rep reads an own customer's (split); another customer's is refused CUSTOMER_SCOPE_DENIED, the rep on
  *      record alone (c6) included; Office and admin read any customer's.
- *   2) An owed opening balance takes the rep on record as its rep: the rep reads it under invoices_select, Record Payment
+ *   2) An owed opening balance takes the rep on record (on the split) as its rep: the rep reads it under invoices_select, Record Payment
  *      lists it and the rep records a $100.00 payment on it, sending the open-invoice list as the browser does; another
  *      customer's stays hidden from the rep. With no active sales rep on record (none, a driver, an inactive rep) the
  *      invoice has no rep.
  *   3) Summary bar (get_customer_summary): a rep gets ar_balance_cents for an own customer and null for another's (the
  *      other figures still returned); Office and admin any (Mason, #51 Q9; Taha 10 Dec).
- * Backfill: an opening balance recorded before the apply (c6) takes the rep on record; one for a driver's customer (c7)
- * stays without one.
+ *   4) Balance listing: the rep sees the opening balance of an own customer (c5) and not of c6, where they are only the
+ *      rep on record; that invoice has no rep (Taha 10 Dec, option A).
+ * Backfill: an opening balance recorded before the apply takes the rep on record when on the split (c9); off the split
+ * (c6) or a driver's customer (c7) stays without one.
  *
  * Run: node scripts/smoke/prove-m14-rep-scope-real-schema.mjs   (needs Docker)
  * Prints M14_REP_SCOPE_PROOF_PASS; otherwise lists each failing case and exits 1.
@@ -29,11 +31,11 @@ import path from 'node:path';
 const H = await import('./undo-paths/harness.mjs');
 const { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, psql, scalar, id, attempt, asUser, refuse, signIn } = H;
 
-const FILE = '20270422190000_m14_rep_scope_followup.sql';
+const FILE = '20270423100000_m14_rep_scope_followup.sql';
 const MIGRATION = readFileSync(path.join(ROOT, 'supabase/migrations', FILE), 'utf8').replaceAll('\r\n', '\n');
 const OFFICE = id('a5'), OLD_REP = id('a6');
 const ADMIN = USERS.admin, REP = USERS.rep, DRIVER = USERS.driver;
-const C = { c1: id('b1'), c5: id('b5'), c6: id('b6'), c7: id('b7'), c8: id('b8') };
+const C = { c1: id('b1'), c5: id('b5'), c6: id('b6'), c7: id('b7'), c8: id('b8'), c9: id('b9') };
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 const ob = (cust, cents, key = `k-${Math.random().toString(36).slice(2)}`) =>
   asUser(`r := public.record_opening_balance('${cust}', 'owed', ${cents}, ${TODAY}, NULL, NULL, '${key}');`);
@@ -54,17 +56,18 @@ function seed() {
       ('${C.c5}', '[M14F] c5 Farm', true, 2500000, '${REP}'),
       ('${C.c6}', '[M14F] c6 Farm', true, 2500000, '${REP}'),
       ('${C.c7}', '[M14F] c7 Farm', true, 2500000, '${DRIVER}'),
-      ('${C.c8}', '[M14F] c8 Farm', true, 2500000, '${OLD_REP}');
+      ('${C.c8}', '[M14F] c8 Farm', true, 2500000, '${OLD_REP}'),
+      ('${C.c9}', '[M14F] c9 Farm', true, 2500000, '${REP}');
     UPDATE public.customers SET default_commission_split = jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient_user_id', '${REP}', 'percentage', 100)))
-     WHERE id = '${C.c5}';
+     WHERE id IN ('${C.c5}', '${C.c9}');
     COMMIT;`);
   assert.equal(scalar(`SELECT string_agg(role || ':' || is_active, ',' ORDER BY role) FROM public.profiles WHERE id IN ('${OFFICE}', '${OLD_REP}');`), 'office:true,sales_rep:false');
   // Recorded before the apply, by M14's writer (no rep): the backfill's input.
-  for (const c of ['c6', 'c7']) {
+  for (const c of ['c6', 'c7', 'c9']) {
     const r = attempt(ADMIN, `${ob(C[c], 25000, `m14f-before-${c}`)} v := r ->> 'invoice_id';`, { commit: true });
     assert.match(r, /^ok\|/, `seed ${c}: ${r}`);
   }
-  assert.equal(scalar(`SELECT ${salesman(C.c6)} || '|' || ${salesman(C.c7)};`), 'none|none', 'M14 leaves the rep empty');
+  assert.equal(scalar(`SELECT ${salesman(C.c6)} || '|' || ${salesman(C.c7)} || '|' || ${salesman(C.c9)};`), 'none|none|none', 'M14 leaves the rep empty');
 }
 
 /** Each case: [label, PL/pgSQL body setting v (run as admin first), expected v]. */
@@ -107,6 +110,16 @@ const CASES = [
     ${signIn(ADMIN)} ${asUser(`t2 := public.get_customer_summary('${C.c1}') ->> 'ar_balance_cents';`)}
     v := concat_ws('|', r2 ->> 'ar_balance_cents', jsonb_typeof(r3 -> 'ar_balance_cents'), r3 ? 'order_count', r3 ->> 'credit_tier' IS NOT DISTINCT FROM (SELECT assigned_tier::text FROM public.customers WHERE id = '${C.c1}'), t, t2);`,
     '30000|null|true|true|20000|20000'],
+  // Taha, 10 Dec (option A): the rep on record gets the opening invoice only while the commission split names them, so
+  // an assigned rep off the split never sees the customer's amount owed (here: the balance listing, which lists a rep's
+  // invoices by salesman_id).
+  ['4 balance listing: an assigned rep on the split sees the opening balance; an assigned rep off the split does not', `
+    ${ob(C.c5, 30000)} ${ob(C.c6, 40000)}
+    ${signIn(REP)}
+    ${asUser(`t := (SELECT count(*) FROM public.get_customer_balance_listing(${TODAY}) l WHERE l.customer_id = '${C.c5}')::text;
+              t2 := (SELECT count(*) FROM public.get_customer_balance_listing(${TODAY}) l WHERE l.customer_id = '${C.c6}')::text;`)}
+    v := concat_ws('|', t, t2, ${salesman(C.c6).replace("invoice_type = 'opening_balance'", "invoice_type = 'opening_balance' AND total_amount_cents = 40000")});`,
+    '1|0|none'],
 ];
 
 function runCases(stage) {
@@ -129,8 +142,8 @@ try {
   console.log(`BEFORE: all ${CASES.length} cases fail`);
   const first = apply();
   if (first.status !== 0) throw new Error(`apply failed:\n${first.stderr}`);
-  assert.equal(scalar(`SELECT (${salesman(C.c6)} = '${REP}') || '|' || ${salesman(C.c7)};`), 'true|none', 'backfill');
-  console.log('PASS backfill: the rep on record on an earlier opening balance; a driver on record leaves it empty');
+  assert.equal(scalar(`SELECT (${salesman(C.c9)} = '${REP}') || '|' || ${salesman(C.c6)} || '|' || ${salesman(C.c7)};`), 'true|none|none', 'backfill');
+  console.log('PASS backfill: the rep on record and on the split gets an earlier opening balance; off the split or a driver leaves it empty');
   const again = apply();
   assert.notEqual(again.status, 0); assert.match(again.stderr, /M14_REP_SCOPE_PREFLIGHT: already applied/);
   console.log('PASS a second apply stops at its preflight');

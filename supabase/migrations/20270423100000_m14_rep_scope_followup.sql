@@ -12,7 +12,8 @@
 --   1. get_customer_statement: a sales rep gets CUSTOMER_SCOPE_DENIED for a customer whose commission split doesn't name
 --      them (the X8 check, verbatim from get_customer_ar_aging). Admin and Office unchanged. Nothing else in the body.
 --   2. record_opening_balance: an owed opening balance takes the customer's rep on record (customers.assigned_sales_rep)
---      as its salesman_id while that rep is an active sales rep, else none (an admin-only customer stays admin/Office
+--      as its salesman_id while that rep is an active sales rep named in the customer's commission split, else none
+--      (Taha, 10 Dec, option A: a rep on record off the split never sees the amount owed; the customer stays admin/Office
 --      only). invoices_select (salesman_id = the rep) then lets them open it, list it in Record Payment and pay it
 --      (allocate_payment checks the same rule). Nothing else in the body; the replay fingerprint is unchanged.
 --   3. Backfill: an opening-balance invoice already recorded with no rep takes its customer's rep on record by the same
@@ -42,7 +43,7 @@ DO $preflight$
 DECLARE v_bad text; v_policy text;
 BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.get_customer_statement(uuid,date,date)')) = 'd1618a04919c5240c1c52f9810276a89'
-     AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)')) = '2e5882cbb0b293292d2420cf118c7646'
+     AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)')) = 'be889cf87f381a1aad2e3696a302714c'
      AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.get_customer_summary(uuid)')) = 'b37f17b5e8432f8856f82d78b5a24be0' THEN
     RAISE EXCEPTION 'M14_REP_SCOPE_PREFLIGHT: already applied';
   END IF;
@@ -221,9 +222,18 @@ BEGIN
   v_label := 'Opening balance from Chem Man (as of ' || to_char(p_as_of, 'MM/DD/YYYY') || ')' || COALESCE(' · ' || v_note, '');
 
   IF p_kind = 'owed' THEN
-    -- The customer's own rep (its rep on record, while an active sales rep) is the invoice's rep, so they open it and
-    -- take a payment on it as on their other invoices (invoices_select reads salesman_id; Mason, #3146, 8 Dec).
+    -- The customer's own rep (its rep on record, while an active sales rep AND named in its commission split) is the
+    -- invoice's rep, so they open it and take a payment on it as on their other invoices (invoices_select reads
+    -- salesman_id; Mason, #3146, 8 Dec). A rep on record off the split gets none, so they never see an amount owed on a
+    -- customer that isn't theirs (Taha, 10 Dec, option A). The split is read under the customer lock above.
     -- FOR SHARE holds off that rep's deactivation or demotion until this call commits (Luna r1).
+    IF NOT EXISTS (SELECT 1 FROM public.customers c WHERE c.id = p_customer_id AND EXISTS (
+                     SELECT 1 FROM jsonb_array_elements(
+                              CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
+                                   THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS s(elem)
+                      WHERE jsonb_typeof(s.elem) = 'object' AND lower(btrim(s.elem ->> 'recipient_user_id')) = v_rep::text)) THEN
+      v_rep := NULL;
+    END IF;
     PERFORM 1 FROM public.profiles p WHERE p.id = v_rep AND p.role = 'sales_rep' AND p.is_active FOR SHARE;
     IF NOT FOUND THEN v_rep := NULL; END IF;
     -- Insert as a draft (enforce_invoice_draft_on_insert), one charge line, then the real post.
@@ -364,7 +374,7 @@ BEGIN
 END;
 $function$;
 
--- 3. Backfill: opening balances already recorded with no rep take the customer's rep on record (same rule) ------------
+-- 3. Backfill: opening balances already recorded with no rep take the customer's rep on record, on its split (same rule)
 -- The customers and their reps are locked FOR SHARE first, so a reassignment, deactivation or demotion running alongside
 -- waits for this commit and the rep named is the one on record now (Luna r1, r2).
 WITH reps AS (
@@ -372,6 +382,11 @@ WITH reps AS (
     FROM public.customers c
     JOIN public.profiles p ON p.id = c.assigned_sales_rep
    WHERE p.role = 'sales_rep' AND p.is_active
+     AND EXISTS (
+       SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
+                     THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS s(elem)
+        WHERE jsonb_typeof(s.elem) = 'object' AND lower(btrim(s.elem ->> 'recipient_user_id')) = c.assigned_sales_rep::text)
      AND EXISTS (SELECT 1 FROM public.invoices i
                   WHERE i.customer_id = c.id AND i.invoice_type = 'opening_balance' AND i.salesman_id IS NULL)
      FOR SHARE OF c, p)
@@ -388,7 +403,7 @@ BEGIN
   SELECT string_agg(f.sig, ', ') INTO v_bad
     FROM (VALUES
       ('public.get_customer_statement(uuid,date,date)', 'd1618a04919c5240c1c52f9810276a89'),
-      ('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)', '2e5882cbb0b293292d2420cf118c7646'),
+      ('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)', 'be889cf87f381a1aad2e3696a302714c'),
       ('public.get_customer_summary(uuid)', 'b37f17b5e8432f8856f82d78b5a24be0')) AS f(sig, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure(f.sig)) IS DISTINCT FROM f.md5
       OR (SELECT NOT prosecdef OR proowner <> 'postgres'::regrole OR proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
@@ -401,8 +416,13 @@ BEGIN
   IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'M14_REP_SCOPE_POSTFLIGHT: body, security or grants not as reviewed: %', v_bad; END IF;
   IF EXISTS (SELECT 1 FROM public.invoices i JOIN public.customers c ON c.id = i.customer_id
                JOIN public.profiles p ON p.id = c.assigned_sales_rep AND p.role = 'sales_rep' AND p.is_active
-              WHERE i.invoice_type = 'opening_balance' AND i.salesman_id IS NULL) THEN
-    RAISE EXCEPTION 'M14_REP_SCOPE_POSTFLIGHT: an opening balance with a rep on record still has no salesman';
+              WHERE i.invoice_type = 'opening_balance' AND i.salesman_id IS NULL
+                AND EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(
+                           CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
+                                THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS s(elem)
+                   WHERE jsonb_typeof(s.elem) = 'object' AND lower(btrim(s.elem ->> 'recipient_user_id')) = c.assigned_sales_rep::text)) THEN
+    RAISE EXCEPTION 'M14_REP_SCOPE_POSTFLIGHT: an opening balance whose rep on record is on the split still has no salesman';
   END IF;
 END;
 $postflight$;

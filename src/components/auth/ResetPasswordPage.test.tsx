@@ -1,18 +1,53 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ResetPasswordPage from './ResetPasswordPage';
 
-const recovery = vi.hoisted(() => ({ snapshot: { state: 'none' } as { state: string }, update: vi.fn() }));
-vi.mock('../../lib/passwordRecovery', () => ({ subscribe: () => () => {}, getSnapshot: () => recovery.snapshot, markRecoveryPageMounted: () => () => {}, updateRecoveryPassword: recovery.update }));
+const recovery = vi.hoisted(() => ({
+  snapshot: { state: 'none' } as { state: string },
+  update: vi.fn(),
+  listeners: new Set<() => void>(),
+}));
+vi.mock('../../lib/passwordRecovery', () => ({
+  subscribe: (listener: () => void) => {
+    recovery.listeners.add(listener);
+    return () => recovery.listeners.delete(listener);
+  },
+  getSnapshot: () => recovery.snapshot,
+  markRecoveryPageMounted: () => () => {},
+  updateRecoveryPassword: recovery.update,
+}));
 
 const auth = vi.hoisted(() => ({ email: null as string | null, loading: false, signOut: vi.fn(async () => {}) }));
 vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({ session: auth.email ? { user: { email: auth.email } } : null, loading: auth.loading, signOut: auth.signOut }),
 }));
 
-beforeEach(() => { recovery.snapshot = { state: 'ready' }; recovery.update.mockReset(); auth.email = null; auth.loading = false; auth.signOut.mockClear(); });
-function show() { render(<MemoryRouter><ResetPasswordPage /></MemoryRouter>); }
+beforeEach(() => {
+  recovery.snapshot = { state: 'ready' };
+  recovery.update.mockReset();
+  auth.email = null;
+  auth.loading = false;
+  auth.signOut.mockReset().mockResolvedValue(undefined);
+});
+
+function publish(state: string) {
+  recovery.snapshot = { state };
+  recovery.listeners.forEach((listener) => listener());
+}
+
+function show() {
+  return render(
+    <MemoryRouter initialEntries={['/reset-password']}>
+      <Routes>
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/forgot-password" element={<label>Email Address<input name="email" /></label>} />
+        <Route path="/login" element={<h1>Sign In</h1>} />
+        <Route path="/" element={<h1>Home</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
 function fill() {
   fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'password1' } });
   fireEvent.change(screen.getByLabelText('Confirm Password'), { target: { value: 'password1' } });
@@ -29,14 +64,18 @@ describe('ResetPasswordPage', () => {
     show();
     expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', path);
   });
-  it('updates the return link when session loading finishes', () => {
+  it.each([
+    [null, 'Back to Sign In', '/login'],
+    ['pat@example.com', 'Back to Home', '/'],
+  ])('updates the return link when session loading finishes with %s', (email, label, path) => {
     auth.loading = true;
     recovery.snapshot = { state: 'none' };
     const { rerender } = render(<MemoryRouter><ResetPasswordPage /></MemoryRouter>);
-    expect(screen.getByRole('link', { name: 'Back' })).toHaveAttribute('href', '/login');
-    auth.loading = false;
-    rerender(<MemoryRouter><ResetPasswordPage /></MemoryRouter>);
     expect(screen.getByRole('link', { name: 'Back to Sign In' })).toHaveAttribute('href', '/login');
+    auth.loading = false;
+    auth.email = email;
+    rerender(<MemoryRouter><ResetPasswordPage /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', path);
   });
   it('shows the home link while a signed-in profile is loading', () => {
     auth.email = 'pat@example.com';
@@ -53,24 +92,98 @@ describe('ResetPasswordPage', () => {
     fireEvent.submit(form); fireEvent.submit(form);
     expect(recovery.update).toHaveBeenCalledTimes(1);
   });
+  it('locks both password fields while the submitted password is pending and unlocks them on rejection', async () => {
+    const pending = Promise.withResolvers<{ kind: string; message: string }>();
+    recovery.update.mockReturnValue(pending.promise);
+    show(); fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Update Password' }));
+    expect(recovery.update).toHaveBeenCalledWith('password1');
+    const password = screen.getByLabelText('New Password');
+    const confirmation = screen.getByLabelText('Confirm Password');
+    expect(password).toBeDisabled();
+    expect(confirmation).toBeDisabled();
+
+    await act(async () => pending.resolve({ kind: 'rejected', message: 'Choose a stronger password' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose a stronger password');
+    expect(password).toBeEnabled();
+    expect(confirmation).toBeEnabled();
+  });
   it('ignores a busy result', async () => {
     recovery.update.mockResolvedValue({ kind: 'busy' });
     show(); fill(); fireEvent.submit(screen.getByRole('button', { name: 'Update Password' }).closest('form')!);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Update Password' })).toBeEnabled());
     expect(screen.queryByText('Password Updated')).not.toBeInTheDocument();
   });
-  it.each([['unknown', "We couldn't confirm whether your password changed. Sign out and sign in with your new password to check. If that fails, request a new link."], ['ok', 'Password Updated']])('shows terminal %s result', async (kind, message) => {
-    recovery.update.mockResolvedValue({ kind });
-    show(); fill(); fireEvent.submit(screen.getByRole('button', { name: 'Update Password' }).closest('form')!);
-    await waitFor(() => expect(screen.getByText((text) => text.includes(message))).toBeInTheDocument());
+  it.each(['ok', 'unknown', 'rejected'])('keeps the interrupted screen after a late %s result', async (kind) => {
+    const pending = Promise.withResolvers<{ kind: string; message?: string }>();
+    recovery.update.mockReturnValue(pending.promise);
+    show(); fill(); fireEvent.click(screen.getByRole('button', { name: 'Update Password' }));
+    auth.email = 'another@example.com';
+    act(() => publish('interrupted'));
+    await act(async () => pending.resolve({ kind, message: 'Old request error' }));
+    expect(screen.getByRole('heading', { name: 'Your sign-in changed' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to Home' })).toHaveAttribute('href', '/');
+    expect(screen.queryByText('Password Updated')).not.toBeInTheDocument();
+    expect(screen.queryByText('Check your new password')).not.toBeInTheDocument();
+    expect(screen.queryByText('Old request error')).not.toBeInTheDocument();
   });
-  it('names the account that Sign out will sign out on the check screen (#3060)', async () => {
+
+  it.each([false, true])('redirects after success only if sign-in stays current (interrupted: %s)', async (interrupted) => {
+    vi.useFakeTimers();
+    try {
+      recovery.update.mockImplementation(async () => {
+        publish('complete');
+        return { kind: 'ok' };
+      });
+      show(); fill();
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Update Password' })));
+      expect(screen.getByRole('heading', { name: 'Password Updated' })).toBeInTheDocument();
+      if (interrupted) act(() => publish('interrupted'));
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(screen.getByRole('heading', {
+        name: interrupted ? 'Your sign-in changed' : 'Home',
+      })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  async function showUnknown() {
     auth.email = 'pat@example.com';
-    recovery.update.mockResolvedValue({ kind: 'unknown' });
-    show(); fill(); fireEvent.submit(screen.getByRole('button', { name: 'Update Password' }).closest('form')!);
+    recovery.update.mockImplementation(async () => {
+      publish('unconfirmed');
+      return { kind: 'unknown' };
+    });
+    show(); fill(); fireEvent.click(screen.getByRole('button', { name: 'Update Password' }));
+    return screen.findByRole('button', { name: 'Sign out pat@example.com' });
+  }
+
+  it('names the account that Sign out will sign out on the check screen (#3060)', async () => {
+    const button = await showUnknown();
     expect(await screen.findByText('pat@example.com')).toBeInTheDocument();
     expect(screen.getByText(/Signed in on this device as/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Sign out pat@example.com' }));
-    await waitFor(() => expect(auth.signOut).toHaveBeenCalledTimes(1));
+    fireEvent.click(button);
+    expect(await screen.findByRole('heading', { name: 'Sign In' })).toBeInTheDocument();
+    expect(auth.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('prevents overlapping sign-outs and keeps the newer form and its typed email', async () => {
+    const signOut = await showUnknown();
+    const pending = Promise.withResolvers<void>();
+    auth.signOut.mockImplementation(() => {
+      auth.email = null;
+      publish('none');
+      return pending.promise;
+    });
+    act(() => {
+      signOut.click();
+      signOut.click();
+    });
+    expect(auth.signOut).toHaveBeenCalledTimes(1);
+    expect(signOut).toBeDisabled();
+    fireEvent.click(screen.getByRole('link', { name: 'Request New Link' }));
+    fireEvent.change(screen.getByLabelText('Email Address'), { target: { value: 'keep@example.com' } });
+    await act(async () => pending.resolve());
+    expect(screen.getByLabelText('Email Address')).toHaveValue('keep@example.com');
   });
 });

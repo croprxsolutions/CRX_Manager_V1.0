@@ -3,3 +3,4 @@
 The screen change is separate and must wait for this migration to be applied through the approved process. The generated RPC type is also deferred to that screen PR: there is no caller in this change, and the type file overlaps other open PRs.
 
 Rollback requires a reviewed migration that drops the new function after all its callers have been removed. No live apply is authorized in this work.
+Smoke chain: `scripts/smoke/smoke-sales-report-with-total.sql` (spec `get_sales_report_with_total`, read-only) runs live after the apply; the container prover `scripts/smoke/prove-sales-distinct-total-real-schema.mjs` runs it on its fixtures too.

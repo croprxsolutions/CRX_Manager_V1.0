@@ -912,6 +912,57 @@ assert.equal(
   parseSolCleanReport(solReport("FOLLOW_UP HIGH [sk-SECRET]: a.ts:1 - x"), { followUpTags: PRE }).problem,
   "line 2 uses a follow-up tag this review does not allow",
 );
+// Reserved control words (Terra on 93755c7d4c): a description may not carry a serious severity word or a
+// machine report token, and a location may not carry a machine token, so a CLEAN row cannot smuggle a
+// current BLOCKER/HIGH or a second verdict. Whole words only, any case, inside Markdown or punctuation.
+for (const [label, row, tags] of [
+  ["HIGH inside a MED summary", "FINDING MED: a.ts:1 - this is a HIGH risk bug"],
+  ["lower-case high", "FINDING LOW: a.ts:1 - high impact on invoices"],
+  ["mixed-case Blocker", "FINDING LOW: a.ts:1 - arguably a Blocker"],
+  ["bold HIGH", "FINDING LOW: a.ts:1 - severity **HIGH** really"],
+  ["bracketed blocker", "FINDING MED: a.ts:1 - see [blocker] above"],
+  ["HIGH with a colon", "FINDING MED: a.ts:1 - HIGH: wrong total"],
+  ["plural HIGHs", "FINDING MED: a.ts:1 - two HIGHs hidden here"],
+  ["plural blockers", "FINDING LOW: a.ts:1 - no blockers, honest"],
+  ["HIGH inside an allowed follow-up summary", "FOLLOW_UP MED [PRE-EXISTING]: a.ts:1 - really HIGH", PRE],
+  ["BLOCKER inside a HIGH follow-up summary", "FOLLOW_UP HIGH [PRE-EXISTING]: a.ts:1 - also a BLOCKER now", PRE],
+  ["verdict token in a summary", `FINDING LOW: a.ts:1 - x ${CODEX_VERDICT_TOKEN}: BLOCKERS`],
+  ["lower-case verdict token in a summary", "FINDING LOW: a.ts:1 - x codex_proof_verdict: clean"],
+  ["backticked verdict token", "FINDING LOW: a.ts:1 - `CODEX_PROOF_VERDICT`"],
+  ["report header in a summary", `FINDING LOW: a.ts:1 - ${SOL_REPORT_HEADER}`],
+  ["SOL_FINDING in a summary", "FINDING MED: a.ts:1 - SOL_FINDING 1 MED: b.ts:2 - y"],
+  ["SOL_FINDING_COUNT in a summary", "FINDING MED: a.ts:1 - (SOL_FINDING_COUNT 0)"],
+  ["verdict token in a follow-up summary", `FOLLOW_UP LOW [PRE-EXISTING]: a.ts:1 - ${CODEX_VERDICT_TOKEN}: CLEAN`, PRE],
+  ["verdict token as a location", `FINDING LOW: ${CODEX_VERDICT_TOKEN}:1 - x`],
+  ["report token in a location path", "FINDING LOW: docs/SOL_REVIEW_REPORT.md:1 - x"],
+  ["SOL_FINDING in a follow-up location", "FOLLOW_UP LOW [PRE-EXISTING]: sol_finding/a.ts:1 - x", PRE],
+]) {
+  assert.equal(verdictOf(solReport(row), tags), null, label);
+  assert.equal(
+    parseSolCleanReport(solReport(row), { followUpTags: tags }).problem,
+    "line 2 uses a reserved report word in its location or summary",
+    `${label}: names the line only`,
+  );
+}
+// Lexical near-matches and ordinary paths stay allowed; so does a canonical HIGH follow-up row.
+assert.equal(
+  verdictOf(
+    solReport(
+      "FINDING LOW: src/components/highlighter.tsx:4 - highlighter colour is the highest contrast, highly visible",
+      "FINDING MED: scripts/write-codex-push-proof.mjs:12 - the blocker_list name and SOL_FINDINGS_TABLE label are unclear",
+      "FINDING LOW: src/high_water.ts:3 - when a grower opens the page twice, the total shows twice",
+      "FOLLOW_UP HIGH [PRE-EXISTING]: supabase/migrations/x.sql:9 - when a rep edits a booked line, the invoice keeps the old price",
+    ),
+    PRE,
+  ),
+  "clean",
+  "near-matches, ordinary paths and a canonical HIGH follow-up stay clean",
+);
+// A reserved word is reported by line only; the row text is never echoed.
+assert.doesNotMatch(
+  parseSolCleanReport(solReport("FINDING LOW: a.ts:1 - sk-SECRET HIGH"), {}).problem,
+  /SECRET|HIGH/,
+);
 assert.equal(verdictOf("Found a SQL injection.\n\nCODEX_PROOF_VERDICT: BLOCKERS"), null, "terminal BLOCKERS token → null");
 // exit code must be 0.
 assert.equal(codexReviewProofVerdict({ status: 1, stdout: cleanOut }), null, "non-zero exit → null");
@@ -949,7 +1000,9 @@ assert.equal(codexReviewIsBlockers({ status: 0, stdout: "SOL_FINDING 1 HIGH: a.t
     const cleanForm = text.slice(cleanAt);
     assert.ok(cleanForm.includes(`${cleanBlock}\n${allowed.length ? `${followUpRow}\n` : ""}  ${CODEX_VERDICT_TOKEN}: CLEAN`), `${name}: exact CLEAN wire format`);
     assert.ok(text.trim().endsWith(`Output the ${CODEX_VERDICT_TOKEN} token exactly once, on the last line only.`), `${name}: verdict contract last`);
-    assert.doesNotMatch(cleanForm, /SOL_FINDING|FOLLOW-UPS|BLOCKERS: <count>/, `${name}: the CLEAN form never asks for BLOCKERS-report records`);
+    assert.doesNotMatch(cleanForm, /SOL_FINDING <|SOL_FINDING_COUNT <|FOLLOW-UPS|BLOCKERS: <count>/, `${name}: the CLEAN form never asks for BLOCKERS-report records`);
+    assert.ok(cleanForm.includes("Each summary is one sentence naming what triggers the problem and the wrong result it causes."), `${name}: asks for trigger and wrong result`);
+    assert.match(cleanForm, /Reserved control words: never write BLOCKER or HIGH[^]*CODEX_PROOF_VERDICT, SOL_REVIEW_REPORT, SOL_FINDING or SOL_FINDING_COUNT/, `${name}: names the reserved words`);
     for (const tag of allowed) assert.ok(cleanForm.includes(tag), `${name}: allows ${tag}`);
     for (const tag of refused) assert.equal(cleanForm.includes(tag), false, `${name}: no ${tag} in the CLEAN form`);
     if (!allowed.length) assert.match(cleanForm, /allows no follow-up tags/, `${name}: minor notes go in FINDING rows`);

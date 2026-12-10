@@ -140,6 +140,14 @@ const SOL_FINDING_ROW_RE = new RegExp(String.raw`^FINDING (MED|LOW): (${SOL_REPO
 const SOL_FOLLOW_UP_ROW_RE = new RegExp(
   String.raw`^FOLLOW_UP (BLOCKER|HIGH|MED|LOW) \[([^\]]+)\]: (${SOL_REPORT_LOCATION}) - (\S.*)$`,
 );
+// Reserved control words (Terra on 93755c7d4c): a row's severity lives only in its severity field, and the
+// machine tokens only on their own framing or BLOCKERS-report lines. Whole words, any case; `_` counts as part
+// of a word, so names like highlighter, blocker_list or SOL_FINDINGS_TABLE stay allowed.
+const SOL_REPORT_MACHINE_TOKEN_RE = /\b(?:CODEX_PROOF_VERDICT|SOL_REVIEW_REPORT|SOL_FINDING|SOL_FINDING_COUNT)\b/i;
+const SOL_REPORT_SEVERITY_WORD_RE = /\b(?:BLOCKER|HIGH)S?\b/i;
+const usesReservedWord = (location, summary) =>
+  SOL_REPORT_MACHINE_TOKEN_RE.test(location) || SOL_REPORT_MACHINE_TOKEN_RE.test(summary) || SOL_REPORT_SEVERITY_WORD_RE.test(summary);
+const RESERVED_WORD_PROBLEM = "uses a reserved report word in its location or summary";
 
 // Returns { findings, followUps } for a valid report, or { problem } naming the first fault.
 // The problem names line numbers only, never echoes reply text (it may hold secret-shaped data).
@@ -157,11 +165,13 @@ export function parseSolCleanReport(stdout, { followUpTags = [] } = {}) {
   for (const { text, n } of rows.slice(1, -1)) {
     const finding = text.match(SOL_FINDING_ROW_RE);
     if (finding) {
+      if (usesReservedWord(finding[2], finding[3])) return { problem: `line ${n} ${RESERVED_WORD_PROBLEM}` };
       findings.push({ severity: finding[1], location: finding[2], summary: finding[3] });
       continue;
     }
     const followUp = text.match(SOL_FOLLOW_UP_ROW_RE);
     if (followUp && followUpTags.includes(followUp[2])) {
+      if (usesReservedWord(followUp[3], followUp[4])) return { problem: `line ${n} ${RESERVED_WORD_PROBLEM}` };
       followUps.push({ severity: followUp[1], tag: followUp[2], location: followUp[3], summary: followUp[4], line: text });
       continue;
     }
@@ -196,6 +206,10 @@ export function solReportFormatLines({ cleanWhen, blockersWhen, blockersReport, 
     "  FINDING LOW: <file:line> - <one-sentence summary>",
     ...(tags ? ["  FOLLOW_UP <BLOCKER|HIGH|MED|LOW> [<tag>]: <file:line> - <one-sentence summary>"] : []),
     `  ${SOL_CLEAN_LINE}`,
+    "Each summary is one sentence naming what triggers the problem and the wrong result it causes.",
+    "Reserved control words: never write BLOCKER or HIGH (any case, singular or plural) in a summary, and never",
+    `write ${CODEX_VERDICT_TOKEN}, SOL_REVIEW_REPORT, SOL_FINDING or SOL_FINDING_COUNT in a summary or a`,
+    "file:line. A row's severity goes only in its severity field; a summary that uses one of these words refuses the report.",
     tags
       ? `This review allows only these follow-up tags: ${tags}. A finding that carries one is a FOLLOW_UP line at its real severity, never a FINDING line.`
       : "This review allows no follow-up tags: write every minor note as a FINDING MED or FINDING LOW line.",

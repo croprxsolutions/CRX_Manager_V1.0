@@ -619,11 +619,21 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     })]]);
   });
 
-  it('keeps a fully loaded ticket editable if duplicate detection fails', async () => {
-    mockRpc.mockResolvedValue({ data: null, error: { message: 'Duplicate lookup failed' } });
+  it('keeps a loaded ticket editable while duplicate detection is pending or fails', async () => {
+    let finishDuplicateLookup!: (result: { data: null; error: { message: string } }) => void;
+    mockRpc.mockReturnValue(new Promise((resolve) => { finishDuplicateLookup = resolve; }));
     renderTicket();
     expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('Farm Alpha');
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Create App Record' })).toBeEnabled();
+    fireEvent.change(screen.getByPlaceholderText('Enter driver name'), { target: { value: 'Edited during duplicate lookup' } });
+    expect(screen.getByRole('button', { name: 'Create App Record' })).toBeDisabled();
+
+    await act(async () => {
+      finishDuplicateLookup({ data: null, error: { message: 'Duplicate lookup failed' } });
+    });
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Create App Record' })).toBeDisabled();
     expect(mockToast).not.toHaveBeenCalledWith('error', expect.stringMatching(/failed to load blend ticket/i));
   });
 

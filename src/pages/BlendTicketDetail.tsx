@@ -240,8 +240,9 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     if (routeIdRef.current !== id) return;
     // Only the newest load for this mounted editor may apply its results.
     const seq = ++loadSeqRef.current;
+    const isCurrent = () => seq === loadSeqRef.current && routeIdRef.current === id;
     const ensureCurrent = () => {
-      if (seq !== loadSeqRef.current || routeIdRef.current !== id) throw STALE_TICKET_LOAD;
+      if (!isCurrent()) throw STALE_TICKET_LOAD;
     };
     const wasTrackingDirty = initialLoadDone.current;
     // Every call is a server hydration (initial load or an explicit refetch),
@@ -440,8 +441,12 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       setTicket(enrichedTicket as BlendTicket);
       setWeightPageRead({ header: ticketResult.data as Record<string, unknown>, lines: hydratedProducts as unknown as Record<string, unknown>[] });
       setSaveHydrationRequired(false);
-      // Mark initial load complete so future changes trigger isDirty
-      requestAnimationFrame(() => { initialLoadDone.current = true; });
+      // Let the hydrated state render before tracking edits. The warning below can still be pending.
+      requestAnimationFrame(() => {
+        if (!isCurrent()) return;
+        initialLoadDone.current = true;
+        setLoading(false);
+      });
       // Duplicate detection is informational and can fail independently of the editor load.
       setDuplicateWarning(null);
       if (ticketResult.data.ticket_number && ticketResult.data.ticket_date) {
@@ -467,14 +472,13 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         }
       }
     } catch (error) {
-      if (error === STALE_TICKET_LOAD) return;
+      if (error === STALE_TICKET_LOAD || !isCurrent()) return;
       // A failed refetch did not replace local state, so preserve the prior
       // tracking mode and keep subsequent user edits protected.
       initialLoadDone.current = wasTrackingDirty;
       Sentry.captureException(error, { tags: { source: 'fetch', page: 'blend_ticket_detail' } });
       toast('error', 'Failed to load blend ticket. Please try again.');
-    } finally {
-      if (seq === loadSeqRef.current && routeIdRef.current === id) setLoading(false);
+      setLoading(false);
     }
   }, [id, toast, resetFilingKey]);
 

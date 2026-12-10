@@ -19,6 +19,12 @@ try {
   assert.equal(r.cuaSource, null)
   assert.deepEqual(r.overrides, NO_LIVE_TOOL_OVERRIDES)
 
+  // A malformed cached file is skipped, not thrown.
+  const bad = join(home, 'plugins', 'cache', 'openai-bundled', 'unified-computer-use', '0.9')
+  mkdirSync(bad, { recursive: true })
+  writeFileSync(join(bad, '.mcp.json'), '{not json')
+  assert.deepEqual(buildRunOverrides(home).overrides, NO_LIVE_TOOL_OVERRIDES)
+
   const dir = join(home, 'plugins', 'cache', 'openai-bundled', 'unified-computer-use', '1.0')
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { cua_repl: { command: 'node_repl.exe', enabled: false }, other: { command: 'x' } } }))

@@ -30,7 +30,12 @@ export function loadCuaServer(codexHome = process.env.CODEX_HOME || join(homedir
     .filter((p) => existsSync(p))
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
   for (const f of files) {
-    const server = JSON.parse(readFileSync(f, 'utf8'))?.mcpServers?.cua_repl
+    let server
+    try {
+      server = JSON.parse(readFileSync(f, 'utf8'))?.mcpServers?.cua_repl
+    } catch {
+      continue // a broken cached file must not stop the build; try the next one
+    }
     if (server?.command) return { server, source: f }
   }
   return null

@@ -421,6 +421,16 @@ describe('CustomerContacts Add retry protection', () => {
     expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: mocks.rows[0].id }));
   });
 
+  it('promotes a new primary contact even when the contact_added log write never finishes', async () => {
+    mocks.logActivity.mockImplementationOnce(() => new Promise(() => {}));
+    mocks.rpc.mockResolvedValueOnce({ data: { success: true, contact_id: 'x' }, error: null });
+    await openAddContact({ primary: true });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Contact added'));
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith('set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: mocks.rows[0].id });
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added' }));
+  });
+
   it('preserves #2973 promotion retry on a returned insert row without another insert or update', async () => {
     mocks.rpc.mockRejectedValueOnce(new Error('Response lost'));
     await openAddContact({ primary: true });

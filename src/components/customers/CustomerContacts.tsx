@@ -321,7 +321,11 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
         }
       }
       // Log the Add as soon as the row exists, so a failed promotion followed by Cancel still leaves a history entry.
-      if (adding && contactId) await logAddedContact(contactId, draft);
+      // Started before promotion so a failed promotion still leaves the entry, but never awaited then: a stalled log write must not block promotion.
+      if (adding && contactId) {
+        if (needsPromotion) void logAddedContact(contactId, draft);
+        else await logAddedContact(contactId, draft);
+      }
       if (needsPromotion && contactId) {
         promoting = true;
         const { data, error } = await supabase.rpc('set_primary_customer_contact', { p_customer_id: customerId, p_contact_id: contactId });

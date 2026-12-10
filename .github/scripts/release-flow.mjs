@@ -182,10 +182,13 @@ export function pickPr(sha, pulls) {
 // so the PR's own proof line still decides the gate.
 export const GATE_COMMIT_AS_PR = {
   '54b58ab17f811e41bb05436c98b69e2abb8f2f7f': { pr: 2422, reason: "#2422's code, pushed to staging unlinked; its merge commit 1dbeae322 is empty" },
+  'cc45e7d5d07a61136196cc93a806ca2ca4a0b9f8': { pr: 3011, reason: "#3011's own merge commit, but GitHub's commit-to-PR lookup does not return #3011 for it" },
 };
 // A merged PR that isn't release work and can't carry a label: left out of the release list.
 export const GATE_SKIP_PRS = {
   2494: "the bot's back-merge of main into staging, squash-merged, so it isn't skipped as a merge commit and check-label strips its labels",
+  3018: "the bot's back-merge of main into staging after v0.2.2 (80ae777e6), squash-merged like #2494",
+  3344: "the bot's back-merge of main into staging after hotfix #3335 (46875d0f0), squash-merged like #2494; its commit 69158cf0e changes no files",
 };
 
 // What one staging first-parent commit adds to the release list: { pr } (null = commit without a PR),

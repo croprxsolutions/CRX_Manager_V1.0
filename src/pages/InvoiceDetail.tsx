@@ -2253,7 +2253,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const thisPayerIndex = billSplitPayers.findIndex((p) => p.invoice_id === id);
   const thisPayer = thisPayerIndex >= 0 ? billSplitPayers[thisPayerIndex] : undefined;
   const thisDelivery = relatedDeliveries.find((d) => d.id === invoice.delivery_id);
-  const typeLabel = ((t) => t.charAt(0).toUpperCase() + t.slice(1))((invoice.invoice_type || '').replace(/_/g, ' '));
+  const isOpeningBalance = invoice.invoice_type === 'opening_balance';
+  const typeLabel = isOpeningBalance ? 'Opening balance' : ((t) => t.charAt(0).toUpperCase() + t.slice(1))((invoice.invoice_type || '').replace(/_/g, ' '));
   const shortDate = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   const subtitle = [
     thisPayer && billSplitPayers.length > 1
@@ -2331,6 +2332,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             <h1 className="font-heading text-2xl font-semibold text-nav-dark md:text-3xl">
               {isNew ? 'New invoice' : invoice.invoice_number}
             </h1>
+            {!isNew && isOpeningBalance && <Badge variant="violet" normalCase>Opening balance</Badge>}
             {!isNew && statusBadge(invoice.status as InvoiceStatus)}
             {!isNew && invoice.invoice_group_id && (
               <span className="text-sm text-secondary">
@@ -2392,7 +2394,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             && (invoice.status === 'posted' || invoice.status === 'overdue') && isAdminOrRep
             ? { onClick: () => setShowUnpostModal(true), loading: unposting, disabled: unposting }
             : undefined}
-          voidInvoice={!isNew && invoice.status === 'posted' && isAdmin
+          // M14: an Overdue opening balance can be voided too (void_invoice accepts it in an open month; the prover shows it).
+          voidInvoice={!isNew && (invoice.status === 'posted' || (isOpeningBalance && invoice.status === 'overdue')) && isAdmin
             ? { onClick: () => { voidIdem.resetKey(); setShowVoidModal(true); } }
             : undefined}
         />
@@ -2680,12 +2683,19 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                   <option value="misc_charge">Misc charge</option>
                 </select>
               ) : (
-                <p className="mt-1 text-sm">{typeLabel}</p>
+                <p className="mt-1 text-sm">{isOpeningBalance ? 'Opening balance (not a sale)' : typeLabel}</p>
               )}
               {isInvoiceTypeLocked && (
                 <p className="mt-1 text-sm text-gray-500">Locked: orderless misc charges cannot be reclassified</p>
               )}
             </div>
+            {isOpeningBalance && (
+              // M14: what an opening balance is on reports (design D, Details).
+              <div>
+                <p className="text-sm font-medium text-nav-dark">On reports</p>
+                <p className="mt-1 text-sm">Statements and aging, not sales or P&amp;L. No commission, tax or early-pay discount.</p>
+              </div>
+            )}
 
             {/* Notes */}
             <div className="sm:col-span-2">
@@ -2979,6 +2989,12 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                 </ul>
               )}
             </div>
+          )}
+          {invoice.invoice_type === 'opening_balance' && (
+            // M14: the server refuses unpost and line edits for an opening balance; this says what to do instead.
+            <p className="border-t border-gray-100 px-5 py-3 text-[13px] text-secondary">
+              An opening balance can't be unposted or edited. Too high? Write off the extra. Too low? Add the missing part as another opening balance.{isOffice ? ' Office: ask an admin.' : ''}
+            </p>
           )}
 
           {/* The standing discount (M4b) and sales tax (M4a) lines are the database's own: shown, never edited or removed here. */}

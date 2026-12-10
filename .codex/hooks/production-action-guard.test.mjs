@@ -116,23 +116,36 @@ const isMergeBase = (args) => args?.[0] === "api" && /\/compare\/[0-9a-f]{40}\.\
 const isRootTree = (args) => args?.[0] === "api" && /\/git\/trees\/[0-9a-f]{40}$/.test(String(args?.[1] ?? ""));
 // The PR's own file list answers "" (no files) unless a test passes `prFiles` (Taha lane block, #2303).
 const withMainCompareDefault = (runGh, answer = MAIN_INSIDE_STAGING, prFiles = "") => runGh && ((args, ...rest) => (isMainCompare(args) ? answer : isReleasePrList(args) ? "" : isPrFileList(args) ? prFiles : isMergeBase(args) ? "c".repeat(40) : isRootTree(args) ? "t".repeat(40) : runGh(args, ...rest)));
-// Production never sets codexMayMerge (Codex never merges); the suite turns it on to keep testing the gates under it.
+// The merge gate refuses a PR with no title (owner hold) or no app-repository URL (fail closed). Fixtures written
+// before those were read get plain ones, unless a test passes `rawTitle` to see GitHub's answer as is.
+const APP_PR_URL = (n) => `https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/${n ?? 1}`;
+const withTitleDefault = (runGh) => runGh && ((args, ...rest) => {
+  const out = runGh(args, ...rest);
+  if (args?.[0] !== "pr" || args?.[1] !== "view") return out;
+  try {
+    const data = JSON.parse(out);
+    if (!data || typeof data !== "object") return out;
+    return JSON.stringify({ ...data, title: "title" in data ? data.title : "feat: test change", url: "url" in data ? data.url : APP_PR_URL(data.number) });
+  } catch { return out; }
+});
 const evaluateProductionAction = (options) => evaluateProductionActionRaw(
-  { codexMayMerge: true, ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
-    options?.rawThreads ? options?.runGh : withThreadDefault(options?.runGh)) },
+  { ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
+    ((threaded) => (options?.rawTitle ? threaded : withTitleDefault(threaded)))(options?.rawThreads ? options?.runGh : withThreadDefault(options?.runGh))) },
 );
 
-// Codex never merges: every merge route is refused before the PR is read (known issue 2026-11-24).
+// Codex lands staging PRs through the merge gate (Mason, 2026-12-10). A gh or connector merge now reads the PR
+// first (here GitHub answers nothing, so it fails closed); routes the gate cannot verify are refused unread.
 const gqlMutation = (name) => `gh api graphql -f query='mutation{${name}(input:{pullRequestId:"X"}){clientMutationId}}'`;
-for (const [toolName, toolInput, reason = /Codex never merges/] of [
-  ["Bash", { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) }],
-  ["Bash", { command: 'bash -c "gh pr merge 123 --squash"' }],
-  ["Bash", { command: "gh pr merge 123 --auto --squash" }],
-  ["Bash", { command: "gh api -X PUT repos/croprxsolutions/CRX_Manager_V1.0/pulls/123/merge -f merge_method=squash" }],
-  ["Bash", { command: "curl -X PUT https://api.github.com/repos/o/r/pulls/123/merge" }, /raw GitHub REST merge/],
-  ["Bash", { command: gqlMutation("merge" + "PullRequest") }, /mergePullRequest mutations are denied/],
-  ["Bash", { command: gqlMutation("enable" + "PullRequestAutoMerge") }, /unrecognized mutating `gh api`/],
-  ["mcp__github__merge_pull_request", { owner: "croprxsolutions", repo: "CRX_Manager_V1.0", pullNumber: 123 }],
+for (const [toolName, toolInput, reason, readsPr] of [
+  ["Bash", { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) }, /could not determine the pull request/, true],
+  ["Bash", { command: 'bash -c "gh pr merge 123 --squash"' }, /could not determine the pull request/, true],
+  ["Bash", { command: "gh pr merge 123 --auto --squash" }, /could not determine the pull request/, true],
+  ["Bash", { command: "gh api -X PUT repos/croprxsolutions/CRX_Manager_V1.0/pulls/123/merge -f merge_method=squash" }, /could not determine the pull request/, true],
+  ["mcp__github__merge_pull_request", { owner: "croprxsolutions", repo: "CRX_Manager_V1.0", pullNumber: 123 }, /could not determine the pull request/, true],
+  ["Bash", { command: "gh pr merge 123 --admin --squash" }, /--admin/, false],
+  ["Bash", { command: "curl -X PUT https://api.github.com/repos/o/r/pulls/123/merge" }, /raw GitHub REST merge/, false],
+  ["Bash", { command: gqlMutation("merge" + "PullRequest") }, /mergePullRequest mutations are denied/, false],
+  ["Bash", { command: gqlMutation("enable" + "PullRequestAutoMerge") }, /unrecognized mutating `gh api`/, false],
 ]) {
   const ghCalls = [];
   const verdict = evaluateProductionActionRaw({
@@ -140,7 +153,7 @@ for (const [toolName, toolInput, reason = /Codex never merges/] of [
   });
   assert.equal(verdict.blocked, true, `${toolName} ${toolInput.command || ""} must be denied`);
   assert.match(verdict.reason, reason);
-  assert.equal(ghCalls.length, 0, "the refusal needs no GitHub lookup");
+  assert.equal(ghCalls.length > 0, readsPr, readsPr ? "the gate reads the PR before deciding" : "the refusal needs no GitHub lookup");
 }
 
 const projectRoot = process.cwd();
@@ -231,18 +244,17 @@ function evaluatePush(repo, nowMs = Date.now(), command = "git push origin HEAD:
 // merely slow machine never trips it; finite so a hang fails fast and loudly.
 const GUARD_SPAWN_TIMEOUT_MS = 60_000;
 
-// The live hook (stdin entrypoint) refuses a merge end to end. main() never passes the test-only
-// switch, so this proves the live path, not the runningAsLiveHook() backstop on its own.
+// The live hook (stdin entrypoint) refuses an administrator merge end to end, before any GitHub lookup.
 {
   const liveMerge = spawnSync(process.execPath, [guardPath], {
-    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) } }),
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 123 --admin --squash" } }),
     encoding: "utf8",
     timeout: GUARD_SPAWN_TIMEOUT_MS,
   });
   assert.equal(liveMerge.status, 0, "live hook exits cleanly after a merge denial");
   const liveDecision = JSON.parse(liveMerge.stdout);
-  assert.equal(liveDecision.hookSpecificOutput?.permissionDecision, "deny", "the live hook denies a Codex merge");
-  assert.match(String(liveDecision.hookSpecificOutput?.permissionDecisionReason || ""), /Codex never merges/);
+  assert.equal(liveDecision.hookSpecificOutput?.permissionDecision, "deny", "the live hook denies an --admin merge");
+  assert.match(String(liveDecision.hookSpecificOutput?.permissionDecisionReason || ""), /--admin/);
 }
 
 function runClaudePushGuard(command, projectDir, payloadCwd = "") {
@@ -1373,7 +1385,7 @@ try {
       `every listed protected file is protected by the regex too: ${file}`,
     );
   }
-  assert.equal(PROTECTED_HARNESS_FILES.length, 27, "the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
+  assert.equal(PROTECTED_HARNESS_FILES.length, 28, "the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
   // session-context-reminder writes the rules every later Codex session starts from,
   // so Codex may not edit it either.
   for (const file of [".claude/hooks/session-context-reminder.mjs", ".claude\\hooks\\session-context-reminder.mjs", ".claude/hooks/../hooks/session-context-reminder.mjs"]) {
@@ -1991,12 +2003,20 @@ try {
     nowMs: now,
     runGh: () => mainPrJson,
   }).blocked, false, "full Windows GitHub CLI paths are gated too");
-  assert.equal(evaluateProductionAction({
-    toolName: "PowerShell",
-    toolInput: { command: `gh pr merge 123 --squash${PIN}` },
-    repoDir: risky.repo,
-    runGh: () => featurePrJson,
-  }).blocked, false, "gh PR merge to a non-production base is allowed");
+  // Codex lands into staging only (Mason, 2026-12-10): a stacked PR into a feature branch is refused before any claim.
+  {
+    const claims = [];
+    const intoFeature = evaluateProductionAction({
+      toolName: "PowerShell",
+      toolInput: { command: `gh pr merge 123 --squash${PIN}` },
+      repoDir: risky.repo,
+      runGh: () => featurePrJson,
+      claim: (branch, action, record) => { claims.push({ branch, action, record }); return ""; },
+    });
+    assert.equal(intoFeature.blocked, true, "Codex never merges into a branch other than staging");
+    assert.match(intoFeature.reason, /Codex merges only into `staging`/);
+    assert.equal(claims.length, 0, "a refused merge takes no landing claim");
+  }
 
   // staging gets every main gate (Mason on #1363, 2026-11-04); staging-first: a migration
   // lands through staging too, and an agent never merges into main or the back-merge.
@@ -2058,6 +2078,48 @@ try {
     });
     assert.equal(failClosed.blocked, true, "an unreadable main-versus-staging answer refuses (fail closed)");
     assert.equal(merge(() => { throw new Error("offline"); }).blocked, true, "an unreadable staging PR is denied (fail closed)");
+
+    // Codex as a second staging lander (Mason, 2026-12-10; docs/plans/2026-12-10-codex-staging-lander-CONTRACT.md).
+    const withPr = (fields, extra = {}) => evaluateProductionAction({
+      toolName: "PowerShell", toolInput: { command: `gh pr merge 123 --squash${PIN}` }, repoDir: risky.repo, nowMs: now, ...extra,
+      runGh: (args) => (args[0] === "api" ? JSON.stringify({ status: "ahead", ahead_by: 1, head: risky.sha, files: appFile })
+        : JSON.stringify({ ...mainPr, ...fields })),
+    });
+    assert.equal(withPr({ title: "feat: ordinary" }).blocked, false, "an ordinary green, Sol-proven staging PR lands");
+    const held = withPr({ title: "[HOLD FOR MASON] feat: x" });
+    assert.equal(held.blocked, true, "a [HOLD FOR MASON] title refuses the merge");
+    assert.match(held.reason, /HOLD FOR MASON/);
+    assert.match(withPr({}, { rawTitle: true }).reason, /title/, "GitHub not returning a title refuses (fail closed)");
+    for (const url of ["https://github.com/someone/CRX_Manager_V1.0/pull/123", "https://github.com/croprxsolutions/other/pull/123", ""]) {
+      const r = withPr({ url });
+      assert.equal(r.blocked, true, `a PR outside the app repository is refused: ${url || "(none)"}`);
+      assert.match(r.reason, /CRX app repository/);
+    }
+    for (const baseRefName of ["Staging", "staging ", "main", "master", "production", "release/next"]) {
+      const r = withPr({ baseRefName });
+      assert.equal(r.blocked, true, `only the exact staging base is allowed: ${JSON.stringify(baseRefName)}`);
+      assert.match(r.reason, /Codex merges only into `staging`/);
+    }
+    assert.match(withPr({ baseRefName: "main" }).reason, /Taha or Mason merges them/, "a main merge still says who does");
+  }
+
+  // Production stays off for Codex (Mason, 2026-12-10): live applies (dry runs too) and deploys are refused;
+  // re-running the staging Database job stays allowed, as for Claude.
+  for (const [toolName, toolInput] of [
+    ["mcp__supabase__apply_migration", { project_id: "rhyzpcqhnizqbxphqdkr", name: "x", query: "select 1" }],
+    ["mcp__supabase__deploy_edge_function", { project_id: "rhyzpcqhnizqbxphqdkr", name: "send-email" }],
+    ["PowerShell", { command: "node scripts/apply-migration-file.mjs supabase/migrations/20270101000000_x.sql" }],
+    ["PowerShell", { command: "node scripts/apply-migration-file.mjs --dry-run supabase/migrations/20270101000000_x.sql" }],
+    ["PowerShell", { command: ["npx", "supabase", "db", "push"].join(" ") }],
+    ["PowerShell", { command: ["supabase", "migration", "up", "--linked"].join(" ") }],
+    ["PowerShell", { command: ["supabase", "functions", "deploy", "send-email"].join(" ") }],
+    ["PowerShell", { command: "vercel deploy --prod" }],
+    ["PowerShell", { command: "npm run deploy" }],
+  ]) {
+    assert.equal(evaluateProductionAction({ toolName, toolInput }).blocked, true, `production stays off for Codex: ${toolName} ${toolInput.command || ""}`);
+  }
+  for (const command of ["gh run rerun 123456", "gh workflow run db-apply.yml --ref staging"]) {
+    assert.equal(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command } }).blocked, false, `staging Database re-run stays allowed: ${command}`);
   }
 
   // ── Sol covers the listed files only (Mason, 2026-10-30) ───────────────────
@@ -4189,7 +4251,7 @@ try {
     assert.equal(missing.blocked, true, "unfetched GitHub base fails closed");
     assert.match(
       String(missing.reason || missing.message || JSON.stringify(missing)),
-      /git fetch origin main/,
+      /git fetch origin staging/,
       "unfetched-base denial tells the caller to fetch"
     );
     console.log(`TRANSCRIPT BASEOID: unfetched GitHub base -> blocked=${missing.blocked} (fetch guidance present)`);
@@ -4264,7 +4326,7 @@ try {
     // bound to the stale base and the gate rejects it every time.
     assert.match(
       guidance,
-      /git fetch origin main/,
+      /git fetch origin staging/,
       "proof guidance requires fetching origin/main before running the review wrapper"
     );
     assert.doesNotMatch(

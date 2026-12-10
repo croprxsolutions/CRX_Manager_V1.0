@@ -7,6 +7,12 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "check_duplicate_blend_ticket": {
+      "chain": "smoke-blend-duplicate-access.sql",
+      "area": ["regression", "security"],
+      "description": "Blend Ticket duplicate lookup follows active role, page access, and row visibility. Exercises exact matches, deleted tickets, denied callers, and grants; invented fixtures roll back.",
+      "covers": ["check_duplicate_blend_ticket"]
+    },
     "get_driver_customers": {
       "chain": "smoke-driver-farm-lookup-chain.sql",
       "container_prover": "prove-driver-lookup-completion-recorded-at-real-schema.mjs",

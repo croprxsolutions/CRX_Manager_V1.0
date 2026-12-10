@@ -56,15 +56,12 @@ export default function MixerTablet() {
     if (ticked.length === 0) return;
     setSaving(true);
     try {
-      // The ticked jobs are read again now, so the plan's acres are today's, not from when the list loaded (mr-a).
-      const fresh = await loadMixableJobs();
-      const picked = ticked.flatMap((job) => fresh.find((f) => f.job_id === job.job_id) ?? []);
-      if (picked.length < ticked.length) {
+      const picked = await readTicked(ticked);
+      if (!picked) {
         toast('error', 'A ticked job is no longer open to mix. The list was refreshed; tick the jobs again.');
         void refresh();
         return;
       }
-      void refresh();
       const earlier = unsettledLoadId ? await showIfSaved(unsettledLoadId) : 'free';
       if (earlier === 'shown') return;
       const { rows, noPlan, changedPlan, recipe } = await proposeTank(picked, choices.warehouses);
@@ -256,6 +253,13 @@ export default function MixerTablet() {
       <MixerJobLoadsModal value={jobLoads} busy={saving} onClose={() => setJobLoads(null)} onOpen={(id) => void openLoad(id)} />
     </div>
   );
+}
+
+/** The ticked jobs as they are now, so the plan's acres are today's, not from when the list loaded (mr-a); null if one has closed. */
+async function readTicked(ticked: MixableJob[]): Promise<MixableJob[] | null> {
+  const fresh = await loadMixableJobs();
+  const picked = ticked.flatMap((job) => fresh.find((f) => f.job_id === job.job_id) ?? []);
+  return picked.length === ticked.length ? picked : null;
 }
 
 const isJobNotMixable = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '').startsWith('JOB_NOT_MIXABLE');

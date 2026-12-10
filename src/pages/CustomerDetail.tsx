@@ -853,11 +853,16 @@ export default function CustomerDetail() {
         agingRead = true;
 
         // Every statement row, page by page (src/lib/customerStatement.ts); the
-        // card below shows the most recent of them.
-        const { data: txnRows, error: txnError } = await fetchCustomerStatement(id!, ninetyDaysAgo, today);
-        if (txnError) throw new Error(txnError.message);
-        if (isStale()) return;
-        setTransactions((txnRows ?? []) as TxnRow[]);
+        // card below shows the most recent of them. A rep reads it for an own
+        // customer only (Mason, #3146, 8 Dec), so another rep's customer skips it.
+        if (hidden) {
+          setTransactions([]);
+        } else {
+          const { data: txnRows, error: txnError } = await fetchCustomerStatement(id!, ninetyDaysAgo, today);
+          if (txnError) throw new Error(txnError.message);
+          if (isStale()) return;
+          setTransactions((txnRows ?? []) as TxnRow[]);
+        }
 
         // Every open prepay credit, page by page, so the prepay total is never short.
         const { data: prepayData, error: prepayError } = await fetchAllRows((from, to) => supabase
@@ -2462,7 +2467,8 @@ export default function CustomerDetail() {
                 </Card>
               )}
 
-              {/* Section C: Recent Transactions */}
+              {/* Section C: Recent Transactions (statement and running balance: own customers only for a rep) */}
+              {!agingHidden && (
               <Card padding={false}>
                 <div className="p-5">
                   <CardHeader title="Recent" accent="Transactions" />
@@ -2503,6 +2509,7 @@ export default function CustomerDetail() {
                   </div>
                 )}
               </Card>
+              )}
 
               {/* Section D: Prepay Credits and History (M9: refunds, returned checks, the balance check) */}
               <CustomerPrepayCards

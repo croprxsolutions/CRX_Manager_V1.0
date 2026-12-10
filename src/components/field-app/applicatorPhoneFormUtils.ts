@@ -74,6 +74,16 @@ export function instantOf(local: string, tapped: TappedTime | null = null): Date
   return Number.isNaN(date.getTime()) || localDateTimeValue(date) !== local.slice(0, 16) ? null : date;
 }
 
+/**
+ * A time pinned to its exact moment: a typed time becomes a tap at the moment it means on this phone now, so a save
+ * kept for a resend files the same moment even if the phone's time zone changes before then (Codex App on #3340).
+ * A time that cannot be read is left as it is, for the save to refuse.
+ */
+export function pinnedTime(local: string, tapped: TappedTime | null): TappedTime | null {
+  const date = instantOf(local, tapped);
+  return date === null ? tapped : { local, iso: date.toISOString() };
+}
+
 export interface WorkTimes {
   startedAt: string;
   finishedAt: string;

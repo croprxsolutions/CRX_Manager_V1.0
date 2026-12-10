@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useFormDraft } from '../../hooks/useFormDraft';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { useToast } from '../ui/Toast';
 import { type DropdownOption } from '../ui/Dropdown';
 import {
@@ -35,6 +36,7 @@ import {
   WorkEntrySaveAction,
   EntryProblemNotice,
   EntryConfirmationNotice,
+  KeptEntryChanges,
   RestoredDraftNotice,
 } from './ApplicatorWorkEntrySections';
 import useApplicatorWorkEntryResources from './useApplicatorWorkEntryResources';
@@ -47,12 +49,13 @@ import {
   instantOf,
   localDateTimeValue,
   nowTime,
+  pinnedTime,
   timingProblem,
   type SegmentInput,
   type TappedTime,
 } from './applicatorPhoneFormUtils';
 import {
-  clearPendingSave, isBlankSnapshot, readPendingSave, readWorkEntrySnapshot, writePendingSave, type WorkEntrySnapshot,
+  forPhoneZone, isBlankSnapshot, phoneTimeZone, readWorkEntrySnapshot, type WorkEntrySnapshot,
 } from './applicatorWorkEntryDraft';
 
 function isGaugeDisposition(value: string): value is GaugeDisposition {
@@ -150,40 +153,34 @@ function workEntryTankChecks(
   return { ...readings, overTank, shortTank, shortKey };
 }
 
-function useWorkEntrySave(draft: ApplicatorWorkEntryDraft, draftKey: string) {
+// Retries keep their key in memory only: after a reload, a repeated entry is a new save, and the same-day duplicate
+// warning and office review catch a pass that had already gone through (Mason, 2026-12-09, PR #3340).
+function useWorkEntrySave(draft: ApplicatorWorkEntryDraft) {
   const { getKeyFor, resetKeyFor } = useIdempotencyKey('field_app_work_entry', draft.applicatorId || 'signed-out');
   const [unresolvedDrafts, setUnresolvedDrafts] = useState(() => new Map<string, ApplicatorWorkEntryDraft>());
-  // A save sent before a reload whose outcome was never confirmed (Codex App on #3334).
-  const [kept, setKept] = useState(() => readPendingSave<ApplicatorWorkEntryDraft>(draftKey, WORK_ENTRY_DRAFT_TTL_MS));
   // A refreshed tank finish is validation context, so it does not change the scope of a receipt.
   const keyScope = JSON.stringify(draft, (key, value: unknown) => key === 'savedLeftoverGallons' ? undefined : value);
-  const keptHere = kept?.scope === keyScope ? kept : null;
-  const retryDraft = unresolvedDrafts.get(keyScope) ?? keptHere?.draft;
+  const retryDraft = unresolvedDrafts.get(keyScope);
 
   async function save() {
-    const idempotencyKey = keptHere?.key ?? getKeyFor(keyScope);
-    const sent = retryDraft ?? draft;
-    // Kept before sending, so a reload or a closed app still retries with this key.
-    writePendingSave(draftKey, { scope: keyScope, key: idempotencyKey, draft: sent });
+    const idempotencyKey = getKeyFor(keyScope);
+    // Typed times are pinned to their exact moment, so a retry sends the same moment as the first try.
+    const sent = retryDraft ?? {
+      ...draft,
+      startedNow: pinnedTime(draft.startedAt, draft.startedNow),
+      finishedNow: pinnedTime(draft.finishedAt, draft.finishedNow),
+    };
     try {
       const result = await saveApplicatorWorkEntry(sent, idempotencyKey);
       resetKeyFor(keyScope);
-      clearPendingSave(draftKey);
-      setKept(null);
-      if (unresolvedDrafts.has(keyScope)) {
-        setUnresolvedDrafts((current) => {
-          const next = new Map(current);
-          next.delete(keyScope);
-          return next;
-        });
+      if (retryDraft) {
+        setUnresolvedDrafts((current) => new Map([...current].filter(([scope]) => scope !== keyScope)));
       }
       return result;
     } catch (error) {
       // Keep the original validated readings and key until the service confirms the save.
-      if (!isUncertainApplicatorSaveError(error)) {
-        clearPendingSave(draftKey);
-      } else if (!retryDraft) {
-        setUnresolvedDrafts((current) => new Map(current).set(keyScope, draft));
+      if (!retryDraft && isUncertainApplicatorSaveError(error)) {
+        setUnresolvedDrafts((current) => new Map(current).set(keyScope, sent));
       }
       throw error;
     }
@@ -259,9 +256,13 @@ function tankAfterRefresh(
   refreshed: ApplicatorLoadChoice | undefined,
   awaitingRestored: boolean,
   selectedKey: string,
-): 'keep' | 'clear-finish' | 'reset' {
+  sameLoadOffered = false,
+): 'keep' | 'clear-finish' | 'repick' | 'reset' {
   // A restored draft with acres but no tank picked yet keeps its acres when the list arrives (Sol r4).
   if (awaitingRestored && selectedKey === '') return 'keep';
+  // The mixer corrected a restored tank: its revision is gone but the load is still offered, so only the pick and its
+  // gauge are asked again and the acres stay (Sol r5).
+  if (awaitingRestored && !refreshed && sameLoadOffered) return 'repick';
   const retriedSizeRead = previous !== undefined && refreshed !== undefined && (previous.tankGallons === null || refreshed.tankGallons === null);
   if (!refreshed || !(awaitingRestored || retriedSizeRead)) return 'reset';
   return refreshed.savedLeftoverGallons !== null ? 'clear-finish' : 'keep';
@@ -278,6 +279,7 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
   const [awaitingRestoredTank, setAwaitingRestoredTank] = useState(restored !== null);
   // The confirmation holds the exact tank and readings it answered, so any change asks again.
   const [shortConfirmedFor, setShortConfirmedFor] = useState<string | null>(null);
+  const [tankCorrected, setTankCorrected] = useState(false);
 
   // The gauge reading (outcome and gallons) belongs to one tank; it is cleared together whenever that tank changes.
   // The one-rate confirmation covers one set of loads, so it is cleared with them.
@@ -297,9 +299,14 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
       loadChoices.find((choice) => choiceKey(choice) === selectedKey),
       awaitingRestoredTank,
       selectedKey ?? '',
+      loadChoices.some((choice) => choice.loadId === selectedKey?.split(':')[0]),
     );
     setAwaitingRestoredTank(false);
-    if (action === 'reset') {
+    if (action === 'repick') {
+      setSegments(segments.map((segment) => ({ ...segment, choiceKey: '' })));
+      clearGauge();
+      setTankCorrected(true);
+    } else if (action === 'reset') {
       setSegments(segments.map(() => ({ choiceKey: '', acres: '' })));
       clearGauge();
     } else if (action === 'clear-finish') {
@@ -318,6 +325,7 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
     [loadChoices],
   );
   function setSegmentValue(index: number, patch: Partial<SegmentInput>) {
+    if (patch.choiceKey) setTankCorrected(false);
     if (patch.choiceKey !== undefined && patch.choiceKey !== segments[index].choiceKey) setOneRateConfirmed(false);
     // The gauge reading belongs to the last load; changing which load that is must not move it onto another tank.
     if (index === segments.length - 1 && patch.choiceKey !== undefined && patch.choiceKey !== segments[index].choiceKey) {
@@ -340,6 +348,7 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
     setOneRateConfirmed,
     shortConfirmedFor,
     setShortConfirmedFor,
+    tankCorrected,
   };
 }
 
@@ -372,14 +381,76 @@ const EMPTY_FIELDS = {
 const WORK_ENTRY_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 
 // The unsaved entry is written to this phone as it changes and when the form closes; a saved or discarded entry is removed.
-function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, plannedRate: number | null) {
+function useSaveRunner(onSavingChange: (saving: boolean) => void, toast: ReturnType<typeof useToast>['toast']) {
+  const [saving, setSaving] = useState(false);
+  async function runSave(send: () => Promise<{ duplicate: boolean }>, onDone: () => void) {
+    setSaving(true);
+    onSavingChange(true);
+    try {
+      const result = await send();
+      onDone();
+      if (result.duplicate) {
+        toast('warning', 'Work entry saved. Another entry exists for this field today, so the office will review both.');
+      } else {
+        toast('success', 'Work entry saved.');
+      }
+    } catch (error) {
+      toast('warning', applicatorErrorMessage(error, 'The save did not finish. It may or may not have saved: check Saved work entries after the list reloads before entering it again.'));
+    } finally {
+      setSaving(false);
+      onSavingChange(false);
+    }
+  }
+  return { saving, runSave };
+}
+
+/**
+ * Saved or discarded in another tab: this form starts over, so later answers are kept again (Codex App on #3340).
+ * A save still in flight here finishes first, keeping its lock and key until it settles.
+ */
+function useStartOver(saving: boolean, toast: ReturnType<typeof useToast>['toast'], onDiscard: () => void) {
+  const closedWhileSaving = useRef(false);
+  function startOver() {
+    toast('warning', 'This entry was saved or discarded in another tab, so this form started over.');
+    onDiscard();
+  }
+  return {
+    onClosedElsewhere: () => {
+      if (saving) closedWhileSaving.current = true;
+      else startOver();
+    },
+    afterSave: (saved: boolean) => {
+      if (closedWhileSaving.current && !saved) startOver();
+      closedWhileSaving.current = false;
+    },
+  };
+}
+
+function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, plannedRate: number | null, onClosedElsewhere: () => void) {
   const hasInput = !isBlankSnapshot(snapshot, plannedRate);
-  const { clearDraft, flushLatest } = useFormDraft<WorkEntrySnapshot>(draftKey, hasInput ? snapshot : undefined, WORK_ENTRY_DRAFT_TTL_MS);
-  // Erasing everything typed removes the kept copy, so reopening cannot bring the erased answers back.
-  useEffect(() => { if (!hasInput) clearDraft(); }, [hasInput, clearDraft]);
+  // Saved or discarded in another tab: this tab stops keeping its copy, so it cannot bring the entry back (Sol r5).
+  const [closedElsewhere, setClosedElsewhere] = useState(false);
+  const onClosedElsewhereRef = useLatestRef(onClosedElsewhere);
   const doneRef = useRef(false);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === `crx_form_draft_${draftKey}` && event.newValue === null) {
+        doneRef.current = true;
+        setClosedElsewhere(true);
+        onClosedElsewhereRef.current();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [draftKey, onClosedElsewhereRef]);
+  const { clearDraft, flushLatest } = useFormDraft<WorkEntrySnapshot>(
+    draftKey, hasInput && !closedElsewhere ? snapshot : undefined, WORK_ENTRY_DRAFT_TTL_MS,
+  );
+  // Erasing everything typed removes the kept copy, so reopening cannot bring the erased answers back. Clearing also
+  // cancels a write still waiting when another tab closed the entry.
+  useEffect(() => { if (!hasInput || closedElsewhere) clearDraft(); }, [hasInput, closedElsewhere, clearDraft]);
   useEffect(() => () => { if (!doneRef.current) flushLatest(); }, [flushLatest]);
-  return () => { doneRef.current = true; clearDraft(); clearPendingSave(draftKey); };
+  return () => { doneRef.current = true; clearDraft(); };
 }
 
 interface WorkEntryFormProps {
@@ -410,14 +481,19 @@ function WorkEntryForm({
 }: WorkEntryFormProps & { draftKey: string; onDiscard: () => void }) {
   const { profile } = useAuth();
   const { toast } = useToast();
+  // Typed times mean wall-clock times in the zone the form opened in, even if the phone's zone changes while it is open.
+  const [entryZone] = useState(phoneTimeZone);
   const applicatorId = profile?.id ?? '';
   const { draft: storedDraft } = useFormDraft<object>(draftKey, undefined, WORK_ENTRY_DRAFT_TTL_MS);
-  const [restored] = useState(() => readWorkEntrySnapshot(storedDraft));
+  const [{ snapshot: restored, timesCleared }] = useState(() => {
+    const kept = readWorkEntrySnapshot(storedDraft);
+    return kept ? forPhoneZone(kept, phoneTimeZone()) : { snapshot: null, timesCleared: false };
+  });
   const {
     startedAt, setStartedAt, finishedAt, setFinishedAt, startedNow, setStartedNow, finishedNow, setFinishedNow, weather, setWeather,
     notes, setNotes, pauseField, setPauseField, acresLeft, setAcresLeft, resumeNote, setResumeNote, restrictedUseValues, setRestrictedUseValues,
   } = useWorkEntryFields(restored);
-  const [saving, setSaving] = useState(false);
+  const { saving, runSave } = useSaveRunner(onSavingChange, toast);
   const {
     savedEntries,
     loadChoices,
@@ -443,14 +519,16 @@ function WorkEntryForm({
     setOneRateConfirmed,
     shortConfirmedFor,
     setShortConfirmedFor,
+    tankCorrected,
   } = useWorkEntryTank(job.carrierRateGpa, loadChoices, restored);
 
   // Confirmation ticks are left out on purpose: a restored entry is checked again before it is saved.
   const snapshot: WorkEntrySnapshot = {
     startedAt, finishedAt, startedNow, finishedNow, weather, notes, pauseField, acresLeft, resumeNote, restrictedUseValues,
-    crewMemberIds: crew.rawIds, noCrew: crew.noCrew, segments, gaugeOutcome, gallonsLeft, carrierRateGpa,
+    crewMemberIds: crew.rawIds, noCrew: crew.noCrew, segments, gaugeOutcome, gallonsLeft, carrierRateGpa, timeZone: entryZone,
   };
-  const dropDraft = useKeptDraft(draftKey, snapshot, job.carrierRateGpa);
+  const startOver = useStartOver(saving, toast, onDiscard);
+  const dropDraft = useKeptDraft(draftKey, snapshot, job.carrierRateGpa, startOver.onClosedElsewhere);
 
   const draft: ApplicatorWorkEntryDraft = {
     jobId: job.id,
@@ -470,7 +548,7 @@ function WorkEntryForm({
     carrierRateGpa,
     crewMemberIds: crew.ids,
   };
-  const { retryDraft, save } = useWorkEntrySave(draft, draftKey);
+  const { retryDraft, save } = useWorkEntrySave(draft);
   const acreageChecks = useWorkEntryAcreageChecks(field, segments[0].acres, pauseField, retryDraft);
   const { finishAlreadyRecorded, tankSizeProblem, mixedAt, overTank, shortTank, shortKey } =
     workEntryTankChecks(draft, retryDraft, [job, ...otherJobs], segments);
@@ -507,32 +585,22 @@ function WorkEntryForm({
   // One tank per entry (Mason 2026-12-07): firstMissingAnswer names what is missing on the one segment.
   const canSave = missingAnswer === null && areSegmentsReady(segments, loadChoices) && !saving;
 
-  async function saveEntry() {
+  function saveEntry() {
     if (!canSave) return;
-    setSaving(true);
-    onSavingChange(true);
-    try {
-      const result = await save();
-      dropDraft();
-      if (result.duplicate) {
-        toast('warning', 'Work entry saved. Another entry exists for this field today, so the office will review both.');
-      } else {
-        toast('success', 'Work entry saved.');
-      }
-      onSaved(field.fieldId);
-    } catch (error) {
-      toast('warning', applicatorErrorMessage(error, 'The save did not finish. It may or may not have saved: check Saved work entries after the list reloads before entering it again.'));
-    } finally {
-      setSaving(false);
-      onSavingChange(false);
-    }
+    let saved = false;
+    void runSave(save, () => { saved = true; dropDraft(); onSaved(field.fieldId); }).then(() => startOver.afterSave(saved));
   }
 
   return (
     <div className="pb-28">
       {/* Locked while a save is in flight, so what was sent is what the screen shows. */}
       <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 border-0 p-0">
-      {restored && <RestoredDraftNotice onDiscard={() => { dropDraft(); onDiscard(); }} />}
+      {restored && (
+        <RestoredDraftNotice
+          onDiscard={() => { dropDraft(); onDiscard(); }}
+        />
+      )}
+      <KeptEntryChanges timesCleared={timesCleared} tankCorrected={tankCorrected} />
       <WorkEntryTimingSection
         field={field}
         startedAt={startedAt}
@@ -603,7 +671,7 @@ function WorkEntryForm({
       <NextLoadProposalSection proposalLabel={proposalLabel} proposalNote={proposalNote} />
       <SavedWorkEntriesSection entries={savedEntries} matchingEntries={matchingEntries} sprayDate={sprayDate} />
       </fieldset>
-      <WorkEntrySaveAction canSave={canSave} saving={saving} hint={missingAnswer} onSave={() => void saveEntry()} />
+      <WorkEntrySaveAction canSave={canSave} saving={saving} hint={missingAnswer} onSave={() => saveEntry()} />
     </div>
   );
 }

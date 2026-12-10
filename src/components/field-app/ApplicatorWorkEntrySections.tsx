@@ -185,6 +185,17 @@ export function RestoredDraftNotice({ onDiscard }: { onDiscard: () => void }) {
   );
 }
 
+/** What a kept entry could not bring back as it was, and why. */
+export function KeptEntryChanges({ timesCleared, tankCorrected }: { timesCleared: boolean; tankCorrected: boolean }) {
+  if (!timesCleared && !tankCorrected) return null;
+  return (
+    <div role="status" className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+      {timesCleared && <p>This phone's time zone changed since the entry was kept, so the typed times were cleared. Enter them again.</p>}
+      {tankCorrected && <p>The mixer corrected this tank since the entry was kept. Pick the tank and its finish again; the acres were kept.</p>}
+    </div>
+  );
+}
+
 export function EntryConfirmationNotice({ message, label, confirmed, onConfirmedChange }: {
   message: string | null;
   label: string;

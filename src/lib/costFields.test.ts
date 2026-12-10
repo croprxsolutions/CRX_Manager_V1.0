@@ -39,6 +39,19 @@ const PENDING_STAGING_COLUMNS: Partial<Record<CostTable, readonly string[]>> = {
   products: ['rei_not_applicable', 'phi_not_applicable'],
 };
 
+// Live non-cost columns (v0.3.0, applied 2026-12-10; staff hold SELECT on each) that no shared
+// select list names yet: screens read them on their own (JobDetail's billing pair) or not at all.
+// Move a column into its *_COLUMNS constant when a screen starts reading it with the row.
+const LIVE_SAFE_UNSELECTED_COLUMNS: Partial<Record<CostTable, readonly string[]>> = {
+  jobs: [
+    'application_service_bills_customer', 'application_service_vendor_id', 'field_ended_unsprayed_at',
+    'field_ended_unsprayed_by', 'field_ended_unsprayed_reason', 'field_price_captured_on',
+    'field_work_done_at', 'field_work_done_by',
+  ],
+  purchase_orders: ['vendor_id'],
+  commissions: ['discount_settled_at'],
+};
+
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
@@ -188,7 +201,10 @@ describe('column lists match the schema registry', () => {
       expect(live, `${table} missing from the registry`).toBeDefined();
       const cost: string[] = [...COST_COLUMNS[table]];
       for (const column of cost) expect(live).toContain(column);
-      const safe = SAFE_COLUMNS[table].split(',').map((c) => c.trim());
+      const safe = [
+        ...SAFE_COLUMNS[table].split(',').map((c) => c.trim()),
+        ...(LIVE_SAFE_UNSELECTED_COLUMNS[table] ?? []),
+      ];
       expect(new Set(safe).size).toBe(safe.length);
       const expectedColumns = [...new Set([...live, ...(PENDING_STAGING_COLUMNS[table] ?? [])])];
       expect([...safe].sort()).toEqual(expectedColumns.filter((c) => !cost.includes(c)).sort());

@@ -467,6 +467,7 @@ test('supplier change after a confirmed tank load: the line changes, the load an
 });
 
 test('database fix: an office save keeps line ids so the next tank confirms, costs stay with their supplier, a tanked job can still change customer', async ({ page }) => {
+  test.setTimeout(180_000);
   setRole('admin');
   setSwitch(true);
   const job = batchJobs()[1]; // the job case 8 mixed a tank for

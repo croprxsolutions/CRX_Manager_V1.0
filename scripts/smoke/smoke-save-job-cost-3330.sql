@@ -8,6 +8,7 @@ DECLARE
   v_field uuid;
   v_product uuid;
   v_job uuid;
+  v_subcent_job uuid;
   v_line uuid;
   v_result jsonb;
   v_job_payload jsonb;
@@ -74,6 +75,27 @@ BEGIN
       v_errors := v_errors || format('%s: unsupported save wrote a receipt', v_mode);
     END IF;
 
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = 0.01 WHERE id = v_product;
+    SET LOCAL session_replication_role = origin;
+    v_lines := jsonb_build_array(v_create_lines->0 || '{"price_per_unit_cents":0}');
+    SET LOCAL ROLE authenticated;
+    v_subcent_job := (public.save_job(NULL, v_job_payload, v_fields, v_lines, v_actor, v_key || ':subcent')->>'job_id')::uuid;
+    BEGIN
+      PERFORM public.save_job(NULL, v_job_payload, v_fields,
+        jsonb_set(v_lines, '{0,rate_unit}', '""'), v_actor, v_key || ':subcent-no-rate-unit');
+      RAISE EXCEPTION 'A positive sub-cent rate with a blank rate unit was accepted';
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM NOT LIKE 'CHEM_UNIT_UNSPECIFIED:%' THEN RAISE; END IF;
+    END;
+    RESET ROLE;
+    IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_subcent_job) IS DISTINCT FROM 100::bigint THEN
+      RAISE EXCEPTION '%: a positive basis lost its cost because the displayed rate rounds to zero', v_mode;
+    END IF;
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = 10 WHERE id = v_product;
+    SET LOCAL session_replication_role = origin;
+
     -- The old receipt hashed supplier-normalized line JSON with a whole-cent rate baked in.
     -- One field and one line make the order canonical without sorting the arrays.
     v_old_cost_lines := public._cost_step2_job_chemicals(NULL, v_create_lines, v_mode);
@@ -133,7 +155,8 @@ BEGIN
     UPDATE public.profiles SET role = 'admin' WHERE id = v_actor;
     UPDATE public.products SET current_cost = 10 WHERE id = v_product;
     SET LOCAL session_replication_role = origin;
-    v_lines := jsonb_build_array(v_create_lines->0 || '{"cost_per_unit_cents":63,"cost_from_catalog":true}');
+    v_lines := jsonb_build_array(v_create_lines->0 ||
+      '{"cost_per_unit_cents":63,"cost_from_catalog":true,"unit":"dry oz","rate_unit":"dry oz/ac"}');
     SET LOCAL ROLE authenticated;
     v_result := public.save_job(NULL, v_job_payload, v_fields, v_lines, v_actor, v_key || ':admin-auto');
     RESET ROLE;
@@ -158,14 +181,22 @@ BEGIN
       RAISE EXCEPTION '%: admin lookup lost the exact decimal rate', v_mode;
     END IF;
     RESET ROLE;
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = 20 WHERE id = v_product;
+    SET LOCAL session_replication_role = origin;
     v_lines := jsonb_build_array(v_create_lines->0 || jsonb_build_object(
       'id', v_line, 'cost_per_unit_cents', 63, 'unit', 'oz', 'rate_unit', 'oz/ac'));
     v_edit_payload := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_job));
     SET LOCAL ROLE authenticated;
     PERFORM public.save_job(v_job, v_edit_payload, v_fields, v_lines, v_actor, v_key || ':unit-alias');
     RESET ROLE;
-    IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM 100000::bigint THEN
+    IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM 100000::bigint
+       OR (SELECT catalog_cost_stock_cents FROM public.job_chemicals WHERE job_id = v_job) IS DISTINCT FROM 1000::bigint THEN
       RAISE EXCEPTION '%: changing only the unit spelling discarded the exact basis', v_mode;
+    END IF;
+    UPDATE public.job_chemicals SET unit = 'dry oz' WHERE job_id = v_job;
+    IF (SELECT catalog_cost_stock_cents FROM public.job_chemicals WHERE job_id = v_job) IS DISTINCT FROM 1000::bigint THEN
+      RAISE EXCEPTION '%: an in-place dry ounce alias edit discarded the saved basis', v_mode;
     END IF;
     SELECT id INTO STRICT v_line FROM public.job_chemicals WHERE job_id = v_job;
     v_lines := jsonb_build_array(v_create_lines->0 || jsonb_build_object(
@@ -178,6 +209,9 @@ BEGIN
       RAISE EXCEPTION '%: explicit admin override equal to the displayed rate was ignored', v_mode;
     END IF;
     IF v_mode = 'at_completion' THEN
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.products SET current_cost = 10 WHERE id = v_product;
+      SET LOCAL session_replication_role = origin;
       v_lines := jsonb_build_array(
         v_create_lines->0 || '{"cost_per_unit_cents":63,"cost_from_catalog":true}',
         v_create_lines->0 || '{"cost_per_unit_cents":63,"cost_manually_entered":true,"sort_order":1}');

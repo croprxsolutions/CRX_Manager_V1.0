@@ -106,6 +106,15 @@ BEGIN
     ('108731-70-0', 'Sodium salt of fomesafen', 'Fomesafen', 0.9525),
     ('64700-56-7', 'Triclopyr, butoxyethyl ester', 'Triclopyr', 0.7193);
 
+  -- An empty rebuild (proof databases replaying every migration) has none of these records: nothing to fix.
+  -- Any database holding even one of them gets every strict check below.
+  IF NOT EXISTS (SELECT 1 FROM public.active_ingredients i
+                  WHERE i.cas IN (SELECT cas FROM acidfill_forms WHERE cas IS NOT NULL)
+                     OR i.name_key IN (SELECT lower(regexp_replace(name, '\s+', ' ', 'g')) FROM acidfill_forms)) THEN
+    RAISE NOTICE 'ACID_FILL_SKIPPED: no listed ingredient forms in this database';
+    RETURN;
+  END IF;
+
   -- Lock order matches _lock_parent_chemistry (20261209100000): every product using a listed form or acid, its
   -- sizes (share) and its chemistry state, in id order, then the ingredient-list advisory lock. A concurrent admin
   -- chemistry save then waits instead of deadlocking with this file.

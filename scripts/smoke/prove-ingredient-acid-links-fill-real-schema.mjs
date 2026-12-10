@@ -54,6 +54,12 @@ const counts = () => scalar(`SELECT (SELECT count(*) FROM public.active_ingredie
 try {
   buildContainer({ stopBefore: CANDIDATE });
   seedUsers();
+  // 0. An empty rebuild (every migration replayed, no chemistry data) skips and writes nothing.
+  const empty = apply();
+  assert.equal(empty.status, 0, `empty apply failed: ${empty.stderr}`);
+  assert.match(empty.stderr, /ACID_FILL_SKIPPED/);
+  assert.equal(scalar(`SELECT count(*) FROM public.active_ingredients;`), '0', 'empty rebuild wrote nothing');
+  console.log('[empty] no listed forms -> skipped, nothing written');
   psql(`SET session_replication_role = replica;
     UPDATE public.profiles SET role = 'admin', is_active = true WHERE id = '${ADMIN}';
     INSERT INTO public.product_parents (id, name, product_form, formulation_type, category, generic_epa_registration, is_active, created_by, updated_by) VALUES

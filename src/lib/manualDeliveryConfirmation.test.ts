@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const query = vi.hoisted(() => ({ result: {} as { data: unknown; error: unknown; count: number | null } }));
 vi.mock('./db', () => ({ supabase: { from: () => ({ select: () => ({ eq: () => Promise.resolve(query.result) }) }) } }));
-import { readManualConfirmation } from './manualDeliveryConfirmation';
+import { assertManualTripCurrent, readManualConfirmation } from './manualDeliveryConfirmation';
 
 const trip = { id: 'd1', status: 'completed', completed_at: '2026-12-09T10:00:00Z', updated_at: '2026-12-09T10:00:00Z', customer_id: 'c1', delivery_number: 'D1', signed_by: null, completion_evidence: 'signature' };
 const line = { id: 'l1', quantity: 4, quantity_delivered: 2, product: { product_name: 'Example' }, delivery: trip };
@@ -24,5 +24,22 @@ describe('readManualConfirmation', () => {
   ])('stops for %s', async (_case, result) => {
     query.result = result;
     await expect(readManualConfirmation('d1', 'c1')).rejects.toThrow(/history could not be established/);
+  });
+});
+
+describe('assertManualTripCurrent', () => {
+  beforeEach(() => { query.result = { data: [{ ...line }], error: null, count: 1 }; });
+  it('passes when the trip and its lines are unchanged', async () => {
+    await expect(assertManualTripCurrent(await readManualConfirmation('d1', 'c1'), 'c1')).resolves.toBeUndefined();
+  });
+  // deliveries.updated_at is not maintained by a trigger, so a line edit alone must be caught.
+  it.each([
+    ['a line quantity changed', { data: [{ ...line, quantity_delivered: 3 }], error: null, count: 1 }],
+    ['a line was added', { data: [{ ...line }, { ...line, id: 'l2' }], error: null, count: 2 }],
+    ['the re-read failed', { data: null, error: new Error('failed'), count: null }],
+  ])('stops when %s', async (_case, result) => {
+    const prepared = await readManualConfirmation('d1', 'c1');
+    query.result = result;
+    await expect(assertManualTripCurrent(prepared, 'c1')).rejects.toThrow(/Delivery changed/);
   });
 });

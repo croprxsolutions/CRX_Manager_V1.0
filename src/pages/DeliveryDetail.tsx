@@ -1679,7 +1679,7 @@ export default function DeliveryDetail() {
       const brandInfo = await loadDeliveryBrandInfo(delivery.id);
       // Moved to another delivery during the lookup: send nothing; the paused receipt stays listed (Luna MED).
       if (signatureRouteIdRef.current !== delivery.id) return;
-      await assertManualTripCurrent(prepared.trip);
+      await assertManualTripCurrent(prepared, delivery.customer_id);
       if (signatureRouteIdRef.current !== delivery.id) return;
       const deliveredLines = prepared.lines.filter((item) => item.quantity_delivered! > 0)
         .map((item) => ({ name: item.product?.product_name || 'Product', qty: item.quantity_delivered!, ...brandInfo.get(item.id) }));

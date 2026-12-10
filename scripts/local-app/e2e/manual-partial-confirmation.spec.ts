@@ -17,21 +17,35 @@ test('manual confirmation reports a partial trip without promising another shipm
     INSERT INTO public.delivery_items(id,delivery_id,order_item_id,product_id,quantity,quantity_delivered) VALUES ('${id.line}','${id.delivery}','${id.orderLine}','${id.product}',4,2);
     COMMIT;`);
 
-  let html = '';
-  await page.route('**/functions/v1/send-email', async (route) => {
-    const body = route.request().postDataJSON() as { html: string };
-    html = body.html;
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
-  });
-  await page.goto('/login');
-  await page.locator('#email').fill(process.env.LOCAL_TEST_EMAIL!);
-  await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);
-  await page.locator('button[type="submit"]').click();
-  await expect(page).not.toHaveURL(/login/);
-  await page.goto(`/deliveries/${id.delivery}`);
-  await page.getByRole('button', { name: /Email Confirmation/ }).click();
-  await expect.poll(() => html).toContain('This was a partial delivery.');
-  expect(html).not.toContain('Remaining items will be delivered separately.');
-  expect(html).toContain(productName);
-  await expect(page.getByText(/Confirmation email sent/)).toBeVisible();
+  try {
+    let html = '';
+    await page.route('**/functions/v1/send-email', async (route) => {
+      const body = route.request().postDataJSON() as { html: string };
+      html = body.html;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
+    });
+    await page.goto('/login');
+    await page.locator('#email').fill(process.env.LOCAL_TEST_EMAIL!);
+    await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);
+    await page.locator('button[type="submit"]').click();
+    await expect(page).not.toHaveURL(/login/);
+    await page.goto(`/deliveries/${id.delivery}`);
+    await page.getByRole('button', { name: /Email Confirmation/ }).click();
+    await expect.poll(() => html).toContain('This was a partial delivery.');
+    expect(html).not.toContain('Remaining items will be delivered separately.');
+    expect(html).toContain(productName);
+    await expect(page.getByText(/Confirmation email sent/)).toBeVisible();
+  } finally {
+    // The local database volume persists, so remove this run's synthetic rows.
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      DELETE FROM public.activity_feed WHERE customer_id = '${id.customer}' OR related_entity_id IN ('${id.delivery}','${id.order}');
+      DELETE FROM public.delivery_receipt_queue WHERE delivery_id = '${id.delivery}';
+      DELETE FROM public.delivery_items WHERE delivery_id = '${id.delivery}';
+      DELETE FROM public.deliveries WHERE id = '${id.delivery}';
+      DELETE FROM public.order_items WHERE order_id = '${id.order}';
+      DELETE FROM public.orders WHERE id = '${id.order}';
+      DELETE FROM public.products WHERE id = '${id.product}';
+      DELETE FROM public.customers WHERE id = '${id.customer}';
+      COMMIT;`);
+  }
 });

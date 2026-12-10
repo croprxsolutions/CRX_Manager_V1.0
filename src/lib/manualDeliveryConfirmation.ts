@@ -26,9 +26,16 @@ export async function readManualConfirmation(deliveryId: string, customerId: str
   return { trip, lines, isPartial: lines.some((line) => line.quantity_delivered! < line.quantity) };
 }
 
-export async function assertManualTripCurrent(trip: Trip) {
-  const { data, error } = await supabase.from('deliveries').select('id, status, completed_at, updated_at').eq('id', trip.id).maybeSingle();
-  if (error || !data || data.status !== 'completed' || data.completed_at !== trip.completed_at || data.updated_at !== trip.updated_at) {
+type Prepared = Awaited<ReturnType<typeof readManualConfirmation>>;
+// deliveries.updated_at has no touch trigger, so compare the trip and every line, not one timestamp.
+const tripFingerprint = ({ trip, lines }: Prepared) => JSON.stringify([
+  trip.status, trip.completed_at, trip.updated_at, trip.delivery_number, trip.signed_by, trip.completion_evidence,
+  lines.map((line) => JSON.stringify([line.id, line.quantity, line.quantity_delivered, line.product?.product_name ?? null])).sort(),
+]);
+
+export async function assertManualTripCurrent(prepared: Prepared, customerId: string) {
+  const again = await readManualConfirmation(prepared.trip.id, customerId).catch(() => null);
+  if (!again || tripFingerprint(again) !== tripFingerprint(prepared)) {
     throw new Error('Delivery changed or could not be checked. Reload before sending a confirmation.');
   }
 }

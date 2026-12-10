@@ -15,20 +15,27 @@ import { fileURLToPath } from "node:url";
 import { isBackMerge, prState } from "../../.github/scripts/release-flow.mjs";
 
 const GH_TIMEOUT_MS = 8_000;
+// Stop gives up checking after this, inside settings.json's 20 s limit; unchecked PRs stay due (Luna LOW 4).
+const STOP_BUDGET_MS = 14_000;
+// Only comments by people with repository access count, as at the release gate (release-flow.mjs humanComments; Luna LOW 2).
+const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 /** The PR number a `gh pr merge <n|url>` names, or null (no number: the current branch's PR, read by gh itself). */
 export function mergedPrNumber(command) {
-  const m = /\bgh\s+pr\s+merge\s+(?:[^\s;&|]*\/pull\/)?(\d+)\b/.exec(String(command || ""));
+  const m = /\bgh(?:\.exe)?\s+pr\s+merge\s+(?:[^\s;&|]*\/pull\/)?(\d+)\b/i.exec(String(command || ""));
   return m ? Number(m[1]) : null;
 }
 
-export const isPrMerge = (command) => /\bgh\s+pr\s+merge\b/.test(String(command || ""));
+export const isPrMerge = (command) => /\bgh(?:\.exe)?\s+pr\s+merge\b/i.test(String(command || ""));
 
 /** Release state of a PR as the release gate reads it, plus whether it merged into staging. */
 export function stagingProofState(pr) {
   // A main -> staging back-merge is plumbing the release gate skips: no proof is due.
   if (!pr || pr.state !== "MERGED" || pr.baseRefName !== "staging" || isBackMerge(pr.headRefName)) return "not-staging";
-  return prState({ body: pr.body, comments: (pr.comments ?? []).map((c) => c?.body), labels: (pr.labels ?? []).map((l) => l?.name) });
+  const comments = (pr.comments ?? [])
+    .filter((c) => TRUSTED.has(c?.authorAssociation) && !/\[bot\]$|^app\//i.test(c?.author?.login ?? ""))
+    .map((c) => c.body);
+  return prState({ body: pr.body, comments, labels: (pr.labels ?? []).map((l) => l?.name) });
 }
 
 export function dueNote(numbers) {
@@ -66,13 +73,22 @@ if (input) {
   const file = pendingFile(cwd, input.session_id);
   const command = String(input.tool_input?.command || "");
   if (input.hook_event_name === "Stop") {
-    const open = readPending(file).filter((n) => !["verified", "held", "not-staging"].includes(stagingProofState(readPr(n, cwd))));
+    const deadline = Date.now() + STOP_BUDGET_MS;
+    // A failed lookup, or one past the deadline, keeps the PR due rather than dropping it (Luna LOW 1).
+    const open = readPending(file).filter((n) => {
+      const pr = Date.now() < deadline ? readPr(n, cwd) : null;
+      return !pr || !["verified", "held", "not-staging"].includes(stagingProofState(pr));
+    });
     writePending(file, open);
     if (open.length && !input.stop_hook_active) process.stdout.write(JSON.stringify({ decision: "block", reason: dueNote(open) }));
   } else if (isPrMerge(command)) {
     const pr = readPr(mergedPrNumber(command), cwd);
     const state = stagingProofState(pr);
-    if (state === "unverified" || state === "missing") {
+    if (!pr) {
+      // GitHub did not answer, or the merge named no PR and deleted the branch first: say so instead of staying silent.
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse",
+        additionalContext: `Could not look up the PR this merge closed. If it merged into staging: ${dueNote(["<that PR>"])}` } }));
+    } else if (state === "unverified" || state === "missing") {
       writePending(file, [...new Set([...readPending(file), pr.number])]);
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: dueNote([pr.number]) } }));
     }

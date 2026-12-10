@@ -31,13 +31,9 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = join(HERE, '..');
 const COST_TABLES = Object.keys(COST_COLUMNS) as CostTable[];
 
-// Keep the production registry authoritative while this feature branch includes its pending
-// staging migration. Remove this exact overlay after 20261231120000_sales_tax_checkbox applies live.
-const PENDING_STAGING_COLUMNS: Partial<Record<CostTable, readonly string[]>> = {
-  orders: ['sales_tax'],
-  // 20270303130000 (local candidate): REI/PHI not-applicable flags. Prune once the registry is regenerated.
-  products: ['rei_not_applicable', 'phi_not_applicable'],
-};
+// Columns a branch adds through a staging migration before production has them. Empty since the
+// 2026-12-10 registry refresh: sales_tax and the REI/PHI flags are live.
+const PENDING_STAGING_COLUMNS: Partial<Record<CostTable, readonly string[]>> = {};
 
 // Live non-cost columns (v0.3.0, applied 2026-12-10; staff hold SELECT on each) that no shared
 // select list names yet: screens read them on their own (JobDetail's billing pair) or not at all.

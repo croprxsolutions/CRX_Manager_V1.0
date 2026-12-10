@@ -854,14 +854,17 @@ export default function CustomerDetail() {
 
         // Every statement row, page by page (src/lib/customerStatement.ts); the
         // card below shows the most recent of them. A rep reads it for an own
-        // customer only (Mason, #3146, 8 Dec), so another rep's customer skips it.
+        // customer only (Mason, #3146, 8 Dec), so another rep's customer skips it; a
+        // refusal here (the split changed since the aging read) hides it the same way
+        // and the prepay credits still load.
         if (hidden) {
           setTransactions([]);
         } else {
           const { data: txnRows, error: txnError } = await fetchCustomerStatement(id!, ninetyDaysAgo, today);
-          if (txnError) throw new Error(txnError.message);
+          if (txnError && !hasRpcCode(txnError, 'CUSTOMER_SCOPE_DENIED')) throw new Error(txnError.message);
           if (isStale()) return;
-          setTransactions((txnRows ?? []) as TxnRow[]);
+          if (txnError) { setAgingHidden(true); setAging(null); }
+          setTransactions((txnError ? [] : txnRows ?? []) as TxnRow[]);
         }
 
         // Every open prepay credit, page by page, so the prepay total is never short.

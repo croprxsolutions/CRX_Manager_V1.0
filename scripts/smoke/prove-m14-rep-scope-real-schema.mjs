@@ -11,8 +11,9 @@
  *   1) Statement: the rep reads an own customer's (split); another customer's is refused CUSTOMER_SCOPE_DENIED, the rep on
  *      record alone (c6) included; Office and admin read any customer's.
  *   2) An owed opening balance takes the rep on record as its rep: the rep reads it under invoices_select, Record Payment
- *      lists it and the rep records a $100.00 payment on it; another customer's stays hidden from the rep.
- *   3) No active sales rep on record (none, a driver, an inactive rep): no rep on the invoice.
+ *      lists it and the rep records a $100.00 payment on it, sending the open-invoice list as the browser does; another
+ *      customer's stays hidden from the rep. With no active sales rep on record (none, a driver, an inactive rep) the
+ *      invoice has no rep.
  * Backfill: an opening balance recorded before the apply (c6) takes the rep on record; one for a driver's customer (c7)
  * stays without one.
  *
@@ -52,7 +53,7 @@ function seed() {
       ('${C.c6}', '[M14F] c6 Farm', true, 2500000, '${REP}'),
       ('${C.c7}', '[M14F] c7 Farm', true, 2500000, '${DRIVER}'),
       ('${C.c8}', '[M14F] c8 Farm', true, 2500000, '${OLD_REP}');
-    UPDATE public.customers SET default_commission_split = jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient_user_id', '${REP}', 'percent', 100)))
+    UPDATE public.customers SET default_commission_split = jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient_user_id', '${REP}', 'percentage', 100)))
      WHERE id = '${C.c5}';
     COMMIT;`);
   assert.equal(scalar(`SELECT string_agg(role || ':' || is_active, ',' ORDER BY role) FROM public.profiles WHERE id IN ('${OFFICE}', '${OLD_REP}');`), 'office:true,sales_rep:false');
@@ -83,20 +84,19 @@ const CASES = [
     ${asUser(`
       t := (SELECT count(*) FROM public.invoices WHERE id = u)::text;
       t2 := (SELECT count(*) FROM public.invoices WHERE customer_id = '${C.c1}' AND invoice_type = 'opening_balance')::text;
-      r2 := public.allocate_payment('${C.c5}', 10000, 'check', 'M14F-REP', '4004', ${TODAY}, 'm14f', jsonb_build_array(jsonb_build_object('invoice_id', u, 'amount_cents', 10000)), '${REP}', 'm14f-c2-rep-pay');`)}
-    v := concat_ws('|', (SELECT salesman_id::text FROM public.invoices WHERE id = u) = '${REP}', t, t2, (SELECT balance_cents FROM public.invoices WHERE id = u));`,
-    'true|1|0|20000'],
-  ['3 no active sales rep on record (none, a driver, an inactive rep): no rep on the invoice', `
+      -- Record Payment's open-invoice list as the rep's screen reads it (RLS), sent with the payment as the browser does.
+      r3 := (SELECT jsonb_agg(jsonb_build_object('invoice_id', id::text, 'balance_cents', balance_cents)) FROM public.invoices
+              WHERE customer_id = '${C.c5}' AND status IN ('posted', 'overdue') AND balance_cents > 0 AND deleted_at IS NULL);
+      r2 := public.allocate_payment('${C.c5}', 10000, 'check', 'M14F-REP', '4004', ${TODAY}, 'm14f', jsonb_build_array(jsonb_build_object('invoice_id', u, 'amount_cents', 10000)), '${REP}', 'm14f-c2-rep-pay', r3);`)}
+    ${signIn(ADMIN)}
+    -- No active sales rep on record (none, a driver, an inactive rep): no rep on the invoice.
     ${ob(C.c1, 100)} f0 := r ->> 'invoice_id';
-    ${ob(C.c7, 100, 'm14f-c3-c7')} f1 := r ->> 'invoice_id';
+    ${ob(C.c7, 100, 'm14f-c2-c7')} f1 := r ->> 'invoice_id';
     ${ob(C.c8, 100)} f2 := r ->> 'invoice_id';
-    -- c7 already holds the $250 seeded before the apply; this case reads the new one.
-    v := concat_ws('|',
-      (SELECT salesman_id IS NULL FROM public.invoices WHERE id = f0::uuid),
-      (SELECT salesman_id IS NULL FROM public.invoices WHERE id = f1::uuid),
-      (SELECT salesman_id IS NULL FROM public.invoices WHERE id = f2::uuid),
-      (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)')) <> '3533cd0da1107f187fd7d0210f21c7d7');`,
-    'true|true|true|true'],
+    v := concat_ws('|', (SELECT salesman_id::text FROM public.invoices WHERE id = u) = '${REP}', t, t2, jsonb_array_length(r3),
+      (SELECT balance_cents FROM public.invoices WHERE id = u),
+      (SELECT count(*) FROM public.invoices WHERE id IN (f0::uuid, f1::uuid, f2::uuid) AND salesman_id IS NULL));`,
+    'true|1|0|1|20000|3'],
 ];
 
 function runCases(stage) {

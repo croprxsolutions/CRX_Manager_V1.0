@@ -105,6 +105,16 @@ function isUnconfirmedClaimFailure(err: unknown): boolean {
   return !(err instanceof Error && err.message.includes('was already created by an earlier attempt'));
 }
 
+function UnconfirmedClaimNotice({ show, onStartNew }: { show: boolean; onStartNew: () => void }) {
+  if (!show) return null;
+  return (
+    <div role="alert" className="text-sm p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+      No answer came back from the last save, so this claim may already exist. Check the claims list, then press Create Claim to retry (it will not save twice) or{' '}
+      <button type="button" className="underline font-medium" onClick={onStartNew}>start a new claim</button>.
+    </div>
+  );
+}
+
 function formatClaimTotal(amounts: number[]): string {
   let total = 0n;
   for (const cents of amounts) {
@@ -987,12 +997,7 @@ function Rebates() {
       {/* ========== CLAIM MODAL ========== */}
       <Modal open={cModalOpen} onClose={() => setCModalOpen(false)} title="New Rebate Claim">
         <div className="space-y-4">
-          {claimUnconfirmed && (
-            <div role="alert" className="text-sm p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
-              No answer came back from the last save, so this claim may already exist. Check the claims list, then press Create Claim to retry (it will not save twice) or{' '}
-              <button type="button" className="underline font-medium" onClick={startFreshClaim}>start a new claim</button>.
-            </div>
-          )}
+          <UnconfirmedClaimNotice show={claimUnconfirmed} onStartNew={startFreshClaim} />
           <div>
             <label className="text-sm font-medium text-nav-dark">Rebate Program *</label>
             <select

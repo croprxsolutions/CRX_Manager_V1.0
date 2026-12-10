@@ -7,8 +7,11 @@
 -- on the card. The screen itself has no role test, so nothing in the app needs to change.
 --
 -- WHAT THIS DOES
--- Re-creates both functions from their newest bodies (20261013220000) with `public.is_office()` added to the allow test
--- (`is_admin() OR is_office() OR a sales rep on a real customer`). Reads only: no data, table, policy or grant change.
+-- Re-creates both functions from their newest bodies (20270420180000, M14 opening balances) with `public.is_office()` added
+-- to the allow test (`is_admin() OR is_office() OR a sales rep on a real customer`). Reads only: no data, table, policy or
+-- grant change. M14's behaviour is kept as it is: an opening-balance invoice is not buying (left out of last invoice, totals
+-- and top products), and a sales rep sees open_ar_cents only on an own customer (on its commission split), null for
+-- another's; Office is not a sales rep, so Office sees open_ar_cents as admin does.
 --   * Office reads what admin reads on the card (except a fact's structured value, below): contacts, A/R, credit limit, prepay balance, last invoice and
 --     conversation (its type, outcome and call summary text), open work counts, the verified facts' text, acres tier, and top
 --     products by revenue and volume. No cost, margin or profit key is in either payload (checked by the proof). Taha decided
@@ -19,7 +22,7 @@
 --     already can (the card sends none). These are totals of invoices Office can already read.
 --   * One change beyond the role: the summary's top_products.total_qty is now NULL for a product invoiced in more than one
 --     unit, instead of a sum that mixes units (the card never shows it; per-unit totals are in top_products_by_quantity).
---   * Admin and sales rep: unchanged otherwise (a rep still reads any customer's card). Driver, applicator, entity recipient and
+--   * Admin and sales rep: unchanged otherwise (a rep still reads any customer's card, with M14's open_ar_cents rule). Driver, applicator, entity recipient and
 --     any inactive profile: still refused. is_office() is true only for an active office profile.
 --   * Owner, SECURITY DEFINER, STABLE, search_path and the EXECUTE grants (authenticated, service_role) are kept.
 --
@@ -34,17 +37,17 @@
 -- EXECUTE grants. It first locks the three functions with a no-op `REVOKE GRANT OPTION FOR EXECUTE ... FROM postgres` (it
 -- rewrites the catalog row without changing any value, adds nothing back and resets no setting), so a change another session
 -- committed earlier is seen by the checks, and one it tries later waits and then fails ("tuple concurrently updated"). The
--- checks: both functions are 20261013220000's, is_office() is M8's own definition (these definer reads trust it), there is
+-- checks: both functions are M14's (20270420180000), is_office() is M8's own definition (these definer reads trust it), there is
 -- exactly one function of each of the three names in public (an extra overload could make the card's one-argument call
 -- ambiguous), and profiles_role_check is the reviewed list with 'office' in it. A postflight refuses unless both functions are
--- exactly this file's. The pins were taken from a replay of every migration on staging ccef10128; read the live bodies' md5
+-- exactly this file's. The pins were taken from a replay of every migration on staging 9815d6bf1; read the live bodies' md5
 -- (read-only) before applying, and restamp if staging's newest stamp passes this file's.
 --
 -- ROLLBACK: scripts/smoke/office-prep-card-reverse.sql (same shape: its preflight expects THIS file's two definitions, its
--- postflight the 20261013220000 ones). Office is then refused again.
+-- postflight M14's 20270420180000 ones). Office is then refused again.
 --
 -- Proof: node scripts/smoke/prove-office-prep-card-real-schema.mjs
--- ORDERING: after 20270420190000 (M5) and 20270420180000 (M14), above staging's newest 20270420150100.
+-- ORDERING: after 20270420180000 (M14), whose bodies it rebuilds; above staging's newest 20270422190000.
 
 -- One md5 per function over its body (CR stripped) and every catalog property listed above; its own search_path and
 -- qualified catalog names keep the text the same in any session.
@@ -81,11 +84,11 @@ BEGIN
   -- Block a concurrent change to profiles_role_check until this transaction ends (it needs ACCESS EXCLUSIVE; reads and writes go on).
   LOCK TABLE public.profiles IN SHARE UPDATE EXCLUSIVE MODE;
 
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '3e93406832adf4d335ca6c8a75be97cc' THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: get_customer_prep_card is not the reviewed 20261013220000 definition (missing, drifted or already replaced)';
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM 'c06e5c14f01e3b0ac98629c4ec451783' THEN
+    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: get_customer_prep_card is not the reviewed M14 (20270420180000) definition (missing, drifted or already replaced)';
   END IF;
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM 'b59398146cac3c88823c3403f2ae48e8' THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: get_customer_purchase_summary is not the reviewed 20261013220000 definition (missing, drifted or already replaced)';
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM 'd54c7f67e35f8bcb66fc8bb01129ceb5' THEN
+    RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: get_customer_purchase_summary is not the reviewed M14 (20270420180000) definition (missing, drifted or already replaced)';
   END IF;
   IF pg_temp.office_prep_card_fingerprint('public.is_office()') IS DISTINCT FROM 'f7b491b92633e4909e9c9b76a430c9a0' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_PREFLIGHT: is_office() is not the reviewed M8 definition (missing or drifted)';
@@ -105,7 +108,8 @@ CREATE OR REPLACE FUNCTION public.get_customer_prep_card(p_customer_id uuid)
  LANGUAGE plpgsql
  STABLE SECURITY DEFINER
  SET search_path TO 'public', 'pg_temp'
-AS $function$
+AS
+$function$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM public.profiles p
@@ -134,17 +138,26 @@ BEGIN
       'balance_credit', jsonb_build_object(
         'credit_limit_cents', COALESCE(c.credit_limit_cents, 0),
         'prepay_balance_cents', COALESCE(c.prepay_balance_cents, 0),
-        'open_ar_cents', COALESCE((
-          SELECT SUM(i.balance_cents)::bigint FROM public.invoices i
-          WHERE i.customer_id = c.id AND i.deleted_at IS NULL
-            AND i.status IN ('posted', 'overdue')
-        ), 0)
+        -- M14 (Mason, #51 Q9): a sales rep sees amount owed only on an own customer (a recipient in its commission
+        -- split, the X8 rule); null for another's. Prepay stays open to every rep (29 Nov rule).
+        'open_ar_cents', CASE
+          WHEN EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = auth.uid() AND pr.role = 'sales_rep')
+           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(
+                                   CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
+                                        THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS sp(elem)
+                            WHERE jsonb_typeof(sp.elem) = 'object'
+                              AND lower(btrim(sp.elem ->> 'recipient_user_id')) = auth.uid()::text) THEN NULL
+          ELSE COALESCE((
+            SELECT SUM(i.balance_cents)::bigint FROM public.invoices i
+            WHERE i.customer_id = c.id AND i.deleted_at IS NULL
+              AND i.status IN ('posted', 'overdue')
+          ), 0) END
       ),
       'last_invoice', (
         SELECT jsonb_build_object('date', i.invoice_date, 'total_cents', i.total_amount_cents)
         FROM public.invoices i
         WHERE i.customer_id = c.id AND i.deleted_at IS NULL
-          AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+          AND COALESCE(i.invoice_type, 'invoice') NOT IN ('credit_memo', 'opening_balance')
           AND i.status IN ('posted', 'paid', 'overdue')
         ORDER BY i.invoice_date DESC, i.created_at DESC LIMIT 1
       ),
@@ -231,7 +244,7 @@ BEGIN
           WHERE i.customer_id = c.id
             AND i.season = public.current_season()
             AND i.deleted_at IS NULL
-            AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+            AND COALESCE(i.invoice_type, 'invoice') NOT IN ('credit_memo', 'opening_balance')
             AND i.status IN ('posted', 'paid', 'overdue')
             -- Products only: service-fee / misc lines have no product_id and
             -- must not rank in "top products".
@@ -262,7 +275,8 @@ CREATE OR REPLACE FUNCTION public.get_customer_purchase_summary(p_customer_id uu
  LANGUAGE plpgsql
  STABLE SECURITY DEFINER
  SET search_path TO 'public', 'pg_temp'
-AS $function$
+AS
+$function$
 DECLARE
   v_season integer := COALESCE(p_season::integer, public.current_season());
 BEGIN
@@ -293,7 +307,7 @@ BEGIN
       WHERE i.customer_id = p_customer_id
         AND i.season = v_season
         AND i.deleted_at IS NULL
-        AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+        AND COALESCE(i.invoice_type, 'invoice') NOT IN ('credit_memo', 'opening_balance')
         AND i.status IN ('posted', 'paid', 'overdue')
     ), 0),
     'invoice_count', (
@@ -302,7 +316,7 @@ BEGIN
       WHERE i.customer_id = p_customer_id
         AND i.season = v_season
         AND i.deleted_at IS NULL
-        AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+        AND COALESCE(i.invoice_type, 'invoice') NOT IN ('credit_memo', 'opening_balance')
         AND i.status IN ('posted', 'paid', 'overdue')
     ),
     'top_products', COALESCE((
@@ -325,7 +339,7 @@ BEGIN
         WHERE i.customer_id = p_customer_id
           AND i.season = v_season
           AND i.deleted_at IS NULL
-          AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+          AND COALESCE(i.invoice_type, 'invoice') NOT IN ('credit_memo', 'opening_balance')
           AND i.status IN ('posted', 'paid', 'overdue')
           -- Products only: service-fee / misc lines have no product_id and
           -- must not rank in "top products".
@@ -340,10 +354,10 @@ END;
 $function$;
 $create_summary$;
 
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '31dc459a2d9f67c20e370f96c66ee1b0' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '21c2566ba8e5c397ecd4fc402ca10803' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_POSTFLIGHT: get_customer_prep_card is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM '3aa7f2c6a00ffa36e38cba807d1cae24' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM '55edf471cebe50c5f6cf3ba30e95e99c' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_POSTFLIGHT: get_customer_purchase_summary is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
   -- Count the overloads again after the replacement, so an extra one created meanwhile and already committed is seen.

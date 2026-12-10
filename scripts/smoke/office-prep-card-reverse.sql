@@ -1,8 +1,8 @@
--- ROLLBACK for 20270420210000_office_reads_customer_prep_card.sql: puts the two Prep-card reads back to their
--- 20261013220000 bodies (Office is refused again; the summary's total_qty sums across units again). Not a migration (it is not
+-- ROLLBACK for 20270422210000_office_reads_customer_prep_card.sql: puts the two Prep-card reads back to their
+-- M14 (20270420180000) bodies (Office is refused again; the summary's total_qty sums across units again). Not a migration (it is not
 -- in supabase/migrations/); apply it only to undo that file. Same shape as the forward file: one `DO` statement, all or nothing in
 -- any apply mode; it locks, then refuses unless both functions are exactly the forward file's definitions (preflight pins are the
--- forward POSTFLIGHT pins; it does not depend on is_office() or the role list, so an unrelated role change cannot block it), replaces them, and refuses unless they are exactly the 20261013220000 definitions again.
+-- forward POSTFLIGHT pins; it does not depend on is_office() or the role list, so an unrelated role change cannot block it), replaces them, and refuses unless they are exactly the M14 (20270420180000) definitions again.
 --
 -- Proof: node scripts/smoke/prove-office-prep-card-real-schema.mjs (applies this file after the forward one).
 
@@ -38,11 +38,11 @@ BEGIN
   REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.get_customer_prep_card(uuid) FROM postgres;
   REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.get_customer_purchase_summary(uuid,text) FROM postgres;
 
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '31dc459a2d9f67c20e370f96c66ee1b0' THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_PREFLIGHT: get_customer_prep_card is not the reviewed this change definition (missing, drifted or already replaced)';
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '21c2566ba8e5c397ecd4fc402ca10803' THEN
+    RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_PREFLIGHT: get_customer_prep_card is not the reviewed definition of this change (missing, drifted or already replaced)';
   END IF;
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM '3aa7f2c6a00ffa36e38cba807d1cae24' THEN
-    RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_PREFLIGHT: get_customer_purchase_summary is not the reviewed this change definition (missing, drifted or already replaced)';
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM '55edf471cebe50c5f6cf3ba30e95e99c' THEN
+    RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_PREFLIGHT: get_customer_purchase_summary is not the reviewed definition of this change (missing, drifted or already replaced)';
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'get_customer_prep_card') <> 1
      OR (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::pg_catalog.regnamespace AND proname = 'get_customer_purchase_summary') <> 1 THEN
@@ -54,7 +54,8 @@ CREATE OR REPLACE FUNCTION public.get_customer_prep_card(p_customer_id uuid)
  LANGUAGE plpgsql
  STABLE SECURITY DEFINER
  SET search_path TO 'public', 'pg_temp'
-AS $function$
+AS
+$function$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM public.profiles p
@@ -83,17 +84,26 @@ BEGIN
       'balance_credit', jsonb_build_object(
         'credit_limit_cents', COALESCE(c.credit_limit_cents, 0),
         'prepay_balance_cents', COALESCE(c.prepay_balance_cents, 0),
-        'open_ar_cents', COALESCE((
-          SELECT SUM(i.balance_cents)::bigint FROM public.invoices i
-          WHERE i.customer_id = c.id AND i.deleted_at IS NULL
-            AND i.status IN ('posted', 'overdue')
-        ), 0)
+        -- M14 (Mason, #51 Q9): a sales rep sees amount owed only on an own customer (a recipient in its commission
+        -- split, the X8 rule); null for another's. Prepay stays open to every rep (29 Nov rule).
+        'open_ar_cents', CASE
+          WHEN EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = auth.uid() AND pr.role = 'sales_rep')
+           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(
+                                   CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
+                                        THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS sp(elem)
+                            WHERE jsonb_typeof(sp.elem) = 'object'
+                              AND lower(btrim(sp.elem ->> 'recipient_user_id')) = auth.uid()::text) THEN NULL
+          ELSE COALESCE((
+            SELECT SUM(i.balance_cents)::bigint FROM public.invoices i
+            WHERE i.customer_id = c.id AND i.deleted_at IS NULL
+              AND i.status IN ('posted', 'overdue')
+          ), 0) END
       ),
       'last_invoice', (
         SELECT jsonb_build_object('date', i.invoice_date, 'total_cents', i.total_amount_cents)
         FROM public.invoices i
         WHERE i.customer_id = c.id AND i.deleted_at IS NULL
-          AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+          AND COALESCE(i.invoice_type, 'invoice') NOT IN ('credit_memo', 'opening_balance')
           AND i.status IN ('posted', 'paid', 'overdue')
         ORDER BY i.invoice_date DESC, i.created_at DESC LIMIT 1
       ),
@@ -176,7 +186,7 @@ BEGIN
           WHERE i.customer_id = c.id
             AND i.season = public.current_season()
             AND i.deleted_at IS NULL
-            AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+            AND COALESCE(i.invoice_type, 'invoice') NOT IN ('credit_memo', 'opening_balance')
             AND i.status IN ('posted', 'paid', 'overdue')
             -- Products only: service-fee / misc lines have no product_id and
             -- must not rank in "top products".
@@ -207,7 +217,8 @@ CREATE OR REPLACE FUNCTION public.get_customer_purchase_summary(p_customer_id uu
  LANGUAGE plpgsql
  STABLE SECURITY DEFINER
  SET search_path TO 'public', 'pg_temp'
-AS $function$
+AS
+$function$
 DECLARE
   v_season integer := COALESCE(p_season::integer, public.current_season());
 BEGIN
@@ -238,7 +249,7 @@ BEGIN
       WHERE i.customer_id = p_customer_id
         AND i.season = v_season
         AND i.deleted_at IS NULL
-        AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+        AND COALESCE(i.invoice_type, 'invoice') NOT IN ('credit_memo', 'opening_balance')
         AND i.status IN ('posted', 'paid', 'overdue')
     ), 0),
     'invoice_count', (
@@ -247,7 +258,7 @@ BEGIN
       WHERE i.customer_id = p_customer_id
         AND i.season = v_season
         AND i.deleted_at IS NULL
-        AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+        AND COALESCE(i.invoice_type, 'invoice') NOT IN ('credit_memo', 'opening_balance')
         AND i.status IN ('posted', 'paid', 'overdue')
     ),
     'top_products', COALESCE((
@@ -267,7 +278,7 @@ BEGIN
         WHERE i.customer_id = p_customer_id
           AND i.season = v_season
           AND i.deleted_at IS NULL
-          AND COALESCE(i.invoice_type, 'invoice') <> 'credit_memo'
+          AND COALESCE(i.invoice_type, 'invoice') NOT IN ('credit_memo', 'opening_balance')
           AND i.status IN ('posted', 'paid', 'overdue')
           -- Products only: service-fee / misc lines have no product_id and
           -- must not rank in "top products".
@@ -282,10 +293,10 @@ END;
 $function$;
 $create_summary$;
 
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM '3e93406832adf4d335ca6c8a75be97cc' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_prep_card(uuid)') IS DISTINCT FROM 'c06e5c14f01e3b0ac98629c4ec451783' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_POSTFLIGHT: get_customer_prep_card is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
-  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM 'b59398146cac3c88823c3403f2ae48e8' THEN
+  IF pg_temp.office_prep_card_fingerprint('public.get_customer_purchase_summary(uuid,text)') IS DISTINCT FROM 'd54c7f67e35f8bcb66fc8bb01129ceb5' THEN
     RAISE EXCEPTION 'OFFICE_PREP_CARD_REVERSE_POSTFLIGHT: get_customer_purchase_summary is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
   -- Count the overloads again after the replacement, so an extra one created meanwhile and already committed is seen.

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270420210000_office_reads_customer_prep_card.sql (Mason, 8 Dec: Office opens the Prep card).
+ * Real-schema proof for 20270422210000_office_reads_customer_prep_card.sql (Mason, 8 Dec: Office opens the Prep card).
  * Written first: on staging's schema an Office user is refused PURCHASE_INTELLIGENCE_ACCESS_DENIED by both reads the
  * card makes (get_customer_prep_card and get_customer_purchase_summary). This script asserts that before applying the file.
  *
@@ -25,7 +25,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, attempt, asUser, signIn, id, USERS, ROOT, NAME, docker, psql, scalar, applyAsOneMessage } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270420210000_office_reads_customer_prep_card.sql';
+const CANDIDATE = '20270422210000_office_reads_customer_prep_card.sql';
 const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'office-prep-card-reverse.sql');
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
@@ -52,7 +52,9 @@ function seedAll() {
   }
   psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.profiles SET is_active = false WHERE id = '${OFFICE_OFF}'; COMMIT;`, { user: 'supabase_admin' });
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
-    INSERT INTO public.customers (id, farm_name, is_active, assigned_sales_rep, credit_limit_cents) VALUES ('${C}', '[PC] Farm ${RUN}', true, '${REP}', 500000);
+    -- The rep is on the customer's commission split, so M14's rule (a rep sees open_ar_cents only on an own customer) shows it.
+    INSERT INTO public.customers (id, farm_name, is_active, assigned_sales_rep, credit_limit_cents, default_commission_split) VALUES ('${C}', '[PC] Farm ${RUN}', true, '${REP}', 500000,
+      jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient_user_id', '${REP}', 'percent', 100))));
     INSERT INTO public.customer_contacts (customer_id, name, is_primary, is_active, phone_display, phone_e164) VALUES ('${C}', '[PC] Contact', true, true, '(555) 010-0000', '+15550100000');
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, is_active) VALUES ('${P}', '[PC] Product ${RUN}', 'liquid', 'Gal', true);
     INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, total_amount_cents, season, created_by, salesman_id, posted_at)
@@ -171,6 +173,7 @@ async function main() {
 
   const card = payload(after['card/office']); const summary = payload(after['summary/office']);
   assert.equal(card.farm_name, `[PC] Farm ${RUN}`);
+  // Office is not a sales rep: M14's own-customer rule (open_ar_cents null off the commission split) does not apply to it.
   assert.equal(card.balance_credit.open_ar_cents, 123400);
   assert.equal(card.balance_credit.credit_limit_cents, 500000);
   assert.equal(card.contacts[0].name, '[PC] Contact');
@@ -204,7 +207,7 @@ async function main() {
   assert.match(attempt(OFFICE_GONE, READS.card(OFFICE_GONE)), /^ok\|refused .*PURCHASE_INTELLIGENCE_ACCESS_DENIED/, 'a former office user is refused');
   assert.match(attempt(OFFICE_GONE, READS.summary(OFFICE_GONE)), /^ok\|refused .*PURCHASE_INTELLIGENCE_ACCESS_DENIED/, 'a former office user is refused (summary)');
 
-  // Rollback script: the forward file's definitions are its preflight, the 20261013220000 ones its postflight.
+  // Rollback script: the forward file's definitions are its preflight, M14's (20270420180000) its postflight.
   // ... and must not be blocked by an unrelated change to the role list.
   assert.equal(run(`ALTER TABLE public.profiles DROP CONSTRAINT profiles_role_check; ALTER TABLE public.profiles ADD CONSTRAINT profiles_role_check CHECK (role IN ('admin','sales_rep','driver','applicator','entity_recipient','office','auditor')) NOT VALID;`).status, 0);
   const reversed = applyAsOneMessage(REVERSE, { allowFailure: true });

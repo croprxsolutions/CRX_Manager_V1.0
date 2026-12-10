@@ -947,11 +947,16 @@ export function codexReviewProofVerdict({ status, stdout } = {}) {
 const SOL_FINDING_LINE_RE = new RegExp(`\\b${SOL_FINDING_TOKEN}\\s+\\d+\\s+(?:BLOCKER|HIGH)\\b`, "i");
 const SOL_FINDING_COUNT_RE = new RegExp(`\\b${SOL_FINDING_COUNT_TOKEN}\\b\\W*(\\d+)`, "gi");
 const SEVERITY_LABEL_RE = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__|`|\[|\()?\s*(?:BLOCKER|HIGH)S?\b/i;
+// Migration charters summarise as `BLOCKERS: <n>` / `HIGH: <n>` rows (Markdown bullets, bold or table
+// pipes allowed); the count must sit on the labelled line itself.
+const SEVERITY_COUNT_RE = /^[ \t]*(?:[-*+][ \t]+|\|[ \t]*)?(?:\*\*|__|`)?[ \t]*(?:BLOCKERS?|HIGHS?)[ \t]*(?:\*\*|__|`)?[ \t]*[:=|][ \t]*(?:\*\*|__|`)?[ \t]*(\d+)\b/i;
 function listsCurrentBlockerOrHigh(stdout) {
   const text = String(stdout || "");
   if (SOL_FINDING_LINE_RE.test(text)) return true;
   if ([...text.matchAll(SOL_FINDING_COUNT_RE)].some((m) => Number(m[1]) > 0)) return true;
-  return splitFollowUps(text).own.split(/\r?\n/).some((line) => SEVERITY_LABEL_RE.test(line) && FILE_LINE_RE.test(line));
+  return splitFollowUps(text).own.split(/\r?\n/).some(
+    (line) => (SEVERITY_LABEL_RE.test(line) && FILE_LINE_RE.test(line)) || Number(line.match(SEVERITY_COUNT_RE)?.[1]) > 0,
+  );
 }
 
 // True only for a well-formed terminal BLOCKERS verdict (same rules as above).

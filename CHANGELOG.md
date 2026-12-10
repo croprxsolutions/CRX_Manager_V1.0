@@ -2,7 +2,7 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.4.0 (2026-12-10)
+## v0.4.0 (2026-12-11)
 
 #### ✨ New Features
 * Codex build runs get desktop control, no live tools (#3428)
@@ -26,6 +26,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* clarify blank-acre completion and re-verify three manuals (#3452)
 * repair stale plan, loop and research links (#3400)
 * refresh schema registry after v0.3.0 and settle registry-reading checks (#3416)
 * 2.5 review-checks contract (field_job_usage, close rules) (#3302)
@@ -40,6 +41,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Fix Field Profitability footer margin per acre (#3417)
 * Fix password recovery screen races and navigation (#3418)
 * Clear this device when server sign-out hangs (#3411)
 * CMP2-10: Correct from label screen (screen half) (#3435)

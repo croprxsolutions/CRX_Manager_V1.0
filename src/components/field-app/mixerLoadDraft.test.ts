@@ -194,6 +194,12 @@ describe('proposeRows', () => {
     expect(changedPlan).toEqual(['J-1']);
   });
 
+  it('a rate the office changed while the last tank\'s form was open starts fresh, even with an older save time (Luna HIGH)', () => {
+    const { rows, changedPlan } = proposeRows([job({ rig_last_load: herbLoad() })], [line({ rate_per_acre: 40 })], warehouses);
+    expect(rows[0]).toMatchObject({ job_chemical_id: 'line-1', rate_per_acre: 40, warehouse_id: 'w-east' });
+    expect(changedPlan).toEqual(['J-1']);
+  });
+
   it('a line with no saved time (database change not applied yet) starts fresh from the plan', () => {
     expect(proposeRows([job({ rig_last_load: herbLoad() })], [line({ saved_at: null })], warehouses).changedPlan).toEqual(['J-1']);
   });

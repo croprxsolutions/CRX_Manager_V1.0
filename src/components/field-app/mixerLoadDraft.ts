@@ -153,16 +153,23 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[] | null, war
 /**
  * Whether the office saved the job's products after its last tank: a line saved later (save_job re-inserts every line,
  * 20270422140000), a line the last tank named that is gone, a line with no saved time (that database change not
- * applied yet), which errs toward the plan, or an emptied plan. A first tank needs a plan, so an empty plan after a
+ * applied yet), which errs toward the plan, a planned line whose rate differs from what the last tank sent, or an
+ * emptied plan. A first tank needs a plan, so an empty plan after a
  * tank was emptied by the office, even when that tank used only off-plan products (Codex App P2).
  */
 function planChangedSince(lines: RecipeLine[], lastInputs: MixInput[], jobId: string, confirmedAt: string): boolean {
   if (lines.length === 0) return true;
   const tankTime = Date.parse(confirmedAt);
   if (lines.some((line) => !line.saved_at || !(Date.parse(line.saved_at) <= tankTime))) return true;
-  const current = new Set(lines.map((line) => line.id));
-  return lastInputs.some((input) => input.originating_job_id === jobId
-    && [input.originating_job_chemical_id, input.substitute_for].some((lineId) => lineId != null && !current.has(lineId)));
+  const byId = new Map(lines.map((line) => [line.id, line]));
+  return lastInputs.some((input) => {
+    if (input.originating_job_id !== jobId) return false;
+    if ([input.originating_job_chemical_id, input.substitute_for].some((lineId) => lineId != null && !byId.has(lineId))) return true;
+    // A planned row sends its plan's rate, so a different rate means the plan changed while that tank's form was open;
+    // a save time alone can come before that confirm (Luna HIGH on 20270422140000).
+    const line = input.substitute_for == null && input.originating_job_chemical_id ? byId.get(input.originating_job_chemical_id) : undefined;
+    return line != null && (Number(line.rate_per_acre) !== Number(input.rate_per_acre) || (line.rate_unit ?? '').trim() !== (input.rate_unit ?? '').trim());
+  });
 }
 
 /**

@@ -43,6 +43,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Ignore obsolete purchase-order search errors (#3457)
 * Check migration timestamp warnings by statement (#3460)
 * Enforce Luna round limits in detached and concurrent reviews (#3458)
 * Fix Luna verdict parsing and review receipt scope (#3451)

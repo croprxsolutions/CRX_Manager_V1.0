@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { jsPDF } from 'jspdf';
 import { autoTable } from 'jspdf-autotable';
 import { drawInvoicePdf, type InvoicePdfData } from '../../supabase/functions/_shared/pdf/invoicePdf.ts';
+import { generateInvoicePdf } from './invoicePdf';
 
 type Drawn = { text: string; page: number; x: number; y: number; width: number };
 
@@ -219,6 +220,24 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
     const remit = texts.slice(from, from + 4).join(' | ');
     expect(remit).toContain('9100 E 2000th Ave');
     expect(remit).not.toContain('West York');
+  });
+
+  it('Old Print keeps the pay-by line above the footer however long the activity log runs (Luna r1 L3)', async () => {
+    for (let n = 20; n <= 90; n += 1) {
+      const log: Drawn[] = [];
+      const into = new (recordingPdf(log))({ orientation: 'portrait', unit: 'pt', format: 'letter' });
+      const data: InvoicePdfData = {
+        ...page1, paid_amount_cents: n * 1000, credit_applied_cents: 0, balance_cents: 280794 - n * 1000,
+        activity: Array.from({ length: n }, (_, i) => ({ kind: 'PAY' as const, date: '2026-11-20', cents: 1000, description: `Payment, check #${i}` })),
+        company: { name: 'Crop RX', phone: '', email: '', address: '' },
+        options: { ...page1.options!, format: 'legacy' },
+      };
+      await generateInvoicePdf(data, into as never);
+      const limit = into.internal.pageSize.getHeight() - 48;
+      for (const d of log.filter((t) => t.text.startsWith('PLEASE PAY BY') || t.text.includes('write the invoice number'))) {
+        expect(d.y, `${n} payments`).toBeLessThanOrEqual(limit);
+      }
+    }
   });
 
   it('a draft that owes prints no stub (not yet billed)', () => {

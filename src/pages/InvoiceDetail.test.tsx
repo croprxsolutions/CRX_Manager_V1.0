@@ -2277,6 +2277,18 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
     }
   });
 
+  // Luna r1 L1: the early-pay offer reaches Print as it reaches email, so a taken discount is not printed as a write-off.
+  it('prints the early-pay discount earned', async () => {
+    const { downloadInvoicePdf } = await import('../lib/invoicePdf');
+    Object.assign(savedInvoice, { discount_earned_cents: 3744 });
+    try {
+      await printWithCustomerRead(() => buildChain({ data: { billing_address: '9 Barn Rd' }, error: null }));
+      await waitFor(() => expect(downloadInvoicePdf).toHaveBeenCalledWith(expect.objectContaining({ discount_earned_cents: 3744 })));
+    } finally {
+      Object.assign(savedInvoice, { discount_earned_cents: 0 });
+    }
+  });
+
   it('still opens the confirm when the RUP check reads cleanly', async () => {
     await openLoaded();
     fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));

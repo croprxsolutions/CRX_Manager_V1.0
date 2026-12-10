@@ -503,6 +503,7 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData, into?: JsPDFWithAu
     y = doc.lastAutoTable.finalY + 12;
     const paidOn = paidInFullOn(data);
     if (paidOn) {
+      if (y > pageH - 48) { drawLegacyFooter(); doc.addPage(); y = margin; }
       doc.setFont('courier', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(...black);
@@ -518,6 +519,8 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData, into?: JsPDFWithAu
     doc.setTextColor(...black);
     const payBy = `${data.due_date ? `PLEASE PAY BY ${fmtDate(data.due_date)}.` : 'PAYMENT IS DUE ON RECEIPT.'} Make checks payable to ${COMPANY_LEGAL_NAME} and write the invoice number on the check.`;
     const payLines = doc.splitTextToSize(payBy, pageW - margin * 2);
+    // Never over the footer: a long activity log can end near the foot of the page (Luna r1 L3).
+    if (y + (payLines.length - 1) * 10 > pageH - 48) { drawLegacyFooter(); doc.addPage(); y = margin; }
     doc.text(payLines, margin, y);
     y += payLines.length * 10 + 4;
   }

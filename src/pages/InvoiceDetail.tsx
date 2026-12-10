@@ -2074,6 +2074,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       credit_applied_cents: invoice.credit_applied_cents ?? 0,
       takes_charge_lines: takesCharges,
       balance_cents: invoice.balance_cents ?? 0,
+      // The early-pay offer, as email prints it; M10 also tells a taken discount from a write-off by it (Luna r1 L1).
+      discount_earned_cents: invoice.discount_earned_cents ?? 0,
       // M10: the activity log's dated rows; it reconciles to the stored totals above, whatever this read returns.
       activity: await loadInvoiceActivity(id!, invoice.invoice_type),
       options,

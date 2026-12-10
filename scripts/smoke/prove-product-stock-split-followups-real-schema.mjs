@@ -1,5 +1,5 @@
 /**
- * Real-schema proof for 20270422110000_product_stock_split_followups.sql (#2998;
+ * Real-schema proof for 20270422160000_product_stock_split_followups.sql (#2998;
  * contract docs/plans/2026-12-09-split-stock-followups-2998-CONTRACT.md).
  *
  * Builds the production baseline plus every earlier migration in a network-disabled container, applies the migration as
@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { buildContainer, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
-const migration = '20270422110000_product_stock_split_followups.sql';
+const migration = '20270422160000_product_stock_split_followups.sql';
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const sql = read('../../supabase/migrations/' + migration);
 const reverse = read('./product-stock-split-followups-reverse.sql');
@@ -39,7 +39,7 @@ try {
   assert.equal(md5('public._product_stock_split_preview(uuid,uuid,integer)'), '73b2eb58a38143f3bd0c45434bbc9eff');
   assert.equal(md5('public.caller_page_allowed(text)'), '3fd9431dda048f550b9f15a6ff18e151');
   assert.equal(policy(), oldPolicy);
-  // The reverse refuses to run twice (the bodies are no longer the 20270422110000 ones).
+  // The reverse refuses to run twice (the bodies are no longer the 20270422160000 ones).
   const again = psql('BEGIN;\n' + reverse + '\nCOMMIT;', { allowFailure: true });
   assert.notEqual(again.status, 0);
   assert.match(again.stderr, /REVERSE_SPLIT_FOLLOWUPS_DRIFT/);

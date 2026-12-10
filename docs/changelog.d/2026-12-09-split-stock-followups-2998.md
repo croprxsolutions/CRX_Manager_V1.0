@@ -1,7 +1,7 @@
 ## 2026-12-09 - Split stock follow-ups (#2998): value estimate, exact cents, history access, "was it recorded?"
 
 What changed:
-- Migration `20270422110000_product_stock_split_followups.sql` (not applied live): the Split stock preview's admin
+- Migration `20270422160000_product_stock_split_followups.sql` (not applied live): the Split stock preview's admin
   value estimate is now the exact change in the Inventory Value total (stock below zero and products with no cost count
   nothing, as on Inventory), and its cents arrive as text; `caller_page_allowed` knows the `products` page; the split
   history table hides rows from Office whose Products page is turned off. Reverse:

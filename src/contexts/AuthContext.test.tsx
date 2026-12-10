@@ -626,7 +626,7 @@ describe('AuthContext', () => {
         signOut = result.current.signOut();
         secondSignOut = result.current.signOut();
         await expect(result.current.signIn('new@example.test', 'invented-password')).resolves.toEqual({
-          error: 'Sign-out is still finishing. Try signing in again in a few seconds.',
+          error: 'Sign-out is still finishing. Please try again.',
         });
       });
       expect(mockSignOut).toHaveBeenCalledTimes(1);

@@ -202,7 +202,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signIn = useCallback(async (email: string, password: string) => {
     if (signOutInFlightRef.current) {
-      return { error: 'Sign-out is still finishing. Try signing in again in a few seconds.' };
+      return { error: 'Sign-out is still finishing. Please try again.' };
     }
     const wasSignedOutLocally = signedOutLocallyRef.current;
     signedOutLocallyRef.current = false;

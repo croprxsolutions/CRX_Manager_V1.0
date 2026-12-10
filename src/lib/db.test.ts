@@ -1,3 +1,4 @@
+import { createClient } from '@supabase/supabase-js';
 import { describe, it, expect, vi } from 'vitest';
 
 // Mock createClient so db.ts doesn't fail on missing env vars
@@ -17,6 +18,31 @@ import {
   transferInvoiceErrorMessage,
   RpcErrorCodes,
 } from './db';
+
+it('adds a deadline only to Supabase logout POSTs without an existing signal', async () => {
+  const clientFetch = vi.mocked(createClient).mock.calls[0][2]?.global?.fetch;
+  if (!clientFetch) throw new Error('Missing Supabase fetch wrapper');
+  const logoutUrl = new URL('/auth/v1/logout?scope=global', import.meta.env.VITE_SUPABASE_URL).href;
+  const expirySignal = new AbortController().signal;
+  const callerSignal = new AbortController().signal;
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(expirySignal);
+  const network = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }));
+  try {
+    await clientFetch(logoutUrl, { method: 'POST' });
+    await clientFetch(logoutUrl, { method: 'POST', signal: callerSignal });
+    await clientFetch(logoutUrl, { method: 'GET' });
+    await clientFetch(new URL('/rest/v1/profiles', logoutUrl).href, { method: 'POST' });
+    await clientFetch('https://other.example.test/auth/v1/logout?scope=global', { method: 'POST' });
+
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(3_000);
+    expect(network.mock.calls.map(([, options]) => options?.signal)).toEqual([
+      expirySignal, callerSignal, undefined, undefined, undefined,
+    ]);
+  } finally {
+    network.mockRestore();
+    timeout.mockRestore();
+  }
+});
 
 describe('checkMutationResult', () => {
   it('does nothing when result has data and no error', () => {

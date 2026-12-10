@@ -43,7 +43,7 @@ DECLARE v_bad text; v_policy text;
 BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.get_customer_statement(uuid,date,date)')) = 'd1618a04919c5240c1c52f9810276a89'
      AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)')) = '2e5882cbb0b293292d2420cf118c7646'
-     AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.get_customer_summary(uuid)')) = '674d93046053c0707743e4b54e1e596a' THEN
+     AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.get_customer_summary(uuid)')) = 'b37f17b5e8432f8856f82d78b5a24be0' THEN
     RAISE EXCEPTION 'M14_REP_SCOPE_PREFLIGHT: already applied';
   END IF;
   SELECT string_agg(f.sig, ', ') INTO v_bad
@@ -307,24 +307,24 @@ BEGIN
   -- M14 follow-up (Mason, #51 Q9; Taha 10 Dec): a sales rep sees amount owed only on an own customer (a recipient in
   -- its commission split, the X8 check of get_customer_ar_aging); null for another's, as get_customer_prep_card does.
   -- The other figures stay open to every rep.
-  IF EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = auth.uid() AND pr.role = 'sales_rep')
-     AND NOT EXISTS (
-       SELECT 1
-         FROM public.customers c
-        CROSS JOIN LATERAL jsonb_array_elements(
-                CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
-                     THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS s(elem)
-        WHERE c.id = p_customer_id
-          AND jsonb_typeof(s.elem) = 'object'
-          AND lower(btrim(s.elem ->> 'recipient_user_id')) = auth.uid()::text) THEN
-    v_ar_balance := NULL;
-  ELSE
-    SELECT COALESCE(sum(balance_cents), 0)
-    INTO v_ar_balance
-    FROM invoices
-    WHERE customer_id = p_customer_id
-      AND status IN ('posted', 'overdue');
-  END IF;
+  -- One statement, one snapshot: the split check and the sum can't straddle a split change.
+  SELECT CASE
+           WHEN EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = auth.uid() AND pr.role = 'sales_rep')
+            AND NOT EXISTS (
+              SELECT 1
+                FROM public.customers c
+               CROSS JOIN LATERAL jsonb_array_elements(
+                       CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'
+                            THEN c.default_commission_split -> 'splits' ELSE '[]'::jsonb END) AS s(elem)
+               WHERE c.id = p_customer_id
+                 AND jsonb_typeof(s.elem) = 'object'
+                 AND lower(btrim(s.elem ->> 'recipient_user_id')) = auth.uid()::text) THEN NULL
+           ELSE COALESCE((SELECT sum(balance_cents)
+                            FROM invoices
+                           WHERE customer_id = p_customer_id
+                             AND status IN ('posted', 'overdue')), 0)
+         END
+  INTO v_ar_balance;
 
   SELECT count(*)
   INTO v_order_count
@@ -389,7 +389,7 @@ BEGIN
     FROM (VALUES
       ('public.get_customer_statement(uuid,date,date)', 'd1618a04919c5240c1c52f9810276a89'),
       ('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)', '2e5882cbb0b293292d2420cf118c7646'),
-      ('public.get_customer_summary(uuid)', '674d93046053c0707743e4b54e1e596a')) AS f(sig, md5)
+      ('public.get_customer_summary(uuid)', 'b37f17b5e8432f8856f82d78b5a24be0')) AS f(sig, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure(f.sig)) IS DISTINCT FROM f.md5
       OR (SELECT NOT prosecdef OR proowner <> 'postgres'::regrole OR proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
             FROM pg_proc WHERE oid = to_regprocedure(f.sig))

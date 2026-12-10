@@ -120,9 +120,10 @@ export function currentInputs(load: FieldLoad): MixInput[] {
  * load (a mixer not on the job cannot read its plan, and the last load carries the same line ids). Jobs with neither
  * are named in `noPlan`.
  */
-export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses: Choice[]): { rows: DraftInput[]; noPlan: string[] } {
+export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses: Choice[]): { rows: DraftInput[]; noPlan: string[]; changedPlan: string[] } {
   const rows: DraftInput[] = [];
   const noPlan: string[] = [];
+  const changedPlan: string[] = [];
   const sharedLoads = new Set<string>();
   for (const job of jobs) {
     // The last confirmed mix wins over the original plan, so a substitute the crew switched to carries on (Sol r2
@@ -137,29 +138,38 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses
       .map((row) => withCurrentLine(withPlannedProduct(row, lines), lines, job.acres_left, warehouses));
     // A job with a last load follows it, even when the crew took every product out or used only off-plan products; the
     // plan is for a first load only (Luna r6 MED 2, Codex App P2).
-    if (last) rows.push(...withReplacedLines(fromLast, lastInputs, lines, job.acres_left, warehouses));
+    if (last) {
+      const repeat = withReplacedLines(fromLast, lastInputs, lines, job.acres_left, warehouses);
+      rows.push(...repeat.rows);
+      if (repeat.unmatched) changedPlan.push(job.job_number);
+    }
     else if (lines.length > 0) rows.push(...draftFromRecipe(lines, job.acres_left, warehouses));
     else noPlan.push(job.job_number);
   }
-  return { rows, noPlan };
+  return { rows, noPlan, changedPlan };
 }
 
 /**
  * An office supplier or product change gives a line a new id (save_job), so the last tank's row for the old id would be
- * refused on Confirm, every time. When the plan is readable, a row naming a line the plan no longer has is dropped and,
- * only then, the plan lines the last tank never named come in from the plan (the replacement); a line the crew took
- * out keeps its id and stays out, and an off-plan-only tank still does not bring the plan back (Codex App P2 on #3331).
+ * refused on Confirm, every time. When the plan is readable, a row naming a line the plan no longer has is replaced by
+ * a plan line for the same product the last tank never named (a supplier change). Only that line comes in: a product
+ * the crew took out or removed stays out (Codex App P2 on #3331 and #3353). A gone line with no same-product
+ * replacement (the office changed the product) is dropped and reported as `unmatched`, so the mixer checks the recipe.
  */
-function withReplacedLines(rows: DraftInput[], lastInputs: MixInput[], lines: RecipeLine[], acres: number, warehouses: Choice[]): DraftInput[] {
-  if (lines.length === 0) return rows;
+function withReplacedLines(rows: DraftInput[], lastInputs: MixInput[], lines: RecipeLine[], acres: number, warehouses: Choice[]): { rows: DraftInput[]; unmatched: boolean } {
+  if (lines.length === 0) return { rows, unmatched: false };
   const current = new Set(lines.map((line) => line.id));
   const named = new Set(lastInputs.flatMap((input) => [input.originating_job_chemical_id, input.substitute_for]));
-  const kept = rows.filter((row) => {
+  const unnamed = lines.filter((line) => !named.has(line.id));
+  let unmatched = false;
+  const result = rows.flatMap((row) => {
     const lineId = row.job_chemical_id ?? row.substitute_for;
-    return !lineId || current.has(lineId);
+    if (!lineId || current.has(lineId)) return [row];
+    const index = row.planned_product_id ? unnamed.findIndex((line) => line.product_id === row.planned_product_id) : -1;
+    if (index < 0) { unmatched = true; return []; }
+    return draftFromRecipe(unnamed.splice(index, 1), acres, warehouses);
   });
-  if (kept.length === rows.length) return rows;
-  return [...kept, ...draftFromRecipe(lines.filter((line) => !named.has(line.id)), acres, warehouses)];
+  return { rows: result, unmatched };
 }
 
 /**

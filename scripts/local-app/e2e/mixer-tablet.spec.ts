@@ -340,12 +340,16 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
     INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id)
       SELECT ${id('l1b')}, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, true,
         (SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1) FROM public.job_chemicals WHERE id = ${id('l1')};
-    DELETE FROM public.job_chemicals WHERE id = ${id('l1')}; COMMIT;`);
+    DELETE FROM public.job_chemicals WHERE id = ${id('l1')};
+    -- A granule line no tank on this job ever named stands in for a product the crew removed: it stays out (Codex App P2 on #3353).
+    INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id)
+      VALUES (${id('l5')}, ${id('j1')}, ${id('gran')}, 40, 'lb', 1, 'lb/ac', 2, 'Main Warehouse', false, NULL); COMMIT;`);
   const herbBefore = stockRows();
   await page.goto('/mixer');
   await page.getByLabel(`Mix for ${job1}`).check({ timeout: 20_000 });
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
   await expect(page.getByText('Source: (customer)')).toHaveCount(2);
+  await expect(page.getByLabel('Tank amount')).toHaveCount(2);
   for (const box of await page.getByLabel('Tank amount').all()) await box.fill('1');
   await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
   await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('100');

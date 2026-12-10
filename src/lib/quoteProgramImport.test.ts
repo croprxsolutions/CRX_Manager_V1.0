@@ -187,7 +187,9 @@ describe('strict programs and ordered row checks (proof 3)', () => {
     { label: 'different class of ounce before missing price', row: { ...liquidRow, rate_unit: 'Dry oz' },
       inputs: { products: [{ ...liquid, tier1_price: null }] }, reason: "Program unit 'Dry oz' doesn't fit this product" },
     { label: 'rate lookup is untrimmed', row: { ...liquidRow, rate_unit: 'fl oz ' }, reason: "Program unit 'fl oz ' doesn't fit this product" },
-    { label: 'liquid rate unit is required', row: { ...liquidRow, rate_unit: undefined }, reason: "Program unit '' doesn't fit this product" },
+    { label: 'liquid rate unit is required', row: { ...liquidRow, rate_unit: undefined }, reason: 'No rate unit in the program' },
+    { label: 'empty liquid rate unit', row: { ...liquidRow, rate_unit: '' }, reason: 'No rate unit in the program' },
+    { label: 'blank dry rate unit', row: { ...liquidRow, product_id: dry.id, rate_unit: '  ' }, reason: 'No rate unit in the program' },
     { label: 'no MG for gram fallback stock', row: { ...liquidRow, product_id: dry.id, rate_unit: 'MG' },
       inputs: { products: [{ ...dry, unit_size: 'g' }] }, reason: "Program unit 'MG' doesn't fit this product" },
     { label: 'rate conversion factor must be positive', row: liquidRow,
@@ -217,10 +219,12 @@ describe('strict programs and ordered row checks (proof 3)', () => {
   });
 
   it.each([
-    { name: 'quantity', rate: 1e14, acres: 1, price: 0 },
+    { name: 'quantity', rate: 1, acres: 1e14, price: 0 },
     { name: 'unit price', rate: 1, acres: 1, price: 1e14 },
-    { name: 'total', rate: 1e10, acres: 1, price: 1e5 },
+    { name: 'total', rate: 1e8, acres: 100, price: 1e5 },
     { name: 'acres', rate: 1e-9, acres: Number.MAX_SAFE_INTEGER + 1, price: 0 },
+    { name: 'ounces per acre with blank acres', rate: 1e12, acres: null, price: 0 },
+    { name: 'price per acre with blank acres', rate: 100, acres: null, price: 1e12 },
   ])('skips finite $name outside the browser safe range', ({ rate, acres, price }) => {
     const result = preview([{ ...liquidRow, rate, rate_unit: 'Gal' }], {
       acres, products: [{ ...liquid, tier1_price: price }],
@@ -230,7 +234,7 @@ describe('strict programs and ordered row checks (proof 3)', () => {
 
   it('accepts an in-range quantity, price, total and acres near their limits', () => {
     const cases = [
-      { rate: 9e13, acres: 1, price: 1, quantity: 9e13, total: 9e13 },
+      { rate: 9e10, acres: 1000, price: 1, quantity: 9e13, total: 9e13 },
       { rate: 1, acres: 1, price: 9e13, quantity: 1, total: 9e13 },
       { rate: 1e-12, acres: Number.MAX_SAFE_INTEGER, price: 0, quantity: 9007.2, total: 0 },
     ];
@@ -284,6 +288,8 @@ describe('quote crop program drafts', () => {
   it('parses blank acres, zero and number-input values and refuses invalid acres', () => {
     expect(parseQuoteProgramAcres('')).toEqual({ acres: null });
     expect(parseQuoteProgramAcres('0')).toEqual({ acres: 0 });
+    expect(parseQuoteProgramAcres('0.')).toEqual({ acres: 0 });
+    expect(parseQuoteProgramAcres('8.')).toEqual({ acres: 8 });
     expect(parseQuoteProgramAcres('.25')).toEqual({ acres: 0.25 });
     expect(parseQuoteProgramAcres('8e1')).toEqual({ acres: 80 });
     for (const invalid of ['-', 'e', '5e', '-1', '1.2.3', '1e400', '  ', '6ac']) {
@@ -400,11 +406,11 @@ function importsFrom(file: string): string[] {
   return imports;
 }
 
-function jobsImportPaths(file: string): string[][] {
+function jobsImportPaths(file: string, stopAt?: string): string[][] {
   const visited = new Set<string>();
   const paths: string[][] = [];
   function visit(current: string, parents: string[]) {
-    if (visited.has(current)) return;
+    if (current === stopAt || visited.has(current)) return;
     visited.add(current);
     const chain = [...parents, path.relative(srcRoot, current).split(path.sep).join('/')];
     if (forbidden.test(path.basename(current))) paths.push(chain);
@@ -417,20 +423,12 @@ function jobsImportPaths(file: string): string[][] {
 it('walks every quote import and confines Jobs paths to the existing cross-screen test routes (proof 5)', () => {
   const files = [...sourceIndex].filter((file) => /quote/i.test(path.basename(file)) || /[\\/]components[\\/]quotes[\\/]/.test(file));
   expect(files).toContain(path.join(srcRoot, 'pages', 'QuoteBuilder.tsx'));
-  // These two mixed-screen suites already load the global app route registry. The production
-  // quote roots and quote-only suites must have no path to any of the three helpers.
-  const registryPaths = [
-    ['components/ui/CommandPalette.quotesAndPrices.test.tsx', 'components/ui/CommandPalette.tsx', 'lib/recentPages.ts'],
-    ['pages/QuotesOrdersDeliveries.loadFailed.test.tsx', 'pages/Orders.tsx', 'components/customers/CustomerDrawer.tsx'],
-  ];
-  const otherScreenPaths = [
-    ['components/ProductDetailRoute.tsx', 'pages/ProductDetail.tsx', 'components/products/ProductStockCard.tsx', 'lib/chemCalculator.ts'],
-    ['components/JobDetailRoute.tsx', 'pages/JobDetail.tsx', 'lib/recipeHelpers.ts'],
-    ['components/JobDetailRoute.tsx', 'pages/JobDetail.tsx', 'lib/cropProgramHelpers.ts'],
-  ];
-  expect(files.sort().flatMap(jobsImportPaths)).toEqual(registryPaths.flatMap((prefix) =>
-    otherScreenPaths.map((suffix) => [...prefix, 'lib/pagePermissions.ts', 'appPages.tsx', ...suffix]),
-  ));
+  const pagePermissions = path.join(srcRoot, 'lib', 'pagePermissions.ts');
+  // Remove the permitted test route from the search so even an alternate chain around it fails.
+  expect(files.sort().flatMap((file) => {
+    const isTest = /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path.basename(file));
+    return jobsImportPaths(file, isTest ? pagePermissions : undefined);
+  })).toEqual([]);
 }, 15_000);
 
 it('finds a banned helper from JobDetail as a positive control (proof 5)', () => {

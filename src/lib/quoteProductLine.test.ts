@@ -103,6 +103,7 @@ function fields(object: ts.Expression) {
   }));
 }
 
+// Phase B replaces these source-parse tests when assignProduct uses assignQuoteProduct.
 it('keeps assignQuoteProduct’s field block equal to QuoteBuilder.assignProduct until Phase B', () => {
   const page = parse('src/pages/QuoteBuilder.tsx');
   const hand = variable(page, 'assignProduct');

@@ -79,7 +79,7 @@ describe('AddCropProgramDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(retry).toHaveBeenCalledOnce();
     update({ programsRead: { status: 'loading' } });
-    expect(loading.parentElement).toHaveFocus();
+    expect(screen.getByRole('group', { name: 'Saved crop programs' })).toHaveFocus();
     update({ programsRead: base.programsRead });
     expect(programChoice()).toHaveFocus();
   });
@@ -93,9 +93,23 @@ describe('AddCropProgramDialog', () => {
     expect(confirmButton()).toBeDisabled();
   });
 
-  it('focuses the crop program choice when the modal opens', async () => {
-    openDialog();
+  it('focuses the crop program choice when the modal opens and returns focus to the opener', async () => {
+    const opener = render(<button>Open crop programs</button>).getByRole('button');
+    opener.focus();
+    const { update } = openDialog();
     await waitFor(() => expect(programChoice()).toHaveFocus());
+    update({ open: false });
+    expect(opener).toHaveFocus();
+  });
+
+  it.each(['loading', 'failed', 'empty'] as const)('focuses a named group when opening with %s programs', async (status) => {
+    const reads = {
+      loading: { status: 'loading' },
+      failed: { status: 'failed', retry: vi.fn() },
+      empty: { status: 'loaded', settingValue: null },
+    } as const;
+    openDialog({ programsRead: reads[status] });
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Saved crop programs' })).toHaveFocus());
   });
 
   it('selects the second of two identical names and IDs and shows the staff preview', () => {
@@ -150,12 +164,18 @@ describe('AddCropProgramDialog', () => {
   it('blocks visible incomplete acres, describes the error, and clears it on blank', () => {
     const { onConfirm } = openDialog();
     pick();
+    const acresStatus = document.getElementById(`${acresBox().id}-error`);
+    expect(acresStatus).toHaveAttribute('role', 'status');
+    expect(acresStatus).toBeEmptyDOMElement();
     for (const text of ['-', 'e', '5e', '-1']) {
       fireEvent.change(acresBox(), { target: { value: text } });
       expect(acresBox()).toHaveValue(text);
       expect(acresBox()).toHaveAttribute('aria-invalid', 'true');
       expect(acresBox()).toHaveAccessibleDescription('Enter acres as a number of 0 or more.');
       expect(acresBox()).toHaveClass('border-red-500');
+      expect(acresBox()).not.toHaveClass('border-gray-300');
+      expect(acresStatus).toHaveTextContent('Enter acres as a number of 0 or more.');
+      expect(screen.queryByText(/Amount too large/)).not.toBeInTheDocument();
       expect(confirmButton()).toBeDisabled();
       clock += 400;
       fireEvent.keyDown(acresBox(), { key: 'Enter' });
@@ -163,13 +183,36 @@ describe('AddCropProgramDialog', () => {
     expect(onConfirm).not.toHaveBeenCalled();
     fireEvent.change(acresBox(), { target: { value: '' } });
     expect(acresBox()).not.toHaveAttribute('aria-describedby');
-    expect(screen.queryByText('Enter acres as a number of 0 or more.')).not.toBeInTheDocument();
+    expect(acresBox()).not.toHaveClass('border-red-500');
+    expect(acresStatus).toBeInTheDocument();
+    expect(acresStatus).toBeEmptyDOMElement();
     clickAfterReview();
     const [result] = onConfirm.mock.calls[0];
     expect(result.quoteId).toBe(base.quoteId);
     const [line] = result.sections[0].items;
     expect(line).toMatchObject({ acres: null, total_units_needed: 0, total_price: 0 });
     expect(line).not.toHaveProperty('acres_source');
+  });
+
+  it('accepts a trailing dot and confirms immediately after an acres edit', () => {
+    const { onConfirm } = openDialog();
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '0.' } });
+    expect(acresBox()).toHaveAttribute('aria-invalid', 'false');
+    expect(confirmButton()).toBeEnabled();
+    fireEvent.change(acresBox(), { target: { value: '0.5' } });
+    fireEvent.keyDown(acresBox(), { key: 'Enter' });
+    expect(onConfirm).toHaveBeenCalledOnce();
+    expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 0.5 });
+  });
+
+  it('confirms immediately after a program choice, even when a pricing block cleared', () => {
+    const { update, onConfirm } = openDialog();
+    pick();
+    update({ referenceDataReady: false });
+    update({ referenceDataReady: true });
+    fireEvent.click(confirmButton());
+    expect(onConfirm).toHaveBeenCalledOnce();
   });
 
   it('lists every skip and never confirms an all-skipped program', () => {
@@ -195,7 +238,7 @@ describe('AddCropProgramDialog', () => {
     expect(confirmButton()).toBeDisabled();
   });
 
-  it('rechecks the reviewed version and rejects an Enter plus a queued click on that version', () => {
+  it('rechecks on Enter, refuses a click on the replacement during review, and accepts one later click', () => {
     const { update, onConfirm } = openDialog();
     pick();
     fireEvent.change(acresBox(), { target: { value: '80' } });
@@ -204,20 +247,40 @@ describe('AddCropProgramDialog', () => {
     update({ products: [{ ...product, tier1_price: 8 }] });
     expect(screen.getByText('$145.00')).toBeVisible();
     const oldButton = confirmButton();
-    clock += 400;
     fireEvent.keyDown(acresBox(), { key: 'Enter' });
     expect(oldButton).not.toBeInTheDocument();
-    fireEvent.click(oldButton);
     expect(onConfirm).not.toHaveBeenCalled();
     expect(screen.getByText('Prices or products changed. Check and confirm again.')).toBeVisible();
     expect(screen.getByText('$160.00').closest('[data-preview-version]')).not.toHaveAttribute('data-preview-version', oldVersion);
     clock += 399;
     fireEvent.click(confirmButton());
     expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.getByText('Check the preview, then confirm.')).toHaveAttribute('role', 'status');
     clock += 1;
     fireEvent.click(confirmButton(), { detail: 2 });
     expect(onConfirm).toHaveBeenCalledOnce();
     expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ total_price: 160, acres_source: 'typed' });
+  });
+
+  it('restarts the required review when a block hides and then re-shows the preview', () => {
+    const { update, onConfirm } = openDialog();
+    pick();
+    update({ products: [{ ...product, tier1_price: 8 }] });
+    fireEvent.click(confirmButton());
+    expect(screen.getByText('32 fl oz/acre · $8.00/Gal')).toBeVisible();
+    clock += 300;
+    update({ products: [], productsLoadFailed: true });
+    expect(screen.queryByText('32 fl oz/acre · $8.00/Gal')).not.toBeInTheDocument();
+    clock += 1000;
+    update({ products: [{ ...product, tier1_price: 8 }] });
+    expect(screen.getByText('32 fl oz/acre · $8.00/Gal')).toBeVisible();
+    clock += 399;
+    fireEvent.click(confirmButton());
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.getByText('Check the preview, then confirm.')).toBeVisible();
+    clock += 1;
+    fireEvent.click(confirmButton());
+    expect(onConfirm).toHaveBeenCalledOnce();
   });
 
   it('clears visible acres on customer change and the price notice on the next acres edit', () => {
@@ -234,6 +297,46 @@ describe('AddCropProgramDialog', () => {
     expect(screen.queryByText(/Prices or products changed/)).not.toBeInTheDocument();
     clickAfterReview();
     expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 10, total_price: 25 });
+  });
+
+  it('waits for the new customer’s applied tier before rebuilding the preview and accepting a new Confirm', () => {
+    const { update, onConfirm } = openDialog();
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '80' } });
+    update({ customerId: 'other', tierApplied: false });
+    expect(acresBox()).toHaveValue('');
+    expect(screen.getByText("Loading this customer's prices")).toBeVisible();
+    expect(screen.queryByText('32 fl oz/acre · $7.25/Gal')).not.toBeInTheDocument();
+    expect(confirmButton()).toBeDisabled();
+    fireEvent.keyDown(acresBox(), { key: 'Enter' });
+    expect(onConfirm).not.toHaveBeenCalled();
+    update({ customerId: 'other', tierApplied: true, tier: 2 });
+    expect(screen.getByText('32 fl oz/acre · $10.00/Gal')).toBeVisible();
+    expect(screen.getByText('Prices or products changed. Check and confirm again.')).toBeVisible();
+    fireEvent.click(confirmButton());
+    expect(onConfirm).not.toHaveBeenCalled();
+    clickAfterReview();
+    expect(onConfirm).toHaveBeenCalledOnce();
+    expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: null, price_per_unit: 10 });
+  });
+
+  it('restores Confirm focus on a customer change with prices ready', () => {
+    const { update } = openDialog();
+    pick();
+    const before = confirmButton();
+    before.focus();
+    update({ customerId: 'other', tier: 2 });
+    expect(before).not.toBeInTheDocument();
+    expect(confirmButton()).toHaveFocus();
+  });
+
+  it('keeps the price notice clear when a customer switch returns to the same preview', () => {
+    const { update } = openDialog();
+    pick();
+    update({ customerId: 'other', tierApplied: false });
+    update({ customerId: base.customerId, tierApplied: true });
+    expect(screen.getByText('32 fl oz/acre · $7.25/Gal')).toBeVisible();
+    expect(screen.queryByText(/Prices or products changed/)).not.toBeInTheDocument();
   });
 
   it('keeps focus in the modal and announces the refreshed inactive-product skip', () => {
@@ -300,15 +403,37 @@ describe('AddCropProgramDialog', () => {
     const { update, onConfirm } = openDialog();
     pick();
     const oldButton = confirmButton();
+    oldButton.focus();
     update({ programsRead: { status: 'loaded', settingValue: JSON.stringify([{ ...program, items: [{ ...row, rate: 64 }] }]) } });
     expect(screen.queryByRole('heading', { name: 'Pre-Emerge' })).not.toBeInTheDocument();
     expect(programChoice()).toHaveTextContent('Choose a program…');
     expect(confirmButton()).toBeDisabled();
-    clock += 400;
-    fireEvent.click(oldButton);
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
     expect(onConfirm).not.toHaveBeenCalled();
     pick();
     expect(screen.getByText('64 fl oz/acre · $7.25/Gal')).toBeVisible();
+  });
+
+  it('retains the selection, acres, and preview through a failed read and same-content retry', () => {
+    const retry = vi.fn();
+    const { update, onConfirm } = openDialog();
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '80' } });
+    update({ programsRead: { status: 'loading' } });
+    update({ programsRead: { status: 'failed', retry } });
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledOnce();
+    update({ programsRead: { status: 'loading' } });
+    update({ programsRead: { status: 'loaded', settingValue: JSON.stringify([program]) } });
+    expect(programChoice()).toHaveTextContent('Corn program');
+    expect(programChoice()).toHaveFocus();
+    expect(acresBox()).toHaveValue('80');
+    expect(screen.getByText('$145.00')).toBeVisible();
+    fireEvent.click(confirmButton());
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.getByText('Check the preview, then confirm.')).toBeVisible();
+    clickAfterReview();
+    expect(onConfirm).toHaveBeenCalledOnce();
   });
 
   it('allows retry after a refused append and only one successful append per opening', () => {
@@ -320,6 +445,7 @@ describe('AddCropProgramDialog', () => {
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(confirmButton());
     expect(onConfirm).toHaveBeenCalledOnce();
+    expect(screen.getByText('Check the preview, then confirm.')).toBeVisible();
     clickAfterReview();
     clickAfterReview();
     expect(onConfirm).toHaveBeenCalledTimes(2);

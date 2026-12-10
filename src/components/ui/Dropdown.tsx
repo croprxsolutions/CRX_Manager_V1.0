@@ -28,8 +28,6 @@ interface DropdownProps {
   helper?: ReactNode;
   error?: string;
   disabled?: boolean;
-  /** Prefer the trigger when the containing Modal sets its opening focus. */
-  modalAutoFocus?: boolean;
   size?: 'sm' | 'md';
   className?: string;
   /** Filter bars: the label sits inside the trigger as a muted prefix, the control sizes to its content, and there is no helper line. */
@@ -46,7 +44,6 @@ interface DropdownProps {
 
 // SelectValue renders valueLabel in place of the option's label when one is given.
 const valueRenderer = (valueLabel: ReactNode) => (valueLabel === undefined ? undefined : () => valueLabel);
-const triggerHeight = { sm: 'h-9', md: 'h-11 md:h-10' };
 
 // The trigger's look per state, kept out of Dropdown for its complexity budget.
 function triggerClass({ height, inline, error, active }: { height: string; inline: boolean; error: boolean; active: boolean }) {
@@ -73,7 +70,6 @@ export default function Dropdown({
   helper,
   error,
   disabled,
-  modalAutoFocus,
   size = 'md',
   className = '',
   inline = false,
@@ -88,6 +84,7 @@ export default function Dropdown({
     if (error) triggerRef.current?.setAttribute('aria-invalid', 'true');
     else triggerRef.current?.removeAttribute('aria-invalid');
   }, [error]);
+  const height = size === 'sm' ? 'h-9' : 'h-11 md:h-10';
   return (
     <Select
       selectedKey={value}
@@ -106,8 +103,7 @@ export default function Dropdown({
       )}
       <Button
         ref={triggerRef}
-        data-autofocus={modalAutoFocus || undefined}
-        className={triggerClass({ height: triggerHeight[size], inline, error: !!error, active })}
+        className={triggerClass({ height, inline, error: !!error, active })}
       >
         {icon}
         {inline && label && <span className={active ? 'font-normal' : 'text-secondary'} aria-hidden="true">{label}</span>}

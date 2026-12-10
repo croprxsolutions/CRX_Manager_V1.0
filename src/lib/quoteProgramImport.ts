@@ -83,9 +83,9 @@ const ACRES_ERROR = 'Enter acres as a number of 0 or more.';
 
 export function parseQuoteProgramAcres(value: string): { acres: number | null; error?: string } {
   if (value === '') return { acres: null };
-  // Match the line's number input (step any, minimum 0), including decimal exponents.
+  // Accept number-input values and keep a trailing decimal point valid while typing.
   const acres = Number(value);
-  return /^-?(?:\d+|\d*\.\d+)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(acres) && acres >= 0
+  return /^-?(?:\d*\.\d+|\d+\.?)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(acres) && acres >= 0
     ? { acres }
     : { acres: null, error: ACRES_ERROR };
 }
@@ -120,6 +120,7 @@ function readRateUnit(row: SavedRow, product: Product, stockUnit: string, conver
   if (form === 'seed' || form === 'each') {
     if (!savedUnit.trim() || savedUnit.toLowerCase() === stockUnit.toLowerCase()) return { unit: stockUnit };
   } else {
+    if (!savedUnit.trim()) return { reason: 'No rate unit in the program' };
     if (isCountUnit(savedUnit)) return { reason: 'Count units must be entered by hand' };
     const options = rateUnitOptionsForProduct(conversions, form, stockUnit);
     const option = options.find((candidate) => savedUnit === candidate.unit) ?? findConversion(savedUnit, options);
@@ -186,12 +187,13 @@ function checkRow(row: SavedRow, product: Product | undefined, inputs: PreviewIn
   if (rateUnit.unit === undefined) return skip(rateUnit.reason);
   if (isTierPriceMissing(product, inputs.tier)) return skip("No price for this customer's tier");
   // The hand picker has no additional product eligibility rule after the active catalog filter.
-  if (inputs.acres !== null && !(inputs.acres >= 0 && inputs.acres <= Number.MAX_SAFE_INTEGER)) {
+  if (inputs.acres !== null && inputs.acres < 0) return skip(ACRES_ERROR);
+  if (inputs.acres !== null && !(inputs.acres <= Number.MAX_SAFE_INTEGER)) {
     return skip(AMOUNT_TOO_LARGE);
   }
   const draft = buildLine(product, inputs.tier, row.rate, rateUnit.unit, inputs.acres);
   const line = recalcItem<ProgramLine>(draft, product, inputs.tier, inputs.conversions);
-  if (![line.total_units_needed, line.price_per_unit, line.total_price].every(
+  if (![line.total_units_needed, line.price_per_unit, line.total_price, line.oz_per_acre, line.price_per_acre].every(
     (amount) => amount !== null && Math.abs(amount) <= MAX_QUOTE_HUNDREDTHS_AMOUNT,
   )) {
     return skip(AMOUNT_TOO_LARGE);

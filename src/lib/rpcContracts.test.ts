@@ -3090,6 +3090,9 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   // 20270323130000 (week 4 item 5, local candidate): trigger function, never an RPC.
   _rollover_store_totals_20270417:
     'private helper (local candidate 20270420170000): API-role EXECUTE is revoked; stores a booking\'s line money and totals inside the keyed rollover_quote_to_season (the copy it just made) and once in the migration for unsent rolled-over drafts left at $0.00',
+  // Split stock feed line (local candidate 20270423200000): trigger function, never an RPC.
+  trg_product_stock_split_activity_feed:
+    'AFTER INSERT row trigger on product_stock_splits: writes one activity_feed line inside the split RPC\'s own keyed transaction (a replay inserts no split row, so it writes nothing); API-role EXECUTE revoked and Postgres refuses direct calls of a trigger function.',
   // M4a sales tax (local candidate 20270109100200): trigger function, never an RPC.
   _sales_tax_record_rate_20261231:
     'AFTER INSERT / UPDATE OF invoice_type row trigger on invoices: records a taxed sale\'s draft at the Settings rate once (ON CONFLICT DO NOTHING), and re-records only when a draft really switches type, so a replay writes nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',

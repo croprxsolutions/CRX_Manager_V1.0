@@ -36,13 +36,15 @@ vi.mock('../../lib/sentry', () => ({
 interface QueryResult {
   data: unknown;
   error: Error | null;
+  count?: number;
 }
 
 class MockQueryBuilder implements PromiseLike<QueryResult> {
   readonly select = vi.fn((_columns: string) => this);
   readonly in = vi.fn((_column: string, _values: string[]) => this);
   readonly eq = vi.fn((_column: string, _value: string) => this);
-  readonly order = vi.fn((_column: string, _options: { ascending: boolean; nullsFirst?: boolean }) => this);
+  readonly order = vi.fn((_column: string, _options?: { ascending: boolean; nullsFirst?: boolean }) => this);
+  readonly range = vi.fn((_from: number, _to: number) => this);
 
   constructor(private readonly result: QueryResult) {}
 
@@ -75,6 +77,8 @@ const draft: ApplicatorWorkEntryDraft = {
   fieldId: 'field-1',
   applicatorId: 'applicator-1',
   startedAt: '2026-11-25T08:00',
+  startedNow: null,
+  finishedNow: null,
   finishedAt: '',
   segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-2', vehicleId: 'rig-1', acres: '18', tankGallons: 400, savedLeftoverGallons: null, mixedAt: null }],
   gauge: { disposition: 'carried', gallonsLeft: ' 40 ' },
@@ -95,6 +99,7 @@ describe('applicatorPhoneApi', () => {
         scheduled_time: null, total_acres: 40, applied_acres: 18, remaining_acres: 22,
       }],
       error: null,
+      count: 1,
     });
     const fields = new MockQueryBuilder({
       data: [{ id: 'field-1', customer_id: 'cust-1', county: 'Story', fsa_farm_number: '1234', fsa_tract_number: '56', fsa_field_number: '7' }],
@@ -111,6 +116,9 @@ describe('applicatorPhoneApi', () => {
     expect(mocks.from).toHaveBeenCalledWith('jobs_crew');
     // Only the signed-in applicator's own jobs, even for a user the view shows more.
     expect(mocks.from.mock.results[0].value.eq).toHaveBeenCalledWith('applicator_id', 'applicator-1');
+    // Paged on a unique sort key, so a long list is never cut off at the row cap (#3294).
+    expect(mocks.from.mock.results[0].value.order).toHaveBeenLastCalledWith('id');
+    expect(mocks.from.mock.results[0].value.range).toHaveBeenCalledWith(0, 999);
     expect(mocks.from).toHaveBeenCalledWith('fields');
     expect(mocks.from).toHaveBeenCalledTimes(2);
     expect(mocks.rpc).toHaveBeenCalledWith('get_jobs_billed_customers', { p_job_ids: ['job-1'] });

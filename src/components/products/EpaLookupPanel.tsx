@@ -5,7 +5,7 @@ import Button from '../ui/Button';
 import { useToast } from '../ui/Toast';
 import { Sentry } from '../../lib/sentry';
 import { generateIdempotencyKey, isDefinitiveRpcRejection } from '../../lib/idempotency';
-import { plainRefusal } from '../../lib/productChemistry';
+import { refusalCode } from '../../lib/productChemistry';
 import { runRecordedEpaLookup } from '../../lib/epaLookupClient';
 import {
   FAILURE_LABEL, fetchParentEpaState, itemName, newEpaProposalDraft, sideText, startEpaLookup, summarizeNumber, type EpaProposalDraft,
@@ -13,9 +13,20 @@ import {
 } from '../../lib/epaProposals';
 import EpaProposalModal from './EpaProposalModal';
 
-function errorText(error: unknown): string {
-  const message = error && typeof error === 'object' ? (error as { message?: unknown }).message : null;
-  return typeof message === 'string' && message ? plainRefusal(message) : 'The EPA lookup failed. Try again.';
+function lookupFailureMessage(error: unknown): string {
+  switch (refusalCode(error)) {
+    case 'EPA_REGISTRATION_MISSING':
+      return 'This EPA registration has not been added. Add it on the registration screen, then try again.';
+    case 'EPA_REGISTRATION_NOT_SEEDED':
+      return 'EPA registrations have not been set up yet. Ask an admin to set them up, then try again.';
+    case 'EPA_NUMBER_INVALID':
+      return 'Check the EPA number on this product, then try again.';
+    case 'EPA_NUMBER_NOT_ON_PARENT':
+    case 'PARENT_NOT_FOUND':
+      return 'This product or its EPA number changed. Reload the product, then try again.';
+    default:
+      return 'The EPA lookup failed. Try again.';
+  }
 }
 
 function LatestText({ summary }: { summary: NumberSummary }) {
@@ -74,6 +85,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
   // `key`: which read they came from; while a newer read is on its way, lookups wait for it.
   const [loaded, setLoaded] = useState<{ state: ParentEpaState; at: number; key: string } | 'failed' | null>(null);
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set());
+  const [lookupErrors, setLookupErrors] = useState<Partial<Record<string, string>>>({});
   const [reviewing, setReviewing] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const loadSeq = useRef(0);
@@ -113,6 +125,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
   const run = async (epaNumber: string) => {
     if (inFlight.current.has(epaNumber)) return;
     setBusy(epaNumber, true);
+    setLookupErrors((previous) => ({ ...previous, [epaNumber]: undefined }));
     let lookupId: string | null = null;
     try {
       const key = startKeys.current.get(epaNumber) ?? generateIdempotencyKey('start_epa_lookup', profileId);
@@ -128,7 +141,9 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
       else toast('warning', `${epaNumber}: ${FAILURE_LABEL[record.reason as keyof typeof FAILURE_LABEL] ?? 'the lookup failed'}.`);
     } catch (error) {
       if (lookupId === null && isDefinitiveRpcRejection(error)) startKeys.current.delete(epaNumber);
-      if (lookupId === null || latestLookup.current.get(epaNumber) === lookupId) toast('error', `${epaNumber}: ${errorText(error)}`);
+      if (mounted.current && (lookupId === null || latestLookup.current.get(epaNumber) === lookupId)) {
+        setLookupErrors((previous) => ({ ...previous, [epaNumber]: lookupFailureMessage(error) }));
+      }
     } finally {
       setBusy(epaNumber, false);
       if (mounted.current) { reload(); if (lookupId !== null) onLookupRecorded(); }
@@ -206,6 +221,9 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
                   )}
                 </div>
               </div>
+              {linked && lookupErrors[epaNumber] && (
+                <p role="alert" className="mt-1 text-sm text-red-600">{lookupErrors[epaNumber]}</p>
+              )}
               <KeptDifferences summary={summary} />
             </li>
           );

@@ -46,17 +46,31 @@ describe('EpaLookupPanel', () => {
     await waitFor(() => expect(mocks.recorded).toHaveBeenCalledTimes(1));
   });
 
+  it('shows a missing registration on its own row without exposing the server code', async () => {
+    mocks.start.mockRejectedValueOnce({ code: 'P0001', message: 'EPA_REGISTRATION_MISSING: server detail' });
+    panel();
+    const [lookup] = await screen.findAllByRole('button', { name: 'Run lookup' });
+    fireEvent.click(lookup);
+    const failure = await screen.findByRole('alert');
+    expect(failure.closest('li')).toHaveTextContent('EPA 100-1');
+    expect(failure.closest('li')).not.toHaveTextContent('EPA 100-1-200');
+    expect(failure).toHaveTextContent('This EPA registration has not been added. Add it on the registration screen, then try again.');
+    expect(failure).not.toHaveTextContent(/EPA_REGISTRATION_MISSING|server detail/);
+    expect(mocks.record).not.toHaveBeenCalled();
+  });
+
   it('retries a start whose reply was lost with the same key', async () => {
     mocks.start.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce({ lookup_id: 'l1' });
     mocks.record.mockResolvedValueOnce({ lookup_id: 'l1', outcome: 'failure', reason: 'not_found' });
     panel();
     fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('100-1')));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The EPA lookup failed. Try again.');
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Run lookup' })[0]).not.toBeDisabled());
     fireEvent.click(screen.getAllByRole('button', { name: 'Run lookup' })[0]);
     await waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(2));
     expect(mocks.start.mock.calls[1][2]).toBe(mocks.start.mock.calls[0][2]);
     await waitFor(() => expect(mocks.toast).toHaveBeenLastCalledWith('warning', expect.stringContaining('100-1:')));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('keeps a held proposal for a number taken off the product reachable, with Reject but no new lookup', async () => {

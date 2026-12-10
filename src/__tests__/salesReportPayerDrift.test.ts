@@ -17,7 +17,8 @@ describe('sales report payer calculation', () => {
       get_sales_summary_report: '20270201100000_page_access_locks_reports.sql',
     }
     for (const [name, migration] of Object.entries(expected)) {
-      const definition = new RegExp(`\\bCREATE\\s+(?:OR\\s+REPLACE\\s+)?FUNCTION\\s+(?:public\\.)?${name}\\s*\\(`, 'i')
+      // A later CREATE, or an ALTER (volatility, rename), quoted or not, needs a parity review.
+      const definition = new RegExp(`\\b(?:CREATE\\s+(?:OR\\s+REPLACE\\s+)?|ALTER\\s+)FUNCTION\\s+(?:"?public"?\\.)?"?${name}"?\\s*\\(`, 'i')
       const latest = migrations.filter(({ sql }) => definition.test(sql)).at(-1)?.file
       expect(latest, `${name} changed: recheck the report fast path against the payer calculation`).toBe(migration)
     }

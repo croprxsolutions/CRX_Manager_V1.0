@@ -1,8 +1,9 @@
 -- #2969: get_sales_report_with_total (migration 20270423150000_sales_report_distinct_total).
 -- READ-ONLY. As real active profiles signed in under RLS (role authenticated):
---   A. for every grouping, an admin's groups equal get_sales_summary_report row for row (no row added,
---      lost or changed), and the headline order_total equals the existing monthly summary's summed order
---      counts (order_date is NOT NULL, so each order sits in exactly one month group);
+--   A. by product, an admin's groups equal get_sales_summary_report row for row (no row added, lost or
+--      changed), and for every grouping the headline order_total equals the existing monthly summary's
+--      summed order counts (order_date is NOT NULL, so each order sits in exactly one month group). The
+--      existing summary is slow, so it runs twice here; the prover compares all five groupings;
 --   B. a sales rep with Sales Reports visible gets the admin's groups (keys, quantities, revenue and
 --      counts) and total with cost, profit and margin empty;
 --   C. a driver is refused; D. signed-out callers (anon), PUBLIC and service_role cannot execute it.
@@ -25,7 +26,7 @@ DECLARE
   v_err text;
 BEGIN
   IF to_regprocedure(v_sig) IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: 20270423150000 is not applied (no get_sales_report_with_total)';
+    RAISE EXCEPTION 'SMOKE_PREREQ: migration 20270423150000 is not live yet, get_sales_report_with_total is missing';
   END IF;
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
   SELECT id INTO v_rep FROM public.profiles
@@ -42,6 +43,8 @@ BEGIN
     PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
     EXECUTE 'SET LOCAL ROLE authenticated';
     v_admin_json := public.get_sales_report_with_total(p_group_by => v_by);
+    v_n := 0;
+    IF v_by = 'product' THEN
     SELECT count(*) INTO v_n FROM (
       (SELECT * FROM public.get_sales_summary_report(p_group_by => v_by)
        EXCEPT ALL
@@ -55,6 +58,7 @@ BEGIN
        EXCEPT ALL
        SELECT * FROM public.get_sales_summary_report(p_group_by => v_by))
     ) d;
+    END IF;
     EXECUTE 'RESET ROLE';
     IF v_n <> 0 THEN
       RAISE EXCEPTION 'SMOKE_FAIL: (A) % groups differ from get_sales_summary_report in % rows', v_by, v_n;

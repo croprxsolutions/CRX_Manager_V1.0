@@ -200,6 +200,27 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
     expect(texts).toContain('Paid in full on 11/10/2026. Thank you.');
   });
 
+  it('a balance a write-off closed is not "paid in full" (gate F1)', () => {
+    const writtenOff: InvoicePdfData = {
+      ...page2, paid_amount_cents: 100000, write_off_cents: 87196, discount_earned_cents: 0,
+      activity: [
+        { kind: 'PAY', date: '2026-11-10', cents: 100000, description: 'Payment, check #2210' },
+        { kind: 'WRITE-OFF', date: '2026-11-30', cents: 87196, description: 'Write-off', reason: 'bad debt' },
+      ],
+    };
+    const { texts } = draw(writtenOff);
+    expect(texts).toContain('Write-off');
+    expect(texts.some((t) => t.startsWith('Paid in full'))).toBe(false);
+  });
+
+  it("the stub's remit-to is the check mailing address, never the letterhead town, when Settings has none (gate F2)", () => {
+    const { texts } = draw({ ...page1, company: { name: 'Crop RX', phone: '', email: '', address: '' } });
+    const from = texts.indexOf('PLEASE MAIL WITH PAYMENT TO');
+    const remit = texts.slice(from, from + 4).join(' | ');
+    expect(remit).toContain('9100 E 2000th Ave');
+    expect(remit).not.toContain('West York');
+  });
+
   it('a draft that owes prints no stub (not yet billed)', () => {
     expect(draw({ ...page1, status: 'draft' }).texts).not.toContain('Detach and return this part with your payment');
   });

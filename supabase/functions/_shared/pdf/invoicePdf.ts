@@ -20,7 +20,7 @@ import { computeTotalDiluentGallons, formatGallons } from "./fieldAppDiluent.ts"
 import { dueDateFromTerms } from "../paymentTerms.ts";
 import { hasRepeatedBrandTrip, invoiceBrandNotes, invoiceLineEpaText } from "../brandNotes.ts";
 import type { CellDef, Styles } from "npm:jspdf-autotable@5.0.9";
-import { COMPANY_LEGAL_NAME, type CompanyInfo, DEFAULT_COMPANY_INFO, loadCompanyInfo } from "./companyInfo.ts";
+import { COMPANY_LEGAL_NAME, COMPANY_REMIT_ADDRESS, type CompanyInfo, DEFAULT_COMPANY_INFO, loadCompanyInfo } from "./companyInfo.ts";
 import { type InvoiceBreakdown, invoiceBreakdown } from "./invoiceBreakdown.ts";
 import { type InvoiceActivityEntry, invoiceActivityLog, loadInvoiceActivity, takenDiscountCents } from "./invoiceActivity.ts";
 import {
@@ -1503,6 +1503,8 @@ function drawActivityLog(p: Page): void {
 export function paidInFullOn(data: InvoicePdfData): string | null {
   if (data.balance_cents !== 0 || data.total_amount_cents <= 0 || isDeadStatus(data.status) || data.invoice_type === 'credit_memo') return null;
   const rows = invoiceActivityLog(data);
+  // A balance a write-off closed was not paid (gate F1); a taken early-pay discount (DISCOUNT) still was.
+  if (rows.some((r) => r.transaction === 'WRITE-OFF')) return null;
   return rows.length > 1 ? rows[rows.length - 1].date : null;
 }
 
@@ -1534,8 +1536,11 @@ export function drawRemittanceStub(
   doc.text('PLEASE MAIL WITH PAYMENT TO', margin, y);
   doc.setTextColor(...Q_TEXT);
   doc.setFontSize(8.25);
-  const remit = [COMPANY_LEGAL_NAME, company.address.trim() || DEFAULT_COMPANY_INFO.address]
-    .flatMap((text) => doc.splitTextToSize(text, colW) as string[]);
+  // Settings' address is where checks go; without one (blank, or the default after a failed read) use the statement's
+  // remit-to, never the letterhead town (DEFAULT_COMPANY_INFO.address is a different place, Mason 2026-05-30).
+  const saved = company.address.trim();
+  const street = saved && saved !== DEFAULT_COMPANY_INFO.address ? [saved] : COMPANY_REMIT_ADDRESS.split('\n').slice(1);
+  const remit = [COMPANY_LEGAL_NAME, ...street].flatMap((text) => doc.splitTextToSize(text, colW) as string[]);
   remit.forEach((line, i) => {
     doc.setFont(font, i === 0 ? 'bold' : 'normal');
     y += 12;

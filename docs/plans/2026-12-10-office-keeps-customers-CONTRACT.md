@@ -16,7 +16,7 @@ contact details (phone, email, address) and log a call. Settings > Page Access m
 - `src/pages/SettingsPage.tsx`: the Page Access panel for Office shows no Customers switch, counts and "Disable All"
   cover only switchable pages, and a line reads "Always on for this role: Customers." On Save, a page the *final* role
   always keeps is never sent as denied, so a stored Office Customers denial is cleared (the Save button is on and the
-  confirm line names the page given back). Changing an Office user to sales rep keeps a stored Customers denial.
+  confirm line reads "Give <name> access to 1 more page"). Changing an Office user to sales rep keeps a stored Customers denial.
 - Tests: `src/lib/pagePermissions.test.ts`, `src/pages/SettingsPage.saving.test.tsx`.
 
 No other role changes: admins already have everything; a sales rep's Customers switch still works.

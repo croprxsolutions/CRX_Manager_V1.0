@@ -57,11 +57,12 @@ afterEach(() => { cleanup(); vi.useRealTimers(); db.auth = { profile: { id: 'off
 describe('Team Board callback outcome button', () => {
   it.each([
     ['office', [], {}, true],
-    ['office', ['customers'], {}, false],
+    ['office', ['customers'], {}, true], // Office always keeps Customers (Mason, 2026-12-10)
     ['office', [], { assigned_to: 'other' }, true], // creator only
     ['office', [], { created_by: 'other' }, true], // assignee only
     ['office', [], { created_by: 'other', assigned_to: 'other' }, false],
     ['sales_rep', [], {}, true],
+    ['sales_rep', ['customers'], {}, false],
     ['driver', [], {}, false],
   ])('%s with %j denied and task %j sees it: %s', async (role, denied_pages, ownership, shown) => {
     db.auth = { profile: { id: 'office', full_name: 'Test Person', is_active: true, denied_pages }, role };

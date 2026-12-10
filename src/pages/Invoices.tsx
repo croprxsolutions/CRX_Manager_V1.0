@@ -99,6 +99,7 @@ const TYPE_OPTIONS: { value: string; label: string }[] = [
   // 'field_application' intentionally omitted — field invoices are filtered out
   // of this Chemical Sales list (see fetch .neq). They live at /field-invoices.
   { value: 'misc_charge', label: 'Misc Charge' },
+  { value: 'opening_balance', label: 'Opening balance' },
 ];
 
 
@@ -107,7 +108,8 @@ const TYPE_OPTIONS: { value: string; label: string }[] = [
 const LIST_DEFAULTS = { tab: '', q: '', status: '', type: '', quick: '', balance: '', sort: '' } as const;
 const SORTABLE_KEYS = ['invoice_number', 'customer_name', 'order_number', 'invoice_type', 'invoice_date', 'due_date', 'total_amount_cents', 'balance_cents', 'status'];
 
-const typeLabel = (t: string) => ({ chemical_sale: 'Chemical', field_application: 'Application', misc_charge: 'Misc' }[t] || t);
+const TYPE_LABELS: Record<string, string> = { chemical_sale: 'Chemical', field_application: 'Application', misc_charge: 'Misc', opening_balance: 'Opening balance' };
+const typeLabel = (t: string) => TYPE_LABELS[t] || t;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -715,8 +717,7 @@ export default function Invoices() {
           { header: 'Invoice #', key: 'invoice_number' },
           { header: 'Customer', key: 'customer_name' },
           { header: 'Type', key: 'invoice_type', format: (v) => {
-            const map: Record<string, string> = { chemical_sale: 'Chemical', field_application: 'Application', misc_charge: 'Misc' };
-            return map[String(v)] || String(v || '-');
+            return TYPE_LABELS[String(v)] || String(v || '-');
           }},
           { header: 'Date', key: 'invoice_date', format: (v) => v ? new Date(String(v)).toLocaleDateString() : '-' },
           { header: 'Total', key: 'total_amount_cents', align: 'right', format: (v) => formatCents(Number(v) || 0) },

@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270419150000_label_max_unit_guard.sql` (LF-normalized SQL sha256: `088c36ecfb64d6a0810b6e24cd9495d5d5cbaad88f1f3415464787c9ebee4d1f`). #3211, follow-up to #2428 / PR #3187 (Mason, 2026-12-06, "Run review 7 + block bad units").
+**APPLIED LIVE 2026-12-10 between 05:19:59 and 05:22:16 UTC (11:19-11:22 PM Central, 2026-12-09)**, ledger name `20270419150000_label_max_unit_guard`, applied in the one-transaction batch of rows 37-41 that ended at ledger version `20261210052217`; this row's own version is not in the apply notes (a read-only `list_migrations` gives it; release v0.3.0, #3314, row 39 of 49; read-back 2026-12-10: 49 ledger rows, names equal the release files in stamp order). `20270419150000_label_max_unit_guard.sql` (LF-normalized SQL sha256: `088c36ecfb64d6a0810b6e24cd9495d5d5cbaad88f1f3415464787c9ebee4d1f`). #3211, follow-up to #2428 / PR #3187 (Mason, 2026-12-06, "Run review 7 + block bad units").
 
 ## Behavior contract
 

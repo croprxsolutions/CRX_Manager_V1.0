@@ -11,9 +11,12 @@ CREATE TEMP TABLE office_post_version_reverse_tx ON COMMIT DROP AS SELECT pg_cur
 -- volatility, leakproof, cost, parallel, owner, settings, argument list and sorted EXECUTE grants (with grant option
 -- and grantor). Its own search_path and qualified catalog names keep the text the same in any session.
 -- CREATE OR REPLACE: the forward file and its reverse can run in one session.
+-- Language: plpgsql's OID differs by database (13619 on staging, 13573 on live), so plpgsql hashes as '13619|13619'
+-- everywhere. The functions pinned here are LANGUAGE sql (OID 14 in every database), so their pins are unchanged.
+-- New fingerprints hash pg_language.lanname instead (docs/reference/gotchas.md).
 CREATE OR REPLACE FUNCTION pg_temp.office_post_version_fingerprint(p_sig text) RETURNS text LANGUAGE sql STABLE
 SET search_path = public, pg_temp AS $fp$
-  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text || '|' || p.prolang::regproc::text || '|' || p.prolang::text
+  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text || '|' || (CASE WHEN p.prolang = (SELECT l.oid FROM pg_catalog.pg_language l WHERE l.lanname = 'plpgsql') THEN '13619|13619' ELSE p.prolang::regproc::text || '|' || p.prolang::text END)
     || '|' || p.prorettype::regtype::text || '|' || p.proretset::text || '|' || p.prosupport::text
     || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text
     || '|' || p.proleakproof::text || '|' || p.procost::text || '|' || p.proparallel::text || '|' || p.proowner::regrole::text

@@ -97,6 +97,42 @@ try {
   assert.equal(scalar(`SELECT string_agg(row_version || ':' || strength_value || ':' || ingredient_id, ',' ORDER BY id) FROM public.product_parent_ingredients;`), rowsBefore, 'product rows untouched');
   assert.equal(scalar(`SELECT (public._chemistry_convert(53.8, 1, 'active_ingredient', ${ingId('Glyphosate, isopropylamine salt')}, NULL)->>'num')::numeric;`), '39.86580', 'IPA salt -> acid equivalent');
   assert.equal(scalar(`SELECT public._chemistry_convert(20.5, 1, 'active_ingredient', ${ingId('Glyphosate')}, NULL)->>'num';`), '20.5', 'the acid is its own ae');
+  // Every form -> acid CAS : share, typed from the approved worksheet (PubChem molecular weights), not from the migration.
+  const EXPECTED_LINKS = [
+    "2,4-D, 2-ethylhexyl ester|94-75-7|0.6634",
+    "2,4-D, butoxyethyl ester|94-75-7|0.6881",
+    "2,4-D, choline salt|94-75-7|0.6818",
+    "2,4-D, dimethylamine salt|94-75-7|0.8306",
+    "2,4-D, triisopropanolamine salt|94-75-7|0.5361",
+    "Aminopyralid, potassium salt|150114-71-9|0.8446",
+    "Aminopyralid, triisopropanolamine salt|150114-71-9|0.5197",
+    "Clopyralid, dimethylamine salt|1702-17-6|0.8099",
+    "Clopyralid, monoethanolamine salt|1702-17-6|0.7587",
+    "Dicamba, diglycolamine salt|1918-00-9|0.6777",
+    "Dicamba, dimethylamine salt|1918-00-9|0.8306",
+    "Dicamba, sodium salt|1918-00-9|0.9095",
+    "Diflufenzopyr-sodium|109293-97-2|0.9383",
+    "Diquat dibromide|2764-72-9|0.5355",
+    "Fluroxypyr 1-methylheptyl ester|69377-81-7|0.6945",
+    "Glufosinate-ammonium|51276-47-2|0.9141",
+    "Glyphosate, dimethylammonium salt|1071-83-6|0.7895",
+    "Glyphosate, isopropylamine salt|1071-83-6|0.7410",
+    "Glyphosate, potassium salt|1071-83-6|0.8161",
+    "Imazamox, sodium salt|114311-32-9|0.9328",
+    "Imazethapyr, ammonium salt|81335-77-5|0.9444",
+    "Iodosulfuron-methyl-sodium|144550-06-1|0.9585",
+    "MCPP-P, DMA salt|16484-77-8|0.8264",
+    "Paraquat dichloride|4685-14-7|0.7243",
+    "Picloram, potassium salt|1918-02-1|0.8640",
+    "Picloram, triisopropanolamine salt|1918-02-1|0.5581",
+    "Sodium acifluorfen|50594-66-6|0.9427",
+    "Sodium bentazon|25057-89-0|0.9162",
+    "Sodium salt of fomesafen|72178-02-0|0.9525",
+    "Triclopyr, butoxyethyl ester|55335-06-3|0.7193",
+    "glufosinate-P-ammonium|35597-44-5|0.9141",
+  ];
+  const links = scalar(`SELECT string_agg(f.name || '|' || a.cas || '|' || f.canonical_fraction, ';;') FROM public.active_ingredients f JOIN public.active_ingredients a ON a.id = f.canonical_ingredient_id;`).split(';;').sort();
+  assert.deepEqual(links, [...EXPECTED_LINKS].sort(), 'every form links to the approved acid with the approved share');
   console.log('[apply] 31 forms linked, 16 acids created, 5 flagged, Glufosinate renamed; events + versions written; product rows untouched');
 
   // 3. Second run writes nothing.

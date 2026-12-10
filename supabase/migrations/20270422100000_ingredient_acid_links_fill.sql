@@ -124,6 +124,14 @@ BEGIN
   PERFORM 1 FROM public.product_parent_chemistry_state WHERE parent_id IN (SELECT parent_id FROM acidfill_parents)
    ORDER BY parent_id FOR UPDATE;
   PERFORM pg_advisory_xact_lock(hashtext('crx.active_ingredients'));
+  -- A product that started using a listed ingredient between the list above and this lock would be missed.
+  IF EXISTS (SELECT 1 FROM public.product_parent_ingredients ppi
+               JOIN public.active_ingredients i ON i.id = ppi.ingredient_id
+              WHERE ppi.status = 'active' AND ppi.parent_id NOT IN (SELECT parent_id FROM acidfill_parents)
+                AND (i.cas IN (SELECT cas FROM acidfill_forms WHERE cas IS NOT NULL UNION SELECT cas FROM acidfill_acids)
+                     OR i.name_key IN (SELECT lower(regexp_replace(name, '\s+', ' ', 'g')) FROM acidfill_forms WHERE cas IS NULL))) THEN
+    RAISE EXCEPTION 'ACID_FILL_RACE: a product changed its ingredients while this ran; run it again';
+  END IF;
 
   -- Step 2 first: free the name "Glufosinate" for the acid. Matched by the salt's CAS.
   SELECT count(*) INTO v_n FROM public.active_ingredients WHERE cas = '77182-82-2' AND status = 'active';

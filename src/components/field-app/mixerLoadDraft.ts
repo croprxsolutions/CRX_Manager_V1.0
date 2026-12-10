@@ -161,7 +161,7 @@ export function planFingerprint(lines: RecipeLine[]): string {
 
 /**
  * Whether the office saved the job's products after its last tank: a line saved later (save_job re-inserts every line,
- * 20270422200000), a line the last tank named that is gone, a line with no saved time (that database change not
+ * 20270422230000), a line the last tank named that is gone, a line with no saved time (that database change not
  * applied yet), which errs toward the plan, or a planned line whose rate differs from what the last tank sent. An emptied
  * plan is a change only for a tank that named a planned line (that line is gone); a tank of off-plan products alone is
  * repeated, so once the crew confirms a tank on an empty plan the next one keeps it (Codex App P2, 4869802442). The one
@@ -176,7 +176,7 @@ function planChangedSince(lines: RecipeLine[], lastInputs: MixInput[], jobId: st
     if (input.originating_job_id !== jobId) return false;
     if ([input.originating_job_chemical_id, input.substitute_for].some((lineId) => lineId != null && !byId.has(lineId))) return true;
     // A planned row sends its plan's rate, so a different rate means the plan changed while that tank's form was open;
-    // a save time alone can come before that confirm (Luna HIGH on 20270422200000).
+    // a save time alone can come before that confirm (Luna HIGH on 20270422230000).
     const line = input.substitute_for == null && input.originating_job_chemical_id ? byId.get(input.originating_job_chemical_id) : undefined;
     return line != null && (Number(line.rate_per_acre) !== Number(input.rate_per_acre) || (line.rate_unit ?? '').trim() !== (input.rate_unit ?? '').trim());
   });

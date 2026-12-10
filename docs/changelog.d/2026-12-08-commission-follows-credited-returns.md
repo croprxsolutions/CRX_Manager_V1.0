@@ -8,4 +8,4 @@
 - Voiding a credit finds the sale through the invoice line it credits, whatever the memo's header says.
 - Each commission row now shows what returns took off it (`returned_cents`).
 - Not covered: a row already paid or batched keeps its amount (payouts are off until M16, which owns recovering it from the rep); a closed month's billed share can still move on Cancel Remaining for a mixed-margin sale (as before this change; logged).
-- Migration `20270422200100_commission_follows_credited_returns` (not applied; apply at a quiet time with no users on, in an open month). Proof: `node scripts/smoke/prove-commission-follows-credited-returns-real-schema.mjs`.
+- Migration `20270422235000_commission_follows_credited_returns` (not applied; apply at a quiet time with no users on, in an open month). Proof: `node scripts/smoke/prove-commission-follows-credited-returns-real-schema.mjs`.

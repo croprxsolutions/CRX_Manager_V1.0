@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270422200100_commission_follows_credited_returns.sql (a credited return reduces the rep's
+ * Real-schema proof for 20270422235000_commission_follows_credited_returns.sql (a credited return reduces the rep's
  * commission; Mason, 3 Dec: "10 ordered, 6 billed, 2 returned → commission on 4", before M16 payouts).
  *
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
@@ -36,7 +36,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { NAME, ROOT, USERS, applyAsOneMessage, buildContainer, claims, docker, id, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270422200100_commission_follows_credited_returns.sql';
+const CANDIDATE = '20270422235000_commission_follows_credited_returns.sql';
 const CAND_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const SMOKE = path.join(ROOT, 'scripts', 'smoke');
 const NEW_CHAIN = 'smoke-commission-follows-returns.sql';
@@ -508,7 +508,7 @@ async function main() {
       docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/rev.sql'], { input: lf(path.join(SMOKE, REVERSE)) });
       assert.equal(psqlFile('/tmp/rev.sql', ['-1']).status, 0, 'REUSE: the reverse failed');
     }
-    psql("DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270422200100';");
+    psql("DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270422235000';");
   }
   assert.equal(bodies(), M4_BODIES, 'the settle, line trigger and report bodies must be M4\'s (the candidate pins them)');
   // 1. BEFORE

@@ -1,5 +1,5 @@
 -- Written 2026-12-08. STATUS: NOT APPLIED (staging candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270422200100_commission_follows_credited_returns.md.
+-- docs/reference/migrations.d/20270422235000_commission_follows_credited_returns.md.
 -- Re-read the live ledger before applying.
 --
 -- WHY (Mason, 3 Dec, Thursday audit answers #2: "A credited return reduces the rep's commission (10 ordered, 6 billed,

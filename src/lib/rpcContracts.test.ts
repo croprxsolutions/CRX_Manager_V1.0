@@ -3077,7 +3077,7 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'AFTER UPDATE OF status, deleted_at row trigger on chemical-sale invoices entering or leaving the posted set: calls _settle_order_commission_20270306, a no-op when the rows are right, so a replay writes nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _invoice_lines_settle_commission_20270306:
     'AFTER INSERT statement trigger on invoice_items: for lines added to a posted chemical-sale or misc-charge invoice, calls _settle_order_commission_20270306, a no-op when the rows are right, so a replay writes nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
-  // Commission follows credited returns (local candidate 20270422200100): the settle's take-back ledger helper, never an RPC.
+  // Commission follows credited returns (local candidate 20270422235000): the settle's take-back ledger helper, never an RPC.
   _commission_return_ledger_20270420:
     'helper of _settle_order_commission_20270306: appends a row dated today (or on a later open day the sale\'s billing carries) only for the difference between each commission row\'s take-back and what is already recorded, writing nothing when they match, so a replay is a no-op; every API-role EXECUTE is revoked',
   _credit_settles_source_sales_20270420:

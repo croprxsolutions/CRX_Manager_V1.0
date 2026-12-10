@@ -24,7 +24,7 @@
 --   Match: forms by CAS; the one form without a CAS ("Imazamox, sodium salt") by its unique name_key.
 --   Refused, never guessed: a form or acid missing, matched twice, retired, or already linked to a different acid or
 --   share; an acid CAS held by a retired record; a duplicate active name. A second run finds everything in place and writes nothing.
--- Locks: the ingredient-list advisory lock every ingredient, chemistry and group writer takes first.
+-- Locks: affected products, their sizes and chemistry state, then the ingredient-list advisory lock (writers' order).
 -- Rollback: one reviewed migration that sets the linked forms back to NULL links, un-flags the acids this flagged,
 --   renames "Glufosinate-ammonium" back and retires the acid records this created (none is used by a product row);
 --   events stay. Nothing else is written.
@@ -58,7 +58,7 @@ BEGIN
     RAISE EXCEPTION 'ACID_FILL_ACTOR: profile % is not an admin here; this list was approved by Mason', v_actor;
   END IF;
 
-  PERFORM pg_advisory_xact_lock(hashtext('crx.active_ingredients'));
+  -- Locks are taken after the lists below, in the chemistry writers' order (_lock_parent_chemistry): products first.
 
   CREATE TEMP TABLE acidfill_acids (name text PRIMARY KEY, cas text NOT NULL, id uuid) ON COMMIT DROP;
   INSERT INTO acidfill_acids (name, cas) VALUES
@@ -105,6 +105,25 @@ BEGIN
     ('50723-80-3', 'Sodium bentazon', 'Bentazon', 0.9162),
     ('108731-70-0', 'Sodium salt of fomesafen', 'Fomesafen', 0.9525),
     ('64700-56-7', 'Triclopyr, butoxyethyl ester', 'Triclopyr', 0.7193);
+
+  -- Lock order matches _lock_parent_chemistry (20261209100000): every product using a listed form or acid, its
+  -- sizes (share) and its chemistry state, in id order, then the ingredient-list advisory lock. A concurrent admin
+  -- chemistry save then waits instead of deadlocking with this file.
+  CREATE TEMP TABLE acidfill_parents ON COMMIT DROP AS
+    SELECT DISTINCT ppi.parent_id FROM public.product_parent_ingredients ppi
+      JOIN public.active_ingredients i ON i.id = ppi.ingredient_id
+     WHERE ppi.status = 'active'
+       AND (i.cas IN (SELECT cas FROM acidfill_forms WHERE cas IS NOT NULL UNION SELECT cas FROM acidfill_acids)
+            OR i.name_key IN (SELECT lower(regexp_replace(name, '\s+', ' ', 'g')) FROM acidfill_forms WHERE cas IS NULL));
+  PERFORM 1 FROM public.product_parents WHERE id IN (SELECT parent_id FROM acidfill_parents) ORDER BY id FOR UPDATE;
+  PERFORM 1 FROM public.products p
+   WHERE p.id IN (SELECT m.product_id FROM public.product_parent_members m WHERE m.parent_id IN (SELECT parent_id FROM acidfill_parents))
+   ORDER BY p.id FOR SHARE;
+  INSERT INTO public.product_parent_chemistry_state (parent_id, chemistry_version, updated_by)
+    SELECT parent_id, 0, v_actor FROM acidfill_parents ORDER BY parent_id ON CONFLICT (parent_id) DO NOTHING;
+  PERFORM 1 FROM public.product_parent_chemistry_state WHERE parent_id IN (SELECT parent_id FROM acidfill_parents)
+   ORDER BY parent_id FOR UPDATE;
+  PERFORM pg_advisory_xact_lock(hashtext('crx.active_ingredients'));
 
   -- Step 2 first: free the name "Glufosinate" for the acid. Matched by the salt's CAS.
   SELECT count(*) INTO v_n FROM public.active_ingredients WHERE cas = '77182-82-2' AND status = 'active';

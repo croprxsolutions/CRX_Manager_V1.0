@@ -13,6 +13,8 @@ describe('sales report payer calculation', () => {
       // The report's split decision and the summary it must match (Astra #15, 2026-12-10).
       _order_has_bill_split: '20261215110000_chem_sale_bill_split_invoices.sql',
       _get_sales_summary_report_cost_impl_20261019: '20261229150000_sales_reports_per_payer.sql',
+      // Its page-access and cost-masking wrapper, which get_sales_report_with_total copies.
+      get_sales_summary_report: '20270201100000_page_access_locks_reports.sql',
     }
     for (const [name, migration] of Object.entries(expected)) {
       const definition = new RegExp(`\\bCREATE\\s+(?:OR\\s+REPLACE\\s+)?FUNCTION\\s+(?:public\\.)?${name}\\s*\\(`, 'i')

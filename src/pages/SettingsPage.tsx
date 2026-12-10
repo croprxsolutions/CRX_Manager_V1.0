@@ -22,7 +22,7 @@ import { logActivity } from '../lib/activityLogger';
 import { supabase, checkMutationResult, sanitizeError, assertRpcResult } from '../lib/db';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
-import { getPagesForRole, getCategories } from '../lib/pagePermissions';
+import { getPagesForRole, getSwitchablePagesForRole, getCategories, isAlwaysAllowed } from '../lib/pagePermissions';
 import { Sentry } from '../lib/sentry';
 import {
   DEFAULT_FUEL_SURCHARGE,
@@ -192,7 +192,7 @@ function initials(name: string) {
 
 function pageAccessLabel(user: Profile) {
   if (user.role === 'admin') return 'Full access';
-  const pages = getPagesForRole(user.role);
+  const pages = getSwitchablePagesForRole(user.role);
   const allowed = pages.filter((p) => !(user.denied_pages || []).includes(p.key)).length;
   return allowed === pages.length ? 'All pages' : `${allowed} of ${pages.length} pages`;
 }
@@ -293,13 +293,14 @@ function UserPermissionsPanel({
   deniedPages: string[];
   onChange: (pages: string[]) => void;
 }) {
-  const rolePages = getPagesForRole(role);
+  const rolePages = getSwitchablePagesForRole(role);
+  const alwaysOn = getPagesForRole(role).filter((p) => isAlwaysAllowed(role, p.key));
   const categories = getCategories(rolePages);
 
   if (role === 'admin') return null;
   if (rolePages.length === 0) return null;
 
-  const allowedCount = rolePages.length - deniedPages.length;
+  const allowedCount = rolePages.filter((p) => !deniedPages.includes(p.key)).length;
 
   const togglePage = (key: string) => {
     if (deniedPages.includes(key)) {
@@ -309,8 +310,10 @@ function UserPermissionsPanel({
     }
   };
 
-  const enableAll = () => onChange([]);
-  const disableAll = () => onChange(rolePages.map((p) => p.key));
+  // The bulk buttons touch only the switches shown, so a stored key with no switch here survives a role round trip.
+  const hiddenDenied = deniedPages.filter((k) => !rolePages.some((p) => p.key === k));
+  const enableAll = () => onChange(hiddenDenied);
+  const disableAll = () => onChange([...hiddenDenied, ...rolePages.map((p) => p.key)]);
 
   return (
     <div className="border border-gray-200 rounded-lg overflow-hidden">
@@ -340,6 +343,11 @@ function UserPermissionsPanel({
         </div>
       </div>
       <div className="max-h-64 overflow-y-auto px-3 py-2 space-y-3">
+        {alwaysOn.length > 0 && (
+          <p className="text-xs text-gray-500">
+            Always on for this role: {alwaysOn.map((p) => p.label).join(', ')}.
+          </p>
+        )}
         {categories.map((cat) => {
           const catPages = rolePages.filter((p) => p.category === cat);
           return (
@@ -912,7 +920,8 @@ export default function SettingsPage() {
   }, []);
 
   const originalDeniedPages = [...(editingUser?.denied_pages || [])].sort();
-  const changedDeniedPages = [...editDeniedPages].sort();
+  // A page the role always keeps is never saved as denied (Mason, 2026-12-10); a stored one is cleared on Save.
+  const changedDeniedPages = editDeniedPages.filter((key) => !isAlwaysAllowed(editRole, key)).sort();
   const editChanges = editingUser ? {
     ...(editRole !== editingUser.role && { new_role: editRole }),
     ...(editName !== editingUser.full_name && { new_full_name: editName }),
@@ -930,10 +939,10 @@ export default function SettingsPage() {
 
   // Changes that take access away or hand it out are confirmed before they are saved.
   const pagesGranted = editingUser && editRole !== 'admin'
-    ? (editingUser.denied_pages || []).filter((key) => !editDeniedPages.includes(key)).length
+    ? (editingUser.denied_pages || []).filter((key) => !changedDeniedPages.includes(key)).length
     : 0;
   const pagesRemoved = editingUser && editRole !== 'admin'
-    ? editDeniedPages.filter((key) => !(editingUser.denied_pages || []).includes(key)).length
+    ? changedDeniedPages.filter((key) => !(editingUser.denied_pages || []).includes(key)).length
     : 0;
   const editWarnings = editingUser ? [
     editRole !== editingUser.role

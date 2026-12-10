@@ -15212,6 +15212,7 @@ export type Database = {
           customer_id: string
           id: string
           invoice_id: string
+          kind: string
           reason: string
           reversed_at: string | null
           reversed_by: string | null
@@ -15225,6 +15226,7 @@ export type Database = {
           customer_id: string
           id?: string
           invoice_id: string
+          kind?: string
           reason: string
           reversed_at?: string | null
           reversed_by?: string | null
@@ -15238,6 +15240,7 @@ export type Database = {
           customer_id?: string
           id?: string
           invoice_id?: string
+          kind?: string
           reason?: string
           reversed_at?: string | null
           reversed_by?: string | null
@@ -21039,6 +21042,10 @@ export type Database = {
         Args: { p_period_end: string; p_period_start: string }
         Returns: Json
       }
+      get_invoice_early_pay: {
+        Args: { p_invoice_ids: string[] }
+        Returns: Json
+      }
       get_monthly_summary: {
         Args: { p_period_end: string; p_period_start: string }
         Returns: Json
@@ -22857,6 +22864,16 @@ export type Database = {
           p_idempotency_key?: string
           p_product_ids: string[]
           p_review_token: string
+        }
+        Returns: Json
+      }
+      set_invoice_early_pay_discount: {
+        Args: {
+          p_discount_date: string | null
+          p_idempotency_key: string
+          p_invoice_id: string
+          // 0 or NULL removes the offer.
+          p_rate_pct: number | null
         }
         Returns: Json
       }

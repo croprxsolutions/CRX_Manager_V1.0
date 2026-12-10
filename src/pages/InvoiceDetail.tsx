@@ -36,7 +36,7 @@ import { useVendorNames } from '../lib/useVendorNames';
 import type { DuplicatePayment, Invoice, InvoiceChargeType, InvoiceType, InvoiceStatus, Product, Customer, InvoiceShare, InvoicePrintOptions } from '../types';
 import { CHARGE_TYPE_OPTIONS, chargeTypeLabel, fromScratchLinesProblem, invoiceBreakdown, invoiceMarginCents, isChargeLine, isComputedChargeLine, isFromScratchInvoice } from '../lib/invoiceChargeLines';
 import { assertInvoiceLinesLoaded, isBillSplitInvoice, loadBillSplitPayers, readsBillSplitPayers, type BillSplitPayer, downloadInvoicePdf, deriveFieldAppAppliedAcres, groupReturnCreditDisplayItems, InvoiceDetailsUnavailableError, mapInvoicePdfItem, type InvoicePdfData } from '../lib/invoicePdf';
-import { formatCents as fmt, formatCentsMinus, centsTimesQuantity } from '../lib/money';
+import { formatCents as fmt, formatCentsMinus, centsTimesQuantity, centsToDollarInput } from '../lib/money';
 import { formatSharePct, invoiceStatusBadge, statusLabel } from '../lib/statusLabel';
 import { getTierPrice } from '../lib/quoteCalc';
 import { ilikeOrPattern } from '../lib/recordSearch';
@@ -58,7 +58,10 @@ import { invoiceDateTooFarProblem, latestInvoiceDate, todayInBusinessTz, parseLo
 import { dueDateFromTerms } from '../lib/paymentTerms';
 import WriteOffModal from '../components/invoices/WriteOffModal';
 import StandingDiscountControl from '../components/invoices/StandingDiscountControl';
-import InvoiceAmountDue from '../components/invoices/InvoiceAmountDue';
+import InvoiceAmountDue, { type EarlyPayView } from '../components/invoices/InvoiceAmountDue';
+import EarlyPayDiscountDialog, { EarlyPayChangeButton } from '../components/invoices/EarlyPayDiscountDialog';
+import EarlyPayLine from '../components/invoices/EarlyPayLine';
+import { earlyPayLine, earlyPayMissedText, earlyPayPdfLines } from '../lib/earlyPay';
 import InvoicePayersTable from '../components/invoices/InvoicePayersTable';
 import InvoicePaymentsCard from '../components/invoices/InvoicePaymentsCard';
 import InvoiceActionsBar from '../components/invoices/InvoiceActionsBar';
@@ -324,7 +327,13 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
   // Write-off modal + write-off list
   const [showWriteOff, setShowWriteOff] = useState(false);
-  const [writeOffs, setWriteOffs] = useState<Array<{ id: string; amount_cents: number; reason: string; created_at: string; reversed_at: string | null }>>([]);
+  const [writeOffs, setWriteOffs] = useState<Array<{ id: string; amount_cents: number; reason: string; created_at: string; reversed_at: string | null; kind?: string }>>([]);
+  // M5: the early-pay offer and the discount taken (get_invoice_early_pay), and admin's Change… dialog.
+  const [earlyPay, setEarlyPay] = useState<EarlyPayView | null>(null);
+  const [showEarlyPayDialog, setShowEarlyPayDialog] = useState(false);
+  // The invoice on screen now: a save that finishes after a move to another invoice reloads nothing (Sol r1).
+  const routeIdRef = useRef(id);
+  useEffect(() => { routeIdRef.current = id; setShowEarlyPayDialog(false); }, [id]);
   const [showReverseWoModal, setShowReverseWoModal] = useState(false);
   const [reverseWoTarget, setReverseWoTarget] = useState<{ id: string; amount_cents: number } | null>(null);
   const [reverseWoReason, setReverseWoReason] = useState('');
@@ -353,6 +362,13 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
   // Payment modal
   const [showPayModal, setShowPayModal] = useState(false);
+  // What the payment box held before an early-pay Fill, so Undo puts it back. null = no Fill in this form since it
+  // opened or since a typed change, so no Undo is offered (Sol MED 18, Mason LOW 10).
+  const [earlyPayPriorAmount, setEarlyPayPriorAmount] = useState<string | null>(null);
+  // Final Sol F1: a Fill on a payment larger than the discounted amount keeps the payment and puts only the discounted
+  // amount on this invoice (the rest goes to prepay). null = this invoice takes min(payment, balance).
+  const [payAllocationCents, setPayAllocationCents] = useState<number | null>(null);
+  useEffect(() => { if (showPayModal) { setEarlyPayPriorAmount(null); setPayAllocationCents(null); } }, [showPayModal]);
   // An active payment that matches the one being recorded, waiting on the user's answer.
   const [duplicatePayment, setDuplicatePayment] = useState<{ match: DuplicatePayment; payment: PaymentEntry } | null>(null);
   // A refused edited retry: stays in the form until the next attempt, a toast is too short for it.
@@ -974,14 +990,49 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     // Fetch write-offs
     const { data: woData, error: woError } = await supabase
       .from('write_offs')
-      .select('id, amount_cents, reason, created_at, reversed_at')
+      // '*': kind exists only once the M5 migration is applied (Sol r1); before it, the rows simply have no kind.
+      .select('*')
       .eq('invoice_id', invoiceId)
       .order('created_at');
     if (isStale()) return;
     // Unread write-offs would hide the card, and with it the way to reverse one.
     if (woError) throw woError;
     if (!Array.isArray(woData)) throw new Error('The write-off read returned no list');
-    setWriteOffs(woData as Array<{ id: string; amount_cents: number; reason: string; created_at: string; reversed_at: string | null }>);
+    setWriteOffs(woData as Array<{ id: string; amount_cents: number; reason: string; created_at: string; reversed_at: string | null; kind?: string }>);
+
+    // M5: the early-pay offer and discount taken, as every role may read them (write-off rows are admin and Office).
+    // The offer and its date are on the invoice; the read is needed only for the rate and a discount taken.
+    let earlyPayView: EarlyPayView | null = null;
+    if (loadedInvoice.invoice_type === 'chemical_sale' && ['posted', 'overdue', 'paid'].includes(loadedInvoice.status ?? '')) {
+      const taxCents = (rawItemData as Array<{ charge_type?: string | null; extended_cents?: number | null }>)
+        .filter((it) => it.charge_type === 'sales_tax').reduce((s, it) => s + Number(it.extended_cents ?? 0), 0);
+      earlyPayView = {
+        offerCents: Number(loadedInvoice.discount_earned_cents ?? 0), discountDate: loadedInvoice.discount_date ?? null,
+        baseCents: Number(loadedInvoice.total_amount_cents ?? 0) - taxCents, ratePct: null, takenCents: 0, takenOn: null,
+        today: todayInBusinessTz(),
+      };
+      if (earlyPayView.offerCents > 0 || Number(loadedInvoice.write_off_cents ?? 0) > 0) {
+        const { data: epData, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [invoiceId] });
+        if (isStale()) return;
+        // Before the M5 migration is applied the read does not exist, and a failed read must not take the invoice (and
+        // its write-off controls) away (Sol MED 19): either way the invoice loads without the discount block.
+        let epRows: unknown[] | null = null;
+        if (!epError) { try { epRows = assertRpcResult<unknown[]>(epData, 'get_invoice_early_pay'); } catch { epRows = null; } }
+        if (!Array.isArray(epRows)) {
+          earlyPayView = null;
+        } else {
+          const ep = epRows[0] as { offer_cents: number; discount_date: string | null; base_cents: number; rate_pct: number | string | null; taken_cents: number; taken_on: string | null; paid_on: string | null; blocked: string | null } | undefined;
+          if (ep) {
+            earlyPayView = {
+              ...earlyPayView, offerCents: ep.offer_cents, discountDate: ep.discount_date, baseCents: ep.base_cents,
+              ratePct: ep.rate_pct == null ? null : Number(ep.rate_pct), takenCents: ep.taken_cents,
+              takenOn: ep.paid_on ?? ep.taken_on, blocked: ep.blocked,
+            };
+          }
+        }
+      }
+    }
+    setEarlyPay(earlyPayView);
 
     // What Post posts and checks: the saved header and lines from this load, set only once every
     // read above succeeded, so the credit and RUP warnings never run on a partial invoice.
@@ -1771,7 +1822,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       // Overpay -> prepay credit (parity with the Payments/allocation screen): cap this
       // invoice's allocation at its own balance and let allocate_payment bank any excess as
       // a prepay credit, instead of rejecting the whole payment for exceeding the balance.
-      allocationCents: Math.min(amountCents, invoice.balance_cents || 0),
+      allocationCents: Math.min(payAllocationCents !== null && payAllocationCents <= amountCents ? payAllocationCents : amountCents,
+        invoice.balance_cents || 0),
       method: payMethod,
       reference: payRef,
       notes: payNotes,
@@ -1803,8 +1855,21 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     await recordPayment(payment);
   };
 
+  // S4 (Taha 2026-12-08, warn): a payment filled to take the discount saves even if the offer was withdrawn or can no
+  // longer be earned before the save; say what is still owed. A failed read only skips the warning.
+  const warnIfDiscountMissed = async (invoiceId: string, owedCents: number) => {
+    const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [invoiceId] });
+    if (error) return;
+    let rows: Array<{ offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
+    try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
+    const text = Array.isArray(rows) && rows[0] ? earlyPayMissedText(rows[0], owedCents) : null;
+    if (text) toast('warning', text);
+  };
+
   const recordPayment = async ({ invoiceId, customerId, amountCents, allocationCents, method, reference, notes }: PaymentEntry) => {
     const attempt = payAttemptRef.current;
+    const filledOffer = earlyPay && earlyPay.offerCents > 0 && !earlyPay.takenCents
+      && allocationCents === (invoice?.balance_cents ?? 0) - earlyPay.offerCents ? earlyPay.offerCents : 0;
     setPayingInvoice(true);
     try {
       const idemKey = payIdem.getKey();
@@ -1831,6 +1896,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         payMsgParts.push(`${fmt(allocResult.prepay_created_cents)} added as prepay credit`);
       }
       toast('success', payMsgParts.join('. '));
+      if (filledOffer > 0) void warnIfDiscountMissed(invoiceId, filledOffer);
       setShowPayModal(false);
       setPayAmount('');
       setPayRef('');
@@ -2068,6 +2134,13 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       credit_applied_cents: invoice.credit_applied_cents ?? 0,
       takes_charge_lines: takesCharges,
       balance_cents: invoice.balance_cents ?? 0,
+      // M5 (Mason's review MED 2): Print shows the same early-pay row and note as the emailed PDF, from the read loaded
+      // with the page.
+      ...(invoice.invoice_type === 'chemical_sale' && earlyPay ? (() => {
+        const lines = earlyPayPdfLines({ offerCents: earlyPay.offerCents, discountDate: earlyPay.discountDate, balanceCents: invoice.balance_cents ?? 0,
+          takenCents: earlyPay.takenCents, takenOn: earlyPay.takenOn, blocked: earlyPay.blocked ?? null }, todayInBusinessTz());
+        return { early_pay_row: lines.row, early_pay_note: lines.note };
+      })() : {}),
       options,
     };
   };
@@ -2434,6 +2507,12 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
               balanceCents={invoice.balance_cents || 0}
               // Cost is admin-only (Mason, 2026-10-15).
               admin={isAdmin ? { costCents: totalCostCents, marginCents, marginPct } : null}
+              // M5: shown when there is an offer or a discount taken, and always to an admin on an open chemical sale.
+              earlyPay={earlyPay && (earlyPay.offerCents > 0 || earlyPay.takenCents > 0
+                || (isAdmin && (invoice.status === 'posted' || invoice.status === 'overdue'))) ? earlyPay : null}
+              earlyPayAction={earlyPay && isAdmin && earlyPay.takenCents === 0 && (invoice.status === 'posted' || invoice.status === 'overdue') ? (
+                <EarlyPayChangeButton hasOffer={earlyPay.offerCents > 0} onClick={() => setShowEarlyPayDialog(true)} />
+              ) : undefined}
               discountControl={
                 // The office's discount on this sale (billing plan M4b): admin, chemical-sale draft; off on live until
                 // commission ships (billingM4Enabled).
@@ -3055,6 +3134,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             {writeOffs.map((wo) => (
               <div key={wo.id} className="py-2 flex items-center justify-between gap-4">
                 <div className="flex-1 min-w-0">
+                  {wo.kind === 'early_pay_discount' && <span className="mr-2 text-sm font-medium text-nav-dark">Early-pay discount</span>}
                   <span className="text-sm font-medium text-nav-dark">{fmt(wo.amount_cents)}</span>
                   <span className="text-xs text-secondary ml-2">{wo.reason}</span>
                   <span className="text-xs text-secondary ml-2">{new Date(wo.created_at).toLocaleDateString()}</span>
@@ -3062,7 +3142,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                 {wo.reversed_at ? (
                   <span className="text-xs text-amber-600 font-medium">Reversed {new Date(wo.reversed_at).toLocaleDateString()}</span>
                 ) : (
-                  isAdmin && (
+                  // An early-pay discount is given back by its own rule (a void or returned check), never by hand here:
+                  // reversing it alone would leave $24.74 owed that nothing retakes (Sol MED 8, Mason LOW 5).
+                  isAdmin && wo.kind !== 'early_pay_discount' && (
                     <button
                       onClick={() => { setReverseWoTarget(wo); setShowReverseWoModal(true); }}
                       className="flex min-h-11 items-center gap-1 text-xs text-amber-600 hover:text-amber-700 font-medium shrink-0 md:min-h-0"
@@ -3151,6 +3233,24 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         </div>
       </Modal>
 
+      {/* M5: admin sets or changes the early-pay discount on this invoice. */}
+      {earlyPay && invoice.id && (
+        <EarlyPayDiscountDialog
+          key={invoice.id}
+          open={showEarlyPayDialog}
+          // A save on invoice A that finishes after a move to B must not close B's dialog (Sol MED 9, Mason LOW 8).
+          onClose={() => { if (routeIdRef.current === invoice.id) setShowEarlyPayDialog(false); }}
+          invoiceId={invoice.id}
+          invoiceNumber={invoice.invoice_number ?? ''}
+          customerName={customerName}
+          invoiceDate={invoice.invoice_date?.split('T')[0] ?? ''}
+          balanceCents={invoice.balance_cents || 0}
+          baseCents={earlyPay.baseCents}
+          current={{ offerCents: earlyPay.offerCents, discountDate: earlyPay.discountDate, ratePct: earlyPay.ratePct }}
+          onSaved={(savedId) => { if (routeIdRef.current === savedId) void fetchInvoice(savedId); }}
+        />
+      )}
+
       {/* Payment Modal */}
       <Modal
         open={showPayModal && !duplicatePayment}
@@ -3164,10 +3264,34 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             type="number"
             value={payAmount}
             disabled={payingInvoice}
-            onChange={(e) => setPayAmount(e.target.value)}
+            onChange={(e) => { setPayAmount(e.target.value); setEarlyPayPriorAmount(null); setPayAllocationCents(null); }}
             min={0}
             step={0.01}
           />
+          {/* M5: the early-pay offer, judged by today (this form records today's payments). */}
+          {earlyPay && invoice.invoice_type && (() => {
+            const typed = parseDollarsToCents(payAmount);
+            const allocated = payAllocationCents ?? Math.min(typed ?? 0, invoice.balance_cents || 0);
+            const line = earlyPayLine({
+              invoiceType: invoice.invoice_type, balanceCents: invoice.balance_cents || 0, offerCents: earlyPay.takenCents > 0 ? 0 : earlyPay.offerCents,
+              discountDate: earlyPay.discountDate, paymentDate: todayInBusinessTz(), blocked: earlyPay.blocked ?? null,
+              allocatedCents: allocated, unallocatedCents: Number.MAX_SAFE_INTEGER,
+            });
+            return (
+              <>
+              <EarlyPayLine id="invoice-pay-early-pay" state={line} invoiceNumber={invoice.invoice_number ?? ''} disabled={payingInvoice} showPrepay={false}
+                onFill={(cents) => {
+                  setEarlyPayPriorAmount(payAmount);
+                  if ((typed ?? 0) > cents) setPayAllocationCents(cents);
+                  else { setPayAllocationCents(null); setPayAmount(centsToDollarInput(cents)); }
+                }}
+                onUndo={earlyPayPriorAmount === null ? undefined : () => { setPayAmount(earlyPayPriorAmount); setEarlyPayPriorAmount(null); setPayAllocationCents(null); }} />
+              {payAllocationCents !== null && (typed ?? 0) > payAllocationCents && (
+                <p className="text-sm text-secondary">{fmt((typed ?? 0) - payAllocationCents)} of this payment goes to prepay.</p>
+              )}
+              </>
+            );
+          })()}
           <div>
             <label className="text-sm font-medium text-nav-dark">Payment Method</label>
             <select

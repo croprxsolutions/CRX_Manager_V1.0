@@ -84,7 +84,8 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
       (${id('adj')}, 'Invented Adjuvant ${tag}', 'liquid', 'gal'),
       (${id('gran')}, 'Invented Granule ${tag}', 'dry', 'lb');
     INSERT INTO public.inventory (product_id, location, quantity_available) VALUES
-      (${id('herb')}, 'Main Warehouse', 100), (${id('gran')}, 'Main Warehouse', 1000);
+      (${id('herb')}, 'Main Warehouse', 100), (${id('gran')}, 'Main Warehouse', 1000), (${id('herb')}, 'Invented Shed ${tag}', 100);
+    INSERT INTO public.warehouses (id, name, is_active) VALUES (${id('shed')}, 'Invented Shed ${tag}', true);
     INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES (${id('rig')}, '${rig}', 'ground', 'active');
     INSERT INTO public.ground_crews (id, name) VALUES (${id('crew')}, 'Invented Crew ${tag}');
     INSERT INTO public.ground_crew_members (crew_id, name) VALUES (${id('crew')}, 'Pat Mixer ${tag}');
@@ -179,9 +180,10 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await shot(page, info, '05-unassigned-correct-refused');
   await page.getByRole('button', { name: 'Cancel correction' }).click();
   await page.getByRole('button', { name: 'Back to jobs' }).click();
-  // The office doubles the herbicide rate after the first tank; its save keeps the line id (lane A), as here.
+  // The office doubles the herbicide rate and moves it to another warehouse after the first tank; its save keeps the
+  // line id (lane A), as here.
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-    UPDATE public.job_chemicals SET rate_per_acre = 0.5, quantity = 20 WHERE id = ${id('l1')}; COMMIT;`);
+    UPDATE public.job_chemicals SET rate_per_acre = 0.5, quantity = 20, warehouse = 'Invented Shed ${tag}' WHERE id = ${id('l1')}; COMMIT;`);
   await page.getByLabel(`Mix for ${job1}`).check();
   await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
   // Rows come from the job's last load (line ids kept), amounts blank with the plan for the acres left. The recipe
@@ -201,6 +203,8 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await shot(page, info, '06-unassigned-mixer-load-with-carry');
   expect(localSql(`SELECT l.carried_in_gallons::numeric(10,2) || ' by ' || l.confirmed_by FROM public.field_loads l
     WHERE l.confirmed_by = '${mixerAnn.id}'`)).toBe(`20.00 by ${mixerAnn.id}`);
+  // The second tank's herbicide left the line's new warehouse, not the first tank's (Sol on #3353).
+  expect(stockRows().endsWith(`Invented Herbicide ${tag} Invented Shed ${tag} 10.00`)).toBe(true);
   // A first load on a job this mixer is not crew on now starts from the job's plan (it used to be refused).
   await page.getByRole('button', { name: 'Back to jobs' }).click();
   await page.getByLabel(`Mix for ${job2}`).check();

@@ -165,6 +165,18 @@ describe('proposeRows', () => {
     expect(toRequest([{ ...row, amount: '80' }])[0]).toMatchObject({ job_chemical_id: 'line-1', rate_per_acre: 4 });
   });
 
+  it('the next tank takes stock from the current line warehouse after an office warehouse move that kept the line id (Sol on #3353)', () => {
+    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
+      product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 40, unit: 'fl oz', source_label: null,
+      customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1',
+      originating_job_chemical_id: 'line-1', substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
+    const [row] = proposeRows([job({ rig_last_load: lastLoad })], [line({ warehouse: 'East Shed' })], warehouses).rows;
+    expect(row).toMatchObject({ job_chemical_id: 'line-1', warehouse_id: 'w-east' });
+    expect(toRequest([{ ...row, amount: '40' }])[0]).toMatchObject({ job_chemical_id: 'line-1', warehouse_id: 'w-east' });
+    const [closed] = proposeRows([job({ rig_last_load: lastLoad })], [line({ warehouse: 'Closed Barn' })], warehouses).rows;
+    expect(closed.warehouse_id).toBe('');
+  });
+
   it('a job whose last load took every product out does not fall back to the plan (Luna r6 MED 2)', () => {
     const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 2, inputs: [{
       product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 0, unit: 'fl oz', source_label: null,

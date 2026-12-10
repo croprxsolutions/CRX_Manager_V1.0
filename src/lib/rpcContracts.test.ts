@@ -2985,6 +2985,9 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   // 20270323130000 (week 4 item 5, local candidate): admin-only setter of a sale's rep; check_idempotency_intent,
   // save_idempotency and the replay receipt. Prune once the generated types carry it.
   'set_order_salesman',
+  // 20270420170000 (B7 close prompt, local candidate): closes the rest of a rolled-over source through
+  // close_quote_as_short under a derived key. Prune once the generated types carry it.
+  'close_rolled_over_source',
 ]);
 
 /**
@@ -3056,7 +3059,12 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _sync_product_vendor_copy:
     "private product-copy synchronizer called by sync_product_vendor_from_links trigger; live catalog denies EXECUTE to anon, authenticated, and service_role",
 
+  // B7 (local candidate 20270420170000): trigger function, never an RPC.
+  _rollover_send_guard_20270417:
+    'BEFORE UPDATE OF status row trigger on quotes, first Send of a rolled-over booking only: after its checks pass it stamps quote_rollover_sources.send_checked_at once (later Sends return early), inside the Send RPC\'s own keyed transaction, so a replay writes nothing; API-role EXECUTE revoked and Postgres refuses direct calls of a trigger function.',
   // 20270323130000 (week 4 item 5, local candidate): trigger function, never an RPC.
+  _rollover_store_totals_20270417:
+    'private helper (local candidate 20270420170000): API-role EXECUTE is revoked; stores a booking\'s line money and totals inside the keyed rollover_quote_to_season (the copy it just made) and once in the migration for unsent rolled-over drafts left at $0.00',
   _quote_rollover_rep_20270125:
     'BEFORE INSERT row trigger on quotes: when rollover_quote_to_season\'s transaction-local marker names a source quote, records the new quote in quote_rollover_sources and fills a blank or inactive rep from the source; a retried rollover inserts a new quote, so nothing is written twice for one quote; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // M4a sales tax (local candidate 20270109100200): trigger function, never an RPC.
@@ -3069,6 +3077,13 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'AFTER UPDATE OF status, deleted_at row trigger on chemical-sale invoices entering or leaving the posted set: calls _settle_order_commission_20270306, a no-op when the rows are right, so a replay writes nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _invoice_lines_settle_commission_20270306:
     'AFTER INSERT statement trigger on invoice_items: for lines added to a posted chemical-sale or misc-charge invoice, calls _settle_order_commission_20270306, a no-op when the rows are right, so a replay writes nothing; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
+  // M5 early-pay discount (local candidate 20270420190000): trigger function and its rule helper, never RPCs.
+  _early_pay_discount_sync_20270410:
+    'helper of the invoices money trigger and set_invoice_early_pay_discount: takes the early-pay discount only while none is active (one active row per invoice, a partial unique index) and gives it back only while one is active, so a replay of the money writer finds nothing to do; every API-role EXECUTE is revoked',
+  _early_pay_offer_cleared_on_unpost_20270410:
+    'BEFORE UPDATE OF status trigger on invoices (a posted or overdue chemical sale with an offer moving to any status but posted, overdue or paid): clears the untaken offer on the row being written and writes one audit row; nothing to repeat on a replay; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
+  _early_pay_discount_on_money_20270410:
+    'DEFERRABLE INITIALLY DEFERRED constraint trigger on invoices (UPDATE OF paid_amount_cents, prepay_applied_cents, credit_applied_cents), chemical sales: calls _early_pay_discount_sync_20270410, a no-op when the discount is already right; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // M4b standing discount (local candidate 20270109100100): trigger functions and their recompute helper, never RPCs.
   _recompute_standing_discount_20261231:
     'helper of the standing-discount triggers and set_invoice_standing_discount: records a draft\'s rate once (ON CONFLICT DO NOTHING) and rewrites its computed discount line and total, writing nothing when they are already right, so a replay is a no-op; every API-role EXECUTE is revoked',

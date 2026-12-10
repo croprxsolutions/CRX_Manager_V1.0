@@ -77,7 +77,7 @@ import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub }
 import { literalReadOnlySearch } from "../../.claude/hooks/read-only-search-lib.mjs";
 import { claimOrRefuse, claimsFileFor } from "../../.claude/hooks/pr-claim-lib.mjs";
 import { ownerAcceptedForPr, usesCarriedSkip } from "../../.claude/hooks/sol-accept-lib.mjs";
-import { missingPrePushReviews, prePushReviewWarning, receiptDirFor } from "../../.claude/hooks/review-receipt-lib.mjs";
+import { missingPrePushReviews, prePushReviewRefusal, receiptDirFor } from "../../.claude/hooks/review-receipt-lib.mjs";
 
 // Sol HIGH finding (2026-08-14, write-scope review): with the Supabase connector
 // write-enabled, ANY mutating Supabase tool Codex can reach is a route to
@@ -1609,8 +1609,10 @@ export function evaluateProductionAction({
       if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE", "push"));
       if (result.blocked) return result;
     }
-    // Warn only (Mason, 2026-12-03 "A warn"): checked at the allow point, after every hard gate.
-    reviewNoticeRequests.push({ segment, repoDir: pushRepoDir });
+    // Refused without a review on record (Mason, 2026-12-09), checked at the allow point after every
+    // other gate. Every segment the push match above catches, prose that mentions a push included:
+    // a narrower "is this really git?" test was bypassable (Luna HIGH, then the guard-round stop rule).
+    reviewNoticeRequests.push({ segment, repoDir: pushRepoDir, command });
   }
 
   const productionDeploy =
@@ -1638,45 +1640,65 @@ export function evaluateProductionAction({
     if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE"));
     if (advisory) return advisory;
   }
+  // Every commit a push sends needs a Luna (or clean Sol) review on record, or the push is refused
+  // (Mason, 2026-12-09). Checked before the claims below, so a refused push records no claim.
+  const reviewNoticeDeadlineMs = Math.min(clock() + REVIEW_NOTICE_BUDGET_MS, hardGateDeadlineMs);
+  for (const request of reviewNoticeRequests) {
+    const refusal = prePushReviewNotice({ ...request, runGit, clock, deadlineMs: reviewNoticeDeadlineMs });
+    if (refusal) return denied(refusal.trimEnd());
+  }
   // Every push and merge cleared every gate: record the claims; a session that claimed in between still wins.
   for (const { branch: claimBranch, action } of claim ? claimBranches : []) {
     const refusal = claim(claimBranch, action, true);
     if (refusal) return denied(`CODEX PRODUCTION GATE: ${refusal}`);
   }
-  // Every gate has passed, so these advisory lookups cannot starve one; one short shared deadline bounds them.
-  const reviewNoticeDeadlineMs = Math.min(clock() + REVIEW_NOTICE_BUDGET_MS, hardGateDeadlineMs);
-  for (const request of reviewNoticeRequests) {
-    process.stderr.write(prePushReviewNotice({ ...request, runGit, clock, deadlineMs: reviewNoticeDeadlineMs }));
-  }
   return { blocked: false };
 }
 
-// The Codex delivery policy's two pre-push reviews (ship.md): "" when every commit this push sends
-// has both receipts, else a warning per commit. Never blocks; a failure to read the state only warns.
-export function prePushReviewNotice({ segment, repoDir, runGit = defaultRunGit, clock = () => Date.now(), deadlineMs = Infinity }) {
+// The Codex delivery policy's pre-push review (ship.md): "" when every commit this push sends has a
+// Luna or clean Sol receipt, else the refusal. Fails closed: a commit it could not check is refused.
+export function prePushReviewNotice({ segment, repoDir, command = segment, runGit = defaultRunGit, clock = () => Date.now(), deadlineMs = Infinity }) {
   const outOfTime = () => clock() >= deadlineMs;
-  const skipped = "CODEX PUSH WARNING: ran out of time checking the pre-push review receipts; the rest were not checked. The push goes through.\n";
+  const skipped = "CODEX PUSH GATE: ran out of time checking the pre-push review records, so the push is refused. "
+    + "Try again; push one branch at a time if it keeps happening.\n";
+  // Codex App P2 on #3342: config set on the command line (`git -c …`, `--config-env`, GIT_CONFIG_*) can change
+  // which branches a push sends, and the checks below read only saved config. Refused outright: no normal push needs it.
+  const beforePush = segment.slice(0, Math.max(0, segment.search(/\spush(?:\s|$)/)));
+  // Case-sensitive on purpose: `-C <dir>` is not `-c`.
+  if (/[Gg][Ii][Tt](?:\.[Ee][Xx][Ee])?["']?\s(?:.*\s)?(?:-c\s|--config-env)/.test(beforePush) || /\bGIT_CONFIG/i.test(command)) {
+    return "CODEX PUSH GATE: this push sets git config on the command line (-c, --config-env or GIT_CONFIG_*), "
+      + "which can change which branches it sends, so the push is refused. Push without it.\n";
+  }
   try {
     if (outOfTime()) return skipped;
     const dir = receiptDirFor(path.resolve(repoDir, String(runGit(["rev-parse", "--git-common-dir"], repoDir)).trim()));
-    let notice = "";
     for (const ref of pushSourceRefs(segment)) {
-      if (outOfTime()) return notice + skipped;
+      if (outOfTime()) return skipped;
       const head = String(runGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], repoDir)).trim();
-      notice += prePushReviewWarning(head, missingPrePushReviews({ dir, head }));
+      const refusal = prePushReviewRefusal(head, missingPrePushReviews({ dir, head }));
+      if (refusal) return refusal;
     }
-    return notice + (outOfTime() ? "" : unnamedRefsNotice(segment, repoDir, runGit));
+    return outOfTime() ? skipped : unnamedRefsNotice(segment, repoDir, runGit);
   } catch (error) {
-    return "CODEX PUSH WARNING: could not check the pre-push review receipts (" + (error?.message || error) + "). The push goes through.\n";
+    return "CODEX PUSH GATE: could not check the pre-push review records (" + (error?.message || error) + "), so the push is refused.\n";
   }
 }
 
 function unnamedRefsNotice(segment, repoDir, runGit) {
   let pushDefault = "";
+  let remoteConfig = "";
   try { pushDefault = String(runGit(["config", "--get", "push.default"], repoDir)); } catch { /* unset */ }
-  if (!pushSendsUnnamedRefs(segment, { pushDefault })) return "";
-  return "CODEX PUSH WARNING: this push can send branches or tags it does not name (--all, --branches, --mirror, "
-    + "--tags, a wildcard, or push.default=matching); their pre-push reviews were not checked. The push goes through.\n";
+  // Codex App P2s on #3342: a remote's saved push mapping (when no branch is named) or mirror mode (always)
+  // decides what is sent, not the named refs. Read for every remote, so any of them refuses (fail closed).
+  try { remoteConfig = String(runGit(["config", "--get-regexp", "^remote\\..*\\.(push|mirror)$"], repoDir)); } catch { /* none */ }
+  const mirror = /^remote\..*\.mirror\s+(?!false\s*$)\S/im.test(remoteConfig);
+  const remotePushMapping = /^remote\..*\.push\s/im.test(remoteConfig);
+  if (!mirror && !pushSendsUnnamedRefs(segment, { pushDefault, remotePushMapping })) return "";
+  return "CODEX PUSH GATE: this push can send branches or tags it does not name (--all, --branches, --mirror, "
+    + "--tags, a wildcard, push.default=matching, a remote set to mirror, or a remote.<name>.push mapping when "
+    + "no branch is named), "
+    + "so their reviews cannot be checked and the push is refused. "
+    + "Push each branch by name.\n";
 }
 
 function writeDenial(reason) {

@@ -22,7 +22,8 @@ const RENAME_RE = /^\s*(?:git\s+(?:(?:-C|-c)\s+(?:"[^"]*"|'[^']*'|\S+)\s+|--?[\w
 const MIGRATIONS_RE = /supabase[\\/]+migrations[\\/]/i;
 
 const unquote = (word) => word.replace(/^(["'])(.*)\1$/, "$2");
-const CD_RE = /^\s*(?:cd|chdir|pushd|set-location|sl)\s+(?:-(?:literalpath|path)\s+)?("[^"]*"|'[^']*'|\S+)\s*$/i;
+const CD_RE = /^\s*(cd|chdir|pushd|push-location|set-location|sl)\s+(?:-(?:literalpath|path)\s+)?("[^"]*"|'[^']*'|\S+)\s*$/i;
+const POP_RE = /^\s*(?:popd|pop-location)\s*$/i;
 const GIT_C_RE = /(?:^|\s)-C\s+("[^"]*"|'[^']*'|\S+)/g;
 const GIT_MV_RE = /^\s*git((?:\s+(?:-C|-c)\s+(?:"[^"]*"|'[^']*'|\S+)|\s+--?[\w-]+)*)\s+mv\s/i;
 const WORD_RE = /"[^"]*"|'[^']*'|\S+/g;
@@ -31,9 +32,13 @@ const WORD_RE = /"[^"]*"|'[^']*'|\S+/g;
 // `pushd` segments move the folder; a rename's own `git -C <dir>` options apply to that
 // segment only. Each rename operand resolves against that folder, so `cd supabase/migrations
 // && git mv a.sql b.sql` warns and `../` operands that leave the folder do not. `dir` is the
-// first migration rename's folder, which the PR lookup reuses.
+// first migration rename's folder, which the PR lookup reuses. `pushd`/`Push-Location` save
+// the folder on a small stack and `popd`/`Pop-Location` restore it (Luna on #3255).
+// shortcut: literal paths only; `$VAR`, `~` and `%VAR%` are never expanded because this
+// warning must not evaluate a shell string, so such a folder resolves as plain text.
 function scan(command, cwd) {
   let dir = cwd || process.cwd();
+  const pushed = [];
   for (const segment of shellSegments(String(command || ""))) {
     if (RENAME_RE.test(segment)) {
       const git = GIT_MV_RE.exec(segment);
@@ -45,7 +50,10 @@ function scan(command, cwd) {
       continue;
     }
     const cd = CD_RE.exec(segment);
-    if (cd) dir = path.resolve(dir, unquote(cd[1]));
+    if (cd) {
+      if (/^push/i.test(cd[1])) pushed.push(dir);
+      dir = path.resolve(dir, unquote(cd[2]));
+    } else if (POP_RE.test(segment) && pushed.length) dir = pushed.pop();
   }
   return { hit: false, dir };
 }

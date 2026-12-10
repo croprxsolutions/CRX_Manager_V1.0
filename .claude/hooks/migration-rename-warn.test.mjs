@@ -57,4 +57,10 @@ assert.match(await renameWarning(`cd supabase/migrations && ${bare}`, home, { vi
 assert.deepEqual(lookedUp, [migDir], "PR lookup reuses the resolved folder");
 assert.equal(await renameWarning("git mv ../../src/a.ts ../../src/b.ts", migDir, { view: record }), "");
 assert.deepEqual(lookedUp, [migDir], "no lookup for a rename outside the folder");
+// popd/Pop-Location return to the folder before the matching push (Luna on #3255).
+assert.equal(renamesMigration("pushd supabase/migrations && popd && git mv src/a.ts src/b.ts", home), false, "popd leaves the folder");
+assert.equal(renameDir("pushd supabase/migrations && popd && git mv src/a.ts src/b.ts", home), home);
+assert.equal(renamesMigration(`Push-Location supabase/migrations; ${bare}`, home), true, "Push-Location into the folder");
+assert.equal(renamesMigration("Push-Location -Path supabase/migrations; Pop-Location; Move-Item src/a.ts src/b.ts", home), false, "Pop-Location leaves the folder");
+assert.equal(renameDir(`pushd sub && pushd supabase/migrations && popd && cd supabase/migrations && ${bare}`, home), path.resolve(home, "sub", "supabase", "migrations"), "pops one level at a time");
 console.log("migration-rename-warn tests passed");

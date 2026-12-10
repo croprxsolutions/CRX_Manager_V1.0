@@ -128,7 +128,7 @@ import { collect as collectStamps, staleStampWarning } from "./next-migration-st
 //   FINDING MED|LOW: <file:line> - <summary>               zero or more
 //   FOLLOW_UP <severity> [<tag>]: <file:line> - <summary>  only for tags the caller's review allows
 //   CODEX_PROOF_VERDICT: CLEAN                            last non-blank line, exactly once
-// Blank lines are ignored; every other line (prose, Markdown, indentation, a BLOCKER/HIGH FINDING,
+// Blank or whitespace-only lines are ignored; trailing spaces/tabs on any other line, and every other line (prose, Markdown, indentation, a BLOCKER/HIGH FINDING,
 // a second framing line, a case variant) refuses the report, and the review is rerun.
 // A BLOCKERS report stays free-form (owner acceptance parses its SOL_FINDING lines); it never mints.
 export const CODEX_VERDICT_TOKEN = "CODEX_PROOF_VERDICT";
@@ -146,8 +146,10 @@ const SOL_FOLLOW_UP_ROW_RE = new RegExp(
 export function parseSolCleanReport(stdout, { followUpTags = [] } = {}) {
   const rows = String(stdout ?? "")
     .split(/\r?\n/)
-    .map((text, index) => ({ text: text.trimEnd(), n: index + 1 }))
-    .filter((row) => row.text);
+    .map((text, index) => ({ text, n: index + 1 }))
+    .filter((row) => row.text.trim());
+  const padded = rows.find((row) => row.text !== row.text.trimEnd());
+  if (padded) return { problem: `line ${padded.n} has trailing spaces or tabs` };
   if (rows[0]?.text !== SOL_REPORT_HEADER) return { problem: `the first line is not exactly "${SOL_REPORT_HEADER}"` };
   if (rows.length < 2 || rows.at(-1).text !== SOL_CLEAN_LINE) return { problem: `the last line is not exactly "${SOL_CLEAN_LINE}"` };
   const findings = [];

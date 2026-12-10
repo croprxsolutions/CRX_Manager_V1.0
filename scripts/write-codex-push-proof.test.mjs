@@ -884,10 +884,29 @@ for (const [label, stdout, tags] of [
   ["follow-up with unknown severity", solReport("FOLLOW_UP SEVERE [PRE-EXISTING]: a.ts:1 - x"), PRE],
   ["follow-up without a tag", solReport("FOLLOW_UP HIGH: a.ts:1 - x"), PRE],
   ["legacy follow-up heading", solReport("PRE-EXISTING FOLLOW-UPS", "- HIGH [PRE-EXISTING] a.ts:1 - x"), PRE],
+  ["header with trailing spaces", `${SOL_REPORT_HEADER}  \n${CODEX_VERDICT_TOKEN}: CLEAN`],
+  ["header with a trailing tab", `${SOL_REPORT_HEADER}\t\n${CODEX_VERDICT_TOKEN}: CLEAN`],
+  ["finding with trailing spaces", solReport("FINDING LOW: a.ts:1 - x  ")],
+  ["finding with a trailing tab", solReport("FINDING MED: a.ts:1 - x\t")],
+  ["follow-up with trailing spaces", solReport("FOLLOW_UP HIGH [PRE-EXISTING]: a.ts:1 - x "), PRE],
+  ["follow-up with a trailing tab", solReport("FOLLOW_UP HIGH [PRE-EXISTING]: a.ts:1 - x\t"), PRE],
+  ["verdict with trailing spaces", `${SOL_REPORT_HEADER}\n${CODEX_VERDICT_TOKEN}: CLEAN  `],
+  ["verdict with a trailing tab", `${SOL_REPORT_HEADER}\n${CODEX_VERDICT_TOKEN}: CLEAN\t`],
+  ["CRLF verdict with trailing space", `${SOL_REPORT_HEADER}\r\n${CODEX_VERDICT_TOKEN}: CLEAN \r\n`],
 ]) {
   assert.equal(verdictOf(stdout, tags), null, label);
   assert.ok(parseSolCleanReport(stdout, { followUpTags: tags }).problem, `${label}: names a problem`);
 }
+assert.equal(
+  verdictOf(["", SOL_REPORT_HEADER, " \t", "FINDING LOW: a.ts:1 - x", "\t", "FOLLOW_UP MED [PRE-EXISTING]: b.ts:2 - y", "   ", `${CODEX_VERDICT_TOKEN}: CLEAN`, " ", ""].join("\r\n"), PRE),
+  "clean",
+  "CRLF with whitespace-only blank lines is still accepted",
+);
+// Trailing padding is named by line only, never echoed.
+assert.equal(
+  parseSolCleanReport(solReport("FINDING LOW: a.ts:1 - sk-SECRET "), {}).problem,
+  "line 2 has trailing spaces or tabs",
+);
 // An unknown tag is named by line only: the raw tag text is reply content and never echoed.
 assert.equal(
   parseSolCleanReport(solReport("FOLLOW_UP HIGH [sk-SECRET]: a.ts:1 - x"), { followUpTags: PRE }).problem,

@@ -99,6 +99,12 @@ function SalesRepRebates() {
   return <p role="status">{access === 'checking' ? 'Checking Rebates access…' : 'Rebates is unavailable right now. Refresh to try again.'}</p>;
 }
 
+// A failure that gives no clear answer: the claim may still have saved, so its key must be kept.
+function isUnconfirmedClaimFailure(err: unknown): boolean {
+  if (isDefinitiveRpcRejection(err) || getIdempotencyBindingRejection(err)) return false;
+  return !(err instanceof Error && err.message.includes('was already created by an earlier attempt'));
+}
+
 function formatClaimTotal(amounts: number[]): string {
   let total = 0n;
   for (const cents of amounts) {
@@ -471,7 +477,7 @@ function Rebates() {
         if (profile) logActivity({ event: 'rebate_claim_created', description: `Rebate claim ${result.claim_number} created`, performedBy: profile.id });
         return result;
       } catch (err) {
-        if (!isDefinitiveRpcRejection(err) && !(err instanceof Error && err.message.includes('was already created by an earlier attempt')) && !getIdempotencyBindingRejection(err)) {
+        if (isUnconfirmedClaimFailure(err)) {
           setClaimUnconfirmed(true);
           fetchClaims();
         }

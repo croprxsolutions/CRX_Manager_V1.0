@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import PageHeader from '../components/ui/PageHeader';
 import PinnedAction from '../components/ui/PinnedAction';
 import { LoadFailedState } from '../components/ui/EmptyState';
@@ -41,6 +41,8 @@ export default function MixerTablet() {
   const [saving, setSaving] = useState(false);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
   const [unsettledLoadId, setUnsettledLoadId] = useUnsettledLoadId(profile?.id);
+  // Tanks whose confirm was already sent: a retry resends the same key so a lost reply is learned, never re-checked.
+  const sentTanks = useRef(new Set<string>());
 
   function toggle(jobId: string) {
     setSelected((current) => (current.has(jobId)
@@ -128,10 +130,11 @@ export default function MixerTablet() {
   async function confirm(request: ConfirmLoadRequest) {
     setSaving(true);
     try {
-      if (await planChangedWhileOpen()) {
+      if (!sentTanks.current.has(request.loadId) && await planChangedWhileOpen()) {
         toast('error', 'The office changed the plan for this job while this tank was open, or it could not be checked. Go back to jobs and start this tank again: it will show the current plan. Nothing was saved.');
         return;
       }
+      sentTanks.current.add(request.loadId);
       const load = await confirmLoad(request, tankConfirmKey(request.loadId));
       setUnsettledLoadId(null);
       toast('success', 'Load confirmed. CRX stock was taken from the confirmed amounts.');

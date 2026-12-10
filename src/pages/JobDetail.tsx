@@ -54,7 +54,7 @@ import Breadcrumbs from '../components/ui/Breadcrumbs';
 import SectionCard from '../components/ui/SectionCard';
 import SectionJumpBar from '../components/ui/SectionJumpBar';
 import { parseLocalDate, todayInBusinessTz, BUSINESS_TIMEZONE } from '../lib/dateUtils';
-import { isExactDecimalText, quantitySurvivesSave, quantityTimesDollarsCents } from '../lib/money';
+import { isExactDecimalText, quantitySurvivesSave } from '../lib/money';
 import { applyChemEdit, autofillPriceText, priceTextInLineUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, reconcileChemAutofillUnits, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
 import { compareToMaxRate, normalizeRateUnit, phiHarvestWarning } from '../lib/labelGuardrails';
 import { rateUnitOptionsForProduct, asProductForm } from '../lib/units';
@@ -90,6 +90,7 @@ import {
   jobSaveErrorMessage,
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
+  legacyCustomerSuppliedLocked,
   loadActiveJobSourceVendors,
   loadJobChemicalSources,
   loadJobVendorDisplayData,
@@ -138,7 +139,7 @@ import type { Json } from '../types/supabase';
 import type { ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { JobChemicalProductPicker } from '../components/jobs/JobChemicalProductPicker';
 import JobLabelCorrectionsNotice from '../components/jobs/JobLabelCorrectionsNotice';
-import { buildJobChemicalsPayload, calculateJobChemicalTotals, withVendorDecidedSupply } from '../lib/jobChemicalPayload';
+import { buildJobChemicalsPayload, calculateJobChemicalTotals, costTextWhenBillableAgain, withVendorDecidedSupply } from '../lib/jobChemicalPayload';
 import {
   FIELD_BILLING_DEFAULT_CREW_COLUMNS, JOB_CHEMICAL_COLUMNS, JOB_CHEMICAL_CREW_COLUMNS,
   JOB_COLUMNS, JOB_CREW_COLUMNS, JOB_FIELD_SHARE_CREW_COLUMNS, PRODUCT_COLUMNS, withAdminCosts,
@@ -507,8 +508,19 @@ function sourceReadCoversJobChemicalRows(
   job: JobDbRow,
 ): boolean {
   if (!featureReady || isCrew) return true;
-  return sourceRead.available
-    && (job.job_chemicals || []).every((chemical) => Object.prototype.hasOwnProperty.call(sourceRead.sourcesByChemicalId, chemical.id));
+  // Both ways: a source row the job read lacks means the two reads saw different lines (lane A R2).
+  if (!sourceRead.available || !Array.isArray(job.job_chemicals)) return false;
+  const sourceIds = Object.keys(sourceRead.sourcesByChemicalId);
+  return sourceIds.length === job.job_chemicals.length
+    && job.job_chemicals.every((chemical) => Object.prototype.hasOwnProperty.call(sourceRead.sourcesByChemicalId, chemical.id));
+}
+
+// A saved vendor the screen could not name is not "read" either (lane A R3); true when there are none.
+function chemicalSourcesFullyRead(
+  sourceReadCoversRows: boolean,
+  vendorDisplay: { sourceVendorIds: string[]; available: boolean },
+): boolean {
+  return sourceReadCoversRows && (vendorDisplay.sourceVendorIds.length === 0 || vendorDisplay.available);
 }
 
 async function fetchJobDetailSupplementalReads(
@@ -546,6 +558,7 @@ async function fetchJobDetailSupplementalReads(
     defaultsError: sharesRead.defaultsError,
     sourceRead,
     sourceReadCoversRows,
+    chemicalSourcesRead: chemicalSourcesFullyRead(sourceReadCoversRows, vendorDisplay),
     vendorDisplay,
     savedApplicationServiceBilling,
     applicationServiceBillingLoadFailed: APPLICATION_SERVICE_BILLING_DB_READY && !isCrew && !!job.application_service_id
@@ -564,7 +577,7 @@ const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(r
 // with no stated price or no known tier it is blanked and chemRowDefects asks for one, instead of
 // billing it at $0. On a batch job a $0 cost is re-costed the way save_job costs it.
 function amountsWhenBillableAgain(
-  row: ChemRow, p: PickerProduct | undefined, pricingTier: unknown, batchJob: boolean,
+  row: ChemRow, p: PickerProduct | undefined, pricingTier: unknown, batchJob: boolean, costIsTyped: boolean,
 ): Pick<ChemRow, 'price_per_unit_cents' | 'cost_per_unit_cents'> {
   const out = { price_per_unit_cents: row.price_per_unit_cents, cost_per_unit_cents: row.cost_per_unit_cents };
   if (row.product_id && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) {
@@ -577,7 +590,7 @@ function amountsWhenBillableAgain(
   // shortcut: an estimate from the product's current cost; save_job prefers a same-product saved
   // line's cost and owns the stored total. Show the server's cost if exact admin cost parity is needed.
   if (batchJob && p && isBlankOrZeroAmount(rawCost)) {
-    out.cost_per_unit_cents = priceTextInLineUnit(p.unit_size, row.unit, quantityTimesDollarsCents(1, p.current_cost || 0)) || rawCost;
+    out.cost_per_unit_cents = costTextWhenBillableAgain(rawCost, p.unit_size, row.unit, p.current_cost || 0, costIsTyped);
   }
   return out;
 }
@@ -2015,6 +2028,7 @@ export default function JobDetail() {
     return [...byId.values()];
   }, [activeSourceVendors, savedSourceVendors]);
   const vendorSourcingOn = jobSupportsVendorSourcing(FIELD_SOURCED_FROM_DB_READY, !isCrew, jobStockPath);
+  const legacySupplyLocked = legacyCustomerSuppliedLocked(FIELD_SOURCED_FROM_DB_READY, !isCrew, jobStockPath);
   // The rows as they bill: on a batch job the vendor, not the checkbox, decides customer supplied.
   // Until the line sources are read the saved ticks stand (the database set them from the vendor).
   const billedChemRows = useMemo(
@@ -2722,7 +2736,7 @@ export default function JobDetail() {
     // Adding an await here re-opens the partial-install window described above; put any
     // new round trip in phase 1, above the last isCurrentLoad() check.
     setJobNumber(j.job_number);
-    setChemicalSourceRead({ jobKey: id!, available: sourceReadCoversRows });
+    setChemicalSourceRead({ jobKey: id!, available: detailReads.chemicalSourcesRead });
     setSavedSourceVendors(vendorDisplay.sourceVendors);
     setSavedSourceVendorIds(vendorDisplay.sourceVendorIds);
     setSavedApplicationServiceBillingSnapshot({
@@ -3571,9 +3585,12 @@ export default function JobDetail() {
 
     setSaving(true);
     try {
+      // One decision for the marker and the line sources: batch save_job refuses a batch save without both.
+      const sourceAwareSave = vendorSourcingOn && chemicalSourceDataAvailable;
       const payload = {
         // save_job refuses JOB_CHANGED_SINCE_LOADED when the job no longer matches this (20270302160000).
         ...(versionAtSave ? { expected_version: versionAtSave } : {}),
+        ...(sourceAwareSave ? { chemicals_source_aware: true } : {}),
         customer_id: customerId,
         job_date: jobDate,
         scheduled_time: scheduledTime || null,
@@ -3617,10 +3634,7 @@ export default function JobDetail() {
         sort_order: i,
       }));
 
-      const chemsPayload = buildJobChemicalsPayload(
-        billedChemRows,
-        vendorSourcingOn && chemicalSourceDataAvailable,
-      );
+      const chemsPayload = buildJobChemicalsPayload(billedChemRows, sourceAwareSave);
 
       const newAssigneeIsApplicator = applicators.some((p) => p.id === applicatorId && p.role === 'applicator');
       // Mirrors the trigger's role='applicator' + active guard; the picker is active-only, so we never notify about a displacement that didn't happen.
@@ -4577,7 +4591,7 @@ export default function JobDetail() {
     updated[i] = { ...row, ...patch, customer_supplied: nextSupplied };
     if (!nextSupplied && (wasSupplied || returningToCrxStock)) {
       const p = allProducts.find((ap) => ap.id === row.product_id);
-      updated[i] = { ...updated[i], ...amountsWhenBillableAgain(row, p, customerPricingTier, vendorSourcingOn) };
+      updated[i] = { ...updated[i], ...amountsWhenBillableAgain(row, p, customerPricingTier, vendorSourcingOn, isAdmin) };
     }
     setChemRows(updated);
   };
@@ -5544,7 +5558,7 @@ export default function JobDetail() {
                         id={`cust-supp-${i}`}
                         checked={billedChemRows[i].customer_supplied}
                         onChange={() => toggleChemSupplied(i)}
-                        disabled={!canEdit || vendorSourcingOn}
+                        disabled={!canEdit || legacySupplyLocked}
                         className="h-4 w-4 rounded border-gray-300 text-crx-green focus:ring-crx-green disabled:opacity-50"
                       />
                       <label htmlFor={`cust-supp-${i}`} className="text-xs font-medium text-secondary select-none">

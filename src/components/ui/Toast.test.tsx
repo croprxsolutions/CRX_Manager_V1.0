@@ -106,6 +106,22 @@ describe('ToastProvider + useToast', () => {
     expect(screen.queryByText('Will vanish')).not.toBeInTheDocument();
   });
 
+  it('cancels pending hide timers when the provider unmounts', () => {
+    const { unmount } = render(
+      <ToastProvider>
+        <ToastTrigger type="success" message="Left open" />
+      </ToastProvider>
+    );
+    fireEvent.click(screen.getByText('Show Toast'));
+    fireEvent.click(screen.getByText('Show Toast'));
+    expect(vi.getTimerCount()).toBe(2);
+
+    unmount();
+
+    // A timer left running would fire after a test file's DOM is gone ("window is not defined", #3314).
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('removes toast when dismiss button is clicked', () => {
     render(
       <ToastProvider>

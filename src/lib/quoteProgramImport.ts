@@ -1,0 +1,303 @@
+import type { Product, UnitConversion } from '../types';
+import { parseDollarsToCentsSigned } from './parseCents';
+import { isTierPriceMissing, recalcItem } from './quoteCalc';
+import { assignQuoteProduct } from './quoteProductLine';
+import { FORM_UNIT_RULES, rateUnitOptionsForProduct } from './units';
+
+type SavedRow = {
+  number: number;
+  productId: string | null;
+  savedName: string;
+  rate: unknown;
+  rateUnit: string | undefined;
+  pass: string;
+  staffNote: string;
+};
+
+type SavedProgram = {
+  position: number;
+  name: string;
+  crop: string;
+  season: string;
+  rows: SavedRow[];
+};
+
+type ParsedPrograms =
+  | { kind: 'unreadable' }
+  | { kind: 'parsed'; programs: SavedProgram[]; skippedProgramRows: number[] };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readRow(value: unknown, index: number): SavedRow {
+  const row = isRecord(value) ? value : {};
+  const { product_id: id, rate_unit: unit } = row;
+  return {
+    number: index + 1,
+    productId: typeof id === 'string' && (unit === undefined || typeof unit === 'string') ? id : null,
+    savedName: typeof row.product_name === 'string' ? row.product_name : '',
+    rate: row.rate,
+    rateUnit: typeof unit === 'string' ? unit : undefined,
+    pass: (typeof row.section_name === 'string' && row.section_name.trim()) || 'Program pass',
+    staffNote: typeof row.notes === 'string' ? row.notes.trim() : '',
+  };
+}
+
+function isProgram(value: unknown): value is {
+  name: string; crop_type: string; season: string; items: unknown[]; is_active: boolean;
+} {
+  return isRecord(value)
+    && typeof value.name === 'string' && !!value.name.trim()
+    && typeof value.crop_type === 'string'
+    && typeof value.season === 'string'
+    && typeof value.is_active === 'boolean'
+    && Array.isArray(value.items);
+}
+
+/** A missing settings row (including an RLS-filtered read) is an empty list. */
+export function parseQuotePrograms(settingValue: string | null): ParsedPrograms {
+  let stored: unknown;
+  try {
+    stored = settingValue === null ? [] : JSON.parse(settingValue);
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (!Array.isArray(stored)) return { kind: 'unreadable' };
+
+  const programs: SavedProgram[] = [];
+  const skippedProgramRows: number[] = [];
+  stored.forEach((value: unknown, position) => {
+    if (!isProgram(value)) {
+      skippedProgramRows.push(position + 1);
+    } else if (value.is_active === true) {
+      // Position is the identity. Stored IDs may be missing or duplicated.
+      programs.push({
+        position, name: value.name, crop: value.crop_type, season: value.season, rows: value.items.map(readRow),
+      });
+    }
+  });
+  return { kind: 'parsed', programs, skippedProgramRows };
+}
+
+const ACRES_ERROR = 'Enter acres as a number of 0 or more.';
+
+export function parseQuoteProgramAcres(value: string, badInput = false): { acres: number | null; error?: string } {
+  if (badInput) return { acres: null, error: ACRES_ERROR };
+  if (value === '') return { acres: null };
+  // Match the line's number input (step any, minimum 0), including decimal exponents.
+  const acres = Number(value);
+  return /^-?(?:\d+|\d*\.\d+)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(acres) && acres >= 0
+    ? { acres }
+    : { acres: null, error: ACRES_ERROR };
+}
+
+function findConversion(unit: string, conversions: UnitConversion[]) {
+  return conversions.find((row) => row.unit.toLowerCase() === unit.toLowerCase());
+}
+
+function hasPositiveFactor(row: UnitConversion | undefined): row is UnitConversion {
+  return row != null && Number.isFinite(row.factor_oz) && row.factor_oz > 0;
+}
+
+function isCountUnit(unit: string) {
+  return ['ea', 'unit'].includes(unit.toLowerCase());
+}
+
+function validStockUnit(product: Product, conversions: UnitConversion[]) {
+  const form = product.product_form;
+  const isCountForm = form === 'seed' || form === 'each';
+  const unit = isCountForm ? product.inventory_unit : product.inventory_unit || product.unit_size;
+  const conversion = unit ? findConversion(unit, conversions) : undefined;
+  if (!unit || !hasPositiveFactor(conversion)) return null;
+  if (isCountForm) {
+    return FORM_UNIT_RULES[form].some((allowed) => allowed.toLowerCase() === unit.toLowerCase()) ? unit : null;
+  }
+  return !isCountUnit(unit) && conversion.unit_type === form ? unit : null;
+}
+
+function readRateUnit(row: SavedRow, product: Product, stockUnit: string, conversions: UnitConversion[]) {
+  const form = product.product_form;
+  const isCountForm = form === 'seed' || form === 'each';
+  const savedUnit = row.rateUnit ?? '';
+  if (!isCountForm && isCountUnit(savedUnit)) return { reason: 'Count units must be entered by hand' };
+
+  const requested = isCountForm && !savedUnit.trim() ? stockUnit : savedUnit;
+  const options = rateUnitOptionsForProduct(conversions, form, stockUnit);
+  const option = options.find((candidate) => requested === candidate.unit) ?? findConversion(requested, options);
+  if (option && hasPositiveFactor(findConversion(option.unit, conversions))) return { unit: option.unit };
+  return { reason: `Program unit '${savedUnit}' doesn't fit this product` };
+}
+
+function buildLine(product: Product, tier: number, rate: number, unit: string, acres: number | null) {
+  const empty = {
+    product_id: '', sort_order: 1, notes: null, price_per_unit: 0, price_override: null,
+    current_cost: 0, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null,
+    price_per_acre: null, acres: null, total_units_needed: null, unit_size: null,
+    profit: 0, total_price: 0, net_margin: 0, calc_mode: 'rate_acres' as const, price_unit: null,
+  };
+  return {
+    ...assignQuoteProduct(empty, { ...product }, tier),
+    actual_rate: rate,
+    rate_unit: unit,
+    acres,
+    ...(acres === null ? {} : { acres_source: 'typed' as const }),
+  };
+}
+
+type ProgramLine = ReturnType<typeof buildLine>;
+type AcceptedRow = { number: number; line: ProgramLine; stockUnit: string; staffNote: string };
+type SkippedRow = { number: number; productId: string | null; reason: string };
+type ProgramPass = { name: string; rows: (AcceptedRow | SkippedRow)[] };
+
+export type QuoteProgramPreview = {
+  customerId: string;
+  acres: number | null;
+  passes: ProgramPass[];
+  acceptedCount: number;
+};
+
+type PreviewInputs = {
+  customerId: string;
+  tier: number;
+  products: readonly Product[];
+  conversions: UnitConversion[];
+  acres: number | null;
+};
+
+function checkRow(row: SavedRow, product: Product | undefined, inputs: PreviewInputs): AcceptedRow | SkippedRow {
+  const skip = (reason: string): SkippedRow => ({ number: row.number, productId: row.productId, reason });
+  if (row.productId === null) return skip(`Row ${row.number} could not be read`);
+  if (!product) return skip(`Product no longer active or not found: ${row.savedName}`);
+  if (!product.product_form || !['liquid', 'dry', 'seed', 'each'].includes(product.product_form)) {
+    return skip("Product's form is not set or not supported; fix it on the product page");
+  }
+  const stockUnit = validStockUnit(product, inputs.conversions);
+  if (!stockUnit) return skip("Product's stock unit can't be used for rates; fix it on the product page");
+  if (row.rate == null) return skip('No rate in the program');
+  if (typeof row.rate !== 'number' || !Number.isFinite(row.rate) || row.rate <= 0) {
+    return skip('Program rate is not a positive number');
+  }
+  const rateUnit = readRateUnit(row, product, stockUnit, inputs.conversions);
+  if (rateUnit.unit === undefined) return skip(rateUnit.reason);
+  if (isTierPriceMissing(product, inputs.tier)) return skip("No price for this customer's tier");
+  // The hand picker has no additional product eligibility rule after the active catalog filter.
+  const draft = buildLine(product, inputs.tier, row.rate, rateUnit.unit, inputs.acres);
+  const line = recalcItem<ProgramLine>(draft, product, inputs.tier, inputs.conversions);
+  if (![line.total_units_needed, line.price_per_unit, line.total_price].every(Number.isFinite)) {
+    return skip('Amount too large; check the rate and acres');
+  }
+  return { number: row.number, line, stockUnit, staffNote: row.staffNote };
+}
+
+export function previewQuoteProgram(program: SavedProgram, inputs: PreviewInputs): QuoteProgramPreview {
+  const products = new Map(inputs.products.filter((product) => product.is_active === true).map((product) => [product.id, product]));
+  const passes = new Map<string, ProgramPass>();
+  let acceptedCount = 0;
+  for (const row of program.rows) {
+    const key = row.pass.toLowerCase();
+    const pass = passes.get(key) ?? { name: row.pass, rows: [] };
+    const checked = checkRow(row, row.productId === null ? undefined : products.get(row.productId), inputs);
+    pass.rows.push(checked);
+    passes.set(key, pass);
+    if ('line' in checked) acceptedCount++;
+  }
+  return { customerId: inputs.customerId, acres: inputs.acres, passes: [...passes.values()], acceptedCount };
+}
+
+function reviewValues(row: AcceptedRow | SkippedRow) {
+  if ('reason' in row) return [row.number, row.productId, row.reason];
+  const { line, stockUnit, staffNote } = row;
+  const { product } = line;
+  // Compare the recorded package fields in the same precedence as the quote's package label.
+  const container = product.container_size != null && product.container_unit
+    ? [product.container_size, product.container_unit] : null;
+  const packageValue = product.packaging_variant || product.unit_size || container;
+  const cents = (dollars: number) => parseDollarsToCentsSigned(String(dollars)) ?? dollars;
+  return [
+    row.number, line.product_id, product.product_name, packageValue, line.actual_rate, line.rate_unit,
+    stockUnit, line.total_units_needed, cents(line.price_per_unit), cents(line.total_price), staffNote,
+  ];
+}
+
+export function quoteProgramPreviewChanged(before: QuoteProgramPreview, after: QuoteProgramPreview): boolean {
+  const compared = (preview: QuoteProgramPreview) => [
+    preview.customerId, preview.acres,
+    preview.passes.map((pass) => [pass.name, pass.rows.map(reviewValues)]),
+  ];
+  return JSON.stringify(compared(before)) !== JSON.stringify(compared(after));
+}
+
+type SectionContext = {
+  _key: string;
+  sort_order: number;
+  items: readonly { _key: string }[];
+};
+
+type StarterSection = SectionContext & {
+  id?: string;
+  section_name: string;
+  section_notes?: string | null;
+  section_header_notes?: string | null;
+  field_id?: string | null;
+  needed_by_date?: string | null;
+  timing?: string | null;
+  confidence?: string | null;
+  confidence_set_at_switch_on?: boolean;
+  confidence_reviewed?: boolean;
+};
+
+export function canReplaceQuoteStarter(sections: readonly StarterSection[], starterKey: string | null): boolean {
+  const [section] = sections;
+  return sections.length === 1 && section._key === starterKey
+    && section.id == null && section.items.length === 0 && section.section_name === 'Section 1'
+    && !section.section_notes && !section.section_header_notes && !section.field_id && !section.needed_by_date
+    && section.timing == null && section.confidence == null
+    && !section.confidence_set_at_switch_on && !section.confidence_reviewed;
+}
+
+type ProgramSectionDraft = {
+  _key: string;
+  section_name: string;
+  section_notes: null;
+  section_header_notes: null;
+  needed_by_date: null;
+  field_id: null;
+  confidence: null;
+  items: (ProgramLine & { _key: string })[];
+};
+
+export function buildQuoteProgramSections(
+  preview: QuoteProgramPreview, currentSections: readonly SectionContext[], keyPrefix: string,
+): ProgramSectionDraft[] {
+  const usedKeys = new Set(currentSections.flatMap((section) => [section._key, ...section.items.map((item) => item._key)]));
+  let keyIndex = 0;
+  const nextKey = () => {
+    let key: string;
+    do {
+      key = `${keyPrefix}-${++keyIndex}`;
+    } while (usedKeys.has(key));
+    return key;
+  };
+  return preview.passes.flatMap((pass) => {
+    const lines = pass.rows.flatMap((row) => 'line' in row ? [row.line] : []);
+    if (!lines.length) return [];
+    return [{
+      _key: nextKey(), section_name: pass.name, confidence: null,
+      section_notes: null, section_header_notes: null, needed_by_date: null, field_id: null,
+      items: lines.map((line, index) => ({ ...line, _key: nextKey(), sort_order: index + 1 })),
+    }];
+  });
+}
+
+export type QuoteProgramImportResult = { quoteId: string; sections: ProgramSectionDraft[] };
+
+/** Call inside the quote's functional state update, using the latest sections. */
+export function appendQuoteProgramSections<T extends StarterSection>(
+  current: T[], added: readonly ProgramSectionDraft[], starterKey: string | null,
+): (T | (ProgramSectionDraft & { sort_order: number }))[] {
+  if (!added.length) return current;
+  const kept = canReplaceQuoteStarter(current, starterKey) ? [] : current;
+  const lastOrder = kept.at(-1)?.sort_order ?? 0;
+  return [...kept, ...added.map((section, index) => ({ ...section, sort_order: lastOrder + index + 1 }))];
+}

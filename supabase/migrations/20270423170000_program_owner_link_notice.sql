@@ -43,14 +43,14 @@
 -- the seven columns the insert writes, notifications has no CHECK constraint (none today; one could refuse the notice), row
 -- security is on for notifications and the reserving policy does not exist yet. The postflight refuses unless the function
 -- is exactly this file's and the policy is exactly the one above. The pins come from a replay of every migration on
--- staging c7fa172c1; read the live md5 (read-only) before applying, and restamp if staging's
+-- staging 7f95192a0; read the live md5 (read-only) before applying, and restamp if staging's
 -- newest stamp passes this file's.
 --
 -- ROLLBACK: scripts/smoke/program-owner-link-notice-reverse.sql (preflight expects THIS file's definition, postflight the
 -- 20270410160000 one; it also drops the reserving policy). Notices already sent stay in the owners' bells (they are ordinary notifications rows).
 --
 -- Proof: node scripts/smoke/prove-program-owner-link-notice-real-schema.mjs; smoke: scripts/smoke/smoke-program-owner-link-notice.sql
--- ORDERING: above staging's newest 20270422210000.
+-- ORDERING: above staging's newest 20270423110000.
 
 DO $apply$
 DECLARE

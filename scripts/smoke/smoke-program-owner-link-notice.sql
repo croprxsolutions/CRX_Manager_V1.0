@@ -1,5 +1,5 @@
 -- Run only on a disposable migrated database. The sentinel rolls back every fixture.
--- Program owner notice (20270423120000): when someone other than the program quote's creator links a job field to that
+-- Program owner notice (20270423170000): when someone other than the program quote's creator links a job field to that
 -- program, the creator gets exactly one bell notice (a short one about the quote if their Jobs page is off). Nobody else
 -- does: not the person linking, not an admin.
 DO $smoke$

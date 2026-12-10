@@ -1,6 +1,6 @@
 ## 2026-12-09 — Program owner notice: review leftovers not changed (Sol advisory, #2819 follow-up)
 
-**Severity:** HIGH accepted by Taha (2026-12-10), MEDs and LOWs below. **Area:** `set_job_payer_program_link` owner notice (`20270423120000`). **Status:** OPEN. **Owner:** Taha. **Tracked:** none yet.
+**Severity:** HIGH accepted by Taha (2026-12-10), MEDs and LOWs below. **Area:** `set_job_payer_program_link` owner notice (`20270423170000`). **Status:** OPEN. **Owner:** Taha. **Tracked:** none yet.
 
 - RESOLVED (Taha, 2026-12-09 "2819 A"): an owner whose Jobs page is off now gets a short notice about the quote with no job details (`decision-log.d/2026-12-09-program-owner-notice-jobs-page-off.md`).
 - MED: the apply locks the existing function but cannot lock a new overload another session creates in the same instant; the postflight recounts overloads, so only a commit between the recount and this commit slips through. Live applies run one at a time. Same as the Office Prep card file.

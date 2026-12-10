@@ -1485,7 +1485,8 @@ function drawActivityLog(p: Page): void {
   if (p.y + 60 > p.bottom) newPage(p);
   drawSectionTitle(p, 'INVOICE ACTIVITY LOG', `Ends at the ${label.toLowerCase()}`);
   const body: Row[] = rows.map((r) => [r.date ? fmtDate(r.date) : '', r.transaction, r.description, fmt(r.amountCents), fmt(r.balanceCents)]);
-  body.push([label, '', '', '', fmt(data.balance_cents)].map((content) => ({ content, styles: { fontStyle: 'bold', lineWidth: 0 } })));
+  // The label spans the empty cells, so "Credit remaining" never wraps in the narrow Date column.
+  body.push([{ content: label, colSpan: 4 }, { content: fmt(data.balance_cents) }].map((cell) => ({ ...cell, styles: { fontStyle: 'bold', lineWidth: 0 } })));
   drawTable(p, ['Date', 'Transaction', 'Description', 'Amount', 'Balance'], body,
     { 0: { cellWidth: 62 }, 1: { cellWidth: 84 }, 2: { cellWidth: 'auto' }, 3: { halign: 'right', cellWidth: 72 }, 4: { halign: 'right', cellWidth: 72, fontStyle: 'bold' } });
   const paidOn = paidInFullOn(data);
@@ -1499,13 +1500,17 @@ function drawActivityLog(p: Page): void {
   }
 }
 
-/** The day the last payment row brought a posted invoice to $0, for "Paid in full on <date>. Thank you." */
+/**
+ * The day of the last payment, prepay or credit that brought the invoice to $0, for "Paid in full on <date>. Thank you."
+ * A taken early-pay discount doesn't move the day, so a reader who sees it only as an undated stored total (a rep: no
+ * read on write_offs) prints the same day as the email (runtime MED). A balance a write-off closed was not paid (F1).
+ */
 export function paidInFullOn(data: InvoicePdfData): string | null {
   if (data.balance_cents !== 0 || data.total_amount_cents <= 0 || isDeadStatus(data.status) || data.invoice_type === 'credit_memo') return null;
-  const rows = invoiceActivityLog(data);
-  // A balance a write-off closed was not paid (gate F1); a taken early-pay discount (DISCOUNT) still was.
+  const rows = invoiceActivityLog(data).slice(1);
   if (rows.some((r) => r.transaction === 'WRITE-OFF')) return null;
-  return rows.length > 1 ? rows[rows.length - 1].date : null;
+  const paid = rows.filter((r) => r.transaction !== 'DISCOUNT');
+  return paid.length > 0 && paid.every((r) => r.date) ? paid[paid.length - 1].date : null;
 }
 
 /** The tear-off stub's height, dashed rule to last line. */

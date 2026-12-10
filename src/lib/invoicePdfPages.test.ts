@@ -240,6 +240,28 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
     }
   });
 
+  it('a rep (no read on write_offs) still sees the early-pay discount and Paid in full on the payment day (runtime MED)', () => {
+    // The rep's ledger read: the payment row only; the write-off is the stored total alone.
+    const { texts } = draw({ ...page2, activity: [{ kind: 'PAY', date: '2026-11-10', cents: 183452, description: 'Payment, check #2210' }] });
+    expect(texts).toContain('Early-pay discount');
+    expect(texts).not.toContain('Write-off');
+    expect(texts).toContain('Paid in full on 11/10/2026. Thank you.');
+  });
+
+  it("a credit memo's log ends on one line reading Credit remaining (runtime LOW)", () => {
+    const memo: InvoicePdfData = {
+      ...page1, invoice_number: 'CM-2026-0003', invoice_type: 'credit_memo', status: 'posted', shares: undefined,
+      items: [{ description: 'Return credit', product_name: 'Return credit', quantity: 1, unit_size: 'EA', unit_price_cents: -10596, extended_cents: -10596 }],
+      total_amount_cents: -10596, paid_amount_cents: 0, credit_applied_cents: 5000, balance_cents: -5596,
+      activity: [{ kind: 'CREDIT', date: '2026-11-25', cents: 5000, description: 'Applied to invoice CS-2026-0012-1' }],
+    };
+    const { log } = draw(memo);
+    const title = log.find((d) => d.text === 'INVOICE ACTIVITY LOG')!;
+    const after = log.filter((d) => d.page === title.page && d.y > title.y);
+    expect(after.map((d) => d.text)).toContain('Credit remaining');
+    expect(after.map((d) => d.text)).not.toContain('Credit');
+  });
+
   it('a draft that owes prints no stub (not yet billed)', () => {
     expect(draw({ ...page1, status: 'draft' }).texts).not.toContain('Detach and return this part with your payment');
   });

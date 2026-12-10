@@ -6,6 +6,6 @@
 - Billing and returns are netted before the booked cap, so returning over-billed product never takes commission on product the customer kept: 60 billed at $20, all 60 returned, the last 40 billed at $10 → commission on the $400 kept.
 - Bottom Line P&L, Monthly Summary and the Close receipt take the commission back in the month it happens, for paid rows too, from an append-only take-back record: every later change (Cancel Remaining, a void, Fix Delivery, a deleted row, the apply itself) is a new entry dated today (or on the day of billing dated later), so a closed month never moves. With today's month closed, a change to a take-back is refused. A sale or commission row with a take-back can't be hard-deleted; void it instead.
 - Voiding a credit finds the sale through the invoice line it credits, whatever the memo's header says.
-- Each commission row now shows what returns took off it (`returned_cents`).
+- Each commission row now records what returns took off it, in a new database column (`returned_cents`); no screen shows it yet.
 - Not covered: a row already paid or batched keeps its amount (payouts are off until M16, which owns recovering it from the rep); a closed month's billed share can still move on Cancel Remaining for a mixed-margin sale (as before this change; logged).
 - Migration `20270422235000_commission_follows_credited_returns` (not applied; apply at a quiet time with no users on, in an open month). Proof: `node scripts/smoke/prove-commission-follows-credited-returns-real-schema.mjs`.

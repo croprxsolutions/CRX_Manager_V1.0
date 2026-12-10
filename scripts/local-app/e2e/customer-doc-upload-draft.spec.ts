@@ -21,13 +21,18 @@ test('customer document upload completion leaves the next file and its fields in
   const releaseSecond = Promise.withResolvers<void>();
   const secondStarted = Promise.withResolvers<void>();
   const transfers: string[] = [];
-  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+  const cors = {
+    'access-control-allow-origin': '*',
+    'access-control-allow-headers': '*',
+    'access-control-allow-methods': 'POST, PUT, OPTIONS',
+  };
   localSql(`INSERT INTO public.customers (id, farm_name) VALUES ('${customer}', '${name}');`);
 
   try {
     await page.routeWebSocket(/\/realtime\/v1\/websocket/, () => {});
     // The normal walkthrough lane does not run this Edge Function. Simulate the byte transfer only.
     await page.route('**/functions/v1/customer-document-files', async (route) => {
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
       const request = route.request().postDataJSON() as { action: string; customer_id: string; filename: string };
       expect(request.action).toBe('prepare_upload');
       expect(request.customer_id).toBe(customer);
@@ -35,6 +40,7 @@ test('customer document upload completion leaves the next file and its fields in
       await route.fulfill({ headers: cors, json: { storage_path: `${customer}/${randomUUID()}-${request.filename}`, token: 'invented-local-token' } });
     });
     await page.route(/\/storage\/v1\/object\/upload\/sign\/customer-documents\//, async (route) => {
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
       const path = new URL(route.request().url()).pathname;
       const filename = [first.filename, second.filename].find((file) => path.endsWith(file));
       expect(filename).toBeDefined();

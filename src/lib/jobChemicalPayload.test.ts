@@ -3,7 +3,6 @@ import {
   buildJobChemicalsPayload, calculateJobChemicalTotals, withVendorDecidedSupply, type JobChemicalPayloadSource,
 } from './jobChemicalPayload';
 import {
-  jobStockPathFromFieldBatchSetting,
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
 } from './jobSourcedFrom';
@@ -75,6 +74,15 @@ describe('buildJobChemicalsPayload', () => {
     }];
     const actual = buildJobChemicalsPayload([row({ source_vendor_id: 'vendor-1' })]);
     expect(JSON.stringify(actual)).toBe(JSON.stringify(legacyPayload));
+  });
+
+  it('sends a non-Customer source vendor with customer_supplied false when sourcing is enabled', () => {
+    const payload = buildJobChemicalsPayload([row({
+      customer_supplied: false,
+      source_vendor_id: 'vendor-1',
+    })], true)[0];
+
+    expect(payload).toMatchObject({ customer_supplied: false, source_vendor_id: 'vendor-1' });
   });
 
   describe('F06: driver is persisted so a reloaded line knows which field was typed', () => {
@@ -276,7 +284,7 @@ describe('buildJobChemicalsPayload', () => {
       const unavailable = { available: false, path: null } as const;
       const newJobPath = jobStockPathForSourcing(null, unavailable, {
         available: true,
-        path: jobStockPathFromFieldBatchSetting('true'),
+        path: 'batch',
       });
       const vendorLine = row({
         quantity: '1',
@@ -286,7 +294,7 @@ describe('buildJobChemicalsPayload', () => {
       });
       const ready = jobSupportsVendorSourcing(true, true, newJobPath);
       const readyPayload = buildJobChemicalsPayload([vendorLine], ready)[0];
-      expect(readyPayload.source_vendor_id).toBe('vendor-1');
+      expect(readyPayload).toMatchObject({ source_vendor_id: 'vendor-1', customer_supplied: false });
       expect(readyPayload).not.toHaveProperty('stock_path');
       expect(calculateJobChemicalTotals([vendorLine])).toEqual({
         totalCostCents: 10000,
@@ -303,11 +311,11 @@ describe('buildJobChemicalsPayload', () => {
       });
     });
 
-    it.each(['false', null])('keeps at-completion payload and totals when the setting is %s', (settingValue) => {
+    it('keeps at-completion payload and totals unchanged', () => {
       const unavailable = { available: false, path: null } as const;
       const newJobPath = jobStockPathForSourcing(null, unavailable, {
         available: true,
-        path: jobStockPathFromFieldBatchSetting(settingValue),
+        path: 'at_completion',
       });
       const vendorLine = row({
         quantity: '1',

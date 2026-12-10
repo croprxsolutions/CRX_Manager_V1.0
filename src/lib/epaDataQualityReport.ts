@@ -10,7 +10,7 @@ export interface EpaDataQualityProduct {
   id: string;
   product_name: string;
   epa_registration: string;
-  epaRegistrationDb: string;
+  epaRegistrationDb: string | null;
   is_rup: boolean;
   signal_word: string | null;
   category?: string | null;

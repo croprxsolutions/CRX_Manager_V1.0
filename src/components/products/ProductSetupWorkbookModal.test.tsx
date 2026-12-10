@@ -100,7 +100,15 @@ async function upload(
   const file = new File(['x'], 'setup.xlsx');
   Object.defineProperty(file, 'arrayBuffer', { value: async () => new ArrayBuffer(1) });
   fireEvent.change(screen.getByLabelText('Setup workbook file'), { target: { files: [file] } });
-  await screen.findByText('No open proposals.');
+  await screen.findByText('No open proposals.', {}, { timeout: 5000 });
+}
+
+// One busy flag covers every tab, so a Confirm or Preview-again button stays disabled until the
+// last save or preview settles. On a busy CI runner a click could land while the button was still
+// disabled and silently do nothing (staging CI, Dec 4-5), so wait up to 5 s for it to be enabled first.
+async function clickWhenEnabled(name: string) {
+  await waitFor(() => expect(screen.getByRole('button', { name })).toBeEnabled(), { timeout: 5000 });
+  fireEvent.click(screen.getByRole('button', { name }));
 }
 
 describe('ProductSetupWorkbookModal parent rates', () => {
@@ -141,6 +149,30 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     expect(H.chemistryWeightsPreview).not.toHaveBeenCalled();
     expect(H.chemistryIngredientsPreview).not.toHaveBeenCalled();
     expect(supabase.rpc).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { before: '(blank)', after: '$12.34', cents: 1234 },
+    { before: '$12.34', after: '(blank)', cents: null },
+  ])('shows MSRP $before to $after and confirms only the cents or null', async ({ before, after, cents }) => {
+    const changes = { msrp_cents: cents };
+    const { applyProductSetup } = await vi.importActual<typeof import('../../lib/productSetupWorkbook')>('../../lib/productSetupWorkbook');
+    H.applySetup.mockImplementationOnce(applyProductSetup);
+    H.rpc.mockResolvedValueOnce({ data: { changed_count: 1, rows: [] }, error: null });
+    H.buildSetupPreview.mockReturnValue({ changes: [{ product_id: SIZE, product_name: 'Atrazine 4L 2.5 gal',
+      setup_fingerprint: 'fp', changes, display: [{ field: 'msrp_cents', before, after }] }], stale: [], invalid: [] });
+    await upload(await setupMembershipHash([SIZE], [parent]), []);
+
+    expect(await screen.findByRole('cell', { name: 'MSRP' }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: before })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: after })).toBeInTheDocument();
+    await clickWhenEnabled('Confirm Setup tab');
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('apply_product_setup', {
+      p_rows: [{ product_id: SIZE, setup_fingerprint: 'fp', changes }],
+      p_performed_by: 'u1', p_idempotency_key: expect.any(String),
+    }));
+    expect(H.saveRates).not.toHaveBeenCalled();
+    expect(H.setParentRates).not.toHaveBeenCalled();
   });
 
   it.each(['unavailable links', 'same-name archived product'])('downloads a safe workbook with %s', async (scenario) => {
@@ -211,8 +243,7 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     await upload(membershipHash, [], chemistry);
     expect(await screen.findByText('No open proposals.')).toBeInTheDocument();
     // Confirm renders disabled until its preview loads; a click before then is silently ignored (#1984).
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm Ingredients tab' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Ingredients tab' }));
+    await clickWhenEnabled('Confirm Ingredients tab');
     await waitFor(() => expect(H.startChemistrySave).toHaveBeenCalledOnce());
     await waitFor(() => {
       screen.getAllByRole('button', { name: 'Close' }).forEach((button) => expect(button).toBeDisabled());
@@ -240,15 +271,14 @@ describe('ProductSetupWorkbookModal parent rates', () => {
       name: 'New Active', cas: '1071-83-6', strength_value: 25, strength_unit: 'pct_ww', strength_basis: 'active_ingredient',
       source: 'label', source_note: 'Label page 1' }], issues: [], openProposalParentIds: [] };
     await upload(await setupMembershipHash([SIZE], [parent]), [], chemistry);
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Setup tab' }));
+    await clickWhenEnabled('Confirm Setup tab');
     await waitFor(() => expect(H.applySetup).toHaveBeenCalledOnce());
     const ingredientConfirm = screen.getByRole('button', { name: 'Confirm Ingredients tab' });
     expect(ingredientConfirm).toBeDisabled();
     fireEvent.click(ingredientConfirm);
     expect(H.startChemistrySave).not.toHaveBeenCalled();
     await act(async () => { save.resolve({ changed_count: 1, rows: [] }); await save.promise; });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm Ingredients tab' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Ingredients tab' }));
+    await clickWhenEnabled('Confirm Ingredients tab');
     await waitFor(() => expect(H.startChemistrySave).toHaveBeenCalledOnce());
   });
 
@@ -267,7 +297,7 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     expect(await screen.findByText('Parent Rates tab: 1 parent to change')).toBeInTheDocument();
     expect(H.previewParentRates).toHaveBeenCalledWith('parent-1', editedParent);
     expect(screen.getByText('Atrazine 4L 2.5 gal')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledOnce());
     const [rows, key] = H.setParentRates.mock.calls[0];
     expect(rows).toEqual([{ preview, rates: { rate_per_acre: '14', rate_unit: 'oz', suggested_rate: null } }]);
@@ -280,12 +310,12 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     'drops the old preview after Postgrest %s, so the next try previews current sizes', async (code) => {
     H.setParentRates.mockRejectedValueOnce({ code: 'P0001', message: `${code}: a size changed since the preview` });
     await upload(await setupMembershipHash([SIZE], [parent]));
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', 'Nothing was saved. A size changed since the preview'));
     expect(screen.getByRole('button', { name: 'Confirm Parent Rates tab' })).toBeDisabled();
-    fireEvent.click(await screen.findByRole('button', { name: 'Preview parent rates again' }));
+    await clickWhenEnabled('Preview parent rates again');
     await waitFor(() => expect(H.previewParentRates).toHaveBeenCalledTimes(2));
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledTimes(2));
     expect(await screen.findByText('Saved rates for 1 parent.')).toBeInTheDocument();
   });
@@ -294,7 +324,7 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     H.previewParentRates.mockResolvedValueOnce(preview).mockResolvedValueOnce({ ...preview, rates_locked: true });
     H.setParentRates.mockRejectedValueOnce({ code: 'P0001', message: 'PRODUCT_RATES_LOCKED: rates are locked' });
     await upload(await setupMembershipHash([SIZE], [parent]));
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     expect(await screen.findByText(/Rates are locked\. An admin can correct one parent at a time/)).toBeInTheDocument();
     expect(H.previewParentRates).toHaveBeenCalledTimes(2);
     expect(screen.getByRole('button', { name: 'Confirm Parent Rates tab' })).toBeDisabled();
@@ -304,7 +334,7 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     H.previewParentRates.mockResolvedValueOnce(preview).mockRejectedValueOnce(new Error('refresh offline'));
     H.setParentRates.mockRejectedValueOnce({ code: 'P0001', message: 'PRODUCT_RATES_LOCKED: rates are locked' });
     await upload(await setupMembershipHash([SIZE], [parent]));
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     expect(await screen.findByRole('button', { name: 'Preview parent rates again' })).toBeInTheDocument();
     expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/could not be loaded\. Use Preview parent rates again\. refresh offline/));
     expect(H.saved).toHaveBeenCalledOnce();
@@ -317,14 +347,14 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     H.applySetup.mockResolvedValue({ changed_count: 1, rows: [] });
     H.setParentRates.mockRejectedValueOnce(new Error('Failed to fetch')).mockResolvedValueOnce({ changed_count: 1 });
     await upload(await setupMembershipHash([SIZE], [parent]));
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/may have gone through.*retry the same request/)));
     expect(screen.getByRole('button', { name: 'Confirm Parent Rates tab' })).toBeEnabled();
     const originalCall = H.setParentRates.mock.calls[0];
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Setup tab' }));
+    await clickWhenEnabled('Confirm Setup tab');
     await waitFor(() => expect(H.applySetup).toHaveBeenCalledOnce());
     expect(H.previewParentRates).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledTimes(2));
     expect(H.setParentRates.mock.calls[1]).toEqual(originalCall);
     expect(H.previewParentRates).toHaveBeenCalledOnce();
@@ -333,10 +363,10 @@ describe('ProductSetupWorkbookModal parent rates', () => {
   it('offers a Rates re-preview after the server says the accepted preview is stale', async () => {
     H.saveRates.mockRejectedValueOnce({ code: 'P0001', message: 'PRODUCT_RATE_PREVIEW_CHANGED: rates changed after preview' });
     await upload(await setupMembershipHash([SIZE], [parent]), [], undefined, [editedRate]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     expect(await screen.findByRole('button', { name: 'Preview rates again' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Confirm Rates tab' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Preview rates again' }));
+    await clickWhenEnabled('Preview rates again');
     await waitFor(() => expect(H.previewRates).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm Rates tab' })).toBeEnabled());
   });
@@ -344,7 +374,7 @@ describe('ProductSetupWorkbookModal parent rates', () => {
   it('shows Rates locked and disables another save after a lock refusal', async () => {
     H.saveRates.mockRejectedValueOnce({ code: 'P0001', message: 'PRODUCT_RATES_LOCKED: rates are locked' });
     await upload(await setupMembershipHash([SIZE], [parent]), [], undefined, [editedRate]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     expect(await screen.findByText(/Rates are locked\. An admin can correct one product at a time/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Confirm Rates tab' })).toBeDisabled();
   });
@@ -352,11 +382,11 @@ describe('ProductSetupWorkbookModal parent rates', () => {
   it('retries an unanswered parent-rate save with the same rows, preview and idempotency key', async () => {
     H.setParentRates.mockRejectedValueOnce(new Error('network reply lost')).mockResolvedValueOnce({ changed_count: 1 });
     await upload(await setupMembershipHash([SIZE], [parent]));
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/may have gone through.*retry the same request/)));
     expect(screen.getByRole('button', { name: 'Confirm Parent Rates tab' })).toBeEnabled();
     expect(H.previewParentRates).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledTimes(2));
     expect(H.setParentRates.mock.calls[1]).toEqual(H.setParentRates.mock.calls[0]);
     expect(H.setParentRates.mock.calls[0][0][0].preview).toBe(preview);
@@ -367,20 +397,20 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     H.saveRates.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce({ changed_count: 1 });
     H.setParentRates.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce({ changed_count: 1 });
     await upload(await setupMembershipHash([SIZE], [parent]), [editedParent], undefined, [editedRate]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.saveRates).toHaveBeenCalledOnce());
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledOnce());
     const ratesCall = H.saveRates.mock.calls[0];
     const parentCall = H.setParentRates.mock.calls[0];
     expect(ratesCall[0].idempotencyKey).not.toBe(parentCall[1]);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledTimes(2));
     expect(H.setParentRates.mock.calls[1]).toEqual(parentCall);
     expect(await screen.findByText('Saved rates for 1 parent.')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.saveRates).toHaveBeenCalledTimes(2));
     expect(H.saveRates.mock.calls[1]).toEqual(ratesCall);
     expect(await screen.findByText('Saved rates for 1 product.')).toBeInTheDocument();
@@ -408,22 +438,22 @@ describe('ProductSetupWorkbookModal parent rates', () => {
 
     selectFile();
     await waitFor(() => expect(H.previewParentRates).toHaveBeenCalledOnce());
-    fireEvent.click(await screen.findByRole('button', { name: 'Preview parent rates again' }));
+    await clickWhenEnabled('Preview parent rates again');
     await waitFor(() => expect(H.previewParentRates).toHaveBeenCalledTimes(2));
 
     view.rerender(<ProductSetupWorkbookModal open profileId="u2" onClose={vi.fn()} onSaved={H.saved} />);
     selectFile();
     await waitFor(() => expect(H.previewParentRates).toHaveBeenCalledTimes(3));
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledOnce());
     const currentRequest = H.setParentRates.mock.calls[0];
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/may have gone through/i)));
 
     await act(async () => { resolveOldPreview(preview); });
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Setup tab' }));
+    await clickWhenEnabled('Confirm Setup tab');
     await waitFor(() => expect(H.applySetup).toHaveBeenCalledOnce());
     expect(H.previewParentRates).toHaveBeenCalledTimes(3);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledTimes(2));
     expect(H.setParentRates.mock.calls[1]).toEqual(currentRequest);
     expect(H.previewParentRates).toHaveBeenCalledTimes(3);
@@ -439,14 +469,14 @@ describe('ProductSetupWorkbookModal parent rates', () => {
       throw new TypeError('Failed to fetch after server commit');
     }).mockImplementationOnce(async () => ({ changed_count: 1 }));
     await upload(await setupMembershipHash([SIZE], [parent]), [], undefined, [editedRate]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/rate save may have gone through.*retry the same request/i)));
     const originalCall = H.saveRates.mock.calls[0];
     expect(screen.getByRole('button', { name: 'Confirm Rates tab' })).toBeEnabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Setup tab' }));
+    await clickWhenEnabled('Confirm Setup tab');
     await waitFor(() => expect(H.applySetup).toHaveBeenCalledOnce());
     expect(H.previewRates).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.saveRates).toHaveBeenCalledTimes(2));
     expect(H.saveRates.mock.calls[1]).toEqual(originalCall);
     expect(syntheticWrites).toBe(1);
@@ -459,15 +489,15 @@ describe('ProductSetupWorkbookModal parent rates', () => {
       .mockRejectedValueOnce({ code: 'PGRST202', message: 'Could not find the function in the schema cache' })
       .mockResolvedValueOnce({ changed_count: 1 });
     await upload(await setupMembershipHash([SIZE], [parent]), [], undefined, [editedRate]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/rate save may have gone through/i)));
     const originalCall = H.saveRates.mock.calls[0];
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.saveRates).toHaveBeenCalledTimes(2));
     expect(H.saveRates.mock.calls[1]).toEqual(originalCall);
     expect(H.toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/rate save may have gone through/i));
     expect(screen.getByRole('button', { name: 'Confirm Rates tab' })).toBeEnabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.saveRates).toHaveBeenCalledTimes(3));
     expect(H.saveRates.mock.calls[2]).toEqual(originalCall);
     expect(await screen.findByText('Saved rates for 1 product.')).toBeInTheDocument();
@@ -482,7 +512,7 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     H.saveRates.mockRejectedValueOnce(new TypeError('Failed to fetch'))
       .mockRejectedValueOnce({ code: 'P0001', message: 'PRODUCT_RATE_INVALID: invalid rate unit' });
     await upload(await setupMembershipHash([SIZE], [parent]), [], undefined, [editedRate]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.saveRates).toHaveBeenCalledOnce());
 
     const replacementRate = { ...editedRate, rate_per_acre: '15' };
@@ -492,12 +522,12 @@ describe('ProductSetupWorkbookModal parent rates', () => {
       membershipHash: await setupMembershipHash([SIZE], [parent]), chemistry: { weightRows: [], ingredientRows: [], issues: [], openProposalParentIds: [] } });
     fireEvent.change(screen.getByLabelText('Setup workbook file'), { target: { files: [replacement] } });
     await waitFor(() => expect(H.previewRates).toHaveBeenCalledTimes(2));
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Setup tab' }));
+    await clickWhenEnabled('Confirm Setup tab');
     await waitFor(() => expect(H.applySetup).toHaveBeenCalledOnce());
     await waitFor(() => expect(H.previewRates).toHaveBeenCalledTimes(3));
     expect(H.previewRates.mock.calls[2][0][0]).toMatchObject({ rate_per_acre: '15', expected: { pricing_version: 4 } });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.saveRates).toHaveBeenCalledTimes(2));
     expect(H.saveRates.mock.calls[1][0].rows[0]).toMatchObject({ rate_per_acre: '15', expected: { pricing_version: 4 } });
     expect(H.toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/invalid rate unit/i));
@@ -515,18 +545,18 @@ describe('ProductSetupWorkbookModal parent rates', () => {
       .mockRejectedValueOnce({ code: 'P0001', message: 'PRODUCT_RATES_STALE: preview changed' })
       .mockImplementationOnce(async () => { writes += 1; return { changed_count: 1 }; });
     await upload(await setupMembershipHash([SIZE], [parent]), [], undefined, [editedRate]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.saveRates).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Setup tab' }));
+    await clickWhenEnabled('Confirm Setup tab');
     await waitFor(() => expect(H.applySetup).toHaveBeenCalledOnce());
     expect(H.previewRates).toHaveBeenCalledOnce();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.saveRates).toHaveBeenCalledTimes(2));
-    fireEvent.click(await screen.findByRole('button', { name: 'Preview rates again' }));
+    await clickWhenEnabled('Preview rates again');
     await waitFor(() => expect(H.previewRates).toHaveBeenCalledTimes(2));
     expect(H.previewRates.mock.calls[1][0][0]).toMatchObject({ expected: { pricing_version: 4 } });
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Rates tab' }));
+    await clickWhenEnabled('Confirm Rates tab');
     await waitFor(() => expect(H.saveRates).toHaveBeenCalledTimes(3));
     expect(H.saveRates.mock.calls[2][0].rows[0]).toMatchObject({ expected: { pricing_version: 4 } });
     expect(writes).toBe(1);
@@ -541,19 +571,19 @@ describe('ProductSetupWorkbookModal parent rates', () => {
       .mockRejectedValueOnce({ code: '42501', message: 'ADMIN_REQUIRED' })
       .mockResolvedValueOnce({ changed_count: 1 });
     await upload(await setupMembershipHash([SIZE], [parent]));
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledOnce());
     const originalCall = H.setParentRates.mock.calls[0];
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledTimes(2));
     expect(H.toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/may have gone through.*retry the same request/i));
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledTimes(3));
     expect(H.toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/sign in again or check administrator access.*may have gone through/i));
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Setup tab' }));
+    await clickWhenEnabled('Confirm Setup tab');
     await waitFor(() => expect(H.applySetup).toHaveBeenCalledOnce());
     expect(H.previewParentRates).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledTimes(4));
     expect(H.setParentRates.mock.calls[1]).toEqual(originalCall);
     expect(H.setParentRates.mock.calls[2]).toEqual(originalCall);
@@ -660,7 +690,7 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     expect(screen.getByText('NEW ACTOR PREVIEW')).toBeInTheDocument();
     expect(screen.queryByText('OLD ACTOR PREVIEW')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledOnce());
     expect(H.setParentRates.mock.calls[0][0][0].preview.sizes[0].product_name).toBe('NEW ACTOR PREVIEW');
     expect(onSaved).toHaveBeenCalledOnce();
@@ -705,7 +735,7 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     const newSaved = vi.fn();
     const view = render(<ProductSetupWorkbookModal open profileId="u1" onClose={vi.fn()} onSaved={oldSaved} />);
     parseFile();
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledOnce());
     view.rerender(<ProductSetupWorkbookModal open profileId="u2" onClose={vi.fn()} onSaved={newSaved} />);
     parseFile();
@@ -714,7 +744,7 @@ describe('ProductSetupWorkbookModal parent rates', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm Parent Rates tab' })).toBeEnabled());
     expect(oldSaved).not.toHaveBeenCalled();
     expect(newSaved).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Parent Rates tab' }));
+    await clickWhenEnabled('Confirm Parent Rates tab');
     await waitFor(() => expect(H.setParentRates).toHaveBeenCalledTimes(2));
     expect(newSaved).toHaveBeenCalledOnce();
   });

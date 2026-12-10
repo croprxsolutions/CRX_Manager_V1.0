@@ -263,16 +263,8 @@ const KNOWN_UNFIXED_SITES: Record<string, string[]> = {
   // 'the route-changed branch releases the key only for a non-empty reply' below:
   // deleting the emptiness test fails that test, not this pin.
   'src/pages/CustomerDetail.tsx': ['resetSaveCustomerIdempotencyKey'],
-  // SCANNER FALSE POSITIVES, pinned so the scan stays honest rather than being
-  // silently filtered (Codex round-4 MEDIUM). Both are correct code:
-  // BulkTicketUpload's reset lives in finishCommittedUpload(), reached only once the
-  // ticket is committed — the scanner pairs it with the unrelated non-blocking
-  // functions.invoke() above it. ManualTicketCreate's reset runs inside
-  // `if (!lookup.data)`, i.e. after a lookup PROVED the row does not exist, which is
-  // the same definitive-rejection shape already allowed for Returns.tsx. Listing a
-  // file here means "the scanner flags it and this PR does not change it", NOT
-  // "these are defects" — see the reasons above for which is which.
-  'src/components/blendtickets/BulkTicketUpload.tsx': ['resetUploadKey'],
+  // The scanner flags ManualTicketCreate's reset after a definitive rejection.
+  // This branch checks !lookup.data to confirm the ticket does not exist.
   'src/components/blendtickets/ManualTicketCreate.tsx': ['resetCreateKey'],
 };
 const KNOWN_UNFIXED = new Set(Object.keys(KNOWN_UNFIXED_SITES));

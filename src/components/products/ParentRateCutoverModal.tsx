@@ -24,10 +24,16 @@ const needsOverLabelReason = (preview: RateCutoverPreview | null) => (preview?.e
   ? OVER_LABEL.some((code) => hasRpcCode({ message: preview.refusal }, code))
   : preview?.label_check?.status === 'above');
 
+// Match PostgreSQL's _product_rate_reason_trim so the preview and the box compare the same text.
+const reasonBoundary = '[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200d\\u2028\\u2029\\u202f\\u205f\\u2060\\u3000\\u00ad\\ufeff]';
+const overLabelReasonEdges = new RegExp(`^${reasonBoundary}+|${reasonBoundary}+$`, 'g');
+const trimOverLabelReason = (reason: string) => reason.replace(overLabelReasonEdges, '');
+const OVER_LABEL_REASON_LIMIT = 500;
+
 // An over-label preview counts only for the reason in the box now; after an edit, preview again.
 function switchablePlan(preview: RateCutoverPreview | null, overLabel: string): Eligible | null {
   if (!preview?.eligible) return null;
-  return !needsOverLabelReason(preview) || (preview.over_label_reason ?? '') === overLabel.trim() ? preview : null;
+  return !needsOverLabelReason(preview) || (preview.over_label_reason ?? '') === overLabel ? preview : null;
 }
 const planKeyParts = (plan: Eligible | null) => [plan?.expected ?? null, plan?.over_label_reason ?? null];
 
@@ -36,8 +42,26 @@ function OverLabelMaximums({ plan }: { plan: Eligible }) {
   return (
     <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900" data-testid="rate-cutover-label-max">
       {`Above the label maximum: ${(plan.label_check?.above ?? [])
-        .map((max) => `EPA ${max.epa_registration} allows ${max.max_label_rate} ${max.max_label_rate_unit}`).join('; ')}.`}
+        .map((max) => `${max.product_name ? `Product size ${max.product_name}` : `EPA ${max.epa_registration}`} allows ${max.max_label_rate} ${max.max_label_rate_unit}${max.why ? ' (this unit cannot be compared with the rate)' : ''}`).join('; ')}.`}
     </p>
+  );
+}
+
+function OverLabelReasonField({ value, onChange, tooLong }: {
+  value: string; onChange: (value: string) => void; tooLong: boolean;
+}) {
+  return (
+    <div>
+      <label htmlFor="rate-cutover-over-label" className="block text-sm font-medium text-secondary">
+        Over-label reason (why use a rate above the label maximum) (required)
+      </label>
+      <textarea id="rate-cutover-over-label" rows={2} value={value} onChange={(event) => onChange(event.target.value)}
+        aria-invalid={tooLong} aria-describedby="rate-cutover-over-label-limit"
+        className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 ${tooLong ? 'border-red-500' : 'border-gray-300'}`} />
+      <p id="rate-cutover-over-label-limit" className={`text-sm ${tooLong ? 'text-red-600' : 'text-secondary'}`} aria-live="polite">
+        {tooLong ? 'Keep the reason to 500 characters.' : 'Up to 500 characters.'}
+      </p>
+    </div>
   );
 }
 
@@ -136,7 +160,9 @@ export default function ParentRateCutoverModal({ parent, profileId, rateSource, 
   const preview = heldPreview?.parent_id === parent.id && heldPreview.direction === direction ? heldPreview : null;
   const [overLabel, setOverLabel] = useScopedText(`${parent.id}:${direction}`);
   const needsOverLabel = needsOverLabelReason(preview);
-  const plan = switchablePlan(preview, overLabel);
+  const trimmedOverLabel = trimOverLabelReason(overLabel);
+  const overLabelTooLong = needsOverLabel && [...trimmedOverLabel].length > OVER_LABEL_REASON_LIMIT;
+  const plan = switchablePlan(preview, trimmedOverLabel);
   const warning = cutoverWarning(preview);
   const { getKey, resetKey } = useIdempotencyKey('commit_parent_rate_cutover', profileId,
     JSON.stringify([parent.id, direction, ...planKeyParts(plan), reason.trim()]));
@@ -198,7 +224,7 @@ export default function ParentRateCutoverModal({ parent, profileId, rateSource, 
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
           {plan
             ? <Button onClick={() => void commit()} loading={saving} disabled={saving || reason.trim() === '' || warning !== null}>{title}</Button>
-            : <Button onClick={() => void showPreview()} loading={saving} disabled={saving}>Preview</Button>}
+            : <Button onClick={() => void showPreview()} loading={saving} disabled={saving || overLabelTooLong}>Preview</Button>}
         </>
       )}
     >
@@ -208,9 +234,7 @@ export default function ParentRateCutoverModal({ parent, profileId, rateSource, 
             ? `Switches ${parent.name} and all ${parent.sizes.length} size(s) from today's rate to the rate approved in the rate review, and reprices their per-acre prices. Saved quotes, orders and jobs keep their prices. You can switch back.`
             : `Puts back the rate, unit and suggested rate ${parent.name} had before the switch, on all ${parent.sizes.length} size(s), with per-acre prices at today's stock prices.`}
         </p>
-        {needsOverLabel && (
-          <ReasonField id="rate-cutover-over-label" label="Over-label reason (why use a rate above the label maximum)" value={overLabel} onChange={setOverLabel} maxLength={500} />
-        )}
+        {needsOverLabel && <OverLabelReasonField value={overLabel} onChange={setOverLabel} tooLong={overLabelTooLong} />}
         {plan?.label_check?.status === 'above' && <OverLabelMaximums plan={plan} />}
         {warning && <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900" role="alert">{warning}</p>}
         {plan && <CutoverTable plan={plan} seedOrEach={seedOrEach} />}

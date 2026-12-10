@@ -163,6 +163,18 @@ export function analyzeMigrationSql(sql) {
   return { tables: [...created.keys()], violations, exemptViolations: [], exempt: false };
 }
 
+// WARNING only (never a failure, R11 2026-12-06): statement_timestamp() compared with transaction_timestamp()
+// is the "am I inside one transaction" test that passes when SQL is piped statement by statement but fails
+// on the real single-transaction apply (the #3150 bug). The two calls within 300 characters of each other,
+// in either order, is the heuristic; comments are stripped first.
+const TIMESTAMP_COMPARE_RES = [['statement', 'transaction'], ['transaction', 'statement']].map(
+  ([x, y]) => new RegExp(String.raw`\b${x}_timestamp\s*\(\s*\)[\s\S]{0,300}?\b${y}_timestamp\s*\(\s*\)`, 'i'),
+);
+export function comparesStatementWithTransactionTimestamp(sql) {
+  const text = stripSqlComments(sql);
+  return TIMESTAMP_COMPARE_RES.some((re) => re.test(text));
+}
+
 // ---------------------------------------------------------------------------
 // Change classification (pure)
 // ---------------------------------------------------------------------------
@@ -368,6 +380,10 @@ export function runDiffCheck({ repoRoot, base, head: headRef, log = console.log 
       ok = false;
       log(`  ✗ could not read migration at head: ${relPath}`);
       continue;
+    }
+    if (comparesStatementWithTransactionTimestamp(sql)) {
+      log(`  ⚠ ${relPath}: compares statement_timestamp() with transaction_timestamp(); that passes when SQL is piped statement by statement but fails on the real single-transaction apply (#3150).`);
+      log('      Use the ON COMMIT DROP temp-table marker holding pg_current_xact_id() instead (pattern: 20270417180000, adopted in #3150).');
     }
     const { tables, violations, exemptViolations, exempt } = analyzeMigrationSql(sql);
     if (exempt && exemptViolations.length > 0) {

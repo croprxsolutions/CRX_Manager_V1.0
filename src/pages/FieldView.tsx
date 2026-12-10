@@ -93,7 +93,7 @@ import { usesOfficeJobReads } from '../lib/costFields';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useQueuedJobCompletions } from '../hooks/useQueuedJobCompletions';
-import { getIdempotencyBindingRejection } from '../lib/idempotency';
+import { getIdempotencyBindingRejection, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { getOfflineStorageErrorMessage, queueAction } from '../lib/offlineQueue';
 import { supabase, assertRpcResult, sanitizeError } from '../lib/db';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
@@ -118,6 +118,7 @@ import { saveTodaySnapshot, savedCopyAfterFailure } from '../lib/todaySnapshot';
 import { isNetworkFailure } from '../lib/deliveryEvidence';
 import { withMapReadDeadline } from '../lib/mapReadDeadline';
 import SavedCopyBanner from '../components/route/SavedCopyBanner';
+import CrewCustomerContact, { type CrewCustomerContactInfo } from '../components/jobs/CrewCustomerContact';
 
 // The Supabase Data API caps a single response at ~1000 rows; page get_dispatched_list
 // via .range() until a short page ends the scan (same pattern as the DispatchBoard's
@@ -130,6 +131,8 @@ interface CardDetail {
    *  snapshot for a queued Complete (mirrors FieldStop's syncAfterArrive pattern:
    *  the value must be captured while ONLINE, before a Complete might be queued). */
   jobUpdatedAt: string | null;
+  /** Who to call and where the farm ships to (contact name, phone, shipping address). */
+  customer: CrewCustomerContactInfo | null;
   /** Every location on the job — name + crop (Locations + Crops card sections). */
   fields: { id: string; field_name: string | null; crop: string | null; acres_to_treat: number | null }[];
   /** Every chemical on the job (rate/quantity only — no pricing on this screen). */
@@ -162,6 +165,26 @@ function emptyCompleteForm(): CompleteForm {
     wind_speed: '', wind_direction: '', temperature: '', humidity: '',
     actual_gallons_applied: '', notes: '', fieldAcres: {},
   };
+}
+
+function readAppliedAcres(card: FieldViewJobCard, fieldAcres: CompleteForm['fieldAcres']) {
+  const fields = [];
+  for (const location of card.locations) {
+    // The RPC can only override acreage for locations linked to a master field.
+    if (!location.field_id) continue;
+    const entered = fieldAcres[location.job_field_id]?.trim();
+    const acres = Number(entered);
+    if (!entered || !Number.isFinite(acres) || acres < 0) {
+      return { error: `Enter applied acres for ${location.field_name || 'this field'}.` };
+    }
+    fields.push({ field_id: location.field_id, acres_applied: acres });
+  }
+  return { fields };
+}
+
+function shouldQueueCompletion(error: unknown, replyStatus: number | undefined): boolean {
+  const noServerReply = replyStatus === 0 || (replyStatus === undefined && isNetworkFailure(error));
+  return noServerReply && !isDefinitiveRpcRejection(error);
 }
 
 type ViewMode = 'list' | 'map';
@@ -222,8 +245,8 @@ function FieldMapReadWarning({ jobsFailed, fieldsFailed, mapAssignmentFailed, sa
 
 // Whole-job assignments for FieldView's legacy tail; crew read the price-free view.
 function selectLegacyAssignedJobs(office: boolean) {
-  const columns = 'id, job_number, job_date, status, total_acres, applied_acres, customer_id, customer:customers(farm_name)';
-  return office ? supabase.from('jobs').select(columns) : supabase.from('jobs_crew').select(columns);
+  const columns = (customers: string) => `id, job_number, job_date, status, total_acres, applied_acres, customer_id, customer:${customers}(farm_name)`;
+  return office ? supabase.from('jobs').select(columns('customers')) : supabase.from('jobs_crew').select(columns('customers_crew'));
 }
 
 export default function FieldView() {
@@ -259,9 +282,13 @@ export default function FieldView() {
 
   // Complete Job (queues offline — mirrors FieldStop's Complete step).
   const [completeFormOpenFor, setCompleteFormOpenFor] = useState<string | null>(null);
+  // Which job's form is open now, for replies that land after the operator moved to another job.
+  const completeFormOpenForRef = useRef<string | null>(null);
+  completeFormOpenForRef.current = completeFormOpenFor;
   const [completeForm, setCompleteForm] = useState<CompleteForm>(emptyCompleteForm());
   const [completeConfirmFor, setCompleteConfirmFor] = useState<FieldViewJobCard | null>(null);
   const [completing, setCompleting] = useState(false);
+  const completionInFlight = useRef(false);
   // Jobs whose completion is saved on this phone and still waiting to send: no second
   // Complete for them until it sends, needs attention, or is discarded.
   const { queuedJobIds, markQueued } = useQueuedJobCompletions(profile);
@@ -564,9 +591,10 @@ export default function FieldView() {
     try {
       // updated_at is the offline-conflict snapshot for a queued Complete — must be
       // captured HERE (while online) so a later offline Complete has a value to send.
+      // The customer embed carries who to call and where the farm ships to (crew read it through customers_crew).
       const jobQuery = office
-        ? supabase.from('jobs').select('job_date, updated_at')
-        : supabase.from('jobs_crew').select('job_date, updated_at');
+        ? supabase.from('jobs').select('job_date, updated_at, customer:customers(contact_name, phone, shipping_address)')
+        : supabase.from('jobs_crew').select('job_date, updated_at, customer:customers_crew(contact_name, phone, shipping_address)');
       const jobRes = await jobQuery
         .eq('id', card.job_id)
         .maybeSingle();
@@ -608,8 +636,10 @@ export default function FieldView() {
         .order('sort_order', { ascending: true, nullsFirst: false });
       if (chemRes.error) throw chemRes.error;
 
+      const jobRow = jobRes.data as { updated_at?: string; customer?: CrewCustomerContactInfo | null } | null;
       const detail: CardDetail = {
-        jobUpdatedAt: (jobRes.data as { updated_at?: string } | null)?.updated_at ?? null,
+        jobUpdatedAt: jobRow?.updated_at ?? null,
+        customer: jobRow?.customer ?? null,
         fields: jfRaw.map((jf) => ({
           id: jf.id,
           field_name: jf.field?.field_name ?? null,
@@ -739,27 +769,27 @@ export default function FieldView() {
     setCompleteConfirmFor(card);
   };
 
+  // A reply closes and clears only its own job's form: another job's form opened meanwhile keeps its draft.
+  const closeCompleteFormFor = (jobId: string) => {
+    if (completeFormOpenForRef.current !== jobId) return;
+    completeFormOpenForRef.current = null;
+    setCompleteFormOpenFor(null);
+    setCompleteForm(emptyCompleteForm());
+  };
+
   const handleComplete = async () => {
+    if (completionInFlight.current) return;
     const card = completeConfirmFor;
     if (!card || !profile) return;
     const detail = details[cardDetailCacheKey(card)];
     setCompleteConfirmFor(null); // close confirm immediately
     // A completion for this job is already saved on this phone: a second one is never queued or sent.
     if (queuedJobIds.has(card.job_id)) return;
-    setCompleting(true);
-
-    // field_id comes from get_dispatched_list (U12 Codex P1 — the RPC now returns
-    // job_fields.field_id per row, threaded through DispatchedListRow → card
-    // locations). complete_job's field_acres override is keyed by the master
-    // fields.id, so a location with no linked master field (null) is skipped —
-    // it can't be addressed by the override and falls back to planned acres.
-    const fieldAcresPayload = card.locations
-      .filter((l) => l.field_id)
-      .map((l) => ({
-        field_id: l.field_id,
-        acres_applied: Number(completeForm.fieldAcres[l.job_field_id] ?? l.location_acres ?? 0),
-      }))
-      .filter((f) => Number.isFinite(f.acres_applied));
+    const acreage = readAppliedAcres(card, completeForm.fieldAcres);
+    if (acreage.error) {
+      toast('error', acreage.error);
+      return;
+    }
 
     const appliedInfo = {
       wind_speed: completeForm.wind_speed || null,
@@ -768,18 +798,17 @@ export default function FieldView() {
       humidity: completeForm.humidity || null,
       actual_gallons_applied: completeForm.actual_gallons_applied || null,
       notes: completeForm.notes || null,
-      field_acres: fieldAcresPayload,
+      field_acres: acreage.fields,
     };
+    const completeScope = card.job_id;
     const rpcParams = {
       p_job_id: card.job_id,
       p_applied_info: appliedInfo as unknown as Json,
       p_performed_by: profile.id,
-      p_idempotency_key: completeIdem.getKey(),
+      p_idempotency_key: completeIdem.getKeyFor(completeScope),
     };
 
-    // OFFLINE — requires the card's detail to have been fetched ONLINE already (so
-    // jobUpdatedAt exists as the conflict snapshot). Mirrors FieldStop's pattern.
-    if (!isOnline) {
+    const saveOffline = async () => {
       try {
         await queueAction({
           operation: 'complete_job',
@@ -792,35 +821,44 @@ export default function FieldView() {
           entityId: card.job_id,
           snapshotAt: detail?.jobUpdatedAt ?? undefined,
         });
-        completeIdem.resetKey();
+        completeIdem.resetKeyFor(completeScope);
         markQueued(card.job_id);
         toast('success', `Job ${card.job_number} saved offline — it will retry when connected and remain saved if it needs attention`);
-        setCompleteFormOpenFor(null);
-        setCompleteForm(emptyCompleteForm());
+        closeCompleteFormFor(card.job_id);
       } catch (error) {
         toast('error', getOfflineStorageErrorMessage(error));
       }
-      setCompleting(false);
-      return;
-    }
+    };
 
+    completionInFlight.current = true;
+    setCompleting(true);
+    let replyStatus: number | undefined;
     try {
-      const { data, error } = await supabase.rpc('complete_job', rpcParams);
+      if (!isOnline) {
+        await saveOffline();
+        return;
+      }
+
+      const { data, error, status } = await supabase.rpc('complete_job', rpcParams);
+      replyStatus = status;
       if (error) throw error;
       const result = assertRpcResult<{ record_number?: string }>(data, 'complete_job');
-      completeIdem.resetKey();
+      completeIdem.resetKeyFor(completeScope);
       toast('success', `Job ${card.job_number} completed${result.record_number ? ` — record ${result.record_number}` : ''}`);
-      setCompleteFormOpenFor(null);
-      setCompleteForm(emptyCompleteForm());
+      closeCompleteFormFor(card.job_id);
       await fetchCards();
     } catch (err) {
+      if (shouldQueueCompletion(err, replyStatus)) {
+        await saveOffline();
+        return;
+      }
       // Any replay-binding refusal (another request's or person's key, or a receipt that can never be
       // used) retires the key; nothing ran for THIS request. Safe for a completion even if an earlier
       // attempt committed: the next try runs fresh and the body refuses a record no longer in_progress.
       // Close the form and reload so a completion an earlier attempt already committed shows; the
       // typed values stay in completeForm if the job is still open and the form is reopened.
       if (getIdempotencyBindingRejection(err)) {
-        completeIdem.resetKey();
+        completeIdem.resetKeyFor(completeScope);
         // Only this job's form: another job's form opened meanwhile keeps its draft.
         setCompleteFormOpenFor((open) => (open === card.job_id ? null : open));
         fetchCards();
@@ -836,8 +874,10 @@ export default function FieldView() {
       toast('error', msg.includes('Not authorized to complete this job')
         ? 'This job is split with another applicator or crew — the office will complete and close it.'
         : msg);
+    } finally {
+      completionInFlight.current = false;
+      setCompleting(false);
     }
-    setCompleting(false);
   };
 
   const canSubmitComplete = !completing;
@@ -948,6 +988,7 @@ export default function FieldView() {
               <>
                 <Section icon={<Users className="w-4 h-4" />} title="Customer">
                   <p className="text-base text-nav-dark font-medium">{card.customer_name || 'Unknown'}</p>
+                  <CrewCustomerContact customer={detail.customer} />
                 </Section>
 
                 <Section icon={<MapPin className="w-4 h-4" />} title="Locations">

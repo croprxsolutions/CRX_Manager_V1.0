@@ -13,10 +13,12 @@ import { supabase, assertRpcResult } from '../../lib/db';
 import { useToast } from '../ui/Toast';
 import { exportToCSV, fmtDateCSV } from '../../lib/csvExport';
 import { fetchAllRows } from '../../lib/pagedRead';
+import { Sentry } from '../../lib/sentry';
 import { downloadReportPdf, type ReportPdfColumn } from '../../lib/reportPdf';
 import type { LogbookRow, FAALogbookRow, ApplicationProduct } from '../../types';
 
 type LogbookTab = 'customer' | 'applicator' | 'field' | 'faa';
+type LogbookLoad = { selectionKey: string } & ({ rows: LogbookRow[] | FAALogbookRow[] } | { failed: true });
 
 interface EntityOption {
   id: string;
@@ -44,30 +46,23 @@ export default function LogbookReport() {
   const [endDate, setEndDate] = useState('');
   const [entityId, setEntityId] = useState('');
   const [entities, setEntities] = useState<EntityOption[]>([]);
-  const [data, setData] = useState<LogbookRow[]>([]);
-  const [faaData, setFaaData] = useState<FAALogbookRow[]>([]);
-  const [loading, setLoading] = useState(false);
-  // The last logbook load failed: an error shows instead of an empty table.
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [load, setLoad] = useState<LogbookLoad | null>(null);
   // Only the newest logbook load, and the newest tab's picker list, may set state.
   const logbookLoadSeq = useRef(0);
   const entityLoadSeq = useRef(0);
   // The current tab's picker choices failed to load.
   const [entitiesFailed, setEntitiesFailed] = useState(false);
-  // The tab whose picker the current choice (entityId) was made in.
-  const entityTabRef = useRef<LogbookTab>(tab);
+  const hasDateRange = Boolean(startDate && endDate);
+  const canLoad = hasDateRange && (tab === 'faa' || Boolean(entityId));
+  const selectionKey = JSON.stringify([tab, entityId, startDate, endDate]);
+  const currentLoad = load?.selectionKey === selectionKey ? load : null;
+  const currentData = currentLoad && 'rows' in currentLoad ? currentLoad.rows : [];
+  const canExport = currentData.length > 0;
 
   // Load entity options when tab changes
   useEffect(() => {
-    setEntityId('');
     setEntities([]);
     setEntitiesFailed(false);
-    setData([]);
-    setFaaData([]);
-    setLoadFailed(false);
-    // A logbook still loading for the previous tab must not fill this one.
-    logbookLoadSeq.current += 1;
-    setLoading(false);
     // Every choice, page by page (customers and fields were capped at 500,
     // applicators at 200). Only the newest tab's list may fill the picker.
     const seq = ++entityLoadSeq.current;
@@ -123,10 +118,7 @@ export default function LogbookReport() {
   // shows an error with no rows, never the previous logbook or a partial one.
   const fetchLogbook = useCallback(async () => {
     const seq = ++logbookLoadSeq.current;
-    setLoading(true);
-    // The previous selection's records must not stay exportable under the new
-    // selection's title and dates while this one loads.
-    setData([]);
+    setLoad(null);
     // PR-19 follow-up: per-branch literal rpc names so the assertRpcCoverage
     // regex can match each capture (it only counts string literals, not
     // variable references). Was a single `supabase.rpc(rpcName, ...)` call
@@ -161,19 +153,15 @@ export default function LogbookReport() {
     if (seq !== logbookLoadSeq.current) return;
     if ('error' in result) {
       toast('error', `Failed to load logbook: ${result.error.message}`);
-      setData([]);
-      setLoadFailed(true);
+      setLoad({ selectionKey, failed: true });
     } else {
-      setData(result.rows);
-      setLoadFailed(false);
+      setLoad({ selectionKey, rows: result.rows });
     }
-    setLoading(false);
-  }, [tab, entityId, startDate, endDate, toast]);
+  }, [tab, entityId, startDate, endDate, selectionKey, toast]);
 
   const fetchFAA = useCallback(async () => {
     const seq = ++logbookLoadSeq.current;
-    setLoading(true);
-    setFaaData([]);
+    setLoad(null);
     const { data: rows, error } = await fetchAllRows((from, to) => supabase
       .rpc('get_logbook_faa', { p_start_date: startDate, p_end_date: endDate }, { count: 'exact' })
       .order('application_date', { ascending: false })
@@ -183,38 +171,45 @@ export default function LogbookReport() {
     if (seq !== logbookLoadSeq.current) return;
     if (error) {
       toast('error', `Failed to load FAA logbook: ${error.message}`);
-      setFaaData([]);
-      setLoadFailed(true);
+      setLoad({ selectionKey, failed: true });
     } else {
-      setFaaData(assertRpcResult<FAALogbookRow[]>(rows, 'get_logbook_faa'));
-      setLoadFailed(false);
+      setLoad({ selectionKey, rows: assertRpcResult<FAALogbookRow[]>(rows, 'get_logbook_faa') });
     }
-    setLoading(false);
-  }, [startDate, endDate, toast]);
+  }, [startDate, endDate, selectionKey, toast]);
 
-  // Fetch report data
+  // The logbook RPCs require both dates. Invalidate the old request even if the
+  // new selection is incomplete and does not start another read.
+  // A thrown read (not just a returned error) must not leave the table spinning.
+  const reloadLogbook = useCallback(() => {
+    const seq = logbookLoadSeq.current + 1; // the fetch below takes this number
+    (tab === 'faa' ? fetchFAA() : fetchLogbook()).catch((err: unknown) => {
+      if (seq !== logbookLoadSeq.current) return;
+      // Same as a returned error: a toast and a Sentry report, not only the Try again state (#3022).
+      Sentry.captureException(err);
+      toast('error', 'Failed to load logbook. Try again.');
+      setLoad({ selectionKey, failed: true });
+    });
+  }, [tab, fetchFAA, fetchLogbook, selectionKey, toast]);
+
   useEffect(() => {
-    if (tab === 'faa') {
-      if (startDate && endDate) fetchFAA();
-    } else {
-      // On a tab switch this effect still sees the previous tab's choice for one
-      // render (its reset to '' lands next render); never send it to this tab's logbook.
-      if (entityId && entityTabRef.current === tab && startDate && endDate) fetchLogbook();
-    }
-  }, [tab, entityId, startDate, endDate, fetchFAA, fetchLogbook]);
+    if (!canLoad) return;
+    reloadLogbook();
+    return () => { logbookLoadSeq.current += 1; };
+  }, [canLoad, reloadLogbook]);
 
   const handleDateChange = (s: string, e: string) => {
     setStartDate(s);
     setEndDate(e);
   };
 
-  const currentData = tab === 'faa' ? faaData : data;
-
   // CSV export
   const handleCSV = () => {
+    if (!canExport) return;
+    const rows = currentData as unknown as Record<string, unknown>[];
+    const dateColumn = { key: 'application_date', header: `Date (report period ${startDate} to ${endDate})`, format: fmtDateCSV };
     if (tab === 'faa') {
-      exportToCSV(faaData as unknown as Record<string, unknown>[], [
-        { key: 'application_date', header: 'Date', format: fmtDateCSV },
+      exportToCSV(rows, [
+        dateColumn,
         { key: 'record_number', header: 'Record #' },
         { key: 'customer_name', header: 'Customer' },
         { key: 'applicator_name', header: 'Pilot' },
@@ -227,8 +222,8 @@ export default function LogbookReport() {
         { key: 'product_data', header: 'Products', format: (v) => formatProducts(v as ApplicationProduct[]) },
       ], `faa_logbook`);
     } else {
-      exportToCSV(data as unknown as Record<string, unknown>[], [
-        { key: 'application_date', header: 'Date', format: fmtDateCSV },
+      exportToCSV(rows, [
+        dateColumn,
         { key: 'record_number', header: 'Record #' },
         { key: 'customer_name', header: 'Customer' },
         { key: 'applicator_name', header: 'Applicator' },
@@ -245,6 +240,7 @@ export default function LogbookReport() {
 
   // PDF export
   const handlePDF = async () => {
+    if (!canExport) return;
     const pdfCols: ReportPdfColumn[] = tab === 'faa'
       ? [
           { header: 'Date', key: 'application_date' },
@@ -276,7 +272,7 @@ export default function LogbookReport() {
     await downloadReportPdf({
       title,
       subtitle: entityId ? entities.find((e) => e.id === entityId)?.label : undefined,
-      dateRange: startDate ? { start: startDate, end: endDate } : undefined,
+      dateRange: { start: startDate, end: endDate },
       columns: pdfCols,
       data: currentData as unknown as Record<string, unknown>[],
       orientation: 'landscape',
@@ -348,6 +344,10 @@ export default function LogbookReport() {
     }},
   ];
 
+  const table = tab === 'faa'
+    ? { columns: faaCols, emptyTitle: 'No aerial application records', prompt: 'Select a date range to view FAA aerial logbook' }
+    : { columns: logbookCols, emptyTitle: 'No application records', prompt: `Select a ${tab} and date range to view logbook` };
+
   return (
     <div className="space-y-4">
       {/* Sub-tab bar */}
@@ -355,7 +355,11 @@ export default function LogbookReport() {
         {tabs.map((t) => (
           <button
             key={t.key}
-            onClick={() => setTab(t.key)}
+            onClick={() => {
+              if (t.key === tab) return;
+              setEntityId('');
+              setTab(t.key);
+            }}
             className={`px-4 py-2 text-sm font-medium rounded-md transition-colors ${
               tab === t.key ? 'bg-white text-nav-dark shadow-sm' : 'text-secondary hover:text-nav-dark'
             }`}
@@ -367,8 +371,9 @@ export default function LogbookReport() {
 
       <ReportShell
         onDateChange={handleDateChange}
-        onExportCSV={!loading && currentData.length > 0 ? handleCSV : undefined}
-        onExportPDF={!loading && currentData.length > 0 ? handlePDF : undefined}
+        showAllTime={false}
+        onExportCSV={canExport ? handleCSV : undefined}
+        onExportPDF={canExport ? handlePDF : undefined}
         extraControls={
           tab !== 'faa' ? (
             <div>
@@ -377,7 +382,7 @@ export default function LogbookReport() {
               </label>
               <select
                 value={entityId}
-                onChange={(e) => { entityTabRef.current = tab; setEntityId(e.target.value); }}
+                onChange={(e) => setEntityId(e.target.value)}
                 aria-label={`Select ${tab}`}
                 className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green min-w-[200px]"
               >
@@ -396,26 +401,16 @@ export default function LogbookReport() {
       >
         <Card padding={false}>
           <div className="p-5">
-            {loadFailed && !loading ? (
-              // Not "no records": a failed read must not look like an empty logbook.
-              <p role="alert" className="text-center text-red-600 py-8 text-sm">The logbook could not be loaded. Change the dates or selection to try again.</p>
-            ) : tab === 'faa' ? (
-              <DataTable
-                data={faaData as unknown as Record<string, unknown>[]}
-                columns={faaCols as unknown as Column<Record<string, unknown>>[]}
-                emptyTitle="No aerial application records"
-                emptyDescription={!startDate ? 'Select a date range to view FAA aerial logbook' : undefined}
-                loading={loading}
+            {/* Not "no records": a failed read must not look like an empty logbook. */}
+            <DataTable
+                data={currentData as unknown as Record<string, unknown>[]}
+                columns={table.columns as unknown as Column<Record<string, unknown>>[]}
+                emptyTitle={table.emptyTitle}
+                emptyDescription={canLoad ? undefined : table.prompt}
+                loading={canLoad && currentLoad === null}
+                loadError={!!currentLoad && 'failed' in currentLoad}
+                onRetry={reloadLogbook}
               />
-            ) : (
-              <DataTable
-                data={data as unknown as Record<string, unknown>[]}
-                columns={logbookCols as unknown as Column<Record<string, unknown>>[]}
-                emptyTitle="No application records"
-                emptyDescription={!entityId ? `Select a ${tab} and date range to view logbook` : undefined}
-                loading={loading}
-              />
-            )}
           </div>
         </Card>
       </ReportShell>

@@ -91,10 +91,12 @@ if [ "$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --fres
   echo ""
   echo "Checking the live-state docs' Last verified stamps..."
   FRESH_SHAS="$(printf '%s\n' "$PUSH_REFS" | awk 'NF >= 2 && $2 !~ /^0+$/ { print $2 }')"
+  # Only a pushed migration that is due and newer than a stamp blocks; a bar set by the base branch warns (2026-12-03 retro).
+  FRESH_CHANGED="$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --freshness-files)"
   for FRESH_SHA in ${FRESH_SHAS:-HEAD}; do
     FRESH_DIR="$(mktemp -d)"
     if ! { git archive "$FRESH_SHA" supabase/migrations docs/manual/CURRENT_STATE.md docs/manual/KNOWN_ISSUES.md \
-        | tar -x -C "$FRESH_DIR" && node scripts/check-doc-drift.mjs --freshness-only "$FRESH_DIR" 2>&1; }; then
+        | tar -x -C "$FRESH_DIR" && DOCS_FRESHNESS_CHANGED="$FRESH_CHANGED" node scripts/check-doc-drift.mjs --freshness-only "$FRESH_DIR" 2>&1; }; then
       rm -rf "$FRESH_DIR"
       echo ""
       echo "❌ LIVE-STATE DOC STAMP STALE — push blocked."

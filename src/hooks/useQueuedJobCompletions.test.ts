@@ -71,8 +71,7 @@ describe('useQueuedJobCompletions', () => {
     expect(mockRead.mock.calls).toEqual([['applicator-1'], ['applicator-2'], [null]]);
   });
 
-  // Known bug #2944: the previous user's queued jobs stay visible until the next user's read lands. Flip to it() with the fix.
-  it.fails('clears the previous user’s jobs while the next user’s read is pending', async () => {
+  it('clears the previous user’s jobs while the next user’s read is pending', async () => {
     mockRead
       .mockResolvedValueOnce(new Set(['previous-user-job']))
       .mockReturnValueOnce(new Promise(() => {}));
@@ -86,6 +85,25 @@ describe('useQueuedJobCompletions', () => {
     rerender({ signedInUser: { id: 'applicator-2' } });
 
     expect(result.current.queuedJobIds).toEqual(new Set());
+  });
+
+  it('ignores a late mark from the previous user after the next user’s read finishes', async () => {
+    mockRead
+      .mockResolvedValueOnce(new Set(['previous-user-job']))
+      .mockResolvedValueOnce(new Set(['current-user-job']));
+    const { result, rerender } = renderHook(
+      ({ signedInUser }) => useQueuedJobCompletions(signedInUser),
+      { initialProps: { signedInUser: user } },
+    );
+    await advanceQueueTimer(0);
+    const markPreviousUserJob = result.current.markQueued;
+
+    rerender({ signedInUser: { id: 'applicator-2' } });
+    await advanceQueueTimer(0);
+    await act(async () => { markPreviousUserJob('late-previous-user-job'); });
+
+    expect(result.current.queuedJobIds).toEqual(new Set(['current-user-job']));
+    expect(mockRead.mock.calls).toEqual([['applicator-1'], ['applicator-2']]);
   });
 
   it('keeps a job marked queued when a read started before the mark finishes late', async () => {

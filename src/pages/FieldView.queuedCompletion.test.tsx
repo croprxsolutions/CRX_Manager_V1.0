@@ -17,6 +17,9 @@ const H = vi.hoisted(() => ({
   online: false,
   queued: new Set<string>(),
   queueAction: vi.fn(),
+  completeJob: vi.fn(),
+  plannedAcres: 40 as number | null,
+  showSecondJob: false,
   listLoads: 0,
 }));
 
@@ -46,9 +49,17 @@ vi.mock('../lib/db', async () => {
     ...actual,
     supabase: {
       from: () => reply(),
-      rpc: (name: string) => {
-        if (name === 'get_dispatched_list') H.listLoads += 1;
-        return reply(name === 'get_dispatched_list' ? DISPATCHED : []);
+      rpc: (name: string, params: unknown) => {
+        if (name === 'complete_job') return H.completeJob(params);
+        if (name === 'get_dispatched_list') {
+          H.listLoads += 1;
+          const rows = DISPATCHED.map((row) => ({ ...row, location_acres: H.plannedAcres }));
+          if (H.showSecondJob) {
+            rows.push({ ...rows[0], dispatch_id: 'd2', job_field_id: 'jf2', job_id: 'job-2', job_number: 'J-101', field_id: 'f2' });
+          }
+          return reply(rows);
+        }
+        return reply();
       },
     },
   };
@@ -77,6 +88,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   H.online = false;
   H.queued = new Set();
+  H.plannedAcres = 40;
+  H.showSecondJob = false;
+  H.completeJob.mockReset().mockResolvedValue({ data: { record_number: 'AR-100' }, error: null, status: 200 });
   H.queueAction.mockImplementation(async () => {
     H.queued.add('job-1');
     return 1;
@@ -93,13 +107,137 @@ async function renderFieldView() {
 }
 
 /** Open the Complete form from the card and press its Complete Job button, which opens the confirm. */
-async function openCompleteConfirm() {
-  fireEvent.click(screen.getByRole('button', { name: 'Complete Job' }));
+async function openCompleteConfirm(appliedAcres?: string, jobNumber = 'J-100') {
+  const header = screen.getByRole('button', { name: new RegExp(jobNumber) });
+  const card = within(header.parentElement!);
+  fireEvent.click(card.getAllByRole('button', { name: 'Complete Job' })[0]);
   await screen.findByRole('heading', { name: 'Complete Job' });
-  const buttons = screen.getAllByRole('button', { name: 'Complete Job' });
+  if (appliedAcres !== undefined) {
+    fireEvent.change(card.getByRole('spinbutton', { name: 'North 40' }), { target: { value: appliedAcres } });
+  }
+  const buttons = card.getAllByRole('button', { name: 'Complete Job' });
   fireEvent.click(buttons[buttons.length - 1]);
   return screen.findByRole('alertdialog', { name: 'Complete this job?' });
 }
+
+describe('FieldView: completion submission', () => {
+  it.each([
+    { online: true, plannedAcres: 40, typedAcres: '' },
+    { online: false, plannedAcres: null, typedAcres: undefined },
+  ])('refuses blank applied acres (online: $online)', async ({ online, plannedAcres, typedAcres }) => {
+    H.online = online;
+    H.plannedAcres = plannedAcres;
+    await renderFieldView();
+    const confirm = await openCompleteConfirm(typedAcres);
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+
+    expect(H.completeJob).not.toHaveBeenCalled();
+    expect(H.queueAction).not.toHaveBeenCalled();
+    expect(H.toast).toHaveBeenCalledWith('error', 'Enter applied acres for North 40.');
+    expect(screen.getByRole('spinbutton', { name: 'North 40' })).toHaveValue(null);
+  });
+
+  it.each([true, false])('refuses negative applied acres (online: %s)', async (online) => {
+    H.online = online;
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('-0.5');
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+
+    expect(H.toast).toHaveBeenCalledWith('error', 'Enter applied acres for North 40.');
+    expect(H.completeJob).not.toHaveBeenCalled();
+    expect(H.queueAction).not.toHaveBeenCalled();
+  });
+
+  it('refuses whitespace-only applied acres with the blank-acres prompt', async () => {
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('   ');
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+
+    expect(H.toast).toHaveBeenCalledWith('error', 'Enter applied acres for North 40.');
+    expect(H.queueAction).not.toHaveBeenCalled();
+  });
+
+  it.each(['no HTTP reply', 'non-JSON reply', 'rejected fetch'])('queues the same completion after a lost signal (%s)', async (failure) => {
+    H.online = true;
+    if (failure === 'no HTTP reply') {
+      H.completeJob.mockResolvedValueOnce({ data: null, error: { code: '', message: 'TypeError: Failed to fetch' }, status: 0 });
+    } else if (failure === 'non-JSON reply') {
+      H.completeJob.mockResolvedValueOnce({ data: null, error: { code: '', message: 'SyntaxError: Unexpected token < in JSON' }, status: 0 });
+    } else {
+      H.completeJob.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    }
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('39.5');
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+
+    expect(H.queueAction).toHaveBeenCalledTimes(1);
+    expect(H.completeJob).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      p_idempotency_key: expect.any(String),
+      p_applied_info: expect.objectContaining({ field_acres: [{ field_id: 'f1', acres_applied: 39.5 }] }),
+    }));
+    expect(H.queueAction).toHaveBeenCalledWith(expect.objectContaining({
+      operation: 'complete_job', ownerUserId: 'user-1', entityId: 'job-1', status: 'pending',
+      params: H.completeJob.mock.calls[0][0],
+    }));
+    expect(await screen.findByRole('status')).toHaveTextContent(SAVED_TEXT);
+  });
+
+  it.each([{ status: 504, code: '' }, { status: 0, code: 'P0001' }])('keeps a server refusal out of the queue even when its message mentions a timeout (status: $status)', async ({ status, code }) => {
+    H.online = true;
+    H.completeJob.mockResolvedValueOnce({ data: null, error: { code, message: 'Approval timed out' }, status });
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('0');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' }));
+
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', 'Approval timed out'));
+    expect(H.queueAction).not.toHaveBeenCalled();
+    expect(H.completeJob).toHaveBeenCalledWith(expect.objectContaining({
+      p_applied_info: expect.objectContaining({ field_acres: [{ field_id: 'f1', acres_applied: 0 }] }),
+    }));
+    expect(screen.getByRole('spinbutton', { name: 'North 40' })).toHaveValue(0);
+  });
+
+  it('retains the retry key for its own job after HTTP errors', async () => {
+    H.online = true;
+    H.showSecondJob = true;
+    const refusal = { data: null, error: { code: '', message: 'Approval timed out' }, status: 504 };
+    H.completeJob.mockResolvedValueOnce(refusal).mockResolvedValueOnce(refusal);
+    await renderFieldView();
+
+    for (const jobNumber of ['J-100', 'J-101', 'J-100']) {
+      const confirm = await openCompleteConfirm(undefined, jobNumber);
+      await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+    }
+
+    expect(H.completeJob.mock.calls.map(([params]) => params.p_job_id)).toEqual(['job-1', 'job-2', 'job-1']);
+    const [first, second, retry] = H.completeJob.mock.calls.map(([params]) => params.p_idempotency_key);
+    expect(first).toEqual(expect.any(String));
+    expect(second).not.toBe(first);
+    expect(retry).toBe(first);
+  });
+  it.each(['succeeds', 'is queued after a lost signal'])('a reply for one job keeps the draft typed into another job (reply %s)', async (outcome) => {
+    H.online = true;
+    H.showSecondJob = true;
+    let answer!: (value: unknown) => void;
+    H.completeJob.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('39.5');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' }));
+
+    const otherCard = within(screen.getByRole('button', { name: /J-101/ }).parentElement!);
+    fireEvent.click(otherCard.getAllByRole('button', { name: 'Complete Job' })[0]);
+    fireEvent.change(await otherCard.findByRole('spinbutton', { name: 'North 40' }), { target: { value: '12.5' } });
+    await act(async () => {
+      answer(outcome === 'succeeds'
+        ? { data: { record_number: 'AR-100' }, error: null, status: 200 }
+        : { data: null, error: { code: '', message: 'TypeError: Failed to fetch' }, status: 0 });
+    });
+
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.stringContaining('J-100')));
+    const reloadedCard = within(screen.getByRole('button', { name: /J-101/ }).parentElement!);
+    expect(reloadedCard.getByRole('spinbutton', { name: 'North 40' })).toHaveValue(12.5);
+  });
+});
 
 describe('FieldView: a completion saved offline', () => {
   it('shows the saved status instead of Complete Job while the completion waits to send', async () => {
@@ -121,6 +259,18 @@ describe('FieldView: a completion saved offline', () => {
     // Neither the card's button nor the form's is left to tap again.
     expect(screen.queryByRole('button', { name: 'Complete Job' })).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Complete Job' })).toBeNull();
+    expect(H.queueAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues once when Complete is tapped twice before React rerenders', async () => {
+    await renderFieldView();
+    const confirm = await openCompleteConfirm();
+    const button = within(confirm).getByRole('button', { name: 'Complete' });
+    await act(async () => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+
     expect(H.queueAction).toHaveBeenCalledTimes(1);
   });
 

@@ -7,6 +7,7 @@ import {
   activeInvoiceCoversOrder,
   activeInvoiceCountsTowardBilling,
   fetchActiveInvoiceCoveragePages,
+  fetchAllReturnedDeliveryIds,
   fetchDeliveryBillingRemainders,
   fetchOrderBillingRemainder,
   unbilledRemainderLabel,
@@ -156,6 +157,11 @@ describe('activeInvoiceCoversDelivery', () => {
       const source = readFileSync(resolve(root, relativePath), 'utf8');
       expect(source).toContain('activeInvoiceCoversDelivery');
     }
+    // #2782: a fully returned, never-billed delivery leaves every Unbilled list (the dashboard and Month-End use the
+    // server's _deliveries_all_returned_unbilled_20270416; these screens the same test on the same view).
+    for (const relativePath of ['src/components/integrity/IntegrityCleanupPanel.tsx', 'src/pages/OfficeCockpit.tsx']) {
+      expect(readFileSync(resolve(root, relativePath), 'utf8')).toContain('fetchAllReturnedDeliveryIds(');
+    }
     const sharedSource = readFileSync(resolve(root, 'src/lib/deliveryInvoiceCoverage.ts'), 'utf8');
     expect(sharedSource).toContain('invoice_type');
     expect(sharedSource).toContain('fetchActiveInvoiceCoveragePages');
@@ -235,6 +241,44 @@ describe('activeInvoiceCoversDelivery', () => {
       expect(q.eq).toHaveBeenCalledWith('order_id', 'o1');
       expect(rest).toEqual({ deliveredQty: 2.5, unbilledQty: 2, unbilledCents: 6666, orderRestCents: 6666 });
       expect(unbilledRemainderLabel(rest!)).toBe('2 of 2.5 not billed ($66.66)');
+    });
+
+    // Audit 3 Dec on #2782: 5 delivered, the draft deleted, all 5 returned: nothing is left to bill, so the delivery
+    // leaves the Unbilled list. A partly returned one (3 of 5 still unbilled) stays.
+    it('finds the deliveries every unit of which was returned before it was billed', async () => {
+      const q = remainderQuery({
+        data: [
+          { delivery_id: 'all', delivered_qty: 5, billed_qty: 0, unbilled_qty: 0 },
+          { delivery_id: 'part', delivered_qty: 5, billed_qty: 0, unbilled_qty: 3 },
+          { delivery_id: 'mixed', delivered_qty: 2, billed_qty: 0, unbilled_qty: 0 },
+          { delivery_id: 'mixed', delivered_qty: 4, billed_qty: 0, unbilled_qty: 4 },
+          { delivery_id: 'none', delivered_qty: 0, billed_qty: 0, unbilled_qty: 0 },
+          { delivery_id: 'billed', delivered_qty: 0.3, billed_qty: 0.1, unbilled_qty: 0.2 },
+        ],
+        error: null,
+      });
+      vi.mocked(supabaseUntyped.from).mockReturnValue(q as never);
+      const { data, error } = await fetchAllReturnedDeliveryIds(['all', 'part', 'mixed', 'none', 'billed', 'all']);
+      expect(error).toBeNull();
+      expect(supabaseUntyped.from).toHaveBeenCalledWith('delivery_billing_remainders');
+      expect(q.in).toHaveBeenCalledWith('delivery_id', ['all', 'part', 'mixed', 'none', 'billed']);
+      expect(q.gt).not.toHaveBeenCalled();
+      expect([...(data ?? [])]).toEqual(['all']);
+    });
+
+    it('fails the all-returned read instead of hiding nothing', async () => {
+      vi.mocked(supabaseUntyped.from).mockReturnValue(remainderQuery({ data: null, error: null }) as never);
+      const { data, error } = await fetchAllReturnedDeliveryIds(['d1']);
+      expect(data).toBeNull();
+      expect(error).not.toBeNull();
+    });
+
+    it('reads nothing for no deliveries', async () => {
+      vi.mocked(supabaseUntyped.from).mockClear();
+      const { data, error } = await fetchAllReturnedDeliveryIds([]);
+      expect(error).toBeNull();
+      expect(data?.size).toBe(0);
+      expect(supabaseUntyped.from).not.toHaveBeenCalled();
     });
 
     it('fails the read instead of reporting nothing unbilled', async () => {

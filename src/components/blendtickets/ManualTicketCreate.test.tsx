@@ -143,6 +143,20 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
     await waitFor(() => expect(screen.getByPlaceholderText('Select Customer')).toHaveFocus());
   });
 
+  it('shows a recipe lookup failure and leaves manual product entry available', async () => {
+    const defaultQuery = mocks.from.getMockImplementation()!;
+    mocks.from.mockImplementation((table: string) => table === 'blend_recipes'
+      ? chainable({ data: null, error: new Error('Recipe lookup failed') })
+      : defaultQuery(table));
+    render(<ManualTicketCreate {...defaultProps} />);
+
+    expect(await screen.findByText('Saved recipes could not be loaded. You can still add products manually.'))
+      .toHaveAttribute('role', 'status');
+    expect(screen.queryByRole('combobox', { name: 'Saved recipe' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Product' }));
+    expect(screen.getByRole('combobox', { name: 'Product' })).toBeEnabled();
+  });
+
   // The banner itself had NO coverage before this: both caller test files mock the
   // validator away, so nothing verified that a warning ever reached the screen.
   // These two render the real component and check that the tiers stay visually

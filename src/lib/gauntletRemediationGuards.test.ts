@@ -118,7 +118,18 @@ describe('full-gauntlet remediation contracts', () => {
     expect(implementation).not.toContain('COALESCE(v_product.product_id, gen_random_uuid())');
   });
 
-  it('bounds Edge image reads and excludes applicators from the OCR role gate', () => {
+  it('refuses blend-ticket OCR before the legacy worker reads configuration', () => {
+    const edge = readFileSync(
+      join(root, 'supabase', 'functions', 'process-blend-ticket', 'index.ts'),
+      'utf8',
+    );
+    expect(edge).toContain('const BLEND_TICKET_OCR_ENABLED = false;');
+    expect(edge).toMatch(
+      /Deno\.serve\(async \(req: Request\) => \{\s*if \(req\.method === "OPTIONS"\) \{\s*return preflightResponse\(req\);\s*\}\s*if \(!BLEND_TICKET_OCR_ENABLED\) \{\s*return jsonResponse\(\{\s*code: "BLEND_TICKET_OCR_DISABLED",[\s\S]*?\}, 410\);/,
+    );
+  });
+
+  it('bounds legacy Edge image reads and excludes applicators from its OCR role gate', () => {
     const edge = readFileSync(
       join(root, 'supabase', 'functions', 'process-blend-ticket', 'index.ts'),
       'utf8',

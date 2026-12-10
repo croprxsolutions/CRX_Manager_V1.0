@@ -12,10 +12,13 @@ import { RouterProvider, createMemoryRouter } from 'react-router';
 // Same module copy for the page's useNavigate and the hook's useBlocker.
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
 
-const { mockFrom, mockRpc, mockUpsert, mockToast, mockCheck } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockUpsert, mockUpdate, mockInsert, mockEq, mockToast, mockCheck } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockUpsert: vi.fn(),
+  mockUpdate: vi.fn(),
+  mockInsert: vi.fn(),
+  mockEq: vi.fn(),
   mockToast: vi.fn(),
   mockCheck: vi.fn(),
 }));
@@ -32,9 +35,6 @@ vi.mock('../lib/db', () => ({
 }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
-vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'key', resetKey: vi.fn(), getKeyFor: () => 'key', resetKeyFor: vi.fn() }),
-}));
 
 // Live hides the sales tax and standing discount controls until commission ships (billingM4Enabled).
 const billingM4 = vi.hoisted(() => ({ on: true }));
@@ -42,12 +42,30 @@ vi.mock('../lib/billingFeatures', () => ({ billingM4Enabled: () => billingM4.on 
 import SettingsPage from './SettingsPage';
 
 const USERS = [
-  { id: 'rep-1', full_name: 'Sam Rep', email: 'sam@example.test', role: 'sales_rep', phone: null, is_active: true, denied_pages: [] },
+  { id: 'rep-1', full_name: 'Sam Rep', email: 'sam@example.test', role: 'sales_rep', phone: '555-0100', is_active: true, denied_pages: [], updated_at: '2026-12-02T10:00:00Z' },
+  { id: 'rep-2', full_name: 'Jo Rep', email: 'jo@example.test', role: 'sales_rep', phone: '555-0101', is_active: true, denied_pages: [], updated_at: '2026-12-02T10:00:00Z' },
 ];
 
 function chain(data: unknown) {
   const self: Record<string, unknown> = {};
   for (const m of ['select', 'neq', 'order']) self[m] = () => self;
+  self.eq = (column: string, value: unknown) =>
+    chain(Array.isArray(data) ? data.filter((row: Record<string, unknown>) => row[column] === value) : data);
+  self.update = (row: { setting_value: string; updated_at: string }) => {
+    const mutation: Record<string, unknown> = {};
+    let settingKey = '';
+    mutation.eq = (column: string, value: string) => {
+      mockEq(column, value);
+      if (column === 'setting_key') settingKey = value;
+      return mutation;
+    };
+    mutation.select = () => Promise.resolve(mockUpdate(row, settingKey));
+    return mutation;
+  };
+  self.insert = (row: { setting_key: string; setting_value: string; updated_at: string }) => {
+    const result = mockInsert(row) as { data: unknown; error: unknown };
+    return { select: () => Promise.resolve(result) };
+  };
   self.upsert = (row: { setting_key: string }) => {
     mockUpsert(row);
     return { select: () => Promise.resolve({ data: [row], error: null, key: row.setting_key }) };
@@ -70,8 +88,14 @@ const pinnedSave = () => document.querySelector<HTMLButtonElement>('[data-pinned
 describe('SettingsPage — per-part Save', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCheck.mockReset();
     mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : []));
     mockRpc.mockResolvedValue({ data: {}, error: null });
+    mockUpdate.mockImplementation((row: { setting_value: string }, settingKey: string) => ({
+      data: [{ ...row, setting_key: settingKey }],
+      error: null,
+    }));
+    mockInsert.mockImplementation((row: { setting_key: string }) => ({ data: [row], error: null }));
   });
 
   it('turns Save on after an edit and off after a successful save', async () => {
@@ -105,6 +129,155 @@ describe('SettingsPage — per-part Save', () => {
     await waitFor(() => expect(saveButton('Save notices')).toBeDisabled());
     expect(mockUpsert).toHaveBeenCalledTimes(1);
     expect(mockUpsert.mock.calls[0][0].setting_key).toBe('post_application_notice_template');
+  });
+
+  it('updates only the changed company field and matches the loaded value', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : [
+      { setting_key: 'company_phone', setting_value: '555-0100' },
+    ]));
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0111' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ setting_value: '555-0111' }), 'company_phone');
+    expect(mockUpdate.mock.calls[0][0]).not.toHaveProperty('setting_key');
+    expect(mockEq.mock.calls).toEqual([
+      ['setting_key', 'company_phone'],
+      ['setting_value', '555-0100'],
+    ]);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockUpsert).not.toHaveBeenCalled();
+  });
+
+  it('keeps a conflicting company field dirty and marks other saved fields clean', async () => {
+    const rows = [
+      { setting_key: 'company_phone', setting_value: '555-0100' },
+      { setting_key: 'company_email', setting_value: 'office@example.test' },
+    ];
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : rows));
+    mockUpdate.mockImplementation((row: { setting_value: string }, settingKey: string) => ({
+      data: settingKey === 'company_phone' ? [] : [{ ...row, setting_key: settingKey }],
+      error: null,
+    }));
+    await renderPage();
+    // Another admin changed the phone after this screen loaded.
+    rows[0] = { setting_key: 'company_phone', setting_value: '555-0199' };
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0111' } });
+    fireEvent.change(screen.getByLabelText('Company email'), { target: { value: 'new@example.test' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+      'error',
+      'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again. Saved: email.',
+    ));
+    expect(screen.getByLabelText('Company phone')).toHaveValue('555-0111');
+    expect(screen.getByLabelText('Company email')).toHaveValue('new@example.test');
+    expect(saveButton('Save company details')).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0100' } });
+    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
+    expect(mockToast).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows both the conflict and a later write error', async () => {
+    const rows = [
+      { setting_key: 'company_phone', setting_value: '555-0100' },
+      { setting_key: 'company_email', setting_value: 'office@example.test' },
+    ];
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : rows));
+    mockUpdate.mockImplementation((row: { setting_value: string }, settingKey: string) => (
+      settingKey === 'company_phone' ? { data: [], error: null } : { data: null, error: new Error('Network down') }
+    ));
+    mockCheck.mockImplementation((result: { error: unknown }) => {
+      if (result.error) throw result.error;
+    });
+    await renderPage();
+    rows[0] = { setting_key: 'company_phone', setting_value: '555-0199' };
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0111' } });
+    fireEvent.change(screen.getByLabelText('Company email'), { target: { value: 'new@example.test' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+      'error',
+      'Network down Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again.',
+    ));
+    expect(saveButton('Save company details')).toBeEnabled();
+  });
+
+  it('reports a refused update (row unchanged) as an error, not a conflict', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : [
+      { setting_key: 'company_phone', setting_value: '555-0100' },
+    ]));
+    mockUpdate.mockImplementation(() => ({ data: [], error: null }));
+    mockCheck.mockImplementation((result: { data: unknown }, operation: string) => {
+      if (Array.isArray(result.data) && result.data.length === 0) throw new Error(`${operation} failed: no rows were affected. You may not have permission.`);
+    });
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0111' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+      'error',
+      'Save setting: company_phone failed: no rows were affected. You may not have permission.',
+    ));
+    expect(saveButton('Save company details')).toBeEnabled();
+  });
+
+  it('treats an insert that hits an existing key as a conflict', async () => {
+    mockInsert.mockImplementation(() => ({ data: null, error: { code: '23505', message: 'duplicate key' } }));
+    mockCheck.mockImplementation((result: { error: unknown }) => {
+      if (result.error) throw result.error;
+    });
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('Address'), { target: { value: '42 Farm Road' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+      'error',
+      'Someone else changed the company details since you opened Settings. Reload the page to see their change, then make yours again.',
+    ));
+    expect(saveButton('Save company details')).toBeEnabled();
+  });
+
+  it('inserts a company setting that was absent when loaded', async () => {
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('Address'), { target: { value: '42 Farm Road' } });
+    fireEvent.click(saveButton('Save company details'));
+
+    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+    expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({
+      setting_key: 'company_address',
+      setting_value: '42 Farm Road',
+    }));
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it('matches the new value after saving again in the same visit', async () => {
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0111' } });
+    fireEvent.click(saveButton('Save company details'));
+    await waitFor(() => expect(mockInsert).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(saveButton('Save company details')).toBeDisabled());
+
+    fireEvent.change(screen.getByLabelText('Company phone'), { target: { value: '555-0122' } });
+    fireEvent.click(saveButton('Save company details'));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+
+    expect(mockEq.mock.calls).toEqual([
+      ['setting_key', 'company_phone'],
+      ['setting_value', '555-0111'],
+    ]);
   });
 });
 
@@ -253,4 +426,170 @@ describe('SettingsPage — sales tax rate (billing plan M4a)', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('0 to 99.999')));
     expect(mockUpsert).not.toHaveBeenCalled();
   });
+});
+
+function openUser(name: string) {
+  fireEvent.click(screen.getAllByRole('button', { name: `Edit ${name}` })[0]);
+  return within(screen.getByRole('dialog', { name: /Edit\s*User/ }));
+}
+
+function changePhone(dialog: ReturnType<typeof within>, value: string) {
+  fireEvent.change(dialog.getByLabelText('Phone'), { target: { value } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+}
+
+describe('SettingsPage — concurrent edits and retries', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCheck.mockReset();
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : []));
+    mockRpc.mockResolvedValue({ data: { success: true }, error: null });
+  });
+
+  it('keeps the stale user draft, reloads the list, and uses the new version after reopening', async () => {
+    const latest = { ...USERS[0], is_active: false, updated_at: '2026-12-02T11:00:00Z' };
+    const profiles = vi.fn().mockReturnValueOnce(USERS).mockReturnValue([latest, USERS[1]]);
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? profiles() : []));
+    mockRpc.mockResolvedValueOnce({
+      data: { code: 'PROFILE_CHANGED_SINCE_LOADED', error: 'This user was changed after you opened the form. Close it and open the user again to see the latest details.' }, error: null,
+    });
+
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    changePhone(dialog, '555-0200');
+    expect(await dialog.findByRole('alert')).toHaveTextContent('This user was changed after you opened the form. Close it and open the user again to see the latest details.');
+    expect(dialog.getByLabelText('Phone')).toHaveValue('555-0200');
+    expect(dialog.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    expect(profiles).toHaveBeenCalledTimes(2);
+    expect(mockRpc).toHaveBeenNthCalledWith(1, 'admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: USERS[0].updated_at,
+      new_phone: '555-0200', p_idempotency_key: expect.any(String),
+    });
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    const reopened = openUser('Sam Rep');
+    expect(reopened.getByLabelText('Active (can sign in)')).not.toBeChecked();
+    changePhone(reopened, '555-0200');
+    await waitFor(() => expect(mockRpc).toHaveBeenNthCalledWith(2, 'admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: latest.updated_at,
+      new_phone: '555-0200', p_idempotency_key: expect.any(String),
+    }));
+  });
+
+  it('disables saving if the loaded profile has no version', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? [{ ...USERS[0], updated_at: null }] : []));
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    fireEvent.change(dialog.getByLabelText('Phone'), { target: { value: '555-0200' } });
+    expect(dialog.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('trims a changed phone and sends no unchanged fields', async () => {
+    await renderPage();
+    changePhone(openUser('Sam Rep'), '  555-0200  ');
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: USERS[0].updated_at,
+      new_phone: '555-0200', p_idempotency_key: expect.any(String),
+    }));
+  });
+
+  it('does not resend a stored phone that only differs by padding', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? [{ ...USERS[0], phone: ' 555-0100 ' }] : []));
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    fireEvent.change(dialog.getByLabelText('Full Name'), { target: { value: 'Sam Rep Two' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: USERS[0].updated_at,
+      new_full_name: 'Sam Rep Two', p_idempotency_key: expect.any(String),
+    }));
+  });
+
+  it('refuses a blank or spaces-only full name before saving (#3064)', async () => {
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    const name = dialog.getByLabelText('Full Name');
+    fireEvent.change(name, { target: { value: '   ' } });
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    expect(dialog.getByText('Enter a full name.')).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    expect(mockRpc).not.toHaveBeenCalled();
+
+    fireEvent.change(name, { target: { value: 'Sam Reed' } });
+    expect(name).toHaveAttribute('aria-invalid', 'false');
+    expect(dialog.queryByText('Enter a full name.')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('admin_update_profile', expect.objectContaining({ new_full_name: 'Sam Reed' })));
+  });
+
+  it('sends only the active flag when deactivating', async () => {
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    fireEvent.click(dialog.getByLabelText('Active (can sign in)'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Deactivate' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: USERS[0].updated_at,
+      new_is_active: false, p_idempotency_key: expect.any(String),
+    }));
+  });
+
+  it('sends the resulting page list with a role change, empty for admin, and cannot close while saving', async () => {
+    let finish: (v: unknown) => void = () => {};
+    mockRpc.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? [{ ...USERS[0], denied_pages: ['reports'] }] : []));
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    fireEvent.change(dialog.getByLabelText('Role'), { target: { value: 'admin' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    const confirm = await screen.findAllByRole('button', { name: 'Save Changes' });
+    fireEvent.click(confirm[confirm.length - 1]);
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: USERS[0].updated_at,
+      new_role: 'admin', new_denied_pages: [], p_idempotency_key: expect.any(String),
+    }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('dialog', { name: /Edit\s*User/ })).toBeInTheDocument();
+    finish({ data: { success: true }, error: null });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'User updated successfully'));
+  });
+
+  it('keeps the form open when the reply does not confirm success', async () => {
+    mockRpc.mockResolvedValueOnce({ data: {}, error: null });
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    changePhone(dialog, '555-0200');
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to update user'));
+    expect(mockToast).not.toHaveBeenCalledWith('success', 'User updated successfully');
+    expect(screen.getByRole('dialog', { name: /Edit\s*User/ })).toBeInTheDocument();
+  });
+
+  it('sends a blank phone and preserves the original key across changed payloads and users', async () => {
+    mockRpc.mockRejectedValueOnce(new Error('Lost reply'))
+      .mockRejectedValueOnce(new Error('Lost second reply'))
+      .mockRejectedValueOnce(new Error('Lost other reply'));
+    await renderPage();
+    const sam = openUser('Sam Rep');
+    changePhone(sam, '');
+    await waitFor(() => expect(sam.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+    expect(mockRpc.mock.calls[0][1]).toMatchObject({ target_user_id: 'rep-1', new_phone: '' });
+    changePhone(sam, '555-0200');
+    await waitFor(() => expect(sam.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+    fireEvent.click(sam.getByRole('button', { name: 'Cancel' }));
+
+    const jo = openUser('Jo Rep');
+    changePhone(jo, '');
+    await waitFor(() => expect(jo.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+    fireEvent.click(jo.getByRole('button', { name: 'Cancel' }));
+
+    changePhone(openUser('Sam Rep'), '');
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'User updated successfully'));
+    const keys = mockRpc.mock.calls.map(([, args]) => args.p_idempotency_key);
+    expect(new Set(keys.slice(0, 3)).size).toBe(3);
+    expect(keys[3]).toBe(keys[0]);
+  });
+
 });

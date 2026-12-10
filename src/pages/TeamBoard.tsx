@@ -1,8 +1,9 @@
 import { useEffect, useState, useMemo, useRef , useCallback } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   Plus, CheckSquare, Square, Pin, Clock, Pencil, Trash2,
   MessageCircle, Activity, LayoutGrid, User, Users, History, ListChecks,
-  AlertTriangle, Timer,
+  AlertTriangle, PhoneCall, Timer,
 } from 'lucide-react';
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -15,7 +16,8 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { useAuth } from '../contexts/AuthContext';
 import { sanitizeError, supabase, checkMutationResult, assertRpcResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { Sentry } from '../lib/sentry';
-import { addDaysToDate, BUSINESS_TIMEZONE, businessDayStartIso, localToday, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
+import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
+import { addDaysToDate, BUSINESS_TIMEZONE, businessDayStartIso, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useRealtimeNotes } from '../hooks/useRealtimeSubscription';
@@ -27,17 +29,21 @@ import NoteCard from '../components/team/NoteCard';
 import EntityBadge from '../components/team/EntityBadge';
 import NoteAttachments from '../components/team/NoteAttachments';
 import NotePhotoUpload from '../components/team/NotePhotoUpload';
+import CallbackOutcomeModal from '../components/team/CallbackOutcomeModal';
 import { canUseTeamNotePhotos } from '../lib/privatePhotos';
+import { hasPageAccess } from '../lib/pagePermissions';
 import EmptyState, { LoadFailedState } from '../components/ui/EmptyState';
 import HelpTip from '../components/ui/HelpTip';
 import TodaysDeliveries from '../components/team/TodaysDeliveries';
 import YesterdayRecap from '../components/team/YesterdayRecap';
 import StaleTasksAlert from '../components/team/StaleTasksAlert';
 import WorkloadView from '../components/team/WorkloadView';
+import { isExpiredAnnouncement, isOverdueNote, isPastAnnouncement, isTrackedWork } from '../components/team/noteTracking';
 import type { TeamNote, Profile, NoteType, NotePriority, ExtendedTeamNote, LinkedEntityType } from '../types';
 import { useSearchParams } from 'react-router-dom';
 import { toSentryError } from '../lib/sentryError';
-import { createTeamNote } from '../components/team/saveTeamNote';
+import { createTeamNote, updateTeamNote } from '../components/team/saveTeamNote';
+import { normalizeTeamNoteLinkId } from '../components/team/normalizeTeamNoteLinkId';
 
 const priorityVariant: Record<NotePriority, 'default' | 'info' | 'warning' | 'error'> = {
   low: 'default',
@@ -82,6 +88,7 @@ export default function TeamBoard() {
   const [modalOpen, setModalOpen] = useState(false);
   const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [selectedNote, setSelectedNote] = useState<ExtendedTeamNote | null>(null);
+  const [callbackTask, setCallbackTask] = useState<TeamNote | null>(null);
   const [editingNote, setEditingNote] = useState<TeamNote | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -98,6 +105,7 @@ export default function TeamBoard() {
   const [attachmentRefresh, setAttachmentRefresh] = useState(0);
   const [viewTab, setViewTab] = useState<ViewTab>('board');
   const [isNoteDirty, setIsNoteDirty] = useState(false);
+  const [confirmDiscardNote, setConfirmDiscardNote] = useState(false);
   const modalInitialized = useRef(false);
   const newNoteIdRef = useRef<string | null>(null);
   const [retryingNotes, setRetryingNotes] = useState(false);
@@ -141,12 +149,15 @@ export default function TeamBoard() {
     // Note: completed_by FK may be auto-named, so we use the column reference
     // PR-07 follow-up: dropped creator + assignee FK embeds; resolved via
     // profile_public_view post-fetch (see lookup below).
-    const { data: notesData, error: notesError } = await supabase
+    // Paged: one read stops at the server's 1,000-row cap and would cut off the oldest open tasks (#2959).
+    const { data: notesData, error: notesError } = await fetchAllRows((from, to) => pageWithList(supabase
       .from('team_notes')
-      .select('*')
+      .select('*', { count: 'exact' })
       .is('deleted_at', null)
       .order('is_pinned', { ascending: false })
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(from, to)));
 
     if (request !== notesRequest.current) return;
     if (notesError) {
@@ -159,21 +170,26 @@ export default function TeamBoard() {
     if (notesData && notesData.length > 0) {
       // Batch fetch all tags in one query instead of per-note
       const noteIds = notesData.map((n: { id: string }) => n.id);
-      const { data: allTagLinks } = await supabase
+      const { data: allTagLinks } = await fetchAllRowsForIds<{ note_id: string; note_tags: { id: string; name: string; color: string } | null }, string>(noteIds, (ids, from, to) => supabase
         .from('team_note_tags')
-        .select('note_id, tag_id, note_tags(id, name, color)')
-        .in('note_id', noteIds);
+        .select('note_id, tag_id, note_tags(id, name, color)', { count: 'exact' })
+        .in('note_id', ids)
+        .order('note_id')
+        .order('tag_id')
+        .range(from, to) as unknown as ReturnType<typeof pageWithList<{ note_id: string; note_tags: { id: string; name: string; color: string } | null }>>);
 
       // Batch fetch comment counts
-      const { data: commentCounts } = await supabase
+      const { data: commentCounts } = await fetchAllRowsForIds<{ note_id: string }, string>(noteIds, (ids, from, to) => supabase
         .from('team_note_comments')
-        .select('note_id')
-        .in('note_id', noteIds)
-        .is('deleted_at', null);
+        .select('note_id, id', { count: 'exact' })
+        .in('note_id', ids)
+        .is('deleted_at', null)
+        .order('id')
+        .range(from, to));
 
       // Build lookup maps
       const tagMap: Record<string, Array<{ id: string; name: string; color: string }>> = {};
-      ((allTagLinks || []) as unknown as Array<{ note_id: string; note_tags: { id: string; name: string; color: string } | null }>).forEach((link) => {
+      (allTagLinks || []).forEach((link) => {
         if (!link.note_tags) return;
         if (!tagMap[link.note_id]) tagMap[link.note_id] = [];
         tagMap[link.note_id].push(link.note_tags);
@@ -411,6 +427,19 @@ export default function TeamBoard() {
     modalInitialized.current = false;
   };
 
+  const closeNoteForm = () => {
+    setConfirmDiscardNote(false);
+    setModalOpen(false);
+    resetForm();
+  };
+
+  // Closing an edited form (Escape, outside click, the X or Cancel) asks first, so typed text is never dropped by accident.
+  const requestCloseNoteForm = () => {
+    if (saving) return;
+    if (isNoteDirty) setConfirmDiscardNote(true);
+    else closeNoteForm();
+  };
+
   const openAddModal = (type: NoteType = 'note', assignee = '') => {
     resetForm();
     setNoteType(type);
@@ -436,6 +465,12 @@ export default function TeamBoard() {
   const handleSave = async () => {
     if (!title.trim()) return;
 
+    const normalizedLinkId = normalizeTeamNoteLinkId(linkedEntityId);
+    if (linkedEntityId.trim() && !normalizedLinkId) {
+      toast('error', 'That Entity ID is not a valid record ID. Paste the full ID and save again.');
+      return;
+    }
+
     // Guard: Ensure profile is loaded before creating/updating notes
     if (!profile) {
       toast('error', 'Please wait for profile to load');
@@ -453,11 +488,20 @@ export default function TeamBoard() {
         assigned_to: assignedTo || null,
         due_date: dueDate || null,
         linked_entity_type: (linkedEntityType || null) as LinkedEntityType | null,
-        linked_entity_id: linkedEntityId || null,
+        linked_entity_id: normalizedLinkId,
       };
       if (editingNote) {
-        const result = await supabase.from('team_notes').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', editingNote.id).select();
-        checkMutationResult(result, 'Update note');
+        const outcome = await updateTeamNote(editingNote, fields);
+        if (outcome === 'conflict') {
+          toast('error', 'This task changed since you opened this form, so this save wrote nothing. Your edits are still here: copy them, close the form, and reopen the task to see the latest.');
+          fetchNotes();
+          return;
+        }
+        if (outcome === 'gone') {
+          toast('error', 'This task was deleted by someone else. Your edits are still here to copy. You can close this form. Refreshing the board.');
+          fetchNotes();
+          return;
+        }
         toast('success', 'Note updated');
       } else {
         // One id per opened form: a retried save cannot create a second note (#2714).
@@ -577,6 +621,13 @@ export default function TeamBoard() {
   const canComplete = (note: TeamNote) =>
     isAdmin || note.created_by === profile?.id || note.assigned_to === profile?.id;
 
+  const canLogCallback = (note: TeamNote) => {
+    const denied = profile?.denied_pages ?? [];
+    return profile?.is_active === true && (role === 'admin' || role === 'sales_rep' || role === 'office') && canComplete(note) && note.note_type === 'todo' && !note.is_completed
+      // Customer-linked tasks only (Mason, 2026-12-06); quote callbacks keep the checkbox until quote support ships.
+      && note.linked_entity_type === 'customer' && !!note.linked_entity_id && hasPageAccess(role, denied, 'customers');
+  };
+
   // ── Filtering ──
   const applyFilters = (notesList: ExtendedTeamNote[]): ExtendedTeamNote[] => {
     return notesList.filter(note => {
@@ -609,14 +660,23 @@ export default function TeamBoard() {
     });
   };
 
+  // Expired announcements leave the board and live in History (Mason, 2026-12-02, #2715).
+  // Keyed on the Central date so counts and lists move together when the day turns over.
+  const [businessToday, setBusinessToday] = useState(() => todayInBusinessTz());
+  useEffect(() => {
+    // Re-check the Central date each minute so an open board drops expired announcements at midnight.
+    const timer = window.setInterval(() => setBusinessToday(todayInBusinessTz()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const boardNotes = useMemo(() => notes.filter(n => !isPastAnnouncement(n, businessToday)), [notes, businessToday]);
+
   // ── Computed stats ──
   const stats = useMemo(() => {
-    const open = notes.filter(n => !n.is_completed);
-    const completed = notes.filter(n => n.is_completed);
+    const open = boardNotes.filter(n => !n.is_completed);
+    const completed = boardNotes.filter(n => n.is_completed);
     const now = new Date();
-    const today = localToday();
     // Overdue only after the due day has passed (by the Chicago date), not from its first minute.
-    const overdue = open.filter(n => n.due_date && n.due_date.slice(0, 10) < today);
+    const overdue = open.filter(n => isOverdueNote(n, businessToday));
     const myTasks = open.filter(n => n.assigned_to === profile?.id);
 
     // Completed this week
@@ -626,18 +686,17 @@ export default function TeamBoard() {
     );
 
     return {
-      total: notes.length,
+      total: boardNotes.length,
       open: open.length,
       completed: completed.length,
       overdue: overdue.length,
       myTasks: myTasks.length,
       completedThisWeek: completedThisWeek.length,
     };
-  }, [notes, profile?.id]);
+  }, [boardNotes, businessToday, profile?.id]);
 
   // ── Helpers ──
-  const isOverdue = (note: TeamNote) =>
-    !note.is_completed && note.due_date && note.due_date.slice(0, 10) < localToday();
+  const isOverdue = (note: TeamNote) => isOverdueNote(note, businessToday);
 
   const getTimeToComplete = (created: string, completed: string) => {
     const diffMs = new Date(completed).getTime() - new Date(created).getTime();
@@ -649,7 +708,7 @@ export default function TeamBoard() {
     return `${mins}m`;
   };
 
-  const notesByType = (type: NoteType) => applyFilters(notes).filter((n) => n.note_type === type);
+  const notesByType = (type: NoteType) => applyFilters(boardNotes).filter((n) => n.note_type === type);
   const getName = (p: TeamNote['creator'] | { full_name: string } | null | undefined) => (p as unknown as { full_name: string })?.full_name || '';
 
   const formatDueDate = (d: string) => parseLocalDate(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
@@ -659,6 +718,14 @@ export default function TeamBoard() {
   const handleNoteClick = useCallback((note: ExtendedTeamNote) => {
     setSelectedNote(note);
     setDetailModalOpen(true);
+  }, []);
+
+  // Keep the board's comment count in step with the open task's comments after a post or delete (#2715).
+  const updateCommentCount = useCallback((noteId: string, count: number) => {
+    setNotes((prev) => (prev.some((n) => n.id === noteId && n.comment_count !== count)
+      ? prev.map((n) => (n.id === noteId ? { ...n, comment_count: count } : n))
+      : prev));
+    setSelectedNote((prev) => (prev && prev.id === noteId && prev.comment_count !== count ? { ...prev, comment_count: count } : prev));
   }, []);
 
   const handleDeleteNote = useCallback((noteId: string) => {
@@ -713,7 +780,7 @@ export default function TeamBoard() {
   }
 
   // ── View-specific content ──
-  const myTasks = notes.filter(n => !n.is_completed && n.assigned_to === profile?.id)
+  const myTasks = boardNotes.filter(n => !n.is_completed && n.assigned_to === profile?.id)
     .sort((a, b) => {
       // Overdue first, then by priority, then by due date
       const aOverdue = isOverdue(a) ? 0 : 1;
@@ -724,9 +791,14 @@ export default function TeamBoard() {
       return (a.due_date || '9999-12-31').localeCompare(b.due_date || '9999-12-31');
     });
 
-  const pinnedAndAnnouncements = notes
+  const pinnedAndAnnouncements = boardNotes
     .filter(n => !n.is_completed && (n.is_pinned || n.note_type === 'announcement'));
 
+  const expiredAnnouncements = notes
+    .filter(n => isExpiredAnnouncement(n, businessToday))
+    .sort((a, b) => (b.due_date || '').localeCompare(a.due_date || ''));
+
+  // History › Completed: checked-off items of every kind belong here, past announcements included (the board uses boardNotes).
   const completedNotes = notes
     .filter(n => n.is_completed)
     .filter(n => {
@@ -880,14 +952,14 @@ export default function TeamBoard() {
               <TeamBoardFilters filters={filters} onChange={setFilters} onClear={() => setFilters(emptyBoardFilters)} />
             </div>
           </div>
-          {filters.overdueOnly && applyFilters(notes).length === 0 && (
+          {filters.overdueOnly && applyFilters(boardNotes).length === 0 && (
             <p className="text-sm text-secondary" role="status">No overdue items match these filters.</p>
           )}
           {/* Today's Deliveries */}
           {!filters.overdueOnly && <TodaysDeliveries />}
 
           {/* Stale Tasks — overdue tasks escalated by severity */}
-          {!filters.overdueOnly && <StaleTasksAlert notes={notes} onClickNote={handleNoteClick} />}
+          {!filters.overdueOnly && <StaleTasksAlert notes={boardNotes} onClickNote={handleNoteClick} />}
 
           {/* Your Tasks & Mentions — personalized section */}
           {!filters.overdueOnly && myTasks.length > 0 && (
@@ -941,7 +1013,8 @@ export default function TeamBoard() {
                     <NoteCard
                       key={n.id}
                       note={n}
-                      showCheckbox={false}
+                      showCheckbox={isTrackedWork(n)}
+                      canComplete={canComplete(n)}
                       canEdit={canEdit(n)}
                       onToggleComplete={toggleComplete}
                       onTogglePin={togglePin}
@@ -980,7 +1053,7 @@ export default function TeamBoard() {
                   {notesByType('note').length === 0 && (
                     <p className="text-sm text-secondary py-4 text-center">No notes</p>
                   )}
-                  {notesByType('note').map((n) => <NoteCard key={n.id} note={n} showCheckbox={false} showCompletionDetails canEdit={canEdit(n)} onToggleComplete={toggleComplete} onTogglePin={togglePin} onEdit={openEditModal} onDelete={handleDeleteNote} onClick={handleNoteClick} />)}
+                  {notesByType('note').map((n) => <NoteCard key={n.id} note={n} showCheckbox={isTrackedWork(n)} canComplete={canComplete(n)} showCompletionDetails canEdit={canEdit(n)} onToggleComplete={toggleComplete} onTogglePin={togglePin} onEdit={openEditModal} onDelete={handleDeleteNote} onClick={handleNoteClick} />)}
                 </div>
               </div>
             </Card>
@@ -1004,7 +1077,7 @@ export default function TeamBoard() {
                   {notesByType('announcement').length === 0 && (
                     <p className="text-sm text-secondary py-4 text-center">No announcements</p>
                   )}
-                  {notesByType('announcement').map((n) => <NoteCard key={n.id} note={n} showCheckbox={false} showCompletionDetails canEdit={canEdit(n)} onToggleComplete={toggleComplete} onTogglePin={togglePin} onEdit={openEditModal} onDelete={handleDeleteNote} onClick={handleNoteClick} />)}
+                  {notesByType('announcement').map((n) => <NoteCard key={n.id} note={n} showCheckbox={isTrackedWork(n)} canComplete={canComplete(n)} showCompletionDetails canEdit={canEdit(n)} onToggleComplete={toggleComplete} onTogglePin={togglePin} onEdit={openEditModal} onDelete={handleDeleteNote} onClick={handleNoteClick} />)}
                 </div>
               </div>
             </Card>
@@ -1157,6 +1230,18 @@ export default function TeamBoard() {
               </div>
             </Card>
           )}
+
+          {expiredAnnouncements.length > 0 && (
+            <Card padding={false}>
+              <div className="p-5">
+                <CardHeader title="Expired" accent="Announcements" />
+                <p className="text-xs text-secondary mt-1">Past their last day. Edit the date to put one back on the board.</p>
+                <div className="space-y-3 mt-3">
+                  {expiredAnnouncements.map(n => <NoteCard key={n.id} note={n} showCheckbox={false} canEdit={canEdit(n)} onToggleComplete={toggleComplete} onTogglePin={togglePin} onEdit={openEditModal} onDelete={handleDeleteNote} onClick={handleNoteClick} />)}
+                </div>
+              </div>
+            </Card>
+          )}
         </div>
       )}
 
@@ -1219,6 +1304,8 @@ export default function TeamBoard() {
                   <option value="updated">Updated</option>
                   <option value="assigned">Assigned</option>
                   <option value="commented">Commented</option>
+                  <option value="comment_edited">Edited a comment</option>
+                  <option value="comment_deleted">Deleted a comment</option>
                   <option value="deleted">Deleted</option>
                 </select>
               </div>
@@ -1259,20 +1346,19 @@ export default function TeamBoard() {
               <div className="divide-y divide-gray-50">
                 {globalActivities.map(a => {
                   const { user, action } = getActivityText(a);
+                  // A row whose task is no longer on the board (deleted) has nothing to open, so it is not a button.
+                  const note = notes.find(n => n.id === a.note_id);
+                  const openNote = () => { if (note) { setSelectedNote(note); setDetailModalOpen(true); } };
                   return (
                     <div
                       key={a.id}
-                      className="px-5 py-3 flex items-start gap-3 hover:bg-gray-50/50 transition-colors cursor-pointer"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        const note = notes.find(n => n.id === a.note_id);
-                        if (note) {
-                          setSelectedNote(note);
-                          setDetailModalOpen(true);
-                        }
-                      }}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); const note = notes.find(n => n.id === a.note_id); if (note) { setSelectedNote(note); setDetailModalOpen(true); } } }}
+                      className={`px-5 py-3 flex items-start gap-3 ${note ? 'hover:bg-gray-50/50 transition-colors cursor-pointer' : ''}`}
+                      {...(note ? {
+                        role: 'button',
+                        tabIndex: 0,
+                        onClick: openNote,
+                        onKeyDown: (e: ReactKeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openNote(); } },
+                      } : {})}
                     >
                       <div className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center shrink-0 mt-0.5">
                         {getActivityIcon(a.action_type)}
@@ -1297,6 +1383,7 @@ export default function TeamBoard() {
                             &ldquo;{String(((a.changes as Record<string, unknown>).comment as Record<string, unknown>).content)}&rdquo;
                           </p>
                         ) : null}
+                        {!note && <p className="text-xs text-gray-400 mt-0.5">No longer on the board</p>}
                       </div>
                       <div className="text-xs text-gray-400 shrink-0 text-right">
                         <p>{formatDateTime(a.created_at)}</p>
@@ -1322,10 +1409,10 @@ export default function TeamBoard() {
       {/* Create/Edit Modal */}
       <Modal
         open={modalOpen}
-        onClose={() => { setModalOpen(false); resetForm(); }}
+        onClose={requestCloseNoteForm}
         title={editingNote ? 'Edit' : 'Add'}
         accent={noteType === 'todo' ? 'Task' : 'Note'}
-        closeDisabled={saving}
+        closeDisabled={saving || confirmDiscardNote}
       >
         <fieldset disabled={saving} className="space-y-4">
           <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -1383,8 +1470,8 @@ export default function TeamBoard() {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-secondary mb-1">Link to Entity<HelpTip text="Link this note to an order, quote, delivery, or customer. The note will show up on that record's detail page too." className="ml-1" /></label>
-              <select
+              <label htmlFor="team-note-link-type" className="block text-sm font-medium text-secondary mb-1">Link to Entity<HelpTip text="Link this note to an order, quote, delivery, or customer. The note will show up on that record's detail page too." className="ml-1" /></label>
+              <select id="team-note-link-type"
                 value={linkedEntityType}
                 onChange={(e) => { setLinkedEntityType(e.target.value); setLinkedEntityId(''); }}
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
@@ -1412,7 +1499,7 @@ export default function TeamBoard() {
             )}
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" disabled={saving} onClick={() => { setModalOpen(false); resetForm(); }}>Cancel</Button>
+            <Button variant="secondary" disabled={saving} onClick={requestCloseNoteForm}>Cancel</Button>
             <Button onClick={handleSave} loading={saving} disabled={!title.trim()}>
               {editingNote ? 'Save Changes' : noteType === 'todo' ? 'Add Task' : 'Add Note'}
             </Button>
@@ -1447,6 +1534,17 @@ export default function TeamBoard() {
                   />
                 )}
               </div>
+
+              {canLogCallback(selectedNote) && (
+                <Button variant="secondary" className="min-h-11" icon={<PhoneCall className="h-4 w-4" />}
+                  onClick={() => {
+                    setCallbackTask(selectedNote);
+                    setDetailModalOpen(false);
+                    setSelectedNote(null);
+                  }}>
+                  Log callback outcome
+                </Button>
+              )}
               {selectedNote.content && (
                 <p className="text-sm text-secondary whitespace-pre-wrap">{selectedNote.content}</p>
               )}
@@ -1529,7 +1627,7 @@ export default function TeamBoard() {
               </div>
               <div className="mt-4">
                 {activeTab === 'comments' ? (
-                  <CommentsSection noteId={selectedNote.id} noteTitle={selectedNote.title} />
+                  <CommentsSection noteId={selectedNote.id} noteTitle={selectedNote.title} onCountChange={updateCommentCount} />
                 ) : (
                   <ActivityFeed noteId={selectedNote.id} />
                 )}
@@ -1538,6 +1636,24 @@ export default function TeamBoard() {
           </div>
         )}
       </Modal>
+
+      {callbackTask && profile && (
+        <CallbackOutcomeModal task={callbackTask} userId={profile.id} onClose={() => {
+          setCallbackTask(null);
+          void fetchNotes();
+        }} />
+      )}
+
+      <ConfirmModal
+        open={confirmDiscardNote}
+        onClose={() => setConfirmDiscardNote(false)}
+        onConfirm={closeNoteForm}
+        title={editingNote ? 'Discard your edits?' : 'Discard this draft?'}
+        message="What you typed in this form is not saved."
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        variant="warning"
+      />
 
       <ConfirmModal
         open={deleteConfirmId !== null}

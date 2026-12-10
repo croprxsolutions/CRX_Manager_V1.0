@@ -25,6 +25,7 @@ import {
   proofValid,
   pushContextIsAmbiguous,
   pushIsForced,
+  pushRewriteHint,
   pushUsesBulkMode,
   shellSegments,
   environmentSelectsDifferentRepo,
@@ -104,7 +105,7 @@ for (const segment of segmentsForClaim) {
 }
 if (!isGitPush(cmd)) passthrough();
 if (pushContextIsAmbiguous(cmd)) {
-  deny("CODEX GATE: directory-changing or GIT_DIR/GIT_WORK_TREE-prefixed pushes cannot be bound safely to the inspected worktree. Use `git -C <repo> push`.");
+  deny(`CODEX GATE: directory-changing or GIT_DIR/GIT_WORK_TREE-prefixed pushes cannot be bound safely to the inspected worktree. Use \`git -C <repo> push\`.${pushRewriteHint(cmd)}`);
 }
 // Claude's shell cwd can persist across tool calls. The hook payload's cwd is
 // therefore the authoritative repository context for this specific push; the

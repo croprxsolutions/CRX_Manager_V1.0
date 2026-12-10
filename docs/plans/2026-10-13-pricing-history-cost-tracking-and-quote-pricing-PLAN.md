@@ -1,5 +1,7 @@
 # Pricing history, cost tracking and quote pricing — next section of work
 
+**Status (2026-12-02):** BUILT in part — live in the ledger and released: `20261025210000_product_margin_floors`, `20261026140000_product_price_history_starting_snapshot`, `20261027040000_quote_sent_price_lock`, `20261027060000_last_charged_prices`, `20261027050000_price_sheet_warnings_and_approval`. Supplier-evidence rollout and Early Bird stay parked as the plan says. The text below is the original plan.
+
 **Status: PLAN FINISHED 2026-10-14. NOT STARTED.** Every open question in section 5 has Mason's answer
 (2026-10-14), and supplier-cost rollout and Early Bird are parked for a later, separate plan. Mason,
 2026-10-14: "I don't want to start work I want to finish the plan and goal." Building starts only when Mason

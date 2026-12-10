@@ -90,7 +90,8 @@ vi.mock('../lib/sentry', () => ({
   Sentry: { captureException: vi.fn() },
 }));
 
-vi.mock('../lib/fieldsGeojsonCache', () => ({
+vi.mock('../lib/fieldsGeojsonCache', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../lib/fieldsGeojsonCache')>(),
   getCachedFieldsGeojson: vi.fn().mockResolvedValue([]),
 }));
 

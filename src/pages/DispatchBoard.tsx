@@ -224,7 +224,7 @@ export default function DispatchBoard() {
         `, { count: 'exact' })
         : supabase.from('jobs_crew').select(`
           ${JOB_CREW_COLUMNS},
-          customer:customers(farm_name),
+          customer:customers_crew(farm_name),
           job_fields(id, field_id, acres_to_treat, sort_order, field:fields(id, field_name))
         `, { count: 'exact' });
       const jobsQuery = query

@@ -34,6 +34,7 @@ import { withBelowCostReason } from '../lib/belowCostApproval';
 import type { BlendTicket, BlendTicketProduct, BlendTicketImage, Product, Field, UnitConversion } from '../types';
 import JobSearchPicker from '../components/jobs/JobSearchPicker';
 import { jobSearchLabel } from '../lib/recordLabels';
+import { batchAppRecordLoadWarning } from '../lib/jobSourcedFrom';
 import { ProductOptionDetails, productOptionLabel, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import UnitSelect from '../components/blendtickets/UnitSelect';
 import { useTicketWeights } from '../components/blendtickets/useTicketWeights';
@@ -816,7 +817,15 @@ export function BlendTicketDetail() {
       if (imageLookupError) throw imageLookupError;
       if (!imgs?.length) { toast('error', 'No image found'); setReprocessing(false); return; }
       const resp = await supabase.functions.invoke('process-blend-ticket', { body: { blend_ticket_id: ticket.id, reprocess: true } });
-      if (resp.error) throw resp.error;
+      if (resp.error) {
+        // The function answers 410 once scanned-ticket OCR is turned off (#2563).
+        if ((resp.error as { context?: { status?: number } }).context?.status === 410) {
+          toast('error', 'Scanned-ticket OCR is turned off. Fix the fields on this ticket directly; do not create a second ticket for the same application.');
+          setReprocessing(false);
+          return;
+        }
+        throw resp.error;
+      }
       const edgeResult = resp.data as { success?: boolean; status?: string; error?: string } | null;
       if (edgeResult?.status === 'already_processing') {
         toast('info', 'OCR is already processing this ticket.');
@@ -1083,8 +1092,10 @@ export function BlendTicketDetail() {
         setApplicationRecordTicketId(filedTicketId);
       }
       logActivity({ event: 'application_record_created', description: `Application record created from blend ticket ${ticket.ticket_number}`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
+      const loadWarning = await batchAppRecordLoadWarning(ticket.job_id);
       // Named, because a late reply can arrive while another ticket is on screen (Luna r11).
-      toast('success', `Application record created for blend ticket ${ticket.ticket_number}`);
+      if (loadWarning) toast('warning', `Blend ticket ${ticket.ticket_number}: ${loadWarning}`);
+      else toast('success', `Application record created for blend ticket ${ticket.ticket_number}`);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_application_record_from_blend_ticket' } });
       toast('error', sanitizeError(err));

@@ -13,6 +13,7 @@ Crop RX Solutions' production agricultural chemical distribution app. Repository
 - Mason cannot safely review code or diffs. Own the technical process: plain-English outcomes, risk, proof, and one recommended next step.
 - Mason should never have to nudge. Keep moving through authorized work; report milestones and what failed, what it means, and what you are trying next.
 - Decide routine details. Only genuine business decisions stop for Mason (2026-11-20): deletions, an unrequested change to money, stock, invoices or what customers see, a finding where both answers are business choices, or a live apply failing partway (stop all, report). Fix, re-review and land the rest; keep working while waiting. Genuine stops begin `NEEDS MASON - ACTION REQUIRED` or `NEEDS MASON - DECISION REQUIRED`, with the reason and exact app-native action.
+- **Not stops; fix these yourself (Mason, 2026-12-03):** your own wording, record or format slips (correct your own summaries openly; never falsify an approval or evidence), technical choices no rule reserves for him, and repeat FYIs about an unchanged outage (a gate it blocks is still a stop). Every stop and reserved action this contract names is unchanged, and an outage never counts as a passed gate.
 
 ## Operating Contract
 
@@ -23,7 +24,7 @@ Crop RX Solutions' production agricultural chemical distribution app. Repository
 
 ## Start and Route
 
-Before presenting findings as current, confirm the checkout is not behind `origin/main`. Before writing: `git status --short --branch`; keep unrelated work; use a clean worktree from current `origin/staging` if dirty, stale, or occupied. One writer per checkout.
+Before presenting findings as current, confirm the checkout is not behind `origin/main`. Before writing: `git status --short --branch`; keep unrelated work; use a clean worktree from current `origin/staging` if dirty, stale, or occupied; create a new one at `C:\CRX_wt\<name>`, never under `.claude\`, which the guards protect. One writer per checkout.
 Current code, migrations, tests, grants, and live read-only evidence outrank history. Load task-relevant guidance only; search large logs/schema registries, never read them whole.
 
 | Task | Read or invoke |
@@ -59,7 +60,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 - Never expose secrets or `.env` contents; never use `--no-verify`; never bypass, disable, or weaken hooks, CI, review, branch protection, migration proofs, or rollback gates; and never push directly to `main` or `staging`.
 - **Guard-cleanup exception:** a reviewed PR may narrow/remove a local agent hook that blocks harmless work or duplicates CI/GitHub, naming what still enforces it; Mason's 2026-10-30 reductions are the approved baseline, not a weakening. **Always kept:** secret protection, no force-push, no direct push to `main`, no `--admin` merges, CI and status checks, the destructive-migration approval, the migration-apply proof gate (Mason's logged Sol accepts count), and the money and inventory database rules.
 - **Public security write-ups:** in any public artifact, describe what changes, never how to exploit the hole, until the whole fix is live (migration applied, code deployed).
-- Follow `.claude/commands/ship.md` for delivery. Sol-list changes: **Luna** until no BLOCKER or HIGH remains and every MED/LOW is fixed, refuted with evidence, or named as a deferral; **Sol on the computer, before the PR opens**; other code: Terra; Codex adds the ship policy reviews; every hotfix or release migration applied live BEFORE merge; merge pinned to the PR's head. Use pinned models/effort, never a newer model the gates do not yet accept.
+- Follow `.claude/commands/ship.md` for delivery. Sol-list changes: **Luna** at most two rounds, then **Sol on the computer, before the PR opens**, rerun after each fix until no BLOCKER or HIGH remains (round 6 needs Mason), with every MED/LOW fixed, refuted with evidence, or named as a deferral; other code: Terra; Codex adds the ship policy reviews; every hotfix or release migration applied live BEFORE merge; merge pinned to the PR's head. Use pinned models/effort, never a newer model the gates do not yet accept.
 - **Sol:** a merge needs one clean independent **Sol** high-effort review, inside 24 hours, of the PR's head or of an earlier commit on its branch, when the PR touches money, inventory, the database, or logins (the list: `docs/reference/sol-required-paths.md`). A later commit off the list needs no new Sol; a later listed commit does. On a listed change, green checks or Luna never replace Sol. Live applies, bases and carry-forwards: `ship.md`.
 - **Taha (Mason, 2026-11-06):** only comment on his PRs; his own Sol lands his; our applies + hold-list PRs wait for him: `ship.md` › Taha's PRs.
 - **Staging-first:** feature PRs, migrations too, target `staging` with all `main` gates; only `release/next` and `hotfix/<name>` go into `main`; Taha or Mason merges them and the back-merge, never an agent. Agents never approve PRs or merge a `.github/` change. Taha's PRs: comment only. Details: `ship.md` › Staging and › Taha's PRs.
@@ -70,6 +71,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 ## Verification and Closeout
 
 - Done needs observed behavior and risk-matched proof, not just new tests; state unverified behavior and its risk. Verify findings against current code or live read-only evidence; report location/severity. Plans need files, risks, verification; changes need protected delivery or a named parking reason and owner.
+- Unasked, whoever opens, hands off or lands a PR (role limits apply) makes it carry `## Proof` (test commands and results or why none, what you observed, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each item in plain words with its issue, KI or `known-issues.d` home, or `- None`), current at that point. A summary update never changes evidence; a follow-up never resolves a finding or lifts a gate.
 - Close substantial work `COMPLETE`, `READY FOR APPROVAL`, `BLOCKED`, or `PARTIAL`: outcome, proof, remaining owner, one next step. Automation never loosens gates.
 
 ## Knowledge Vaults

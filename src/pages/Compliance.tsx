@@ -22,7 +22,8 @@ import { runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
 import { logActivity } from '../lib/activityLogger';
 import { exportToCSV, fmtCSV } from '../lib/csvExport';
-import { fetchAllRows } from '../lib/pagedRead';
+import { fetchAllRows, pageWithList } from '../lib/pagedRead';
+import { normalizeEpaRegistration } from '../lib/epaRegistrationStatus';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import RupIncompleteNotice, { RUP_FLAGS_KNOWN_INCOMPLETE } from '../components/compliance/RupIncompleteNotice';
 import DeliveriesMissingBrands from '../components/deliveries/DeliveriesMissingBrands';
@@ -174,22 +175,39 @@ export default function Compliance() {
 
   const fetchRUPProducts = useCallback(async () => {
     const seq = ++rupProductsLoadSeq.current;
-    const { data, error } = await supabase
-      .from('products')
-      .select('id, product_name, sku, vendor, manufacturer, epa_registration, signal_word, is_active')
-      .eq('is_rup', true)
-      .order('product_name');
+    const [products, registrations] = await Promise.all([
+      fetchAllRows((from, to) => pageWithList(supabase
+        .from('products')
+        .select('id, product_name, sku, vendor, manufacturer, epa_registration, signal_word, is_active, is_rup', { count: 'exact' })
+        // A product with no EPA number can only be RUP by its own tick.
+        .or('is_rup.eq.true,epa_registration.not.is.null')
+        .order('product_name')
+        .order('id')
+        .range(from, to))),
+      fetchAllRows((from, to) => pageWithList(supabase
+        .from('epa_registrations')
+        .select('epa_registration', { count: 'exact' })
+        .eq('rup_status', 'yes')
+        .order('epa_registration')
+        .range(from, to))),
+    ]);
     if (seq !== rupProductsLoadSeq.current) return;
 
-    // No list is not "No RUP products": treat it as a failed read.
-    if (error || !Array.isArray(data)) {
+    const error = products.error ?? registrations.error;
+    if (error) {
       toast('error', 'Failed to load RUP products');
-      Sentry.captureException(error ?? new Error('RUP products read returned no list'));
+      Sentry.captureException(error);
       setRUPProducts([]);
       setRupProductsFailed(true);
       return;
     }
-    setRUPProducts((data || []) as RUPProduct[]);
+
+    // Match the database rule against the product's normalized registration number.
+    const restrictedNumbers = new Set((registrations.data ?? []).map((row) => row.epa_registration));
+    setRUPProducts((products.data ?? []).filter((product) => {
+      const number = normalizeEpaRegistration(product.epa_registration);
+      return product.is_rup === true || (number !== null && restrictedNumbers.has(number));
+    }));
     setRupProductsFailed(false);
   }, [toast]);
 
@@ -200,6 +218,8 @@ export default function Compliance() {
     setRupFailed(false);
     setRupLoading(true);
     // Read every page: the server cuts a function's rows off at 1,000.
+    // A thrown read (a dropped connection) is handled like an error reply, so Refresh and
+    // Try again clear the spinner and show the failure instead of leaving it spinning.
     const { data, error } = await fetchAllRows((from, to) => supabase
       .rpc('get_rup_sales_register', {
         p_start_date: rupStartDate,
@@ -210,7 +230,7 @@ export default function Compliance() {
       .order('sale_date', { ascending: false })
       .order('buyer_name')
       .order('id')
-      .range(from, to));
+      .range(from, to)).catch((err: unknown) => ({ data: null, error: err }));
     // Newer dates or a newer filter were picked while this one loaded.
     if (seq !== rupLoadSeq.current) return;
     setRupLoading(false);
@@ -260,18 +280,34 @@ export default function Compliance() {
   }, [toast]);
 
   const fetchData = useCallback(async () => {
+    const loads = {
+      licenses: [fetchLicenses, licenseLoadSeq],
+      rup_products: [fetchRUPProducts, rupProductsLoadSeq],
+      rup_sales: [fetchRUPSales, rupLoadSeq],
+      field_listing: [fetchFieldListings, fieldListingSeqRef],
+    } as const;
+    const [load, loadSeq] = loads[tab];
     setLoading(true);
-    if (tab === 'licenses') {
-      await fetchLicenses();
-    } else if (tab === 'rup_products') {
-      await fetchRUPProducts();
-    } else if (tab === 'rup_sales') {
-      await fetchRUPSales();
-    } else if (tab === 'field_listing') {
-      await fetchFieldListings();
+    // Each loader takes its request number before its first await, so this is that read's number.
+    const pending = load();
+    const seq = loadSeq.current;
+    try {
+      await pending;
+    } catch (err) {
+      // A newer read of this tab (new dates, filter or a retry) has started; its result stands.
+      if (seq !== loadSeq.current) return;
+      // A read that throws (for example a register reply in an unexpected shape) shows the tab's
+      // Try again state, never a spinner that never clears or an empty list that looks complete.
+      Sentry.captureException(err);
+      toast('error', 'Failed to load this tab. Try again.');
+      if (tab === 'licenses') setLicensesFailed(true);
+      else if (tab === 'rup_products') setRupProductsFailed(true);
+      else if (tab === 'rup_sales') { setRupLoading(false); setRupFailed(true); }
+      else if (tab === 'field_listing') setFieldsFailed(true);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-  }, [tab, fetchLicenses, fetchRUPProducts, fetchRUPSales, fetchFieldListings]);
+  }, [tab, fetchLicenses, fetchRUPProducts, fetchRUPSales, fetchFieldListings, toast]);
 
   useEffect(() => {
     fetchData();
@@ -720,7 +756,7 @@ export default function Compliance() {
                 searchPlaceholder="Search RUP products..."
                 searchKeys={['product_name', 'sku', 'manufacturer', 'epa_registration']}
                 emptyTitle="No RUP products"
-                emptyDescription="Mark products as RUP in the product editor to track them here."
+                emptyDescription="Products appear here when marked as restricted use on the product or its EPA registration."
               />
             </div>
           </Card>

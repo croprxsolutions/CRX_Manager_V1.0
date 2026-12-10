@@ -23,10 +23,6 @@ function safeConsoleText(value: string) {
 }
 
 async function signIn(page: Page) {
-  await page.addLocatorHandler(
-    page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /what's new/i }) }),
-    async (dialog) => { await dialog.getByRole('button', { name: /close|got it/i }).first().click(); },
-  );
   await page.goto('/login');
   await page.locator('#email').fill(process.env.LOCAL_TEST_EMAIL!);
   await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);
@@ -218,9 +214,6 @@ function routeUsdaTileFixture(page: Page) {
 async function exerciseKeylessBoundaryAdoption(page: Page) {
   const key = '-89.5_39.5';
   // A new tab can open the release notes over the map.
-  await page.addLocatorHandler(page.getByRole('dialog', { name: /what's new/i }), async (dialog) => {
-    await dialog.getByRole('button', { name: 'Got it' }).click();
-  });
   await routeUsdaTileFixture(page);
   await page.route('**/csb/manifest.json', (route) => route.fulfill({ json: { tiles: [{ key }] } }));
   await page.route(`**/csb/csb_${key}.json`, (route) => route.fulfill({
@@ -625,9 +618,15 @@ ${error.stack ?? ''}`)}`);
     await editToggle.getByRole('button', { name: 'USDA aerial', exact: true }).click();
     await editToggle.getByRole('button', { name: 'Roads', exact: true }).click();
     await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('© Mapbox');
+    // Roads tiles are cached from the earlier switch at this view, so zoom to request fresh tiles.
+    await page.locator('.maplibregl-ctrl-zoom-in').click();
     await expectMapboxPictureFrom(tilesBeforeRoads, 'streets-v12');
     await expect(page.locator('.maplibregl-ctrl-attrib .crx-mapbox-logo')).toBeVisible();
     await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('© Maxar');
+    await page.locator('.maplibregl-ctrl-zoom-out').click();
+    await page.waitForTimeout(350);
+    // Checked after the whole zoom in and out, so a late hidden-Satellite tile request is caught too.
+    expect(mapboxTilePaths.slice(tilesBeforeRoads).some((path) => path.includes('/satellite-streets-v12/'))).toBe(false);
   }
   await expect.poll(async () => page.getByText(/Part 1 of 2/).textContent(), { message: consoleErrors.join(' | ') }).not.toBe(firstPartAcresBeforeEdit);
   await screenshot(page, fakeToken ? 'field-setup-corner-edit-roads' : 'field-setup-corner-edit-usda');

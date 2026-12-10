@@ -39,10 +39,15 @@ import {
   hardGateBudgetDenial,
   hookDeadlineMs,
   splitCommandSegments,
+  mergeNearNestedCommand,
+  MERGE_NEAR_NESTED_REASON,
+  GH_NON_LITERAL_SUBCOMMAND_REASON,
+  ghSubcommandNotLiteral,
   ghMergeRequest,
   mcpMergeRequest,
   mergeRequestKey,
   firstAcceptedProof,
+  solProofMissReason,
   proofSearchDirs,
   proofValidForMerge,
   pullRequestChecksGreen,
@@ -179,6 +184,7 @@ if (requests.length === 0) passthrough();
 // Collects every merge request one command's text carries, denying on any
 // unresolvable form. Called for the command itself and for each nested command.
 function collectMergeRequests(scanned) {
+  if (mergeNearNestedCommand(scanned)) deny(`PR MERGE GATE: ${MERGE_NEAR_NESTED_REASON}`);
   // A single `&` separates commands too — POSIX backgrounds the left side, cmd
   // runs it first, and either way BOTH run. Without it `gh pr merge 1 & gh pr
   // merge 2` was one segment and only the first merge was resolved
@@ -187,6 +193,7 @@ function collectMergeRequests(scanned) {
   // `--admin` had been carried off into a segment containing no `gh` at all
   // (Codex sol, 2026-09-08, SEC-001).
   for (const segment of splitCommandSegments(scanned)) {
+    if (ghSubcommandNotLiteral(segment)) deny(`PR MERGE GATE: ${GH_NON_LITERAL_SUBCOMMAND_REASON}`);
     const approval = prApprovalProblem(segment);
     if (approval) deny(`PR MERGE GATE: ${approval}.`);
     // The mergePullRequest mutation is denied by NAME, whatever transport
@@ -546,13 +553,13 @@ function gateRequest(request) {
     if (frozen) deny(`PR MERGE GATE: this merge into staging is refused: ${frozen}.`);
     const destructive = stagingDestructiveProblem({ repo: request.repo, gh: hardGateGh, number: pr.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? Number(request.selector) : undefined), headSha: pr.headRefOid, baseSha: pr.baseRefOid });
     if (destructive) deny(`PR MERGE GATE: this merge into staging is refused: ${destructive}.`);
-    // Taha's lanes (taha-lane-lib.mjs, Mason 2026-11-22): Taha's Approve on this head, or Mason's `taha override #<PR> <code>`, lets one PR at one commit through.
+    // Taha's lanes (taha-lane-lib.mjs, Mason 2026-11-22): Taha's Approve, or Mason's `taha override #<PR> <code>`; guard files take only his Approve on this head.
     const lane = tahaLaneGate({
       prefix: "PR MERGE GATE",
       pullRequest: Number(pr.number),
       headSha: pr.headRefOid,
       tellTaha: (body) => tellTahaOnGitHub({ repo: request.repo, gh: hardGateGh, pullRequest: Number(pr.number), body }),
-      tahaApproved: () => tahaApprovedOnGitHub({ repo: request.repo, gh: hardGateGh, pullRequest: Number(pr.number), headSha: pr.headRefOid }),
+      tahaApproved: ({ exactHead }) => tahaApprovedOnGitHub({ repo: request.repo, gh: hardGateGh, pullRequest: Number(pr.number), headSha: pr.headRefOid, exactHead }),
       files: prFilesOnGitHub({ repo: request.repo, gh: hardGateGh, number: Number(pr.number), headSha: pr.headRefOid }),
       dirs: skipStateDirs([payload?.cwd, process.env.CLAUDE_PROJECT_DIR, process.cwd()]),
       notice: (text) => process.stderr.write(text),
@@ -745,7 +752,8 @@ function gateRequest(request) {
 
   deny(
     `PR MERGE GATE: this merge into ${base} needs a clean gpt-6.2-sol/high Codex proof because ${risk.reason} ` +
-    `(docs/reference/sol-required-paths.md; Mason, 2026-10-30). None was found.\n\n` +
+    `(docs/reference/sol-required-paths.md; Mason, 2026-10-30).\n` +
+    `Why none counts: ${solProofMissReason(proofs, { headSha, prCommits, baseRef: base })}\n\n` +
     `"Review is queued/scheduled" is NOT reviewed. Before merging:\n` +
     `  1. Check out the PR branch (\`gh pr checkout ${request.selector || "<number>"}\`) if it isn't the current branch.\n` +
     `  2. \`git fetch origin\` and merge the PR's base into the branch if the head does not contain it (origin/staging for a PR into staging, never main; GitHub's base is ${baseSha.slice(0, 12)}...) — a feature branch is reviewed against origin/staging, a hotfix/ or release/ branch against origin/main.\n` +

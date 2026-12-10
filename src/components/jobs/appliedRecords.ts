@@ -115,7 +115,7 @@ function weatherSetFromRecord(
 // Turn a persisted row back into an editable draft (string-valued for inputs).
 export function draftFromRecord(
   rec: JobAppliedRecord & {
-    job_applied_record_fields?: { field_id: string; applied_acres: number }[];
+    job_applied_record_fields?: { field_id: string | null; applied_acres: number }[];
     job_applied_record_crew?: Pick<JobAppliedRecordCrew, 'member_id' | 'crew_id_snapshot'>[];
   },
 ): AppliedRecordDraft {
@@ -136,7 +136,7 @@ export function draftFromRecord(
     applied_acres: rec.applied_acres != null ? String(rec.applied_acres) : '',
     notes: rec.notes ?? '',
     fields: (rec.job_applied_record_fields ?? []).map((f) => ({
-      field_id: f.field_id,
+      field_id: f.field_id ?? '',
       applied_acres: f.applied_acres != null ? String(f.applied_acres) : '',
     })),
     startWeather: weatherSetFromRecord(rec, 'start'),

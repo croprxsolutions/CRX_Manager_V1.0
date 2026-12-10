@@ -9,13 +9,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
+import { isGuardFile, isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
 import { firstAcceptedProof, headContainsBaseOnGitHub, mergeBaseOnGitHub, proofSearchDirs, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "../.claude/hooks/sol-accept-lib.mjs";
 import { solRiskOnGitHub } from "../.claude/hooks/sol-risk-lib.mjs";
 import { fileURLToPath } from "node:url";
 import { isCodexBotLogin } from "../.claude/hooks/codex-bot-review-lib.mjs";
 import { readTeammateComments } from "../.claude/hooks/teammate-comments-lib.mjs";
+import { ownerHoldProblem } from "../.claude/hooks/pr-owner-hold-lib.mjs";
 import { TAHA_LOGIN } from "../.claude/hooks/migration-landing-gate-lib.mjs";
 
 const REPO = "croprxsolutions/CRX_Manager_V1.0";
@@ -37,23 +38,69 @@ export function codexReviewedHead(view) {
 // a run that started later (a re-run of a superseded run); it is still listed as "cancelled, passed
 // later" so nothing disappears (start times and workflow names cannot prove which attempt won; the
 // merge gates decide). A cancel newer than every pass, or with no start time, counts as bad.
-export function checkCounts(rollup = []) {
+// A FAILED check joins that list only when its own workflow run ended cancelled and the same check passed
+// (or was skipped/neutral, as readiness reads it) in a newer run on this head that itself ended success: `gh pr ready` cancels a run and its "bind prerequisite results"
+// jobs then fail (#3303 run 47964773086, 2026-12-07). `runs` maps run id -> { conclusion, created_at, run_started_at, workflow_id } from
+// the Actions API for this head (headRuns); a run missing from it keeps the failure bad.
+// A CANCELLED check is excused the same way when the newer run skipped it (#3310: E2E Smoke Tests on #3242).
+export function checkCounts(rollup = [], runs = {}) {
+  const { badChecks, ...counts } = classifyChecks(rollup, runs);
+  return counts;
+}
+const OK_CONCLUSIONS = ["SUCCESS", "SKIPPED", "NEUTRAL"];
+const runIdOf = (c) => /\/actions\/runs\/(\d+)/.exec(c.detailsUrl || "")?.[1];
+function classifyChecks(rollup = [], runs = {}) {
   const bad = [];
+  const badChecks = [];
   const cancelledPassed = [];
   let pending = 0;
   const key = (c) => `${c.workflowName ?? ""}/${c.name}`;
-  const passedLater = (c) => Boolean(c.startedAt) && rollup.some((p) => p !== c && key(p) === key(c)
-    && p.status === "COMPLETED" && p.conclusion === "SUCCESS" && Boolean(p.startedAt) && Date.parse(p.startedAt) > Date.parse(c.startedAt));
+  const runOf = (c) => runs[runIdOf(c)];
+  const laterStart = (c, p) => Boolean(c.startedAt) && Boolean(p.startedAt) && Date.parse(p.startedAt) > Date.parse(c.startedAt);
+  // The pass's run finished `success` (so a skip in it was by design, Terra r2), is the same workflow file,
+  // and was created after the failed run's LATEST attempt started (a re-run keeps created_at; run_started_at
+  // moves). Missing times compare false: stays bad.
+  const newerRun = (c, p) => Boolean(runOf(c) && runOf(p)) && runOf(p).conclusion === "success"
+    && runOf(p).workflow_id === runOf(c).workflow_id
+    && Date.parse(runOf(p).created_at) > Date.parse(runOf(c).run_started_at);
+  const passedLater = (c, passes, later) => rollup.some((p) => p !== c && key(p) === key(c)
+    && p.status === "COMPLETED" && passes.includes(p.conclusion) && later(c, p));
   for (const c of rollup) {
     const name = c.name || c.context || "?";
-    if (c.status === "COMPLETED" && c.conclusion === "CANCELLED" && passedLater(c)) { cancelledPassed.push(name); continue; }
+    if (c.status === "COMPLETED" && ((c.conclusion === "CANCELLED" && (passedLater(c, ["SUCCESS"], laterStart) || passedLater(c, OK_CONCLUSIONS, newerRun)))
+      || (c.conclusion === "FAILURE" && runOf(c)?.conclusion === "cancelled" && passedLater(c, OK_CONCLUSIONS, newerRun)))) { cancelledPassed.push(name); continue; }
     if (c.__typename === "StatusContext") {
       if (c.state === "PENDING" || c.state === "EXPECTED") pending++;
-      else if (c.state !== "SUCCESS") bad.push(name);
+      else if (c.state !== "SUCCESS") { bad.push(name); badChecks.push(c); }
     } else if (c.status !== "COMPLETED") pending++;
-    else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.conclusion)) bad.push(name);
+    else if (!OK_CONCLUSIONS.includes(c.conclusion)) { bad.push(name); badChecks.push(c); }
   }
-  return { total: rollup.length, pending, bad, cancelledPassed };
+  return { total: rollup.length, pending, bad, badChecks, cancelledPassed };
+}
+
+// A cancel newer than a pass of the same check still counts bad above (GitHub reads the newest run), but it
+// is no failure: a body edit or `gh pr ready` started a run that was cancelled (#3029, #2802, 12-03).
+// Name the runs to re-run so nobody has to dig.
+export function rerunLine(rollup = []) {
+  const key = (c) => `${c.workflowName ?? ""}/${c.name}`;
+  const at = (c) => Date.parse(c.startedAt ?? "");
+  const runs = new Set();
+  let unknown = false;
+  for (const c of rollup) {
+    if (c.status !== "COMPLETED" || c.conclusion !== "CANCELLED" || !Number.isFinite(at(c))) continue;
+    const same = rollup.filter((p) => p !== c && key(p) === key(c) && p.status === "COMPLETED" && Number.isFinite(at(p)));
+    // A pass that started later: already excused by checkCounts. Otherwise the newest earlier
+    // non-cancelled result must be a pass (a failure in between is a real failure).
+    if (same.some((p) => p.conclusion === "SUCCESS" && at(p) > at(c))) continue;
+    const prior = same.filter((p) => p.conclusion !== "CANCELLED" && at(p) < at(c)).sort((a, b) => at(b) - at(a))[0];
+    if (prior?.conclusion !== "SUCCESS") continue;
+    const m = /github\.com\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)/.exec(c.detailsUrl || "");
+    if (m) runs.add(` gh run rerun ${m[2]} -R ${m[1]};`); else unknown = true;
+  }
+  if (!runs.size && !unknown) return null;
+  return "  cancelled after an earlier pass (not a failure; re-run to clear):"
+    + [...runs].join("")
+    + (unknown ? " (a run id is unknown: re-run the cancelled run from the PR's Checks tab)" : "");
 }
 
 // GitHub can drop a PR's events (Actions outage, 2026-12-02 #2881): then only Vercel's checks show and
@@ -97,22 +144,44 @@ export function tahaApprovalLine(n, view) {
     + ` (after any push: gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
 
+// [HOLD FOR MASON] in the title (the merge gate's rule): not ready while the marker stays in the title.
+// The lander removes it only after Mason's recorded yes covers the current head (ship.md Step 8).
+export function ownerHoldLine(view) {
+  const problem = ownerHoldProblem(view);
+  return problem ? `  owner hold: NOT READY - ${problem}` : null;
+}
+
 // sol-needed says "SOL NEEDED" for a PR on the Sol list, which reads as "Sol is missing".
 // Here it only means the list: whether a clean Sol proof exists is the merge gate's call.
 export function solListLine(sol) {
   return String(sol).replace(/^NO SOL NEEDED: /, "SOL LIST: no: ").replace(/^SOL NEEDED: /, "SOL LIST: yes: ");
 }
 
-export function formatBlock(n, view, threadsNode, sol, teammates) {
-  const { total, pending, bad, cancelledPassed } = checkCounts(view.statusCheckRollup);
+// A link per bad check, so nobody chains `gh pr checks` → `gh run view` by hand (2026-12-06 usage
+// review: ~140 sessions did). Links only, never log text: a CI log can carry private data or
+// instructions into the transcript (Sol, 2026-12-06). Same bad set as checkCounts.
+export function badCheckLinks(rollup = [], runs = {}) {
+  const links = new Set();
+  for (const c of classifyChecks(rollup, runs).badChecks) {
+    const url = c.detailsUrl || c.targetUrl;
+    if (url) links.add(`\n    - ${c.name || c.context || "?"}: ${url}`);
+  }
+  return links.size ? `  bad check links:${[...links].join("")}` : null;
+}
+
+export function formatBlock(n, view, threadsNode, sol, teammates, runs = {}) {
+  const { total, pending, bad, cancelledPassed } = checkCounts(view.statusCheckRollup, runs);
   const threads = openThreads(threadsNode);
   return [
     `#${n} ${view.title}`,
     `  state=${view.state} head=${view.headRefOid} author=${view.author?.login} draft=${view.isDraft} mergeState=${view.mergeStateStatus}`,
     teammateLines(n, teammates),
+    ...[ownerHoldLine(view)].filter(Boolean),
     ...[tahaApprovalLine(n, view)].filter(Boolean),
     `  checks: ${total} total, ${pending} pending, ${bad.length} bad${bad.length ? ` (${bad.join("; ")})` : ""}`
       + (cancelledPassed.length ? `; ${cancelledPassed.length} cancelled, passed later (${cancelledPassed.join("; ")})` : ""),
+    ...[rerunLine(view.statusCheckRollup)].filter(Boolean),
+    ...[badCheckLinks(view.statusCheckRollup, runs)].filter(Boolean),
     mainCiLine(n, view.statusCheckRollup),
     `  codex App on head: ${codexReviewedHead(view) ? "yes" : "NO"}`,
     `  open threads: ${threads.length}${threads.map((t) => `\n    - ${t}`).join("")}`,
@@ -129,8 +198,12 @@ export function tahaLaneLine(n, { files, tahaApproved }) {
   const problem = tahaLaneProblem({ files });
   // Where the gate ignores his Approve, asking him for one does not help.
   const unreadable = !Array.isArray(files) || files.some((e) => e && "sql" in e && e.sql === null) || !problem?.files.length;
-  if (unreadable || problem.files.some(isTahaGateWiring)) {
-    return `  TAHA LANE: needs Mason's \`taha override\` code (Taha's Approve is not enough here) - NOT READY: ${problem?.reason || "the merge gate refuses it"}`;
+  const guard = !problem?.files.length || problem.files.some(isGuardFile);
+  if (guard && (unreadable || problem.files.some(isTahaGateWiring))) {
+    return `  TAHA LANE: no agent merge and no override; Taha or Mason merges by hand after Taha's Approve - NOT READY: ${problem?.reason || "the merge gate refuses it"}`;
+  }
+  if (unreadable) {
+    return `  TAHA LANE: needs Mason's \`taha override\` code (Taha's Approve is not enough here) - NOT READY: ${problem.reason}`;
   }
   return `  TAHA LANE: needs Taha's GitHub Approve - NOT READY: ${problem.reason} (gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
@@ -169,6 +242,21 @@ export function solProofLine(sol, proof) {
   return "  Sol proof: NONE on this computer - NOT READY: the merge gate needs a clean Sol review (one made on another computer is not seen here)";
 }
 
+// Workflow runs on the head (every page), read only when a failed or cancelled check has a pass (or skip) of the
+// same name to be excused by. Unreadable -> {} so every such check stays bad.
+export function headRuns(view, gh) {
+  const rollup = view.statusCheckRollup || [];
+  const excusable = rollup.some((c) => ["FAILURE", "CANCELLED"].includes(c.conclusion) && runIdOf(c) && rollup.some((p) => OK_CONCLUSIONS.includes(p.conclusion)
+    && p.name === c.name && (p.workflowName ?? "") === (c.workflowName ?? "")));
+  if (!excusable || !/^[0-9a-f]{40}$/i.test(String(view.headRefOid || ""))) return {};
+  try {
+    const list = gh(["api", "--paginate", `repos/${REPO}/actions/runs?head_sha=${view.headRefOid}&per_page=100`,
+      "--jq", ".workflow_runs[] | {id, head_sha, conclusion, created_at, run_started_at, workflow_id}"])
+      .split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+    return Object.fromEntries(list.filter((r) => r.head_sha === view.headRefOid).map((r) => [String(r.id), { conclusion: r.conclusion, created_at: r.created_at, run_started_at: r.run_started_at, workflow_id: r.workflow_id }]));
+  } catch { return {}; }
+}
+
 function gh(args) {
   const run = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (run.status !== 0) throw new Error((run.stderr || "gh failed").trim());
@@ -205,12 +293,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       } catch {} // stays null: printed as UNREADABLE, never as 0
       const lane = view.baseRefName === "staging" ? tahaLaneLine(n, {
         files: prFilesOnGitHub({ repo: REPO, gh, number: Number(n), headSha: view.headRefOid }),
-        tahaApproved: () => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid }),
+        tahaApproved: ({ exactHead }) => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid, exactHead }),
       }) : null;
       const root = fileURLToPath(new URL("..", import.meta.url));
       const proof = /^SOL NEEDED: /.test(sol) ? findSolProof({ view, gh,
         dirs: proofSearchDirs(root, () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" })) }) : null;
-      console.log([formatBlock(n, view, threads, sol, teammates), lane, solProofLine(sol, proof)].filter(Boolean).join("\n") + "\n");
+      console.log([formatBlock(n, view, threads, sol, teammates, headRuns(view, gh)), lane, solProofLine(sol, proof)].filter(Boolean).join("\n") + "\n");
     } catch (error) {
       failed = true;
       console.log(`#${n} UNREADABLE: ${String(error.message).split(/\r?\n/)[0]}\n`);

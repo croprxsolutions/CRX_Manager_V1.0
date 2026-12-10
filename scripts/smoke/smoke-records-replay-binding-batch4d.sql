@@ -218,6 +218,7 @@ BEGIN
       ELSIF v_op='set_application_record_lots' THEN
         IF v_name='p_application_record_id' THEN v_expr := format('%L::uuid',v_app_record); END IF;
         IF v_name='p_lots' THEN v_expr := '''[]''::jsonb'; END IF;
+        IF v_name='p_expected_lots' THEN v_expr := '''{}''::jsonb'; END IF;
       ELSIF v_op IN ('set_field_boundary','set_field_override_acres') AND v_name='p_field_id' THEN v_expr := format('%L::uuid',v_field);
       END IF;
       v_expr2 := v_expr;

@@ -1,0 +1,8 @@
+# Negative inventory reconciliation (#2957)
+
+- Inventory Cleanup submits the on-hand balance shown beside the count. The signed-in admin remains the only person who can reconcile. The database derives the actor and reads the inventory row under its existing row lock.
+- When the locked balance differs from the displayed balance, the save reports the current balance and leaves the stock, inventory transaction history, and retry receipt untouched. Refresh the list and review the balance before retrying. The tool still only corrects negative on-hand stock.
+- A counted quantity must be non-negative and finite. Ea and Unit products require a whole number, using the product's current stock unit. Fractional gallons are allowed. A successful correction records the previous balance, new balance, and adjustment in the existing history.
+- An exact retry returns the original receipt even after the stock moves. The expected balance is part of the request identity. Changing it under an already-used key is refused. Receipts issued by the old signature cannot match the new request identity.
+- The migration replaces the old five-argument signatures as directed in #2957. During a database-first rollout an older screen cannot save a reconciliation until the matching screen is deployed and open tabs are refreshed. Verify that cutover before any release. This change is for local verification and commit only.
+- The disposable PostgreSQL proof reproduces the stale write and fractional Ea write before migration. After migration it checks refusal without mutation, a valid correction, the Ea and gallon cases, retry receipts, and removal of the old signature. The component test checks the displayed value sent to the database and the input step for Ea, Unit, and gallons.

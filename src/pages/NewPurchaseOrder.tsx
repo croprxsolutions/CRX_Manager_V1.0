@@ -554,9 +554,11 @@ export default function NewPurchaseOrder() {
                             type="text"
                             inputMode="decimal"
                             aria-label={`Unit cost for ${prod?.product_name || 'line'}`}
+                            // A chosen product with a blank or bad cost is announced as invalid, and the totals show "—" (#2683).
+                            aria-invalid={!!item.product_id && unitCost === null}
                             value={item.unit_cost}
                             onChange={(e) => updateItem(item.key, 'unit_cost', e.target.value)}
-                            className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green"
+                            className={`w-full px-2 py-1.5 text-sm border rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green ${item.product_id && unitCost === null ? 'border-red-400' : 'border-gray-200'}`}
                           />
                         </td>
                         )}

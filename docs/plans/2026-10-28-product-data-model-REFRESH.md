@@ -1,5 +1,7 @@
 # Product data model refresh: weight per gallon first, then active ingredients
 
+**Status (2026-12-02):** BUILT — weight per gallon (DM-2 `20261207100000_product_weights`) and active ingredients (DM-1 `20261209100000_product_chemistry`) are live in the ledger; PRs #1617 and #1634 are released. The text below is the original plan.
+
 **Status: PLAN, 2026-10-28. NOT STARTED.** Mason, in chat, 2026-10-28, asked to refresh the August plan against today's code ("Yes, refresh it"). He then approved the recommended answers to the four questions in section 2 ("Yes, go with them"). Building starts only when Mason says so. To-Do row 2.9 (`docs/manual/TO_DO_LIST.md`).
 
 **What this refreshes.** WP-1 (ingredients) and WP-2 (density, net weight, scale weight) of the August product data model: `docs/plans/2026-08-19-product-data-model-BUILD-PLAN.md` (authoritative design), with reasoning in `2026-08-18-product-data-model-MASTER-RECORD.md` and `2026-08-18-product-data-model-PRD.md`. Those documents keep the reasoning and the parts not listed here. **Where this file differs from them, this file wins.** WP-3 (brands) was already replaced by `docs/plans/2026-10-22-product-brands-step1-PLAN.md`. WP-0, WP-4 and WP-5 are unchanged except where section 4 says so.

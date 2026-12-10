@@ -1,4 +1,4 @@
-# Pages & Routes Reference (83 pages, 98 routes)
+# Pages & Routes Reference (85 pages, 100 routes)
 
 > Rebuilt 2026-09-26 from the router. Since 2026-10-22 every signed-in page and route lives in the shared page list `src/appPages.tsx`, which `src/App.tsx` builds its routes from; `src/App.tsx` itself keeps only the sign-in pages, the `/` landing redirect, the dev-only `DesignPreview`, the `*` catch-all, and the two `invoices/field-app/*` routes (a test pins their text there). The page count is the number of `lazy(` imports in those two files (it includes the `JobDetailRoute` wrapper and `DesignPreview`). The route count is the number of rows in this table, which lists every router path except `login`, `forgot-password`, `reset-password`, and the `*` catch-all. `npm run check:docs` (`scripts/check-doc-drift.mjs`) compares the page count with those files, but compares the route count only with this table's own rows: nothing checks that each row matches a real route, so rebuild the table from `src/appPages.tsx` whenever routes change. Redirect rows are routes kept for old bookmarks and render no page of their own. Role gates come from each page's `roles` in `src/appPages.tsx` (a route may narrow them); the router's `ProtectedRoute` and the page registry `PAGE_PERMISSIONS` in `src/lib/pagePermissions.ts` both read them.
 
@@ -26,7 +26,7 @@
 | `/delivery-remainders` | DeliveryRemainders | Pending remainder items across all customers |
 | `/my-route` | FieldRoute | **Field Mode** driver/applicator workspace — today's route of stops (deliveries + jobs) in a task-first mobile flow. Roles: admin/sales_rep/driver. Added 2026-06-14 (PR #80/#81) |
 | `/my-route/:id` | FieldStop | **Field Mode** single route-stop detail — complete a delivery or job from the field (signature, photos, quantities). Roles: admin/sales_rep/driver |
-| `/blend-tickets` | BlendTickets | OCR ticket processing with image upload |
+| `/blend-tickets` | BlendTickets | Manual blend ticket entry and review |
 | `/blend-tickets/:id` | BlendTicketDetail | Ticket review, approve/reject, create application record |
 | `/purchase-orders` | PurchaseOrders | PO list with status filters |
 | `/purchase-orders/new` | NewPurchaseOrder | Create PO from vendor catalog |
@@ -68,7 +68,7 @@
 | `/crop-programs` | CropPrograms | Seasonal crop program management |
 | `/compliance` | Compliance | Applicator license tracking, RUP product list, RUP Sales Register (auto-generated from invoices, filterable, CSV export; the register tab is admin-only, the rest is admin and sales rep) |
 | `/lot-trace` | LotTrace | **B1 Lot Capture & Trace** — recall/compliance lookup: enter a lot number → every application that used it (product, field(s), date, customer, applicator, record #, invoice, source). Admin/sales. The `get_lot_application_trace` RPC is live (B1 migration `20260622170000`, applied 2026-06-23). |
-| `/rebates` | Rebates | Admin-only. Manufacturer rebate programs and claim management |
+| `/rebates` | Rebates | Admin and sales rep. View manufacturer rebate programs and claims. Sales reps can create pending claims. Admins manage programs and claim status. |
 | `/team-board` | TeamBoard | Team communication hub: notes/todos/announcements with entity linking (delivery, order, customer, job, PO, quote), today's deliveries bulletin (role-aware), yesterday's recap, photo attachments, comments, activity log, search/filter, real-time. Sub-components live in `src/components/team/`. All authenticated roles |
 | `/notifications` | Notifications | User notification center. All authenticated roles |
 | `/settings` | SettingsPage | Admin only: company settings, user management |
@@ -81,7 +81,7 @@
 | `/invoices/field-app/:id` | FieldApplicationInvoice | Edit existing field application invoice |
 | `/integrity` | Integrity | Admin-only. One data-integrity page with two tabs (`?tab=report`, `cleanup`); each tab is described in its redirect row below |
 | `/integrity-report` | Redirect -> `/integrity` (Report tab) | Admin-only. Old bookmark (`LegacyTabRedirect`). The **Report** tab (`IntegrityReportPanel`) is a read-only data integrity dashboard. It runs `runReconciliationChecks()` from `src/lib/reconciliation.ts` and shows pass/fail per check (order totals, inventory ledger, invoice payments via invoice_line_allocations, balance formula, commission splits, quote hold parity, delivery-invoice parity, prebooked inventory, return credit linkage, customer AR consistency). Discrepancy table per failed check with re-run button. Sprint F #4. |
-| `/integrity-cleanup` | Redirect -> `/integrity` (Cleanup tab) | Admin-only. Old bookmark (`LegacyTabRedirect`). The **Cleanup** tab (`IntegrityCleanupPanel`) is action-driven cleanup tooling for the three production-data issue classes flagged by the deep audit: (1) negative inventory rows — per-row reset form calling `reconcile_negative_inventory` RPC with mandatory reason; (2) over-received PO items — read-only listing for review; (3) completed deliveries without invoices — per-row "Create draft invoice" button calling `create_invoice_for_unbilled_delivery` RPC. Sprint G3 + G4 (Phase 22). |
+| `/integrity-cleanup` | Redirect -> `/integrity` (Cleanup tab) | Admin-only. Old bookmark (`LegacyTabRedirect`). The **Cleanup** tab (`IntegrityCleanupPanel`) lists negative inventory, over-received PO items, and completed deliveries without invoices. To reconcile a negative balance, enter the counted on-hand and a reason. Use a whole number for Ea or Unit. If stock changed, refresh the list and review the new balance before trying again. The tab also offers **Create draft invoice** for eligible deliveries. |
 | `/to-ship` | ToShip | Admin/sales. Operations command center: To-Ship by Product/Customer + Low-Stock/reorder + Deliveries (overdue/unassigned) + Inbound POs, all from frontend queries. Schedule/Reorder act-buttons deep-link into the trusted create flows. (UI overhaul v1) |
 | `/receiving-hub` | Redirect -> `/receiving?tab=hub` | Admin/sales. Old bookmark; the Receiving Hub (open PO lines by product with ordered/received/remaining + arrival, and the On Floor/Hold/Order/Spoken-For/Net commitment snapshot) is now the Hub tab of `/receiving` |
 | `/accounts-receivable` | AccountsReceivable | **Admin and Office (M8).** One AR workspace: tabs for Aging / Payment History / Customer Ledger (the old `?tab=prepayments` link redirects to `/prepay?tab=manager`, the one Prepayments screen) + a Net Money Position card (total owed via `get_ar_aging` minus unused `prepay_credits`). `/payments` (PaymentAllocation) stays SEPARATE (admin, sales and office). (UI overhaul v2) |
@@ -101,4 +101,6 @@
 | `/epa-lookups` | EpaLookups | Admin-only. DM-4: EPA chemistry proposals waiting for a decision and failed EPA lookups by number, with links to each product. Lookups are run and reviewed on the product page's Chemistry card. Added 2026-11-12 |
 | `/offline-work-review` | OfflineWorkReview | Admin/sales audited queue for resolving permanent offline delivery/job receipts without rerunning or deleting business work. |
 | `/field` | FieldView | Admin/sales/applicator. Field-app parity #38 — phone/mobile applicator field view (read-only "my jobs" cards). |
+| `/applicator-phone` | ApplicatorPhone | Admin/applicator. Slice 2 work-entry lists and forms. |
+| `/mixer` | MixerTablet | Admin/sales/applicator. Field app slice 2 mixer tablet: pick open batch jobs, confirm a load (stock leaves here), correct it with a reason, record leftover; the office enters loads for no-tablet jobs here too. No menu link while field loading is off. |
 | `/design-preview` | DesignPreview | **Dev/preview only** (hostname-gated, never on croprxsolutions.app): shared-component visual gallery for the design system. |

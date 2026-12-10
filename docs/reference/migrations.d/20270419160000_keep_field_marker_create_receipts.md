@@ -1,0 +1,5 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270419160000_keep_field_marker_create_receipts.sql` (SQL sha256: `7d8347d2f6da89d0c711184c48bf8a050c179317a34a2ffe0b521589420a8d8c`) makes the receipt's field ID a historical reference. Receipts are kept forever after field deletion and continue to reserve their marker IDs. The read policy hides the receipts while the field is gone. If the field is re-created with the same UUID, the original account can see a `removed` save result once it has field access again.
+
+The existing pin foreign key continues cascading on field deletion. The existing receipt primary key and pin insert trigger continue rejecting ID reuse. Receipts already lost to the old cascade cannot be recovered by this migration.
+
+Disposable proof `node scripts/smoke/prove-field-marker-retention-real-schema.mjs` should print `FIELD_MARKER_RETENTION_PROOF_PASS`. Use a forward fix that preserves the receipts if a follow-up is needed. Reinstating the cascade would violate #2541. At release, regenerate `src/types/supabase.ts` after applying the migration to remove the generated receipt-to-field relationship.

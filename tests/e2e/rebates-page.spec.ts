@@ -1,6 +1,5 @@
 /**
- * rebates-page.spec.ts — Rebates page (Admin only): programs list,
- * create, detail view, status
+ * rebates-page.spec.ts — Administrator workflow coverage for Rebates.
  */
 import { test, expect } from '@playwright/test';
 import { login } from './utils/auth';

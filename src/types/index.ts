@@ -107,6 +107,8 @@ export interface Product {
   container_type: ContainerType | null;
   current_cost?: number | null;
   cost_updated_date?: string | null;
+  /** Supplier MSRP in whole cents per inventory unit. Some projections omit it. */
+  msrp_cents?: number | null;
   tier1_price: number | null;
   tier1_margin?: number | null;
   tier1_gross_margin?: number | null;
@@ -784,6 +786,7 @@ export type RecordingConsentStatus = 'granted' | 'announced' | 'declined' | 'not
 
 export interface CustomerInteraction {
   id: string;
+  callback_note_id: string | null;
   customer_id: string;
   contact_id: string | null;
   interaction_type: InteractionType;
@@ -2532,13 +2535,16 @@ export interface ProductRate {
   updated_at: string;
 }
 
-/** One linked registration a label check could not compare, or one whose maximum the rate exceeds. */
-export interface ProductRateLabelEntry {
-  epa_registration: string;
+interface ProductRateLabelLimit {
   why?: 'registration_missing' | 'no_label_max' | 'max_basis_differs' | 'max_unit_not_comparable';
   max_label_rate?: number;
   max_label_rate_unit?: string;
 }
+/** One linked registration, or one active product size's saved maximum (#2428), that a label check could not
+ *  compare, or whose maximum the rate exceeds. */
+export type ProductRateLabelEntry =
+  | (ProductRateLabelLimit & { epa_registration: string })
+  | (ProductRateLabelLimit & { product_id: string; product_name: string });
 
 /** The label-maximum check (house rows only; warns, never blocks once a reason is saved). */
 export type ProductRateLabelCheck =
@@ -3848,6 +3854,8 @@ export interface Vehicle {
   registration: string | null;
   status: VehicleStatus;
   notes: string | null;
+  /** The rig's normal finished gallons per acre; prefills a new job's carrier_rate_gpa (20270419180000). */
+  default_carrier_gpa?: number | null; // admin_vehicle_register does not return it
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -3871,6 +3879,10 @@ export interface ApplicationService {
   default_rate_per_acre_cents: number;
   is_active: boolean;
   sort_order: number;
+  /** Whether CRX bills the customer for this service; written only by admin_save_application_service. */
+  bills_customer: boolean;
+  /** Outside company (vendor) for a custom applicator service. */
+  outside_vendor_id: string | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -3944,9 +3956,18 @@ export interface ApplicationRecord {
   total_volume_unit: string | null;
   vehicle_id: string | null;
   weather_conditions: WeatherConditions | null;
+  /** Crew snapshots captured when a batch work pass is closed into this legal record. */
+  crew_members: Json | null;
   notes: string | null;
   season: number | null;
   invoice_id: string | null;
+  /** Whether the source operation actually deducted inventory (20270413210000). */
+  stock_deducted: boolean;
+  /** One-to-one link from the batch work pass closed into this legal record. */
+  job_applied_record_id?: string | null;
+  start_at?: string | null;
+  end_at?: string | null;
+  rup_values?: Json;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -4064,15 +4085,42 @@ export interface CompleteJobResult {
 // Sprint 8: Job Scheduling
 
 export type JobStatus = 'scheduled' | 'in_progress' | 'completed' | 'cancelled' | 'invoiced';
+export type JobStockPath = 'at_completion' | 'batch';
+
+/** Scalar result returned by get_new_job_stock_path(). */
+export type GetNewJobStockPathResult = JobStockPath;
+
+/** Safe row returned by get_field_vendor_names(); no pricing or contact fields. */
+export interface FieldVendorNameRow {
+  id: string;
+  name: string;
+  archived: boolean;
+}
+
+export interface GetFieldVendorNamesParams {
+  p_vendor_ids: string[];
+}
+
+export type GetFieldVendorNamesResult = FieldVendorNameRow[];
 
 export interface Job {
   id: string;
   job_number: string;
   customer_id: string;
   status: JobStatus;
+  /** Immutable stock treatment chosen by the database when the job is created. */
+  stock_path: JobStockPath;
   job_date: string;
   /** KI-73 part C: server-stamped when the job first reaches completed/invoiced; never written by the app. */
   completed_at?: string | null;
+  /** Set when an applicator or office marks the batch work ready for review. */
+  field_work_done_at?: string | null;
+  field_work_done_by?: string | null;
+  /** Central date on which first-spray product/service prices were captured. */
+  field_price_captured_on?: string | null;
+  field_ended_unsprayed_at?: string | null;
+  field_ended_unsprayed_by?: string | null;
+  field_ended_unsprayed_reason?: string | null;
   scheduled_time: string | null;
   applicator_id: string | null;
   vehicle_id: string | null;
@@ -4095,6 +4143,9 @@ export interface Job {
   commission_split: CommissionSplit | null;
   /** Phase 4 (2026-04-30): drives per-acre service fee on transfer_job_to_invoice. */
   application_service_id: string | null;
+  /** Copied from the service when it was picked (20270419180000); NULL with no service. */
+  application_service_bills_customer: boolean | null;
+  application_service_vendor_id: string | null;
   // Field-app parity #1 (2026-06-24): ChemMan scheduling + memo fields.
   call_date: string | null;
   date_proposed: string | null;
@@ -4333,10 +4384,14 @@ export interface JobChemical {
   phi_days: number | null;
   warehouse: string | null;
   vendor: string | null;
-  // #53/#54 (2026-07-06): grower supplied this product — applied but NOT deducted
-  // from our inventory and NOT billed (a $0 informational invoice line). It still
-  // appears in the application_records legal product_data (flagged customer_supplied).
+  // On at_completion jobs this remains the grower-supplied free tick. On batch jobs
+  // the database derives it true only from the protected Customer vendor; other
+  // vendor lines stay false and use normal CRX-sale pricing and stock.
   customer_supplied: boolean;
+  /** Supplier for a batch-path job line; null means CRX stock. */
+  source_vendor_id: string | null;
+  /** Current vendor name or the Customer display label from job_chemicals_crew. */
+  source_label?: string | null;
   sort_order: number;
   // F06 (2026-09-03): which field the operator TYPED on this line — 'rate' (quantity was
   // derived as rate × acres) or 'qty' (the total was typed and the rate back-solved).
@@ -4347,6 +4402,341 @@ export interface JobChemical {
   driver?: 'rate' | 'qty' | null;
   // Joined
   product?: Product;
+}
+
+export type FieldLoadStatus = 'confirmed' | 'closed';
+export type FieldLoadRevisionKind = 'confirm' | 'add' | 'correct';
+export type FieldLoadLeftoverDisposition = 'ran_dry' | 'carried' | 'to_tote' | 'none';
+
+/** Header for a tank load; corrections are append-only revisions and ledger rows. */
+export interface FieldLoad {
+  id: string;
+  vehicle_id: string;
+  mixed_by_name: string;
+  mixed_by_profile_id: string | null;
+  confirmed_by: string;
+  confirmed_at: string;
+  finished_gallons: number;
+  water_gallons: number;
+  carried_in_from_load_id: string | null;
+  carried_in_gallons: number;
+  carried_in_taken_by_load_id: string | null;
+  leftover_gallons: number | null;
+  leftover_disposition: FieldLoadLeftoverDisposition | null;
+  /** Revision used for the most recent leftover entry; blocks fresh same-revision writes. */
+  leftover_recorded_revision_id: string | null;
+  current_revision_id: string | null;
+  status: FieldLoadStatus;
+  requires_review: boolean;
+  review_flags: string[];
+  confirmation_fingerprint: string;
+  /** Set once a work segment has referenced this load; never cleared. */
+  work_ever_linked_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Job served by a confirmed load; links remain after a correction to zero. */
+export interface FieldLoadJob {
+  load_id: string;
+  job_id: string;
+  linked_at: string;
+}
+
+/** Immutable full load contents after confirmation, an addition, or a correction. */
+export interface FieldLoadRevision {
+  id: string;
+  load_id: string;
+  revision_number: number;
+  kind: FieldLoadRevisionKind;
+  corrects_revision_id: string | null;
+  reason: string | null;
+  performed_by: string;
+  created_at: string;
+}
+
+/** Product row in a revision, with frozen source, unit, location and origin IDs. */
+export interface FieldLoadInput {
+  id: string;
+  load_id: string;
+  revision_id: string;
+  product_id: string;
+  product_name: string;
+  input_amount: number;
+  input_unit: string;
+  stock_amount: number | null;
+  stock_unit: string | null;
+  rate_per_acre: number | null;
+  rate_unit: string | null;
+  originating_job_id: string | null;
+  originating_job_chemical_id: string | null;
+  source_customer_supplied: boolean;
+  source_vendor_id: string | null;
+  source_vendor_name: string | null;
+  /** Reader projection: '(customer)' for Customer, otherwise the snapshotted vendor name. */
+  source_label?: string | null;
+  warehouse_id: string | null;
+  stock_location: string | null;
+  substitute_for: string | null;
+  is_carried_in: boolean;
+  conversion_missing: boolean;
+  review_flags: string[];
+  created_at: string;
+}
+
+/** Signed inventory delta created by a field-load revision. */
+export interface FieldLoadLedgerTransaction {
+  id: string;
+  product_id: string;
+  transaction_type: 'field_load';
+  quantity: number;
+  from_location: string | null;
+  to_location: string | null;
+  job_id: string | null;
+  performed_by: string;
+  notes: string | null;
+  requires_review: boolean;
+  field_load_id: string;
+  field_load_revision_id: string;
+  created_at: string;
+}
+
+export interface JobAppliedRecordSegment {
+  id: string;
+  record_field_id: string;
+  load_id: string;
+  sprayed_revision_id: string;
+  applied_acres: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Segment shape returned by get_field_job_work (the reader uses segment_id, not the table's id). */
+export interface FieldWorkPassSegmentView {
+  segment_id: string;
+  load_id: string;
+  sprayed_revision_id: string;
+  applied_acres: number;
+  current_revision_id: string;
+  changed: boolean;
+}
+
+export interface FieldWorkCrewMemberSnapshot {
+  member_id: string | null;
+  member_name: string;
+  crew_id: string | null;
+  crew_name: string | null;
+}
+
+export type FieldWorkReviewDecision = 'removed' | 'kept' | 'clear';
+
+export interface JobAppliedRecordReview {
+  id: string;
+  application_record_id: string;
+  decision: FieldWorkReviewDecision;
+  reason: string | null;
+  review_by: string;
+  review_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FieldJobAcreClosure {
+  id: string;
+  job_id: string;
+  field_id: string;
+  acres_closed: number;
+  reason: string;
+  closed_by: string;
+  closed_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FieldJobPriceSnapshot {
+  id: string;
+  job_id: string;
+  product_id: string;
+  tier1_price_cents: number | null;
+  tier2_price_cents: number | null;
+  tier3_price_cents: number | null;
+  customer_tier: 1 | 2 | 3;
+  unit_price_cents: number | null;
+  captured_on: string;
+  source: 'first_spray' | 'load_add';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FieldJobServiceRateSnapshot {
+  id: string;
+  job_id: string;
+  service_id: string;
+  rate_per_acre_cents: number;
+  basis: 'customer_season' | 'service_default';
+  captured_on: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RestrictedUseStatePrompt {
+  id: string;
+  state: string;
+  field_key: string;
+  label: string;
+  sort_order: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FieldWorkPassSegmentInput {
+  load_id: string;
+  sprayed_revision_id: string;
+  observed_revision_id: string;
+  applied_acres: number;
+}
+
+export interface FieldWorkPassInput {
+  applicator_id: string;
+  vehicle_id?: string | null;
+  /** Gallons per acre actually sprayed; omit to keep the saved rate or use the job's. */
+  carrier_rate_gpa?: number | null;
+  start_at: string;
+  end_at?: string | null;
+  field_id?: string | null;
+  extra_field_note?: string | null;
+  applied_acres: number;
+  acres_left?: number | null;
+  resume_note?: string | null;
+  rup_values?: Json;
+  notes?: string | null;
+  crew_member_ids?: string[];
+  segments?: FieldWorkPassSegmentInput[];
+  start_weather?: Json;
+  end_weather?: Json;
+  beginning_tach?: number | null;
+  end_tach?: number | null;
+}
+
+export interface FieldWorkPassSaveResult {
+  success: true;
+  job_id: string;
+  record_id: string;
+  entry_version: number;
+  applied_acres: number;
+  spray_date: string;
+  duplicate: boolean;
+}
+
+export interface FieldWorkMutationResult {
+  success: true;
+  job_id: string;
+  record_id?: string;
+  entry_version?: number;
+  field_work_done_at?: string | null;
+  field_id?: string;
+  closure_id?: string;
+  acres_closed?: number;
+  status?: JobStatus;
+  unsprayed?: boolean;
+  application_record_ids?: string[];
+}
+
+export interface FieldWorkJobFieldSummary {
+  field_id: string;
+  field_name: string;
+  planned_acres: number;
+  sprayed_acres: number;
+  closed_acres: number;
+  acres_left: number;
+  reported_acres_left: number;
+  /** The field's state and its active restricted-use questions, so a first pass can answer them. */
+  state: string | null;
+  rup_prompts: Array<{ prompt_id: string; field_key: string; label: string }>;
+}
+
+export interface FieldWorkJobPassSummary {
+  record_id: string;
+  applicator_id: string | null;
+  vehicle_id: string | null;
+  application_date: string;
+  spray_date: string;
+  start_at: string | null;
+  end_at: string | null;
+  entry_source: 'phone' | 'office';
+  entry_version: number;
+  review_decision: 'removed' | 'kept' | null;
+  review_reason: string | null;
+  notes: string | null;
+  created_by: string | null;
+  applied_acres: number | null;
+  /** Gallons per acre this pass was sprayed at; drives the filed dose. */
+  carrier_rate_gpa: number | null;
+  /** Same shapes save_field_work_pass takes; send them back on edit, because a save replaces them. */
+  start_weather: Json;
+  end_weather: Json;
+  beginning_tach: number | null;
+  end_tach: number | null;
+  crew_member_ids: string[];
+  duplicate: boolean;
+  field: FieldWorkPassFieldSummary;
+  segments: FieldWorkPassSegmentView[];
+}
+
+export interface FieldWorkPassFieldSummary {
+  field_id: string | null;
+  extra_field: boolean;
+  extra_field_note: string | null;
+  extra_added_under_customer_id: string | null;
+  acres_left: number | null;
+  resume_note: string | null;
+  rup_values: Json;
+  field_name: string | null;
+  rup_prompts: Array<{ prompt_id: string; field_key: string; label: string }>;
+}
+
+export interface FieldWorkJobView {
+  job_id: string;
+  job_number: string;
+  status: JobStatus;
+  ready_for_review: boolean;
+  field_work_done_at: string | null;
+  planned_acres: number;
+  applied_acres: number;
+  fields: FieldWorkJobFieldSummary[];
+  passes: FieldWorkJobPassSummary[];
+  close_blockers: string[];
+}
+
+export interface FieldExtraFieldChoice {
+  field_id: string;
+  field_name: string;
+  acres: number;
+  /** The field's state and its active restricted-use questions, so a first pass can answer them. */
+  state: string | null;
+  rup_prompts: Array<{ prompt_id: string; field_key: string; label: string }>;
+}
+
+export interface FieldSprayRecord {
+  application_record_id?: string;
+  record_id?: string;
+  record_number?: string;
+  field_id: string;
+  application_date: string;
+  start_at: string | null;
+  end_at: string | null;
+  applicator_id: string | null;
+  vehicle_id: string | null;
+  total_acres?: number;
+  acres?: number;
+  /** Gallons sprayed: acres x the pass carrier rate. */
+  total_volume?: number | null;
+  total_volume_unit?: string | null;
+  product_data: Json;
+  weather_conditions: Json | null;
+  crew_members: FieldWorkCrewMemberSnapshot[] | null;
+  rup_values: Json;
 }
 
 // Field-app parity #40: a per-job customer-facing notification log entry. 'pre'
@@ -4405,6 +4795,15 @@ export interface JobAppliedRecord {
   application_date: string; // 'YYYY-MM-DD'
   applied_acres: number | null;
   notes: string | null;
+  start_at?: string | null;
+  end_at?: string | null;
+  spray_date?: string | null;
+  entry_source?: 'phone' | 'office' | null;
+  entry_version?: number;
+  review_decision?: 'removed' | 'kept' | null;
+  review_by?: string | null;
+  review_at?: string | null;
+  review_reason?: string | null;
   // Field-app parity #19: START + END weather pair (the spray window). Each set
   // has Time (HH:MM, field-local — date is application_date), Temp (F), Wind
   // Direction (cardinal/free text), Wind mph, Humidity %, and a source flag
@@ -4452,8 +4851,14 @@ export interface JobAppliedRecord {
 export interface JobAppliedRecordField {
   id: string;
   application_record_id: string;
-  field_id: string;
+  field_id: string | null;
   applied_acres: number;
+  extra_field?: boolean;
+  extra_field_note?: string | null;
+  extra_added_under_customer_id?: string | null;
+  acres_left?: number | null;
+  resume_note?: string | null;
+  rup_values?: Json;
   created_at: string;
   updated_at: string;
 }
@@ -4899,6 +5304,7 @@ export interface YearEndShareRow {
 export interface Vendor {
   id: string;
   name: string;
+  is_customer_source: boolean;
   contact_name: string | null;
   phone: string | null;
   email: string | null;

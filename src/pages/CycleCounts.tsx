@@ -74,7 +74,7 @@ function parseCountQuantity(text: string): number | null | undefined {
 
 type CountQuantityDraft = {
   timer: ReturnType<typeof setTimeout>;
-  flush: (reason?: 'pause' | 'blur' | 'unmount') => boolean;
+  flush: (reason?: 'pause' | 'blur' | 'unmount' | 'complete') => boolean;
 };
 
 function CountQuantityInput({ itemId, productName, quantity, disabled, drafts, onSave }: {
@@ -113,7 +113,7 @@ function CountQuantityInput({ itemId, productName, quantity, disabled, drafts, o
       if (next === undefined) {
         if (reason) clearTimeout(edit.timer);
         if (reason === 'unmount') toast('error', `Count for ${productName} was not saved: not a number`);
-        if (reason === 'pause' || reason === 'blur') setProblem('Enter a number');
+        if (reason === 'pause' || reason === 'blur' || reason === 'complete') setProblem('Enter a number');
         return false;
       }
       clearTimeout(edit.timer);
@@ -130,7 +130,8 @@ function CountQuantityInput({ itemId, productName, quantity, disabled, drafts, o
         }
         return saved;
       });
-      if (reason === 'blur') {
+      // A saved draft must not cover the quantities refreshed by Complete.
+      if (reason === 'blur' || reason === 'complete') {
         void write.then((saved) => {
           if (saved && itemDrafts.get(itemId) === edit) {
             itemDrafts.delete(itemId);
@@ -270,20 +271,10 @@ export default function CycleCounts() {
   const pendingItemWritesRef = useRef(new Set<{ cycleCountId: string; promise: Promise<boolean> }>());
   const failedItemWritesRef = useRef(new Set<string>());
   const itemWriteIntentsRef = useRef(new Map<string, CycleCountWriteIntent>());
-  // Latest item_revision this client has SEEN ACKNOWLEDGED per cycle count.
-  //
-  // A successful update_cycle_count_item only SCHEDULES setActiveCount, and the
-  // completion handler reads its captured `activeCount` after awaiting the pending
-  // writes — so the operator's own just-saved edit left `reviewedRevision` on the
-  // pre-write value while the server had already advanced. The revision check then
-  // reported the operator's OWN edit as "someone else changed this" and made them
-  // review and click again. A ref updates synchronously and is not subject to React
-  // batching or to a stale closure, so it survives the await that state does not.
-  //
-  // Keyed by cycle count for the same reason the pending/failed write sets are:
-  // this component outlives the detail modal, so an unkeyed value would let count A's
-  // revision decide count B's completion.
+  // Completion awaits pending saves, so it needs the synchronous baseline even if
+  // its captured activeCount predates those saves.
   const latestItemRevisionRef = useRef(new Map<string, number>());
+  const acknowledgedItemRevisionsRef = useRef(new Set<number>());
   // Identifies the current DETAIL SESSION: which count is open, and which visit to
   // it. Bumped by openDetail, so both a switch (A -> B) and a reopen (A -> A)
   // supersede anything still in flight — an id comparison catches only the switch.
@@ -483,6 +474,8 @@ export default function CycleCounts() {
     const session = detailSessionRef.current + 1;
     detailSessionRef.current = session;
     const isCurrentSession = () => detailSessionRef.current === session;
+    latestItemRevisionRef.current.delete(count.id);
+    acknowledgedItemRevisionsRef.current.clear();
 
     closeAllConfirms();
     shownCountIdRef.current = count.id;
@@ -504,23 +497,9 @@ export default function CycleCounts() {
       .select('item_revision')
       .eq('id', count.id)
       .single();
-    // The ref is seeded HERE too, not just activeCount. It outranks state when
-    // completion reads the reviewed baseline, so an entry left over from an earlier
-    // visit to this same count would survive a reopen and outrank the revision just
-    // loaded from the server — reporting a change the operator is already looking at.
-    // Every place that establishes a reviewed baseline has to move BOTH, or the one
-    // that is read silently wins with the older value.
     if (revisionError) {
       Sentry.captureException(revisionError);
-      // Could not confirm a revision: drop any stale entry rather than let an
-      // unconfirmed leftover outrank the row actually loaded. The read then falls
-      // back to activeCount, which the fail-closed check downstream already handles.
-      if (isCurrentSession()) latestItemRevisionRef.current.delete(count.id);
     } else if (typeof revisionRow?.item_revision === 'number' && isCurrentSession()) {
-      // Deliberately overwrites a newer value an in-flight write may have just
-      // recorded. That is the same fail-safe ordering the comment above describes for
-      // activeCount: seeding the OLDER revision makes completion warn rather than
-      // silently adopt a change the operator has not seen.
       latestItemRevisionRef.current.set(count.id, revisionRow.item_revision);
       setActiveCount((previousCount) =>
         previousCount && previousCount.id === count.id
@@ -629,6 +608,7 @@ export default function CycleCounts() {
     itemWriteIntentsRef.current.set(itemId, resolvedIntent.intent);
     const intentScope = resolvedIntent.intent.scope;
     const idempotencyKey = updateCycleCountItemIdem.getKeyFor(intentScope);
+    const session = detailSessionRef.current;
 
     const previous = itemWriteQueuesRef.current.get(itemId) ?? Promise.resolve();
     const write = previous.catch(() => undefined).then(async () => {
@@ -647,7 +627,7 @@ export default function CycleCounts() {
         return false;
       }
       const result = assertRpcResult<{
-        item_revision: number;
+        item_revision?: number;
         expected_qty?: number | null;
         variance: number | null;
         variance_pct: number | null;
@@ -666,16 +646,25 @@ export default function CycleCounts() {
         itemWriteIntentsRef.current.delete(itemId);
       }
       failedItemWritesRef.current.delete(failedItemWriteKey(item.cycle_count_id, itemId));
-      // Record the acknowledged revision SYNCHRONOUSLY, before the setActiveCount
-      // below only schedules the same value. The completion handler reads this ref
-      // after awaiting pending writes, when the scheduled state update may not have
-      // been applied to its captured `activeCount` yet.
-      latestItemRevisionRef.current.set(item.cycle_count_id, result.item_revision);
-      setActiveCount((previousCount) =>
-        previousCount && previousCount.id === item.cycle_count_id
-          ? { ...previousCount, item_revision: result.item_revision }
-          : previousCount
-      );
+      if (detailSessionRef.current !== session) return true;
+
+      const savedRevision = result.item_revision;
+      let reviewedRevision = latestItemRevisionRef.current.get(item.cycle_count_id);
+      if (reviewedRevision !== undefined && typeof savedRevision === 'number' && Number.isSafeInteger(savedRevision)) {
+        if (savedRevision < reviewedRevision) {
+          // A replay of an older save predates the rows already shown: someone changed this line since,
+          // so the value just entered was NOT written. The key is reset, so re-entering really writes.
+          failedItemWritesRef.current.add(failedItemWriteKey(item.cycle_count_id, itemId));
+          toast('error', 'This line was changed somewhere else, so we could not confirm your entry was saved. Re-enter the quantity.');
+          return false;
+        }
+        // The single-row trigger bumps the locked count once. Keep gaps until
+        // earlier local replies fill them or Complete refreshes the lines.
+        const acknowledgedRevisions = acknowledgedItemRevisionsRef.current;
+        if (savedRevision > reviewedRevision) acknowledgedRevisions.add(savedRevision);
+        while (acknowledgedRevisions.delete(reviewedRevision + 1)) reviewedRevision += 1;
+        latestItemRevisionRef.current.set(item.cycle_count_id, reviewedRevision);
+      }
 
       setCountItems((prev) =>
         prev.map((i) =>
@@ -723,7 +712,7 @@ export default function CycleCounts() {
   const flushCountQuantityDrafts = () => {
     for (const item of countItems) {
       const draft = countQuantityDraftsRef.current.get(item.id);
-      if (draft && !draft.flush()) {
+      if (draft && !draft.flush('complete')) {
         toast('error', 'Enter a number for each count with an error.');
         return false;
       }
@@ -828,16 +817,8 @@ export default function CycleCounts() {
       return null;
     }
 
-    // Capture what the operator has actually reviewed BEFORE the refresh below
-    // overwrites it, so a mismatch here means ANOTHER client changed an item.
-    //
-    // Prefer the ref over the captured `activeCount`: own edits acknowledge their
-    // revision into the ref synchronously, whereas setActiveCount only SCHEDULES it
-    // and this function has already awaited the pending writes above — its
-    // `activeCount` can still hold the pre-write value. Reading state here reported
-    // the operator's own just-saved edit as a foreign change. Falls back to state
-    // when this client has acknowledged no write for the count (nothing edited this
-    // session), which is the case the ref cannot know about.
+    // Compare the last contiguous revision the operator has seen with the server's
+    // revision before adopting the refreshed rows and their new baseline.
     const reviewedRevision =
       latestItemRevisionRef.current.get(activeCount.id) ?? activeCount.item_revision;
 
@@ -853,6 +834,7 @@ export default function CycleCounts() {
     // setActiveCount above on purpose: the two are one operation, and separating them
     // is exactly how this went wrong.
     latestItemRevisionRef.current.set(activeCount.id, countState.item_revision);
+    acknowledgedItemRevisionsRef.current.clear();
     // Why it matters: because the completion read prefers the ref, leaving it behind
     // here pinned this client to a superseded revision permanently. After another
     // client's edit the refresh adopts the new revision into state, but every later
@@ -868,7 +850,7 @@ export default function CycleCounts() {
     // completion committed an inventory adjustment for 100 that the operator
     // never saw. The refresh above has put the real numbers on screen; require a
     // second, explicit click now that they are visible. The next click matches,
-    // because setActiveCount has advanced the reviewed baseline.
+    // because the stored revision (latestItemRevisionRef) has advanced.
     // Fail CLOSED when the reviewed baseline is missing, not open. item_revision
     // is optional on the type and the openDetail seed read can fail, and an
     // earlier version skipped the comparison in that case — which silently

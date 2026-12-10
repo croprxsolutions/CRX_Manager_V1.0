@@ -102,6 +102,8 @@ const Jobs = lazy(() => import('./pages/Jobs'));
 const JobDetailRoute = lazy(() => import('./components/JobDetailRoute'));
 const DispatchBoard = lazy(() => import('./pages/DispatchBoard'));
 const FieldView = lazy(() => import('./pages/FieldView'));
+const ApplicatorPhone = lazy(() => import('./pages/ApplicatorPhone'));
+const MixerTablet = lazy(() => import('./pages/MixerTablet'));
 const MonthEndClose = lazy(() => import('./pages/MonthEndClose'));
 const CommissionPayments = lazy(() => import('./pages/CommissionPayments'));
 const CustomerTransactionReview = lazy(() => import('./pages/CustomerTransactionReview'));
@@ -254,6 +256,15 @@ export const APP_PAGES = [
     key: 'field', label: 'Field Crew View', category: 'Spray Fields', roles: ['admin', 'sales_rep', 'applicator'],
     routes: [{ path: 'field', element: <FieldView /> }],
   },
+  {
+    key: 'applicator-phone', label: 'Applicator Phone', category: 'Spray Fields', roles: ['admin', 'applicator'],
+    routes: [{ path: 'applicator-phone', element: <ApplicatorPhone /> }],
+  },
+  {
+    // Field app slice 2 mixer tablet; no menu link while field loading (field_batch_stock_enabled) is off.
+    key: 'mixer', label: 'Mixer Tablet', category: 'Spray Fields', roles: ['admin', 'sales_rep', 'applicator'],
+    routes: [{ path: 'mixer', element: <MixerTablet /> }],
+  },
 
   // Customers & Fields
   {
@@ -286,7 +297,8 @@ export const APP_PAGES = [
     routes: [{ path: 'inventory', element: <InventoryPage /> }],
   },
   {
-    key: 'products', label: 'Products', category: 'Inventory & Buying', roles: ['admin', 'sales_rep'],
+    // Office: view, plus Split stock (Mason, 2026-12-01); product edits stay admin-only in the page and RLS.
+    key: 'products', label: 'Products', category: 'Inventory & Buying', roles: ['admin', 'sales_rep', 'office'],
     routes: [
       { path: 'products', element: <Products /> },
       { path: 'products/:id', element: <ProductDetailRoute /> },
@@ -367,7 +379,7 @@ export const APP_PAGES = [
     routes: [{ path: 'commission-payments', element: <CommissionPayments /> }],
   },
   {
-    key: 'rebates', label: 'Rebates', category: 'Money', roles: ['admin'],
+    key: 'rebates', label: 'Rebates', category: 'Money', roles: ['admin', 'sales_rep'],
     routes: [{ path: 'rebates', element: <Rebates /> }],
   },
   {

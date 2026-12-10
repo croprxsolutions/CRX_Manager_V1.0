@@ -342,6 +342,21 @@ describe('checkInventoryLedger', () => {
     expect(checkInventoryLedger(inventory, transactions)).toEqual([]);
   });
 
+  it('handles field-load draws and credits by location direction', () => {
+    const inventory: InventoryRow[] = [
+      { id: 'inv1', product_id: 'p1', product_name: 'Drawn product', quantity_available: 88 },
+      { id: 'inv2', product_id: 'p2', product_name: 'Credited product', quantity_available: 104 },
+    ];
+    const transactions: InventoryTransactionRow[] = [
+      { product_id: 'p1', transaction_type: 'received', quantity: 100 },
+      { product_id: 'p1', transaction_type: 'field_load', quantity: 12, from_location: 'Main Warehouse' },
+      { product_id: 'p2', transaction_type: 'received', quantity: 100 },
+      { product_id: 'p2', transaction_type: 'field_load', quantity: 4, to_location: 'Main Warehouse' },
+    ];
+
+    expect(checkInventoryLedger(inventory, transactions)).toEqual([]);
+  });
+
   it('handles cancelled_delivery_reversal as addition to quantity_available', () => {
     const inventory: InventoryRow[] = [
       { id: 'inv1', product_id: 'p1', product_name: 'Product A', quantity_available: 60 },

@@ -21194,6 +21194,7 @@ export type Database = {
         Returns: Json
       }
       get_product_grouping_open: { Args: never; Returns: boolean }
+      get_product_msrp: { Args: { p_product_ids: string[] }; Returns: Json }
       get_product_parents: { Args: { p_product_ids?: string[] }; Returns: Json }
       get_product_price_history: {
         Args: { p_product_id: string }

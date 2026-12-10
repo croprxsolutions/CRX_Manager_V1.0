@@ -1,5 +1,5 @@
 -- Season acres report credits whoever pays for each field (#3150 audit, Taha 2026-12-09; Mason 2026-12-10).
--- Record: docs/reference/migrations.d/20270423100000_season_acres_credit_payer.md
+-- Record: docs/reference/migrations.d/20270423140000_season_acres_credit_payer.md
 -- WHAT: re-creates get_field_season_acres_report from 20270419180000 with one change: a row's grower is the payer of
 -- that field on that job (the job's saved split, else the field's Field Setup split, via _job_transfer_shares_20270207,
 -- the same rows Create Invoice bills), not the job's customer. A field split between payers gives one row per payer

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270423100000_season_acres_credit_payer (#3150 audit, Taha 2026-12-09):
+ * Disposable real-schema proof for 20270423140000_season_acres_credit_payer (#3150 audit, Taha 2026-12-09):
  * the season acres report credits whoever pays for each field on the job, as Create Invoice bills it, not
  * the job's customer. Builds the schema from the checked-in baseline plus every earlier migration (no remote
  * database), seeds fixtures, runs every case BEFORE the candidate (the payer cases must fail there, the
@@ -12,7 +12,7 @@ import {
   applyAsOneMessage, asUser, attempt, buildContainer, id, psql, removeContainer, ROOT, scalar, seedUsers, USERS,
 } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270423100000_season_acres_credit_payer.sql';
+const CANDIDATE = '20270423140000_season_acres_credit_payer.sql';
 const u = (n) => id(n);
 const X = {
   growerA: u('c1'), growerB: u('c2'), growerC: u('c3'), growerD: u('c4'), growerE: u('c5'),

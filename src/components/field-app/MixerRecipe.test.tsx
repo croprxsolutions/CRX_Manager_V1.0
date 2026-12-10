@@ -17,7 +17,7 @@ const job = (patch: Partial<MixableJob> = {}): MixableJob => ({
 });
 const line = (patch: Partial<RecipeLine> = {}): RecipeLine => ({
   id: 'line-1', job_id: 'job-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac',
-  warehouse: 'East Shed', source_label: null, customer_supplied: false, ...patch,
+  warehouse: 'East Shed', source_label: null, customer_supplied: false, saved_at: null, ...patch,
 });
 
 describe('loadRecipe', () => {

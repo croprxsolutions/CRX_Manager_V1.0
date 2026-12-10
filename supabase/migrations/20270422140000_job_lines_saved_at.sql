@@ -23,7 +23,7 @@ BEGIN
               AND a.attname = 'saved_at' AND NOT a.attisdropped) THEN
     RAISE EXCEPTION 'PREFLIGHT: job_chemicals.saved_at already exists';
   END IF;
-END
+END;
 $preflight$;
 
 -- Existing rows take the migration's time (now() is stable, so no table rewrite); every job therefore starts its next

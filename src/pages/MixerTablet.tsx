@@ -41,7 +41,7 @@ export default function MixerTablet() {
   const [saving, setSaving] = useState(false);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
   const [unsettledLoadId, setUnsettledLoadId] = useUnsettledLoadId(profile?.id);
-  // Tanks whose confirm was already sent: a retry resends the same key so a lost reply is learned, never re-checked.
+  // Tanks whose confirm was already sent: a retry on a changed plan first asks whether that tank was saved (Luna MED, HIGH).
   const sentTanks = useRef(new Set<string>());
 
   function toggle(jobId: string) {
@@ -130,7 +130,9 @@ export default function MixerTablet() {
   async function confirm(request: ConfirmLoadRequest) {
     setSaving(true);
     try {
-      if (!sentTanks.current.has(request.loadId) && await planChangedWhileOpen()) {
+      if (await planChangedWhileOpen()) {
+        // A retry may follow a lost reply: if the tank was saved, show it instead of saying nothing was saved.
+        if (sentTanks.current.has(request.loadId) && await showIfSaved(request.loadId) !== 'free') return;
         toast('error', 'The office changed the plan for this job while this tank was open, or it could not be checked. Go back to jobs and start this tank again: it will show the current plan. Nothing was saved.');
         return;
       }

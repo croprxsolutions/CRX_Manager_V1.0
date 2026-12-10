@@ -30,6 +30,11 @@ describe('readSprayedFigures', () => {
     await expect(readSprayedFigures('job-1', false)).resolves.toBeNull();
   });
 
+  it('a crew print of a finished batch job (per-pass records only) prints as before, not refused', async () => {
+    answer([{ ...SPRAYED, id: 'ar-pass', job_applied_record_id: 'jar-1' }]);
+    await expect(readSprayedFigures('job-1', true)).resolves.toBeNull();
+  });
+
   it('a crew print of a job finished before KI-185 (a record with no sprayed figures) prints the plan', async () => {
     answer([{ ...SPRAYED, sprayed_revision: null }]);
     await expect(readSprayedFigures('job-1', true)).resolves.toBeNull();

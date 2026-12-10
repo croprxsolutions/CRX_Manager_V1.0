@@ -23,7 +23,9 @@ export interface SprayedFigures {
  * The job's sprayed record, picked as billing picks it (_job_sprayed_record_20270418): the oldest job-level record
  * that kept what was sprayed. Null before completion, or for a job completed before KI-185: the plan stands.
  * `finishedForCrew`: a crew print of a finished job. Record access can hide the record from a crew member who is
- * not the job's applicator; that print is refused rather than silently showing the plan (Luna 2026-12-10).
+ * not the job's applicator; when no record of the job is visible at all, the print is refused rather than silently
+ * showing the plan (Luna 2026-12-10). A batch job keeps only per-pass records (close_field_job), so a crew member who
+ * sees those passes prints as before (#3397 tracks batch figures).
  */
 export async function readSprayedFigures(jobId: string, finishedForCrew = false): Promise<SprayedFigures | null> {
   const { data, error } = await supabase
@@ -32,8 +34,9 @@ export async function readSprayedFigures(jobId: string, finishedForCrew = false)
     .eq('source_type', 'job')
     .eq('source_id', jobId);
   if (error) throw error;
-  const jobRecords = ((data ?? []) as unknown as SprayRecordRow[]).filter((rec) => rec.job_applied_record_id == null);
-  if (finishedForCrew && jobRecords.length === 0) {
+  const rows = (data ?? []) as unknown as SprayRecordRow[];
+  const jobRecords = rows.filter((rec) => rec.job_applied_record_id == null);
+  if (finishedForCrew && rows.length === 0) {
     throw new Error('This finished job\'s spray record is not available to you. Ask the office to print it.');
   }
   const record = jobRecords

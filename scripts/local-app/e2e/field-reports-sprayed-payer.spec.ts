@@ -89,7 +89,7 @@ test('partial spray prints the sprayed figures; season acres credit the payer', 
 
   const report = await save(() => row.getByRole('button', { name: `Print chemical application report for job ${jobNumber}` }).click(), 'chemical-application-report.pdf');
   test.info().annotations.push({ type: 'chemical-application-report', description: report.slice(0, 1500) });
-  expect(report).toMatch(/\b80(\.0+)? ?(ac|acres)\b/i);
+  expect(report).toMatch(/Total acres: 80\b/);
   expect(report).toMatch(/\b160(\.0+)? ?Gal/i);
   expect(report).not.toMatch(/\b200(\.0+)? ?Gal/i);
 

@@ -4073,7 +4073,13 @@ export default function JobDetail() {
       }
       const { data, error } = await supabase.rpc('complete_job', {
         p_job_id: id!,
-        p_applied_info: appliedInfo,
+        p_applied_info: {
+          ...appliedInfo,
+          wind_speed: appliedInfo.wind_speed || null,
+          temperature: appliedInfo.temperature || null,
+          humidity: appliedInfo.humidity || null,
+          actual_gallons_applied: appliedInfo.actual_gallons_applied || null,
+        },
         p_performed_by: profile!.id,
         p_idempotency_key: completeJobIdem.getKeyFor(completeScope),
       });
@@ -6058,7 +6064,10 @@ export default function JobDetail() {
 
       {/* Complete Job Modal */}
       <Modal open={showCompleteModal} onClose={() => setShowCompleteModal(false)} title="Complete Job">
-        <div className="space-y-4">
+        <form className="space-y-4" onSubmit={(event) => {
+          event.preventDefault();
+          setShowCompleteConfirm(true);
+        }}>
           <p className="text-sm text-secondary">
             Record weather conditions and actual application data. This will create an application record and deduct inventory.
           </p>
@@ -6075,16 +6084,16 @@ export default function JobDetail() {
             </Button>
           )}
           <div className="grid grid-cols-2 gap-3">
-            <Input label="Wind Speed (mph)" type="number" value={appliedInfo.wind_speed}
+            <Input label="Wind Speed (mph)" type="number" step="any" value={appliedInfo.wind_speed}
               onChange={(e) => setAppliedInfo({ ...appliedInfo, wind_speed: e.target.value })} />
             <Input label="Wind Direction" value={appliedInfo.wind_direction}
               onChange={(e) => setAppliedInfo({ ...appliedInfo, wind_direction: e.target.value })} placeholder="e.g. NW" />
-            <Input label="Temperature (&deg;F)" type="number" value={appliedInfo.temperature}
+            <Input label="Temperature (&deg;F)" type="number" step="any" value={appliedInfo.temperature}
               onChange={(e) => setAppliedInfo({ ...appliedInfo, temperature: e.target.value })} />
-            <Input label="Humidity (%)" type="number" value={appliedInfo.humidity}
+            <Input label="Humidity (%)" type="number" step="any" value={appliedInfo.humidity}
               onChange={(e) => setAppliedInfo({ ...appliedInfo, humidity: e.target.value })} />
             <div className="col-span-2">
-              <Input label="Actual Gallons Applied" type="number" value={appliedInfo.actual_gallons_applied}
+              <Input label="Actual Gallons Applied" type="number" step="any" value={appliedInfo.actual_gallons_applied}
                 onChange={(e) => setAppliedInfo({ ...appliedInfo, actual_gallons_applied: e.target.value })} />
             </div>
             <div className="col-span-2">
@@ -6095,11 +6104,11 @@ export default function JobDetail() {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" onClick={() => setShowCompleteModal(false)}>Cancel</Button>
-            <Button icon={<Check className="w-4 h-4" />} onClick={() => setShowCompleteConfirm(true)} loading={completing}>
+            <Button type="submit" icon={<Check className="w-4 h-4" />} loading={completing}>
               Complete Job
             </Button>
           </div>
-        </div>
+        </form>
       </Modal>
 
       {/* Load Recipe Modal */}

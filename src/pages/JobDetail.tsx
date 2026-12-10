@@ -594,7 +594,7 @@ function amountsWhenBillableAgain(
     out.price_per_unit_cents = p ? priceTextInLineUnit(p.unit_size, row.unit, statedCents) : '';
   }
   const rawCost = row.cost_per_unit_cents.trim();
-  if (batchJob && isBlankOrZeroAmount(rawCost)) {
+  if (batchJob && (p || wasSupplied) && isBlankOrZeroAmount(rawCost)) {
     const catalogCost = p?.current_cost ?? (wasSupplied ? null : 0);
     out.cost_per_unit_cents = costTextWhenBillableAgain(rawCost, p?.inventory_unit || p?.unit_size, row.unit, catalogCost, costIsTyped);
   }

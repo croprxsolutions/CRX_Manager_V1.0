@@ -3262,6 +3262,7 @@ export default function QuoteBuilder() {
       toast('error', `"${prod?.product_name || 'An item'}" has a rate but no acres. Add its acres before downloading the PDF.`);
       return;
     }
+    if (isDirty) { toast('warning', 'You have unsaved changes. Save the quote before downloading the PDF.'); return; }
     if (!(await confirmAutoAcres())) return;
     await runCriticalAction({
       action: async () => {

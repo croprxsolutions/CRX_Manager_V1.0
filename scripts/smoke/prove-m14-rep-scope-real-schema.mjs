@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for the M14 follow-up: 20270423100000_m14_rep_scope_followup.sql (Mason's answers on #3146, 8 Dec).
+ * Real-schema proof for the M14 follow-up: 20270423140000_m14_rep_scope_followup.sql (Mason's answers on #3146, 8 Dec).
  * Written first: before the apply every case fails; after it every case passes; a second apply stops at its preflight.
  *
  * Container: undo-paths/harness.mjs replays every post-baseline migration up to this file (network none). Users: admin,
@@ -31,7 +31,7 @@ import path from 'node:path';
 const H = await import('./undo-paths/harness.mjs');
 const { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, psql, scalar, id, attempt, asUser, refuse, signIn } = H;
 
-const FILE = '20270423100000_m14_rep_scope_followup.sql';
+const FILE = '20270423140000_m14_rep_scope_followup.sql';
 const MIGRATION = readFileSync(path.join(ROOT, 'supabase/migrations', FILE), 'utf8').replaceAll('\r\n', '\n');
 const OFFICE = id('a5'), OLD_REP = id('a6');
 const ADMIN = USERS.admin, REP = USERS.rep, DRIVER = USERS.driver;

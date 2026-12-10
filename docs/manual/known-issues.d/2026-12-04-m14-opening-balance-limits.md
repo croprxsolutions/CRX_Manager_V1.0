@@ -13,7 +13,7 @@ A backdated opening balance (as-of date before the day it is entered) is posted 
 - The Invoices page "Posted total" (Chemical Sales list) includes opening balances when the type filter is All.
 - The invoice PDF and email have no opening-balance layout yet; they use the misc-charge layout (one "Opening balance" line).
 - Opening-balance invoices take the INV- number series, as field and chemical invoices do.
-- ~~A customer's own rep can't open the opening invoice or record a payment on it.~~ Fixed by `20270423100000_m14_rep_scope_followup.sql` (Mason, #3146, 8 Dec): the invoice takes the customer's rep on record when the commission split also names them (Taha, 10 Dec, option A); otherwise it has no rep.
+- ~~A customer's own rep can't open the opening invoice or record a payment on it.~~ Fixed by `20270423140000_m14_rep_scope_followup.sql` (Mason, #3146, 8 Dec): the invoice takes the customer's rep on record when the commission split also names them (Taha, 10 Dec, option A); otherwise it has no rep.
 - When a customer is reassigned to another rep, its opening invoice keeps the rep it was recorded with (the former rep can still open and collect it; the new rep can't see it), as every invoice keeps its sale's rep (Taha, 10 Dec: "keep recorded rep"). Payment is then collected by admin or Office; there is no manual transfer of a posted opening invoice. The same holds when the rep is later taken off the split: they keep the invoice they were recorded on.
 - A rep who is on the split but isn't the customer's rep on record gets no opening invoice (they see the statement line but can't open it); admin or Office collects it.
 - The radio group name `m9-kind` in `RefundOrReturnParts.tsx` is shared by the M9 and M14 dialogs; harmless while only one is open.

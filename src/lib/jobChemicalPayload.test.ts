@@ -340,6 +340,10 @@ describe('costTextWhenBillableAgain (a line moved off "Customer")', () => {
   it('re-costs from the catalog when the units match', () => {
     expect(costTextWhenBillableAgain('0', 'gal', 'gal', 6, true)).toBe('600');
   });
+  it('asks for an admin cost when the catalog has none, and keeps a stated zero', () => {
+    expect(costTextWhenBillableAgain('0', 'gal', 'gal', null, true)).toBe('');
+    expect(costTextWhenBillableAgain('0', 'gal', 'gal', 0, true)).toBe('0');
+  });
   it('gives an admin a blank cost, never a saved $0, when fl oz does not convert from gal', () => {
     expect(costTextWhenBillableAgain('0', 'gal', 'fl oz', 6, true)).toBe('');
   });

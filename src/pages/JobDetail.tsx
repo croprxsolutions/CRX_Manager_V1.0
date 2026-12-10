@@ -55,7 +55,7 @@ import Breadcrumbs from '../components/ui/Breadcrumbs';
 import SectionCard from '../components/ui/SectionCard';
 import SectionJumpBar from '../components/ui/SectionJumpBar';
 import { parseLocalDate, todayInBusinessTz, BUSINESS_TIMEZONE } from '../lib/dateUtils';
-import { isExactDecimalText, quantitySurvivesSave } from '../lib/money';
+import { isExactDecimalText, quantitySurvivesSave, quantityTimesDollarsCents } from '../lib/money';
 import { applyChemEdit, autofillPriceText, priceTextInLineUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, reconcileChemAutofillUnits, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
 import { compareToMaxRate, normalizeRateUnit, phiHarvestWarning } from '../lib/labelGuardrails';
 import { rateUnitOptionsForProduct, asProductForm } from '../lib/units';
@@ -141,7 +141,7 @@ import type { Json } from '../types/supabase';
 import type { ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { JobChemicalProductPicker } from '../components/jobs/JobChemicalProductPicker';
 import JobLabelCorrectionsNotice from '../components/jobs/JobLabelCorrectionsNotice';
-import { buildJobChemicalsPayload, calculateJobChemicalTotals, costTextWhenBillableAgain, withVendorDecidedSupply } from '../lib/jobChemicalPayload';
+import { buildJobChemicalsPayload, calculateJobChemicalTotals, costTextWhenBillableAgain, jobChemicalCostFromRecord, withVendorDecidedSupply } from '../lib/jobChemicalPayload';
 import {
   FIELD_BILLING_DEFAULT_CREW_COLUMNS, JOB_CHEMICAL_COLUMNS, JOB_CHEMICAL_CREW_COLUMNS,
   JOB_COLUMNS, JOB_CREW_COLUMNS, JOB_FIELD_SHARE_CREW_COLUMNS, PRODUCT_COLUMNS, withAdminCosts,
@@ -229,6 +229,7 @@ interface JobDbRow {
     rate_per_acre?: number | null;
     rate_unit?: string | null;
     cost_per_unit_cents?: number | null;
+    catalog_cost_per_line_unit_dollars?: string | null;
     price_per_unit_cents?: number | null;
     diluent_rate?: number | null;
     rei_hours?: number | null;
@@ -317,6 +318,9 @@ interface ChemRow {
   rate_per_acre: string;
   rate_unit: string;
   cost_per_unit_cents: string;
+  catalog_cost_per_line_unit_dollars?: string | null;
+  cost_manually_entered?: boolean;
+  cost_from_catalog?: boolean;
   price_per_unit_cents: string;
   // Field-app parity #1: chemical extras.
   diluent_rate: string;
@@ -579,7 +583,8 @@ const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(r
 // with no stated price or no known tier it is blanked and chemRowDefects asks for one, instead of
 // billing it at $0. On a batch job a $0 cost is re-costed the way save_job costs it.
 function amountsWhenBillableAgain(
-  row: ChemRow, p: PickerProduct | undefined, pricingTier: unknown, batchJob: boolean, costIsTyped: boolean,
+  row: ChemRow, p: PickerProduct | undefined, pricingTier: unknown, batchJob: boolean,
+  { costIsTyped, wasSupplied }: { costIsTyped: boolean; wasSupplied: boolean },
 ): Pick<ChemRow, 'price_per_unit_cents' | 'cost_per_unit_cents'> {
   const out = { price_per_unit_cents: row.price_per_unit_cents, cost_per_unit_cents: row.cost_per_unit_cents };
   if (row.product_id && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) {
@@ -589,12 +594,17 @@ function amountsWhenBillableAgain(
     out.price_per_unit_cents = p ? priceTextInLineUnit(p.unit_size, row.unit, statedCents) : '';
   }
   const rawCost = row.cost_per_unit_cents.trim();
-  // shortcut: an estimate from the product's current cost; save_job prefers a same-product saved
-  // line's cost and owns the stored total. Show the server's cost if exact admin cost parity is needed.
-  if (batchJob && p && isBlankOrZeroAmount(rawCost)) {
-    out.cost_per_unit_cents = costTextWhenBillableAgain(rawCost, p.unit_size, row.unit, p.current_cost || 0, costIsTyped);
+  if (batchJob && isBlankOrZeroAmount(rawCost)) {
+    const catalogCost = p?.current_cost ?? (wasSupplied ? null : 0);
+    out.cost_per_unit_cents = costTextWhenBillableAgain(rawCost, p?.inventory_unit || p?.unit_size, row.unit, catalogCost, costIsTyped);
   }
   return out;
+}
+
+function jobCostInput(row: ChemRow) {
+  return row.cost_from_catalog
+    ? { value: '', placeholder: 'Calculated on save' }
+    : { value: row.cost_per_unit_cents };
 }
 
 function customerSuppliedLabel(isCrew: boolean, vendorSourcingOn: boolean): string {
@@ -2838,7 +2848,7 @@ export default function JobDetail() {
           unit: c.unit || '',
           rate_per_acre,
           rate_unit: c.rate_unit || '',
-          cost_per_unit_cents: c.cost_per_unit_cents?.toString() || '0',
+          ...jobChemicalCostFromRecord(c),
           price_per_unit_cents: c.price_per_unit_cents?.toString() || '0',
           diluent_rate: c.diluent_rate?.toString() || '',
           rei_hours: c.rei_hours?.toString() || '',
@@ -3088,6 +3098,7 @@ export default function JobDetail() {
   // exactly 14.50, which the server rounds to 15c while Math.round(0.58 * 25) gives 14c.
   // centsTimesQuantity reproduces safe_cents_qty exactly (see money.ts).
   const { totalCostCents, totalPriceCents } = calculateJobChemicalTotals(billedChemRows);
+  const costCalculatedOnSave = billedChemRows.some((row) => row.cost_from_catalog && !row.customer_supplied);
 
   // Loader worksheet (#10) — the spray tank is sized by SPRAY VOLUME, not by the
   // sum of chemical gallons. Spray volume = total acres × the carrier rate (gal/
@@ -4599,9 +4610,15 @@ export default function JobDetail() {
     // As it bills now: on a batch job the vendor, not the stored tick, decides.
     const wasSupplied = billedChemRows[i]?.customer_supplied ?? row.customer_supplied;
     updated[i] = { ...row, ...patch, customer_supplied: nextSupplied };
+    if (updated[i].source_vendor_id !== row.source_vendor_id) {
+      updated[i].catalog_cost_per_line_unit_dollars = null;
+      updated[i].cost_from_catalog = false;
+    }
     if (!nextSupplied && (wasSupplied || returningToCrxStock)) {
       const p = allProducts.find((ap) => ap.id === row.product_id);
-      updated[i] = { ...updated[i], ...amountsWhenBillableAgain(row, p, customerPricingTier, vendorSourcingOn, isAdmin) };
+      updated[i] = { ...updated[i], ...amountsWhenBillableAgain(row, p, customerPricingTier, vendorSourcingOn, {
+        costIsTyped: isAdmin, wasSupplied,
+      }) };
     }
     setChemRows(updated);
   };
@@ -4653,6 +4670,11 @@ export default function JobDetail() {
       }
     }
     updated[i] = { ...updated[i], [key]: value };
+    if (key === 'cost_per_unit_cents' || key === 'unit' || key === 'product_id') {
+      updated[i].catalog_cost_per_line_unit_dollars = null;
+      updated[i].cost_manually_entered = key === 'cost_per_unit_cents';
+      updated[i].cost_from_catalog = false;
+    }
     if (key === 'product_id') {
       const p = allProducts.find(ap => ap.id === value);
       updated[i].product_name = p?.product_name || '';
@@ -4679,7 +4701,7 @@ export default function JobDetail() {
         // Null when the product states no price at all. pickTier is set whenever a product is
         // picked (an unknown tier returned above).
         const tierPriceCents = pickTier == null ? null : getStatedTierPriceCents(p, pickTier);
-        const costPerStockCents = Math.round((p.current_cost || 0) * 100);
+        const costPerStockCents = quantityTimesDollarsCents(1, p.current_cost ?? 0);
         const pricePerStockCents = tierPriceCents ?? 0;
         const reconciled = reconcileChemAutofillUnits(
           p.unit_size,
@@ -4690,7 +4712,9 @@ export default function JobDetail() {
         );
         updated[i].unit = reconciled.unit;
         if (p.product_form === 'seed' || p.product_form === 'each') updated[i].unit = p.inventory_unit || '';
-        updated[i].cost_per_unit_cents = reconciled.costPerUnitCents.toString();
+        const costInStockUnit = normalizeRateUnit(p.inventory_unit || p.unit_size) === normalizeRateUnit(updated[i].unit);
+        updated[i].cost_per_unit_cents = (costInStockUnit ? costPerStockCents : reconciled.costPerUnitCents).toString();
+        updated[i].cost_from_catalog = isAdmin && p.current_cost != null && !costInStockUnit;
         // A product that states no price, or one whose price is not whole cents in the line's
         // unit, blanks the line's price rather than keeping the previous product's (or a rounded
         // one): chemRowDefects then refuses the save until a price is typed.
@@ -5538,11 +5562,12 @@ export default function JobDetail() {
                       </div>
                       {isAdmin && (
                       <div className="col-span-6 md:col-span-2">
-                        {/* Cost stays editable — current_cost can be stale/0; total_cost_cents
-                            persists from this value (Codex P2). Admin-only (Mason, 2026-10-15). */}
+                        {/* An admin can override either a saved catalog rate or a new catalog estimate. */}
                         <label className="block text-xs font-medium text-secondary mb-1">Cost ¢/unit</label>
-                        <input type="number" value={c.cost_per_unit_cents} onChange={(e) => updateChemRow(i, 'cost_per_unit_cents', e.target.value)}
+                        <input type="number" {...jobCostInput(c)}
+                          onChange={(e) => updateChemRow(i, 'cost_per_unit_cents', e.target.value)}
                           disabled={!canEdit} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
+                        {c.catalog_cost_per_line_unit_dollars != null && <p className="text-xs text-secondary">The total uses the full catalog rate.</p>}
                       </div>
                       )}
                       {!isCrew && (
@@ -5619,7 +5644,9 @@ export default function JobDetail() {
                 );
               })}
               <div className="flex justify-between text-sm text-secondary pt-2">
-                {isAdmin ? <span>Total Cost: ${(totalCostCents / 100).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span> : <span />}
+                {isAdmin ? <span>{costCalculatedOnSave
+                  ? 'Total cost is calculated on save.'
+                  : `Total Cost: $${(totalCostCents / 100).toLocaleString(undefined, { minimumFractionDigits: 2 })}`}</span> : <span />}
                 {!isCrew && <span>Total Price: ${(totalPriceCents / 100).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>}
               </div>
             </div>

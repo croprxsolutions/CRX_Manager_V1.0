@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { localSql } from './local-db';
 
@@ -122,6 +123,10 @@ async function addLine(page: Page, i: number, source: string | null) {
 
 // One invented farm per run, shared by the steps in order: a failure stops the rest.
 test.describe.configure({ mode: 'serial' });
+test.beforeEach(() => {
+  // Allow for multiple browser reloads and Docker calls in a single scenario.
+  test.setTimeout(90_000);
+});
 
 test.beforeAll(() => {
   actor = sql(`SELECT id FROM public.profiles WHERE email = '${email.replaceAll("'", "''")}';`);
@@ -443,12 +448,13 @@ test('supplier change after a confirmed tank load: the line changes, the load an
   expect(save1.res.ok(), saveText).toBe(true);
   expect(lines(job)).toBe([`${customerVendor}|t|0`, `${customerVendor}|t|0`, 'crx|f|2000'].sort().join(','));
   expect(loadRows()).toBe(loadBefore);
-  // Customer back to a chargeable source: the line bills again once priced.
+  // Customer back to a chargeable source: this fixture has no catalog cost, so the admin enters both amounts.
   await page.reload();
   await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor, customerVendor, ''].sort());
   const back = lineWithSource(page, customerVendor);
   await back.getByLabel('Sourced from', { exact: true }).selectOption(OTHER_VENDOR);
   const backLine = lineWithSource(page, OTHER_VENDOR);
+  await backLine.locator('div:has(> label:text-is("Cost ¢/unit")) input').fill('1600');
   const backPrice = backLine.locator('div:has(> label:text-is("Price ¢/unit")) input');
   await expect(async () => {
     await backPrice.fill('2100');
@@ -595,7 +601,8 @@ test('an archived vendor already on a line stays on it through a save, and is no
   await page.goto(`/jobs/${job}`);
   await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor]);
   await lineWithSource(page, customerVendor).getByLabel('Sourced from', { exact: true }).selectOption(laterArchived);
-  // A Customer line was $0; a chargeable source needs a price before it saves.
+  // The fixture has no catalog cost. Enter the cost and price for the new chargeable source.
+  await lineWithSource(page, laterArchived).locator('div:has(> label:text-is("Cost ¢/unit")) input').fill('1600');
   const archivedPrice = lineWithSource(page, laterArchived).locator('div:has(> label:text-is("Price ¢/unit")) input');
   await expect(async () => {
     await archivedPrice.fill('2000');
@@ -649,4 +656,47 @@ test('admin: a line moved off Customer whose catalog cost cannot convert asks fo
   const saved = await save(page, /Save Changes/);
   expect(saved.res.ok(), await saved.res.text()).toBe(true);
   expect(sql(`SELECT concat_ws('|', coalesce(source_vendor_id::text, 'crx'), cost_per_unit_cents, customer_supplied) FROM public.job_chemicals WHERE job_id = '${job}';`)).toBe('crx|5|f');
+});
+
+test('admin: moving a Customer line to CRX stock asks for a missing catalog cost', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = NULL WHERE id = '${galProduct}';
+    COMMIT;`);
+  await signIn(page);
+  const requests = saveJobRequests(page);
+  await newJob(page);
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
+  await page.getByRole('option', { name: galProductName }).first().click();
+  const source = chemRow(page, 0).getByLabel('Sourced from', { exact: true });
+  await expect(source).toBeEnabled();
+  await source.selectOption(customerVendor);
+  await field(page, 0, 'Rate/ac').fill('1');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select').selectOption('Gal');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Rate Unit")) select').selectOption('Gal');
+  expect((await save(page, /Save Job/)).res.ok()).toBe(true);
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+  const job = page.url().split('/').at(-1)!;
+
+  await page.reload();
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor]);
+  await source.selectOption('');
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveValue('');
+  await field(page, 0, 'Price ¢/unit').fill('1200');
+  const sent = requests.length;
+  await page.getByRole('button', { name: /Save Changes/ }).click();
+  await expect(page.getByText(/its cost is blank/).first()).toBeVisible();
+  expect(requests.length).toBe(sent);
+
+  await field(page, 0, 'Cost ¢/unit').fill('600');
+  const saved = await save(page, /Save Changes/);
+  expect(saved.res.ok(), await saved.res.text()).toBe(true);
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('6000');
+});
+
+test('database saves exact catalog cost and refuses unsupported conversion', () => {
+  const smoke = readFileSync(new URL('../../smoke/smoke-save-job-cost-3330.sql', import.meta.url), 'utf8');
+  expect(sql(smoke)).toBe('SMOKE_PASS_ROLLBACK');
 });

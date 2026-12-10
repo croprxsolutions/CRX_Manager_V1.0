@@ -4392,6 +4392,8 @@ export interface JobChemical {
   rate_per_acre: number | null;
   rate_unit: string | null;
   cost_per_unit_cents?: number | null;
+  /** Exact catalog rate for admin previews, returned by the admin cost lookup as decimal dollars. */
+  catalog_cost_per_line_unit_dollars?: string | null;
   price_per_unit_cents: number;
   // Field-app parity #1 (2026-06-24): ChemMan chemical extras.
   diluent_rate: number | null;

@@ -31,9 +31,11 @@ function hasErrorCodePrefix(error: unknown, prefix: string): boolean {
 }
 
 export function jobSaveErrorMessage(error: unknown): string | null {
-  return hasErrorCodePrefix(error, FIELD_PLAN_FIELD_HAS_WORK_PREFIX)
-    ? FIELD_PLAN_FIELD_HAS_WORK_MESSAGE
-    : null;
+  if (hasErrorCodePrefix(error, FIELD_PLAN_FIELD_HAS_WORK_PREFIX)) return FIELD_PLAN_FIELD_HAS_WORK_MESSAGE;
+  if (hasErrorCodePrefix(error, 'CHEM_COST_UNIT_UNCONVERTIBLE')) {
+    return 'Nothing was saved. The catalog cost could not be converted to a chemical line’s unit. Use the product’s stock unit or ask an admin to enter the cost in the line’s unit.';
+  }
+  return null;
 }
 
 export type JobStockPath = 'at_completion' | 'batch';

@@ -25,6 +25,7 @@ const dry: Product = { ...liquid, id: 'dry', product_form: 'dry', inventory_unit
 const seed: Product = {
   ...liquid, id: 'seed', product_form: 'seed', inventory_unit: 'Unit', unit_size: '80k bag', tier1_price: 15,
 };
+const each: Product = { ...seed, id: 'each', product_form: 'each', inventory_unit: 'Ea' };
 const conversions: UnitConversion[] = [
   { id: '1', unit: 'Gal', factor_oz: 128, unit_type: 'liquid', notes: null },
   { id: '2', unit: 'fl oz', factor_oz: 1, unit_type: 'liquid', notes: null },
@@ -36,6 +37,7 @@ const conversions: UnitConversion[] = [
   { id: '8', unit: 'MG', factor_oz: 0.00003527396, unit_type: 'dry', notes: null },
   { id: '9', unit: 'Ea', factor_oz: 1, unit_type: 'both', notes: null },
   { id: '10', unit: 'Unit', factor_oz: 1, unit_type: 'both', notes: null },
+  { id: '11', unit: 'qt', factor_oz: 32, unit_type: 'liquid', notes: null },
 ];
 const liquidRow = { product_id: liquid.id, product_name: 'Saved liquid name', rate: 32, rate_unit: 'FL OZ' };
 const savedProgram = (items: unknown[], extra?: Record<string, unknown>) => ({
@@ -88,6 +90,18 @@ describe('quote crop program amounts', () => {
     expect(drafts(result)[0].items[0]).toMatchObject({ total_units_needed: 1.45, total_price: 0.15, rate_unit: 'LB' });
   });
 
+  it('rounds Lb quantity before billing and converts a qt rate into Gal', () => {
+    const result = preview([
+      { product_id: dry.id, rate: 3.6797, rate_unit: 'LB' },
+      { ...liquidRow, rate: 2.5, rate_unit: 'qt' },
+    ], { acres: 1, products: [{ ...dry, inventory_unit: 'Lb', tier1_price: 139.5 }, liquid] });
+    // 3.68 Lb × $139.50 = $513.36. 2.5 qt / 4 rounds to 0.63 Gal × $7.25 = $4.57.
+    expect(drafts(result)[0].items).toMatchObject([
+      { total_units_needed: 3.68, total_price: 513.36 },
+      { total_units_needed: 0.63, total_price: 4.57 },
+    ]);
+  });
+
   it('uses tier 1 only for a missing tier price and preserves a stated zero (proof 2)', () => {
     const tier2 = (t1: number | null, t2: number | null) => preview([liquidRow], {
       tier: 2, products: [{ ...liquid, tier1_price: t1, tier2_price: t2 }],
@@ -97,6 +111,13 @@ describe('quote crop program amounts', () => {
     expect(tier2(null, null).passes[0].rows).toEqual([
       { number: 1, productId: liquid.id, reason: "No price for this customer's tier" },
     ]);
+  });
+
+  it.each([[2, 9, 180], [3, 11, 220]])('prices 20 Gal at stated tier %i when tier 1 is null', (tier, price, total) => {
+    const result = preview([liquidRow], {
+      tier, products: [{ ...liquid, tier1_price: null, tier2_price: 9, tier3_price: 11 }],
+    });
+    expect(drafts(result)[0].items[0]).toMatchObject({ total_units_needed: 20, price_per_unit: price, total_price: total });
   });
 });
 
@@ -134,7 +155,11 @@ describe('strict programs and ordered row checks (proof 3)', () => {
       reason: 'Product no longer active or not found: Saved liquid name' },
     { label: 'unlinked ID never falls back to name', row: { ...liquidRow, product_id: 'gone', product_name: liquid.product_name },
       reason: 'Product no longer active or not found: Current liquid name' },
+    { label: 'missing name', row: { ...liquidRow, product_id: 'gone', product_name: ' ' },
+      reason: 'Product no longer active or not found: (no name saved)' },
     { label: 'no form before unknown stock', row: liquidRow, inputs: { products: [{ ...liquid, product_form: null, inventory_unit: '?' }] },
+      reason: "Product's form is not set or not supported; fix it on the product page" },
+    { label: 'capitalized form', row: liquidRow, inputs: { products: [{ ...liquid, product_form: 'Liquid' as Product['product_form'] }] },
       reason: "Product's form is not set or not supported; fix it on the product page" },
     { label: 'stock lookup is untrimmed and precedes rate presence', row: { ...liquidRow, rate: null },
       inputs: { products: [{ ...liquid, inventory_unit: ' Gal' }] },
@@ -146,6 +171,10 @@ describe('strict programs and ordered row checks (proof 3)', () => {
       reason: "Product's stock unit can't be used for rates; fix it on the product page" },
     { label: 'no count stock for liquid', row: liquidRow, inputs: { products: [{ ...liquid, inventory_unit: 'Ea' }] },
       reason: "Product's stock unit can't be used for rates; fix it on the product page" },
+    { label: 'liquid stocked in Lb', row: liquidRow, inputs: { products: [{ ...liquid, inventory_unit: 'Lb' }] },
+      reason: "Product's stock unit can't be used for rates; fix it on the product page" },
+    { label: 'dry fallback stock in Gal', row: { ...liquidRow, product_id: dry.id },
+      inputs: { products: [{ ...dry, unit_size: 'Gal' }] }, reason: "Product's stock unit can't be used for rates; fix it on the product page" },
     { label: 'seed stocked in an unlisted unit', row: { ...liquidRow, product_id: seed.id },
       inputs: { products: [{ ...seed, inventory_unit: 'Gal' }] },
       reason: "Product's stock unit can't be used for rates; fix it on the product page" },
@@ -153,6 +182,8 @@ describe('strict programs and ordered row checks (proof 3)', () => {
     { label: 'string rate before bad unit', row: { ...liquidRow, rate: '32', rate_unit: '?' }, reason: 'Program rate is not a positive number' },
     { label: 'zero rate', row: { ...liquidRow, rate: 0 }, reason: 'Program rate is not a positive number' },
     { label: 'count application unit on liquid', row: { ...liquidRow, rate_unit: 'Ea' }, reason: 'Count units must be entered by hand' },
+    { label: 'seed in Lb on Unit stock', row: { product_id: seed.id, rate: 2, rate_unit: 'Lb' },
+      reason: "Program unit 'Lb' doesn't fit this product" },
     { label: 'different class of ounce before missing price', row: { ...liquidRow, rate_unit: 'Dry oz' },
       inputs: { products: [{ ...liquid, tier1_price: null }] }, reason: "Program unit 'Dry oz' doesn't fit this product" },
     { label: 'rate lookup is untrimmed', row: { ...liquidRow, rate_unit: 'fl oz ' }, reason: "Program unit 'fl oz ' doesn't fit this product" },
@@ -168,6 +199,47 @@ describe('strict programs and ordered row checks (proof 3)', () => {
       reason: 'Amount too large; check the rate and acres' },
   ])('returns the first reason for $label', ({ row, inputs, reason }) => {
     expect(preview([row], inputs).passes[0].rows[0]).toMatchObject({ reason });
+  });
+
+  it.each([
+    [seed, 'unit', 'Unit'], [{ ...seed, inventory_unit: 'lb' }, '', 'lb'],
+    [{ ...seed, inventory_unit: 'lb' }, 'LB', 'lb'], [{ ...seed, inventory_unit: 'Lb' }, 'lb', 'Lb'],
+    [each, '', 'Ea'], [each, 'Ea', 'Ea'],
+  ] satisfies [Product, string, string][])('keeps the stock spelling for $product_form (%j, %j)', (product, savedUnit, stockUnit) => {
+    const result = preview([{ product_id: product.id, rate: 1.5, rate_unit: savedUnit }], { acres: 8, products: [product] });
+    // 1.5 stock units/acre × 8 acres = 12 units at $15.
+    expect(drafts(result)[0].items[0]).toMatchObject({ rate_unit: stockUnit, unit_size: stockUnit, total_units_needed: 12, total_price: 180 });
+  });
+
+  it('accepts lower-case liquid stock and calculates in its original spelling', () => {
+    const result = preview([liquidRow], { products: [{ ...liquid, inventory_unit: 'gal' }] });
+    expect(drafts(result)[0].items[0]).toMatchObject({ unit_size: 'gal', total_units_needed: 20 });
+  });
+
+  it.each([
+    { name: 'quantity', rate: 1e14, acres: 1, price: 0 },
+    { name: 'unit price', rate: 1, acres: 1, price: 1e14 },
+    { name: 'total', rate: 1e10, acres: 1, price: 1e5 },
+    { name: 'acres', rate: 1e-9, acres: Number.MAX_SAFE_INTEGER + 1, price: 0 },
+  ])('skips finite $name outside the browser safe range', ({ rate, acres, price }) => {
+    const result = preview([{ ...liquidRow, rate, rate_unit: 'Gal' }], {
+      acres, products: [{ ...liquid, tier1_price: price }],
+    });
+    expect(result.passes[0].rows[0]).toMatchObject({ reason: 'Amount too large; check the rate and acres' });
+  });
+
+  it('accepts an in-range quantity, price, total and acres near their limits', () => {
+    const cases = [
+      { rate: 9e13, acres: 1, price: 1, quantity: 9e13, total: 9e13 },
+      { rate: 1, acres: 1, price: 9e13, quantity: 1, total: 9e13 },
+      { rate: 1e-12, acres: Number.MAX_SAFE_INTEGER, price: 0, quantity: 9007.2, total: 0 },
+    ];
+    for (const { rate, acres, price, quantity, total } of cases) {
+      const result = preview([{ ...liquidRow, rate, rate_unit: 'Gal' }], {
+        acres, products: [{ ...liquid, tier1_price: price }],
+      });
+      expect(drafts(result)[0].items[0]).toMatchObject({ acres, price_per_unit: price, total_units_needed: quantity, total_price: total });
+    }
   });
 
   it('rejects a parsed nonfinite number instead of treating it as absent', () => {
@@ -197,6 +269,8 @@ describe('quote crop program drafts', () => {
     });
     expect(draftSections[0]).not.toHaveProperty('id');
     expect(draftSections[0]).not.toHaveProperty('timing');
+    expect(draftSections[0]).not.toHaveProperty('confidence_set_at_switch_on');
+    expect(draftSections[0]).not.toHaveProperty('confidence_reviewed');
     expect(draftSections[0].items.map((line) => line.sort_order)).toEqual([1, 2]);
     const line = draftSections[0].items[0];
     expect(line).toMatchObject({ acres: null, total_units_needed: 0, total_price: 0 });
@@ -212,8 +286,7 @@ describe('quote crop program drafts', () => {
     expect(parseQuoteProgramAcres('0')).toEqual({ acres: 0 });
     expect(parseQuoteProgramAcres('.25')).toEqual({ acres: 0.25 });
     expect(parseQuoteProgramAcres('8e1')).toEqual({ acres: 80 });
-    expect(parseQuoteProgramAcres('', true)).toHaveProperty('error');
-    for (const invalid of ['-1', '1.2.3', '1e400', '  ', '6ac']) {
+    for (const invalid of ['-', 'e', '5e', '-1', '1.2.3', '1e400', '  ', '6ac']) {
       expect(parseQuoteProgramAcres(invalid)).toHaveProperty('error');
     }
   });
@@ -221,11 +294,13 @@ describe('quote crop program drafts', () => {
   it('only replaces the recorded empty default starter inside a nonempty append', () => {
     const starter = { _key: '_k1', section_name: 'Section 1', items: [], sort_order: 1 };
     expect(canReplaceQuoteStarter([starter], '_k1')).toBe(true);
+    expect(canReplaceQuoteStarter([starter], null)).toBe(false);
     expect(canReplaceQuoteStarter([{ ...starter, confidence: null }], '_k1')).toBe(true);
     for (const edited of [
       { id: 'saved' }, { _key: '_k2' }, { section_name: 'Another' }, { items: [{ _key: 'line' }] },
       { confidence: 'maybe' }, { section_notes: 'note' }, { section_header_notes: 'note' },
       { timing: 'pre_plant' }, { field_id: 'field' }, { needed_by_date: '2027-01-01' },
+      { confidence_set_at_switch_on: true }, { confidence_reviewed: true },
     ]) {
       expect(canReplaceQuoteStarter([{ ...starter, ...edited }], '_k1')).toBe(false);
     }
@@ -234,13 +309,25 @@ describe('quote crop program drafts', () => {
     const add = drafts(preview([
       { ...liquidRow, product_id: 'missing', section_name: 'Skipped first' },
       { ...liquidRow, section_name: 'First accepted' },
+      { ...liquidRow, section_name: 'Second accepted' },
     ]));
-    expect(appendQuoteProgramSections(untouched, add, '_k1')).toMatchObject([{ section_name: 'First accepted', sort_order: 1 }]);
+    expect(appendQuoteProgramSections(untouched, add, '_k1')).toMatchObject([
+      { section_name: 'First accepted', sort_order: 1 }, { section_name: 'Second accepted', sort_order: 2 },
+    ]);
     const other = { ...starter, _key: '_k2', sort_order: 8, section_name: 'First accepted', section_notes: 'Unrelated edit' };
-    const appended = appendQuoteProgramSections([starter, other], add, '_k1');
-    expect(appended[0]).toBe(starter);
-    expect(appended[1]).toBe(other);
+    const appended = appendQuoteProgramSections([other, starter], add, '_k1');
+    expect(appended[0]).toBe(other);
+    expect(appended[1]).toBe(starter);
     expect(appended[2]).toMatchObject({ section_name: 'First accepted', sort_order: 9 });
+    expect(appended[3]).toMatchObject({ section_name: 'Second accepted', sort_order: 10 });
+  });
+
+  it('avoids key collisions with existing section and line keys', () => {
+    const [section] = buildQuoteProgramSections(preview([liquidRow]), [
+      { _key: 'test-1', sort_order: 1, items: [{ _key: 'test-3' }] },
+    ], 'test');
+    expect(section._key).toBe('test-2');
+    expect(section.items[0]._key).toBe('test-4');
   });
 
   it('compares reviewed customer, IDs, pricing, package, units and skip results by value', () => {
@@ -253,43 +340,100 @@ describe('quote crop program drafts', () => {
       preview([liquidRow], { products: [{ ...liquid, product_name: 'Renamed' }] }),
       preview([liquidRow], { products: [{ ...liquid, packaging_variant: 'Different package' }] }),
       preview([liquidRow], { products: [{ ...liquid, inventory_unit: 'fl oz' }] }),
+      preview([liquidRow], { products: [{ ...liquid, inventory_unit: 'gal' }] }),
       preview([liquidRow], { products: [] }),
       preview([{ ...liquidRow, product_id: 'other' }], { products: [{ ...liquid, id: 'other' }] }),
     ]) {
       expect(quoteProgramPreviewChanged(before, changed)).toBe(true);
     }
   });
+
+  it('compares raw sub-cent prices, exponent totals and quantities at zero price', () => {
+    const withPrice = (price: number) => preview([liquidRow], { products: [{ ...liquid, tier1_price: price }] });
+    const free = withPrice(0);
+    expect(quoteProgramPreviewChanged(withPrice(1e-7), free)).toBe(true);
+
+    // Isolate the comparator from check 10, which refuses totals this large.
+    const withAmounts = (total: number, quantity: number) => {
+      const result = structuredClone(free);
+      const row = result.passes[0].rows[0];
+      if (!('line' in row)) throw new Error('Expected accepted line');
+      result.passes[0].rows[0] = { ...row, line: { ...row.line, total_price: total, total_units_needed: quantity } };
+      return result;
+    };
+    expect(quoteProgramPreviewChanged(withAmounts(1e21, 20), withAmounts(5e21, 20))).toBe(true);
+    expect(quoteProgramPreviewChanged(free, withAmounts(0, 21))).toBe(true);
+  });
 });
 
-function quoteFiles(dir: string): string[] {
+function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const file = path.join(dir, entry.name);
-    if (entry.isDirectory()) return quoteFiles(file);
-    return /\.[cm]?[jt]sx?$/.test(entry.name)
-      && (/quote/i.test(entry.name) || /[\\/]components[\\/]quotes[\\/]/.test(file)) ? [file] : [];
+    if (entry.isDirectory()) return sourceFiles(file);
+    return /\.[cm]?[jt]sx?$/.test(entry.name) ? [file] : [];
   });
 }
 
-function jobsImports(file: string): string[] {
-  const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
-  const forbidden = /(?:^|\/)(?:cropProgramHelpers|chemCalculator|recipeHelpers)(?:\.[cm]?[jt]sx?)?$/;
-  const found: string[] = [];
-  function walk(node: ts.Node) {
-    if (ts.isStringLiteralLike(node) && forbidden.test(node.text)) {
-      const parent = node.parent;
-      if (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent) || ts.isExternalModuleReference(parent)
-        || (ts.isCallExpression(parent) && ['import', 'require'].includes(parent.expression.getText(source)))) {
-        found.push(`${file}: ${node.text}`);
-      }
-    }
-    ts.forEachChild(node, walk);
-  }
-  walk(source);
-  return found;
+const srcRoot = path.resolve('src');
+const sourceIndex = new Set(sourceFiles(srcRoot));
+const forbidden = /^(?:cropProgramHelpers|chemCalculator|recipeHelpers)\.[cm]?[jt]sx?$/;
+const localImports = new Map<string, string[]>();
+
+function resolveSource(file: string, specifier: string): string | undefined {
+  const base = specifier.startsWith('.') ? path.resolve(path.dirname(file), specifier)
+    : specifier.startsWith('@/') ? path.join(srcRoot, specifier.slice(2)) : null;
+  if (!base || !base.startsWith(`${srcRoot}${path.sep}`)) return;
+  const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs'];
+  return [base, ...extensions.map((ext) => base + ext), ...extensions.map((ext) => path.join(base, `index${ext}`))]
+    .find((candidate) => sourceIndex.has(candidate));
 }
 
-it('has no Jobs-path imports in any quote file (proof 5)', () => {
-  const files = quoteFiles(path.join(process.cwd(), 'src'));
-  expect(files).toContain(path.join(process.cwd(), 'src', 'pages', 'QuoteBuilder.tsx'));
-  expect(files.flatMap(jobsImports)).toEqual([]);
+function importsFrom(file: string): string[] {
+  const cached = localImports.get(file);
+  if (cached) return cached;
+  const { importedFiles } = ts.preProcessFile(readFileSync(file, 'utf8'), true, true);
+  const imports = importedFiles.flatMap(({ fileName }) => {
+    const imported = resolveSource(file, fileName);
+    return imported ? [imported] : [];
+  });
+  localImports.set(file, imports);
+  return imports;
+}
+
+function jobsImportPaths(file: string): string[][] {
+  const visited = new Set<string>();
+  const paths: string[][] = [];
+  function visit(current: string, parents: string[]) {
+    if (visited.has(current)) return;
+    visited.add(current);
+    const chain = [...parents, path.relative(srcRoot, current).split(path.sep).join('/')];
+    if (forbidden.test(path.basename(current))) paths.push(chain);
+    for (const imported of importsFrom(current)) visit(imported, chain);
+  }
+  visit(file, []);
+  return paths;
+}
+
+it('walks every quote import and confines Jobs paths to the existing cross-screen test routes (proof 5)', () => {
+  const files = [...sourceIndex].filter((file) => /quote/i.test(path.basename(file)) || /[\\/]components[\\/]quotes[\\/]/.test(file));
+  expect(files).toContain(path.join(srcRoot, 'pages', 'QuoteBuilder.tsx'));
+  // These two mixed-screen suites already load the global app route registry. The production
+  // quote roots and quote-only suites must have no path to any of the three helpers.
+  const registryPaths = [
+    ['components/ui/CommandPalette.quotesAndPrices.test.tsx', 'components/ui/CommandPalette.tsx', 'lib/recentPages.ts'],
+    ['pages/QuotesOrdersDeliveries.loadFailed.test.tsx', 'pages/Orders.tsx', 'components/customers/CustomerDrawer.tsx'],
+  ];
+  const otherScreenPaths = [
+    ['components/ProductDetailRoute.tsx', 'pages/ProductDetail.tsx', 'components/products/ProductStockCard.tsx', 'lib/chemCalculator.ts'],
+    ['components/JobDetailRoute.tsx', 'pages/JobDetail.tsx', 'lib/recipeHelpers.ts'],
+    ['components/JobDetailRoute.tsx', 'pages/JobDetail.tsx', 'lib/cropProgramHelpers.ts'],
+  ];
+  expect(files.sort().flatMap(jobsImportPaths)).toEqual(registryPaths.flatMap((prefix) =>
+    otherScreenPaths.map((suffix) => [...prefix, 'lib/pagePermissions.ts', 'appPages.tsx', ...suffix]),
+  ));
+}, 15_000);
+
+it('finds a banned helper from JobDetail as a positive control (proof 5)', () => {
+  const chains = jobsImportPaths(path.join(srcRoot, 'pages', 'JobDetail.tsx'));
+  expect(chains.length).toBeGreaterThan(0);
 });

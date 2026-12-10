@@ -1,6 +1,5 @@
 import type { Product, UnitConversion } from '../types';
-import { parseDollarsToCentsSigned } from './parseCents';
-import { isTierPriceMissing, recalcItem } from './quoteCalc';
+import { isTierPriceMissing, recalcItem, type CalcItem } from './quoteCalc';
 import { assignQuoteProduct } from './quoteProductLine';
 import { FORM_UNIT_RULES, rateUnitOptionsForProduct } from './units';
 
@@ -36,7 +35,7 @@ function readRow(value: unknown, index: number): SavedRow {
   return {
     number: index + 1,
     productId: typeof id === 'string' && (unit === undefined || typeof unit === 'string') ? id : null,
-    savedName: typeof row.product_name === 'string' ? row.product_name : '',
+    savedName: (typeof row.product_name === 'string' && row.product_name.trim()) || '(no name saved)',
     rate: row.rate,
     rateUnit: typeof unit === 'string' ? unit : undefined,
     pass: (typeof row.section_name === 'string' && row.section_name.trim()) || 'Program pass',
@@ -82,8 +81,7 @@ export function parseQuotePrograms(settingValue: string | null): ParsedPrograms 
 
 const ACRES_ERROR = 'Enter acres as a number of 0 or more.';
 
-export function parseQuoteProgramAcres(value: string, badInput = false): { acres: number | null; error?: string } {
-  if (badInput) return { acres: null, error: ACRES_ERROR };
+export function parseQuoteProgramAcres(value: string): { acres: number | null; error?: string } {
   if (value === '') return { acres: null };
   // Match the line's number input (step any, minimum 0), including decimal exponents.
   const acres = Number(value);
@@ -118,23 +116,24 @@ function validStockUnit(product: Product, conversions: UnitConversion[]) {
 
 function readRateUnit(row: SavedRow, product: Product, stockUnit: string, conversions: UnitConversion[]) {
   const form = product.product_form;
-  const isCountForm = form === 'seed' || form === 'each';
   const savedUnit = row.rateUnit ?? '';
-  if (!isCountForm && isCountUnit(savedUnit)) return { reason: 'Count units must be entered by hand' };
-
-  const requested = isCountForm && !savedUnit.trim() ? stockUnit : savedUnit;
-  const options = rateUnitOptionsForProduct(conversions, form, stockUnit);
-  const option = options.find((candidate) => requested === candidate.unit) ?? findConversion(requested, options);
-  if (option && hasPositiveFactor(findConversion(option.unit, conversions))) return { unit: option.unit };
+  if (form === 'seed' || form === 'each') {
+    if (!savedUnit.trim() || savedUnit.toLowerCase() === stockUnit.toLowerCase()) return { unit: stockUnit };
+  } else {
+    if (isCountUnit(savedUnit)) return { reason: 'Count units must be entered by hand' };
+    const options = rateUnitOptionsForProduct(conversions, form, stockUnit);
+    const option = options.find((candidate) => savedUnit === candidate.unit) ?? findConversion(savedUnit, options);
+    if (option && hasPositiveFactor(findConversion(option.unit, conversions))) return { unit: option.unit };
+  }
   return { reason: `Program unit '${savedUnit}' doesn't fit this product` };
 }
 
 function buildLine(product: Product, tier: number, rate: number, unit: string, acres: number | null) {
-  const empty = {
+  const empty: CalcItem & { price_override: null; price_unit: null } = {
     product_id: '', sort_order: 1, notes: null, price_per_unit: 0, price_override: null,
     current_cost: 0, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null,
     price_per_acre: null, acres: null, total_units_needed: null, unit_size: null,
-    profit: 0, total_price: 0, net_margin: 0, calc_mode: 'rate_acres' as const, price_unit: null,
+    profit: 0, total_price: 0, net_margin: 0, calc_mode: 'rate_acres', price_unit: null,
   };
   return {
     ...assignQuoteProduct(empty, { ...product }, tier),
@@ -165,6 +164,11 @@ type PreviewInputs = {
   acres: number | null;
 };
 
+// quote_items uses unconstrained numeric columns. Keep the hundredths used by the
+// quote calculator within the browser's safe-integer range, and acres within its safe whole numbers.
+const MAX_QUOTE_HUNDREDTHS_AMOUNT = Number.MAX_SAFE_INTEGER / 100;
+const AMOUNT_TOO_LARGE = 'Amount too large; check the rate and acres';
+
 function checkRow(row: SavedRow, product: Product | undefined, inputs: PreviewInputs): AcceptedRow | SkippedRow {
   const skip = (reason: string): SkippedRow => ({ number: row.number, productId: row.productId, reason });
   if (row.productId === null) return skip(`Row ${row.number} could not be read`);
@@ -182,10 +186,15 @@ function checkRow(row: SavedRow, product: Product | undefined, inputs: PreviewIn
   if (rateUnit.unit === undefined) return skip(rateUnit.reason);
   if (isTierPriceMissing(product, inputs.tier)) return skip("No price for this customer's tier");
   // The hand picker has no additional product eligibility rule after the active catalog filter.
+  if (inputs.acres !== null && !(inputs.acres >= 0 && inputs.acres <= Number.MAX_SAFE_INTEGER)) {
+    return skip(AMOUNT_TOO_LARGE);
+  }
   const draft = buildLine(product, inputs.tier, row.rate, rateUnit.unit, inputs.acres);
   const line = recalcItem<ProgramLine>(draft, product, inputs.tier, inputs.conversions);
-  if (![line.total_units_needed, line.price_per_unit, line.total_price].every(Number.isFinite)) {
-    return skip('Amount too large; check the rate and acres');
+  if (![line.total_units_needed, line.price_per_unit, line.total_price].every(
+    (amount) => amount !== null && Math.abs(amount) <= MAX_QUOTE_HUNDREDTHS_AMOUNT,
+  )) {
+    return skip(AMOUNT_TOO_LARGE);
   }
   return { number: row.number, line, stockUnit, staffNote: row.staffNote };
 }
@@ -213,10 +222,9 @@ function reviewValues(row: AcceptedRow | SkippedRow) {
   const container = product.container_size != null && product.container_unit
     ? [product.container_size, product.container_unit] : null;
   const packageValue = product.packaging_variant || product.unit_size || container;
-  const cents = (dollars: number) => parseDollarsToCentsSigned(String(dollars)) ?? dollars;
   return [
     row.number, line.product_id, product.product_name, packageValue, line.actual_rate, line.rate_unit,
-    stockUnit, line.total_units_needed, cents(line.price_per_unit), cents(line.total_price), staffNote,
+    stockUnit, line.total_units_needed, line.price_per_unit, line.total_price, staffNote,
   ];
 }
 
@@ -298,6 +306,7 @@ export function appendQuoteProgramSections<T extends StarterSection>(
 ): (T | (ProgramSectionDraft & { sort_order: number }))[] {
   if (!added.length) return current;
   const kept = canReplaceQuoteStarter(current, starterKey) ? [] : current;
-  const lastOrder = kept.at(-1)?.sort_order ?? 0;
-  return [...kept, ...added.map((section, index) => ({ ...section, sort_order: lastOrder + index + 1 }))];
+  const lastOrder = kept.reduce((highest, section) => Math.max(highest, section.sort_order), -Infinity);
+  const nextOrder = kept.length ? lastOrder + 1 : 1;
+  return [...kept, ...added.map((section, index) => ({ ...section, sort_order: nextOrder + index }))];
 }

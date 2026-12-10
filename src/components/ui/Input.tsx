@@ -3,10 +3,12 @@ import { forwardRef, type InputHTMLAttributes } from 'react';
 interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   label?: string;
   error?: string;
+  /** ID for the input's error description, with a line reserved for validation feedback. */
+  errorId?: string;
 }
 
 const Input = forwardRef<HTMLInputElement, InputProps>(
-  ({ label, error, className = '', id, ...props }, ref) => {
+  ({ label, error, errorId, className = '', id, ...props }, ref) => {
     const inputId = id || label?.toLowerCase().replace(/\s+/g, '-');
 
     return (
@@ -35,7 +37,11 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
           `}
           {...props}
         />
-        {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
+        {(error || errorId) && (
+          <p id={errorId} role={errorId ? 'status' : undefined} className={`mt-1 text-xs text-red-600 ${errorId ? 'min-h-4' : ''}`}>
+            {error}
+          </p>
+        )}
       </div>
     );
   }

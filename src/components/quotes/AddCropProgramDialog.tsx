@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { formatUSD } from '../../lib/money';
 import {
   buildQuoteProgramSections, parseQuoteProgramAcres, parseQuotePrograms, previewQuoteProgram,
@@ -8,7 +8,7 @@ import type { Product, UnitConversion } from '../../types';
 import { productPackageText } from '../products/ProductOptionPresentation';
 import Button from '../ui/Button';
 import Dropdown from '../ui/Dropdown';
-import EmptyState from '../ui/EmptyState';
+import EmptyState, { LoadFailedState } from '../ui/EmptyState';
 import Input from '../ui/Input';
 import Modal from '../ui/Modal';
 import Skeleton from '../ui/Skeleton';
@@ -20,12 +20,13 @@ type ProgramsRead =
 
 interface Props {
   open: boolean;
-  /** Use the page's instance ID for a new draft, including when changing between new drafts. */
+  /** Saved quote ID, or a page-generated instance ID regenerated on every new-draft load (Phase B). */
   quoteId: string;
   /** The page's effective edit permission, including its read-only check. */
   canEdit: boolean;
   customerId: string | null;
   tier: number;
+  /** True only once the page has applied the selected customer's tier to this quote (Phase B). */
   tierApplied: boolean;
   products: readonly Product[];
   conversions: UnitConversion[];
@@ -35,7 +36,7 @@ interface Props {
   /** The page owns the app_settings read and Retry. A missing row is represented by null. */
   programsRead: ProgramsRead;
   currentSections: Parameters<typeof buildQuoteProgramSections>[1];
-  /** Recheck quote identity/edit rights and return true once the append is accepted. */
+  /** Recheck quote identity and refuse while saving, readOnly, or !canEdit. Return true once the append is accepted. */
   onConfirm: (result: QuoteProgramImportResult) => boolean;
   onClose: () => void;
 }
@@ -43,6 +44,10 @@ interface Props {
 type Parsed = Extract<ReturnType<typeof parseQuotePrograms>, { kind: 'parsed' }>;
 type Program = Parsed['programs'][number];
 const PRICES_CHANGED = 'Prices or products changed. Check and confirm again.';
+const CONFIRM_REFUSED = 'This quote can no longer be edited. Close and reopen it.';
+const CONFIRM_REVIEW_MS = 400;
+const rateFormatter = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 17 });
+let importCount = 0;
 
 function pricingBlock(props: Props): string | null {
   if (!props.customerId) return 'Choose a customer first';
@@ -59,42 +64,51 @@ function ProgramChoices({ read, parsed, selected, onSelect }: {
   selected: Program | null;
   onSelect: (program: Program) => void;
 }) {
-  if (read.status === 'loading') {
-    return <div role="status" className="space-y-2">
-      <span className="sr-only">Loading saved programs…</span>
-      <Skeleton className="h-4 w-28" />
-      <Skeleton className="h-11 w-full" />
-    </div>;
-  }
-  if (read.status === 'failed') {
-    return <EmptyState title="Saved programs could not be loaded"
-      action={<Button type="button" variant="secondary" className="min-h-11" onClick={read.retry}>Retry</Button>} />;
-  }
-  if (parsed.kind === 'unreadable') {
-    return <p role="alert" className="text-sm text-red-700">
-      Saved programs could not be read. Ask an admin to check Crop Programs.
-    </p>;
-  }
-  const options = parsed.programs.map((program) => ({
+  const choicesRef = useRef<HTMLDivElement>(null);
+  const programs = parsed.kind === 'parsed' ? parsed.programs : [];
+  const hasChoices = read.status === 'loaded' && programs.length > 0;
+  useLayoutEffect(() => {
+    const choices = choicesRef.current;
+    if (hasChoices && choices && document.activeElement === choices) {
+      choices.querySelector<HTMLElement>('[data-autofocus]')?.focus();
+    }
+  }, [hasChoices]);
+
+  const options = programs.map((program) => ({
     value: String(program.position), label: program.name,
     description: [program.crop, program.season].filter(Boolean).join(' · '),
   }));
-  return <>
-    {options.length ? (
+  return <div ref={choicesRef} tabIndex={-1} aria-label="Saved crop programs" data-autofocus={!hasChoices || undefined}>
+    <p role="status" className="sr-only">{read.status === 'loading' ? 'Loading saved programs…' : ''}</p>
+    {read.status === 'loading' ? (
+      <div aria-hidden="true" className="space-y-2">
+        <Skeleton className="h-4 w-28" />
+        <Skeleton className="h-11 w-full" />
+      </div>
+    ) : read.status === 'failed' ? (
+      <LoadFailedState title="Saved programs could not be loaded" onRetry={() => {
+        choicesRef.current?.focus();
+        read.retry();
+      }} />
+    ) : parsed.kind === 'unreadable' ? (
+      <p role="alert" className="text-sm text-red-700">
+        Saved programs could not be read. Ask an admin to check Crop Programs.
+      </p>
+    ) : options.length ? (
       <Dropdown label="Crop program" value={selected ? String(selected.position) : null}
-        placeholder="Choose a program…" options={options} valueLabel={selected?.name} noHelperRow
+        placeholder="Choose a program…" options={options} valueLabel={selected?.name} modalAutoFocus
         onChange={(value) => {
-          const program = parsed.programs.find((entry) => String(entry.position) === value);
+          const program = programs.find((entry) => String(entry.position) === value);
           if (program) onSelect(program);
         }}
       />
     ) : <EmptyState title="No saved crop programs" />}
-    {parsed.skippedProgramRows.length > 0 && (
+    {read.status === 'loaded' && parsed.kind === 'parsed' && parsed.skippedProgramRows.length > 0 && (
       <ul aria-label="Skipped programs" className="space-y-1 text-sm text-amber-800">
         {parsed.skippedProgramRows.map((row) => <li key={row}>Program row {row} could not be read</li>)}
       </ul>
     )}
-  </>;
+  </div>;
 }
 
 function ProgramPreview({ preview, version }: { preview: QuoteProgramPreview; version: number }) {
@@ -104,7 +118,7 @@ function ProgramPreview({ preview, version }: { preview: QuoteProgramPreview; ve
         <h3 className="break-words rounded-t-lg bg-cream-dark px-3 py-2 font-semibold text-nav-dark">{pass.name}</h3>
         <ul className="divide-y divide-gray-100">
           {pass.rows.map((row) => 'reason' in row ? (
-            <li key={row.number} className="break-words px-3 py-2 text-sm text-amber-800">
+            <li key={row.number} className="break-words border-l-4 border-amber-500 bg-amber-50 px-3 py-2 text-sm text-amber-800">
               {row.reason === `Row ${row.number} could not be read` ? row.reason : <>Row {row.number} · {row.reason}</>}
             </li>
           ) : (
@@ -115,11 +129,12 @@ function ProgramPreview({ preview, version }: { preview: QuoteProgramPreview; ve
                   {productPackageText(row.line.product) && <p className="text-secondary">{productPackageText(row.line.product)}</p>}
                 </div>
                 <p className="font-semibold tabular-nums text-nav-dark">
+                  <span className="sr-only">Total: </span>
                   {preview.acres === null ? 'Add acres' : formatUSD(row.line.total_price)}
                 </p>
               </div>
               <p className="break-words tabular-nums text-secondary">
-                {row.line.actual_rate} {row.line.rate_unit}/acre · {formatUSD(row.line.price_per_unit)}/{row.stockUnit}
+                {rateFormatter.format(row.line.actual_rate)} {row.line.rate_unit}/acre · {formatUSD(row.line.price_per_unit)}/{row.stockUnit}
               </p>
               {row.staffNote && (
                 <p className="whitespace-pre-wrap break-words text-secondary">
@@ -131,25 +146,31 @@ function ProgramPreview({ preview, version }: { preview: QuoteProgramPreview; ve
         </ul>
       </section>
     ))}
+    {preview.acceptedCount === 0 && (
+      <p className="text-sm text-secondary">
+        {preview.passes.length === 0 ? 'This program has no products'
+          : 'Nothing in this program can be added yet; see the reasons above.'}
+      </p>
+    )}
   </div>;
 }
 
 type Review = {
   customerId: string | null;
+  settingValue: string | null;
   program: Program | null;
   acresText: string;
-  badAcresInput: boolean;
   preview: QuoteProgramPreview | null;
   version: number;
-  pricesChanged: boolean;
+  message: string | null;
 };
 
-function useProgramReview(props: Props, programsReady: boolean, priceBlock: string | null) {
-  const { customerId } = props;
+function useProgramReview(props: Props, settingValue: string | null, programsReady: boolean, priceBlock: string | null) {
+  const customerId = props.customerId || null;
   const [review, setReview] = useState<Review>({
-    customerId, program: null, acresText: '', badAcresInput: false, preview: null, version: 0, pricesChanged: false,
+    customerId, settingValue, program: null, acresText: '', preview: null, version: 0, message: null,
   });
-  const acres = parseQuoteProgramAcres(review.acresText, review.badAcresInput);
+  const acres = parseQuoteProgramAcres(review.acresText);
   const buildPreview = (program: Program, typedAcres: number | null) => {
     if (priceBlock || customerId === null || !programsReady) return null;
     return previewQuoteProgram(program, {
@@ -157,11 +178,16 @@ function useProgramReview(props: Props, programsReady: boolean, priceBlock: stri
     });
   };
 
-  if (review.customerId !== customerId) {
+  if (review.settingValue !== settingValue) {
     setReview({
-      ...review, customerId, acresText: '', badAcresInput: false, version: review.version + 1,
+      ...review, customerId, settingValue, program: null, preview: null, message: null, version: review.version + 1,
+      acresText: review.customerId === customerId ? review.acresText : '',
+    });
+  } else if (review.customerId !== customerId) {
+    setReview({
+      ...review, customerId, acresText: '', version: review.version + 1,
       preview: review.program ? buildPreview(review.program, null) : null,
-      pricesChanged: review.pricesChanged || review.preview !== null,
+      message: review.preview?.acceptedCount ? PRICES_CHANGED : null,
     });
   } else if (review.program && !review.preview?.acceptedCount) {
     // A disabled Confirm cannot refresh an all-skipped preview when the inputs recover.
@@ -172,75 +198,84 @@ function useProgramReview(props: Props, programsReady: boolean, priceBlock: stri
   }
 
   const select = (program: Program) => setReview({
-    ...review, program, preview: buildPreview(program, acres.acres), version: review.version + 1, pricesChanged: false,
+    ...review, program, preview: buildPreview(program, acres.acres), version: review.version + 1, message: null,
   });
-  const changeAcres = (acresText: string, badAcresInput: boolean) => {
+  const changeAcres = (acresText: string) => {
     if (!review.program) return;
-    const { acres } = parseQuoteProgramAcres(acresText, badAcresInput);
+    const { acres } = parseQuoteProgramAcres(acresText);
     setReview({
-      ...review, acresText, badAcresInput, version: review.version + 1, preview: buildPreview(review.program, acres),
+      ...review, acresText, version: review.version + 1, preview: buildPreview(review.program, acres), message: null,
     });
   };
   const refresh = (preview: QuoteProgramPreview) => {
-    setReview({ ...review, preview, version: review.version + 1, pricesChanged: true });
+    setReview({ ...review, preview, version: review.version + 1, message: PRICES_CHANGED });
   };
-  return { review, acres, buildPreview, select, changeAcres, refresh };
+  const refuse = () => setReview({ ...review, message: CONFIRM_REFUSED });
+  return { review, acres, buildPreview, select, changeAcres, refresh, refuse };
 }
 
-function ProgramDialogOpening(props: Props) {
-  const { programsRead, onClose } = props;
+function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
+  const { programsRead, onClose, closed } = props;
   const acresId = useId();
   const appended = useRef(false);
-  const closed = useRef(false);
   const appending = useRef(false);
-  const committedVersion = useRef<number | null>(null);
+  const committedVersion = useRef<{ version: number; shownAt: number } | null>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const restoreConfirmFocus = useRef(false);
   const settingValue = programsRead.status === 'loaded' ? programsRead.settingValue : null;
   const parsed = useMemo(() => parseQuotePrograms(settingValue), [settingValue]);
   const programsReady = programsRead.status === 'loaded' && parsed.kind === 'parsed' && parsed.programs.length > 0;
   const priceBlock = pricingBlock(props);
-  const { review, acres, buildPreview, select, changeAcres, refresh } = useProgramReview(props, programsReady, priceBlock);
+  const { review, acres, buildPreview, select, changeAcres, refresh, refuse } = useProgramReview(props, settingValue, programsReady, priceBlock);
 
   useLayoutEffect(() => {
-    committedVersion.current = review.version;
+    committedVersion.current = { version: review.version, shownAt: performance.now() };
+    if (restoreConfirmFocus.current) {
+      restoreConfirmFocus.current = false;
+      (confirmRef.current?.disabled ? cancelRef.current : confirmRef.current)?.focus();
+    }
     return () => { committedVersion.current = null; };
   }, [review.version]);
 
-  const close = () => {
-    closed.current = true;
-    onClose();
-  };
-  const block = priceBlock ?? (props.saving ? 'Wait for the save to finish' : acres.error);
+  const block = priceBlock ?? (props.saving ? 'Wait for the save to finish' : null);
   const visiblePreview = programsReady && !priceBlock ? review.preview : null;
-  const canConfirm = props.canEdit && !block && !!visiblePreview?.acceptedCount;
+  const canConfirm = props.canEdit && !block && !acres.error && !!visiblePreview?.acceptedCount;
   const confirm = () => {
-    if (!canConfirm || !review.program || !review.preview || committedVersion.current !== review.version
+    const current = committedVersion.current;
+    if (!canConfirm || !review.program || !review.preview || current?.version !== review.version
+      || performance.now() - current.shownAt < CONFIRM_REVIEW_MS
       || closed.current || appending.current || appended.current) return;
     const fresh = buildPreview(review.program, acres.acres);
     if (!fresh) return;
     if (quoteProgramPreviewChanged(review.preview, fresh)) {
       // Invalidate synchronously so any second event for this rendered preview cannot confirm it.
       committedVersion.current = null;
+      restoreConfirmFocus.current = document.activeElement === confirmRef.current;
       refresh(fresh);
       return;
     }
     appending.current = true;
     try {
-      const sections = buildQuoteProgramSections(fresh, props.currentSections, `crop-program-${crypto.randomUUID()}`);
+      const sections = buildQuoteProgramSections(fresh, props.currentSections, `crop-program-${++importCount}`);
       if (props.onConfirm({ quoteId: props.quoteId, sections })) {
         appended.current = true;
-        close();
+        onClose();
+      } else {
+        current.shownAt = performance.now();
+        refuse();
       }
     } finally {
       appending.current = false;
     }
   };
 
-  return <Modal open onClose={close} title="Add a crop program" maxWidth="max-w-2xl" footer={
+  return <Modal open onClose={onClose} title="Add a crop program" maxWidth="max-w-2xl" footer={
     <div className="flex flex-wrap justify-end gap-2">
-      <Button type="button" className="min-h-11" variant="secondary" onClick={close}>Cancel</Button>
-      <Button key={review.version} type="button" className="min-h-11" disabled={!canConfirm}
+      <Button ref={cancelRef} type="button" className="min-h-11" variant="secondary" onClick={onClose}>Cancel</Button>
+      <Button ref={confirmRef} key={review.version} type="button" className="min-h-11" disabled={!canConfirm}
         onKeyDown={(event) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); }}
-        onClick={(event) => { if (event.detail <= 1) confirm(); }}
+        onClick={confirm}
       >Confirm</Button>
     </div>
   }>
@@ -248,11 +283,12 @@ function ProgramDialogOpening(props: Props) {
       <ProgramChoices read={programsRead} parsed={parsed} selected={review.program} onSelect={select} />
       {review.program && programsReady && (
         <div className="max-w-xs">
-          <Input id={acresId} name="program-acres" label="Acres (optional)" type="number" step="any" min={0}
+          <Input id={acresId} name="program-acres" label="Acres (optional)" type="text" inputMode="decimal"
             value={review.acresText} className="min-h-11 text-base"
-            aria-describedby={block && block === acres.error ? `${acresId}-error` : undefined}
+            error={acres.error} errorId={`${acresId}-error`}
+            aria-describedby={acres.error ? `${acresId}-error` : undefined}
             aria-invalid={!!acres.error}
-            onChange={(event) => changeAcres(event.currentTarget.value, event.currentTarget.validity.badInput)}
+            onChange={(event) => changeAcres(event.currentTarget.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter') return;
               event.preventDefault();
@@ -261,8 +297,9 @@ function ProgramDialogOpening(props: Props) {
           />
         </div>
       )}
-      {programsReady && block && <p id={`${acresId}-error`} role="status" className="text-sm text-amber-800">{block}</p>}
-      {programsReady && review.pricesChanged && <p role="status" className="text-sm font-medium text-amber-800">{PRICES_CHANGED}</p>}
+      <p role="status" className="h-12 text-sm font-medium text-amber-800 sm:h-10">
+        {programsReady && (block ?? (!acres.error ? review.message : null))}
+      </p>
       {visiblePreview && <ProgramPreview preview={visiblePreview} version={review.version} />}
     </div>
   </Modal>;
@@ -270,6 +307,7 @@ function ProgramDialogOpening(props: Props) {
 
 export default function AddCropProgramDialog(props: Props) {
   const { open, canEdit, quoteId, onClose } = props;
+  const closed = useRef(false);
   const [opening, setOpening] = useState({ open, quoteId: open && canEdit ? quoteId : null });
   if (opening.open !== open) {
     setOpening({ open, quoteId: open && canEdit ? quoteId : null });
@@ -277,8 +315,16 @@ export default function AddCropProgramDialog(props: Props) {
     setOpening({ open, quoteId: null });
   }
   const valid = open && canEdit && opening.quoteId === quoteId;
+  const close = useCallback(() => {
+    if (closed.current) return;
+    closed.current = true;
+    onClose();
+  }, [onClose]);
+  useLayoutEffect(() => {
+    if (!open) closed.current = false;
+  }, [open]);
   useEffect(() => {
-    if (open && !valid) onClose();
-  }, [open, valid, onClose]);
-  return valid ? <ProgramDialogOpening {...props} /> : null;
+    if (open && !valid) close();
+  }, [open, valid, close]);
+  return valid ? <ProgramDialogOpening {...props} closed={closed} onClose={close} /> : null;
 }

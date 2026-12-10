@@ -981,11 +981,11 @@ assert.equal(codexReviewIsBlockers({ status: 0, stdout: "SOL_FINDING 1 HIGH: a.t
 // Every reviewer that can earn a clean proof gets the same CLEAN wire format (#3337).
 {
   const cleanBlock = [
-    `  ${SOL_REPORT_HEADER}`,
-    "  FINDING MED: <file:line> - <one-sentence summary>",
-    "  FINDING LOW: <file:line> - <one-sentence summary>",
+    SOL_REPORT_HEADER,
+    "FINDING MED: <file:line> - <one-sentence summary>",
+    "FINDING LOW: <file:line> - <one-sentence summary>",
   ].join("\n");
-  const followUpRow = "  FOLLOW_UP <BLOCKER|HIGH|MED|LOW> [<tag>]: <file:line> - <one-sentence summary>";
+  const followUpRow = "FOLLOW_UP <BLOCKER|HIGH|MED|LOW> [<tag>]: <file:line> - <one-sentence summary>";
   const prompts = {
     branch: [buildCodexReviewPrompt(), ["[PRE-EXISTING]"], ["[LIVE-UNCHANGED]", "[SELF-ABORT]"]],
     release: [buildCodexReviewPrompt({ release: true }), ["[LIVE-UNCHANGED]", "[SELF-ABORT]"], ["[PRE-EXISTING]"]],
@@ -998,7 +998,10 @@ assert.equal(codexReviewIsBlockers({ status: 0, stdout: "SOL_FINDING 1 HIGH: a.t
     const cleanAt = text.indexOf("CLEAN REPORT FORM");
     assert.ok(blockersAt > 0 && cleanAt > blockersAt, `${name}: both report forms, BLOCKERS first`);
     const cleanForm = text.slice(cleanAt);
-    assert.ok(cleanForm.includes(`${cleanBlock}\n${allowed.length ? `${followUpRow}\n` : ""}  ${CODEX_VERDICT_TOKEN}: CLEAN`), `${name}: exact CLEAN wire format`);
+    const example = `\n${cleanBlock}\n${allowed.length ? `${followUpRow}\n` : ""}${CODEX_VERDICT_TOKEN}: CLEAN\n`;
+    assert.ok(cleanForm.includes(example), `${name}: exact CLEAN wire format`);
+    // The parser rejects indentation, so every displayed example row must start at column one.
+    assert.ok(example.trim().split("\n").every((row) => row === row.trimStart()), `${name}: CLEAN example rows start at column one`);
     assert.ok(text.trim().endsWith(`Output the ${CODEX_VERDICT_TOKEN} token exactly once, on the last line only.`), `${name}: verdict contract last`);
     assert.doesNotMatch(cleanForm, /SOL_FINDING <|SOL_FINDING_COUNT <|FOLLOW-UPS|BLOCKERS: <count>/, `${name}: the CLEAN form never asks for BLOCKERS-report records`);
     assert.ok(cleanForm.includes("Each summary is one sentence naming what triggers the problem and the wrong result it causes."), `${name}: asks for trigger and wrong result`);

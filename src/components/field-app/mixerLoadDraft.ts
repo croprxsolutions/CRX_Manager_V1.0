@@ -116,9 +116,11 @@ export function currentInputs(load: FieldLoad): MixInput[] {
 }
 
 /**
- * The first proposal for a tank: each job's planned lines when the caller can read them; otherwise the job's last
- * load (a mixer not on the job cannot read its plan, and the last load carries the same line ids). Jobs with neither
- * are named in `noPlan`.
+ * The first proposal for a tank. A job's first tank starts from its plan. A later tank repeats the job's last tank
+ * exactly (its warehouses, substitutes and off-plan products: Sol r2 HIGH 6), unless the office saved the job's products
+ * since then: that tank starts fresh from the current plan and the job is named in `changedPlan` (Mason, 2026-12-10,
+ * option A). A plan that could not be read (null) leaves the last tank as it is. Jobs with neither plan nor tank are named
+ * in `noPlan`.
  */
 export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[] | null, warehouses: Choice[]): { rows: DraftInput[]; noPlan: string[]; changedPlan: string[] } {
   const rows: DraftInput[] = [];
@@ -126,51 +128,58 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[] | null, war
   const changedPlan: string[] = [];
   const sharedLoads = new Set<string>();
   for (const job of jobs) {
-    // The last confirmed mix wins over the original plan, so a substitute the crew switched to carries on (Sol r2
-    // HIGH 6); the plan is only for a job's first load.
-    // null: the plan could not be read, so the last tank is followed as it is (an empty plan is read, and reconciled).
     const lines = (recipe ?? []).filter((line) => line.job_id === job.job_id);
     const last = job.rig_last_load;
-    const lastInputs = last ? currentInputs(last) : [];
-    // Off-plan products of a load shared by several picked jobs are listed once, not once per job (Luna r6 MED 3).
-    const offPlan = last != null && !sharedLoads.has(last.load_id);
-    if (last) sharedLoads.add(last.load_id);
-    const fromLast = draftFromInputs(lastInputs, warehouses, { jobId: job.job_id, acres: job.acres_left, offPlan })
-      .map((row) => withCurrentLine(withPlannedProduct(row, lines), lines, job.acres_left, warehouses));
-    // A job with a last load follows it, even when the crew took every product out or used only off-plan products; the
-    // plan is for a first load only (Luna r6 MED 2, Codex App P2).
-    if (last) {
-      const repeat = recipe ? withReplacedLines(fromLast, lastInputs, lines, job.acres_left, warehouses) : { rows: fromLast, unmatched: false };
-      rows.push(...repeat.rows);
-      if (repeat.unmatched) changedPlan.push(job.job_number);
+    if (!last) {
+      if (lines.length > 0) rows.push(...draftFromRecipe(lines, job.acres_left, warehouses));
+      else noPlan.push(job.job_number);
+      continue;
     }
-    else if (lines.length > 0) rows.push(...draftFromRecipe(lines, job.acres_left, warehouses));
-    else noPlan.push(job.job_number);
+    const lastInputs = currentInputs(last);
+    if (recipe && planChangedSince(lines, lastInputs, job.job_id, last.confirmed_at)) {
+      rows.push(...draftFromRecipe(lines, job.acres_left, warehouses));
+      changedPlan.push(job.job_number);
+      continue;
+    }
+    // Off-plan products of a load shared by several picked jobs are listed once, not once per job (Luna r6 MED 3).
+    const offPlan = !sharedLoads.has(last.load_id);
+    sharedLoads.add(last.load_id);
+    rows.push(...draftFromInputs(lastInputs, warehouses, { jobId: job.job_id, acres: job.acres_left, offPlan })
+      .map((row) => withPlannedProduct(row, lines)));
   }
   return { rows, noPlan, changedPlan };
 }
 
 /**
- * An office supplier or product change gives a line a new id (save_job), so the last tank's row for the old id would be
- * refused on Confirm, every time. When the plan is readable, a row naming a line the plan no longer has is replaced by
- * a plan line for the same product the last tank never named (a supplier change). Only that line comes in: a product
- * the crew took out or removed stays out (Codex App P2 on #3331 and #3353). A gone line with no same-product
- * replacement (the office changed the product) is dropped and reported as `unmatched`, so the mixer checks the recipe; an
- * emptied plan drops every planned row the same way (Codex App P2).
+ * A fingerprint of the plan a tank form was opened on: its lines and their save times. The tablet compares it again at
+ * Confirm, so a tank mixed from a plan the office changed while the form was open is started again from the new plan,
+ * not saved and repeated (Luna HIGH on option A).
  */
-function withReplacedLines(rows: DraftInput[], lastInputs: MixInput[], lines: RecipeLine[], acres: number, warehouses: Choice[]): { rows: DraftInput[]; unmatched: boolean } {
-  const current = new Set(lines.map((line) => line.id));
-  const named = new Set(lastInputs.flatMap((input) => [input.originating_job_chemical_id, input.substitute_for]));
-  const unnamed = lines.filter((line) => !named.has(line.id));
-  let unmatched = false;
-  const result = rows.flatMap((row) => {
-    const lineId = row.job_chemical_id ?? row.substitute_for;
-    if (!lineId || current.has(lineId)) return [row];
-    const index = row.planned_product_id ? unnamed.findIndex((line) => line.product_id === row.planned_product_id) : -1;
-    if (index < 0) { unmatched = true; return []; }
-    return draftFromRecipe(unnamed.splice(index, 1), acres, warehouses);
+export function planFingerprint(lines: RecipeLine[]): string {
+  return lines.map((line) => `${line.id}@${line.saved_at ?? ''}`).sort().join(',');
+}
+
+/**
+ * Whether the office saved the job's products after its last tank: a line saved later (save_job re-inserts every line,
+ * 20270422200000), a line the last tank named that is gone, a line with no saved time (that database change not
+ * applied yet), which errs toward the plan, or a planned line whose rate differs from what the last tank sent. An emptied
+ * plan is a change only for a tank that named a planned line (that line is gone); a tank of off-plan products alone is
+ * repeated, so once the crew confirms a tank on an empty plan the next one keeps it (Codex App P2, 4869802442). The one
+ * case this misses, an all-off-plan tank on a full plan that the office then empties, still repeats what the crew mixed.
+ */
+function planChangedSince(lines: RecipeLine[], lastInputs: MixInput[], jobId: string, confirmedAt: string): boolean {
+  const tankTime = Date.parse(confirmedAt);
+  // Strictly before: a JS time keeps only milliseconds, so a save in the tank's own millisecond counts as a change (Luna MED).
+  if (lines.some((line) => !line.saved_at || !(Date.parse(line.saved_at) < tankTime))) return true;
+  const byId = new Map(lines.map((line) => [line.id, line]));
+  return lastInputs.some((input) => {
+    if (input.originating_job_id !== jobId) return false;
+    if ([input.originating_job_chemical_id, input.substitute_for].some((lineId) => lineId != null && !byId.has(lineId))) return true;
+    // A planned row sends its plan's rate, so a different rate means the plan changed while that tank's form was open;
+    // a save time alone can come before that confirm (Luna HIGH on 20270422200000).
+    const line = input.substitute_for == null && input.originating_job_chemical_id ? byId.get(input.originating_job_chemical_id) : undefined;
+    return line != null && (Number(line.rate_per_acre) !== Number(input.rate_per_acre) || (line.rate_unit ?? '').trim() !== (input.rate_unit ?? '').trim());
   });
-  return { rows: result, unmatched };
 }
 
 /**
@@ -180,25 +189,6 @@ function withReplacedLines(rows: DraftInput[], lastInputs: MixInput[], lines: Re
 export function withPlannedProduct(row: DraftInput, lines: RecipeLine[]): DraftInput {
   const line = row.substitute_for ? lines.find((l) => l.id === row.substitute_for) : undefined;
   return line ? { ...row, planned_product_id: line.product_id, planned_source_label: line.customer_supplied ? '(customer)' : line.source_label } : row;
-}
-
-/**
- * A row from the last tank that still names a planned line takes that line's current rate and warehouse: an office
- * save keeps the line id through a rate or warehouse edit (lane A), so the last tank's values would show the old plan
- * and take stock from the old warehouse (Sol on #3353).
- */
-function withCurrentLine(row: DraftInput, lines: RecipeLine[], acres: number, warehouses: Choice[]): DraftInput {
-  const line = row.job_chemical_id ? lines.find((l) => l.id === row.job_chemical_id) : undefined;
-  if (!line) return row;
-  const planUnit = line.rate_per_acre != null && line.rate_unit != null;
-  return {
-    ...row,
-    rate_per_acre: line.rate_per_acre,
-    rate_unit: line.rate_unit,
-    unit: planUnit ? tankUnit(line.rate_unit) : row.unit,
-    warehouse_id: warehouseIdFor(line.warehouse, warehouses),
-    plan_hint: planHint(line.rate_per_acre, line.rate_unit, acres),
-  };
 }
 
 /**

@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { changeProduct, draftFromInputs, needsPlan, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
+import { changeProduct, draftFromInputs, needsPlan, planFingerprint, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
 import { mixerErrorMessage, type MixInput, type MixableJob, type RecipeLine } from './mixerTabletApi';
 
+const BEFORE_TANK = '2026-12-01T10:00:00Z';
+const TANK = '2026-12-05T10:00:00Z';
+const AFTER_TANK = '2026-12-06T10:00:00Z';
 const warehouses = [{ id: 'w-main', name: 'Main Warehouse' }, { id: 'w-east', name: 'East Shed' }];
 const line = (patch: Partial<RecipeLine> = {}): RecipeLine => ({
   id: 'line-1', job_id: 'job-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac',
-  warehouse: 'East Shed', source_label: null, customer_supplied: false, ...patch,
+  warehouse: 'East Shed', source_label: null, customer_supplied: false, saved_at: BEFORE_TANK, ...patch,
 });
 
 describe('tankUnit', () => {
@@ -143,7 +146,7 @@ describe('proposeRows', () => {
   });
 
   it('reuses the last confirmed mix over the plan (Sol r2 HIGH 6)', () => {
-    const lastLoad = { current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
+    const lastLoad = { confirmed_at: TANK, current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
       product_id: 'p-sub', product_name: 'Substitute', rate_per_acre: 1, rate_unit: 'gal/ac', amount: 10, unit: 'gal', source_label: null,
       customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1',
       originating_job_chemical_id: null, substitute_for: 'line-1' }] }] } as unknown as MixableJob['rig_last_load'];
@@ -154,81 +157,74 @@ describe('proposeRows', () => {
     expect(restored).toMatchObject({ job_chemical_id: 'line-1', substitute_for: null, source_label: '(customer)' });
   });
 
-  it('the next tank shows and sends the line\'s current rate after an office rate edit that kept the line id (Sol on #3353)', () => {
-    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
-      product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 2, rate_unit: 'fl oz/ac', amount: 40, unit: 'fl oz', source_label: null,
-      customer_supplied: false, warehouse: 'East Shed', warehouse_id: 'w-east', originating_job_id: 'job-1',
-      originating_job_chemical_id: 'line-1', substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
-    const [row] = proposeRows([job({ rig_last_load: lastLoad, acres_left: 20 })], [line({ rate_per_acre: 4 })], warehouses).rows;
-    expect(row).toMatchObject({ job_chemical_id: 'line-1', rate_per_acre: 4, unit: 'fl oz', amount: '' });
-    expect(row.plan_hint).toBe('Plan: 4 fl oz/ac × 20 ac = 80 fl oz');
-    expect(toRequest([{ ...row, amount: '80' }])[0]).toMatchObject({ job_chemical_id: 'line-1', rate_per_acre: 4 });
-  });
+  // Mason, 2026-12-10, option A: an office save since the last tank starts the next one fresh from the plan.
+  const herbLoad = (patch: object = {}) => ({ load_id: 'L1', confirmed_at: TANK, current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
+    product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 40, unit: 'fl oz', source_label: null,
+    customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1',
+    originating_job_chemical_id: 'line-1', substitute_for: null, ...patch }] }] }) as unknown as MixableJob['rig_last_load'];
 
-  it('the next tank takes stock from the current line warehouse after an office warehouse move that kept the line id (Sol on #3353)', () => {
-    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
-      product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 40, unit: 'fl oz', source_label: null,
-      customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1',
-      originating_job_chemical_id: 'line-1', substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
-    const [row] = proposeRows([job({ rig_last_load: lastLoad })], [line({ warehouse: 'East Shed' })], warehouses).rows;
-    expect(row).toMatchObject({ job_chemical_id: 'line-1', warehouse_id: 'w-east' });
-    expect(toRequest([{ ...row, amount: '40' }])[0]).toMatchObject({ job_chemical_id: 'line-1', warehouse_id: 'w-east' });
-    const [closed] = proposeRows([job({ rig_last_load: lastLoad })], [line({ warehouse: 'Closed Barn' })], warehouses).rows;
-    expect(closed.warehouse_id).toBe('');
-  });
-
-  it('a line the office replaced (new id after a supplier change) comes in from the plan, not with the old id (Codex App P2 on #3331)', () => {
-    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
-      product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 40, unit: 'fl oz', source_label: null,
-      customer_supplied: false, warehouse: 'East Shed', warehouse_id: 'w-east', originating_job_id: 'job-1',
-      originating_job_chemical_id: 'line-1', substitute_for: null }, {
-      product_id: 'p-2', product_name: 'Adjuvant', rate_per_acre: 1, rate_unit: 'fl oz/ac', amount: 0, unit: 'fl oz', source_label: null,
-      customer_supplied: false, warehouse: 'East Shed', warehouse_id: 'w-east', originating_job_id: 'job-1',
-      originating_job_chemical_id: 'line-2', substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
-    const plan = [line({ id: 'line-1b', customer_supplied: true }), line({ id: 'line-2', product_id: 'p-2', product_name: 'Adjuvant' })];
-    const { rows } = proposeRows([job({ rig_last_load: lastLoad })], plan, warehouses);
-    // The replaced line comes in with its new id and source; the line the crew took out (amount 0) stays out.
-    expect(rows.map((r) => [r.job_chemical_id, r.source_label])).toEqual([['line-1b', '(customer)']]);
-  });
-
-  it('a product the crew removed with Remove stays out when the office replaces another line (Codex App P2 on #3353)', () => {
-    // Tank 1 was mixed from the plan with Adjuvant (line-2) removed from the draft, so the load never names line-2.
-    const tank1 = draftFromRecipe([line(), line({ id: 'line-2', product_id: 'p-2', product_name: 'Adjuvant' })], 10, warehouses)
-      .filter((row) => row.job_chemical_id !== 'line-2');
-    const inputs = toRequest(tank1.map((row) => ({ ...row, amount: '40' }))).map((input) => ({
-      product_id: input.product_id, product_name: 'Herbicide', rate_per_acre: input.rate_per_acre, rate_unit: input.rate_unit, amount: input.amount,
-      unit: input.unit, source_label: null, customer_supplied: false, warehouse: 'East Shed', warehouse_id: input.warehouse_id,
-      originating_job_id: input.job_id, originating_job_chemical_id: input.job_chemical_id, substitute_for: null }));
-    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs }] } as unknown as MixableJob['rig_last_load'];
-    // The office then switches the herbicide to the customer's own: line-1 becomes line-1b.
-    const plan = [line({ id: 'line-1b', customer_supplied: true }), line({ id: 'line-2', product_id: 'p-2', product_name: 'Adjuvant' })];
-    const { rows, changedPlan } = proposeRows([job({ rig_last_load: lastLoad })], plan, warehouses);
-    expect(rows.map((r) => [r.job_chemical_id, r.source_label])).toEqual([['line-1b', '(customer)']]);
+  it('an unchanged plan repeats the last tank exactly, keeping the warehouse the crew drew from (Sol r4 HIGH 4 on #3331)', () => {
+    // Planned East Shed, but the crew drew tank 1 from Main Warehouse; the office saved nothing since.
+    const { rows, changedPlan } = proposeRows([job({ rig_last_load: herbLoad() })], [line()], warehouses);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ job_chemical_id: 'line-1', warehouse_id: 'w-main', amount: '' });
     expect(changedPlan).toEqual([]);
   });
 
-  it('a line the office changed to another product is dropped and named for the mixer, never guessed (Codex App P2 on #3353)', () => {
-    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
-      product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 40, unit: 'fl oz', source_label: null,
-      customer_supplied: false, warehouse: 'East Shed', warehouse_id: 'w-east', originating_job_id: 'job-1',
-      originating_job_chemical_id: 'line-1', substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
-    const plan = [line({ id: 'line-3', product_id: 'p-3', product_name: 'Fungicide' })];
-    expect(proposeRows([job({ rig_last_load: lastLoad })], plan, warehouses)).toMatchObject({ rows: [], changedPlan: ['J-1'] });
+  it('an office rate or warehouse save since the last tank starts fresh from the plan and names the job (Sol on #3353)', () => {
+    const { rows, changedPlan } = proposeRows([job({ rig_last_load: herbLoad(), acres_left: 20 })],
+      [line({ rate_per_acre: 4, warehouse: 'East Shed', saved_at: AFTER_TANK })], warehouses);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ job_chemical_id: 'line-1', rate_per_acre: 4, warehouse_id: 'w-east', plan_hint: 'Plan: 4 fl oz/ac × 20 ac = 80 fl oz' });
+    expect(changedPlan).toEqual(['J-1']);
   });
 
-  it('a plan the office emptied drops the last tank\'s planned rows and is named; an unreadable plan keeps them (Codex App P2)', () => {
-    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
-      product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 40, unit: 'fl oz', source_label: null,
-      customer_supplied: false, warehouse: 'East Shed', warehouse_id: 'w-east', originating_job_id: 'job-1',
-      originating_job_chemical_id: 'line-1', substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
-    expect(proposeRows([job({ rig_last_load: lastLoad })], [], warehouses)).toMatchObject({ rows: [], changedPlan: ['J-1'] });
-    const unread = proposeRows([job({ rig_last_load: lastLoad })], null, warehouses);
+  it('a supplier change starts fresh from the plan: every planned line with its own source, never a guessed match (Sol r4 HIGH 5 on #3331)', () => {
+    // Three lines of one product; the crew used two, the office then moved the CRX line to a vendor (new id).
+    const plan = [line({ id: 'line-cust', customer_supplied: true, source_label: '(customer)', saved_at: AFTER_TANK }),
+      line({ id: 'line-vend', source_label: 'Vendor', saved_at: AFTER_TANK }), line({ id: 'line-new', source_label: 'Vendor', saved_at: AFTER_TANK })];
+    const { rows, changedPlan } = proposeRows([job({ rig_last_load: herbLoad() })], plan, warehouses);
+    expect(rows.map((r) => [r.job_chemical_id, r.source_label])).toEqual([['line-cust', '(customer)'], ['line-vend', 'Vendor'], ['line-new', 'Vendor']]);
+    expect(changedPlan).toEqual(['J-1']);
+  });
+
+  it('a gone line starts fresh even when the save times look older (clock or order), so a stale id is never sent', () => {
+    const { rows, changedPlan } = proposeRows([job({ rig_last_load: herbLoad() })], [line({ id: 'line-3', product_id: 'p-3', product_name: 'Fungicide' })], warehouses);
+    expect(rows.map((r) => r.job_chemical_id)).toEqual(['line-3']);
+    expect(changedPlan).toEqual(['J-1']);
+  });
+
+  it('a rate the office changed while the last tank\'s form was open starts fresh, even with an older save time (Luna HIGH)', () => {
+    const { rows, changedPlan } = proposeRows([job({ rig_last_load: herbLoad() })], [line({ rate_per_acre: 40 })], warehouses);
+    expect(rows[0]).toMatchObject({ job_chemical_id: 'line-1', rate_per_acre: 40, warehouse_id: 'w-east' });
+    expect(changedPlan).toEqual(['J-1']);
+  });
+
+  it('a save in the tank\'s own millisecond starts fresh, as finer database time is lost (Luna MED)', () => {
+    const { changedPlan } = proposeRows([job({ rig_last_load: herbLoad() })], [line({ saved_at: TANK })], warehouses);
+    expect(changedPlan).toEqual(['J-1']);
+  });
+
+  it('a line with no saved time (database change not applied yet) starts fresh from the plan', () => {
+    expect(proposeRows([job({ rig_last_load: herbLoad() })], [line({ saved_at: null })], warehouses).changedPlan).toEqual(['J-1']);
+  });
+
+  it('a plan the office emptied starts an empty tank and names the job; an unreadable plan repeats the last tank (Codex App P2)', () => {
+    expect(proposeRows([job({ rig_last_load: herbLoad() })], [], warehouses)).toMatchObject({ rows: [], changedPlan: ['J-1'] });
+    const unread = proposeRows([job({ rig_last_load: herbLoad() })], null, warehouses);
     expect(unread.rows.map((r) => r.job_chemical_id)).toEqual(['line-1']);
     expect(unread.changedPlan).toEqual([]);
   });
 
+  it('a tank of off-plan products on an empty plan is repeated by the next tank, with no note (Codex App P2)', () => {
+    const offPlanOnly = herbLoad({ product_id: 'p-x', originating_job_id: null, originating_job_chemical_id: null, rate_per_acre: null, rate_unit: null });
+    const { rows, changedPlan } = proposeRows([job({ rig_last_load: offPlanOnly })], [], warehouses);
+    expect(rows).toMatchObject([{ product_id: 'p-x', job_chemical_id: null }]);
+    expect(changedPlan).toEqual([]);
+  });
+
   it('a job whose last load took every product out does not fall back to the plan (Luna r6 MED 2)', () => {
-    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 2, inputs: [{
+    const lastLoad = { load_id: 'L1', confirmed_at: TANK, current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 2, inputs: [{
       product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 0, unit: 'fl oz', source_label: null,
       customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1',
       originating_job_chemical_id: 'line-1', substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
@@ -236,7 +232,7 @@ describe('proposeRows', () => {
   });
 
   it('a last load of off-plan products only is followed, not replaced by the plan (Codex App P2)', () => {
-    const lastLoad = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
+    const lastLoad = { load_id: 'L1', confirmed_at: TANK, current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [{
       product_id: 'p-x', product_name: 'Other', rate_per_acre: null, rate_unit: null, amount: 3, unit: 'gal', source_label: null,
       customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: null,
       originating_job_chemical_id: null, substitute_for: null }] }] } as unknown as MixableJob['rig_last_load'];
@@ -247,10 +243,20 @@ describe('proposeRows', () => {
     const input = (patch: object) => ({ product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 1, rate_unit: 'gal/ac', amount: 5, unit: 'gal',
       source_label: null, customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1',
       originating_job_chemical_id: 'line-1', substitute_for: null, ...patch });
-    const shared = { load_id: 'L1', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [
+    const shared = { load_id: 'L1', confirmed_at: TANK, current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [
       input({}), input({ originating_job_id: 'job-2', originating_job_chemical_id: 'line-2' }),
       input({ product_id: 'p-x', originating_job_id: null, originating_job_chemical_id: null })] }] } as unknown as MixableJob['rig_last_load'];
     const { rows } = proposeRows([job({ rig_last_load: shared }), job({ job_id: 'job-2', job_number: 'J-2', rig_last_load: shared })], null, warehouses);
     expect(rows.map((r) => r.product_id).sort()).toEqual(['p-1', 'p-1', 'p-x']);
+  });
+});
+
+describe('planFingerprint', () => {
+  it('changes when the office adds, removes or re-saves a line, not when the order of reading changes (Luna HIGH)', () => {
+    const plan = [line(), line({ id: 'line-2' })];
+    expect(planFingerprint([...plan].reverse())).toBe(planFingerprint(plan));
+    expect(planFingerprint([...plan, line({ id: 'line-3' })])).not.toBe(planFingerprint(plan));
+    expect(planFingerprint([plan[0]])).not.toBe(planFingerprint(plan));
+    expect(planFingerprint([plan[0], line({ id: 'line-2', saved_at: AFTER_TANK })])).not.toBe(planFingerprint(plan));
   });
 });

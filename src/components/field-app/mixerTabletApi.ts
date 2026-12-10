@@ -78,6 +78,8 @@ export interface RecipeLine {
   warehouse: string | null;
   source_label: string | null;
   customer_supplied: boolean;
+  /** When the office last saved this line (20270422200000); missing before that change, which starts a fresh tank. */
+  saved_at: string | null;
 }
 
 export interface Choice { id: string; name: string }
@@ -132,6 +134,7 @@ export async function loadJobLoads(jobId: string): Promise<JobLoadSummary[]> {
 interface MixableRecipeRow {
   job_chemical_id: string; job_id: string; product_id: string; product_name: string | null; rate_per_acre: number | null;
   rate_unit: string | null; warehouse: string | null; source_label: string | null; customer_supplied: boolean | null;
+  saved_at?: string | null;
 }
 
 /**
@@ -154,6 +157,7 @@ export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
     warehouse: row.warehouse,
     source_label: row.source_label,
     customer_supplied: row.customer_supplied === true,
+    saved_at: row.saved_at ?? null,
   }));
 }
 

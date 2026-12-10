@@ -11,6 +11,8 @@ export interface FieldWorkDetails {
   jobHasLoad: boolean;
   /** Field id → "Farm · FSA farm/tract/field · County", for telling same-named fields apart. */
   fieldTags: Map<string, string>;
+  /** Pass record id → gallons per acre; two look-alike passes can differ only in the rate that sets the filed dose. */
+  rates: Map<string, number | null>;
 }
 
 const unique = (values: string[]) => [...new Set(values)];
@@ -71,6 +73,15 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   // A tag read failure only leaves same-named fields untold (and unactionable); the tanks still show.
   const fieldTags = await readFieldTags([...work.fields.map((f) => f.field_id), ...work.passes.map((p) => p.field.field_id ?? '')])
     .catch(() => new Map<string, string>());
+  const rates = new Map<string, number | null>();
+  const recordIds = work.passes.map((p) => p.record_id);
+  if (recordIds.length > 0) {
+    const records = await supabaseUntyped.from('job_applied_records').select('id, carrier_rate_gpa').in('id', recordIds);
+    if (records.error) throw records.error;
+    for (const r of (records.data ?? []) as { id: string; carrier_rate_gpa: number | null }[]) {
+      rates.set(r.id, r.carrier_rate_gpa == null || Number(r.carrier_rate_gpa) <= 0 ? null : Number(r.carrier_rate_gpa));
+    }
+  }
   const tanks = new Map<string, TankInfo>();
   if (ids.length > 0) {
     const loads = await supabaseUntyped.from('field_loads')
@@ -95,5 +106,5 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
       tanks.set(load.id, { loadId: load.id, confirmedAt: load.confirmed_at, gallons: Number(load.finished_gallons), mixedBy: load.mixed_by_name, contents: `${contents || 'no products listed'}${carried}` });
     }
   }
-  return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags };
+  return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates };
 }

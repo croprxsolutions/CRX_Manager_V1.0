@@ -10,6 +10,7 @@ const defaultTables = (): Record<string, unknown[]> => ({
   field_loads: [{ id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1' }],
   field_load_inputs: [{ load_id: 'L1', revision_id: 'V1', product_name: 'Weedout', input_amount: 10, input_unit: 'gal' },
     { load_id: 'L1', revision_id: 'V0', product_name: 'Old mix', input_amount: 5, input_unit: 'gal' }],
+  job_applied_records: [{ id: 'R1', carrier_rate_gpa: 10 }, { id: 'R2', carrier_rate_gpa: 5 }],
   fields: [{ id: 'F1', county: 'Story', fsa_farm_number: '12', fsa_tract_number: '3', fsa_field_number: '4', customer: { farm_name: 'Hill Farm' } }],
 });
 let tables = defaultTables();
@@ -176,6 +177,15 @@ describe('FieldWorkReview', () => {
     expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
   });
 
+  it('look-alike passes show their gallons per acre, and a pass whose rate cannot be read cannot be kept', async () => {
+    tables.job_applied_records = [{ id: 'R1', carrier_rate_gpa: 10 }, { id: 'R2', carrier_rate_gpa: 5 }];
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), pass({ record_id: 'R2', duplicate: true }), pass({ record_id: 'R3', duplicate: true })] }), error: null });
+    show();
+    expect(await screen.findByText(/10 gal\/acre/)).toBeInTheDocument();
+    expect(screen.getByText(/· 5 gal\/acre/)).toBeInTheDocument();
+    expect(screen.getAllByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toHaveLength(1);
+  });
+
   it('each pass names the tank it sprayed and what is in it now', async () => {
     rpc.mockResolvedValueOnce({ data: work(), error: null });
     show();
@@ -187,12 +197,12 @@ describe('FieldWorkReview', () => {
     tables.field_load_inputs = Array.from({ length: 1000 }, (_, i) => ({ load_id: 'L1', revision_id: 'V1', product_name: `P${i}`, input_amount: 1, input_unit: 'gal' }));
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
     const view = show();
-    expect(await screen.findByText('Tank details could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
+    expect(await screen.findByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
     view.unmount();
     tables = defaultTables();
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true, segments: [{ segment_id: 'S9', load_id: 'L9', applied_acres: 40, changed: false }] })] }), error: null });
     show();
-    expect(await screen.findByText('Tank details could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
+    expect(await screen.findByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
   });
 
@@ -219,7 +229,7 @@ describe('FieldWorkReview', () => {
     tableError = { message: 'permission denied' };
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
     show();
-    expect(await screen.findByText('Tank details could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
+    expect(await screen.findByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
   });
 

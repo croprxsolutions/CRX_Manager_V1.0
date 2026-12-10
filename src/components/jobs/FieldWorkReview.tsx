@@ -202,9 +202,9 @@ function PassActions({ pass, label, busy, canRemove, tanksKnown, fieldKnown, onR
   onReview: (decision: 'kept' | 'clear', done: string) => void; onRemove: () => void; onLink: () => void;
 }) {
   const removed = pass.review_decision === 'removed';
-  // Choosing between look-alike passes needs their tanks on screen; without them, hold the choice.
+  // Choosing between look-alike passes needs their tanks and rates on screen; without them, hold the choice.
   if (pass.duplicate && !tanksKnown) {
-    return <p className="mt-2 text-sm text-nav-dark">Tank details could not load. Refresh before keeping or removing this pass.</p>;
+    return <p className="mt-2 text-sm text-nav-dark">Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.</p>;
   }
   // A pass on a field that shares its name with another cannot be acted on until the two can be told apart.
   if (!fieldKnown) {
@@ -231,8 +231,8 @@ function PassActions({ pass, label, busy, canRemove, tanksKnown, fieldKnown, onR
   );
 }
 
-function PassCard({ pass, where, who, rig, tanks, actions }: {
-  pass: FieldWorkPass; where: string; who: string; rig: string | null; tanks: Map<string, TankInfo> | null; actions: ReactNode;
+function PassCard({ pass, where, who, rig, tanks, rate, actions }: {
+  pass: FieldWorkPass; where: string; who: string; rig: string | null; tanks: Map<string, TankInfo> | null; rate: number | null | undefined; actions: ReactNode;
 }) {
   const removed = pass.review_decision === 'removed';
   const times = [clock(pass.start_at), clock(pass.end_at)].filter(Boolean).join('–');
@@ -252,6 +252,7 @@ function PassCard({ pass, where, who, rig, tanks, actions }: {
       </div>
       <p className="mt-1 text-secondary">
         {who}{rig ? ` · ${rig}` : ''} · {pass.entry_source === 'office' ? 'typed by the office' : 'logged on the phone'} · {tankCount}
+        {rate !== undefined && ` · ${rate === null ? 'no gallons per acre recorded' : `${rate.toLocaleString('en-US', { maximumFractionDigits: 3 })} gal/acre`}`}
         {pass.segments.some((s) => s.changed) ? ' (a tank was corrected since)' : ''}
       </p>
       {tanks && pass.segments.length > 0 && (
@@ -304,10 +305,10 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
       <ul className="space-y-2">
         {passes.map((pass) => (
           <PassCard key={pass.record_id} pass={pass} where={passWhere(pass, names)} who={who(pass)} rig={rig(pass)}
-            tanks={details?.tanks ?? null}
+            tanks={details?.tanks ?? null} rate={details ? details.rates.get(pass.record_id) : undefined}
             actions={open && (
               <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}`} busy={busy}
-                canRemove={canRemove(pass)} tanksKnown={details !== null && pass.segments.every((seg) => details.tanks.has(seg.load_id))}
+                canRemove={canRemove(pass)} tanksKnown={details !== null && details.rates.has(pass.record_id) && pass.segments.every((seg) => details.tanks.has(seg.load_id))}
                 fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
                 onReview={(decision, message) => onReview(pass, decision, message)}
                 onRemove={() => onPending({ kind: 'remove', pass })}
@@ -412,7 +413,9 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
     ...extras,
   ];
   const labels = distinctLabels(all, tags);
-  const choices = all.filter((c) => labels.get(c.id)).map((c) => ({ value: c.id, label: `${labels.get(c.id)} (${c.kind})` }));
+  // Every choice shows its farm / FSA tag: the field the crew sprayed may be missing from this list, so a unique name proves nothing.
+  const shown = (c: Choice) => { const l = labels.get(c.id) as string; const t = tags.get(c.id); return t && !l.includes(t) ? `${l} · ${t}` : l; };
+  const choices = all.filter((c) => labels.get(c.id)).map((c) => ({ value: c.id, label: `${shown(c)} (${c.kind})` }));
   const hidden = all.length - choices.length;
   const link = () => {
     if (!pass) return;
@@ -432,7 +435,8 @@ function LinkDialog({ jobId, pass, plannedFields, busy, send, onClose }: {
         {pass && (
           <p className="text-sm text-secondary">
             Pass on {day(pass.spray_date)}, {acres(pass.applied_acres)}. Crew note: {pass.field.extra_field_note ?? 'none'}.
-            {' '}Once linked, the pass cannot be moved to another field here.
+            {' '}Once linked, the pass cannot be moved to another field here. Only this job's planned fields and the extra fields the crew could pick are listed:
+            {' '}check the farm and FSA numbers, and if the field the crew sprayed is not listed, do not link it.
           </p>
         )}
         {hidden > 0 && (

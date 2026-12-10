@@ -902,7 +902,8 @@ export default function QuoteBuilder() {
   // Quote template state
   const [quoteTemplates, setQuoteTemplates] = useState<QuoteTemplate[]>([]);
   const [creatingFromTemplate, setCreatingFromTemplate] = useState(false);
-  const [templateToConfirm, setTemplateToConfirm] = useState<string | null>(null);
+  // The customer is kept with the pick: the dialog must never create a draft for another quote's customer.
+  const [templateToConfirm, setTemplateToConfirm] = useState<{ templateId: string; customerId: string } | null>(null);
   const [showSaveTemplateModal, setShowSaveTemplateModal] = useState(false);
   const [templateName, setTemplateName] = useState('');
   const [templateDescription, setTemplateDescription] = useState('');
@@ -3198,7 +3199,7 @@ export default function QuoteBuilder() {
     const changedByHand = typed(formSnapshot) !== typed(cleanSnapshotRef.current)
       || (assignedTier !== null && tier !== assignedTier)
       || !sameSplit(splitNowRef.current, autoSplitRef.current);
-    if (isDirty && changedByHand) setTemplateToConfirm(templateId);
+    if (isDirty && changedByHand) setTemplateToConfirm({ templateId, customerId });
     else void createFromTemplate(templateId);
   };
 
@@ -4725,7 +4726,8 @@ export default function QuoteBuilder() {
   const pct = (n: number) => `${n.toFixed(1)}%`; // net_margin is already stored as percentage
 
   // Save draft's disabled state, shared by the page's Save buttons, the preview's Save quote and Ctrl+S.
-  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving);
+  // Also off while a template creates its draft: that draft replaces this page, so a save then would race it.
+  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate;
   // Ctrl+S / Cmd+S presses Save draft, only while that button is on screen and can be clicked.
   useSaveShortcut(handleSaveDraft, !loading && !(isEditing && id && installedQuoteId !== id && quoteLoadFailedId === id)
     && (!isEditing || canEdit) && !saveDraftDisabled && !saving && !converting);
@@ -6820,12 +6822,12 @@ export default function QuoteBuilder() {
       })()}
 
       <ConfirmModal
-        open={templateToConfirm !== null}
+        open={templateToConfirm !== null && !id && templateToConfirm.customerId === customerId}
         onClose={() => setTemplateToConfirm(null)}
         onConfirm={() => {
           const picked = templateToConfirm;
           setTemplateToConfirm(null);
-          if (picked) void createFromTemplate(picked);
+          if (picked && !id && picked.customerId === customerId) void createFromTemplate(picked.templateId);
         }}
         title="Start from this template?"
         message="The template makes a new draft at the price tier and split set for this customer. What you changed on this page (lines, notes, expiry, tier, split or Planned) will not be kept."

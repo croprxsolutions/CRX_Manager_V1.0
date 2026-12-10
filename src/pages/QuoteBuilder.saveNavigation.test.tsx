@@ -298,6 +298,8 @@ describe('QuoteBuilder — leaving a new quote', () => {
       await waitFor(() => expect(templateCalls()).toHaveLength(1));
       expect(screen.getByRole('combobox', { name: 'Customer' })).toBeDisabled();
       expect(screen.getByRole('button', { name: /Start from a template/ })).toBeDisabled();
+      // Sol r1 HIGH: a Save draft started now would race the template's draft.
+      expect(screen.getByText('Save draft').closest('button')).toBeDisabled();
       release();
 
       expect(await screen.findByText(`Saved quote page ${SAVED_ID}`)).toBeInTheDocument();

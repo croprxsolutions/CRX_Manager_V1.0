@@ -212,9 +212,13 @@ export function sprayedAcres(figures: SprayedFigures | null, fieldId: string, pl
  */
 export function sprayedFields(figures: SprayedFigures | null, fields: RawSheetField[]): RawSheetField[] {
   if (!figures) return fields;
-  // A pass filed as extra has no crop snapshot, even if the field appears on a later plan.
-  const filedExtraIds = new Set(figures.batch?.fieldPayerAcres.filter((pass) => pass.filedExtra).map((pass) => pass.fieldId));
-  const planned = fields.map((f) => ({ ...f, crop: filedExtraIds.has(f.field_id) ? null : f.crop,
+  // An extra-only field has no crop snapshot, even if the field appears on a later plan.
+  const passes = figures.batch?.fieldPayerAcres ?? [];
+  const extraOnlyIds = new Set(passes.filter((pass) => pass.filedExtra).map((pass) => pass.fieldId));
+  for (const pass of passes) {
+    if (!pass.filedExtra) extraOnlyIds.delete(pass.fieldId);
+  }
+  const planned = fields.map((f) => ({ ...f, crop: extraOnlyIds.has(f.field_id) ? null : f.crop,
     acres: sprayedAcres(figures, f.field_id, f.acres) }));
   const plannedIds = new Set(fields.map((f) => f.field_id));
   const extra = [...(figures.batch?.fields.values() ?? [])].filter((f) => !plannedIds.has(f.field_id));

@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { mockFrom } = vi.hoisted(() => ({ mockFrom: vi.fn() }));
 vi.mock('./db', () => ({ supabase: { from: mockFrom } }));
 
-import { readSprayedFigures, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
+import { readSprayedFigures, sprayedFields, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
 import { buildApplicatorSheetData, type BuildSheetInput } from './applicatorSheetData';
 import { buildChemicalSummaryReportData } from './chemicalSummaryReportData';
 
@@ -68,6 +68,21 @@ describe('readSprayedFigures', () => {
       { total_quantity: 40, unit: 'Gal', rate_per_acre: 1 },
       { total_quantity: 10, unit: 'Lb', rate_per_acre: 1 },
     ]);
+  });
+
+  it('keeps the saved crop when the same field has both an extra pass and a planned pass', async () => {
+    const extra = {
+      ...filed('extra', 30, 15, 0.5),
+      job_applied_record: { job_applied_record_fields: [{ field_id: 'f1', extra_field: true }] },
+    };
+    const fields = [{ field_id: 'f1', field_name: 'North', acres: 80, crop: 'Wheat',
+      county: null, state: null, pest: null, sort_order: 0 }];
+
+    answer([extra], 30);
+    expect(sprayedFields(await readSprayedFigures('batch'), fields)).toMatchObject([{ acres: 30, crop: null }]);
+
+    answer([extra, filed('planned', 50, 25, 0.5)]);
+    expect(sprayedFields(await readSprayedFigures('batch'), fields)).toMatchObject([{ acres: 80, crop: 'Wheat' }]);
   });
 
   it('preserves each filed source and combines matching products in the cross-job summary', async () => {

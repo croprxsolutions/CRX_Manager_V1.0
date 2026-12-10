@@ -2091,9 +2091,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       action: async () => {
         if (options?.one_page_per_payer && pagePayers.length > 1) {
           // M10: every payer's own saved invoice, in payer order, one file for printing (email stays per payer).
-          const pages = await Promise.all(pagePayers.map((p) => (p.invoice_id === id
-            ? buildInvoicePdfData(options)
-            : loadInvoicePdfDataById(p.invoice_id).then((d) => ({ ...d, options })))));
+          // This invoice too: unsaved edits on screen never mix with the other payers' saved pages (Luna r2 MED).
+          const pages = await Promise.all(pagePayers.map((p) => loadInvoicePdfDataById(p.invoice_id).then((d) => ({ ...d, options }))));
           await downloadInvoicePdfPages(pages);
         } else {
           await downloadInvoicePdf(await buildInvoicePdfData(options));

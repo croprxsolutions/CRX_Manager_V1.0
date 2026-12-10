@@ -1502,6 +1502,7 @@ function drawActivityLog(p: Page): void {
 
 /**
  * The day of the last payment, prepay or credit that brought the invoice to $0, for "Paid in full on <date>. Thank you."
+ * At least one payment or prepay: a balance a credit alone settled was not paid (Luna r2 LOW).
  * A taken early-pay discount doesn't move the day, so a reader who sees it only as an undated stored total (a rep: no
  * read on write_offs) prints the same day as the email (runtime MED). A balance a write-off closed was not paid (F1).
  */
@@ -1510,7 +1511,9 @@ export function paidInFullOn(data: InvoicePdfData): string | null {
   const rows = invoiceActivityLog(data).slice(1);
   if (rows.some((r) => r.transaction === 'WRITE-OFF')) return null;
   const paid = rows.filter((r) => r.transaction !== 'DISCOUNT');
-  return paid.length > 0 && paid.every((r) => r.date) ? paid[paid.length - 1].date : null;
+  // Money came in (a payment or prepay), not only a credit (Luna r2 LOW).
+  if (!paid.some((r) => r.transaction === 'PAY' || r.transaction === 'PREPAY')) return null;
+  return paid.every((r) => r.date) ? paid[paid.length - 1].date : null;
 }
 
 /** The tear-off stub's height, dashed rule to last line. */

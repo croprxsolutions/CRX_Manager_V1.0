@@ -262,6 +262,14 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
     expect(after.map((d) => d.text)).not.toContain('Credit');
   });
 
+  it('a balance a credit memo alone settled is not "paid in full" (Luna r2 LOW)', () => {
+    const credited: InvoicePdfData = {
+      ...page2, paid_amount_cents: 0, write_off_cents: 0, discount_earned_cents: 0, credit_applied_cents: 187196,
+      activity: [{ kind: 'CREDIT', date: '2026-11-25', cents: 187196, description: 'Credit memo CM-2026-0003 applied' }],
+    };
+    expect(draw(credited).texts.some((t) => t.startsWith('Paid in full'))).toBe(false);
+  });
+
   it('a draft that owes prints no stub (not yet billed)', () => {
     expect(draw({ ...page1, status: 'draft' }).texts).not.toContain('Detach and return this part with your payment');
   });

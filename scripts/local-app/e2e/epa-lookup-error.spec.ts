@@ -3,9 +3,9 @@ import { expect, test } from '@playwright/test';
 import { IS_SCREEN_WALK } from '../target.mjs';
 import { deleteLocalProducts, localSql } from './local-db';
 
-test('Product Chemistry shows a missing EPA registration beside Run lookup', async ({ page }) => {
+test('Product Chemistry keeps lookup refusals beside the affected EPA number', async ({ page }) => {
   test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   const parent = randomUUID();
   const product = randomUUID();
   const number = `${randomInt(900_000, 1_000_000)}-98765`;
@@ -43,6 +43,23 @@ test('Product Chemistry shows a missing EPA registration beside Run lookup', asy
     await expect(row.getByRole('alert')).toHaveText('This EPA registration has not been added. Add it on the registration screen, then try again.');
     await expect(panel.getByText('EPA_REGISTRATION_MISSING', { exact: false })).toHaveCount(0);
     expect(localSql(`SELECT count(*) FROM public.epa_lookups WHERE parent_id = '${parent}';`)).toBe('0');
+
+    // Another admin can remove the number after this screen reads it.
+    localSql(`BEGIN;
+      INSERT INTO public.epa_registrations (epa_registration, source, created_by, updated_by)
+        VALUES ('${number}', 'invented lookup refusal proof', '${actor}', '${actor}');
+      UPDATE public.product_parents SET generic_epa_registration = NULL WHERE id = '${parent}';
+      COMMIT;`);
+    const staleResponse = page.waitForResponse((response) => response.url().endsWith('/rpc/start_epa_lookup'));
+    await run.click();
+    const stale = await staleResponse;
+    expect(stale.ok()).toBe(false);
+    expect(await stale.json()).toMatchObject({ message: expect.stringContaining('EPA_NUMBER_NOT_ON_PARENT') });
+    await expect(panel.getByText('This product has no EPA number to look up.')).toBeVisible();
+    await expect(row.getByRole('alert')).toHaveText('This product or its EPA number changed. Reload the product, then try again.');
+    await expect(run).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath('epa-lookup-removed-number.png') });
+    expect(localSql(`SELECT count(*) FROM public.epa_lookups WHERE parent_id = '${parent}';`)).toBe('0');
   } finally {
     try {
       localSql(`BEGIN;
@@ -50,7 +67,11 @@ test('Product Chemistry shows a missing EPA registration beside Run lookup', asy
         DELETE FROM public.product_size_net_weight_state WHERE product_id = '${product}';
         COMMIT;`);
       deleteLocalProducts([product]);
-      localSql(`DELETE FROM public.product_parents WHERE id = '${parent}';`);
+      localSql(`BEGIN;
+        DELETE FROM public.product_parent_density_state WHERE parent_id = '${parent}';
+        DELETE FROM public.product_parents WHERE id = '${parent}';
+        DELETE FROM public.epa_registrations WHERE epa_registration = '${number}' AND source = 'invented lookup refusal proof';
+        COMMIT;`);
     } catch (error) {
       expect.soft(error, 'Invented EPA fixture cleanup').toBeUndefined();
     }

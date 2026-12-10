@@ -13,7 +13,7 @@ import {
 } from '../../lib/epaProposals';
 import EpaProposalModal from './EpaProposalModal';
 
-function lookupFailureMessage(error: unknown): string {
+function lookupFailureMessage(error: unknown, lookupId: string | null): string {
   switch (refusalCode(error)) {
     case 'EPA_REGISTRATION_MISSING':
       return 'This EPA registration has not been added. Add it on the registration screen, then try again.';
@@ -25,7 +25,9 @@ function lookupFailureMessage(error: unknown): string {
     case 'PARENT_NOT_FOUND':
       return 'This product or its EPA number changed. Reload the product, then try again.';
     default:
-      return 'The EPA lookup failed. Try again.';
+      return lookupId === null
+        ? 'The EPA lookup failed. Try again.'
+        : 'The EPA lookup result could not be confirmed. Check the status before trying again.';
   }
 }
 
@@ -85,7 +87,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
   // `key`: which read they came from; while a newer read is on its way, lookups wait for it.
   const [loaded, setLoaded] = useState<{ state: ParentEpaState; at: number; key: string } | 'failed' | null>(null);
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set());
-  const [lookupErrors, setLookupErrors] = useState<Partial<Record<string, string>>>({});
+  const [lookupErrors, setLookupErrors] = useState<Partial<Record<string, { message: string; lookupId: string | null }>>>({});
   const [reviewing, setReviewing] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const loadSeq = useRef(0);
@@ -142,7 +144,9 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
     } catch (error) {
       if (lookupId === null && isDefinitiveRpcRejection(error)) startKeys.current.delete(epaNumber);
       if (mounted.current && (lookupId === null || latestLookup.current.get(epaNumber) === lookupId)) {
-        setLookupErrors((previous) => ({ ...previous, [epaNumber]: lookupFailureMessage(error) }));
+        setLookupErrors((previous) => ({
+          ...previous, [epaNumber]: { message: lookupFailureMessage(error, lookupId), lookupId },
+        }));
       }
     } finally {
       setBusy(epaNumber, false);
@@ -175,9 +179,15 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
     return drafts.get(id) as EpaProposalDraft;
   };
 
-  // A number taken off the product keeps its waiting proposal reachable, so it can still be rejected.
-  const unlinked = [...new Set(state.proposals.filter((p) => (p.status === 'proposed' || p.status === 'held')
-    && !state.numbers.includes(p.epa_registration)).map((p) => p.epa_registration))].sort();
+  const recordedLookups = new Set([...state.proposals, ...state.failures].map((result) => result.lookup_id));
+  const visibleErrors: Partial<Record<string, string>> = {};
+  for (const [number, error] of Object.entries(lookupErrors)) {
+    if (error && (error.lookupId === null || !recordedLookups.has(error.lookupId))) visibleErrors[number] = error.message;
+  }
+  // A removed number can still have a refusal to show or a waiting proposal to review.
+  const waiting = state.proposals.filter((p) => p.status === 'proposed' || p.status === 'held');
+  const unlinked = [...new Set([...waiting.map((p) => p.epa_registration), ...Object.keys(visibleErrors)])]
+    .filter((number) => !state.numbers.includes(number)).sort();
 
   return (
     <section className="space-y-2 rounded-lg border border-gray-200 px-3 py-2" data-testid="epa-lookup-panel">
@@ -221,8 +231,8 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
                   )}
                 </div>
               </div>
-              {linked && lookupErrors[epaNumber] && (
-                <p role="alert" className="mt-1 text-sm text-red-600">{lookupErrors[epaNumber]}</p>
+              {visibleErrors[epaNumber] && (
+                <p role="alert" className="mt-1 text-sm text-red-600">{visibleErrors[epaNumber]}</p>
               )}
               <KeptDifferences summary={summary} />
             </li>

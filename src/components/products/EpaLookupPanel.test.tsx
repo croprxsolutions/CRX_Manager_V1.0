@@ -73,6 +73,41 @@ describe('EpaLookupPanel', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('trusts the saved proposal when only the lookup reply was lost', async () => {
+    mocks.start.mockResolvedValueOnce({ lookup_id: 'l1' });
+    mocks.record.mockImplementationOnce(async () => {
+      mocks.fetchState.mockResolvedValue({
+        ...empty,
+        lookups: [{ id: 'l1', epa_registration: '100-1', status: 'recorded' }],
+        proposals: [{
+          id: 'p1', lookup_id: 'l1', epa_registration: '100-1', status: 'proposed',
+          created_at: '2026-01-01T12:00:00Z', items: [],
+        }],
+      });
+      throw new TypeError('Lost lookup reply');
+    });
+    panel();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
+
+    expect(await screen.findByText(/Proposal waiting/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review proposal' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps the refusal beside the EPA number after a newer read removes it', async () => {
+    mocks.start.mockImplementationOnce(async () => {
+      mocks.fetchState.mockResolvedValue({ ...empty, numbers: ['100-1-200'] });
+      throw { code: 'P0001', message: 'EPA_NUMBER_NOT_ON_PARENT: server detail' };
+    });
+    panel();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
+
+    const unlinked = await screen.findByText('No longer on this product');
+    expect(unlinked.closest('li')).toHaveTextContent('EPA 100-1');
+    expect(screen.getByRole('alert')).toHaveTextContent('This product or its EPA number changed.');
+    expect(screen.getAllByRole('button', { name: 'Run lookup' })).toHaveLength(1);
+  });
+
   it('keeps a held proposal for a number taken off the product reachable, with Reject but no new lookup', async () => {
     const held = { id: 'p9', lookup_id: 'l9', parent_id: 'par1', epa_registration: '999-9', status: 'held', proposal_version: 2, hold_reason: 'chemistry_changed',
       epa_summary: { productname: 'OLD', manufacturer: 'X', isCancelled: false, base_label_note: false }, items: [] };

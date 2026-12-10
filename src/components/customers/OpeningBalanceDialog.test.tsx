@@ -130,10 +130,11 @@ describe('OpeningBalanceDialog', () => {
     const { rerender } = renderDialog([], 'loading');
     const waiting = screen.getByRole('button', { name: /Checking earlier balances/ });
     expect(waiting).toBeDisabled();
+    expect(waiting.querySelector('.animate-spin')).not.toBeNull();
     rerender('ready');
     const record = screen.getByRole('button', { name: 'Record opening balance' });
     expect(record).toBeEnabled();
-    expect(record.className).not.toMatch(/(^|\s)opacity-50(\s|$)/);
+    expect(record.querySelector('.animate-spin')).toBeNull();
   });
 
   it('an earlier credit points to Prepayment Manager', () => {

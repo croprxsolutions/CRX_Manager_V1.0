@@ -2588,6 +2588,34 @@ describe('QuoteBuilder', () => {
       expect(screen.queryByText('Roll over to new season')).not.toBeInTheDocument();
     });
 
+    it('a late rollover reply for quote A never closes quote B\'s Roll over dialog (Sol MED, Test 1 B7)', async () => {
+      const fixture = makeQuoteFixture('sent', 7);
+      const quoteA = { ...fixture.quote, id: 'quote-a', header_notes: 'Quote A header' };
+      const quoteB = { ...fixture.quote, id: 'quote-b', header_notes: 'Quote B header' };
+      let quoteReads = 0;
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? (quoteReads++ === 0 ? quoteA : quoteB) : table === 'quote_sections' ? [{ ...fixture.section, confidence: 'firm' }] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      let finishA!: (v: unknown) => void;
+      mockRpc.mockImplementation((name: string) => (name === 'rollover_quote_to_season'
+        ? new Promise((resolve) => { finishA = resolve; })
+        : Promise.resolve({ data: null, error: null })));
+      renderQuoteBuilderWithQuoteSwitch(quoteA.id, quoteB.id);
+      await screen.findByDisplayValue('Quote A header');
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(screen.getByRole('link', { name: 'Jump to quote B' }));
+      await screen.findByDisplayValue('Quote B header');
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      expect(await screen.findByText('Roll over to new season')).toBeInTheDocument();
+      await act(async () => {
+        finishA({ data: { quote_id: 'quote-new', quote_number: 'Q-2026-0003', season: 2028, remainder_rollover: false }, error: null });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(screen.getByText('Roll over to new season')).toBeInTheDocument();
+    });
+
     it('labels held stock as the booking’s (holds are per booking and product, not per section)', async () => {
       const fixture = makeQuoteFixture('sent', 7);
       const section = { ...fixture.section, confidence: 'firm' };

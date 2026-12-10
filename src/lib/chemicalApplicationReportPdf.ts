@@ -25,7 +25,7 @@
 import { CRX_GREEN, CHARCOAL, GRAY, ALT_ROW_BG, type JsPDFWithAutoTable } from './pdfTheme';
 import { companyFooterThanks, fitCompanyNameFont, type CompanyInfo } from './companyInfo';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
-import { fmtNum } from './applicatorSheetData';
+import { fmtAppliedAmount, fmtNum } from './applicatorSheetData';
 import {
   buildChemicalApplicationReportData,
   formatRatePerAcre,
@@ -86,7 +86,7 @@ function drawFiledPasses(
     const performed = `${fmtDate(pass.date)}${pass.time ? ` ${pass.time.slice(0, 5)}` : ''}\n${pass.applicatorName || 'Applicator not recorded'}\n${pass.recordNumber}`;
     if (!pass.products.length) return [[place, performed, 'No products filed', '—', '—', '—', '—']];
     return pass.products.map((product) => [place, performed, product.name, product.registration || '—',
-      formatRatePerAcre(product.rate, product.rateUnit), `${fmtNum(product.quantity)} ${product.unit}`.trim(),
+      formatRatePerAcre(product.rate, product.rateUnit), `${fmtAppliedAmount(product.quantity)} ${product.unit}`.trim(),
       [FILED_SOURCE_LABELS[product.source], product.vendor].filter(Boolean).join('\n')]);
   });
   autoTable(doc, {

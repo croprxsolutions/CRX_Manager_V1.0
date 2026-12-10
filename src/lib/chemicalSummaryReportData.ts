@@ -40,7 +40,7 @@
  */
 import type { ProductForm } from '../types';
 import type { ApplicatorSheetData } from './applicatorSheetData';
-import { fmtNum } from './applicatorSheetData';
+import { fmtAppliedAmount } from './applicatorSheetData';
 import { toGallonOrLbEquivalent } from './chemCalculator';
 
 /** One aggregated product line: a product+unit total summed across the included jobs. */
@@ -48,7 +48,7 @@ export interface ChemicalSummaryRow {
   product_name: string;
   /** The measure unit this total is expressed in (e.g. "pt", "gal", "lb"). */
   unit: string;
-  /** Summed applied quantity across all included jobs for this product+unit (rounded 4dp). */
+  /** Summed applied quantity across all included jobs, rounded without zeroing a positive amount. */
   total_quantity: number;
   /** Display of the summed quantity with its unit, e.g. "440 pt". */
   total_quantity_display: string;
@@ -183,12 +183,13 @@ export function buildChemicalSummaryReportData(
       // RE-DERIVE the gal/lb equivalent from the SUMMED quantity (not by adding display
       // strings). Omit it on a product_form conflict — never guess a wrong branch.
       const conv = a.form_conflict ? null : toGallonOrLbEquivalent(a.total, a.unit, a.form);
+      const rounded = round4(a.total);
       return {
         product_name: a.product_name,
         unit: a.unit,
-        total_quantity: round4(a.total),
-        total_quantity_display: `${fmtNum(a.total)} ${a.unit}`.trim(),
-        gl_lb_display: conv ? `${fmtNum(conv.value)} ${conv.unit}` : '—',
+        total_quantity: rounded === 0 && a.total > 0 ? a.total : rounded,
+        total_quantity_display: `${fmtAppliedAmount(a.total)} ${a.unit}`.trim(),
+        gl_lb_display: conv ? `${fmtAppliedAmount(conv.value)} ${conv.unit}` : '—',
         job_count: a.job_ids.size,
       };
     })
@@ -228,7 +229,7 @@ export function chemicalSummaryCsvRows(data: ChemicalSummaryReportData): Chemica
   return data.rows.map((r) => ({
     product_name: r.product_name,
     unit: r.unit,
-    total_quantity: fmtNum(r.total_quantity),
+    total_quantity: fmtAppliedAmount(r.total_quantity),
     gl_lb_equiv: r.gl_lb_display,
     job_count: r.job_count,
   }));

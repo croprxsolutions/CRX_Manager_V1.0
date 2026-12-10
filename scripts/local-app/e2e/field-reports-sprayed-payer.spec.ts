@@ -127,7 +127,7 @@ test('partial spray prints the sprayed figures; season acres credit the payer', 
 test('a finished batch uses only its filed acres and product amounts in the three reports', async ({ page }) => {
   test.setTimeout(120_000);
   const [job, customer, extraPayer, north, south, extra, passA, passB, passExtra, removed, recordA, recordB, recordExtra,
-    latePayer, filedSplit, currentSplit] = Array.from({ length: 16 }, () => randomUUID());
+    latePayer, filedSplit, currentSplit, carryoverProduct] = Array.from({ length: 17 }, () => randomUUID());
   const tag = job.slice(0, 8);
   const number = `BATCH-REPORT-${tag}`;
   const actualOnlyProduct = 'c0ca1000-0000-4000-8000-000000000003';
@@ -145,7 +145,8 @@ test('a finished batch uses only its filed acres and product amounts in the thre
         ('${filedSplit}', '${north}', 1, '1900-01-01', false, '2026-12-08T03:00:00Z'),
         ('${currentSplit}', '${north}', 2, '2026-12-08', true, '2026-12-08T12:00:00Z');
       INSERT INTO public.field_billing_split_payers (version_id, customer_id, product_share_micro_pct, application_share_micro_pct)
-        VALUES ('${filedSplit}', '${customer}', 100000000, 100000000), ('${currentSplit}', '${latePayer}', 100000000, 100000000);
+        VALUES ('${filedSplit}', '${customer}', 100000000, 100000000), ('${filedSplit}', '${latePayer}', 0, 0),
+          ('${currentSplit}', '${latePayer}', 100000000, 100000000);
       INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, source_split_version_id)
         VALUES ('${north}', '${latePayer}', 100, true, '${currentSplit}');
       INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, stock_path, total_acres, applied_acres)
@@ -176,7 +177,8 @@ test('a finished batch uses only its filed acres and product amounts in the thre
         ('${recordB}', 'AR-S-${tag}', 'job', '${job}', '${customer}', '${admin}', '${south}', '2026-12-09', '08:45:00', 'Invented South Operator', 20, false, '${passB}',
         '[{"product_id":"${PRODUCT}","product_name":"Filed Herbicide","quantity":2,"unit":"Gal","rate_per_acre":0.1,"rate_unit":"Gal","epa_registration":"987-654"}]'),
         ('${recordExtra}', 'AR-E-${tag}', 'job', '${job}', '${extraPayer}', '${admin}', '${extra}', '2026-12-09', '10:00:00', 'Invented South Operator', 5, false, '${passExtra}',
-        '[{"product_id":"${actualOnlyProduct}","product_name":"Filed Extra Product","quantity":6,"unit":"Gal","rate_per_acre":1.2,"rate_unit":"Gal","customer_supplied":false,"source_vendor_name":"Invented Outside Vendor"}]');
+        '[{"product_id":"${actualOnlyProduct}","product_name":"Filed Extra Product","quantity":6,"unit":"Gal","rate_per_acre":1.2,"rate_unit":"Gal","customer_supplied":false,"source_vendor_name":"Invented Outside Vendor"},
+          {"product_id":"${carryoverProduct}","product_name":"Filed Carryover","quantity":0.00004,"unit":"Gal","rate_per_acre":0.000008,"rate_unit":"Gal","customer_supplied":false}]');
       INSERT INTO public.application_record_fields (application_record_id, field_id, acres, sort_order) VALUES
         ('${recordA}', '${north}', 30, 0), ('${recordB}', '${south}', 20, 0), ('${recordExtra}', '${extra}', 5, 0);
       COMMIT;`);
@@ -249,12 +251,14 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       expect.soft(report).toMatch(/Invented North 30 acres 12\/8\/2026 07:30 Invented North Operator AR-N-.{0,25}Filed Herbicide 987-654 0\.06 Gal\/ac 1\.8 Gal CRX stock/);
       expect.soft(report).toMatch(/Invented South 20 acres 12\/9\/2026 08:45 Invented South Operator AR-S-.{0,25}Filed Herbicide.{0,30}2 Gal Unrecorded source/);
       expect.soft(report).toMatch(/Invented Extra Field 5 acres 12\/9\/2026 10:00 Invented South Operator AR-E-.{0,25}Filed Extra Product.{0,40}6 Gal CRX stock Invented Outside Vendor/);
+      expect.soft(report).toMatch(/Filed Carryover — 0\.000008 Gal\/ac 0\.00004 Gal CRX stock/);
       expect.soft(report).toContain('The filed passes do not record REI or PHI');
     }
     expect.soft(summary).toMatch(/Filed Herbicide \(987-654\).{0,30}5 Gal/);
     for (const report of [chemical, summary, originalSheet, sheet, detailChemical, detailSheet]) {
       expect.soft(report).toMatch(/Filed Herbicide.{0,60}\b5\s*Gal/i);
       expect.soft(report).toMatch(/Filed Extra Product.{0,60}\b6\s*Gal/i);
+      expect.soft(report).toMatch(/Filed Carryover.{0,60}\b0\.00004\s*Gal/i);
       expect.soft(report).not.toMatch(/\b200\s*Gal/i);
     }
     // Exercise a legacy field with no saved split and a current default that differs from the spray date.

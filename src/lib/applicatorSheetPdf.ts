@@ -37,6 +37,7 @@ import {
   DEFAULT_SHEET_COLUMNS,
   SHEET_FORMAT_LABELS,
   fieldDirectionsUrl,
+  fmtAppliedAmount,
   fmtNum,
 } from './applicatorSheetData';
 import { formatRatePerAcre } from './chemicalApplicationReportData';
@@ -267,7 +268,7 @@ function drawSheet(
       if (showApplied) {
         // Label the Total Applied magnitude with its OWN measure unit (total_unit),
         // not the per-acre rate_unit — matches the in-page preview / loader worksheet.
-        row.push(p.total_applied != null ? `${fmtNum(p.total_applied)} ${p.total_unit || ''}`.trim() : '—');
+        row.push(p.total_applied != null ? `${fmtAppliedAmount(p.total_applied)} ${p.total_unit || ''}`.trim() : '—');
       }
       if (theme.enhanced && theme.columns.gl_lb) row.push(p.total_gl_lb || '—');
       if (theme.enhanced && theme.columns.rei) row.push(p.rei_hours != null ? `${p.rei_hours} hr` : data.filedPasses ? 'See label' : '—');

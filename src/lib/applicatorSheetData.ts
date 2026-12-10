@@ -328,6 +328,11 @@ export function fmtNum(n: number | null | undefined): string {
   return (Math.round(n * 10000) / 10000).toLocaleString(undefined, { maximumFractionDigits: 4 });
 }
 
+/** Keep a positive applied amount visible when the four-decimal display would show zero. */
+export function fmtAppliedAmount(n: number): string {
+  return n > 0 && n < 0.00005 ? String(n) : fmtNum(n);
+}
+
 /**
  * Assemble the shared sheet data from raw rows. Fields are sorted by sort_order
  * (route order) and numbered as stops; per-product totals are derived (rate ×

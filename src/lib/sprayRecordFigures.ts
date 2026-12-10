@@ -5,7 +5,7 @@
  */
 import { supabase } from './db';
 import { fetchAllRows } from './pagedRead';
-import { fmtNum, type FiledBatchPass, type FiledProductSource, type RawSheetField, type RawSheetProduct } from './applicatorSheetData';
+import type { FiledBatchPass, FiledProductSource, RawSheetField, RawSheetProduct } from './applicatorSheetData';
 
 interface RecordedField {
   field_id: string | null;
@@ -178,7 +178,7 @@ function combinePassProducts(lines: FiledSourceLine[]): FiledProduct[] {
 
 function addFiledQuantity(products: Map<string, FiledProduct>, product: FiledProduct): void {
   // Rates can differ by pass. Keep each recorded rate and measure on its own line.
-  const key = JSON.stringify([...filedProductKey(product), product.product_name, fmtNum(product.rate_per_acre)]);
+  const key = JSON.stringify([...filedProductKey(product), product.product_name, product.rate_per_acre]);
   const existing = products.get(key);
   products.set(key, { ...product, total_quantity: (existing?.total_quantity ?? 0) + product.total_quantity });
 }

@@ -35,14 +35,13 @@ function groupSavedShares(rows: SavedShare[]) {
 
 function matchesInvoiceFallback(payers: unknown, current: PayerShare[]): boolean {
   if (!Array.isArray(payers) || payers.length === 0) throw payerUnavailable();
-  return payers.length === current.length && current.every((share) => {
-    return payers.some((value: unknown) => {
-      if (!value || typeof value !== 'object') return false;
-      const row = value as Record<string, unknown>;
-      return row.customer_id === share.id && row.product_share_micro_pct === share.microPct
-        && row.application_share_micro_pct === share.microPct;
-    });
+  const billed = payers.filter((value: unknown): value is Record<string, unknown> => {
+    if (!value || typeof value !== 'object') throw payerUnavailable();
+    const row = value as Record<string, unknown>;
+    return row.product_share_micro_pct !== 0 || row.application_share_micro_pct !== 0;
   });
+  return billed.length === current.length && current.every((share) => billed.some((row) =>
+    row.customer_id === share.id && row.product_share_micro_pct === share.microPct && row.application_share_micro_pct === share.microPct));
 }
 
 async function verifyImportedHistory(records: DatedSplits[], date: string) {

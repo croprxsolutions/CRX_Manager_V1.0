@@ -184,9 +184,10 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
   for (const [number, error] of Object.entries(lookupErrors)) {
     if (error && (error.lookupId === null || !recordedLookups.has(error.lookupId))) visibleErrors[number] = error.message;
   }
-  // A removed number can still have a refusal to show or a waiting proposal to review.
+  // A removed number can still have an outcome from this screen or a waiting proposal to review.
   const waiting = state.proposals.filter((p) => p.status === 'proposed' || p.status === 'held');
-  const unlinked = [...new Set([...waiting.map((p) => p.epa_registration), ...Object.keys(visibleErrors)])]
+  const attemptedNumbers = Object.keys(lookupErrors).filter((number) => lookupErrors[number]);
+  const unlinked = [...new Set([...waiting.map((p) => p.epa_registration), ...attemptedNumbers])]
     .filter((number) => !state.numbers.includes(number)).sort();
 
   return (
@@ -210,12 +211,17 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
         {[...state.numbers, ...unlinked].map((epaNumber) => {
           const summary = summarizeNumber(state, epaNumber, now);
           const linked = state.numbers.includes(epaNumber);
+          const lookupId = lookupErrors[epaNumber]?.lookupId;
+          const recordedOutcome = lookupId != null && recordedLookups.has(lookupId);
           return (
             <li key={epaNumber} className="py-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                 <div className="min-w-0">
                   <span className="font-medium text-primary">EPA {epaNumber}</span>
-                  <span className="ml-2 text-secondary">{linked ? <LatestText summary={summary} /> : 'No longer on this product'}</span>
+                  <span className="ml-2 text-secondary">
+                    {linked ? <LatestText summary={summary} /> : 'No longer on this product'}
+                    {!linked && recordedOutcome && <> · <LatestText summary={summary} /></>}
+                  </span>
                 </div>
                 <div className="flex gap-2">
                   {summary.open && (

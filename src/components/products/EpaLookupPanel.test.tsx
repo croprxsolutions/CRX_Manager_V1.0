@@ -108,6 +108,26 @@ describe('EpaLookupPanel', () => {
     expect(screen.getAllByRole('button', { name: 'Run lookup' })).toHaveLength(1);
   });
 
+  it('shows the saved failure after a lookup reply and its number are both gone', async () => {
+    mocks.start.mockResolvedValueOnce({ lookup_id: 'l1' });
+    mocks.record.mockImplementationOnce(async () => {
+      mocks.fetchState.mockResolvedValue({
+        ...empty,
+        numbers: ['100-1-200'],
+        lookups: [{ id: 'l1', epa_registration: '100-1', status: 'recorded' }],
+        failures: [{ id: 'f1', lookup_id: 'l1', reason: 'not_found', created_at: '2026-01-01T12:00:00Z' }],
+      });
+      throw new TypeError('Lost lookup reply');
+    });
+    panel();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
+
+    const outcome = await screen.findByText(/EPA has no record of this number/);
+    expect(outcome.closest('li')).toHaveTextContent('EPA 100-1');
+    expect(outcome.closest('li')).toHaveTextContent('No longer on this product');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('keeps a held proposal for a number taken off the product reachable, with Reject but no new lookup', async () => {
     const held = { id: 'p9', lookup_id: 'l9', parent_id: 'par1', epa_registration: '999-9', status: 'held', proposal_version: 2, hold_reason: 'chemistry_changed',
       epa_summary: { productname: 'OLD', manufacturer: 'X', isCancelled: false, base_label_note: false }, items: [] };

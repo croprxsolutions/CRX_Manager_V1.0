@@ -162,12 +162,12 @@ export function planFingerprint(lines: RecipeLine[]): string {
 /**
  * Whether the office saved the job's products after its last tank: a line saved later (save_job re-inserts every line,
  * 20270422200000), a line the last tank named that is gone, a line with no saved time (that database change not
- * applied yet), which errs toward the plan, a planned line whose rate differs from what the last tank sent, or an
- * emptied plan. A first tank needs a plan, so an empty plan after a
- * tank was emptied by the office, even when that tank used only off-plan products (Codex App P2).
+ * applied yet), which errs toward the plan, or a planned line whose rate differs from what the last tank sent. An emptied
+ * plan is a change only for a tank that named a planned line (that line is gone); a tank of off-plan products alone is
+ * repeated, so once the crew confirms a tank on an empty plan the next one keeps it (Codex App P2, 4869802442). The one
+ * case this misses, an all-off-plan tank on a full plan that the office then empties, still repeats what the crew mixed.
  */
 function planChangedSince(lines: RecipeLine[], lastInputs: MixInput[], jobId: string, confirmedAt: string): boolean {
-  if (lines.length === 0) return true;
   const tankTime = Date.parse(confirmedAt);
   // Strictly before: a JS time keeps only milliseconds, so a save in the tank's own millisecond counts as a change (Luna MED).
   if (lines.some((line) => !line.saved_at || !(Date.parse(line.saved_at) < tankTime))) return true;

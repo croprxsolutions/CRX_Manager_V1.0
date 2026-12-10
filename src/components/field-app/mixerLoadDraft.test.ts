@@ -216,9 +216,11 @@ describe('proposeRows', () => {
     expect(unread.changedPlan).toEqual([]);
   });
 
-  it('an emptied plan after an off-plan-only tank starts an empty tank and names the job (Codex App P2)', () => {
+  it('a tank of off-plan products on an empty plan is repeated by the next tank, with no note (Codex App P2)', () => {
     const offPlanOnly = herbLoad({ product_id: 'p-x', originating_job_id: null, originating_job_chemical_id: null, rate_per_acre: null, rate_unit: null });
-    expect(proposeRows([job({ rig_last_load: offPlanOnly })], [], warehouses)).toMatchObject({ rows: [], changedPlan: ['J-1'] });
+    const { rows, changedPlan } = proposeRows([job({ rig_last_load: offPlanOnly })], [], warehouses);
+    expect(rows).toMatchObject([{ product_id: 'p-x', job_chemical_id: null }]);
+    expect(changedPlan).toEqual([]);
   });
 
   it('a job whose last load took every product out does not fall back to the plan (Luna r6 MED 2)', () => {

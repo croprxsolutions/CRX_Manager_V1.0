@@ -542,15 +542,11 @@ function branchRounds(git, root, cap, head) {
   // Hold the branch slot across the model call. Detached runs retain their shared guard cap.
   try { writeFileSync(branchLock, `${process.pid}\n`, { flag: "wx" }); } catch (error) {
     if (error?.code !== "EEXIST") throw error;
-    throw new Error(`Another review owns this round slot (${branchLock}). If the run was interrupted, check its recorded process before recovering the lock.`);
+    throw new Error(`This review slot is reserved (${branchLock}). Retry after the running review finishes. If it has stopped, check the recorded process and counter before recovering the slot.`);
   }
   let canRelease = true;
   const release = () => { if (canRelease) unlinkSync(branchLock); };
-  const save = (patch) => {
-    canRelease = false;
-    underCounterLock(() => writeFileSync(file, JSON.stringify({ ...readCounts(), ...patch }, null, 2)));
-    canRelease = true;
-  };
+  const save = (patch) => underCounterLock(() => writeFileSync(file, JSON.stringify({ ...readCounts(), ...patch }, null, 2)));
   try {
     const counts = underCounterLock(readCounts);
     const guard = counts[branch] ?? 0;
@@ -560,10 +556,15 @@ function branchRounds(git, root, cap, head) {
       guard, luna, cap, release,
       // A Sol-list change never earns more Luna rounds: past the cap the path is Sol (AGENTS.md).
       lunaLimit: cap === SOL_LIST_LUNA_ROUND_LIMIT ? cap : cap * (1 + unlocks.length),
-      record: (guardChange, wholeBranch) => save({
-        ...(guardChange ? { [branch]: guard + 1 } : {}),
-        ...(wholeBranch ? { [lunaKey]: luna + 1 } : {}),
-      }),
+      record(guardChange, wholeBranch) {
+        // Keep the slot if a finished round cannot be recorded. Its replacement could exceed the cap.
+        canRelease = false;
+        save({
+          ...(guardChange ? { [branch]: guard + 1 } : {}),
+          ...(wholeBranch ? { [lunaKey]: luna + 1 } : {}),
+        });
+        canRelease = true;
+      },
       unlock: (entry) => save({ [unlockKey]: [...unlocks, entry] }),
     };
   } catch (error) {

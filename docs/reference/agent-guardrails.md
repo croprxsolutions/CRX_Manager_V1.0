@@ -37,9 +37,10 @@
 > the business rule behind the mechanism. Rerunning with `--after-simplify`, `--after-rebase` or `--after-new-approach "<reason>"`
 > allows 6 more and records the step and reason under `<branch> luna-unlocks` in the same counter file. The flag is refused
 > before the cap stops a run. The guard-change cap of 2 is unchanged. Advisory only: no gate reads the count.
-> Detached checkouts count whole-branch rounds by commit. Worktrees sharing a branch share a review slot, so a second
-> round waits for the first to finish. An interrupted run leaves its slot in place. Check the recorded process and
-> its review result before recovering the slot.
+> Detached checkouts count whole-branch rounds by commit and share the existing detached guard cap. Worktrees sharing
+> a branch share one review slot, and detached checkouts share one slot for their guard count. A concurrent review exits
+> before calling Codex and can be retried. An interrupted review or a failed save of its verdict leaves the slot in
+> place. Check the recorded process and compare the review result with the counter before recovering the slot.
 > **Sol-list changes (Mason, 2026-12-09):** when the diff touches a Sol-list path (`docs/reference/sol-required-paths.md`, the
 > merge guard's `solRiskPathProblem`), the cap is 2 (`SOL_LIST_LUNA_ROUND_LIMIT`) and the stop sends the author to Sol; no
 > `--after-*` flag lifts it. Other SQL or money-named files off that list keep the six-round cap (Mason, 2026-12-10).

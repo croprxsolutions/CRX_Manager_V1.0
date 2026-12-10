@@ -136,7 +136,7 @@ Release dependency from settlement 25: `field_batch_stock_enabled` remains off i
 | Item | State | Note |
 |---|---|---|
 | `JobDetail.tsx` lease | HELD by lane A (taken 2026-12-07) | Released when the lane A PR merges into staging |
-| Send `chemicals_source_aware`; `FIELD_SOURCED_FROM_DB_READY` on | IN REVIEW (PR into staging; not merged) | Contract `docs/plans/2026-12-07-field-lane-a-job-save-CONTRACT.md`. Migration `20270422140000_job_lines_saved_at` (job line save time for the mixer's fresh-tank rule, Mason 2026-12-10 option A); `20270413210000` and `20270419210200` must be live and verified before this reaches `main` |
+| Send `chemicals_source_aware`; `FIELD_SOURCED_FROM_DB_READY` on | IN REVIEW (PR into staging; not merged) | Contract `docs/plans/2026-12-07-field-lane-a-job-save-CONTRACT.md`. Migration `20270422200000_job_lines_saved_at` (job line save time for the mixer's fresh-tank rule, Mason 2026-12-10 option A); `20270413210000` and `20270419210200` must be live and verified before this reaches `main` |
 
 ## Needs another lane
 

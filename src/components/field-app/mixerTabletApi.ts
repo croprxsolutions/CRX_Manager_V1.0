@@ -78,7 +78,7 @@ export interface RecipeLine {
   warehouse: string | null;
   source_label: string | null;
   customer_supplied: boolean;
-  /** When the office last saved this line (20270422140000); missing before that change, which starts a fresh tank. */
+  /** When the office last saved this line (20270422200000); missing before that change, which starts a fresh tank. */
   saved_at: string | null;
 }
 

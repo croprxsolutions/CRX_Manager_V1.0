@@ -10,6 +10,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 export const NO_LIVE_TOOL_OVERRIDES = ['features.apps=false', 'features.plugins=false', 'features.remote_plugin=false']
+// Same overrides as argv, for every Codex launcher that passes `--ignore-user-config` (read-only runs too).
+export const NO_LIVE_TOOL_ARGS = NO_LIVE_TOOL_OVERRIDES.flatMap((o) => ['-c', o])
 
 const tomlKey = (k) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k))
 

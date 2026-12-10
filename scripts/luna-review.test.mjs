@@ -63,7 +63,7 @@ assert.equal(LUNA_EFFORT, "xhigh");
 const args = buildLunaExecArgs({ workDir: "W", finalPath: "F" });
 assert.equal(args[args.indexOf("-m") + 1], LUNA_MODEL);
 assert.ok(args.includes(`model_reasoning_effort="${LUNA_EFFORT}"`));
-for (const flag of ["--ignore-user-config", "--ephemeral"]) assert.ok(args.includes(flag));
+for (const flag of ["--ignore-user-config", "--ephemeral", "features.apps=false", "features.plugins=false", "features.remote_plugin=false"]) assert.ok(args.includes(flag));
 assert.equal(args[args.indexOf("--sandbox") + 1], "read-only");
 
 // Luna wrongly called has_function_privilege('public', ...) a BLOCKER on PR #1590 (2026-11-06); the prompt says it is valid,

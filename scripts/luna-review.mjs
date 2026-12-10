@@ -35,9 +35,10 @@
 //     echoes the prompt, which contains the canary and example verdict lines.
 
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
+import { withFileLock } from "../.claude/hooks/ledger-lock-lib.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -514,17 +515,21 @@ export const LUNA_ROUND_LIMIT = 6;
 export const SOL_LIST_LUNA_ROUND_LIMIT = 2;
 const GUARD_DIFF_RE = /^diff --git (?:"?a\/\.(?:claude|codex)\/hooks\/|.* "?b\/\.(?:claude|codex)\/hooks\/)/m;
 
-function branchRounds(git, root, cap = LUNA_ROUND_LIMIT) {
+function branchRounds(git, root, cap, head) {
   const file = path.join(path.resolve(root, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim()), "crx-luna-guard-rounds.json");
   const branch = gitOutput(git, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
-  const lunaKey = `${branch} luna-rounds`;
-  const unlockKey = `${branch} luna-unlocks`;
-  let counts = {};
-  if (existsSync(file)) {
-    // A damaged count fails closed: resetting it would reopen the cap.
-    try {
-      counts = JSON.parse(readFileSync(file, "utf8"));
-    } catch {
+  const scope = branch === "HEAD" ? `detached ${head}` : branch;
+  const lunaKey = `${scope} luna-rounds`;
+  const unlockKey = `${scope} luna-unlocks`;
+  const branchLock = `${file}.${createHash("sha256").update(branch).digest("hex")}.lock`;
+  const underCounterLock = (fn) => withFileLock(`${file}.lock`, (locked) => {
+    if (!locked) throw new Error("Luna's round counter is busy. Retry when the other review has saved its count.");
+    return fn();
+  });
+  const readCounts = () => {
+    let counts;
+    try { counts = JSON.parse(readFileSync(file, "utf8")); } catch (error) {
+      if (error?.code === "ENOENT") return {};
       counts = null;
     }
     const bad = !counts || typeof counts !== "object" || Array.isArray(counts)
@@ -532,29 +537,39 @@ function branchRounds(git, root, cap = LUNA_ROUND_LIMIT) {
       || (counts[unlockKey] !== undefined && !(Array.isArray(counts[unlockKey])
         && counts[unlockKey].every((entry) => typeof entry?.reason === "string" && entry.reason.trim() && Object.values(AFTER_FLAGS).includes(entry.step))));
     if (bad) throw new Error(`Luna round counter is unreadable: ${file}. Check it by hand; do not delete it to get another round.`);
+    return counts;
+  };
+  // Hold the branch slot across the model call. Detached runs retain their shared guard cap.
+  try { writeFileSync(branchLock, `${process.pid}\n`, { flag: "wx" }); } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+    throw new Error(`Another review owns this round slot (${branchLock}). If the run was interrupted, check its recorded process before recovering the lock.`);
   }
-  const save = (key, value, what) => {
-    counts = { ...counts, [key]: value };
-    try {
-      writeFileSync(file, JSON.stringify(counts, null, 2));
-    } catch (error) {
-      console.error(`[luna-review] WARNING: ${what} not saved (${error.message}).`);
-    }
+  let canRelease = true;
+  const release = () => { if (canRelease) unlinkSync(branchLock); };
+  const save = (patch) => {
+    canRelease = false;
+    underCounterLock(() => writeFileSync(file, JSON.stringify({ ...readCounts(), ...patch }, null, 2)));
+    canRelease = true;
   };
-  const guard = Number(counts[branch]) || 0;
-  const luna = Number(counts[lunaKey]) || 0;
-  const unlocks = counts[unlockKey] ?? [];
-  return {
-    branch,
-    guard,
-    luna,
-    cap,
-    // A Sol-list change never earns more Luna rounds: past the cap the path is Sol (AGENTS.md).
-    lunaLimit: cap === SOL_LIST_LUNA_ROUND_LIMIT ? cap : cap * (1 + unlocks.length),
-    recordGuard: () => save(branch, guard + 1, "guard-round count"),
-    recordLuna: () => save(lunaKey, luna + 1, "whole-branch round count"),
-    unlock: (entry) => save(unlockKey, [...unlocks, entry], "round-cap unlock"),
-  };
+  try {
+    const counts = underCounterLock(readCounts);
+    const guard = counts[branch] ?? 0;
+    const luna = counts[lunaKey] ?? 0;
+    const unlocks = counts[unlockKey] ?? [];
+    return {
+      guard, luna, cap, release,
+      // A Sol-list change never earns more Luna rounds: past the cap the path is Sol (AGENTS.md).
+      lunaLimit: cap === SOL_LIST_LUNA_ROUND_LIMIT ? cap : cap * (1 + unlocks.length),
+      record: (guardChange, wholeBranch) => save({
+        ...(guardChange ? { [branch]: guard + 1 } : {}),
+        ...(wholeBranch ? { [lunaKey]: luna + 1 } : {}),
+      }),
+      unlock: (entry) => save({ [unlockKey]: [...unlocks, entry] }),
+    };
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 const AFTER_FLAGS = { "--after-simplify": "simplify", "--after-rebase": "rebase", "--after-new-approach": "new-approach" };
@@ -665,6 +680,7 @@ function report(run, { label, defaultBase, diffLines, files, model, effort, dirt
 }
 
 export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth = codeHealthGate } = {}) {
+  let rounds;
   try {
     const opts = parseArgs(argv);
     const model = opts.sol ? CODEX_REVIEW_MODEL : opts.terra ? TERRA_MODEL : LUNA_MODEL;
@@ -720,22 +736,20 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     const wholeBranch = !opts.sol && Boolean(frozen.baseSha);
     // Terra refuses Sol-list diffs, so only Luna rounds take the shorter Sol-list budget.
     const solList = opts.terra ? null : solListChange(frozen.diff);
-    const rounds = guardChange || wholeBranch ? branchRounds(git, rootDir, solList ? SOL_LIST_LUNA_ROUND_LIMIT : LUNA_ROUND_LIMIT) : null;
+    if (guardChange || wholeBranch) {
+      rounds = branchRounds(git, rootDir, solList ? SOL_LIST_LUNA_ROUND_LIMIT : LUNA_ROUND_LIMIT, frozen.ref);
+    }
     if (guardChange && rounds.guard >= GUARD_ROUND_LIMIT) {
       console.log("STOP: third review round on a guard change — drop the carve-out or hand the decision to Mason (AGENTS.md stop rule).");
       console.log(`${RESULT} RESULT: STOPPED after ${rounds.guard} guard-change rounds on this branch (exit ${EXIT_FINDINGS}). Codex was not called.`);
       return EXIT_FINDINGS;
     }
-    // shortcut: a detached HEAD has no branch to count against, so it is not capped; check out a branch to be capped.
-    const lunaCapped = wholeBranch && rounds.branch !== "HEAD";
-    if (lunaCapped && rounds.luna >= rounds.lunaLimit) {
+    if (wholeBranch && rounds.luna >= rounds.lunaLimit) {
       if (!opts.after || solList) return lunaCapStop(rounds, solList);
       rounds.unlock({ step: opts.after.step, reason: opts.after.reason, afterRound: rounds.luna, at: new Date().toISOString() });
       console.log(`Round cap lifted after ${opts.after.step}: ${opts.after.reason}. ${rounds.cap} more whole-branch rounds allowed; recorded.`);
     } else if (opts.after) {
-      return reportDidNotRun(lunaCapped
-        ? `--after-${opts.after.step} is only accepted once the round cap stops a run; this branch has run ${rounds.luna} of ${rounds.lunaLimit} whole-branch rounds.`
-        : `--after-${opts.after.step} is only accepted once the round cap stops a run; a detached HEAD is not capped.`);
+      return reportDidNotRun(`--after-${opts.after.step} is only accepted once the round cap stops a run; this review has run ${rounds.luna} of ${rounds.lunaLimit} whole-branch rounds.`);
     }
 
     const health = codeHealth(frozen.diff, rootDir);
@@ -768,10 +782,7 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
       : null;
     const run = runLunaReview({ diff: frozen.diff, settled, model, effort, usage, packet, ...codexDeps });
     // Only a round that reached a verdict counts; a broken run is retried for free.
-    if (run.outcome !== "void") {
-      if (guardChange) rounds.recordGuard();
-      if (lunaCapped) rounds.recordLuna();
-    }
+    if (rounds && run.outcome !== "void") rounds.record(guardChange, wholeBranch);
     // Whole-branch Luna rounds leave a head receipt so Codex's push guard can warn when one is missing.
     // A stubbed spawn is a test: it must not record a review of the real head.
     if (run.outcome !== "void" && wholeBranch && !opts.terra && !codexDeps.spawn) {
@@ -787,6 +798,10 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     return report(run, { label: frozen.label, defaultBase: frozen.defaultBase, diffLines, files, model, effort, dirty, healthNote, settledNote });
   } catch (error) {
     return reportDidNotRun(error.message);
+  } finally {
+    try { rounds?.release(); } catch (error) {
+      console.error(`[luna-review] Could not release the round slot (${error.message}).`);
+    }
   }
 }
 

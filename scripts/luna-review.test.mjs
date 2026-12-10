@@ -165,7 +165,7 @@ assert.match(printed.join("\n"), /max_output_tokens/);
 
 // Guard-change round cap: the third Luna round on a branch whose diff touches a hook is a STOP,
 // exits as findings and never reaches Codex. Other branches run as often as asked.
-function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = () => ({ state: "skipped" })) {
+function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = () => ({ state: "skipped" }), { detached = false, overlap = false } = {}) {
   const dir = tempDir("crx-luna-cap-");
   const git = (...gitArgs) => execFileSync(fixedGitExecutable(), ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", ...gitArgs], { cwd: dir, encoding: "utf8" });
   git("init", "-q");
@@ -178,6 +178,7 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
   writeFileSync(path.join(dir, file), "change\n");
   git("add", file);
   git("commit", "-q", "-m", "change");
+  if (detached) git("checkout", "-q", "--detach");
   if (counter !== undefined) writeFileSync(path.join(dir, ".git", "crx-luna-guard-rounds.json"), counter);
   const out = [];
   let spawned = 0;
@@ -189,13 +190,15 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
   console.error = () => {};
   process.chdir(dir);
   const exits = [];
+  let overlappingExit;
   try {
     for (const run of runs) {
       const args = run === "sol" ? ["--base", base, "--sol", "--reason", "test"] : ["--base", base, ...(Array.isArray(run) ? run : [])];
-      exits.push(main(args, {
+      const deps = {
         resolveCodex: () => "codex-stub",
         spawn: (bin, spawnArgs, options) => {
           spawned += 1;
+          if (overlap && spawned === 1) overlappingExit = main(args, deps, { codeHealth: health });
           const tailCanary = /tail canary: (CRXDIFF-[^)\s]+)\) =====\s*$/.exec(options.input)[1];
           writeFileSync(spawnArgs[spawnArgs.indexOf("-o") + 1], `MED x\n${tailCanary}\nLUNA_REVIEW: FINDINGS 1\n`);
           // Whole-branch rounds run in Sol's packet sandbox (--model); partial rounds keep -m.
@@ -211,7 +214,8 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
           } : null);
           return { status: 0, stdout: "", stderr: `${banner(spawnArgs[modelAt + 1])}tokens used\n1\n` };
         },
-      }, { codeHealth: health }));
+      };
+      exits.push(main(args, deps, { codeHealth: health }));
     }
   } finally {
     process.chdir(realCwd);
@@ -221,7 +225,17 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
     try { savedCounter = JSON.parse(readFileSync(counterFile, "utf8")); } catch { savedCounter = null; }
     rmSync(dir, { recursive: true, force: true });
   }
-  return { exits, spawned, packets, printed: out.join("\n"), counter: savedCounter };
+  return { exits, spawned, overlappingExit, packets, printed: out.join("\n"), counter: savedCounter };
+}
+
+{
+  const detached = lunaRoundsOn("src/pages/Inventory.tsx", undefined, undefined, undefined, { detached: true });
+  const overlap = lunaRoundsOn("docs/a.md", JSON.stringify({ "feature luna-rounds": 5 }), ["luna", "luna"], undefined, { overlap: true });
+  assert.deepEqual(
+    [detached.spawned, overlap.spawned, overlap.overlappingExit, overlap.counter["feature luna-rounds"]],
+    [2, 1, EXIT_DID_NOT_RUN, 6],
+    "detached Sol-list reviews use two rounds and overlapping reviews cannot share the final slot",
+  );
 }
 for (const hook of [".claude/hooks/x.mjs", ".codex/hooks/y.mjs"]) {
   const capped = lunaRoundsOn(hook);

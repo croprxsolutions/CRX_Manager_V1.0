@@ -574,6 +574,37 @@ async function fetchJobDetailSupplementalReads(
   };
 }
 
+function jobChemicalEditorRows(
+  chemicals: JobDbRow['job_chemicals'],
+  vendorsByChemicalId: Record<string, string | null>,
+): ChemRow[] {
+  return (chemicals || []).map((chemical) => {
+    const sourceVendorId = vendorsByChemicalId[chemical.id] ?? null;
+    const driver = chemical.driver === 'rate' || chemical.driver === 'qty' ? chemical.driver : undefined;
+    return {
+      id: chemical.id,
+      driver,
+      product_id: chemical.product_id,
+      product_name: chemical.product?.product_name || '',
+      quantity: chemical.quantity?.toString() || '0',
+      unit: chemical.unit || '',
+      rate_per_acre: chemical.rate_per_acre?.toString() || '',
+      rate_unit: chemical.rate_unit || '',
+      ...jobChemicalCostFromRecord(chemical),
+      price_per_unit_cents: chemical.price_per_unit_cents?.toString() || '0',
+      diluent_rate: chemical.diluent_rate?.toString() || '',
+      rei_hours: chemical.rei_hours?.toString() || '',
+      phi_days: chemical.phi_days?.toString() || '',
+      warehouse: chemical.warehouse || '',
+      vendor: chemical.vendor || '',
+      customer_supplied: chemical.customer_supplied ?? false,
+      source_vendor_id: sourceVendorId,
+      saved_cost_source_vendor_id: sourceVendorId,
+      sort_order: chemical.sort_order,
+    };
+  });
+}
+
 // Blank, or any exact spelling of zero ('0', '0.0'): a malformed amount such as '0.5' stays for
 // chemRowDefects to refuse.
 const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(raw) && !/[1-9]/.test(raw));
@@ -2862,35 +2893,7 @@ export default function JobDetail() {
     // (Codex P1). For those lines the chemRowDefects mirror shows the disagreement on the
     // row instead of letting save_job roll the whole save back. Only the two values the
     // calculator produces are accepted here; anything else is treated as unknown.
-    setChemRows(
-      (j.job_chemicals || []).map((c) => {
-        const quantity = c.quantity?.toString() || '0';
-        const rate_per_acre = c.rate_per_acre?.toString() || '';
-        const driver = c.driver === 'rate' || c.driver === 'qty' ? c.driver : undefined;
-        const sourceVendorId = sourceReadCoversRows ? sourceRead.sourcesByChemicalId[c.id] ?? null : null;
-        return {
-          id: c.id,
-          driver,
-          product_id: c.product_id,
-          product_name: c.product?.product_name || '',
-          quantity,
-          unit: c.unit || '',
-          rate_per_acre,
-          rate_unit: c.rate_unit || '',
-          ...jobChemicalCostFromRecord(c),
-          price_per_unit_cents: c.price_per_unit_cents?.toString() || '0',
-          diluent_rate: c.diluent_rate?.toString() || '',
-          rei_hours: c.rei_hours?.toString() || '',
-          phi_days: c.phi_days?.toString() || '',
-          warehouse: c.warehouse || '',
-          vendor: c.vendor || '',
-          customer_supplied: c.customer_supplied ?? false,
-          source_vendor_id: sourceVendorId,
-          saved_cost_source_vendor_id: sourceVendorId,
-          sort_order: c.sort_order,
-        };
-      })
-    );
+    setChemRows(jobChemicalEditorRows(j.job_chemicals, sourceReadCoversRows ? sourceRead.sourcesByChemicalId : {}));
 
     const aiData = Array.isArray(j.applied_info) ? j.applied_info[0] : j.applied_info;
     if (aiData) {

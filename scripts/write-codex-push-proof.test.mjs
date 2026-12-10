@@ -76,6 +76,7 @@ import {
   safeReviewCaptureText,
   recordSolReceipt,
   followUpSection,
+  splitFollowUps,
   timeoutMessage,
   worktreeIsClean,
 } from "./write-codex-push-proof.mjs";
@@ -362,6 +363,9 @@ assert.equal(
   followUpSection("PRE-EXISTING FOLLOW-UPS\n- LOW [PRE-EXISTING] b.ts:2 x\n1. HIGH a.ts:1 new bug\nCODEX_PROOF_VERDICT: FINDINGS 1\n"),
   "PRE-EXISTING FOLLOW-UPS\n- LOW [PRE-EXISTING] b.ts:2 x",
 );
+// Terra 2026-12-10: a tag only in the summary is a new finding; a release known-issue tag is a follow-up.
+assert.equal(splitFollowUps("PRE-EXISTING FOLLOW-UPS\nHIGH: review.ts:10 wrongly marks new defects [PRE-EXISTING]").followUps, "PRE-EXISTING FOLLOW-UPS");
+assert.match(followUpSection("RELEASE FOLLOW-UPS\n- HIGH [KNOWN-ISSUE #123] c.sql:1 x\nCODEX_PROOF_VERDICT: CLEAN"), /KNOWN-ISSUE #123/);
 
 // ── the redaction must fire on VALUES, not on variable NAMES ─────────────────
 // Narrowed 2026-09-02 (PR #563). A match replaces the WHOLE capture with a hash,

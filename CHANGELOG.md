@@ -45,6 +45,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Show EPA lookup failures beside their registration (#3473)
 * Preserve newer Customer Documents drafts during uploads (#3476)
 * Keep newly opened Customer Fact drafts during a save (#3477)
 * Require a structured report for Sol CLEAN proofs (#3466)

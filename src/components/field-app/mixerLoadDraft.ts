@@ -120,7 +120,7 @@ export function currentInputs(load: FieldLoad): MixInput[] {
  * load (a mixer not on the job cannot read its plan, and the last load carries the same line ids). Jobs with neither
  * are named in `noPlan`.
  */
-export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses: Choice[]): { rows: DraftInput[]; noPlan: string[]; changedPlan: string[] } {
+export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[] | null, warehouses: Choice[]): { rows: DraftInput[]; noPlan: string[]; changedPlan: string[] } {
   const rows: DraftInput[] = [];
   const noPlan: string[] = [];
   const changedPlan: string[] = [];
@@ -128,7 +128,8 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses
   for (const job of jobs) {
     // The last confirmed mix wins over the original plan, so a substitute the crew switched to carries on (Sol r2
     // HIGH 6); the plan is only for a job's first load.
-    const lines = recipe.filter((line) => line.job_id === job.job_id);
+    // null: the plan could not be read, so the last tank is followed as it is (an empty plan is read, and reconciled).
+    const lines = (recipe ?? []).filter((line) => line.job_id === job.job_id);
     const last = job.rig_last_load;
     const lastInputs = last ? currentInputs(last) : [];
     // Off-plan products of a load shared by several picked jobs are listed once, not once per job (Luna r6 MED 3).
@@ -139,7 +140,7 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses
     // A job with a last load follows it, even when the crew took every product out or used only off-plan products; the
     // plan is for a first load only (Luna r6 MED 2, Codex App P2).
     if (last) {
-      const repeat = withReplacedLines(fromLast, lastInputs, lines, job.acres_left, warehouses);
+      const repeat = recipe ? withReplacedLines(fromLast, lastInputs, lines, job.acres_left, warehouses) : { rows: fromLast, unmatched: false };
       rows.push(...repeat.rows);
       if (repeat.unmatched) changedPlan.push(job.job_number);
     }
@@ -154,10 +155,10 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses
  * refused on Confirm, every time. When the plan is readable, a row naming a line the plan no longer has is replaced by
  * a plan line for the same product the last tank never named (a supplier change). Only that line comes in: a product
  * the crew took out or removed stays out (Codex App P2 on #3331 and #3353). A gone line with no same-product
- * replacement (the office changed the product) is dropped and reported as `unmatched`, so the mixer checks the recipe.
+ * replacement (the office changed the product) is dropped and reported as `unmatched`, so the mixer checks the recipe; an
+ * emptied plan drops every planned row the same way (Codex App P2).
  */
 function withReplacedLines(rows: DraftInput[], lastInputs: MixInput[], lines: RecipeLine[], acres: number, warehouses: Choice[]): { rows: DraftInput[]; unmatched: boolean } {
-  if (lines.length === 0) return { rows, unmatched: false };
   const current = new Set(lines.map((line) => line.id));
   const named = new Set(lastInputs.flatMap((input) => [input.originating_job_chemical_id, input.substitute_for]));
   const unnamed = lines.filter((line) => !named.has(line.id));

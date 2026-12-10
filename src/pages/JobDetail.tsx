@@ -577,6 +577,42 @@ async function fetchJobDetailSupplementalReads(
 // chemRowDefects to refuse.
 const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(raw) && !/[1-9]/.test(raw));
 
+function convertedCatalogCostText(
+  catalogCost: number | null,
+  stockUnit: string | undefined,
+  lineUnit: string,
+  productForm: ProductForm | null | undefined,
+): string | null {
+  if (catalogCost == null || !stockUnit || !lineUnit.trim()) return null;
+  const stock = normalizeRateUnit(stockUnit);
+  const form = productForm ?? (stock === 'lb' || stock === 'ton' ? 'dry' : null);
+  const factor = fieldAppPricedQuantity(1, lineUnit, stockUnit, form);
+  // Older saves read the whole-cent field; current saves cost from the original stock rate.
+  return factor == null ? null : quantityTimesDollarsCents(factor, catalogCost).toString();
+}
+
+function costWhenBillableAgain(
+  row: ChemRow,
+  product: PickerProduct | undefined,
+  batchJob: boolean,
+  { costIsTyped, wasSupplied }: { costIsTyped: boolean; wasSupplied: boolean },
+): Pick<ChemRow, 'cost_per_unit_cents' | 'cost_from_catalog'> {
+  const rawCost = row.cost_per_unit_cents.trim();
+  if (!batchJob || (!product && !wasSupplied) || !isBlankOrZeroAmount(rawCost)) {
+    return { cost_per_unit_cents: row.cost_per_unit_cents };
+  }
+  const stockUnit = product?.inventory_unit?.trim() || product?.unit_size?.trim();
+  const catalogCost = product?.current_cost ?? (wasSupplied ? null : 0);
+  const fieldCost = costTextWhenBillableAgain(rawCost, stockUnit, row.unit, catalogCost, costIsTyped);
+  if (!costIsTyped || !wasSupplied || row.cost_manually_entered || fieldCost !== '') {
+    return { cost_per_unit_cents: fieldCost };
+  }
+  const convertedCost = convertedCatalogCostText(catalogCost, stockUnit, row.unit, product?.product_form);
+  return convertedCost == null
+    ? { cost_per_unit_cents: fieldCost }
+    : { cost_per_unit_cents: convertedCost, cost_from_catalog: true };
+}
+
 // A line that stops being customer supplied (un-ticked, or on a batch job moved off vendor
 // "Customer") bills again. It may have been saved at $0 only because it was customer supplied, so
 // a $0 or blank price is re-priced from the catalog at the customer's tier (a stated $0 included);
@@ -584,32 +620,16 @@ const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(r
 // billing it at $0. On a batch job a $0 cost is re-costed the way save_job costs it.
 function amountsWhenBillableAgain(
   row: ChemRow, p: PickerProduct | undefined, pricingTier: unknown, batchJob: boolean,
-  { costIsTyped, wasSupplied }: { costIsTyped: boolean; wasSupplied: boolean },
+  options: { costIsTyped: boolean; wasSupplied: boolean },
 ): Pick<ChemRow, 'price_per_unit_cents' | 'cost_per_unit_cents' | 'cost_from_catalog'> {
-  const out = { price_per_unit_cents: row.price_per_unit_cents, cost_per_unit_cents: row.cost_per_unit_cents };
+  let price = row.price_per_unit_cents;
   if (row.product_id && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) {
     const tier = pricingTier === 1 || pricingTier === 2 || pricingTier === 3 ? pricingTier : null;
     const statedCents = p && tier != null ? getStatedTierPriceCents(p, tier) : null;
     // Priced per the line's own billed unit (its quantity is in it), not the rate's.
-    out.price_per_unit_cents = p ? priceTextInLineUnit(p.unit_size, row.unit, statedCents) : '';
+    price = p ? priceTextInLineUnit(p.unit_size, row.unit, statedCents) : '';
   }
-  const rawCost = row.cost_per_unit_cents.trim();
-  if (batchJob && (p || wasSupplied) && isBlankOrZeroAmount(rawCost)) {
-    const stockUnit = p?.inventory_unit?.trim() || p?.unit_size?.trim();
-    const catalogCost = p?.current_cost ?? (wasSupplied ? null : 0);
-    out.cost_per_unit_cents = costTextWhenBillableAgain(rawCost, stockUnit, row.unit, catalogCost, costIsTyped);
-    if (costIsTyped && wasSupplied && !row.cost_manually_entered && out.cost_per_unit_cents === ''
-      && catalogCost != null && stockUnit && row.unit.trim()) {
-      const stock = normalizeRateUnit(stockUnit);
-      const form = p?.product_form ?? (stock === 'lb' || stock === 'ton' ? 'dry' : null);
-      const factor = fieldAppPricedQuantity(1, row.unit, stockUnit, form);
-      if (factor != null) {
-        // Older saves read the whole-cent field; current saves cost from the original stock rate.
-        return { ...out, cost_per_unit_cents: quantityTimesDollarsCents(factor, catalogCost).toString(), cost_from_catalog: true };
-      }
-    }
-  }
-  return out;
+  return { price_per_unit_cents: price, ...costWhenBillableAgain(row, p, batchJob, options) };
 }
 
 function jobCostInput(row: ChemRow) {

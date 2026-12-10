@@ -587,6 +587,20 @@ describe('SettingsPage — concurrent edits and retries', () => {
     expect(dialog.getByRole('checkbox', { name: 'Customers' })).not.toBeChecked();
   });
 
+  it('Enable All still clears an old page-key alias such as receiving-hub', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? [{ ...USERS[0], denied_pages: ['receiving-hub'] }] : []));
+    await renderPage();
+    const dialog = openUser('Sam Rep');
+    fireEvent.click(dialog.getByRole('button', { name: 'Enable All' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    const confirm = await screen.findAllByRole('button', { name: 'Save Changes' });
+    fireEvent.click(confirm[confirm.length - 1]);
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('admin_update_profile', {
+      target_user_id: 'rep-1', p_expected_updated_at: USERS[0].updated_at,
+      new_denied_pages: [], p_idempotency_key: expect.any(String),
+    }));
+  });
+
   it('keeps a stored Customers denial when an Office user becomes a sales rep', async () => {
     mockFrom.mockImplementation((table: string) => chain(table === 'profiles'
       ? [{ ...USERS[0], role: 'office', denied_pages: ['customers'] }] : []));

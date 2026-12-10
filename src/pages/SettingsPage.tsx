@@ -310,8 +310,9 @@ function UserPermissionsPanel({
     }
   };
 
-  // The bulk buttons touch only the switches shown, so a stored key with no switch here survives a role round trip.
-  const hiddenDenied = deniedPages.filter((k) => !rolePages.some((p) => p.key === k));
+  // The bulk buttons keep a stored denial of a page this role always keeps (no switch shown), so a sales rep's
+  // Customers denial survives a round trip through Office; old page-key aliases are still cleared as before.
+  const hiddenDenied = deniedPages.filter((k) => isAlwaysAllowed(role, k));
   const enableAll = () => onChange(hiddenDenied);
   const disableAll = () => onChange([...hiddenDenied, ...rolePages.map((p) => p.key)]);
 

@@ -80,7 +80,7 @@ test('partial spray prints the sprayed figures; season acres credit the payer', 
   await expect(row).toHaveCount(1);
 
   const save = async (click: () => Promise<void>, name: string) => {
-    const download = page.waitForEvent('download', { timeout: 60_000 });
+    const download = page.waitForEvent('download', { timeout: 60_000, predicate: (d) => d.suggestedFilename().toLowerCase().endsWith('.pdf') });
     await click();
     const path = test.info().outputPath(name);
     await (await download).saveAs(path);

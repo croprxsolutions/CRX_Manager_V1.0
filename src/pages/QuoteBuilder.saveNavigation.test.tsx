@@ -219,25 +219,77 @@ describe('QuoteBuilder — leaving a new quote', () => {
   // Bug (Taha, PR #3403, 2026-12-10): the template's draft was created, but the stale dirty
   // check blocked the move to it. "Keep editing" left the rep on /quotes/new, and picking the
   // template again created a SECOND draft.
-  it('one template pick creates one draft and opens it with no Unsaved Changes prompt', async () => {
+  describe('starting from a template', () => {
     const template = { id: 'template-1', template_name: 'Spring Burndown', is_active: true };
-    mockFrom.mockImplementation((table: string) => chain(
-      table === 'customers' ? [customer] : table === 'products' ? [product]
-        : table === 'quote_templates' ? [template] : [],
-    ));
-    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'create_quote_from_template'
-      ? { data: { quote_id: SAVED_ID, quote_number: 'Q-2026-0002' }, error: null }
-      : name === 'generate_quote_number' ? { data: 'Q-2026-0001', error: null } : { data: null, error: null }));
-    const router = renderNewQuote();
-    await fillInNewQuote();
+    beforeEach(() => {
+      mockFrom.mockImplementation((table: string) => chain(
+        table === 'customers' ? [customer] : table === 'products' ? [product]
+          : table === 'quote_templates' ? [template] : [],
+      ));
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'create_quote_from_template'
+        ? { data: { quote_id: SAVED_ID, quote_number: 'Q-2026-0002' }, error: null }
+        : name === 'generate_quote_number' ? { data: 'Q-2026-0001', error: null } : { data: null, error: null }));
+    });
+    const templateCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'create_quote_from_template');
+    async function pickTemplate() {
+      fireEvent.click(await screen.findByRole('button', { name: /Start from a template/ }));
+      fireEvent.click(await screen.findByRole('option', { name: 'Spring Burndown' }));
+    }
 
-    fireEvent.click(await screen.findByRole('button', { name: /Start from a template/ }));
-    fireEvent.click(await screen.findByRole('option', { name: 'Spring Burndown' }));
+    it('after only a customer pick, one pick creates one draft and opens it with no prompt', async () => {
+      const router = renderNewQuote();
+      const customerBox = await screen.findByRole('combobox', { name: 'Customer' });
+      fireEvent.change(customerBox, { target: { value: 'North' } });
+      fireEvent.click(await screen.findByRole('option', { name: /North Farm/ }));
 
-    expect(await screen.findByText(`Saved quote page ${SAVED_ID}`)).toBeInTheDocument();
-    expect(router.state.location.pathname).toBe(`/quotes/${SAVED_ID}`);
-    expect(screen.queryByText('Leave without saving?')).not.toBeInTheDocument();
-    expect(mockRpc.mock.calls.filter(([name]) => name === 'create_quote_from_template')).toHaveLength(1);
+      await pickTemplate();
+
+      expect(await screen.findByText(`Saved quote page ${SAVED_ID}`)).toBeInTheDocument();
+      expect(router.state.location.pathname).toBe(`/quotes/${SAVED_ID}`);
+      expect(screen.queryByText('Leave without saving?')).not.toBeInTheDocument();
+      expect(screen.queryByText('Start from this template?')).not.toBeInTheDocument();
+      expect(templateCalls()).toHaveLength(1);
+    });
+
+    it('with lines typed, asks BEFORE creating: Keep editing creates nothing, Use template creates one draft', async () => {
+      const router = renderNewQuote();
+      await fillInNewQuote();
+
+      await pickTemplate();
+      expect(await screen.findByText('Start from this template?')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+      await waitFor(() => expect(screen.queryByText('Start from this template?')).not.toBeInTheDocument());
+      expect(templateCalls()).toHaveLength(0);
+      expect(router.state.location.pathname).toBe('/quotes/new');
+      expect(screen.getByLabelText('Quantity')).toHaveValue(2);
+
+      await pickTemplate();
+      fireEvent.click(await screen.findByRole('button', { name: 'Use template' }));
+
+      expect(await screen.findByText(`Saved quote page ${SAVED_ID}`)).toBeInTheDocument();
+      expect(screen.queryByText('Leave without saving?')).not.toBeInTheDocument();
+      expect(templateCalls()).toHaveLength(1);
+    });
+
+    it('locks the form while the template draft is being created', async () => {
+      let release!: () => void;
+      mockRpc.mockImplementation((name: string) => (name === 'create_quote_from_template'
+        ? new Promise((resolve) => { release = () => resolve({ data: { quote_id: SAVED_ID, quote_number: 'Q-2026-0002' }, error: null }); })
+        : Promise.resolve(name === 'generate_quote_number' ? { data: 'Q-2026-0001', error: null } : { data: null, error: null })));
+      renderNewQuote();
+      const customerBox = await screen.findByRole('combobox', { name: 'Customer' });
+      fireEvent.change(customerBox, { target: { value: 'North' } });
+      fireEvent.click(await screen.findByRole('option', { name: /North Farm/ }));
+
+      await pickTemplate();
+      await waitFor(() => expect(templateCalls()).toHaveLength(1));
+      expect(screen.getByRole('combobox', { name: 'Customer' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Start from a template/ })).toBeDisabled();
+      release();
+
+      expect(await screen.findByText(`Saved quote page ${SAVED_ID}`)).toBeInTheDocument();
+      expect(templateCalls()).toHaveLength(1);
+    });
   });
 
   it('still prompts when the rep leaves a new quote with real unsaved edits', async () => {

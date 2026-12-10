@@ -10,3 +10,5 @@ Found by Sol on 2026-12-10 (all already in the code before the mr-a to mr-h fixe
 - **Carry-in hint uses the cached list (mr-j).** If the sprayer records a carried leftover after the list loads, the "carried in" warning can be missing although Confirm counts it. Next: read the rig's carry-over again when the tank form opens.
 - **Confirm recheck hides a closed job (mr-k).** The plan recheck at Confirm turns the first failure into "could not read", so on a shared tank an earlier timeout can hide another job's closure until the database refuses the confirm. Nothing is saved. Next: read every job's answer there too, as the tank start now does.
 - **Lost reply on a correction or leftover save (mr-l).** If the save commits and its reply is lost, the tablet can say it was not saved. A retry with the same key is safe. Next: check the load again after a failed save before saying so.
+
+_Logged 2026-12-10 by PR #3481 (known-issues orchestrator)._

@@ -3208,8 +3208,9 @@ export default function QuoteBuilder() {
     const result = assertRpcResult<{ quote_id: string; quote_number: string; season: number; remainder_rollover: boolean }>(data, 'rollover_quote_to_season');
     rolloverIdem.resetKeyFor(rollScope);
     // The page stays mounted on the new quote: a dialog left open would roll the new draft over on the next press.
-    // Only the opening that sent it: a late reply never closes a dialog opened again, on this quote or another.
-    if (rolloverOpeningRef.current === opening) setShowRolloverModal(false);
+    // Only the opening that sent it, still on its quote: a late reply never closes a dialog opened again, or one the
+    // route carried to another quote (Back, a link) while the reply was pending (Sol r1-r3 MED).
+    if (rolloverOpeningRef.current === opening && routeQuoteIdRef.current === rollScope) setShowRolloverModal(false);
     toast('success', `Rolled over to season ${result.season}: ${result.quote_number}`);
     navigate(`/quotes/${result.quote_id}`);
   };

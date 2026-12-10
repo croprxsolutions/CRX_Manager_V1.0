@@ -50,9 +50,10 @@ BEGIN
            jarf.field_id, f.field_name, jarf.extra_field_note AS note,
            -- #3150 audit: each payer is credited their share of the field, as the invoice bills it (exact; a sole
            -- payer's row keeps the acres as stored)
-           CASE WHEN pay.split_pct IS NULL OR pay.split_pct = 100
+           -- a split may total 99.99-100.01%; each share is its part of that total, as Create Invoice splits it
+           CASE WHEN pay.split_pct IS NULL OR pay.split_pct = pay.pct_total
                 THEN CASE WHEN jarf.id IS NULL THEN jar.applied_acres ELSE COALESCE(jarf.applied_acres, 0) END
-                ELSE trim_scale(COALESCE(jarf.applied_acres, 0) * pay.split_pct / 100) END AS acres,
+                ELSE trim_scale(round(COALESCE(jarf.applied_acres, 0) * pay.split_pct / pay.pct_total, 6)) END AS acres,
            public._field_work_pass_products(jar.id) AS products,
            j.application_service_id, s.name AS application_service_name,
            j.application_service_vendor_id AS outside_vendor_id, vn.name AS outside_vendor_name,
@@ -63,7 +64,8 @@ BEGIN
       -- The grower is whoever pays for the field on this job (Mason, 2026-12-10: matches the invoice): the job's saved
       -- split, else the field's Field Setup split (_job_transfer_shares_20270207, what Create Invoice bills). A pass
       -- with no field, or a field with no split on this job, stays on the job's customer.
-      LEFT JOIN LATERAL (SELECT s.customer_id, s.split_pct FROM public._job_transfer_shares_20270207(j.id) s
+      LEFT JOIN LATERAL (SELECT s.customer_id, s.split_pct, sum(s.split_pct) OVER () AS pct_total
+                           FROM public._job_transfer_shares_20270207(j.id) s
                           WHERE s.field_id = jarf.field_id) pay ON jarf.field_id IS NOT NULL
       JOIN public.customers c ON c.id = COALESCE(pay.customer_id, j.customer_id)
       LEFT JOIN public.fields f ON f.id = jarf.field_id

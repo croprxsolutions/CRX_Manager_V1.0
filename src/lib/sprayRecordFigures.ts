@@ -22,16 +22,22 @@ export interface SprayedFigures {
 /**
  * The job's sprayed record, picked as billing picks it (_job_sprayed_record_20270418): the oldest job-level record
  * that kept what was sprayed. Null before completion, or for a job completed before KI-185: the plan stands.
+ * `finishedForCrew`: a crew print of a finished job. Record access can hide the record from a crew member who is
+ * not the job's applicator; that print is refused rather than silently showing the plan (Luna 2026-12-10).
  */
-export async function readSprayedFigures(jobId: string): Promise<SprayedFigures | null> {
+export async function readSprayedFigures(jobId: string, finishedForCrew = false): Promise<SprayedFigures | null> {
   const { data, error } = await supabase
     .from('application_records')
     .select('id, created_at, sprayed_revision, job_applied_record_id, product_data, application_record_fields(field_id, acres)')
     .eq('source_type', 'job')
     .eq('source_id', jobId);
   if (error) throw error;
-  const record = ((data ?? []) as unknown as SprayRecordRow[])
-    .filter((rec) => rec.sprayed_revision != null && rec.job_applied_record_id == null)
+  const jobRecords = ((data ?? []) as unknown as SprayRecordRow[]).filter((rec) => rec.job_applied_record_id == null);
+  if (finishedForCrew && jobRecords.length === 0) {
+    throw new Error('This finished job\'s spray record is not available to you. Ask the office to print it.');
+  }
+  const record = jobRecords
+    .filter((rec) => rec.sprayed_revision != null)
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))[0];
   if (!record) return null;
   const fieldAcres = new Map<string, number>();

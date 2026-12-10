@@ -1497,7 +1497,7 @@ export default function JobDetail() {
     }
 
     // #3242 audit: a finished job prints what was sprayed, matching stock and the invoice.
-    const sprayed = !isNew && id ? await readSprayedFigures(id) : null;
+    const sprayed = !isNew && id ? await readSprayedFigures(id, isCrew && (status === 'completed' || status === 'invoiced')) : null;
     return buildApplicatorSheetData({
       job_number: jobNumber || 'draft',
       customers: billedCustomers,

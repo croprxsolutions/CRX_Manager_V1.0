@@ -15,37 +15,42 @@ import {
 const CANDIDATE = '20270423100000_season_acres_credit_payer.sql';
 const u = (n) => id(n);
 const X = {
-  growerA: u('c1'), growerB: u('c2'), growerC: u('c3'),
-  fieldOwnB: u('d1'), fieldShared: u('d2'), fieldNoSplit: u('d3'),
-  job: u('e1'), jobSaved: u('e2'), rec: u('f1'), recSaved: u('f2'),
+  growerA: u('c1'), growerB: u('c2'), growerC: u('c3'), growerD: u('c4'), growerE: u('c5'),
+  fieldOwnB: u('d1'), fieldShared: u('d2'), fieldNoSplit: u('d3'), fieldOdd: u('d4'),
+  job: u('e1'), jobSaved: u('e2'), jobOdd: u('e3'), rec: u('f1'), recSaved: u('f2'), recOdd: u('f3'),
 };
 
 function seedFixtures() {
   // Triggers off: the save paths' own provers cover their writers; this proof only reads.
   psql(`BEGIN; SET LOCAL session_replication_role = replica;
   INSERT INTO public.customers (id, farm_name) VALUES
-    ('${X.growerA}', '[SAP] Grower A'), ('${X.growerB}', '[SAP] Grower B'), ('${X.growerC}', '[SAP] Grower C');
+    ('${X.growerA}', '[SAP] Grower A'), ('${X.growerB}', '[SAP] Grower B'), ('${X.growerC}', '[SAP] Grower C'),
+    ('${X.growerD}', '[SAP] Grower D'), ('${X.growerE}', '[SAP] Grower E');
   INSERT INTO public.fields (id, customer_id, field_name) VALUES
     ('${X.fieldOwnB}', '${X.growerB}', '[SAP] B field'), ('${X.fieldShared}', '${X.growerB}', '[SAP] Shared field'),
-    ('${X.fieldNoSplit}', '${X.growerA}', '[SAP] No split field');
+    ('${X.fieldNoSplit}', '${X.growerA}', '[SAP] No split field'), ('${X.fieldOdd}', '${X.growerD}', '[SAP] Odd split field');
   INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES
     ('${X.fieldOwnB}', '${X.growerB}', 100, true),
-    ('${X.fieldShared}', '${X.growerB}', 50, true), ('${X.fieldShared}', '${X.growerC}', 50, false);
+    ('${X.fieldShared}', '${X.growerB}', 50, true), ('${X.fieldShared}', '${X.growerC}', 50, false),
+    -- Create Invoice accepts a split totalling 99.99-100.01% and splits by that total.
+    ('${X.fieldOdd}', '${X.growerD}', 50, true), ('${X.fieldOdd}', '${X.growerE}', 49.99, false);
   -- Job A: grower A's job carrying grower B's field, a B/C shared field and a field with no split.
   INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status) VALUES
     ('${X.job}', 'SAP-1', '${X.growerA}', '2027-04-12', 2027, 'in_progress'),
-    ('${X.jobSaved}', 'SAP-2', '${X.growerA}', '2027-04-13', 2027, 'in_progress');
+    ('${X.jobSaved}', 'SAP-2', '${X.growerA}', '2027-04-13', 2027, 'in_progress'),
+    ('${X.jobOdd}', 'SAP-3', '${X.growerA}', '2027-04-14', 2027, 'in_progress');
   INSERT INTO public.job_fields (job_id, field_id, acres_to_treat) VALUES
     ('${X.job}', '${X.fieldOwnB}', 100), ('${X.job}', '${X.fieldShared}', 50), ('${X.job}', '${X.fieldNoSplit}', 10),
-    ('${X.jobSaved}', '${X.fieldOwnB}', 30);
+    ('${X.jobSaved}', '${X.fieldOwnB}', 30), ('${X.jobOdd}', '${X.fieldOdd}', 100);
   -- The split saved on the job wins over Field Setup's (what the invoice bills).
   INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary) VALUES
     ('${X.jobSaved}', '${X.fieldOwnB}', '${X.growerC}', 100, true);
   INSERT INTO public.job_applied_records (id, job_id, application_date) VALUES
-    ('${X.rec}', '${X.job}', '2027-04-12'), ('${X.recSaved}', '${X.jobSaved}', '2027-04-13');
+    ('${X.rec}', '${X.job}', '2027-04-12'), ('${X.recSaved}', '${X.jobSaved}', '2027-04-13'),
+    ('${X.recOdd}', '${X.jobOdd}', '2027-04-14');
   INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres) VALUES
     ('${X.rec}', '${X.fieldOwnB}', 80), ('${X.rec}', '${X.fieldShared}', 40.50), ('${X.rec}', '${X.fieldNoSplit}', 10),
-    ('${X.recSaved}', '${X.fieldOwnB}', 30);
+    ('${X.recSaved}', '${X.fieldOwnB}', 30), ('${X.recOdd}', '${X.fieldOdd}', 100);
   COMMIT;`);
 }
 
@@ -68,11 +73,15 @@ const CASES = [
   { name: 'P3 grower totals follow the payers and still add up to every acre sprayed', body: `
     ${report}
     ${growerTotals}
-    ${expect("v = '[SAP] Grower A=10,[SAP] Grower B=100.25,[SAP] Grower C=50.25'", 'v')}` },
-  { name: 'R1 the service total is unchanged (160.50 acres)', regression: true, body: `
+    ${expect("v = '[SAP] Grower A=10,[SAP] Grower B=100.25,[SAP] Grower C=50.25,[SAP] Grower D=50.005001,[SAP] Grower E=49.994999'", 'v')}` },
+  { name: 'P4 a split totalling 99.99% shares out every sprayed acre, as the invoice does', body: `
+    ${report}
+    ${rowsOf(X.jobOdd)}
+    ${expect("v = '[SAP] Odd split field|[SAP] Grower D|50.005001,[SAP] Odd split field|[SAP] Grower E|49.994999'", 'v')}` },
+  { name: 'R1 the service total stays every acre sprayed (260.50 acres)', regression: true, body: `
     ${report}
     SELECT string_agg(e->>'acres', ',') INTO v FROM jsonb_array_elements(r->'totals_by_service') e;
-    ${expect("v::numeric = 160.50", 'v')}` },
+    ${expect("v::numeric = 260.50", 'v')}` },
   { name: 'R2 still office only: an applicator is refused', regression: true, uid: USERS.applicator, body: `
     BEGIN ${report} t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN t := SQLERRM; END;
     ${expect("t = 'INSUFFICIENT_ROLE'", 't')}` },

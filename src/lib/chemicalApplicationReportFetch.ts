@@ -47,6 +47,7 @@ interface ReportJobRow {
   job_number: string;
   job_date: string;
   scheduled_time: string | null;
+  status: string | null;
   applicator_id: string | null;
   loader_comment: string | null;
   customer: { farm_name: string | null; account_number: string | null } | null;
@@ -103,7 +104,7 @@ export async function fetchChemicalApplicationReportData(
 ): Promise<ApplicatorSheetData | null> {
   const query = office
     ? supabase.from('jobs').select(`
-      id, job_number, job_date, scheduled_time, applicator_id, loader_comment,
+      id, job_number, job_date, scheduled_time, status, applicator_id, loader_comment,
       customer:customers(farm_name, account_number),
       vehicle:vehicles(vehicle_name),
       job_fields(field_id, acres_to_treat, crop, pests, sort_order,
@@ -112,7 +113,7 @@ export async function fetchChemicalApplicationReportData(
         product:products(product_name))
     `)
     : supabase.from('jobs_crew').select(`
-      id, job_number, job_date, scheduled_time, applicator_id, loader_comment,
+      id, job_number, job_date, scheduled_time, status, applicator_id, loader_comment,
       customer:customers_crew(farm_name, account_number),
       vehicle:vehicles(vehicle_name),
       job_fields(field_id, acres_to_treat, crop, pests, sort_order,
@@ -195,7 +196,7 @@ export async function fetchChemicalApplicationReportData(
       : resolvedCustomers;
 
   // #3242 audit: a finished job prints what was sprayed, matching stock and the invoice.
-  const sprayed = await readSprayedFigures(jobId);
+  const sprayed = await readSprayedFigures(jobId, !office && (r.status === 'completed' || r.status === 'invoiced'));
   const fields: RawSheetField[] = sprayedFields(sprayed, (r.job_fields || [])
     .filter((f) => f.field_id)
     .map((f) => ({

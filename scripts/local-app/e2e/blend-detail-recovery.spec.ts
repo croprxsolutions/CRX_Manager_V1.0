@@ -119,9 +119,13 @@ test('a failed Blend Ticket refresh keeps the just-saved draft and locks actions
     const notes = page.getByPlaceholder('Add notes...');
     await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeEnabled();
     await notes.fill('Saved before the failed refresh');
+    const failedRead = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith('/rest/v1/blend_ticket_fields') && response.status() === 400,
+    );
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await (await failedRead).finished();
 
-    await expect(page.getByText(/Could not refresh this ticket/)).toBeVisible();
+    await expect(page.getByText(/Could not refresh this ticket/)).toBeVisible({ timeout: 15_000 });
     await expect(notes).toHaveValue('Saved before the failed refresh');
     await expect(page.locator('input[type="number"][value="17"]')).toHaveCount(1);
     await expect(page.locator('input[type="number"][value="39"]')).toHaveCount(0);

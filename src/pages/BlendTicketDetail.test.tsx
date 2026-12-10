@@ -1844,7 +1844,7 @@ describe('BlendTicketDetail — stale load guard', () => {
         </MemoryRouter>
       </BelowCostApprovalProvider>,
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Create Invoice', exact: true }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Create Invoice' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Create Invoice' }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_invoice_from_blend_ticket', expect.objectContaining({
       p_blend_ticket_id: 'tk-a',

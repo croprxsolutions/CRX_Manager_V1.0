@@ -2,7 +2,7 @@
 -- ROLLED-BACK smoke: a credited return reduces the rep's commission, and the profit reports take it back in the
 -- credit's month (KI-13 return part, KI-184)
 -- ----------------------------------------------------------------------------
--- RED-FIRST (8 Dec): written before 20270420090000_commission_follows_credited_returns.sql. On staging every return
+-- RED-FIRST (8 Dec): written before 20270422200100_commission_follows_credited_returns.sql. On staging every return
 -- case below fails with its own label; the controls (I, K) pass. After the migration the whole chain passes.
 --
 -- Mason, 3 Dec: "A credited return reduces the rep's commission (10 ordered, 6 billed, 2 returned → commission on 4).

@@ -1,4 +1,4 @@
--- Rollback of 20270420090000_commission_follows_credited_returns.sql (its own reviewed migration when needed; proven by
+-- Rollback of 20270422200100_commission_follows_credited_returns.sql (its own reviewed migration when needed; proven by
 -- scripts/smoke/prove-commission-follows-credited-returns-real-schema.mjs). Run as ONE transaction.
 -- Puts back M4's three bodies (20270308140000, 20270206110000) and its two invoice triggers without credit memos, puts
 -- every sale with a credited return back on its base before returns (the rows the settle moved are marked, so M4's own
@@ -34,9 +34,9 @@ BEGIN
      OR to_regclass('public.commission_return_takebacks') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.commissions'::regclass
                      AND attname = 'returned_cents' AND NOT attisdropped) THEN
-    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: 20270420090000 is not applied';
+    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: 20270422200100 is not applied';
   END IF;
-  -- The eleven bodies exactly as 20270420090000 wrote them, so this never overwrites a later change (Sol r1 MED 14).
+  -- The eleven bodies exactly as 20270422200100 wrote them, so this never overwrites a later change (Sol r1 MED 14).
   IF (SELECT string_agg(md5(replace(prosrc, chr(13), '')), ',' ORDER BY oid::regprocedure::text) FROM pg_proc
        WHERE oid IN ('public._settle_order_commission_20270306(uuid)'::regprocedure,
                      'public._invoice_lines_settle_commission_20270306()'::regprocedure,
@@ -50,7 +50,7 @@ BEGIN
                      'public._commission_takeback_refuses_delete_20270420()'::regprocedure,
                      'public._commission_returned_cents_follows_writer_20270420()'::regprocedure))
      IS DISTINCT FROM '156a763f0bc9e7c0ffaa3475bb534b76,6c32255fc3340e643fbb330638646c93,765a291a152c67c3f656584342ad4242,8dece497903f11dc48b88ce0487d795d,99c7519caa2ca4b9b54a81eaffa23d6f,1537755f28ecc9b489b935369034af6c,1e11d5ca18888e9cde2eb5b228eff23a,9e626d96b931c8b34c4da7aafd0b8a0f,b08a0ecacdcc94fa8017d6b426cde602,18a223f995ca66f5dd10bc174d7bbbb2,25607158b7c03c278b0a9218c9d67e89' THEN
-    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270420090000';
+    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270422200100';
   END IF;
   -- A closed month whose take-backs do not net to zero would get that commission back in the reports once the ledger
   -- goes: stop by name (a credit and its void in one month net to zero and change nothing; Sol r3 LOW 22).

@@ -10,8 +10,11 @@
 --   title 'Acres added to your program', message '<who> linked <field> on job <job number> to <quote number> · <plan>
 --   (section <n>) for <paying farm>.' (the plan label the Job Detail picker shows), notification_type 'payer_program_link',
 --   related to the job (related_entity_type 'job', the job id), created_by the person saving (the bell shows "From <name>").
---   An owner whose Jobs page is turned off (denied_pages has 'jobs'; admins are never limited, as in the page-access
---   helpers) gets a short notice instead (Taha, 2026-12-09 "2819 A"): 'Acres were added to your program <quote number> ·
+--   The full notice goes only to an owner who could read this link in the app (Taha, 2026-12-10, refining 2026-12-09
+--   "2819 A"; the rule of _can_read_job_payer_programs(ARRAY['jobs', 'program-tracker'])): an active admin, or an active
+--   sales rep with neither 'jobs' nor 'program-tracker' in denied_pages. Anyone else (Jobs or Program Tracker off, a role
+--   with no Jobs page such as office or driver, an applicator, or a deactivated owner) gets a short notice instead:
+--   'Acres were added to your program <quote number> ·
 --   <plan> (section <n>).', related to the quote (related_entity_type 'quote', the quote id), so no job id, job number,
 --   field, farm or sender name reaches them; created_by is NULL (a system notice), so the bell shows no "From <name>".
 -- No notice when: the owner links it themselves, the link is cleared, the same plan is saved again, the quote has no creator,
@@ -245,15 +248,16 @@ BEGIN
       BEGIN
         INSERT INTO public.notifications
           (user_id, title, message, notification_type, related_entity_type, related_entity_id, created_by)
-        -- An owner whose Jobs page is turned off (and who is not an admin, as in the page-access helpers) gets a short
-        -- notice about the quote, with no job, field, farm or sender, and no sender recorded (Taha, 2026-12-09 "2819 A").
+        -- Only an owner who could read this link in the app (an active admin, or an active sales rep with Jobs and Program
+        -- Tracker on, as in _can_read_job_payer_programs) gets the full notice; anyone else gets a short notice about the
+        -- quote, with no job, field, farm or sender, and no sender recorded (Taha, 2026-12-09 "2819 A", 2026-12-10).
         SELECT q.created_by, 'Acres added to your program',
-          CASE WHEN owner_jobs_off THEN format('Acres were added to your program %s · %s (section %s).', q.quote_number, plan_label, plan_no)
+          CASE WHEN owner_short THEN format('Acres were added to your program %s · %s (section %s).', q.quote_number, plan_label, plan_no)
           ELSE format('%s linked %s on job %s to %s · %s (section %s) for %s.',
             COALESCE(NULLIF(btrim(actor.full_name), ''), 'Someone'), f.field_name, j.job_number, q.quote_number,
             plan_label, plan_no, c.farm_name) END,
-          'payer_program_link', CASE WHEN owner_jobs_off THEN 'quote' ELSE 'job' END,
-          CASE WHEN owner_jobs_off THEN q.id ELSE p_job_id END, CASE WHEN owner_jobs_off THEN NULL ELSE v_actor END
+          'payer_program_link', CASE WHEN owner_short THEN 'quote' ELSE 'job' END,
+          CASE WHEN owner_short THEN q.id ELSE p_job_id END, CASE WHEN owner_short THEN NULL ELSE v_actor END
         FROM public.quotes q
         JOIN public.quote_sections prog ON prog.id = p_section_id AND prog.quote_id = q.id
         JOIN public.jobs j ON j.id = p_job_id
@@ -262,7 +266,8 @@ BEGIN
         LEFT JOIN public.profiles actor ON actor.id = v_actor
         LEFT JOIN public.profiles prog_owner ON prog_owner.id = q.created_by
         CROSS JOIN LATERAL (SELECT
-          COALESCE(prog_owner.role IS DISTINCT FROM 'admin' AND 'jobs' = ANY (prog_owner.denied_pages), false) AS owner_jobs_off,
+          NOT COALESCE(prog_owner.is_active AND (prog_owner.role = 'admin' OR (prog_owner.role = 'sales_rep'
+            AND NOT (COALESCE(prog_owner.denied_pages, ARRAY[]::text[]) && ARRAY['jobs', 'program-tracker']))), false) AS owner_short,
           COALESCE(NULLIF(btrim(prog.section_name), ''), 'Unnamed plan') AS plan_label,
           (SELECT count(*) FROM public.quote_sections prior WHERE prior.quote_id = prog.quote_id
             AND (prior.sort_order, prior.id) <= (prog.sort_order, prog.id)) AS plan_no) AS lbl
@@ -299,7 +304,7 @@ $create_link$;
     FOR INSERT TO authenticated WITH CHECK (notification_type IS DISTINCT FROM 'payer_program_link');
 
   EXECUTE v_fp_sql INTO v_fp USING 'public.set_job_payer_program_link(uuid,uuid,uuid,uuid,uuid,text)';
-  IF v_fp IS DISTINCT FROM '2a6d5d0385ba9bb3b1fe88c60c76a966' THEN
+  IF v_fp IS DISTINCT FROM '8a440f38a6709f9d2acfcb480712c878' THEN
     RAISE EXCEPTION 'PROGRAM_OWNER_NOTICE_POSTFLIGHT: set_job_payer_program_link is not exactly this file''s definition (body, owner, grants or settings differ)';
   END IF;
   -- Count the overloads again after the replacement, so an extra one created meanwhile and already committed is seen.

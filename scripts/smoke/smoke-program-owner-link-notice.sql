@@ -200,6 +200,39 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL step 9: the refused insert left a payer_program_link row';
   END IF;
 
+  -- 10. The full notice goes only to an owner who could read this link in the app (the rule of
+  --     _can_read_job_payer_programs: an active admin, or an active sales rep with Jobs and Program Tracker on; Sol final
+  --     HIGH). Rep A with Jobs on but Program Tracker off gets the short notice.
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  UPDATE public.profiles SET denied_pages = ARRAY['program-tracker'] WHERE id = v_rep_a;
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_rep_b::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep_b, 'role', 'authenticated')::text, true);
+  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_one, v_plan_two, 'notice-b-tracker-off-' || v_tag);
+  RESET ROLE;
+  IF (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a AND notification_type = 'payer_program_link' AND related_entity_type = 'job') <> 3
+     OR (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a AND notification_type = 'payer_program_link' AND related_entity_type = 'quote'
+           AND created_by IS NULL AND message = format('Acres were added to your program NOTICE-PROG-%s · Corn program (section 1).', v_tag)) <> 1 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 10: an owner with Program Tracker off must get the short notice only';
+  END IF;
+
+  -- 11. Rep A is moved to the office role (Settings drops page keys the new role does not have, so denied_pages is empty):
+  --     still the short notice, never the job details.
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  UPDATE public.profiles SET role = 'office', denied_pages = '{}' WHERE id = v_rep_a;
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_rep_b::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep_b, 'role', 'authenticated')::text, true);
+  PERFORM public.set_job_payer_program_link(v_job, v_field, v_payer, v_plan_two, v_plan_one, 'notice-b-office-' || v_tag);
+  RESET ROLE;
+  IF (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a AND notification_type = 'payer_program_link' AND related_entity_type = 'job') <> 3
+     OR (SELECT count(*) FROM public.notifications WHERE user_id = v_rep_a AND notification_type = 'payer_program_link' AND related_entity_type = 'quote'
+           AND created_by IS NULL AND message = format('Acres were added to your program NOTICE-PROG-%s · Unnamed plan (section 2).', v_tag)) <> 2 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL step 11: an owner whose role has no Jobs page must get the short notice only';
+  END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END;
 $smoke$;

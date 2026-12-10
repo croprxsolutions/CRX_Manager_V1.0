@@ -24,3 +24,7 @@
 - MED (Sol final head): the rollback drops the policy by name; if a later migration widens the same policy, the rollback would drop that too. It also leaves the migration ledger row in place (the rollback script is not a migration).
 - LOW (Sol final head): an owner with both Jobs and Quotes off who opens the short notice from the inbox is sent to Quotes and redirected away.
 - LOW (Sol final head, tooling): the smoke registry marks the notice smoke `psql_only`, so the runner could pick it for a shared database; the prover's reuse mode does not seed the harness users.
+- MED (Sol, 09cefb038): the type reservation relies on browser users having no UPDATE on `notifications.notification_type` (revoked today by `20270310150000`); the migration does not re-check that grant.
+- MED (Sol, 09cefb038): after a rollback the type is no longer reserved, so notices sent before it share their type with any a rep sends afterwards.
+- LOW (Sol, 09cefb038): the history row and the notice read field and plan names in separate statements, so a rename committed between them can label the same save differently.
+- LOW (Sol, 09cefb038, proof only): steps 10-11 of the smoke check the short notice's own row, not every other row; the drift proof's "nothing changed" compares the function only, not the policy or table.

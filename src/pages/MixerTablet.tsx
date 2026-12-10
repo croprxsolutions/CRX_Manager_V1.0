@@ -129,7 +129,7 @@ export default function MixerTablet() {
     setSaving(true);
     try {
       if (await planChangedWhileOpen()) {
-        toast('error', 'The office changed the plan for this job while this tank was open. Go back to jobs and start this tank again: it will show the new plan. Nothing was saved.');
+        toast('error', 'The office changed the plan for this job while this tank was open, or it could not be checked. Go back to jobs and start this tank again: it will show the current plan. Nothing was saved.');
         return;
       }
       const load = await confirmLoad(request, tankConfirmKey(request.loadId));
@@ -145,12 +145,13 @@ export default function MixerTablet() {
     }
   }
 
-  // A plan that cannot be read again leaves the confirm to the database's own checks, as when the form opened unread.
+  // A form opened on an unreadable plan leaves the confirm to the database's own checks. A form opened on a read plan
+  // must read it again: a failed re-read refuses the confirm, as a change could not be ruled out (Luna HIGH).
   async function planChangedWhileOpen(): Promise<boolean> {
     if (view.kind !== 'mix' || !view.recipe) return false;
     const opened = view.recipe;
     const now = await loadRecipe(view.jobs.map((job) => job.job_id)).catch(() => null);
-    return now != null && planFingerprint(now) !== planFingerprint(opened);
+    return now == null || planFingerprint(now) !== planFingerprint(opened);
   }
 
   async function afterLoadChange(loadId: string, fallback: FieldLoad | null, message: string) {

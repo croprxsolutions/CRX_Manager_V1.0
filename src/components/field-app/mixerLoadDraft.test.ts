@@ -200,6 +200,11 @@ describe('proposeRows', () => {
     expect(changedPlan).toEqual(['J-1']);
   });
 
+  it('a save in the tank\'s own millisecond starts fresh, as finer database time is lost (Luna MED)', () => {
+    const { changedPlan } = proposeRows([job({ rig_last_load: herbLoad() })], [line({ saved_at: TANK })], warehouses);
+    expect(changedPlan).toEqual(['J-1']);
+  });
+
   it('a line with no saved time (database change not applied yet) starts fresh from the plan', () => {
     expect(proposeRows([job({ rig_last_load: herbLoad() })], [line({ saved_at: null })], warehouses).changedPlan).toEqual(['J-1']);
   });

@@ -169,7 +169,8 @@ export function planFingerprint(lines: RecipeLine[]): string {
 function planChangedSince(lines: RecipeLine[], lastInputs: MixInput[], jobId: string, confirmedAt: string): boolean {
   if (lines.length === 0) return true;
   const tankTime = Date.parse(confirmedAt);
-  if (lines.some((line) => !line.saved_at || !(Date.parse(line.saved_at) <= tankTime))) return true;
+  // Strictly before: a JS time keeps only milliseconds, so a save in the tank's own millisecond counts as a change (Luna MED).
+  if (lines.some((line) => !line.saved_at || !(Date.parse(line.saved_at) < tankTime))) return true;
   const byId = new Map(lines.map((line) => [line.id, line]));
   return lastInputs.some((input) => {
     if (input.originating_job_id !== jobId) return false;

@@ -48,16 +48,18 @@ describe('invoice PDF page breaks (real jsPDF)', () => {
     expect(lastPage).toBeGreaterThan(whoPays.page); // the payer table did run over
     const pageBottom = doc.internal.pageSize.getHeight() - 66;
     const payerTableRight = doc.internal.pageSize.getWidth() - 42 - 210 - 24;
-    for (const label of ['Products', 'Invoice total', 'Balance due']) {
+    for (const label of ['Products', 'Invoice total', 'Total due']) {
       expect(at(label).page).toBe(whoPays.page);
       expect(at(label).y).toBeGreaterThan(whoPays.y);
       expect(at(label).y).toBeLessThan(pageBottom);
       expect(at(label).x).toBeGreaterThan(payerTableRight); // beside the payer table, never over it
     }
-    // The pay note follows the payer table on the last page, below it.
+    // The pay note follows the payer table on the last page, below it (M10: the activity log follows the note).
     const note = at('Please pay by 12/06/2026.');
     expect(note.page).toBe(lastPage);
-    expect(note.y).toBeGreaterThan(doc.lastAutoTable.finalY);
+    expect(at('Delivery total').page).toBe(lastPage);
+    expect(note.y).toBeGreaterThan(at('Delivery total').y);
+    expect(at('INVOICE ACTIVITY LOG').y).toBeGreaterThan(note.y);
     expect(at(`Page ${lastPage} of ${lastPage}`).page).toBe(lastPage);
   });
 });
@@ -130,5 +132,86 @@ describe('invoice PDF very long values (real jsPDF)', () => {
     expect(fields.some((d) => d.text.includes('Test Field Number 600'))).toBe(true); // nothing is dropped
     expect(new Set(fields.map((d) => d.page)).size).toBeGreaterThan(1);
     for (const d of fields) expect(d.y).toBeLessThanOrEqual(doc.internal.pageSize.getHeight() - 66);
+  });
+});
+
+// M10: the Chem Man additions, drawn with the real libraries.
+describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
+  const page1: InvoicePdfData = {
+    invoice_number: 'CS-2026-0012-1', invoice_date: '2026-11-03', due_date: '2026-12-03', invoice_type: 'chemical_sale', bill_split_on_load: true, status: 'posted',
+    customer_name: 'Maple Hollow Farms', account_number: 'C-1042', header_notes: 'Glyphosate @ 32 oz/acre',
+    items: [{ description: 'Glyphosate 54 (2.5 gal)', product_name: 'Glyphosate 54 (2.5 gal)', quantity: 159, unit_size: 'GL', unit_price_cents: 1766, extended_cents: 280794 }],
+    shares: [
+      { customer_name: 'Maple Hollow Farms', split_percentage: 60, acres: null, amount_cents: 280794, invoice_number: 'CS-2026-0012-1' },
+      { customer_name: 'Cedar Ridge Ag', split_percentage: 40, acres: null, amount_cents: 187196, invoice_number: 'CS-2026-0012-2' },
+    ],
+    total_amount_cents: 280794, total_cost_cents: 0, paid_amount_cents: 150000, prepay_applied_cents: 0, credit_applied_cents: 10596, balance_cents: 120198,
+    activity: [
+      { kind: 'PAY', date: '2026-11-20', cents: 150000, description: 'Payment, check #1043' },
+      { kind: 'CREDIT', date: '2026-11-25', cents: 10596, description: 'Credit memo CM-2026-0003 applied' },
+    ],
+    options: { show_shares: true, show_price_per_acre: false, show_epa_registration: true },
+  };
+  const page2: InvoicePdfData = {
+    ...page1, invoice_number: 'CS-2026-0012-2', customer_name: 'Cedar Ridge Ag', account_number: 'C-1077',
+    items: [{ description: 'Glyphosate 54 (2.5 gal)', product_name: 'Glyphosate 54 (2.5 gal)', quantity: 106, unit_size: 'GL', unit_price_cents: 1766, extended_cents: 187196 }],
+    total_amount_cents: 187196, paid_amount_cents: 183452, credit_applied_cents: 0, write_off_cents: 3744, discount_earned_cents: 3744, balance_cents: 0, status: 'paid',
+    activity: [
+      { kind: 'PAY', date: '2026-11-10', cents: 183452, description: 'Payment, check #2210' },
+      { kind: 'WRITE-OFF', date: '2026-11-10', cents: 3744, description: 'Write-off', reason: 'early pay' },
+    ],
+  };
+  const draw = (data: InvoicePdfData) => {
+    const log: Drawn[] = [];
+    const doc = drawInvoicePdf({ jsPDF: recordingPdf(log), autoTable }, data);
+    return { doc, log, texts: log.map((d) => d.text), at: (t: string) => log.find((d) => d.text === t) };
+  };
+
+  it('labels Total due, prints the Comment, and an activity log ending at the total due', () => {
+    const { texts } = draw(page1);
+    expect(texts).toContain('Total due');
+    expect(texts).not.toContain('Balance due');
+    expect(texts).toContain('Comment:');
+    expect(texts).toContain('INVOICE ACTIVITY LOG');
+    // The log's rows, each followed by its balance; the last row is the total due.
+    const i = texts.indexOf('Payment, check #1043');
+    expect(texts.slice(i, i + 3)).toEqual(['Payment, check #1043', '-$1,500.00', '$1,307.94']);
+    const j = texts.lastIndexOf('Total due');
+    expect(texts[j + 1]).toBe('$1,201.98');
+  });
+
+  it('prints the tear-off stub at the foot of the last page while money is owed', () => {
+    const { doc, at, texts } = draw(page1);
+    const stub = at('Detach and return this part with your payment')!;
+    expect(stub.page).toBe(doc.getNumberOfPages());
+    expect(stub.y).toBeGreaterThan(doc.internal.pageSize.getHeight() - 66 - 128);
+    expect(texts).toContain('Amount enclosed');
+    expect(texts).toContain('Write CS-2026-0012-1 on your check.');
+    expect(texts[texts.indexOf('Account #', texts.indexOf('PLEASE MAIL WITH PAYMENT TO')) + 1]).toBe('C-1042');
+  });
+
+  it('a paid invoice: no stub, no pay note, the taken discount reads Early-pay discount, and Paid in full', () => {
+    const { texts } = draw(page2);
+    expect(texts).not.toContain('Detach and return this part with your payment');
+    expect(texts.some((t) => t.startsWith('Please pay by'))).toBe(false);
+    expect(texts).toContain('Early-pay discount');
+    expect(texts).not.toContain('Write-off');
+    expect(texts).not.toContain('Discount earned (if paid early)');
+    expect(texts).toContain('Paid in full on 11/10/2026. Thank you.');
+  });
+
+  it('a draft that owes prints no stub (not yet billed)', () => {
+    expect(draw({ ...page1, status: 'draft' }).texts).not.toContain('Detach and return this part with your payment');
+  });
+
+  it('one file, one invoice per page set: each numbers its own pages and keeps its own quantities', () => {
+    const first = draw(page1);
+    // The second invoice draws into the first's document, so its text lands in the first's record.
+    expect(drawInvoicePdf({ jsPDF: recordingPdf([]), autoTable }, page2, first.doc)).toBe(first.doc);
+    expect(first.doc.getNumberOfPages()).toBe(2);
+    expect(first.log.filter((d) => d.text.startsWith('Page ')).map((d) => [d.text, d.page])).toEqual([['Page 1 of 1', 1], ['Page 1 of 1', 2]]);
+    expect(first.at('159.00 GL')!.page).toBe(1);
+    expect(first.at('106.00 GL')!.page).toBe(2);
+    expect(first.log.filter((d) => d.text === 'Write CS-2026-0012-2 on your check.')).toEqual([]); // paid: no stub on page 2
   });
 });

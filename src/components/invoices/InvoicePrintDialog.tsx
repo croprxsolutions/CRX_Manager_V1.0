@@ -13,6 +13,11 @@ interface InvoicePrintDialogProps {
   hasShares: boolean;
   /** A Bill Split invoice prints its payer table unless someone unticks it. */
   sharesOnByDefault?: boolean;
+  /**
+   * M10: a Bill Split's payers this user may open (two or more offer "One page per customer on split sales").
+   * Each prints its own saved invoice as a page of one file.
+   */
+  payerPages?: Array<{ customer_name: string; invoice_number?: string | null; split_percentage: number }>;
   onPrint: (options: InvoicePrintOptions) => void;
   loading?: boolean;
 }
@@ -35,6 +40,7 @@ function PrintOptions({
   invoiceType,
   hasShares,
   sharesOnByDefault = false,
+  payerPages = [],
   onPrint,
   loading,
 }: Omit<InvoicePrintDialogProps, 'open' | 'invoiceNumbers' | 'loading'> & { invoiceNumbers: string[]; loading: boolean }) {
@@ -53,13 +59,19 @@ function PrintOptions({
   const [showEpa, setShowEpa] = useState(true);
   // Field-app parity #30: ChemMan "Print" (current) vs "Old Print" (legacy).
   const [format, setFormat] = useState<'current' | 'legacy'>('current');
+  // M10: Chem Man prints a page per payer of a split sale, so it starts on for a chemical sale (Taha, "M10 A A").
+  const offersPages = !isBatch && payerPages.length > 1;
+  const [pagePerPayer, setPagePerPayer] = useState(offersPages && invoiceType === 'chemical_sale');
+  const onePerPayer = offersPages && pagePerPayer;
 
   const handlePrint = () => {
     onPrint({
-      show_shares: showShares,
+      // Each page shows who pays, so its payer sees the whole sale (M10).
+      show_shares: showShares || onePerPayer,
       show_price_per_acre: showPricePerAcre,
       show_epa_registration: showEpa,
       format,
+      ...(onePerPayer ? { one_page_per_payer: true } : {}),
     });
   };
 
@@ -99,23 +111,11 @@ function PrintOptions({
         </div>
       </fieldset>
 
+      {offersPages && <SplitSaleOption payerPages={payerPages} checked={pagePerPayer} onChange={setPagePerPayer} disabled={loading} />}
+
       <fieldset disabled={loading} className="space-y-3">
         <legend className="text-xs font-medium text-secondary mb-1.5">Include</legend>
-        {hasShares && (
-          <label className="flex min-h-11 md:min-h-0 items-center gap-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={showShares}
-              onChange={(e) => setShowShares(e.target.checked)}
-              className="w-4 h-4 rounded border-gray-300 text-crx-green focus:ring-crx-green"
-            />
-            <div>
-              {/* Only a Bill Split prints its shares by default; its payers may be landlords, not growers. */}
-              <div className="text-sm font-medium text-nav-dark">{sharesOnByDefault ? 'Show who pays' : 'Show grower shares'}</div>
-              <div className="text-xs text-secondary">{sharesOnByDefault ? 'Each payer, their share and amount' : 'Split percentages, acres, and amounts per grower'}</div>
-            </div>
-          </label>
-        )}
+        {hasShares && <SharesOption billSplit={sharesOnByDefault} checked={showShares} locked={onePerPayer} onChange={setShowShares} />}
 
         {isFieldApp && (
           <label className="flex min-h-11 md:min-h-0 items-center gap-3 cursor-pointer">
@@ -156,9 +156,69 @@ function PrintOptions({
           onClick={handlePrint}
           loading={loading}
         >
-          {isBatch ? `Download ${count} PDFs` : 'Download PDF'}
+          {downloadLabel(count, onePerPayer ? payerPages.length : 0)}
         </Button>
       </div>
     </div>
+  );
+}
+
+function downloadLabel(count: number, pages: number): string {
+  if (count > 1) return `Download ${count} PDFs`;
+  return pages > 1 ? `Download PDF (${pages} invoices)` : 'Download PDF';
+}
+
+/** M10: "One page per customer on split sales", naming each page's payer, invoice and share. */
+function SplitSaleOption({ payerPages, checked, onChange, disabled }: {
+  payerPages: NonNullable<InvoicePrintDialogProps['payerPages']>;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled: boolean;
+}) {
+  const pct = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
+  const pages = payerPages
+    .map((p, i) => `Page ${i + 1}: ${p.customer_name}${p.invoice_number ? `, ${p.invoice_number}` : ''} (${pct.format(p.split_percentage)}%).`)
+    .join(' ');
+  return (
+    <fieldset disabled={disabled}>
+      <legend className="text-xs font-medium text-secondary mb-1.5">Split sale</legend>
+      <label className="flex min-h-11 md:min-h-0 items-start gap-3 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+          className="mt-0.5 w-4 h-4 rounded border-gray-300 text-crx-green focus:ring-crx-green"
+        />
+        <div>
+          <div className="text-sm font-medium text-nav-dark">One page per customer on split sales</div>
+          <div className="text-xs text-secondary">
+            {pages} Mail each page to its payer. One file holds all {payerPages.length} invoices: print it. To email one payer, turn this off.
+          </div>
+        </div>
+      </label>
+    </fieldset>
+  );
+}
+
+/** Show who pays (a Bill Split) or grower shares; locked on while each payer gets a page (M10). */
+function SharesOption({ billSplit, checked, locked, onChange }: { billSplit: boolean; checked: boolean; locked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className={`flex min-h-11 md:min-h-0 items-center gap-3 ${locked ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+      <input
+        type="checkbox"
+        checked={checked || locked}
+        disabled={locked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="w-4 h-4 rounded border-gray-300 text-crx-green focus:ring-crx-green"
+      />
+      <div>
+        {/* Only a Bill Split prints its shares by default; its payers may be landlords, not growers. */}
+        <div className="text-sm font-medium text-nav-dark">{billSplit ? 'Show who pays' : 'Show grower shares'}</div>
+        <div className="text-xs text-secondary">
+          {billSplit ? 'Each payer, their share and amount' : 'Split percentages, acres, and amounts per grower'}
+          {locked && '. Stays on for one page per customer.'}
+        </div>
+      </div>
+    </label>
   );
 }

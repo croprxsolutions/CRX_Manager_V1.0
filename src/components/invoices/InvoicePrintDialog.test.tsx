@@ -206,4 +206,46 @@ describe('InvoicePrintDialog', () => {
       });
     });
   });
+
+  describe('M10: one page per customer on split sales', () => {
+    const payerPages = [
+      { customer_name: 'Maple Hollow Farms', invoice_number: 'CS-2026-0012-1', split_percentage: 60 },
+      { customer_name: 'Cedar Ridge Ag', invoice_number: 'CS-2026-0012-2', split_percentage: 40 },
+    ];
+    const bill = { ...defaultProps, invoiceType: 'chemical_sale', hasShares: true, sharesOnByDefault: true, payerPages };
+
+    it('is on by default for a chemical sale, names each page, and locks Show who pays on', () => {
+      const onPrint = vi.fn();
+      render(<InvoicePrintDialog {...bill} onPrint={onPrint} />);
+      expect(screen.getByRole('checkbox', { name: /one page per customer on split sales/i })).toBeChecked();
+      expect(screen.getByText(/Page 1: Maple Hollow Farms, CS-2026-0012-1 \(60%\)\. Page 2: Cedar Ridge Ag, CS-2026-0012-2 \(40%\)\./)).toBeInTheDocument();
+      const whoPays = screen.getByRole('checkbox', { name: /show who pays/i });
+      expect(whoPays).toBeChecked();
+      expect(whoPays).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Download PDF (2 invoices)' }));
+      expect(onPrint).toHaveBeenCalledWith(expect.objectContaining({ one_page_per_payer: true, show_shares: true }));
+    });
+
+    it('turned off, prints this payer only, with the Download PDF button', () => {
+      const onPrint = vi.fn();
+      render(<InvoicePrintDialog {...bill} onPrint={onPrint} />);
+      fireEvent.click(screen.getByRole('checkbox', { name: /one page per customer on split sales/i }));
+      expect(screen.getByRole('checkbox', { name: /show who pays/i })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+      expect(onPrint.mock.calls[0][0]).not.toHaveProperty('one_page_per_payer');
+    });
+
+    it("is offered but off for a payer's misc charge draft (default on is for chemical sales)", () => {
+      render(<InvoicePrintDialog {...bill} invoiceType="misc_charge" />);
+      expect(screen.getByRole('checkbox', { name: /one page per customer on split sales/i })).not.toBeChecked();
+    });
+
+    it('is not offered when this user can open only one payer (a rep, pick 3), nor in a batch', () => {
+      const { unmount } = render(<InvoicePrintDialog {...bill} payerPages={payerPages.slice(0, 1)} />);
+      expect(screen.queryByText('One page per customer on split sales')).not.toBeInTheDocument();
+      unmount();
+      render(<InvoicePrintDialog {...bill} invoiceNumbers={['CS-2026-0012-1', 'CS-2026-0012-2']} />);
+      expect(screen.queryByText('One page per customer on split sales')).not.toBeInTheDocument();
+    });
+  });
 });

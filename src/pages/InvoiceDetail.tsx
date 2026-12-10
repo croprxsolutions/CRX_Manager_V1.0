@@ -35,7 +35,7 @@ import VendorSelect from '../components/orders/VendorSelect';
 import { useVendorNames } from '../lib/useVendorNames';
 import type { DuplicatePayment, Invoice, InvoiceChargeType, InvoiceType, InvoiceStatus, Product, Customer, InvoiceShare, InvoicePrintOptions } from '../types';
 import { CHARGE_TYPE_OPTIONS, chargeTypeLabel, fromScratchLinesProblem, invoiceBreakdown, invoiceMarginCents, isChargeLine, isComputedChargeLine, isFromScratchInvoice } from '../lib/invoiceChargeLines';
-import { assertInvoiceLinesLoaded, isBillSplitInvoice, loadBillSplitPayers, readsBillSplitPayers, type BillSplitPayer, downloadInvoicePdf, deriveFieldAppAppliedAcres, groupReturnCreditDisplayItems, InvoiceDetailsUnavailableError, mapInvoicePdfItem, type InvoicePdfData } from '../lib/invoicePdf';
+import { assertInvoiceLinesLoaded, isBillSplitInvoice, loadBillSplitPayers, readsBillSplitPayers, type BillSplitPayer, downloadInvoicePdf, downloadInvoicePdfPages, loadInvoiceActivity, loadInvoicePdfDataById, readablePayerPages, deriveFieldAppAppliedAcres, groupReturnCreditDisplayItems, InvoiceDetailsUnavailableError, mapInvoicePdfItem, type InvoicePdfData } from '../lib/invoicePdf';
 import { formatCents as fmt, formatCentsMinus, centsTimesQuantity } from '../lib/money';
 import { formatSharePct, invoiceStatusBadge, statusLabel } from '../lib/statusLabel';
 import { getTierPrice } from '../lib/quoteCalc';
@@ -334,6 +334,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const [showPrintDialog, setShowPrintDialog] = useState(false);
   const [shares, setShares] = useState<InvoiceShare[]>([]);
   const [billSplitPayers, setBillSplitPayers] = useState<BillSplitPayer[]>([]);
+  // M10: the payers whose invoice this user may open, a page each in a one-page-per-payer print (pick 3).
+  const [pagePayers, setPagePayers] = useState<BillSplitPayer[]>([]);
   // A line on the sale has its own payers: the shares are of the billed totals, not one split of every line.
   const [payersByLine, setPayersByLine] = useState(false);
   // Each split group member's status, for Who pays when there is no order (and so no sibling read).
@@ -968,8 +970,12 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       // Display only: an unread count leaves the percentage out rather than show a possibly false one.
       byLine = !!lineShares.error || typeof lineShares.count !== 'number' || lineShares.count > 0;
     }
+    // Print only: a failed read leaves the option out (readablePayerPages gives none), never the page.
+    const pages = await readablePayerPages(payers);
+    if (isStale()) return;
     setPayersByLine(byLine);
     setBillSplitPayers(payers);
+    setPagePayers(pages.some((p) => p.invoice_id === invoiceId) ? pages : []);
 
     // Fetch write-offs
     const { data: woData, error: woError } = await supabase
@@ -2068,6 +2074,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       credit_applied_cents: invoice.credit_applied_cents ?? 0,
       takes_charge_lines: takesCharges,
       balance_cents: invoice.balance_cents ?? 0,
+      // M10: the activity log's dated rows; it reconciles to the stored totals above, whatever this read returns.
+      activity: await loadInvoiceActivity(id!, invoice.invoice_type),
       options,
     };
   };
@@ -2079,8 +2087,15 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     printingRef.current = true;
     await runCriticalAction({
       action: async () => {
-        const pdfData = await buildInvoicePdfData(options);
-        await downloadInvoicePdf(pdfData);
+        if (options?.one_page_per_payer && pagePayers.length > 1) {
+          // M10: every payer's own saved invoice, in payer order, one file for printing (email stays per payer).
+          const pages = await Promise.all(pagePayers.map((p) => (p.invoice_id === id
+            ? buildInvoicePdfData(options)
+            : loadInvoicePdfDataById(p.invoice_id).then((d) => ({ ...d, options })))));
+          await downloadInvoicePdfPages(pages);
+        } else {
+          await downloadInvoicePdf(await buildInvoicePdfData(options));
+        }
         setShowPrintDialog(false);
       },
       toast,
@@ -3279,6 +3294,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         invoiceNumbers={invoice.invoice_number ? [invoice.invoice_number] : []}
         invoiceType={invoice.invoice_type || 'chemical_sale'}
         hasShares={shares.length > 1 || billSplitPayers.length > 1}
+        payerPages={pagePayers}
         onPrint={handlePrint}
         loading={printing}
       />

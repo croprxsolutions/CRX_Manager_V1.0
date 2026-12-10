@@ -55,7 +55,8 @@
  *       proof: mcp_servers="cua_repl" and nothing else. No plugin installed → the run
  *       goes ahead without desktop control. A note appended to the prompt says: hidden
  *       browser (walkthrough.mjs test) first, desktop control only when that can't.
- *       --read-only runs (reviews, verdicts) are launched exactly as before.
+ *       --read-only runs (reviews, verdicts) get the same features.*=false overrides
+ *       but no computer use: startup log shows no MCP servers at all.
  *   --sandbox danger-full-access : REQUIRED on Windows. Codex has no OS-level
  *       sandbox on Windows, so `--sandbox workspace-write` silently degrades to
  *       READ-ONLY (Codex refuses to write). Full-access is the only mode that lets
@@ -87,7 +88,7 @@
 import { spawnSync, execSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { buildRunOverrides, DESKTOP_CONTROL_NOTE } from './lib/codex-computer-use.mjs'
+import { buildRunOverrides, DESKTOP_CONTROL_NOTE, NO_LIVE_TOOL_ARGS } from './lib/codex-computer-use.mjs'
 
 function fail(msg, code = 2) {
   console.error(`[codex-build] ${msg}`)
@@ -149,7 +150,8 @@ const args = [
   '-m', model,
   '-c', `model_reasoning_effort="${effort}"`,
   '-c', 'approval_policy="never"',
-  ...(buildRun ? buildRun.overrides.flatMap((o) => ['-c', o]) : []),
+  // Read-only runs get the same live-tool switch-offs, without computer use.
+  ...(buildRun ? buildRun.overrides.flatMap((o) => ['-c', o]) : NO_LIVE_TOOL_ARGS),
   // Windows has no OS sandbox; workspace-write degrades to read-only. Build runs
   // need danger-full-access to write; --read-only pins review/verdict passes down.
   '--sandbox', readOnly ? 'read-only' : 'danger-full-access',

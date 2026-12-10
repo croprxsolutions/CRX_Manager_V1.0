@@ -118,6 +118,7 @@ import {
   solAcceptFileName,
 } from "../.claude/hooks/sol-accept-lib.mjs";
 import { appendCodexUsage, codexUsageRecord } from "./lib/codex-usage-log.mjs";
+import { NO_LIVE_TOOL_ARGS } from "./lib/codex-computer-use.mjs";
 import { collect as collectStamps, staleStampWarning } from "./next-migration-stamp.mjs";
 
 const SCRIPT_DIR = path.resolve(fileURLToPath(new URL(".", import.meta.url)));
@@ -1375,6 +1376,8 @@ export function buildCodexExecArgs({
     "--skip-git-repo-check",
     "--ephemeral",
     "--ignore-user-config",
+    // The flag alone leaves the ChatGPT connectors (Supabase, Vercel, GitHub) and remote plugins on.
+    ...NO_LIVE_TOOL_ARGS,
     "--model",
     model,
     "-c",

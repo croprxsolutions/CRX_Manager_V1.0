@@ -29,7 +29,8 @@
 //     it, so codex cannot hang on "Reading additional input from stdin...".
 //   * Neutral temp directory, never -C <repo>: the repo's agent files tell a reviewer to run a
 //     review, and it recurses.
-//   * --ignore-user-config drops every live connector. It must accompany --sandbox read-only, or
+//   * --ignore-user-config drops the user config and NO_LIVE_TOOL_ARGS the ChatGPT connectors and
+//     remote plugins (the flag alone leaves those on). It must accompany --sandbox read-only, or
 //     the repo's Stop hook deadlocks against the sandbox.
 //   * The verdict is read from the -o final-message file, never the transcript: the transcript
 //     echoes the prompt, which contains the canary and example verdict lines.
@@ -38,6 +39,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
+import { NO_LIVE_TOOL_ARGS } from "./lib/codex-computer-use.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -165,7 +167,7 @@ export function parseArgs(argv) {
 
 export function buildLunaExecArgs({ workDir, finalPath, model = LUNA_MODEL, effort = LUNA_EFFORT }) {
   return [
-    "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--sandbox", "read-only",
+    "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", ...NO_LIVE_TOOL_ARGS, "--sandbox", "read-only",
     "-C", workDir, "-m", model, "-c", `model_reasoning_effort="${effort}"`, "-o", finalPath,
   ];
 }

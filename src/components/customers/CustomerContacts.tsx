@@ -233,7 +233,9 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
 
   const logAddedContact = async (contactId: string, activityDraft: ContactDraft) => {
     if (loggedAddActivityId.current === contactId) return;
-    await logActivity({
+    // Claim before the write so a retry while it is still pending cannot log a second Add; release if it fails.
+    loggedAddActivityId.current = contactId;
+    const logged = await logActivity({
       event: 'contact_added',
       description: `Added contact ${activityDraft.name.trim() || activityDraft.phone_display.trim() || activityDraft.email.trim()}`,
       performedBy,
@@ -241,7 +243,7 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       entityId: contactId,
       customerId,
     });
-    loggedAddActivityId.current = contactId;
+    if (logged === false && loggedAddActivityId.current === contactId) loggedAddActivityId.current = null;
   };
 
   const logUpdatedContact = (contactId: string | undefined, updateDraft: ContactDraft) => logActivity({

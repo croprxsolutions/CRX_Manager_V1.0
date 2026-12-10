@@ -80,7 +80,6 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stripCommentsQuoteAware } from '../.claude/hooks/live-testdata-lib.mjs';
 
 export const MIGRATIONS_DIR = 'supabase/migrations';
 export const REGISTRY_PATH = '.claude/schema-registry.json';
@@ -167,18 +166,84 @@ export function analyzeMigrationSql(sql) {
 // WARNING only (never a failure, R11 2026-12-06): statement_timestamp() compared with transaction_timestamp()
 // is the "am I inside one transaction" test that passes when SQL is piped statement by statement but fails
 // on the real single-transaction apply (the #3150 bug). Both calls inside ONE SQL or PL/pgSQL statement, in
-// either order, is the heuristic (#3235; it was a 300-character window). Comments are stripped quote-aware,
-// DO and function bodies included; strings and quoted identifiers are blanked so their text and semicolons
-// never count; dollar-quote tags are dropped so a body's own semicolons split its PL/pgSQL statements.
-// shortcut: a regex pass, not a parser; an E'\'' escape or a dollar-quoted plain-text string can misplace a
-// split, and a body written as an old-style '...' string is blanked. Upgrade if one of those ever matters.
+// either order, is the heuristic (#3235; it was a 300-character window). A quote-aware token pass drops
+// comments and blanks literal values (single, E'...', dollar-quoted, quoted identifiers) so their text and
+// semicolons never count; a quoted body right after AS or DO [LANGUAGE x] is executable, so it is unwrapped
+// and run through the same pass, and its own semicolons split its PL/pgSQL statements.
+// shortcut: a token pass, not a parser; dynamic SQL inside EXECUTE '...' is treated as data, and AS/DO is the
+// only signal for an executable body. Upgrade if a missed or false warning ever matters.
 const STATEMENT_TS_RE = /\bstatement_timestamp\s*\(\s*\)/i;
 const TRANSACTION_TS_RE = /\btransaction_timestamp\s*\(\s*\)/i;
+const EXECUTABLE_BODY_HEAD_RE = /\b(?:AS|DO(?:\s+LANGUAGE\s+(?:\w+|''|""))?)\s*E?$/i;
+const DOLLAR_TAG_RE = /\$(?:[A-Za-z_\u0080-￿][\w\u0080-￿]*)?\$/y;
+function sqlCodeOnly(sql) {
+  let out = '';
+  let i = 0;
+  const literal = (body) => (EXECUTABLE_BODY_HEAD_RE.test(out) ? ` ${sqlCodeOnly(body)} ` : "''");
+  // A $ that follows a word character or another $ is part of an identifier, not a dollar quote.
+  const dollarTagAt = (start) => {
+    if (/[\w$]/.test(sql[start - 1] ?? '')) {
+      return null;
+    }
+    DOLLAR_TAG_RE.lastIndex = start;
+    const match = DOLLAR_TAG_RE.exec(sql);
+    return match ? match[0] : null;
+  };
+  while (i < sql.length) {
+    const c = sql[i];
+    if (sql.startsWith('--', i)) {
+      const end = sql.indexOf('\n', i);
+      i = end < 0 ? sql.length : end;
+      out += ' ';
+    } else if (sql.startsWith('/*', i)) {
+      let depth = 0; // PostgreSQL block comments nest
+      do {
+        if (sql.startsWith('/*', i)) {
+          depth += 1;
+          i += 2;
+        } else if (sql.startsWith('*/', i)) {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      } while (depth > 0 && i < sql.length);
+      out += ' ';
+    } else if (c === '"' || c === "'") {
+      const escapes = c === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !/[\w$]/.test(sql[i - 2] ?? '');
+      let body = '';
+      i += 1;
+      while (i < sql.length) {
+        if (escapes && sql[i] === '\\') {
+          body += sql[i + 1] ?? '';
+          i += 2;
+        } else if (sql[i] === c && sql[i + 1] === c) {
+          body += c;
+          i += 2;
+        } else if (sql[i] === c) {
+          break;
+        } else {
+          body += sql[i];
+          i += 1;
+        }
+      }
+      i += 1;
+      out += c === '"' ? '""' : literal(body);
+    } else if (c === '$' && dollarTagAt(i) !== null) {
+      const tag = dollarTagAt(i);
+      const end = sql.indexOf(tag, i + tag.length);
+      const body = sql.slice(i + tag.length, end < 0 ? sql.length : end);
+      i = end < 0 ? sql.length : end + tag.length;
+      out += literal(body);
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
 export function comparesStatementWithTransactionTimestamp(sql) {
-  const code = stripCommentsQuoteAware(sql, { intoDollarBodies: true })
-    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, "''")
-    .replace(/\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/g, ' ');
-  return code.split(';').some((stmt) => STATEMENT_TS_RE.test(stmt) && TRANSACTION_TS_RE.test(stmt));
+  return sqlCodeOnly(sql).split(';').some((stmt) => STATEMENT_TS_RE.test(stmt) && TRANSACTION_TS_RE.test(stmt));
 }
 
 // ---------------------------------------------------------------------------

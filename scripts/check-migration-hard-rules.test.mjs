@@ -169,6 +169,16 @@ eq(comparesStatementWithTransactionTimestamp('DO $guard$\nBEGIN\n  -- statement_
 eq(comparesStatementWithTransactionTimestamp('SELECT statement_timestamp() AS "a;b", \';\' AS c, transaction_timestamp();'), true, 'semicolons inside a string or quoted identifier do not split the statement');
 eq(comparesStatementWithTransactionTimestamp("IF statement_timestamp() -- don't; split\n  = transaction_timestamp() THEN NULL; END IF;"), true, 'a comment holding a semicolon and a quote does not split the statement');
 eq(comparesStatementWithTransactionTimestamp("SELECT 'statement_timestamp() = transaction_timestamp()';"), false, 'DENY canary: the names inside a string literal do not warn');
+// #3235 Luna round: dollar-quoted values are data, quoted AS/DO bodies are code, E'\'' escapes stay inside the string.
+eq(comparesStatementWithTransactionTimestamp('SELECT statement_timestamp()::text = ($lit$; $lit$ || transaction_timestamp()::text);'), true, 'a dollar-quoted value holding a semicolon does not split its statement');
+eq(comparesStatementWithTransactionTimestamp('SELECT $$statement_timestamp() = transaction_timestamp()$$;'), false, 'DENY canary: the names inside a dollar-quoted value do not warn');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS 'BEGIN IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF; END;';"), true, 'a single-quoted AS function body is code and warns');
+eq(comparesStatementWithTransactionTimestamp("SELECT E'it\\'s; statement_timestamp() = transaction_timestamp()' AS note;"), false, "DENY canary: an E-string \\' escape does not expose its text as code");
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS 'BEGIN RAISE NOTICE ''statement_timestamp() = transaction_timestamp()''; END;';"), false, "DENY canary: a doubled-apostrophe string inside a single-quoted body stays data");
+eq(comparesStatementWithTransactionTimestamp('DO LANGUAGE plpgsql $body$ BEGIN IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF; END $body$;'), true, 'DO with LANGUAGE first still treats its body as code');
+eq(comparesStatementWithTransactionTimestamp('DO $outer$ BEGIN PERFORM $x$statement_timestamp() = transaction_timestamp()$x$; END $outer$;'), false, 'DENY canary: a dollar-quoted value inside a DO body is data, tags matched as pairs');
+eq(comparesStatementWithTransactionTimestamp(`CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS${' '.repeat(90)}$body$ BEGIN IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF; END $body$;`), true, 'more than 80 spaces between AS and its quoted body still treat the body as code');
+eq(comparesStatementWithTransactionTimestamp('SELECT a$b$ FROM t WHERE statement_timestamp() = transaction_timestamp();'), true, 'a $ inside an identifier is not a dollar quote');
 
 // ---------------------------------------------------------------------------
 // Pure: change classification

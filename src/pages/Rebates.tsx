@@ -22,7 +22,7 @@ import { fetchAllRows } from '../lib/pagedRead';
 import { Sentry } from '../lib/sentry';
 import { logActivity } from '../lib/activityLogger';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
-import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
+import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { parseLocalDate } from '../lib/dateUtils';
 import { computeSeason } from '../utils/season';
 import { formatExactCents, formatUSD as fmt } from '../lib/money';
@@ -191,6 +191,8 @@ function Rebates() {
 
   // Claim modal
   const [cModalOpen, setCModalOpen] = useState(false);
+  // A create whose answer never came back may have saved: the form and key survive closing so reopening retries it safely.
+  const [claimUnconfirmed, setClaimUnconfirmed] = useState(false);
   const [cForm, setCForm] = useState({
     program_id: '',
     order_id: '',
@@ -386,7 +388,8 @@ function Rebates() {
   };
 
   // ===== Claim CRUD =====
-  const openAddClaim = () => {
+  const startFreshClaim = () => {
+    setClaimUnconfirmed(false);
     // Codex P2 fix (PR #59, 2026-05-16): reset the createClaimKey on every
     // modal open. Without this, if claim A succeeds but the response is
     // lost, then the user reopens or edits the form and submits claim B,
@@ -403,6 +406,16 @@ function Rebates() {
       notes: '',
     });
     setCModalOpen(true);
+  };
+
+  // Reopening after an unconfirmed save keeps the same form and key: Create Claim again cannot save it twice.
+  const openAddClaim = () => {
+    if (claimUnconfirmed) {
+      fetchClaims();
+      setCModalOpen(true);
+      return;
+    }
+    startFreshClaim();
   };
 
   const handleSaveClaim = async () => {
@@ -423,7 +436,7 @@ function Rebates() {
     }
 
     await runCriticalAction<{ claim_id: string; claim_number: string }>({
-      action: async () => {
+      action: async () => { try {
         // Atomic create via RPC — generates claim_number under counter row-lock
         // (audit #33: replaces the racy `count(*) + 1` pattern that could produce
         // duplicate claim numbers under concurrent inserts).
@@ -444,6 +457,7 @@ function Rebates() {
           const bindingRejection = getIdempotencyBindingRejection(error);
           if (bindingRejection === 'intent' || bindingRejection === 'actor') {
             createClaimKey.resetKey();
+            setClaimUnconfirmed(false);
             fetchClaims();
             const earlier = getIdempotencyMismatchResult(error, 'create_rebate_claim');
             if (typeof earlier?.claim_number === 'string') {
@@ -456,11 +470,18 @@ function Rebates() {
         const result = assertRpcResult<{ claim_id: string; claim_number: string }>(data, 'create_rebate_claim');
         if (profile) logActivity({ event: 'rebate_claim_created', description: `Rebate claim ${result.claim_number} created`, performedBy: profile.id });
         return result;
-      },
+      } catch (err) {
+        if (!isDefinitiveRpcRejection(err) && !(err instanceof Error && err.message.includes('was already created by an earlier attempt')) && !getIdempotencyBindingRejection(err)) {
+          setClaimUnconfirmed(true);
+          fetchClaims();
+        }
+        throw err;
+      } },
       toast,
       setLoading: setSaving,
       sentryTag: 'create_rebate_claim',
       onSuccess: (result) => {
+        setClaimUnconfirmed(false);
         createClaimKey.resetKey();
         setCModalOpen(false);
         fetchClaims();
@@ -960,6 +981,12 @@ function Rebates() {
       {/* ========== CLAIM MODAL ========== */}
       <Modal open={cModalOpen} onClose={() => setCModalOpen(false)} title="New Rebate Claim">
         <div className="space-y-4">
+          {claimUnconfirmed && (
+            <div role="alert" className="text-sm p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+              No answer came back from the last save, so this claim may already exist. Check the claims list, then press Create Claim to retry (it will not save twice) or{' '}
+              <button type="button" className="underline font-medium" onClick={startFreshClaim}>start a new claim</button>.
+            </div>
+          )}
           <div>
             <label className="text-sm font-medium text-nav-dark">Rebate Program *</label>
             <select

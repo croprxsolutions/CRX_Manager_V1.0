@@ -92,7 +92,8 @@ vi.mock('../lib/criticalAction', () => ({
     action: () => Promise<unknown>;
     onSuccess?: (result: unknown) => void;
   }) => {
-    const result = await options.action();
+    let result: unknown;
+    try { result = await options.action(); } catch { return undefined; }
     options.onSuccess?.(result);
   },
 }));
@@ -276,6 +277,31 @@ describe('Rebates Product identity writers', () => {
       'create_rebate_claim',
       expect.objectContaining({ p_product_id: 'product-b', p_quantity: 2.25, p_claim_amount_cents: 2500, p_idempotency_key: 'idem-1' }),
     ));
+  });
+
+  it('keeps an unconfirmed claim save and its retry key when the form is closed and reopened', async () => {
+    render(<Rebates />);
+    fireEvent.click(await screen.findByRole('button', { name: /^claims$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /new claim/i }));
+    let dialog = screen.getByRole('dialog', { name: /new rebate claim/i });
+    fireEvent.change(within(dialog).getAllByRole('combobox')[0], { target: { value: 'program-1' } });
+    fireEvent.change(within(dialog).getByLabelText(/quantity/i), { target: { value: '2' } });
+    fireEvent.change(within(dialog).getByLabelText(/claim amount/i), { target: { value: '25' } });
+    const base = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (name: string, args: unknown) => (
+      name === 'create_rebate_claim' ? { data: null, error: Object.assign(new Error('TypeError: Failed to fetch'), { code: '' }) } : base(name, args)
+    ));
+    fireEvent.click(within(dialog).getByRole('button', { name: /create claim/i }));
+    await within(dialog).findByText(/may already exist/i);
+    fireEvent.click(within(dialog).getByRole('button', { name: /cancel/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /new claim/i }));
+    dialog = screen.getByRole('dialog', { name: /new rebate claim/i });
+    expect(within(dialog).getByText(/may already exist/i)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/claim amount/i)).toHaveValue(25);
+    fireEvent.click(within(dialog).getByRole('button', { name: /create claim/i }));
+    await waitFor(() => expect(mocks.rpc.mock.calls.filter(([n]) => n === 'create_rebate_claim')).toHaveLength(2));
+    const keys = mocks.rpc.mock.calls.filter(([n]) => n === 'create_rebate_claim').map(([, a]) => (a as { p_idempotency_key: string }).p_idempotency_key);
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it('offers every order in the claim dialog, past the 1,000-row page size', async () => {

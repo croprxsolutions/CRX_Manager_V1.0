@@ -41,7 +41,7 @@ BEGIN
   INSERT INTO public.products (product_name, product_form, inventory_unit)
     VALUES ('Invented replacement product ' || v_tag, 'dry', 'LB') RETURNING id INTO v_other_product;
   INSERT INTO public.products (product_name, product_form, inventory_unit)
-    VALUES ('Invented liquid cost product ' || v_tag, 'liquid', 'GAL') RETURNING id INTO v_liquid_product;
+    VALUES ('Invented liquid cost product ' || v_tag, 'liquid', 'Gal') RETURNING id INTO v_liquid_product;
   SET LOCAL session_replication_role = replica;
   UPDATE public.products SET current_cost = 10 WHERE id = v_product;
   UPDATE public.products SET current_cost = 2 WHERE id = v_other_product;

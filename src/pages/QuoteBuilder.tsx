@@ -3176,6 +3176,8 @@ export default function QuoteBuilder() {
     if (error) { toast('error', 'Failed to create from template'); return; }
     const result = assertRpcResult<{ quote_id: string; quote_number: string }>(data, 'create_quote_from_template');
     fromTemplateIdem.resetKeyFor(ftScope);
+    // The draft now exists: a stale dirty check must not hold the rep here, where a second pick makes a second draft.
+    skipUnsavedPromptRef.current = true;
     navigate(`/quotes/${result.quote_id}`);
   };
 

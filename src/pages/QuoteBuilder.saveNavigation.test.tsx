@@ -216,6 +216,30 @@ describe('QuoteBuilder — leaving a new quote', () => {
     expect(router.state.location.pathname).toBe('/quotes/new');
   });
 
+  // Bug (Taha, PR #3403, 2026-12-10): the template's draft was created, but the stale dirty
+  // check blocked the move to it. "Keep editing" left the rep on /quotes/new, and picking the
+  // template again created a SECOND draft.
+  it('one template pick creates one draft and opens it with no Unsaved Changes prompt', async () => {
+    const template = { id: 'template-1', template_name: 'Spring Burndown', is_active: true };
+    mockFrom.mockImplementation((table: string) => chain(
+      table === 'customers' ? [customer] : table === 'products' ? [product]
+        : table === 'quote_templates' ? [template] : [],
+    ));
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'create_quote_from_template'
+      ? { data: { quote_id: SAVED_ID, quote_number: 'Q-2026-0002' }, error: null }
+      : name === 'generate_quote_number' ? { data: 'Q-2026-0001', error: null } : { data: null, error: null }));
+    const router = renderNewQuote();
+    await fillInNewQuote();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Start from a template/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Spring Burndown' }));
+
+    expect(await screen.findByText(`Saved quote page ${SAVED_ID}`)).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe(`/quotes/${SAVED_ID}`);
+    expect(screen.queryByText('Leave without saving?')).not.toBeInTheDocument();
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'create_quote_from_template')).toHaveLength(1);
+  });
+
   it('still prompts when the rep leaves a new quote with real unsaved edits', async () => {
     const router = renderNewQuote();
     await fillInNewQuote();

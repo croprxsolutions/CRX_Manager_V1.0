@@ -28,6 +28,19 @@ BEGIN
   END IF;
   SELECT count(*) INTO v_n FROM public.activity_feed WHERE related_entity_id = v_split;
   IF v_n <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL: % feed rows', v_n; END IF;
+  -- A long reason is cut with "..." (the split screen allows 1000 characters).
+  INSERT INTO public.inventory_transactions (product_id, transaction_type, quantity, from_location, performed_by, notes)
+  VALUES (v_a, 'transferred', -1, 'Main Warehouse', v_admin, 'smoke') RETURNING id INTO v_out;
+  INSERT INTO public.inventory_transactions (product_id, transaction_type, quantity, to_location, performed_by, notes)
+  VALUES (v_b, 'transferred', 1, 'Main Warehouse', v_admin, 'smoke') RETURNING id INTO v_in;
+  INSERT INTO public.product_stock_splits (source_product_id, target_product_id, containers, quantity, stock_unit,
+    reason, source_before, source_after, target_before, target_after, out_transaction_id, in_transaction_id,
+    idempotency_key, request_fingerprint, performed_by)
+  VALUES (v_a, v_b, 1, 1, 'Gal', repeat('r', 300), 97.5, 96.5, 2.5, 3.5, v_out, v_in, 'smoke-' || gen_random_uuid(), 'x', v_admin)
+  RETURNING id INTO v_split;
+  IF (SELECT description FROM public.activity_feed WHERE related_entity_id = v_split) NOT LIKE '%: ' || repeat('r', 197) || '...' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: long reason not cut';
+  END IF;
   -- A failed insert (same transaction ids reused) leaves no extra line.
   BEGIN
     INSERT INTO public.product_stock_splits (source_product_id, target_product_id, containers, quantity, stock_unit,
@@ -38,7 +51,7 @@ BEGIN
   EXCEPTION WHEN unique_violation THEN NULL;
   END;
   SELECT count(*) INTO v_n FROM public.activity_feed WHERE event_type = 'stock_split' AND related_entity_type = 'product_stock_split';
-  IF v_n <> 1 THEN RAISE EXCEPTION 'SMOKE_FAIL: % stock_split rows after refused insert', v_n; END IF;
+  IF v_n <> 2 THEN RAISE EXCEPTION 'SMOKE_FAIL: % stock_split rows after refused insert', v_n; END IF;
   -- Nobody can call the trigger function directly.
   IF has_function_privilege('authenticated', 'public.trg_product_stock_split_activity_feed()', 'EXECUTE')
      OR has_function_privilege('anon', 'public.trg_product_stock_split_activity_feed()', 'EXECUTE') THEN

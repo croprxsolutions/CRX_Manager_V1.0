@@ -4,7 +4,7 @@ What changed:
 - Migration `20270423200000_split_stock_activity_feed.sql` (not applied live): every Split stock now writes one feed line
   naming both products, the quantity moved, the container count, the lot and the reason, attributed to who did it.
   Before, a small split left no line and a big one showed as two generic inventory changes. The split itself is
-  unchanged. The generic large-change lines still appear for big splits, as for any stock change (logged as a follow-up).
+  unchanged. The generic large-change lines still appear for big splits, as for any stock change (logged as a follow-up). A reason over 200 characters is cut with "..." in the feed line.
   Reverse: `scripts/smoke/product-stock-split-activity-feed-reverse.sql`.
 - The known-issues entry `2026-12-01-split-stock-activity-feed-generic.md` is deleted (fixed), with the double-line leftover
   logged as `2026-12-10-split-stock-feed-double-line.md`.

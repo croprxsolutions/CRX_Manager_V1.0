@@ -213,7 +213,7 @@ export async function fetchChemicalApplicationReportData(
       county: f.field?.county ?? null,
       state: f.field?.state ?? null,
       acres: f.acres_to_treat || 0,
-      crop: f.crop || f.field?.crop_type || null,
+      crop: f.crop || (sprayed?.batch ? null : f.field?.crop_type ?? null),
       pest: f.pests || null,
       sort_order: f.sort_order ?? 0,
     }));

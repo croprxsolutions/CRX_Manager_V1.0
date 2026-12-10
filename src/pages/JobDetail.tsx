@@ -1534,7 +1534,7 @@ export default function JobDetail() {
             county: fld?.county || null,
             state: fld?.state || null,
             acres: parseFloat(f.acres_to_treat) || 0,
-            crop: f.crop || fld?.crop_type || null,
+            crop: f.crop || (sprayed?.batch ? null : fld?.crop_type ?? null),
             pest: f.pests || null,
             sort_order: f.sort_order,
           };

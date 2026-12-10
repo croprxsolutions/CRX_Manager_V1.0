@@ -138,9 +138,9 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       INSERT INTO public.customers (id, farm_name) VALUES
         ('${customer}', 'Invented Batch Report Farm'), ('${extraPayer}', 'Invented Extra Payer'),
         ('${latePayer}', 'Invented Late Payer');
-      INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES
-        ('${north}', '${customer}', 'Invented North', 60), ('${south}', '${customer}', 'Invented South', 40),
-        ('${extra}', '${extraPayer}', 'Invented Extra Field', 5);
+      INSERT INTO public.fields (id, customer_id, field_name, total_acres, crop_type) VALUES
+        ('${north}', '${customer}', 'Invented North', 60, 'Corn'), ('${south}', '${customer}', 'Invented South', 40, NULL),
+        ('${extra}', '${extraPayer}', 'Invented Extra Field', 5, 'Corn');
       INSERT INTO public.field_billing_split_versions (id, field_id, version_number, effective_from, history_known, created_at) VALUES
         ('${filedSplit}', '${north}', 1, '1900-01-01', false, '2026-12-08T03:00:00Z'),
         ('${currentSplit}', '${north}', 2, '2026-12-08', true, '2026-12-08T12:00:00Z');
@@ -150,8 +150,8 @@ test('a finished batch uses only its filed acres and product amounts in the thre
         VALUES ('${north}', '${latePayer}', 100, true, '${currentSplit}');
       INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, stock_path, total_acres, applied_acres)
         VALUES ('${job}', '${number}', '${customer}', current_date, 'completed', 'batch', 100, 55);
-      INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES
-        ('${job}', '${north}', 60, 0), ('${job}', '${south}', 40, 1);
+      INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order, crop) VALUES
+        ('${job}', '${north}', 60, 0, NULL), ('${job}', '${south}', 40, 1, 'Wheat');
       INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary, created_at) VALUES
         ('${job}', '${north}', '${customer}', 100, true, '2026-12-07T20:00:00Z'),
         ('${job}', '${south}', '${customer}', 100, true, '2026-12-07T20:00:00Z');
@@ -215,10 +215,11 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       await dialog.getByRole('button', { name: 'Print', exact: true }).click();
     };
     const sheet = await print(printEnhanced, 'batch-sheet.pdf');
-    // A plan edit must not transfer a pass that was saved as extra to a new payer.
+    // A later crop and plan edit must not rewrite the filed extra field's crop or payer.
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-      INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
-        VALUES ('${job}', '${extra}', 5, 2);
+      UPDATE public.fields SET crop_type = 'Soybeans' WHERE id IN ('${north}', '${extra}');
+      INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order, crop)
+        VALUES ('${job}', '${extra}', 5, 2, 'Sorghum');
       INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct)
         VALUES ('${job}', '${extra}', '${customer}', 100);
       DELETE FROM public.job_chemicals WHERE job_id = '${job}';
@@ -237,6 +238,8 @@ test('a finished batch uses only its filed acres and product amounts in the thre
       expect.soft(report).toMatch(/Invented Extra Field.{0,28}\b5\b/);
       expect.soft(report).toContain('Invented Extra Payer');
       expect.soft(report).not.toContain('Invented Late Payer');
+      expect.soft(report).toContain('Wheat');
+      expect.soft(report).not.toMatch(/\b(?:Corn|Soybeans|Sorghum)\b/);
     }
     expect.soft(sheet).toMatch(/Billing Splits.{0,150}Invented Extra Payer 5\b/);
     expect.soft(detailSheet).toMatch(/Billing Splits.{0,150}Invented Extra Payer 5\b/);

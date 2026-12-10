@@ -10,7 +10,7 @@ import { fmtNum, type FiledBatchPass, type FiledProductSource, type RawSheetFiel
 interface RecordedField {
   field_id: string | null;
   acres: number | string | null;
-  field: { field_name: string; county: string | null; state: string | null; crop_type: string | null } | null;
+  field: { field_name: string; county: string | null; state: string | null } | null;
 }
 
 interface SprayRecordRow {
@@ -63,7 +63,7 @@ async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
     .select(`id, created_at, record_number, application_date, application_time, applicator_name,
       sprayed_revision, planned_acres, job_applied_record_id, customer_id, product_data,
       job_applied_record:job_applied_records(job_applied_record_fields(field_id, extra_field)),
-      application_record_fields(field_id, acres, field:fields(field_name, county, state, crop_type))`, { count: 'exact' })
+      application_record_fields(field_id, acres, field:fields(field_name, county, state))`, { count: 'exact' })
     .eq('source_type', 'job')
     .eq('source_id', jobId)
     .order('id')
@@ -187,7 +187,7 @@ function filedField({ field_id, acres: value, field }: RecordedField): RawSheetF
   const acres = Number(value);
   if (!field_id || !Number.isFinite(acres) || acres <= 0) throw incompleteBatch();
   return { field_id, field_name: field?.field_name ?? 'Field', county: field?.county ?? null,
-    state: field?.state ?? null, crop: field?.crop_type ?? null, pest: null, acres, sort_order: 0 };
+    state: field?.state ?? null, crop: null, pest: null, acres, sort_order: 0 };
 }
 
 async function readBatchFigures(jobId: string, passes: SprayRecordRow[], office: boolean): Promise<SprayedFigures> {
@@ -212,7 +212,10 @@ export function sprayedAcres(figures: SprayedFigures | null, fieldId: string, pl
  */
 export function sprayedFields(figures: SprayedFigures | null, fields: RawSheetField[]): RawSheetField[] {
   if (!figures) return fields;
-  const planned = fields.map((f) => ({ ...f, acres: sprayedAcres(figures, f.field_id, f.acres) }));
+  // A pass filed as extra has no crop snapshot, even if the field appears on a later plan.
+  const filedExtraIds = new Set(figures.batch?.fieldPayerAcres.filter((pass) => pass.filedExtra).map((pass) => pass.fieldId));
+  const planned = fields.map((f) => ({ ...f, crop: filedExtraIds.has(f.field_id) ? null : f.crop,
+    acres: sprayedAcres(figures, f.field_id, f.acres) }));
   const plannedIds = new Set(fields.map((f) => f.field_id));
   const extra = [...(figures.batch?.fields.values() ?? [])].filter((f) => !plannedIds.has(f.field_id));
   return [...planned, ...extra.sort((a, b) => a.field_name.localeCompare(b.field_name)).map((f) => ({

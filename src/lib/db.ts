@@ -12,6 +12,8 @@ if (!supabaseUrl || !supabaseAnonKey) {
   );
 }
 
+const authLogoutUrl = new URL('auth/v1/logout', `${supabaseUrl.trim().replace(/\/$/, '')}/`).href;
+
 export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
   auth: {
     // Keep the session alive across page reloads and tab switches
@@ -36,6 +38,10 @@ export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
         data: { requestId },
         level: 'info',
       });
+      if (options.method === 'POST' && typeof url === 'string' && url.split('?', 1)[0] === authLogoutUrl) {
+        // Abort the request itself so the SDK can reach the existing device-only fallback.
+        return fetch(url, { ...options, headers, signal: options.signal ?? AbortSignal.timeout(3_000) });
+      }
       return fetch(url, { ...options, headers });
     },
   },

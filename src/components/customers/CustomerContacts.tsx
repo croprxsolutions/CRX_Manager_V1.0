@@ -130,6 +130,10 @@ async function insertOrRecoverAdd(context: AddContactSaveContext): Promise<AddCo
       context.setEditing({ id: savedContact.id, is_primary: savedContact.is_primary });
       context.setSavedNewContactDraft(null);
       context.retirePendingId();
+      // The Add did create this row; later edits must not be its only history.
+      await context.logAddedContact(savedContact.id, {
+        ...draft, name: savedContact.name || '', phone_display: savedContact.phone_display || '', email: savedContact.email || '',
+      });
       context.toast('info', recoveredEditMessage(savedContact, details, draft.is_primary));
       void context.loadContacts();
       return { handled: true, needsPromotion };
@@ -141,7 +145,7 @@ async function insertOrRecoverAdd(context: AddContactSaveContext): Promise<AddCo
       context.setSavedNewContactDraft(draft);
       context.retirePendingId();
       await context.logAddedContact(savedContact.id, draft);
-      context.toast('info', 'Contact saved as a regular contact. Press Save to make them primary, or Cancel to keep them as a regular contact.');
+      context.toast('info', 'This contact is already saved as a regular contact, but making them primary has not gone through yet. Press Save to try again, or Cancel to keep them as a regular contact.');
       void context.loadContacts();
       return { handled: true, needsPromotion };
     }
@@ -302,6 +306,8 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
         checkMutationResult(result, 'update contact');
         if (savedNewContactDraft) setSavedNewContactDraft(draft);
       }
+      // Log the Add as soon as the row exists, so a failed promotion followed by Cancel still leaves a history entry.
+      if (adding && contactId) await logAddedContact(contactId, draft);
       if (needsPromotion && contactId) {
         promoting = true;
         const { data, error } = await supabase.rpc('set_primary_customer_contact', { p_customer_id: customerId, p_contact_id: contactId });
@@ -309,9 +315,7 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
         assertRpcResult<{ success: boolean; contact_id: string }>(data, 'set_primary_customer_contact');
         promoting = false;
       }
-      if (adding && contactId) {
-        await logAddedContact(contactId, draft);
-      } else if (!adding) {
+      if (!adding) {
         await logActivity({ event: 'contact_updated', description: `Updated contact ${draft.name.trim() || draft.phone_display.trim() || draft.email.trim()}`, performedBy, entityType: 'customer_contact', entityId: contactId, customerId });
       }
       toast('success', adding ? 'Contact added' : 'Contact updated');

@@ -3188,14 +3188,17 @@ export default function QuoteBuilder() {
     }
   };
 
-  // The template's draft replaces this page. Picking the customer fills customer, tier and split by itself,
-  // so only edits beyond those (lines, notes, expiry, Planned) are worth asking about before they are dropped.
+  // The template's draft replaces this page, at the customer's own tier and default split. Picking the customer
+  // fills those by itself, so only a change beyond what it filled is worth asking about before it is dropped.
   const handleSelectTemplate = (templateId: string) => {
     const typed = (snapshot: string) => {
       const [, , expiry, header, footer, secs, , planned] = JSON.parse(snapshot || '[]') as unknown[];
       return JSON.stringify([expiry, header, footer, secs, planned]);
     };
-    if (isDirty && typed(formSnapshot) !== typed(cleanSnapshotRef.current)) setTemplateToConfirm(templateId);
+    const changedByHand = typed(formSnapshot) !== typed(cleanSnapshotRef.current)
+      || (assignedTier !== null && tier !== assignedTier)
+      || !sameSplit(splitNowRef.current, autoSplitRef.current);
+    if (isDirty && changedByHand) setTemplateToConfirm(templateId);
     else void createFromTemplate(templateId);
   };
 
@@ -6825,7 +6828,7 @@ export default function QuoteBuilder() {
           if (picked) void createFromTemplate(picked);
         }}
         title="Start from this template?"
-        message="The template makes a new draft for this customer. The lines and notes you added on this page will not be kept."
+        message="The template makes a new draft at the price tier and split set for this customer. What you changed on this page (lines, notes, expiry, tier, split or Planned) will not be kept."
         confirmLabel="Use template"
         cancelLabel="Keep editing"
         variant="warning"

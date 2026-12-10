@@ -271,6 +271,19 @@ describe('QuoteBuilder — leaving a new quote', () => {
       expect(templateCalls()).toHaveLength(1);
     });
 
+    it('asks first when the rep changed the price tier the customer pick filled in', async () => {
+      renderNewQuote();
+      const customerBox = await screen.findByRole('combobox', { name: 'Customer' });
+      fireEvent.change(customerBox, { target: { value: 'North' } });
+      fireEvent.click(await screen.findByRole('option', { name: /North Farm/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Pricing tier/ }));
+      fireEvent.click(await screen.findByRole('option', { name: /Tier 2/ }));
+
+      await pickTemplate();
+      expect(await screen.findByText('Start from this template?')).toBeInTheDocument();
+      expect(templateCalls()).toHaveLength(0);
+    });
+
     it('locks the form while the template draft is being created', async () => {
       let release!: () => void;
       mockRpc.mockImplementation((name: string) => (name === 'create_quote_from_template'

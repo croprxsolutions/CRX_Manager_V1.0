@@ -11,6 +11,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* pin the #3076 save_field changed-details body in the live sweeps (#3097) (#3448)
 * Add retry history entries and clearer retry message (#3467)
 * close deferred recipe-panel findings (mr-a, b, c, e, g, h) (#3481)
 * drop removed field marker receipt link from generated types (#3478)

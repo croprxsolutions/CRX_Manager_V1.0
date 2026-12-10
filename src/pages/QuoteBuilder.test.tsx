@@ -6705,6 +6705,37 @@ describe('QuoteBuilder', () => {
       return screen.findByRole('dialog', { name: 'Preview and send' });
     }
 
+    it.each(['page', 'preview'] as const)('blocks %s PDF download for an edited saved quote', async (surface) => {
+      serveAt('draft');
+      await screen.findByDisplayValue('Version test header');
+      await makeAnEdit('Unsaved PDF regression edit');
+      if (surface === 'preview') {
+        const dialog = await openPreview();
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Download' }));
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: 'Download PDF' }));
+      }
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
+        'warning', 'You have unsaved changes. Save the quote before downloading the PDF.',
+      ));
+      expect(downloadQuotePdf).not.toHaveBeenCalled();
+    });
+
+    it.each(['page', 'preview'] as const)('downloads a clean saved quote from %s', async (surface) => {
+      serveAt('draft');
+      await screen.findByDisplayValue('Version test header');
+      if (surface === 'preview') {
+        const dialog = await openPreview();
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Download' }));
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: 'Download PDF' }));
+      }
+      await waitFor(() => expect(downloadQuotePdf).toHaveBeenCalledTimes(1));
+      expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
+    });
+
     it("column chips keep today's defaults and toggle the same 12 columns", async () => {
       serveAt('draft');
       const dialog = await openPreview();

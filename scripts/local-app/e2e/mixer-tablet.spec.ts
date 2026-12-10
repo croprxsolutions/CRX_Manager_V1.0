@@ -332,6 +332,30 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await expect(page.getByText('Load corrected. Stock was adjusted to match.')).toBeVisible({ timeout: 20_000 });
   expect(stockRows().endsWith(`Invented Herbicide ${tag} Main Warehouse 4.00; Invented Herbicide ${tag} +Main Warehouse 4.00`)).toBe(true);
   expect(stockRows()).not.toContain('Invented Adjuvant');
+
+  // 9. Codex App P2 on #3331: the office switches the herbicide to the customer's own, so save_job gives that line a
+  //    new id (it deletes and re-inserts the job's lines, as here). The next tank takes the new line from the plan
+  //    instead of the last tank's old id, which the database would refuse every time.
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id)
+      SELECT ${id('l1b')}, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, true,
+        (SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1) FROM public.job_chemicals WHERE id = ${id('l1')};
+    DELETE FROM public.job_chemicals WHERE id = ${id('l1')}; COMMIT;`);
+  const herbBefore = stockRows();
+  await page.goto('/mixer');
+  await page.getByLabel(`Mix for ${job1}`).check({ timeout: 20_000 });
+  await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
+  await expect(page.getByText('Source: (customer)')).toHaveCount(2);
+  for (const box of await page.getByLabel('Tank amount').all()) await box.fill('1');
+  await pick(page, 'Mixed by', `Pat Mixer ${tag}`);
+  await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('100');
+  await page.getByLabel('Water gallons').fill('98');
+  await shot(page, info, '12-replaced-line-from-plan');
+  await page.getByRole('button', { name: 'Confirm load' }).click();
+  await expect(page.getByText(new RegExp(`^Tank [0-9A-F]{6} on ${rig}$`))).toBeVisible({ timeout: 20_000 });
+  expect(localSql(`SELECT count(*) FROM public.field_load_inputs WHERE originating_job_chemical_id = ${id('l1b')}`)).toBe('1');
+  // Both products are now the customer's, so no CRX stock left.
+  expect(stockRows()).toBe(herbBefore);
 });
 
 /** Types a tank amount into the product row whose plan hint contains `hint` (rows keep the last load's order). */

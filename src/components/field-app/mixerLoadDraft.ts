@@ -137,11 +137,29 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[], warehouses
       .map((row) => withCurrentLine(withPlannedProduct(row, lines), lines, job.acres_left, warehouses));
     // A job with a last load follows it, even when the crew took every product out or used only off-plan products; the
     // plan is for a first load only (Luna r6 MED 2, Codex App P2).
-    if (last) rows.push(...fromLast);
+    if (last) rows.push(...withReplacedLines(fromLast, lastInputs, lines, job.acres_left, warehouses));
     else if (lines.length > 0) rows.push(...draftFromRecipe(lines, job.acres_left, warehouses));
     else noPlan.push(job.job_number);
   }
   return { rows, noPlan };
+}
+
+/**
+ * An office supplier or product change gives a line a new id (save_job), so the last tank's row for the old id would be
+ * refused on Confirm, every time. When the plan is readable, a row naming a line the plan no longer has is dropped and,
+ * only then, the plan lines the last tank never named come in from the plan (the replacement); a line the crew took
+ * out keeps its id and stays out, and an off-plan-only tank still does not bring the plan back (Codex App P2 on #3331).
+ */
+function withReplacedLines(rows: DraftInput[], lastInputs: MixInput[], lines: RecipeLine[], acres: number, warehouses: Choice[]): DraftInput[] {
+  if (lines.length === 0) return rows;
+  const current = new Set(lines.map((line) => line.id));
+  const named = new Set(lastInputs.flatMap((input) => [input.originating_job_chemical_id, input.substitute_for]));
+  const kept = rows.filter((row) => {
+    const lineId = row.job_chemical_id ?? row.substitute_for;
+    return !lineId || current.has(lineId);
+  });
+  if (kept.length === rows.length) return rows;
+  return [...kept, ...draftFromRecipe(lines.filter((line) => !named.has(line.id)), acres, warehouses)];
 }
 
 /**

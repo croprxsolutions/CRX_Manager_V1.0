@@ -40,15 +40,18 @@ describe('ForgotPasswordPage', () => {
     expect(resetPasswordForEmail).toHaveBeenCalledTimes(2);
   });
 
-  it('shows the address from a successful retry after a failed request', async () => {
-    resetPasswordForEmail.mockResolvedValueOnce({ error: { message: 'Please retry' } });
+  it('names the failed request address when the draft has changed and confirms the retry', async () => {
+    const pending = Promise.withResolvers<{ error: { message: string } }>();
+    resetPasswordForEmail.mockReturnValueOnce(pending.promise);
     resetPasswordForEmail.mockResolvedValueOnce({ error: null });
     render(<MemoryRouter><ForgotPasswordPage /></MemoryRouter>);
     const input = screen.getByLabelText('Email Address');
     fireEvent.change(input, { target: { value: 'first@example.com' } });
     fireEvent.submit(input.closest('form')!);
-    expect(await screen.findByText('Please retry')).toBeInTheDocument();
     fireEvent.change(input, { target: { value: 'second@example.com' } });
+    await act(async () => pending.resolve({ error: { message: 'Please retry' } }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Reset request for first@example.com failed. Please retry');
+    expect(input).toHaveValue('second@example.com');
     fireEvent.submit(input.closest('form')!);
     expect(await screen.findByText('second@example.com')).toBeInTheDocument();
   });

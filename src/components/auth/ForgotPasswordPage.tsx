@@ -14,7 +14,7 @@ export default function ForgotPasswordPage() {
     showConfirmation: false,
   });
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ email: string; message: string } | null>(null);
   const submitting = useRef(false);
 
   const returnLink = (
@@ -31,7 +31,7 @@ export default function ForgotPasswordPage() {
     e.preventDefault();
     if (submitting.current) return;
     submitting.current = true;
-    setError('');
+    setError(null);
     setLoading(true);
 
     try {
@@ -39,7 +39,7 @@ export default function ForgotPasswordPage() {
         redirectTo: `${window.location.origin}/reset-password`,
       });
       if (err) {
-        setError(err.message);
+        setError({ email, message: err.message });
         return;
       }
       setForm((draft) => ({
@@ -48,7 +48,7 @@ export default function ForgotPasswordPage() {
         showConfirmation: draft.email === email,
       }));
     } catch {
-      setError('Could not request a password reset. Try again.');
+      setError({ email, message: 'Could not request a password reset. Try again.' });
     } finally {
       submitting.current = false;
       setLoading(false);
@@ -115,7 +115,8 @@ export default function ForgotPasswordPage() {
               <form onSubmit={handleSubmit} className="space-y-4">
                 {error && (
                   <div role="alert" className="px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
-                    {error}
+                    {error.email !== email && <>Reset request for <strong>{error.email}</strong> failed. </>}
+                    {error.message}
                   </div>
                 )}
 

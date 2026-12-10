@@ -60,11 +60,10 @@ export default function ResetPasswordPage() {
     if (result.kind === 'unknown' && current.state === 'unconfirmed') setUnknown(true);
   };
 
+  if (recovery.state === 'interrupted') return <RecoveryExpired interrupted />;
   if (unknown) return <RecoveryUnknown />;
   if (recovery.state === 'waiting') return <RecoveryWaiting />;
-  if (recovery.state === 'none' || recovery.state === 'interrupted') {
-    return <RecoveryExpired interrupted={recovery.state === 'interrupted'} />;
-  }
+  if (recovery.state === 'none') return <RecoveryExpired />;
 
   return (
     <div className="min-h-screen bg-cream flex">
@@ -188,7 +187,7 @@ function RecoveryWaiting() {
   );
 }
 
-function RecoveryExpired({ interrupted }: { interrupted: boolean }) {
+function RecoveryExpired({ interrupted = false }: { interrupted?: boolean }) {
   const { session } = useAuth();
   return (
     <div className="min-h-screen bg-cream flex items-center justify-center px-6">
@@ -240,7 +239,7 @@ function RecoveryUnknown() {
   // Sign out acts on whoever is signed in on this device now, which another tab can change, so name them (#3060).
   const signedInEmail = session?.user?.email;
   const signOutAndCheck = async () => {
-    if (signOutPending.current) return;
+    if (signOutPending.current || getSnapshot().state === 'interrupted') return;
     signOutPending.current = true;
     setSigningOut(true);
     setSignOutError(false);

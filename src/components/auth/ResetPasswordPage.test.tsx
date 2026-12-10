@@ -167,6 +167,18 @@ describe('ResetPasswordPage', () => {
     expect(auth.signOut).toHaveBeenCalledTimes(1);
   });
 
+  it('retires the check screen if another account takes over after an unconfirmed save', async () => {
+    const signOut = await showUnknown();
+    auth.email = 'another@example.com';
+    act(() => {
+      publish('interrupted');
+      signOut.click();
+    });
+    expect(screen.getByRole('heading', { name: 'Your sign-in changed' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /sign out/i })).not.toBeInTheDocument();
+    expect(auth.signOut).not.toHaveBeenCalled();
+  });
+
   it('prevents overlapping sign-outs and keeps the newer form and its typed email', async () => {
     const signOut = await showUnknown();
     const pending = Promise.withResolvers<void>();

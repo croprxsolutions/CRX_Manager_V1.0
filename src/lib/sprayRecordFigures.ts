@@ -142,7 +142,8 @@ async function readBatchFigures(jobId: string, passes: SprayRecordRow[], office:
   if (error) throw error;
   const figures = gatherBatchFigures(passes);
   // RLS can let crew read their own records while hiding another applicator's passes.
-  if (job?.applied_acres == null || Math.abs(Number(job.applied_acres) - figures.sprayedAcres) > 0.000001) throw incompleteBatch();
+  const expectedAcres = Number(job?.applied_acres ?? NaN);
+  if (!Number.isFinite(expectedAcres) || Math.abs(expectedAcres - figures.sprayedAcres) > 0.000001) throw incompleteBatch();
   return figures;
 }
 
@@ -194,7 +195,9 @@ export async function readExtraFieldPayers(
   const query = office ? supabase.from('customers').select(columns) : supabase.from('customers_crew').select(columns);
   const { data, error } = await query.in('id', [...byCustomer.keys()]);
   if (error) throw error;
-  if (!data || data.length !== byCustomer.size) throw incompleteBatch();
+  if (!data || data.length !== byCustomer.size) {
+    throw new Error('A filed payer for an extra field is not available to you. Ask the office to print the complete report.');
+  }
   return data.map((row) => {
     if (!row.farm_name?.trim()) throw incompleteBatch();
     return { id: row.id, customer_name: row.farm_name, account_number: row.account_number, acres: byCustomer.get(row.id) ?? 0 };

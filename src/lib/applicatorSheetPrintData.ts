@@ -148,6 +148,7 @@ export async function fetchApplicatorSheetBillingSplits(
   jobId: string,
   totalAcres: number,
 ): Promise<ApplicatorSheetBillingSplit[]> {
+  if (totalAcres <= 0) return [];
   try {
     const { data, error } = await supabase.rpc('get_job_billed_customers', { p_job_id: jobId });
     if (error) return [];

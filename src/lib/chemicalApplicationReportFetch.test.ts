@@ -228,8 +228,8 @@ describe('fetchChemicalApplicationReportData — a partly sprayed job prints wha
     job_chemicals: [{ ...JOB_ROW.job_chemicals[0], quantity: 100 }],
   };
   const SPRAYED = {
-    id: 'ar-1', created_at: '2026-06-26T15:00:00Z', sprayed_revision: 1, job_applied_record_id: null,
-    product_data: [{ job_chemical_id: 'jc1', product_id: 'p1', planned_quantity: 100, quantity: 64 }],
+    id: 'ar-1', created_at: '2026-06-26T15:00:00Z', sprayed_revision: 1, planned_acres: 50, job_applied_record_id: null,
+    product_data: [{ job_chemical_id: 'jc-replaced-by-a-later-save', product_id: 'p1', planned_quantity: 100, quantity: 64 }],
     application_record_fields: [{ field_id: 'f1', acres: 32 }, { field_id: 'f2', acres: 0 }],
   };
 

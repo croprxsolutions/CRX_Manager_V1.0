@@ -1538,7 +1538,7 @@ export default function JobDetail() {
             // convention the fetch path uses — so JobDetail's #11 report and the Jobs-list
             // report print byte-identical totals for a zero-quantity line (was
             // `parseFloat(c.quantity) || null`, which coerced a real 0 → null).
-            total_quantity: sprayedQuantity(sprayed, c.id, c.quantity.trim() === '' ? null : parseFloat(c.quantity)),
+            total_quantity: sprayedQuantity(sprayed, c.quantity.trim() === '' ? null : parseFloat(c.quantity)),
             product_form: lbl?.product_form ?? null,
             rei_hours: c.rei_hours !== '' ? parseFloat(c.rei_hours) : (lbl?.rei_hours ?? null),
             phi_days: c.phi_days !== '' ? parseFloat(c.phi_days) : (lbl?.phi_days ?? null),

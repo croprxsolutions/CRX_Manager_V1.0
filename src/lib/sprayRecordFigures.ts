@@ -9,14 +9,16 @@ interface SprayRecordRow {
   id: string;
   created_at: string;
   sprayed_revision: number | null;
+  planned_acres: number | string | null;
   job_applied_record_id: string | null;
-  product_data: Array<{ job_chemical_id?: string | null; quantity?: number | string | null }> | null;
   application_record_fields: Array<{ field_id: string | null; acres: number | string | null }> | null;
 }
 
 export interface SprayedFigures {
   fieldAcres: Map<string, number>;
-  lineQuantity: Map<string, number | null>;
+  /** The record's planned and sprayed acre totals: each line's sprayed quantity is its plan scaled by them. */
+  plannedAcres: number | null;
+  sprayedAcres: number;
 }
 
 /**
@@ -30,7 +32,7 @@ export interface SprayedFigures {
 export async function readSprayedFigures(jobId: string, finishedForCrew = false): Promise<SprayedFigures | null> {
   const { data, error } = await supabase
     .from('application_records')
-    .select('id, created_at, sprayed_revision, job_applied_record_id, product_data, application_record_fields(field_id, acres)')
+    .select('id, created_at, sprayed_revision, planned_acres, job_applied_record_id, application_record_fields(field_id, acres)')
     .eq('source_type', 'job')
     .eq('source_id', jobId);
   if (error) throw error;
@@ -47,11 +49,8 @@ export async function readSprayedFigures(jobId: string, finishedForCrew = false)
   for (const rf of record.application_record_fields ?? []) {
     if (rf.field_id) fieldAcres.set(rf.field_id, (fieldAcres.get(rf.field_id) ?? 0) + Number(rf.acres ?? 0));
   }
-  const lineQuantity = new Map<string, number | null>();
-  for (const line of record.product_data ?? []) {
-    if (line.job_chemical_id) lineQuantity.set(line.job_chemical_id, line.quantity == null ? null : Number(line.quantity));
-  }
-  return { fieldAcres, lineQuantity };
+  const sprayedAcres = [...fieldAcres.values()].reduce((sum, acres) => sum + acres, 0);
+  return { fieldAcres, plannedAcres: record.planned_acres == null ? null : Number(record.planned_acres), sprayedAcres };
 }
 
 /** A job field's sprayed acres when the record kept them, else its planned acres. */
@@ -67,7 +66,14 @@ export function sprayedFields<T extends { field_id: string; acres: number }>(fig
   return figures ? fields.map((f) => ({ ...f, acres: sprayedAcres(figures, f.field_id, f.acres) })) : fields;
 }
 
-/** A job line's sprayed quantity when the record kept it, else its planned quantity. */
-export function sprayedQuantity(figures: SprayedFigures | null, jobChemicalId: string | undefined, planned: number | null): number | null {
-  return figures && jobChemicalId && figures.lineQuantity.has(jobChemicalId) ? figures.lineQuantity.get(jobChemicalId) ?? null : planned;
+/**
+ * A job line's sprayed quantity: its planned quantity scaled by sprayed / planned acres, rounded to 4 places, exactly as
+ * billing and stock compute it (_job_sprayed_qty_20270418). Not matched by line id: a later save of the job replaces
+ * the line ids (Codex review on #3402).
+ */
+export function sprayedQuantity(figures: SprayedFigures | null, planned: number | null): number | null {
+  if (!figures || planned == null || figures.plannedAcres == null) return planned;
+  const { plannedAcres, sprayedAcres } = figures;
+  if (sprayedAcres === plannedAcres || plannedAcres <= 0) return planned;
+  return Math.round((planned * sprayedAcres / plannedAcres) * 10000) / 10000;
 }

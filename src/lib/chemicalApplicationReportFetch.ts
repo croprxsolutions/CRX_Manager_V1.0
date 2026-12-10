@@ -222,7 +222,7 @@ export async function fetchChemicalApplicationReportData(
         rate_per_acre: c.rate_per_acre,
         rate_unit: c.rate_unit,
         unit: c.unit,
-        total_quantity: sprayedQuantity(sprayed, c.id, c.quantity),
+        total_quantity: sprayedQuantity(sprayed, c.quantity),
         product_form: lbl?.product_form ?? null,
         product_id: c.product_id,
         // Prefer the per-job_chemicals override; else the product label.

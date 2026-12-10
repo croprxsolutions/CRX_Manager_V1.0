@@ -5007,7 +5007,7 @@ export interface ChemicalHistoryRow {
   notes: string | null;
 }
 
-/** M15 (20270421110000): one billed chemical-sale product line per payer, from get_chemical_sale_history. */
+/** M15 (20270422180000): one billed chemical-sale product line per payer, from get_chemical_sale_history. */
 export interface ChemicalSaleHistoryRow {
   [k: string]: unknown;
   invoice_date: string;

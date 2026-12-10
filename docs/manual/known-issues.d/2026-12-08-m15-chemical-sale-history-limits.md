@@ -1,7 +1,7 @@
 ## 2026-12-08 — M15 chemical history (Sales): known limits
 
 **Severity:** LOW. **Area:** Reports (chemical history). **Status:** ACCEPTED (Taha, M15 plan, 2026-12-03).
-**Owner:** Taha (M15). **Tracked:** M15 PR (`20270421110000_m15_chemical_sale_history`); full version after Dec 15 (plan section 10).
+**Owner:** Taha (M15). **Tracked:** M15 PR (`20270422180000_m15_chemical_sale_history`); full version after Dec 15 (plan section 10).
 
 1. **No warehouse filter or column.** Every delivery records "Main Warehouse" today, so the filter would have one choice. It comes after deliveries record where a sale left from.
 2. **Before standing discount and sales tax.** Both are invoice-level lines in CRX, so each product line shows as billed before them. The totals note says so.

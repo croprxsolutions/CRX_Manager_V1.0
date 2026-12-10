@@ -1,4 +1,4 @@
-// M15 chemical sale history (20270421110000): the pure parts of the Sales view, so the totals line, the CSV and
+// M15 chemical sale history (20270422180000): the pure parts of the Sales view, so the totals line, the CSV and
 // the print copy read the same numbers the screen shows.
 import { formatCents } from './money';
 import type { ChemicalSaleHistoryRow } from '../types';

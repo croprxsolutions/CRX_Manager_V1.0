@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -22,6 +22,7 @@ import {
   buildLunaPrompt,
   nextStepHint,
   scopeHint,
+  shouldRecordLunaReceipt,
   parseArgs,
   readSettled,
   contractSettled,
@@ -38,6 +39,21 @@ const good = {
   canary,
   finalText: `No defects.\n${canary}-END\nLUNA_REVIEW: CLEAN\n`,
 };
+const quotedNoDiff = `- LOW scripts/luna-review.mjs:335 mentions \`LUNA_REVIEW: NO_DIFF\` in prose.\n${canary}-END\nLUNA_REVIEW: FINDINGS 1\n`;
+assert.deepEqual(classifyLunaRun({ ...good, finalText: quotedNoDiff }), { outcome: "findings", count: 1, text: quotedNoDiff });
+
+const receiptRound = { outcome: "clean", wholeBranch: true, defaultBase: true, terra: false, stubbed: false };
+for (const [changes, expected, name] of [
+  [{}, true, "default whole-branch review"],
+  [{ outcome: "findings" }, true, "default whole-branch review with findings"],
+  [{ defaultBase: false }, false, "explicit base review"],
+  [{ wholeBranch: false }, false, "partial review"],
+  [{ outcome: "void" }, false, "review did not run"],
+  [{ terra: true }, false, "Terra review"],
+  [{ stubbed: true }, false, "mock review"],
+]) {
+  assert.equal(shouldRecordLunaReceipt({ ...receiptRound, ...changes }), expected, name);
+}
 // The exact tail of the 2026-10-29 void on PR #1248's 960-line diff.
 const realVoidTail = "ERROR: Incomplete response returned, reason: max_output_tokens\n".repeat(2) + "tokens used\n157,594\n";
 
@@ -47,7 +63,7 @@ assert.equal(LUNA_EFFORT, "xhigh");
 const args = buildLunaExecArgs({ workDir: "W", finalPath: "F" });
 assert.equal(args[args.indexOf("-m") + 1], LUNA_MODEL);
 assert.ok(args.includes(`model_reasoning_effort="${LUNA_EFFORT}"`));
-for (const flag of ["--ignore-user-config", "--ephemeral"]) assert.ok(args.includes(flag));
+for (const flag of ["--ignore-user-config", "--ephemeral", "features.apps=false", "features.plugins=false", "features.remote_plugin=false"]) assert.ok(args.includes(flag));
 assert.equal(args[args.indexOf("--sandbox") + 1], "read-only");
 
 // Luna wrongly called has_function_privilege('public', ...) a BLOCKER on PR #1590 (2026-11-06); the prompt says it is valid,
@@ -165,7 +181,7 @@ assert.match(printed.join("\n"), /max_output_tokens/);
 
 // Guard-change round cap: the third Luna round on a branch whose diff touches a hook is a STOP,
 // exits as findings and never reaches Codex. Other branches run as often as asked.
-function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = () => ({ state: "skipped" })) {
+function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = () => ({ state: "skipped" }), { detached = false, overlap = false, breakCounterSave = false, differentDetachedCommit = false, oldCounterLock = false } = {}) {
   const dir = tempDir("crx-luna-cap-");
   const git = (...gitArgs) => execFileSync(fixedGitExecutable(), ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", ...gitArgs], { cwd: dir, encoding: "utf8" });
   git("init", "-q");
@@ -178,6 +194,9 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
   writeFileSync(path.join(dir, file), "change\n");
   git("add", file);
   git("commit", "-q", "-m", "change");
+  if (detached) git("checkout", "-q", "--detach");
+  const current = git("rev-parse", "HEAD").trim();
+  const other = differentDetachedCommit ? git("commit-tree", "HEAD^{tree}", "-p", base, "-m", "other").trim() : null;
   if (counter !== undefined) writeFileSync(path.join(dir, ".git", "crx-luna-guard-rounds.json"), counter);
   const out = [];
   let spawned = 0;
@@ -189,13 +208,25 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
   console.error = () => {};
   process.chdir(dir);
   const exits = [];
+  let overlappingExit;
   try {
     for (const run of runs) {
       const args = run === "sol" ? ["--base", base, "--sol", "--reason", "test"] : ["--base", base, ...(Array.isArray(run) ? run : [])];
-      exits.push(main(args, {
+      const deps = {
         resolveCodex: () => "codex-stub",
         spawn: (bin, spawnArgs, options) => {
           spawned += 1;
+          if (overlap && spawned === 1) {
+            if (other) git("checkout", "-q", "--detach", other);
+            overlappingExit = main(args, deps, { codeHealth: health });
+            if (other) git("checkout", "-q", "--detach", current);
+          }
+          if (breakCounterSave) mkdirSync(path.join(dir, ".git", "crx-luna-guard-rounds.json"));
+          if (oldCounterLock) {
+            const inUse = path.join(dir, ".git", "crx-luna-guard-rounds.json.lock");
+            mkdirSync(inUse);
+            utimesSync(inUse, 1, 1);
+          }
           const tailCanary = /tail canary: (CRXDIFF-[^)\s]+)\) =====\s*$/.exec(options.input)[1];
           writeFileSync(spawnArgs[spawnArgs.indexOf("-o") + 1], `MED x\n${tailCanary}\nLUNA_REVIEW: FINDINGS 1\n`);
           // Whole-branch rounds run in Sol's packet sandbox (--model); partial rounds keep -m.
@@ -211,7 +242,8 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
           } : null);
           return { status: 0, stdout: "", stderr: `${banner(spawnArgs[modelAt + 1])}tokens used\n1\n` };
         },
-      }, { codeHealth: health }));
+      };
+      exits.push(main(args, deps, { codeHealth: health }));
     }
   } finally {
     process.chdir(realCwd);
@@ -221,7 +253,27 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
     try { savedCounter = JSON.parse(readFileSync(counterFile, "utf8")); } catch { savedCounter = null; }
     rmSync(dir, { recursive: true, force: true });
   }
-  return { exits, spawned, packets, printed: out.join("\n"), counter: savedCounter };
+  return { exits, spawned, overlappingExit, packets, printed: out.join("\n"), counter: savedCounter };
+}
+
+{
+  const detached = lunaRoundsOn("src/pages/Inventory.tsx", undefined, undefined, undefined, { detached: true });
+  const overlap = lunaRoundsOn("docs/a.md", JSON.stringify({ "feature luna-rounds": 5 }), ["luna", "luna"], undefined, { overlap: true });
+  assert.deepEqual(
+    [detached.spawned, overlap.spawned, overlap.overlappingExit, overlap.counter["feature luna-rounds"]],
+    [2, 1, EXIT_DID_NOT_RUN, 6],
+    "detached Sol-list reviews use two rounds and overlapping reviews cannot share the final slot",
+  );
+  assert.match(detached.printed, /STOPPED after 2 whole-branch Luna rounds for this detached commit/);
+  const independent = lunaRoundsOn("docs/a.md", undefined, ["luna"], undefined, { detached: true, overlap: true, differentDetachedCommit: true });
+  assert.deepEqual([independent.spawned, independent.overlappingExit], [2, EXIT_FINDINGS]);
+  assert.deepEqual(Object.values(independent.counter), [1, 1], "different detached commits save independently");
+  const unsaved = lunaRoundsOn("docs/a.md", undefined, ["luna", "luna"], undefined, { breakCounterSave: true });
+  assert.deepEqual([unsaved.spawned, unsaved.exits], [1, [EXIT_DID_NOT_RUN, EXIT_DID_NOT_RUN]]);
+  assert.match(unsaved.printed, /MED x[\s\S]*reviewer finished, but its round could not be recorded/);
+  const busy = lunaRoundsOn("docs/a.md", undefined, ["luna"], undefined, { oldCounterLock: true });
+  assert.deepEqual(busy.exits, [EXIT_DID_NOT_RUN], "an old lock still belongs to its owner");
+  assert.match(busy.printed, /counter is busy/);
 }
 for (const hook of [".claude/hooks/x.mjs", ".codex/hooks/y.mjs"]) {
   const capped = lunaRoundsOn(hook);

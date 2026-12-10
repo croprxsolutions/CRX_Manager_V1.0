@@ -74,6 +74,7 @@ import { moveItem, moveUp, moveDown } from '../lib/routeOrder';
 import { billableAcres } from '../lib/fieldGeometry';
 import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
 import TankMismatchFlags from '../components/jobs/TankMismatchFlags';
+import FieldWorkReview from '../components/jobs/FieldWorkReview';
 import CrewCustomerContact from '../components/jobs/CrewCustomerContact';
 import type { JobFieldPickerSelection } from '../components/jobs/jobFieldPicker';
 import ApplicationServicePicker from '../components/field-app/ApplicationServicePicker';
@@ -4076,7 +4077,13 @@ export default function JobDetail() {
       }
       const { data, error } = await supabase.rpc('complete_job', {
         p_job_id: id!,
-        p_applied_info: appliedInfo,
+        p_applied_info: {
+          ...appliedInfo,
+          wind_speed: appliedInfo.wind_speed || null,
+          temperature: appliedInfo.temperature || null,
+          humidity: appliedInfo.humidity || null,
+          actual_gallons_applied: appliedInfo.actual_gallons_applied || null,
+        },
         p_performed_by: profile!.id,
         p_idempotency_key: completeJobIdem.getKeyFor(completeScope),
       });
@@ -4744,13 +4751,19 @@ export default function JobDetail() {
   // now). handleComplete chains start_job → complete_job so the office skips the
   // fake Start-then-Complete click. Start Job also stays available for the
   // start-now-spray-later flow.
-  const canComplete = !isNew && !isDeleted && (status === 'in_progress' || status === 'scheduled') && (isEditable || isAssignedApplicator || hasActiveDispatch);
+  // A batch job closes only through Field work review (complete_job refuses it). The office sees Complete Job only once
+  // the job is read as an at-completion job: on a batch job Complete would start the job and then be refused.
+  const isBatchJob = jobStockPath.available && jobStockPath.path === 'batch';
+  const legacyCompleteUnconfirmed = !isCrew && FIELD_SOURCED_FROM_DB_READY
+    && !(jobStockPath.available && jobStockPath.path === 'at_completion');
+  const canComplete = !isNew && !isDeleted && !legacyCompleteUnconfirmed && (status === 'in_progress' || status === 'scheduled') && (isEditable || isAssignedApplicator || hasActiveDispatch);
   // Cancel/Transfer are OFFICE decisions (cancelling work or converting it to a
   // billable invoice) — not verified-safe to hand an applicator: Cancel had NO
   // role gate at all before U12 (any of admin/sales_rep/applicator viewing this
   // page could click it), and Transfer's only gate was the job's status.
   const canCancel = !isNew && (status === 'scheduled' || status === 'in_progress') && officeCanChange;
-  const canTransfer = !isNew && status === 'completed' && officeCanChange;
+  // Batch jobs bill through the field flow later; the legacy transfer refuses them (BATCH_JOB_BILLING_FORBIDDEN).
+  const canTransfer = !isNew && status === 'completed' && officeCanChange && !isBatchJob;
 
   // Selectable customers for a share row = the field owner + any customer (cross-bill).
   const shareInputCls = 'w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50';
@@ -5819,6 +5832,10 @@ export default function JobDetail() {
               <p className="text-sm text-secondary py-2">
                 Save the job first, then add as-applied entries (applicator, vehicle, date).
               </p>
+            ) : isBatchJob && isEditable && profile && hasPageAccess(role, profile.denied_pages ?? [], 'jobs') ? (
+              // Batch jobs log passes on the phone and close here; the legacy editor's writes are refused on them.
+              <FieldWorkReview key={id} jobId={id!} actorId={profile.id} applicators={applicators} vehicles={vehicles}
+                isAdmin={isAdmin} hasUnsavedEdits={isDirty} shownCustomerId={customerId} onJobClosed={() => { void fetchJob(); }} />
             ) : (
               <AppliedRecordsManager
                 jobId={id!}
@@ -6061,7 +6078,10 @@ export default function JobDetail() {
 
       {/* Complete Job Modal */}
       <Modal open={showCompleteModal} onClose={() => setShowCompleteModal(false)} title="Complete Job">
-        <div className="space-y-4">
+        <form className="space-y-4" onSubmit={(event) => {
+          event.preventDefault();
+          setShowCompleteConfirm(true);
+        }}>
           <p className="text-sm text-secondary">
             Record weather conditions and actual application data. This will create an application record and deduct inventory.
           </p>
@@ -6078,16 +6098,16 @@ export default function JobDetail() {
             </Button>
           )}
           <div className="grid grid-cols-2 gap-3">
-            <Input label="Wind Speed (mph)" type="number" value={appliedInfo.wind_speed}
+            <Input label="Wind Speed (mph)" type="number" step="any" value={appliedInfo.wind_speed}
               onChange={(e) => setAppliedInfo({ ...appliedInfo, wind_speed: e.target.value })} />
             <Input label="Wind Direction" value={appliedInfo.wind_direction}
               onChange={(e) => setAppliedInfo({ ...appliedInfo, wind_direction: e.target.value })} placeholder="e.g. NW" />
-            <Input label="Temperature (&deg;F)" type="number" value={appliedInfo.temperature}
+            <Input label="Temperature (&deg;F)" type="number" step="any" value={appliedInfo.temperature}
               onChange={(e) => setAppliedInfo({ ...appliedInfo, temperature: e.target.value })} />
-            <Input label="Humidity (%)" type="number" value={appliedInfo.humidity}
+            <Input label="Humidity (%)" type="number" step="any" value={appliedInfo.humidity}
               onChange={(e) => setAppliedInfo({ ...appliedInfo, humidity: e.target.value })} />
             <div className="col-span-2">
-              <Input label="Actual Gallons Applied" type="number" value={appliedInfo.actual_gallons_applied}
+              <Input label="Actual Gallons Applied" type="number" step="any" value={appliedInfo.actual_gallons_applied}
                 onChange={(e) => setAppliedInfo({ ...appliedInfo, actual_gallons_applied: e.target.value })} />
             </div>
             <div className="col-span-2">
@@ -6098,11 +6118,11 @@ export default function JobDetail() {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" onClick={() => setShowCompleteModal(false)}>Cancel</Button>
-            <Button icon={<Check className="w-4 h-4" />} onClick={() => setShowCompleteConfirm(true)} loading={completing}>
+            <Button type="submit" icon={<Check className="w-4 h-4" />} loading={completing}>
               Complete Job
             </Button>
           </div>
-        </div>
+        </form>
       </Modal>
 
       {/* Load Recipe Modal */}

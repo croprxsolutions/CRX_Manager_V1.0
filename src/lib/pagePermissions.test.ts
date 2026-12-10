@@ -10,6 +10,7 @@ import {
   getPageKeyFromPath,
   hasPageAccess,
   getPagesForRole,
+  getSwitchablePagesForRole,
   getCategories,
   isExemptRoute,
 } from './pagePermissions';
@@ -330,6 +331,17 @@ describe('office role (M8)', () => {
   it('still honours a page Mason denies the office user', () => {
     expect(hasPageAccess('office', [], 'ar-aging')).toBe(true);
     expect(hasPageAccess('office', ['ar-aging'], 'ar-aging')).toBe(false);
+  });
+
+  it('always keeps Customers, so Office can view contact details and log calls (Mason, 2026-12-10)', () => {
+    expect(hasPageAccess('office', ['customers'], 'customers')).toBe(true);
+    expect(hasPageAccess('office', ['customers', 'ar-aging'], 'ar-aging')).toBe(false);
+    expect(getPagesForRole('office').map((p) => p.key)).toContain('customers');
+    expect(getSwitchablePagesForRole('office').map((p) => p.key)).not.toContain('customers');
+    // Other roles keep the Customers switch.
+    expect(hasPageAccess('sales_rep', ['customers'], 'customers')).toBe(false);
+    expect(getSwitchablePagesForRole('sales_rep').map((p) => p.key)).toContain('customers');
+    expect(hasPageAccess('driver', [], 'customers')).toBe(false);
   });
 
   it('keeps Schedule Delivery for admins and reps only', () => {

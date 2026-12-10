@@ -271,7 +271,21 @@ const isJobNotMixable = (error: unknown) => String((error as { message?: unknown
  */
 async function proposeTank(picked: MixableJob[], warehouses: Choice[]) {
   // Every job's answer is read before deciding, so one job's timeout never hides another's "closed" (mr-g).
-  const reads = await Promise.allSettled(picked.map((job) => loadRecipe([job.job_id])));
+  // A "closed" answer ends the wait at once, so one job that never answers cannot hold the screen (Luna MED).
+  const reads = await new Promise<PromiseSettledResult<RecipeLine[]>[]>((resolve) => {
+    const settled: PromiseSettledResult<RecipeLine[]>[] = [];
+    let waiting = picked.length;
+    picked.forEach((job, index) => {
+      loadRecipe([job.job_id]).then(
+        (value): PromiseSettledResult<RecipeLine[]> => ({ status: 'fulfilled', value }),
+        (reason: unknown): PromiseSettledResult<RecipeLine[]> => ({ status: 'rejected', reason }),
+      ).then((result) => {
+        settled[index] = result;
+        waiting -= 1;
+        if (waiting === 0 || (result.status === 'rejected' && isJobNotMixable(result.reason))) resolve(settled);
+      });
+    });
+  });
   const errors = reads.flatMap((read) => (read.status === 'rejected' ? [read.reason as unknown] : []));
   const recipeError = errors.find(isJobNotMixable) ?? errors[0] ?? null;
   const recipe = errors.length > 0 ? null : reads.flatMap((read) => (read.status === 'fulfilled' ? read.value : []));

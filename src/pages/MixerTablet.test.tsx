@@ -38,6 +38,13 @@ async function pickAndMix(ids: string[]) {
 }
 
 describe('MixerTablet start of a tank', () => {
+  it('a closed job ends the wait even when another job never answers (Luna MED)', async () => {
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40), job('j-2', 40)]);
+    api.loadRecipe.mockImplementation(([id]: string[]) => (id === 'j-1' ? new Promise(() => {}) : Promise.reject(new Error('JOB_NOT_MIXABLE: closed'))));
+    await pickAndMix(['j-1', 'j-2']);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.any(String)));
+  });
+
   beforeEach(() => {
     localStorage.clear();
     toast.mockReset();

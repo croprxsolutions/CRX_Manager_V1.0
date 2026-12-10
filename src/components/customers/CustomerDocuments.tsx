@@ -104,6 +104,8 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
   );
   const requestSeq = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileSelectionSeq = useRef(0);
+  const uploadDraftSeq = useRef(0);
 
   const loadDocuments = useCallback(async () => {
     const seq = ++requestSeq.current;
@@ -146,6 +148,7 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
   const isAdmin = profile?.role === 'admin';
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    fileSelectionSeq.current += 1;
     const file = event.target.files?.[0] ?? null;
     if (!file) {
       setSelectedFile(null);
@@ -187,6 +190,8 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
       return;
     }
 
+    const submittedSelection = fileSelectionSeq.current;
+    const submittedDraft = uploadDraftSeq.current;
     setSaving(true);
     try {
       const storagePath = await uploadCustomerDocumentFile(customerId, selectedFile);
@@ -221,12 +226,16 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
         customerId,
       });
       toast('success', 'Document uploaded');
-      setSelectedFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      setDocumentType('other');
-      setEffectiveDate('');
-      setExpirationDate('');
-      setNotes('');
+      if (fileSelectionSeq.current === submittedSelection) {
+        setSelectedFile(null);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+      }
+      if (uploadDraftSeq.current === submittedDraft) {
+        setDocumentType('other');
+        setEffectiveDate('');
+        setExpirationDate('');
+        setNotes('');
+      }
       // The new file is a current document: leave the removed view so the admin sees it.
       if (showRemoved) setShowRemoved(false);
       else await loadDocuments();
@@ -357,7 +366,7 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
     <div className="space-y-4">
       <Card>
         <CardHeader title="Add" accent="Document" />
-        <form className="space-y-4" onSubmit={(event) => void handleUpload(event)}>
+        <form className="space-y-4" onChangeCapture={() => { uploadDraftSeq.current += 1; }} onSubmit={(event) => void handleUpload(event)}>
           <div>
             <label htmlFor="customer-document-file" className="mb-1 block text-sm font-medium text-secondary">File</label>
             <input

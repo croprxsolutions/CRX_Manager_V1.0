@@ -44,6 +44,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Require a structured report for Sol CLEAN proofs (#3466)
 * Prevent stale saves when opening a duplicate blend ticket (#3424)
 * Fix duplicate row prints in the Jobs list (#3454)
 * Ignore obsolete purchase-order search errors (#3457)

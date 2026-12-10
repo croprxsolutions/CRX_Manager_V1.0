@@ -303,8 +303,11 @@ describe('JobDetail office job sourcing', () => {
   async function expectSaveBlocked() {
     const button = await screen.findByRole('button', { name: 'Save Changes' });
     await waitFor(() => expect(button).toBeEnabled(), { timeout: 5000 });
-    fireEvent.click(button);
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/sourcing details could not be loaded/)));
+    // Save is refused while the label-rate policy still loads; click again until the page reaches the sourcing check.
+    await waitFor(() => {
+      fireEvent.click(button);
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/sourcing details could not be loaded/));
+    }, { timeout: 5000 });
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_job')).toBe(false);
   }
 

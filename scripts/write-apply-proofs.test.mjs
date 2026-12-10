@@ -45,7 +45,7 @@ assert.match(prompt, /BEGIN UNTRUSTED MIGRATION SOURCE sha256=abc123/);
 assert.match(prompt, /2 \| SELECT 1;/);
 assert.match(prompt, /END UNTRUSTED MIGRATION SOURCE sha256=abc123/);
 // A clean charter run must use the strict SOL_REVIEW_REPORT v1 form with no follow-up tags (#3337).
-assert.match(prompt, /CLEAN REPORT FORM[\s\S]*\n  SOL_REVIEW_REPORT v1\n[\s\S]*allows no follow-up tags/);
+assert.match(prompt, /CLEAN REPORT FORM[\s\S]*\nSOL_REVIEW_REPORT v1\n[\s\S]*allows no follow-up tags/);
 assert.ok(prompt.indexOf("charter's own report format") < prompt.indexOf('CLEAN REPORT FORM'), 'the charter report belongs to the BLOCKERS form');
 assert.ok(
   prompt.indexOf('END CHARTER') < prompt.indexOf('BEGIN UNTRUSTED MIGRATION SOURCE'),

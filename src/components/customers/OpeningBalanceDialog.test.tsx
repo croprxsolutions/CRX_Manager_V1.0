@@ -23,16 +23,17 @@ import OpeningBalanceDialog from './OpeningBalanceDialog';
 import { todayInBusinessTz } from '../../lib/dateUtils';
 
 type Existing = Parameters<typeof OpeningBalanceDialog>[0]['existing'];
-function renderDialog(existing: Existing = []) {
+type ExistingState = Parameters<typeof OpeningBalanceDialog>[0]['existingState'];
+function renderDialog(existing: Existing = [], firstState: ExistingState = 'ready') {
   const onRecorded = vi.fn();
   const onClose = vi.fn();
-  const ui = () => (
+  const ui = (existingState: ExistingState) => (
     <MemoryRouter>
-      <OpeningBalanceDialog open onClose={onClose} onRecorded={onRecorded} customerId="c1" farmName="Cedar Bend" existing={existing} existingState="ready" />
+      <OpeningBalanceDialog open onClose={onClose} onRecorded={onRecorded} customerId="c1" farmName="Cedar Bend" existing={existing} existingState={existingState} />
     </MemoryRouter>
   );
-  const { rerender } = render(ui());
-  return { onRecorded, onClose, rerender: () => rerender(ui()) };
+  const { rerender } = render(ui(firstState));
+  return { onRecorded, onClose, rerender: (state: ExistingState = 'ready') => rerender(ui(state)) };
 }
 const saved = (invoice_number: string, amount_cents: number) => ({ kind: 'owed', customer_id: 'c1', amount_cents, as_of: todayInBusinessTz(), invoice_id: 'i-1', invoice_number });
 const amount = () => screen.getByLabelText(/Amount owed/);
@@ -123,6 +124,16 @@ describe('OpeningBalanceDialog', () => {
     await waitFor(() => expect(screen.queryByRole('link', { name: 'INV-0' })).toBeNull());
     expect(screen.getByText('INV-0')).toBeInTheDocument();
     finish({ data: saved('INV-1', 5000), error: null });
+  });
+
+  it('while the earlier balances load, Record says it is checking; once read it is a plain, enabled Record (Test 1, M14)', () => {
+    const { rerender } = renderDialog([], 'loading');
+    const waiting = screen.getByRole('button', { name: /Checking earlier balances/ });
+    expect(waiting).toBeDisabled();
+    rerender('ready');
+    const record = screen.getByRole('button', { name: 'Record opening balance' });
+    expect(record).toBeEnabled();
+    expect(record.className).not.toMatch(/(^|\s)opacity-50(\s|$)/);
   });
 
   it('an earlier credit points to Prepayment Manager', () => {

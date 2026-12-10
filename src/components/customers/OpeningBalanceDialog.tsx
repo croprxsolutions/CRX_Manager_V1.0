@@ -48,8 +48,8 @@ function fixLine(errors: OpeningErrors, kind: OpeningKind): string {
   return `${keys.length} field${keys.length === 1 ? ' needs' : 's need'} a fix: ${names.join(', ')}.`;
 }
 
-const recordLabel = (saving: boolean, secondOk: boolean, hasEarlier: boolean) =>
-  saving ? 'Recording…' : secondOk ? 'Record a second one' : hasEarlier ? 'Add another opening balance' : 'Record opening balance';
+const recordLabel = (saving: boolean, checking: boolean, secondOk: boolean, hasEarlier: boolean) =>
+  saving ? 'Recording…' : checking ? 'Checking earlier balances…' : secondOk ? 'Record a second one' : hasEarlier ? 'Add another opening balance' : 'Record opening balance';
 
 /** A save, its retry key and an unknown outcome belong to the admin who pressed Record: another admin signing in starts
  * the dialog afresh, and the first one's late reply lands on an unmounted dialog (Sol r9 H1). */
@@ -166,8 +166,9 @@ function OpeningBalanceForm({ open, onClose, onRecorded, customerId, farmName, e
             <span role="alert" className="text-center text-[13px] text-red-600 max-md:order-last md:mr-auto md:text-left">{fixLine(errors, kind)}</span>
           )}
           <Button variant="ghost" onClick={close} disabled={saving} className="max-md:order-first max-md:min-h-11">Cancel</Button>
-          <Button onClick={record} loading={saving} disabled={(duplicate && !secondOk) || existingState === 'loading'} className="max-md:min-h-11">
-            {recordLabel(saving, secondOk, !!latest)}
+          {/* Record waits for the earlier balances: it says so with a spinner, never a pale label that reads as broken (Test 1). */}
+          <Button onClick={record} loading={saving || existingState === 'loading'} disabled={duplicate && !secondOk} className="max-md:min-h-11">
+            {recordLabel(saving, existingState === 'loading', secondOk, !!latest)}
           </Button>
         </div>
       }

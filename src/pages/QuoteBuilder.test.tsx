@@ -2575,6 +2575,19 @@ describe('QuoteBuilder', () => {
       expect(mockToast).not.toHaveBeenCalledWith('error', 'Failed to roll over quote');
     });
 
+    it('closes the Roll over dialog once the rollover succeeds, so the new quote never opens under it (Test 1, B7)', async () => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'rollover_quote_to_season'
+        ? { data: { quote_id: 'quote-new', quote_number: 'Q-2026-0003', season: 2028, remainder_rollover: false }, error: null }
+        : { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }));
+      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/quotes/quote-new'));
+      expect(screen.queryByRole('button', { name: 'Roll over' })).not.toBeInTheDocument();
+      expect(screen.queryByText('Roll over to new season')).not.toBeInTheDocument();
+    });
+
     it('labels held stock as the booking’s (holds are per booking and product, not per section)', async () => {
       const fixture = makeQuoteFixture('sent', 7);
       const section = { ...fixture.section, confidence: 'firm' };

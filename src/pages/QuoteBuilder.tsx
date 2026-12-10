@@ -3204,6 +3204,8 @@ export default function QuoteBuilder() {
     }
     const result = assertRpcResult<{ quote_id: string; quote_number: string; season: number; remainder_rollover: boolean }>(data, 'rollover_quote_to_season');
     rolloverIdem.resetKeyFor(rollScope);
+    // The page stays mounted on the new quote: a dialog left open would roll the new draft over on the next press.
+    setShowRolloverModal(false);
     toast('success', `Rolled over to season ${result.season}: ${result.quote_number}`);
     navigate(`/quotes/${result.quote_id}`);
   };

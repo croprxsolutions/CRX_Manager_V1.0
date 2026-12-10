@@ -586,15 +586,15 @@ function jobChemicalEditorRows(
       driver,
       product_id: chemical.product_id,
       product_name: chemical.product?.product_name || '',
-      quantity: chemical.quantity?.toString() || '0',
+      quantity: String(chemical.quantity ?? 0),
       unit: chemical.unit || '',
-      rate_per_acre: chemical.rate_per_acre?.toString() || '',
+      rate_per_acre: String(chemical.rate_per_acre ?? ''),
       rate_unit: chemical.rate_unit || '',
       ...jobChemicalCostFromRecord(chemical),
-      price_per_unit_cents: chemical.price_per_unit_cents?.toString() || '0',
-      diluent_rate: chemical.diluent_rate?.toString() || '',
-      rei_hours: chemical.rei_hours?.toString() || '',
-      phi_days: chemical.phi_days?.toString() || '',
+      price_per_unit_cents: String(chemical.price_per_unit_cents ?? 0),
+      diluent_rate: String(chemical.diluent_rate ?? ''),
+      rei_hours: String(chemical.rei_hours ?? ''),
+      phi_days: String(chemical.phi_days ?? ''),
       warehouse: chemical.warehouse || '',
       vendor: chemical.vendor || '',
       customer_supplied: chemical.customer_supplied ?? false,
@@ -658,9 +658,13 @@ function priceWhenBillableAgain(row: ChemRow, product: PickerProduct | undefined
   return priceTextInLineUnit(product.unit_size, row.unit, statedCents);
 }
 
+function showsSavedCatalogCost(row: ChemRow): boolean {
+  return row.catalog_cost_per_line_unit_dollars != null && !row.cost_from_catalog;
+}
+
 function jobCostInput(row: ChemRow) {
   if (row.cost_from_catalog) return { value: '', placeholder: 'Calculated on save' };
-  if (row.catalog_cost_per_line_unit_dollars != null) {
+  if (showsSavedCatalogCost(row)) {
     return { value: '', placeholder: `${row.cost_per_unit_cents} rounded` };
   }
   return { value: row.cost_per_unit_cents };
@@ -5606,7 +5610,7 @@ export default function JobDetail() {
                         <input type="number" {...jobCostInput(c)}
                           onChange={(e) => updateChemRow(i, 'cost_per_unit_cents', e.target.value)}
                           disabled={!canEdit} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
-                        {c.catalog_cost_per_line_unit_dollars != null && !c.cost_from_catalog && (
+                        {showsSavedCatalogCost(c) && (
                           <p className="text-xs text-secondary">The total uses the full catalog rate. Type a cost to override it.</p>
                         )}
                       </div>

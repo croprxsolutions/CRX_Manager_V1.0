@@ -74,6 +74,7 @@ import {
   run,
   runCodexWithSandboxFallback,
   safeReviewCaptureText,
+  followUpSection,
   timeoutMessage,
   worktreeIsClean,
 } from "./write-codex-push-proof.mjs";
@@ -320,6 +321,13 @@ assert.equal(
   "raw review captures omit secret-shaped output",
 );
 assert.match(safeReviewCaptureText("ordinary clean review", "STDOUT"), /ordinary clean review/);
+// A clean Sol's follow-up list is printed up to the verdict line; none means nothing printed.
+assert.equal(
+  followUpSection("1. MED a.ts:1\n### PRE-EXISTING FOLLOW-UPS\n- HIGH [PRE-EXISTING] b.sql:2 x\nCODEX_PROOF_VERDICT: CLEAN\n"),
+  "### PRE-EXISTING FOLLOW-UPS\n- HIGH [PRE-EXISTING] b.sql:2 x",
+);
+assert.match(followUpSection("RELEASE FOLLOW-UPS\n- [LIVE-UNCHANGED] c.sql:1\nCODEX_PROOF_VERDICT: CLEAN"), /c\.sql:1$/);
+assert.equal(followUpSection("No findings.\nCODEX_PROOF_VERDICT: CLEAN\n"), "");
 
 // ── the redaction must fire on VALUES, not on variable NAMES ─────────────────
 // Narrowed 2026-09-02 (PR #563). A match replaces the WHOLE capture with a hash,
@@ -2161,46 +2169,46 @@ not json
     assert.equal(nextSolRound("", [h1], h1), 1, "rounds: the first run is round 1");
     assert.equal(solRoundLine(2, 1524), "Sol round 2 on PR #1524.", "rounds: plain line");
     assert.match(solRoundLine(3, null), /^Sol round 3 on this branch \(no PR yet\)\. .*ask Mason the business trade-off/, "rounds: round 3 points at the stop rule");
-    // Hard stop from round 5 (Mason, 2026-11-09, after PR 1653 reached round 8).
+    // Hard stop from round 6 (Mason, 2026-12-09; round 5 from 2026-11-09, after PR 1653 reached round 8).
     const today = "2026-11-09";
     const logWith = (heading, body) => `# Decision Log\n\n## ${heading}\n\n${body}\n\n## 2026-11-01 — older\n\nPR #1653 old note.\n`;
     const named = logWith("2026-11-09 — Rounding stays per line on #1653", "**Decision (Mason):** keep it.");
-    const r5 = solRoundGate({ round: 5, prNumber: 1653, decisionLog: logWith("2026-11-09 — Something else", "No PR here."), today });
-    assert.equal(r5.refuse, true, "round stop: round 5 without a decision entry refuses");
-    assert.match(r5.message, /Sol round 5 on PR #1653.*no Sol tokens were spent.*ask Mason the business trade-off.*AGENTS\.md, Operating Contract.*new file in docs\/manual\/decision-log\.d\/.*names #1653.*re-run/, "round stop: says round, ask Mason, record #n, rerun");
-    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: named, today }).refuse, false, "round stop: round 5 with today's entry naming #1653 proceeds");
+    const r5 = solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-09 — Something else", "No PR here."), today });
+    assert.equal(r5.refuse, true, "round stop: round 6 without a decision entry refuses");
+    assert.match(r5.message, /Sol round 6 on PR #1653.*no Sol tokens were spent.*ask Mason the business trade-off.*AGENTS\.md, Operating Contract.*new file in docs\/manual\/decision-log\.d\/.*names #1653.*re-run/, "round stop: says round, ask Mason, record #n, rerun");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: named, today }).refuse, false, "round stop: round 6 with today's entry naming #1653 proceeds");
     assert.equal(solRoundGate({ round: 8, prNumber: 1653, decisionLog: logWith("2026-11-09 — Trade-off", "**Decision (Mason):** loss over duplicate for PR #1653."), today }).refuse, false, "round stop: 'PR #n' in the body counts");
-    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: logWith("2026-10-13 (recorded 2026-11-09) — late record", "**Decision:** Mason keeps #1653 as is."), today }).refuse, false, "round stop: a recorded-today date counts");
-    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: logWith("2026-11-08 — Yesterday", "**Decision (Mason):** #1653"), today }).refuse, true, "round stop: an older entry naming the PR does not count");
-    assert.equal(solRoundGate({ round: 5, prNumber: 165, decisionLog: named, today }).refuse, true, "round stop: #1653 does not name #165");
-    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: logWith("2026-11-09 — Pending", "PR #1653; decision pending"), today }).refuse, true, "round stop: a mention with no **Decision line does not count (Luna MED)");
-    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: logWith("2026-11-09 — Placeholder", "**Decision:** pending; no trade-off chosen yet. PR #1653"), today }).refuse, true, "round stop: a **Decision line that does not name Mason does not count (Luna HIGH r2)");
-    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: logWith("2026-99-99 — Bad date", "**Decision (Mason):** #1653"), today }).refuse, true, "round stop: an impossible date does not count (Luna LOW)");
-    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: logWith("2026-11-09 — Token", "**Decision (Mason):** #1653abc"), today }).refuse, true, "round stop: #1653abc does not name #1653 (Luna LOW)");
-    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: "", today }).refuse, true, "round stop: an unreadable decision log refuses");
-    assert.match(solRoundGate({ round: 5, prNumber: null, decisionLog: named, today }).message, /open the PR/, "round stop: no PR yet says open it first");
-    assert.deepEqual(solRoundGate({ round: 4, prNumber: 1653, decisionLog: "", today }), { refuse: false, message: null }, "round stop: round 4 proceeds");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-10-13 (recorded 2026-11-09) — late record", "**Decision:** Mason keeps #1653 as is."), today }).refuse, false, "round stop: a recorded-today date counts");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-08 — Yesterday", "**Decision (Mason):** #1653"), today }).refuse, true, "round stop: an older entry naming the PR does not count");
+    assert.equal(solRoundGate({ round: 6, prNumber: 165, decisionLog: named, today }).refuse, true, "round stop: #1653 does not name #165");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-09 — Pending", "PR #1653; decision pending"), today }).refuse, true, "round stop: a mention with no **Decision line does not count (Luna MED)");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-09 — Placeholder", "**Decision:** pending; no trade-off chosen yet. PR #1653"), today }).refuse, true, "round stop: a **Decision line that does not name Mason does not count (Luna HIGH r2)");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-99-99 — Bad date", "**Decision (Mason):** #1653"), today }).refuse, true, "round stop: an impossible date does not count (Luna LOW)");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-09 — Token", "**Decision (Mason):** #1653abc"), today }).refuse, true, "round stop: #1653abc does not name #1653 (Luna LOW)");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: "", today }).refuse, true, "round stop: an unreadable decision log refuses");
+    assert.match(solRoundGate({ round: 6, prNumber: null, decisionLog: named, today }).message, /open the PR/, "round stop: no PR yet says open it first");
+    assert.deepEqual(solRoundGate({ round: 5, prNumber: 1653, decisionLog: "", today }), { refuse: false, message: null }, "round stop: round 5 proceeds");
     // #3150: lines appended under an older entry did not count, and the stop did not say so.
     assert.match(r5.message, /under an older entry.*does not count/, "round stop: says appending to an older entry does not count");
-    assert.match(r5.message, /docs\/manual\/decision-log\.d\/2026-11-09-pr1653-sol-round5\.md/, "round stop: names the new file");
+    assert.match(r5.message, /docs\/manual\/decision-log\.d\/2026-11-09-pr1653-sol-round6.md/, "round stop: names the new file");
     const template = r5.message.match(/^## [\s\S]*?^\*\*What this forbids[^\n]*$/m)?.[0];
     assert.match(template ?? "", /^\*\*Decision \(Mason, 2026-11-09\):\*\* /m, "round stop: gives the template");
-    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: template, today }).refuse, true, "round stop: the unfilled template does not count");
-    assert.equal(solRoundGate({ round: 5, prNumber: 1653, decisionLog: template.replace(/<[^>\n]*>/g, "keep it"), today }).refuse, false, "round stop: the filled template counts");
-    const dry = solRoundGate({ round: 5, prNumber: 1653, decisionLog: "", today, dryRun: true });
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: template, today }).refuse, true, "round stop: the unfilled template does not count");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: template.replace(/<[^>\n]*>/g, "keep it"), today }).refuse, false, "round stop: the filled template counts");
+    const dry = solRoundGate({ round: 6, prNumber: 1653, decisionLog: "", today, dryRun: true });
     assert.equal(dry.refuse, false, "round stop: --dry-run never refuses");
-    assert.match(dry.message, /Sol round 5/, "round stop: --dry-run still reports the stop");
+    assert.match(dry.message, /Sol round 6/, "round stop: --dry-run still reports the stop");
     assert.equal(centralDate(new Date("2026-11-10T03:00:00Z")), "2026-11-09", "round stop: today is the Central date");
     // The printed round is the gating round (Mason, 2026-11-17; #1916 approved "up to 7" from a stale count).
     {
-      const ledgerText = [h1, h2, h3, h4].map((sha) => JSON.stringify({ head_sha: sha, pr: null })).join("\n");
-      const round = nextSolRound(ledgerText, [h1, h2, h3, h4, head], head);
+      const ledgerText = [h1, h2, h3, h4, "5".repeat(40)].map((sha) => JSON.stringify({ head_sha: sha, pr: null })).join("\n");
+      const round = nextSolRound(ledgerText, [h1, h2, h3, h4, "5".repeat(40), head], head);
       const status = solRoundStatusLine({ round, prNumber: 1916, decisionLog: "", today });
       const gate = solRoundGate({ round, prNumber: 1916, decisionLog: "", today });
       assert.equal(Number(status.match(/would be round (\d+) on PR #1916/)?.[1]), round, "round line: prints the round the stop uses");
       assert.equal(Number(gate.message.match(/Sol round (\d+) on PR #1916/)?.[1]), round, "round line: the stop names the same round");
-      assert.equal(round, 5, "round line: pre-PR runs count");
-      assert.match(status, /rounds 1-4 run freely; from round 5 a decision-log entry dated 2026-11-09 or later must name this PR: none yet/, "round line: says the cap and what unlocks it");
+      assert.equal(round, 6, "round line: pre-PR runs count");
+      assert.match(status, /rounds 1-5 run freely; from round 6 a decision-log entry dated 2026-11-09 or later must name this PR: none yet/, "round line: says the cap and what unlocks it");
       assert.match(solRoundStatusLine({ round, prNumber: 1916, decisionLog: logWith("2026-11-09 — X", "**Decision (Mason):** #1916"), today }), /: found\)\.$/, "round line: says when the unlock is present");
       assert.match(solRoundStatusLine({ round: 1, prNumber: null, decisionLog: "", today }), /round 1 on this branch \(no PR yet\)/, "round line: no PR yet");
     }
@@ -3002,24 +3010,24 @@ not json
   const commit = () => { git("add", "-A"); git("commit", "-qm", "x"); return git("rev-parse", "HEAD"); };
   const branchFrom = (name, ref) => git("switch", "-q", "-c", name, ref);
   const today = "2026-11-22";
-  const gate = (ref) => solRoundGate({ round: 5, prNumber: 2270, decisionLog: decisionLogAt(repo, ref), today });
+  const gate = (ref) => solRoundGate({ round: 6, prNumber: 2270, decisionLog: decisionLogAt(repo, ref), today });
   try {
     git("init", "-q", "-b", "main");
     git("config", "core.autocrlf", "false");
     write("docs/manual/DECISION_LOG.md", "# Decision Log\n\n## 2026-11-01 — older\n\n**Decision (Mason):** #2270 old.\n");
     write(`${DECISION_LOG_DIR}/README.md`, "## 2026-11-22 — README is not an entry\n\n**Decision (Mason):** #2270\n");
     const base = commit();
-    assert.equal(gate(base).refuse, true, "fragments: no fragment and an old entry refuse round 5 (README is not read)");
+    assert.equal(gate(base).refuse, true, "fragments: no fragment and an old entry refuse round 6 (README is not read)");
     write(`${DECISION_LOG_DIR}/2026-11-22-pr2270-trade-off.md`, "## 2026-11-22 — Trade-off for #2270\n\n**Decision (Mason, in chat, 2026-11-22).** Keep it.\n");
     const named = commit();
-    assert.equal(gate(named).refuse, false, "fragments: an entry ONLY in decision-log.d/ unlocks round 5");
-    assert.match(solRoundStatusLine({ round: 5, prNumber: 2270, decisionLog: decisionLogAt(repo, named), today }), /: found\)\.$/, "fragments: the status line finds it");
+    assert.equal(gate(named).refuse, false, "fragments: an entry ONLY in decision-log.d/ unlocks round 6");
+    assert.match(solRoundStatusLine({ round: 6, prNumber: 2270, decisionLog: decisionLogAt(repo, named), today }), /: found\)\.$/, "fragments: the status line finds it");
     assert.equal(gate(base).refuse, true, "fragments: the head without the fragment still refuses");
     // A non-ASCII name is read too (git quotes it in ls-tree output without -z; Codex App P2).
     branchFrom("curly", base);
     git("config", "core.quotePath", "true");
     write(`${DECISION_LOG_DIR}/2026-11-22-mason’s-decision.md`, "## 2026-11-22 — Mason’s call on #2270\n\n**Decision (Mason, in chat).** Keep it.\n");
-    assert.equal(gate(commit()).refuse, false, "fragments: a non-ASCII fragment name unlocks round 5");
+    assert.equal(gate(commit()).refuse, false, "fragments: a non-ASCII fragment name unlocks round 6");
     // Only direct, dated children are entries (Taha LOW, #2277).
     branchFrom("odd", base);
     const entry = "## 2026-11-22 — Call on #2270\n\n**Decision (Mason, in chat).** Keep it.\n";
@@ -3037,7 +3045,7 @@ not json
     const late = commit();
     const diff = git("diff", "-U0", base, late, "--", "docs/manual/DECISION_LOG.md", `${DECISION_LOG_DIR}/`);
     assert.match(futureDecisionLogDates(diff, today), /- ## 2026-11-23 — Tomorrow/, "fragments: a future-dated fragment refuses before Sol");
-    assert.deepEqual(decisionLogAt(repo, "no-such-ref"), [], "fragments: an unreadable head reads as nothing, so round 5 refuses");
+    assert.deepEqual(decisionLogAt(repo, "no-such-ref"), [], "fragments: an unreadable head reads as nothing, so round 6 refuses");
   } finally {
     rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
   }

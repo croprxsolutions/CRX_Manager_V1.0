@@ -1,0 +1,5 @@
+## 2026-12-10 - Migration check timestamp warning is scoped to one statement (#3235)
+
+The advisory warning in `scripts/check-migration-hard-rules.mjs` for a migration that compares `statement_timestamp()` with `transaction_timestamp()` now fires when both calls sit in the same SQL or PL/pgSQL statement, instead of within 300 characters of each other. A long comparison now warns, and nearby calls in separate statements no longer do. Comments are still ignored (now quote-aware, inside DO bodies too); text inside strings or quoted identifiers, including their semicolons, no longer counts. It is still a warning only and never fails a build; the other migration checks are unchanged.
+
+Proof: `node scripts/check-migration-hard-rules.test.mjs` failed on four new cases before the change (long comparison, separate statements, separate DO-block statements, names inside a string) and passes after it (121 assertions). No migration among the 1,362 on disk warns under either the old or the new rule. Not verified: an `E'\''` escape, a dollar-quoted plain-text string, or an old-style `'...'` function body can still misplace a statement split (noted in the code).

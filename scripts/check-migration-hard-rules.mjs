@@ -80,6 +80,7 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripCommentsQuoteAware } from '../.claude/hooks/live-testdata-lib.mjs';
 
 export const MIGRATIONS_DIR = 'supabase/migrations';
 export const REGISTRY_PATH = '.claude/schema-registry.json';
@@ -165,14 +166,19 @@ export function analyzeMigrationSql(sql) {
 
 // WARNING only (never a failure, R11 2026-12-06): statement_timestamp() compared with transaction_timestamp()
 // is the "am I inside one transaction" test that passes when SQL is piped statement by statement but fails
-// on the real single-transaction apply (the #3150 bug). The two calls within 300 characters of each other,
-// in either order, is the heuristic; comments are stripped first.
-const TIMESTAMP_COMPARE_RES = [['statement', 'transaction'], ['transaction', 'statement']].map(
-  ([x, y]) => new RegExp(String.raw`\b${x}_timestamp\s*\(\s*\)[\s\S]{0,300}?\b${y}_timestamp\s*\(\s*\)`, 'i'),
-);
+// on the real single-transaction apply (the #3150 bug). Both calls inside ONE SQL or PL/pgSQL statement, in
+// either order, is the heuristic (#3235; it was a 300-character window). Comments are stripped quote-aware,
+// DO and function bodies included; strings and quoted identifiers are blanked so their text and semicolons
+// never count; dollar-quote tags are dropped so a body's own semicolons split its PL/pgSQL statements.
+// shortcut: a regex pass, not a parser; an E'\'' escape or a dollar-quoted plain-text string can misplace a
+// split, and a body written as an old-style '...' string is blanked. Upgrade if one of those ever matters.
+const STATEMENT_TS_RE = /\bstatement_timestamp\s*\(\s*\)/i;
+const TRANSACTION_TS_RE = /\btransaction_timestamp\s*\(\s*\)/i;
 export function comparesStatementWithTransactionTimestamp(sql) {
-  const text = stripSqlComments(sql);
-  return TIMESTAMP_COMPARE_RES.some((re) => re.test(text));
+  const code = stripCommentsQuoteAware(sql, { intoDollarBodies: true })
+    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, "''")
+    .replace(/\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/g, ' ');
+  return code.split(';').some((stmt) => STATEMENT_TS_RE.test(stmt) && TRANSACTION_TS_RE.test(stmt));
 }
 
 // ---------------------------------------------------------------------------

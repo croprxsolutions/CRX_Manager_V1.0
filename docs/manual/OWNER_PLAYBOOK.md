@@ -94,7 +94,7 @@ Helpful extras are what you saw, what you expected, and any firm limit. A few sh
 - **Approve a destructive database change.** The agent shows the generated request for the exact migration after the other checks pass. As your next message, reply **I approve** on its own. Use the chat that just showed the full request. If that chat cannot record approvals, the agent routes the request to one that can. Your approval lasts 24 hours, covers that SQL once, and still requires the other gates to pass.
 
 - **Approve live Edge Function deploys.** These small backend programs handle tasks like email, document reading, label lookups, and staff account setup.
-- **Approve changes to secrets, authentication, billing, or permissions outside a reviewed migration.** Other protected actions include changing domains or ownership, rewriting shared Git history, and changing or deleting live data outside a reviewed migration. `AGENTS.md` has the full list.
+- **Approve changes to billing, secrets, authentication, domains, and ownership.** Your approval of a billing change is required even when the implementation uses a migration. Permissions changes outside a migration also need your approval. Other protected actions include rewriting shared Git history and changing or deleting live data outside a reviewed migration. `AGENTS.md` has the full list.
 
 **What counts as approval.** For a destructive migration, use the generated request and reply described above. For other protected actions, give a clear and current yes to the specific action.
 

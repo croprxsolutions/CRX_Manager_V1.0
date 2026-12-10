@@ -258,7 +258,7 @@ Quote --> Order --> Delivery / Blend Ticket / Job --> Invoice --> Payment / Cred
   `docs/workflows/QUOTE_TO_DELIVERY.md` for the split-billing pricing modes.
 - **Payments and credits**: `allocate_payment` records invoice allocations (`allocation_sets`) and `apply_prepay_to_invoice` applies prepay credits (`prepay_credits`) one invoice at a time. Invoices carry the authoritative AR balance. The old `payments` table is legacy. See [Current State](CURRENT_STATE.md) and [Quote to Delivery](../workflows/QUOTE_TO_DELIVERY.md).
 
-**Field mapping and acreage:** fields can be drawn or imported as GPS polygons. The field's size, the acres planned for a job, and the acres entered at completion are separate values. For jobs recorded under the sprayed-acre rules, Transfer to Invoice and office auto-draft use the saved sprayed acres. Legacy records and jobs with fields that total zero planned and zero sprayed acres keep billing from the plan. See [Known Issues](KNOWN_ISSUES.md) (KI-185) for the scope and exceptions.
+**Field mapping and acreage:** fields can be drawn or imported as GPS polygons. The field's size, the acres planned for a job, and the acres entered at completion are separate values. For jobs recorded under the sprayed-acre rules, Transfer to Invoice and office auto-draft use the saved sprayed acres. When a job's planned and sprayed acres both total zero, completion can still take stock from the plan and whole-job billing can use the planned quantities. Split invoicing requires billable acres. See [the KI-185 changelog](../changelog.d/2026-12-06-ki185-job-bills-sprayed-acres.md) for the exceptions.
 
 **Inventory** underlies all fulfillment paths — every stock change writes
 an immutable `inventory_transactions` row, and the one authoritative

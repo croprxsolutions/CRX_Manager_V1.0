@@ -12,6 +12,13 @@ vi.mock('../../lib/db', async (importOriginal) => ({
 }));
 vi.mock('../../lib/productSetup', () => ({ listProductCategories: () => Promise.resolve([{ name: 'Herbicide', is_active: true, sort_order: 1 }]) }));
 vi.mock('../../lib/csvExport', () => ({ exportToCSV }));
+// The kit DatePicker's typed segments do not take keystrokes in jsdom; a plain field stands in so these cases can
+// type any day. Its own wiring to the report is proved with the real picker in ChemicalSaleHistory.controls.test.tsx.
+vi.mock('../ui/DatePicker', () => ({
+  default: ({ 'aria-label': name, value, onChange }: { 'aria-label': string; value: string | null; onChange: (v: string | null) => void }) => (
+    <input aria-label={name} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)} />
+  ),
+}));
 vi.mock('../../hooks/useIsPhone', () => ({ useIsPhone: () => phone.on, useIsBelowLg: () => phone.on, useIsBelowXl: () => phone.on }));
 
 const ROWS = [
@@ -27,6 +34,11 @@ const ROWS = [
 const repRows = ROWS.map((r) => ({ ...r, unit_cost_cents: null, total_cost_cents: null, margin_pct: null }));
 
 const props = { startDate: '2026-11-01', endDate: '2026-12-14', onDates: vi.fn(), onPreset: vi.fn(), activePreset: 'this_season', presetDates: () => ({ start: '2026-10-01', end: '2027-09-30' }) };
+// Opens a kit Dropdown (the closed trigger, not the table's sort header) and clicks the option, as a person does; the list fills in once vendors and categories load.
+async function pick(scope: HTMLElement, name: RegExp, option: string) {
+  fireEvent.click(within(scope).getByRole('button', { name, expanded: false }));
+  fireEvent.click(await screen.findByRole('option', { name: option }));
+}
 const show = (isAdmin: boolean, over: Partial<typeof props> = {}) => render(<MemoryRouter><ChemicalSaleHistory isAdmin={isAdmin} {...props} {...over} /></MemoryRouter>);
 
 beforeEach(() => {
@@ -84,11 +96,9 @@ it('draws no cost or margin for a rep, on screen, in print or in the CSV', async
 it('sends each filter to the report', async () => {
   show(true);
   await screen.findByText('Hollow Creek LLC');
-  await screen.findByRole('option', { name: 'Nutrien Ag' });
-  fireEvent.change(screen.getByLabelText('Vendor'), { target: { value: 'Nutrien Ag' } });
+  await pick(document.body, /Vendor/, 'Nutrien Ag');
   await waitFor(() => expect(rpc).toHaveBeenLastCalledWith('get_chemical_sale_history', expect.objectContaining({ p_vendor: 'Nutrien Ag' }), { count: 'exact' }));
-  await screen.findByRole('option', { name: 'Herbicide' });
-  fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Herbicide' } });
+  await pick(document.body, /Category/, 'Herbicide');
   await waitFor(() => expect(rpc).toHaveBeenLastCalledWith('get_chemical_sale_history', expect.objectContaining({ p_vendor: 'Nutrien Ag', p_category: 'Herbicide' }), { count: 'exact' }));
   fireEvent.change(screen.getByLabelText('Manufacturer contains'), { target: { value: 'love' } });
   await waitFor(() => expect(rpc).toHaveBeenLastCalledWith('get_chemical_sale_history', expect.objectContaining({ p_manufacturer: 'love' }), { count: 'exact' }));
@@ -285,8 +295,7 @@ it('shows cards and a Filters sheet on a phone; Apply filters makes one report c
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Filters' })).not.toBeInTheDocument());
   fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
   const sheet2 = screen.getByRole('dialog', { name: 'Filters' });
-  await within(sheet2).findByRole('option', { name: 'CHS' });
-  fireEvent.change(within(sheet2).getByLabelText('Vendor'), { target: { value: 'CHS' } });
+  await pick(sheet2, /Vendor/, 'CHS');
   expect(rpc.mock.calls.length).toBe(calls);
   await act(async () => { fireEvent.click(within(sheet2).getByRole('button', { name: 'Apply filters' })); });
   await waitFor(() => expect(rpc).toHaveBeenLastCalledWith('get_chemical_sale_history', expect.objectContaining({ p_vendor: 'CHS' }), { count: 'exact' }));

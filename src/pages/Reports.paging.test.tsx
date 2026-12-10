@@ -91,6 +91,13 @@ vi.mock('../contexts/AuthContext', () => ({ useAuth: () => H.auth }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
+// M15's kit DatePicker takes no typed keystrokes in jsdom; a plain field stands in (real-picker wiring:
+// src/components/reports/ChemicalSaleHistory.controls.test.tsx).
+vi.mock('../components/ui/DatePicker', () => ({
+  default: ({ 'aria-label': name, value, onChange }: { 'aria-label': string; value: string | null; onChange: (v: string | null) => void }) => (
+    <input aria-label={name} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)} />
+  ),
+}));
 vi.mock('../lib/csvExport', () => ({
   exportToCSV: H.exportToCSV,
   fmtCSV: vi.fn(),

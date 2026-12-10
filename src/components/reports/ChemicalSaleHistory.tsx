@@ -8,6 +8,8 @@ import { Download, Printer, SlidersHorizontal, X } from 'lucide-react';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
+import Dropdown from '../ui/Dropdown';
+import DatePicker from '../ui/DatePicker';
 import DataTable, { type Column } from '../ui/DataTable';
 import EmptyState, { LoadFailedState } from '../ui/EmptyState';
 import ProductSearchPicker from '../products/ProductSearchPicker';
@@ -84,22 +86,18 @@ function FilterFields({ f, set, vendors, categories, mfg, setMfg }: {
           placeholder="All customers" onSelect={(c) => set({ customerId: c?.id ?? '', customerName: c?.farm_name ?? '' })} className="w-full" />
       </div>
       <div>
-        <label className={label} htmlFor="csh-vendor">Vendor</label>
-        <select id="csh-vendor" value={f.vendor} onChange={(e) => set({ vendor: e.target.value })} className={inputClass}>
-          <option value="">All vendors</option>
-          {vendors.map((v) => <option key={v} value={v}>{v}</option>)}
-        </select>
+        <span className={label}>Vendor</span>
+        <Dropdown aria-label="Vendor" noHelperRow value={f.vendor} onChange={(v) => set({ vendor: v })}
+          options={[{ value: '', label: 'All vendors' }, ...vendors.map((v) => ({ value: v, label: v }))]} />
       </div>
       <div>
         <label className={label} htmlFor="csh-mfg">Manufacturer contains</label>
         <input id="csh-mfg" type="text" value={mfg} onChange={(e) => setMfg(e.target.value)} placeholder="e.g. Bayer" className={inputClass} />
       </div>
       <div>
-        <label className={label} htmlFor="csh-category">Category</label>
-        <select id="csh-category" value={f.category} onChange={(e) => set({ category: e.target.value })} className={inputClass}>
-          <option value="">All categories</option>
-          {categories.map((c) => <option key={c} value={c}>{c}</option>)}
-        </select>
+        <span className={label}>Category</span>
+        <Dropdown aria-label="Category" noHelperRow value={f.category} onChange={(c) => set({ category: c })}
+          options={[{ value: '', label: 'All categories' }, ...categories.map((c) => ({ value: c, label: c }))]} />
       </div>
     </>
   );
@@ -112,13 +110,13 @@ function DateFields({ start, end, onStart, onEnd, preset, onPreset }: {
   return (
     <>
       <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 sm:flex sm:gap-3">
-        <div>
-          <label className={label} htmlFor="csh-start">Start Date</label>
-          <input id="csh-start" type="date" value={start} onChange={(e) => onStart(e.target.value)} className={inputClass} />
+        <div className="sm:w-48">
+          <span className={label}>Start Date</span>
+          <DatePicker aria-label="Start Date" value={start || null} onChange={(v) => onStart(v ?? '')} />
         </div>
-        <div>
-          <label className={label} htmlFor="csh-end">End Date</label>
-          <input id="csh-end" type="date" value={end} onChange={(e) => onEnd(e.target.value)} className={inputClass} />
+        <div className="sm:w-48">
+          <span className={label}>End Date</span>
+          <DatePicker aria-label="End Date" value={end || null} onChange={(v) => onEnd(v ?? '')} />
         </div>
       </div>
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="Date range">

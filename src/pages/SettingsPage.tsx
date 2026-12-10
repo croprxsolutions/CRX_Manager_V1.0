@@ -22,7 +22,7 @@ import { logActivity } from '../lib/activityLogger';
 import { supabase, checkMutationResult, sanitizeError, assertRpcResult } from '../lib/db';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
-import { getPagesForRole, getSwitchablePagesForRole, getCategories, isAlwaysAllowed } from '../lib/pagePermissions';
+import { getPagesForRole, getSwitchablePagesForRole, getCategories, hasPageAccess, isAlwaysAllowed } from '../lib/pagePermissions';
 import { Sentry } from '../lib/sentry';
 import {
   DEFAULT_FUEL_SURCHARGE,
@@ -193,7 +193,7 @@ function initials(name: string) {
 function pageAccessLabel(user: Profile) {
   if (user.role === 'admin') return 'Full access';
   const pages = getSwitchablePagesForRole(user.role);
-  const allowed = pages.filter((p) => !(user.denied_pages || []).includes(p.key)).length;
+  const allowed = pages.filter((p) => hasPageAccess(user.role, user.denied_pages || [], p.key)).length;
   return allowed === pages.length ? 'All pages' : `${allowed} of ${pages.length} pages`;
 }
 
@@ -300,7 +300,7 @@ function UserPermissionsPanel({
   if (role === 'admin') return null;
   if (rolePages.length === 0) return null;
 
-  const allowedCount = rolePages.filter((p) => !deniedPages.includes(p.key)).length;
+  const allowedCount = rolePages.filter((p) => hasPageAccess(role, deniedPages, p.key)).length;
 
   const togglePage = (key: string) => {
     if (deniedPages.includes(key)) {

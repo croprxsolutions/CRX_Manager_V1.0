@@ -635,18 +635,17 @@ test('an archived vendor already on a line stays on it through a save, and is no
 });
 
 // Sol on #3353: an admin moving a fl oz line off Customer, on a product costed per gal, kept the saved $0 cost.
-test('admin: a line moved off Customer whose catalog cost cannot convert asks for a cost, never saves $0', async ({ page }) => {
+test('admin: moving a Customer line to CRX stock uses a valid catalog conversion', async ({ page }) => {
   setRole('admin');
   setSwitch(true);
   await signIn(page);
-  const requests = saveJobRequests(page);
   await newJob(page);
   await page.getByRole('button', { name: 'Add Chemical' }).click();
   await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
   await page.getByRole('option', { name: galProductName }).first().click();
   await expect(chemRow(page, 0).getByLabel('Sourced from', { exact: true })).toBeEnabled();
   await chemRow(page, 0).getByLabel('Sourced from', { exact: true }).selectOption(customerVendor);
-  await field(page, 0, 'Rate/ac').fill('10');
+  await field(page, 0, 'Rate/ac').fill('160');
   await chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select').selectOption('fl oz');
   await chemRow(page, 0).locator('div:has(> label:text-is("Rate Unit")) select').selectOption('fl oz');
   expect((await save(page, /Save Job/)).res.ok()).toBe(true);
@@ -657,17 +656,13 @@ test('admin: a line moved off Customer whose catalog cost cannot convert asks fo
   await page.reload();
   await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor]);
   await chemRow(page, 0).getByLabel('Sourced from', { exact: true }).selectOption('');
-  // $6 per gal does not convert to fl oz here, so the cost is blank for the admin to fill, not a kept $0.
-  await expect(field(page, 0, 'Cost ¢/unit')).toHaveValue('');
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
   await field(page, 0, 'Price ¢/unit').fill('10');
-  const sent = requests.length;
-  await page.getByRole('button', { name: /Save Changes/ }).click();
-  await expect(page.getByText(/its cost is blank/).first()).toBeVisible();
-  expect(requests.length).toBe(sent);
-  await field(page, 0, 'Cost ¢/unit').fill('5');
   const saved = await save(page, /Save Changes/);
   expect(saved.res.ok(), await saved.res.text()).toBe(true);
+  expect(saved.body.p_chemicals[0]).toMatchObject({ quantity: 1600, cost_from_catalog: true });
   expect(sql(`SELECT concat_ws('|', coalesce(source_vendor_id::text, 'crx'), cost_per_unit_cents, customer_supplied) FROM public.job_chemicals WHERE job_id = '${job}';`)).toBe('crx|5|f');
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('7500');
 });
 
 test('admin: a converted catalog cost survives choosing a supplier and reopening the job', async ({ page }) => {

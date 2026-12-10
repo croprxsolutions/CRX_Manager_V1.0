@@ -344,7 +344,7 @@ describe('costTextWhenBillableAgain (a line moved off "Customer")', () => {
     expect(costTextWhenBillableAgain('0', 'gal', 'gal', null, true)).toBe('');
     expect(costTextWhenBillableAgain('0', 'gal', 'gal', 0, true)).toBe('0');
   });
-  it('gives an admin a blank cost, never a saved $0, when fl oz does not convert from gal', () => {
+  it('leaves the whole-cent cost input blank when stock and line units differ', () => {
     expect(costTextWhenBillableAgain('0', 'gal', 'fl oz', 6, true)).toBe('');
   });
   it("leaves a rep's row as it was: save_job sets a rep's cost", () => {

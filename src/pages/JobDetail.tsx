@@ -585,7 +585,7 @@ const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(r
 function amountsWhenBillableAgain(
   row: ChemRow, p: PickerProduct | undefined, pricingTier: unknown, batchJob: boolean,
   { costIsTyped, wasSupplied }: { costIsTyped: boolean; wasSupplied: boolean },
-): Pick<ChemRow, 'price_per_unit_cents' | 'cost_per_unit_cents'> {
+): Pick<ChemRow, 'price_per_unit_cents' | 'cost_per_unit_cents' | 'cost_from_catalog'> {
   const out = { price_per_unit_cents: row.price_per_unit_cents, cost_per_unit_cents: row.cost_per_unit_cents };
   if (row.product_id && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) {
     const tier = pricingTier === 1 || pricingTier === 2 || pricingTier === 3 ? pricingTier : null;
@@ -595,8 +595,19 @@ function amountsWhenBillableAgain(
   }
   const rawCost = row.cost_per_unit_cents.trim();
   if (batchJob && (p || wasSupplied) && isBlankOrZeroAmount(rawCost)) {
+    const stockUnit = p?.inventory_unit?.trim() || p?.unit_size?.trim();
     const catalogCost = p?.current_cost ?? (wasSupplied ? null : 0);
-    out.cost_per_unit_cents = costTextWhenBillableAgain(rawCost, p?.inventory_unit || p?.unit_size, row.unit, catalogCost, costIsTyped);
+    out.cost_per_unit_cents = costTextWhenBillableAgain(rawCost, stockUnit, row.unit, catalogCost, costIsTyped);
+    if (costIsTyped && wasSupplied && !row.cost_manually_entered && out.cost_per_unit_cents === ''
+      && catalogCost != null && stockUnit && row.unit.trim()) {
+      const stock = normalizeRateUnit(stockUnit);
+      const form = p?.product_form ?? (stock === 'lb' || stock === 'ton' ? 'dry' : null);
+      const factor = fieldAppPricedQuantity(1, row.unit, stockUnit, form);
+      if (factor != null) {
+        // Older saves read the whole-cent field; current saves cost from the original stock rate.
+        return { ...out, cost_per_unit_cents: quantityTimesDollarsCents(factor, catalogCost).toString(), cost_from_catalog: true };
+      }
+    }
   }
   return out;
 }

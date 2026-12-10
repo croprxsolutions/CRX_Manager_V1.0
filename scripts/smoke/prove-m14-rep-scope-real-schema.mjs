@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for the M14 follow-up: 20270423140000_m14_rep_scope_followup.sql (Mason's answers on #3146, 8 Dec).
+ * Real-schema proof for the M14 follow-up: 20270423150000_m14_rep_scope_followup.sql (Mason's answers on #3146, 8 Dec).
  * Written first: before the apply every case fails; after it every case passes; a second apply stops at its preflight.
  *
  * Container: undo-paths/harness.mjs replays every post-baseline migration up to this file (network none). Users: admin,
  * rep, driver (harness), Office and an inactive rep.
  * Customers: c1 no rep; c5 the rep's own (its commission split names the rep, and the rep is its rep on record);
- * c6 the rep on record only (off the split); c7 a driver on record; c8 an inactive rep on record; c9 like c5 (backfill).
+ * c6 the rep on record only (off the split); c7 a driver and c8 an inactive rep, each on record and on the split;
+ * c9 like c5 (backfill); c10 like c5 with its opening balance in a month closed before the apply.
  * Cases (each rolled back):
  *   1) Statement: the rep reads an own customer's (split); another customer's is refused CUSTOMER_SCOPE_DENIED, the rep on
  *      record alone (c6) included; Office and admin read any customer's.
@@ -19,7 +20,7 @@
  *   4) Balance listing: the rep sees the opening balance of an own customer (c5) and not of c6, where they are only the
  *      rep on record; that invoice has no rep (Taha 10 Dec, option A).
  * Backfill: an opening balance recorded before the apply takes the rep on record when on the split (c9); off the split
- * (c6) or a driver's customer (c7) stays without one.
+ * (c6), a driver's customer (c7) or a closed month (c10) stays without one, and the apply still succeeds.
  *
  * Run: node scripts/smoke/prove-m14-rep-scope-real-schema.mjs   (needs Docker)
  * Prints M14_REP_SCOPE_PROOF_PASS; otherwise lists each failing case and exits 1.
@@ -31,11 +32,11 @@ import path from 'node:path';
 const H = await import('./undo-paths/harness.mjs');
 const { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, psql, scalar, id, attempt, asUser, refuse, signIn } = H;
 
-const FILE = '20270423140000_m14_rep_scope_followup.sql';
+const FILE = '20270423150000_m14_rep_scope_followup.sql';
 const MIGRATION = readFileSync(path.join(ROOT, 'supabase/migrations', FILE), 'utf8').replaceAll('\r\n', '\n');
 const OFFICE = id('a5'), OLD_REP = id('a6');
 const ADMIN = USERS.admin, REP = USERS.rep, DRIVER = USERS.driver;
-const C = { c1: id('b1'), c5: id('b5'), c6: id('b6'), c7: id('b7'), c8: id('b8'), c9: id('b9') };
+const C = { c1: id('b1'), c5: id('b5'), c6: id('b6'), c7: id('b7'), c8: id('b8'), c9: id('b9'), c10: id('ba') };
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 const ob = (cust, cents, key = `k-${Math.random().toString(36).slice(2)}`) =>
   asUser(`r := public.record_opening_balance('${cust}', 'owed', ${cents}, ${TODAY}, NULL, NULL, '${key}');`);
@@ -47,19 +48,24 @@ function seed() {
     ('${OFFICE}', 'm14f-office@example.invalid', '{"full_name":"[M14F] Office","role":"office"}'::jsonb),
     ('${OLD_REP}', 'm14f-old-rep@example.invalid', '{"full_name":"[M14F] Old rep","role":"sales_rep"}'::jsonb);`);
   psql(`BEGIN;
-    -- Seeded as the database owner: the role-lock trigger refuses a direct profile write (no signed-in admin here).
-    SET LOCAL session_replication_role = replica;
-    UPDATE public.profiles SET is_active = false WHERE id = '${OLD_REP}';
-    SET LOCAL session_replication_role = origin;
     INSERT INTO public.customers (id, farm_name, is_active, credit_limit_cents, assigned_sales_rep) VALUES
       ('${C.c1}', '[M14F] c1 Farm', true, 2500000, NULL),
       ('${C.c5}', '[M14F] c5 Farm', true, 2500000, '${REP}'),
       ('${C.c6}', '[M14F] c6 Farm', true, 2500000, '${REP}'),
       ('${C.c7}', '[M14F] c7 Farm', true, 2500000, '${DRIVER}'),
       ('${C.c8}', '[M14F] c8 Farm', true, 2500000, '${OLD_REP}'),
-      ('${C.c9}', '[M14F] c9 Farm', true, 2500000, '${REP}');
+      ('${C.c9}', '[M14F] c9 Farm', true, 2500000, '${REP}'),
+      ('${C.c10}', '[M14F] c10 Farm', true, 2500000, '${REP}');
     UPDATE public.customers SET default_commission_split = jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient_user_id', '${REP}', 'percentage', 100)))
-     WHERE id IN ('${C.c5}', '${C.c9}');
+     WHERE id IN ('${C.c5}', '${C.c9}', '${C.c10}');
+    -- The driver and the inactive rep are on their customers' splits, so only the role and active checks keep them off.
+    UPDATE public.customers SET default_commission_split = jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient_user_id', assigned_sales_rep, 'percentage', 100)))
+     WHERE id IN ('${C.c7}', '${C.c8}');
+    -- Seeded as the database owner: the role-lock trigger refuses a direct profile write (no signed-in admin here).
+    -- After the splits: a split may only name an active user.
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.profiles SET is_active = false WHERE id = '${OLD_REP}';
+    SET LOCAL session_replication_role = origin;
     COMMIT;`);
   assert.equal(scalar(`SELECT string_agg(role || ':' || is_active, ',' ORDER BY role) FROM public.profiles WHERE id IN ('${OFFICE}', '${OLD_REP}');`), 'office:true,sales_rep:false');
   // Recorded before the apply, by M14's writer (no rep): the backfill's input.
@@ -67,7 +73,13 @@ function seed() {
     const r = attempt(ADMIN, `${ob(C[c], 25000, `m14f-before-${c}`)} v := r ->> 'invoice_id';`, { commit: true });
     assert.match(r, /^ok\|/, `seed ${c}: ${r}`);
   }
-  assert.equal(scalar(`SELECT ${salesman(C.c6)} || '|' || ${salesman(C.c7)} || '|' || ${salesman(C.c9)};`), 'none|none|none', 'M14 leaves the rep empty');
+  // c10: recorded last month, then that month is closed; the backfill must leave it (the M7 lock) and still apply.
+  const lastDay = `(date_trunc('month', ${TODAY}) - interval '1 day')::date`;
+  const r10 = attempt(ADMIN, `r := public.record_opening_balance('${C.c10}', 'owed', 25000, ${lastDay}, NULL, NULL, 'm14f-before-c10'); v := r ->> 'invoice_id';`, { commit: true });
+  assert.match(r10, /^ok\|/, `seed c10: ${r10}`);
+  psql(`INSERT INTO public.accounting_periods (period_start, period_end, status)
+        VALUES (date_trunc('month', ${lastDay})::date, ${lastDay}, 'closed');`);
+  assert.equal(scalar(`SELECT ${salesman(C.c6)} || '|' || ${salesman(C.c7)} || '|' || ${salesman(C.c9)} || '|' || ${salesman(C.c10)};`), 'none|none|none|none', 'M14 leaves the rep empty');
 }
 
 /** Each case: [label, PL/pgSQL body setting v (run as admin first), expected v]. */
@@ -142,8 +154,8 @@ try {
   console.log(`BEFORE: all ${CASES.length} cases fail`);
   const first = apply();
   if (first.status !== 0) throw new Error(`apply failed:\n${first.stderr}`);
-  assert.equal(scalar(`SELECT (${salesman(C.c9)} = '${REP}') || '|' || ${salesman(C.c6)} || '|' || ${salesman(C.c7)};`), 'true|none|none', 'backfill');
-  console.log('PASS backfill: the rep on record and on the split gets an earlier opening balance; off the split or a driver leaves it empty');
+  assert.equal(scalar(`SELECT (${salesman(C.c9)} = '${REP}') || '|' || ${salesman(C.c6)} || '|' || ${salesman(C.c7)} || '|' || ${salesman(C.c10)};`), 'true|none|none|none', 'backfill');
+  console.log('PASS backfill: the rep on record and on the split gets an earlier opening balance; off the split, a driver, or a closed month leaves it empty, and the apply still succeeds');
   const again = apply();
   assert.notEqual(again.status, 0); assert.match(again.stderr, /M14_REP_SCOPE_PREFLIGHT: already applied/);
   console.log('PASS a second apply stops at its preflight');

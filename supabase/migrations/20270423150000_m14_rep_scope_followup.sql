@@ -18,7 +18,8 @@
 --      (allocate_payment checks the same rule). Nothing else in the body; the replay fingerprint is unchanged.
 --   3. Backfill: an opening-balance invoice already recorded with no rep takes its customer's rep on record by the same
 --      rule (none can exist unless M14 was applied and used before this). Customer and rep rows locked FOR SHARE first.
---   4. get_customer_summary: for a sales rep not in the customer's commission split, ar_balance_cents is null (as
+--   4. get_customer_summary: for a caller other than an active admin or Office (in practice a sales rep) not in the
+--      customer's commission split, ar_balance_cents is null (as
 --      get_customer_prep_card's open_ar_cents); order and delivery counts, tier and last activity unchanged. Admin and
 --      Office unchanged. Nothing else in the body.
 -- NOT CHANGED: the opening-balance guards (salesman_id is outside their column lists), commission (follows the
@@ -44,7 +45,7 @@ DECLARE v_bad text; v_policy text;
 BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.get_customer_statement(uuid,date,date)')) = 'd1618a04919c5240c1c52f9810276a89'
      AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)')) = 'be889cf87f381a1aad2e3696a302714c'
-     AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.get_customer_summary(uuid)')) = 'b37f17b5e8432f8856f82d78b5a24be0' THEN
+     AND (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.get_customer_summary(uuid)')) = '41c96ff737854671f87875d8dad12875' THEN
     RAISE EXCEPTION 'M14_REP_SCOPE_PREFLIGHT: already applied';
   END IF;
   SELECT string_agg(f.sig, ', ') INTO v_bad
@@ -319,7 +320,10 @@ BEGIN
   -- The other figures stay open to every rep.
   -- One statement, one snapshot: the split check and the sum can't straddle a split change.
   SELECT CASE
-           WHEN EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = auth.uid() AND pr.role = 'sales_rep')
+           -- Fails closed: anyone but an active admin or Office is held to the split, so a role change between the gate
+           -- above and this read can't open the unrestricted branch (Sol r3).
+           WHEN NOT EXISTS (SELECT 1 FROM public.profiles pr
+                             WHERE pr.id = auth.uid() AND pr.role IN ('admin', 'office') AND pr.is_active)
             AND NOT EXISTS (
               SELECT 1
                 FROM public.customers c
@@ -390,12 +394,16 @@ WITH reps AS (
      AND EXISTS (SELECT 1 FROM public.invoices i
                   WHERE i.customer_id = c.id AND i.invoice_type = 'opening_balance' AND i.salesman_id IS NULL)
      FOR SHARE OF c, p)
+-- A closed month's invoice is left as it is: the M7 lock refuses a salesman_id change there (Sol r3); admin or Office
+-- collects it.
 UPDATE public.invoices i
    SET salesman_id = r.rep_id
   FROM reps r
  WHERE i.customer_id = r.customer_id
    AND i.invoice_type = 'opening_balance'
-   AND i.salesman_id IS NULL;
+   AND i.salesman_id IS NULL
+   AND NOT EXISTS (SELECT 1 FROM public.accounting_periods ap
+                    WHERE ap.status = 'closed' AND i.invoice_date BETWEEN ap.period_start AND ap.period_end);
 
 DO $postflight$
 DECLARE v_bad text;
@@ -404,7 +412,7 @@ BEGIN
     FROM (VALUES
       ('public.get_customer_statement(uuid,date,date)', 'd1618a04919c5240c1c52f9810276a89'),
       ('public.record_opening_balance(uuid,text,bigint,date,date,text,text,boolean)', 'be889cf87f381a1aad2e3696a302714c'),
-      ('public.get_customer_summary(uuid)', 'b37f17b5e8432f8856f82d78b5a24be0')) AS f(sig, md5)
+      ('public.get_customer_summary(uuid)', '41c96ff737854671f87875d8dad12875')) AS f(sig, md5)
    WHERE (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure(f.sig)) IS DISTINCT FROM f.md5
       OR (SELECT NOT prosecdef OR proowner <> 'postgres'::regrole OR proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
             FROM pg_proc WHERE oid = to_regprocedure(f.sig))
@@ -417,6 +425,8 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.invoices i JOIN public.customers c ON c.id = i.customer_id
                JOIN public.profiles p ON p.id = c.assigned_sales_rep AND p.role = 'sales_rep' AND p.is_active
               WHERE i.invoice_type = 'opening_balance' AND i.salesman_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM public.accounting_periods ap
+                                 WHERE ap.status = 'closed' AND i.invoice_date BETWEEN ap.period_start AND ap.period_end)
                 AND EXISTS (
                   SELECT 1 FROM jsonb_array_elements(
                            CASE WHEN jsonb_typeof(c.default_commission_split -> 'splits') = 'array'

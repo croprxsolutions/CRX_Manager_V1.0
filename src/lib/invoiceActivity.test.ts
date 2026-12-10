@@ -136,6 +136,14 @@ describe('loadInvoiceActivity', () => {
     ]);
   });
 
+  // Sol r3: send-email fingerprints the PDF data, so the same ledger must give the same entries in any read order.
+  it('returns the same entries whatever order the database returns rows in', async () => {
+    const p1 = { applied_amount_cents: 500, applied_at: '2026-11-20T15:00:00Z' };
+    const p2 = { applied_amount_cents: 300, applied_at: '2026-11-20T16:00:00Z' };
+    const read = (rows: unknown[]) => loadInvoiceActivity(fakeDb({ prepay_applications: { data: rows, error: null } }), 'inv-1', 'chemical_sale');
+    expect(await read([p1, p2])).toEqual(await read([p2, p1]));
+  });
+
   it('leaves out a kind whose read fails (a rep cannot read write_offs) instead of refusing the PDF', async () => {
     const entries = await loadInvoiceActivity(fakeDb({ write_offs: { data: null, error: { message: 'permission denied' } } }), 'inv-1', 'chemical_sale');
     expect(entries).toEqual([]);

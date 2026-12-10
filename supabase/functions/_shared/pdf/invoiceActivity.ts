@@ -73,6 +73,16 @@ const KINDS: Array<{ kind: ActivityKind; stored: (inv: ActivityInvoice) => numbe
 ];
 
 /**
+ * Undated (stored-total) rows after the dated ones; same day in the KINDS order, then a fixed order, so neither the PDF
+ * nor send-email's fingerprint of its data depends on the order a read returns rows in (Sol r2, r3).
+ */
+function byLogOrder(a: InvoiceActivityEntry, b: InvoiceActivityEntry): number {
+  const order = (e: InvoiceActivityEntry) => KINDS.findIndex((k) => k.kind === e.kind);
+  return (a.date ?? '9999').localeCompare(b.date ?? '9999') || order(a) - order(b)
+    || a.description.localeCompare(b.description) || a.cents - b.cents;
+}
+
+/**
  * The log's rows, oldest first, each with the balance after it. Empty when the stored totals don't add up to the
  * stored balance (never print a log that ends somewhere else).
  */
@@ -91,11 +101,7 @@ export function invoiceActivityLog(inv: ActivityInvoice): InvoiceActivityRow[] {
       entries.push({ kind, date: null, cents: want, description: discount ? 'Early-pay discount' : total });
     }
   }
-  // Undated (stored-total) rows sort after the dated ones; same day keeps the KINDS order, then a fixed order, so the
-  // PDF never depends on the order a read returns rows in (Sol r2).
-  const order = (e: InvoiceActivityEntry) => KINDS.findIndex((k) => k.kind === e.kind);
-  entries.sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999') || order(a) - order(b)
-    || a.description.localeCompare(b.description) || a.cents - b.cents);
+  entries.sort(byLogOrder);
 
   let balance = inv.total_amount_cents;
   const rows: InvoiceActivityRow[] = [{
@@ -182,7 +188,7 @@ export async function loadInvoiceActivity(db: SupabaseClient, invoiceId: string,
   type Prepay = { applied_amount_cents: number; applied_at: string | null };
   type Credit = { amount_cents: number; applied_at: string | null; other: { invoice_number: string | null } | null };
   type WriteOff = { amount_cents: number; reason: string | null; created_at: string | null };
-  return [
+  return ([
     ...pays.values(),
     ...(prepays as Prepay[]).map((p): InvoiceActivityEntry => ({ kind: 'PREPAY', date: businessDay(p.applied_at), cents: Number(p.applied_amount_cents), description: 'Prepay applied' })),
     ...(credits as Credit[]).map((c): InvoiceActivityEntry => ({
@@ -190,5 +196,5 @@ export async function loadInvoiceActivity(db: SupabaseClient, invoiceId: string,
       description: isCreditMemo ? `Applied to invoice ${c.other?.invoice_number ?? ''}`.trim() : `Credit memo ${c.other?.invoice_number ?? ''} applied`.replace('  ', ' '),
     })),
     ...(writeOffs as WriteOff[]).map((w): InvoiceActivityEntry => ({ kind: 'WRITE-OFF', date: businessDay(w.created_at), cents: Number(w.amount_cents), description: 'Write-off', reason: w.reason })),
-  ];
+  ] as InvoiceActivityEntry[]).sort(byLogOrder);
 }

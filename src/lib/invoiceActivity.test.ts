@@ -47,6 +47,13 @@ describe('invoiceActivityLog', () => {
     expect(rows.reduce((s, r) => s + r.amountCents, 0)).toBe(inv.balance_cents);
   });
 
+  it('orders same-day rows the same whatever order the ledger read returns them in (Sol r2)', () => {
+    const a = { kind: 'PAY' as const, date: '2026-11-20', cents: 100000, description: 'Payment, check #1043' };
+    const b = { kind: 'PAY' as const, date: '2026-11-20', cents: 50000, description: 'Payment, check #1044' };
+    const inv = { ...base, credit_applied_cents: 0, balance_cents: 130794 };
+    expect(invoiceActivityLog({ ...inv, activity: [a, b] })).toEqual(invoiceActivityLog({ ...inv, activity: [b, a] }));
+  });
+
   it('a sale with nothing paid is one row at the invoice total', () => {
     const rows = invoiceActivityLog({ ...base, paid_amount_cents: 0, credit_applied_cents: 0, balance_cents: 280794 });
     expect(rows).toEqual([{ date: '2026-11-03', transaction: 'CS-2026-0012-1', description: 'Chemical sale', amountCents: 280794, balanceCents: 280794 }]);

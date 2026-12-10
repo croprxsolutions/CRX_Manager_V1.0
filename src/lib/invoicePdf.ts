@@ -92,6 +92,9 @@ export function buildInvoicePdfDataFromRow(
 /** `into`: a document already holding other invoices (one page per payer, M10); this one starts on a new page. */
 export async function generateInvoicePdf(data: InvoicePdfData, into?: JsPDFWithAutoTable): Promise<JsPDFWithAutoTable> {
   if (!data.company) data = { ...data, company: await loadCompanyInfoForPdf() };
+  // Printed two-sided, an invoice added to a file must start on a sheet front, never on the back of another payer's
+  // page (Sol r2 HIGH): after an odd page count, a blank back first.
+  if (into && into.getNumberOfPages() % 2 === 1) into.addPage();
   // Field-app parity #30: route to the legacy ("Old Print") layout when asked.
   // Both formats consume the SAME InvoicePdfData, so the money lines are
   // identical — no recompute, Total/Payments/Prepay/Total due reconcile.
@@ -110,7 +113,8 @@ export async function generateInvoicePdf(data: InvoicePdfData, into?: JsPDFWithA
  */
 export async function downloadInvoicePdfPages(list: InvoicePdfData[]): Promise<void> {
   if (list.length === 0) throw new Error('No invoices to print');
-  const company = await loadCompanyInfoForPdf();
+  // One Settings read for the pages that lack it, so one file never mixes letterheads (Sol r2 LOW).
+  const company = list.every((d) => d.company) ? undefined : await loadCompanyInfoForPdf();
   let doc: JsPDFWithAutoTable | undefined;
   for (const data of list) doc = await generateInvoicePdf({ ...data, company: data.company ?? company }, doc);
   doc!.save(list.length === 1 ? `${list[0].invoice_number}.pdf` : `${list[0].invoice_number} (${list.length} invoices).pdf`);

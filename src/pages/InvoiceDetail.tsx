@@ -2089,12 +2089,16 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     printingRef.current = true;
     await runCriticalAction({
       action: async () => {
-        // Read again now: a payer voided, or no longer open to this user, since the screen loaded gets no page (Sol MED).
-        const payersNow = options?.one_page_per_payer && pagePayers.length > 1 ? await readablePayerPages(pagePayers) : [];
-        if (payersNow.length > 1) {
+        if (options?.one_page_per_payer && pagePayers.length > 1) {
+          // Read again now, and refuse rather than print a different set than the dialog named: a payer voided or no
+          // longer open to this user since the screen loaded, or a failed read (Sol MED, r2).
+          const changed = new Error('The payers on this sale changed since this page loaded, or could not be checked. Reload the page and print again.');
+          const payersNow = await readablePayerPages(pagePayers);
+          if (payersNow.length !== pagePayers.length) throw changed;
           // M10: every payer's own saved invoice, in payer order, one file for printing (email stays per payer).
           // This invoice too: unsaved edits on screen never mix with the other payers' saved pages (Luna r2 MED).
           const pages = await Promise.all(payersNow.map((p) => loadInvoicePdfDataById(p.invoice_id).then((d) => ({ ...d, options }))));
+          if (pages.some((d) => d.status === 'voided' || d.status === 'cancelled')) throw changed;
           await downloadInvoicePdfPages(pages);
         } else {
           await downloadInvoicePdf(await buildInvoicePdfData(options));

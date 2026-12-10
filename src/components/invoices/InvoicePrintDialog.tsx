@@ -78,7 +78,7 @@ function PrintOptions({
   return (
     <div className="space-y-4">
       <p className="text-sm text-secondary">
-        {isBatch ? 'Downloads one PDF for each invoice.' : 'Downloads a PDF you can print or send.'}
+        {isBatch ? 'Downloads one PDF for each invoice.' : onePerPayer ? 'Downloads one PDF to print and mail.' : 'Downloads a PDF you can print or send.'}
       </p>
 
       {/* Layout: current vs legacy "Old print" (field-app parity #30) */}
@@ -194,7 +194,7 @@ function SplitSaleOption({ payerPages, checked, onChange, disabled }: {
           <div className="text-sm font-medium text-nav-dark">One page per customer on split sales</div>
           <div className="text-xs text-secondary">
             {checked
-              ? `One file holds all ${payerPages.length} invoices, each starting on a new page: ${invoices}. Every page's footer names its invoice; mail each invoice's pages to its payer.`
+              ? `One file holds all ${payerPages.length} invoices, each starting on a new sheet: ${invoices}. Every page's footer names its invoice; mail each invoice's pages to its payer. Do not email this file: it holds every payer's invoice.`
               : 'Prints this payer\'s invoice only, for emailing or mailing to them.'}
           </div>
         </div>

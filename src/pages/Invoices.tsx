@@ -35,6 +35,7 @@ import {
   groupReturnCreditDisplayItems,
   InvoiceDetailsUnavailableError,
   loadBillSplitPayers,
+  loadInvoiceActivity,
   readsBillSplitPayers,
   mapInvoicePdfItem,
   type InvoicePdfData,
@@ -548,6 +549,9 @@ export default function Invoices() {
       payment_terms: inv.payment_terms || cust.payment_terms || undefined,
       shares: pdfShares,
       items: groupReturnCreditDisplayItems(inv.invoice_type, (items || []).map(mapInvoicePdfItem)),
+      // M10: the same ledger rows and early-pay offer as the invoice page and email (Sol r2).
+      discount_earned_cents: inv.discount_earned_cents ?? 0,
+      activity: await loadInvoiceActivity(inv.id, inv.invoice_type),
       options,
     };
   };

@@ -119,6 +119,18 @@ describe('Invoices — Print Selected', () => {
     expect(H.printed.mock.calls[0][0][0]).toMatchObject({ invoice_number: 'CS-1001', customer_address: '9 Barn Rd' });
   });
 
+  // Sol r2 MED: list print reads the same ledger rows and early-pay offer as the invoice page and email.
+  it('prints the activity log rows and the early-pay discount earned', async () => {
+    H.tables.invoices = [{ ...posted, prepay_applied_cents: 2000, balance_cents: 8000, discount_earned_cents: 300 }];
+    H.tables.prepay_applications = [{ applied_amount_cents: 2000, applied_at: '2026-10-06T15:00:00Z' }];
+    await printSelected();
+    await waitFor(() => expect(H.printed).toHaveBeenCalledTimes(1));
+    expect(H.printed.mock.calls[0][0][0]).toMatchObject({
+      discount_earned_cents: 300,
+      activity: [expect.objectContaining({ kind: 'PREPAY', date: '2026-10-06', cents: 2000 })],
+    });
+  });
+
   it("prints a Bill Split payer's invoice with the sale's payer table, as its own page does", async () => {
     const split = { ...posted, invoice_group_id: 'g1', delivery_id: 'd1', customer: { farm_name: 'Farmer' } };
     H.tables.invoices = [

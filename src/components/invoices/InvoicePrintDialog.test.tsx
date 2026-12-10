@@ -222,6 +222,9 @@ describe('InvoicePrintDialog', () => {
       const help = screen.getByText(/Maple Hollow Farms, CS-2026-0012-1 \(60%\); Cedar Ridge Ag, CS-2026-0012-2 \(40%\)\./);
       expect(help.textContent).not.toMatch(/Page \d/);
       expect(help.textContent).toMatch(/footer names its invoice/);
+      // Sol r2: a file holding other payers' invoices is for printing, never for emailing to one payer.
+      expect(screen.queryByText(/print or send/)).not.toBeInTheDocument();
+      expect(screen.getByText(/Do not email this file/)).toBeInTheDocument();
       const whoPays = screen.getByRole('checkbox', { name: /show who pays/i });
       expect(whoPays).toBeChecked();
       expect(whoPays).toBeDisabled();

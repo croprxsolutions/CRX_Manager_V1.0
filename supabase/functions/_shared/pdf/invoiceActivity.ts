@@ -91,9 +91,11 @@ export function invoiceActivityLog(inv: ActivityInvoice): InvoiceActivityRow[] {
       entries.push({ kind, date: null, cents: want, description: discount ? 'Early-pay discount' : total });
     }
   }
-  // Undated (stored-total) rows sort after the dated ones; same day keeps the KINDS order.
+  // Undated (stored-total) rows sort after the dated ones; same day keeps the KINDS order, then a fixed order, so the
+  // PDF never depends on the order a read returns rows in (Sol r2).
   const order = (e: InvoiceActivityEntry) => KINDS.findIndex((k) => k.kind === e.kind);
-  entries.sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999') || order(a) - order(b));
+  entries.sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999') || order(a) - order(b)
+    || a.description.localeCompare(b.description) || a.cents - b.cents);
 
   let balance = inv.total_amount_cents;
   const rows: InvoiceActivityRow[] = [{

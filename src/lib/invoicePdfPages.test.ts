@@ -15,7 +15,8 @@ function recordingPdf(log: Drawn[]): typeof jsPDF {
     const doc = new jsPDF(...args);
     const text = doc.text.bind(doc);
     doc.text = ((value: string | string[], x: number, y: number, ...rest: unknown[]) => {
-      for (const line of [value].flat()) log.push({ text: line, page: doc.getCurrentPageInfo().pageNumber, x, y, width: doc.getTextWidth(line) });
+      // Each line of a multiline draw at its own baseline, so a clipped second line fails a bounds check (Sol r2 LOW).
+      [value].flat().forEach((line, i) => log.push({ text: line, page: doc.getCurrentPageInfo().pageNumber, x, y: y + i * doc.getLineHeight(), width: doc.getTextWidth(line) }));
       return (text as (...a: unknown[]) => jsPDF)(value, x, y, ...rest);
     }) as typeof doc.text;
     return doc;
@@ -291,7 +292,10 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
     const into = new (recordingPdf(log))({ orientation: 'portrait', unit: 'pt', format: 'letter' });
     await generateInvoicePdf({ ...page1, company: { name: 'Crop RX', phone: '', email: '', address: '' }, options: { ...page1.options!, format: 'legacy' } }, into as never);
     const footers = log.filter((d) => d.text.includes('(Old Print format)'));
-    expect(footers.length).toBeGreaterThan(0);
+    // Every sheet this invoice drew on, from its first to the file's last, has a footer naming it.
+    const first = Math.min(...log.map((d) => d.page));
+    const sheets = Array.from({ length: into.getNumberOfPages() - first + 1 }, (_, i) => i + first);
+    expect(sheets.every((page) => footers.some((d) => d.page === page))).toBe(true);
     expect(footers.every((d) => d.text.includes('CS-2026-0012-1'))).toBe(true);
   });
 
@@ -310,6 +314,27 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
         expect(d.y, `${n} payments`).toBeLessThanOrEqual(limit);
       }
     }
+  });
+
+  // Sol r2 HIGH: printed two-sided, each invoice starts on a sheet front, never on the back of another payer's page.
+  it('an invoice added to a file starts on an odd page, with a blank back after an odd-length one', async () => {
+    const company = { name: 'Crop RX', phone: '', email: '', address: '' };
+    const log: Drawn[] = [];
+    const doc = await generateInvoicePdf({ ...page1, company });
+    expect(doc.getNumberOfPages()).toBe(1);
+    const into = doc as unknown as InstanceType<typeof jsPDF>;
+    const text = into.text.bind(into);
+    into.text = ((value: string | string[], x: number, y: number, ...rest: unknown[]) => {
+      [value].flat().forEach((line) => log.push({ text: line, page: into.getCurrentPageInfo().pageNumber, x, y, width: 0 }));
+      return (text as (...a: unknown[]) => jsPDF)(value, x, y, ...rest);
+    }) as typeof into.text;
+    await generateInvoicePdf({ ...page2, company }, doc);
+    await generateInvoicePdf({ ...page2, invoice_number: 'CS-2026-0012-3', company, options: { ...page1.options!, format: 'legacy' } }, doc);
+    expect(doc.getNumberOfPages()).toBe(5);
+    expect(log.some((d) => d.page === 2)).toBe(false); // the blank back of invoice 1
+    expect(log.find((d) => d.text === 'CS-2026-0012-2 · Page 1 of 1')!.page).toBe(3);
+    expect(log.some((d) => d.page === 4)).toBe(false);
+    expect(log.find((d) => d.text.includes('CS-2026-0012-3'))!.page).toBe(5);
   });
 
   it('a draft that owes prints no stub (not yet billed)', () => {

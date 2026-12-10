@@ -84,6 +84,7 @@ const COMPONENT_FILES = [
   'receiving/QuickReceivePanel.tsx',
   'receiving/ReceivingHubPanel.tsx',
   'receiving/ReceivingLogPanel.tsx',
+  'reports/ChemicalSaleHistory.tsx',
   'reports/LogbookReport.tsx',
 ];
 const COMPONENTS_DIR = join(__dirname, '..', 'components');
@@ -199,6 +200,7 @@ const COLUMN_CHECK_EXEMPT: Record<string, { sites: number; reason: string }> = {
   'src/components/field-invoices/FieldInvoicesUnpostedPanel.tsx': { sites: 1, reason: 'reads the invoices_postable view through the INVOICES_POSTABLE constant; views are not in the registry' },
   'src/components/invoices/FinanceChargePreviewModal.tsx': { sites: 1, reason: RPC },
   'src/components/receiving/ReceivingLogPanel.tsx': { sites: 1, reason: RPC },
+  'src/components/reports/ChemicalSaleHistory.tsx': { sites: 1, reason: RPC },
   'src/components/reports/LogbookReport.tsx': { sites: 4, reason: RPC },
   'src/lib/customerStatement.ts': { sites: 1, reason: RPC },
   'src/lib/epaBatchFill.ts': { sites: 1, reason: 'the table comes from the readAll(table, ...) helper (ten reads); its unit test checks each table and column' },

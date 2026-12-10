@@ -19,6 +19,8 @@ import { formatCents, formatExactUSD, formatUSD } from '../lib/money';
 import { inventoryRowLeftOut, inventoryValueNote, summarizeInventoryValue } from '../lib/inventoryValue';
 import { parseDollarsToCentsSigned } from '../lib/parseCents';
 import LogbookReport from '../components/reports/LogbookReport';
+import ChemicalSaleHistory from '../components/reports/ChemicalSaleHistory';
+import { DATE_PRESETS } from '../lib/chemicalSaleHistory';
 import ProductSearchPicker from '../components/products/ProductSearchPicker';
 import YearEndSummaryDialog from '../components/reports/YearEndSummaryDialog';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -286,6 +288,8 @@ export default function Reports() {
   const [chemHistoryData, setChemHistoryData] = useState<ChemicalHistoryRow[]>([]);
   const [chemProductId, setChemProductId] = useState('');
   const [chemProductName, setChemProductName] = useState('');
+  // M15: Sales (billed, get_chemical_sale_history) or Purchases (today's get_chemical_history, purchase rows only).
+  const [chemView, setChemView] = useState<'sales' | 'purchases'>('sales');
   const [inventoryCostData, setInventoryCostData] = useState<InventoryCostRow[]>([]);
   const [staleCostProducts, setStaleCostProducts] = useState<StaleCostProduct[]>([]);
   const [staleCostAge, setStaleCostAge] = useState<StaleCostAgeDays>(DEFAULT_STALE_COST_AGE_DAYS);
@@ -641,7 +645,8 @@ export default function Reports() {
       toast('error', `Chemical history failed: ${error.message}`);
       return;
     }
-    setChemHistoryData(assertRpcResult<ChemicalHistoryRow[]>(data, 'get_chemical_history'));
+    // M15: Sales lives in its own view (billed lines); Purchases keeps only this report's purchase rows.
+    setChemHistoryData(assertRpcResult<ChemicalHistoryRow[]>(data, 'get_chemical_history').filter((r) => r.transaction_type === 'Purchase'));
     reportLoaded('operational:chemical_history');
   }, [chemProductId, startDate, endDate, toast, reportLoaded, markReportFailed]);
 
@@ -873,14 +878,14 @@ export default function Reports() {
   const fetchOperational = useCallback(async () => {
     const seq = ++reportLoadSeq.current;
     setLoading(true);
-    if (operationalTab === 'chemical_history') await fetchChemHistory();
+    if (operationalTab === 'chemical_history' && chemView === 'purchases') await fetchChemHistory();
     if (operationalTab === 'inventory_cost' && isAdmin) await fetchInventoryCost();
     if (operationalTab === 'stale_costs' && isAdmin) await fetchStaleCosts();
     if (operationalTab === 'near_cost' && isAdmin) await fetchNearCost();
     if (operationalTab === 'price_list') await fetchPriceList();
     if (operationalTab === 'posted_applications') await fetchPostedApplications();
     if (seq === reportLoadSeq.current) setLoading(false);
-  }, [operationalTab, isAdmin, fetchChemHistory, fetchInventoryCost, fetchStaleCosts, fetchNearCost, fetchPriceList, fetchPostedApplications]);
+  }, [operationalTab, chemView, isAdmin, fetchChemHistory, fetchInventoryCost, fetchStaleCosts, fetchNearCost, fetchPriceList, fetchPostedApplications]);
 
   // ─── Fetch on tab/date change ───────────────────────────────
   useEffect(() => {
@@ -1188,6 +1193,17 @@ export default function Reports() {
     if (preset === 'all') { setStartDate(''); setEndDate(''); }
     else { const { start, end } = getPresetDates(preset); setStartDate(start); setEndDate(end); }
   };
+
+  // The date preset the current range matches (the Sales view marks it), or null for a custom range.
+  const activePreset = !startDate && !endDate ? 'all'
+    : DATE_PRESETS.find((p) => p.key !== 'all' && getPresetDates(p.key).start === startDate && getPresetDates(p.key).end === endDate)?.key ?? null;
+
+  // The Sales view needs a date range, so opening it with both dates blank starts on This Season rather than an empty
+  // "Pick a start and end date". Only when the view opens: a range the user changes or clears afterwards is left alone.
+  useEffect(() => {
+    if (category === 'operational' && operationalTab === 'chemical_history' && chemView === 'sales' && !startDate && !endDate) applyPreset('this_season');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [category, operationalTab, chemView]);
 
   // ─── Formatting ─────────────────────────────────────────────
   const fmt = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
@@ -1870,7 +1886,24 @@ export default function Reports() {
             ))}
           </div>
 
-          {dateFilterBar(handleOperationalCSV, reportFailed || (operationalTab === 'price_list' && !priceListExportReady) || (operationalTab === 'inventory_cost' && loading))}
+          {operationalTab === 'chemical_history' && (
+            <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit" role="group" aria-label="Chemical history view">
+              {([['sales', 'Sales'], ['purchases', 'Purchases']] as const).map(([key, text]) => (
+                <button key={key} type="button" aria-pressed={chemView === key} onClick={() => setChemView(key)}
+                  className={`inline-flex min-h-11 items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-md border transition-colors md:min-h-0 ${chemView === key ? 'bg-crx-green-tint text-crx-green border-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
+                  {chemView === key && <CheckCircle2 className="w-4 h-4" aria-hidden="true" />}{text}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {operationalTab === 'chemical_history' && chemView === 'sales' ? (
+            // Keyed by the signed-in user: a different user on the same screen starts with nothing of the last one's.
+            <ChemicalSaleHistory key={profile?.id ?? 'signed-out'} isAdmin={isAdmin} startDate={startDate} endDate={endDate}
+              onDates={(start, end) => { setStartDate(start); setEndDate(end); }} onPreset={applyPreset}
+              activePreset={activePreset} presetDates={getPresetDates} />
+          ) : (<>
+          {dateFilterBar(handleOperationalCSV, reportFailed || (operationalTab === 'price_list' && !priceListExportReady) || ((operationalTab === 'inventory_cost' || operationalTab === 'chemical_history') && loading))}
 
           {reportFailedBanner}
 
@@ -1945,11 +1978,12 @@ export default function Reports() {
               {isAdmin && operationalTab === 'stale_costs' && <DataTable data={staleCostData} columns={staleCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'vendor']} emptyTitle="No stale costs" emptyDescription="Every active product's cost changed within the selected age." loading={loading} />}
               {isAdmin && operationalTab === 'near_cost' && <DataTable data={nearCostData} columns={nearCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'vendor']} emptyTitle="No near-cost prices" emptyDescription="No active product with a saved cost has a tier price at 1% margin or less." loading={loading} />}
               {isAdmin && operationalTab === 'inventory_cost' && <DataTable data={inventoryCostData as unknown as Record<string, unknown>[]} columns={inventoryCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'location']} emptyTitle="No inventory data" loading={loading} />}
-              {operationalTab === 'chemical_history' && <DataTable data={chemHistoryData as unknown as Record<string, unknown>[]} columns={chemHistoryCols as unknown as Column<Record<string, unknown>>[]} emptyTitle="No chemical history" emptyDescription="Select a product and date range" loading={loading} />}
+              {operationalTab === 'chemical_history' && <DataTable data={chemHistoryData as unknown as Record<string, unknown>[]} columns={chemHistoryCols as unknown as Column<Record<string, unknown>>[]} emptyTitle={chemProductId ? 'No purchases in this range' : 'Pick a product to see its purchases'} emptyDescription={chemProductId ? 'Purchase orders received for this product in the date range show here.' : 'Purchases shows one product at a time, as it does today.'} loading={loading} />}
               {operationalTab === 'posted_applications' && <DataTable data={postedAppsData} columns={postedAppsCols} searchable searchKeys={['customer_name', 'record_number']} emptyTitle="No posted applications" loading={loading} />}
               {operationalTab === 'price_list' && <DataTable data={priceListData} columns={priceListCols} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'vendor']} emptyTitle="No products" loading={loading || priceListPending} />}
             </div>
           </Card>}
+          </>)}
         </>
       )}
 

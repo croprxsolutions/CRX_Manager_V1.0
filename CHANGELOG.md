@@ -2,6 +2,56 @@
 
 Releases of CRX Manager, newest first.
 
+## v0.4.0 (2026-12-10)
+
+#### ✨ New Features
+* office review and close screen for batch field jobs, stacked on 3331 (#3353)
+* MSRP staff-only step 1 — staff read function, MSRP versioning, staff-only history (#3401)
+* M15 chemical history shows what was billed, one row per payer (#3306)
+* M14 opening balances carried over from Chem Man (#3146)
+
+#### 🐛 Bug Fixes
+* partial-spray reports print what was sprayed; season acres credit the payer (#3402)
+* Taha review-tooling audit fixes - follow-up heading, partial Luna rounds, cap docs (#3389)
+* Toast clears its hide timers on unmount (ApplicatorPhone CI flake); CodeQL alert audit (#3388)
+* job editor saves batch jobs with their line suppliers, field lane A (#3331)
+* review brief names data migrations that break empty-database replay (#3386)
+* price-jump warning compares exact package sizes (#2561) (#3370)
+* combine the duplicate Zeta-Cypermethrin ingredient records, issue 2515 (#3354)
+* Near-Cost Prices report and exact price-sheet margins (#2599) (#3369)
+* acreage updates Total Applied, Preview explains its total, latest field lookup wins, part-failed save keeps typed values, Invoice # read-only (#3355)
+* Mason's Sol skip counts after one question-and-answer (#3326)
+* Download PDF refuses unsaved changes (B6) (#3320)
+* show product cost age on phone cards (#3345)
+
+#### 🧹 Refactors & Chore
+* repair stale plan, loop and research links (#3400)
+* refresh schema registry after v0.3.0 and settle registry-reading checks (#3416)
+* 2.5 review-checks contract (field_job_usage, close rules) (#3302)
+* PR 8 keeps the new product's suggested rate, adds a change note (#3315)
+* remove retired links from code comments (#3346)
+* replay later schema in field app prover (#3347)
+* reject receipts for a different operation (#3348)
+* preserve parked issue handoff (#3366)
+* verify post-upgrade marker receipt retention (#3371)
+* clear open CodeQL alerts (test files, EPA report escape) (#3379)
+* fix Windows billing-return migration checks (#3343)
+* UI rulebook, and code-health blocks new native controls (#3319)
+
+#### 🧩 Other
+* CMP2-10: Correct from label screen (screen half) (#3435)
+* CMP2-10: label corrections on EPA products (database half) (#3410)
+* Fix expired reset link return destination (#3362)
+* Fix password reset email confirmation address (#3365)
+* Office callback follow-up tests; stamp tool handles very large PRs (#3325)
+* Test former applicator marker visibility (#3374)
+* Split stock follow-ups (#2998): value estimate, exact cents, history access, was-it-recorded (#3373)
+* link salt and ester ingredients to their acid, CMP-2 (#3382)
+* early-pay discount comes off when paid in full by the date (minimum) (#2839)
+* terra-build skill: Claude hands build jobs to Codex Terra 6.1 with a full brief (#3349)
+* Codex pushes: drop the Opus review, require Luna as a hard block (#3342)
+* Rollover keeps levels + close the rest of last season's booking (B7) (#3305)
+
 ## v0.3.0 (2026-12-10)
 
 #### ✨ New Features

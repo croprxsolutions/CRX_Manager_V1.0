@@ -22,12 +22,13 @@ import { hasRepeatedBrandTrip, invoiceBrandNotes, invoiceLineEpaText } from "../
 import type { CellDef, Styles } from "npm:jspdf-autotable@5.0.9";
 import { COMPANY_LEGAL_NAME, COMPANY_REMIT_ADDRESS, type CompanyInfo, DEFAULT_COMPANY_INFO, loadCompanyInfo } from "./companyInfo.ts";
 import { type InvoiceBreakdown, invoiceBreakdown } from "./invoiceBreakdown.ts";
-import { type InvoiceActivityEntry, invoiceActivityLog, loadInvoiceActivity, takenDiscountCents } from "./invoiceActivity.ts";
+import { type InvoiceActivityEntry, invoiceActivityLog, loadInvoiceActivity } from "./invoiceActivity.ts";
 import {
   drawCompanyBlock, drawLogo, drawPageFooters, Q_CONTENT_BOTTOM, Q_CONTINUED_TOP, Q_LOGO_RATIO, Q_LOGO_WIDTH, Q_MARGIN_TOP,
   Q_MARGIN_X, Q_MUTED, Q_NOTE_BG, Q_TABLE, Q_TEXT, Q_TOTALS_RULE, Q_TOTALS_WIDTH,
 } from "./quoteStyle.ts";
 import { CRX_GREEN, formatCents as fmt, type JsPDFWithAutoTable, type PdfLib, RED } from "./theme.ts";
+import { chicagoToday, earlyPayPdfLines } from "./earlyPay.ts";
 
 type AutoTable = PdfLib["autoTable"];
 
@@ -403,6 +404,12 @@ export interface InvoicePdfData {
   // printed as a labeled line but NEVER subtracted from total/balance (no double-count;
   // the real reduction flows through payments/write-off). Absent/0 = no line printed.
   discount_earned_cents?: number;
+  // M5 (chemical sales): the early-pay discount taken, as its own row above Balance due (part of write_off_cents),
+  // and the offer or "ended" note under it (get_invoice_early_pay; the same words for every role).
+  early_pay_row?: { label: string; cents: number } | null;
+  early_pay_note?: string | null;
+  /** M10: the day the activity log dates the discount taken (get_invoice_early_pay's paid_on, else taken_on). */
+  early_pay_on?: string | null;
 
   // Field application context
   crop_type?: string;
@@ -551,6 +558,35 @@ export function assertInvoiceLinesLoaded<T>(
 }
 
 /**
+ * M5: a chemical sale's early-pay offer is a real discount now; read it only when there can be one (an offer, or a
+ * write-off that may be the discount taken). Before the migration is applied the read does not exist (missing): no
+ * line, and the offer prints the pre-M5 "Discount Earned" line. Any other failed read refuses the PDF. `on` is the day
+ * the activity log dates the discount: the last payment date counted ("paid 12/9", Sol r1), for every role (M10).
+ * Shared by the email/list builders (M10: the Invoices list print uses it too).
+ */
+export async function loadEarlyPayForPdf(
+  db: SupabaseClient,
+  inv: { id: string; invoice_type?: string | null; balance_cents?: number | null; write_off_cents?: number | null },
+  offerCents: number,
+): Promise<Pick<InvoicePdfData, 'discount_earned_cents' | 'early_pay_row' | 'early_pay_note' | 'early_pay_on'>> {
+  // #33: a field application's (or a pre-M5) offer is the printed-only "Discount Earned" line; never subtracted.
+  const none = { discount_earned_cents: offerCents || 0, early_pay_row: null, early_pay_note: null, early_pay_on: null };
+  if (inv.invoice_type !== 'chemical_sale') return none;
+  if (!(offerCents > 0 || (inv.write_off_cents ?? 0) > 0)) return { ...none, discount_earned_cents: 0 };
+  const { data: ep, error: epError } = await db.rpc('get_invoice_early_pay', { p_invoice_ids: [inv.id] })
+    .then((r) => r, () => ({ data: null, error: { code: 'fetch' } }));
+  const missing = (epError as { code?: string } | null)?.code === 'PGRST202';
+  if ((epError && !missing) || (!epError && !Array.isArray(ep))) throw new InvoiceDetailsUnavailableError();
+  const row = Array.isArray(ep) ? ep[0] as { offer_cents: number; discount_date: string | null; taken_cents: number; taken_on: string | null; paid_on?: string | null; blocked?: string | null } | undefined : undefined;
+  if (missing) return none;
+  if (!row) return { ...none, discount_earned_cents: 0 };
+  const on = row.paid_on ?? row.taken_on;
+  const lines = earlyPayPdfLines({ offerCents: row.offer_cents, discountDate: row.discount_date, balanceCents: inv.balance_cents || 0,
+    takenCents: row.taken_cents, takenOn: on, blocked: row.blocked ?? null }, chicagoToday());
+  return { discount_earned_cents: 0, early_pay_row: lines.row, early_pay_note: lines.note, early_pay_on: row.taken_cents > 0 ? on : null };
+}
+
+/**
  * Build a complete InvoicePdfData from a list row by fetching the line items,
  * shares, and customer billing fields. The caller supplies the lightweight row
  * (already loaded in the list); this only touches the DB for the per-invoice
@@ -631,6 +667,7 @@ export async function buildInvoicePdfDataFromRow(
   const pickHeader = inv.header_notes !== undefined ? inv.header_notes : billingRow?.header_notes;
   const pickFooter = inv.footer_notes !== undefined ? inv.footer_notes : billingRow?.footer_notes;
   const pickDiscount = inv.discount_earned_cents !== undefined ? inv.discount_earned_cents : billingRow?.discount_earned_cents;
+  const earlyPay = await loadEarlyPayForPdf(db, inv, pickDiscount || 0);
   // #2: diluent rate. Caller-supplied (in-editor live form) wins; a list caller omits
   // it and we fall back to the persisted column.
   const pickDiluent = inv.diluent_gpa !== undefined ? inv.diluent_gpa : billingRow?.diluent_rate_gpa;
@@ -708,8 +745,8 @@ export async function buildInvoicePdfDataFromRow(
     takes_charge_lines: takesChargeLines(inv.invoice_type, billingRow),
     credit_applied_cents: (inv.credit_applied_cents !== undefined ? inv.credit_applied_cents : billingRow?.credit_applied_cents) || 0,
     balance_cents: inv.balance_cents || 0,
-    // #33: informational Discount Earned line (does NOT change total/balance).
-    discount_earned_cents: pickDiscount || 0,
+    // #33: informational Discount Earned line (does NOT change total/balance). A chemical sale prints M5's words.
+    ...earlyPay,
     activity,
     options,
   };
@@ -1328,14 +1365,13 @@ function breakdownRows(p: Page): Array<[string, string]> {
  */
 function paymentRows(data: InvoicePdfData): Array<[string, string]> {
   const credit = data.credit_applied_cents ?? 0;
-  const discount = takenDiscountCents(data);
-  const writeOff = (data.write_off_cents ?? 0) - discount;
   const rows: Array<[string, string, number]> = [
     ['Payments', `-${fmt(data.paid_amount_cents)}`, data.paid_amount_cents],
     ['Prepay applied', `-${fmt(data.prepay_applied_cents)}`, data.prepay_applied_cents],
     ['Credits applied', fmt(data.invoice_type === 'credit_memo' ? credit : -credit), credit],
-    ['Early-pay discount', `-${fmt(discount)}`, discount],
-    ['Write-off', `-${fmt(writeOff)}`, writeOff],
+    // M5: the early-pay discount taken is part of write_off_cents; it prints as its own row.
+    [data.early_pay_row?.label ?? '', `-${fmt(data.early_pay_row?.cents ?? 0)}`, data.early_pay_row?.cents ?? 0],
+    ['Write-off', `-${fmt((data.write_off_cents ?? 0) - (data.early_pay_row?.cents ?? 0))}`, (data.write_off_cents ?? 0) - (data.early_pay_row?.cents ?? 0)],
   ];
   return rows.filter(([, , cents]) => cents > 0).map(([label, value]) => [label, value]);
 }
@@ -1347,8 +1383,8 @@ export const dueLabel = (data: Pick<InvoicePdfData, 'invoice_type'>) => (data.in
 export const owesNow = (data: Pick<InvoicePdfData, 'status' | 'balance_cents'>) =>
   ['posted', 'overdue'].includes(data.status) && data.balance_cents > 0;
 
-/** The early-pay discount line is an offer: once taken (a write-off, M10 pick 6) it prints in the rows instead. */
-export const discountOffered = (data: InvoicePdfData) => (data.discount_earned_cents ?? 0) > 0 && takenDiscountCents(data) === 0;
+/** The pre-M5 "Discount Earned" offer line: never once M5 records the discount taken (Taha, M10: "use M5 kind"). */
+export const discountOffered = (data: InvoicePdfData) => (data.discount_earned_cents ?? 0) > 0 && !(data.early_pay_row?.cents);
 
 function drawTotals(p: Page): void {
   const rows = breakdownRows(p);
@@ -1441,6 +1477,15 @@ function drawBalanceDue(p: Page, x: number): void {
     doc.text('Discount earned (if paid early)', x, p.y + 8);
     doc.text(fmt(data.discount_earned_cents ?? 0), p.pageW - Q_MARGIN_X, p.y + 8, { align: 'right' });
     p.y += 12;
+  }
+  // M5: the early-pay offer (or that it ended) under Balance due.
+  if (data.early_pay_note) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...Q_MUTED);
+    const lines = doc.splitTextToSize(data.early_pay_note, p.pageW - Q_MARGIN_X - x) as string[];
+    lines.forEach((line, i) => doc.text(line, x, p.y + 8 + i * 9));
+    p.y += 4 + lines.length * 9;
   }
 }
 

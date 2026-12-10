@@ -1321,6 +1321,21 @@
         "regression"
       ]
     },
+    "early_pay_discount": {
+      "chain": "smoke-early-pay-discount.sql",
+      "container_prover": "prove-early-pay-discount-real-schema.mjs",
+      "description": "Migration 20270420190000 (M5; Mason 2026-11-04 and the 4 Nov billing plan: the early-pay discount is taken only when the invoice is paid in full by the discount date, never on a part payment; Taha 2026-12-01: the payment date counts). Two posted $1,237.00 chemical-sale invoices with a 2% ($24.74) offer payable by today + 5: a $1,212.26 check dated today pays the first with the discount (paid, $0.00 owed, one early-pay write-off row of $24.74); a $500.00 part payment leaves $737.00 owed with no discount; voiding the first check gives the discount back ($1,237.00 owed, the row reversed); a sales rep cannot set an offer. Terminal rollback.",
+      "covers": [
+        "set_invoice_early_pay_discount",
+        "_early_pay_discount_sync_20270410",
+        "allocate_payment",
+        "void_payment"
+      ],
+      "area": [
+        "billing",
+        "regression"
+      ]
+    },
     "draft_price_reason": {
       "chain": "smoke-draft-price-reason.sql",
       "container_prover": "prove-draft-price-reason-real-schema.mjs",

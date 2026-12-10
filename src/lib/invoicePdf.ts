@@ -30,6 +30,7 @@ import {
   fmtNum,
   InvoiceLinesUnavailableError,
   isFuelSurchargeLine,
+  loadEarlyPayForPdf as loadSharedEarlyPayForPdf,
   loadInvoicePdfData as loadSharedInvoicePdfData,
   readablePayerPages as readableSharedPayerPages,
   owesNow,
@@ -41,7 +42,7 @@ import {
   type InvoicePrintOptions,
   type InvoiceRowForPdf,
 } from '../../supabase/functions/_shared/pdf/invoicePdf.ts';
-import { invoiceActivityLog, loadInvoiceActivity as loadSharedInvoiceActivity, takenDiscountCents } from '../../supabase/functions/_shared/pdf/invoiceActivity.ts';
+import { invoiceActivityLog, loadInvoiceActivity as loadSharedInvoiceActivity } from '../../supabase/functions/_shared/pdf/invoiceActivity.ts';
 import { invoiceLineEpaText } from '../../supabase/functions/_shared/brandNotes.ts';
 
 export {
@@ -63,6 +64,11 @@ export {
 /** M10: the ledger rows behind an invoice's payment totals, for its Activity Log (see the shared module). */
 export function loadInvoiceActivity(invoiceId: string, invoiceType: string | null | undefined) {
   return loadSharedInvoiceActivity(supabase, invoiceId, invoiceType);
+}
+
+/** M5's early-pay row and note for a list print, as email reads them (see the shared module). */
+export function loadEarlyPayForPdf(inv: Parameters<typeof loadSharedEarlyPayForPdf>[1], offerCents: number) {
+  return loadSharedEarlyPayForPdf(supabase, inv, offerCents);
 }
 
 /** M10 pick 3: the payers whose invoice this user may open, each a page of a one-page-per-payer print. */
@@ -460,10 +466,10 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData, into?: JsPDFWithAu
   // Review #1873: the rows add up to BALANCE DUE as invoices.balance_cents does (a credit memo's credit used is +).
   const credit = data.credit_applied_cents ?? 0;
   if (credit > 0) totalRow('Credits Applied:', fmt(data.invoice_type === 'credit_memo' ? credit : -credit));
-  // M10 pick 6: the part of the write-off that is an early-pay discount taken prints as that.
-  const discountTaken = takenDiscountCents(data);
-  if (discountTaken > 0) totalRow('Early-pay discount:', `-${fmt(discountTaken)}`);
-  if ((data.write_off_cents ?? 0) - discountTaken > 0) totalRow('Write-off:', `-${fmt((data.write_off_cents ?? 0) - discountTaken)}`);
+  // M5: the early-pay discount taken is part of write_off_cents; it prints as its own row.
+  const earlyPayCents = data.early_pay_row?.cents ?? 0;
+  if (earlyPayCents > 0) totalRow(`${data.early_pay_row?.label}:`, `-${fmt(earlyPayCents)}`);
+  if ((data.write_off_cents ?? 0) - earlyPayCents > 0) totalRow('Write-off:', `-${fmt((data.write_off_cents ?? 0) - earlyPayCents)}`);
 
   doc.setDrawColor(...black);
   doc.setLineWidth(0.6);
@@ -471,6 +477,18 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData, into?: JsPDFWithAu
   y += 4;
   const dueText = `${dueLabel(data).toUpperCase()}:`;
   totalRow(dueText, fmt(data.balance_cents), true);
+  // M5 (chemical sales): the early-pay offer, or that it ended, under BALANCE DUE.
+  if (data.early_pay_note) {
+    doc.setFont('courier', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(90, 90, 90);
+    for (const line of doc.splitTextToSize(data.early_pay_note, valX - labelX) as string[]) {
+      doc.text(line, labelX, y);
+      y += 11;
+    }
+    doc.setTextColor(...black);
+    doc.setFontSize(9);
+  }
   // #33: informational Discount Earned line — recorded/printed, NOT deducted from the
   // balance (so Total due still reconciles to total − payments − prepay − write-off).
   if (discountOffered(data)) {

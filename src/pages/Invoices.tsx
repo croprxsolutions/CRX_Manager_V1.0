@@ -35,6 +35,7 @@ import {
   groupReturnCreditDisplayItems,
   InvoiceDetailsUnavailableError,
   loadBillSplitPayers,
+  loadEarlyPayForPdf,
   loadInvoiceActivity,
   readsBillSplitPayers,
   mapInvoicePdfItem,
@@ -100,6 +101,7 @@ const TYPE_OPTIONS: { value: string; label: string }[] = [
   // 'field_application' intentionally omitted — field invoices are filtered out
   // of this Chemical Sales list (see fetch .neq). They live at /field-invoices.
   { value: 'misc_charge', label: 'Misc Charge' },
+  { value: 'opening_balance', label: 'Opening balance' },
 ];
 
 
@@ -108,7 +110,8 @@ const TYPE_OPTIONS: { value: string; label: string }[] = [
 const LIST_DEFAULTS = { tab: '', q: '', status: '', type: '', quick: '', balance: '', sort: '' } as const;
 const SORTABLE_KEYS = ['invoice_number', 'customer_name', 'order_number', 'invoice_type', 'invoice_date', 'due_date', 'total_amount_cents', 'balance_cents', 'status'];
 
-const typeLabel = (t: string) => ({ chemical_sale: 'Chemical', field_application: 'Application', misc_charge: 'Misc' }[t] || t);
+const TYPE_LABELS: Record<string, string> = { chemical_sale: 'Chemical', field_application: 'Application', misc_charge: 'Misc', opening_balance: 'Opening balance' };
+const typeLabel = (t: string) => TYPE_LABELS[t] || t;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -537,6 +540,8 @@ export default function Invoices() {
     // A split invoice printed without its shares would hide who owes what.
     if (sharesError || !Array.isArray(shares)) throw new InvoiceDetailsUnavailableError();
     const pdfShares = await batchPdfShares(inv, shares as InvoiceShareRow[]);
+    // M5's early-pay row and note, as the invoice page and email print them (M10, Sol r2).
+    const earlyPay = await loadEarlyPayForPdf(inv, Number(inv.discount_earned_cents ?? 0));
 
     return {
       ...invoiceRowPdfFields(inv),
@@ -549,8 +554,9 @@ export default function Invoices() {
       payment_terms: inv.payment_terms || cust.payment_terms || undefined,
       shares: pdfShares,
       items: groupReturnCreditDisplayItems(inv.invoice_type, (items || []).map(mapInvoicePdfItem)),
-      // M10: the same ledger rows and early-pay offer as the invoice page and email (Sol r2).
-      discount_earned_cents: inv.discount_earned_cents ?? 0,
+      // M10: the same ledger rows and early-pay words as the invoice page and email (Sol r2; M5's read, else the
+      // pre-M5 offer line, as the shared builder does).
+      ...earlyPay,
       activity: await loadInvoiceActivity(inv.id, inv.invoice_type),
       options,
     };
@@ -719,8 +725,7 @@ export default function Invoices() {
           { header: 'Invoice #', key: 'invoice_number' },
           { header: 'Customer', key: 'customer_name' },
           { header: 'Type', key: 'invoice_type', format: (v) => {
-            const map: Record<string, string> = { chemical_sale: 'Chemical', field_application: 'Application', misc_charge: 'Misc' };
-            return map[String(v)] || String(v || '-');
+            return TYPE_LABELS[String(v)] || String(v || '-');
           }},
           { header: 'Date', key: 'invoice_date', format: (v) => v ? new Date(String(v)).toLocaleDateString() : '-' },
           { header: 'Total', key: 'total_amount_cents', align: 'right', format: (v) => formatCents(Number(v) || 0) },

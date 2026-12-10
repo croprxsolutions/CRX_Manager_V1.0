@@ -11,7 +11,7 @@
  */
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.57.4";
 
-export type ActivityKind = 'PAY' | 'PREPAY' | 'CREDIT' | 'WRITE-OFF';
+export type ActivityKind = 'PAY' | 'PREPAY' | 'CREDIT' | 'DISCOUNT' | 'WRITE-OFF';
 
 /** One ledger row behind a stored total; cents is the amount as entered (positive). */
 export interface InvoiceActivityEntry {
@@ -20,8 +20,6 @@ export interface InvoiceActivityEntry {
   date: string | null;
   cents: number;
   description: string;
-  /** A write-off's reason, to tell an early-pay discount from a write-off. */
-  reason?: string | null;
 }
 
 export interface InvoiceActivityRow {
@@ -44,7 +42,12 @@ export interface ActivityInvoice {
   write_off_cents?: number;
   credit_applied_cents?: number;
   balance_cents: number;
-  discount_earned_cents?: number;
+  /**
+   * M5's early-pay discount taken (get_invoice_early_pay, every role reads it): part of write_off_cents, a DISCOUNT row
+   * of its own on early_pay_on (the last payment date counted, as the totals row's "paid 12/9" label).
+   */
+  early_pay_row?: { cents: number } | null;
+  early_pay_on?: string | null;
   activity?: InvoiceActivityEntry[];
 }
 
@@ -55,21 +58,17 @@ const SALE_LABEL: Record<string, string> = {
   credit_memo: 'Credit memo',
 };
 
-/**
- * An early-pay discount taken is recorded as a write-off (invoices.discount_earned_cents is display only,
- * 20260625150000). A write-off of exactly the discount earned, or one whose reason says discount, is that discount
- * (Taha, M10 pick 6). The aggregate form lets a role that can't read write_offs label it the same way.
- */
-function isDiscount(cents: number, reason: string | null | undefined, inv: ActivityInvoice): boolean {
-  const earned = inv.discount_earned_cents ?? 0;
-  return (earned > 0 && cents === earned) || /discount/i.test(reason ?? '');
-}
+/** M5's discount taken; only write_offs.kind = 'early_pay_discount' is one (Taha, M10: "use M5 kind"). */
+const discountCents = (inv: ActivityInvoice) => inv.early_pay_row?.cents ?? 0;
 
 const KINDS: Array<{ kind: ActivityKind; stored: (inv: ActivityInvoice) => number; total: string }> = [
   { kind: 'PAY', stored: (inv) => inv.paid_amount_cents, total: 'Payments' },
   { kind: 'PREPAY', stored: (inv) => inv.prepay_applied_cents, total: 'Prepay applied' },
   { kind: 'CREDIT', stored: (inv) => inv.credit_applied_cents ?? 0, total: 'Credits applied' },
-  { kind: 'WRITE-OFF', stored: (inv) => inv.write_off_cents ?? 0, total: 'Write-off' },
+  // The early-pay discount comes from get_invoice_early_pay for every role (one row, never a ledger read), so it is
+  // never matched against write_offs rows; the loader leaves the early-pay rows out.
+  { kind: 'DISCOUNT', stored: () => 0, total: 'Early-pay discount' },
+  { kind: 'WRITE-OFF', stored: (inv) => (inv.write_off_cents ?? 0) - discountCents(inv), total: 'Write-off' },
 ];
 
 /**
@@ -97,10 +96,10 @@ export function invoiceActivityLog(inv: ActivityInvoice): InvoiceActivityRow[] {
     if (mine.length > 0 && sum === want) {
       entries.push(...mine);
     } else {
-      const discount = kind === 'WRITE-OFF' && isDiscount(want, null, inv);
-      entries.push({ kind, date: null, cents: want, description: discount ? 'Early-pay discount' : total });
+      entries.push({ kind, date: null, cents: want, description: total });
     }
   }
+  if (discountCents(inv) > 0) entries.push({ kind: 'DISCOUNT', date: inv.early_pay_on ?? null, cents: discountCents(inv), description: 'Early-pay discount' });
   entries.sort(byLogOrder);
 
   let balance = inv.total_amount_cents;
@@ -115,21 +114,15 @@ export function invoiceActivityLog(inv: ActivityInvoice): InvoiceActivityRow[] {
     // A credit memo's credit used brings its (negative) balance up toward 0, as invoices.balance_cents does.
     const amount = e.kind === 'CREDIT' && isCreditMemo ? e.cents : -e.cents;
     balance += amount;
-    const discount = e.kind === 'WRITE-OFF' && (e.description === 'Early-pay discount' || isDiscount(e.cents, e.reason, inv));
     rows.push({
       date: e.date,
-      transaction: discount ? 'DISCOUNT' : isCreditMemo && e.kind === 'CREDIT' ? 'APPLIED' : e.kind,
-      description: discount ? 'Early-pay discount' : e.description,
+      transaction: isCreditMemo && e.kind === 'CREDIT' ? 'APPLIED' : e.kind,
+      description: e.description,
       amountCents: amount,
       balanceCents: balance,
     });
   }
   return balance === inv.balance_cents ? rows : [];
-}
-
-/** The part of the write-off that is an early-pay discount taken, as the log labels it. */
-export function takenDiscountCents(inv: ActivityInvoice): number {
-  return invoiceActivityLog(inv).filter((r) => r.transaction === 'DISCOUNT').reduce((s, r) => s - r.amountCents, 0);
 }
 
 /** A timestamp's business day (America/Chicago) as YYYY-MM-DD. */
@@ -171,7 +164,7 @@ export async function loadInvoiceActivity(db: SupabaseClient, invoiceId: string,
         .eq('credit_memo_id', invoiceId).is('reversed_at', null)
       : db.from('credit_memo_applications').select('amount_cents, applied_at, other:invoices!credit_memo_applications_credit_memo_id_fkey(invoice_number)')
         .eq('target_invoice_id', invoiceId).is('reversed_at', null)),
-    settle(() => db.from('write_offs').select('amount_cents, reason, created_at').eq('invoice_id', invoiceId).is('reversed_at', null)),
+    settle(() => db.from('write_offs').select('amount_cents, created_at, kind').eq('invoice_id', invoiceId).is('reversed_at', null)),
   ]);
 
   // One row per payment (allocation set): a payment can cover several lines of the invoice.
@@ -187,7 +180,7 @@ export async function loadInvoiceActivity(db: SupabaseClient, invoiceId: string,
   }
   type Prepay = { applied_amount_cents: number; applied_at: string | null };
   type Credit = { amount_cents: number; applied_at: string | null; other: { invoice_number: string | null } | null };
-  type WriteOff = { amount_cents: number; reason: string | null; created_at: string | null };
+  type WriteOff = { amount_cents: number; created_at: string | null; kind?: string | null };
   return ([
     ...pays.values(),
     ...(prepays as Prepay[]).map((p): InvoiceActivityEntry => ({ kind: 'PREPAY', date: businessDay(p.applied_at), cents: Number(p.applied_amount_cents), description: 'Prepay applied' })),
@@ -195,6 +188,8 @@ export async function loadInvoiceActivity(db: SupabaseClient, invoiceId: string,
       kind: 'CREDIT', date: businessDay(c.applied_at), cents: Number(c.amount_cents),
       description: isCreditMemo ? `Applied to invoice ${c.other?.invoice_number ?? ''}`.trim() : `Credit memo ${c.other?.invoice_number ?? ''} applied`.replace('  ', ' '),
     })),
-    ...(writeOffs as WriteOff[]).map((w): InvoiceActivityEntry => ({ kind: 'WRITE-OFF', date: businessDay(w.created_at), cents: Number(w.amount_cents), description: 'Write-off', reason: w.reason })),
+    // M5's early-pay discount prints from get_invoice_early_pay (the same row for every role), not from its write-off.
+    ...(writeOffs as WriteOff[]).filter((w) => w.kind !== 'early_pay_discount')
+      .map((w): InvoiceActivityEntry => ({ kind: 'WRITE-OFF', date: businessDay(w.created_at), cents: Number(w.amount_cents), description: 'Write-off' })),
   ] as InvoiceActivityEntry[]).sort(byLogOrder);
 }

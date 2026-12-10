@@ -3,7 +3,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
-  invoiceActivityLog, loadInvoiceActivity, takenDiscountCents, type ActivityInvoice,
+  invoiceActivityLog, loadInvoiceActivity, type ActivityInvoice,
 } from '../../supabase/functions/_shared/pdf/invoiceActivity.ts';
 import { readablePayerPages } from '../../supabase/functions/_shared/pdf/invoicePdf.ts';
 
@@ -63,35 +63,50 @@ describe('invoiceActivityLog', () => {
     expect(invoiceActivityLog({ ...base, balance_cents: 120199 })).toEqual([]);
   });
 
-  it('labels a taken early-pay discount "Early-pay discount", not Write-off (pick 6), from the ledger row', () => {
+  // Taha (M10, 10 Dec): "use M5 kind". Only M5's early-pay row (get_invoice_early_pay, every role) is a discount.
+  const paidEarly: ActivityInvoice = {
+    ...base, invoice_number: 'CS-2026-0012-2', total_amount_cents: 187196, paid_amount_cents: 183452, credit_applied_cents: 0,
+    write_off_cents: 3744, balance_cents: 0, early_pay_row: { cents: 3744 }, early_pay_on: '2026-11-10',
+    activity: [{ kind: 'PAY', date: '2026-11-10', cents: 183452, description: 'Payment, check #2210' }],
+  };
+
+  it('prints M5\'s discount taken as a dated DISCOUNT row, out of the write-off total', () => {
+    expect(invoiceActivityLog(paidEarly).slice(1).map((r) => [r.date, r.transaction, r.description, r.balanceCents])).toEqual([
+      ['2026-11-10', 'PAY', 'Payment, check #2210', 3744],
+      ['2026-11-10', 'DISCOUNT', 'Early-pay discount', 0],
+    ]);
+  });
+
+  it('with no ledger rows at all the DISCOUNT row still prints, from the M5 read', () => {
+    const rows = invoiceActivityLog({ ...paidEarly, activity: undefined });
+    expect(rows.slice(1).map((r) => [r.transaction, r.description]).sort()).toEqual([
+      ['DISCOUNT', 'Early-pay discount'], ['PAY', 'Payments'],
+    ]);
+    expect(last(rows).balanceCents).toBe(0);
+  });
+
+  it('a dispute write-off equal to the offer stays a Write-off (no M5 row)', () => {
     const inv: ActivityInvoice = {
-      ...base, invoice_number: 'CS-2026-0012-2', total_amount_cents: 187196, paid_amount_cents: 183452, credit_applied_cents: 0,
-      write_off_cents: 3744, discount_earned_cents: 3744, balance_cents: 0,
+      ...paidEarly, early_pay_row: null, early_pay_on: null,
       activity: [
         { kind: 'PAY', date: '2026-11-10', cents: 183452, description: 'Payment, check #2210' },
-        { kind: 'WRITE-OFF', date: '2026-11-10', cents: 3744, description: 'Write-off', reason: 'paid early' },
+        { kind: 'WRITE-OFF', date: '2026-11-30', cents: 3744, description: 'Write-off' },
       ],
     };
-    const rows = invoiceActivityLog(inv);
-    expect(rows.slice(1).map((r) => [r.transaction, r.description, r.balanceCents])).toEqual([
-      ['PAY', 'Payment, check #2210', 3744],
-      ['DISCOUNT', 'Early-pay discount', 0],
-    ]);
-    expect(takenDiscountCents(inv)).toBe(3744);
+    expect(last(invoiceActivityLog(inv))).toMatchObject({ transaction: 'WRITE-OFF', description: 'Write-off', amountCents: -3744 });
   });
 
-  it('labels the discount the same for a reader who cannot see write_offs (stored total equals the discount earned)', () => {
-    const inv: ActivityInvoice = { ...base, paid_amount_cents: 0, credit_applied_cents: 0, write_off_cents: 3744, discount_earned_cents: 3744, balance_cents: 280794 - 3744 };
-    expect(last(invoiceActivityLog(inv))).toMatchObject({ transaction: 'DISCOUNT', description: 'Early-pay discount', amountCents: -3744 });
-  });
-
-  it('keeps an ordinary write-off a Write-off', () => {
+  it('an ordinary write-off beside a discount taken keeps its own row', () => {
     const inv: ActivityInvoice = {
-      ...base, paid_amount_cents: 0, credit_applied_cents: 0, write_off_cents: 500, discount_earned_cents: 3744, balance_cents: 280294,
-      activity: [{ kind: 'WRITE-OFF', date: '2026-11-30', cents: 500, description: 'Write-off', reason: 'small balance' }],
+      ...paidEarly, paid_amount_cents: 183252, write_off_cents: 3944,
+      activity: [
+        { kind: 'PAY', date: '2026-11-10', cents: 183252, description: 'Payment, check #2210' },
+        { kind: 'WRITE-OFF', date: '2026-11-12', cents: 200, description: 'Write-off' },
+      ],
     };
-    expect(last(invoiceActivityLog(inv))).toMatchObject({ transaction: 'WRITE-OFF', description: 'Write-off' });
-    expect(takenDiscountCents(inv)).toBe(0);
+    expect(invoiceActivityLog(inv).slice(1).map((r) => [r.transaction, r.amountCents, r.balanceCents])).toEqual([
+      ['PAY', -183252, 3944], ['DISCOUNT', -3744, 200], ['WRITE-OFF', -200, 0],
+    ]);
   });
 
   it('a credit memo climbs from its negative total to the credit remaining', () => {
@@ -142,6 +157,14 @@ describe('loadInvoiceActivity', () => {
     const p2 = { applied_amount_cents: 300, applied_at: '2026-11-20T16:00:00Z' };
     const read = (rows: unknown[]) => loadInvoiceActivity(fakeDb({ prepay_applications: { data: rows, error: null } }), 'inv-1', 'chemical_sale');
     expect(await read([p1, p2])).toEqual(await read([p2, p1]));
+  });
+
+  it('reads write-offs by M5 kind: the early-pay row is left to get_invoice_early_pay, a dispute write-off stays', async () => {
+    const entries = await loadInvoiceActivity(fakeDb({ write_offs: { error: null, data: [
+      { amount_cents: 3744, created_at: '2026-11-10T15:00:00Z', kind: 'early_pay_discount' },
+      { amount_cents: 3744, created_at: '2026-11-30T15:00:00Z', kind: 'write_off' },
+    ] } }), 'inv-1', 'chemical_sale');
+    expect(entries).toEqual([{ kind: 'WRITE-OFF', date: '2026-11-30', cents: 3744, description: 'Write-off' }]);
   });
 
   it('leaves out a kind whose read fails (a rep cannot read write_offs) instead of refusing the PDF', async () => {

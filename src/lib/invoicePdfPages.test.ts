@@ -157,10 +157,11 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
   const page2: InvoicePdfData = {
     ...page1, invoice_number: 'CS-2026-0012-2', customer_name: 'Cedar Ridge Ag', account_number: 'C-1077',
     items: [{ description: 'Glyphosate 54 (2.5 gal)', product_name: 'Glyphosate 54 (2.5 gal)', quantity: 106, unit_size: 'GL', unit_price_cents: 1766, extended_cents: 187196 }],
-    total_amount_cents: 187196, paid_amount_cents: 183452, credit_applied_cents: 0, write_off_cents: 3744, discount_earned_cents: 3744, balance_cents: 0, status: 'paid',
+    total_amount_cents: 187196, paid_amount_cents: 183452, credit_applied_cents: 0, write_off_cents: 3744, discount_earned_cents: 0, balance_cents: 0, status: 'paid',
+    // M5's discount taken (get_invoice_early_pay), as InvoiceDetail and the loaders pass it.
+    early_pay_row: { label: 'Early-pay discount (paid 11/10, by 11/20)', cents: 3744 }, early_pay_on: '2026-11-10',
     activity: [
       { kind: 'PAY', date: '2026-11-10', cents: 183452, description: 'Payment, check #2210' },
-      { kind: 'WRITE-OFF', date: '2026-11-10', cents: 3744, description: 'Write-off', reason: 'early pay' },
     ],
   };
   const draw = (data: InvoicePdfData) => {
@@ -204,10 +205,10 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
 
   it('a balance a write-off closed is not "paid in full" (gate F1)', () => {
     const writtenOff: InvoicePdfData = {
-      ...page2, paid_amount_cents: 100000, write_off_cents: 87196, discount_earned_cents: 0,
+      ...page2, paid_amount_cents: 100000, write_off_cents: 87196, discount_earned_cents: 0, early_pay_row: null, early_pay_on: null,
       activity: [
         { kind: 'PAY', date: '2026-11-10', cents: 100000, description: 'Payment, check #2210' },
-        { kind: 'WRITE-OFF', date: '2026-11-30', cents: 87196, description: 'Write-off', reason: 'bad debt' },
+        { kind: 'WRITE-OFF', date: '2026-11-30', cents: 87196, description: 'Write-off' },
       ],
     };
     const { texts } = draw(writtenOff);
@@ -253,6 +254,28 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
     expect(texts).toContain('Paid in full on 11/10/2026. Thank you.');
   });
 
+  // Taha (M10, 10 Dec): "use M5 kind". A write-off equal to the offer is not a discount unless M5 booked it as one.
+  it('a dispute write-off equal to the offer prints Write-off, and no Paid in full without a payment settling it', () => {
+    const dispute: InvoicePdfData = {
+      ...page2, paid_amount_cents: 183452, discount_earned_cents: 3744, early_pay_row: null, early_pay_on: null,
+      activity: [
+        { kind: 'PAY', date: '2026-11-10', cents: 183452, description: 'Payment, check #2210' },
+        { kind: 'WRITE-OFF', date: '2026-11-30', cents: 3744, description: 'Write-off' },
+      ],
+    };
+    for (const data of [dispute, { ...dispute, activity: [dispute.activity![0]] }]) {
+      const { texts } = draw(data);
+      expect(texts).toContain('Write-off');
+      expect(texts.some((t) => t.startsWith('Early-pay discount'))).toBe(false);
+      expect(texts.some((t) => t.startsWith('Paid in full'))).toBe(false);
+    }
+  });
+
+  it('the pre-M5 offer line hides once M5 records the discount taken', () => {
+    const { texts } = draw({ ...page2, discount_earned_cents: 3744 });
+    expect(texts.some((t) => /Discount earned/i.test(t))).toBe(false);
+  });
+
   it("a credit memo's log ends on one line reading Credit remaining (runtime LOW)", () => {
     const memo: InvoicePdfData = {
       ...page1, invoice_number: 'CM-2026-0003', invoice_type: 'credit_memo', status: 'posted', shares: undefined,
@@ -269,7 +292,7 @@ describe('invoice PDF M10 Chem Man additions (real jsPDF)', () => {
 
   it('a balance a credit memo alone settled is not "paid in full" (Luna r2 LOW)', () => {
     const credited: InvoicePdfData = {
-      ...page2, paid_amount_cents: 0, write_off_cents: 0, discount_earned_cents: 0, credit_applied_cents: 187196,
+      ...page2, paid_amount_cents: 0, write_off_cents: 0, discount_earned_cents: 0, credit_applied_cents: 187196, early_pay_row: null, early_pay_on: null,
       activity: [{ kind: 'CREDIT', date: '2026-11-25', cents: 187196, description: 'Credit memo CM-2026-0003 applied' }],
     };
     expect(draw(credited).texts.some((t) => t.startsWith('Paid in full'))).toBe(false);

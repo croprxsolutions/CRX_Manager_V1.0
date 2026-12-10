@@ -203,6 +203,8 @@ const ALLOWED_REASONS: Record<string, Reason[]> = {
   'src/pages/FieldApplicationInvoice.tsx': ['throw-on-error', 'recovery'],
   // Replay-binding batch 4a: create_rebate_claim's intent/actor recovery reset inside `if (error)`.
   'src/pages/Rebates.tsx': ['recovery'],
+  // B7 close prompt (20270420170000): close_rolled_over_source's intent/actor recovery reset inside `if (error)`.
+  'src/components/quotes/RolloverClosePrompt.tsx': ['recovery'],
   'src/pages/Fields.tsx': ['throw-on-error'],
   // Two DIFFERENT sites, two different reasons. The post-call reset is throw-on-error;
   // the one in the catch is a getIdempotencyBindingRejection recovery. Before that

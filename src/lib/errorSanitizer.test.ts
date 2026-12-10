@@ -948,4 +948,18 @@ describe('M9 refund and returned-check refusals', () => {
     expect(sanitizeError({ message: 'RETURNED_BEFORE_RECEIVED: the check was received on 2026-09-15; the bank cannot have returned it before that' }))
       .toBe('Nothing was saved. The check was received on 2026-09-15; the bank cannot have returned it before that.');
   });
+  it('keeps the rollover Send check and close refusals, without control characters (B7)', () => {
+    expect(sanitizeError({ message: "ROLLOVER_SOURCE_CHANGED: Check Atra\u202Ezine\n4L: last season's booking now has 70 gal Firm left (drawn on or changed since you rolled it over), but this booking still holds the 100 it copied. Change the Firm quantity, then send." }))
+      .toBe("Check Atrazine 4L: last season's booking now has 70 gal Firm left (drawn on or changed since you rolled it over), but this booking still holds the 100 it copied. Change the Firm quantity, then send.");
+    expect(sanitizeError({ message: 'ROLLOVER_FIRM_NEEDS_DATE: Pre-plant has no need date. Give each Firm section a need date before sending.' }))
+      .toBe('Pre-plant has no need date. Give each Firm section a need date before sending.');
+    expect(sanitizeError({ message: "ROLLOVER_ALREADY_ROLLED: last season's booking was also rolled over to Q-2027-0042. Delete one of the two, then send." }))
+      .toBe("Last season's booking was also rolled over to Q-2027-0042. Delete one of the two, then send.");
+    expect(sanitizeError({ message: "ROLLOVER_SOURCE_NOT_SENT: Q-2026-0118 (the booking this was rolled over from) hasn't been sent yet. Send it first, then send this one." }))
+      .toBe("Q-2026-0118 (the booking this was rolled over from) hasn't been sent yet. Send it first, then send this one.");
+    expect(sanitizeError({ message: "ROLLOVER_RESTORE_REFUSED: Q-2027-0042 was rolled over from last season's booking and was deleted, so it can't be brought back." }))
+      .toBe("Q-2027-0042 was rolled over from last season's booking and was deleted, so it can't be brought back.");
+    expect(sanitizeError({ message: 'ROLLOVER_SEASON_REQUIRED: choose the season to roll this booking over to' }))
+      .toBe('Choose the season to roll this booking over to');
+  });
 });

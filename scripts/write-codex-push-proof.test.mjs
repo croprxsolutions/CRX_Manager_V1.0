@@ -74,11 +74,39 @@ import {
   run,
   runCodexWithSandboxFallback,
   safeReviewCaptureText,
+  recordSolReceipt,
   followUpSection,
   timeoutMessage,
   worktreeIsClean,
 } from "./write-codex-push-proof.mjs";
 import { gitLocalEnvironmentNames } from "../.claude/hooks/git-test-env.mjs";
+import { missingPrePushReviews, receiptDirFor } from "../.claude/hooks/review-receipt-lib.mjs";
+
+// A clean Sol leaves the receipt Codex's push guard accepts in place of Luna (Mason, 2026-12-09);
+// a git failure is reported and never writes the receipt somewhere else.
+{
+  const root = path.join(tmpdir(), `sol-receipt-${process.pid}`);
+  const head = "e".repeat(40);
+  try {
+    assert.equal(recordSolReceipt(root, head, { git: () => ".git\n" }), true);
+    assert.deepEqual(missingPrePushReviews({ dir: receiptDirFor(path.join(root, ".git")), head }), []);
+    assert.equal(recordSolReceipt(root, "f".repeat(40), { git: () => null }), false);
+    assert.equal(existsSync(path.join(root, "crx-review-receipts")), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  // Every proof file written, carried ones included, leaves the receipt (Codex App P2 on #3342).
+  const repo = path.join(tmpdir(), `sol-receipt-repo-${process.pid}`);
+  try {
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["init", "-q", repo]);
+    const carried = "9".repeat(40);
+    writeProofFile(repo, carried, { verdict: "clean", head_sha: carried, carry: { mode: "disjoint" } });
+    assert.deepEqual(missingPrePushReviews({ dir: receiptDirFor(path.join(repo, ".git")), head: carried }), []);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
 // Cross-check against the REAL guard validator so the minted proof shape can
 // never silently drift from what codex-push-guard actually accepts.
 import { proofSearchDirs, proofValid, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";

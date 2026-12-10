@@ -43,9 +43,10 @@ function buildCorrections(rows: ParentChemistryIngredientRow[], drafts: Record<s
 function draftOf(chem: ParentChemistry, drafts: Record<string, RowDraft>, registration: string, labelUrl: string) {
   const { corrections, problem: rowProblem } = buildCorrections(chem.chemistry.ingredients, drafts);
   const url = labelUrl.trim();
-  const problem = rowProblem ?? (registration === '' ? 'Pick which EPA number this label is for.'
+  const reg = registration.trim();
+  const problem = rowProblem ?? (reg === '' ? 'Enter the EPA number this label is for.'
     : !/^https?:\/\/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:\d+)?([/?#]\S*)?$/.test(url) ? 'Paste the link to this product’s label (http or https).' : null);
-  return { corrections, problem, url, draftKey: JSON.stringify([corrections, registration, url]) };
+  return { corrections, problem, url, reg, draftKey: JSON.stringify([corrections, reg, url]) };
 }
 
 const saveAllowed = (shown: LabelCorrectionPreview | null): shown is LabelCorrectionPreview =>
@@ -67,7 +68,7 @@ function RowCard({ row, draft, form, busy, patch }: {
           {draft.form ? (
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span>Form on the label: {ingredientLine(draft.form)}</span>
-              <Button size="sm" variant="secondary" onClick={() => patch({ form: null })}>Keep {row.name}</Button>
+              <Button size="sm" variant="secondary" disabled={busy} onClick={() => patch({ form: null })}>Keep {row.name}</Button>
             </div>
           ) : (
             <IngredientSearch id={`label-form-${row.row_id}`} label={`Form on the label (leave empty to keep ${row.name})`} excludeIds={[row.ingredient_id]}
@@ -139,6 +140,7 @@ export default function LabelCorrectionModal({ parentId, profileId, onClose, onF
   useEffect(() => {
     let cancelled = false;
     previewSeq.current += 1;
+    setPreviewing(false);
     fetchParentChemistry(parentId).then((loaded) => {
       if (cancelled) return;
       setChem(loaded);
@@ -165,7 +167,7 @@ export default function LabelCorrectionModal({ parentId, profileId, onClose, onF
   void pendingTick;
   const pending = pendingSaves(profileId, chem.parent_id);
   const numbers = epaNumbersOf(chem.epa_refusal);
-  const { corrections, problem, url, draftKey } = draftOf(chem, drafts, registration, labelUrl);
+  const { corrections, problem, url, reg, draftKey } = draftOf(chem, drafts, registration, labelUrl);
   const shown = preview?.forDraft === draftKey ? preview.result : null;
   const ready = !problem && pending.length === 0 && saveAllowed(shown) && reason.trim() !== '';
   const busy = saving || previewing;
@@ -175,7 +177,7 @@ export default function LabelCorrectionModal({ parentId, profileId, onClose, onF
     const mine = ++previewSeq.current;
     setPreviewing(true);
     try {
-      const result = await previewLabelCorrection(chem.parent_id, corrections, registration, url);
+      const result = await previewLabelCorrection(chem.parent_id, corrections, reg, url);
       if (mine !== previewSeq.current) return;
       if (result.chemistry_version !== chem.chemistry_version) {
         toast('warning', 'This product’s chemistry changed since this form opened. It was reloaded; enter the correction again.');
@@ -196,7 +198,7 @@ export default function LabelCorrectionModal({ parentId, profileId, onClose, onF
     try {
       await startChemistrySave(profileId, chem.parent_id, 'correct_parent_chemistry_from_label', {
         p_parent_id: chem.parent_id, p_expected_chemistry_version: chem.chemistry_version, p_expected_preview_fingerprint: shown.preview_fingerprint,
-        p_corrections: corrections, p_epa_registration: registration, p_label_url: url, p_reason: reason.trim(),
+        p_corrections: corrections, p_epa_registration: reg, p_label_url: url, p_reason: reason.trim(),
       }, `Label correction on ${chem.parent_name}`);
       toast('success', 'Label correction saved');
       onFinished('saved');
@@ -223,10 +225,11 @@ export default function LabelCorrectionModal({ parentId, profileId, onClose, onF
           Enter what this product’s own label states. A later EPA lookup shows any difference for review and never changes these rows.
         </p>
         <fieldset disabled={busy} className="grid gap-2 sm:grid-cols-2">
-          <Select id="label-registration" label="Label for EPA number" value={registration} placeholder="Pick the EPA number"
-            options={numbers.map((n) => ({ value: n, label: n }))} onChange={(event) => setRegistration(event.target.value)} />
+          <Input id="label-registration" label="EPA number on this label" maxLength={40} value={registration}
+            onChange={(event) => setRegistration(event.target.value)} />
           <Input id="label-url" label="Label link (required)" inputMode="url" maxLength={1000} value={labelUrl} onChange={(event) => setLabelUrl(event.target.value)} />
         </fieldset>
+        {numbers.length > 0 && <p className="text-xs text-secondary">This product’s EPA numbers include {numbers.join(', ')}.</p>}
         <div className="space-y-3">
           {chem.chemistry.ingredients.map((row) => drafts[row.row_id] && (
             <RowCard key={row.row_id} row={row} draft={drafts[row.row_id]} form={chem.product_form} busy={busy}
@@ -234,10 +237,12 @@ export default function LabelCorrectionModal({ parentId, profileId, onClose, onF
           ))}
           {chem.chemistry.ingredients.length === 0 && <p className="text-sm text-secondary">No ingredients are recorded to correct.</p>}
         </div>
-        {problem && corrections.length + Number(registration !== '') + Number(url !== '') > 0 && <p className="text-sm text-amber-800" role="status">{problem}</p>}
+        {problem && corrections.length + Number(reg !== '') + Number(url !== '') > 0 && <p className="text-sm text-amber-800" role="status">{problem}</p>}
         {shown && <LabelPreview shown={shown} />}
         {preview !== null && !shown && <p className="text-sm text-secondary">The correction changed since the preview. Preview again.</p>}
-        <ReasonField id="label-fix-reason" label="Reason" value={reason} onChange={setReason} />
+        <fieldset disabled={saving}>
+          <ReasonField id="label-fix-reason" label="Reason" value={reason} onChange={setReason} />
+        </fieldset>
       </div>
     </Modal>
   );

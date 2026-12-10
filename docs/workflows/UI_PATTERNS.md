@@ -2,6 +2,48 @@
 
 Reference for how the CRX Manager frontend is built. Follow these patterns for consistency.
 
+## UI rulebook (check before every UI PR)
+
+Use the existing kit; paths below are relative to `src/components/ui/`.
+UI polish keeps saving, permissions, totals and other app behaviour unchanged.
+
+- Choices: use `Dropdown.tsx` on redesigned screens, `SearchableSelect.tsx` or
+  `Combobox.tsx` for searchable choices. `Select.tsx` supports existing native-event
+  callers. Do not add a native `<select>` in a screen.
+- Dates: use `DatePicker.tsx`, never a native `<input type="date">` or `<Input type="date">`
+  (the kit `Input` passes the type through to the browser picker).
+  Do not add native `datetime-local` or `time` inputs either. DatePicker supports
+  calendar dates only; a time requirement needs a shared kit design first.
+- Actions: use `Button.tsx`, with its primary, secondary, ghost or danger variant,
+  instead of styling a raw `<button>`. Use `Input.tsx` for text and number fields.
+- Dialogs: use `Modal.tsx`, `ConfirmModal.tsx` or `ReasonModal.tsx` as appropriate,
+  never `window.confirm` or `alert`. Use `Toast.tsx` for action feedback.
+- States: use `EmptyState.tsx` for empty or failed lists and `Skeleton.tsx` while
+  loading. Every data screen needs loading, empty, error and permission-denied
+  states; keep denied content hidden and explain why it cannot be shown.
+- Lists: use `DataTable.tsx` with its phone layout or `MobileCardList.tsx` for
+  phone cards. Use `PageHeader.tsx` for page titles.
+- Appearance: follow `DESIGN.md` tokens and existing Tailwind classes for colour,
+  spacing and type. Copy the kit's `Card.tsx`, `Input.tsx` and `Button.tsx`
+  conventions; add no new hex values.
+- Touch: keep every target at least 44px on touch devices, including iPad.
+  Use the full-size `Button.tsx` / `Dropdown.tsx` controls and `.phone-touch`
+  from `src/index.css` on phone screens; verify iPad targets separately.
+- Layout: check desktop 1440, iPad 820 and 1180, and phones 360/390/430px.
+  With `PageHeader.tsx`, `DataTable.tsx` and `MobileCardList.tsx`, ensure no page
+  horizontal scroll, no big empty regions, and a reachable primary action.
+- Access: give `Input.tsx`, `Dropdown.tsx` and `DatePicker.tsx` visible labels
+  (or accessible names where appropriate). Keep visible focus and make every
+  action keyboard reachable; preserve `Modal.tsx` focus handling.
+
+### Before you open the PR
+
+- [ ] Reuse the kit files above and follow `DESIGN.md`.
+- [ ] Check all six widths above, touch targets and the primary action.
+- [ ] Check loading, empty, error and permission-denied states.
+- [ ] Check input labels, visible focus and keyboard navigation.
+- [ ] Run `npm run check:code-health`; fix regressions, never raise the baseline.
+
 ---
 
 ## Adding a New Page

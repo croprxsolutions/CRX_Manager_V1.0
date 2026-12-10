@@ -342,6 +342,25 @@ describe('generateInvoicePdf', () => {
     expect(noDisc.some((a: unknown) => typeof a === 'string' && /discount earned/i.test(a))).toBe(false);
   });
 
+  // M5: a chemical sale's early-pay discount taken prints as its own row (part of write_off_cents), and the offer as
+  // a note under Balance due; the words come from get_invoice_early_pay through the builder.
+  it.each([['current', undefined], ['legacy', { show_shares: true, show_price_per_acre: true, show_epa_registration: true, format: 'legacy' as const }]] as const)('prints the early-pay discount taken and the offer (%s format)', async (_name, options) => {
+    await generateInvoicePdf(makeInvoiceData({
+      options, invoice_type: 'chemical_sale', total_amount_cents: 123700, paid_amount_cents: 121226, prepay_applied_cents: 0,
+      write_off_cents: 2474, balance_cents: 0, early_pay_row: { label: 'Early-pay discount (paid 12/9, by 12/11)', cents: 2474 },
+    }));
+    const taken = mockDoc.text.mock.calls.flat();
+    expect(taken.some((a: unknown) => typeof a === 'string' && a.startsWith('Early-pay discount (paid 12/9, by 12/11)'))).toBe(true);
+    expect(taken).toContain('-$24.74');
+    expect(taken.some((a: unknown) => typeof a === 'string' && /^Write-off/.test(a))).toBe(false);
+    mockDoc.text.mockClear();
+    await generateInvoicePdf(makeInvoiceData({
+      options, invoice_type: 'chemical_sale', total_amount_cents: 123700, paid_amount_cents: 0, prepay_applied_cents: 0, write_off_cents: 0,
+      balance_cents: 123700, early_pay_note: 'Early-pay discount: $24.74 if paid in full by 12/11/2026 (pay $1,212.26).',
+    }));
+    expect(mockDoc.text.mock.calls.flat()).toContain('Early-pay discount: $24.74 if paid in full by 12/11/2026 (pay $1,212.26).');
+  });
+
   it('prints the PO Reference label + value in the current format (#33)', async () => {
     await generateInvoicePdf(makeInvoiceData({ purchase_order_ref: 'PO-7788' }));
     const textCalls = mockDoc.text.mock.calls.flat();

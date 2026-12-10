@@ -102,6 +102,20 @@ describe('AddCropProgramDialog', () => {
     expect(opener).toHaveFocus();
   });
 
+  it('disarms the program focus listener after a reload that finishes while Cancel has focus', async () => {
+    const { update } = openDialog();
+    await waitFor(() => expect(programChoice()).toHaveFocus());
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    cancel.focus();
+    update({ programsRead: { status: 'loading' } });
+    update({ programsRead: base.programsRead });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(cancel).toHaveFocus();
+    const group = screen.getByRole('group', { name: 'Saved crop programs' });
+    group.focus();
+    expect(group).toHaveFocus();
+  });
+
   it.each(['loading', 'failed', 'empty'] as const)('focuses a named group when opening with %s programs', async (status) => {
     const reads = {
       loading: { status: 'loading' },
@@ -206,6 +220,24 @@ describe('AddCropProgramDialog', () => {
     expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 0.5 });
   });
 
+  it('lets a rep start with a decimal point without showing an error or allowing Confirm', () => {
+    const { onConfirm } = openDialog();
+    pick();
+    const input = acresBox();
+    input.focus();
+    fireEvent.change(input, { target: { value: '.' } });
+    expect(input).toHaveValue('.');
+    expect(input).toHaveFocus();
+    expect(input).toHaveAttribute('aria-invalid', 'false');
+    expect(document.getElementById(`${input.id}-error`)).toBeEmptyDOMElement();
+    expect(confirmButton()).toBeDisabled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '.5' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 0.5 });
+  });
+
   it('confirms immediately after a program choice, even when a pricing block cleared', () => {
     const { update, onConfirm } = openDialog();
     pick();
@@ -255,11 +287,30 @@ describe('AddCropProgramDialog', () => {
     clock += 399;
     fireEvent.click(confirmButton());
     expect(onConfirm).not.toHaveBeenCalled();
-    expect(screen.getByText('Check the preview, then confirm.')).toHaveAttribute('role', 'status');
+    const hint = screen.getByText('Check the preview, then confirm.');
+    expect(hint.closest('[role="status"]')).toBe(screen.getByText('Prices or products changed. Check and confirm again.'));
     clock += 1;
     fireEvent.click(confirmButton(), { detail: 2 });
     expect(onConfirm).toHaveBeenCalledOnce();
     expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ total_price: 160, acres_source: 'typed' });
+  });
+
+  it('requires review when typing acres picks up a background price change', () => {
+    const { update, onConfirm } = openDialog();
+    pick();
+    expect(screen.getByText('32 fl oz/acre · $7.25/Gal')).toBeVisible();
+    update({ products: [{ ...product, tier1_price: 8 }] });
+    expect(screen.getByText('32 fl oz/acre · $7.25/Gal')).toBeVisible();
+    const input = acresBox();
+    fireEvent.change(input, { target: { value: '8' } });
+    fireEvent.change(input, { target: { value: '80' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.getByText('Prices or products changed. Check and confirm again.')).toBeVisible();
+    expect(screen.getByText('$160.00')).toBeVisible();
+    clickAfterReview();
+    expect(onConfirm).toHaveBeenCalledOnce();
+    expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 80, price_per_unit: 8, total_price: 160 });
   });
 
   it('restarts the required review when a block hides and then re-shows the preview', () => {
@@ -283,7 +334,7 @@ describe('AddCropProgramDialog', () => {
     expect(onConfirm).toHaveBeenCalledOnce();
   });
 
-  it('clears visible acres on customer change and the price notice on the next acres edit', () => {
+  it('clears visible acres on a tier-changing customer switch and keeps the notice through edits', () => {
     const { update, onConfirm } = openDialog();
     pick();
     fireEvent.change(acresBox(), { target: { value: '5e' } });
@@ -294,9 +345,24 @@ describe('AddCropProgramDialog', () => {
     expect(screen.getByText('Prices or products changed. Check and confirm again.')).toBeVisible();
     expect(onConfirm).not.toHaveBeenCalled();
     fireEvent.change(acresBox(), { target: { value: '10' } });
-    expect(screen.queryByText(/Prices or products changed/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Prices or products changed/)).toBeVisible();
     clickAfterReview();
     expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 10, total_price: 25 });
+  });
+
+  it('clears acres and requires fresh review when switching to a different customer at the same price', () => {
+    const { update, onConfirm } = openDialog();
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '80' } });
+    expect(screen.getByText('$145.00')).toBeVisible();
+    update({ customerId: 'other' });
+    expect(acresBox()).toHaveValue('');
+    expect(screen.getByText('32 fl oz/acre · $7.25/Gal')).toBeVisible();
+    expect(screen.queryByText(/Prices or products changed/)).not.toBeInTheDocument();
+    fireEvent.keyDown(acresBox(), { key: 'Enter' });
+    expect(onConfirm).not.toHaveBeenCalled();
+    clickAfterReview();
+    expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: null, price_per_unit: 7.25 });
   });
 
   it('waits for the new customer’s applied tier before rebuilding the preview and accepting a new Confirm', () => {
@@ -365,6 +431,24 @@ describe('AddCropProgramDialog', () => {
     expect(statuses).toContain(screen.getByText(/Prices or products changed/));
   });
 
+  it.each([
+    ['Confirm', { saving: true }],
+    ['acres', { saving: true }],
+    ['Confirm', { programsRead: { status: 'loading' } }],
+    ['acres', { programsRead: { status: 'loading' } }],
+  ] satisfies [string, Partial<Props>][])('moves focus from %s to Cancel when blocked by %j', (focused, change) => {
+    const { update } = openDialog();
+    pick();
+    const active = focused === 'Confirm' ? confirmButton() : acresBox();
+    active.focus();
+    expect(active).toHaveFocus();
+    const oldConfirm = confirmButton();
+    update(change);
+    expect(oldConfirm).not.toBeInTheDocument();
+    expect(confirmButton()).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  });
+
   it('refreshes an all-skipped preview when reference data becomes ready', () => {
     const { update } = openDialog({ referenceDataReady: false });
     pick();
@@ -382,10 +466,10 @@ describe('AddCropProgramDialog', () => {
     const programsRead = { status: 'loaded', settingValue: JSON.stringify([program, { ...program, name: 'Other' }]) } as const;
     const { update } = openDialog({ programsRead });
     pick();
-    update({ customerId: 'new', saving: true });
+    update({ customerId: 'new', tier: 2, saving: true });
     expect(screen.getByText('Wait for the save to finish')).toBeVisible();
     expect(screen.queryByText(/Prices or products changed/)).not.toBeInTheDocument();
-    update({ customerId: 'new', saving: false });
+    update({ customerId: 'new', tier: 2, saving: false });
     expect(screen.getByText(/Prices or products changed/)).toBeVisible();
     pick('Other');
     expect(screen.queryByText(/Prices or products changed/)).not.toBeInTheDocument();
@@ -445,7 +529,8 @@ describe('AddCropProgramDialog', () => {
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(confirmButton());
     expect(onConfirm).toHaveBeenCalledOnce();
-    expect(screen.getByText('Check the preview, then confirm.')).toBeVisible();
+    expect(screen.getByText('Check the preview, then confirm.').closest('[role="status"]'))
+      .toBe(screen.getByText('This quote can no longer be edited. Close and reopen it.'));
     clickAfterReview();
     clickAfterReview();
     expect(onConfirm).toHaveBeenCalledTimes(2);

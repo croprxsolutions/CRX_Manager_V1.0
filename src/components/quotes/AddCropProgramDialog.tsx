@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { formatUSD } from '../../lib/money';
 import {
   buildQuoteProgramSections, parseQuoteProgramAcres, parseQuotePrograms, previewQuoteProgram,
-  quoteProgramPreviewChanged, type QuoteProgramImportResult, type QuoteProgramPreview,
+  quoteProgramPreviewChanged, quoteProgramPreviewRowsChanged, type QuoteProgramImportResult, type QuoteProgramPreview,
 } from '../../lib/quoteProgramImport';
 import type { Product, UnitConversion } from '../../types';
 import { productPackageText } from '../products/ProductOptionPresentation';
@@ -71,13 +71,18 @@ function ProgramChoices({ read, parsed, selected, onSelect }: {
   const hasChoices = read.status === 'loaded' && programs.length > 0;
   useLayoutEffect(() => {
     const choices = choicesRef.current;
-    if (!hasChoices || !choices) return;
-    const focusTrigger = () => choices.querySelector('button')?.focus();
-    if (document.activeElement === choices) focusTrigger();
-    // Modal focuses this wrapper on the next frame, after recording the opener.
-    else choices.addEventListener('focus', focusTrigger, { once: true });
-    return () => choices.removeEventListener('focus', focusTrigger);
+    if (hasChoices && choices && document.activeElement === choices) choices.querySelector('button')?.focus();
   }, [hasChoices]);
+  useEffect(() => {
+    const choices = choicesRef.current;
+    if (!choices) return;
+    const focusTrigger = () => choices.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')?.focus();
+    choices.addEventListener('focus', focusTrigger, { once: true });
+    const disarm = () => choices.removeEventListener('focus', focusTrigger);
+    // Queue cleanup after Modal has scheduled its opening focus in the same frame.
+    queueMicrotask(() => requestAnimationFrame(disarm));
+    return disarm;
+  }, []);
 
   const options = programs.map((program) => ({
     value: String(program.position), label: program.name,
@@ -160,6 +165,20 @@ function ProgramPreview({ preview, version }: { preview: QuoteProgramPreview; ve
   </div>;
 }
 
+type PreviewSnapshot = {
+  program: Program;
+  inputs: Parameters<typeof previewQuoteProgram>[1];
+  preview: QuoteProgramPreview;
+};
+
+function previewRowsChanged(before: PreviewSnapshot, after: PreviewSnapshot): boolean {
+  // Hold the rep's selection and acreage equal so only changes in pricing inputs affect the notice.
+  const previous = before.program === after.program && before.inputs.acres === after.inputs.acres
+    ? before.preview
+    : previewQuoteProgram(after.program, { ...before.inputs, acres: after.inputs.acres });
+  return quoteProgramPreviewRowsChanged(previous, after.preview);
+}
+
 type Review = {
   customerId: string | null;
   customerPreviewPending: boolean;
@@ -167,25 +186,30 @@ type Review = {
   programsReady: boolean;
   program: Program | null;
   acresText: string;
-  preview: QuoteProgramPreview | null;
+  snapshot: PreviewSnapshot | null;
   version: number;
   requiresReview: boolean;
   message: string | null;
+  showReviewHint: boolean;
 };
 
-function reviewAfterInputChange(review: Review, customerId: string | null, programsReady: boolean, fresh: QuoteProgramPreview | null): Review {
+function reviewAfterInputChange(review: Review, customerId: string | null, programsReady: boolean, fresh: PreviewSnapshot | null): Review {
   const customerChanged = review.customerId !== customerId;
   const readyChanged = review.programsReady !== programsReady;
-  const previewChanged = fresh !== null && (!review.preview || quoteProgramPreviewChanged(review.preview, fresh));
+  const previous = review.snapshot;
+  const previewChanged = fresh !== null && (!previous || quoteProgramPreviewChanged(previous.preview, fresh.preview));
   const customerPreviewPending = !fresh && !!review.program && (customerChanged || review.customerPreviewPending);
   const reloaded = readyChanged && programsReady;
   const versionChanged = customerChanged || previewChanged || reloaded;
-  if (!versionChanged && !readyChanged && customerPreviewPending === review.customerPreviewPending) return review;
-  const priceNotice = previewChanged && review.preview?.acceptedCount ? PRICES_CHANGED : null;
+  if (!versionChanged) {
+    if (!readyChanged && customerPreviewPending === review.customerPreviewPending) return review;
+    return { ...review, programsReady, customerPreviewPending };
+  }
+  const priceNotice = fresh && previous?.preview.acceptedCount && previewRowsChanged(previous, fresh) ? PRICES_CHANGED : null;
   return {
     ...review, customerId, customerPreviewPending, programsReady, acresText: customerChanged ? '' : review.acresText,
-    preview: previewChanged ? fresh : review.preview, message: customerChanged || previewChanged ? priceNotice : review.message,
-    version: review.version + Number(versionChanged), requiresReview: versionChanged || review.requiresReview,
+    snapshot: previewChanged ? fresh : previous, message: customerChanged || previewChanged ? priceNotice : review.message,
+    version: review.version + 1, requiresReview: true, showReviewHint: false,
   };
 }
 
@@ -193,46 +217,63 @@ function useProgramReview(props: Props, settingValue: string | null | undefined,
   const customerId = props.customerId || null;
   const [review, setReview] = useState<Review>({
     customerId, customerPreviewPending: false, settingValue: settingValue ?? null, programsReady, program: null, acresText: '',
-    preview: null, version: 0, requiresReview: false, message: null,
+    snapshot: null, version: 0, requiresReview: false, message: null, showReviewHint: false,
   });
   const acres = parseQuoteProgramAcres(review.acresText);
-  const buildPreview = (program: Program, typedAcres: number | null) => {
+  const buildPreview = (program: Program, typedAcres: number | null): PreviewSnapshot | null => {
     if (priceBlock || customerId === null || !programsReady) return null;
-    return previewQuoteProgram(program, {
+    const inputs = {
       customerId, acres: typedAcres, tier: props.tier, products: props.products, conversions: props.conversions,
-    });
+    };
+    return { program, inputs, preview: previewQuoteProgram(program, inputs) };
   };
 
   const customerChanged = review.customerId !== customerId;
   if (settingValue !== undefined && review.settingValue !== settingValue) {
     setReview({
-      ...review, customerId, customerPreviewPending: false, settingValue, programsReady, program: null, preview: null,
-      message: null, version: review.version + 1, acresText: customerChanged ? '' : review.acresText,
+      ...review, customerId, customerPreviewPending: false, settingValue, programsReady, program: null, snapshot: null,
+      message: null, showReviewHint: false, version: review.version + 1, acresText: customerChanged ? '' : review.acresText,
     });
   } else {
     // Keep the previous snapshot while the new customer's prices are loading, so it can be compared on recovery.
     // A disabled Confirm also cannot refresh an all-skipped preview when the inputs recover.
-    const awaitingPreview = review.customerPreviewPending || !review.preview?.acceptedCount;
+    const previous = review.snapshot?.preview;
+    const awaitingPreview = review.customerPreviewPending || !previous?.acceptedCount || previous.acres !== acres.acres;
     const fresh = review.program && (customerChanged || awaitingPreview)
       ? buildPreview(review.program, customerChanged ? null : acres.acres) : null;
     const nextReview = reviewAfterInputChange(review, customerId, programsReady, fresh);
     if (nextReview !== review) setReview(nextReview);
   }
 
-  const updateFromRep = (program: Program, acresText: string, acres: number | null) => setReview({
-    ...review, program, acresText, preview: buildPreview(program, acres),
-    version: review.version + 1, requiresReview: false, message: null,
-  });
+  const updateFromRep = (program: Program, acresText: string, acres: number | null) => {
+    const fresh = buildPreview(program, acres);
+    const sameProgram = program === review.program;
+    const backgroundChanged = fresh && review.snapshot && previewRowsChanged(review.snapshot, fresh);
+    setReview({
+      ...review, program, acresText, snapshot: fresh ?? (sameProgram ? review.snapshot : null),
+      version: review.version + 1, requiresReview: !!backgroundChanged || (sameProgram && review.requiresReview),
+      message: backgroundChanged ? PRICES_CHANGED : sameProgram ? review.message : null, showReviewHint: false,
+    });
+  };
   const select = (program: Program) => updateFromRep(program, review.acresText, acres.acres);
   const changeAcres = (acresText: string) => {
     if (!review.program) return;
     updateFromRep(review.program, acresText, parseQuoteProgramAcres(acresText).acres);
   };
-  const replaceReview = (preview: QuoteProgramPreview, message: string) => setReview({
-    ...review, preview, message, version: review.version + 1, requiresReview: true,
+  const replaceReview = (snapshot: PreviewSnapshot, message: string) => setReview({
+    ...review, snapshot, message, version: review.version + 1, requiresReview: true, showReviewHint: false,
   });
-  const showReviewMessage = () => setReview({ ...review, message: CHECK_PREVIEW });
+  const showReviewMessage = () => setReview({ ...review, showReviewHint: true });
   return { review, acres, buildPreview, select, changeAcres, replaceReview, showReviewMessage };
+}
+
+function ProgramReviewNotice({ review, block, acresError }: { review: Review; block: string | null; acresError?: string }) {
+  return <p role="status" className="min-h-12 text-sm font-medium text-amber-800 sm:min-h-10">
+    {review.programsReady && (block ?? (!acresError && <>
+      {review.message}
+      {review.showReviewHint && <span className="block">{CHECK_PREVIEW}</span>}
+    </>))}
+  </p>;
 }
 
 function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
@@ -243,14 +284,24 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   const committedVersion = useRef<{ version: number; shownAt: number } | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const restoreConfirmFocus = useRef(false);
+  const acresRef = useRef<HTMLInputElement>(null);
+  const removedAcresHadFocus = useRef(false);
   const attachConfirm = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
     if (restoreConfirmFocus.current) {
       restoreConfirmFocus.current = false;
       (button.disabled ? cancelRef.current : button)?.focus();
     }
-    // The ref is cleaned up before React removes the previous version's button.
+    // Capture focus before React removes the old button on a version or availability change.
     return () => { restoreConfirmFocus.current = document.activeElement === button; };
+  }, []);
+  const attachAcres = useCallback((input: HTMLInputElement | null) => {
+    acresRef.current = input;
+    if (!input) return;
+    return () => {
+      removedAcresHadFocus.current = document.activeElement === input;
+      acresRef.current = null;
+    };
   }, []);
   const settingValue = programsRead.status === 'loaded' ? programsRead.settingValue : undefined;
   const parsed = useMemo(() => parseQuotePrograms(settingValue ?? null), [settingValue]);
@@ -259,8 +310,19 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   const { review, acres, buildPreview, select, changeAcres, replaceReview, showReviewMessage }
     = useProgramReview(props, settingValue, programsReady, priceBlock);
   const block = priceBlock ?? (props.saving ? 'Wait for the save to finish' : null);
-  const visiblePreview = programsReady && !priceBlock ? review.preview : null;
-  const canConfirm = props.canEdit && !block && !acres.error && !!visiblePreview?.acceptedCount;
+  const preview = review.snapshot?.preview;
+  const visiblePreview = programsReady && !priceBlock ? preview : null;
+  const showAcres = !!review.program && programsReady;
+  const acresBlocked = !!block || visiblePreview?.acceptedCount === 0;
+  const canConfirm = props.canEdit && !acresBlocked && !acres.error && !acres.incomplete && visiblePreview != null;
+
+  useLayoutEffect(() => {
+    // An external block can strand focus. Keep it in the input for ordinary typing errors.
+    if (removedAcresHadFocus.current || (acresBlocked && acresRef.current === document.activeElement)) {
+      removedAcresHadFocus.current = false;
+      cancelRef.current?.focus();
+    }
+  }, [acresBlocked, showAcres]);
 
   useLayoutEffect(() => {
     if (!canConfirm) return;
@@ -270,7 +332,7 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
 
   const confirm = () => {
     const current = committedVersion.current;
-    if (!canConfirm || !review.program || !review.preview || current?.version !== review.version
+    if (!canConfirm || !review.program || !preview || current?.version !== review.version
       || closed.current || appending.current || appended.current) return;
     if (review.requiresReview && performance.now() - current.shownAt < CONFIRM_REVIEW_MS) {
       showReviewMessage();
@@ -278,7 +340,7 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
     }
     const fresh = buildPreview(review.program, acres.acres);
     if (!fresh) return;
-    if (quoteProgramPreviewChanged(review.preview, fresh)) {
+    if (quoteProgramPreviewChanged(preview, fresh.preview)) {
       // Invalidate synchronously so any second event for this rendered preview cannot confirm it.
       committedVersion.current = null;
       replaceReview(fresh, PRICES_CHANGED);
@@ -286,7 +348,7 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
     }
     appending.current = true;
     try {
-      const sections = buildQuoteProgramSections(fresh, props.currentSections, `crop-program-${++importCount}`);
+      const sections = buildQuoteProgramSections(fresh.preview, props.currentSections, `crop-program-${++importCount}`);
       if (props.onConfirm({ quoteId: props.quoteId, sections })) {
         appended.current = true;
         onClose();
@@ -302,7 +364,7 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   return <Modal open onClose={onClose} title="Add a crop program" maxWidth="max-w-2xl" footer={
     <div className="flex flex-wrap justify-end gap-2">
       <Button ref={cancelRef} type="button" className="min-h-11" variant="secondary" onClick={onClose}>Cancel</Button>
-      <Button ref={attachConfirm} key={review.version} type="button" className="min-h-11" disabled={!canConfirm}
+      <Button ref={attachConfirm} key={`${review.version}-${canConfirm}`} type="button" className="min-h-11" disabled={!canConfirm}
         onKeyDown={(event) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); }}
         onClick={confirm}
       >Confirm</Button>
@@ -310,10 +372,11 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   }>
     <div className="space-y-4">
       <ProgramChoices read={programsRead} parsed={parsed} selected={review.program} onSelect={select} />
-      {review.program && programsReady && (
+      {showAcres && (
         <div className="max-w-xs">
           <label htmlFor={acresId} className="mb-1 block text-sm font-medium text-secondary">Acres (optional)</label>
-          <input id={acresId} name="program-acres" type="text" inputMode="decimal" value={review.acresText}
+          {/* The plain input keeps the live error region mounted and mirrors Input.tsx classes. */}
+          <input ref={attachAcres} id={acresId} name="program-acres" type="text" inputMode="decimal" value={review.acresText}
             className={`min-h-11 w-full rounded-lg border bg-white px-3 py-2.5 text-base text-nav-dark
               transition-colors duration-150 focus:outline-none focus:ring-2 ${acres.error
                 ? 'border-red-500 focus:border-red-500 focus:ring-red-200'
@@ -330,9 +393,7 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
           <p id={acresId + '-error'} role="status" className="mt-1 min-h-4 text-xs text-red-600">{acres.error}</p>
         </div>
       )}
-      <p role="status" className="min-h-12 text-sm font-medium text-amber-800 sm:min-h-10">
-        {programsReady && (block ?? (!acres.error ? review.message : null))}
-      </p>
+      <ProgramReviewNotice review={review} block={block} acresError={acres.error} />
       {visiblePreview && <ProgramPreview preview={visiblePreview} version={review.version} />}
     </div>
   </Modal>;

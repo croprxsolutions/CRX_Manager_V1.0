@@ -287,6 +287,7 @@ describe('quote crop program drafts', () => {
 
   it('parses blank acres, zero and number-input values and refuses invalid acres', () => {
     expect(parseQuoteProgramAcres('')).toEqual({ acres: null });
+    expect(parseQuoteProgramAcres('.')).toEqual({ acres: null, incomplete: true });
     expect(parseQuoteProgramAcres('0')).toEqual({ acres: 0 });
     expect(parseQuoteProgramAcres('0.')).toEqual({ acres: 0 });
     expect(parseQuoteProgramAcres('8.')).toEqual({ acres: 8 });
@@ -295,6 +296,22 @@ describe('quote crop program drafts', () => {
     for (const invalid of ['-', 'e', '5e', '-1', '1.2.3', '1e400', '  ', '6ac']) {
       expect(parseQuoteProgramAcres(invalid)).toHaveProperty('error');
     }
+  });
+
+  it('skips every preview row with an acres error when acres are negative', () => {
+    const programRows = [
+      liquidRow,
+      { ...liquidRow, product_id: dry.id, rate_unit: 'Dry oz' },
+      { ...liquidRow, product_id: seed.id, rate_unit: 'Unit' },
+    ];
+    const result = preview(programRows, { acres: -1 });
+    const rows = result.passes.flatMap((pass) => pass.rows);
+    expect(result.acceptedCount).toBe(0);
+    expect(rows).toEqual(programRows.map((row, index) => ({
+      number: index + 1,
+      productId: row.product_id,
+      reason: 'Enter acres as a number of 0 or more.',
+    })));
   });
 
   it('only replaces the recorded empty default starter inside a nonempty append', () => {

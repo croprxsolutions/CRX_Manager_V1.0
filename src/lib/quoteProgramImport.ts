@@ -81,8 +81,9 @@ export function parseQuotePrograms(settingValue: string | null): ParsedPrograms 
 
 const ACRES_ERROR = 'Enter acres as a number of 0 or more.';
 
-export function parseQuoteProgramAcres(value: string): { acres: number | null; error?: string } {
+export function parseQuoteProgramAcres(value: string): { acres: number | null; error?: string; incomplete?: true } {
   if (value === '') return { acres: null };
+  if (value === '.') return { acres: null, incomplete: true };
   // Accept number-input values and keep a trailing decimal point valid while typing.
   const acres = Number(value);
   return /^-?(?:\d*\.\d+|\d+\.?)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(acres) && acres >= 0
@@ -230,12 +231,13 @@ function reviewValues(row: AcceptedRow | SkippedRow) {
   ];
 }
 
-export function quoteProgramPreviewChanged(before: QuoteProgramPreview, after: QuoteProgramPreview): boolean {
-  const compared = (preview: QuoteProgramPreview) => [
-    preview.customerId, preview.acres,
-    preview.passes.map((pass) => [pass.name, pass.rows.map(reviewValues)]),
-  ];
+export function quoteProgramPreviewRowsChanged(before: QuoteProgramPreview, after: QuoteProgramPreview): boolean {
+  const compared = (preview: QuoteProgramPreview) => preview.passes.map((pass) => [pass.name, pass.rows.map(reviewValues)]);
   return JSON.stringify(compared(before)) !== JSON.stringify(compared(after));
+}
+
+export function quoteProgramPreviewChanged(before: QuoteProgramPreview, after: QuoteProgramPreview): boolean {
+  return before.customerId !== after.customerId || before.acres !== after.acres || quoteProgramPreviewRowsChanged(before, after);
 }
 
 type SectionContext = {

@@ -226,6 +226,38 @@ describe('Reports past the 1,000-row server cap', () => {
     expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load stale costs.');
   });
 
+  it('lists every active product priced at or below a 1% margin, across pages (#2599)', async () => {
+    H.tables.products = many((i) => ({
+      id: `product-${String(i).padStart(4, '0')}`,
+      product_name: `Product ${String(i).padStart(4, '0')}`,
+      sku: null, category: null, vendor: 'Wells', is_active: true,
+      // Every 100th product has tier 1 at $10.10 on a $10.00 cost (0.99%); the rest are at $11.00.
+      tier1_price: i % 100 === 0 ? 10.1 : 11, tier2_price: 11, tier3_price: 11,
+    }));
+    for (let i = 0; i < TOTAL; i++) H.costFields[`product-${String(i).padStart(4, '0')}`] = { current_cost: 10 };
+    // The last one is below cost on tier 3, and on the second page.
+    H.tables.products[TOTAL - 1].tier3_price = 9;
+    await openTab('Operational', 'Near-Cost Prices');
+
+    const table = screen.getByTestId('rows:No near-cost prices');
+    await waitFor(() => expect(table).toHaveTextContent(String(TOTAL / 100 + 1)));
+    fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }));
+    const exported = H.exportToCSV.mock.calls[0][0] as Row[];
+    expect(exported).toHaveLength(TOTAL / 100 + 1);
+    // Worst first.
+    expect(exported[0]).toMatchObject({ id: `product-${TOTAL - 1}`, near_cost_tiers: '3', lowest_margin_bp: -1111 });
+    expect(H.exportToCSV.mock.calls[0][2]).toBe('near_cost_prices');
+  });
+
+  it('fails the near-cost report when the cost read misses a product', async () => {
+    H.tables.products = [{ id: 'p-1', product_name: 'P', is_active: true, tier1_price: 1, tier2_price: 1, tier3_price: 1 }];
+    await openTab('Operational', 'Near-Cost Prices');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
+    expect(screen.queryByTestId('rows:No near-cost prices')).not.toBeInTheDocument();
+    expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load near-cost prices.');
+  });
+
   it('keeps the stale-cost tab from a sales rep', async () => {
     H.auth.role = 'sales_rep';
     H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
@@ -233,6 +265,7 @@ describe('Reports past the 1,000-row server cap', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
     await screen.findByRole('button', { name: 'Chemical History' });
     expect(screen.queryByRole('button', { name: 'Stale Costs' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Near-Cost Prices' })).not.toBeInTheDocument();
     expect(H.reads).not.toContain('products');
   });
 

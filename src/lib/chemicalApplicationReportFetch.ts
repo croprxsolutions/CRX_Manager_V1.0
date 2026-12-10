@@ -183,7 +183,7 @@ export async function fetchChemicalApplicationReportData(
   // customers an applicator's customers_select RLS hides. If resolution is incomplete
   // (a billed customer with no resolvable name) this is a COMPLIANCE document — ABORT
   // (throw) so the caller never prints a silently-partial PDF or stamps printed_at.
-  const { customers: resolvedCustomers, complete } = await resolveBilledCustomers(jobId);
+  const { customers: resolvedCustomers, customerIds, complete } = await resolveBilledCustomers(jobId);
   if (strict && !complete) {
     throw new Error('Some billed customers on this job could not be resolved — the chemical report cannot be completed.');
   }
@@ -236,13 +236,14 @@ export async function fetchChemicalApplicationReportData(
 
   return buildApplicatorSheetData({
     job_number: r.job_number,
-    customers: addExtraFieldPayers(billedCustomers, extraPayers),
+    customers: addExtraFieldPayers(billedCustomers, extraPayers, customerIds),
     scheduled_date: r.job_date,
     scheduled_time: r.scheduled_time,
     applicator_name: applicatorName,
     vehicle_name: strict ? null : r.vehicle?.vehicle_name ?? null,
     fields: sprayedFields(sprayed, plannedFields),
     products: sprayedProducts(sprayed, products, labelById),
+    filedPasses: sprayed?.batch?.passes,
     loader_comment: strict ? null : r.loader_comment ?? null,
   });
 }

@@ -32,8 +32,9 @@ interface BilledCustomerRpcRow {
 
 /** The resolver result: the deduped customer list + whether resolution was complete. */
 export interface ResolvedBilledCustomers {
-  /** Deduped billed customers (name+account), in the RPC's order (primary first). */
+  /** Deduped billed customers, in the RPC's order (primary first). */
   customers: ApplicatorSheetCustomer[];
+  customerIds: string[];
   /**
    * False when the RPC returned at least one billed customer whose name failed to
    * resolve (blank farm_name) — i.e. the customer set is INCOMPLETE. The caller must
@@ -81,5 +82,5 @@ export async function resolveBilledCustomers(jobId: string): Promise<ResolvedBil
     seen.add(r.customer_id);
     customers.push({ customer_name: name, account_number: r.account_number ?? null });
   }
-  return { customers, complete };
+  return { customers, customerIds: [...seen], complete };
 }

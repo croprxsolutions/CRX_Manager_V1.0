@@ -251,7 +251,8 @@ function drawSheet(
 
   // KI-195: the EPA number the job kept (regulatory, so always printed).
   const chemHead: string[] = ['Product', 'EPA Reg. No.', 'Rate / Acre'];
-  if (theme.enhanced && theme.columns.total_applied) chemHead.push('Total Applied');
+  const showApplied = Boolean(data.filedPasses) || (theme.enhanced && theme.columns.total_applied);
+  if (showApplied) chemHead.push('Total Applied');
   if (theme.enhanced && theme.columns.gl_lb) chemHead.push('gal/lb Equiv.');
   if (theme.enhanced && theme.columns.rei) chemHead.push('REI');
   if (theme.enhanced && theme.columns.phi) chemHead.push('PHI');
@@ -263,14 +264,14 @@ function drawSheet(
     body: data.products.map((p) => {
       const rate = p.rate_per_acre != null ? formatRatePerAcre(p.rate_per_acre, p.rate_unit) : '—';
       const row: string[] = [p.product_name, p.epa_registration?.trim() || '—', rate];
-      if (theme.enhanced && theme.columns.total_applied) {
+      if (showApplied) {
         // Label the Total Applied magnitude with its OWN measure unit (total_unit),
         // not the per-acre rate_unit — matches the in-page preview / loader worksheet.
         row.push(p.total_applied != null ? `${fmtNum(p.total_applied)} ${p.total_unit || ''}`.trim() : '—');
       }
       if (theme.enhanced && theme.columns.gl_lb) row.push(p.total_gl_lb || '—');
-      if (theme.enhanced && theme.columns.rei) row.push(p.rei_hours != null ? `${p.rei_hours} hr` : '—');
-      if (theme.enhanced && theme.columns.phi) row.push(p.phi_days != null ? `${p.phi_days} d` : '—');
+      if (theme.enhanced && theme.columns.rei) row.push(p.rei_hours != null ? `${p.rei_hours} hr` : data.filedPasses ? 'See label' : '—');
+      if (theme.enhanced && theme.columns.phi) row.push(p.phi_days != null ? `${p.phi_days} d` : data.filedPasses ? 'See label' : '—');
       return row;
     }),
     styles: { fontSize: 9, cellPadding: 4 },
@@ -570,7 +571,8 @@ function appendSafetySheet(doc: JsPDFWithAutoTable, autoTable: typeof import('js
   doc.setTextColor(...GRAY);
   const printed = new Date().toLocaleDateString();
   // Name the source only when the records were actually read.
-  const source = data.safety === null ? '' : ` · From product records on ${printed}`;
+  const source = data.filedPasses ? ' · Intervals and signal words were not filed with these passes'
+    : data.safety === null ? '' : ` · From product records on ${printed}`;
   const intro = doc.splitTextToSize(`${heading}${source} · Always read and follow the product label.`, width) as string[];
   doc.text(intro, margin, margin + 26);
   const startY = margin + 30 + intro.length * 11;

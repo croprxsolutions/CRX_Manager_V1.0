@@ -1430,12 +1430,12 @@ export default function JobDetail() {
   // resolved via the SECURITY DEFINER RPC and an incomplete resolution stops the
   // report. All crew prints require a complete payer list. Office field sheets
   // retain their existing placeholder and primary-customer fallbacks.
-  const buildSheetDataFromState = async (strict = true): Promise<ApplicatorSheetData | null> => {
+  const buildSheetDataFromState = async (strict = true, includeBatch = true): Promise<ApplicatorSheetData | null> => {
     // Pull REI/PHI/EPA/product_form for EVERY product on the job, including any
     // since-deactivated ones (allProducts is is_active=true only) — mirrors the
     // WPS-notice label fetch so a retired product still prints its compliance data.
     const finished = status === 'completed' || status === 'invoiced';
-    const sprayed = !isNew && id ? await readSprayedFigures(id, { office: !isCrew, finished }) : null;
+    const sprayed = !isNew && id ? await readSprayedFigures(id, { office: !isCrew, finished, includeBatch }) : null;
     const pids = [...new Set((sprayed?.batch?.products ?? chemRows).map((c) => c.product_id).filter((pid): pid is string => !!pid))];
     const labelById = new Map<string, { rei_hours: number | null; phi_days: number | null; epa_registration: string | null; product_form: ProductForm | null }>();
     if (pids.length > 0) {
@@ -1463,10 +1463,12 @@ export default function JobDetail() {
     // omission). Only a SAVED job has rows to resolve; a brand-new/unsaved job (no id)
     // uses the in-memory fallback below.
     let billedCustomers: ApplicatorSheetData['customers'] = [];
+    let billedCustomerIds: string[] = [];
     let resolveComplete = false;
     if (!isNew && id) {
       const resolved = await resolveBilledCustomers(id);
       billedCustomers = isCrew ? requireApplicatorSheetPayers(resolved.customers, resolved.complete) : resolved.customers;
+      billedCustomerIds = resolved.customerIds;
       resolveComplete = resolved.complete;
     }
 
@@ -1515,12 +1517,13 @@ export default function JobDetail() {
     const extraPayers = await readExtraFieldPayers(sprayed, new Set(fieldRows.map((field) => field.field_id)), !isCrew);
     return buildApplicatorSheetData({
       job_number: jobNumber || 'draft',
-      customers: addExtraFieldPayers(billedCustomers, extraPayers),
+      customers: addExtraFieldPayers(billedCustomers, extraPayers, billedCustomerIds),
       scheduled_date: jobDate,
       scheduled_time: scheduledTime || null,
       applicator_name: applicatorName,
       vehicle_name: vehicles.find((v) => v.id === vehicleId)?.vehicle_name || null,
       loader_comment: loaderComment || null,
+      filedPasses: sprayed?.batch?.passes,
       fields: sprayedFields(sprayed, fieldRows
         .filter((f) => f.field_id)
         .map((f) => {
@@ -1627,7 +1630,7 @@ export default function JobDetail() {
     }
     setGeneratingSheet('original');
     try {
-      const sheetData = await buildSheetDataFromState(false);
+      const sheetData = await buildSheetDataFromState(false, false);
       if (sheetData) await printApplicatorMapPages(id, sheetData);
       else toast('error', 'Could not load the job — try again before printing its maps.');
     } catch (err) {
@@ -1672,8 +1675,9 @@ export default function JobDetail() {
       }
       if (profile) logActivity({ event: 'chemical_application_report_printed', description: `Chemical Application Report generated for job ${jobNumber}`, performedBy: profile.id, entityType: 'job', entityId: id });
     } catch (err) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'chemical_application_report_pdf' } });
-      toast('error', 'Failed to generate chemical report');
+      const failure = describeApplicatorPrintFailure(err, 'Failed to generate chemical report');
+      if (failure.report) Sentry.captureException(toSentryError(err), { extra: { context: 'chemical_application_report_pdf' } });
+      toast('error', failure.message);
     }
     setGeneratingChemReport(false);
   };
@@ -4810,7 +4814,8 @@ export default function JobDetail() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2 md:justify-end">
-          {!isNew && !isDeleted && fieldRows.some((f) => f.field_id) && chemRows.some((c) => c.product_id) && (
+          {!isNew && !isDeleted && fieldRows.some((f) => f.field_id)
+            && (chemRows.some((c) => c.product_id) || status === 'completed' || status === 'invoiced') && (
             <>
               <Button icon={<ClipboardList className="w-4 h-4" />} variant="secondary" onClick={() => setPrintOptionsOpen(true)} loading={generatingSheet !== null}>
                 
@@ -4823,10 +4828,10 @@ export default function JobDetail() {
                 
                 Chem Report
               </Button>
-              <Button icon={<Truck className="w-4 h-4" />} variant="secondary" onClick={handleLoaderWorksheet} loading={printingLoader}>
+              {chemRows.some((c) => c.product_id) && <Button icon={<Truck className="w-4 h-4" />} variant="secondary" onClick={handleLoaderWorksheet} loading={printingLoader}>
                 
                 Loader
-              </Button>
+              </Button>}
               <Button icon={<Printer className="w-4 h-4" />} variant="secondary" onClick={handleWpsNotice} loading={printingWps}>
                 
                 WPS Notice

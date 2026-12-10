@@ -62,6 +62,7 @@ export interface ChemicalApplicationReportData {
   pests_summary: string;
   fields: ChemicalApplicationReportField[];
   chemicals: ChemicalApplicationReportRow[];
+  filedPasses?: ApplicatorSheetData['filedPasses'];
 }
 
 /**
@@ -118,8 +119,8 @@ export function buildChemicalApplicationReportData(data: ApplicatorSheetData): C
       rate_per_acre_display: rate,
       total_applied_display: total,
       gl_lb_display: p.total_gl_lb || '—',
-      rei_display: p.rei_hours != null ? `${p.rei_hours} hr` : '—',
-      phi_display: p.phi_days != null ? `${p.phi_days} d` : '—',
+      rei_display: p.rei_hours != null ? `${p.rei_hours} hr` : data.filedPasses ? 'See label' : '—',
+      phi_display: p.phi_days != null ? `${p.phi_days} d` : data.filedPasses ? 'See label' : '—',
     };
   });
 
@@ -141,5 +142,6 @@ export function buildChemicalApplicationReportData(data: ApplicatorSheetData): C
       pest: f.pest,
     })),
     chemicals,
+    ...(data.filedPasses ? { filedPasses: data.filedPasses } : {}),
   };
 }

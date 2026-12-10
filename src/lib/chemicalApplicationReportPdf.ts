@@ -28,6 +28,7 @@ import { loadCompanyInfoForPdf } from './companyInfoForPdf';
 import { fmtNum } from './applicatorSheetData';
 import {
   buildChemicalApplicationReportData,
+  formatRatePerAcre,
   type ChemicalApplicationReportData,
 } from './chemicalApplicationReportData';
 import type { ApplicatorSheetData } from './applicatorSheetData';
@@ -64,6 +65,35 @@ function ensureRoom(doc: JsPDFWithAutoTable, y: number, needed: number, margin: 
   return y;
 }
 
+function drawFiledPasses(
+  doc: JsPDFWithAutoTable, autoTable: typeof import('jspdf-autotable').default,
+  passes: NonNullable<ChemicalApplicationReportData['filedPasses']>, y: number, margin: number,
+): number {
+  y = ensureRoom(doc, y, 70, margin);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(...CHARCOAL);
+  doc.text(passes.length ? 'Filed Spray Passes' : 'Ended unsprayed', margin, y);
+  if (!passes.length) return y + 16;
+  const rows = passes.flatMap((pass) => {
+    const place = `${pass.fieldName}\n${fmtNum(pass.acres)} acres`;
+    const performed = `${fmtDate(pass.date)}${pass.time ? ` ${pass.time.slice(0, 5)}` : ''}\n${pass.applicatorName || 'Applicator not recorded'}\n${pass.recordNumber}`;
+    if (!pass.products.length) return [[place, performed, 'No products filed', '—', '—', '—']];
+    return pass.products.map((product) => [place, performed, product.name, product.registration || '—',
+      formatRatePerAcre(product.rate, product.rateUnit), `${fmtNum(product.quantity)} ${product.unit}`.trim()]);
+  });
+  autoTable(doc, {
+    startY: y + 6,
+    margin: { left: margin, right: margin, bottom: 60 },
+    head: [['Field / Acres', 'Applied / Applicator / Record', 'Product', 'EPA Reg. No.', 'Rate / Acre', 'Applied']],
+    body: rows,
+    styles: { fontSize: 8, cellPadding: 4 },
+    headStyles: { fillColor: CRX_GREEN, textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: ALT_ROW_BG },
+  });
+  return doc.lastAutoTable.finalY + 16;
+}
+
 /** Draw the chemical application report body onto the doc. */
 function drawReport(
   doc: JsPDFWithAutoTable,
@@ -91,7 +121,8 @@ function drawReport(
   doc.setFontSize(9);
   doc.text(`Job ${data.job_number}`, pageW - margin, 26, { align: 'right' });
   doc.text(
-    `Application: ${fmtDate(data.application_date)}${data.scheduled_time ? ` ${data.scheduled_time}` : ''}`,
+    data.filedPasses ? 'Application details by filed pass'
+      : `Application: ${fmtDate(data.application_date)}${data.scheduled_time ? ` ${data.scheduled_time}` : ''}`,
     pageW - margin,
     40,
     { align: 'right' },
@@ -114,7 +145,7 @@ function drawReport(
   doc.setFontSize(9.5);
   doc.setTextColor(...GRAY);
   const infoParts: string[] = [
-    `Applicator: ${data.applicator_name || '________________'}`,
+    ...(data.filedPasses ? [] : [`Applicator: ${data.applicator_name || '________________'}`]),
     `Total acres: ${fmtNum(data.total_acres) || '0'}`,
   ];
   doc.text(infoParts.join('     ·     '), margin, y);
@@ -158,7 +189,7 @@ function drawReport(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(...CHARCOAL);
-  doc.text('Chemicals Applied', margin, y);
+  doc.text(data.filedPasses ? 'Job Chemical Totals' : 'Chemicals Applied', margin, y);
   y += 6;
 
   autoTable(doc, {
@@ -179,6 +210,7 @@ function drawReport(
     alternateRowStyles: { fillColor: ALT_ROW_BG },
   });
   y = doc.lastAutoTable.finalY + 16;
+  if (data.filedPasses) y = drawFiledPasses(doc, autoTable, data.filedPasses, y, margin);
 
   // ── Compliance note + certification line ─────────────────────────────────────
   y = ensureRoom(doc, y, 60, margin);
@@ -188,7 +220,8 @@ function drawReport(
   const note = doc.splitTextToSize(
     'REI = Restricted-Entry Interval (hours workers must stay out of the treated area). '
     + 'PHI = Pre-Harvest Interval (days that must elapse before harvest). '
-    + 'Applications made per the product label; observe all label restrictions.',
+    + (data.filedPasses ? 'The filed passes do not record REI or PHI. Check the product label used at application before entry or harvest.'
+      : 'Applications made per the product label; observe all label restrictions.'),
     pageW - margin * 2,
   );
   doc.text(note, margin, y);

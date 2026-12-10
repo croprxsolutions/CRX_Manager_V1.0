@@ -224,6 +224,16 @@ export interface ApplicatorSheetSafety {
 }
 
 /** The full, format-agnostic sheet payload. All three layouts read this. */
+export interface FiledBatchPass {
+  recordNumber: string;
+  fieldName: string;
+  acres: number;
+  date: string;
+  time: string | null;
+  applicatorName: string | null;
+  products: Array<{ name: string; registration: string | null; quantity: number; unit: string; rate: number; rateUnit: string }>;
+}
+
 export interface ApplicatorSheetData {
   fieldMapPagesRequested?: boolean;
   overviewMapRequested?: boolean;
@@ -238,6 +248,7 @@ export interface ApplicatorSheetData {
   total_acres: number;
   /** Free-text loader comment shown on the sheet (NOT internal_memo). */
   loader_comment: string | null;
+  filedPasses?: FiledBatchPass[];
   /** Optional static satellite maps fetched by the print caller for saved jobs. */
   maps?: JobMapImages | null;
   /** Optional prior-application history, fetched only when the print option is on. */
@@ -293,6 +304,7 @@ export interface BuildSheetInput {
   fields: RawSheetField[];
   products: RawSheetProduct[];
   loader_comment: string | null;
+  filedPasses?: FiledBatchPass[];
 }
 
 /**
@@ -351,7 +363,7 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
       product_name: p.product_name,
       rate_per_acre: p.rate_per_acre,
       rate_unit: p.rate_unit,
-      total_applied: total != null ? Math.round(total * 10000) / 10000 : null,
+      total_applied: total == null || input.filedPasses ? total : Math.round(total * 10000) / 10000,
       total_unit: totalUnit,
       total_gl_lb: conv ? `${fmtNum(conv.value)} ${conv.unit}` : null,
       product_form: p.product_form,
@@ -373,6 +385,7 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
     products,
     total_acres: Math.round(totalAcres * 10000) / 10000,
     loader_comment: input.loader_comment,
+    ...(input.filedPasses ? { filedPasses: input.filedPasses } : {}),
   };
 }
 

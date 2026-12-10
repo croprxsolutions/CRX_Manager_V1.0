@@ -5,14 +5,14 @@ vi.mock('./db', () => ({ supabase: { from: mockFrom } }));
 
 import { readSprayedFigures, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
 
-const answer = (rows: unknown[], appliedAcres = 80, endedUnsprayed: string | null = null) => mockFrom.mockImplementation((table: string) => {
+const answer = (rows: unknown[], appliedAcres = 80, endedUnsprayed: string | null = null, status = 'completed') => mockFrom.mockImplementation((table: string) => {
   if (table === 'application_records') return {
     select: () => ({ eq: () => ({ eq: () => ({ order: () => ({
       range: async () => ({ data: rows, error: null, count: rows.length }),
     }) }) }) }),
   };
   return { select: () => ({ eq: () => ({ maybeSingle: async () => ({
-    data: { stock_path: 'batch', applied_acres: appliedAcres, field_ended_unsprayed_at: endedUnsprayed }, error: null,
+    data: { stock_path: 'batch', status, applied_acres: appliedAcres, field_ended_unsprayed_at: endedUnsprayed }, error: null,
   }) }) }) };
 });
 const SPRAYED = {
@@ -44,11 +44,13 @@ describe('readSprayedFigures', () => {
   it('refuses a crew print of a finished job whose record it cannot see, never printing the plan', async () => {
     answer([]);
     await expect(readSprayedFigures('job-1', { office: false, finished: true })).rejects.toThrow(/not available to you/);
+    answer([], 0, null, 'scheduled');
     await expect(readSprayedFigures('job-1')).resolves.toBeNull();
   });
 
   const filed = (id: string, acres: number, quantity: number, rate: number, unit = 'Gal') => ({
     ...SPRAYED, id, job_applied_record_id: id,
+    record_number: id, application_date: '2026-12-10', application_time: '07:30:00', applicator_name: 'Filed Applicator',
     job_applied_record: { job_applied_record_fields: [{ field_id: 'f1', extra_field: false }] },
     application_record_fields: [{ field_id: 'f1', acres }],
     product_data: [{ product_id: 'p1', product_name: 'Herbicide', unit, rate_unit: `${unit}/ac`,
@@ -73,7 +75,7 @@ describe('readSprayedFigures', () => {
 
   it('prints zero for a batch explicitly ended unsprayed and refuses missing filed passes otherwise', async () => {
     answer([], 0, '2026-12-10T17:00:00Z');
-    await expect(readSprayedFigures('job-1', { finished: true })).resolves.toMatchObject({ sprayedAcres: 0, batch: { products: [] } });
+    await expect(readSprayedFigures('job-1')).resolves.toMatchObject({ sprayedAcres: 0, batch: { products: [] } });
     answer([], 80);
     await expect(readSprayedFigures('job-1', { finished: true })).rejects.toThrow(/incomplete or unavailable/);
   });

@@ -7,7 +7,7 @@ import { assertRpcResult, supabase } from './db';
 import { fmtNum, type ApplicatorSheetBillingSplit, type ApplicatorSheetData, type ApplicatorSheetHazards, type ApplicatorSheetSafety, type PreviousFieldApplications } from './applicatorSheetData';
 import { type ApplicatorPrintOptions, DEFAULT_APPLICATOR_PRINT_OPTIONS, mapImageOptions } from './applicatorPrintOptions';
 import { generateApplicatorSheetPdf } from './applicatorSheetPdf';
-import { readExtraFieldPayers, readSprayedFigures, sprayedAcres } from './sprayRecordFigures';
+import { readExtraFieldPayers, readSprayedFigures, sprayedAcres, SprayReportUnavailableError } from './sprayRecordFigures';
 import { fetchJobFieldLocations, fetchJobMapImages } from './jobMapImages';
 import { MARKER_REQUEST_TIMEOUT_MS, readFieldMarkers } from './fieldMarkerData';
 import { fieldObstacleName, fieldObstaclePinIdentity, isFieldObstaclePoint } from './fieldObstacles';
@@ -23,6 +23,7 @@ class ApplicatorPrintFieldsError extends Error {
 }
 
 export function describeApplicatorPrintFailure(error: unknown, fallback: string, mode: 'single' | 'batch' = 'single') {
+  if (error instanceof SprayReportUnavailableError) return { message: error.message, report: false };
   if (!(error instanceof ApplicatorPrintFieldsError)) return { message: fallback, report: true };
   const report = error.reason === 'unavailable';
   const batchReason = report ? 'saved fields could not be read' : 'could not verify saved fields';
@@ -236,6 +237,12 @@ interface ProductSafetyRow {
   phi_days: number | null;
 }
 
+function safetyForPrint(data: ApplicatorSheetData): Promise<ApplicatorSheetSafety[] | null> {
+  if (!data.filedPasses) return sheetSafety(data.products);
+  return Promise.resolve(data.products.map((product) => ({ product_name: product.product_name,
+    epa_registration: product.epa_registration, signal_word: null, rei_hours: null, phi_days: null })));
+}
+
 /**
  * Safety for the optional safety sheet: exactly the job order's product lines, in
  * order. Every value (EPA no., signal word, REI, PHI) comes from that line's own
@@ -375,7 +382,7 @@ export async function prepareApplicatorSheetPrintData(
       ? fetchApplicatorSheetBillingSplits(jobId, data.total_acres)
       : Promise.resolve([]),
     fetchJobFieldLocations(jobId),
-    options.includeSafetySheet ? sheetSafety(data.products) : Promise.resolve(undefined),
+    options.includeSafetySheet ? safetyForPrint(data) : Promise.resolve(undefined),
     Promise.all(data.fields.map(({ field_id }) => field_id ? hazardSnapshot.get(field_id) : undefined)),
   ]);
   const fields = data.fields.map((field, index) => {

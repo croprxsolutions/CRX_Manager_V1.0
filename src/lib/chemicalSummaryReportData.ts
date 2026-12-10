@@ -158,7 +158,7 @@ export function buildChemicalSummaryReportData(
       const key = `${p.product_name}\u0000${unit.toLowerCase()}`;
       const existing = acc.get(key);
       if (existing) {
-        existing.total = round4(existing.total + p.total_applied);
+        existing.total += p.total_applied;
         existing.job_ids.add(job_id);
         // Compare THIS row's form against the line's first-seen canonical form,
         // treating `null` as a distinct value (a no-form row is NOT the same as a
@@ -171,7 +171,7 @@ export function buildChemicalSummaryReportData(
         acc.set(key, {
           product_name: p.product_name,
           unit,
-          total: round4(p.total_applied),
+          total: p.total_applied,
           job_ids: new Set([job_id]),
           form: p.product_form,
           form_conflict: false,
@@ -188,7 +188,7 @@ export function buildChemicalSummaryReportData(
       return {
         product_name: a.product_name,
         unit: a.unit,
-        total_quantity: a.total,
+        total_quantity: round4(a.total),
         total_quantity_display: `${fmtNum(a.total)} ${a.unit}`.trim(),
         gl_lb_display: conv ? `${fmtNum(conv.value)} ${conv.unit}` : '—',
         job_count: a.job_ids.size,

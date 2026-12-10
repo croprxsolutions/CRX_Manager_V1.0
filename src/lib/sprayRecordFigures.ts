@@ -5,7 +5,7 @@
  */
 import { supabase } from './db';
 import { fetchAllRows } from './pagedRead';
-import type { ApplicatorSheetCustomer, RawSheetField, RawSheetProduct } from './applicatorSheetData';
+import type { ApplicatorSheetCustomer, FiledBatchPass, RawSheetField, RawSheetProduct } from './applicatorSheetData';
 
 interface RecordedField {
   field_id: string | null;
@@ -16,6 +16,10 @@ interface RecordedField {
 interface SprayRecordRow {
   id: string;
   created_at: string;
+  record_number: string;
+  application_date: string;
+  application_time: string | null;
+  applicator_name: string | null;
   sprayed_revision: number | null;
   planned_acres: number | string | null;
   job_applied_record_id: string | null;
@@ -33,6 +37,7 @@ interface BatchFigures {
   products: FiledProduct[];
   fieldPayerAcres: Array<{ fieldId: string; customerId: string | null; acres: number; filedExtra: boolean }>;
   extraAcresByField: Map<string, number>;
+  passes: FiledBatchPass[];
 }
 
 export interface SprayedFigures {
@@ -45,14 +50,17 @@ export interface SprayedFigures {
 
 interface SprayedReadOptions { office?: boolean; finished?: boolean; includeBatch?: boolean }
 
+export class SprayReportUnavailableError extends Error {}
+
 function incompleteBatch(): Error {
-  return new Error('The filed batch spray records are incomplete or unavailable. Ask the office to verify the job before printing.');
+  return new SprayReportUnavailableError('The filed batch spray records are incomplete or unavailable. Ask the office to verify the job before printing.');
 }
 
 async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
   const { data, error } = await fetchAllRows((from, to) => supabase
     .from('application_records')
-    .select(`id, created_at, sprayed_revision, planned_acres, job_applied_record_id, customer_id, product_data,
+    .select(`id, created_at, record_number, application_date, application_time, applicator_name,
+      sprayed_revision, planned_acres, job_applied_record_id, customer_id, product_data,
       job_applied_record:job_applied_records(job_applied_record_fields(field_id, extra_field)),
       application_record_fields(field_id, acres, field:fields(field_name, county, state, crop_type))`, { count: 'exact' })
     .eq('source_type', 'job')
@@ -68,7 +76,7 @@ export async function readSprayedFigures(jobId: string, options: SprayedReadOpti
   const { office = true, finished = false, includeBatch = true } = options;
   const rows = await readFiledRecords(jobId);
   if (!office && finished && rows.length === 0) {
-    throw new Error('This finished job\'s spray record is not available to you. Ask the office to print it.');
+    throw new SprayReportUnavailableError('This finished job\'s spray record is not available to you. Ask the office to print it.');
   }
   const record = rows
     .filter((rec) => rec.job_applied_record_id == null && rec.sprayed_revision != null)
@@ -76,13 +84,22 @@ export async function readSprayedFigures(jobId: string, options: SprayedReadOpti
   const filedPasses = rows.filter((rec) => rec.job_applied_record_id != null);
   if (includeBatch && filedPasses.length > 0) return readBatchFigures(jobId, filedPasses, office);
   if (record) return jobLevelFigures(record);
-  if (includeBatch && office && finished) {
-    const { data: job, error: jobError } = await supabase.from('jobs')
-      .select('stock_path, field_ended_unsprayed_at').eq('id', jobId).maybeSingle();
+  return includeBatch && (office || rows.length === 0) ? readMissingSprayRecord(jobId, office) : null;
+}
+
+async function readMissingSprayRecord(jobId: string, office: boolean): Promise<SprayedFigures | null> {
+  if (!office) {
+    const { data: job, error: jobError } = await supabase.from('jobs_crew').select('status').eq('id', jobId).maybeSingle();
     if (jobError) throw jobError;
-    if (job?.stock_path === 'batch' && job.field_ended_unsprayed_at) return gatherBatchFigures([]);
-    if (job?.stock_path === 'batch') throw incompleteBatch();
+    if (!job || job.status === 'completed' || job.status === 'invoiced') throw incompleteBatch();
+    return null;
   }
+  const { data: job, error: jobError } = await supabase.from('jobs')
+    .select('stock_path, status, field_ended_unsprayed_at').eq('id', jobId).maybeSingle();
+  if (jobError) throw jobError;
+  if (job?.stock_path !== 'batch') return null;
+  if (job.field_ended_unsprayed_at) return gatherBatchFigures([]);
+  if (job.status === 'completed' || job.status === 'invoiced') throw incompleteBatch();
   return null;
 }
 
@@ -111,6 +128,7 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
   const fieldPayerAcres: BatchFigures['fieldPayerAcres'] = [];
   const extraAcresByField = new Map<string, number>();
   const products = new Map<string, FiledProduct>();
+  const filedPasses: FiledBatchPass[] = [];
   for (const pass of passes) {
     // Batch close files one legal row per pass and field.
     if (pass.application_record_fields?.length !== 1) throw incompleteBatch();
@@ -123,19 +141,25 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
     if (savedField.extra_field) extraAcresByField.set(field.field_id, (extraAcresByField.get(field.field_id) ?? 0) + field.acres);
     fieldPayerAcres.push({ fieldId: field.field_id, customerId: pass.customer_id, acres: field.acres, filedExtra: savedField.extra_field });
     if (!Array.isArray(pass.product_data)) throw incompleteBatch();
-    for (const value of pass.product_data) {
-      const product = filedProduct(value);
-      // Rates can differ by pass. Keep each recorded rate and measure on its own line.
-      const key = JSON.stringify([product.product_id, product.product_name, product.epa_registration,
-        product.unit, product.rate_unit, product.rate_per_acre]);
-      const existing = products.get(key);
-      if (existing) existing.total_quantity += product.total_quantity;
-      else products.set(key, product);
-    }
+    const lines = pass.product_data.map(filedProduct);
+    for (const product of lines) addFiledQuantity(products, product);
+    filedPasses.push({ recordNumber: pass.record_number, fieldName: field.field_name, acres: field.acres,
+      date: pass.application_date, time: pass.application_time, applicatorName: pass.applicator_name,
+      products: lines.map((line) => ({ name: line.product_name, registration: line.epa_registration,
+        quantity: line.total_quantity, unit: line.unit ?? '', rate: line.rate_per_acre, rateUnit: line.rate_unit ?? '' })) });
   }
   const sprayedAcres = [...fieldAcres.values()].reduce((sum, acres) => sum + acres, 0);
   return { fieldAcres, plannedAcres: null, sprayedAcres,
-    batch: { fields, fieldPayerAcres, extraAcresByField, products: [...products.values()] } };
+    batch: { fields, fieldPayerAcres, extraAcresByField, products: [...products.values()],
+      passes: filedPasses.sort((a, b) => a.date.localeCompare(b.date) || a.recordNumber.localeCompare(b.recordNumber)) } };
+}
+
+function addFiledQuantity(products: Map<string, FiledProduct>, product: FiledProduct): void {
+  // Rates can differ by pass. Keep each recorded rate and measure on its own line.
+  const key = JSON.stringify([product.product_id, product.product_name, product.epa_registration,
+    product.unit, product.rate_unit, product.rate_per_acre]);
+  const existing = products.get(key);
+  products.set(key, { ...product, total_quantity: (existing?.total_quantity ?? 0) + product.total_quantity });
 }
 
 function filedField({ field_id, acres: value, field }: RecordedField): RawSheetField {
@@ -181,12 +205,11 @@ export function sprayedProducts(
   labels: ReadonlyMap<string, Pick<RawSheetProduct, 'product_form' | 'rei_hours' | 'phi_days'>>,
 ): RawSheetProduct[] {
   if (!figures?.batch) return planned.map((p) => ({ ...p, total_quantity: sprayedQuantity(figures, p.total_quantity) }));
-  const plannedById = new Map(planned.map((p) => [p.product_id, p]));
   return figures.batch.products.map((p) => {
     const label = labels.get(p.product_id ?? '');
-    const overrides = plannedById.get(p.product_id);
+    // Filed batches preserve the EPA number but do not snapshot REI or PHI by pass.
     return { ...p, product_form: label?.product_form ?? null,
-      rei_hours: overrides?.rei_hours ?? label?.rei_hours ?? null, phi_days: overrides?.phi_days ?? label?.phi_days ?? null };
+      rei_hours: null, phi_days: null };
   });
 }
 
@@ -205,7 +228,7 @@ export async function readExtraFieldPayers(
   const { data, error } = await query.in('id', [...byCustomer.keys()]);
   if (error) throw error;
   if (!data || data.length !== byCustomer.size) {
-    throw new Error('A filed payer for an extra field is not available to you. Ask the office to print the complete report.');
+    throw new SprayReportUnavailableError('A filed payer for an extra field is not available to you. Ask the office to print the complete report.');
   }
   return data.map((row) => {
     if (!row.farm_name?.trim()) throw incompleteBatch();
@@ -213,9 +236,11 @@ export async function readExtraFieldPayers(
   });
 }
 
-export function addExtraFieldPayers(customers: ApplicatorSheetCustomer[], extra: ApplicatorSheetCustomer[]): ApplicatorSheetCustomer[] {
-  return [...customers, ...extra.filter((payer) => !customers.some((current) =>
-    current.customer_name === payer.customer_name && current.account_number === payer.account_number))];
+export function addExtraFieldPayers(
+  customers: ApplicatorSheetCustomer[], extra: Array<ApplicatorSheetCustomer & { id: string }>, plannedPayerIds: string[] = [],
+): ApplicatorSheetCustomer[] {
+  const known = new Set(plannedPayerIds);
+  return [...customers, ...extra.filter((payer) => !known.has(payer.id))];
 }
 
 /**

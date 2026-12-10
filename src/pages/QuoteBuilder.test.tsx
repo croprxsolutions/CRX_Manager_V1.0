@@ -2641,6 +2641,43 @@ describe('QuoteBuilder', () => {
       expect(screen.getByText('Roll over to new season')).toBeInTheDocument();
     });
 
+    it('a late rollover reply never closes the dialog after the route went to another quote and back (Sol r4 MED)', async () => {
+      const fixture = makeQuoteFixture('sent', 7);
+      const quoteA = { ...fixture.quote, id: 'quote-a', header_notes: 'Quote A header' };
+      const quoteB = { ...fixture.quote, id: 'quote-b', header_notes: 'Quote B header' };
+      let current = quoteA;
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? current : table === 'quote_sections' ? [{ ...fixture.section, confidence: 'firm' }] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      let finishA!: (v: unknown) => void;
+      mockRpc.mockImplementation((name: string) => (name === 'rollover_quote_to_season'
+        ? new Promise((resolve) => { finishA = resolve; })
+        : Promise.resolve({ data: null, error: null })));
+      render(
+        <MemoryRouter initialEntries={[`/quotes/${quoteA.id}/edit`]}>
+          <Link to={`/quotes/${quoteB.id}/edit`}>Jump to quote B</Link>
+          <Link to={`/quotes/${quoteA.id}/edit`}>Back to quote A</Link>
+          <Routes>
+            <Route path="/quotes/:id/edit" element={<QuoteBuilder />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+      await screen.findByDisplayValue('Quote A header');
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+      current = quoteB;
+      fireEvent.click(screen.getByRole('link', { name: 'Jump to quote B' }));
+      await screen.findByDisplayValue('Quote B header');
+      current = quoteA;
+      fireEvent.click(screen.getByRole('link', { name: 'Back to quote A' }));
+      await screen.findByDisplayValue('Quote A header');
+      expect(await screen.findByText('Roll over to new season')).toBeInTheDocument();
+      await act(async () => {
+        finishA({ data: { quote_id: 'quote-new', quote_number: 'Q-2026-0003', season: 2028, remainder_rollover: false }, error: null });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(screen.getByText('Roll over to new season')).toBeInTheDocument();
+    });
+
     it('a late rollover reply never closes the same quote\'s dialog once it was cancelled and opened again (Sol r2 MED)', async () => {
       const fixture = levelSetup({ confidence: 'firm' }, 'sent');
       let finish!: (v: unknown) => void;

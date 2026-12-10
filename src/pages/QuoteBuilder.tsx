@@ -905,7 +905,8 @@ export default function QuoteBuilder() {
   const [templateName, setTemplateName] = useState('');
   const [templateDescription, setTemplateDescription] = useState('');
   const [showRolloverModal, setShowRolloverModal] = useState(false);
-  // Counts each opening of the Roll over dialog: a reply closes only the opening it was sent from (Sol r1/r2 MED).
+  // Counts each opening of the Roll over dialog, and each route change (a visit can carry the open dialog): a reply
+  // closes only the opening and visit it was sent from (Sol r1-r4 MED).
   const rolloverOpeningRef = useRef(0);
   const [rolloverSeason, setRolloverSeason] = useState(() => computeSeason() + 1);
   const isPhone = useIsPhone();
@@ -996,6 +997,7 @@ export default function QuoteBuilder() {
   const routeQuoteIdRef = useRef<string | null>(id ?? null);
   useLayoutEffect(() => {
     routeQuoteIdRef.current = id ?? null;
+    rolloverOpeningRef.current += 1;
   }, [id]);
   // Set right before a navigate() that follows a committed save, so the router's
   // stale "dirty" check cannot show a false Unsaved Changes prompt (see useUnsavedChanges).
@@ -3208,8 +3210,8 @@ export default function QuoteBuilder() {
     const result = assertRpcResult<{ quote_id: string; quote_number: string; season: number; remainder_rollover: boolean }>(data, 'rollover_quote_to_season');
     rolloverIdem.resetKeyFor(rollScope);
     // The page stays mounted on the new quote: a dialog left open would roll the new draft over on the next press.
-    // Only the opening that sent it, still on its quote: a late reply never closes a dialog opened again, or one the
-    // route carried to another quote (Back, a link) while the reply was pending (Sol r1-r3 MED).
+    // Only the opening and visit that sent it: a late reply never closes a dialog opened again, or one the route
+    // carried away and back (Back, Forward, a link) while the reply was pending (Sol r1-r4 MED).
     if (rolloverOpeningRef.current === opening && routeQuoteIdRef.current === rollScope) setShowRolloverModal(false);
     toast('success', `Rolled over to season ${result.season}: ${result.quote_number}`);
     navigate(`/quotes/${result.quote_id}`);

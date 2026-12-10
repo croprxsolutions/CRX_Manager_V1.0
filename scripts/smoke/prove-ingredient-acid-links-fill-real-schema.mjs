@@ -88,6 +88,7 @@ try {
   assert.equal(scalar(`SELECT f.canonical_fraction || ':' || a.name || ':' || a.cas FROM public.active_ingredients f JOIN public.active_ingredients a ON a.id = f.canonical_ingredient_id WHERE f.name = 'Glyphosate, isopropylamine salt';`),
     '0.7410:Glyphosate:1071-83-6');
   assert.equal(scalar(`SELECT a.name FROM public.active_ingredients f JOIN public.active_ingredients a ON a.id = f.canonical_ingredient_id WHERE f.name = 'Imazamox, sodium salt';`), 'Imazamox', 'matched by name');
+  assert.equal(scalar(`SELECT f.canonical_fraction || ':' || a.cas FROM public.active_ingredients f JOIN public.active_ingredients a ON a.id = f.canonical_ingredient_id WHERE f.name = 'Iodosulfuron-methyl-sodium';`), '0.9585:144550-06-1', 'iodosulfuron-methyl, not the free acid');
   assert.equal(scalar(`SELECT f.name || ':' || a.name || ':' || a.cas FROM public.active_ingredients f JOIN public.active_ingredients a ON a.id = f.canonical_ingredient_id WHERE f.cas = '77182-82-2';`),
     'Glufosinate-ammonium:Glufosinate:51276-47-2', 'glufosinate renamed and linked');
   assert.equal(scalar(`SELECT count(*) FROM public.active_ingredient_events WHERE changed_by = '22c1fc50-4d2a-4baa-8ff8-341c0c7edd4f';`), '53', 'one event per change, approver recorded');

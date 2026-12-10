@@ -19,11 +19,11 @@
 --      the cation); the same column holds that share.
 --   4. Events: one 'updated' or 'created' active_ingredient_events row per changed ingredient, and for every product
 --      using a linked form a chemistry_version bump plus one 'corrected' product_chemistry_events row
---      (source_path 'ingredient_acid_links_fill'), as the screen's own edit path writes them. _check_parent_chemistry
+--      (source_path 'ingredient_acid_links_fill'), the same event kinds the screen path writes (one per product, not per ingredient). _check_parent_chemistry
 --      runs for each affected product.
 --   Match: forms by CAS; the one form without a CAS ("Imazamox, sodium salt") by its unique name_key.
 --   Refused, never guessed: a form or acid missing, matched twice, retired, or already linked to a different acid or
---   share; a CAS held by an active record of another chemical. A second run finds everything in place and writes nothing.
+--   share; an acid CAS held by a retired record; a duplicate active name. A second run finds everything in place and writes nothing.
 -- Locks: the ingredient-list advisory lock every ingredient, chemistry and group writer takes first.
 -- Rollback: one reviewed migration that sets the linked forms back to NULL links, un-flags the acids this flagged,
 --   renames "Glufosinate-ammonium" back and retires the acid records this created (none is used by a product row);
@@ -54,7 +54,7 @@ DECLARE
 BEGIN
   -- Records who approved it, not a permission check. The actor columns carry no foreign key, so a database without
   -- this profile (staging, a rebuild) still records the ID; where it exists it must be an admin.
-  IF EXISTS (SELECT 1 FROM public.profiles WHERE id = v_actor AND role IS DISTINCT FROM 'admin') THEN
+  IF EXISTS (SELECT 1 FROM public.profiles WHERE id = v_actor AND (role IS DISTINCT FROM 'admin' OR is_active IS NOT TRUE)) THEN
     RAISE EXCEPTION 'ACID_FILL_ACTOR: profile % is not an admin here; this list was approved by Mason', v_actor;
   END IF;
 
@@ -65,7 +65,7 @@ BEGIN
     ('2,4-D', '94-75-7'), ('Aminopyralid', '150114-71-9'), ('Clopyralid', '1702-17-6'), ('Dicamba', '1918-00-9'),
     ('Diflufenzopyr', '109293-97-2'), ('Diquat', '2764-72-9'), ('Fluroxypyr', '69377-81-7'),
     ('Glufosinate', '51276-47-2'), ('Glufosinate-P', '35597-44-5'), ('Glyphosate', '1071-83-6'),
-    ('Imazamox', '114311-32-9'), ('Imazethapyr', '81335-77-5'), ('Iodosulfuron-methyl', '185119-76-0'),
+    ('Imazamox', '114311-32-9'), ('Imazethapyr', '81335-77-5'), ('Iodosulfuron-methyl', '144550-06-1'),
     ('Mecoprop-P', '16484-77-8'), ('Paraquat', '4685-14-7'), ('Picloram', '1918-02-1'), ('Acifluorfen', '50594-66-6'),
     ('Bentazon', '25057-89-0'), ('Fomesafen', '72178-02-0'), ('Triclopyr', '55335-06-3'),
     ('Indole-3-butyric acid', '133-32-4');
@@ -96,7 +96,7 @@ BEGIN
     ('70901-12-1', 'Glyphosate, potassium salt', 'Glyphosate', 0.8161),
     (NULL, 'Imazamox, sodium salt', 'Imazamox', 0.9328),
     ('101917-66-2', 'Imazethapyr, ammonium salt', 'Imazethapyr', 0.9444),
-    ('144550-36-7', 'Iodosulfuron-methyl-sodium', 'Iodosulfuron-methyl', 0.9320),
+    ('144550-36-7', 'Iodosulfuron-methyl-sodium', 'Iodosulfuron-methyl', 0.9585),
     ('66423-09-4', 'MCPP-P, DMA salt', 'Mecoprop-P', 0.8264),
     ('1910-42-5', 'Paraquat dichloride', 'Paraquat', 0.7243),
     ('2545-60-0', 'Picloram, potassium salt', 'Picloram', 0.8640),
@@ -111,6 +111,18 @@ BEGIN
   IF v_n <> 1 THEN RAISE EXCEPTION 'ACID_FILL_MATCH: expected one active record with CAS 77182-82-2, found %', v_n; END IF;
   SELECT * INTO v_old FROM public.active_ingredients WHERE cas = '77182-82-2' AND status = 'active' FOR UPDATE;
   IF v_old.name = 'Glufosinate' THEN
+    IF EXISTS (SELECT 1 FROM public.active_ingredients
+                WHERE status = 'active' AND name_key = 'glufosinate-ammonium' AND id <> v_old.id) THEN
+      RAISE EXCEPTION 'ACID_FILL_CONFLICT: an active record is already named Glufosinate-ammonium';
+    END IF;
+    -- Products' before-state is taken before the rename, so their events show the name they really had.
+    FOR v_parent IN SELECT DISTINCT parent_id FROM public.product_parent_ingredients
+                     WHERE ingredient_id = v_old.id AND status = 'active' LOOP
+      IF NOT v_before ? v_parent::text THEN
+        v_before := v_before || jsonb_build_object(v_parent::text, public._parent_chemistry_values(v_parent));
+        v_parents := v_parents || v_parent;
+      END IF;
+    END LOOP;
     UPDATE public.active_ingredients SET name = 'Glufosinate-ammonium', row_version = row_version + 1,
            updated_by = v_actor, updated_at = now()
      WHERE id = v_old.id RETURNING * INTO v_new;
@@ -124,6 +136,9 @@ BEGIN
 
   -- Step 1: acid records.
   FOR r IN SELECT * FROM acidfill_acids ORDER BY name LOOP
+    IF EXISTS (SELECT 1 FROM public.active_ingredients WHERE cas = r.cas AND status <> 'active') THEN
+      RAISE EXCEPTION 'ACID_FILL_MATCH: a retired record holds CAS % (%)', r.cas, r.name;
+    END IF;
     SELECT count(*) INTO v_n FROM public.active_ingredients WHERE cas = r.cas AND status = 'active';
     IF v_n > 1 THEN RAISE EXCEPTION 'ACID_FILL_MATCH: % active records carry CAS % (%)', v_n, r.cas, r.name; END IF;
     IF v_n = 1 THEN
@@ -178,6 +193,12 @@ BEGIN
        WHERE status = 'active' AND name_key = lower(regexp_replace(r.name, '\s+', ' ', 'g')) FOR UPDATE;
     END IF;
     SELECT id INTO v_acid FROM acidfill_acids WHERE name = r.acid;
+    -- Same rule as the admin edit (D-AA-3): no other active record of this name may name a different acid.
+    IF EXISTS (SELECT 1 FROM public.active_ingredients
+                WHERE status = 'active' AND name_key = v_old.name_key AND id <> v_old.id
+                  AND canonical_ingredient_id IS DISTINCT FROM v_acid) THEN
+      RAISE EXCEPTION 'ACID_FILL_CONFLICT: another active record is named %', v_old.name;
+    END IF;
     IF v_old.canonical_ingredient_id = v_acid AND v_old.canonical_fraction = r.fraction THEN
       CONTINUE;  -- already in place (second run)
     END IF;

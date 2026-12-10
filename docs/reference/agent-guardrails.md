@@ -31,12 +31,16 @@
 >
 > **Whole-branch round cap (Mason, 2026-11-09).** The written stop rule (same mechanism, three rounds) failed seven times
 > (PR #1688 ran about 12 Luna rounds, Brand PR B 26). After 6 completed whole-branch Luna rounds on a branch (default or
-> `--base` scope; `--commit`, `--uncommitted`, `--sol` and a detached HEAD are neither stopped nor counted), the 7th prints
+> `--base` scope; `--commit`, `--uncommitted` and `--sol` are outside this cap), the 7th prints
 > `LUNA RESULT: STOPPED after 6 whole-branch Luna rounds` and exits 1 without calling Codex. It names three ways on:
 > simplify (a fresh "attack this plan for simplicity" session), merge or rebase onto current main and re-plan, or ask Mason
 > the business rule behind the mechanism. Rerunning with `--after-simplify`, `--after-rebase` or `--after-new-approach "<reason>"`
 > allows 6 more and records the step and reason under `<branch> luna-unlocks` in the same counter file. The flag is refused
 > before the cap stops a run. The guard-change cap of 2 is unchanged. Advisory only: no gate reads the count.
+> Detached checkouts count whole-branch rounds by commit and share the existing detached guard cap. Each review reserves
+> a slot for each counter it uses. A concurrent review that needs the same slot exits before calling Codex and can be
+> retried. An interrupted review or a failed save of its verdict leaves its slots in place. Check the recorded process
+> and compare the review result with the counter before recovering the slots.
 > **Sol-list changes (Mason, 2026-12-09):** when the diff touches a Sol-list path (`docs/reference/sol-required-paths.md`, the
 > merge guard's `solRiskPathProblem`), the cap is 2 (`SOL_LIST_LUNA_ROUND_LIMIT`) and the stop sends the author to Sol; no
 > `--after-*` flag lifts it. Other SQL or money-named files off that list keep the six-round cap (Mason, 2026-12-10).

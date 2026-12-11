@@ -355,8 +355,135 @@ BEGIN
   END LOOP;
 
   IF cardinality(v_errors) > 0 THEN RAISE EXCEPTION 'JOB_COST_REGRESSION: %', array_to_string(v_errors, ' / '); END IF;
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.profiles SET role = 'admin' WHERE id = v_actor;
+  SET LOCAL session_replication_role = origin;
 END;
 $smoke$;
+
+DO $supplier$
+DECLARE
+  v_actor uuid;
+  v_customer uuid;
+  v_field uuid;
+  v_product uuid;
+  v_vendor uuid := 'c0ca1000-0000-4000-8000-000000000001';
+  v_job uuid;
+  v_id uuid;
+  v_job_payload jsonb;
+  v_edit jsonb;
+  v_fields jsonb;
+  v_line jsonb;
+  v_lines jsonb;
+  v_move jsonb;
+  v_result jsonb;
+  v_test text;
+  v_key text;
+  v_tag text := gen_random_uuid()::text;
+  v_before bigint;
+  v_expected bigint;
+BEGIN
+  SELECT id INTO STRICT v_actor FROM public.profiles WHERE is_active AND role = 'admin' ORDER BY created_at LIMIT 1;
+  INSERT INTO public.customers (farm_name, assigned_tier)
+    VALUES ('Invented supplier proof ' || v_tag, 1) RETURNING id INTO v_customer;
+  INSERT INTO public.fields (customer_id, field_name, total_acres)
+    VALUES (v_customer, 'Invented supplier proof field', 10) RETURNING id INTO v_field;
+  INSERT INTO public.products (product_name, product_form, inventory_unit, unit_size)
+    VALUES ('Invented supplier proof product ' || v_tag, 'liquid', 'Gal', 'gal') RETURNING id INTO v_product;
+  UPDATE public.app_settings SET setting_value = 'true' WHERE setting_key = 'field_batch_stock_enabled';
+  PERFORM set_config('request.jwt.claim.sub', v_actor::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_actor, 'role', 'authenticated')::text, true);
+  v_job_payload := jsonb_build_object('customer_id', v_customer, 'job_date', current_date::text, 'chemicals_source_aware', true);
+  v_fields := jsonb_build_array(jsonb_build_object('field_id', v_field, 'acres_to_treat', 10, 'sort_order', 0));
+  v_line := jsonb_build_object('product_id', v_product, 'quantity', 1600, 'unit', 'fl oz', 'rate_unit', 'fl oz/ac',
+    'rate_per_acre', 160, 'price_per_unit_cents', 400, 'cost_per_unit_cents', 63, 'customer_supplied', false);
+  FOREACH v_test IN ARRAY ARRAY['agree','conflict','absent','whole-cent'] LOOP
+    v_key := '3330-supplier:' || v_tag || ':' || v_test;
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.profiles SET role = 'admin' WHERE id = v_actor;
+    UPDATE public.products SET current_cost = 80 WHERE id = v_product;
+    SET LOCAL session_replication_role = origin;
+    v_lines := jsonb_build_array(v_line || '{"source_vendor_id":null,"sort_order":0,"cost_manually_entered":true}');
+    IF v_test <> 'absent' THEN
+      v_lines := v_lines || jsonb_build_array(
+        v_line || jsonb_build_object('source_vendor_id', v_vendor, 'sort_order', 1, 'cost_from_catalog', v_test <> 'whole-cent'),
+        v_line || jsonb_build_object('source_vendor_id', v_vendor, 'sort_order', 2, 'cost_from_catalog', v_test = 'agree'));
+    END IF;
+    SET LOCAL ROLE authenticated;
+    v_job := (public.save_job(NULL, v_job_payload, v_fields, v_lines, v_actor, v_key || ':create')->>'job_id')::uuid;
+    RESET ROLE;
+    SELECT total_cost_cents INTO v_before FROM public.jobs WHERE id = v_job;
+    SELECT id INTO STRICT v_id FROM public.job_chemicals WHERE job_id = v_job AND sort_order = 0;
+    SELECT jsonb_agg(v_line || jsonb_build_object('id', jc.id, 'source_vendor_id', v_vendor, 'sort_order', jc.sort_order)
+      ORDER BY jc.sort_order) INTO v_move FROM public.job_chemicals jc WHERE jc.job_id = v_job;
+    v_edit := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_job));
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.profiles SET role = 'sales_rep' WHERE id = v_actor;
+    UPDATE public.products SET current_cost = 160 WHERE id = v_product;
+    SET LOCAL session_replication_role = origin;
+    IF v_test = 'conflict' THEN
+      BEGIN
+        SET LOCAL ROLE authenticated;
+        PERFORM public.save_job(v_job, v_edit, v_fields, jsonb_set(v_move, '{0,cost_manually_entered}', 'true'), v_actor, v_key);
+        RAISE EXCEPTION 'Rep could override conflicting 62.5 and 63 cent rates';
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM NOT LIKE 'CHEM_COST_SUPPLIER_CONFLICT:%' THEN RAISE; END IF;
+      END;
+      RESET ROLE;
+      IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM v_before
+         OR (SELECT source_vendor_id FROM public.job_chemicals WHERE id = v_id) IS NOT NULL
+         OR EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = v_key) THEN
+        RAISE EXCEPTION 'A refused supplier change wrote a job or receipt';
+      END IF;
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.profiles SET role = 'admin' WHERE id = v_actor;
+      SET LOCAL session_replication_role = origin;
+      BEGIN
+        SET LOCAL ROLE authenticated;
+        PERFORM public.save_job(v_job, v_edit, v_fields, jsonb_set(v_move, '{0,cost_from_catalog}', 'true'), v_actor, v_key);
+        RAISE EXCEPTION 'Admin auto-fill silently chose between conflicting saved rates';
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM NOT LIKE 'CHEM_COST_SUPPLIER_CONFLICT:%' THEN RAISE; END IF;
+      END;
+      RESET ROLE;
+      v_move := jsonb_set(jsonb_set(v_move, '{0,cost_per_unit_cents}', '75'), '{0,cost_manually_entered}', 'true');
+    END IF;
+    SET LOCAL ROLE authenticated;
+    v_result := public.save_job(v_job, v_edit, v_fields, v_move, v_actor, v_key);
+    RESET ROLE;
+    v_expected := CASE v_test WHEN 'agree' THEN 300000 WHEN 'absent' THEN 200000
+      WHEN 'whole-cent' THEN 302400 ELSE 320800 END;
+    IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM v_expected THEN
+      RAISE EXCEPTION 'Supplier case % expected % cents, saved %', v_test, v_expected,
+        (SELECT total_cost_cents FROM public.jobs WHERE id = v_job);
+    END IF;
+    IF v_test = 'agree' THEN
+      UPDATE public.job_chemicals SET cost_per_unit_cents = 65 WHERE job_id = v_job AND sort_order = 2;
+      SET LOCAL ROLE authenticated;
+      IF public.save_job(v_job, v_edit, v_fields, v_move, v_actor, v_key)
+        IS DISTINCT FROM (v_result || '{"replayed":true}'::jsonb) THEN
+        RAISE EXCEPTION 'The committed supplier change did not replay after saved rates disagreed';
+      END IF;
+      RESET ROLE;
+    ELSIF v_test = 'absent' THEN
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.jobs SET status = 'completed' WHERE id = v_job;
+      UPDATE public.products SET current_cost = 200 WHERE id = v_product;
+      SET LOCAL session_replication_role = origin;
+      SELECT id INTO STRICT v_id FROM public.job_chemicals WHERE job_id = v_job;
+      v_move := jsonb_set(v_move, '{0,id}', to_jsonb(v_id));
+      v_edit := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_job),
+        'status', 'completed', 'notes', 'Invented completed note');
+      SET LOCAL ROLE authenticated;
+      PERFORM public.save_job(v_job, v_edit, v_fields, v_move, v_actor, v_key || ':completed-note');
+      RESET ROLE;
+      IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM v_expected THEN
+        RAISE EXCEPTION 'A completed notes edit changed the booked cost';
+      END IF;
+    END IF;
+  END LOOP;
+END;
+$supplier$;
 
 ROLLBACK;
 SELECT 'SMOKE_PASS_ROLLBACK';

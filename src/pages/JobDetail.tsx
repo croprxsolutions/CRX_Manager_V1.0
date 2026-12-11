@@ -319,7 +319,6 @@ interface ChemRow {
   rate_unit: string;
   cost_per_unit_cents: string;
   catalog_cost_per_line_unit_dollars?: string | null;
-  saved_cost_source_vendor_id?: string | null;
   cost_manually_entered?: boolean;
   cost_from_catalog?: boolean;
   price_per_unit_cents: string;
@@ -599,7 +598,6 @@ function jobChemicalEditorRows(
       vendor: chemical.vendor || '',
       customer_supplied: chemical.customer_supplied ?? false,
       source_vendor_id: sourceVendorId,
-      saved_cost_source_vendor_id: sourceVendorId,
       sort_order: chemical.sort_order,
     };
   });
@@ -616,11 +614,24 @@ function convertedCatalogCostText(
   productForm: ProductForm | null | undefined,
 ): string | null {
   if (catalogCost == null || !stockUnit || !lineUnit.trim()) return null;
-  const stock = normalizeRateUnit(stockUnit);
+  const stock = jobCostUnit(stockUnit);
   const form = productForm ?? (stock === 'lb' || stock === 'ton' ? 'dry' : null);
-  const factor = normalizeRateUnit(lineUnit) === stock ? 1 : fieldAppPricedQuantity(1, lineUnit, stockUnit, form);
+  const line = jobCostUnit(lineUnit);
+  const factor = line === stock ? 1 : fieldAppPricedQuantity(1, line, stock, form);
   // Older saves read the whole-cent field; current saves cost from the original stock rate.
   return factor == null ? null : quantityTimesDollarsCents(factor, catalogCost).toString();
+}
+
+function jobCostUnit(raw: string): string | null {
+  const unit = normalizeRateUnit(raw);
+  return unit === 'oz' && /^(fl|fluid)/i.test(raw.trim()) ? 'fl oz' : unit;
+}
+
+function sameJobCostMaterial(a: ChemRow, b: ChemRow, form: ProductForm | null): boolean {
+  if (a.product_id !== b.product_id) return false;
+  const left = jobCostUnit(a.unit);
+  const right = jobCostUnit(b.unit);
+  return left === right || fieldAppPricedQuantity(1, left, right, form) === 1;
 }
 
 function costWhenBillableAgain(
@@ -656,6 +667,28 @@ function priceWhenBillableAgain(row: ChemRow, product: PickerProduct | undefined
   const tier = pricingTier === 1 || pricingTier === 2 || pricingTier === 3 ? pricingTier : null;
   const statedCents = tier == null ? null : getStatedTierPriceCents(product, tier);
   return priceTextInLineUnit(product.unit_size, row.unit, statedCents);
+}
+
+function supplierCostDraft(
+  row: ChemRow, next: ChemRow, savedRows: ChemRow[], product: PickerProduct | undefined, form: ProductForm | null,
+): Partial<ChemRow> | undefined {
+  if (!row.id || row.cost_manually_entered || row.source_vendor_id === next.source_vendor_id) return;
+  const original = savedRows.find((saved) => saved.id === row.id);
+  if (!original || !sameJobCostMaterial(row, original, form)) return;
+  if (original.source_vendor_id === next.source_vendor_id) {
+    return {
+      cost_per_unit_cents: original.cost_per_unit_cents,
+      catalog_cost_per_line_unit_dollars: original.catalog_cost_per_line_unit_dollars,
+      cost_from_catalog: false,
+    };
+  }
+  if (next.customer_supplied) return { cost_from_catalog: false };
+  const hasDestinationRate = savedRows.some((saved) => saved.source_vendor_id === next.source_vendor_id
+    && !saved.customer_supplied && sameJobCostMaterial(row, saved, form));
+  if (original.customer_supplied && !hasDestinationRate) {
+    return costWhenBillableAgain(original, product, true, { costIsTyped: true, wasSupplied: true });
+  }
+  return { cost_from_catalog: true };
 }
 
 function showsSavedCatalogCost(row: ChemRow): boolean {
@@ -2014,6 +2047,7 @@ export default function JobDetail() {
   // the applicator route order (null when no drag is in progress).
   const [dragFieldIndex, setDragFieldIndex] = useState<number | null>(null);
   const [chemRows, setChemRows] = useState<ChemRow[]>([]);
+  const savedChemRowsRef = useRef<ChemRow[]>([]);
   const [activeSourceVendors, setActiveSourceVendors] = useState<JobSourceVendor[]>([]);
   const [savedSourceVendors, setSavedSourceVendors] = useState<JobSourceVendor[]>([]);
   const [savedSourceVendorIds, setSavedSourceVendorIds] = useState<string[]>([]);
@@ -2897,7 +2931,8 @@ export default function JobDetail() {
     // (Codex P1). For those lines the chemRowDefects mirror shows the disagreement on the
     // row instead of letting save_job roll the whole save back. Only the two values the
     // calculator produces are accepted here; anything else is treated as unknown.
-    setChemRows(jobChemicalEditorRows(j.job_chemicals, sourceReadCoversRows ? sourceRead.sourcesByChemicalId : {}));
+    savedChemRowsRef.current = jobChemicalEditorRows(j.job_chemicals, sourceReadCoversRows ? sourceRead.sourcesByChemicalId : {});
+    setChemRows(structuredClone(savedChemRowsRef.current));
 
     const aiData = Array.isArray(j.applied_info) ? j.applied_info[0] : j.applied_info;
     if (aiData) {
@@ -4648,14 +4683,14 @@ export default function JobDetail() {
     // As it bills now: on a batch job the vendor, not the stored tick, decides.
     const wasSupplied = billedChemRows[i]?.customer_supplied ?? row.customer_supplied;
     const next = { ...row, ...patch, customer_supplied: nextSupplied };
-    const savedCatalogRate = row.catalog_cost_per_line_unit_dollars != null;
-    if (savedCatalogRate) {
-      next.cost_from_catalog = (next.source_vendor_id ?? null) !== (row.saved_cost_source_vendor_id ?? null);
-    }
+    const p = allProducts.find((ap) => ap.id === row.product_id);
+    const supplierCost = isAdmin && vendorSourcingOn
+      ? supplierCostDraft(row, next, savedChemRowsRef.current, p, productFormFor(row.product_id))
+      : undefined;
+    if (supplierCost) Object.assign(next, supplierCost);
     if (!nextSupplied && (wasSupplied || returningToCrxStock)) {
-      const p = allProducts.find((ap) => ap.id === row.product_id);
       next.price_per_unit_cents = priceWhenBillableAgain(row, p, customerPricingTier);
-      if (!savedCatalogRate && !next.cost_from_catalog) {
+      if (!supplierCost && row.catalog_cost_per_line_unit_dollars == null && !next.cost_from_catalog) {
         Object.assign(next, costWhenBillableAgain(row, p, vendorSourcingOn, { costIsTyped: isAdmin, wasSupplied }));
       }
     }

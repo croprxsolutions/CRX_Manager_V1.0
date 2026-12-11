@@ -128,6 +128,9 @@ BEGIN
     v_unit text;
     v_sort integer;
     v_saved public.job_chemicals%ROWTYPE;
+    v_peer public.job_chemicals%ROWTYPE;
+    v_peer_rate numeric;
+    v_agreed_rate numeric;
     v_cost bigint;
     v_stock_cost bigint;
     v_product_cost bigint;
@@ -177,7 +180,7 @@ BEGIN
         INTO v_product_cost, v_stock_unit, v_form
         FROM public.products p WHERE p.id = v_product_id;
         v_form := coalesce(v_form, CASE WHEN public.normalize_rate_unit(v_stock_unit) IN ('lb','ton') THEN 'dry' END);
-        IF p_job_id IS NOT NULL AND NOT v_manual AND (NOT v_admin OR NOT v_use_catalog) THEN
+        IF p_job_id IS NOT NULL AND NOT v_manual AND (NOT v_admin OR NOT v_use_catalog OR p_batch) THEN
           IF v_line_id IS NOT NULL THEN
             SELECT jc.* INTO v_saved FROM public.job_chemicals jc
             WHERE jc.id = v_line_id AND jc.job_id = p_job_id AND jc.product_id = v_product_id
@@ -185,8 +188,26 @@ BEGIN
               AND jc.source_vendor_id IS NOT DISTINCT FROM v_supplier
               AND (NOT p_batch OR NOT coalesce(jc.customer_supplied, false));
           END IF;
-          -- Older requests omitted the ID key. A current request names its own saved row or sends null for a new row.
-          IF v_saved.cost_per_unit_cents IS NULL AND NOT (v_line ? 'id') THEN
+          -- Batch costing uses the destination's saved facts even for a new row on this job.
+          IF p_batch AND v_saved.cost_per_unit_cents IS NULL AND v_use_catalog THEN
+            v_agreed_rate := NULL;
+            FOR v_peer IN
+              SELECT jc.* FROM public.job_chemicals jc
+              WHERE jc.job_id = p_job_id AND jc.product_id = v_product_id
+                AND jc.source_vendor_id IS NOT DISTINCT FROM v_supplier
+                AND NOT coalesce(jc.customer_supplied, false) AND jc.cost_per_unit_cents IS NOT NULL
+                AND public._job_cost_units_match(jc.unit, v_unit, v_form)
+              ORDER BY (jc.catalog_cost_stock_cents IS NOT NULL) DESC, jc.id
+            LOOP
+              v_peer_rate := coalesce(v_peer.catalog_cost_stock_cents * v_peer.catalog_cost_factor, v_peer.cost_per_unit_cents);
+              IF v_agreed_rate IS NULL THEN
+                v_saved := v_peer;
+                v_agreed_rate := v_peer_rate;
+              ELSIF v_agreed_rate <> v_peer_rate THEN
+                RAISE EXCEPTION 'CHEM_COST_SUPPLIER_CONFLICT: an admin must enter the cost';
+              END IF;
+            END LOOP;
+          ELSIF v_saved.cost_per_unit_cents IS NULL AND NOT (v_line ? 'id') AND (NOT v_admin OR NOT v_use_catalog) THEN
             SELECT jc.* INTO v_saved FROM public.job_chemicals jc
             WHERE jc.job_id = p_job_id AND jc.product_id = v_product_id
               AND lower(btrim(coalesce(jc.unit, ''))) = v_unit
@@ -205,7 +226,8 @@ BEGIN
           END IF;
         END IF;
 
-        IF v_saved.cost_per_unit_cents IS NOT NULL AND (NOT v_admin OR v_cost = v_saved.cost_per_unit_cents) THEN
+        IF v_saved.cost_per_unit_cents IS NOT NULL
+           AND (v_use_catalog OR v_cost = v_saved.cost_per_unit_cents) THEN
           v_cost := v_saved.cost_per_unit_cents;
           v_stock_cost := v_saved.catalog_cost_stock_cents;
           v_quantity_factor := v_saved.catalog_cost_factor;
@@ -2852,6 +2874,7 @@ DECLARE
   v_source_payload jsonb;
   v_line jsonb;
   v_completed boolean := false;
+  v_admin_actor boolean := public.is_admin();
   v_result jsonb;
   v_before jsonb;
   v_expected jsonb := p_job_payload -> 'expected_version';
@@ -2988,7 +3011,8 @@ BEGIN
   END IF;
   IF v_completed THEN
     SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id', jc.product_id, 'quantity', jc.quantity, 'unit', jc.unit,
-      'customer_supplied', jc.customer_supplied, 'source_vendor_id', jc.source_vendor_id)), '[]'::jsonb)
+      'customer_supplied', jc.customer_supplied, 'source_vendor_id', jc.source_vendor_id,
+      'cost_rate', CASE WHEN NOT v_admin_actor THEN coalesce(jc.catalog_cost_stock_cents * jc.catalog_cost_factor, jc.cost_per_unit_cents) END)), '[]'::jsonb)
       INTO v_before FROM public.job_chemicals jc WHERE jc.job_id = p_job_id;
   END IF;
   IF v_stock_path = 'batch' THEN
@@ -3014,16 +3038,18 @@ BEGIN
       public._cost_step2_job_chemicals(p_job_id, v_chemicals, v_stock_path), p_performed_by, p_idempotency_key);
   END IF;
   IF v_completed AND EXISTS (
-       (SELECT product_id, quantity, unit, customer_supplied, source_vendor_id FROM jsonb_to_recordset(v_before)
-         AS b(product_id uuid, quantity numeric, unit text, customer_supplied boolean, source_vendor_id uuid)
-        EXCEPT ALL SELECT jc.product_id, jc.quantity, jc.unit, jc.customer_supplied, jc.source_vendor_id
+       (SELECT product_id, quantity, unit, customer_supplied, source_vendor_id, cost_rate FROM jsonb_to_recordset(v_before)
+         AS b(product_id uuid, quantity numeric, unit text, customer_supplied boolean, source_vendor_id uuid, cost_rate numeric)
+        EXCEPT ALL SELECT jc.product_id, jc.quantity, jc.unit, jc.customer_supplied, jc.source_vendor_id,
+          CASE WHEN NOT v_admin_actor THEN coalesce(jc.catalog_cost_stock_cents * jc.catalog_cost_factor, jc.cost_per_unit_cents) END
           FROM public.job_chemicals jc WHERE jc.job_id = p_job_id)
        UNION ALL
-       (SELECT jc.product_id, jc.quantity, jc.unit, jc.customer_supplied, jc.source_vendor_id
+       (SELECT jc.product_id, jc.quantity, jc.unit, jc.customer_supplied, jc.source_vendor_id,
+          CASE WHEN NOT v_admin_actor THEN coalesce(jc.catalog_cost_stock_cents * jc.catalog_cost_factor, jc.cost_per_unit_cents) END
           FROM public.job_chemicals jc WHERE jc.job_id = p_job_id
-        EXCEPT ALL SELECT product_id, quantity, unit, customer_supplied, source_vendor_id FROM jsonb_to_recordset(v_before)
-          AS b(product_id uuid, quantity numeric, unit text, customer_supplied boolean, source_vendor_id uuid))) THEN
-    RAISE EXCEPTION 'JOB_COMPLETED_CHEMICALS_LOCKED: This job is complete, so its chemicals can''t be changed: completion already took them from stock. Nothing was saved.' USING ERRCODE = 'P0001';
+        EXCEPT ALL SELECT product_id, quantity, unit, customer_supplied, source_vendor_id, cost_rate FROM jsonb_to_recordset(v_before)
+          AS b(product_id uuid, quantity numeric, unit text, customer_supplied boolean, source_vendor_id uuid, cost_rate numeric))) THEN
+    RAISE EXCEPTION 'JOB_COMPLETED_CHEMICALS_LOCKED: This job is complete. Keep its chemical lines and booked costs as recorded. Nothing was saved.' USING ERRCODE = 'P0001';
   END IF;
   IF v_replay AND jsonb_typeof(v_result) = 'object' THEN v_result := v_result || jsonb_build_object('replayed', true); END IF;
   RETURN v_result;

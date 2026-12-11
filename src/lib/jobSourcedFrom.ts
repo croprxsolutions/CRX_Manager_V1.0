@@ -38,6 +38,9 @@ export function jobSaveErrorMessage(error: unknown): string | null {
   if (hasErrorCodePrefix(error, 'CHEM_COST_CATALOG_MISSING')) {
     return 'Nothing was saved. Enter a cost for the chemical line whose catalog cost is missing.';
   }
+  if (hasErrorCodePrefix(error, 'CHEM_COST_SUPPLIER_CONFLICT')) {
+    return 'Nothing was saved. The selected supplier has conflicting saved costs for this product and unit. An admin must enter the cost for the line.';
+  }
   return null;
 }
 

@@ -256,8 +256,8 @@ export default function CropPrograms() {
   const selectItemProduct = (idx: number, prod: PickedProduct | null) => {
     const updated = [...formItems];
     // A different product never keeps the old rate number (#3537).
-    // Clearing the product blanks the rate too, so the next product cannot inherit it.
-    const rate = prod ? pickedProgramRate(updated[idx], prod) : { rate: 0 };
+    // Clearing the product blanks the rate and unit, so the next product cannot inherit either.
+    const rate = prod ? pickedProgramRate(updated[idx], prod) : { rate: 0, rate_unit: '' };
     updated[idx] = { ...updated[idx], ...rate, product_id: prod?.id ?? '', product_name: prod?.product_name ?? '' };
     setFormItems(updated);
   };

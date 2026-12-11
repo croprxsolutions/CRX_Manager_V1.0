@@ -52,6 +52,7 @@ test('a relinked crop program row never keeps the old rate number (#3537)', asyn
   // 0. Clearing the product blanks the rate, so the next product cannot inherit 32 oz.
   await page.getByRole('button', { name: 'Clear product' }).click();
   await expect(rate).toHaveValue('');
+  await expect(unit).toHaveValue('');
   await pick(page, oz.name);
   await expect(rate).toHaveValue('32');
 

@@ -17,9 +17,12 @@ CREATE TEMP TABLE office_calls_unbilled_reverse_tx ON COMMIT DROP AS SELECT pg_c
 -- volatility, leakproof, cost, parallel, owner, settings, argument list and sorted EXECUTE grants (with grant option
 -- and grantor), the same in any session's search_path (the #2832 fingerprint). CREATE OR REPLACE: the forward file and
 -- its reverse can run in one session.
+-- Language: plpgsql's OID differs by database (13619 on staging and in the provers, 13573 on live), so plpgsql hashes
+-- as '13619|13619' everywhere; the pins below keep their staging values. The forward file ran live with this same
+-- line (v0.3.0 row 23, Taha 2026-12-10). New fingerprints hash pg_language.lanname instead (docs/reference/gotchas.md).
 CREATE OR REPLACE FUNCTION pg_temp.office_calls_unbilled_fingerprint(p_sig text) RETURNS text LANGUAGE sql STABLE
 SET search_path = public, pg_temp AS $fp$
-  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text || '|' || p.prolang::regproc::text || '|' || p.prolang::text
+  SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prokind::text || '|' || (CASE WHEN p.prolang = (SELECT l.oid FROM pg_catalog.pg_language l WHERE l.lanname = 'plpgsql') THEN '13619|13619' ELSE p.prolang::regproc::text || '|' || p.prolang::text END)
     || '|' || p.prorettype::regtype::text || '|' || p.proretset::text || '|' || p.prosupport::text
     || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text
     || '|' || p.proleakproof::text || '|' || p.procost::text || '|' || p.proparallel::text || '|' || p.proowner::regrole::text

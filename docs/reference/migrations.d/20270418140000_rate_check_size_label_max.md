@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270418140000_rate_check_size_label_max.sql` (SQL sha256: `4d8d2a6905e517d89baa55fe9bd9538671ec6cf7e6247827a273e3d29008ba5f`) makes Rate Review and the switch to an approved rate check the label maximum saved on each product size as well as the EPA registry.
+**APPLIED LIVE 2026-12-10 05:19:57 UTC (11:19 PM Central, 2026-12-09)**, ledger version `20261210051957` carrying name `20270418140000_rate_check_size_label_max` (release v0.3.0, #3314, row 35 of 49; read-back 2026-12-10: 49 ledger rows, names equal the release files in stamp order). `20270418140000_rate_check_size_label_max.sql` (SQL sha256: `4d8d2a6905e517d89baa55fe9bd9538671ec6cf7e6247827a273e3d29008ba5f`) makes Rate Review and the switch to an approved rate check the label maximum saved on each product size as well as the EPA registry.
 
 ## Behavior contract
 

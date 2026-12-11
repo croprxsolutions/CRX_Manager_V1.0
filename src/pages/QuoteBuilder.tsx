@@ -2589,10 +2589,6 @@ export default function QuoteBuilder() {
     if (!(await confirmAutoAcres())) return null;
 
     // Validation: warn about empty sections
-    if (sections.length === 0) {
-      toast('error', 'Add a section with products before saving.');
-      return null;
-    }
     const emptySections = sections.filter((sec) => sec.items.length === 0 || sec.items.every((i) => !i.product_id));
     if (emptySections.length > 0) {
       toast('error', `Section "${emptySections[0].section_name}" has no products. Add items or remove the section.`);
@@ -4731,6 +4727,10 @@ export default function QuoteBuilder() {
   const activeProgramOpening = canImportProgram && cropProgramOpening?.quoteContext === programQuoteContext
     ? cropProgramOpening : null;
   const programSaveInProgress = formLocked || revising;
+  const programDisabledReason = otherRepsQuote ? "Only the quote's rep or an admin can add sections from a program."
+    : programSaveInProgress ? 'Wait for the save to finish.'
+    : !canImportProgram ? 'Loading the quote…' : null;
+  const programHint = programDisabledReason ?? (!customerId ? 'Choose the customer first.' : null);
   const programRead = useLoad(activeProgramOpening?.key ?? null, async () => {
     const { data, error } = await supabase.from('app_settings').select('setting_value')
       .eq('setting_key', 'crop_programs').maybeSingle();
@@ -4738,25 +4738,51 @@ export default function QuoteBuilder() {
     return data?.setting_value ?? null;
   }, { report: { tags: { source: 'fetch', page: 'quote_builder', action: 'load_crop_programs' } } });
   // Check the committed opening and edit state even if an older Confirm handler is called.
-  const programAppendRef = useRef<{ opening: NonNullable<typeof activeProgramOpening>; starterKey: string | null } | null>(null);
+  const programAppendRef = useRef<{
+    opening: NonNullable<typeof activeProgramOpening>;
+    starterKey: string | null;
+    quoteId: string;
+    customerId: string;
+    tier: number;
+  } | null>(null);
+  const importedSectionToShow = useRef<string | null>(null);
+  const restoreSectionsFocus = useRef(false);
   const closeCropProgram = useCallback(() => {
     programAppendRef.current = null;
     setCropProgramOpening(null);
   }, []);
   useEffect(() => {
-    if (cropProgramOpening && !activeProgramOpening) closeCropProgram();
+    if (cropProgramOpening && !activeProgramOpening) {
+      restoreSectionsFocus.current = true;
+      closeCropProgram();
+    }
   }, [cropProgramOpening, activeProgramOpening, closeCropProgram]);
+  useEffect(() => {
+    const importedKey = importedSectionToShow.current;
+    if (!importedKey && !restoreSectionsFocus.current) return;
+    if (loading || (isEditing && installedQuoteId !== id)) return;
+    const target = document.getElementById(`quote-section-${importedKey ?? sections[0]?._key}`);
+    if (!target) return;
+    importedSectionToShow.current = null;
+    restoreSectionsFocus.current = false;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: 'start' });
+  }, [activeProgramOpening, id, installedQuoteId, isEditing, loading, sections]);
 
   useLayoutEffect(() => {
-    programAppendRef.current = activeProgramOpening && !programSaveInProgress
-      ? { opening: activeProgramOpening, starterKey: starterSectionKey } : null;
+    programAppendRef.current = activeProgramOpening && !programSaveInProgress && tierApplied
+      ? { opening: activeProgramOpening, starterKey: starterSectionKey, quoteId: programQuoteId, customerId, tier } : null;
     return () => { programAppendRef.current = null; };
-  }, [activeProgramOpening, programSaveInProgress, starterSectionKey]);
+  }, [activeProgramOpening, customerId, programQuoteId, programSaveInProgress, starterSectionKey, tier, tierApplied]);
   const confirmCropProgram = (result: QuoteProgramImportResult) => {
     const append = programAppendRef.current;
-    if (!append || append.opening !== activeProgramOpening || result.quoteId !== programQuoteId) return false;
+    const firstSection = result.sections[0];
+    if (!firstSection || !append || append.opening !== activeProgramOpening || result.quoteId !== append.quoteId
+      || result.customerId !== append.customerId || result.tier !== append.tier) return false;
     programAppendRef.current = null;
+    importedSectionToShow.current = firstSection._key;
     setSections((prev) => appendQuoteProgramSections(prev, result.sections, append.starterKey));
+    toast('success', `Added ${result.sections.length} ${result.sections.length === 1 ? 'section' : 'sections'} from ${result.programName}. Save the quote to keep them.`);
     return true;
   };
 
@@ -5703,7 +5729,8 @@ export default function QuoteBuilder() {
         };
 
         return (
-          <Card key={sec._key} padding={false}>
+          <Card key={sec._key} id={`quote-section-${sec._key}`} role="group" aria-label={sec.section_name || 'Untitled section'}
+            tabIndex={-1} className="scroll-mt-24" padding={false}>
             <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5 md:px-4 ${isCollapsed ? '' : 'border-b border-cream-dark'}`}>
               <button
                 type="button"
@@ -5784,7 +5811,7 @@ export default function QuoteBuilder() {
                 <span className="text-xs text-secondary max-md:sr-only">Section total</span>
                 <strong className="text-[17px] md:text-lg font-semibold text-nav-dark tabular-nums whitespace-nowrap">{fmt(sectionTotal)}</strong>
               </div>
-              {(sections.length > 1 || (!readOnly && !sec.id)) && (
+              {sections.length > 1 && (
                 <ActionMenu
                   label={`Actions for section ${sec.section_name || 'Untitled section'}`}
                   disabled={editLocked}
@@ -6047,7 +6074,7 @@ export default function QuoteBuilder() {
         );
       })}
 
-      {!readOnly && <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+      {!readOnly && <div className="grid gap-3 sm:grid-cols-2">
         <button
           type="button"
           onClick={addSection}
@@ -6061,11 +6088,23 @@ export default function QuoteBuilder() {
             <span className="text-[13px] text-secondary">Group products by field or timing, like &quot;Spring pre-emerge&quot;. Each section gets its own total on the PDF.</span>
           </span>
         </button>
-        <Button variant="secondary" className="min-h-11" aria-haspopup="dialog"
-          disabled={!canImportProgram || programSaveInProgress}
-          title={otherRepsQuote ? 'Only the rep who owns this quote or an admin can add sections.' : undefined}
-          onClick={() => setCropProgramOpening({ key: nextKey(), quoteContext: programQuoteContext })}
-        >Add a crop program</Button>
+        <div className="flex flex-col">
+          <button type="button" aria-haspopup="dialog" aria-label="Add a crop program"
+            aria-describedby={programHint ? 'crop-program-hint' : undefined}
+            disabled={!!programDisabledReason}
+            onClick={() => setCropProgramOpening({ key: nextKey(), quoteContext: programQuoteContext })}
+            className="w-full flex flex-1 items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors enabled:hover:border-crx-green enabled:hover:bg-crx-green-tint disabled:opacity-50"
+          >
+            <span className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-crx-green-light text-crx-green">
+              <Plus className="w-4 h-4" aria-hidden="true" />
+            </span>
+            <span className="flex flex-col leading-snug">
+              <span className="font-semibold">Add a crop program</span>
+              <span className="text-[13px] text-secondary">Add sections from a saved program</span>
+            </span>
+          </button>
+          {programHint && <p id="crop-program-hint" className="mt-1 px-4 text-[13px] text-secondary">{programHint}</p>}
+        </div>
       </div>}
               </fieldset>
             ),
@@ -6431,6 +6470,7 @@ export default function QuoteBuilder() {
         open={activeProgramOpening !== null}
         quoteId={programQuoteId}
         canEdit={canImportProgram}
+        isAdmin={isAdmin}
         customerId={customerId || null}
         tier={tier}
         tierApplied={tierApplied}

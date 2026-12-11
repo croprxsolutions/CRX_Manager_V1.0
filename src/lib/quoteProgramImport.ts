@@ -6,6 +6,7 @@ import { FORM_UNIT_RULES, rateUnitOptionsForProduct } from './units';
 type SavedRow = {
   number: number;
   productId: string | null;
+  readable: boolean;
   savedName: string;
   rate: unknown;
   rateUnit: string | undefined;
@@ -34,8 +35,9 @@ function readRow(value: unknown, index: number): SavedRow {
   const { product_id: id, rate_unit: unit } = row;
   return {
     number: index + 1,
-    productId: typeof id === 'string' && (unit === undefined || typeof unit === 'string') ? id : null,
-    savedName: (typeof row.product_name === 'string' && row.product_name.trim()) || '(no name saved)',
+    productId: typeof id === 'string' ? id : null,
+    readable: typeof id === 'string' && (unit === undefined || typeof unit === 'string'),
+    savedName: typeof row.product_name === 'string' ? row.product_name.trim() : '',
     rate: row.rate,
     rateUnit: typeof unit === 'string' ? unit : undefined,
     pass: (typeof row.section_name === 'string' && row.section_name.trim()) || 'Program pass',
@@ -148,11 +150,12 @@ function buildLine(product: Product, tier: number, rate: number, unit: string, a
 
 type ProgramLine = ReturnType<typeof buildLine>;
 type AcceptedRow = { number: number; line: ProgramLine; stockUnit: string; staffNote: string };
-type SkippedRow = { number: number; productId: string | null; reason: string };
+type SkippedRow = { number: number; productId: string | null; productName: string; reason: string };
 type ProgramPass = { name: string; rows: (AcceptedRow | SkippedRow)[] };
 
 export type QuoteProgramPreview = {
   customerId: string;
+  tier: number;
   acres: number | null;
   passes: ProgramPass[];
   acceptedCount: number;
@@ -172,9 +175,11 @@ const MAX_QUOTE_HUNDREDTHS_AMOUNT = Number.MAX_SAFE_INTEGER / 100;
 const AMOUNT_TOO_LARGE = 'Amount too large; check the rate and acres';
 
 function checkRow(row: SavedRow, product: Product | undefined, inputs: PreviewInputs): AcceptedRow | SkippedRow {
-  const skip = (reason: string): SkippedRow => ({ number: row.number, productId: row.productId, reason });
-  if (row.productId === null) return skip(`Row ${row.number} could not be read`);
-  if (!product) return skip(`Product no longer active or not found: ${row.savedName}`);
+  const skip = (reason: string): SkippedRow => ({
+    number: row.number, productId: row.productId, productName: product?.product_name || row.savedName, reason,
+  });
+  if (!row.readable) return skip('Could not be read');
+  if (!product) return skip('Product no longer active or not found');
   if (!product.product_form || !['liquid', 'dry', 'seed', 'each'].includes(product.product_form)) {
     return skip("Product's form is not set or not supported; fix it on the product page");
   }
@@ -214,11 +219,11 @@ export function previewQuoteProgram(program: SavedProgram, inputs: PreviewInputs
     passes.set(key, pass);
     if ('line' in checked) acceptedCount++;
   }
-  return { customerId: inputs.customerId, acres: inputs.acres, passes: [...passes.values()], acceptedCount };
+  return { customerId: inputs.customerId, tier: inputs.tier, acres: inputs.acres, passes: [...passes.values()], acceptedCount };
 }
 
 function reviewValues(row: AcceptedRow | SkippedRow) {
-  if ('reason' in row) return [row.number, row.productId, row.reason];
+  if ('reason' in row) return [row.number, row.productId, row.productName, row.reason];
   const { line, stockUnit, staffNote } = row;
   const { product } = line;
   // Compare the recorded package fields in the same precedence as the quote's package label.
@@ -237,7 +242,8 @@ export function quoteProgramPreviewRowsChanged(before: QuoteProgramPreview, afte
 }
 
 export function quoteProgramPreviewChanged(before: QuoteProgramPreview, after: QuoteProgramPreview): boolean {
-  return before.customerId !== after.customerId || before.acres !== after.acres || quoteProgramPreviewRowsChanged(before, after);
+  return before.customerId !== after.customerId || before.tier !== after.tier
+    || before.acres !== after.acres || quoteProgramPreviewRowsChanged(before, after);
 }
 
 type SectionContext = {
@@ -302,7 +308,13 @@ export function buildQuoteProgramSections(
   });
 }
 
-export type QuoteProgramImportResult = { quoteId: string; sections: ProgramSectionDraft[] };
+export type QuoteProgramImportResult = {
+  quoteId: string;
+  customerId: string;
+  tier: number;
+  programName: string;
+  sections: ProgramSectionDraft[];
+};
 
 /** Call inside the quote's functional state update, using the latest sections. */
 export function appendQuoteProgramSections<T extends StarterSection>(

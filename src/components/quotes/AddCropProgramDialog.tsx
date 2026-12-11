@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { formatUSD } from '../../lib/money';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefCallback, type RefObject } from 'react';
+import { Loader2, Plus } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { formatExactCents, formatUSD, quantityTimesDollarsCents } from '../../lib/money';
 import {
   buildQuoteProgramSections, parseQuoteProgramAcres, parseQuotePrograms, previewQuoteProgram,
   quoteProgramPreviewChanged, quoteProgramPreviewRowsChanged, type QuoteProgramImportResult, type QuoteProgramPreview,
@@ -23,6 +25,7 @@ interface Props {
   quoteId: string;
   /** The page's effective edit permission, including its read-only check. */
   canEdit: boolean;
+  isAdmin?: boolean;
   customerId: string | null;
   tier: number;
   /** Must be false in the render that changes customers until the new tier is applied
@@ -45,29 +48,32 @@ interface Props {
 type Parsed = Extract<ReturnType<typeof parseQuotePrograms>, { kind: 'parsed' }>;
 type Program = Parsed['programs'][number];
 const PRICES_CHANGED = 'Prices or products changed. Check and confirm again.';
-const CONFIRM_REFUSED = 'This quote can no longer be edited. Close and reopen it.';
+const CONFIRM_REFUSED = "This quote can't be changed right now. Close this window and reload the quote.";
 const CHECK_PREVIEW = 'Check the preview, then confirm.';
+const LOADING_PRICES = "Loading this customer's prices…";
 const CONFIRM_REVIEW_MS = 400;
 const rateFormatter = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 17 });
 let importCount = 0;
 
 function pricingBlock(props: Props): string | null {
-  if (!props.customerId) return 'Choose a customer first';
-  if (!props.tierApplied) return "Loading this customer's prices";
+  if (!props.customerId) return 'Choose the customer first.';
+  if (!props.tierApplied) return LOADING_PRICES;
   if (props.productsLoadFailed) return 'Products could not be loaded. Reload the page.';
-  if (!props.referenceDataReady) return 'Products are still loading';
-  if (!props.products.some((product) => product.is_active === true)) return 'No active products to add';
+  if (!props.referenceDataReady) return 'Products are still loading.';
+  if (!props.products.some((product) => product.is_active === true)) return 'No active products to add.';
   return null;
 }
 
-function ProgramChoices({ read, parsed, selected, onSelect }: {
+function ProgramChoices({ read, parsed, selected, onSelect, isAdmin }: {
   read: ProgramsRead;
   parsed: ReturnType<typeof parseQuotePrograms>;
   selected: Program | null;
   onSelect: (program: Program) => void;
+  isAdmin?: boolean;
 }) {
   const choicesRef = useRef<HTMLDivElement>(null);
   const programs = parsed.kind === 'parsed' ? parsed.programs : [];
+  const skipped = parsed.kind === 'parsed' ? parsed.skippedProgramRows.length : 0;
   const hasChoices = read.status === 'loaded' && programs.length > 0;
   useLayoutEffect(() => {
     const choices = choicesRef.current;
@@ -96,7 +102,7 @@ function ProgramChoices({ read, parsed, selected, onSelect }: {
         <Skeleton className="h-11 w-full" />
       </div>
     ) : read.status === 'failed' ? (
-      <LoadFailedState title="Saved programs could not be loaded" onRetry={() => {
+      <LoadFailedState title="Saved programs could not be loaded." onRetry={() => {
         choicesRef.current?.focus();
         read.retry();
       }} />
@@ -112,11 +118,15 @@ function ProgramChoices({ read, parsed, selected, onSelect }: {
           if (program) onSelect(program);
         }}
       />
-    ) : <EmptyState title="No saved crop programs" />}
-    {read.status === 'loaded' && parsed.kind === 'parsed' && parsed.skippedProgramRows.length > 0 && (
-      <ul aria-label="Skipped programs" className="space-y-1 text-sm text-amber-800">
-        {parsed.skippedProgramRows.map((row) => <li key={row}>Program row {row} could not be read</li>)}
-      </ul>
+    ) : <EmptyState title="No saved crop programs." description="Ask an admin to build one under Crop Programs."
+      action={isAdmin && <Link to="/crop-programs" className="inline-flex min-h-11 items-center font-semibold text-crx-green underline">
+        Open Crop Programs
+      </Link>}
+    />}
+    {read.status === 'loaded' && skipped > 0 && (
+      <p role="status" className="mt-2 text-sm text-amber-800">
+        {skipped} saved {skipped === 1 ? 'program' : 'programs'} could not be read. Ask an admin to check Crop Programs.
+      </p>
     )}
   </div>;
 }
@@ -129,7 +139,7 @@ function ProgramPreview({ preview, version }: { preview: QuoteProgramPreview; ve
         <ul className="divide-y divide-gray-100">
           {pass.rows.map((row) => 'reason' in row ? (
             <li key={row.number} className="break-words border-l-4 border-amber-500 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              {row.reason === `Row ${row.number} could not be read` ? row.reason : <>Row {row.number} · {row.reason}</>}
+              Item {row.number}{row.productName && ` · ${row.productName}`} · {row.reason.replace(/\.$/, '')}.
             </li>
           ) : (
             <li key={row.number} className="space-y-1 px-3 py-2 text-sm">
@@ -138,10 +148,10 @@ function ProgramPreview({ preview, version }: { preview: QuoteProgramPreview; ve
                   <p className="font-medium text-nav-dark">{row.line.product.product_name}</p>
                   {productPackageText(row.line.product) && <p className="text-secondary">{productPackageText(row.line.product)}</p>}
                 </div>
-                <p className="font-semibold tabular-nums text-nav-dark">
-                  <span className="sr-only">Total: </span>
-                  {preview.acres === null ? 'Add acres' : formatUSD(row.line.total_price)}
-                </p>
+                {preview.acres === null ? <p className="text-secondary">Total needs acres</p>
+                  : <p className="font-semibold tabular-nums text-nav-dark">
+                    <span className="sr-only">Total: </span>{formatUSD(row.line.total_price)}
+                  </p>}
               </div>
               <p className="break-words tabular-nums text-secondary">
                 {rateFormatter.format(row.line.actual_rate)} {row.line.rate_unit}/acre · {formatUSD(row.line.price_per_unit)}/{row.stockUnit}
@@ -158,8 +168,8 @@ function ProgramPreview({ preview, version }: { preview: QuoteProgramPreview; ve
     ))}
     {preview.acceptedCount === 0 && (
       <p className="text-sm text-secondary">
-        {preview.passes.length === 0 ? 'This program has no products'
-          : 'Nothing in this program can be added yet; see the reasons above.'}
+        {preview.passes.length === 0 ? 'This program has no products.'
+          : 'Nothing in this program can be added yet. See the reasons above.'}
       </p>
     )}
   </div>;
@@ -280,11 +290,49 @@ function ProgramReviewNotice({ review, block, acresError, confirmRefused }: {
 }) {
   const showReview = review.programsReady && !block && !acresError;
   const notice = review.programsReady ? block ?? (showReview ? review.message : null) : null;
-  return <p role="status" className="min-h-12 text-sm font-medium text-amber-800 sm:min-h-10">
+  const loadingPrices = notice === LOADING_PRICES && !confirmRefused;
+  return <p role="status" className={`min-h-5 text-sm ${loadingPrices ? 'text-secondary' : 'font-medium text-amber-800'}`}>
+    {loadingPrices && <Loader2 aria-hidden="true" className="mr-2 inline-block size-4 motion-safe:animate-spin" />}
     {confirmRefused ? CONFIRM_REFUSED : notice}
     {confirmRefused && notice && <span className="block">{notice}</span>}
     {showReview && review.showReviewHint && <span className="block">{CHECK_PREVIEW}</span>}
   </p>;
+}
+
+function ProgramFooter({ preview, version, canConfirm, cancelRef, attachConfirm, onClose, onConfirm }: {
+  preview?: QuoteProgramPreview | null;
+  version: number;
+  canConfirm: boolean;
+  cancelRef: RefObject<HTMLButtonElement | null>;
+  attachConfirm: RefCallback<HTMLButtonElement>;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const summaryId = useId();
+  const products = preview?.acceptedCount ?? 0;
+  const sections = preview?.passes.filter((pass) => pass.rows.some((row) => 'line' in row)).length ?? 0;
+  const rows = preview?.passes.flatMap((pass) => pass.rows) ?? [];
+  const skipped = rows.length - products;
+  const totalCents = rows.reduce((sum, row) => 'line' in row ? sum + BigInt(quantityTimesDollarsCents(1, row.line.total_price)) : sum, 0n);
+  return <div className="space-y-3">
+    {preview && <p id={summaryId} className="text-sm text-secondary">
+      Adds {sections} {sections === 1 ? 'section' : 'sections'} ({products} {products === 1 ? 'product' : 'products'}). {skipped} skipped. Save the quote to keep them.
+    </p>}
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      {preview && preview.acres !== null && products > 0 && <p className="mr-auto text-sm font-semibold tabular-nums">
+        Program total {formatExactCents(totalCents)}
+      </p>}
+      <div className="ml-auto flex flex-wrap justify-end gap-2">
+        <Button ref={cancelRef} type="button" className="min-h-11" variant="secondary" onClick={onClose}>Cancel</Button>
+        <Button ref={attachConfirm} key={`${version}-${canConfirm}`} type="button" className="min-h-11" disabled={!canConfirm}
+          aria-describedby={preview ? summaryId : undefined}
+          icon={<Plus className="size-4" aria-hidden="true" />}
+          onKeyDown={(event) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); }}
+          onClick={onConfirm}
+        >{products ? `Add ${products} ${products === 1 ? 'product' : 'products'}` : 'Add to quote'}</Button>
+      </div>
+    </div>
+  </div>;
 }
 
 function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
@@ -321,7 +369,7 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   const priceBlock = pricingBlock(props);
   const { review, acres, buildPreview, select, changeAcres, replaceReview, showReviewMessage }
     = useProgramReview(props, settingValue, programsReady, priceBlock, committedVersion);
-  const block = priceBlock ?? (props.saving ? 'Wait for the save to finish' : null);
+  const block = priceBlock ?? (props.saving ? 'Wait for the save to finish.' : null);
   const preview = review.snapshot?.preview;
   const visiblePreview = programsReady && !priceBlock ? preview : null;
   const showAcres = !!review.program && programsReady;
@@ -363,7 +411,10 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
     appending.current = true;
     try {
       const sections = buildQuoteProgramSections(fresh.preview, props.currentSections, `crop-program-${++importCount}`);
-      if (props.onConfirm({ quoteId: props.quoteId, sections })) {
+      if (props.onConfirm({
+        quoteId: props.quoteId, customerId: fresh.preview.customerId, tier: fresh.preview.tier,
+        programName: fresh.program.name, sections,
+      })) {
         appended.current = true;
         onClose();
       } else {
@@ -377,26 +428,21 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
   };
 
   return <Modal open onClose={onClose} title="Add a crop program" maxWidth="max-w-2xl" footer={
-    <div className="flex flex-wrap justify-end gap-2">
-      <Button ref={cancelRef} type="button" className="min-h-11" variant="secondary" onClick={onClose}>Cancel</Button>
-      <Button ref={attachConfirm} key={`${review.version}-${canConfirm}`} type="button" className="min-h-11" disabled={!canConfirm}
-        onKeyDown={(event) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); }}
-        onClick={confirm}
-      >Confirm</Button>
-    </div>
+    <ProgramFooter preview={visiblePreview} version={review.version} canConfirm={canConfirm}
+      cancelRef={cancelRef} attachConfirm={attachConfirm} onClose={onClose} onConfirm={confirm} />
   }>
     <div className="space-y-4">
-      <ProgramChoices read={programsRead} parsed={parsed} selected={review.program} onSelect={select} />
+      <ProgramChoices read={programsRead} parsed={parsed} selected={review.program} onSelect={select} isAdmin={props.isAdmin} />
       {showAcres && (
         <div className="max-w-xs">
           <label htmlFor={acresId} className="mb-1 block text-sm font-medium text-secondary">Acres (optional)</label>
           {/* The plain input keeps the live error region mounted and mirrors Input.tsx classes. */}
-          <input ref={attachAcres} id={acresId} name="program-acres" type="text" inputMode="decimal" value={review.acresText}
+          <input ref={attachAcres} id={acresId} name="program-acres" type="text" inputMode="decimal" autoComplete="off" value={review.acresText}
             className={`min-h-11 w-full rounded-lg border bg-white px-3 py-2.5 text-base text-nav-dark
               transition-colors duration-150 focus:outline-none focus:ring-2 ${acres.error
                 ? 'border-red-500 focus:border-red-500 focus:ring-red-200'
                 : 'border-gray-300 focus:border-crx-green focus:ring-crx-green/20'}`}
-            aria-describedby={acres.error ? `${acresId}-error` : undefined}
+            aria-describedby={`${acresId}-help`}
             aria-invalid={!!acres.error}
             onChange={(event) => changeAcres(event.currentTarget.value)}
             onKeyDown={(event) => {
@@ -405,7 +451,9 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
               if (!event.repeat) confirm();
             }}
           />
-          <p id={acresId + '-error'} role="status" className="mt-1 min-h-4 text-xs text-red-600">{acres.error}</p>
+          <p id={`${acresId}-help`} role="status" className={`mt-1 min-h-4 text-xs ${acres.error ? 'text-red-600' : 'text-secondary'}`}>
+            {acres.error ?? 'Used for every product. You can change acres per line after adding.'}
+          </p>
         </div>
       )}
       <ProgramReviewNotice review={review} block={block} acresError={acres.error} confirmRefused={confirmRefused} />

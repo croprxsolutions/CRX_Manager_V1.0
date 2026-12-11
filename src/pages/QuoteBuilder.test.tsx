@@ -792,7 +792,7 @@ describe('QuoteBuilder', () => {
       await pickProgram();
       fireEvent.change(screen.getByRole('textbox', { name: 'Acres (optional)' }), { target: { value: '80' } });
       expect(screen.getByText(/Unlinked herbicide/)).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add 2 products' }));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a crop program' })).not.toBeInTheDocument());
     }
 
@@ -804,7 +804,10 @@ describe('QuoteBuilder', () => {
         conversions: opening.conversions, acres: 80,
       });
       expect(preview.acceptedCount).toBe(2);
-      return { quoteId: opening.quoteId, sections: buildQuoteProgramSections(preview, opening.currentSections, 'test-program') };
+      return {
+        quoteId: opening.quoteId, customerId: preview.customerId, tier: preview.tier, programName: program.name,
+        sections: buildQuoteProgramSections(preview, opening.currentSections, 'test-program'),
+      };
     }
 
     it('reads the setting when opened, retries a reported failure, and cancels cleanly', async () => {
@@ -816,10 +819,10 @@ describe('QuoteBuilder', () => {
       expect(programRead).not.toHaveBeenCalled();
       fireEvent.click(importButton());
       expect(await screen.findByText('Loading saved programs…')).toBeInTheDocument();
-      expect(screen.queryByText('No saved crop programs')).not.toBeInTheDocument();
+      expect(screen.queryByText('No saved crop programs.')).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       fireEvent.click(importButton());
-      expect(await screen.findByText('Saved programs could not be loaded')).toBeInTheDocument();
+      expect(await screen.findByText('Saved programs could not be loaded.')).toBeInTheDocument();
       expect(mockSentryCaptureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
         tags: { source: 'fetch', page: 'quote_builder', action: 'load_crop_programs' },
       }));
@@ -849,7 +852,7 @@ describe('QuoteBuilder', () => {
     it.each([
       { starter: 'untouched', kept: [] },
       { starter: 'renamed while open', kept: ['Existing notes'] },
-      { starter: 'removed and re-added', kept: ['Section 1'] },
+      { starter: 'removed with another section present', kept: ['Section 2'] },
       { starter: 'with a second section', kept: ['Section 1', 'Section 2'] },
     ])('imports into a new draft with the starter $starter', async ({ starter, kept }) => {
       setUp();
@@ -857,12 +860,12 @@ describe('QuoteBuilder', () => {
       const customer = await screen.findByRole('combobox', { name: 'Customer' });
       fireEvent.change(customer, { target: { value: 'Farm' } });
       fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
-      if (starter === 'removed and re-added') {
+      if (starter === 'removed with another section present' || starter === 'with a second section') {
+        fireEvent.click(screen.getByRole('button', { name: /Add a section/ }));
+      }
+      if (starter === 'removed with another section present') {
         fireEvent.click(screen.getByRole('button', { name: 'Actions for section Section 1' }));
         fireEvent.click(screen.getByRole('menuitem', { name: 'Remove section' }));
-      }
-      if (starter === 'removed and re-added' || starter === 'with a second section') {
-        fireEvent.click(screen.getByRole('button', { name: /Add a section/ }));
       }
       fireEvent.click(importButton());
       if (starter === 'renamed while open') {
@@ -881,7 +884,16 @@ describe('QuoteBuilder', () => {
       expect(names()).toEqual(['Section 1', 'Pre-emerge', 'Post-emerge']);
     });
 
-    it('can remove all imported sections and add a new section, and cannot save the empty quote', async () => {
+    it('replaces the starter created when a saved quote loads with zero sections', async () => {
+      setUp({ sections: [], items: [] });
+      renderQuoteBuilder(fixture.quote.id);
+      await screen.findByDisplayValue('Section 1');
+      fireEvent.click(importButton());
+      await confirmImport();
+      expect(names()).toEqual(['Pre-emerge', 'Post-emerge']);
+    });
+
+    it('keeps the last imported section under the same removal rule as a hand-added section', async () => {
       setUp();
       renderQuoteBuilder();
       const customer = await screen.findByRole('combobox', { name: 'Customer' });
@@ -889,16 +901,75 @@ describe('QuoteBuilder', () => {
       fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
       fireEvent.click(importButton());
       await confirmImport();
-      for (const name of ['Pre-emerge', 'Post-emerge']) {
-        fireEvent.click(screen.getByRole('button', { name: `Actions for section ${name}` }));
-        fireEvent.click(screen.getByRole('menuitem', { name: 'Remove section' }));
-      }
-      expect(screen.queryByRole('textbox', { name: 'Section name' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for section Pre-emerge' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Remove section' }));
+      expect(names()).toEqual(['Post-emerge']);
+      expect(screen.queryByRole('button', { name: 'Actions for section Post-emerge' })).not.toBeInTheDocument();
+    });
+
+    it('sends the same save_quote item payload for hand and program lines with equal explicit inputs', async () => {
+      setUp({ sections: [], items: [] });
+      renderQuoteBuilder(fixture.quote.id);
+      await screen.findByDisplayValue('Section 1');
+      fireEvent.click(screen.getByRole('button', { name: 'Add one' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Select product' }));
+      const picker = await screen.findByPlaceholderText(/search by name, SKU, category, or vendor/i);
+      fireEvent.change(picker, { target: { value: product.product_name } });
+      fireEvent.click(await screen.findByRole('button', { name: new RegExp(product.product_name) }));
+      fireEvent.change(screen.getByRole('spinbutton', { name: 'Actual rate' }), { target: { value: '32' } });
+      fireEvent.click(screen.getByRole('button', { name: /Rate unit/ }));
+      fireEvent.click(screen.getByRole('option', { name: 'fl oz' }));
+      fireEvent.change(screen.getByRole('spinbutton', { name: 'Acres' }), { target: { value: '80' } });
+      fireEvent.click(importButton());
+      await confirmImport();
       fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Add a section with products before saving.'));
-      expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
-      fireEvent.click(screen.getByRole('button', { name: /Add a section/ }));
-      expect(names()).toEqual(['Section 1']);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      const [, args] = mockRpc.mock.calls.find(([name]) => name === 'save_quote')!;
+      const { p_sections: [hand, imported] } = args as { p_sections: Array<{ items: Array<Record<string, unknown>> }> };
+      const { client_key: handKey, ...handPayload } = hand.items[0];
+      const { client_key: importKey, ...importPayload } = imported.items[0];
+      expect(handKey).not.toBe(importKey);
+      expect(handPayload).toEqual(importPayload);
+    });
+
+    it('refuses stale customer and tier results in the page even if the dialog reports success', async () => {
+      setUp();
+      renderQuoteBuilder(fixture.quote.id);
+      await screen.findByDisplayValue('Products');
+      fireEvent.click(importButton());
+      await pickProgram();
+      const opening = lastOpening();
+      const result = resultFor(opening);
+      expect(opening.onConfirm({ ...result, tier: 3 })).toBe(false);
+      expect(opening.onConfirm({ ...result, customerId: 'other-customer' })).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Clear customer' }));
+      expect(lastOpening().customerId).toBeNull();
+      expect(opening.onConfirm(result)).toBe(false);
+      expect(names()).toEqual(['Products']);
+    });
+
+    it('refuses a Confirm from a previous new-draft instance after returning from an open quote', async () => {
+      setUp();
+      render(<MemoryRouter initialEntries={['/quotes']}>
+        <Link to={`/quotes/${fixture.quote.id}`}>Open saved quote</Link>
+        <Link to="/quotes">Start another draft</Link>
+        <Routes><Route path="/quotes/:id?" element={<QuoteBuilder />} /></Routes>
+      </MemoryRouter>);
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Customer' }), { target: { value: 'Farm' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
+      fireEvent.click(importButton());
+      await pickProgram();
+      const opening = lastOpening();
+      const result = resultFor(opening);
+      fireEvent.click(screen.getByRole('link', { name: 'Open saved quote' }));
+      await screen.findByDisplayValue('Products');
+      fireEvent.click(screen.getByRole('link', { name: 'Start another draft' }));
+      await waitFor(() => expect(importButton()).toBeEnabled());
+      fireEvent.click(importButton());
+      expect(lastOpening().quoteId).not.toBe(opening.quoteId);
+      expect(lastOpening().onConfirm(result)).toBe(false);
+      expect(opening.onConfirm(result)).toBe(false);
+      expect(names()).toHaveLength(1);
     });
 
     it('refuses a pending Confirm while a Save is in progress', async () => {
@@ -914,6 +985,7 @@ describe('QuoteBuilder', () => {
       fireEvent.click(save);
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
       expect(lastOpening().saving).toBe(true);
+      expect(importButton()).toHaveAccessibleDescription('Wait for the save to finish.');
       expect(opening.onConfirm(resultFor(opening))).toBe(false);
       expect(names()).toEqual(['Products']);
     });
@@ -935,6 +1007,7 @@ describe('QuoteBuilder', () => {
       expect(screen.queryByRole('dialog', { name: 'Add a crop program' })).not.toBeInTheDocument();
       expect(opening.onConfirm(resultFor(opening))).toBe(false);
       expect(names()).toEqual(['Booked section']);
+      await waitFor(() => expect(screen.getByRole('group', { name: 'Booked section' })).toHaveFocus());
     });
   });
 

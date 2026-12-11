@@ -75,7 +75,7 @@ Unit lookups in checks 4 and 7 use **the calculator's own matching** (`getConver
 - Nothing is stored until Save; Save, failure, lost-reply retry and two-editor behavior are the existing `save_quote` behavior, proved below.
 
 ### Undo
-Before Save, the rep removes imported sections like any section. If the starter was replaced and every imported section is removed, the rep adds a section as today. After Save, the sections follow the quote's normal lifecycle (editable while draft/revised; sent, booked, job-linked or invoiced work follows the existing correction paths). Imported lines carry no import marker; they are ordinary lines.
+Before Save, the rep removes imported sections like any section, under today's rule (the last remaining section is not removable; its lines are). After Save, the sections follow the quote's normal lifecycle (editable while draft/revised; sent, booked, job-linked or invoiced work follows the existing correction paths). Imported lines carry no import marker; they are ordinary lines.
 
 ## 3. Delivery
 

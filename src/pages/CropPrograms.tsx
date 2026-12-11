@@ -341,7 +341,7 @@ export default function CropPrograms() {
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-1">
           <SplitHeading title="Crop" accent="Programs" />
-          <HelpTip text="Build reusable programs for jobs and quotes. On a job, choose Load Program. On a quote, choose Add a crop program, review the passes and prices, then confirm and save. If a missing or inactive product is skipped, an admin can re-link it here." />
+          <HelpTip text="Build reusable programs for jobs and quotes. On a job, choose Load Program. On a quote, choose the customer first. Then choose Add a crop program and review the sections and prices. Add the products and save. If a product is missing or inactive, an admin can edit the program and choose the product again." />
         </span>
         {/* Saving rewrites the whole program list, so it must never start from a list that failed to load.
             (Until a read finishes, the page renders only the loading skeleton above, so no save can start early.) */}

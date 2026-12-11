@@ -109,7 +109,7 @@ describe('quote crop program amounts', () => {
     expect(drafts(tier2(10, null))[0].items[0]).toMatchObject({ price_per_unit: 10, total_price: 200 });
     expect(drafts(tier2(10, 0))[0].items[0]).toMatchObject({ price_per_unit: 0, total_price: 0 });
     expect(tier2(null, null).passes[0].rows).toEqual([
-      { number: 1, productId: liquid.id, reason: "No price for this customer's tier" },
+      { number: 1, productId: liquid.id, productName: liquid.product_name, reason: "No price for this customer's tier" },
     ]);
   });
 
@@ -148,15 +148,15 @@ describe('strict programs and ordered row checks (proof 3)', () => {
   });
 
   it.each<{ label: string; row: unknown; inputs?: PreviewOptions; reason: string }>([
-    { label: 'non-object row', row: null, reason: 'Row 1 could not be read' },
-    { label: 'null unit is a malformed row even with a missing product', row: { product_id: 'missing', rate_unit: null }, reason: 'Row 1 could not be read' },
+    { label: 'non-object row', row: null, reason: 'Could not be read' },
+    { label: 'null unit is a malformed row even with a missing product', row: { product_id: 'missing', rate_unit: null }, reason: 'Could not be read' },
     { label: 'inactive even when its form and rate are invalid', row: { ...liquidRow, rate: null },
       inputs: { products: [{ ...liquid, is_active: false, product_form: null }] },
-      reason: 'Product no longer active or not found: Saved liquid name' },
+      reason: 'Product no longer active or not found' },
     { label: 'unlinked ID never falls back to name', row: { ...liquidRow, product_id: 'gone', product_name: liquid.product_name },
-      reason: 'Product no longer active or not found: Current liquid name' },
+      reason: 'Product no longer active or not found' },
     { label: 'missing name', row: { ...liquidRow, product_id: 'gone', product_name: ' ' },
-      reason: 'Product no longer active or not found: (no name saved)' },
+      reason: 'Product no longer active or not found' },
     { label: 'no form before unknown stock', row: liquidRow, inputs: { products: [{ ...liquid, product_form: null, inventory_unit: '?' }] },
       reason: "Product's form is not set or not supported; fix it on the product page" },
     { label: 'capitalized form', row: liquidRow, inputs: { products: [{ ...liquid, product_form: 'Liquid' as Product['product_form'] }] },
@@ -310,6 +310,7 @@ describe('quote crop program drafts', () => {
     expect(rows).toEqual(programRows.map((row, index) => ({
       number: index + 1,
       productId: row.product_id,
+      productName: [liquid, dry, seed].find((product) => product.id === row.product_id)?.product_name,
       reason: 'Enter acres as a number of 0 or more.',
     })));
   });

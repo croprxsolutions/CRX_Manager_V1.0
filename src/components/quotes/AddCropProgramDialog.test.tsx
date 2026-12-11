@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import type { Product } from '../../types';
 import AddCropProgramDialog from './AddCropProgramDialog';
 
@@ -53,7 +54,7 @@ function openDialog(overrides?: Partial<Props>) {
   };
 }
 
-const confirmButton = () => screen.getByRole('button', { name: 'Confirm' });
+const confirmButton = () => screen.getByRole('button', { name: /^Add (?:to quote|\d+ products?)$/ });
 const acresBox = () => screen.getByRole('textbox', { name: 'Acres (optional)' });
 const programChoice = () => screen.getByRole('button', { name: /Crop program/ });
 const clickAfterReview = () => {
@@ -71,7 +72,7 @@ describe('AddCropProgramDialog', () => {
     const { update } = openDialog({ programsRead: { status: 'loading' } });
     const loading = screen.getByText('Loading saved programs…');
     expect(loading).toHaveAttribute('role', 'status');
-    expect(screen.queryByText('No saved crop programs')).not.toBeInTheDocument();
+    expect(screen.queryByText('No saved crop programs.')).not.toBeInTheDocument();
     update({ programsRead: { status: 'failed', retry } });
     expect(screen.getByRole('alert')).toHaveTextContent('Saved programs could not be loaded');
     expect(loading).toBeInTheDocument();
@@ -89,8 +90,16 @@ describe('AddCropProgramDialog', () => {
     update({ programsRead: { status: 'loaded', settingValue: 'broken' } });
     expect(screen.getByRole('alert')).toHaveTextContent('Saved programs could not be read. Ask an admin to check Crop Programs.');
     update({ programsRead: { status: 'loaded', settingValue: null } });
-    expect(screen.getByText('No saved crop programs')).toBeVisible();
+    expect(screen.getByText('No saved crop programs.')).toBeVisible();
+    expect(screen.getByText('Ask an admin to build one under Crop Programs.')).toBeVisible();
+    expect(screen.queryByRole('link', { name: 'Open Crop Programs' })).not.toBeInTheDocument();
     expect(confirmButton()).toBeDisabled();
+  });
+
+  it('links admins to Crop Programs when the list is empty', () => {
+    render(<MemoryRouter><AddCropProgramDialog {...base} isAdmin programsRead={{ status: 'loaded', settingValue: null }}
+      onConfirm={() => false} onClose={() => {}} /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'Open Crop Programs' })).toHaveAttribute('href', '/crop-programs');
   });
 
   it('focuses the crop program choice when the modal opens and returns focus to the opener', async () => {
@@ -135,7 +144,7 @@ describe('AddCropProgramDialog', () => {
       { ...program, items: [{ ...row, rate: 64 }] },
       { ...program, name: 'Inactive program', is_active: false },
     ]) } });
-    expect(screen.getByText('Program row 2 could not be read')).toBeVisible();
+    expect(screen.getByText('1 saved program could not be read. Ask an admin to check Crop Programs.')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: /Crop program/ }));
     const list = within(screen.getByRole('listbox'));
     expect(list.getAllByText('Corn · 2027')).toHaveLength(2);
@@ -145,7 +154,7 @@ describe('AddCropProgramDialog', () => {
     expect(screen.getByText('Current product')).toBeVisible();
     expect(screen.getByText('2.5 Gal')).toBeVisible();
     expect(screen.getByText('64 fl oz/acre · $7.25/Gal')).toBeVisible();
-    expect(screen.getByText('Add acres')).toBeVisible();
+    expect(screen.getByText('Total needs acres')).toBeVisible();
     expect(screen.getByText('(staff note, not printed)')).toBeVisible();
     expect(screen.getByRole('dialog')).not.toHaveTextContent(/\$0\.00|\$2\.33|profit|margin|cost|Old product/i);
     fireEvent.change(acresBox(), { target: { value: '80' } });
@@ -160,13 +169,13 @@ describe('AddCropProgramDialog', () => {
   });
 
   it.each([
-    [{ customerId: null }, 'Choose a customer first'],
-    [{ customerId: '' }, 'Choose a customer first'],
-    [{ tierApplied: false }, "Loading this customer's prices"],
-    [{ referenceDataReady: false, products: [] }, 'Products are still loading'],
+    [{ customerId: null }, 'Choose the customer first.'],
+    [{ customerId: '' }, 'Choose the customer first.'],
+    [{ tierApplied: false }, "Loading this customer's prices…"],
+    [{ referenceDataReady: false, products: [] }, 'Products are still loading.'],
     [{ productsLoadFailed: true, products: [] }, 'Products could not be loaded. Reload the page.'],
-    [{ products: [] }, 'No active products to add'],
-    [{ saving: true }, 'Wait for the save to finish'],
+    [{ products: [] }, 'No active products to add.'],
+    [{ saving: true }, 'Wait for the save to finish.'],
   ] satisfies [Partial<Props>, string][])('guards Confirm with %j', (overrides, message) => {
     const { onConfirm } = openDialog(overrides);
     pick();
@@ -180,9 +189,9 @@ describe('AddCropProgramDialog', () => {
   it('blocks visible incomplete acres, describes the error, and clears it on blank', () => {
     const { onConfirm } = openDialog();
     pick();
-    const acresStatus = document.getElementById(`${acresBox().id}-error`);
+    const acresStatus = document.getElementById(`${acresBox().id}-help`);
     expect(acresStatus).toHaveAttribute('role', 'status');
-    expect(acresStatus).toBeEmptyDOMElement();
+    expect(acresStatus).toHaveTextContent('Used for every product. You can change acres per line after adding.');
     for (const text of ['-', 'e', '5e', '-1']) {
       fireEvent.change(acresBox(), { target: { value: text } });
       expect(acresBox()).toHaveValue(text);
@@ -198,10 +207,10 @@ describe('AddCropProgramDialog', () => {
     }
     expect(onConfirm).not.toHaveBeenCalled();
     fireEvent.change(acresBox(), { target: { value: '' } });
-    expect(acresBox()).not.toHaveAttribute('aria-describedby');
+    expect(acresBox()).toHaveAccessibleDescription('Used for every product. You can change acres per line after adding.');
     expect(acresBox()).not.toHaveClass('border-red-500');
     expect(acresStatus).toBeInTheDocument();
-    expect(acresStatus).toBeEmptyDOMElement();
+    expect(acresStatus).toHaveTextContent('Used for every product. You can change acres per line after adding.');
     clickAfterReview();
     const [result] = onConfirm.mock.calls[0];
     expect(result.quoteId).toBe(base.quoteId);
@@ -248,7 +257,7 @@ describe('AddCropProgramDialog', () => {
     expect(input).toHaveValue('.');
     expect(input).toHaveFocus();
     expect(input).toHaveAttribute('aria-invalid', 'false');
-    expect(document.getElementById(`${input.id}-error`)).toBeEmptyDOMElement();
+    expect(input).toHaveAccessibleDescription('Used for every product. You can change acres per line after adding.');
     expect(confirmButton()).toBeDisabled();
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(onConfirm).not.toHaveBeenCalled();
@@ -274,8 +283,8 @@ describe('AddCropProgramDialog', () => {
       ] }]) },
     });
     pick();
-    expect(screen.getAllByText(/Product no longer active or not found: Old product/)).toHaveLength(5);
-    expect(screen.getByText('Nothing in this program can be added yet; see the reasons above.')).toBeVisible();
+    expect(screen.getAllByText(/Old product.*Product no longer active or not found/)).toHaveLength(5);
+    expect(screen.getByText('Nothing in this program can be added yet. See the reasons above.')).toBeVisible();
     expect(screen.getAllByRole('listitem')[0]).toHaveClass('bg-amber-50', 'border-l-4', 'border-amber-500');
     expect(confirmButton()).toBeDisabled();
     fireEvent.click(confirmButton());
@@ -285,7 +294,7 @@ describe('AddCropProgramDialog', () => {
   it('explains an empty program', () => {
     openDialog({ programsRead: { status: 'loaded', settingValue: JSON.stringify([{ ...program, items: [] }]) } });
     pick();
-    expect(screen.getByText('This program has no products')).toBeVisible();
+    expect(screen.getByText('This program has no products.')).toBeVisible();
     expect(confirmButton()).toBeDisabled();
   });
 
@@ -359,7 +368,7 @@ describe('AddCropProgramDialog', () => {
     fireEvent.change(acresBox(), { target: { value: '5e' } });
     update({ customerId: 'other', tier: 2 });
     expect(acresBox()).toHaveValue('');
-    expect(acresBox()).not.toHaveAttribute('aria-describedby');
+    expect(acresBox()).toHaveAccessibleDescription('Used for every product. You can change acres per line after adding.');
     expect(screen.getByText('32 fl oz/acre · $10.00/Gal')).toBeVisible();
     expect(screen.getByText('Prices or products changed. Check and confirm again.')).toBeVisible();
     expect(onConfirm).not.toHaveBeenCalled();
@@ -418,7 +427,7 @@ describe('AddCropProgramDialog', () => {
     fireEvent.change(acresBox(), { target: { value: '80' } });
     update({ customerId: 'other', tierApplied: false });
     expect(acresBox()).toHaveValue('');
-    expect(screen.getByText("Loading this customer's prices")).toBeVisible();
+    expect(screen.getByText("Loading this customer's prices…")).toBeVisible();
     expect(screen.queryByText('32 fl oz/acre · $7.25/Gal')).not.toBeInTheDocument();
     expect(confirmButton()).toBeDisabled();
     fireEvent.keyDown(acresBox(), { key: 'Enter' });
@@ -458,7 +467,7 @@ describe('AddCropProgramDialog', () => {
     update({ products: [{ ...product, is_active: false }, { ...product, id: 'still-active' }] });
     confirmButton().focus();
     clickAfterReview();
-    expect(screen.getByText(/Row 1 · Product no longer active or not found: Old product/)).toBeVisible();
+    expect(screen.getByText(/Item 1 · Old product · Product no longer active or not found/)).toBeVisible();
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
     expect(screen.getByText(/Prices or products changed/)).toHaveAttribute('role', 'status');
     expect(confirmButton()).toBeDisabled();
@@ -499,7 +508,7 @@ describe('AddCropProgramDialog', () => {
   it('refreshes an all-skipped preview when reference data becomes ready', () => {
     const { update } = openDialog({ referenceDataReady: false });
     pick();
-    expect(screen.getByText('Products are still loading')).toBeVisible();
+    expect(screen.getByText('Products are still loading.')).toBeVisible();
     update({ referenceDataReady: true, products: [{ ...product, inventory_unit: 'Unknown' }] });
     expect(screen.getByText(/Product's stock unit can't be used/)).toBeVisible();
     expect(confirmButton()).toBeDisabled();
@@ -514,7 +523,7 @@ describe('AddCropProgramDialog', () => {
     const { update } = openDialog({ programsRead });
     pick();
     update({ customerId: 'new', tier: 2, saving: true });
-    expect(screen.getByText('Wait for the save to finish')).toBeVisible();
+    expect(screen.getByText('Wait for the save to finish.')).toBeVisible();
     expect(screen.queryByText(/Prices or products changed/)).not.toBeInTheDocument();
     update({ customerId: 'new', tier: 2, saving: false });
     expect(screen.getByText(/Prices or products changed/)).toBeVisible();
@@ -572,12 +581,12 @@ describe('AddCropProgramDialog', () => {
     onConfirm.mockReturnValueOnce(false);
     pick();
     clickAfterReview();
-    expect(screen.getByText('This quote can no longer be edited. Close and reopen it.')).toBeVisible();
+    expect(screen.getByText("This quote can't be changed right now. Close this window and reload the quote.")).toBeVisible();
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(confirmButton());
     expect(onConfirm).toHaveBeenCalledOnce();
     expect(screen.getByText('Check the preview, then confirm.').closest('[role="status"]'))
-      .toBe(screen.getByText('This quote can no longer be edited. Close and reopen it.'));
+      .toBe(screen.getByText("This quote can't be changed right now. Close this window and reload the quote."));
     clickAfterReview();
     clickAfterReview();
     expect(onConfirm).toHaveBeenCalledTimes(2);
@@ -591,7 +600,7 @@ describe('AddCropProgramDialog', () => {
 
   it('keeps the refused Confirm notice through acres edits and clears it on reopening', () => {
     const { update, onConfirm, onClose } = openDialog();
-    const notice = 'This quote can no longer be edited. Close and reopen it.';
+    const notice = "This quote can't be changed right now. Close this window and reload the quote.";
     onConfirm.mockReturnValueOnce(false);
     pick();
     fireEvent.click(confirmButton());

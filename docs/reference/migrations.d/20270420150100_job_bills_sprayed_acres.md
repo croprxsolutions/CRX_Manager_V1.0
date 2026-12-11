@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270420150100_job_bills_sprayed_acres.sql` (LF-normalized SQL sha256: `720433ebda2fd5b7ac1c60cf5c03f544e812e9b070ac9a0027c081f5b7155ecc`). KI-185 (#2176, HIGH; decision 33 and
+**APPLIED LIVE 2026-12-10 05:26:20 UTC (11:26 PM Central, 2026-12-09)**, ledger version `20261210052620` carrying name `20270420150100_job_bills_sprayed_acres` (release v0.3.0, #3314, row 49 of 49; read-back 2026-12-10: 49 ledger rows, names equal the release files in stamp order). `20270420150100_job_bills_sprayed_acres.sql` (LF-normalized SQL sha256: `720433ebda2fd5b7ac1c60cf5c03f544e812e9b070ac9a0027c081f5b7155ecc`). KI-185 (#2176, HIGH; decision 33 and
 Mason's 2026-11-22 answers 1-4). Contract: `docs/plans/2026-11-22-job-bills-sprayed-acres-CONTRACT.md`. Adds
 `application_records.sprayed_revision` and `planned_acres`; seven private helpers (`_job_sprayed_qty_20270418`, `_job_field_sprayed_20270418`,
 `_job_sprayed_record_20270418`, `_job_sprayed_total_20270418`, `_job_line_sprayed_qty_20270418`,

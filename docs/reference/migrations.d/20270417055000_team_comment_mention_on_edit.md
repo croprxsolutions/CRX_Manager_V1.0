@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** Team Board #2961. SQL SHA-256 `9373c12a744cd3d27662f0a046b484dc299fb6a7798378a1fc73138eb4f29842` for `20270417055000_team_comment_mention_on_edit.sql`.
+**APPLIED LIVE 2026-12-10 05:01:37 UTC (11:01 PM Central, 2026-12-09)**, ledger version `20261210050137` carrying name `20270417055000_team_comment_mention_on_edit` (release v0.3.0, #3314, row 16 of 49; read-back 2026-12-10: 49 ledger rows, names equal the release files in stamp order). Team Board #2961. SQL SHA-256 `9373c12a744cd3d27662f0a046b484dc299fb6a7798378a1fc73138eb4f29842` for `20270417055000_team_comment_mention_on_edit.sql`.
 
 ## Behavior contract
 

@@ -532,6 +532,7 @@ These lived only in one machine's agent-memory notes, where a session finds them
 | A parked migration's apply proofs minted early, in another session, fail closed: drift-reviewer CHECK 6 needs live `list_migrations` high-water evidence from the applying session. | Mint the apply proofs only in the session that applies it, after recording that evidence. |
 | A parked migration whose md5/baseline preflight fails is obsolete; the live schema has moved past it. | Retire it with the `SUPERSEDED-` prefix. Never refresh its pinned hashes to make it run. |
 | A parked migration without the exact header and pin sends the candidate guard to `unknown` and fails CI. | It needs a bare `-- STATUS: NOT APPLIED` header and an exact `` SQL sha256: `<hex>` `` pin matching its LOCAL CANDIDATE record in `docs/reference/migrations.d/`. |
+| A pinned function fingerprint that hashes `p.prolang` (the language OID, e.g. `p.prolang::regproc::text \|\| '\|' \|\| p.prolang::text`) differs between databases for plpgsql: 13619 on staging and in the provers, 13573 on live. v0.3.0's row 23 refused live on 2026-12-10 for this alone. | Hash the language name: `JOIN pg_catalog.pg_language l ON l.oid = p.prolang` and use `l.lanname`. Never put an OID in a pinned hash. |
 
 ---
 

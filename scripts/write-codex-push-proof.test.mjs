@@ -33,6 +33,8 @@ import {
   solRoundLine,
   solRoundGate,
   solRoundStatusLine,
+  verifiedPreprIssue,
+  PREPR_APPROVAL_LINE,
   futureDecisionLogDates,
   centralDate,
   cleanMainMergeParent,
@@ -2459,7 +2461,102 @@ not json
     assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-99-99 — Bad date", "**Decision (Mason):** #1653"), today }).refuse, true, "round stop: an impossible date does not count (Luna LOW)");
     assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-09 — Token", "**Decision (Mason):** #1653abc"), today }).refuse, true, "round stop: #1653abc does not name #1653 (Luna LOW)");
     assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: "", today }).refuse, true, "round stop: an unreadable decision log refuses");
-    assert.match(solRoundGate({ round: 6, prNumber: null, decisionLog: named, today }).message, /open the PR/, "round stop: no PR yet says open it first");
+    assert.match(solRoundGate({ round: 6, prNumber: null, decisionLog: named, today }).message, /heading names only the open issue this branch fixes as #<issue> and only this exact branch in backticks/, "round stop: no PR yet says name the issue and branch");
+    // Pre-PR unlock (Mason, 2026-12-11, #3330): an open issue plus the exact branch, verified on GitHub.
+    {
+      const branch = "codex/fix-3330-job-cost";
+      const yes = PREPR_APPROVAL_LINE;
+      const decide = "**Decision (Mason, 2026-11-09):** run round 6.";
+      const go = `${decide}\n${yes}`;
+      const issueLog = logWith(`2026-11-09 — Issue #3330 on \`${branch}\` Sol round 6`, go);
+      const calls = [];
+      const tick = (b) => `\`${b}\``;
+      const gh = ({ pulls = [[{ number: 7, head: { ref: "other/branch", sha: "b".repeat(40) } }]], issue = { number: 3330, state: "open" }, fail = "" } = {}) => (args) => {
+        calls.push(args.join(" "));
+        if (fail && args.join(" ").includes(fail)) throw new Error("gh failed");
+        return JSON.stringify(args[1].includes("/pulls?") ? pulls : issue);
+      };
+      const verify = (opts, log = issueLog, b = branch) => verifiedPreprIssue({ decisionLog: log, branch: b, today, gh: gh(opts), owner: "croprxsolutions", name: "CRX_Manager_V1.0", headSha: "a".repeat(40) });
+      const heading = (h, body = go) => verify({}, logWith(h, body));
+      assert.equal(verify(), 3330, "pre-PR: an open issue named with the exact branch verifies");
+      assert.match(calls.at(-1), /pulls\?state=open/, "pre-PR: the open-PR list is read last, after the issue (Sol MED)");
+      assert.equal(verify({ pulls: [[{ number: 9, head: { ref: branch, sha: "c".repeat(40) } }]] }), null, "pre-PR: an open PR on the branch must be named instead");
+      assert.equal(verify({ pulls: [[{ number: 9, head: { ref: "renamed", sha: "A".repeat(40) } }]] }), null, "pre-PR: a PR on this exact commit under another branch name blocks (Sol r3 MED)");
+      assert.equal(verify({ pulls: [[{ head: { ref: "other/branch", sha: "b".repeat(40) } }]] }), null, "pre-PR: a PR record without a number refuses (Sol r3 LOW)");
+      assert.equal(verify({ pulls: [[{ number: 9, head: { ref: "other/branch" } }]] }), null, "pre-PR: a PR record without a head commit refuses (Sol r3 LOW)");
+      assert.equal(verifiedPreprIssue({ decisionLog: issueLog, branch, today, gh: gh(), owner: "o", name: "n" }), null, "pre-PR: no head commit refuses");
+      assert.equal(heading(`2026-11-09 — Issue other-repo-#3330 on ${tick(branch)}`), null, "pre-PR: a hyphen-prefixed number is not the local issue (Sol r3 MED)");
+      assert.equal(heading(`2026-11-09 — Issue (#3330) on ${tick(branch)}`), 3330, "pre-PR: a number in parentheses counts");
+      assert.equal(verify({ pulls: [[{ number: 9, head: { ref: branch.toUpperCase(), sha: "c".repeat(40), repo: { full_name: "fork/CRX" } } }]] }), null, "pre-PR: a fork's PR with this branch name also blocks (Sol MED)");
+      assert.equal(verify({ pulls: [[{ number: 9 }]] }), null, "pre-PR: a PR entry without a branch name refuses");
+      assert.equal(verify({ fail: "/pulls?" }), null, "pre-PR: an unreadable PR list refuses");
+      assert.equal(verify({ pulls: {} }), null, "pre-PR: a PR list that is not pages refuses");
+      assert.equal(verify({ pulls: [] }), null, "pre-PR: an empty answer with no pages refuses (Terra LOW)");
+      assert.equal(verify({ fail: "/issues/" }), null, "pre-PR: an unreadable issue refuses");
+      assert.equal(verify({ issue: { number: 3330, state: "closed" } }), null, "pre-PR: a closed issue refuses");
+      assert.equal(verify({ issue: { number: 3330, state: "open", pull_request: {} } }), null, "pre-PR: a pull request number refuses");
+      assert.equal(verify({ issue: { number: 3331, state: "open" } }), null, "pre-PR: a mismatched issue answer refuses");
+      assert.equal(verify({}, issueLog, "codex/fix-3330-job"), null, "pre-PR: a different branch refuses (prefix of the named one)");
+      assert.equal(verify({}, issueLog, ""), null, "pre-PR: a detached head refuses");
+      // Only the heading counts: one #<n> and one backticked name equal to the branch (Terra LOW; Sol MED/LOW).
+      assert.equal(verify({ issue: { number: 4000, state: "open" } }, logWith(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide} See also #4000.\n${yes}`)), null, "pre-PR: an unrelated open issue in the body never unlocks");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide} Background #4000 and ${tick("other/branch")}.\n${yes}`), 3330, "pre-PR: body mentions are ignored");
+      assert.equal(heading(`2026-11-09 — Round 6 on ${tick(branch)}`, `${decide} For #3330.\n${yes}`), null, "pre-PR: an issue only in the body does not count");
+      assert.equal(heading(`2026-11-09 — Issues #3330 and #4000 on ${tick(branch)}`), null, "pre-PR: a heading naming two numbers refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 and other/repo#4000 on ${tick(branch)}`), null, "pre-PR: a repository-qualified second number refuses (Sol LOW)");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}; ${tick("parked/branch")} parked`), null, "pre-PR: a heading naming a second branch refuses (Sol MED)");
+      assert.equal(heading("2026-11-09 — Issue #3330", `${decide} ${tick(branch)}\n${yes}`), null, "pre-PR: the branch only in the body does not count");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick("other/branch")}`), null, "pre-PR: an entry naming only another branch refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${branch}`), null, "pre-PR: the branch must be in backticks");
+      assert.equal(heading(`2026-11-09 — Branch only ${tick(branch)}`), null, "pre-PR: an entry naming no issue refuses");
+      // Dates and the decision line.
+      assert.equal(heading(`2026-11-08 — Issue #3330 on ${tick(branch)}`), null, "pre-PR: a stale entry refuses");
+      assert.equal(verify({}, logWith(`2026-11-08 — Issue #3330 on ${tick("fix-2026-11-09")}`, go), "fix-2026-11-09"), null, "pre-PR: today's date inside the branch name does not date the entry (Sol MED)");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `**Decision:** pending.\n${yes}`), null, "pre-PR: a **Decision line without Mason refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `**Decision (pending):** Taha is waiting for Mason.\n${yes}`), null, "pre-PR: a decision line only mentioning Mason refuses (Sol MED)");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `Mason said run it.\n${yes}`), null, "pre-PR: no **Decision line refuses");
+      // Sol round 2 LOWs.
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `**Decision (Mason\n${yes}`), null, "pre-PR: an incomplete decision line refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `**Decision (Mason, 2026-11-09):**\n${yes}`), null, "pre-PR: an empty decision refuses");
+      // Affirmative approval: only the exact line counts (Luna r1 LOW, Sol r3 MED).
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, decide), null, "pre-PR: a decision without the approval line refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, "**Decision (Mason, 2026-11-09):** park this branch until January."), null, "pre-PR: a pause or park decision refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, "**Decision (Mason, 2026-11-09):** do not run Sol again.\n**Sol rerun approved by Mason:** no"), null, "pre-PR: a recorded no refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\n**Sol rerun approved by Mason:** yes, after Taha reviews`), null, "pre-PR: a qualified yes refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\nNote: ${yes}`), null, "pre-PR: the marker inside other text refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\n**Sol rerun approved by Codex:** yes`), null, "pre-PR: operator or agent approval text refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\r\n${yes}\r\n`), 3330, "pre-PR: Windows line endings still count");
+      assert.equal(heading(`2026-11-01 — Issue #3330 on ${tick(branch)}, revisit 2026-11-09`), null, "pre-PR: today's date later in an old heading does not count");
+      assert.equal(verify({}, `# Log\n\n\`\`\`md\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n\`\`\`\n`), null, "pre-PR: a fenced example is not an entry");
+      assert.equal(verify({}, `# Log\n\n\`\`\`md\nexample\n\`\`\`\n\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n`), null, "pre-PR: a file with any code fence counts for nothing (Sol r3 MED)");
+      assert.equal(verify({}, `# Log\n\n\`\`\`\`md\n\`\`\`\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n`), null, "pre-PR: a nested or unclosed fence counts for nothing (Sol r3 MED)");
+      assert.equal(verify({}, `# Log\n\n<!--\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n-->\n`), null, "pre-PR: an HTML comment example counts for nothing (Sol r3 MED)");
+      assert.equal(verify({}, [`# Other file\n\n\`\`\`\nexample\n\`\`\`\n`, issueLog]), 3330, "pre-PR: a fence in another file does not affect this one");
+      // Sol r4 LOWs.
+      assert.equal(verify({}, `# Log\n\n<pre>\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n</pre>\n`), null, "pre-PR: an HTML preformatted block counts for nothing");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `**Decision (Mason, 2026-11-09):** <what Mason decided, in his words where possible>\n${yes}`), null, "pre-PR: a copied template with a placeholder left counts for nothing");
+      assert.equal(verify({ pulls: [[{ number: -1, head: { ref: "other/branch", sha: "b".repeat(40) } }]] }), null, "pre-PR: a negative PR number refuses");
+      // The #3330 entry as recorded on its branch (2026-12-11), re-dated to this test's today.
+      const recorded = `## 2026-11-09 — Issue #3330 on \`codex/fix-3330-job-cost\` Sol round 6\n\n**Decision (Mason, 2026-11-09):** Mason authorized another independent Sol review after the pre-PR gate is repaired. The job keeps the saved supplier rate when matching lines agree. If they disagree, an admin sets the cost. If there is no match, the job uses the current catalog rate.\n\n**Sol rerun approved by Mason:** yes\n\n**Why:** Matching saved lines can preserve the supplier's recorded cost. Conflicting saved rates need an admin to choose the right cost for the line.\n`;
+      assert.equal(verify({}, recorded), 3330, "pre-PR: the #3330 entry in the recorded format unlocks");
+      assert.equal(verify({ pulls: [[{ number: 9, head: { ref: "", sha: "c".repeat(40) } }]] }), null, "pre-PR: a PR with a blank branch name refuses");
+      assert.equal(verify({}, `${logWith("2026-11-09 — Issue #3330", go)}\n## 2026-11-09 — other ${tick(branch)}\n\n${go}\n`), null, "pre-PR: issue and branch must be in one heading");
+      assert.equal(solRoundGate({ round: 6, prNumber: null, decisionLog: issueLog, today, preprIssue: 3330, branch }).refuse, false, "pre-PR: the verified issue unlocks round 6");
+      assert.equal(solRoundGate({ round: 6, prNumber: null, decisionLog: issueLog, today, preprIssue: 4444, branch }).refuse, true, "pre-PR: an issue the entry does not name refuses");
+      assert.equal(solRoundGate({ round: 6, prNumber: null, decisionLog: issueLog, today, preprIssue: 3330, branch: "other" }).refuse, true, "pre-PR: the entry must name the gated branch");
+      assert.equal(solRoundGate({ round: 6, prNumber: null, decisionLog: issueLog, today, preprIssue: null, branch }).refuse, true, "pre-PR: an unverified issue refuses");
+      assert.equal(solRoundGate({ round: 6, prNumber: 3401, decisionLog: issueLog, today, preprIssue: 3330, branch }).refuse, true, "pre-PR: once a PR exists only the PR path counts");
+      const stop = solRoundGate({ round: 6, prNumber: null, decisionLog: "", today, branch });
+      const preTemplate = stop.message.match(/^## [\s\S]*?^\*\*What this forbids[^\n]*$/m)?.[0] ?? "";
+      assert.match(preTemplate, /^## 2026-11-09 — Issue #<issue> on `codex\/fix-3330-job-cost` Sol round 6$/m, "pre-PR: template names the branch");
+      assert.equal(verifiedPreprIssue({ decisionLog: preTemplate, branch, today, gh: gh(), owner: "o", name: "n", headSha: "a".repeat(40) }), null, "pre-PR: the unfilled template does not count");
+      const filled = preTemplate.replace("#<issue>", "#3330").replace(/<[^>\n]*>/g, "keep it");
+      assert.equal(verifiedPreprIssue({ decisionLog: filled, branch, today, gh: gh(), owner: "o", name: "n", headSha: "a".repeat(40) }), null, "pre-PR: the filled template alone does not approve");
+      assert.ok(!preTemplate.includes(yes) && stop.message.includes(yes), "pre-PR: the stop names the approval line but never pre-fills it");
+      assert.equal(verifiedPreprIssue({ decisionLog: filled.replace(/^(\*\*Decision[^\n]*)$/m, `$1\n${yes}`), branch, today, gh: gh(), owner: "o", name: "n", headSha: "a".repeat(40) }), 3330, "pre-PR: the filled template plus the approval line counts");
+      assert.match(solRoundStatusLine({ round: 6, prNumber: null, decisionLog: issueLog, today, preprIssue: 3330, branch }), /before it opens an open issue and this branch: found\)\.$/, "pre-PR: status line says found");
+      assert.match(solRoundStatusLine({ round: 6, prNumber: null, decisionLog: issueLog, today, branch }), /: none yet\)\.$/, "pre-PR: status line says none yet without verification");
+    }
     assert.deepEqual(solRoundGate({ round: 5, prNumber: 1653, decisionLog: "", today }), { refuse: false, message: null }, "round stop: round 5 proceeds");
     // #3150: lines appended under an older entry did not count, and the stop did not say so.
     assert.match(r5.message, /under an older entry.*does not count/, "round stop: says appending to an older entry does not count");
@@ -2489,6 +2586,9 @@ not json
     {
       const diff = (...lines) => ["diff --git a/docs/manual/DECISION_LOG.md b/docs/manual/DECISION_LOG.md", "--- a/docs/manual/DECISION_LOG.md", "+++ b/docs/manual/DECISION_LOG.md", "@@ -3,0 +4,3 @@", ...lines].join("\n");
       assert.equal(futureDecisionLogDates(diff("+## 2026-11-09 — Today", "+**Decision (Mason, 2026-11-09):** keep it."), today), null, "future date: today passes");
+      // Sol r4 LOW: the PR gate reads every heading date, so a future date in a backticked branch still refuses (fail closed; rename the branch).
+      assert.match(futureDecisionLogDates(diff("+## 2026-11-01 - PR #5 on `fix-2026-12-01`"), today) ?? "", /fix-2026-12-01/, "future date: a future date inside a backticked branch still refuses");
+      assert.match(futureDecisionLogDates(diff("+## 2026-11-10 - Issue #3330 on `fix`"), today) ?? "", /2026-11-10/, "future date: a future heading date still refuses with a branch named");
       assert.equal(futureDecisionLogDates(diff("+## 2026-11-08 — Yesterday"), today), null, "future date: the past passes");
       assert.equal(futureDecisionLogDates("", today), null, "future date: no decision-log change passes");
       const late = futureDecisionLogDates(diff("+## 2026-11-10 — Rounds for #1916", "+**Decision (Mason):** up to 7."), today);

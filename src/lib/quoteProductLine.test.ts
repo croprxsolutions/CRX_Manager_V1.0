@@ -71,6 +71,12 @@ describe('rate after a product switch (PR 8, Mason 2026-12-08)', () => {
   });
   it('keeps the typed rate when the same product is picked again', () => {
     expect(assignQuoteProduct({ ...typed, product_id: product.id }, { ...product, rate_per_acre: null }, 1).actual_rate).toBe(32);
+    expect(assignQuoteProduct({ product_id: product.id, actual_rate: 40 }, { ...product, rate_per_acre: 24 }, 1).actual_rate).toBe(40);
+    expect(assignQuoteProduct({ product_id: product.id, actual_rate: null }, { ...product, rate_per_acre: 24 }, 1).actual_rate).toBe(24);
+  });
+  it('a line with no product yet keeps its rate only when the product has no default', () => {
+    expect(assignQuoteProduct({ product_id: '', actual_rate: 5 }, { ...product, rate_per_acre: null }, 1).actual_rate).toBe(5);
+    expect(assignQuoteProduct({ product_id: '', actual_rate: 5 }, { ...product, rate_per_acre: 24 }, 1).actual_rate).toBe(24);
   });
   it('never copies suggested_rate into the rate', () => {
     const line = assignQuoteProduct({ actual_rate: null }, { ...product, rate_per_acre: null, suggested_rate: '24 fl oz' }, 1);
@@ -83,6 +89,7 @@ describe('rate after a product switch (PR 8, Mason 2026-12-08)', () => {
     expect(rateSwitchNote(before, { actual_rate: null, rate_unit: 'pt' })).toBe('Enter a rate for this product');
     expect(rateSwitchNote(before, { actual_rate: 32, rate_unit: 'fl oz' })).toBeUndefined();
     expect(rateSwitchNote({ actual_rate: null, rate_unit: null }, { actual_rate: 1, rate_unit: 'pt' })).toBeUndefined();
+    expect(rateSwitchNote({ actual_rate: null, rate_unit: null }, { actual_rate: null, rate_unit: null })).toBe('Enter a rate for this product');
   });
 });
 

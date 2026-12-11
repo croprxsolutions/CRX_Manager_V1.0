@@ -21,8 +21,7 @@ export function assignQuoteProduct<T extends ProductLineInput>(
     price_override: null,
     current_cost: product.current_cost || 0,
     suggested_rate: product.suggested_rate || null,
-    // A different product never inherits the old typed rate: blank until the rep enters one (Mason, 2026-12-08).
-    actual_rate: product.rate_per_acre ?? (item.product_id === product.id ? item.actual_rate : null),
+    actual_rate: pickedRate(item, product),
     rate_unit: product.product_form === 'seed' || product.product_form === 'each'
       ? product.inventory_unit : product.rate_unit || null,
     unit_size: product.inventory_unit || product.unit_size || null,
@@ -30,10 +29,17 @@ export function assignQuoteProduct<T extends ProductLineInput>(
   };
 }
 
+/** The rate after a pick: the same product keeps a typed rate; a different product never inherits it and
+ *  takes its own default or stays blank (Mason, 2026-12-08); a line with no product yet keeps its rate if the product has none. */
+function pickedRate(item: ProductLineInput, product: Product): number | null {
+  if (item.product_id === product.id && item.actual_rate != null) return item.actual_rate;
+  return product.rate_per_acre ?? (item.product_id ? null : item.actual_rate ?? null);
+}
+
 /** The note shown when a line switches to a different product, so the rep sees what happened to its rate. */
 export function rateSwitchNote(before: RateFields, after: RateFields): string | undefined {
-  if (before.actual_rate == null) return undefined;
   if (after.actual_rate == null) return 'Enter a rate for this product';
+  if (before.actual_rate == null) return undefined;
   if (after.actual_rate === before.actual_rate && after.rate_unit === before.rate_unit) return undefined;
   const text = (r: RateFields) => `${r.actual_rate} ${r.rate_unit ?? ''}`.trim();
   return `Rate changed from ${text(before)} to ${text(after)}`;

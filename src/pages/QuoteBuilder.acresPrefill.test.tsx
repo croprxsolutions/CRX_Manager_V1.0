@@ -547,6 +547,25 @@ describe('QuoteBuilder — rate after a product switch', () => {
     await waitFor(() => expect(screen.queryByText('Enter a rate for this product')).not.toBeInTheDocument());
   });
 
+  it('re-picking the same product keeps a typed rate; the note describes the rate box; a quantity edit clears it', { timeout: 20000 }, async () => {
+    renderSaved();
+    await waitFor(() => expect(rateBox().value).toBe('2'));
+    fireEvent.change(rateBox(), { target: { value: '3' } });
+    await switchTo('Alpha Chem');
+    expect(rateBox().value).toBe('3');
+    expect(screen.queryByText(/^Rate changed/)).not.toBeInTheDocument();
+
+    // Back to the saved rate, then away and back: the quote matches what was saved again.
+    fireEvent.change(rateBox(), { target: { value: '2' } });
+    await switchTo('Beta Chem');
+    expect(rateBox()).toHaveAttribute('aria-describedby', screen.getAllByText('Rate changed from 2 gal to 1 pt')[0].id);
+    await switchTo('Alpha Chem');
+    expect(screen.getAllByText('Rate changed from 1 pt to 2 gal').length).toBeGreaterThan(0);
+
+    fireEvent.change(screen.getAllByLabelText('Quantity')[0], { target: { value: '150' } });
+    await waitFor(() => expect(screen.queryByText(/^Rate changed/)).not.toBeInTheDocument());
+  });
+
   it('shows no note on a direct-quantity line', { timeout: 20000 }, async () => {
     renderSaved({ ...savedItem, calc_mode: 'units_direct' });
     await waitFor(() => expect(acres()).toEqual(['80']));

@@ -298,9 +298,13 @@ function productMetaLine(p: ProductOptionPresentationModel): string {
 }
 
 /** What happened to a line's rate after a product switch (PR 8). Staff only. */
-function RateNote({ note, hidden }: { note?: string; hidden: boolean }) {
-  if (!note || hidden) return null;
-  return <p role="status" className="mt-1 text-xs text-amber-800">{note}</p>;
+function RateNote({ item, hidden }: { item: LocalItem; hidden: boolean }) {
+  const id = rateNoteId(item, hidden);
+  return id ? <p id={id} role="status" className="mt-1 text-xs text-amber-800">{item.rate_note}</p> : null;
+}
+/** The rate note's id while it shows, for the rate box's aria-describedby. */
+function rateNoteId(item: LocalItem, hidden: boolean): string | undefined {
+  return item.rate_note && !hidden ? `line-rate-note-${item._key}` : undefined;
 }
 
 /** A line's Acres box. Auto-filled acres stay highlighted, saying where they came from, until the
@@ -1094,7 +1098,9 @@ export default function QuoteBuilder() {
   // The form compared as one value, so an edit typed back to what was saved makes the quote clean
   // again (Save turns off, no "Unsaved changes") instead of staying changed.
   const formSnapshot = useMemo(
-    () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned]),
+    // rate_note is a screen hint, not part of the quote.
+    () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned],
+      (key, value) => (key === 'rate_note' ? undefined : value)),
     [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned],
   );
   const cleanSnapshotRef = useRef('');
@@ -5695,6 +5701,7 @@ export default function QuoteBuilder() {
                     })
                   }
                   aria-label="Actual rate"
+                  aria-describedby={rateNoteId(item, customerView)}
                   className={UNIT_BOX_INPUT}
                   step="any"
                   min={0}
@@ -5715,7 +5722,7 @@ export default function QuoteBuilder() {
                   className={UNIT_SELECT}
                 />
               </div>
-              <RateNote note={item.rate_note} hidden={customerView} />
+              <RateNote item={item} hidden={customerView} />
               {item.oz_per_acre != null && (
                 <p className="mt-1 text-xs text-secondary tabular-nums">{item.oz_per_acre.toFixed(2)} oz/acre</p>
               )}
@@ -5753,6 +5760,7 @@ export default function QuoteBuilder() {
                         ? parseFloat(e.target.value)
                         : null,
                       calc_mode: 'units_direct',
+                      rate_note: undefined,
                     })
                   }
                   aria-label="Quantity"

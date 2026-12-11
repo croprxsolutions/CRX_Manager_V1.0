@@ -2532,6 +2532,13 @@ not json
       assert.equal(verify({}, `# Log\n\n\`\`\`\`md\n\`\`\`\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n`), null, "pre-PR: a nested or unclosed fence counts for nothing (Sol r3 MED)");
       assert.equal(verify({}, `# Log\n\n<!--\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n-->\n`), null, "pre-PR: an HTML comment example counts for nothing (Sol r3 MED)");
       assert.equal(verify({}, [`# Other file\n\n\`\`\`\nexample\n\`\`\`\n`, issueLog]), 3330, "pre-PR: a fence in another file does not affect this one");
+      // Sol r4 LOWs.
+      assert.equal(verify({}, `# Log\n\n<pre>\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n</pre>\n`), null, "pre-PR: an HTML preformatted block counts for nothing");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `**Decision (Mason, 2026-11-09):** <what Mason decided, in his words where possible>\n${yes}`), null, "pre-PR: a copied template with a placeholder left counts for nothing");
+      assert.equal(verify({ pulls: [[{ number: -1, head: { ref: "other/branch", sha: "b".repeat(40) } }]] }), null, "pre-PR: a negative PR number refuses");
+      // The #3330 entry as recorded on its branch (2026-12-11), re-dated to this test's today.
+      const recorded = `## 2026-11-09 — Issue #3330 on \`codex/fix-3330-job-cost\` Sol round 6\n\n**Decision (Mason, 2026-11-09):** Mason authorized another independent Sol review after the pre-PR gate is repaired. The job keeps the saved supplier rate when matching lines agree. If they disagree, an admin sets the cost. If there is no match, the job uses the current catalog rate.\n\n**Sol rerun approved by Mason:** yes\n\n**Why:** Matching saved lines can preserve the supplier's recorded cost. Conflicting saved rates need an admin to choose the right cost for the line.\n`;
+      assert.equal(verify({}, recorded), 3330, "pre-PR: the #3330 entry in the recorded format unlocks");
       assert.equal(verify({ pulls: [[{ number: 9, head: { ref: "", sha: "c".repeat(40) } }]] }), null, "pre-PR: a PR with a blank branch name refuses");
       assert.equal(verify({}, `${logWith("2026-11-09 — Issue #3330", go)}\n## 2026-11-09 — other ${tick(branch)}\n\n${go}\n`), null, "pre-PR: issue and branch must be in one heading");
       assert.equal(solRoundGate({ round: 6, prNumber: null, decisionLog: issueLog, today, preprIssue: 3330, branch }).refuse, false, "pre-PR: the verified issue unlocks round 6");
@@ -2579,7 +2586,8 @@ not json
     {
       const diff = (...lines) => ["diff --git a/docs/manual/DECISION_LOG.md b/docs/manual/DECISION_LOG.md", "--- a/docs/manual/DECISION_LOG.md", "+++ b/docs/manual/DECISION_LOG.md", "@@ -3,0 +4,3 @@", ...lines].join("\n");
       assert.equal(futureDecisionLogDates(diff("+## 2026-11-09 — Today", "+**Decision (Mason, 2026-11-09):** keep it."), today), null, "future date: today passes");
-      assert.equal(futureDecisionLogDates(diff("+## 2026-11-09 - Issue #3330 on `fix-2026-12-01`", "+**Decision (Mason, 2026-11-09):** run it."), today), null, "future date: a date inside a backticked branch is not the entry date (Sol r3 MED)");
+      // Sol r4 LOW: the PR gate reads every heading date, so a future date in a backticked branch still refuses (fail closed; rename the branch).
+      assert.match(futureDecisionLogDates(diff("+## 2026-11-01 - PR #5 on `fix-2026-12-01`"), today) ?? "", /fix-2026-12-01/, "future date: a future date inside a backticked branch still refuses");
       assert.match(futureDecisionLogDates(diff("+## 2026-11-10 - Issue #3330 on `fix`"), today) ?? "", /2026-11-10/, "future date: a future heading date still refuses with a branch named");
       assert.equal(futureDecisionLogDates(diff("+## 2026-11-08 — Yesterday"), today), null, "future date: the past passes");
       assert.equal(futureDecisionLogDates("", today), null, "future date: no decision-log change passes");

@@ -2277,7 +2277,8 @@ export const PREPR_APPROVAL_LINE = "**Sol rerun approved by Mason:** yes";
 export function decisionLogIssuesForBranch(decisionLog, branch, today) {
   if (!SAFE_BRANCH_RE.test(String(branch || ""))) return [];
   const approval = new RegExp(`^${PREPR_APPROVAL_LINE.replace(/[*]/g, "\\*")}\\r?$`, "m");
-  const files = [decisionLog].flat().filter((text) => !/```|~~~|<!--/.test(String(text || "")));
+  // A code fence, an HTML tag or comment, or a "<placeholder>" makes the file count for nothing (Sol r3, r4).
+  const files = [decisionLog].flat().filter((text) => !/```|~~~|<[a-z!/]/i.test(String(text || "")));
   const numbers = currentMasonDecisions(files, today)
     .filter((entry) => approval.test(entry) && /^\*\*Decision \(Mason, \d{4}-\d{2}-\d{2}\):\*\* \S/m.test(entry))
     .map((entry) => entry.split(/\r?\n/, 1)[0])
@@ -2308,7 +2309,7 @@ export function verifiedPreprIssue({ decisionLog, branch, today, gh, owner, name
     const pages = JSON.parse(gh(["api", `repos/${owner}/${name}/pulls?state=open&per_page=100`, "--paginate", "--slurp"]));
     if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) return null;
     const pulls = pages.flat();
-    const wellFormed = (pull) => Number.isInteger(pull?.number) && typeof pull?.head?.ref === "string" && pull.head.ref
+    const wellFormed = (pull) => Number.isInteger(pull?.number) && pull.number > 0 && typeof pull?.head?.ref === "string" && pull.head.ref
       && /^[0-9a-f]{40}$/i.test(String(pull?.head?.sha || ""));
     if (!pulls.every(wellFormed)) return null;
     // A PR on this branch name, or on this exact commit under any name, must be named instead (Sol MED).
@@ -2335,7 +2336,7 @@ export function solRoundGate({ round, prNumber, decisionLog, today, dryRun = fal
       ? `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, that names ${pr}), commit it, then re-run this command.`
       : `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, whose heading names only the open issue this branch fixes as #<issue> and only this exact branch in backticks, as in the template below), commit it, then re-run this command. ` +
         `Only if Mason himself said yes to another Sol review, add this exact line under the decision: ${PREPR_APPROVAL_LINE} ` +
-        "(never for a pause, a park or anyone else's say-so; no code fence or HTML comment anywhere in the file). " +
+        "(never for a pause, a park or anyone else's say-so; no code fence, HTML tag or comment, or leftover <placeholder> anywhere in the file). " +
         "This pre-PR unlock refuses while any open PR uses this branch name or this commit (if it is this branch's PR, the PR path applies once the PR points at this commit; a same-named PR from a fork also blocks, so rename the branch) or when GitHub cannot confirm the issue is open.") +
     " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808)." +
     `\nAdding lines under an older entry does not count: the entry's own "## <date>" heading must be dated today or later and name the ${pr ? "PR" : "issue and branch"}.` +
@@ -2372,7 +2373,7 @@ export function futureDecisionLogDates(diffText, today) {
   for (const line of String(diffText || "").split(/\r?\n/)) {
     if (!line.startsWith("+") || line.startsWith("+++")) continue;
     const text = line.slice(1);
-    const dated = text.replace(/`[^`\n]*`/g, "").match(/^## ([^—–]*)/)?.[1] ?? text.match(/^\*\*Decision \(Mason,([^)]*)\)/)?.[1];
+    const dated = text.match(/^## ([^—–]*)/)?.[1] ?? text.match(/^\*\*Decision \(Mason,([^)]*)\)/)?.[1];
     if ((dated?.match(/\d{4}-\d{2}-\d{2}/g) || []).some((date) => date > today)) late.push(text.trim());
   }
   if (!late.length) return null;

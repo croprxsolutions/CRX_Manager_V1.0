@@ -238,7 +238,7 @@ Pending staging pilot: `preview_staging_fixture_stock_split(uuid)` previews the 
 - `batch_approve_blend_tickets(p_ticket_ids, p_approved_by, p_idempotency_key)` — bulk approve completed+unreviewed tickets
 - `batch_reject_blend_tickets(p_ticket_ids, p_rejected_by, p_idempotency_key)` → jsonb — bulk reject completed+unreviewed tickets, returns `rejected_count`
 - `save_blend_ticket_fields(p_blend_ticket_id, p_fields, p_performed_by, p_idempotency_key)` — save per-field application assignments (delete+reinsert)
-- `check_duplicate_blend_ticket(p_ticket_number, p_ticket_date)` — check for duplicate ticket by number+date
+- `check_duplicate_blend_ticket(p_ticket_number, p_ticket_date)` — match an exact number and date for an active caller with Blend Tickets page access. The caller's ticket read policies apply and deleted tickets are excluded.
 - `reverse_blend_ticket_approval(p_ticket_id, p_reason, p_performed_by, p_idempotency_key)` → jsonb — admin/sales_rep, strict-actor. Reverts an approved blend ticket back to `unreviewed` so it can be re-reviewed.
 
 ## Lot Capture & Trace (B1) — ✅ live (migration `20260622170000` applied 2026-06-23; the 3 RPCs are counted above)

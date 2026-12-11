@@ -36,6 +36,9 @@ describe('parseSalesReportWithTotal', () => {
     ['a group with no cost field', { order_total: 1, groups: [{ ...group(), total_cost: undefined }] }],
     ['a group with more orders than lines', { order_total: 2, groups: [group({ order_count: 2, line_count: 1 })] }],
     ['the same group twice', { order_total: 1, groups: [group(), group()] }],
+    ['a group with fractional cents', { order_total: 1, groups: [group({ total_revenue: 20.015 })] }],
+    ['cost and margin without profit', { order_total: 1, groups: [group({ total_cost: 12, margin_pct: 40 })] }],
+    ['cost with fractional cents', { order_total: 1, groups: [group({ total_cost: 12.001, total_profit: 8.01, margin_pct: 40 })] }],
   ])('refuses %s', (_label, reply) => {
     expect(parseSalesReportWithTotal(reply, 'product')).toBeNull();
   });

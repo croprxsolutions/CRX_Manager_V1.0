@@ -8,7 +8,12 @@ export interface SalesReportWithTotal {
 
 const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const isAmount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-const isAmountOrNull = (v: unknown) => v === null || isAmount(v);
+// The server rounds every line to cents, so sums of revenue, cost and profit are whole cents.
+const isCents = (v: unknown): v is number => isAmount(v) && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6;
+// Admins get cost, profit and margin together; sales reps get none of them.
+const adminFieldsOk = (r: Record<string, unknown>) =>
+  (r.total_cost === null && r.total_profit === null && r.margin_pct === null)
+  || (isCents(r.total_cost) && isCents(r.total_profit) && isAmount(r.margin_pct));
 
 const isPositiveCount = (v: unknown): v is number => isCount(v) && v >= 1;
 
@@ -17,8 +22,8 @@ function isGroupRow(g: unknown): g is SalesSummaryRow {
   if (typeof g !== 'object' || g === null) return false;
   const r = g as Record<string, unknown>;
   const idOk = r.group_id === null || typeof r.group_id === 'string';
-  const amountsOk = isAmount(r.total_quantity) && isAmount(r.total_revenue);
-  const adminOk = isAmountOrNull(r.total_cost) && isAmountOrNull(r.total_profit) && isAmountOrNull(r.margin_pct);
+  const amountsOk = isAmount(r.total_quantity) && isCents(r.total_revenue);
+  const adminOk = adminFieldsOk(r);
   // Every order in a group has at least one line in it.
   const countsOk = isPositiveCount(r.order_count) && isPositiveCount(r.line_count) && r.order_count <= r.line_count;
   return typeof r.group_key === 'string' && idOk && amountsOk && adminOk && countsOk;

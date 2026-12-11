@@ -2244,13 +2244,11 @@ export function centralDate(now = new Date()) {
 // A text check cannot prove he decided; it stops placeholders, and the entry is visible in the PR diff.
 // decisionLog is one text or a list (decisionLogAt); each file is split on its own, so text in one
 // fragment can never join an entry of another.
+const realDate = (date) => !Number.isNaN(Date.parse(`${date}T00:00:00Z`)) && new Date(`${date}T00:00:00Z`).toISOString().startsWith(date);
+
 function currentMasonDecisions(decisionLog, today) {
-  const realDate = (date) => !Number.isNaN(Date.parse(`${date}T00:00:00Z`)) && new Date(`${date}T00:00:00Z`).toISOString().startsWith(date);
-  // A fenced example block is not an entry (Sol LOW, 2026-12-11).
-  const unfenced = (text) => String(text || "").replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "");
-  return [decisionLog].flat().flatMap((text) => unfenced(text).split(/^## /m).slice(1)).filter((entry) => {
-    // A date inside a backticked name (a branch) is not the entry's date (Sol MED, 2026-12-11).
-    const heading = entry.split(/\r?\n/, 1)[0].replace(/`[^`\n]*`/g, "");
+  return [decisionLog].flat().flatMap((text) => String(text || "").split(/^## /m).slice(1)).filter((entry) => {
+    const heading = entry.split(/\r?\n/, 1)[0];
     return (heading.match(/\d{4}-\d{2}-\d{2}/g) || []).some((date) => date >= today && realDate(date))
       && /^\*\*Decision\b[^\n]*\bMason\b/m.test(entry) && !entry.includes(DECISION_PLACEHOLDER);
   });
@@ -2264,23 +2262,28 @@ export function decisionLogNamesPr(decisionLog, prNumber, today) {
 
 // ── Pre-PR round unlock (Mason, 2026-12-11, #3330) ──────────────────────────
 // A Sol-list branch needs a clean Sol proof before its PR can open, so with no PR the stop above could
-// never be unlocked. Before a PR exists, an entry dated as above with a "**Decision (Mason" line may
-// instead have a "## " heading naming exactly one #<n> (the open issue the branch fixes) and exactly one
-// backticked name, the current branch. Text below the heading never counts. Fails closed: a detached or
-// odd branch name, any other number or backticked name in the heading, an open PR from any repository
-// whose branch has this name (name that PR instead), or GitHub not confirming #<n> is an open issue (not
-// a pull request) leaves the stop in place. Once the PR opens, only the PR path counts.
+// never be unlocked. Before a PR exists, an entry may instead unlock it when ALL hold: its "## " heading
+// starts with a real date of today or later, names exactly one #<n> (the open issue the branch fixes) and
+// exactly one backticked name, the current branch; it has a filled "**Decision (Mason, <date>):**" line;
+// and it has the exact line PREPR_APPROVAL_LINE, which records that Mason said yes to another Sol review (a
+// decision to pause or park has no such line). Other text never counts, and a file containing a code fence
+// or an HTML comment counts for nothing, so an example can never unlock. Fails closed as well on a detached
+// or odd branch name, an open PR from any repository on this branch name or this commit (name that PR
+// instead), or GitHub not confirming #<n> is an open issue (not a pull request). Once the PR opens, only the
+// PR path counts.
 const SAFE_BRANCH_RE = /^(?!-)[\w./-]{1,200}$/;
+export const PREPR_APPROVAL_LINE = "**Sol rerun approved by Mason:** yes";
 
 export function decisionLogIssuesForBranch(decisionLog, branch, today) {
   if (!SAFE_BRANCH_RE.test(String(branch || ""))) return [];
-  const numbers = currentMasonDecisions(decisionLog, today)
-    // The template's full decision line, and a heading that starts with a date of today or later (Sol LOWs).
-    .filter((entry) => /^\*\*Decision \(Mason, \d{4}-\d{2}-\d{2}\):\*\* \S/m.test(entry))
+  const approval = new RegExp(`^${PREPR_APPROVAL_LINE.replace(/[*]/g, "\\*")}\\r?$`, "m");
+  const files = [decisionLog].flat().filter((text) => !/```|~~~|<!--/.test(String(text || "")));
+  const numbers = currentMasonDecisions(files, today)
+    .filter((entry) => approval.test(entry) && /^\*\*Decision \(Mason, \d{4}-\d{2}-\d{2}\):\*\* \S/m.test(entry))
     .map((entry) => entry.split(/\r?\n/, 1)[0])
-    .filter((heading) => (heading.match(/^(\d{4}-\d{2}-\d{2}) /)?.[1] ?? "") >= today)
+    .filter((heading) => { const date = heading.match(/^(\d{4}-\d{2}-\d{2}) /)?.[1] ?? ""; return date >= today && realDate(date); })
     .filter((heading) => String(heading.match(/`[^`\n]*`/g)) === `\`${branch}\``)
-    .map((heading) => ({ any: heading.match(/#\d/g) || [], own: [...heading.matchAll(/(?<![\w&])#(\d{1,7})(?!\w)/g)] }))
+    .map((heading) => ({ any: heading.match(/#\d/g) || [], own: [...heading.matchAll(/(?<![^\s(])#(\d{1,7})(?!\w)/g)] })) // a plain #<n> after a space or "(" only (Sol MED)
     .filter(({ any, own }) => any.length === 1 && own.length === 1)
     .map(({ own }) => Number(own[0][1]));
   return [...new Set(numbers)];
@@ -2289,7 +2292,8 @@ export function decisionLogIssuesForBranch(decisionLog, branch, today) {
 // The open issue that unlocks round 6+ on a branch with no PR, or null. `gh` takes an argument list and
 // returns stdout (throws on failure); any failure or unexpected answer returns null. The PR list is read
 // last, after the issue, so a PR that opens during the issue lookup is still seen (Sol MED).
-export function verifiedPreprIssue({ decisionLog, branch, today, gh, owner, name }) {
+export function verifiedPreprIssue({ decisionLog, branch, today, gh, owner, name, headSha }) {
+  if (!/^[0-9a-f]{40}$/i.test(String(headSha || ""))) return null;
   if (!/^[\w.-]+$/.test(String(owner || "")) || !/^[\w.-]+$/.test(String(name || ""))) return null;
   let found = null;
   for (const n of decisionLogIssuesForBranch(decisionLog, branch, today)) {
@@ -2304,8 +2308,12 @@ export function verifiedPreprIssue({ decisionLog, branch, today, gh, owner, name
     const pages = JSON.parse(gh(["api", `repos/${owner}/${name}/pulls?state=open&per_page=100`, "--paginate", "--slurp"]));
     if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) return null;
     const pulls = pages.flat();
-    if (!pulls.every((pull) => typeof pull?.head?.ref === "string" && pull.head.ref)) return null;
-    return pulls.some((pull) => pull.head.ref.toLowerCase() === branch.toLowerCase()) ? null : found;
+    const wellFormed = (pull) => Number.isInteger(pull?.number) && typeof pull?.head?.ref === "string" && pull.head.ref
+      && /^[0-9a-f]{40}$/i.test(String(pull?.head?.sha || ""));
+    if (!pulls.every(wellFormed)) return null;
+    // A PR on this branch name, or on this exact commit under any name, must be named instead (Sol MED).
+    return pulls.some((pull) => pull.head.ref.toLowerCase() === branch.toLowerCase() || pull.head.sha.toLowerCase() === headSha.toLowerCase())
+      ? null : found;
   } catch {
     return null;
   }
@@ -2326,7 +2334,9 @@ export function solRoundGate({ round, prNumber, decisionLog, today, dryRun = fal
     (pr
       ? `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, that names ${pr}), commit it, then re-run this command.`
       : `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, whose heading names only the open issue this branch fixes as #<issue> and only this exact branch in backticks, as in the template below), commit it, then re-run this command. ` +
-        "This pre-PR unlock refuses while any open PR uses this branch name (push this commit to that PR, then name the PR instead) or when GitHub cannot confirm the issue is open.") +
+        `Only if Mason himself said yes to another Sol review, add this exact line under the decision: ${PREPR_APPROVAL_LINE} ` +
+        "(never for a pause, a park or anyone else's say-so; no code fence or HTML comment anywhere in the file). " +
+        "This pre-PR unlock refuses while any open PR uses this branch name or this commit (if it is this branch's PR, the PR path applies once the PR points at this commit; a same-named PR from a fork also blocks, so rename the branch) or when GitHub cannot confirm the issue is open.") +
     " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808)." +
     `\nAdding lines under an older entry does not count: the entry's own "## <date>" heading must be dated today or later and name the ${pr ? "PR" : "issue and branch"}.` +
     `\nNew file: ${DECISION_LOG_DIR}/${today}-${pr ? `pr${prNumber}` : "issue<issue>"}-sol-round${round}.md\n\n` +
@@ -2362,7 +2372,7 @@ export function futureDecisionLogDates(diffText, today) {
   for (const line of String(diffText || "").split(/\r?\n/)) {
     if (!line.startsWith("+") || line.startsWith("+++")) continue;
     const text = line.slice(1);
-    const dated = text.match(/^## ([^—–]*)/)?.[1] ?? text.match(/^\*\*Decision \(Mason,([^)]*)\)/)?.[1];
+    const dated = text.replace(/`[^`\n]*`/g, "").match(/^## ([^—–]*)/)?.[1] ?? text.match(/^\*\*Decision \(Mason,([^)]*)\)/)?.[1];
     if ((dated?.match(/\d{4}-\d{2}-\d{2}/g) || []).some((date) => date > today)) late.push(text.trim());
   }
   if (!late.length) return null;
@@ -2439,11 +2449,11 @@ function branchPrNumber(root) {
 }
 
 // The pre-PR unlock's facts; GitHub is asked only at round 6+ with no PR at the head.
-function preprUnlockFacts(root, { round, prNumber, decisionLog, today }) {
+function preprUnlockFacts(root, { round, prNumber, decisionLog, today, headSha }) {
   if (round < SOL_ROUND_HARD_STOP || Number.isInteger(prNumber)) return { branch: "", preprIssue: null };
   const branch = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: root });
   const slug = parseGithubSlug(runGit(["remote", "get-url", "origin"], { cwd: root }));
-  const preprIssue = slug ? verifiedPreprIssue({ decisionLog, branch, today, gh: (args) => preflightGh(root, args), ...slug }) : null;
+  const preprIssue = slug ? verifiedPreprIssue({ decisionLog, branch, today, headSha, gh: (args) => preflightGh(root, args), ...slug }) : null;
   return { branch, preprIssue };
 }
 
@@ -3876,7 +3886,7 @@ export function run(argv = process.argv.slice(2)) {
     const today = centralDate();
     const prNumber = preflight.facts?.pr?.number ?? branchPrNumber(root);
     warnStaleStamp(root, prNumber);
-    const prepr = preflight.ok ? preprUnlockFacts(root, { round, prNumber, decisionLog, today }) : { branch: "", preprIssue: null };
+    const prepr = preflight.ok ? preprUnlockFacts(root, { round, prNumber, decisionLog, today, headSha: head }) : { branch: "", preprIssue: null };
     process.stdout.write(`[dry-run] ${solRoundStatusLine({ round, prNumber, decisionLog, today, ...prepr })}\n`);
     process.stdout.write(`[dry-run] Would be: ${solRoundLine(round, prNumber)}\n`);
     const lateDates = futureDecisionLogDates(runGit(["diff", "-U0", reviewBase, head, "--", DECISION_LOG_PATH, `${DECISION_LOG_DIR}/`], { cwd: root }), today);
@@ -3911,7 +3921,7 @@ export function run(argv = process.argv.slice(2)) {
   const decisionLog = decisionLogAt(root, headBefore);
   const today = centralDate();
   // A failed pre-flight refuses anyway, so it asks GitHub nothing more (Sol LOW).
-  const prepr = preflight.ok ? preprUnlockFacts(root, { round, prNumber: preflight.facts?.pr?.number, decisionLog, today }) : { branch: "", preprIssue: null };
+  const prepr = preflight.ok ? preprUnlockFacts(root, { round, prNumber: preflight.facts?.pr?.number, decisionLog, today, headSha: headBefore }) : { branch: "", preprIssue: null };
   process.stdout.write(`${solRoundStatusLine({ round, prNumber: preflight.facts?.pr?.number, decisionLog, today, ...prepr })}\n`);
   if (!preflight.ok) {
     process.stderr.write(
@@ -3954,7 +3964,7 @@ export function run(argv = process.argv.slice(2)) {
     return 1;
   }
   // The pre-PR unlock is read again here, after the local checks, so a PR opened meanwhile is seen (Sol MED).
-  const gatePrepr = prepr.preprIssue === null ? prepr : preprUnlockFacts(root, { round, prNumber: preflight.facts?.pr?.number, decisionLog, today });
+  const gatePrepr = prepr.preprIssue === null ? prepr : preprUnlockFacts(root, { round, prNumber: preflight.facts?.pr?.number, decisionLog, today, headSha: headBefore });
   const roundGate = solRoundGate({ round, prNumber: preflight.facts?.pr?.number, decisionLog, today, ...gatePrepr });
   if (roundGate.refuse) {
     process.stderr.write(`${roundGate.message}\n`);

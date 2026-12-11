@@ -18,3 +18,13 @@ An online phone form opened on an earlier job version must refuse completion aft
 - In the screen half, verify the version actually sent, the specific stale result after a newer card read, that no fallback action is queued, and successful fresh and offline saves. Exercise both dispatched and whole-job cards and the snapshot choice after Start. Keep the browser regression with that PR.
 
 The cold challenge asked for specific refusal and a working positive control, including a fresh card after an intervening read. Those checks belong to the local database proof and the screen regression.
+
+## December 11 dispatch review
+
+The Dispatch Board can remove or reassign a field after a phone form opens. The office operation changes the dispatch row while it holds the parent job lock. A local test with two invented fields proved removal left the earlier job version valid. The old form recorded 80 acres and took 80 gallons even after the second assignment was removed.
+
+A new dispatch, a recipient change, or a removal advances the version of its parent job in the same transaction, under the writer's existing job lock. A same-request retry, a re-dispatch to the current recipient, and a removal that cancels nothing leave the version alone. The existing job timestamp used by online and queued completion must advance even if a dispatch transaction started before the last job edit. The receipt and version argument keep their existing format. Job assignment, field saves and job close already write the parent job. Applicator activation can only restore missing assignments for a previously inactive or ineligible whole-job applicator. It cannot remove or reassign existing dispatches.
+
+Removing a dispatch changes its assignment. The field remains part of the job and the existing whole-job and location-only completion rules still govern who may act. KI-185 records the temporary planned-acre fallback for a field absent from a phone form until the office acres boxes ship (#3269). A separate local test reproduced that fallback after reload. This PR fixes stale forms and leaves that recorded billing decision to #3269.
+
+Prove reassign, remove, exact retry and no-op removal through the ordinary office RPCs. A stale phone request must refuse before writing stock, billing or application rows. A fresh reported 40 and 0 acres must record and deduct only 40. Also prove a completion waiting on the dispatch writer sees its new version.

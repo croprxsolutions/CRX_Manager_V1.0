@@ -4,7 +4,9 @@
 -- caller-analysis: get_dispatched_list :: same dispatch/FieldView callers; additive JSON field only.
 -- caller-analysis: complete_job :: same signature and receipts; excludes only the optional precondition from the fingerprint.
 -- caller-analysis: _complete_job_replay_impl_20261015 :: internal; only the complete_job wrapper is API-executable.
--- Recovery: revert the phone change first, then restore the prior three definitions in a reviewed forward migration.
+-- caller-analysis: _dispatch_job_locations_replay_impl_20261015 :: same public dispatch routes; advances job version on an assignment change.
+-- caller-analysis: _undispatch_job_locations_replay_impl_20261015 :: same public removal route; advances job version on a removal.
+-- Recovery: revert the phone change first, then restore the prior function definitions and job timestamp trigger in a reviewed forward migration.
 
 DO $preflight$
 BEGIN
@@ -13,12 +15,26 @@ BEGIN
       FROM (VALUES
         ('public.get_dispatched_list(uuid,uuid)', '4aa483b79727c0cafd883ba8ec73fb4b'),
         ('public.complete_job(uuid,jsonb,uuid,text)', '67d2097296ec0be89b809a921abc141b'),
-        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'c8e0d353ffcae81edf647ee226a4d525')
+        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'c8e0d353ffcae81edf647ee226a4d525'),
+        ('public._dispatch_job_locations_replay_impl_20261015(jsonb,uuid,text,boolean)', '0cea17840a2d04c414fa0acf136da817'),
+        ('public._undispatch_job_locations_replay_impl_20261015(uuid[],uuid,text)', 'e16d9f0119e83b33b2550de73c48b094')
       ) expected(signature, body_hash)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(expected.signature)
      WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM expected.body_hash
   ) THEN
     RAISE EXCEPTION 'Reviewed dispatch or completion function body changed; reconcile before applying #3271.';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+     WHERE tgrelid = 'public.jobs'::regclass
+       AND tgname = 'set_jobs_updated_at'
+       AND tgfoid = 'public.update_updated_at()'::regprocedure
+       AND tgtype = 19
+       AND tgenabled = 'O'
+       AND tgattr::text = ''
+       AND tgqual IS NULL
+  ) THEN
+    RAISE EXCEPTION 'Reviewed job timestamp trigger changed; reconcile before applying #3271.';
   END IF;
 END;
 $preflight$;
@@ -828,3 +844,346 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._complete_job_replay_impl_20261015(uuid, jsonb, uuid, text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- A dispatch can start before an office save and acquire the job lock after it.
+-- Keep the job version moving forward in lock order, including updates in one transaction.
+CREATE FUNCTION public._advance_job_updated_at()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  NEW.updated_at := greatest(now(), OLD.updated_at + interval '1 microsecond');
+  RETURN NEW;
+END;
+$function$;
+
+ALTER FUNCTION public._advance_job_updated_at() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._advance_job_updated_at() FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE TRIGGER set_jobs_updated_at
+BEFORE UPDATE ON public.jobs
+FOR EACH ROW EXECUTE FUNCTION public._advance_job_updated_at();
+
+CREATE OR REPLACE FUNCTION public._dispatch_job_locations_replay_impl_20261015(p_assignments jsonb, p_performed_by uuid DEFAULT NULL::uuid, p_idempotency_key text DEFAULT NULL::text, p_license_override boolean DEFAULT false)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_actor        uuid;
+  v_role         text;
+  v_existing     jsonb;
+  v_assignment   jsonb;
+  v_job_field    uuid;
+  v_applicator   uuid;
+  v_crew         uuid;
+  v_job_id       uuid;
+  v_job_status   text;
+  v_assignment_changed boolean;
+  v_has_licenses boolean;
+  v_latest_expiry date;
+  v_count        int := 0;
+  v_override_used int := 0;   -- # of expired-license applicators dispatched via override
+  v_this_override boolean := false;  -- did THIS location use the license override?
+  v_job_cust     uuid;
+  v_assignee_label text;
+  v_field_label  text;
+  v_result       jsonb;
+BEGIN
+  -- actor / strict-actor / role gate (mirrors jobs_update RLS)
+  v_actor := auth.uid();
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+
+  SELECT role INTO v_role FROM profiles WHERE id = v_actor AND is_active = true;
+  IF v_role IS NULL OR v_role NOT IN ('admin', 'sales_rep') THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales_rep required';
+  END IF;
+  -- The license-override hatch is admin-only (mirrors assign_job_applicator).
+  IF p_license_override AND v_role <> 'admin' THEN
+    RAISE EXCEPTION 'OVERRIDE_REQUIRES_ADMIN';
+  END IF;
+
+  -- idempotency: return the cached result if this key already ran for THIS op.
+  IF p_idempotency_key IS NOT NULL THEN
+    v_existing := check_idempotency(p_idempotency_key, 'dispatch_job_locations');
+    IF v_existing IS NOT NULL THEN RETURN v_existing; END IF;
+  END IF;
+
+  IF p_assignments IS NULL OR jsonb_typeof(p_assignments) <> 'array' THEN
+    RAISE EXCEPTION 'INVALID_PAYLOAD: p_assignments must be a JSON array';
+  END IF;
+  IF jsonb_array_length(p_assignments) = 0 THEN
+    RAISE EXCEPTION 'NO_ASSIGNMENTS: at least one assignment required';
+  END IF;
+
+  -- Reject a payload that lists the same location twice: each job_field_id maps to
+  -- exactly ONE current dispatch, so a duplicate would upsert the same row twice and
+  -- over-count the {dispatched} total + write a duplicate activity row (Codex
+  -- re-review-9 P3). The wizard already de-dups via a selection Set; this guards a
+  -- direct RPC caller.
+  IF (SELECT count(*) FROM jsonb_array_elements(p_assignments) e) <>
+     (SELECT count(DISTINCT nullif(e->>'job_field_id','')) FROM jsonb_array_elements(p_assignments) e) THEN
+    RAISE EXCEPTION 'DUPLICATE_LOCATION: each job_field_id may appear at most once per dispatch';
+  END IF;
+
+  FOR v_assignment IN SELECT * FROM jsonb_array_elements(p_assignments)
+  LOOP
+    v_job_field  := nullif(v_assignment->>'job_field_id', '')::uuid;
+    v_applicator := nullif(v_assignment->>'applicator_id', '')::uuid;
+    v_crew       := nullif(v_assignment->>'crew_id', '')::uuid;
+
+    IF v_job_field IS NULL THEN
+      RAISE EXCEPTION 'INVALID_ASSIGNMENT: job_field_id is required';
+    END IF;
+
+    -- EXACTLY ONE assignee.
+    IF (v_applicator IS NOT NULL) = (v_crew IS NOT NULL) THEN
+      RAISE EXCEPTION 'ONE_ASSIGNEE_REQUIRED: each location needs exactly one of applicator_id / crew_id (job_field %)', v_job_field;
+    END IF;
+
+    -- Derive the real job for this location (never trust a client job_id).
+    SELECT jf.job_id INTO v_job_id FROM job_fields jf WHERE jf.id = v_job_field;
+    IF v_job_id IS NULL THEN
+      RAISE EXCEPTION 'LOCATION_NOT_FOUND: job_field % does not exist', v_job_field;
+    END IF;
+
+    -- Only dispatch locations of a DISPATCHABLE job: a LIVE (not soft-deleted)
+    -- job in scheduled/in_progress. This RPC is SECURITY DEFINER and bypasses RLS,
+    -- so it must enforce deleted_at IS NULL itself — the board filters deleted_at,
+    -- but a direct caller would otherwise dispatch a soft-deleted job (Codex #36 P2).
+    -- FOR UPDATE locks the job row so a concurrent complete/cancel can't slip the
+    -- job into a non-dispatchable status between this check and the upsert — the
+    -- status-transition enforcer takes the same row lock, so they serialize and we
+    -- never leave a dispatch row on a job that just became completed/cancelled
+    -- (Codex re-review-8 P2 TOCTOU).
+    SELECT status INTO v_job_status FROM jobs WHERE id = v_job_id AND deleted_at IS NULL FOR UPDATE;
+    IF v_job_status IS NULL THEN
+      RAISE EXCEPTION 'JOB_NOT_FOUND: job % missing or deleted', v_job_id;
+    END IF;
+    IF v_job_status NOT IN ('scheduled', 'in_progress') THEN
+      RAISE EXCEPTION 'JOB_NOT_DISPATCHABLE: job % is % (must be scheduled or in_progress)', v_job_id, v_job_status;
+    END IF;
+
+    -- Validate the assignee.
+    IF v_applicator IS NOT NULL THEN
+      PERFORM 1 FROM profiles
+        WHERE id = v_applicator AND is_active = true AND role = 'applicator';
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'INVALID_APPLICATOR: % is not an active applicator', v_applicator;
+      END IF;
+
+      -- LICENSE GATE (Codex re-review P1): dispatching a location to an applicator
+      -- whose tracked active licenses are ALL expired is blocked, mirroring the
+      -- enforce_applicator_license trigger that guards jobs.applicator_id (this RPC
+      -- writes the new table, never jobs, so that trigger does NOT fire — replicate
+      -- it here). No license on file = allowed (gate only applies once licenses are
+      -- tracked). p_license_override is the admin-only hatch (checked above) and any
+      -- ACTUAL override (expired license dispatched anyway) is logged below (P2).
+      SELECT count(*) > 0, max(expiry_date)
+        INTO v_has_licenses, v_latest_expiry
+        FROM applicator_licenses
+       WHERE profile_id = v_applicator
+         AND is_active = true;
+      v_this_override := false;
+      IF v_has_licenses AND v_latest_expiry < (now() AT TIME ZONE 'America/Chicago')::date THEN
+        IF NOT p_license_override THEN
+          RAISE EXCEPTION 'LICENSE_EXPIRED: applicator % license expired %', v_applicator, v_latest_expiry;
+        END IF;
+        v_this_override := true;          -- override actually exercised on this loc
+        v_override_used := v_override_used + 1;
+      END IF;
+    ELSE
+      v_this_override := false;
+      PERFORM 1 FROM ground_crews WHERE id = v_crew AND is_active = true;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'INVALID_CREW: % is not an active crew', v_crew;
+      END IF;
+    END IF;
+
+    -- The job lock also serializes writers of this location's dispatch.
+    v_assignment_changed := NOT EXISTS (
+      SELECT 1 FROM job_location_dispatches d
+       WHERE d.job_field_id = v_job_field
+         AND d.dispatch_status = 'dispatched'
+         AND d.applicator_id IS NOT DISTINCT FROM v_applicator
+         AND d.crew_id IS NOT DISTINCT FROM v_crew
+    );
+
+    -- UPSERT: one current dispatch per location; re-dispatch replaces assignee.
+    INSERT INTO job_location_dispatches
+      (job_field_id, job_id, applicator_id, crew_id, dispatched_at, dispatch_status, dispatched_by)
+    VALUES
+      (v_job_field, v_job_id, v_applicator, v_crew, now(), 'dispatched', v_actor)
+    ON CONFLICT (job_field_id) DO UPDATE
+      SET applicator_id   = EXCLUDED.applicator_id,
+          crew_id         = EXCLUDED.crew_id,
+          job_id          = EXCLUDED.job_id,
+          dispatched_at   = now(),
+          dispatch_status = 'dispatched',
+          dispatched_by   = v_actor;
+
+    IF v_assignment_changed THEN
+      UPDATE jobs SET updated_at = now() WHERE id = v_job_id;
+    END IF;
+
+    -- ACTIVITY LOG (Codex re-review-5 P2): every location dispatch lands on the
+    -- job/customer timeline (the replaced assign_job_applicator flow logged each
+    -- assignment; keep that audit trail). One row per location, with the assignee
+    -- name, the field, and an override note when applicable.
+    SELECT customer_id INTO v_job_cust FROM jobs WHERE id = v_job_id;
+    IF v_applicator IS NOT NULL THEN
+      SELECT full_name INTO v_assignee_label FROM profiles WHERE id = v_applicator;
+      v_assignee_label := 'applicator ' || coalesce(v_assignee_label, v_applicator::text);
+    ELSE
+      SELECT name INTO v_assignee_label FROM ground_crews WHERE id = v_crew;
+      v_assignee_label := 'crew ' || coalesce(v_assignee_label, v_crew::text);
+    END IF;
+    SELECT f.field_name INTO v_field_label
+      FROM job_fields jf JOIN fields f ON f.id = jf.field_id WHERE jf.id = v_job_field;
+    INSERT INTO activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
+    VALUES (
+      'job_location_dispatched',
+      'Location ' || coalesce(v_field_label, '') || ' dispatched to ' || v_assignee_label
+        || CASE WHEN v_this_override
+                THEN ' with EXPIRED license (' || v_latest_expiry || ') — admin license override'
+                ELSE '' END,
+      v_actor, 'job', v_job_id, v_job_cust
+    );
+
+    v_count := v_count + 1;
+  END LOOP;
+
+  v_result := jsonb_build_object('dispatched', v_count, 'license_overrides', v_override_used);
+
+  IF p_idempotency_key IS NOT NULL THEN
+    PERFORM save_idempotency(p_idempotency_key, 'dispatch_job_locations', v_result);
+  END IF;
+
+  RETURN v_result;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public._undispatch_job_locations_replay_impl_20261015(
+  p_job_field_ids   uuid[],
+  p_performed_by    uuid DEFAULT NULL,
+  p_idempotency_key text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_actor      uuid;
+  v_role       text;
+  v_existing   jsonb;
+  v_count      int := 0;
+  v_row        record;
+  v_assignee   text;
+  v_field      text;
+  v_result     jsonb;
+  v_dispatchable_jobs uuid[];  -- the locked, dispatchable parent jobs (TOCTOU guard)
+BEGIN
+  -- actor / strict-actor / role gate (mirrors dispatch_job_locations).
+  v_actor := auth.uid();
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+
+  SELECT role INTO v_role FROM profiles WHERE id = v_actor AND is_active = true;
+  IF v_role IS NULL OR v_role NOT IN ('admin', 'sales_rep') THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales_rep required';
+  END IF;
+
+  -- idempotency: return the cached result if this key already ran for THIS op.
+  IF p_idempotency_key IS NOT NULL THEN
+    v_existing := check_idempotency(p_idempotency_key, 'undispatch_job_locations');
+    IF v_existing IS NOT NULL THEN RETURN v_existing; END IF;
+  END IF;
+
+  IF p_job_field_ids IS NULL OR array_length(p_job_field_ids, 1) IS NULL THEN
+    RAISE EXCEPTION 'NO_LOCATIONS: at least one job_field_id required';
+  END IF;
+
+  -- LOCK the distinct DISPATCHABLE parent jobs of the target locations BEFORE touching
+  -- their dispatch rows. A bare EXISTS on jobs only reads a snapshot, so a concurrent
+  -- complete/cancel of the same job could slip its status out of scheduled/in_progress
+  -- between the check and the UPDATE — cancelling a dispatch on a now-finished job
+  -- (TOCTOU). The status-transition enforcer takes a FOR UPDATE row lock on the job, so
+  -- locking the same rows here serializes against it: any in-flight transition either
+  -- already committed (and we skip a non-dispatchable job) or waits behind us (and sees
+  -- our cancel). Mirrors dispatch_job_locations's FOR UPDATE guard (Codex #37 final-2 P2).
+  -- We lock each job individually in a deterministic (id-ordered) loop — FOR UPDATE cannot
+  -- be combined with array_agg in one statement — collecting the dispatchable ids; the
+  -- id ORDER avoids deadlocks with a concurrent dispatch over an overlapping job set.
+  v_dispatchable_jobs := '{}';
+  FOR v_row IN
+    SELECT j.id
+      FROM jobs j
+     WHERE j.deleted_at IS NULL
+       AND j.status IN ('scheduled', 'in_progress')
+       AND j.id IN (
+         SELECT DISTINCT d.job_id
+           FROM job_location_dispatches d
+          WHERE d.job_field_id = ANY(p_job_field_ids)
+            AND d.dispatch_status = 'dispatched'
+       )
+     ORDER BY j.id
+     FOR UPDATE
+  LOOP
+    v_dispatchable_jobs := array_append(v_dispatchable_jobs, v_row.id);
+  END LOOP;
+
+  -- Cancel each CURRENT ('dispatched') dispatch for the given locations whose parent job
+  -- is in the LOCKED dispatchable set. A location whose job is not dispatchable (or got
+  -- finished by a transaction that beat our lock) matches nothing and is silently skipped
+  -- (reflected in the undispatched count), consistent with the no-op semantics. This RPC
+  -- is SECURITY DEFINER and bypasses RLS, so this lifecycle gate is the real write
+  -- boundary (the UI hiding the controls is not enough). RETURNING drives the per-row
+  -- activity log + the accurate undispatched count.
+  FOR v_row IN
+    UPDATE job_location_dispatches d
+       SET dispatch_status = 'cancelled',
+           updated_at = now()
+     WHERE d.job_field_id = ANY(p_job_field_ids)
+       AND d.dispatch_status = 'dispatched'
+       AND d.job_id = ANY(v_dispatchable_jobs)
+     RETURNING d.job_id, d.job_field_id, d.applicator_id, d.crew_id
+  LOOP
+    UPDATE jobs SET updated_at = now() WHERE id = v_row.job_id;
+
+    -- Resolve the assignee + field label for the audit row.
+    IF v_row.applicator_id IS NOT NULL THEN
+      SELECT full_name INTO v_assignee FROM profiles WHERE id = v_row.applicator_id;
+      v_assignee := 'applicator ' || coalesce(v_assignee, v_row.applicator_id::text);
+    ELSE
+      SELECT name INTO v_assignee FROM ground_crews WHERE id = v_row.crew_id;
+      v_assignee := 'crew ' || coalesce(v_assignee, v_row.crew_id::text);
+    END IF;
+    SELECT f.field_name INTO v_field
+      FROM job_fields jf JOIN fields f ON f.id = jf.field_id WHERE jf.id = v_row.job_field_id;
+
+    INSERT INTO activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
+    SELECT
+      'job_location_undispatched',
+      'Location ' || coalesce(v_field, '') || ' undispatched from ' || v_assignee,
+      v_actor, 'job', v_row.job_id, j.customer_id
+    FROM jobs j WHERE j.id = v_row.job_id;
+
+    v_count := v_count + 1;
+  END LOOP;
+
+  v_result := jsonb_build_object('undispatched', v_count);
+
+  IF p_idempotency_key IS NOT NULL THEN
+    PERFORM save_idempotency(p_idempotency_key, 'undispatch_job_locations', v_result);
+  END IF;
+
+  RETURN v_result;
+END;
+$$;

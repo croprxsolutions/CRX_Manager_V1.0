@@ -65,6 +65,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Request Taha review for launcher and settings changes (#3455)
 * Limit Blend Ticket duplicate warnings to visible tickets (#3499)
 * Fix Blend Ticket late replies and refresh recovery (#3498)
 * Run both field-marker retention proofs together (#3500)

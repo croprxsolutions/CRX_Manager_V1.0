@@ -7138,6 +7138,9 @@ describe('QuoteBuilder', () => {
         await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Preview and send' })).not.toBeInTheDocument());
       };
 
+      // Clearing the text keeps the box, so the rep can retype.
+      fireEvent.change(box, { target: { value: '' } });
+      expect(screen.getByRole('textbox', { name: 'Note printed below this section' })).toBe(box);
       fireEvent.change(box, { target: { value: 'Edited below note' } });
       fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
       await screen.findByRole('dialog', { name: 'Preview and send' });
@@ -7180,8 +7183,13 @@ describe('QuoteBuilder', () => {
       fireEvent.change(search, { target: { value: 'Item' } });
       expect(pickerRows(dialog)).toHaveLength(50);
       expect(within(dialog).getByRole('button', { name: 'Show 50 more (10 left)' })).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Show 50 more (10 left)' }));
+      expect(pickerRows(dialog)).toHaveLength(60);
       fireEvent.change(search, { target: { value: 'nothing like this' } });
       expect(within(dialog).getByText('No products found')).toBeInTheDocument();
+      // Back to an earlier search: it starts at 50 again, not the 60 shown before.
+      fireEvent.change(search, { target: { value: 'Item' } });
+      expect(pickerRows(dialog)).toHaveLength(50);
     });
 
     it('E5: category toggles filter the picker (Fertilizer = any fertilizer), combine with search, and All restores', async () => {
@@ -7202,6 +7210,8 @@ describe('QuoteBuilder', () => {
 
       fireEvent.change(search, { target: { value: 'liquid' } });
       expect(names()).toEqual(['Item Liquid']);
+      fireEvent.change(search, { target: { value: 'bio' } });
+      expect(within(dialog).getByText('No products found in Fertilizer. Try All.')).toBeInTheDocument();
       fireEvent.change(search, { target: { value: '' } });
 
       fireEvent.click(toggle('Seed treatment'));

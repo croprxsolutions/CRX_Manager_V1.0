@@ -4,8 +4,10 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { todayInBusinessTz } from '../lib/dateUtils';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { Suspense } from 'react';
+import { Suspense, type ComponentProps } from 'react';
 import { Link, MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter, useParams } from 'react-router-dom';
+import type AddCropProgramDialog from '../components/quotes/AddCropProgramDialog';
+import { buildQuoteProgramSections, parseQuotePrograms, previewQuoteProgram } from '../lib/quoteProgramImport';
 
 // ── Hoisted mocks ──────────────────────────────────────────────────────────
 
@@ -329,6 +331,16 @@ vi.mock('../hooks/useLastChargedPrices', () => ({
     ?? { products: [], state: { status: 'loading' }, retry: () => {} },
 }));
 
+// Capture an opening's callback so the page guard can be tested even when the dialog is disabled or gone.
+const observeProgramDialog = vi.hoisted(() => vi.fn<(props: ComponentProps<typeof AddCropProgramDialog>) => void>());
+vi.mock('../components/quotes/AddCropProgramDialog', async (importOriginal) => {
+  const { default: Dialog } = await importOriginal<{ default: typeof AddCropProgramDialog }>();
+  return { default: (props: ComponentProps<typeof Dialog>) => {
+    if (props.open) observeProgramDialog(props);
+    return <Dialog {...props} />;
+  } };
+});
+
 import { preferredQuoteNotes } from '../lib/quoteNotes';
 import QuoteBuilder from './QuoteBuilder';
 import { downloadQuotePdf } from '../lib/quotePdf';
@@ -568,10 +580,12 @@ describe('QuoteBuilder', () => {
       expect(screen.queryByRole('button', { name: /Save draft/ })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Add product' })).not.toBeInTheDocument();
       expect(screen.queryByText('Add a section')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Add a crop program' })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Preview & send' })).not.toBeInTheDocument();
     } else {
       expect(screen.queryByText(/Only this draft’s creator/)).not.toBeInTheDocument();
       expect(screen.getAllByRole('button', { name: /Save draft/ }).length).toBeGreaterThan(0);
+      expect(screen.getByRole('button', { name: 'Add a crop program' })).toBeEnabled();
       expect(screen.getAllByRole('button', { name: 'Preview & send' }).length).toBeGreaterThan(0);
     }
     const menu = await openMoreMenu();
@@ -617,6 +631,7 @@ describe('QuoteBuilder', () => {
     expect(screen.getAllByRole('button', { name: /Save changes/ }).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Only this draft’s creator/)).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Draw from booking' })[0]).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Add a crop program' })).toBeDisabled();
   });
 
   it('lets a rep create a draft, follow the saved route and keep editing and saving it', async () => {
@@ -729,6 +744,198 @@ describe('QuoteBuilder', () => {
       data: name === 'generate_quote_number' ? 'Q-2026-0042' : null, error: null,
     }));
     mockSendEmail.mockResolvedValue({ deduplicated: false });
+  });
+
+  describe('Add a crop program', () => {
+    const fixture = makeQuoteFixture('draft', 7);
+    const product = { ...fixture.product, product_form: 'liquid', inventory_unit: 'Gal', unit_size: 'Gal' };
+    const section = { ...fixture.section, confidence: fixture.section.confidence as string | null };
+    const program = {
+      name: 'Corn program', crop_type: 'Corn', season: '2027', is_active: true,
+      items: [
+        { product_id: 'missing', product_name: 'Unlinked herbicide', rate: 32, rate_unit: 'fl oz', section_name: 'First pass' },
+        { product_id: product.id, rate: 32, rate_unit: 'fl oz', section_name: 'Pre-emerge', notes: 'Staff note here' },
+        { product_id: product.id, rate: 16, rate_unit: 'fl oz', section_name: 'Post-emerge' },
+      ],
+    };
+    const settingValue = JSON.stringify([program]);
+    const conversions = [
+      { unit: 'Gal', factor_oz: 128, unit_type: 'liquid' },
+      { unit: 'fl oz', factor_oz: 1, unit_type: 'liquid' },
+    ];
+    const programRead = vi.fn();
+    const importButton = () => screen.getByRole('button', { name: 'Add a crop program' });
+    const names = () => screen.getAllByRole<HTMLInputElement>('textbox', { name: 'Section name' }).map((input) => input.value);
+    const lastOpening = () => observeProgramDialog.mock.lastCall![0];
+
+    function setUp({ sections = [section], items = [fixture.item] } = {}) {
+      programRead.mockReset().mockImplementation(() => buildChain({ data: { setting_value: settingValue }, error: null }));
+      mockFrom.mockImplementation((table: string) => {
+        if (table === 'app_settings') {
+          const chain = buildChain({ data: null, error: null });
+          chain.eq = (_column: string, key: string) => key === 'crop_programs' ? programRead() : chain;
+          return chain;
+        }
+        return buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? sections
+          : table === 'quote_items' ? items : table === 'products' ? [product]
+            : table === 'unit_conversions' ? conversions : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER] : [], error: null });
+      });
+    }
+
+    async function pickProgram() {
+      const dialog = await screen.findByRole('dialog', { name: 'Add a crop program' });
+      fireEvent.click(await within(dialog).findByRole('button', { name: /Crop program/ }));
+      fireEvent.click(await screen.findByRole('option', { name: /Corn program/ }));
+    }
+
+    async function confirmImport() {
+      await pickProgram();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Acres (optional)' }), { target: { value: '80' } });
+      expect(screen.getByText(/Unlinked herbicide/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a crop program' })).not.toBeInTheDocument());
+    }
+
+    function resultFor(opening: ReturnType<typeof lastOpening>) {
+      const parsed = parseQuotePrograms(settingValue);
+      if (parsed.kind !== 'parsed' || !opening.customerId) throw new Error('Expected an opening with valid program data and a customer');
+      const preview = previewQuoteProgram(parsed.programs[0], {
+        customerId: opening.customerId, tier: opening.tier, products: opening.products,
+        conversions: opening.conversions, acres: 80,
+      });
+      expect(preview.acceptedCount).toBe(2);
+      return { quoteId: opening.quoteId, sections: buildQuoteProgramSections(preview, opening.currentSections, 'test-program') };
+    }
+
+    it('reads the setting when opened, retries a reported failure, and cancels cleanly', async () => {
+      setUp();
+      programRead.mockImplementationOnce(buildPendingChain)
+        .mockReturnValueOnce(buildChain({ data: null, error: { message: 'Programs unavailable' } }));
+      renderQuoteBuilder(fixture.quote.id);
+      await screen.findByRole('button', { name: 'Add a crop program' });
+      expect(programRead).not.toHaveBeenCalled();
+      fireEvent.click(importButton());
+      expect(await screen.findByText('Loading saved programs…')).toBeInTheDocument();
+      expect(screen.queryByText('No saved crop programs')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(importButton());
+      expect(await screen.findByText('Saved programs could not be loaded')).toBeInTheDocument();
+      expect(mockSentryCaptureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+        tags: { source: 'fetch', page: 'quote_builder', action: 'load_crop_programs' },
+      }));
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      await pickProgram();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(programRead).toHaveBeenCalledTimes(3);
+      expect(names()).toEqual(['Products']);
+      expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+    });
+
+    it('preserves an existing section, appends Just quoting sections, and becomes dirty without saving', async () => {
+      setUp();
+      renderQuoteBuilder(fixture.quote.id);
+      await screen.findByDisplayValue('Products');
+      expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+      fireEvent.click(importButton());
+      await confirmImport();
+      expect(names()).toEqual(['Products', 'Pre-emerge', 'Post-emerge']);
+      expect(screen.getAllByRole('radio', { name: 'Just quoting', checked: true })).toHaveLength(2);
+      expect(screen.getAllByLabelText<HTMLInputElement>('Acres', { exact: true }).map((input) => input.value)).toEqual(['', '80', '80']);
+      expect(screen.getByRole('button', { name: 'Save draft' })).toBeEnabled();
+      expect(dirtyStates.at(-1)).toBe(true);
+      expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
+    });
+
+    it.each([
+      { starter: 'untouched', kept: [] },
+      { starter: 'renamed while open', kept: ['Existing notes'] },
+      { starter: 'removed and re-added', kept: ['Section 1'] },
+      { starter: 'with a second section', kept: ['Section 1', 'Section 2'] },
+    ])('imports into a new draft with the starter $starter', async ({ starter, kept }) => {
+      setUp();
+      renderQuoteBuilder();
+      const customer = await screen.findByRole('combobox', { name: 'Customer' });
+      fireEvent.change(customer, { target: { value: 'Farm' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
+      if (starter === 'removed and re-added') {
+        fireEvent.click(screen.getByRole('button', { name: 'Actions for section Section 1' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Remove section' }));
+      }
+      if (starter === 'removed and re-added' || starter === 'with a second section') {
+        fireEvent.click(screen.getByRole('button', { name: /Add a section/ }));
+      }
+      fireEvent.click(importButton());
+      if (starter === 'renamed while open') {
+        fireEvent.change(screen.getByRole('textbox', { name: 'Section name' }), { target: { value: 'Existing notes' } });
+      }
+      await confirmImport();
+      expect(names()).toEqual([...kept, 'Pre-emerge', 'Post-emerge']);
+    });
+
+    it('appends after a saved empty Section 1', async () => {
+      setUp({ sections: [{ ...section, section_name: 'Section 1', confidence: null }], items: [] });
+      renderQuoteBuilder(fixture.quote.id);
+      await screen.findByDisplayValue('Section 1');
+      fireEvent.click(importButton());
+      await confirmImport();
+      expect(names()).toEqual(['Section 1', 'Pre-emerge', 'Post-emerge']);
+    });
+
+    it('can remove all imported sections and add a new section, and cannot save the empty quote', async () => {
+      setUp();
+      renderQuoteBuilder();
+      const customer = await screen.findByRole('combobox', { name: 'Customer' });
+      fireEvent.change(customer, { target: { value: 'Farm' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
+      fireEvent.click(importButton());
+      await confirmImport();
+      for (const name of ['Pre-emerge', 'Post-emerge']) {
+        fireEvent.click(screen.getByRole('button', { name: `Actions for section ${name}` }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Remove section' }));
+      }
+      expect(screen.queryByRole('textbox', { name: 'Section name' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Add a section with products before saving.'));
+      expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
+      fireEvent.click(screen.getByRole('button', { name: /Add a section/ }));
+      expect(names()).toEqual(['Section 1']);
+    });
+
+    it('refuses a pending Confirm while a Save is in progress', async () => {
+      setUp();
+      mockRpc.mockImplementation((name: string) => name === 'save_quote'
+        ? new Promise(() => {}) : Promise.resolve({ data: null, error: null }));
+      renderQuoteBuilder(fixture.quote.id);
+      await makeAnEdit();
+      const save = screen.getByRole('button', { name: 'Save draft' });
+      fireEvent.click(importButton());
+      await pickProgram();
+      const opening = lastOpening();
+      fireEvent.click(save);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      expect(lastOpening().saving).toBe(true);
+      expect(opening.onConfirm(resultFor(opening))).toBe(false);
+      expect(names()).toEqual(['Products']);
+    });
+
+    it('refuses the old Confirm after switching to a read-only quote', async () => {
+      setUp();
+      const sent = { ...fixture.quote, id: 'quote-other', status: 'sent' as const };
+      renderQuoteBuilderWithQuoteSwitch(fixture.quote.id, sent.id);
+      await screen.findByDisplayValue('Products');
+      fireEvent.click(importButton());
+      await pickProgram();
+      const opening = lastOpening();
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? sent
+        : table === 'quote_sections' ? [{ ...section, section_name: 'Booked section' }]
+          : table === 'quote_items' ? [fixture.item] : [], error: null }));
+      fireEvent.click(screen.getByRole('link', { name: 'Jump to quote B' }));
+      await screen.findByDisplayValue('Booked section');
+      expect(screen.queryByRole('button', { name: 'Add a crop program' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: 'Add a crop program' })).not.toBeInTheDocument();
+      expect(opening.onConfirm(resultFor(opening))).toBe(false);
+      expect(names()).toEqual(['Booked section']);
+    });
   });
 
   describe('product MSRP', () => {

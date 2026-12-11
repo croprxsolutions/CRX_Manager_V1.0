@@ -103,21 +103,6 @@ function fields(object: ts.Expression) {
   }));
 }
 
-// Phase B replaces these source-parse tests when assignProduct uses assignQuoteProduct.
-it('keeps assignQuoteProduct’s field block equal to QuoteBuilder.assignProduct until Phase B', () => {
-  const page = parse('src/pages/QuoteBuilder.tsx');
-  const hand = variable(page, 'assignProduct');
-  const { acres_confirmed, acres_prefill, ...handFields } = fields(variable(hand, 'updated'));
-  expect(acres_confirmed).toBe('undefined');
-  expect(acres_prefill).toContain('product_changed');
-  expect(handFields.price_per_unit).toBe('pricePerUnit');
-  expect(variable(hand, 'pricePerUnit').getText()).toBe('getTierPrice(product, tier)');
-  const tier = find(variable(page, 'getTierPrice'), (node): node is ts.ReturnStatement => ts.isReturnStatement(node));
-  expect(tier.expression?.getText()).toBe('getQuoteTierPrice(product, tierNum)');
-  const shared = functionBody(parse('src/lib/quoteProductLine.ts'), 'assignQuoteProduct');
-  expect(fields(returnedObject(shared))).toEqual({ ...handFields, price_per_unit: 'getQuoteTierPrice(product, tier)' });
-});
-
 it('starts buildLine with the same defaults as QuoteBuilder.makeEmptyItem', () => {
   const hand = fields(returnedObject(functionBody(parse('src/pages/QuoteBuilder.tsx'), 'makeEmptyItem')));
   const builder = functionBody(parse('src/lib/quoteProgramImport.ts'), 'buildLine');

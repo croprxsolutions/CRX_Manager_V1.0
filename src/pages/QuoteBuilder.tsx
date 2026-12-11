@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Tabs from '../components/ui/Tabs';
+import AddCropProgramDialog from '../components/quotes/AddCropProgramDialog';
 import { LastChargedPricesCard } from '../components/quotes/LastChargedPrices';
 import PdfPagePreview from '../components/quotes/PdfPagePreview';
 import { useLastChargedPrices } from '../hooks/useLastChargedPrices';
@@ -55,6 +56,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useLatestRef } from '../hooks/useLatestRef';
+import { useLoad } from '../hooks/useLoad';
 import { useSaveShortcut } from '../hooks/useSaveShortcut';
 import { sanitizeError, supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, rpcAuthErrorMessage, rpcCodeDetail, RpcErrorCodes } from '../lib/db';
 import {
@@ -98,6 +100,8 @@ import { sendEmail, pdfToBase64, buildEmailHtml } from '../lib/emailService';
 import { escapeHtml } from '../lib/proofNotification';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { preferredQuoteNotes } from '../lib/quoteNotes';
+import { assignQuoteProduct } from '../lib/quoteProductLine';
+import { appendQuoteProgramSections, type QuoteProgramImportResult } from '../lib/quoteProgramImport';
 import { adaptQuoteVersionList, orderedQuoteVersionHistory, type QuoteVersionRow, type UnreadableQuoteVersion } from '../lib/quoteVersionAdapter';
 import { resendRequiredMessage, samePrice, sentItemsOf, sentLineState, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from '../lib/quotePriceLock';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
@@ -637,7 +641,9 @@ export default function QuoteBuilder() {
   const customerIdRef = useLatestRef(customerId);
   // Whether a customer was picked since the open quote loaded (picking one and back still counts).
   const customerPickedSinceLoadRef = useRef(false);
-  const [tier, setTier] = useState(1);
+  const [{ tier, appliedTierCustomerId }, setPricingTier] = useState<{ tier: number; appliedTierCustomerId: string | null }>({
+    tier: 1, appliedTierCustomerId: null,
+  });
   // A tier other than the customer's assigned one is saved only once chosen on purpose (KI-105).
   const [tierChoice, setTierChoice] = useState('');
   // What the tier check (KI-105) depends on, as on screen now; Save compares it after its re-read.
@@ -772,7 +778,15 @@ export default function QuoteBuilder() {
   const [isPlanned, setIsPlanned] = useState(false);
   const [wasPlanned, setWasPlanned] = useState(false);
 
-  const [sections, setSections] = useState<LocalSection[]>([makeEmptySection(1)]);
+  const [sections, setSections] = useState<LocalSection[]>(() => [makeEmptySection(1)]);
+  const [starterSectionKey, setStarterSectionKey] = useState<string | null>(() => sections[0]._key);
+  const setLoadedSections = useCallback((loaded: LocalSection[]) => {
+    const starter = loaded.length === 0 ? makeEmptySection(1) : null;
+    setStarterSectionKey(starter?._key ?? null);
+    setSections(starter ? [starter] : loaded);
+  }, []);
+  const [draftInstanceId, setDraftInstanceId] = useState(() => `new-quote-${nextKey()}`);
+  const [cropProgramOpening, setCropProgramOpening] = useState<{ key: string; quoteContext: string } | null>(null);
   // The chosen customer's row: from the picker, the ?customer_id= link, or the saved quote. The
   // picker searches the database, so no customer list is loaded.
   const [customerRow, setCustomerRow] = useState<QuoteCustomer | null>(null);
@@ -1649,7 +1663,7 @@ export default function QuoteBuilder() {
     setCustomerLoadError(q.customer_id && !loadedCustomer
       ? "This quote's customer could not be loaded. Refresh the page before saving."
       : null);
-    setTier(q.tier);
+    setPricingTier({ tier: q.tier, appliedTierCustomerId: loadedCustomer?.id === q.customer_id ? q.customer_id : null });
     pickedBeforeValidDaysRef.current = false;
     setChosenExpiryDate(q.chosen_expiry_date ?? null);
     setHeaderNotes(q.header_notes || '');
@@ -1669,7 +1683,7 @@ export default function QuoteBuilder() {
         .map((item) => [item._key, { id: item.id as string, productId: item.product_id, price: item.price_per_unit }]),
     );
     setSavedLineIdByKey(new Map(savedLineIdsRef.current));
-    setSections(localSections.length > 0 ? localSections : [makeEmptySection(1)]);
+    setLoadedSections(localSections);
 
     // U13 (#111): which sections already have a job scheduled from them, so the
     // badge renders and the "Schedule Job" button hides on load (not just after
@@ -1719,7 +1733,7 @@ export default function QuoteBuilder() {
     const loadGeneration = ++initialLoadGenerationRef.current;
     setInstalledLoadGeneration(loadGeneration);
     return true;
-  }, [toast, navigate, resetSaveQuoteKeyFor, isAdmin, refreshPriceChanges]);
+  }, [toast, navigate, resetSaveQuoteKeyFor, isAdmin, refreshPriceChanges, setLoadedSections]);
 
   const reloadAfterStaleSave = useCallback(async () => {
     if (!quoteId) return false;
@@ -1842,6 +1856,7 @@ export default function QuoteBuilder() {
       fetchQuote(id);
     } else if (!newQuoteNumberRequestedRef.current) {
       newQuoteNumberRequestedRef.current = true;
+      setDraftInstanceId(`new-quote-${nextKey()}`);
       generateQuoteNumber().then(() => {
         // Allow a tick for state to settle before tracking changes
         setTimeout(() => { initialLoadDone.current = true; }, 0);
@@ -1851,6 +1866,7 @@ export default function QuoteBuilder() {
   }, [id, fetchQuote, fetchReferenceData, isEditing]);
 
   const selectedCustomer = customerRow && customerRow.id === customerId ? customerRow : undefined;
+  const tierApplied = !!selectedCustomer && appliedTierCustomerId === customerId;
   const assignedTier = selectedCustomer?.assigned_tier ?? null;
   const tierMismatch = assignedTier != null && tier !== assignedTier;
   const tierChosen = tierMismatch && tierChoice === tierChoiceKey(id, customerId, tier, assignedTier);
@@ -1901,6 +1917,7 @@ export default function QuoteBuilder() {
       // Clearing is the first half of a change: flag now, so clear-then-pick cannot skip the check (Sol round 10).
       if (customerId) setSections((prev) => prev.map(flagCustomerAcres));
       setCustomerId('');
+      setPricingTier((prev) => ({ ...prev, appliedTierCustomerId: null }));
       setSplitNote(null);
       // A new quote's split that only came from that customer goes with them; a split changed by hand stays. With
       // no customer the blank row is what counts as untouched, so typing their old split back counts as typed (Sol MEDs).
@@ -1917,7 +1934,7 @@ export default function QuoteBuilder() {
     setCustomerId(cust.id);
     setCustomerRow(cust);
     setCustomerLoadError(null);
-    setTier(cust.assigned_tier);
+    setPricingTier({ tier: cust.assigned_tier, appliedTierCustomerId: cust.id });
     applyCustomerSplit(cust);
     recalcAllForTier(cust.assigned_tier);
     // A section's field must belong to the quote's customer: clear any that does not. A saved
@@ -2080,7 +2097,7 @@ export default function QuoteBuilder() {
       toast('error', 'Products are still loading. Try again in a moment.');
       return;
     }
-    setTier(t);
+    setPricingTier((prev) => ({ ...prev, tier: t }));
     const undo = useTierUndoRef.current;
     useTierUndoRef.current = new Map();
     if (!toAssigned || !priceLocked) {
@@ -2224,7 +2241,6 @@ export default function QuoteBuilder() {
   };
 
   const assignProduct = (sectionKey: string, itemKey: string, product: Product) => {
-    const pricePerUnit = getTierPrice(product, tier);
     setSections((prev) =>
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
@@ -2233,23 +2249,11 @@ export default function QuoteBuilder() {
           items: sec.items.map((item) => {
             if (item._key !== itemKey) return item;
             const updated: LocalItem = {
-              ...item,
+              ...assignQuoteProduct(item, product, tier),
               // A new product's acres are checked again: the old product's check does not carry over (Sol, #2713).
               acres_confirmed: undefined,
               acres_prefill: item.product_id && item.product_id !== product.id && (item.acres ?? 0) > 0
                 ? (item.acres_prefill ?? 'product_changed') : item.acres_prefill,
-              product_id: product.id,
-              product,
-              notes: preferredQuoteNotes(product),
-              price_per_unit: pricePerUnit,
-              price_override: null,
-              current_cost: product.current_cost || 0,
-              suggested_rate: product.suggested_rate || null,
-              actual_rate: product.rate_per_acre ?? item.actual_rate ?? null,
-              rate_unit: product.product_form === 'seed' || product.product_form === 'each'
-                ? product.inventory_unit : product.rate_unit || null,
-              unit_size: product.inventory_unit || product.unit_size || null,
-              price_unit: product.inventory_unit || null,
             };
             return recalcItem(updated, tier);
           }),
@@ -2585,6 +2589,10 @@ export default function QuoteBuilder() {
     if (!(await confirmAutoAcres())) return null;
 
     // Validation: warn about empty sections
+    if (sections.length === 0) {
+      toast('error', 'Add a section with products before saving.');
+      return null;
+    }
     const emptySections = sections.filter((sec) => sec.items.length === 0 || sec.items.every((i) => !i.product_id));
     if (emptySections.length > 0) {
       toast('error', `Section "${emptySections[0].section_name}" has no products. Add items or remove the section.`);
@@ -4707,6 +4715,51 @@ export default function QuoteBuilder() {
   useSaveShortcut(handleSaveDraft, !loading && !(isEditing && id && installedQuoteId !== id && quoteLoadFailedId === id)
     && (!isEditing || canEdit) && !saveDraftDisabled && !saving && !converting);
 
+  // An edit made during a save, mark-presented or order action would miss what was written.
+  const formLocked = saving || converting || drawing || markingPresented || bookingAsOrder;
+  const readOnly = isEditing && !canEdit;
+  const editLocked = formLocked || readOnly;
+  // Another rep can edit prices and booking confidence on a revised quote, but cannot add sections.
+  const otherRepsQuote = isEditing && !isAdmin
+    && (!profile?.id || loadedQuoteOwner?.quoteId !== id || loadedQuoteOwner?.createdBy !== profile.id);
+  const planningLocked = editLocked || otherRepsQuote;
+
+  const programQuoteId = id ?? draftInstanceId;
+  const programQuoteContext = `${location.key}|${programQuoteId}|${quoteId ?? ''}|${quoteLoadCount}`;
+  const canImportProgram = canEdit && !readOnly && !otherRepsQuote && !loading
+    && (isEditing ? quoteId === id && installedQuoteId === id : !quoteNumberLoading);
+  const activeProgramOpening = canImportProgram && cropProgramOpening?.quoteContext === programQuoteContext
+    ? cropProgramOpening : null;
+  const programSaveInProgress = formLocked || revising;
+  const programRead = useLoad(activeProgramOpening?.key ?? null, async () => {
+    const { data, error } = await supabase.from('app_settings').select('setting_value')
+      .eq('setting_key', 'crop_programs').maybeSingle();
+    if (error) throw error;
+    return data?.setting_value ?? null;
+  }, { report: { tags: { source: 'fetch', page: 'quote_builder', action: 'load_crop_programs' } } });
+  // Check the committed opening and edit state even if an older Confirm handler is called.
+  const programAppendRef = useRef<{ opening: NonNullable<typeof activeProgramOpening>; starterKey: string | null } | null>(null);
+  const closeCropProgram = useCallback(() => {
+    programAppendRef.current = null;
+    setCropProgramOpening(null);
+  }, []);
+  useEffect(() => {
+    if (cropProgramOpening && !activeProgramOpening) closeCropProgram();
+  }, [cropProgramOpening, activeProgramOpening, closeCropProgram]);
+
+  useLayoutEffect(() => {
+    programAppendRef.current = activeProgramOpening && !programSaveInProgress
+      ? { opening: activeProgramOpening, starterKey: starterSectionKey } : null;
+    return () => { programAppendRef.current = null; };
+  }, [activeProgramOpening, programSaveInProgress, starterSectionKey]);
+  const confirmCropProgram = (result: QuoteProgramImportResult) => {
+    const append = programAppendRef.current;
+    if (!append || append.opening !== activeProgramOpening || result.quoteId !== programQuoteId) return false;
+    programAppendRef.current = null;
+    setSections((prev) => appendQuoteProgramSections(prev, result.sections, append.starterKey));
+    return true;
+  };
+
   if (loading) {
     return (
       <div className="animate-pulse space-y-4">
@@ -4728,18 +4781,6 @@ export default function QuoteBuilder() {
       />
     );
   }
-
-  // The quote cannot be edited while a save, mark-presented or order creation runs: an edit made then
-  // would not be in what was written, and the page usually moves on afterwards.
-  const formLocked = saving || converting || drawing || markingPresented || bookingAsOrder;
-  // A saved quote whose status can't be edited (sent, accepted, closed...) shows its values but takes no
-  // edits: none could be saved, and each one only raised "Unsaved changes". Tabs, History, collapse,
-  // the job link and Schedule job still work.
-  const readOnly = isEditing && !canEdit;
-  const editLocked = formLocked || readOnly;
-  // Another rep's booking: its save may change prices only (QUOTE_PRICE_ONLY_FOR_OTHER_REPS).
-  const planningLocked = editLocked || (isEditing && !isAdmin
-    && (!profile?.id || loadedQuoteOwner?.quoteId !== id || loadedQuoteOwner?.createdBy !== profile.id));
 
   // Header actions (spec "Actions by state"). Each action keeps today's show and enable
   // conditions and handler; only where it sits changes.
@@ -5743,7 +5784,7 @@ export default function QuoteBuilder() {
                 <span className="text-xs text-secondary max-md:sr-only">Section total</span>
                 <strong className="text-[17px] md:text-lg font-semibold text-nav-dark tabular-nums whitespace-nowrap">{fmt(sectionTotal)}</strong>
               </div>
-              {sections.length > 1 && (
+              {(sections.length > 1 || (!readOnly && !sec.id)) && (
                 <ActionMenu
                   label={`Actions for section ${sec.section_name || 'Untitled section'}`}
                   disabled={editLocked}
@@ -6006,19 +6047,26 @@ export default function QuoteBuilder() {
         );
       })}
 
-      {!readOnly && <button
-        type="button"
-        onClick={addSection}
-        className="w-full flex items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors hover:border-crx-green hover:bg-crx-green-tint disabled:opacity-50"
-      >
-        <span className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-crx-green-light text-crx-green">
-          <Plus className="w-4 h-4" aria-hidden="true" />
-        </span>
-        <span className="flex flex-col leading-snug">
-          <span className="font-semibold">Add a section</span>
-          <span className="text-[13px] text-secondary">Group products by field or timing, like &quot;Spring pre-emerge&quot;. Each section gets its own total on the PDF.</span>
-        </span>
-      </button>}
+      {!readOnly && <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <button
+          type="button"
+          onClick={addSection}
+          className="w-full flex items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors hover:border-crx-green hover:bg-crx-green-tint disabled:opacity-50"
+        >
+          <span className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-crx-green-light text-crx-green">
+            <Plus className="w-4 h-4" aria-hidden="true" />
+          </span>
+          <span className="flex flex-col leading-snug">
+            <span className="font-semibold">Add a section</span>
+            <span className="text-[13px] text-secondary">Group products by field or timing, like &quot;Spring pre-emerge&quot;. Each section gets its own total on the PDF.</span>
+          </span>
+        </button>
+        <Button variant="secondary" className="min-h-11" aria-haspopup="dialog"
+          disabled={!canImportProgram || programSaveInProgress}
+          title={otherRepsQuote ? 'Only the rep who owns this quote or an admin can add sections.' : undefined}
+          onClick={() => setCropProgramOpening({ key: nextKey(), quoteContext: programQuoteContext })}
+        >Add a crop program</Button>
+      </div>}
               </fieldset>
             ),
           },
@@ -6378,6 +6426,26 @@ export default function QuoteBuilder() {
         ]}
       />
 
+
+      <AddCropProgramDialog
+        open={activeProgramOpening !== null}
+        quoteId={programQuoteId}
+        canEdit={canImportProgram}
+        customerId={customerId || null}
+        tier={tier}
+        tierApplied={tierApplied}
+        products={products}
+        conversions={unitConversions}
+        productsLoadFailed={productsLoadFailed}
+        referenceDataReady={referenceDataReady}
+        saving={programSaveInProgress}
+        programsRead={programRead.status === 'loaded' ? { status: 'loaded', settingValue: programRead.data }
+          : programRead.status === 'failed' ? { status: 'failed', retry: () => { void programRead.reload(); } }
+          : { status: 'loading' }}
+        currentSections={sections}
+        onConfirm={confirmCropProgram}
+        onClose={closeCropProgram}
+      />
 
       <Modal
         open={productSearchOpen !== null}

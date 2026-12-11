@@ -59,7 +59,12 @@ vi.mock('../components/quotes/QuoteCustomerChecks', async (importOriginal) => ({
 }));
 vi.mock('../lib/customerTier', () => ({ readAssignedTier: async () => 1 }));
 vi.mock('../components/ui/CommissionSplitEditor', () => ({ default: () => null }));
+vi.mock('../lib/quoteProductLine', async (importOriginal) => {
+  const { assignQuoteProduct } = await importOriginal<typeof import('../lib/quoteProductLine')>();
+  return { assignQuoteProduct: vi.fn(assignQuoteProduct) };
+});
 
+import { assignQuoteProduct } from '../lib/quoteProductLine';
 import QuoteBuilder from './QuoteBuilder';
 
 const customer = {
@@ -134,6 +139,7 @@ async function pickProductOnLastLine() {
   const picker = await screen.findByPlaceholderText('Search by name, SKU, category, or vendor...');
   fireEvent.click(within(picker.closest('[role="dialog"]') as HTMLElement).getByText('Alpha Chem'));
   await waitFor(() => expect(screen.queryByPlaceholderText('Search by name, SKU, category, or vendor...')).not.toBeInTheDocument());
+  expect(assignQuoteProduct).toHaveBeenCalledWith(expect.objectContaining({ product_id: '' }), expect.objectContaining(product), 1);
 }
 
 describe('QuoteBuilder — acres on a new line', () => {
@@ -333,6 +339,7 @@ describe('QuoteBuilder — acres on a new line', () => {
     const picker = await screen.findByPlaceholderText('Search by name, SKU, category, or vendor...');
     fireEvent.click(within(picker.closest('[role="dialog"]') as HTMLElement).getByText('Beta Chem'));
     await waitFor(() => expect(screen.getByText(/^Product changed: check/)).toBeInTheDocument());
+    expect(assignQuoteProduct).toHaveBeenCalledWith(expect.objectContaining({ id: savedItem.id, product_id: product.id }), expect.objectContaining(productB), 1);
     expect(acres()).toEqual(['80']);
     expect(screen.getByLabelText('Acres')).toHaveClass('bg-amber-50');
     fireEvent.click(screen.getByText('Save draft'));

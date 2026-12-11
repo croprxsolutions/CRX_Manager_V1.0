@@ -44,12 +44,14 @@ export interface CropProgram {
   updated_at: string;
 }
 
+const isRate = (n: number | null | undefined): n is number => Number.isFinite(n) && (n as number) > 0;
+
 /**
  * The rate a program row keeps after its product is picked (#3537, same rule as quote lines):
  * re-picking the same product keeps the typed rate; a different product never inherits it and
  * takes its own default rate in its catalog unit, or a blank rate (0) the admin must fill in.
  * A row with no product yet keeps a typed rate when the product has no default. A kept rate
- * keeps its own unit: the number means nothing in another unit.
+ * keeps its own unit (blank until the admin picks one): the number means nothing in another unit.
  */
 export function pickedProgramRate(
   item: Pick<ProgramItem, 'product_id' | 'rate' | 'rate_unit'>,
@@ -57,15 +59,15 @@ export function pickedProgramRate(
 ): Pick<ProgramItem, 'rate' | 'rate_unit'> {
   const catalogUnit = (product.product_form === 'seed' || product.product_form === 'each'
     ? product.inventory_unit : product.rate_unit) || '';
-  const hasRate = item.rate > 0;
-  const keep = hasRate && (item.product_id === product.id || (!item.product_id && !(product.rate_per_acre && product.rate_per_acre > 0)));
-  if (keep) return { rate: item.rate, rate_unit: item.rate_unit || catalogUnit };
-  return { rate: product.rate_per_acre && product.rate_per_acre > 0 ? product.rate_per_acre : 0, rate_unit: catalogUnit };
+  const hasDefault = isRate(product.rate_per_acre);
+  const keep = isRate(item.rate) && (item.product_id === product.id || (!item.product_id && !hasDefault));
+  if (keep) return { rate: item.rate, rate_unit: item.rate_unit };
+  return { rate: hasDefault ? product.rate_per_acre as number : 0, rate_unit: catalogUnit };
 }
 
-/** True when a row with a product has no rate or unit, so Save must refuse (#3537). */
-export function programItemsMissingRate(items: Pick<ProgramItem, 'product_id' | 'rate' | 'rate_unit'>[]): boolean {
-  return items.some((i) => i.product_id && !(i.rate > 0 && i.rate_unit));
+/** The first row with a product but no usable rate or unit, or -1; Save refuses while one exists (#3537). */
+export function firstItemMissingRate(items: Pick<ProgramItem, 'product_id' | 'rate' | 'rate_unit'>[]): number {
+  return items.findIndex((i) => i.product_id && !(isRate(i.rate) && i.rate_unit));
 }
 
 /** Parse the raw app_settings.setting_value JSON into a program list (never throws). */

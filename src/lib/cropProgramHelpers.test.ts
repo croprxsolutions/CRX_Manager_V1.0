@@ -4,7 +4,7 @@ import {
   orderProgramsForJob,
   programItemToChemRowSeed,
   pickedProgramRate,
-  programItemsMissingRate,
+  firstItemMissingRate,
   type CropProgram,
   type ProgramItem,
 } from './cropProgramHelpers';
@@ -184,22 +184,29 @@ describe('pickedProgramRate (#3537)', () => {
   it('switching to a product with no default leaves the rate blank, never 32 Gal', () => {
     const out = pickedProgramRate(row, galNoDefault);
     expect(out).toEqual({ rate: 0, rate_unit: 'Gal' });
-    expect(programItemsMissingRate([{ product_id: 'b', ...out }])).toBe(true);
+    expect(firstItemMissingRate([{ product_id: 'b', ...out }])).toBe(0);
   });
   it('re-picking the same product keeps the typed rate and its unit', () => {
     expect(pickedProgramRate({ product_id: 'a', rate: 40, rate_unit: 'oz' }, flOz)).toEqual({ rate: 40, rate_unit: 'oz' });
   });
-  it('a new row keeps a typed rate only when the product has no default', () => {
-    const fresh = { product_id: '', rate: 5, rate_unit: 'oz' };
-    expect(pickedProgramRate(fresh, galNoDefault)).toEqual({ rate: 5, rate_unit: 'oz' });
+  it('a new row keeps a typed rate (and its own, maybe blank, unit) only when the product has no default', () => {
+    const fresh = { product_id: '', rate: 5, rate_unit: '' };
+    expect(pickedProgramRate(fresh, galNoDefault)).toEqual({ rate: 5, rate_unit: '' });
     expect(pickedProgramRate(fresh, flOz)).toEqual({ rate: 32, rate_unit: 'fl oz' });
+  });
+  it('a cleared row (rate blanked by the page) picking a no-default product stays blank', () => {
+    expect(pickedProgramRate({ product_id: '', rate: 0, rate_unit: 'fl oz' }, galNoDefault)).toEqual({ rate: 0, rate_unit: 'Gal' });
+  });
+  it('never treats Infinity or NaN as a rate', () => {
+    expect(pickedProgramRate({ product_id: 'a', rate: Infinity, rate_unit: 'oz' }, flOz)).toEqual({ rate: 32, rate_unit: 'fl oz' });
+    expect(firstItemMissingRate([{ product_id: 'a', rate: NaN, rate_unit: 'oz' }])).toBe(0);
   });
 });
 
-describe('programItemsMissingRate (#3537)', () => {
-  it('refuses a product row with a blank rate or unit, ignores empty rows', () => {
-    expect(programItemsMissingRate([{ product_id: 'a', rate: 0, rate_unit: 'oz' }])).toBe(true);
-    expect(programItemsMissingRate([{ product_id: 'a', rate: 4, rate_unit: '' }])).toBe(true);
-    expect(programItemsMissingRate([{ product_id: '', rate: 0, rate_unit: '' }, { product_id: 'a', rate: 4, rate_unit: 'oz' }])).toBe(false);
+describe('firstItemMissingRate (#3537)', () => {
+  it('finds a product row with a blank rate or unit, ignores empty rows', () => {
+    expect(firstItemMissingRate([{ product_id: 'a', rate: 0, rate_unit: 'oz' }])).toBe(0);
+    expect(firstItemMissingRate([{ product_id: 'a', rate: 4, rate_unit: 'oz' }, { product_id: 'b', rate: 4, rate_unit: '' }])).toBe(1);
+    expect(firstItemMissingRate([{ product_id: '', rate: 0, rate_unit: '' }, { product_id: 'a', rate: 4, rate_unit: 'oz' }])).toBe(-1);
   });
 });

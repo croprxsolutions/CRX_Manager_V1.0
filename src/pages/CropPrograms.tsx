@@ -26,7 +26,7 @@ import HelpTip from '../components/ui/HelpTip';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import { computeSeason } from '../utils/season';
 import { unitOptionsForForm, isKnownUnit } from '../lib/units';
-import { pickedProgramRate, programItemsMissingRate } from '../lib/cropProgramHelpers';
+import { pickedProgramRate, firstItemMissingRate } from '../lib/cropProgramHelpers';
 import type { Product, ProductSearchResult, UnitConversion } from '../types';
 
 /** The picker's query already returns product_form; the unit rule needs it. */
@@ -198,7 +198,7 @@ export default function CropPrograms() {
     setFormDesc('');
     setFormCrop('Corn');
     setFormSeason(SEASONS[1]);
-    setFormItems([{ product_id: '', product_name: '', rate: 0, rate_unit: 'oz', section_name: 'Pre-Emerge', notes: '' }]);
+    setFormItems([{ product_id: '', product_name: '', rate: 0, rate_unit: '', section_name: 'Pre-Emerge', notes: '' }]);
     setModalOpen(true);
   };
 
@@ -242,7 +242,7 @@ export default function CropPrograms() {
   };
 
   const addItem = () => {
-    setFormItems([...formItems, { product_id: '', product_name: '', rate: 0, rate_unit: 'oz', section_name: 'Pre-Emerge', notes: '' }]);
+    setFormItems([...formItems, { product_id: '', product_name: '', rate: 0, rate_unit: '', section_name: 'Pre-Emerge', notes: '' }]);
   };
 
   const removeItem = (idx: number) => {
@@ -256,7 +256,8 @@ export default function CropPrograms() {
   const selectItemProduct = (idx: number, prod: PickedProduct | null) => {
     const updated = [...formItems];
     // A different product never keeps the old rate number (#3537).
-    const rate = prod ? pickedProgramRate(updated[idx], prod) : {};
+    // Clearing the product blanks the rate too, so the next product cannot inherit it.
+    const rate = prod ? pickedProgramRate(updated[idx], prod) : { rate: 0 };
     updated[idx] = { ...updated[idx], ...rate, product_id: prod?.id ?? '', product_name: prod?.product_name ?? '' };
     setFormItems(updated);
   };
@@ -271,8 +272,9 @@ export default function CropPrograms() {
       return;
     }
 
-    if (programItemsMissingRate(formItems)) {
-      toast('error', 'Enter a rate and unit for every product');
+    const missing = firstItemMissingRate(formItems);
+    if (missing >= 0) {
+      toast('error', `Enter a rate and unit for item ${missing + 1}`);
       return;
     }
 

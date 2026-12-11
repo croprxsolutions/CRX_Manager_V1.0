@@ -26,6 +26,8 @@ interface Props {
   /** The page's effective edit permission, including its read-only check. */
   canEdit: boolean;
   isAdmin?: boolean;
+  /** Customer view is on: staff notes stay hidden from the grower. */
+  customerView?: boolean;
   customerId: string | null;
   customerLoadError: string | null;
   tier: number;
@@ -135,7 +137,7 @@ function ProgramChoices({ read, parsed, selected, onSelect, onClose, isAdmin }: 
   </div>;
 }
 
-function ProgramPreview({ preview, version }: { preview: QuoteProgramPreview; version: number }) {
+function ProgramPreview({ preview, version, customerView }: { preview: QuoteProgramPreview; version: number; customerView?: boolean }) {
   return <div data-preview-version={version} className="space-y-4">
     {preview.passes.map((pass) => (
       <section key={pass.name} className="min-w-0 rounded-lg border border-gray-200">
@@ -161,7 +163,7 @@ function ProgramPreview({ preview, version }: { preview: QuoteProgramPreview; ve
                 {rateFormatter.format(row.line.actual_rate)} {row.line.rate_unit}/acre · {formatUSD(row.line.price_per_unit)}/{row.stockUnit}
               </p>
               {row.wholeItemWarning && <p className="break-words text-amber-800">{row.wholeItemWarning}</p>}
-              {row.staffNote && (
+              {row.staffNote && !customerView && (
                 <p className="whitespace-pre-wrap break-words text-secondary">
                   {row.staffNote} <span className="text-xs">(staff note, not printed)</span>
                 </p>
@@ -466,7 +468,7 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
         </div>
       )}
       <ProgramReviewNotice review={review} block={block} acresError={acres.error} confirmRefused={confirmRefused} />
-      {visiblePreview && <ProgramPreview preview={visiblePreview} version={review.version} />}
+      {visiblePreview && <ProgramPreview preview={visiblePreview} version={review.version} customerView={props.customerView} />}
     </div>
   </Modal>;
 }

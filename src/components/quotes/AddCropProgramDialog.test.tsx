@@ -138,6 +138,14 @@ describe('AddCropProgramDialog', () => {
     await waitFor(() => expect(screen.getByRole('group', { name: 'Saved crop programs' })).toHaveFocus());
   });
 
+  it('hides staff notes in Customer view', () => {
+    openDialog({ customerView: true, programsRead: { status: 'loaded', settingValue: JSON.stringify([program]) } });
+    fireEvent.click(screen.getByRole('button', { name: /Crop program/ }));
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Corn program/ }));
+    expect(screen.getByRole('heading', { name: 'Pre-Emerge' })).toBeVisible();
+    expect(screen.queryByText('(staff note, not printed)')).not.toBeInTheDocument();
+  });
+
   it('selects the second of two identical names and IDs and shows the staff preview', () => {
     openDialog({ programsRead: { status: 'loaded', settingValue: JSON.stringify([
       program,

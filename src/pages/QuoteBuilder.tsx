@@ -6532,6 +6532,7 @@ export default function QuoteBuilder() {
         quoteId={programQuoteId}
         canEdit={canImportProgram}
         isAdmin={isAdmin}
+        customerView={customerView}
         customerId={customerId || null}
         customerLoadError={customerLoadError}
         tier={tier}

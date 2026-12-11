@@ -48,3 +48,10 @@
 - **"Add a section" stays enabled on another rep's sent/revised quote**, although the server allows only price changes there (`QUOTE_PRICE_ONLY_FOR_OTHER_REPS`). Predates PR 2; the crop-program button already uses the stricter rule.
 - **KI-191 note is stale:** `20270323130000_order_records_its_rep.sql` is live, but KNOWN_ISSUES still says it is not.
 - **2026-12-10, cycle 7.** PR 2 opened READY: #3507 (label ready-for-taha). Sol clean at `d61d826560`; pre-existing follow-ups filed #3503 (HIGH, partly drawn booking holds), #3504, #3505, #3506.
+- **2026-12-10, cycle 8 — PAUSED by Mason (stopping point).** PR 3 (B1 rep box) decisions from Mason:
+  1. A sales rep can put their own name on their own quote.
+  2. Default rep = the customer's assigned sales rep, editable. Admins are also sales reps.
+  3. Duplicates and template quotes follow the new-quote rule (the maker if a rep; for an admin, the customer's assigned rep). Rollover keeps the original rep (unchanged).
+  - Admins count as salespeople everywhere (quotes, orders, invoices, commission reports), on top of being admin: logged as #3509, not now (commissions = money, Taha's lane).
+  - PR 3 contract not written yet. Facts: `save_quote` never writes `quotes.salesman_id`; office cannot open quotes; live has 0 quotes. Next: plan-contract for PR 3 (likely DB-first `save_quote` migration, then the screen), `/security-review`.
+  - PR 2 #3507 open, waiting on Taha's review; lands after #3447, #3403, #3409 (rebase, re-run browser spec, fresh Sol).

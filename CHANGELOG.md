@@ -16,6 +16,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* print filed batch spray sources (#3502)
 * preserve page access across role edits (#3516)
 * Sales Reports Orders card counts each order once on the grouped tabs, screen half of #2969 (#3523)
 * off-season products leave their line out of a template or rollover, with a note (#3403)
@@ -62,6 +63,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Run both field-marker retention proofs together (#3500)
 * M14 follow-up: rep statement/AR scope to own customers; own rep opens the opening invoice (#3426)
 * Office opens the customer Prep card (no quote count, fact text only) (#3427)
 * Integrity parity: units returned before billing are not expected on an invoice (#3055 follow-up) (#3425)

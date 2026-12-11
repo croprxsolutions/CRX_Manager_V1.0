@@ -28,6 +28,7 @@ const missingRows = missingNames.map((name, index) => ({
   rate_unit: index === 4 ? 'Dry oz' : 'oz', section_name: 'Unlinked pass',
 }));
 let adminId: string;
+let originalCropPrograms: string | null | undefined;
 
 function sqlText(value: string) {
   return `'${value.replaceAll("'", "''")}'`;
@@ -45,6 +46,10 @@ function seed() {
     { ...template, id: randomUUID(), name: programName, items: [missingRows[0], ...rows] },
     { ...template, id: randomUUID(), name: missingProgramName, items: missingRows },
   ]);
+  // JSON preserves leading and trailing whitespace through localSql's trimmed output.
+  originalCropPrograms = JSON.parse(localSql(`SELECT COALESCE((
+    SELECT to_json(setting_value) FROM public.app_settings WHERE setting_key = 'crop_programs'
+  ), 'null'::json)`));
   localSql(`BEGIN;
     INSERT INTO public.unit_conversions (unit, factor_oz, unit_type)
       VALUES ('Dry oz', 1, 'dry') ON CONFLICT (unit) DO NOTHING;
@@ -151,6 +156,14 @@ function evidence(name: string, values: unknown) {
 }
 
 test.beforeAll(seed);
+test.afterAll(() => {
+  if (originalCropPrograms === undefined) return;
+  if (originalCropPrograms === null) {
+    localSql("DELETE FROM public.app_settings WHERE setting_key = 'crop_programs'");
+  } else {
+    localSql(`UPDATE public.app_settings SET setting_value = ${sqlText(originalCropPrograms)} WHERE setting_key = 'crop_programs'`);
+  }
+});
 test.beforeEach(async ({ page }) => signIn(page));
 
 test('a crop program previews, saves and prints like hand-entered lines', async ({ page }) => {
@@ -170,7 +183,14 @@ test('a crop program previews, saves and prints like hand-entered lines', async 
   await expect(dialog.getByText('Total needs acres', { exact: true })).toHaveCount(3);
   await expect(dialog.getByText('staff note, not printed', { exact: false })).toHaveCount(3);
   await expect(dialog.getByText('Adds 2 sections (3 products). 1 skipped. Save the quote to keep them.')).toBeVisible();
+  await dialog.getByRole('textbox', { name: 'Acres (optional)' }).fill('1');
+  await expect(dialog.getByText(`${products[2].name} is sold by the whole item, so 0.25 can't be saved. Change the acres or rate after adding.`)).toBeVisible();
+  const wholeItemSummary = dialog.getByText('1 product needs a whole number before Save.');
+  await expect(wholeItemSummary).toBeVisible();
+  await expect(confirmButton(dialog)).toBeEnabled();
   await dialog.getByRole('textbox', { name: 'Acres (optional)' }).fill('80');
+  await expect(dialog.getByText(/is sold by the whole item/)).toHaveCount(0);
+  await expect(wholeItemSummary).toHaveCount(0);
   for (const width of [360, 390, 768, 1024, 1280, 1366, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     const body = dialog.locator('[data-modal-body]');

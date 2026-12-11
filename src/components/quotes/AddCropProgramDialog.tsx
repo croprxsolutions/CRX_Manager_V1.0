@@ -160,6 +160,7 @@ function ProgramPreview({ preview, version }: { preview: QuoteProgramPreview; ve
               <p className="break-words tabular-nums text-secondary">
                 {rateFormatter.format(row.line.actual_rate)} {row.line.rate_unit}/acre · {formatUSD(row.line.price_per_unit)}/{row.stockUnit}
               </p>
+              {row.wholeItemWarning && <p className="break-words text-amber-800">{row.wholeItemWarning}</p>}
               {row.staffNote && (
                 <p className="whitespace-pre-wrap break-words text-secondary">
                   {row.staffNote} <span className="text-xs">(staff note, not printed)</span>
@@ -317,10 +318,14 @@ function ProgramFooter({ preview, version, canConfirm, cancelRef, attachConfirm,
   const sections = preview?.passes.filter((pass) => pass.rows.some((row) => 'line' in row)).length ?? 0;
   const rows = preview?.passes.flatMap((pass) => pass.rows) ?? [];
   const skipped = rows.length - products;
+  const needsWholeQuantity = rows.filter((row) => 'line' in row && row.wholeItemWarning !== null).length;
   const totalCents = rows.reduce((sum, row) => 'line' in row ? sum + BigInt(quantityTimesDollarsCents(1, row.line.total_price)) : sum, 0n);
   return <div className="space-y-3">
     {preview && <p id={summaryId} className="text-sm text-secondary">
       Adds {sections} {sections === 1 ? 'section' : 'sections'} ({products} {products === 1 ? 'product' : 'products'}). {skipped} skipped. Save the quote to keep them.
+      <span role="status" className="block font-medium text-amber-800">
+        {needsWholeQuantity > 0 && `${needsWholeQuantity} ${needsWholeQuantity === 1 ? 'product needs' : 'products need'} a whole number before Save.`}
+      </span>
     </p>}
     <div className="flex flex-wrap items-center justify-end gap-2">
       {preview && preview.acres !== null && products > 0 && <p className="mr-auto text-sm font-semibold tabular-nums">

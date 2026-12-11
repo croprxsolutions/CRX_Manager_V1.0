@@ -1,7 +1,7 @@
 import type { Product, UnitConversion } from '../types';
 import { isTierPriceMissing, recalcItem, type CalcItem } from './quoteCalc';
 import { assignQuoteProduct } from './quoteProductLine';
-import { FORM_UNIT_RULES, rateUnitOptionsForProduct } from './units';
+import { FORM_UNIT_RULES, isWholeItemUnit, rateUnitOptionsForProduct } from './units';
 
 type SavedRow = {
   number: number;
@@ -149,7 +149,7 @@ function buildLine(product: Product, tier: number, rate: number, unit: string, a
 }
 
 type ProgramLine = ReturnType<typeof buildLine>;
-type AcceptedRow = { number: number; line: ProgramLine; stockUnit: string; staffNote: string };
+type AcceptedRow = { number: number; line: ProgramLine; stockUnit: string; staffNote: string; wholeItemWarning: string | null };
 type SkippedRow = { number: number; productId: string | null; productName: string; reason: string };
 type ProgramPass = { name: string; rows: (AcceptedRow | SkippedRow)[] };
 
@@ -204,7 +204,11 @@ function checkRow(row: SavedRow, product: Product | undefined, inputs: PreviewIn
   )) {
     return skip(AMOUNT_TOO_LARGE);
   }
-  return { number: row.number, line, stockUnit, staffNote: row.staffNote };
+  const quantity = line.total_units_needed;
+  const wholeItemWarning = quantity !== null && isWholeItemUnit(stockUnit) && !Number.isInteger(quantity)
+    ? `${product.product_name} is sold by the whole item, so ${quantity} can't be saved. Change the acres or rate after adding.`
+    : null;
+  return { number: row.number, line, stockUnit, staffNote: row.staffNote, wholeItemWarning };
 }
 
 export function previewQuoteProgram(program: SavedProgram, inputs: PreviewInputs): QuoteProgramPreview {

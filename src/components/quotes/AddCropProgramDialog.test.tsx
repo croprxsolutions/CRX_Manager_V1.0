@@ -169,6 +169,32 @@ describe('AddCropProgramDialog', () => {
     expect(screen.getByText('0.0000001 fl oz/acre · $7.25/Gal')).toBeVisible();
   });
 
+  it.each([['seed', 'Unit'], ['each', 'Ea']] as const)('warns about fractional %s totals and still adds the line', (form, unit) => {
+    const wholeItem = { ...product, product_name: 'Whole-item product', product_form: form, inventory_unit: unit, unit_size: unit };
+    const { onConfirm, onClose } = openDialog({
+      products: [wholeItem], conversions: [{ id: unit, unit, factor_oz: 1, unit_type: 'both', notes: null }],
+      programsRead: { status: 'loaded', settingValue: JSON.stringify([{ ...program, items: [{ ...row, rate: 0.25, rate_unit: unit }] }]) },
+    });
+    const warning = "Whole-item product is sold by the whole item, so 0.25 can't be saved. Change the acres or rate after adding.";
+    const summary = '1 product needs a whole number before Save.';
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '1' } });
+    expect(within(screen.getByRole('listitem')).getByText(warning)).toBeVisible();
+    expect(confirmButton()).toHaveAccessibleDescription(expect.stringContaining(summary));
+    expect(confirmButton()).toBeEnabled();
+
+    fireEvent.change(acresBox(), { target: { value: '4' } });
+    expect(screen.queryByText(/sold by the whole item/)).not.toBeInTheDocument();
+    expect(screen.queryByText(summary)).not.toBeInTheDocument();
+
+    fireEvent.change(acresBox(), { target: { value: '1' } });
+    clickAfterReview();
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sections: [expect.objectContaining({ items: [expect.objectContaining({ total_units_needed: 0.25, acres: 1 })] })],
+    }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it.each([
     [{ customerId: null }, 'Choose the customer first.'],
     [{ customerId: '' }, 'Choose the customer first.'],

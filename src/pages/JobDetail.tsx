@@ -634,6 +634,28 @@ function sameJobCostMaterial(a: ChemRow, b: ChemRow, form: ProductForm | null): 
   return left === right || fieldAppPricedQuantity(1, left, right, form) === 1;
 }
 
+function hasSavedDestinationRate(row: ChemRow, savedRows: ChemRow[], form: ProductForm | null): boolean {
+  return savedRows.some((saved) => (saved.source_vendor_id ?? null) === (row.source_vendor_id ?? null)
+    && !saved.customer_supplied && sameJobCostMaterial(row, saved, form));
+}
+
+function pickedChemicalCost(
+  row: ChemRow, product: PickerProduct, fallbackCents: number, admin: boolean, savedRows: ChemRow[],
+): Pick<ChemRow, 'cost_per_unit_cents' | 'cost_from_catalog'> {
+  const canCalculate = product.current_cost != null || hasSavedDestinationRate(row, savedRows, product.product_form);
+  return {
+    cost_per_unit_cents: admin && !canCalculate ? '' : fallbackCents.toString(),
+    cost_from_catalog: admin && canCalculate,
+  };
+}
+
+function costAfterUnitEdit(row: ChemRow, value: string, product: PickerProduct | undefined, admin: boolean): string {
+  if (!admin) return '0';
+  if (!row.cost_from_catalog) return '';
+  return convertedCatalogCostText(product?.current_cost ?? null,
+    product?.inventory_unit?.trim() || product?.unit_size?.trim(), value, product?.product_form) ?? '0';
+}
+
 function costWhenBillableAgain(
   row: ChemRow,
   product: PickerProduct | undefined,
@@ -641,13 +663,13 @@ function costWhenBillableAgain(
   { costIsTyped, wasSupplied }: { costIsTyped: boolean; wasSupplied: boolean },
 ): Pick<ChemRow, 'cost_per_unit_cents' | 'cost_from_catalog'> {
   const rawCost = row.cost_per_unit_cents.trim();
-  if (!batchJob || (!product && !wasSupplied) || !isBlankOrZeroAmount(rawCost)) {
+  if (!batchJob || row.cost_manually_entered || (!product && !wasSupplied) || !isBlankOrZeroAmount(rawCost)) {
     return { cost_per_unit_cents: row.cost_per_unit_cents };
   }
   const stockUnit = product?.inventory_unit?.trim() || product?.unit_size?.trim();
   const catalogCost = product?.current_cost ?? (wasSupplied ? null : 0);
   const fieldCost = costTextWhenBillableAgain(rawCost, stockUnit, row.unit, catalogCost, costIsTyped);
-  if (!costIsTyped || !wasSupplied || row.cost_manually_entered) {
+  if (!costIsTyped || !wasSupplied) {
     return { cost_per_unit_cents: fieldCost };
   }
   const convertedCost = convertedCatalogCostText(catalogCost, stockUnit, row.unit, product?.product_form);
@@ -672,9 +694,16 @@ function priceWhenBillableAgain(row: ChemRow, product: PickerProduct | undefined
 function supplierCostDraft(
   row: ChemRow, next: ChemRow, savedRows: ChemRow[], product: PickerProduct | undefined, form: ProductForm | null,
 ): Partial<ChemRow> | undefined {
-  if (!row.id || row.cost_manually_entered || row.source_vendor_id === next.source_vendor_id) return;
-  const original = savedRows.find((saved) => saved.id === row.id);
-  if (!original || !sameJobCostMaterial(row, original, form)) return;
+  if (row.cost_manually_entered || row.source_vendor_id === next.source_vendor_id) return;
+  const original = savedRows.find((saved) => saved.id === row.id && sameJobCostMaterial(row, saved, form));
+  const hasDestinationRate = hasSavedDestinationRate(next, savedRows, form);
+  if (!original) {
+    if (hasDestinationRate && !next.customer_supplied) {
+      return { cost_per_unit_cents: row.cost_per_unit_cents || '0', cost_from_catalog: true };
+    }
+    if (product?.current_cost == null) return { cost_per_unit_cents: '', cost_from_catalog: false };
+    return;
+  }
   if (original.source_vendor_id === next.source_vendor_id) {
     return {
       cost_per_unit_cents: original.cost_per_unit_cents,
@@ -683,8 +712,6 @@ function supplierCostDraft(
     };
   }
   if (next.customer_supplied) return { cost_from_catalog: false };
-  const hasDestinationRate = savedRows.some((saved) => saved.source_vendor_id === next.source_vendor_id
-    && !saved.customer_supplied && sameJobCostMaterial(row, saved, form));
   if (original.customer_supplied && !hasDestinationRate) {
     return costWhenBillableAgain(original, product, true, { costIsTyped: true, wasSupplied: true });
   }
@@ -4737,7 +4764,7 @@ export default function JobDetail() {
       const carriesMoney = updated[i].catalog_cost_per_line_unit_dollars != null || updated[i].cost_from_catalog
         || (parseInt(updated[i].cost_per_unit_cents) || 0) !== 0
         || (parseInt(updated[i].price_per_unit_cents) || 0) !== 0;
-      if (carriesMoney && beforeNorm != null && afterNorm != null && lineUnitChanged) {
+      if (carriesMoney && beforeNorm != null && lineUnitChanged) {
         // A non-admin cannot see or enter cost (the server derives it on save), so their line resets
         // cost to 0, not blank, or the blank-cost gate would block a save they cannot fix (CodeRabbit).
         updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '' };
@@ -4747,12 +4774,16 @@ export default function JobDetail() {
           : `The Unit changed from ${beforeRaw} to ${value}. The line's price was entered per ${beforeRaw}, `
             + `so it was cleared — re-enter it per ${value} before saving.`);
       }
+      if (lineUnitChanged && updated[i].cost_from_catalog) {
+        const product = allProducts.find((p) => p.id === updated[i].product_id);
+        updated[i] = { ...updated[i], cost_per_unit_cents: costAfterUnitEdit(updated[i], value, product, isAdmin) };
+      }
     }
     updated[i] = { ...updated[i], [key]: value };
     if (key === 'cost_per_unit_cents' || lineUnitChanged || key === 'product_id') {
       updated[i].catalog_cost_per_line_unit_dollars = null;
       updated[i].cost_manually_entered = key === 'cost_per_unit_cents';
-      updated[i].cost_from_catalog = false;
+      updated[i].cost_from_catalog = key === 'unit' && updated[i].cost_from_catalog;
     }
     if (key === 'product_id') {
       const p = allProducts.find(ap => ap.id === value);
@@ -4792,8 +4823,9 @@ export default function JobDetail() {
         updated[i].unit = reconciled.unit;
         if (p.product_form === 'seed' || p.product_form === 'each') updated[i].unit = p.inventory_unit || '';
         const costInStockUnit = normalizeRateUnit(p.inventory_unit || p.unit_size) === normalizeRateUnit(updated[i].unit);
-        updated[i].cost_per_unit_cents = (costInStockUnit ? costPerStockCents : reconciled.costPerUnitCents).toString();
-        updated[i].cost_from_catalog = isAdmin && p.current_cost != null;
+        Object.assign(updated[i], pickedChemicalCost(updated[i], p,
+          costInStockUnit ? costPerStockCents : reconciled.costPerUnitCents, isAdmin,
+          vendorSourcingOn ? savedChemRowsRef.current : []));
         // A product that states no price, or one whose price is not whole cents in the line's
         // unit, blanks the line's price rather than keeping the previous product's (or a rounded
         // one): chemRowDefects then refuses the save until a price is typed.

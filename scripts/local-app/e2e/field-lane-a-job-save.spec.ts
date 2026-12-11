@@ -35,6 +35,7 @@ let startSwitch = 'false';
 let startRole = 'admin';
 // Stock on hand of the two invented products before the suite: teardown deletes the tank draws, so it restores this (Sol R1 LOW).
 let startStock = '';
+let startCatalogCost = 'NULL';
 
 const sql = (text: string) => localSql(text);
 const setSwitch = (on: boolean) => sql(`UPDATE public.app_settings SET setting_value = '${on}' WHERE setting_key = 'field_batch_stock_enabled';`);
@@ -146,6 +147,8 @@ test.beforeAll(() => {
   startRole = sql(`SELECT role FROM public.profiles WHERE id = '${actor}';`);
   startStock = sql(`SELECT string_agg(format('(%L::uuid, %s)', id, quantity_available), ',') FROM public.inventory
     WHERE product_id IN ('${PRODUCT}', '${OTHER_PRODUCT}');`);
+  startCatalogCost = sql(`SELECT coalesce(current_cost::text, 'NULL') FROM public.products WHERE id = '${PRODUCT}';`);
+  expect(startCatalogCost).toMatch(/^(NULL|\d+(\.\d+)?)$/);
   customerVendor = sql('SELECT id FROM public.vendors WHERE is_customer_source;');
   expect(customerVendor).toMatch(/^[0-9a-f-]{36}$/i);
   sql(`INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${customer}', 'Invented Lane A Farm ${run}', 1);
@@ -157,6 +160,7 @@ test.beforeAll(() => {
     INSERT INTO public.ground_crew_members (crew_id, name) VALUES ('${crew}', '${mixer}');
     INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${otherCustomer}', 'Invented Lane A Other Farm ${run}', 1);
     BEGIN; SET LOCAL session_replication_role = replica; -- the price guard admits only the pricing screens' path
+    UPDATE public.products SET current_cost = coalesce(current_cost, 10) WHERE id = '${PRODUCT}';
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, current_cost)
       VALUES ('${galProduct}', '${galProductName}', 'liquid', 'Gal', 'gal', 6);
     COMMIT;`);
@@ -170,6 +174,7 @@ test.afterAll(() => {
   const ids = `SELECT id FROM public.jobs WHERE customer_id IN (${farms})`;
   // Invented test rows only, in the local test database.
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = ${startCatalogCost} WHERE id = '${PRODUCT}';
     DELETE FROM public.inventory_transactions WHERE field_load_id IN ('${load}', '${load2}', '${load3}');
     ${startStock ? `UPDATE public.inventory i SET quantity_available = s.q FROM (VALUES ${startStock}) s(id, q) WHERE i.id = s.id;` : ''}
     DELETE FROM public.field_load_inputs WHERE load_id IN ('${load}', '${load2}', '${load3}');
@@ -678,6 +683,10 @@ test('admin: a converted catalog cost survives choosing a supplier and reopening
   await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
   await page.getByRole('option', { name: galProductName }).first().click();
   await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
+  const unit = chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select');
+  await unit.selectOption('');
+  await unit.selectOption('fl oz');
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
   await chemRow(page, 0).getByLabel('Sourced from', { exact: true }).selectOption(OTHER_VENDOR);
   await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
   await field(page, 0, 'Price ¢/unit').fill('100');
@@ -712,6 +721,21 @@ test('admin: a converted catalog cost survives choosing a supplier and reopening
   expect(override.res.ok(), await override.res.text()).toBe(true);
   expect(override.body.p_chemicals[0]).toMatchObject({ cost_manually_entered: true, cost_per_unit_cents: 63 });
   expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('100800');
+
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = NULL WHERE id = '${galProduct}'; COMMIT;`);
+  await page.reload();
+  await expect.poll(() => shownSources(page)).toEqual([OTHER_VENDOR]);
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  await chemRow(page, 1).getByPlaceholder('Select product...').fill(galProductName);
+  await page.getByRole('option', { name: galProductName }).first().click();
+  await chemRow(page, 1).getByLabel('Sourced from', { exact: true }).selectOption(OTHER_VENDOR);
+  await expect(field(page, 1, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
+  await field(page, 1, 'Price ¢/unit').fill('100');
+  const fromSavedSupplier = await save(page, /Save Changes/);
+  expect(fromSavedSupplier.res.ok(), await fromSavedSupplier.res.text()).toBe(true);
+  expect(fromSavedSupplier.body.p_chemicals[1]).toMatchObject({ id: null, cost_from_catalog: true });
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('201600');
 });
 
 test('admin: changing the unit of a sub-cent catalog line asks for a replacement cost', async ({ page }) => {

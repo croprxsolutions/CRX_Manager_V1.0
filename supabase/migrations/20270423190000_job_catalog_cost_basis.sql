@@ -134,6 +134,7 @@ BEGIN
     v_cost bigint;
     v_stock_cost bigint;
     v_product_cost bigint;
+    v_product_name text;
     v_stock_unit text;
     v_quantity_factor numeric;
     v_form text;
@@ -174,10 +175,10 @@ BEGIN
       IF v_customer AND p_batch THEN
         v_cost := 0;
       ELSIF v_product_id IS NOT NULL THEN
-        SELECT (p.current_cost * 100)::bigint,
+        SELECT (p.current_cost * 100)::bigint, p.product_name,
           lower(coalesce(nullif(btrim(p.inventory_unit), ''), nullif(btrim(p.unit_size), ''), '')),
           p.product_form::text
-        INTO v_product_cost, v_stock_unit, v_form
+        INTO v_product_cost, v_product_name, v_stock_unit, v_form
         FROM public.products p WHERE p.id = v_product_id;
         v_form := coalesce(v_form, CASE WHEN public.normalize_rate_unit(v_stock_unit) IN ('lb','ton') THEN 'dry' END);
         IF p_job_id IS NOT NULL AND NOT v_manual AND (NOT v_admin OR NOT v_use_catalog OR p_batch) THEN
@@ -204,7 +205,8 @@ BEGIN
                 v_saved := v_peer;
                 v_agreed_rate := v_peer_rate;
               ELSIF v_agreed_rate <> v_peer_rate THEN
-                RAISE EXCEPTION 'CHEM_COST_SUPPLIER_CONFLICT: an admin must enter the cost';
+                RAISE EXCEPTION 'CHEM_COST_SUPPLIER_CONFLICT: an admin must enter the cost'
+                  USING DETAIL = format('%s (%s)', v_product_name, coalesce(nullif(v_unit, ''), 'unit missing'));
               END IF;
             END LOOP;
           ELSIF v_saved.cost_per_unit_cents IS NULL AND NOT (v_line ? 'id') AND (NOT v_admin OR NOT v_use_catalog) THEN
@@ -213,14 +215,12 @@ BEGIN
               AND lower(btrim(coalesce(jc.unit, ''))) = v_unit
               AND jc.source_vendor_id IS NOT DISTINCT FROM v_supplier
               AND (NOT p_batch OR NOT coalesce(jc.customer_supplied, false))
-              AND (NOT v_admin OR (
-                jc.sort_order IS NOT DISTINCT FROM v_sort AND NOT EXISTS (
+              AND (NOT v_admin OR NOT EXISTS (
                   SELECT 1 FROM public.job_chemicals other
                   WHERE other.job_id = p_job_id AND other.product_id = v_product_id AND other.id <> jc.id
                     AND other.source_vendor_id IS NOT DISTINCT FROM v_supplier
                     AND (NOT p_batch OR NOT coalesce(other.customer_supplied, false))
                     AND lower(btrim(coalesce(other.unit, ''))) = v_unit
-                )
               ))
             ORDER BY (jc.sort_order IS NOT DISTINCT FROM v_sort) DESC, jc.sort_order, jc.id LIMIT 1;
           END IF;
@@ -234,7 +234,8 @@ BEGIN
         ELSIF v_use_catalog AND v_stock_unit IS NOT NULL THEN
           v_stock_cost := v_product_cost;
           IF v_admin AND v_stock_cost IS NULL THEN
-            RAISE EXCEPTION 'CHEM_COST_CATALOG_MISSING: enter the cost in the line unit';
+            RAISE EXCEPTION 'CHEM_COST_CATALOG_MISSING: enter the cost in the line unit'
+              USING DETAIL = format('%s (%s)', v_product_name, coalesce(nullif(v_unit, ''), 'unit missing'));
           END IF;
           v_quantity_factor := CASE
             WHEN v_unit = '' OR v_stock_unit = '' THEN NULL
@@ -243,7 +244,9 @@ BEGIN
               public._job_cost_unit_key(v_stock_unit), v_form)
           END;
           IF v_quantity_factor IS NULL THEN
-            RAISE EXCEPTION 'CHEM_COST_UNIT_UNCONVERTIBLE: catalog and line units have no supported conversion';
+            RAISE EXCEPTION 'CHEM_COST_UNIT_UNCONVERTIBLE: catalog and line units have no supported conversion'
+              USING DETAIL = format('%s (stock unit %s, line unit %s)', v_product_name,
+                coalesce(nullif(v_stock_unit, ''), 'missing'), coalesce(nullif(v_unit, ''), 'missing'));
           END IF;
           v_cost := round(coalesce(v_stock_cost, 0) * v_quantity_factor)::bigint;
           IF v_quantity_factor = 1 OR v_stock_cost IS NULL THEN

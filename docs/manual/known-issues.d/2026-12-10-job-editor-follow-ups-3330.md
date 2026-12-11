@@ -8,5 +8,6 @@
 - **Canceled recipe import.** Keep the current chemical lines if a canceled recipe import finishes after the dialog closes.
 - **Cost read ownership.** Keep the current load's retry panel when an older cost read finishes.
 - **Canceled crop-program import.** Ignore a late product fetch after the import closes or the editor moves to another job for the same customer.
-- **Catalog refusal detail.** Include the affected product and units in the save error so staff can find the line on jobs with several products.
+- **Save as Recipe retries.** Resolve the earlier receipt before a reopened dialog starts a fresh recipe save.
+- **Late Save as Recipe responses.** Ignore a completion after the editor moves to another job.
 - **Registered job-cost smoke chain.** Add a release-safe version of the #3330 smoke to the registered `save_job` chain. The current local fixture changes a synthetic login's role and the local stock-path switch to exercise both writers. Keep those changes in local Docker.

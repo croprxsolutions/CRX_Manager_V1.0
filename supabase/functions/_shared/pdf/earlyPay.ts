@@ -20,7 +20,10 @@ const md = (day: string) => { const [, m, d] = day.split("-"); return `${Number(
 
 /** Today in the business's time zone, as YYYY-MM-DD (the server runs on UTC). */
 export function chicagoToday(now = new Date()): string {
-  return now.toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+  // From date parts: a locale string's shape depends on the runtime's ICU data (Sol r4 MED).
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" })
+    .formatToParts(now).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
 /**

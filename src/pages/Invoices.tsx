@@ -35,6 +35,8 @@ import {
   groupReturnCreditDisplayItems,
   InvoiceDetailsUnavailableError,
   loadBillSplitPayers,
+  loadEarlyPayForPdf,
+  loadInvoiceActivity,
   readsBillSplitPayers,
   mapInvoicePdfItem,
   type InvoicePdfData,
@@ -554,6 +556,15 @@ export default function Invoices() {
     };
   };
 
+  // M10: Print adds the same ledger rows and early-pay words as the invoice page and email (Sol r2; M5's read, else
+  // the pre-M5 offer line, as the shared builder does). Bulk email skips these reads: the server draws its own PDF
+  // and the email check uses only the money totals (Sol r4 MED).
+  const loadPrintPdfData = async (inv: InvoiceRow, options?: InvoicePrintOptions): Promise<InvoicePdfData> => ({
+    ...await loadInvoicePdfData(inv, options),
+    ...await loadEarlyPayForPdf(inv, Number(inv.discount_earned_cents ?? 0)),
+    activity: await loadInvoiceActivity(inv.id, inv.invoice_type),
+  });
+
   // Bulk email (To-Do 9.6): one invoice at a time through the same send-email path and
   // checks as the invoice page's Email button. Every invoice gets its own result.
   const handleBulkEmail = async () => {
@@ -652,7 +663,7 @@ export default function Invoices() {
       action: async () => {
         // Fetch full data for each selected invoice. An invoice whose lines could not be
         // read is skipped and named; the rest still print.
-        const { list: pdfDataList, skipped } = await buildBatchInvoicePdfData(selectedInvoices, (inv) => loadInvoicePdfData(inv, options));
+        const { list: pdfDataList, skipped } = await buildBatchInvoicePdfData(selectedInvoices, (inv) => loadPrintPdfData(inv, options));
 
         if (pdfDataList.length === 0) {
           throw new Error('No invoices to print');

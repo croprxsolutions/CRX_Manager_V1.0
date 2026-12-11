@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270423160000_office_reads_customer_prep_card.sql (Mason, 8 Dec: Office opens the Prep card).
+ * Real-schema proof for 20270423233000_office_reads_customer_prep_card.sql (Mason, 8 Dec: Office opens the Prep card).
  * Written first: on staging's schema an Office user is refused PURCHASE_INTELLIGENCE_ACCESS_DENIED by both reads the
  * card makes (get_customer_prep_card and get_customer_purchase_summary). This script asserts that before applying the file.
  *
@@ -25,7 +25,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, attempt, asUser, signIn, id, USERS, ROOT, NAME, docker, psql, scalar, applyAsOneMessage } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270423160000_office_reads_customer_prep_card.sql';
+const CANDIDATE = '20270423233000_office_reads_customer_prep_card.sql';
 const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'office-prep-card-reverse.sql');
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');

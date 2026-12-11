@@ -3,6 +3,8 @@ import {
   parseCropPrograms,
   orderProgramsForJob,
   programItemToChemRowSeed,
+  pickedProgramRate,
+  programItemsMissingRate,
   type CropProgram,
   type ProgramItem,
 } from './cropProgramHelpers';
@@ -163,5 +165,41 @@ describe('live production data: "2026 Wells NON-GMO"', () => {
     const soy = prog({ id: 'soy', name: 'Soy', crop_type: 'Soybeans' });
     const ordered = orderProgramsForJob([soy, ...live], ['Corn']);
     expect(ordered[0].name).toBe('2026 Wells NON-GMO');
+  });
+});
+
+describe('pickedProgramRate (#3537)', () => {
+  const flOz = { id: 'a', rate_per_acre: 32, rate_unit: 'fl oz', inventory_unit: 'Gal', product_form: 'liquid' as const };
+  const galNoDefault = { id: 'b', rate_per_acre: null, rate_unit: 'Gal', inventory_unit: 'Gal', product_form: 'liquid' as const };
+  const row = { product_id: 'a', rate: 32, rate_unit: 'fl oz' };
+
+  it('switching to a product with a default loads that rate and its catalog unit', () => {
+    const pt = { id: 'c', rate_per_acre: 1.5, rate_unit: 'pt', inventory_unit: 'Gal', product_form: 'liquid' as const };
+    expect(pickedProgramRate(row, pt)).toEqual({ rate: 1.5, rate_unit: 'pt' });
+  });
+  it('seed and each products use the inventory unit', () => {
+    const seed = { id: 'd', rate_per_acre: 2, rate_unit: 'fl oz', inventory_unit: 'Bag', product_form: 'seed' as const };
+    expect(pickedProgramRate(row, seed)).toEqual({ rate: 2, rate_unit: 'Bag' });
+  });
+  it('switching to a product with no default leaves the rate blank, never 32 Gal', () => {
+    const out = pickedProgramRate(row, galNoDefault);
+    expect(out).toEqual({ rate: 0, rate_unit: 'Gal' });
+    expect(programItemsMissingRate([{ product_id: 'b', ...out }])).toBe(true);
+  });
+  it('re-picking the same product keeps the typed rate and its unit', () => {
+    expect(pickedProgramRate({ product_id: 'a', rate: 40, rate_unit: 'oz' }, flOz)).toEqual({ rate: 40, rate_unit: 'oz' });
+  });
+  it('a new row keeps a typed rate only when the product has no default', () => {
+    const fresh = { product_id: '', rate: 5, rate_unit: 'oz' };
+    expect(pickedProgramRate(fresh, galNoDefault)).toEqual({ rate: 5, rate_unit: 'oz' });
+    expect(pickedProgramRate(fresh, flOz)).toEqual({ rate: 32, rate_unit: 'fl oz' });
+  });
+});
+
+describe('programItemsMissingRate (#3537)', () => {
+  it('refuses a product row with a blank rate or unit, ignores empty rows', () => {
+    expect(programItemsMissingRate([{ product_id: 'a', rate: 0, rate_unit: 'oz' }])).toBe(true);
+    expect(programItemsMissingRate([{ product_id: 'a', rate: 4, rate_unit: '' }])).toBe(true);
+    expect(programItemsMissingRate([{ product_id: '', rate: 0, rate_unit: '' }, { product_id: 'a', rate: 4, rate_unit: 'oz' }])).toBe(false);
   });
 });

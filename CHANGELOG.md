@@ -5,6 +5,7 @@ Releases of CRX Manager, newest first.
 ## v0.4.0 (2026-12-11)
 
 #### ✨ New Features
+* sales report returns a distinct order total for the grouped tabs, database half of #2969 (#3494)
 * Codex build runs get desktop control, no live tools (#3428)
 * MSRP staff-only step 1 — staff read function, MSRP versioning, staff-only history (#3401)
 * M15 chemical history shows what was billed, one row per payer (#3306)

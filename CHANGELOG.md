@@ -16,6 +16,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* preserve page access across role edits (#3516)
 * Sales Reports Orders card counts each order once on the grouped tabs, screen half of #2969 (#3523)
 * off-season products leave their line out of a template or rollover, with a note (#3403)
 * one template pick makes one draft (#3447)

@@ -8,14 +8,14 @@ const group = (over: Record<string, unknown> = {}) => ({
 
 describe('parseSalesReportWithTotal', () => {
   it('keeps the distinct total, not the sum of the groups', () => {
-    const r = parseSalesReportWithTotal({ order_total: 1, groups: [group(), group({ group_key: 'Atrazine', group_id: 'p2' })] });
+    const r = parseSalesReportWithTotal({ order_total: 1, groups: [group(), group({ group_key: 'Atrazine', group_id: 'p2' })] }, 'product');
     expect(r?.order_total).toBe(1);
     expect(r?.groups).toHaveLength(2);
   });
 
   it('accepts an empty report and admin cost values', () => {
-    expect(parseSalesReportWithTotal({ order_total: 0, groups: [] })).toEqual({ order_total: 0, groups: [] });
-    expect(parseSalesReportWithTotal({ order_total: 1, groups: [group({ total_cost: 12, total_profit: 8.01, margin_pct: 40 })] })).not.toBeNull();
+    expect(parseSalesReportWithTotal({ order_total: 0, groups: [] }, 'product')).toEqual({ order_total: 0, groups: [] });
+    expect(parseSalesReportWithTotal({ order_total: 1, groups: [group({ total_cost: 12, total_profit: 8.01, margin_pct: 40 })] }, 'product')).not.toBeNull();
   });
 
   it.each([
@@ -28,13 +28,29 @@ describe('parseSalesReportWithTotal', () => {
     ['no groups', { order_total: 0 }],
     ['a total with no groups', { order_total: 7, groups: [] }],
     ['a total above the summed groups', { order_total: 3, groups: [group(), group({ group_id: 'p2' })] }],
-    ['a total below the biggest group', { order_total: 1, groups: [group({ order_count: 2 })] }],
+    ['a total below the biggest group', { order_total: 1, groups: [group({ order_count: 2, line_count: 2 })] }],
     ['a group with no revenue', { order_total: 1, groups: [group({ total_revenue: undefined })] }],
     ['a group with text revenue', { order_total: 1, groups: [group({ total_revenue: '20' })] }],
     ['a group with a zero count', { order_total: 0, groups: [group({ order_count: 0 })] }],
     ['a group with no key', { order_total: 1, groups: [group({ group_key: null })] }],
     ['a group with no cost field', { order_total: 1, groups: [{ ...group(), total_cost: undefined }] }],
+    ['a group with more orders than lines', { order_total: 2, groups: [group({ order_count: 2, line_count: 1 })] }],
+    ['the same group twice', { order_total: 1, groups: [group(), group()] }],
   ])('refuses %s', (_label, reply) => {
-    expect(parseSalesReportWithTotal(reply)).toBeNull();
+    expect(parseSalesReportWithTotal(reply, 'product')).toBeNull();
+  });
+
+  it('allows a product total below the summed groups but not a month or rep total', () => {
+    const reply = (by: string) => ({ order_total: 1, groups: [group({ group_key: by, group_id: null }), group({ group_key: `${by}-2`, group_id: null })] });
+    expect(parseSalesReportWithTotal(reply('product'), 'product')).not.toBeNull();
+    expect(parseSalesReportWithTotal(reply('customer'), 'customer')).not.toBeNull();
+    expect(parseSalesReportWithTotal(reply('2026-11'), 'month')).toBeNull();
+    expect(parseSalesReportWithTotal(reply('Rep'), 'sales_rep')).toBeNull();
+    expect(parseSalesReportWithTotal({ ...reply('2026-11'), order_total: 2 }, 'month')).not.toBeNull();
+  });
+
+  it('handles more groups than one function call takes as arguments', () => {
+    const groups = Array.from({ length: 200_000 }, (_, i) => group({ group_key: `k${i}`, group_id: `p${i}` }));
+    expect(parseSalesReportWithTotal({ order_total: 200_000, groups }, 'customer')?.order_total).toBe(200_000);
   });
 });

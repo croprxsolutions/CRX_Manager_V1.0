@@ -222,9 +222,9 @@ export default function SalesReports() {
     if (category) params.p_category = category;
     if (season) params.p_season = Number(season);
 
-    // The report functions return one row per line or group, and the server cuts a function's
-    // rows off at its row cap too, so both are read page by page. A failed read clears the
-    // report and shows an error: totals over a partial or stale report would look complete.
+    // Sales Detail returns one row per line and the server cuts a function's rows off at its row
+    // cap, so it is read page by page. A failed read clears the report and shows an error:
+    // totals over a partial or stale report would look complete.
     if (tab === 'detail') {
       const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => supabase
         .rpc('get_sales_detail_report', params, { count: 'exact' })
@@ -275,7 +275,9 @@ export default function SalesReports() {
           ...params, p_group_by: groupByMap[tab],
         });
         if (error) failure = error.message;
-        else report = parseSalesReportWithTotal(assertRpcResult<unknown>(data, 'get_sales_report_with_total'));
+        else report = parseSalesReportWithTotal(
+          assertRpcResult<unknown>(data, 'get_sales_report_with_total'), groupByMap[tab],
+        );
       } catch (e) {
         failure = e instanceof Error ? e.message : String(e);
       }

@@ -19,20 +19,30 @@ function isGroupRow(g: unknown): g is SalesSummaryRow {
   const idOk = r.group_id === null || typeof r.group_id === 'string';
   const amountsOk = isAmount(r.total_quantity) && isAmount(r.total_revenue);
   const adminOk = isAmountOrNull(r.total_cost) && isAmountOrNull(r.total_profit) && isAmountOrNull(r.margin_pct);
-  const countsOk = isPositiveCount(r.order_count) && isPositiveCount(r.line_count);
+  // Every order in a group has at least one line in it.
+  const countsOk = isPositiveCount(r.order_count) && isPositiveCount(r.line_count) && r.order_count <= r.line_count;
   return typeof r.group_key === 'string' && idOk && amountsOk && adminOk && countsOk;
 }
+
+// An order has one date and one sales rep, so it lands in exactly one month or rep group.
+const ONE_GROUP_PER_ORDER = new Set(['month', 'sales_rep']);
+
+/** True when every group appears once (the server groups by key and id). */
+const groupsAreUnique = (groups: SalesSummaryRow[]) =>
+  new Set(groups.map((g) => `${g.group_key}\u0000${g.group_id ?? ''}`)).size === groups.length;
 
 /**
  * Checks the reply before the screen shows it; returns null for anything malformed or
  * self-contradictory, so the report shows an error instead of wrong totals.
  */
-export function parseSalesReportWithTotal(data: unknown): SalesReportWithTotal | null {
+export function parseSalesReportWithTotal(data: unknown, groupBy: string): SalesReportWithTotal | null {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
   const { groups, order_total: total } = data as Record<string, unknown>;
-  if (!Array.isArray(groups) || !isCount(total) || !groups.every(isGroupRow)) return null;
-  const counts = groups.map((g) => g.order_count);
+  if (!Array.isArray(groups) || !isCount(total) || !groups.every(isGroupRow) || !groupsAreUnique(groups)) return null;
+  const max = groups.reduce((m, g) => Math.max(m, g.order_count), 0);
+  const sum = groups.reduce((a, g) => a + g.order_count, 0);
   // Each order is in at least one group and counted once overall.
-  if (total < Math.max(0, ...counts) || total > counts.reduce((a, b) => a + b, 0)) return null;
+  if (total < max || total > sum) return null;
+  if (ONE_GROUP_PER_ORDER.has(groupBy) && total !== sum) return null;
   return { groups, order_total: total };
 }

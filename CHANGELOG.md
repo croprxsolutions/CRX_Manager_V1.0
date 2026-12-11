@@ -16,6 +16,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* Sales Reports Orders card counts each order once on the grouped tabs, screen half of #2969 (#3523)
 * off-season products leave their line out of a template or rollover, with a note (#3403)
 * one template pick makes one draft (#3447)
 * delete a rebate program and its claims in one transaction (#3515)
@@ -41,6 +42,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* quote page upgrades run ledger (#3508)
 * prove an open Rebates page closes on Page Access revoke; narrow known issue (#3524)
 * record Mason's 2026-12-10 decisions (#3510)
 * pilot-log row for Office keeps Customers (#3456)

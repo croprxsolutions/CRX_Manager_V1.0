@@ -8,6 +8,8 @@
 -- caller-analysis: _undispatch_job_locations_replay_impl_20261015 :: same public removal route; advances job version on a removal.
 -- Recovery: revert the phone change first, then restore the prior function definitions and job timestamp trigger in a reviewed forward migration.
 
+SET LOCAL lock_timeout = '5s';
+
 DO $preflight$
 BEGIN
   IF EXISTS (

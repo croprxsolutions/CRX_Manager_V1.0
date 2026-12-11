@@ -10,6 +10,7 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows } from '../lib/pagedRead';
+import { parseSalesReportWithTotal, type SalesReportWithTotal } from '../lib/salesReportWithTotal';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf, fmtCurrency } from '../lib/reportPdf';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -111,6 +112,8 @@ export default function SalesReports() {
   // ── Data state ──
   const [detailData, setDetailData] = useState<SalesDetailRow[]>([]);
   const [summaryData, setSummaryData] = useState<SalesSummaryRow[]>([]);
+  // Distinct orders behind the grouped rows: one order in two groups counts once (#2969).
+  const [summaryOrderTotal, setSummaryOrderTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   // The last report load failed: no totals, table or export until a load succeeds.
   const [loadFailed, setLoadFailed] = useState(false);
@@ -219,9 +222,9 @@ export default function SalesReports() {
     if (category) params.p_category = category;
     if (season) params.p_season = Number(season);
 
-    // The report functions return one row per line or group, and the server cuts a function's
-    // rows off at its row cap too, so both are read page by page. A failed read clears the
-    // report and shows an error: totals over a partial or stale report would look complete.
+    // Sales Detail returns one row per line and the server cuts a function's rows off at its row
+    // cap, so it is read page by page. A failed read clears the report and shows an error:
+    // totals over a partial or stale report would look complete.
     if (tab === 'detail') {
       const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => supabase
         .rpc('get_sales_detail_report', params, { count: 'exact' })
@@ -262,30 +265,33 @@ export default function SalesReports() {
         by_product: 'product', by_customer: 'customer',
         by_month: 'month', by_sales_rep: 'sales_rep', detail: 'product',
       };
-      const { data, error } = await fetchAllRows<SalesSummaryRow>((from, to) => supabase
-        .rpc('get_sales_summary_report', {
+      // One call returns every group and the distinct order total from the same data (#2969).
+      // A JSON value is not row-capped, so it is not paged. A failed, thrown or malformed reply
+      // shows the error and no totals: never a sum of the group counts.
+      let report: SalesReportWithTotal | null = null;
+      let failure = '';
+      try {
+        const { data, error } = await supabase.rpc('get_sales_report_with_total', {
           ...params, p_group_by: groupByMap[tab],
-        }, { count: 'exact' })
-        // The report's own order (largest revenue first), then every other column (see above).
-        .order('total_revenue', { ascending: false })
-        .order('group_key')
-        .order('group_id')
-        .order('total_quantity')
-        .order('total_cost')
-        .order('total_profit')
-        .order('margin_pct')
-        .order('order_count')
-        .order('line_count')
-        .range(from, to));
+        });
+        if (error) failure = error.message;
+        else report = parseSalesReportWithTotal(
+          assertRpcResult<unknown>(data, 'get_sales_report_with_total'), groupByMap[tab],
+        );
+      } catch (e) {
+        failure = e instanceof Error ? e.message : String(e);
+      }
       if (requestId !== reportRequestId.current) return;
-      if (error) {
+      if (!report) {
         setSummaryData([]);
+        setSummaryOrderTotal(0);
         setLoadFailed(true);
-        toast('error', `Failed to load: ${error.message}`);
+        toast('error', `Failed to load: ${failure || 'the report was incomplete'}`);
         setLoading(false);
         return;
       }
-      setSummaryData(assertRpcResult<SalesSummaryRow[]>(data, 'get_sales_summary_report'));
+      setSummaryData(report.groups);
+      setSummaryOrderTotal(report.order_total);
       setSummaryForAdmin(forAdmin);
     }
     setLoadFailed(false);
@@ -308,9 +314,9 @@ export default function SalesReports() {
       revenue: summaryData.reduce((s, r) => s + (r.total_revenue || 0), 0),
       profit: summaryData.reduce((s, r) => s + (r.total_profit || 0), 0),
       quantity: summaryData.reduce((s, r) => s + (r.total_quantity || 0), 0),
-      orders: summaryData.reduce((s, r) => s + (r.order_count || 0), 0),
+      orders: summaryOrderTotal,
     };
-  }, [tab, detailData, summaryData]);
+  }, [tab, detailData, summaryData, summaryOrderTotal]);
 
   const marginPct = totals.revenue > 0 ? (totals.profit / totals.revenue) * 100 : 0;
 

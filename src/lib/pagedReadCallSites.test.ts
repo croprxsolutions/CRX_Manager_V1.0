@@ -220,7 +220,7 @@ const COLUMN_CHECK_EXEMPT: Record<string, { sites: number; reason: string }> = {
   'src/pages/Jobs.tsx': { sites: 2, reason: 'one RPC read; the job list is built by the baseQuery() helper' },
   'src/pages/OfficeCockpit.tsx': { sites: 2, reason: RPC },
   'src/pages/Reports.tsx': { sites: 5, reason: RPC },
-  'src/pages/SalesReports.tsx': { sites: 2, reason: RPC },
+  'src/pages/SalesReports.tsx': { sites: 1, reason: RPC },
   'src/pages/WatchdogExceptions.tsx': { sites: 1, reason: RPC },
 };
 

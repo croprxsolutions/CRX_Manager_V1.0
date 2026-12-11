@@ -2505,6 +2505,13 @@
       "covers": ["get_payments_received", "_payments_received_rows_20270410", "_month_payments_received_20270208"],
       "area": ["billing"]
     },
+    "online_phone_job_completion_version": {
+      "chain": "smoke-online-phone-job-completion-version.sql",
+      "psql_only": true,
+      "description": "Local disposable database only. Dispatch version and acres are read together. A changed or malformed version is refused without stock, application or invoice writes. An existing caller without a version still completes. A current version completes once, and a matching offline action recognizes the lost online reply. A current queued action processes normally and a stale queued action stays for review. Terminal rollback.",
+      "covers": ["get_dispatched_list", "complete_job", "_complete_job_replay_impl_20261015"],
+      "area": ["inventory", "lifecycle"]
+    },
     "get_epa_sales_to_check": {
       "chain": "smoke-sales-to-check-dash.sql",
       "description": "#3033 (migration 20270417110000): Sales to check answers an active admin, refuses no signed-in user, and lists no line as not reviewed whose only number is a saved dash. Posted-line cases run in scripts/smoke/prove-job-invoice-kept-no-epa-real-schema.mjs. Reads only; terminal rollback.",

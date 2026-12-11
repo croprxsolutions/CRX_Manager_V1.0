@@ -1,0 +1,1 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270424030000_guard_online_phone_job_completion.sql` (SQL sha256: `a12c3b8eba42953e38448e7af2c0ac89ad2cd08bbe826f221c11b6d415050cbb`) returns the job version with the dispatch acres and allows online callers of `complete_job` to require that version before completion. Existing unversioned requests and offline receipts remain supported.

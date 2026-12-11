@@ -2460,7 +2460,7 @@ not json
     assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-99-99 — Bad date", "**Decision (Mason):** #1653"), today }).refuse, true, "round stop: an impossible date does not count (Luna LOW)");
     assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-09 — Token", "**Decision (Mason):** #1653abc"), today }).refuse, true, "round stop: #1653abc does not name #1653 (Luna LOW)");
     assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: "", today }).refuse, true, "round stop: an unreadable decision log refuses");
-    assert.match(solRoundGate({ round: 6, prNumber: null, decisionLog: named, today }).message, /names the open issue this branch fixes as #<issue> and this exact branch in backticks/, "round stop: no PR yet says name the issue and branch");
+    assert.match(solRoundGate({ round: 6, prNumber: null, decisionLog: named, today }).message, /heading names only the open issue this branch fixes as #<issue>, and that names this exact branch in backticks/, "round stop: no PR yet says name the issue and branch");
     // Pre-PR unlock (Mason, 2026-12-11, #3330): an open issue plus the exact branch, verified on GitHub.
     {
       const branch = "codex/fix-3330-job-cost";
@@ -2477,6 +2477,14 @@ not json
       assert.equal(verify({ pulls: [[{ number: 9 }]] }), null, "pre-PR: an open PR on the branch must be named instead");
       assert.equal(verify({ fail: "/pulls?" }), null, "pre-PR: an unreadable PR list refuses");
       assert.equal(verify({ pulls: {} }), null, "pre-PR: a PR list that is not pages refuses");
+      assert.equal(verify({ pulls: [] }), null, "pre-PR: an empty answer with no pages refuses (Terra LOW)");
+      // Terra LOW: only the heading's one #<n> counts; an unrelated open issue in the body never unlocks.
+      const bodyMention = logWith(`2026-11-09 — Issue #3330 on \`${branch}\``, "**Decision (Mason):** run it; see also #4000.");
+      assert.deepEqual(verify({ issue: { number: 4000, state: "open" } }, bodyMention), null, "pre-PR: a body mention of another open issue does not unlock");
+      assert.equal(verify({}, logWith(`2026-11-09 — Round 6 on \`${branch}\``, "**Decision (Mason):** for #3330.")), null, "pre-PR: an issue only in the body does not count");
+      assert.equal(verify({}, logWith(`2026-11-09 — Issues #3330 and #4000 on \`${branch}\``, "**Decision (Mason):** run it.")), null, "pre-PR: a heading naming two numbers refuses");
+      assert.equal(verify({}, logWith("2026-11-09 — Issue #3330", "**Decision (Mason):** run it on `other/branch`.")), null, "pre-PR: an entry naming only another branch refuses");
+      assert.equal(verify({}, logWith("2026-11-09 — Issue #3330", `**Decision (Mason):** \`${branch}\`; background #4000.`)), 3330, "pre-PR: a body mention never becomes a candidate");
       assert.equal(verify({ fail: "/issues/" }), null, "pre-PR: an unreadable issue refuses");
       assert.equal(verify({ issue: { number: 3330, state: "closed" } }), null, "pre-PR: a closed issue refuses");
       assert.equal(verify({ issue: { number: 3330, state: "open", pull_request: {} } }), null, "pre-PR: a pull request number refuses");

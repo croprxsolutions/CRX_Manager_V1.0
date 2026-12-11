@@ -2261,17 +2261,18 @@ export function decisionLogNamesPr(decisionLog, prNumber, today) {
 
 // ── Pre-PR round unlock (Mason, 2026-12-11, #3330) ──────────────────────────
 // A Sol-list branch needs a clean Sol proof before its PR can open, so with no PR the stop above could
-// never be unlocked. Before a PR exists, the same kind of entry may instead name the open issue the
-// branch fixes as #<n> AND the exact branch in backticks. Fails closed: a detached or odd branch name,
-// any open PR already on the branch (that PR must be named instead), or GitHub not confirming #<n> is an
-// open issue (not a pull request) leaves the stop in place. Once the PR opens, only the PR path counts.
+// never be unlocked. Before a PR exists, the same kind of entry may instead name, in its "## " heading,
+// exactly one #<n> (the open issue the branch fixes) and, anywhere, the exact branch in backticks. Fails
+// closed: a detached or odd branch name, a heading naming no or several numbers, any open PR already on
+// the branch (that PR must be named instead), or GitHub not confirming #<n> is an open issue (not a pull
+// request) leaves the stop in place. Once the PR opens, only the PR path counts.
 const SAFE_BRANCH_RE = /^(?!-)[\w./-]{1,200}$/;
-const PREPR_ISSUE_CANDIDATES = 5;
 
 export function decisionLogIssuesForBranch(decisionLog, branch, today) {
   if (!SAFE_BRANCH_RE.test(String(branch || ""))) return [];
   const numbers = currentMasonDecisions(decisionLog, today).filter((entry) => entry.includes(`\`${branch}\``))
-    .flatMap((entry) => [...entry.matchAll(/(?<![\w&])#(\d{1,7})(?!\w)/g)].map((m) => Number(m[1])));
+    .map((entry) => [...entry.split(/\r?\n/, 1)[0].matchAll(/(?<![\w&])#(\d{1,7})(?!\w)/g)].map((m) => Number(m[1])))
+    .filter((named) => named.length === 1).flat();
   return [...new Set(numbers)];
 }
 
@@ -2279,11 +2280,11 @@ export function decisionLogIssuesForBranch(decisionLog, branch, today) {
 // returns stdout (throws on failure); any failure or unexpected answer returns null.
 export function verifiedPreprIssue({ decisionLog, branch, today, gh, owner, name }) {
   if (!/^[\w.-]+$/.test(String(owner || "")) || !/^[\w.-]+$/.test(String(name || ""))) return null;
-  const candidates = decisionLogIssuesForBranch(decisionLog, branch, today).slice(0, PREPR_ISSUE_CANDIDATES);
+  const candidates = decisionLogIssuesForBranch(decisionLog, branch, today);
   if (!candidates.length) return null;
   try {
     const pages = JSON.parse(gh(["api", `repos/${owner}/${name}/pulls?state=open&per_page=100&head=${encodeURIComponent(`${owner}:${branch}`)}`, "--paginate", "--slurp"]));
-    if (!Array.isArray(pages) || !pages.every(Array.isArray) || pages.flat().length) return null;
+    if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray) || pages.flat().length) return null;
   } catch {
     return null;
   }
@@ -2310,7 +2311,7 @@ export function solRoundGate({ round, prNumber, decisionLog, today, dryRun = fal
     "(AGENTS.md, Operating Contract), " +
     (pr
       ? `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, that names ${pr}), commit it, then re-run this command.`
-      : `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, that names the open issue this branch fixes as #<issue> and this exact branch in backticks), commit it, then re-run this command. ` +
+      : `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, whose heading names only the open issue this branch fixes as #<issue>, and that names this exact branch in backticks), commit it, then re-run this command. ` +
         "This pre-PR unlock refuses while any open PR uses this branch (name that PR instead) or when GitHub cannot confirm the issue is open.") +
     " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808)." +
     `\nAdding lines under an older entry does not count: the entry's own "## <date>" heading must be dated today or later and name the ${pr ? "PR" : "issue and branch"}.` +

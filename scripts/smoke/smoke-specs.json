@@ -2513,9 +2513,10 @@
     },
     "online_phone_job_completion_version": {
       "chain": "smoke-online-phone-job-completion-version.sql",
-      "psql_only": true,
-      "description": "Local disposable database only. Dispatch version and acres are read together. A changed or malformed version is refused without stock, application or invoice writes. An existing caller without a version still completes. A current version completes once, and a matching offline action recognizes the lost online reply. A current queued action processes normally and a stale queued action stays for review. Terminal rollback.",
-      "covers": ["get_dispatched_list", "complete_job", "_complete_job_replay_impl_20261015"],
+      "container_only": true,
+      "container_prover": "prove-online-phone-job-completion-local.mjs",
+      "description": "Local disposable database only. Dispatch version and acres are read together. Assignment changes and removals advance the version. A changed or malformed version is refused without stock, application or invoice writes. An existing caller without a version still completes. A current version completes once, and a matching offline action recognizes the lost online reply. A current queued action processes normally and a stale queued action stays for review. Terminal rollback.",
+      "covers": ["get_dispatched_list", "complete_job", "_complete_job_replay_impl_20261015", "dispatch_location_with_notices", "dispatch_job_locations", "undispatch_job_locations"],
       "area": ["inventory", "lifecycle"]
     },
     "get_epa_sales_to_check": {

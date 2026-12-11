@@ -34,6 +34,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* record Mason's 2026-12-10 decisions (#3510)
 * pilot-log row for Office keeps Customers (#3456)
 * clarify blank-acre completion and re-verify three manuals (#3452)
 * repair stale plan, loop and research links (#3400)

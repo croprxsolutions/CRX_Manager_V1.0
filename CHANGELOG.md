@@ -13,6 +13,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* one template pick makes one draft (#3447)
 * delete a rebate program and its claims in one transaction (#3515)
 * hand-sent confirmation says This was a partial delivery - #2928 part 1 (#3493)
 * pin the #3076 save_field changed-details body in the live sweeps (#3097) (#3448)

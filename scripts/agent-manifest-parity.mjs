@@ -13,7 +13,8 @@
 // Deliberately Claude-only hooks (NOT wired for Codex), each with why:
 export const CLAUDE_ONLY_HOOKS = new Set([
   // Codex has its OWN production guard (.codex/hooks/production-action-guard.mjs)
-  // that covers pushes AND PR merges, so Codex doesn't wire Claude's push/merge
+  // that covers pushes AND PR merges (Codex lands into staging only, Mason
+  // 2026-12-10, with pr-merge-guard's checks), so Codex doesn't wire Claude's push/merge
   // guards. That guard runs the same landing claim (pr-claim-lib.mjs) for pushes
   // and merges (#1948); only Claude's push guard also claims a Sol run.
   "codex-push-guard.mjs",

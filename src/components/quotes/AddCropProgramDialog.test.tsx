@@ -34,6 +34,7 @@ const program = {
 type Props = ComponentProps<typeof AddCropProgramDialog>;
 const base: Omit<Props, 'onConfirm' | 'onClose'> = {
   open: true, quoteId: 'new-quote-instance', canEdit: true, customerId: 'grower', tier: 1, tierApplied: true,
+  customerLoadError: null,
   products: [product], conversions: [
     { id: 'gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid', notes: null },
     { id: 'fl-oz', unit: 'fl oz', factor_oz: 1, unit_type: 'liquid', notes: null },

@@ -31,43 +31,55 @@ Source of scope: [master list v3](2026-12-07-quote-page-master-list.md) › PR 2
 ## 2. State and failure
 
 ### Program list states
-Loading (no empty flash) · read failed ("Saved programs could not be loaded" + Retry) · stored data unreadable ("Saved programs could not be read. Ask an admin to check Crop Programs.") · none readable ("No saved crop programs") · list. Only `is_active === true` programs show, with name, crop and season. A program missing an id, or with a duplicate id, is chosen by its position in the list, never by "first match". A program or row that is not the expected shape is skipped and named by row number; it never breaks the dialog.
+- Loading shows skeletons and announces "Loading saved programs…" without flashing the empty state.
+- A failed read shows "Saved programs could not be loaded." with a "Try again" button.
+- Unreadable stored data shows "Saved programs could not be read. Ask an admin to check Crop Programs."
+- An empty list shows "No saved crop programs." Admins see "Build one under Crop Programs." and the "Open Crop Programs" link. Other users see "Ask an admin to build one under Crop Programs."
+- Each active program (`is_active === true`) shows its name, crop and season. A program missing an id, or with a duplicate id, is chosen by its position in the list, never by "first match".
+- Malformed programs are skipped. The list or empty state shows "1 saved program could not be read. Ask an admin to check Crop Programs." or "N saved programs could not be read. Ask an admin to check Crop Programs."
 
-### Row check (first failing check wins, in this order; skipped rows show pass, row number and reason)
+### Row check (first failing check wins, in this order)
+
+Each skip appears under its pass as `Item N · <saved name> · <reason>.` The saved name is omitted when unavailable.
 
 Unit lookups in checks 4 and 7 use **the calculator's own matching** (`getConversionFactor`: case-insensitive, untrimmed) but must find an actual `unit_conversions` row; the unknown-unit default of 1 never counts as found. Product form is compared exactly as the calculator compares it (no trimming or lowercasing).
 
 | # | Check | Skip reason (names the field to fix) |
 |---|---|---|
-| 1 | Row shape valid: object, string `product_id`, `rate_unit` a string or absent | "Row N could not be read" |
-| 2 | Product id among the page's active products (never matched by name) | "Product no longer active or not found: <saved name>" |
-| 3 | Product form exactly `liquid`, `dry`, `seed` or `each` | "Product's form is not set or not supported; fix it on the product page" |
-| 4 | Product's stock unit (what `recalcItem` uses: inventory unit, falling back to unit size for liquid/dry) is found as a row, with a finite factor > 0, whose type matches the form: liquid stock is a `liquid` unit, dry stock a `dry` unit (never `Ea`/`Unit`), seed/each stock in that form's allowed list | "Product's stock unit can't be used for rates; fix it on the product page" |
-| 5 | Rate present | "No rate in the program" |
-| 6 | Rate a finite number > 0 (no string conversion) | "Program rate is not a positive number" |
-| 7 | Rate unit: for seed/each, a blank unit or one matching the stock unit (case-insensitive) is stored as the product's `inventory_unit` exactly as typed, as the hand path does; for liquid/dry it is in `rateUnitOptionsForProduct`, matched case-insensitively and stored as that option's spelling, found as a row with a finite factor > 0; `Dry oz` stays distinct from `oz`; liquid/dry rows in `Ea` or `Unit` are refused; gram stock (also by fallback) never takes `MG` | "Program unit '<unit>' doesn't fit this product" ("Count units must be entered by hand" for `Ea`/`Unit`) |
-| 8 | Tier price stated for this customer (`isTierPriceMissing` false; a stated $0 is a price, a missing tier 2/3 falls back to tier 1) | "No price for this customer's tier" |
+| 1 | Row shape valid: object, string `product_id`, `rate_unit` a string or absent | "Could not be read." |
+| 2 | Product id among the page's active products (never matched by name) | "Product no longer active or not found." |
+| 3 | Product form exactly `liquid`, `dry`, `seed` or `each` | "Product's form is not set or not supported; fix it on the product page." |
+| 4 | Product's stock unit (what `recalcItem` uses: inventory unit, falling back to unit size for liquid/dry) is found as a row, with a finite factor > 0, whose type matches the form: liquid stock is a `liquid` unit, dry stock a `dry` unit (never `Ea`/`Unit`), seed/each stock in that form's allowed list | "Product's stock unit can't be used for rates; fix it on the product page." |
+| 5 | Rate present | "No rate in the program." |
+| 6 | Rate a finite number > 0 (no string conversion) | "Program rate is not a positive number." |
+| 7 | Rate unit: for seed/each, a blank unit or one matching the stock unit (case-insensitive) is stored as the product's `inventory_unit` exactly as typed, as the hand path does; for liquid/dry it is in `rateUnitOptionsForProduct`, matched case-insensitively and stored as that option's spelling, found as a row with a finite factor > 0; `Dry oz` stays distinct from `oz`; liquid/dry rows in `Ea` or `Unit` are refused; gram stock (also by fallback) never takes `MG` | "No rate unit in the program.", "Count units must be entered by hand.", or `Program unit '<unit>' doesn't fit this product.` |
+| 8 | Tier price stated for this customer (`isTierPriceMissing` false; a stated $0 is a price, a missing tier 2/3 falls back to tier 1) | "No price for this customer's tier." |
 | 9 | Any selection guard the hand product picker applies (builder finds and lists them in the PR, for example a cancelled EPA registration) | The picker's own reason |
-| 10 | With the typed acres, quantity, price and total are finite numbers | "Amount too large; check the rate and acres" |
+| 10 | With the typed acres, quantity, price and total are finite numbers | "Amount too large; check the rate and acres." |
 
 ### Preview
-- Per pass: pass name. Per accepted row: the **current** product name and package, rate and unit, price per stock unit labelled with that unit (e.g. "$7.25/Gal"), and the line total once acres are given; with blank acres it says "Add acres", never $0. Program row notes show in the preview only, marked "staff note, not printed". No cost or margin anywhere in the dialog.
+- Per pass: pass name. Per accepted row: the **current** product name and package, rate and unit, price per stock unit labelled with that unit (e.g. "$7.25/Gal"), and the line total once acres are given. With blank acres it says "Total needs acres". Program row notes show in the preview only, marked "(staff note, not printed)". No cost or margin anywhere in the dialog.
 - Passes: rows grouped by trimmed, case-insensitive `section_name` in first-appearance order, row order kept inside a pass; blank name → "Program pass". Each pass becomes a **new** section; never merged into an existing quote section of the same name. A pass whose rows are all skipped adds no section.
 - **Acres box:** optional, one value for every imported line, same parsing and limits as the line's Acres box; typed acres are marked `acres_source: 'typed'`. Blank leaves `acres`, `acres_source` and `acres_prefill` unset.
 
 ### Confirm
-- Enabled only when: the quote's customer is chosen and its tier applied (the same readiness the hand path needs), `referenceDataReady`, no save is in progress, the Acres box is blank or valid, and at least one row is accepted. Otherwise one specific message: "Choose a customer first", "Loading this customer's prices", "Products are still loading", "Products could not be loaded. Reload the page.", "No active products to add", "Wait for the save to finish", or the Acres box's own error. When every row is skipped the preview keeps each row's reason. An empty product list is never reported as every product missing.
+- Enabled only when the quote's customer is chosen and its tier applied (the same readiness the hand path needs), `referenceDataReady`, no save is in progress, the Acres box is blank or valid, and at least one row is accepted.
+- Readiness messages are "Choose the customer first.", "This quote's customer could not be loaded. Refresh the page.", "Loading this customer's prices…", "Products could not be loaded. Reload the page.", "Products are still loading.", "No active products to add.", and "Wait for the save to finish." The Acres error is "Enter acres as a number of 0 or more."
+- A program without rows shows "This program has no products." When every row is skipped, the preview keeps each row's reason and shows "Nothing in this program can be added yet. See the reasons above." An empty product list is never reported as every product missing.
+- The button says "Add 1 product" or "Add N products" when rows are accepted, and "Add to quote" when none are accepted. The summary reads "Adds S sections (P products). K skipped. Save the quote to keep them." It uses "section" or "product" for a count of one.
 - Every rendered preview carries a version number. A Confirm acts on the version the rep saw; the result is rebuilt from the **same program snapshot** against the page's current quote, customer, tier, products and conversions, and compared with that version on the underlying values (customer id, product ids, units, cents, accepted/skipped rows), not the display text. If anything differs, the new preview is shown with "Prices or products changed. Check and confirm again." and nothing is added; only a new Confirm on the new version can add it (a click queued from the same keypress cannot).
 - Changing the customer while the dialog is open clears the Acres box.
 - The dialog and any pending Confirm are bound to the opening and to the quote instance (quote id, or the page's new-draft instance id) they started on: on close, route or quote change, or lost edit rights they add nothing. The append itself re-checks `canEdit` and not `readOnly`.
 - One append per opening: the guard is set only by a successful append; a refused Confirm leaves a later fresh Confirm possible. Reopening allows a deliberate second import.
+- A refused append shows "This quote can't be changed right now. Close this window and reload the quote." An early confirmation of a refreshed preview shows "Check the preview, then confirm."
 - Prices follow the hand path: the screen shows the loaded tier price, and Save prices on the server exactly as for a hand-added line (no extra re-agreement step).
 
 ### Append
 - One functional `setSections` update against the current sections: unrelated edits made while the dialog was open survive.
-- New sections: a fresh unique `_key` each, `confidence` null (Just quoting), no timing, field, needed-by date, notes, switch-on tag or review flag, no `id`; `sort_order` continues after the last section. New lines: start from a fresh empty line (the `makeEmptyItem` shape, never an existing or selected line), fresh `_key`, `sort_order` 1..n inside the section, `calc_mode: 'rate_acres'`, built by the shared mapping, then the program rate and unit and the acres, then `recalcItem` (no basis). Blank acres give quantity 0 and total $0 stored on the draft, shown as "Add acres".
+- New sections: a fresh unique `_key` each, `confidence` null (Just quoting), no timing, field, needed-by date, notes, switch-on tag or review flag, no `id`; `sort_order` continues after the last section. New lines: start from a fresh empty line (the `makeEmptyItem` shape, never an existing or selected line), fresh `_key`, `sort_order` 1..n inside the section, `calc_mode: 'rate_acres'`, built by the shared mapping, then the program rate and unit and the acres, then `recalcItem` (no basis). Blank acres give quantity 0 and total $0 in the draft, with "Total needs acres" in the preview.
 - **Starter section:** replaced only when, inside the append's state update, the quote's **only** section is the starter the page created when this draft opened (same `_key`, recorded at load) and it is still at its defaults (no `id`, no lines, name "Section 1", no notes, header notes, field, date, timing, and confidence absent or null). Then the first **accepted** pass takes its place and the rest follow. In every other case passes are appended after the existing sections. A cancelled, all-skipped or changed-at-confirm import leaves the starter as it was.
 - The append makes the quote dirty; opening, choosing, cancelling, and a refused Confirm leave a clean quote clean.
+- The success toast reads `Added S sections from <program name>. Save the quote to keep them.` It uses "section" when one section is added.
 
 ### Rules that always hold
 - For identical explicit inputs (product, rate, unit, acres), an imported line equals the same line added by hand: quantity, price per unit, total, cost, margin, notes, unit fields.
@@ -101,7 +113,7 @@ Browser checks on the local copy, with stored rows read before and after:
 13. **Failed save.** Forced server error: nothing stored (row counts unchanged); fix and Save stores each section once.
 14. **Lost reply.** New quote and existing quote: reply dropped after the server stored it, rep retries: one quote, one copy of each section and line.
 15. **Two editors.** Two sessions on one revised quote; one imports and saves, the other edits and saves: the existing stale-editor behavior holds (state which wins and what the other sees); no duplicate or lost rows.
-16. **Who.** Active admin and owner rep can import; a non-owner rep on a draft cannot edit (button absent); a role that cannot read programs sees "No saved crop programs"; a sent (not revised) quote shows no button.
+16. **Who.** Active admin and owner rep can import. A non-owner rep on a draft cannot edit and does not see the button. A role that cannot read programs sees "No saved crop programs." A sent quote that has not been revised shows no button.
 17. **Unchanged without the feature.** Opening and saving an existing quote, and a normal hand-add and product swap, behave as before.
 18. **The live program's shape.** A fixture copying today's live program (five missing product IDs): the preview lists five named skips and Confirm stays disabled.
 

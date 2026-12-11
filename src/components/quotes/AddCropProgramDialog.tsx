@@ -27,6 +27,7 @@ interface Props {
   canEdit: boolean;
   isAdmin?: boolean;
   customerId: string | null;
+  customerLoadError: string | null;
   tier: number;
   /** Must be false in the render that changes customers until the new tier is applied
    * (for example, derive it as appliedTierCustomerId === customerId). */
@@ -57,6 +58,7 @@ let importCount = 0;
 
 function pricingBlock(props: Props): string | null {
   if (!props.customerId) return 'Choose the customer first.';
+  if (props.customerLoadError) return "This quote's customer could not be loaded. Refresh the page.";
   if (!props.tierApplied) return LOADING_PRICES;
   if (props.productsLoadFailed) return 'Products could not be loaded. Reload the page.';
   if (!props.referenceDataReady) return 'Products are still loading.';
@@ -64,11 +66,12 @@ function pricingBlock(props: Props): string | null {
   return null;
 }
 
-function ProgramChoices({ read, parsed, selected, onSelect, isAdmin }: {
+function ProgramChoices({ read, parsed, selected, onSelect, onClose, isAdmin }: {
   read: ProgramsRead;
   parsed: ReturnType<typeof parseQuotePrograms>;
   selected: Program | null;
   onSelect: (program: Program) => void;
+  onClose: () => void;
   isAdmin?: boolean;
 }) {
   const choicesRef = useRef<HTMLDivElement>(null);
@@ -118,8 +121,9 @@ function ProgramChoices({ read, parsed, selected, onSelect, isAdmin }: {
           if (program) onSelect(program);
         }}
       />
-    ) : <EmptyState title="No saved crop programs." description="Ask an admin to build one under Crop Programs."
-      action={isAdmin && <Link to="/crop-programs" className="inline-flex min-h-11 items-center font-semibold text-crx-green underline">
+    ) : <EmptyState title="No saved crop programs."
+      description={isAdmin ? 'Build one under Crop Programs.' : 'Ask an admin to build one under Crop Programs.'}
+      action={isAdmin && <Link to="/crop-programs" onClick={onClose} className="inline-flex min-h-11 items-center font-semibold text-crx-green underline">
         Open Crop Programs
       </Link>}
     />}
@@ -432,7 +436,7 @@ function ProgramDialogOpening(props: Props & { closed: RefObject<boolean> }) {
       cancelRef={cancelRef} attachConfirm={attachConfirm} onClose={onClose} onConfirm={confirm} />
   }>
     <div className="space-y-4">
-      <ProgramChoices read={programsRead} parsed={parsed} selected={review.program} onSelect={select} isAdmin={props.isAdmin} />
+      <ProgramChoices read={programsRead} parsed={parsed} selected={review.program} onSelect={select} onClose={onClose} isAdmin={props.isAdmin} />
       {showAcres && (
         <div className="max-w-xs">
           <label htmlFor={acresId} className="mb-1 block text-sm font-medium text-secondary">Acres (optional)</label>

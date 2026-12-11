@@ -564,6 +564,23 @@ test('leaving a quote after an import warns and discarding leaves the saved rows
   await evidence('12-unsaved-navigation', { before, after });
 });
 
+test('opening Crop Programs from an empty list closes the dialog before the unsaved warning', async ({ page }) => {
+  await startDraft(page);
+  await page.route(
+    (url) => url.pathname.endsWith('/rest/v1/app_settings') && url.searchParams.get('setting_key') === 'eq.crop_programs',
+    (route) => route.fulfill({ json: [] }),
+  );
+  await importButton(page).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a crop program' });
+  await expect(dialog.getByText('Build one under Crop Programs.', { exact: true })).toBeVisible();
+  await dialog.getByRole('link', { name: 'Open Crop Programs' }).click();
+  const warning = page.getByRole('alertdialog', { name: 'Leave without saving?' });
+  await expect(warning).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await warning.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(page).toHaveURL(/\/crop-programs$/);
+});
+
 test('an admin and owner rep can import and save, and a non-owner draft and a sent quote hide import', async ({ page, browser }) => {
   test.setTimeout(120_000);
   const before = quoteCounts();
@@ -596,7 +613,9 @@ test('an admin and owner rep can import and save, and a non-owner draft and a se
     await markPresented(owner, id);
     const sent = storedQuote(id);
     await expect(importButton(owner)).toHaveCount(0);
-    await expect(importButton(page)).toBeEnabled();
+    await page.goto(`/quotes/${id}`);
+    await expect(sections(page).first()).toHaveValue('Pre-emerge');
+    await expect(importButton(page)).toHaveCount(0);
     const afterSentView = storedQuote(id);
     expect(afterSentView).toEqual(sent);
 

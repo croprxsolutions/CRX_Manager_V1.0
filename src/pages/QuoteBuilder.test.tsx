@@ -768,7 +768,8 @@ describe('QuoteBuilder', () => {
     const names = () => screen.getAllByRole<HTMLInputElement>('textbox', { name: 'Section name' }).map((input) => input.value);
     const lastOpening = () => observeProgramDialog.mock.lastCall![0];
 
-    function setUp({ sections = [section], items = [fixture.item] } = {}) {
+    function setUp({ sections = [section], items = [fixture.item], customerLoadFailed = false } = {}) {
+      const quote = { ...fixture.quote, customer: customerLoadFailed ? null : fixture.quote.customer };
       programRead.mockReset().mockImplementation(() => buildChain({ data: { setting_value: settingValue }, error: null }));
       mockFrom.mockImplementation((table: string) => {
         if (table === 'app_settings') {
@@ -776,7 +777,7 @@ describe('QuoteBuilder', () => {
           chain.eq = (_column: string, key: string) => key === 'crop_programs' ? programRead() : chain;
           return chain;
         }
-        return buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? sections
+        return buildChain({ data: table === 'quotes' ? quote : table === 'quote_sections' ? sections
           : table === 'quote_items' ? items : table === 'products' ? [product]
             : table === 'unit_conversions' ? conversions : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER] : [], error: null });
       });
@@ -832,6 +833,16 @@ describe('QuoteBuilder', () => {
       expect(programRead).toHaveBeenCalledTimes(3);
       expect(names()).toEqual(['Products']);
       expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+    });
+
+    it('shows a failed customer load instead of waiting for prices on a saved quote', async () => {
+      setUp({ customerLoadFailed: true });
+      renderQuoteBuilder(fixture.quote.id);
+      fireEvent.click(await screen.findByRole('button', { name: 'Add a crop program' }));
+      await pickProgram();
+      expect(screen.getByText("This quote's customer could not be loaded. Refresh the page.")).toBeVisible();
+      expect(screen.queryByText("Loading this customer's prices…")).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Add to quote' })).toBeDisabled();
     });
 
     it('preserves an existing section, appends Just quoting sections, and becomes dirty without saving', async () => {
@@ -990,7 +1001,7 @@ describe('QuoteBuilder', () => {
       expect(names()).toEqual(['Products']);
     });
 
-    it('refuses the old Confirm after switching to a read-only quote', async () => {
+    it('refuses the old Confirm and restores focus without scrolling after switching to a read-only quote', async () => {
       setUp();
       const sent = { ...fixture.quote, id: 'quote-other', status: 'sent' as const };
       renderQuoteBuilderWithQuoteSwitch(fixture.quote.id, sent.id);
@@ -1001,13 +1012,22 @@ describe('QuoteBuilder', () => {
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? sent
         : table === 'quote_sections' ? [{ ...section, section_name: 'Booked section' }]
           : table === 'quote_items' ? [fixture.item] : [], error: null }));
-      fireEvent.click(screen.getByRole('link', { name: 'Jump to quote B' }));
-      await screen.findByDisplayValue('Booked section');
-      expect(screen.queryByRole('button', { name: 'Add a crop program' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('dialog', { name: 'Add a crop program' })).not.toBeInTheDocument();
-      expect(opening.onConfirm(resultFor(opening))).toBe(false);
-      expect(names()).toEqual(['Booked section']);
-      await waitFor(() => expect(screen.getByRole('group', { name: 'Booked section' })).toHaveFocus());
+      const scrollIntoView = vi.fn();
+      const originalScrollIntoView = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = scrollIntoView;
+      try {
+        fireEvent.click(screen.getByRole('link', { name: 'Jump to quote B' }));
+        const bookedSection = await screen.findByRole('group', { name: 'Booked section' });
+        expect(screen.queryByRole('button', { name: 'Add a crop program' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('dialog', { name: 'Add a crop program' })).not.toBeInTheDocument();
+        expect(opening.onConfirm(resultFor(opening))).toBe(false);
+        expect(names()).toEqual(['Booked section']);
+        await waitFor(() => expect(bookedSection).toHaveFocus());
+        expect(scrollIntoView.mock.contexts).not.toContain(bookedSection);
+      } finally {
+        if (originalScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView;
+        else Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      }
     });
   });
 

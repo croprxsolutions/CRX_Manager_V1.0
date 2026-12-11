@@ -4766,7 +4766,7 @@ export default function QuoteBuilder() {
     importedSectionToShow.current = null;
     restoreSectionsFocus.current = false;
     target.focus({ preventScroll: true });
-    target.scrollIntoView?.({ block: 'start' });
+    if (importedKey) target.scrollIntoView?.({ block: 'start' });
   }, [activeProgramOpening, id, installedQuoteId, isEditing, loading, sections]);
 
   useLayoutEffect(() => {
@@ -6472,6 +6472,7 @@ export default function QuoteBuilder() {
         canEdit={canImportProgram}
         isAdmin={isAdmin}
         customerId={customerId || null}
+        customerLoadError={customerLoadError}
         tier={tier}
         tierApplied={tierApplied}
         products={products}

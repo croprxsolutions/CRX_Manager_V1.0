@@ -901,6 +901,9 @@ export default function QuoteBuilder() {
 
   // Quote template state
   const [quoteTemplates, setQuoteTemplates] = useState<QuoteTemplate[]>([]);
+  const [creatingFromTemplate, setCreatingFromTemplate] = useState(false);
+  // The customer is kept with the pick: the dialog must never create a draft for another quote's customer.
+  const [templateToConfirm, setTemplateToConfirm] = useState<{ templateId: string; customerId: string } | null>(null);
   const [showSaveTemplateModal, setShowSaveTemplateModal] = useState(false);
   const [templateName, setTemplateName] = useState('');
   const [templateDescription, setTemplateDescription] = useState('');
@@ -3162,21 +3165,42 @@ export default function QuoteBuilder() {
   };
 
   // Create from template handler
-  const handleSelectTemplate = async (templateId: string) => {
+  const createFromTemplate = async (templateId: string) => {
     if (!templateId || !customerId || !profile) return;
     // One key per customer until a quote is confirmed: this RPC checks only the key, so an edited retry after a
     // lost reply must replay the quote it already created rather than create a second one.
     const ftScope = customerId;
-    const { data, error } = await supabase.rpc('create_quote_from_template', {
-      p_template_id: templateId,
-      p_customer_id: customerId,
-      p_performed_by: profile.id,
-      p_idempotency_key: fromTemplateIdem.getKeyFor(ftScope),
-    });
-    if (error) { toast('error', 'Failed to create from template'); return; }
-    const result = assertRpcResult<{ quote_id: string; quote_number: string }>(data, 'create_quote_from_template');
-    fromTemplateIdem.resetKeyFor(ftScope);
-    navigate(`/quotes/${result.quote_id}`);
+    setCreatingFromTemplate(true);
+    try {
+      const { data, error } = await supabase.rpc('create_quote_from_template', {
+        p_template_id: templateId,
+        p_customer_id: customerId,
+        p_performed_by: profile.id,
+        p_idempotency_key: fromTemplateIdem.getKeyFor(ftScope),
+      });
+      if (error) { toast('error', 'Failed to create from template'); return; }
+      const result = assertRpcResult<{ quote_id: string; quote_number: string }>(data, 'create_quote_from_template');
+      fromTemplateIdem.resetKeyFor(ftScope);
+      // The draft now exists: a stale dirty check must not hold the rep here, where a second pick makes a second draft.
+      skipUnsavedPromptRef.current = true;
+      navigate(`/quotes/${result.quote_id}`);
+    } finally {
+      setCreatingFromTemplate(false);
+    }
+  };
+
+  // The template's draft replaces this page, at the customer's own tier and default split. Picking the customer
+  // fills those by itself, so only a change beyond what it filled is worth asking about before it is dropped.
+  const handleSelectTemplate = (templateId: string) => {
+    const typed = (snapshot: string) => {
+      const [, , expiry, header, footer, secs, , planned] = JSON.parse(snapshot || '[]') as unknown[];
+      return JSON.stringify([expiry, header, footer, secs, planned]);
+    };
+    const changedByHand = typed(formSnapshot) !== typed(cleanSnapshotRef.current)
+      || (assignedTier !== null && tier !== assignedTier)
+      || !sameSplit(splitNowRef.current, autoSplitRef.current);
+    if (isDirty && changedByHand) setTemplateToConfirm({ templateId, customerId });
+    else void createFromTemplate(templateId);
   };
 
   // Seasonal rollover handler
@@ -4702,7 +4726,8 @@ export default function QuoteBuilder() {
   const pct = (n: number) => `${n.toFixed(1)}%`; // net_margin is already stored as percentage
 
   // Save draft's disabled state, shared by the page's Save buttons, the preview's Save quote and Ctrl+S.
-  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving);
+  // Also off while a template creates its draft: that draft replaces this page, so a save then would race it.
+  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate;
   // Ctrl+S / Cmd+S presses Save draft, only while that button is on screen and can be clicked.
   useSaveShortcut(handleSaveDraft, !loading && !(isEditing && id && installedQuoteId !== id && quoteLoadFailedId === id)
     && (!isEditing || canEdit) && !saveDraftDisabled && !saving && !converting);
@@ -4731,7 +4756,7 @@ export default function QuoteBuilder() {
 
   // The quote cannot be edited while a save, mark-presented or order creation runs: an edit made then
   // would not be in what was written, and the page usually moves on afterwards.
-  const formLocked = saving || converting || drawing || markingPresented || bookingAsOrder;
+  const formLocked = saving || converting || drawing || markingPresented || bookingAsOrder || creatingFromTemplate;
   // A saved quote whose status can't be edited (sent, accepted, closed...) shows its values but takes no
   // edits: none could be saved, and each one only raised "Unsaved changes". Tabs, History, collapse,
   // the job link and Schedule job still work.
@@ -6795,6 +6820,22 @@ export default function QuoteBuilder() {
           />
         );
       })()}
+
+      <ConfirmModal
+        open={templateToConfirm !== null && !id && templateToConfirm.customerId === customerId}
+        onClose={() => setTemplateToConfirm(null)}
+        onConfirm={() => {
+          const picked = templateToConfirm;
+          setTemplateToConfirm(null);
+          if (picked && !id && picked.customerId === customerId) void createFromTemplate(picked.templateId);
+        }}
+        title="Start from this template?"
+        message="The template makes a new draft at the price tier and split set for this customer. What you changed on this page (lines, notes, expiry, tier, split or Planned) will not be kept."
+        confirmLabel="Use template"
+        cancelLabel="Keep editing"
+        variant="warning"
+        icon={AlertTriangle}
+      />
 
       <ConfirmModal
         open={confirmBookAsOrderOpen}

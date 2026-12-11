@@ -670,11 +670,11 @@ function costWhenBillableAgain(
   const catalogCost = product?.current_cost ?? (wasSupplied ? null : 0);
   const fieldCost = costTextWhenBillableAgain(rawCost, stockUnit, row.unit, catalogCost, costIsTyped);
   if (!costIsTyped || !wasSupplied) {
-    return { cost_per_unit_cents: fieldCost };
+    return { cost_per_unit_cents: fieldCost, cost_from_catalog: false };
   }
   const convertedCost = convertedCatalogCostText(catalogCost, stockUnit, row.unit, product?.product_form);
   return convertedCost == null
-    ? { cost_per_unit_cents: fieldCost }
+    ? { cost_per_unit_cents: fieldCost, cost_from_catalog: false }
     : { cost_per_unit_cents: convertedCost, cost_from_catalog: true };
 }
 
@@ -701,6 +701,8 @@ function supplierCostDraft(
     if (hasDestinationRate && !next.customer_supplied) {
       return { cost_per_unit_cents: row.cost_per_unit_cents || '0', cost_from_catalog: true };
     }
+    // A program import can request automatic costing for a product outside the active picker.
+    if (!product && row.cost_from_catalog) return;
     if (product?.current_cost == null) return { cost_per_unit_cents: '', cost_from_catalog: false };
     return;
   }
@@ -2539,9 +2541,9 @@ export default function JobDetail() {
       // ...992 and still reports as an integer, so the looser check would admit a value
       // that has already lost precision before any arithmetic runs. Refusing above 2^53
       // keeps every cents amount that reaches the total exactly representable.
-      ] as const).find(([, raw]) => {
-        // Customer supplies the chemical, so an empty cost or price can save as zero.
-        if (raw === '' && customerSuppliedForBilling) return false;
+      ] as const).find(([side, raw]) => {
+        // Ordinary Customer lines retain a cost for when they become billable again.
+        if (side === 'price' && raw === '' && customerSuppliedForBilling) return false;
         return !isExactDecimalText(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < 0;
       });
       if (badCents) {

@@ -303,6 +303,21 @@ test('switch off: an ordinary job creates without the marker, and an existing ba
   const ordinary = page.url().split('/').at(-1)!;
   expect(sql(`SELECT stock_path FROM public.jobs WHERE id = '${ordinary}';`)).toBe('at_completion');
 
+  await page.reload();
+  await chemRow(page, 0).getByRole('checkbox', { name: /^Customer supplied/ }).check();
+  const cost = field(page, 0, 'Cost ¢/unit');
+  const originalCost = await cost.inputValue();
+  expect(Number(originalCost)).toBeGreaterThan(0);
+  await cost.fill('');
+  const requests = saveJobRequests(page);
+  await page.getByRole('button', { name: /Save Changes/ }).click();
+  await expect(page.getByText(/its cost is blank/).first()).toBeVisible();
+  expect(requests).toHaveLength(0);
+  await cost.fill(originalCost);
+  const supplied = await save(page, /Save Changes/);
+  expect(supplied.res.ok(), await supplied.res.text()).toBe(true);
+  expect(supplied.body.p_chemicals[0]).toMatchObject({ customer_supplied: true, cost_per_unit_cents: Number(originalCost) });
+
   const batchJob = batchJobs()[1];
   const before = lines(batchJob);
   await page.goto(`/jobs/${batchJob}`);

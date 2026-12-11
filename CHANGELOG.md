@@ -15,6 +15,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* off-season products leave their line out of a template or rollover, with a note (#3403)
 * one template pick makes one draft (#3447)
 * delete a rebate program and its claims in one transaction (#3515)
 * hand-sent confirmation says This was a partial delivery - #2928 part 1 (#3493)
@@ -57,6 +58,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* M14 follow-up: rep statement/AR scope to own customers; own rep opens the opening invoice (#3426)
 * Office opens the customer Prep card (no quote count, fact text only) (#3427)
 * Integrity parity: units returned before billing are not expected on an invoice (#3055 follow-up) (#3425)
 * Test 1 fixes: rollover dialog closes on success; opening-balance Record says when it is waiting (#3409)

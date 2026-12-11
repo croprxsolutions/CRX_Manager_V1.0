@@ -10,6 +10,19 @@ const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as nu
 const isAmount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isAmountOrNull = (v: unknown) => v === null || isAmount(v);
 
+const isPositiveCount = (v: unknown): v is number => isCount(v) && v >= 1;
+
+/** One group row has every field the screen reads, with the right type. */
+function isGroupRow(g: unknown): g is SalesSummaryRow {
+  if (typeof g !== 'object' || g === null) return false;
+  const r = g as Record<string, unknown>;
+  const idOk = r.group_id === null || typeof r.group_id === 'string';
+  const amountsOk = isAmount(r.total_quantity) && isAmount(r.total_revenue);
+  const adminOk = isAmountOrNull(r.total_cost) && isAmountOrNull(r.total_profit) && isAmountOrNull(r.margin_pct);
+  const countsOk = isPositiveCount(r.order_count) && isPositiveCount(r.line_count);
+  return typeof r.group_key === 'string' && idOk && amountsOk && adminOk && countsOk;
+}
+
 /**
  * Checks the reply before the screen shows it; returns null for anything malformed or
  * self-contradictory, so the report shows an error instead of wrong totals.
@@ -17,20 +30,9 @@ const isAmountOrNull = (v: unknown) => v === null || isAmount(v);
 export function parseSalesReportWithTotal(data: unknown): SalesReportWithTotal | null {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
   const { groups, order_total: total } = data as Record<string, unknown>;
-  if (!Array.isArray(groups) || !isCount(total)) return null;
-  let sum = 0;
-  let max = 0;
-  for (const g of groups) {
-    if (typeof g !== 'object' || g === null) return null;
-    const r = g as Record<string, unknown>;
-    if (typeof r.group_key !== 'string' || !(r.group_id === null || typeof r.group_id === 'string')
-      || !isAmount(r.total_quantity) || !isAmount(r.total_revenue)
-      || !isAmountOrNull(r.total_cost) || !isAmountOrNull(r.total_profit) || !isAmountOrNull(r.margin_pct)
-      || !isCount(r.order_count) || r.order_count < 1 || !isCount(r.line_count) || r.line_count < 1) return null;
-    sum += r.order_count;
-    max = Math.max(max, r.order_count);
-  }
+  if (!Array.isArray(groups) || !isCount(total) || !groups.every(isGroupRow)) return null;
+  const counts = groups.map((g) => g.order_count);
   // Each order is in at least one group and counted once overall.
-  if (total < max || total > sum) return null;
-  return { groups: groups as SalesSummaryRow[], order_total: total };
+  if (total < Math.max(0, ...counts) || total > counts.reduce((a, b) => a + b, 0)) return null;
+  return { groups, order_total: total };
 }

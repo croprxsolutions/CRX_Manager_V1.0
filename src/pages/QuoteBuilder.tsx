@@ -100,7 +100,7 @@ import { sendEmail, pdfToBase64, buildEmailHtml } from '../lib/emailService';
 import { escapeHtml } from '../lib/proofNotification';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { preferredQuoteNotes } from '../lib/quoteNotes';
-import { assignQuoteProduct } from '../lib/quoteProductLine';
+import { assignQuoteProduct, rateSwitchNote } from '../lib/quoteProductLine';
 import { appendQuoteProgramSections, type QuoteProgramImportResult } from '../lib/quoteProgramImport';
 import { adaptQuoteVersionList, orderedQuoteVersionHistory, type QuoteVersionRow, type UnreadableQuoteVersion } from '../lib/quoteVersionAdapter';
 import { resendRequiredMessage, samePrice, sentItemsOf, sentLineState, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from '../lib/quotePriceLock';
@@ -238,6 +238,8 @@ interface LocalItem {
   // The rep confirmed these flagged acres when saving: no longer highlighted. A later field change
   // or product change flags them again (Mason, 2026-11-27, #2713).
   acres_confirmed?: boolean;
+  // Shown under the rate after a switch to a different product, until the rep edits the rate. Not saved.
+  rate_note?: string;
   total_units_needed: number | null;
   unit_size: string | null;
   profit: number;
@@ -2256,12 +2258,16 @@ export default function QuoteBuilder() {
           ...sec,
           items: sec.items.map((item) => {
             if (item._key !== itemKey) return item;
+            const assigned = assignQuoteProduct(item, product, tier);
+            const switched = !!item.product_id && item.product_id !== product.id;
             const updated: LocalItem = {
-              ...assignQuoteProduct(item, product, tier),
+              ...assigned,
               // A new product's acres are checked again: the old product's check does not carry over (Sol, #2713).
               acres_confirmed: undefined,
-              acres_prefill: item.product_id && item.product_id !== product.id && (item.acres ?? 0) > 0
+              acres_prefill: switched && (item.acres ?? 0) > 0
                 ? (item.acres_prefill ?? 'product_changed') : item.acres_prefill,
+              rate_note: !switched ? item.rate_note
+                : item.calc_mode === 'units_direct' ? undefined : rateSwitchNote(item, assigned),
             };
             return recalcItem(updated, tier);
           }),
@@ -5679,6 +5685,7 @@ export default function QuoteBuilder() {
                         ? parseFloat(e.target.value)
                         : null,
                       calc_mode: 'rate_acres',
+                      rate_note: undefined,
                     })
                   }
                   aria-label="Actual rate"
@@ -5693,6 +5700,7 @@ export default function QuoteBuilder() {
                   onChange={(v) =>
                     updateItem(sec._key, item._key, {
                       rate_unit: v === NO_UNIT ? null : v || null,
+                      rate_note: undefined,
                     })
                   }
                   options={unitOptions(item.rate_unit, (unit) => unit)}
@@ -5701,6 +5709,9 @@ export default function QuoteBuilder() {
                   className={UNIT_SELECT}
                 />
               </div>
+              {!customerView && item.rate_note && (
+                <p role="status" className="mt-1 text-xs text-amber-800">{item.rate_note}</p>
+              )}
               {item.oz_per_acre != null && (
                 <p className="mt-1 text-xs text-secondary tabular-nums">{item.oz_per_acre.toFixed(2)} oz/acre</p>
               )}

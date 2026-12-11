@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import type { Product } from '../types';
-import { assignQuoteProduct } from './quoteProductLine';
+import { assignQuoteProduct, rateSwitchNote } from './quoteProductLine';
 
 const product: Product = {
   id: 'new-product', product_name: 'Liquid test product', is_active: true,
@@ -45,7 +45,7 @@ describe('hand picker field mapping (proof 4)', () => {
     const { product: assigned, ...mapped } = assignQuoteProduct(saved, seed, 3);
     expect(assigned).toBe(seed);
     expect(mapped).toEqual({
-      _key: 'existing', acres: 40, acres_confirmed: true, acres_source: 'typed', actual_rate: 12,
+      _key: 'existing', acres: 40, acres_confirmed: true, acres_source: 'typed', actual_rate: null,
       calc_mode: 'units_direct', current_cost: 0, id: 'saved-row', notes: 'Seed note',
       price_override: null, price_per_unit: 10, price_unit: 'Lb', product_id: 'seed',
       rate_unit: 'Lb', sort_order: 3, suggested_rate: null, total_units_needed: 15, unit_size: 'Lb',
@@ -60,6 +60,29 @@ describe('hand picker field mapping (proof 4)', () => {
       price_override: null, current_cost: 4, suggested_rate: '32 fl oz', rate_unit: 'eA',
       unit_size: 'eA', price_unit: 'eA',
     });
+  });
+});
+
+describe('rate after a product switch (PR 8, Mason 2026-12-08)', () => {
+  const typed = { product_id: 'old-product', actual_rate: 32 };
+  it('loads the new product default rate, never the old typed rate', () => {
+    expect(assignQuoteProduct(typed, { ...product, rate_per_acre: 1 }, 1).actual_rate).toBe(1);
+    expect(assignQuoteProduct(typed, { ...product, rate_per_acre: null }, 1).actual_rate).toBeNull();
+  });
+  it('keeps the typed rate when the same product is picked again', () => {
+    expect(assignQuoteProduct({ ...typed, product_id: product.id }, { ...product, rate_per_acre: null }, 1).actual_rate).toBe(32);
+  });
+  it('never copies suggested_rate into the rate', () => {
+    const line = assignQuoteProduct({ actual_rate: null }, { ...product, rate_per_acre: null, suggested_rate: '24 fl oz' }, 1);
+    expect(line.actual_rate).toBeNull();
+    expect(line.suggested_rate).toBe('24 fl oz');
+  });
+  it('words the note', () => {
+    const before = { actual_rate: 32, rate_unit: 'fl oz' };
+    expect(rateSwitchNote(before, { actual_rate: 1, rate_unit: 'pt' })).toBe('Rate changed from 32 fl oz to 1 pt');
+    expect(rateSwitchNote(before, { actual_rate: null, rate_unit: 'pt' })).toBe('Enter a rate for this product');
+    expect(rateSwitchNote(before, { actual_rate: 32, rate_unit: 'fl oz' })).toBeUndefined();
+    expect(rateSwitchNote({ actual_rate: null, rate_unit: null }, { actual_rate: 1, rate_unit: 'pt' })).toBeUndefined();
   });
 });
 

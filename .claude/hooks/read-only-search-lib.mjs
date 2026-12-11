@@ -169,14 +169,15 @@ function asArguments(word) {
 // `gh run view <id> --log` only prints a workflow run's log, so it may feed a search the way a
 // listing does (2026-12-11: a search of a staging run's log for "supabase db push" was refused).
 // Exact words only: the run id, one log flag, and an optional repo, job or attempt.
-const GH_RUN_LOG_VALUE_FLAGS = { "-R": /^[\w.-]+\/[\w.-]+$/, "--repo": /^[\w.-]+\/[\w.-]+$/, "--job": /^\d+$/, "--attempt": /^\d+$/ };
+// A Map, so an inherited name such as `constructor` is not a flag.
+const GH_RUN_LOG_VALUE_FLAGS = new Map(Object.entries({ "-R": /^[\w.-]+\/[\w.-]+$/, "--repo": /^[\w.-]+\/[\w.-]+$/, "--job": /^\d+$/, "--attempt": /^\d+$/ }));
 function ghRunLogStage(words) {
   const t = words.map((w) => (w.glob || w.pieces.length > 1 ? "\0" : w.text));
   if (headName(t[0]) !== "gh" || t[1] !== "run" || t[2] !== "view" || !/^\d+$/.test(t[3] ?? "")) return false;
   let logFlags = 0;
   for (let i = 4; i < t.length; i += 1) {
     if (t[i] === "--log" || t[i] === "--log-failed") logFlags += 1;
-    else if (GH_RUN_LOG_VALUE_FLAGS[t[i]]?.test(t[i + 1] ?? "")) i += 1;
+    else if (GH_RUN_LOG_VALUE_FLAGS.get(t[i])?.test(t[i + 1] ?? "")) i += 1;
     else return false;
   }
   return logFlags === 1;

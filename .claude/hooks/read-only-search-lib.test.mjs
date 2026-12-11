@@ -126,6 +126,8 @@ const notRecognised = [
   "gh api repos/x/y | grep x",
   "gh run view 48695224146 --log 2>&1 | grep x",
   "./gh run view 48695224146 --log | grep x",
+  "gh run view 48695224146 --log constructor | grep x",
+  "gh run view 48695224146 --log __proto__ x | grep x",
   "head -5 AGENTS.md",
   "FOO=1 rg x docs",
   "rg 'unterminated",

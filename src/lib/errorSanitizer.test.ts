@@ -23,6 +23,7 @@ describe('sanitizeError', () => {
     ['REBATE_CLAIM_ORDER_DELETED', 'The selected order was deleted. Choose another order'],
     ['REBATE_CLAIM_LINKS_CHANGED_RETRY', 'Nothing was saved. Refresh Rebates and select the claim details again'],
     ['CLAIM_AMOUNT_INVALID', 'Claim amount must be more than $0.00'],
+    ['REBATE_PROGRAM_NOT_FOUND: this rebate program no longer exists', 'This rebate program was already deleted. The list has been refreshed'],
     ['PAGE_ACCESS_DENIED', 'You do not have access to this page. Ask an administrator if you need access'],
   ])('explains the rebate claim refusal %s', (message, expected) => {
     expect(sanitizeError({ message })).toBe(expected);
@@ -371,6 +372,7 @@ describe('sanitizeError', () => {
     expect(sanitizeError('FIX_DELIVERY_REFUSED: A payment is applied')).toMatch(/^Nothing was changed\. Something on this delivery now blocks a fix/);
     expect(sanitizeError('FIX_DELIVERY_PREVIEW_STALE: x')).toMatch(/its invoices or the order.s drafts changed/);
     expect(sanitizeError('DELIVERY_ORDER_BUSY_RETRY')).toMatch(/being updated elsewhere/);
+    expect(sanitizeError('NO_PENDING_REMAINDERS')).toMatch(/^Nothing was scheduled\. None of these remainders can be scheduled right now/);
     expect(sanitizeError('ORDER_VOIDED_DELIVERY_LOCKED: delivery DEL-1 belongs to a voided order'))
       .toMatch(/^Nothing was changed\. This delivery's order is voided/);
   });

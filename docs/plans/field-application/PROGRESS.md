@@ -139,6 +139,12 @@ Release dependency from settlement 25: `field_batch_stock_enabled` remains off i
 | `JobDetail.tsx` lease | HELD by lane A (taken 2026-12-07) | Released when the lane A PR merges into staging |
 | Send `chemicals_source_aware`; `FIELD_SOURCED_FROM_DB_READY` on | IN REVIEW (PR into staging; not merged) | Contract `docs/plans/2026-12-07-field-lane-a-job-save-CONTRACT.md`. Migration `20270422230000_job_lines_saved_at` (job line save time for the mixer's fresh-tank rule, Mason 2026-12-10 option A); `20270413210000` and `20270419210200` must be live and verified before this reaches `main` |
 
+## Slice 2 · office close screen (milestone 1)
+
+| Item | State | Note |
+|---|---|---|
+| Office review/close panel in Job Detail (2.2 functions only) | IN REVIEW (#3353, stacked on lane A #3331; not merged; Sol proof at 476afe26a4: final round with its 4 HIGHs skipped by Mason 2026-12-09) | Contract `docs/plans/2026-12-09-field-office-close-screen-CONTRACT.md`. No migration. Shares lane A's `JobDetail.tsx` lease; opened into `staging` (the guard refuses a PR into a feature branch), lands only after #3331. Not a "settled for billing" screen (2.5) |
+
 ## Needs another lane
 
 | Asked by | Owning lane | What | Done? |

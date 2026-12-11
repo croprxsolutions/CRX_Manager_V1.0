@@ -47,7 +47,8 @@ try {
   //    v0.2.2 signatures (p_record_completion_notice, 20270315140000) and create_direct_order_with_credit_notice gains one.
   // 52 after 2026-12-03 (20270416020000, #2836): create_direct_order_with_credit_notice gains a candidate entry for its
   //    p_salesman_id signature beside its live one (prune the live one after the apply).
-  equal(actorEntries.length, 52, '52 reviewed actor contract sets (save_field has a live, an FP-1 and an FP-1 refusals candidate entry)');
+  // 53 after 2026-12-10 (#3097): save_field gains the #3076 changed-details live entry; older ones kept until pruned.
+  equal(actorEntries.length, 53, '53 reviewed actor contract sets (save_field has a live, an FP-1, an FP-1 refusals and a changed-details entry)');
   for (const name of ['complete_delivery', 'start_and_complete_delivery']) {
     const migrated = actorEntries.filter((entry) => entry.violation_key.startsWith(`${name}(`));
     equal(migrated.map((entry) => entry.suspect_param).sort(), ['p_performed_by', 'p_signed_by'], `${name} keeps one entry per flagged parameter`);

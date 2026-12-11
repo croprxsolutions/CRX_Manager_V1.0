@@ -16,6 +16,10 @@ const H = vi.hoisted(() => ({
   auth: { role: 'sales_rep' as 'admin' | 'sales_rep' },
   tables: {} as Record<string, Row[]>,
   functions: {} as Record<string, Row[]>,
+  // JSON replies (not paged), by function name.
+  replies: {} as Record<string, unknown>,
+  // Arguments each JSON reply was asked for.
+  replyArgs: [] as unknown[],
   failPage: null as { source: string; from: number } | null,
   // While set, report-function reads wait for it, like a slow network.
   hold: null as Promise<void> | null,
@@ -52,7 +56,12 @@ function serverRead(source: string, all: Row[]): Record<string, unknown> {
 vi.mock('../lib/db', () => ({
   supabase: {
     from: (table: string) => serverRead(table, H.tables[table] ?? []),
-    rpc: (name: string, _args: unknown, options?: { count?: string }) => {
+    rpc: (name: string, args: unknown, options?: { count?: string }) => {
+      if (name in H.replies) {
+        H.replyArgs.push(args);
+        const reply = H.replies[name];
+        return reply instanceof Error ? Promise.reject(reply) : Promise.resolve({ data: reply, error: null });
+      }
       const read = serverRead(name, H.functions[name] ?? []);
       return (read.select as (c: string, o?: { count?: string }) => unknown)('*', options);
     },
@@ -91,6 +100,8 @@ beforeEach(() => {
     products: [{ id: 'p1', category: 'Herbicide' }],
   };
   H.functions = { get_sales_detail_report: Array.from({ length: TOTAL }, (_, i) => line(i)) };
+  H.replies = {};
+  H.replyArgs = [];
 });
 afterEach(() => { cleanup(); });
 
@@ -136,5 +147,44 @@ describe('Sales Reports past the 1,000-row server cap', () => {
     expect(screen.queryByTestId('table-rows')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled();
+  });
+});
+
+// #2969: one order with two products is one order on the grouped tabs too.
+describe('Sales Reports grouped Orders card', () => {
+  const group = (key: string, id: string) => ({
+    group_key: key, group_id: id, total_quantity: 1, total_revenue: 10,
+    total_cost: null, total_profit: null, margin_pct: null, order_count: 1, line_count: 1,
+  });
+
+  it('shows the distinct order total, not the sum of the groups', async () => {
+    H.replies.get_sales_report_with_total = { order_total: 1, groups: [group('Roundup', 'p1'), group('Atrazine', 'p2')] };
+    render(<MemoryRouter initialEntries={['/?tab=by_product']}><SalesReports /></MemoryRouter>);
+
+    await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('2'));
+    expect(card('Orders')).toHaveTextContent(/^Orders1$/);
+    expect(card('Total Revenue')).toHaveTextContent('$20');
+  });
+
+  it.each([
+    ['by_product', 'product'], ['by_customer', 'customer'], ['by_month', 'month'], ['by_sales_rep', 'sales_rep'],
+  ])('asks for the %s tab grouped by %s', async (tab, by) => {
+    H.replies.get_sales_report_with_total = { order_total: 1, groups: [group('Roundup', 'p1')] };
+    render(<MemoryRouter initialEntries={[`/?tab=${tab}`]}><SalesReports /></MemoryRouter>);
+
+    await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('1'));
+    expect(H.replyArgs.at(-1)).toMatchObject({ p_group_by: by });
+  });
+
+  it.each([
+    ['a malformed reply', { order_total: 3, groups: [group('Roundup', 'p1')] }],
+    ['a thrown failure', new Error('socket closed')],
+  ])('shows an error and no totals for %s', async (_label, reply) => {
+    H.replies.get_sales_report_with_total = reply;
+    render(<MemoryRouter initialEntries={['/?tab=by_product']}><SalesReports /></MemoryRouter>);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
+    expect(screen.queryByText('Orders')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
   });
 });

@@ -1,6 +1,6 @@
 # CRX Manager — Current State
 
-**Last verified:** 2026-12-04 (America/Chicago), for the live ledger (latest live row `20261203142516`); Edge Function versions 2026-11-14; quote cost-visibility rules 2026-10-30; ledger 2026-10-29.
+**Last verified:** 2026-12-10 (America/Chicago), for the live ledger (latest live row `20261210052620`); Edge Function versions 2026-11-14; quote cost-visibility rules 2026-10-30; ledger 2026-10-29.
 Evidence for each re-check is in the changelog note (`docs/changelog.d/`) of the PR that set the date; live ledger reads are the timestamped captures in `docs/reference/migration-history.md`; the notes kept here until 2026-10-29 are in [`archive/verification-notes-2026-10.md`](archive/verification-notes-2026-10.md).
 Every other section keeps its own date; nothing below was re-certified by that read.
 **Update triggers:** re-read the ledger after any live apply; refresh the rest when a major feature
@@ -39,6 +39,13 @@ The 2026-09-11 backlog plan (`docs/plans/2026-09-11-open-pr-backlog-plan.md`) an
 
 ## Recent production deployments
 
+- **2026-12-10 UTC (evening of 2026-12-09 Central), release v0.3.0 (#3314, merged to `main` as `49a2e5f1f`, tag `v0.3.0`):**
+  its 49 migrations were applied live from 04:54 to 05:26 UTC (ledger `20261210045436` to `20261210052620`; read-back: 49 rows,
+  names equal the release files in stamp order, M4 billing switch still OFF; records in `docs/reference/migrations.d/`). Row 23
+  (`20270417140000_office_calls_and_returned_unbilled`) ran as a one-line variant of its fingerprint helper (its record says why).
+  `process-blend-ticket` was then deployed v31 → v32 from `main` `49a2e5f1f` (#3170 code, `verify_jwt` kept on); a live call returns
+  `410 BLEND_TICKET_OCR_DISABLED`, matching row 38 (`20270419140000_disable_blend_ticket_ocr_enqueue`). Back-merge #3377 merged to
+  `staging` as `aab51883b`.
 - **Live Edge Function versions, read 2026-11-13 Central (unchanged 2026-11-14):** `create-user` v28, `setup-blend-tickets-storage` v22,
   `process-blend-ticket` v31, `process-document` v24, `send-email` v31, `reset-user-password` v19, `epa-lookup` v10,
   `customer-document-files` v6, `send-delivery-receipts` v4, all ACTIVE. Since the 2026-11-10 read, three moved:

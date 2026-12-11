@@ -9,6 +9,7 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH\b/, 'The selected product does not match this rebate program. Choose the product named in the program'],
   [/^REBATE_CLAIM_ORDER_DELETED\b/, 'The selected order was deleted. Choose another order'],
   [/^REBATE_CLAIM_LINKS_CHANGED_RETRY\b/, 'Nothing was saved. Refresh Rebates and select the claim details again'],
+  [/^REBATE_PROGRAM_NOT_FOUND\b/, 'This rebate program was already deleted. The list has been refreshed'],
   [/^CLAIM_AMOUNT_INVALID\b/, 'Claim amount must be more than $0.00'],
   [/^PAGE_ACCESS_DENIED: customers$/, 'You do not have access to Customers. Ask an administrator if you need access'],
   // _require_page_access raises 'PAGE_ACCESS_DENIED: <page>' (one or more page keys).
@@ -285,6 +286,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was changed. Something on this delivery now blocks a fix. The reasons are shown on the Fix Delivery screen'],
   [/^FIX_DELIVERY_PREVIEW_STALE\b/,
    'Nothing was changed. This delivery, its invoices or the order\'s drafts changed while you were looking. Check the updated plan and try again'],
+  // create_followup_delivery (20270419200200): every pending remainder is stale, or the order is cancelled/voided.
+  [/^NO_PENDING_REMAINDERS\b/,
+   'Nothing was scheduled. None of these remainders can be scheduled right now: the order no longer owes them, another open delivery already carries them, or the order is cancelled or voided. Refresh Delivery Remainders and check the order\'s other deliveries'],
   [/^DELIVERY_ORDER_BUSY_RETRY\b/,
    'Nothing was changed. This order is being updated elsewhere. Wait a moment and retry'],
   // void_delivery (20261107120000, KI-102): voiding the order already put this delivery's stock back.

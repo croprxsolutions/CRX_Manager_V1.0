@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270417180000_crew_customer_addresses.sql` (LF-normalized SQL sha256: `0d4e5456497425addd0aa2393a2e95f326ae63c36c7332eca977baf66319ce96`). Crew customer addresses (contract `docs/plans/2026-12-06-crew-customer-addresses-CONTRACT.md`; follows PR #3142; KI-73 address bullet, To-Do 11.7).
+**APPLIED LIVE 2026-12-10 05:19:46 UTC (11:19 PM Central, 2026-12-09)**, ledger version `20261210051946` carrying name `20270417180000_crew_customer_addresses` (release v0.3.0, #3314, row 24 of 49; read-back 2026-12-10: 49 ledger rows, names equal the release files in stamp order). `20270417180000_crew_customer_addresses.sql` (LF-normalized SQL sha256: `0d4e5456497425addd0aa2393a2e95f326ae63c36c7332eca977baf66319ce96`). Crew customer addresses (contract `docs/plans/2026-12-06-crew-customer-addresses-CONTRACT.md`; follows PR #3142; KI-73 address bullet, To-Do 11.7).
 
 ## What changes
 

@@ -12,6 +12,8 @@ if (!supabaseUrl || !supabaseAnonKey) {
   );
 }
 
+const authLogoutUrl = new URL('auth/v1/logout', `${supabaseUrl.trim().replace(/\/$/, '')}/`).href;
+
 export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
   auth: {
     // Keep the session alive across page reloads and tab switches
@@ -36,6 +38,10 @@ export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
         data: { requestId },
         level: 'info',
       });
+      if (options.method === 'POST' && typeof url === 'string' && url.split('?', 1)[0] === authLogoutUrl) {
+        // Abort the request itself so the SDK can reach the existing device-only fallback.
+        return fetch(url, { ...options, headers, signal: options.signal ?? AbortSignal.timeout(3_000) });
+      }
       return fetch(url, { ...options, headers });
     },
   },
@@ -123,6 +129,10 @@ export const RpcErrorCodes = {
   ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED',
   // 20270420170000 (B7): the rollover close finds open work on the old booking.
   ROLLOVER_SOURCE_HAS_OPEN_WORK: 'ROLLOVER_SOURCE_HAS_OPEN_WORK',
+  // 20270424000000: a template or rollover with nothing left but turned-off (off-season) products.
+  QUOTE_ALL_PRODUCTS_TURNED_OFF: 'QUOTE_ALL_PRODUCTS_TURNED_OFF',
+  // 20270424000000: an open booking whose turned-off product still has anything left to roll over (Taha 2026-12-11, option 2).
+  ROLLOVER_PRODUCT_TURNED_OFF: 'ROLLOVER_PRODUCT_TURNED_OFF',
   EMPTY_DRAW: 'EMPTY_DRAW',
   // restore_quote_version, once 20260816120000 is applied. A version restore
   // mints brand-new quote_items ids, so it cannot carry the per-line billing

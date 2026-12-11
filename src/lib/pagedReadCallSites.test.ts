@@ -48,6 +48,7 @@ const SHARED_FILES = [
   'lib/productSetupChemistry.ts',
   'lib/reconciliation.ts',
   'lib/sellPriceHistory.ts',
+  'lib/sprayRecordFigures.ts',
   'lib/statementEmailLog.ts',
   'lib/toteFill.ts',
   'lib/useVendorNames.ts',
@@ -220,7 +221,7 @@ const COLUMN_CHECK_EXEMPT: Record<string, { sites: number; reason: string }> = {
   'src/pages/Jobs.tsx': { sites: 2, reason: 'one RPC read; the job list is built by the baseQuery() helper' },
   'src/pages/OfficeCockpit.tsx': { sites: 2, reason: RPC },
   'src/pages/Reports.tsx': { sites: 5, reason: RPC },
-  'src/pages/SalesReports.tsx': { sites: 2, reason: RPC },
+  'src/pages/SalesReports.tsx': { sites: 1, reason: RPC },
   'src/pages/WatchdogExceptions.tsx': { sites: 1, reason: RPC },
 };
 
@@ -229,6 +230,7 @@ const COLUMN_CHECK_EXEMPT: Record<string, { sites: number; reason: string }> = {
 // still be missing from the registry; drop it once the registry lists the view.
 const VIEWS_NOT_IN_REGISTRY: Record<string, string> = {
   profile_public_view: 'the non-sensitive employee directory over profiles; a view, so not in the registry',
+  delivery_billing_remainders: 'A4/X9 per-delivery billed and unbilled units (20270409120000); a view, so not in the registry. Read by the integrity parity check',
 };
 
 // Tables a pending migration creates: the registry mirrors live, so they are missing until the migration is

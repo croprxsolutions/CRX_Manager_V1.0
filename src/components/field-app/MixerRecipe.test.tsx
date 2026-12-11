@@ -16,7 +16,7 @@ const job = (patch: Partial<MixableJob> = {}): MixableJob => ({
   planned_acres: 80, acres_sprayed_to_date: 40, acres_left: 40, latest_mix: [], rig_last_load: null, carried_leftover_gallons: null, ...patch,
 });
 const line = (patch: Partial<RecipeLine> = {}): RecipeLine => ({
-  id: 'line-1', job_id: 'job-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac',
+  id: 'line-1', job_id: 'job-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', unit: null,
   warehouse: 'East Shed', source_label: null, customer_supplied: false, saved_at: null, ...patch,
 });
 

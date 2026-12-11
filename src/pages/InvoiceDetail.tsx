@@ -35,7 +35,7 @@ import VendorSelect from '../components/orders/VendorSelect';
 import { useVendorNames } from '../lib/useVendorNames';
 import type { DuplicatePayment, Invoice, InvoiceChargeType, InvoiceType, InvoiceStatus, Product, Customer, InvoiceShare, InvoicePrintOptions } from '../types';
 import { CHARGE_TYPE_OPTIONS, chargeTypeLabel, fromScratchLinesProblem, invoiceBreakdown, invoiceMarginCents, isChargeLine, isComputedChargeLine, isFromScratchInvoice } from '../lib/invoiceChargeLines';
-import { assertInvoiceLinesLoaded, isBillSplitInvoice, loadBillSplitPayers, readsBillSplitPayers, type BillSplitPayer, downloadInvoicePdf, deriveFieldAppAppliedAcres, groupReturnCreditDisplayItems, InvoiceDetailsUnavailableError, mapInvoicePdfItem, type InvoicePdfData } from '../lib/invoicePdf';
+import { assertInvoiceLinesLoaded, isBillSplitInvoice, loadBillSplitPayers, readsBillSplitPayers, type BillSplitPayer, downloadInvoicePdf, downloadInvoicePdfPages, loadInvoiceActivity, loadInvoicePdfDataById, readablePayerPages, deriveFieldAppAppliedAcres, groupReturnCreditDisplayItems, InvoiceDetailsUnavailableError, mapInvoicePdfItem, type InvoicePdfData } from '../lib/invoicePdf';
 import { formatCents as fmt, formatCentsMinus, centsTimesQuantity, centsToDollarInput } from '../lib/money';
 import { formatSharePct, invoiceStatusBadge, statusLabel } from '../lib/statusLabel';
 import { getTierPrice } from '../lib/quoteCalc';
@@ -343,6 +343,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const [showPrintDialog, setShowPrintDialog] = useState(false);
   const [shares, setShares] = useState<InvoiceShare[]>([]);
   const [billSplitPayers, setBillSplitPayers] = useState<BillSplitPayer[]>([]);
+  // M10: the payers whose invoice this user may open, a page each in a one-page-per-payer print (pick 3).
+  const [pagePayers, setPagePayers] = useState<BillSplitPayer[]>([]);
   // A line on the sale has its own payers: the shares are of the billed totals, not one split of every line.
   const [payersByLine, setPayersByLine] = useState(false);
   // Each split group member's status, for Who pays when there is no order (and so no sibling read).
@@ -984,8 +986,12 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       // Display only: an unread count leaves the percentage out rather than show a possibly false one.
       byLine = !!lineShares.error || typeof lineShares.count !== 'number' || lineShares.count > 0;
     }
+    // Print only: a failed read leaves the option out (readablePayerPages gives none), never the page.
+    const pages = await readablePayerPages(payers);
+    if (isStale()) return;
     setPayersByLine(byLine);
     setBillSplitPayers(payers);
+    setPagePayers(pages.some((p) => p.invoice_id === invoiceId) ? pages : []);
 
     // Fetch write-offs
     const { data: woData, error: woError } = await supabase
@@ -2137,10 +2143,17 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       // M5 (Mason's review MED 2): Print shows the same early-pay row and note as the emailed PDF, from the read loaded
       // with the page.
       ...(invoice.invoice_type === 'chemical_sale' && earlyPay ? (() => {
+        // Part of write_off_cents: never more than the totals this print uses (Sol r4 MED, as the shared loader).
+        const taken = earlyPay.takenCents <= (invoice.write_off_cents ?? 0) ? earlyPay.takenCents : 0;
         const lines = earlyPayPdfLines({ offerCents: earlyPay.offerCents, discountDate: earlyPay.discountDate, balanceCents: invoice.balance_cents ?? 0,
-          takenCents: earlyPay.takenCents, takenOn: earlyPay.takenOn, blocked: earlyPay.blocked ?? null }, todayInBusinessTz());
-        return { early_pay_row: lines.row, early_pay_note: lines.note };
+          takenCents: taken, takenOn: earlyPay.takenOn, blocked: earlyPay.blocked ?? null }, todayInBusinessTz());
+        return { early_pay_row: lines.row, early_pay_note: lines.note, early_pay_on: taken > 0 ? earlyPay.takenOn : null };
       })() : {}),
+      // A chemical sale prints M5's words only: a failed M5 read must not print an offer that ended or is blocked (Sol r4
+      // MED). A field application keeps its printed-only "Discount Earned" line (#33).
+      discount_earned_cents: invoice.invoice_type === 'chemical_sale' ? 0 : invoice.discount_earned_cents ?? 0,
+      // M10: the activity log's dated rows; it reconciles to the stored totals above, whatever this read returns.
+      activity: await loadInvoiceActivity(id!, invoice.invoice_type),
       options,
     };
   };
@@ -2152,8 +2165,20 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     printingRef.current = true;
     await runCriticalAction({
       action: async () => {
-        const pdfData = await buildInvoicePdfData(options);
-        await downloadInvoicePdf(pdfData);
+        if (options?.one_page_per_payer && pagePayers.length > 1) {
+          // Read again now, and refuse rather than print a different set than the dialog named: a payer voided or no
+          // longer open to this user since the screen loaded, or a failed read (Sol MED, r2).
+          const changed = new Error('The payers on this sale changed since this page loaded, or could not be checked. Reload the page and print again.');
+          const payersNow = await readablePayerPages(pagePayers);
+          if (payersNow.length !== pagePayers.length) throw changed;
+          // M10: every payer's own saved invoice, in payer order, one file for printing (email stays per payer).
+          // This invoice too: unsaved edits on screen never mix with the other payers' saved pages (Luna r2 MED).
+          const pages = await Promise.all(payersNow.map((p) => loadInvoicePdfDataById(p.invoice_id).then((d) => ({ ...d, options }))));
+          if (pages.some((d) => d.status === 'voided' || d.status === 'cancelled')) throw changed;
+          await downloadInvoicePdfPages(pages);
+        } else {
+          await downloadInvoicePdf(await buildInvoicePdfData(options));
+        }
         setShowPrintDialog(false);
       },
       toast,
@@ -3419,6 +3444,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         invoiceNumbers={invoice.invoice_number ? [invoice.invoice_number] : []}
         invoiceType={invoice.invoice_type || 'chemical_sale'}
         hasShares={shares.length > 1 || billSplitPayers.length > 1}
+        payerPages={pagePayers}
         onPrint={handlePrint}
         loading={printing}
       />

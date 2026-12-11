@@ -381,6 +381,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // Same rename for rollover_quote_to_season (batch 4e, 20261123110000); 20270420160000 re-emits it only so a
   // rollover keeps each section's level, need date and quantity. Changing the literal would orphan existing receipts.
   _rollover_quote_to_season_replay_impl_20261015: ['rollover_quote_to_season'],
+  // Same rename for create_quote_from_template (batch 4e); 20270424000000 re-emits it (and the rollover body) only so
+  // a turned-off product's line is left out and named. Changing the literal would orphan existing receipts.
+  _create_quote_from_template_replay_impl_20261015: ['create_quote_from_template'],
   // Batch 4d (20261114200000) renamed the save_field body; field application FP-1 (20270305190000) re-emits it to
   // save splits through the versioned writer and keeps the public 'save_field' literal the wrapper's receipts use.
   _save_field_replay_impl_20261015: ['save_field'],

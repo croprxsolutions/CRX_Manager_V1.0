@@ -5,6 +5,7 @@ Releases of CRX Manager, newest first.
 ## v0.4.0 (2026-12-11)
 
 #### ✨ New Features
+* M10 chemical-sale invoice PDF in the Chem Man layout (#3384)
 * tell a program's owner when another rep's job counts acres toward it (#2819 follow-up) (#3432)
 * Split stock gets its own activity feed line (#3511)
 * sales report returns a distinct order total for the grouped tabs, database half of #2969 (#3494)

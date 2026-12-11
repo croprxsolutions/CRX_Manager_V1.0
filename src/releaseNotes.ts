@@ -9,6 +9,7 @@ export const releaseNotes: ReleaseNotes = {
   "version": "0.4.0",
   "date": "2026-12-11",
   "items": [
+    "Invoices now print in the Chem Man layout, with an activity log, a \"Total due\", a tear-off payment stub and an option to print one page per payer on a split sale.",
     "On a new quote, picking a template opens the new draft once. A rep who already typed lines or notes is asked first.",
     "Office staff can complete a job when optional weather or gallons are blank.",
     "Admins can correct an EPA product's ingredients from its own label (form, strength incl. lb/gal, a.i. or acid equivalent), with the label link and a reason; later EPA lookups show the difference instead of overwriting it.",

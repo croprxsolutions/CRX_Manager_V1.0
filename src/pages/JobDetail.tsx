@@ -24,7 +24,8 @@ import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotenc
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
 import { applyKeptEpa } from '../lib/jobEpa';
-import { readSprayedFigures, sprayedFields, sprayedQuantity } from '../lib/sprayRecordFigures';
+import { readSprayedFigures, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
+import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
 import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
 import PrintOptionsDialog, { type ApplicatorPrintSelection } from '../components/jobs/PrintOptionsDialog';
@@ -1428,13 +1429,15 @@ export default function JobDetail() {
   // verified the job is saved (not dirty).
   // `strict` (default) = COMPLIANCE mode (#11 chemical report): billed customers are
   // resolved via the SECURITY DEFINER RPC and an incomplete resolution stops the
-  // report. All crew prints require a complete payer list. Office field sheets
-  // retain their existing placeholder and primary-customer fallbacks.
-  const buildSheetDataFromState = async (strict = true): Promise<ApplicatorSheetData | null> => {
+  // report. A finished batch field sheet can label unverified payers. Ordinary
+  // crew sheets and office sheets keep their existing payer rules.
+  const buildSheetDataFromState = async (strict = true, includeBatch = true): Promise<ApplicatorSheetData | null> => {
     // Pull REI/PHI/EPA/product_form for EVERY product on the job, including any
     // since-deactivated ones (allProducts is is_active=true only) — mirrors the
     // WPS-notice label fetch so a retired product still prints its compliance data.
-    const pids = chemRows.filter((c) => c.product_id).map((c) => c.product_id);
+    const finished = status === 'completed' || status === 'invoiced';
+    const sprayed = !isNew && id ? await readSprayedFigures(id, { office: !isCrew, finished, includeBatch }) : null;
+    const pids = sprayed?.batch ? [] : [...new Set(chemRows.map((c) => c.product_id).filter(Boolean))];
     const labelById = new Map<string, { rei_hours: number | null; phi_days: number | null; epa_registration: string | null; product_form: ProductForm | null }>();
     if (pids.length > 0) {
       const { data: lp, error: lpErr } = await supabase
@@ -1452,7 +1455,7 @@ export default function JobDetail() {
       // with missing label data (Codex P2; mirrors the WPS-notice path).
       if (pids.some((pid) => !labelById.has(pid))) return null;
       // KI-195: the EPA number the job kept; a failed read throws to the caller's catch (no PDF).
-      if (!isNew && id) await applyKeptEpa(id, labelById, isEditable);
+      if (!isNew && id && !sprayed?.batch) await applyKeptEpa(id, labelById, isEditable);
     }
 
     // Billed customers via the SECURITY DEFINER RPC (saved job_field_shares →
@@ -1460,9 +1463,10 @@ export default function JobDetail() {
     // customers an applicator's customers_select RLS hides (the #11 split-bill
     // omission). Only a SAVED job has rows to resolve; a brand-new/unsaved job (no id)
     // uses the in-memory fallback below.
-    let billedCustomers: ApplicatorSheetData['customers'] = [];
-    let resolveComplete = false;
-    if (!isNew && id) {
+    const batchPayers = id ? await readBatchReportPayers(id, sprayed, { office: !isCrew, required: strict }) : null;
+    let billedCustomers: ApplicatorSheetData['customers'] = batchPayers?.customers ?? [];
+    let resolveComplete = batchPayers !== null;
+    if (!batchPayers && !isNew && id) {
       const resolved = await resolveBilledCustomers(id);
       billedCustomers = isCrew ? requireApplicatorSheetPayers(resolved.customers, resolved.complete) : resolved.customers;
       resolveComplete = resolved.complete;
@@ -1510,16 +1514,16 @@ export default function JobDetail() {
       applicatorName = (prof as { full_name?: string | null } | null)?.full_name ?? null;
     }
 
-    // #3242 audit: a finished job prints what was sprayed, matching stock and the invoice.
-    const sprayed = !isNew && id ? await readSprayedFigures(id, isCrew && (status === 'completed' || status === 'invoiced')) : null;
     return buildApplicatorSheetData({
       job_number: jobNumber || 'draft',
       customers: billedCustomers,
+      billingSplits: batchPayers?.splits,
       scheduled_date: jobDate,
       scheduled_time: scheduledTime || null,
       applicator_name: applicatorName,
       vehicle_name: vehicles.find((v) => v.id === vehicleId)?.vehicle_name || null,
       loader_comment: loaderComment || null,
+      filedPasses: sprayed?.batch?.passes,
       fields: sprayedFields(sprayed, fieldRows
         .filter((f) => f.field_id)
         .map((f) => {
@@ -1530,12 +1534,12 @@ export default function JobDetail() {
             county: fld?.county || null,
             state: fld?.state || null,
             acres: parseFloat(f.acres_to_treat) || 0,
-            crop: f.crop || fld?.crop_type || null,
+            crop: f.crop || (sprayed?.batch ? null : fld?.crop_type ?? null),
             pest: f.pests || null,
             sort_order: f.sort_order,
           };
         })),
-      products: chemRows
+      products: sprayedProducts(sprayed, chemRows
         .filter((c) => c.product_id)
         .map((c) => {
           const lbl = labelById.get(c.product_id);
@@ -1552,13 +1556,13 @@ export default function JobDetail() {
             // convention the fetch path uses — so JobDetail's #11 report and the Jobs-list
             // report print byte-identical totals for a zero-quantity line (was
             // `parseFloat(c.quantity) || null`, which coerced a real 0 → null).
-            total_quantity: sprayedQuantity(sprayed, c.quantity.trim() === '' ? null : parseFloat(c.quantity)),
+            total_quantity: c.quantity.trim() === '' ? null : parseFloat(c.quantity),
             product_form: lbl?.product_form ?? null,
             rei_hours: c.rei_hours !== '' ? parseFloat(c.rei_hours) : (lbl?.rei_hours ?? null),
             phi_days: c.phi_days !== '' ? parseFloat(c.phi_days) : (lbl?.phi_days ?? null),
             epa_registration: lbl?.epa_registration ?? null,
           };
-        }),
+        })),
     });
   };
 
@@ -1574,7 +1578,7 @@ export default function JobDetail() {
     try {
       // The crew path requires all payer identities even in field-sheet mode.
       const sheetData = await buildSheetDataFromState(false);
-      if (!sheetData) {
+      if (!sheetData || (!sheetData.filedPasses && (sheetData.products.length === 0 || sheetData.fields.length === 0))) {
         toast('error', 'Could not load product data — try again before printing the field sheet.');
         setGeneratingSheet(null);
         return;
@@ -1626,7 +1630,7 @@ export default function JobDetail() {
     }
     setGeneratingSheet('original');
     try {
-      const sheetData = await buildSheetDataFromState(false);
+      const sheetData = await buildSheetDataFromState(false, false);
       if (sheetData) await printApplicatorMapPages(id, sheetData);
       else toast('error', 'Could not load the job — try again before printing its maps.');
     } catch (err) {
@@ -1659,7 +1663,7 @@ export default function JobDetail() {
       // billed customer could not be fully resolved; refuse to print a partial record
       // and do NOT stamp printed_at.
       const sheetData = await buildSheetDataFromState(true);
-      if (!sheetData) {
+      if (!sheetData || (!sheetData.filedPasses && (sheetData.products.length === 0 || sheetData.fields.length === 0))) {
         toast('error', 'Could not complete the chemical report — some product or billed-customer data could not be resolved. Try again.');
         setGeneratingChemReport(false);
         return;
@@ -1671,8 +1675,9 @@ export default function JobDetail() {
       }
       if (profile) logActivity({ event: 'chemical_application_report_printed', description: `Chemical Application Report generated for job ${jobNumber}`, performedBy: profile.id, entityType: 'job', entityId: id });
     } catch (err) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'chemical_application_report_pdf' } });
-      toast('error', 'Failed to generate chemical report');
+      const failure = describeApplicatorPrintFailure(err, 'Failed to generate chemical report');
+      if (failure.report) Sentry.captureException(toSentryError(err), { extra: { context: 'chemical_application_report_pdf' } });
+      toast('error', failure.message);
     }
     setGeneratingChemReport(false);
   };
@@ -4809,27 +4814,26 @@ export default function JobDetail() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2 md:justify-end">
-          {!isNew && !isDeleted && fieldRows.some((f) => f.field_id) && chemRows.some((c) => c.product_id) && (
+          {!isNew && !isDeleted && ((fieldRows.some((f) => f.field_id) && chemRows.some((c) => c.product_id))
+            || status === 'completed' || status === 'invoiced') && (
             <>
               <Button icon={<ClipboardList className="w-4 h-4" />} variant="secondary" onClick={() => setPrintOptionsOpen(true)} loading={generatingSheet !== null}>
                 
                 Field Sheet
               </Button>
-              <Button icon={<MapIcon className="w-4 h-4" />} variant="secondary" onClick={handleMapPagesOnly} loading={generatingSheet !== null}>
+              {fieldRows.some((f) => f.field_id) && chemRows.some((c) => c.product_id) && <Button icon={<MapIcon className="w-4 h-4" />} variant="secondary" onClick={handleMapPagesOnly} loading={generatingSheet !== null}>
                 Maps Only
-              </Button>
+              </Button>}
               <Button icon={<FlaskConical className="w-4 h-4" />} variant="secondary" onClick={handleChemicalReport} loading={generatingChemReport}>
                 
                 Chem Report
               </Button>
-              <Button icon={<Truck className="w-4 h-4" />} variant="secondary" onClick={handleLoaderWorksheet} loading={printingLoader}>
-                
-                Loader
-              </Button>
-              <Button icon={<Printer className="w-4 h-4" />} variant="secondary" onClick={handleWpsNotice} loading={printingWps}>
-                
-                WPS Notice
-              </Button>
+              {fieldRows.some((f) => f.field_id) && chemRows.some((c) => c.product_id) && (
+                <>
+                  <Button icon={<Truck className="w-4 h-4" />} variant="secondary" onClick={handleLoaderWorksheet} loading={printingLoader}>Loader</Button>
+                  <Button icon={<Printer className="w-4 h-4" />} variant="secondary" onClick={handleWpsNotice} loading={printingWps}>WPS Notice</Button>
+                </>
+              )}
             </>
           )}
           {canCancel && (

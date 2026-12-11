@@ -34,6 +34,7 @@ import { logActivity } from '../lib/activityLogger';
 import { sumNeedByProduct } from '../lib/inventoryShortage';
 import { sendEmail, EmailUnconfirmedError } from '../lib/emailService';
 import { buildDeliveryReceiptHtml } from '../lib/deliveryReceiptEmail';
+import { assertManualTripCurrent, manualReceiptSigner, readManualConfirmation } from '../lib/manualDeliveryConfirmation';
 import { RECEIPT_COMPLETED_BY_EARLIER_ATTEMPT_MESSAGE, RECEIPT_NO_EMAIL_ON_FILE_MESSAGE } from '../lib/deliveryCompletionEmail';
 import { buildLinesSeen, countTicketPhotosForLoad, fetchReceiptRecipient, LINES_CHANGED_ON_SERVER_MESSAGE, linesChangedOnServer, staleProofPhotoMessage, INVALID_SIGNATURE_MESSAGE, isLoadProofRefusal, isNetworkFailure, keptQuantity, LINES_LOADING_MESSAGE, type LineSeen, loadProofProblem, NOTHING_DELIVERED_MESSAGE, sameLinesSeen, SIGNATURE_LOAD_CHANGED_MESSAGE, isSignatureDataUrl, isSignatureImageMissing, evidencePhotoForLoad, reconcileFailedCompletion, signatureDigest, signatureImagePathFor, storedNoProofReason, uploadSignatureImage } from '../lib/deliveryEvidence';
 import { notifySavedDeliveryCompletion } from '../lib/notificationTriggers';
@@ -169,6 +170,7 @@ export default function DeliveryDetail() {
     signatureRouteIdRef.current = id;
     setSignedSignatureUrl(null);
     setSignatureUrlFailed(false);
+    return () => { signatureRouteIdRef.current = undefined; };
   }, [id]);
 
   // Driver completion state
@@ -1631,8 +1633,19 @@ export default function DeliveryDetail() {
   };
 
   // A paused receipt whose hand send never went out: the server will not send it either, so say so (Taha LOW).
-  const warnHeldNotSent = (deliveryNumber: string) => {
-    toast('warning', `Delivery ${deliveryNumber}: the email did not go out. Its receipt is on "Customer receipts to check" and the server will not send it. Send it again, or an admin can mark it handled.`);
+  const warnHeldNotSent = (deliveryNumber: string, mayHaveSent: boolean) => {
+    const message = mayHaveSent
+      ? `Delivery ${deliveryNumber}: the server may already have emailed this receipt. It is on "Customer receipts to check" and the server will not send it again. Check with the customer before sending; an admin can mark it handled.`
+      : `Delivery ${deliveryNumber}: the email did not go out. Its receipt is on "Customer receipts to check" and the server will not send it. Send it again, or an admin can mark it handled.`;
+    toast('warning', message);
+  };
+  const warnEarlierHeld = (deliveryNumber: string, earlierHeld: boolean, heldNotSent: boolean) => {
+    if (earlierHeld && !heldNotSent) toast('warning', `Delivery ${deliveryNumber}: the server may already have emailed this receipt. It is on "Customer receipts to check" and the server will not send it again. Check with the customer before sending; an admin can mark it handled.`);
+  };
+  const wasEarlierHeld = (confirmedFor: string | undefined, deliveryId: string) =>
+    confirmedFor === deliveryId && resendCopyCheck?.outcome === 'paused';
+  const toastResendError = (deliveryId: string, error: unknown) => {
+    if (signatureRouteIdRef.current === deliveryId) toast('error', sanitizeError(error));
   };
 
   // ── Resend Delivery Confirmation Email ──────────────────────────────────
@@ -1649,31 +1662,37 @@ export default function DeliveryDetail() {
     setResendCopyCheck(null);
     setSendingEmail(true);
     let heldNotSent = false;
+    let heldMayHaveSent = false;
+    const earlierHeld = wasEarlierHeld(confirmedFor, delivery.id);
     try {
+      const prepared = await readManualConfirmation(delivery.id, delivery.customer_id);
+      if (signatureRouteIdRef.current !== delivery.id) return;
       // Always asked, a confirmed second copy too: the server refuses a delivery no longer completed (Sol HIGH).
       const paused = await pauseQueuedReceipt(delivery.id);
       if (!paused) return;
       heldNotSent = paused.outcome === 'paused';
+      heldMayHaveSent = receiptMayAlreadyBeSent(paused);
       // The office moved to another delivery while this answer was on its way: send nothing, show nothing.
       if (signatureRouteIdRef.current !== delivery.id) return;
-      if (confirmedFor !== delivery.id && receiptMayAlreadyBeSent(paused)) { heldNotSent = false; setResendCopyCheck(paused); return; }
+      if (confirmedFor !== delivery.id && heldMayHaveSent) { heldNotSent = false; setResendCopyCheck(paused); return; }
       // The current picks, so a brand corrected after completion shows (Brand PR B-3).
       const brandInfo = await loadDeliveryBrandInfo(delivery.id);
       // Moved to another delivery during the lookup: send nothing; the paused receipt stays listed (Luna MED).
       if (signatureRouteIdRef.current !== delivery.id) return;
-      const deliveredLines = items
-        .filter((item) => (item.quantity_delivered ?? item.quantity) > 0)
-        .map((item) => ({ name: item.product?.product_name || 'Product', qty: item.quantity_delivered ?? item.quantity, ...brandInfo.get(item.id) }));
+      await assertManualTripCurrent(prepared, delivery.customer_id);
+      if (signatureRouteIdRef.current !== delivery.id) return;
+      const deliveredLines = prepared.lines.filter((item) => item.quantity_delivered! > 0)
+        .map((item) => ({ name: item.product?.product_name || 'Product', qty: item.quantity_delivered!, ...brandInfo.get(item.id) }));
 
       // A delivery recorded without proof has no customer signer to show (its signer is office text).
       const html = buildDeliveryReceiptHtml({
         variant: 'confirmation',
-        deliveryNumber: delivery.delivery_number,
+        deliveryNumber: prepared.trip.delivery_number,
         contactName: customer.contact_name ?? null,
-        dateText: delivery.completed_at ? new Date(delivery.completed_at).toLocaleDateString() : new Date().toLocaleDateString(),
+        dateText: new Date(prepared.trip.completed_at!).toLocaleDateString(),
         lines: deliveredLines,
-        signedBy: delivery.signed_by && delivery.completion_evidence !== 'no_proof' ? delivery.signed_by : null,
-        isPartial: false,
+        signedBy: manualReceiptSigner(prepared.trip),
+        isPartial: prepared.isPartial,
       });
 
       await sendEmail({
@@ -1690,14 +1709,15 @@ export default function DeliveryDetail() {
       toast('success', `Confirmation email sent to ${customer.email}`);
       await closeSentReceipt(delivery.id, paused.queued_at, delivery.delivery_number, paused.outcome === 'paused');
     } catch (err: unknown) {
-      toast('error', sanitizeError(err));
+      toastResendError(delivery.id, err);
+      warnEarlierHeld(delivery.delivery_number, earlierHeld, heldNotSent);
       // No answer came back: the email may have gone out, so never say it did not (Codex P2).
       if (heldNotSent && err instanceof EmailUnconfirmedError) {
         heldNotSent = false;
         toast('warning', `Delivery ${delivery.delivery_number}: the email may have gone out. Its receipt is on "Customer receipts to check" and the server will not send it. Check before sending again; an admin can mark it handled.`);
       }
     } finally {
-      if (heldNotSent) warnHeldNotSent(delivery.delivery_number);
+      if (heldNotSent) warnHeldNotSent(delivery.delivery_number, heldMayHaveSent);
       setSendingEmail(false);
     }
   };

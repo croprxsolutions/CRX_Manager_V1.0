@@ -63,6 +63,8 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Limit Blend Ticket duplicate warnings to visible tickets (#3499)
+* Fix Blend Ticket late replies and refresh recovery (#3498)
 * Run both field-marker retention proofs together (#3500)
 * M14 follow-up: rep statement/AR scope to own customers; own rep opens the opening invoice (#3426)
 * Office opens the customer Prep card (no quote count, fact text only) (#3427)

@@ -9,3 +9,5 @@ Found by the Sol review of the program-delete change (not caused by it). Three g
 - A per-unit rebate such as $0.015 is saved as $0.02 with no warning, because the form accepts fractions of a cent.
 
 The claim-save version of the lost-reply duplicate is already logged in `2026-12-03-rebates-claim-retry.md`.
+
+**Added 2026-12-10 (Sol review of PR #3515):** double-clicking a claim status change (for example, marking a claim paid) can write the same Activity entry twice. The claim itself changes once.

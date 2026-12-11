@@ -269,14 +269,14 @@ BEGIN
     UPDATE public.products SET current_cost = 20 WHERE id = v_product;
     SET LOCAL session_replication_role = origin;
     v_lines := jsonb_build_array(v_create_lines->0 || jsonb_build_object(
-      'id', v_line, 'cost_per_unit_cents', 63, 'unit', 'oz', 'rate_unit', 'oz/ac'));
+      'id', v_line, 'cost_per_unit_cents', 63, 'cost_from_catalog', true, 'unit', 'oz', 'rate_unit', 'oz/ac'));
     v_edit_payload := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_job));
     SET LOCAL ROLE authenticated;
     PERFORM public.save_job(v_job, v_edit_payload, v_fields, v_lines, v_actor, v_key || ':unit-alias');
     RESET ROLE;
     IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM 100000::bigint
        OR (SELECT catalog_cost_stock_cents FROM public.job_chemicals WHERE job_id = v_job) IS DISTINCT FROM 1000::bigint THEN
-      RAISE EXCEPTION '%: changing only the unit spelling discarded the exact basis', v_mode;
+      RAISE EXCEPTION '%: automatic recosting of the same line discarded the exact basis', v_mode;
     END IF;
     UPDATE public.job_chemicals SET unit = 'dry oz' WHERE job_id = v_job;
     IF (SELECT catalog_cost_stock_cents FROM public.job_chemicals WHERE job_id = v_job) IS DISTINCT FROM 1000::bigint THEN
@@ -303,6 +303,22 @@ BEGIN
       SET LOCAL session_replication_role = replica;
       UPDATE public.products SET current_cost = 10 WHERE id = v_product;
       SET LOCAL session_replication_role = origin;
+      v_lines := jsonb_build_array(
+        v_create_lines->0 || '{"cost_per_unit_cents":63,"cost_from_catalog":true}',
+        v_create_lines->0 || '{"cost_per_unit_cents":63,"cost_from_catalog":true,"sort_order":1}');
+      SET LOCAL ROLE authenticated;
+      v_result := public.save_job(NULL, v_job_payload, v_fields, v_lines, v_actor, v_key || ':matching-duplicates');
+      RESET ROLE;
+      v_job := (v_result->>'job_id')::uuid;
+      v_lines := jsonb_build_array((v_lines->0) - 'cost_from_catalog', (v_lines->1) - 'cost_from_catalog');
+      v_edit_payload := v_job_payload || jsonb_build_object('expected_version', public._job_edit_version(v_job));
+      SET LOCAL ROLE authenticated;
+      PERFORM public.save_job(v_job, v_edit_payload, v_fields, v_lines, v_actor, v_key || ':legacy-matching-duplicates');
+      RESET ROLE;
+      IF (SELECT total_cost_cents FROM public.jobs WHERE id = v_job) IS DISTINCT FROM 200000::bigint THEN
+        RAISE EXCEPTION 'An older editor discarded the agreed exact rate on duplicate lines';
+      END IF;
+
       v_lines := jsonb_build_array(
         v_create_lines->0 || '{"cost_per_unit_cents":63,"cost_from_catalog":true}',
         v_create_lines->0 || '{"cost_per_unit_cents":63,"cost_manually_entered":true,"sort_order":1}');

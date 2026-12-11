@@ -184,7 +184,7 @@ BEGIN
         INTO v_product_cost, v_product_name, v_stock_unit, v_form
         FROM public.products p WHERE p.id = v_product_id;
         v_form := coalesce(v_form, CASE WHEN public.normalize_rate_unit(v_stock_unit) IN ('lb','ton') THEN 'dry' END);
-        IF p_job_id IS NOT NULL AND NOT v_manual AND (NOT v_admin OR NOT v_use_catalog OR p_batch) THEN
+        IF p_job_id IS NOT NULL AND NOT v_manual THEN
           IF v_line_id IS NOT NULL THEN
             SELECT jc.* INTO v_saved FROM public.job_chemicals jc
             WHERE jc.id = v_line_id AND jc.job_id = p_job_id AND jc.product_id = v_product_id
@@ -218,12 +218,15 @@ BEGIN
               AND lower(btrim(coalesce(jc.unit, ''))) = v_unit
               AND jc.source_vendor_id IS NOT DISTINCT FROM v_supplier
               AND (NOT p_batch OR NOT coalesce(jc.customer_supplied, false))
+              -- Older admin requests have no line ID. Preserve a rate only when the matching lines agree.
               AND (NOT v_admin OR NOT EXISTS (
                   SELECT 1 FROM public.job_chemicals other
                   WHERE other.job_id = p_job_id AND other.product_id = v_product_id AND other.id <> jc.id
                     AND other.source_vendor_id IS NOT DISTINCT FROM v_supplier
                     AND (NOT p_batch OR NOT coalesce(other.customer_supplied, false))
                     AND lower(btrim(coalesce(other.unit, ''))) = v_unit
+                    AND coalesce(other.catalog_cost_stock_cents * other.catalog_cost_factor, other.cost_per_unit_cents)
+                      IS DISTINCT FROM coalesce(jc.catalog_cost_stock_cents * jc.catalog_cost_factor, jc.cost_per_unit_cents)
               ))
             ORDER BY (jc.sort_order IS NOT DISTINCT FROM v_sort) DESC, jc.sort_order, jc.id LIMIT 1;
           END IF;

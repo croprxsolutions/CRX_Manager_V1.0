@@ -715,6 +715,8 @@ function supplierCostDraft(
   }
   if (next.customer_supplied) return { cost_from_catalog: false };
   if (original.customer_supplied && !hasDestinationRate) {
+    // A saved product can be absent from the active picker. Let the database look up its cost.
+    if (!product) return { cost_per_unit_cents: row.cost_per_unit_cents || '0', cost_from_catalog: true };
     return costWhenBillableAgain(original, product, true, { costIsTyped: true, wasSupplied: true });
   }
   return { cost_per_unit_cents: row.cost_per_unit_cents || '0', cost_from_catalog: true };

@@ -5579,7 +5579,8 @@ export interface MonthlyMargin {
 // ── Global Search ───────────────────────────────────────────────────
 
 export interface CustomerSummary {
-  ar_balance_cents: number;
+  /** null for a sales rep on a customer whose commission split doesn't name them (Mason, #51 Q9). */
+  ar_balance_cents: number | null;
   order_count: number;
   delivery_count: number;
   credit_tier: number;

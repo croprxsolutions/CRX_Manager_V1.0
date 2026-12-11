@@ -27,9 +27,9 @@ BEGIN
   INSERT INTO public.fields (id, customer_id, field_name, total_acres)
     VALUES (v_field, v_customer, 'Invented phone completion field', 100);
   INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, rate_unit, container_unit,
-    rate_per_acre, current_cost, tier1_price, tier2_price, tier3_price, pricing_version, is_active)
+    rate_per_acre, is_active)
   VALUES (v_product, 'Invented phone completion chemical', v_product::text, 'liquid', 'Gal', 'Gal', 'Gal', 'Gal',
-    1, 5, 15, 15, 15, 1, true);
+    1, true);
   INSERT INTO public.inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order)
     VALUES (v_product, 'Main Warehouse', 'Gal', 1000, 0, 0);
   INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, applicator_id, total_acres, stock_path, updated_at)

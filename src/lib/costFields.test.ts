@@ -178,7 +178,8 @@ describe('column lists match the schema registry', () => {
   const registry = JSON.parse(
     readFileSync(join(HERE, '..', '..', '.claude', 'schema-registry.json'), 'utf8'),
   ) as { columns: Record<string, string[]>; _meta: { applied_migration_names: string[] } };
-  const jobCostPending = !registry._meta.applied_migration_names.some((name) => name.endsWith('_job_catalog_cost_basis.sql'));
+  const jobCostPending = !registry._meta.applied_migration_names
+    .some((name) => name.replace(/\.sql$/, '').endsWith('_job_catalog_cost_basis'));
 
   for (const table of COST_TABLES) {
     it(`${table}: SAFE_COLUMNS + COST_COLUMNS is exactly the table`, () => {

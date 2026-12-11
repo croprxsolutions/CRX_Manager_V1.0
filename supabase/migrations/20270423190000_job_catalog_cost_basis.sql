@@ -166,7 +166,10 @@ BEGIN
       END IF;
       v_manual := v_admin AND coalesce(v_line->'cost_manually_entered' = 'true'::jsonb, false);
       v_use_catalog := NOT v_admin
-        OR (NOT v_manual AND coalesce(v_line->'cost_from_catalog' = 'true'::jsonb, false));
+        OR (NOT v_manual AND (
+          coalesce(v_line->'cost_from_catalog' = 'true'::jsonb, false)
+          OR (p_batch AND coalesce(v_line->'id' = 'null'::jsonb, false))
+        ));
       v_cost := CASE WHEN v_admin THEN coalesce(nullif(v_line->>'cost_per_unit_cents', '')::bigint, 0) END;
       v_stock_cost := NULL;
       v_quantity_factor := NULL;

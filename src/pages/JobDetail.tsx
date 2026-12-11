@@ -715,7 +715,17 @@ function supplierCostDraft(
   if (original.customer_supplied && !hasDestinationRate) {
     return costWhenBillableAgain(original, product, true, { costIsTyped: true, wasSupplied: true });
   }
-  return { cost_from_catalog: true };
+  return { cost_per_unit_cents: row.cost_per_unit_cents || '0', cost_from_catalog: true };
+}
+
+function importedJobChemical(row: ChemRow, autoCost: boolean): ChemRow {
+  return autoCost ? { ...row, cost_from_catalog: true } : row;
+}
+
+function jobChemicalCarriesMoney(row: ChemRow): boolean {
+  const exact = row.catalog_cost_per_line_unit_dollars;
+  return (exact != null && !isBlankOrZeroAmount(exact))
+    || (parseInt(row.cost_per_unit_cents) || 0) !== 0 || (parseInt(row.price_per_unit_cents) || 0) !== 0;
 }
 
 function showsSavedCatalogCost(row: ChemRow): boolean {
@@ -2447,8 +2457,7 @@ export default function JobDetail() {
       const blankSides = chemUnitUnspecifiedSides(c.rate_unit, c.unit);
       if (blankSides
           && parseFloat(c.quantity) !== 0
-          && (isCrew || (!customerSuppliedForBilling
-            && ((parseInt(c.cost_per_unit_cents) || 0) !== 0 || (parseInt(c.price_per_unit_cents) || 0) !== 0)))) {
+          && (isCrew || (!customerSuppliedForBilling && jobChemicalCarriesMoney(c)))) {
         const side = blankSides.stockBlank && blankSides.rateBlank
           ? 'its Unit and its rate unit are both blank'
           : blankSides.stockBlank
@@ -2530,11 +2539,9 @@ export default function JobDetail() {
       // ...992 and still reports as an integer, so the looser check would admit a value
       // that has already lost precision before any arithmetic runs. Refusing above 2^53
       // keeps every cents amount that reaches the total exactly representable.
-      ] as const).find(([side, raw]) => {
-        // A customer-supplied line is never billed, so a blank price there
-        // (a picked product that
-        // states no price) saves as 0 instead of blocking the save.
-        if (side === 'price' && raw === '' && customerSuppliedForBilling) return false;
+      ] as const).find(([, raw]) => {
+        // Customer supplies the chemical, so an empty cost or price can save as zero.
+        if (raw === '' && customerSuppliedForBilling) return false;
         return !isExactDecimalText(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < 0;
       });
       if (badCents) {
@@ -4394,7 +4401,7 @@ export default function JobDetail() {
         const row = acres > 0
           ? recomputeChemRowForAcres({ ...seed, sort_order: idx }, acres)
           : { ...seed, sort_order: idx };
-        return row as ChemRow;
+        return importedJobChemical(row as ChemRow, isAdmin && vendorSourcingOn);
       });
 
       setChemRows((prev) => {
@@ -4472,7 +4479,7 @@ export default function JobDetail() {
       const row = acres > 0
         ? recomputeChemRowForAcres({ ...seed, sort_order: idx }, acres)
         : { ...seed, sort_order: idx };
-      return row as ChemRow;
+      return importedJobChemical(row as ChemRow, isAdmin && vendorSourcingOn);
     });
     setChemRows((prev) => [...prev, ...seeds].map((c, i) => ({ ...c, sort_order: i })));
     toast('success', `Added ${program.items.length} product${program.items.length === 1 ? '' : 's'} from "${program.name}" — review and Save.`);

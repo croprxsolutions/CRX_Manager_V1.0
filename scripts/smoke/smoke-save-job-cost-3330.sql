@@ -446,6 +446,16 @@ BEGIN
         IF SQLERRM NOT LIKE 'CHEM_COST_SUPPLIER_CONFLICT:%' THEN RAISE; END IF;
       END;
       RESET ROLE;
+      BEGIN
+        SET LOCAL ROLE authenticated;
+        PERFORM public.save_job(v_job, v_edit, v_fields, v_move || jsonb_build_array(
+          v_line || jsonb_build_object('id', NULL, 'source_vendor_id', v_vendor, 'sort_order', 3)),
+          v_actor, v_key || ':import');
+        RAISE EXCEPTION 'An admin import silently chose between conflicting saved rates';
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM NOT LIKE 'CHEM_COST_SUPPLIER_CONFLICT:%' THEN RAISE; END IF;
+      END;
+      RESET ROLE;
       v_move := jsonb_set(jsonb_set(v_move, '{0,cost_per_unit_cents}', '75'), '{0,cost_manually_entered}', 'true');
     END IF;
     SET LOCAL ROLE authenticated;

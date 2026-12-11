@@ -192,7 +192,10 @@
 > per branch commit); rounds 3–5 add the AGENTS.md stop-rule reminder. From round 6 (round 5 until 2026-12-09) the run refuses with no Codex call
 > and nothing recorded (`solRoundGate()`), unless the decision log at the reviewed head (`docs/manual/DECISION_LOG.md` or any `docs/manual/decision-log.d/*.md`, each file read on its own; `decisionLogAt()`) has an entry whose
 > heading carries a real date of today (Central) or later, with a `**Decision` line naming Mason, that names the PR as `#<n>`. So: ask Mason the business
-> trade-off, record his answer naming the PR as a new `decision-log.d/` file, commit, re-run. The future-date pre-flight reads the same folder. `--dry-run` prints the would-be refusal and exits 0;
+> trade-off, record his answer naming the PR as a new `decision-log.d/` file, commit, re-run. **Before a PR exists (Mason, 2026-12-11, #3330)**
+> the same kind of entry may instead name the open issue the branch fixes as `#<n>` and the exact branch in backticks
+> (`verifiedPreprIssue()`): it refuses on a detached head, while any open PR uses the branch, or unless GitHub confirms `#<n>` is an
+> open issue and not a pull request; once the PR opens only the PR path counts. The future-date pre-flight reads the same folder. `--dry-run` prints the would-be refusal and exits 0;
 > the carries never count rounds. Why: PR #1653 reached round 8 past a warning-only line before Mason was asked.
 >
 > **Autonomous landing (Mason, 2026-09-26) — this block supersedes older wording in the rows below where they

@@ -33,7 +33,9 @@ entry; reverse a decision with a new file that names the old one.
 - **Sol round 5+ stop** (`scripts/write-codex-push-proof.mjs`, `decisionLogAt`): an entry
   dated today or later, with a `**Decision` line naming Mason and naming the PR as `#<n>`,
   unlocks the round, whether it is in `DECISION_LOG.md` or in a file here. Each file is read
-  on its own, so text in one file never joins another file's entry.
+  on its own, so text in one file never joins another file's entry. Before a PR exists, the
+  entry may instead name the open issue as `#<n>` and the exact branch in backticks; GitHub
+  must confirm the issue is open and that no open PR uses the branch.
 - **Future-date pre-flight** (same script): a `## <date>` or `**Decision (Mason, <date>)` line
   added here dated after today refuses before Sol runs.
 - **Ledger guards** (`scripts/check-ledger-update.mjs`, `.claude/hooks/stop-wrap.mjs`): a file

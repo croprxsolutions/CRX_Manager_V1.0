@@ -186,7 +186,8 @@ vi.mock('../lib/db', async () => {
       IDEMPOTENCY_PAYLOAD_CONFLICT: 'IDEMPOTENCY_PAYLOAD_CONFLICT',
       QUOTE_VERSION_LEGACY_UNTRUSTED: 'QUOTE_VERSION_LEGACY_UNTRUSTED',
       QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED', ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED',
-      BOOKING_FULLY_DRAWN: 'BOOKING_FULLY_DRAWN',
+      BOOKING_FULLY_DRAWN: 'BOOKING_FULLY_DRAWN', QUOTE_ALL_PRODUCTS_TURNED_OFF: 'QUOTE_ALL_PRODUCTS_TURNED_OFF',
+      ROLLOVER_PRODUCT_TURNED_OFF: 'ROLLOVER_PRODUCT_TURNED_OFF',
     },
     rpcCodeDetail: (error: { message?: string }, code: string) => (
       hasRpcCode(error, code) ? (error.message ?? '').slice(code.length + 1).trim() : null
@@ -795,6 +796,45 @@ describe('QuoteBuilder', () => {
     // user is told to check that section's acres (Luna, #1017).
     await waitFor(() => expect(fieldBox).toHaveValue(''));
     expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining("Check those lines' acres"));
+  });
+
+  describe('start from a template with off-season products (20270424000000, Mason 2026-12-08)', () => {
+    const startFromTemplate = async (answer: { data: unknown; error: unknown }) => {
+      mockFrom.mockImplementation((table: string) => buildChain({
+        data: table === 'quote_templates' ? [{ id: 'tpl-1', template_name: 'Spring burndown', is_active: true, sections: [] }]
+          : table === 'customers' ? [{ ...QUOTE_FIXTURE_CUSTOMER, default_commission_split: { splits: [] } }] : [],
+        error: null,
+      }));
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'create_quote_from_template' ? answer : { data: null, error: null }));
+      renderQuoteBuilder();
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Customer' }), { target: { value: 'Farm' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Start from a template/ }));
+      fireEvent.click(await screen.findByRole('option', { name: 'Spring burndown' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_from_template', expect.objectContaining({ p_template_id: 'tpl-1' })));
+    };
+
+    it('does not open /quotes/undefined when a retry answers "Already processed" (Luna on KI-193, MED)', async () => {
+      await startFromTemplate({ data: { status: 'duplicate', message: 'Already processed' }, error: null });
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', 'This quote was already created. Find it under Quotes.'));
+      expect(mockNavigate).not.toHaveBeenCalledWith('/quotes/undefined');
+    });
+
+    it('names the products it left out', async () => {
+      await startFromTemplate({ data: { status: 'created', quote_id: 'quote-from-tpl', quote_number: 'Q-1',
+        left_out_products: ['Seasonal B', 'Seasonal C'] }, error: null });
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/quotes/quote-from-tpl'));
+      expect(mockToast).toHaveBeenCalledWith('warning',
+        'Q-1: 2 off-season products were left out: Seasonal B, Seasonal C. Add them by hand once they are turned back on.',
+        { sticky: true });
+    });
+
+    it('says which products are turned off when the template has nothing else', async () => {
+      await startFromTemplate({ data: null, error: { message: 'QUOTE_ALL_PRODUCTS_TURNED_OFF: every product in template Spring burndown is turned off (Seasonal B). Turn one back on first.', code: 'P0001' } });
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+        'Every product in template Spring burndown is turned off (Seasonal B). Turn one back on first.'));
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
   });
 
   it("a customer change that clears the section field keeps every line's acres and flags them (Mason, #2713)", async () => {
@@ -2573,6 +2613,209 @@ describe('QuoteBuilder', () => {
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
         'This booking was already rolled over to Q-2028-0001. A booking can be rolled over only once; change the new booking instead.'));
       expect(mockToast).not.toHaveBeenCalledWith('error', 'Failed to roll over quote');
+    });
+
+    const rollOver = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+    };
+
+    it('does not open /quotes/undefined when a retried rollover answers "Already processed" (Luna on KI-193, MED)', async () => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'rollover_quote_to_season'
+        ? { data: { status: 'duplicate', message: 'Already processed' }, error: null }
+        : { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }));
+      await rollOver();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info',
+        'This rollover was already made. Find the new booking under Quotes.'));
+      expect(mockNavigate).not.toHaveBeenCalledWith('/quotes/undefined');
+    });
+
+    it('does not leave the page the rep moved to when the rollover answers late (Luna on KI-193, LOW)', async () => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      let answer: (v: unknown) => void = () => {};
+      mockRpc.mockImplementation((name: string) => (name === 'rollover_quote_to_season'
+        ? new Promise((resolve) => { answer = resolve; })
+        : Promise.resolve({ data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null })));
+      await rollOver();
+      await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'rollover_quote_to_season')).toBe(true));
+      cleanup();
+      await act(async () => { answer({ data: { status: 'created', quote_id: 'quote-next', quote_number: 'Q-2028-0001', season: 2028,
+        remainder_rollover: false, left_out_products: [] }, error: null }); });
+      expect(mockToast).toHaveBeenCalledWith('success', 'Rolled over to season 2028: Q-2028-0001');
+      expect(mockNavigate).not.toHaveBeenCalledWith('/quotes/quote-next');
+    });
+
+    it('names the off-season products a rollover left out (20270424000000, Mason 2026-12-08)', async () => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'rollover_quote_to_season'
+        ? { data: { status: 'created', quote_id: 'quote-next', quote_number: 'Q-2028-0001', season: 2028, remainder_rollover: false,
+          left_out_products: ['Seasonal B'] }, error: null }
+        : { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }));
+      await rollOver();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning',
+        'Q-2028-0001: 1 off-season product was left out: Seasonal B. Add it by hand once it is turned back on.', { sticky: true }));
+      expect(mockToast).toHaveBeenCalledWith('success', 'Rolled over to season 2028: Q-2028-0001');
+      expect(mockNavigate).toHaveBeenCalledWith('/quotes/quote-next');
+    });
+
+    it.each([
+      ['left nothing out', { left_out_products: [] }],
+      ['is from before the change', {}],
+    ])('adds no note when the rollover answer %s', async (_label, extra) => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'rollover_quote_to_season'
+        ? { data: { status: 'created', quote_id: 'quote-next', quote_number: 'Q-2028-0001', season: 2028, remainder_rollover: false, ...extra }, error: null }
+        : { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }));
+      await rollOver();
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/quotes/quote-next'));
+      // Any warning, with or without the sticky option (Sol on a5a291f5a, LOW 11).
+      expect(mockToast.mock.calls.filter(([type]) => type === 'warning')).toEqual([]);
+    });
+
+    it('says which products are turned off when nothing else is left to roll over', async () => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'rollover_quote_to_season'
+        ? { data: null, error: { message: 'QUOTE_ALL_PRODUCTS_TURNED_OFF: every product left on Q-2027-0001 is turned off (Seasonal B). Turn one back on first.', code: 'P0001' } }
+        : { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }));
+      await rollOver();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+        'Every product left on Q-2027-0001 is turned off (Seasonal B). Turn one back on first.'));
+      expect(mockNavigate).not.toHaveBeenCalledWith('/quotes/quote-next');
+    });
+
+    it('says which turned-off product still has something left, and at which level (Taha 2026-12-11)', async () => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'rollover_quote_to_season'
+        ? { data: null, error: { message: 'ROLLOVER_PRODUCT_TURNED_OFF: turn Seasonal B back on first: 5 Gal Firm and 20 Gal Maybe left', code: 'P0001' } }
+        : { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }));
+      await rollOver();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Turn Seasonal B back on first: 5 Gal Firm and 20 Gal Maybe left'));
+      expect(mockNavigate).not.toHaveBeenCalledWith('/quotes/quote-next');
+    });
+
+    it('closes the Roll over dialog once the rollover succeeds, so the new quote never opens under it (Test 1, B7)', async () => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'rollover_quote_to_season'
+        ? { data: { quote_id: 'quote-new', quote_number: 'Q-2026-0003', season: 2028, remainder_rollover: false }, error: null }
+        : { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }));
+      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/quotes/quote-new'));
+      expect(screen.queryByRole('button', { name: 'Roll over' })).not.toBeInTheDocument();
+      expect(screen.queryByText('Roll over to new season')).not.toBeInTheDocument();
+    });
+
+    it('a late rollover reply for quote A never closes quote B\'s Roll over dialog (Sol MED, Test 1 B7)', async () => {
+      const fixture = makeQuoteFixture('sent', 7);
+      const quoteA = { ...fixture.quote, id: 'quote-a', header_notes: 'Quote A header' };
+      const quoteB = { ...fixture.quote, id: 'quote-b', header_notes: 'Quote B header' };
+      let quoteReads = 0;
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? (quoteReads++ === 0 ? quoteA : quoteB) : table === 'quote_sections' ? [{ ...fixture.section, confidence: 'firm' }] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      let finishA!: (v: unknown) => void;
+      mockRpc.mockImplementation((name: string) => (name === 'rollover_quote_to_season'
+        ? new Promise((resolve) => { finishA = resolve; })
+        : Promise.resolve({ data: null, error: null })));
+      renderQuoteBuilderWithQuoteSwitch(quoteA.id, quoteB.id);
+      await screen.findByDisplayValue('Quote A header');
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(screen.getByRole('link', { name: 'Jump to quote B' }));
+      await screen.findByDisplayValue('Quote B header');
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      expect(await screen.findByText('Roll over to new season')).toBeInTheDocument();
+      await act(async () => {
+        finishA({ data: { quote_id: 'quote-new', quote_number: 'Q-2026-0003', season: 2028, remainder_rollover: false }, error: null });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(screen.getByText('Roll over to new season')).toBeInTheDocument();
+    });
+
+    it('a late rollover reply never closes the dialog after the route moved to another quote without closing it (Sol r3 MED)', async () => {
+      const fixture = makeQuoteFixture('sent', 7);
+      const quoteA = { ...fixture.quote, id: 'quote-a', header_notes: 'Quote A header' };
+      const quoteB = { ...fixture.quote, id: 'quote-b', header_notes: 'Quote B header' };
+      let quoteReads = 0;
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? (quoteReads++ === 0 ? quoteA : quoteB) : table === 'quote_sections' ? [{ ...fixture.section, confidence: 'firm' }] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      let finishA!: (v: unknown) => void;
+      mockRpc.mockImplementation((name: string) => (name === 'rollover_quote_to_season'
+        ? new Promise((resolve) => { finishA = resolve; })
+        : Promise.resolve({ data: null, error: null })));
+      renderQuoteBuilderWithQuoteSwitch(quoteA.id, quoteB.id);
+      await screen.findByDisplayValue('Quote A header');
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+      fireEvent.click(screen.getByRole('link', { name: 'Jump to quote B' }));
+      await screen.findByDisplayValue('Quote B header');
+      expect(screen.getByText('Roll over to new season')).toBeInTheDocument();
+      await act(async () => {
+        finishA({ data: { quote_id: 'quote-new', quote_number: 'Q-2026-0003', season: 2028, remainder_rollover: false }, error: null });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(screen.getByText('Roll over to new season')).toBeInTheDocument();
+    });
+
+    it('a late rollover reply never closes the dialog after the route went to another quote and back (Sol r4 MED)', async () => {
+      const fixture = makeQuoteFixture('sent', 7);
+      const quoteA = { ...fixture.quote, id: 'quote-a', header_notes: 'Quote A header' };
+      const quoteB = { ...fixture.quote, id: 'quote-b', header_notes: 'Quote B header' };
+      let current = quoteA;
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? current : table === 'quote_sections' ? [{ ...fixture.section, confidence: 'firm' }] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      let finishA!: (v: unknown) => void;
+      mockRpc.mockImplementation((name: string) => (name === 'rollover_quote_to_season'
+        ? new Promise((resolve) => { finishA = resolve; })
+        : Promise.resolve({ data: null, error: null })));
+      render(
+        <MemoryRouter initialEntries={[`/quotes/${quoteA.id}/edit`]}>
+          <Link to={`/quotes/${quoteB.id}/edit`}>Jump to quote B</Link>
+          <Link to={`/quotes/${quoteA.id}/edit`}>Back to quote A</Link>
+          <Routes>
+            <Route path="/quotes/:id/edit" element={<QuoteBuilder />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+      await screen.findByDisplayValue('Quote A header');
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+      current = quoteB;
+      fireEvent.click(screen.getByRole('link', { name: 'Jump to quote B' }));
+      await screen.findByDisplayValue('Quote B header');
+      current = quoteA;
+      fireEvent.click(screen.getByRole('link', { name: 'Back to quote A' }));
+      await screen.findByDisplayValue('Quote A header');
+      expect(await screen.findByText('Roll over to new season')).toBeInTheDocument();
+      await act(async () => {
+        finishA({ data: { quote_id: 'quote-new', quote_number: 'Q-2026-0003', season: 2028, remainder_rollover: false }, error: null });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(screen.getByText('Roll over to new season')).toBeInTheDocument();
+    });
+
+    it('a late rollover reply never closes the same quote\'s dialog once it was cancelled and opened again (Sol r2 MED)', async () => {
+      const fixture = levelSetup({ confidence: 'firm' }, 'sent');
+      let finish!: (v: unknown) => void;
+      mockRpc.mockImplementation((name: string) => (name === 'rollover_quote_to_season'
+        ? new Promise((resolve) => { finish = resolve; })
+        : Promise.resolve({ data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null })));
+      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      expect(await screen.findByText('Roll over to new season')).toBeInTheDocument();
+      await act(async () => {
+        finish({ data: { quote_id: 'quote-new', quote_number: 'Q-2026-0003', season: 2028, remainder_rollover: false }, error: null });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(screen.getByText('Roll over to new season')).toBeInTheDocument();
     });
 
     it('labels held stock as the booking’s (holds are per booking and product, not per section)', async () => {

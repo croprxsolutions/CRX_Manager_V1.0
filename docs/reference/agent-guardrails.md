@@ -305,6 +305,9 @@
 > such a search through; the Codex guard still refuses one that names a review-proof file or runs from the review state directory,
 > and `review-proof-guard.mjs` is unchanged. Anything not recognised gets every ordinary check, so `rg x docs; git reset --hard` and
 > `rg --pre '…' x` are judged exactly as before. The helper is on the Codex guard's protected list because it is imported at startup.
+> **Run logs (2026-12-11):** `gh run view <id> --log` (or `--log-failed`, with only `--repo`/`-R`, `--job` or `--attempt`
+> besides) may feed a search the way a `Get-ChildItem` listing does, because a search of a staging run's log for the words
+> `supabase db push` was refused. Any other `gh` command, flag, a redirect such as `2>&1`, or a chain with `;` is not recognised.
 > **Still refused:** a search of a PROTECTED file whose single-quoted pattern holds a `|` or `;` (use double quotes or separate simple
 > reads), or that is chained to another command unless its pattern is double-quoted. That chained double-quoted read was fixed on
 > 2026-10-30; a single-quoted one was not, because cmd.exe does not treat `'` as a quote, no hook input says which shell runs the

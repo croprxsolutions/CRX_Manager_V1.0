@@ -229,6 +229,7 @@ const COLUMN_CHECK_EXEMPT: Record<string, { sites: number; reason: string }> = {
 // still be missing from the registry; drop it once the registry lists the view.
 const VIEWS_NOT_IN_REGISTRY: Record<string, string> = {
   profile_public_view: 'the non-sensitive employee directory over profiles; a view, so not in the registry',
+  delivery_billing_remainders: 'A4/X9 per-delivery billed and unbilled units (20270409120000); a view, so not in the registry. Read by the integrity parity check',
 };
 
 // Tables a pending migration creates: the registry mirrors live, so they are missing until the migration is

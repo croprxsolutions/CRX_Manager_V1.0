@@ -38,6 +38,7 @@ describe('parseSalesReportWithTotal', () => {
     ['the same group twice', { order_total: 1, groups: [group(), group()] }],
     ['a group with fractional cents', { order_total: 1, groups: [group({ total_revenue: 20.015 })] }],
     ['cost and margin without profit', { order_total: 1, groups: [group({ total_cost: 12, margin_pct: 40 })] }],
+    ['groups mixing admin cost fields and none', { order_total: 1, groups: [group(), group({ group_id: 'p2', total_cost: 12, total_profit: 8.01, margin_pct: 40 })] }],
     ['cost with fractional cents', { order_total: 1, groups: [group({ total_cost: 12.001, total_profit: 8.01, margin_pct: 40 })] }],
   ])('refuses %s', (_label, reply) => {
     expect(parseSalesReportWithTotal(reply, 'product')).toBeNull();
@@ -50,6 +51,11 @@ describe('parseSalesReportWithTotal', () => {
     expect(parseSalesReportWithTotal(reply('2026-11'), 'month')).toBeNull();
     expect(parseSalesReportWithTotal(reply('Rep'), 'sales_rep')).toBeNull();
     expect(parseSalesReportWithTotal({ ...reply('2026-11'), order_total: 2 }, 'month')).not.toBeNull();
+  });
+
+  it('accepts very large whole-cent amounts', () => {
+    const big = group({ total_revenue: 134217728.02, total_cost: 99999999999.99, total_profit: 34217728.03, margin_pct: 25.5 });
+    expect(parseSalesReportWithTotal({ order_total: 1, groups: [big] }, 'product')).not.toBeNull();
   });
 
   it('handles more groups than one function call takes as arguments', () => {

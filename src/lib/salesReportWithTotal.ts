@@ -9,7 +9,9 @@ export interface SalesReportWithTotal {
 const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const isAmount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 // The server rounds every line to cents, so sums of revenue, cost and profit are whole cents.
-const isCents = (v: unknown): v is number => isAmount(v) && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6;
+// The allowance grows with the amount, because large dollar values carry more float error.
+const isCents = (v: unknown): v is number =>
+  isAmount(v) && Math.abs(v * 100 - Math.round(v * 100)) <= 1e-6 + Math.abs(v * 100) * Number.EPSILON * 8;
 // Admins get cost, profit and margin together; sales reps get none of them.
 const adminFieldsOk = (r: Record<string, unknown>) =>
   (r.total_cost === null && r.total_profit === null && r.margin_pct === null)
@@ -44,6 +46,8 @@ export function parseSalesReportWithTotal(data: unknown, groupBy: string): Sales
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
   const { groups, order_total: total } = data as Record<string, unknown>;
   if (!Array.isArray(groups) || !isCount(total) || !groups.every(isGroupRow) || !groupsAreUnique(groups)) return null;
+  // Cost fields come for every group or for none: a mix would add missing profit as zero.
+  if (new Set(groups.map((g) => g.total_cost === null)).size > 1) return null;
   const max = groups.reduce((m, g) => Math.max(m, g.order_count), 0);
   const sum = groups.reduce((a, g) => a + g.order_count, 0);
   // Each order is in at least one group and counted once overall.

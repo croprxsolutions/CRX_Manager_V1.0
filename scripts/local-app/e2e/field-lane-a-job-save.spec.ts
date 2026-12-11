@@ -810,6 +810,18 @@ test('admin: moving a Customer line to CRX stock asks for a missing catalog cost
   await expect(page.getByText(/its cost is blank/).first()).toBeVisible();
   expect(requests.length).toBe(sent);
 
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = 0, inventory_unit = 'grams' WHERE id = '${galProduct}';
+    COMMIT;`);
+  await page.reload();
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor]);
+  await source.selectOption('');
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveValue('');
+  await field(page, 0, 'Price ¢/unit').fill('1200');
+  await page.getByRole('button', { name: /Save Changes/ }).click();
+  await expect(page.getByText(/its cost is blank/).first()).toBeVisible();
+  expect(requests.length).toBe(sent);
+
   await field(page, 0, 'Cost ¢/unit').fill('600');
   const saved = await save(page, /Save Changes/);
   expect(saved.res.ok(), await saved.res.text()).toBe(true);

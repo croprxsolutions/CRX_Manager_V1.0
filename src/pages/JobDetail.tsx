@@ -674,7 +674,7 @@ function costWhenBillableAgain(
   }
   const convertedCost = convertedCatalogCostText(catalogCost, stockUnit, row.unit, product?.product_form);
   return convertedCost == null
-    ? { cost_per_unit_cents: fieldCost, cost_from_catalog: false }
+    ? { cost_per_unit_cents: '', cost_from_catalog: false }
     : { cost_per_unit_cents: convertedCost, cost_from_catalog: true };
 }
 

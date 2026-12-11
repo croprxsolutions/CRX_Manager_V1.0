@@ -12,5 +12,6 @@
 - **Late Save as Recipe responses.** Ignore a completion after the editor moves to another job.
 - **Older editors with conflicting ordinary lines.** A saved exact rate can be lost when an editor sends no line IDs and duplicate product and unit rows have different rates. Current editors send IDs. Track a way to retain different rates without assigning one line's cost to another.
 - **Ordinary Customer lines with missing catalog costs.** The editor asks the admin to enter a rate before saving. Track a way to leave the rate unset until the line becomes billable.
+- **Reselecting an ordinary line's product with a missing catalog cost.** The editor can ask for a cost even when the saved line still has one. Keep displaying the saved cost while the line, product and unit still match.
 - **Direct maintenance edits.** When an authorized maintenance update clears a line's cost basis, recalculate its job header as part of the same update. Normal job saves already calculate the line and header together.
 - **Registered job-cost smoke chain.** Add a release-safe version of the #3330 smoke to the registered `save_job` chain. The current local fixture changes a synthetic login's role and the local stock-path switch to exercise both writers. Keep those changes in local Docker.

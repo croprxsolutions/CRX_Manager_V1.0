@@ -36,6 +36,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* prove an open Rebates page closes on Page Access revoke; narrow known issue (#3524)
 * record Mason's 2026-12-10 decisions (#3510)
 * pilot-log row for Office keeps Customers (#3456)
 * clarify blank-acre completion and re-verify three manuals (#3452)

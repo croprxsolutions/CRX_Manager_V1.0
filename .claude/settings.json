@@ -540,6 +540,11 @@
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR${CLAUDE_PROJECT_DIR:+/}.claude/hooks/stop-wrap.mjs\"",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR${CLAUDE_PROJECT_DIR:+/}.claude/hooks/staging-proof-reminder.mjs\"",
+            "timeout": 20
           }
         ]
       }

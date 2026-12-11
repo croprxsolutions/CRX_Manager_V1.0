@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** Issue #2395. `20270418130000_driver_lookup_completion_recorded_at.sql` (SQL sha256: `a96c1eb01513d930ddd8f96522904f225b40390f099b4c8a6ecda7524224a194`). Records when a delivery enters completed and uses that timestamp to retain farm contacts through the next Chicago day.
+**APPLIED LIVE 2026-12-10 05:19:56 UTC (11:19 PM Central, 2026-12-09)**, ledger version `20261210051956` carrying name `20270418130000_driver_lookup_completion_recorded_at` (release v0.3.0, #3314, row 34 of 49; read-back 2026-12-10: 49 ledger rows, names equal the release files in stamp order). Issue #2395. `20270418130000_driver_lookup_completion_recorded_at.sql` (SQL sha256: `a96c1eb01513d930ddd8f96522904f225b40390f099b4c8a6ecda7524224a194`). Records when a delivery enters completed and uses that timestamp to retain farm contacts through the next Chicago day.
 
 The database sets the timestamp and discards values supplied by callers. Existing completions use the ticket time. The ticket still sets the delivery and invoice dates. The lookup keeps its per-farm access rules, public response, and current grants. Mason approved leaving every screen as it is.
 

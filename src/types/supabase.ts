@@ -20217,6 +20217,10 @@ export type Database = {
         }
         Returns: Json
       }
+      delete_rebate_program: {
+        Args: { p_idempotency_key?: string; p_program_id: string }
+        Returns: Json
+      }
       delete_vendor: {
         Args: { p_idempotency_key?: string; p_vendor_id: string }
         Returns: Json
@@ -21397,6 +21401,19 @@ export type Database = {
           unit: string
           unit_price: number
         }[]
+      }
+      get_sales_report_with_total: {
+        Args: {
+          p_category?: string
+          p_customer_ids?: string[]
+          p_end_date?: string
+          p_group_by?: string
+          p_product_id?: string
+          p_sales_rep_id?: string
+          p_season?: number
+          p_start_date?: string
+        }
+        Returns: Json
       }
       get_sales_summary_report: {
         Args: {

@@ -25,6 +25,23 @@ export const PAGE_PERMISSIONS: PagePermission[] = PAGES.flatMap((page) =>
     : [],
 );
 
+// Standalone routes and stored restrictions share the keys of the consolidated pages.
+const LEGACY_PAGE_KEYS = new Map([
+  ['receiving-hub', 'receiving'],
+  ['prepayments', 'prepay'],
+  ['prepay-workspace', 'prepay'],
+  ['integrity-report', 'integrity'],
+  ['integrity-cleanup', 'integrity'],
+]);
+
+function canonicalPageKey(key: string): string {
+  return LEGACY_PAGE_KEYS.get(key) ?? key;
+}
+
+export function normalizeDeniedPages(deniedPages: readonly string[]): string[] {
+  return [...new Set(deniedPages.map(canonicalPageKey))];
+}
+
 /**
  * Page-key first-segments that intentionally have no PAGE_PERMISSIONS entry:
  * the sign-in pages outside the app, plus the pages in src/appPages.tsx with no
@@ -54,19 +71,8 @@ export function getPageKeyFromPath(pathname: string): string | null {
     return 'field-invoices';
   }
 
-  // Legacy standalone routes redirect into consolidated tabbed pages and
-  // therefore share each destination's single permission/deny-list key.
-  const legacyPageKey: Record<string, string> = {
-    'receiving-hub': 'receiving',
-    prepayments: 'prepay',
-    'prepay-workspace': 'prepay',
-    'integrity-report': 'integrity',
-    'integrity-cleanup': 'integrity',
-  };
-  if (legacyPageKey[firstSegment]) return legacyPageKey[firstSegment];
-
-  const found = PAGE_PERMISSIONS.find((p) => p.key === firstSegment);
-  return found ? found.key : null;
+  const key = canonicalPageKey(firstSegment);
+  return PAGE_PERMISSIONS.find((page) => page.key === key)?.key ?? null;
 }
 
 /**
@@ -110,13 +116,7 @@ export function hasPageAccess(
 
   if (!page.roles.includes(role)) return false;
   if (isAlwaysAllowed(role, pageKey)) return true;
-  // Preserve profile restrictions saved under route keys that existed before
-  // these standalone pages were consolidated.
-  if (pageKey === 'receiving' && deniedPages.includes('receiving-hub')) return false;
-  if (pageKey === 'prepay' && deniedPages.some((key) => key === 'prepayments' || key === 'prepay-workspace')) return false;
-  if (pageKey === 'integrity' && deniedPages.some((key) => key === 'integrity-report' || key === 'integrity-cleanup')) return false;
-  if (deniedPages.includes(pageKey)) return false;
-  return true;
+  return !deniedPages.some((key) => canonicalPageKey(key) === pageKey);
 }
 
 /** Get all pages accessible by a given role (before deny-list filtering). */

@@ -13,6 +13,7 @@ import {
   getSwitchablePagesForRole,
   getCategories,
   isExemptRoute,
+  normalizeDeniedPages,
 } from './pagePermissions';
 import { APP_PAGES, type AppPage } from '../appPages';
 
@@ -141,6 +142,11 @@ describe('hasPageAccess', () => {
     expect(hasPageAccess('sales_rep', ['receiving-hub'], 'receiving')).toBe(false);
   });
 
+  it('preserves both legacy Prepayments denials', () => {
+    expect(hasPageAccess('office', ['prepayments'], 'prepay')).toBe(false);
+    expect(hasPageAccess('office', ['prepay-workspace'], 'prepay')).toBe(false);
+  });
+
   it('admin ignores deny list', () => {
     expect(hasPageAccess('admin', ['quotes', 'orders'], 'quotes')).toBe(true);
   });
@@ -148,6 +154,15 @@ describe('hasPageAccess', () => {
   it('denies unknown page keys (fail-closed)', () => {
     expect(hasPageAccess('sales_rep', [], 'unknown-page')).toBe(false);
     expect(hasPageAccess('driver', [], 'nonexistent')).toBe(false);
+  });
+});
+
+describe('normalizeDeniedPages', () => {
+  it('collapses old and current keys for the same page and keeps unfamiliar restrictions', () => {
+    expect(normalizeDeniedPages([
+      'receiving-hub', 'receiving', 'prepayments', 'prepay-workspace', 'prepay',
+      'integrity-report', 'integrity-cleanup', 'integrity', 'retired-example-page',
+    ])).toEqual(['receiving', 'prepay', 'integrity', 'retired-example-page']);
   });
 });
 

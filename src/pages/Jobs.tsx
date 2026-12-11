@@ -1184,7 +1184,7 @@ export default function Jobs() {
       // chemicals or no fields would produce an official-looking empty PDF (and stamp
       // printed_at). JobDetail only shows its print buttons when the job has both, so
       // mirror that here before generating/stamping (Codex P2).
-      if (data.products.length === 0 || data.fields.length === 0) {
+      if (!data.filedPasses && (data.products.length === 0 || data.fields.length === 0)) {
         toast('error', 'This job has no chemicals/fields to report — add them before printing.');
         return;
       }
@@ -1209,7 +1209,7 @@ export default function Jobs() {
   const handleRowApplicatorSheet = (jobId: string) => runRowPrint(`applicator-sheet:${jobId}`, async () => {
     try {
       const data = await fetchApplicatorSheetData(jobId, office);
-      if (!data || data.products.length === 0 || data.fields.length === 0) {
+      if (!data || (!data.filedPasses && (data.products.length === 0 || data.fields.length === 0))) {
         toast('error', 'This job needs fields and chemicals before printing an applicator sheet.');
         return;
       }
@@ -1260,7 +1260,7 @@ export default function Jobs() {
       for (const job of selectedRows) {
         try {
           const data = await fetchApplicatorSheetData(job.id);
-          if (!data || data.products.length === 0 || data.fields.length === 0) {
+          if (!data || (!data.filedPasses && (data.products.length === 0 || data.fields.length === 0))) {
             skippedJobNumbers.push(job.job_number);
             continue;
           }

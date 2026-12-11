@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { USERS, buildContainer, claims, id, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
 const migration = '20270419160000_keep_field_marker_create_receipts.sql';
@@ -128,7 +130,10 @@ try {
   assert.equal(saveState(admin, newPin, otherField), 'unavailable');
   assertReserved(newPin, field);
 
-  console.log('FIELD_MARKER_RETENTION_PROOF_PASS');
 } finally {
   removeContainer();
 }
+
+// The companion proof replays the full schema so it also checks newer field access rules.
+execFileSync(process.execPath, [fileURLToPath(new URL('./prove-former-applicator-marker-visibility-real-schema.mjs', import.meta.url))], { stdio: 'inherit' });
+console.log('FIELD_MARKER_RETENTION_PROOF_PASS');

@@ -297,6 +297,12 @@ function productMetaLine(p: ProductOptionPresentationModel): string {
   return [p.sku, p.product_family?.name, productPackageText(p)].filter(Boolean).join(' · ');
 }
 
+/** What happened to a line's rate after a product switch (PR 8). Staff only. */
+function RateNote({ note, hidden }: { note?: string; hidden: boolean }) {
+  if (!note || hidden) return null;
+  return <p role="status" className="mt-1 text-xs text-amber-800">{note}</p>;
+}
+
 /** A line's Acres box. Auto-filled acres stay highlighted, saying where they came from, until the
  *  rep types there or confirms them when saving (Mason, #2445). */
 function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number | null) => void }) {
@@ -5709,9 +5715,7 @@ export default function QuoteBuilder() {
                   className={UNIT_SELECT}
                 />
               </div>
-              {!customerView && item.rate_note && (
-                <p role="status" className="mt-1 text-xs text-amber-800">{item.rate_note}</p>
-              )}
+              <RateNote note={item.rate_note} hidden={customerView} />
               {item.oz_per_acre != null && (
                 <p className="mt-1 text-xs text-secondary tabular-nums">{item.oz_per_acre.toFixed(2)} oz/acre</p>
               )}

@@ -908,6 +908,9 @@ export default function QuoteBuilder() {
   const [templateName, setTemplateName] = useState('');
   const [templateDescription, setTemplateDescription] = useState('');
   const [showRolloverModal, setShowRolloverModal] = useState(false);
+  // Counts each opening of the Roll over dialog, and each route change (a visit can carry the open dialog): a reply
+  // closes only the opening and visit it was sent from (Sol r1-r4 MED).
+  const rolloverOpeningRef = useRef(0);
   const [rolloverSeason, setRolloverSeason] = useState(() => computeSeason() + 1);
   const isPhone = useIsPhone();
   // The line table needs 1280 px (at 1024 with the sidebar open its number boxes cut values off); below that each line is a card.
@@ -997,6 +1000,7 @@ export default function QuoteBuilder() {
   const routeQuoteIdRef = useRef<string | null>(id ?? null);
   useLayoutEffect(() => {
     routeQuoteIdRef.current = id ?? null;
+    rolloverOpeningRef.current += 1;
   }, [id]);
   // Set right before a navigate() that follows a committed save, so the router's
   // stale "dirty" check cannot show a false Unsaved Changes prompt (see useUnsavedChanges).
@@ -3233,6 +3237,7 @@ export default function QuoteBuilder() {
     // reply must replay the rollover it already made rather than create a second quote.
     const rollScope = quoteId;
     const shownAtStart = quoteId;
+    const opening = rolloverOpeningRef.current;
     const { data, error } = await supabase.rpc('rollover_quote_to_season', {
       p_quote_id: quoteId,
       p_new_season: rolloverSeason,
@@ -3252,6 +3257,10 @@ export default function QuoteBuilder() {
     }
     const result = assertRpcResult<{ quote_id?: string; quote_number: string; season: number; remainder_rollover: boolean; left_out_products?: string[] }>(data, 'rollover_quote_to_season');
     rolloverIdem.resetKeyFor(rollScope);
+    // The page stays mounted on the new quote: a dialog left open would roll the new draft over on the next press.
+    // Only the opening and visit that sent it: a late reply never closes a dialog opened again, or one the route
+    // carried away and back (Back, Forward, a link) while the reply was pending (Sol r1-r4 MED).
+    if (rolloverOpeningRef.current === opening && routeQuoteIdRef.current === rollScope) setShowRolloverModal(false);
     if (!result.quote_id) { toast('info', 'This rollover was already made. Find the new booking under Quotes.'); return; }
     toast('success', `Rolled over to season ${result.season}: ${result.quote_number}`);
     noteLeftOut(result.left_out_products, result.quote_number);
@@ -4822,7 +4831,7 @@ export default function QuoteBuilder() {
       onAction: () => setCustomerView(!customerView),
     },
     ...(quoteId ? [{ id: 'template', label: 'Save as template', icon: <Copy className="w-4 h-4" />, onAction: () => setShowSaveTemplateModal(true) }] : []),
-    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => setShowRolloverModal(true) }] : []),
+    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => { rolloverOpeningRef.current += 1; setShowRolloverModal(true); } }] : []),
     ...(isEditing && !!quoteId && currentStatus === 'draft' && !draftEditLocked && !isDirty ? [{
       id: 'book', label: 'Book and draw all', icon: <ShoppingCart className="w-4 h-4" />,
       onAction: () => setConfirmBookAsOrderOpen(true), disabled: bookingAsOrder,

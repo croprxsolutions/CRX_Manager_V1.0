@@ -17,6 +17,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* let Mason's recorded yes unlock Sol round 6 before a PR exists (#3330) (#3539)
 * print filed batch spray sources (#3502)
 * preserve page access across role edits (#3516)
 * Sales Reports Orders card counts each order once on the grouped tabs, screen half of #2969 (#3523)

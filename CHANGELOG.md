@@ -55,6 +55,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Office opens the customer Prep card (no quote count, fact text only) (#3427)
 * Integrity parity: units returned before billing are not expected on an invoice (#3055 follow-up) (#3425)
 * Test 1 fixes: rollover dialog closes on success; opening-balance Record says when it is waiting (#3409)
 * Staging proof reminder after an agent lands a PR into staging (#3387)

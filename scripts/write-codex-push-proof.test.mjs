@@ -2506,6 +2506,13 @@ not json
       assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, "**Decision:** pending."), null, "pre-PR: a **Decision line without Mason refuses");
       assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, "**Decision (pending):** Taha is waiting for Mason."), null, "pre-PR: a decision line only mentioning Mason refuses (Sol MED)");
       assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, "Mason said run it."), null, "pre-PR: no **Decision line refuses");
+      // Sol round 2 LOWs.
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, "**Decision (Mason"), null, "pre-PR: an incomplete decision line refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, "**Decision (Mason, 2026-11-09):**"), null, "pre-PR: an empty decision refuses");
+      assert.equal(heading(`2026-11-01 — Issue #3330 on ${tick(branch)}, revisit 2026-11-09`), null, "pre-PR: today's date later in an old heading does not count");
+      assert.equal(verify({}, `# Log\n\n\`\`\`md\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n\`\`\`\n`), null, "pre-PR: a fenced example is not an entry");
+      assert.equal(verify({}, `# Log\n\n\`\`\`md\nexample\n\`\`\`\n\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n`), 3330, "pre-PR: a real entry after a fenced block still counts");
+      assert.equal(verify({ pulls: [[{ number: 9, head: { ref: "" } }]] }), null, "pre-PR: a PR with a blank branch name refuses");
       assert.equal(verify({}, `${logWith("2026-11-09 — Issue #3330", go)}\n## 2026-11-09 — other ${tick(branch)}\n\n${go}\n`), null, "pre-PR: issue and branch must be in one heading");
       assert.equal(solRoundGate({ round: 6, prNumber: null, decisionLog: issueLog, today, preprIssue: 3330, branch }).refuse, false, "pre-PR: the verified issue unlocks round 6");
       assert.equal(solRoundGate({ round: 6, prNumber: null, decisionLog: issueLog, today, preprIssue: 4444, branch }).refuse, true, "pre-PR: an issue the entry does not name refuses");

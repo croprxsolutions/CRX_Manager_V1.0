@@ -2246,7 +2246,9 @@ export function centralDate(now = new Date()) {
 // fragment can never join an entry of another.
 function currentMasonDecisions(decisionLog, today) {
   const realDate = (date) => !Number.isNaN(Date.parse(`${date}T00:00:00Z`)) && new Date(`${date}T00:00:00Z`).toISOString().startsWith(date);
-  return [decisionLog].flat().flatMap((text) => String(text || "").split(/^## /m).slice(1)).filter((entry) => {
+  // A fenced example block is not an entry (Sol LOW, 2026-12-11).
+  const unfenced = (text) => String(text || "").replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "");
+  return [decisionLog].flat().flatMap((text) => unfenced(text).split(/^## /m).slice(1)).filter((entry) => {
     // A date inside a backticked name (a branch) is not the entry's date (Sol MED, 2026-12-11).
     const heading = entry.split(/\r?\n/, 1)[0].replace(/`[^`\n]*`/g, "");
     return (heading.match(/\d{4}-\d{2}-\d{2}/g) || []).some((date) => date >= today && realDate(date))
@@ -2273,8 +2275,10 @@ const SAFE_BRANCH_RE = /^(?!-)[\w./-]{1,200}$/;
 export function decisionLogIssuesForBranch(decisionLog, branch, today) {
   if (!SAFE_BRANCH_RE.test(String(branch || ""))) return [];
   const numbers = currentMasonDecisions(decisionLog, today)
-    .filter((entry) => /^\*\*Decision \(Mason\b/m.test(entry))
+    // The template's full decision line, and a heading that starts with a date of today or later (Sol LOWs).
+    .filter((entry) => /^\*\*Decision \(Mason, \d{4}-\d{2}-\d{2}\):\*\* \S/m.test(entry))
     .map((entry) => entry.split(/\r?\n/, 1)[0])
+    .filter((heading) => (heading.match(/^(\d{4}-\d{2}-\d{2}) /)?.[1] ?? "") >= today)
     .filter((heading) => String(heading.match(/`[^`\n]*`/g)) === `\`${branch}\``)
     .map((heading) => ({ any: heading.match(/#\d/g) || [], own: [...heading.matchAll(/(?<![\w&])#(\d{1,7})(?!\w)/g)] }))
     .filter(({ any, own }) => any.length === 1 && own.length === 1)
@@ -2300,7 +2304,7 @@ export function verifiedPreprIssue({ decisionLog, branch, today, gh, owner, name
     const pages = JSON.parse(gh(["api", `repos/${owner}/${name}/pulls?state=open&per_page=100`, "--paginate", "--slurp"]));
     if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) return null;
     const pulls = pages.flat();
-    if (!pulls.every((pull) => typeof pull?.head?.ref === "string")) return null;
+    if (!pulls.every((pull) => typeof pull?.head?.ref === "string" && pull.head.ref)) return null;
     return pulls.some((pull) => pull.head.ref.toLowerCase() === branch.toLowerCase()) ? null : found;
   } catch {
     return null;
@@ -3872,7 +3876,7 @@ export function run(argv = process.argv.slice(2)) {
     const today = centralDate();
     const prNumber = preflight.facts?.pr?.number ?? branchPrNumber(root);
     warnStaleStamp(root, prNumber);
-    const prepr = preprUnlockFacts(root, { round, prNumber, decisionLog, today });
+    const prepr = preflight.ok ? preprUnlockFacts(root, { round, prNumber, decisionLog, today }) : { branch: "", preprIssue: null };
     process.stdout.write(`[dry-run] ${solRoundStatusLine({ round, prNumber, decisionLog, today, ...prepr })}\n`);
     process.stdout.write(`[dry-run] Would be: ${solRoundLine(round, prNumber)}\n`);
     const lateDates = futureDecisionLogDates(runGit(["diff", "-U0", reviewBase, head, "--", DECISION_LOG_PATH, `${DECISION_LOG_DIR}/`], { cwd: root }), today);
@@ -3949,7 +3953,9 @@ export function run(argv = process.argv.slice(2)) {
     process.stderr.write(`${lateDates}\n`);
     return 1;
   }
-  const roundGate = solRoundGate({ round, prNumber: preflight.facts?.pr?.number, decisionLog, today, ...prepr });
+  // The pre-PR unlock is read again here, after the local checks, so a PR opened meanwhile is seen (Sol MED).
+  const gatePrepr = prepr.preprIssue === null ? prepr : preprUnlockFacts(root, { round, prNumber: preflight.facts?.pr?.number, decisionLog, today });
+  const roundGate = solRoundGate({ round, prNumber: preflight.facts?.pr?.number, decisionLog, today, ...gatePrepr });
   if (roundGate.refuse) {
     process.stderr.write(`${roundGate.message}\n`);
     return 1;

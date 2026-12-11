@@ -1618,6 +1618,17 @@
         "billing"
       ]
     },
+    "delete_rebate_program": {
+      "chain": "smoke-delete-rebate-program.sql",
+      "description": "Deleting a rebate program removes it and all of its claims in one transaction; a non-admin, a missing key and an unknown program are refused with nothing deleted; a retry with the same key replays and the key cannot be reused for another program.",
+      "covers": [
+        "delete_rebate_program"
+      ],
+      "area": [
+        "idempotency",
+        "security"
+      ]
+    },
     "create_planned_holds": {
       "chain": "smoke-planned-holds-drawn-sync.sql",
       "container_only": true,

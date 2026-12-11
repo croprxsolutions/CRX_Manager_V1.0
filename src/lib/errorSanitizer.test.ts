@@ -23,6 +23,7 @@ describe('sanitizeError', () => {
     ['REBATE_CLAIM_ORDER_DELETED', 'The selected order was deleted. Choose another order'],
     ['REBATE_CLAIM_LINKS_CHANGED_RETRY', 'Nothing was saved. Refresh Rebates and select the claim details again'],
     ['CLAIM_AMOUNT_INVALID', 'Claim amount must be more than $0.00'],
+    ['REBATE_PROGRAM_NOT_FOUND: this rebate program no longer exists', 'This rebate program was already deleted. The list has been refreshed'],
     ['PAGE_ACCESS_DENIED', 'You do not have access to this page. Ask an administrator if you need access'],
   ])('explains the rebate claim refusal %s', (message, expected) => {
     expect(sanitizeError({ message })).toBe(expected);

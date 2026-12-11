@@ -20217,6 +20217,10 @@ export type Database = {
         }
         Returns: Json
       }
+      delete_rebate_program: {
+        Args: { p_idempotency_key?: string; p_program_id: string }
+        Returns: Json
+      }
       delete_vendor: {
         Args: { p_idempotency_key?: string; p_vendor_id: string }
         Returns: Json

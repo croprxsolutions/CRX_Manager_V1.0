@@ -1163,8 +1163,9 @@ export default function QuoteBuilder() {
 
   // Only the newest read may set the display: an older one (another booking, or before a save) is dropped.
   const plannedHoldsReadRef = useRef(0);
-  const shownQuoteIdRef = useRef<string | null>(null);
-  useLayoutEffect(() => { shownQuoteIdRef.current = quoteId; }, [quoteId]);
+  // undefined once this page is left, so a late answer can tell (Luna on KI-193, LOW).
+  const shownQuoteIdRef = useRef<string | null | undefined>(null);
+  useLayoutEffect(() => { shownQuoteIdRef.current = quoteId; return () => { shownQuoteIdRef.current = undefined; }; }, [quoteId]);
   const loadActivePlannedHolds = useCallback(async (targetQuoteId: string) => {
     // A late read for a booking no longer on screen (a save that finished after another booking
     // opened) neither starts nor cancels the shown booking's read.
@@ -3168,12 +3169,29 @@ export default function QuoteBuilder() {
     setTemplateDescription('');
   };
 
+  // Off-season products (20270424000000, Mason 2026-12-08): a template or rollover leaves a turned-off product's
+  // lines out and names it, or refuses when nothing else is left. The note stays until dismissed: the rep may need
+  // the names after the Unsaved Changes prompt or once the new quote has loaded (Sol on #3403, MED).
+  const noteLeftOut = (names: string[] | undefined, quoteNumber: string) => {
+    if (!names?.length) return;
+    const one = names.length === 1;
+    // Named by quote: the note stays across screens, so it must say which quote it is for (Sol on cd8bf22cf, HIGH 2).
+    toast('warning', `${quoteNumber}: ${names.length} off-season product${one ? ' was' : 's were'} left out: ${names.join(', ')}. `
+      + `Add ${one ? 'it' : 'them'} by hand once ${one ? 'it is' : 'they are'} turned back on.`, { sticky: true });
+  };
+  const allTurnedOff = (error: unknown) => {
+    const detail = rpcCodeDetail(error, RpcErrorCodes.QUOTE_ALL_PRODUCTS_TURNED_OFF)
+      ?? rpcCodeDetail(error, RpcErrorCodes.ROLLOVER_PRODUCT_TURNED_OFF);
+    return detail ? detail.charAt(0).toUpperCase() + detail.slice(1) : null;
+  };
+
   // Create from template handler
   const createFromTemplate = async (templateId: string) => {
     if (!templateId || !customerId || !profile) return;
     // One key per customer until a quote is confirmed: this RPC checks only the key, so an edited retry after a
     // lost reply must replay the quote it already created rather than create a second one.
     const ftScope = customerId;
+    const shownAtStart = quoteId;
     setCreatingFromTemplate(true);
     try {
       const { data, error } = await supabase.rpc('create_quote_from_template', {
@@ -3182,9 +3200,14 @@ export default function QuoteBuilder() {
         p_performed_by: profile.id,
         p_idempotency_key: fromTemplateIdem.getKeyFor(ftScope),
       });
-      if (error) { toast('error', 'Failed to create from template'); return; }
-      const result = assertRpcResult<{ quote_id: string; quote_number: string }>(data, 'create_quote_from_template');
+      if (error) { toast('error', allTurnedOff(error) ?? 'Failed to create from template'); return; }
+      const result = assertRpcResult<{ quote_id?: string; quote_number: string; left_out_products?: string[] }>(data, 'create_quote_from_template');
       fromTemplateIdem.resetKeyFor(ftScope);
+      // A retry past the receipt answers only "Already processed", with no quote (Luna on KI-193, MED).
+      if (!result.quote_id) { toast('info', 'This quote was already created. Find it under Quotes.'); return; }
+      noteLeftOut(result.left_out_products, result.quote_number);
+      // The rep may have moved on while it ran; the note names the new quote (Luna on KI-193, LOW).
+      if (shownQuoteIdRef.current !== shownAtStart) return;
       // The draft now exists: a stale dirty check must not hold the rep here, where a second pick makes a second draft.
       skipUnsavedPromptRef.current = true;
       navigate(`/quotes/${result.quote_id}`);
@@ -3213,6 +3236,7 @@ export default function QuoteBuilder() {
     // One key per source quote until confirmed: this RPC checks only the key, so a changed season after a lost
     // reply must replay the rollover it already made rather than create a second quote.
     const rollScope = quoteId;
+    const shownAtStart = quoteId;
     const opening = rolloverOpeningRef.current;
     const { data, error } = await supabase.rpc('rollover_quote_to_season', {
       p_quote_id: quoteId,
@@ -3227,18 +3251,21 @@ export default function QuoteBuilder() {
         // The server names the booking it was already rolled over to; cleaned like the Send path (Sol B7 r2 LOW 21).
         toast('error', sanitizeError(error));
       } else {
-        toast('error', 'Failed to roll over quote');
+        toast('error', allTurnedOff(error) ?? 'Failed to roll over quote');
       }
       return;
     }
-    const result = assertRpcResult<{ quote_id: string; quote_number: string; season: number; remainder_rollover: boolean }>(data, 'rollover_quote_to_season');
+    const result = assertRpcResult<{ quote_id?: string; quote_number: string; season: number; remainder_rollover: boolean; left_out_products?: string[] }>(data, 'rollover_quote_to_season');
     rolloverIdem.resetKeyFor(rollScope);
     // The page stays mounted on the new quote: a dialog left open would roll the new draft over on the next press.
     // Only the opening and visit that sent it: a late reply never closes a dialog opened again, or one the route
     // carried away and back (Back, Forward, a link) while the reply was pending (Sol r1-r4 MED).
     if (rolloverOpeningRef.current === opening && routeQuoteIdRef.current === rollScope) setShowRolloverModal(false);
+    if (!result.quote_id) { toast('info', 'This rollover was already made. Find the new booking under Quotes.'); return; }
     toast('success', `Rolled over to season ${result.season}: ${result.quote_number}`);
-    navigate(`/quotes/${result.quote_id}`);
+    noteLeftOut(result.left_out_products, result.quote_number);
+    // The rep may have moved on while it ran; the toast names the new booking (Luna on KI-193, LOW).
+    if (shownQuoteIdRef.current === shownAtStart) navigate(`/quotes/${result.quote_id}`);
   };
 
   // Download and the preview print the same data (the email builds its own, with the stored expiry).
@@ -6755,7 +6782,9 @@ export default function QuoteBuilder() {
           <div className="space-y-4">
             <p className="text-sm text-secondary">
               Creates a new draft quote with the same products and program structure,
-              but with updated pricing from current product prices.
+              but with updated pricing from current product prices. On an open booking, a product that
+              is turned off (off-season) and still has anything left must be turned back on first; on a
+              finished booking it is left out, and you are told which.
               An open booking's sections keep their level (Firm, Maybe or Just quoting), and their
               need dates move to the target season; Firm holds stock once the new quote is sent.
               A finished booking starts as Just quoting with no need dates.

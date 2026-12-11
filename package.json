@@ -48,6 +48,7 @@
     "proof:vendor-bill-period-close": "node scripts/smoke/vendor-bill-period-close-readiness.test.mjs && node scripts/smoke/prove-vendor-bill-period-close-concurrency.mjs",
     "proof:offline-job-lost-reply": "node scripts/smoke/prove-offline-job-completion-lost-reply-real-schema.mjs",
     "proof:opening-balances": "node scripts/smoke/prove-opening-balances-real-schema.mjs",
+    "proof:m14-rep-scope": "node scripts/smoke/prove-m14-rep-scope-real-schema.mjs",
     "proof:undo-paths": "node scripts/smoke/undo-paths/run.mjs",
     "proof:rollover-close-prompt": "node scripts/smoke/prove-rollover-close-prompt-real-schema.mjs",
     "proof:pricing-phase1a": "node scripts/smoke/prove-supplier-pricing-phase1a.mjs",

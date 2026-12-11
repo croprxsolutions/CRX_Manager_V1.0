@@ -820,8 +820,8 @@ export default function QuoteBuilder() {
   } | null>(null);
   const [productQuery, setProductQuery] = useState('');
   const [productCategory, setProductCategory] = useState<ProductCategoryFilter>('All');
-  // How many picker rows show; tied to the search, category and target so any change starts again at 50.
-  const [productRowLimit, setProductRowLimit] = useState({ key: '', count: PRODUCT_PICKER_PAGE });
+  // How many picker rows show; any change of search, category, target or reopening starts again at 50.
+  const [productRowCount, setProductRowCount] = useState(PRODUCT_PICKER_PAGE);
   const productListRef = useRef<HTMLDivElement>(null);
   const [keepProductPickerOpen, setKeepProductPickerOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
@@ -4776,8 +4776,10 @@ export default function QuoteBuilder() {
         parentIndex.get(p.id)?.nickname?.toLowerCase().includes(q)
     );
   }, [parentIndex, products, productQuery, productCategory]);
-  const productRowKey = `${productQuery}|${productCategory}|${productSearchOpen?.sectionKey}|${productSearchOpen?.itemKey}`;
-  const productRowCount = productRowLimit.key === productRowKey ? productRowLimit.count : PRODUCT_PICKER_PAGE;
+  useEffect(() => {
+    setProductRowCount(PRODUCT_PICKER_PAGE);
+    if (productListRef.current) productListRef.current.scrollTop = 0;
+  }, [productQuery, productCategory, productSearchOpen]);
   const productsLeft = Math.max(0, filteredProducts.length - productRowCount);
 
   const fmt = formatUSD; // quote math is dollar-denominated (not cents)
@@ -6028,6 +6030,8 @@ export default function QuoteBuilder() {
                       onChange={(e) => updateSectionField(sec._key, 'section_header_notes', e.target.value || null)}
                       id={`section-note-input-${sec._key}`}
                       onFocus={openSectionNote}
+                      // Another rep's booking: Save refuses note changes, so the box is not offered.
+                      disabled={planningLocked}
                       aria-labelledby={`section-note-${sec._key}`}
                       rows={2}
                       placeholder="Section notes for grower (shown above products on PDF)..."
@@ -6037,7 +6041,8 @@ export default function QuoteBuilder() {
                 </div>
               )}
               {/* Note printed below the section (section_notes): only from older quotes, rollover, templates or import. */}
-              {!!sec.section_notes && (
+              {/* Cleared text stays '' (saved as no note) so the box stays while the rep retypes; Remove sets null. */}
+              {sec.section_notes != null && (
                 <div className="px-3 md:px-4 pt-2">
                   <div className="pb-1">
                     <div className="mb-1 flex items-center gap-2 text-xs text-secondary">
@@ -6045,6 +6050,7 @@ export default function QuoteBuilder() {
                       <button
                         type="button"
                         onClick={() => updateSectionField(sec._key, 'section_notes', null)}
+                        disabled={planningLocked}
                         aria-label="Remove the note printed below this section"
                         className={`${LINK_BOX} font-medium text-crx-green hover:underline`}
                       >
@@ -6053,7 +6059,8 @@ export default function QuoteBuilder() {
                     </div>
                     <textarea
                       value={sec.section_notes}
-                      onChange={(e) => updateSectionField(sec._key, 'section_notes', e.target.value || null)}
+                      onChange={(e) => updateSectionField(sec._key, 'section_notes', e.target.value)}
+                      disabled={planningLocked}
                       aria-labelledby={`section-footer-note-${sec._key}`}
                       rows={2}
                       className="w-full text-base md:text-sm border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green resize-y"
@@ -6655,7 +6662,7 @@ export default function QuoteBuilder() {
           <div ref={productListRef} className="max-h-80 overflow-y-auto divide-y divide-gray-50">
             {filteredProducts.length === 0 ? (
               <p className="text-sm text-secondary py-4 text-center">
-                No products found
+                {productCategory === 'All' ? 'No products found' : `No products found in ${productCategory}. Try All.`}
               </p>
             ) : (
               filteredProducts.slice(0, productRowCount).map((p) => {
@@ -6688,7 +6695,7 @@ export default function QuoteBuilder() {
               <button
                 type="button"
                 onClick={() => {
-                  setProductRowLimit({ key: productRowKey, count: productRowCount + PRODUCT_PICKER_PAGE });
+                  setProductRowCount(productRowCount + PRODUCT_PICKER_PAGE);
                   // The button leaves once nothing is left; focus then moves to the last row instead of the page.
                   if (productsLeft <= PRODUCT_PICKER_PAGE) {
                     requestAnimationFrame(() => (productListRef.current?.lastElementChild as HTMLElement | null)?.focus());

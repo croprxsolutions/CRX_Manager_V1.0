@@ -55,6 +55,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Staging proof reminder after an agent lands a PR into staging (#3387)
 * Warn when migration files are renamed from their directory (#3459)
 * Show EPA lookup failures beside their registration (#3473)
 * Preserve newer Customer Documents drafts during uploads (#3476)

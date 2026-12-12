@@ -124,6 +124,7 @@ export default function DeliveryRemainders() {
   const customerCount = new Set(remainders.filter((r) => r.status === 'pending').map((r) => r.customer_id)).size;
 
   const handleCreateFollowup = async (deliveryId: string) => {
+    if (creating !== null) return;
     const startedBrowserPath = window.location.pathname;
     setCreating(deliveryId);
     try {
@@ -151,8 +152,9 @@ export default function DeliveryRemainders() {
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_followup_delivery' } });
       toast('error', sanitizeError(err));
+    } finally {
+      setCreating(null);
     }
-    setCreating(null);
   };
 
   const columns: Column<RemainderRow>[] = [
@@ -264,6 +266,7 @@ export default function DeliveryRemainders() {
             size="sm"
             icon={<Truck className="w-3 h-3" />}
             onClick={(e) => { e.stopPropagation(); handleCreateFollowup(row.original_delivery_id); }}
+            disabled={creating !== null}
             loading={creating === row.original_delivery_id}
           >
             Follow-up

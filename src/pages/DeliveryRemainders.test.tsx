@@ -105,6 +105,21 @@ describe('Delivery Remainders list', () => {
     expect(screen.getByText('DEL-801').tagName).not.toBe('BUTTON');
   });
 
+  it('keeps other follow-up buttons disabled until the current operation finishes', async () => {
+    mocks.deniedPages = ['deliveries'];
+    mocks.rows.push({ ...remainder(), id: 'remainder-2', original_delivery_id: 'delivery-2' });
+    let finish!: (result: unknown) => void;
+    mocks.rpc.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    renderPage();
+    const [first, second] = await screen.findAllByRole('button', { name: 'Follow-up' });
+    fireEvent.click(first);
+    expect(second).toBeDisabled();
+    fireEvent.click(second);
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+    finish({ data: { delivery_id: 'followup-1', delivery_number: 'DEL-802', item_count: 1 }, error: null });
+    await waitFor(() => expect(second).toBeEnabled());
+  });
+
   it.each(['address-change', 'unmount'] as const)('does not navigate after a late save (%s)', async (exit) => {
     let resolveRpc!: (value: unknown) => void;
     mocks.rpc.mockReturnValue(new Promise((resolve) => { resolveRpc = resolve; }));

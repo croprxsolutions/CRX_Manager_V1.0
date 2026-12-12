@@ -310,7 +310,9 @@ test('a replacement recalculates a typed quantity from its own rate and the acre
   await expect(page.getByText('Typed quantity cleared. Enter a rate for this product', { exact: true })).toBeVisible();
   await expect(qty).not.toHaveValue('10');
   await test.info().attach('typed-quantity-no-default', { body: await page.screenshot(), contentType: 'image/png' });
+  const confirm = page.getByRole('button', { name: "Yes, they're right" });
   await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  if (await confirm.isVisible({ timeout: 2000 }).catch(() => false)) await confirm.click();
   await expect(page.getByText(`"${products[2].name}" in "Section 1" has acres but no rate. Both are required.`)).toBeVisible();
 
   // To B (1 Gal default): 1 Gal x 80 acres = 80, saved as worked out.
@@ -319,7 +321,10 @@ test('a replacement recalculates a typed quantity from its own rate and the acre
   await expect(qty).toHaveValue('80');
   await expect(page.getByText('Entered by hand', { exact: true })).toHaveCount(0);
   await test.info().attach('typed-quantity-recalculated', { body: await page.screenshot(), contentType: 'image/png' });
-  await saveQuote(page);
+  const resaved = page.waitForResponse((r) => r.url().endsWith('/rpc/save_quote'));
+  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  if (await confirm.isVisible({ timeout: 2000 }).catch(() => false)) await confirm.click();
+  expect((await resaved).ok()).toBe(true);
   await expect.poll(() => stored(quoteId)).toEqual([expect.objectContaining({
     product_id: products[1].id, actual_rate: 1, rate_unit: 'Gal', acres: 80, total_units_needed: 80, total_price: 580,
   })]);

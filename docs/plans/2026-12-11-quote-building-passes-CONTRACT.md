@@ -78,7 +78,7 @@ Sources of the decisions: master list v3 PR 7 and action plan v2 PR C1 (`docs/pl
 
 ### E1 Acres for this section
 - A box in the section header plus "Fill blank lines" (label says "blank or 0"). It sets acres only on product lines whose acres are blank or 0 (the same rule as the field fill, QB:2367), with `acres_source: 'typed'` and no prefill marker. Except for the correction below, it leaves all other acres alone. It never changes a `units_direct` line's typed quantity (quoteCalc.ts:178-202), and never marks acres "from field".
-- A second fill before Save or reload can correct a typo only on lines this box filled and whose acres still match that fill. See the open decision at the end for intervening product or rate edits. A manual acreage edit ends that eligibility, even if the rep retypes the same positive value. Blank or zero still qualifies as blank. A copy has fresh keys and never inherits the original’s refill history.
+- A second fill before Save or reload can correct a typo only on lines this box filled and whose acres still match that fill. Intervening product or rate edits follow Mason's second-Fill decision at the end. A manual acreage edit ends that eligibility, even if the rep retypes the same positive value. Blank or zero still qualifies as blank. A copy has fresh keys and never inherits the original’s refill history.
 - Every changed line goes through `recalcItem`; disabled until reference data is ready, by the locks above, and on a live-job section (its acres are frozen, SQ:1168-1195).
 - Accepts a number > 0 with the same parsing as a line's Acres box; anything else does nothing. Enter in the box runs Fill, never Save. After Fill report how many lines were filled and how many corrected. If neither applies, say “No eligible lines to fill”.
 - The box value belongs to its section (by `_key`), is cleared after Fill and on reload, does not mark the quote unsaved, and is never saved.
@@ -217,6 +217,6 @@ Labels: FIX = contract changed; REFUTED = wrong, evidence given; PRE-EXISTING = 
 - Save receipts and stale-editor recovery (18, 21, 61-63); undoing a saved copy after a job (65); name length (67).
 
 ## Open decisions for Mason
-**One open case for a second Fill.** The rep fills 120 acres, edits a product or its rate, then corrects the pass to 100. Should the edited line follow the correction? Recommendation pending Mason’s answer — protect a changed product at 120 and retain the acreage warning. Let rate-only edits follow the correction. Alternatives are to protect both types of edit or to refill both while retaining the product warning. Do not treat this recommendation as approval. Leave only this case pending.
+**Second Fill (decided by Mason, 2026-12-12).** The rep fills 120 acres, edits a product or its rate, then corrects the pass to 100. A line whose only change was its rate follows the correction to 100. A line whose product changed stays at 120 and keeps the acreage warning.
 
 Mason settled the replacement quantity and note positions on December 12. The common-acre requirement covers all product lines under the original F2 rule, including manual quantities. The existing booking draw order remains unchanged in PR 7.

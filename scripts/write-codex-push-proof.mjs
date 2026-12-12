@@ -749,6 +749,26 @@ export function storeCodexInstallDirs({ spawn = spawnSync } = {}) {
   return dirs;
 }
 
+// "codex-cli 0.177.1" -> [0, 177, 1, 1]; a pre-release ("-alpha.3.2") ends in 0 so it
+// sorts below the release of the same number. Unreadable -> null.
+export function codexCliVersion(exe, { spawn = spawnSync } = {}) {
+  const result = spawn(exe, ["--version"], { encoding: "utf8", timeout: 15_000, windowsHide: true });
+  return parseCodexCliVersion(result.error ? "" : result.stdout);
+}
+
+export function parseCodexCliVersion(text) {
+  const match = /codex-cli (\d+)\.(\d+)\.(\d+)(-\S+)?/.exec(String(text || ""));
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3]), match[4] ? 0 : 1] : null;
+}
+
+// Positive when a is newer. A readable version beats an unreadable one; two
+// pre-releases of the same number tie (file time decides).
+export function compareCodexVersions(a, b) {
+  if (!a || !b) return (a ? 1 : 0) - (b ? 1 : 0);
+  for (let i = 0; i < 4; i += 1) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+}
+
 export function codexExecutable({
   platform = process.platform,
   home = homedir(),
@@ -758,6 +778,7 @@ export function codexExecutable({
   statFn = statSync,
   storeInstallDirs = platform === "win32" ? storeCodexInstallDirs : () => [],
   realPath = realpathSync.native,
+  readVersion = codexCliVersion,
 } = {}) {
   const root = binRoot || defaultCodexBinRoot(platform, home);
   const exe = platform === "win32" ? "codex.exe" : "codex";
@@ -780,17 +801,23 @@ export function codexExecutable({
       if (!isTrustedStoreCodexPath(candidate) || !pathExists(candidate)) return false;
       try { return isTrustedStoreCodexPath(realPath(candidate)); } catch { return false; }
     });
-  // Newest file wins across both places (the app refreshes whichever it still updates).
-  const candidates = entries
+  const found = entries
     .map((dir) => (platform === "win32" ? path.win32 : path.posix).join(root, dir, exe))
     .filter((candidate) => pathExists(candidate))
-    .concat(storeCandidates)
+    .concat(storeCandidates);
+  // Highest `codex --version` wins across both places; file time only breaks ties.
+  // Every candidate here is already trusted, so asking it for its version is safe.
+  const candidates = found
     .map((candidate) => {
       let mtime = 0;
       try { mtime = statFn(candidate).mtimeMs; } catch { mtime = 0; }
-      return { candidate, mtime };
+      let version = null;
+      if (found.length > 1) {
+        try { version = readVersion(candidate); } catch { version = null; }
+      }
+      return { candidate, mtime, version };
     })
-    .sort((a, b) => b.mtime - a.mtime);
+    .sort((a, b) => compareCodexVersions(b.version, a.version) || b.mtime - a.mtime);
   if (candidates.length === 0) {
     throw new Error(
       `Trusted Codex CLI not found under ${root} or in the Codex app's Store package${storeProblem}. ` +

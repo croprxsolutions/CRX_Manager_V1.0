@@ -108,7 +108,7 @@ describe('NewPurchaseOrder unsaved changes', () => {
     await new Promise((r) => setTimeout(r, 400));
     expect(dirty.values).not.toContain(true);
 
-    fireEvent.change(screen.getByPlaceholderText('Internal notes about this PO...'), { target: { value: 'call first' } });
+    fireEvent.change(screen.getByLabelText('Notes printed on the PO (optional)'), { target: { value: 'call first' } });
     expect(dirty.values[dirty.values.length - 1]).toBe(true);
   });
 

@@ -207,7 +207,7 @@ describe('Section 9 AP and receiving intent binding', () => {
     expect(purchaseOrderDetail).toContain('const disposition = await receiveIntent.classifyFailure(error)');
     expect(purchaseOrderDetail).toContain("disposition === 'definitive'");
     expect(purchaseOrderDetail).toContain('Retry Exact Receiving');
-    expect(purchaseOrderDetail).toContain('disabled={receiveIntent.isIntentLocked}');
+    expect(purchaseOrderDetail).toContain('disabled={saving || receiveIntent.isIntentLocked}');
     expect(idempotency).toContain("candidate.message === 'IDEMPOTENCY_INTENT_MISMATCH'");
 
     expect(newVendorBill).toContain("getIdempotencyMismatchResult(error, 'create_vendor_bill')");

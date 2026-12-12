@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { parseLocalDate } from '../lib/dateUtils';
+import { localToday, parseLocalDate } from '../lib/dateUtils';
 import {
   Plus,
   Upload,
@@ -37,8 +37,14 @@ import { SkeletonTable, SkeletonCard } from '../components/ui/Skeleton';
 import type { PurchaseOrder } from '../types';
 import { PURCHASE_ORDER_COLUMNS, withAdminCosts } from '../lib/costFields';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { applyTableSearchSort } from '../lib/tableSearchSort';
 
 const CANCELLABLE = ['draft', 'submitted'];
+const PO_SEARCH_KEYS = ['po_number', 'vendor'];
+const OUTSTANDING_SEARCH_KEYS = ['product_name', 'vendor', 'po_number'];
+const isCancellable = (po: PurchaseOrder) => CANCELLABLE.includes(po.status);
+const isOverdue = (date: string | null, today: string) => !!date && date < today;
+const formatPdfDate = (date: unknown) => fmtDateCSV(date) || '-';
 
 /* ── Outstanding item shape (joined from PO items + PO header) ── */
 interface OutstandingItem {
@@ -71,6 +77,7 @@ export default function PurchaseOrders() {
   // A failed read shows "could not be loaded", never "No purchase orders" and zero counts.
   const [loadFailed, setLoadFailed] = useState(false);
   const [statusFilter, setStatusFilter] = useState('');
+  const [poSearch, setPoSearch] = useState('');
   /* Admins: purchase orders with a rep line at an unconfirmed catalog cost (20261021140000) */
   const [costReviewPoIds, setCostReviewPoIds] = useState<Set<string>>(new Set());
   const [costReviewOnly, setCostReviewOnly] = useState(false);
@@ -84,10 +91,11 @@ export default function PurchaseOrders() {
 
   /* ── Outstanding items state ── */
   const [outstandingItems, setOutstandingItems] = useState<OutstandingItem[]>([]);
-  const [outstandingLoading, setOutstandingLoading] = useState(false);
+  const [outstandingLoading, setOutstandingLoading] = useState(true);
   // A failed read shows "could not be loaded", never "All PO items have been fully received" and $0.
   const [outstandingFailed, setOutstandingFailed] = useState(false);
   const [vendorFilter, setVendorFilter] = useState('');
+  const [outstandingSearch, setOutstandingSearch] = useState('');
 
   const canManagePO = role === 'admin' || role === 'sales_rep';
   const canBulkAction = canManagePO;
@@ -176,7 +184,7 @@ export default function PurchaseOrders() {
         product:products(product_name),
         purchase_orders!inner(po_number, vendor, status, expected_delivery_date)
       `, { count: 'exact' })
-      .not('purchase_orders.status', 'in', '("cancelled","fully_received","closed")')
+      .in('purchase_orders.status', ['submitted', 'partially_received'])
       .order('id')
       .range(from, to)));
     if (seq !== fetchOutstandingSeq.current) return;
@@ -259,6 +267,9 @@ export default function PurchaseOrders() {
     return true;
   });
 
+  const visiblePOs = applyTableSearchSort(filtered, PO_SEARCH_KEYS, poSearch, null, 'asc');
+  const selectablePOs = visiblePOs.filter(isCancellable);
+
   /* ─── Outstanding items stats & filtering ─── */
   const outstandingVendors = useMemo(
     () => [...new Set(outstandingItems.map((i) => i.vendor))].sort(),
@@ -266,33 +277,36 @@ export default function PurchaseOrders() {
   );
 
   const filteredOutstanding = useMemo(
-    () => vendorFilter ? outstandingItems.filter((i) => i.vendor === vendorFilter) : outstandingItems,
-    [outstandingItems, vendorFilter]
+    () => applyTableSearchSort(
+      vendorFilter ? outstandingItems.filter((i) => i.vendor === vendorFilter) : outstandingItems,
+      OUTSTANDING_SEARCH_KEYS, outstandingSearch, null, 'asc'
+    ),
+    [outstandingItems, outstandingSearch, vendorFilter]
   );
 
+  const today = localToday();
   const outstandingStats = useMemo(() => {
     const totalItems = filteredOutstanding.length;
-    const totalQty = filteredOutstanding.reduce((s, i) => s + i.quantity_remaining, 0);
+    const unit = filteredOutstanding[0]?.unit_size?.trim();
+    const singleUnit = unit && filteredOutstanding.every((i) => i.unit_size?.trim().toLowerCase() === unit.toLowerCase());
+    const totalQty = singleUnit ? filteredOutstanding.reduce((s, i) => s + i.quantity_remaining, 0) : null;
     const totalValue = purchaseOrderCentsToDollars(
       filteredOutstanding.reduce((s, i) => s + i.outstanding_value_cents, 0));
     const vendorCount = new Set(filteredOutstanding.map((i) => i.vendor)).size;
-    const overdue = filteredOutstanding.filter((i) => {
-      if (!i.expected_delivery_date) return false;
-      return parseLocalDate(i.expected_delivery_date) < new Date();
-    }).length;
-    return { totalItems, totalQty, totalValue, vendorCount, overdue };
-  }, [filteredOutstanding]);
+    const overdue = filteredOutstanding.filter((i) => isOverdue(i.expected_delivery_date, today)).length;
+    return { totalItems, totalQty, unit, totalValue, vendorCount, overdue };
+  }, [filteredOutstanding, today]);
 
   // ─── Row selection (PO list tab) ───
   const { selected, toggleSelect, toggleAll, clearSelection, selectedCount, selectedRows, allSelected } =
     useRowSelection({
-      data: filtered,
+      data: selectablePOs,
+      pruneTo: selectablePOs,
       getId: (p) => p.id,
-      isSelectable: (p) => CANCELLABLE.includes(p.status),
     });
 
   const checkboxCol = useMemo(
-    () => createCheckboxColumn<PurchaseOrder>(selected, toggleSelect, (p) => p.id, (p) => CANCELLABLE.includes(p.status)),
+    () => createCheckboxColumn<PurchaseOrder>(selected, toggleSelect, (p) => p.id, isCancellable),
     [selected, toggleSelect]
   );
 
@@ -360,12 +374,7 @@ export default function PurchaseOrders() {
       key: 'product_name',
       header: 'Product',
       sortable: true,
-      render: (row) => (
-        <div>
-          <span className="font-medium">{row.product_name}</span>
-          {row.unit_size && <span className="text-xs text-secondary ml-1">({row.unit_size})</span>}
-        </div>
-      ),
+      render: (row) => <span className="font-medium">{row.product_name}</span>,
     },
     {
       key: 'quantity_ordered',
@@ -383,7 +392,11 @@ export default function PurchaseOrders() {
       key: 'quantity_remaining',
       header: 'Remaining',
       sortable: true,
-      render: (row) => <span className="font-mono font-semibold text-amber-600">{row.quantity_remaining}</span>,
+      render: (row) => (
+        <span className="font-mono font-semibold text-amber-600">
+          {row.quantity_remaining}{row.unit_size ? ` ${row.unit_size}` : ''}
+        </span>
+      ),
     },
     {
       key: 'outstanding_value',
@@ -408,11 +421,11 @@ export default function PurchaseOrders() {
       render: (row) => {
         if (!row.expected_delivery_date) return <span className="text-gray-300">—</span>;
         const d = parseLocalDate(row.expected_delivery_date);
-        const isOverdue = d < new Date();
+        const overdue = isOverdue(row.expected_delivery_date, today);
         return (
-          <span className={isOverdue ? 'text-red-600 font-medium' : ''}>
+          <span className={overdue ? 'text-red-600 font-medium' : ''}>
             {d.toLocaleDateString()}
-            {isOverdue && <AlertTriangle className="w-3 h-3 inline ml-1" />}
+            {overdue && <AlertTriangle className="w-3 h-3 inline ml-1" />}
           </span>
         );
       },
@@ -440,8 +453,8 @@ export default function PurchaseOrders() {
         { header: 'Vendor', key: 'vendor' },
         { header: 'Status', key: 'status' },
         ...(isAdmin ? [{ header: 'Total Cost', key: 'total_cost', align: 'right' as const, format: (v: unknown) => fmt(Number(v)) }] : []),
-        { header: 'Submitted', key: 'submitted_date', format: (v) => v ? new Date(String(v)).toLocaleDateString() : '-' },
-        { header: 'Expected', key: 'expected_delivery_date', format: (v) => v ? new Date(String(v)).toLocaleDateString() : '-' },
+        { header: 'Submitted', key: 'submitted_date', format: formatPdfDate },
+        { header: 'Expected', key: 'expected_delivery_date', format: formatPdfDate },
       ];
       await downloadReportPdf({
         title: 'Purchase Orders',
@@ -482,11 +495,12 @@ export default function PurchaseOrders() {
         { header: 'Vendor', key: 'vendor' },
         { header: 'PO #', key: 'po_number' },
         { header: 'Product', key: 'product_name' },
+        { header: 'Unit', key: 'unit_size' },
         { header: 'Ordered', key: 'quantity_ordered', align: 'right' },
         { header: 'Received', key: 'quantity_received', align: 'right' },
         { header: 'Remaining', key: 'quantity_remaining', align: 'right' },
         ...(isAdmin ? [{ header: 'Value', key: 'outstanding_value', align: 'right' as const, format: (v: unknown) => fmt(Number(v)) }] : []),
-        { header: 'Expected', key: 'expected_delivery_date', format: (v) => v ? new Date(String(v)).toLocaleDateString() : '-' },
+        { header: 'Expected', key: 'expected_delivery_date', format: formatPdfDate },
       ];
       await downloadReportPdf({
         title: 'Outstanding PO Items',
@@ -588,7 +602,7 @@ export default function PurchaseOrders() {
               icon={<Download className="w-4 h-4" />}
               showChevron={false}
               onClick={handleExportOutstandingCSV}
-              disabled={filteredOutstanding.length === 0}
+              disabled={outstandingLoading || filteredOutstanding.length === 0}
             >
               Export CSV
             </Button>
@@ -597,7 +611,7 @@ export default function PurchaseOrders() {
               icon={<FileText className="w-4 h-4" />}
               showChevron={false}
               onClick={handleExportOutstandingPDF}
-              disabled={filteredOutstanding.length === 0 || exporting}
+              disabled={outstandingLoading || filteredOutstanding.length === 0 || exporting}
             >
               {exporting ? 'Generating...' : 'Download PDF'}
             </Button>
@@ -696,11 +710,12 @@ export default function PurchaseOrders() {
           <Card padding={false}>
             <div className="p-5">
               <DataTable<PurchaseOrder>
-                data={filtered}
+                data={visiblePOs}
                 columns={columns}
                 searchable
                 searchPlaceholder="Search purchase orders..."
-                searchKeys={['po_number', 'vendor']}
+                searchValue={poSearch}
+                onSearchChange={setPoSearch}
                 onRowClick={(row) => navigate(`/purchase-orders/${row.id}`)}
                 emptyTitle="No purchase orders"
                 emptyDescription="Create a PO to order products from vendors"
@@ -751,7 +766,7 @@ export default function PurchaseOrders() {
                         Costs to confirm ({costReviewFlagsLoaded ? costReviewPoIds.size : '?'})
                       </button>
                     )}
-                    {canBulkAction && filtered.length > 0 && (
+                    {canBulkAction && selectablePOs.length > 0 && (
                       <button
                         onClick={toggleAll}
                         className="px-3 py-2 text-xs font-medium text-secondary hover:text-nav-dark transition-colors"
@@ -771,7 +786,7 @@ export default function PurchaseOrders() {
       {activeTab === 'outstanding' && (
         <>
           {/* Summary Cards: hidden after a failed read, where the totals would read 0 and $0 */}
-          {!outstandingFailed && (
+          {!outstandingLoading && !outstandingFailed && (
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
             <Card>
               <div className="flex items-center gap-3 mb-2">
@@ -790,7 +805,9 @@ export default function PurchaseOrders() {
                 <span className="text-sm text-secondary">Total Qty</span>
               </div>
               <p className="text-2xl font-semibold font-heading text-blue-600">
-                {outstandingStats.totalQty.toLocaleString()}
+                {outstandingStats.totalQty === null
+                  ? 'By line'
+                  : `${outstandingStats.totalQty.toLocaleString()} ${outstandingStats.unit}`}
               </p>
             </Card>
             {isAdmin && (
@@ -833,10 +850,11 @@ export default function PurchaseOrders() {
                 columns={isAdmin ? outstandingColumns : outstandingColumns.filter((c) => c.key !== 'outstanding_value')}
                 searchable
                 searchPlaceholder="Search by product, vendor, or PO#..."
-                searchKeys={['product_name', 'vendor', 'po_number']}
+                searchValue={outstandingSearch}
+                onSearchChange={setOutstandingSearch}
                 onRowClick={(row) => navigate(`/purchase-orders/${row.purchase_order_id}`)}
                 emptyTitle="No outstanding items"
-                emptyDescription="All PO items have been fully received"
+                emptyDescription="No submitted or partially received lines with stock left to receive match this view."
                 loading={outstandingLoading}
                 loadError={outstandingFailed}
                 onRetry={fetchOutstandingItems}
@@ -876,7 +894,7 @@ export default function PurchaseOrders() {
       />
 
       <BulkDeleteConfirmModal
-        open={cancelModalOpen}
+        open={cancelModalOpen && selectedCount > 0}
         onClose={() => setCancelModalOpen(false)}
         count={selectedCount}
         entityName="purchase order"

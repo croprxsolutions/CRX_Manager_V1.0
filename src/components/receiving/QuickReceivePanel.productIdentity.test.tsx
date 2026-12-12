@@ -249,14 +249,19 @@ describe('QuickReceivePanel Product identity', () => {
     }
   });
 
-  it.each([false, true])('restores and retries the saved receipt with a skipped first product: %s', async (skippedFirst) => {
+  it.each([
+    { skippedFirst: false, condition: 'short', duplicate: false },
+    { skippedFirst: true, condition: 'short', duplicate: false },
+    { skippedFirst: false, condition: 'damaged', duplicate: false },
+    { skippedFirst: false, condition: 'good', duplicate: true },
+  ])('reconciles saved receipts with condition $condition, duplicate=$duplicate, skip=$skippedFirst', async ({ skippedFirst, condition, duplicate }) => {
     const sourceItem = {
       key: 'frozen-line',
       product_id: 'product-b',
       product_name: 'Same Name',
       sku: 'SKU-B',
       quantity: 3,
-      condition: 'damaged',
+      condition,
       lot_number: '',
       notes: '',
     };
@@ -280,7 +285,7 @@ describe('QuickReceivePanel Product identity', () => {
     const frozenPayload = [{
       po_item_id: 'po-item-frozen',
       quantity: 3,
-      condition: 'damaged',
+      condition,
       lot_number: null,
       notes: null,
       storage_location: 'Main Warehouse',
@@ -303,7 +308,7 @@ describe('QuickReceivePanel Product identity', () => {
       intentIdentity: JSON.stringify({
         p_allow_over_receive: false,
         p_items: [{
-          condition: 'damaged',
+          condition,
           lot_number: null,
           notes: null,
           po_item_id: 'po-item-frozen',
@@ -323,7 +328,7 @@ describe('QuickReceivePanel Product identity', () => {
         matchResults: skippedFirst
           ? [{ ...frozenMatch, product_id: 'skipped-product', quantity_unmatched: 3, allocations: [] }, frozenMatch]
           : [frozenMatch],
-        sourceItems: [sourceItem],
+        sourceItems: duplicate ? [sourceItem, { ...sourceItem, key: 'duplicate-line', lot_number: 'Other lot' }] : [sourceItem],
       },
     };
     // A real reload retains both durable stores. localStorage renders the
@@ -338,7 +343,16 @@ describe('QuickReceivePanel Product identity', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: /retry exact receiving/i }));
+    const retry = await screen.findByRole('button', { name: /retry exact receiving/i });
+    if (condition === 'damaged' || duplicate) {
+      expect(retry).toBeDisabled();
+      expect(screen.getByText(/check receiving history with an admin/i)).toBeInTheDocument();
+      fireEvent.click(retry);
+      expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items', expect.anything());
+      expect(window.localStorage.getItem(storageKey)).toContain('"status":"pending"');
+      return;
+    }
+    fireEvent.click(retry);
 
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(
       'receive_po_items',
@@ -351,7 +365,45 @@ describe('QuickReceivePanel Product identity', () => {
     expect(await screen.findByText(/successfully received 1 item allocation/i)).toBeInTheDocument();
     await waitFor(() => expect(window.localStorage.getItem(storageKey)).toContain('"status":"resolved"'));
     expect(downloadReceivingPdf).not.toHaveBeenCalled();
-    expect(notifyDamagedReceiving).toHaveBeenCalledWith('PO-FROZEN', [expect.objectContaining({ condition: 'damaged', quantity: 3 })], 'po-frozen', ['receiving-b']);
+    expect(notifyDamagedReceiving).toHaveBeenCalledWith('PO-FROZEN', [expect.objectContaining({ condition: 'short', quantity: 3 })], 'po-frozen', ['receiving-b']);
+  });
+
+  it('holds unfinished or repeated product rows before requesting a match', async () => {
+    render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
+    const add = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Product' }));
+      fireEvent.click(await screen.findByRole('button', { name: /select product/i }));
+      fireEvent.click((await screen.findAllByRole('button', { name: /SKU-B.*Family B/i })).at(-1)!);
+    };
+
+    await add();
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity received' }), { target: { value: '3' } });
+    await add();
+    const review = screen.getByRole('button', { name: 'Review & Match (2 items)' });
+    fireEvent.click(review);
+    expect(mocks.toast).toHaveBeenCalledWith('error', 'Enter a quantity greater than zero for "Same Name".');
+    const quantities = screen.getAllByRole('spinbutton', { name: 'Quantity received' });
+    fireEvent.change(quantities[1], { target: { value: '4' } });
+    fireEvent.click(review);
+    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('receive separate lots one at a time'));
+    expect(quantities.map((input) => (input as HTMLInputElement).value)).toEqual(['3', '4']);
+    expect(mocks.rpc).not.toHaveBeenCalledWith('match_quick_receive_items', expect.anything());
+  });
+
+  it('locks quantity, vendor and product changes while the match is pending', async () => {
+    mocks.rpc.mockImplementationOnce(() => new Promise(() => {}));
+    render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Product' }));
+    fireEvent.click(await screen.findByRole('button', { name: /select product/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /SKU-B.*Family B/i }));
+    const quantity = screen.getByRole('spinbutton', { name: 'Quantity received' });
+    fireEvent.change(quantity, { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review & Match (1 item)' }));
+
+    expect(quantity).toBeDisabled();
+    expect(screen.getByPlaceholderText('Enter or select vendor...')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add Product' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove line item' })).toBeDisabled();
   });
 
   it.each(['foreign', 'corrupt'])('allows Back to Edit under a %s saved-request lock without receiving or clearing it', async (kind) => {

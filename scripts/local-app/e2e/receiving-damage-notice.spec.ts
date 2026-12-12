@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { localSql } from './local-db';
 
-test('Purchase Order Detail and Quick Receive send damage notices for saved items', async ({ page }) => {
+test('Purchase Order Detail and Quick Receive send one notice per admin for a Short receipt and its retry', async ({ page }) => {
   test.setTimeout(120_000);
   const email = process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''");
   const admin = localSql(`SELECT id FROM public.profiles WHERE email = '${email}' AND role = 'admin' AND is_active;`);
@@ -36,7 +36,7 @@ test('Purchase Order Detail and Quick Receive send damage notices for saved item
     INSERT INTO public.purchase_order_items (purchase_order_id, product_id, quantity_ordered, quantity_received, unit_cost, unit_size)
       VALUES ('${detail.po}', '${extraProduct}', 10, 0, 1.00, 'gal');
     COMMIT;`);
-  const conditionPicker = page.locator('select').filter({ has: page.locator('option[value="damaged"]') });
+  const conditionPicker = page.locator('select').filter({ has: page.locator('option[value="short"]') });
   let successfulNoticePairs = 0;
   await page.route('**/rest/v1/rpc/notify_damaged_receiving', async route => {
     const [notice, retry] = await Promise.all([route.fetch(), route.fetch()]);
@@ -51,7 +51,7 @@ test('Purchase Order Detail and Quick Receive send damage notices for saved item
         AND created_by IS NULL AND message LIKE '%${productName}%' AND message LIKE '%${poNumber}%';`))
       .toBe(String(activeAdmins));
     expect(localSql(`SELECT count(*) FROM public.receiving_records
-      WHERE po_item_id = '${line}' AND condition = 'damaged' AND quantity_received = 2;`)).toBe('1');
+      WHERE po_item_id = '${line}' AND condition = 'short' AND quantity_received = 2;`)).toBe('1');
   };
 
   await page.goto('/login');
@@ -63,7 +63,7 @@ test('Purchase Order Detail and Quick Receive send damage notices for saved item
   await page.getByRole('button', { name: 'Receive Items', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Receive Items' });
   for (const input of await dialog.getByRole('spinbutton').all()) await input.fill('2');
-  for (const picker of await conditionPicker.all()) await picker.selectOption('damaged');
+  for (const picker of await conditionPicker.all()) await picker.selectOption('short');
   await dialog.getByRole('button', { name: 'Review (2 items)' }).click();
   await dialog.getByRole('button', { name: 'Confirm & Receive' }).click();
   await expect(dialog).toHaveCount(0);
@@ -83,7 +83,7 @@ test('Purchase Order Detail and Quick Receive send damage notices for saved item
   await page.getByRole('button', { name: 'Add Product', exact: true }).click();
   await chooseProduct(quick.productName, '2');
   await page.getByRole('button', { name: 'Expand details' }).last().click();
-  await conditionPicker.selectOption('damaged');
+  await conditionPicker.selectOption('short');
   await page.getByRole('button', { name: /review & match \(2 items\)/i }).click();
   await page.getByRole('radio', { name: 'Skip this product entirely' }).check();
   await page.getByRole('button', { name: /confirm & receive/i }).click();

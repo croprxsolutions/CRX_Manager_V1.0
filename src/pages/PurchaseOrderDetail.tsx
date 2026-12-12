@@ -50,6 +50,8 @@ import { ProductSearchResultRow } from '../components/products/ProductSearchResu
 import { PRODUCT_COLUMNS, PURCHASE_ORDER_COLUMNS, PURCHASE_ORDER_ITEM_COLUMNS, withAdminCost, withAdminCosts } from '../lib/costFields';
 import ClearExpiredIntentButton from '../components/ClearExpiredIntentButton';
 import { toSentryError } from '../lib/sentryError';
+import { wholeItemMessage } from '../lib/units';
+import { BLOCKED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP, type UsableReceivingCondition } from '../lib/usableReceiving';
 
 const COST_CHANGE_SOURCE_LABEL: Record<PurchaseOrderCostChangeSource, string> = {
   entered: 'Entered on the PO',
@@ -79,9 +81,36 @@ const normalizeVendorName = (name: string) => name.trim().replace(/\s+/g, ' ').t
 /* ─── Per-item receive state ─── */
 interface ReceiveItemState {
   qty: string;
-  condition: ReceivingCondition;
+  condition: UsableReceivingCondition;
   lot_number: string;
   notes: string;
+}
+
+function invalidReceiptLine(items: PurchaseOrderItem[], entries: Record<string, ReceiveItemState>) {
+  for (const item of items) {
+    const entry = entries[item.id];
+    if (!entry) continue;
+    const quantity = Number(entry.qty);
+    const name = item.product?.product_name || item.product_name || 'this item';
+    if (!Number.isFinite(quantity) || quantity < 0) {
+      return `Enter zero or a positive quantity for "${name}".`;
+    }
+    if (quantity === 0 && (entry.condition !== 'good' || entry.lot_number.trim() || entry.notes.trim())) {
+      return `Enter a quantity greater than zero for "${name}", or remove its receipt details to skip it.`;
+    }
+  }
+  return null;
+}
+
+function fractionalReceiptLine(items: PurchaseOrderItem[], entries: Record<string, ReceiveItemState>) {
+  for (const item of items) {
+    const quantity = Number(entries[item.id]?.qty || '0');
+    if (quantity <= 0) continue;
+    const unit = item.product?.inventory_unit?.trim() || item.product?.unit_size?.trim() || '';
+    const message = wholeItemMessage(item.product?.product_name || item.product_name || 'This product', unit, quantity);
+    if (message) return message;
+  }
+  return null;
 }
 
 interface ReceivePoIntent {
@@ -152,6 +181,11 @@ export default function PurchaseOrderDetail() {
 
   /* Receive modal state */
   const [receiveOpen, setReceiveOpen] = useState(false);
+  const receiveFillRef = useRef<HTMLDivElement>(null);
+  const blockedRetry = receiveIntent.unresolvedIntent?.finalPayload.some((item) => !isUsableReceivingCondition(item.condition))
+    ? `This saved receipt includes a condition that is no longer accepted. ${BLOCKED_RECEIPT_HELP}`
+    : null;
+  const canCloseReceive = !saving && (!receiveIntent.isIntentLocked || receiveIntent.isForeignIntentLocked || !!blockedRetry);
   const [receiveCleanupFailed, setReceiveCleanupFailed] = useState(false);
   const [receiveItems, setReceiveItems] = useState<Record<string, ReceiveItemState>>({});
   const [storageLocation, setStorageLocation] = useState('Main Warehouse');
@@ -176,6 +210,7 @@ export default function PurchaseOrderDetail() {
     if (!recovered) return;
     const restoredItems: Record<string, ReceiveItemState> = {};
     recovered.finalPayload.forEach((item) => {
+      if (blockedRetry || !isUsableReceivingCondition(item.condition)) return;
       restoredItems[item.po_item_id] = {
         qty: String(item.quantity),
         condition: item.condition,
@@ -189,7 +224,7 @@ export default function PurchaseOrderDetail() {
     setOverReceiveReason(recovered.finalPayload.find((item) => item.over_receive_reason)?.over_receive_reason || '');
     setReceiveStep('review');
     setReceiveOpen(true);
-  }, [receiveIntent.unresolvedIntent]);
+  }, [receiveIntent.unresolvedIntent, blockedRetry]);
 
   /* Admin unit-cost entry, correction and confirmation (Option B, Mason 2026-10-20: reps order and receive without cost) */
   const [costOpen, setCostOpen] = useState(false);
@@ -531,7 +566,7 @@ export default function PurchaseOrderDetail() {
     setReceiveOpen(true);
   };
 
-  const updateReceiveItem = (itemId: string, field: keyof ReceiveItemState, value: string) => {
+  const updateReceiveItem = <K extends keyof ReceiveItemState>(itemId: string, field: K, value: ReceiveItemState[K]) => {
     setReceiveItems((prev) => ({
       ...prev,
       [itemId]: { ...prev[itemId], [field]: value },
@@ -589,12 +624,12 @@ export default function PurchaseOrderDetail() {
         }
 
         const itemsPayload = items
-          .filter((item) => parseFloat(receiveItems[item.id]?.qty || '0') > 0)
+          .filter((item) => Number(receiveItems[item.id]?.qty) > 0)
           .map((item) => {
             const ri = receiveItems[item.id];
             return {
               po_item_id: item.id,
-              quantity: parseFloat(ri.qty || '0'),
+              quantity: Number(ri.qty),
               condition: ri.condition,
               lot_number: ri.lot_number || null,
               notes: ri.notes || null,
@@ -883,7 +918,6 @@ export default function PurchaseOrderDetail() {
         return completedElsewhere;
       },
       toast,
-      setLoading: setSaving,
       sentryTag: 'receive_po_items',
       onSuccess: (completedElsewhere) => {
         // `completedElsewhere` already announced itself with its own warning toast
@@ -1526,7 +1560,49 @@ export default function PurchaseOrderDetail() {
   const statusLabel = po.status === 'closed' ? 'closed short' : po.status.replace(/_/g, ' ');
 
   /* Items with qty entered for review step */
-  const reviewItems = items.filter((item) => parseFloat(receiveItems[item.id]?.qty || '0') > 0);
+  const reviewEntries = receiveIntent.unresolvedIntent
+    ? Object.fromEntries(receiveIntent.unresolvedIntent.finalPayload.map(
+      (item) => [item.po_item_id, { ...item, qty: String(item.quantity) }] as const,
+    ))
+    : receiveItems;
+  const reviewItems = items.filter((item) => Number(reviewEntries[item.id]?.qty) > 0);
+
+  const handleReviewReceive = () => {
+    const invalid = Array.from(receiveFillRef.current?.querySelectorAll<HTMLInputElement>('input[type="number"]') || [])
+      .find((input) => input.validity.badInput);
+    if (invalid) {
+      invalid.focus();
+      toast('error', `Check ${invalid.getAttribute('aria-label')?.toLowerCase() || 'the quantity'}. Enter zero or a positive number.`);
+      return;
+    }
+    const entryError = invalidReceiptLine(items, receiveItems);
+    if (entryError) {
+      toast('error', entryError);
+      return;
+    }
+    if (reviewItems.length === 0) {
+      toast('error', 'Enter a quantity for at least one item.');
+      return;
+    }
+    setReceiveStep('review');
+  };
+
+  const receiveWithPendingState = async () => {
+    if (saving) return;
+    const entryError = receiveIntent.isIntentLocked
+      ? blockedRetry
+      : invalidReceiptLine(items, receiveItems) || fractionalReceiptLine(items, receiveItems);
+    if (entryError) {
+      toast('error', entryError);
+      return;
+    }
+    setSaving(true);
+    try {
+      await handleReceive();
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -1535,15 +1611,15 @@ export default function PurchaseOrderDetail() {
         { label: 'Purchase Orders', href: '/purchase-orders' },
         { label: po.po_number || 'PO' },
       ]} />
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-xl font-semibold font-heading text-nav-dark">
           {po.po_number}
-          <HelpTip text="View and manage this PO. Click 'Receive Items' to record what arrived — enter quantities, conditions, and lot numbers. Items marked damaged trigger automatic notifications. Check receiving history below for a full audit trail." className="ml-1" />
+          <HelpTip text="Use Receive Items to record usable goods, including quantities and lot numbers. See Receiving History for past receipts." className="ml-1" />
         </h2>
-        <div className="flex items-center gap-2">
-          {canReceive && (po.status === 'submitted' || po.status === 'partially_received') && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {canReceive && (blockedRetry || po.status === 'submitted' || po.status === 'partially_received') && (
             <Button icon={<PackageCheck className="w-4 h-4" />} onClick={openReceiveModal}>
-              Receive Items
+              {blockedRetry ? 'Review Saved Receipt' : 'Receive Items'}
             </Button>
           )}
           {canManagePO && po.status === 'draft' && (
@@ -1895,15 +1971,16 @@ export default function PurchaseOrderDetail() {
       <Modal
         open={receiveOpen}
         onClose={() => {
-          if (!receiveIntent.isIntentLocked || receiveIntent.isForeignIntentLocked) setReceiveOpen(false);
+          if (canCloseReceive) setReceiveOpen(false);
         }}
-        closeDisabled={receiveIntent.isIntentLocked && !receiveIntent.isForeignIntentLocked}
+        closeDisabled={!canCloseReceive}
         title="Receive"
         accent="Items"
         size="large"
       >
         {receiveStep === 'fill' ? (
-          <div className="space-y-4">
+          <div ref={receiveFillRef} className="space-y-4">
+            <p className="text-sm text-secondary">{USABLE_RECEIVING_HELP}</p>
             {/* Storage location */}
             <div>
               <label htmlFor="po-storage-location" className="block text-sm font-medium text-nav-dark mb-1">Storage Location</label>
@@ -1922,7 +1999,7 @@ export default function PurchaseOrderDetail() {
                   const remaining = item.quantity_ordered - item.quantity_received;
                   const ri = receiveItems[item.id];
                   if (!ri) return null;
-                  const enteredQty = parseFloat(ri.qty || '0');
+                  const enteredQty = Number(ri.qty);
                   const isOverReceive = enteredQty > 0 && enteredQty > remaining;
 
                   return (
@@ -1950,6 +2027,7 @@ export default function PurchaseOrderDetail() {
                             type="number"
                             min="0"
                             step="any"
+                            aria-label={`Quantity for ${item.product?.product_name || item.product_name || 'this item'}`}
                             value={ri.qty}
                             onChange={(e) => updateReceiveItem(item.id, 'qty', e.target.value)}
                             placeholder="0"
@@ -1957,20 +2035,18 @@ export default function PurchaseOrderDetail() {
                         </div>
                       </div>
 
-                      {enteredQty > 0 && (
+                      {(enteredQty > 0 || ri.condition !== 'good' || ri.lot_number || ri.notes) && (
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pl-4 border-l-2 border-crx-green/30">
                           <div>
-                            <label className="block text-xs text-secondary mb-1">Condition</label>
+                            <label htmlFor={`receive-condition-${item.id}`} className="block text-xs text-secondary mb-1">Condition</label>
                             <Select
+                              id={`receive-condition-${item.id}`}
                               value={ri.condition}
-                              onChange={(e) => updateReceiveItem(item.id, 'condition', e.target.value)}
-                              options={[
-                                { value: 'good', label: 'Good' },
-                                { value: 'damaged', label: 'Damaged' },
-                                { value: 'short', label: 'Short' },
-                                { value: 'wrong_product', label: 'Wrong Product' },
-                                { value: 'mixed', label: 'Mixed' },
-                              ]}
+                              onChange={(e) => {
+                                const condition = e.target.value;
+                                if (isUsableReceivingCondition(condition)) updateReceiveItem(item.id, 'condition', condition);
+                              }}
+                              options={USABLE_RECEIVING_CONDITIONS}
                             />
                           </div>
                           <div>
@@ -1998,13 +2074,12 @@ export default function PurchaseOrderDetail() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button variant="secondary" onClick={() => setReceiveOpen(false)} disabled={receiveIntent.isIntentLocked && !receiveIntent.isForeignIntentLocked}>
+              <Button variant="secondary" onClick={() => setReceiveOpen(false)} disabled={!canCloseReceive}>
                 Cancel
               </Button>
               <Button
-                onClick={() => setReceiveStep('review')}
+                onClick={handleReviewReceive}
                 showChevron
-                disabled={reviewItems.length === 0}
               >
                 Review ({reviewItems.length} item{reviewItems.length !== 1 ? 's' : ''})
               </Button>
@@ -2017,6 +2092,8 @@ export default function PurchaseOrderDetail() {
               <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
                 {receiveIntent.isForeignIntentLocked
                   ? UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE
+                  : blockedRetry
+                  ? blockedRetry
                   : receiveIntent.isRetryExpired
                   ? UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE
                   : receiveCleanupFailed
@@ -2043,8 +2120,8 @@ export default function PurchaseOrderDetail() {
                 </thead>
                 <tbody>
                   {reviewItems.map((item) => {
-                    const ri = receiveItems[item.id];
-                    const enteredQty = parseFloat(ri.qty || '0');
+                    const ri = reviewEntries[item.id];
+                    const enteredQty = Number(ri.qty);
                     const remaining = item.quantity_ordered - item.quantity_received;
                     const isOver = enteredQty > remaining;
                     return (
@@ -2076,7 +2153,7 @@ export default function PurchaseOrderDetail() {
                 at least one line exceeds the remaining-to-receive amount. */}
             {(() => {
               const wouldOver = reviewItems.some((item) => {
-                const qty = parseFloat(receiveItems[item.id]?.qty || '0');
+                const qty = Number(reviewEntries[item.id]?.qty);
                 const remaining = (item.quantity_ordered || 0) - (item.quantity_received || 0);
                 return qty > remaining;
               });
@@ -2095,7 +2172,7 @@ export default function PurchaseOrderDetail() {
                       type="checkbox"
                       checked={allowOverReceive}
                       onChange={(e) => setAllowOverReceive(e.target.checked)}
-                      disabled={receiveIntent.isIntentLocked}
+                      disabled={saving || receiveIntent.isIntentLocked}
                       className="rounded border-amber-400"
                     />
                     Confirm over-receive (admin override)
@@ -2109,7 +2186,7 @@ export default function PurchaseOrderDetail() {
                       onChange={(e) => setOverReceiveReason(e.target.value)}
                       placeholder="Reason (e.g. vendor over-shipped and we are keeping the extra)"
                       rows={2}
-                      disabled={receiveIntent.isIntentLocked}
+                      disabled={saving || receiveIntent.isIntentLocked}
                       className="ml-6 w-[calc(100%-1.5rem)] rounded border border-amber-400 px-2 py-1 text-sm"
                     />
                   )}
@@ -2118,13 +2195,13 @@ export default function PurchaseOrderDetail() {
             })()}
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" onClick={() => setReceiveStep('fill')} disabled={receiveIntent.isIntentLocked}>
+              <Button variant="ghost" onClick={() => setReceiveStep('fill')} disabled={saving || receiveIntent.isIntentLocked}>
                 Back
               </Button>
-              <Button variant="secondary" onClick={() => setReceiveOpen(false)} disabled={receiveIntent.isIntentLocked && !receiveIntent.isForeignIntentLocked}>
+              <Button variant="secondary" onClick={() => setReceiveOpen(false)} disabled={!canCloseReceive}>
                 Cancel
               </Button>
-              <Button onClick={handleReceive} loading={saving} disabled={receiveIntent.isForeignIntentLocked || receiveIntent.isRetryExpired}>
+              <Button onClick={receiveWithPendingState} loading={saving} disabled={receiveIntent.isForeignIntentLocked || receiveIntent.isRetryExpired || !!blockedRetry}>
                 {receiveIntent.isIntentLocked ? 'Retry Exact Receiving' : 'Confirm & Receive'}
               </Button>
             </div>

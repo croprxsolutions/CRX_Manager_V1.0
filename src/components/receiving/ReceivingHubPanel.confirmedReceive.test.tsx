@@ -90,6 +90,7 @@ describe('ReceivingHubPanel confirmed receipt', () => {
     const receiveButtons = await screen.findAllByRole('button', { name: /receive/i });
     fireEvent.click(receiveButtons[0]);
     const dialog = await screen.findByRole('dialog', { name: 'Receive Stock' });
+    expect(within(dialog).getByText(/3 GAL remaining\./)).toBeInTheDocument();
     const loadsBefore = mocks.from.mock.calls.length;
     fireEvent.click(within(dialog).getByRole('button', { name: /^receive$/i }));
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringContaining('receipt was saved once')));

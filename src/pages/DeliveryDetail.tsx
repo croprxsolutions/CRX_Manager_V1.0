@@ -95,7 +95,7 @@ const PRIORITY_BADGE: Record<string, BadgeVariant> = {
   urgent: 'error',
 };
 
-const PARTIAL_DELIVERY_HELP = 'Enter the quantities you delivered. After completion, office staff can select Create Follow-up Delivery under Remaining Items to schedule the rest.';
+const PARTIAL_DELIVERY_HELP = 'Enter the quantities you delivered. After completion, an admin or sales rep can select Create Follow-up Delivery under Remaining Items to schedule the rest.';
 
 interface CreateDeliveryInvoiceResult {
   success: boolean;

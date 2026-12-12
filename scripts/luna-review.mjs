@@ -9,6 +9,8 @@
 //   node scripts/luna-review.mjs --sol --reason "..." advisory Sol escalation (never a gate pass)
 //   node scripts/luna-review.mjs --terra               one Terra final review of ordinary code (off
 //                                                     the Sol list; advisory, never a gate pass)
+//   node scripts/luna-review.mjs --astra              on-demand Astra review of any change (advisory,
+//                                                     never a gate pass, never counts as a round)
 //   node scripts/luna-review.mjs --settled <file>     findings already refuted or deferred (Luna only;
 //                                                      without it, a plan contract in the diff supplies them)
 //   node scripts/luna-review.mjs --after-simplify "..."   past the 6-round cap, never a Sol-list one (also --after-rebase,
@@ -78,6 +80,9 @@ export const LUNA_EFFORT = "xhigh";
 // for this account like a bogus name (probed 2026-11-23), so Terra stays 6.1.
 export const TERRA_MODEL = "gpt-6.1-terra";
 export const TERRA_EFFORT = "high";
+// Mason's on-demand second opinion ("have Astra review this", 2026-12-12). Same packet as Sol; no gate accepts it.
+export const ASTRA_MODEL = "gpt-6.3-astra";
+export const ASTRA_EFFORT = "high";
 let RESULT = "LUNA";
 
 // Terra is only for ordinary code: refuse a diff touching the Sol list, money code (tests included),
@@ -126,7 +131,7 @@ const OPAQUE_CHANGE_RE = /^(?:Binary files .* differ|GIT binary patch)$/m;
 export const SETTLED_MAX_BYTES = 8 * 1024;
 
 export function parseArgs(argv) {
-  const opts = { base: null, commit: null, uncommitted: false, sol: false, terra: false, reason: "", settled: null, after: null };
+  const opts = { base: null, commit: null, uncommitted: false, sol: false, terra: false, astra: false, reason: "", settled: null, after: null };
   const value = (flag, index) => {
     const next = argv[index];
     // A leading dash would reach git as an option, and an option is not a reason.
@@ -142,6 +147,7 @@ export function parseArgs(argv) {
     else if (arg === "--uncommitted") opts.uncommitted = true;
     else if (arg === "--sol") opts.sol = true;
     else if (arg === "--terra") opts.terra = true;
+    else if (arg === "--astra") opts.astra = true;
     else if (AFTER_FLAGS[arg]) {
       if (opts.after) throw new Error("Give one --after-* flag per run: the one step you actually took.");
       opts.after = { step: AFTER_FLAGS[arg], reason: value(arg, ++i).trim() };
@@ -152,7 +158,9 @@ export function parseArgs(argv) {
   if ([opts.base, opts.commit, opts.uncommitted].filter(Boolean).length > 1) {
     throw new Error("Choose one scope: --base, --commit or --uncommitted.");
   }
-  if (opts.sol && opts.terra) throw new Error("Choose one reviewer: --sol or --terra.");
+  if ([opts.sol, opts.terra, opts.astra].filter(Boolean).length > 1) throw new Error("Choose one reviewer: --sol, --terra or --astra.");
+  // Astra stays independent and is not a round: no settled list, no cap unlock.
+  if (opts.astra && (opts.settled || opts.after)) throw new Error("--astra is an independent review; drop --settled and --after-*.");
   // Terra stays independent: it never sees what an earlier round decided.
   if (opts.terra && opts.settled) throw new Error("--terra is an independent final review; drop --settled.");
   if (opts.sol && !opts.reason) throw new Error('--sol requires --reason "<why Luna was not enough>".');
@@ -719,10 +727,12 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
   let rounds;
   try {
     const opts = parseArgs(argv);
-    const model = opts.sol ? CODEX_REVIEW_MODEL : opts.terra ? TERRA_MODEL : LUNA_MODEL;
-    const effort = opts.sol ? CODEX_REVIEW_EFFORT : opts.terra ? TERRA_EFFORT : LUNA_EFFORT;
+    const model = opts.sol ? CODEX_REVIEW_MODEL : opts.terra ? TERRA_MODEL : opts.astra ? ASTRA_MODEL : LUNA_MODEL;
+    const effort = opts.sol ? CODEX_REVIEW_EFFORT : opts.terra ? TERRA_EFFORT : opts.astra ? ASTRA_EFFORT : LUNA_EFFORT;
+    // Sol escalations and Astra reviews are extra opinions, never Luna/Terra rounds.
+    const advisory = opts.sol || opts.astra;
     if (opts.sol) console.error(`[luna-review] advisory Sol escalation, reason: ${opts.reason}`);
-    RESULT = opts.terra ? "TERRA" : "LUNA";
+    RESULT = opts.terra ? "TERRA" : opts.astra ? "ASTRA" : "LUNA";
 
     const root = spawnSync(fixedGitExecutable(), ["rev-parse", "--show-toplevel"], { encoding: "utf8", windowsHide: true });
     if (root.status !== 0) throw new Error("Not inside a git checkout.");
@@ -751,7 +761,7 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     const readContract = frozen.ref
       ? (p) => { const r = git(["show", `${frozen.ref}:${p}`]); return r.error || r.status !== 0 ? null : r.stdout; }
       : (p) => { const file = path.join(rootDir, p); return existsSync(file) ? readFileSync(file, "utf8") : null; };
-    const fromContract = settled || opts.sol || opts.terra ? null : contractSettledFromDiff(frozen.diff, readContract);
+    const fromContract = settled || advisory || opts.terra ? null : contractSettledFromDiff(frozen.diff, readContract);
     if (fromContract && Buffer.byteLength(fromContract.text) > SETTLED_MAX_BYTES) {
       settledNote = `Settled list: NOT given to Luna; the "Settled for Luna" sections of ${fromContract.paths.join(", ")} are over ${SETTLED_MAX_BYTES} bytes. Pass a short --settled file.`;
     } else if (fromContract) {
@@ -773,8 +783,8 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
 
     // Luna rounds only: the advisory Sol escalation is the documented way past the guard cap.
     // Terra rounds count toward both caps like Luna rounds (Terra review of this change, 2026-11-23).
-    const guardChange = !opts.sol && GUARD_DIFF_RE.test(frozen.diff);
-    const wholeBranch = !opts.sol && Boolean(frozen.baseSha);
+    const guardChange = !advisory && GUARD_DIFF_RE.test(frozen.diff);
+    const wholeBranch = !advisory && Boolean(frozen.baseSha);
     // Terra refuses Sol-list diffs, so only Luna rounds take the shorter Sol-list budget.
     const solList = opts.terra ? null : solListChange(frozen.diff);
     if (guardChange || wholeBranch) {
@@ -810,7 +820,7 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     console.error(`[luna-review] ${model} at ${effort} reviewing ${frozen.label}: ${files} file(s), ${diffLines} diff lines.`);
     // A stubbed spawn is a test, not a paid review, so it writes no cost line.
     const usage = codexDeps.spawn ? null : {
-      role: opts.sol ? "sol-advisory" : opts.terra ? "terra" : "luna",
+      role: opts.sol ? "sol-advisory" : opts.terra ? "terra" : opts.astra ? "astra" : "luna",
       target: frozen.ref ?? frozen.label,
       // A fixed label: the free-text --reason could name a customer or carry a secret.
       rerunReason: opts.sol ? "advisory Sol escalation" : null,

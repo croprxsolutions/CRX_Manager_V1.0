@@ -41,8 +41,9 @@ import path from "node:path";
 
 const PRUNE_AFTER_DAYS = 56; // 8 weeks
 const DATED_DIR_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ENCRYPTED_ONLY_TABLE = "customer_financing_accounts";
 const INTROSPECTION_SQL =
-  "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1;";
+  `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '${ENCRYPTED_ONLY_TABLE}' ORDER BY 1;`;
 
 function usage(msg) {
   if (msg) console.error(`USAGE ERROR: ${msg}\n`);
@@ -100,7 +101,7 @@ if (mode === "plan") {
     `    ${INTROSPECTION_SQL}\n\n` +
     `  Note the table count N. (Gotcha: execute_sql returns only the LAST\n` +
     `  statement's result — run it as a single statement.)\n\n` +
-    `STEP 2 — dump each table (execute_sql, read-only), one file per table:\n\n` +
+    `STEP 2 — dump only the listed tables (execute_sql, read-only), one file per table:\n\n` +
     `    SELECT * FROM public.<table>;\n\n` +
     `  Write the raw row array EXACTLY as returned to:\n` +
     `    backups/${today}/<table>.json      (UTC date; empty table = [])\n` +
@@ -129,7 +130,12 @@ let dirStat = null;
 try { dirStat = statSync(dir); } catch { /* handled below */ }
 if (!dirStat || !dirStat.isDirectory()) fail(`ingest dir not found or not a directory: ${dir}`);
 
-const dumpFiles = readdirSync(dir)
+const files = readdirSync(dir);
+if (files.some(file => file.toLowerCase() === `${ENCRYPTED_ONLY_TABLE}.json`)) {
+  fail("Financing account records belong in the encrypted backup only.");
+}
+
+const dumpFiles = files
   .filter(f => f.endsWith(".json") && f !== "manifest.json" && f !== "LATEST-OK.json")
   .sort();
 

@@ -15,6 +15,7 @@ const product = (key: string) => ({ id: randomUUID(), name: `Pass ${key} ${run}`
 const P = {
   rate: product('Rate'), qty: product('Qty'), override: product('Override'), hold: product('Hold'),
   freed: product('Freed'), raised: product('Raised'), twice: product('Twice'), a: product('Alpha'), b: product('Beta'),
+  off: product('Off'), notes: product('Notes'),
 };
 type Product = typeof P.rate;
 let adminId: string;
@@ -250,7 +251,7 @@ test('case 2 and 7a: Duplicate makes a clean Just quoting copy at today’s pric
   await expect(page.getByText(/^Field changed: check/)).toHaveCount(1);
   await duplicate(page, 'Pre-emerge corn');
   await expectValues(names(page), ['Pre-emerge corn', 'Pre-emerge corn (copy)']);
-  await expect(page.getByText(/Section copied at today's prices: 1 price changed/)).toBeVisible();
+  await expect(page.getByText(/as Just quoting with \d+ product lines?\. 1 price changed to today's price\./)).toBeVisible();
   const copy = card(page, 'Pre-emerge corn (copy)');
   await expect(copy.getByRole('radio', { name: 'Just quoting', exact: true })).toBeChecked();
   await expect(copy.getByText(/^Job /)).toHaveCount(0);
@@ -307,7 +308,7 @@ test('case 3 and 4: a copy of a drawn Firm pass on a revised booking follows the
   setCatalog(P.hold, { price: 11.25 });
   await page.reload();
   await duplicate(page, 'Firm pass');
-  await expect(page.getByText(/Section copied at today's prices: 1 price changed/)).toBeVisible();
+  await expect(page.getByText(/as Just quoting with \d+ product lines?\. 1 price changed to today's price\./)).toBeVisible();
   await expect(card(page, 'Firm pass (copy)').getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue('11.25');
   await expect(card(page, 'Firm pass').getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue('10');
   await shot(page, 'case3-4-copy-of-drawn-firm-pass');
@@ -483,13 +484,16 @@ test('case 8: section acres fill blank and 0 lines only, refills its own fill, a
     await box.press('Enter');
     await expectValues(acres(), ['', '0', '80', '']);
   }
+  await expect(page.getByText('3 lines with blank or 0 acres can be filled. Acres only on 1 typed-quantity line: the quantity stays. 1 line stays unchanged.')).toBeVisible();
   await box.fill('1200');
   await fill.click();
   await expectValues(acres(), ['1200', '1200', '80', '1200']);
   await expect(page.getByText('Filled 3 lines')).toBeVisible();
+  await expect(page.getByText('3 previously filled lines can be updated. Acres only on 1 typed-quantity line: the quantity stays. 1 line stays unchanged.')).toBeVisible();
   await box.fill('120');
   await box.press('Enter');
   await expectValues(acres(), ['120', '120', '80', '120']);
+  await expect(page.getByText('Corrected 3 lines')).toBeVisible();
   // Rate lines repriced at 120 ac x 2 Gal; the typed-quantity line keeps 7 and gains its $/acre.
   await expectValues(quantities, ['240', '240', '160', '7']);
   await expect(page.getByText(/: check$/)).toHaveCount(0);
@@ -533,4 +537,129 @@ test('case 9: each pass shows its selling $/acre while building, mixed acres, an
   await expect(page.getByText(/^Customer view: cost/)).toBeVisible();
   await expect(page.getByText(/per acre for this section|Mixed acres/)).toHaveCount(0);
   await shot(page, 'case9-customer-view-hidden');
+});
+
+const asReplica = (sql: string) => localSql(`BEGIN; SET LOCAL session_replication_role = replica; ${sql}; COMMIT;`);
+
+test('case 12: notes above and below travel with a copy and a move; copy feedback counts copied, changed and left-out lines', async ({ page }) => {
+  test.setTimeout(180_000);
+  await startDraft(page);
+  await names(page).first().fill('Notes pass');
+  await addLine(page, P.notes, { first: true, acres: 80 });
+  await addLine(page, P.qty, { qty: 7, acres: '' });
+  await addLine(page, P.override, { qty: 4, acres: '', price: '12.50' });
+  await page.getByRole('button', { name: 'Add a note for this section' }).click();
+  await page.getByLabel('Note for this section (prints above its products)').fill('Above the products');
+  await addSection(page, 'Off pass');
+  await addLine(page, P.a, { first: true, qty: 1, acres: '' });
+  await addLine(page, P.off, { qty: 1, acres: '' });
+  await addLine(page, P.off, { qty: 2, acres: '' });
+  await addSection(page, 'All off pass');
+  await addLine(page, P.off, { first: true, qty: 1, acres: '' });
+  await addLine(page, P.off, { qty: 3, acres: '' });
+  const id = await save(page);
+  // A stored note below the products (PR 9 brings its editor), and a product turned off since.
+  asReplica(`UPDATE public.quote_sections SET section_notes = 'Footer kept' WHERE quote_id = '${id}' AND section_name = 'Notes pass'`);
+  asReplica(`UPDATE public.products SET is_active = false WHERE id = '${P.off.id}'`);
+  const before = stored(id);
+  await page.reload();
+  await expectValues(names(page), ['Notes pass', 'Off pass', 'All off pass']);
+
+  const removeCopy = async (name: string) => {
+    await (await sectionMenu(page, name)).getByRole('menuitem', { name: 'Remove section' }).click();
+    await expect(card(page, name)).toHaveCount(0);
+  };
+  await duplicate(page, 'Off pass');
+  await expect(page.getByText('Added "Off pass (copy)" as Just quoting with 1 product line. 2 lines left out: the product is turned off. Save the quote to keep it.')).toBeVisible();
+  await removeCopy('Off pass (copy)');
+  await duplicate(page, 'All off pass');
+  await expect(page.getByText('Added "All off pass (copy)" as Just quoting with 0 product lines. 2 lines left out: the product is turned off. Add a product to it before you save.')).toBeVisible();
+  await removeCopy('All off pass (copy)');
+  // The originals still hold every line; turn the product back on so the quote can save.
+  asReplica(`UPDATE public.products SET is_active = true WHERE id = '${P.off.id}'`);
+
+  await duplicate(page, 'Notes pass');
+  await expect(page.getByText('Added "Notes pass (copy)" as Just quoting with 3 product lines. 1 price changed to today\'s price. Check the prices, then save.')).toBeVisible();
+  const copy = card(page, 'Notes pass (copy)');
+  const note = (scope: Locator) => scope.getByLabel('Note for this section (prints above its products)');
+  await expect(note(copy)).toHaveValue('Above the products');
+  await note(copy).fill('Copy only');
+  await expect(note(card(page, 'Notes pass'))).toHaveValue('Above the products');
+  await (await sectionMenu(page, 'Notes pass (copy)')).getByRole('menuitem', { name: /Move up/ }).click();
+  await expectValues(names(page), ['Notes pass', 'Off pass', 'Notes pass (copy)', 'All off pass']);
+  await copy.getByRole('button', { name: 'Collapse section' }).click();
+  await expect(copy.getByText('3 product lines', { exact: true })).toBeVisible();
+  await copy.getByRole('button', { name: 'Expand section' }).click();
+  await expect(note(copy)).toHaveValue('Copy only');
+  await save(page);
+  await page.reload();
+  await expectValues(names(page), ['Notes pass', 'Off pass', 'Notes pass (copy)', 'All off pass']);
+  const after = stored(id);
+  const byName = (name: string) => after.sections.find((sec) => sec.section_name === name)!;
+  const original = byName('Notes pass');
+  const copied = byName('Notes pass (copy)');
+  expect(original).toMatchObject({ section_header_notes: 'Above the products', section_notes: 'Footer kept' });
+  expect(copied).toMatchObject({ section_header_notes: 'Copy only', section_notes: 'Footer kept', confidence: null });
+  const lines = (sectionId: string, rows: Stored['items']) => rows.filter((i) => i.section_id === sectionId);
+  const originalBefore = lines(before.sections.find((sec) => sec.section_name === 'Notes pass')!.id, before.items);
+  expect(lines(original.id, after.items).map((i) => [i.id, i.price_per_unit, i.total_units_needed, i.notes]))
+    .toEqual(originalBefore.map((i) => [i.id, i.price_per_unit, i.total_units_needed, i.notes]));
+  const copiedLines = lines(copied.id, after.items);
+  expect(copiedLines.map((i) => [i.price_per_unit, i.total_units_needed, i.calc_mode, i.notes])).toEqual([
+    [10, 160, 'rate_acres', null], [10, 7, 'units_direct', null], [10, 4, 'units_direct', null],
+  ]);
+  expect(copiedLines.some((i) => originalBefore.some((o) => o.id === i.id))).toBe(false);
+  await evidence('case12-stored', { before, after });
+});
+
+test('case 14: fill hint counts, incomplete lines, the exact-cents pass price and the collapsed summary', async ({ page }) => {
+  test.setTimeout(150_000);
+  await startDraft(page);
+  await names(page).first().fill('Fill pass');
+  await addLine(page, P.rate, { first: true, acres: '' });
+  await addLine(page, P.rate, { acres: 0 });
+  await addLine(page, P.rate, { acres: 80 });
+  await addLine(page, P.qty, { acres: '', qty: 7 });
+  const fillCard = card(page, 'Fill pass');
+  const box = fillCard.getByLabel('Acres for this section');
+  await box.fill('1200');
+  await box.press('Enter');
+  await expect(fillCard.getByText('3 previously filled lines can be updated. Acres only on 1 typed-quantity line: the quantity stays. 1 line stays unchanged.')).toBeVisible();
+  // Retyping the same figure makes the line the rep's own.
+  await fillCard.getByLabel('Acres', { exact: true }).first().fill('1200.0');
+  await expect(fillCard.getByText('2 previously filled lines can be updated. Acres only on 1 typed-quantity line: the quantity stays. 2 lines stay unchanged.')).toBeVisible();
+  await box.fill('120');
+  await box.press('Enter');
+  await expect(page.getByText('Corrected 2 lines')).toBeVisible();
+  await expect(fillCard.getByText('Mixed acres')).toBeVisible();
+
+  await addSection(page, 'Price pass');
+  await addLine(page, P.a, { first: true, qty: 1, acres: 8, price: '0.10' });
+  await addLine(page, P.b, { qty: 1, acres: 8, price: '0.20' });
+  await addLine(page, P.a, { qty: 1, acres: 8, price: '0.70' });
+  const priceCard = card(page, 'Price pass');
+  await expect(priceCard.getByText('$1.00', { exact: true })).toBeVisible();
+  await expect(priceCard.getByText('$0.13 / acre')).toBeVisible();
+  await addLine(page, P.rate, { acres: 8 });
+  await priceCard.getByRole('spinbutton', { name: 'Actual rate' }).last().fill('0');
+  await expect(priceCard.getByText('Incomplete line')).toBeVisible();
+  await expect(priceCard.getByText(/ \/ acre$/)).toHaveCount(0);
+  await priceCard.getByRole('spinbutton', { name: 'Actual rate' }).last().fill('2');
+  // 16 Gal at $10 plus $1.00 = $161.00 over 8 acres: $20.125 rounds half away to $20.13.
+  await expect(priceCard.getByText('$161.00', { exact: true })).toBeVisible();
+  await expect(priceCard.getByText('$20.13 / acre')).toBeVisible();
+  await priceCard.getByRole('button', { name: 'Collapse section' }).click();
+  await expect(priceCard.getByText('4 product lines · 8 acres', { exact: true })).toBeVisible();
+  for (const width of [360, 390, 768, 1024, 1366]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(priceCard.getByText('$161.00', { exact: true })).toBeVisible();
+    await expect(priceCard.getByRole('button', { name: 'Actions for section Price pass' })).toBeVisible();
+    await shot(page, `case14-collapsed-${width}px`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: /Customer view/ }).click();
+  await expect(page.getByText(/^Customer view: cost/)).toBeVisible();
+  await expect(page.getByText(/per acre for this section|Mixed acres|Incomplete line/)).toHaveCount(0);
+  await expect(priceCard.getByText('4 product lines · 8 acres', { exact: true })).toBeVisible();
 });

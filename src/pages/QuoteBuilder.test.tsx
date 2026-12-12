@@ -7854,26 +7854,91 @@ describe('QuoteBuilder load failures', () => {
         .toEqual(['Actions for section Pre-emerge corn', 'Actions for section Burndown']);
     });
 
-    it('Duplicate leaves out a product turned off since the quote was built, and says so', async () => {
+    it('Duplicate counts copied, changed and left-out lines separately; an equal manual price is no change', async () => {
       const fx = makeQuoteFixture('draft', 7);
-      setUpPasses({ items: [fx.item, { ...fx.item, id: 'item-off', product_id: 'prod-off', sort_order: 2 }] });
+      // A manual price equal to today's $10, plus two lines of one turned-off product.
+      setUpPasses({ items: [{ ...fx.item, price_override: 10 },
+        { ...fx.item, id: 'item-off', product_id: 'prod-off', sort_order: 2 }, { ...fx.item, id: 'item-off2', product_id: 'prod-off', sort_order: 3 }] });
       const menu = await sectionMenu('Pre-emerge corn');
       fireEvent.click(within(menu).getByRole('menuitem', { name: /Duplicate section/ }));
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('1 turned-off product was left out.')));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning',
+        'Added "Pre-emerge corn (copy)" as Just quoting with 1 product line. 2 lines left out: the product is turned off. Save the quote to keep it.'));
       fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
       const [original, copy] = savedSections();
-      expect(original.items).toHaveLength(2);
+      expect(original.items).toHaveLength(3);
       expect(copy.items).toHaveLength(1);
     });
 
-    it('Duplicate of a section whose every product is turned off adds nothing and says why', async () => {
+    it('Duplicate of a section whose every product is turned off adds an empty copy that needs a product before Save', async () => {
       const fx = makeQuoteFixture('draft', 7);
-      setUpPasses({ items: [{ ...fx.item, product_id: 'prod-off' }] });
+      setUpPasses({ items: [{ ...fx.item, product_id: 'prod-off' }, { ...fx.item, id: 'item-2', product_id: 'prod-off', sort_order: 2 }] });
       const menu = await sectionMenu('Pre-emerge corn');
       fireEvent.click(within(menu).getByRole('menuitem', { name: /Duplicate section/ }));
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Every product in this section is turned off, so there is nothing to copy.'));
-      expect(screen.getAllByRole('button', { name: /^Actions for section /, hidden: true })).toHaveLength(1);
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning',
+        'Added "Pre-emerge corn (copy)" as Just quoting with 0 product lines. 2 lines left out: the product is turned off. Add a product to it before you save.'));
+      expect(screen.getAllByRole('button', { name: /^Actions for section /, hidden: true })).toHaveLength(2);
+      fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+        'Section "Pre-emerge corn (copy)" has no products. Add items or remove the section.'));
+      expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
+    });
+
+    it('notes above and below the products and line notes travel with a copy and a move; editing the copy leaves the source', async () => {
+      const fx = makeQuoteFixture('draft', 7);
+      const source = { ...fx.section, sort_order: 1, section_name: 'Pre-emerge corn', section_notes: 'Footer kept', section_header_notes: 'Above the products' };
+      setUpPasses({ sections: [source], items: [{ ...fx.item, notes: '' }, { ...fx.item, id: 'item-2', sort_order: 2, notes: 'Own note' }] });
+      fireEvent.click(within(await sectionMenu('Pre-emerge corn')).getByRole('menuitem', { name: /Duplicate section/ }));
+      const copyCard = await screen.findByRole('group', { name: 'Pre-emerge corn (copy)' });
+      const copyNote = within(copyCard).getByLabelText('Note for this section (prints above its products)');
+      expect(copyNote).toHaveValue('Above the products');
+      fireEvent.change(copyNote, { target: { value: 'Copy only' } });
+      expect(within(screen.getByRole('group', { name: 'Pre-emerge corn' })).getByLabelText('Note for this section (prints above its products)'))
+        .toHaveValue('Above the products');
+      fireEvent.click(within(await sectionMenu('Pre-emerge corn (copy)')).getByRole('menuitem', { name: /Move up/ }));
+      await waitFor(() => expect(screen.getAllByRole<HTMLInputElement>('combobox', { name: 'Section name' }).map((i) => i.value))
+        .toEqual(['Pre-emerge corn (copy)', 'Pre-emerge corn']));
+      fireEvent.click(within(screen.getByRole('group', { name: 'Pre-emerge corn (copy)' })).getByRole('button', { name: 'Collapse section' }));
+      fireEvent.click(within(screen.getByRole('group', { name: 'Pre-emerge corn (copy)' })).getByRole('button', { name: 'Expand section' }));
+      fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      const [copy, original] = savedSections() as Array<SavedSection & { section_header_notes: string | null }>;
+      expect([copy.id, copy.sort_order, original.id, original.sort_order]).toEqual([null, 1, 'section-1', 2]);
+      expect(copy).toMatchObject({ section_header_notes: 'Copy only', section_notes: 'Footer kept' });
+      expect(original).toMatchObject({ section_header_notes: 'Above the products', section_notes: 'Footer kept' });
+      expect(copy.items.map((i) => i.notes)).toEqual(original.items.map((i) => i.notes));
+      expect(original.items.map((i) => i.notes)[1]).toBe('Own note');
+    });
+
+    it('a collapsed pass shows its product-line count and common acres; mixed acres show no figure', async () => {
+      const fx = makeQuoteFixture('draft', 7);
+      const second = { ...fx.section, id: 'section-2', section_name: 'Burndown', sort_order: 2 };
+      setUpPasses({ sections: [{ ...fx.section, sort_order: 1, section_name: 'Pre-emerge corn' }, second], items: [
+        { ...fx.item, id: 'a1', acres: 120 },
+        { ...fx.item, id: 'a2', acres: 120, calc_mode: 'rate_acres', actual_rate: 2, rate_unit: 'gal', total_units_needed: 240, total_price: 2400 },
+        { ...fx.item, id: 'b1', section_id: 'section-2', acres: 120 },
+        { ...fx.item, id: 'b2', section_id: 'section-2', acres: 90 },
+      ] });
+      const summary = (text: string) => (_: string, el: Element | null) => el?.tagName === 'SPAN' && el.textContent === text;
+      for (const name of ['Pre-emerge corn', 'Burndown']) {
+        const card = await screen.findByRole('group', { name });
+        expect(within(card).queryByText(/product lines/)).not.toBeInTheDocument();
+        fireEvent.click(within(card).getByRole('button', { name: 'Collapse section' }));
+      }
+      expect(within(screen.getByRole('group', { name: 'Pre-emerge corn' })).getByText(summary('2 product lines · 120 acres'))).toBeInTheDocument();
+      expect(within(screen.getByRole('group', { name: 'Burndown' })).getByText(summary('2 product lines'))).toBeInTheDocument();
+      // Item 4: the header total is the exact-cents pass total.
+      expect(within(screen.getByRole('group', { name: 'Pre-emerge corn' })).getByText('$2,420.00')).toBeInTheDocument();
+    });
+
+    it('common acres with an incomplete rate line show "Incomplete line", not a figure', async () => {
+      const fx = makeQuoteFixture('draft', 7);
+      setUpPasses({ items: [
+        { ...fx.item, id: 'a1', acres: 100 },
+        { ...fx.item, id: 'a2', acres: 100, calc_mode: 'rate_acres', actual_rate: 2, rate_unit: null, total_units_needed: 0, total_price: 0 },
+      ] });
+      expect(await screen.findByText('Incomplete line')).toBeInTheDocument();
+      expect(screen.queryByText(/per acre for this section/)).not.toBeInTheDocument();
     });
 
     it('a one-section quote shows Duplicate and a disabled Move, never Remove', async () => {

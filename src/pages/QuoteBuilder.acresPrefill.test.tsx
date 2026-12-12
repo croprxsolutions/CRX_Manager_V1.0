@@ -513,6 +513,8 @@ describe('QuoteBuilder — section acres fill (PR 7)', () => {
     await waitFor(() => expect(acres()).toEqual(['', '0', '80', '']));
     const box = screen.getByLabelText('Acres for this section');
     const fill = screen.getByRole('button', { name: 'Fill blank lines' });
+    // The hint counts from the current lines with Fill's own rule.
+    expect(screen.getByText('3 lines with blank or 0 acres can be filled. Acres only on 1 typed-quantity line: the quantity stays. 1 line stays unchanged.')).toBeInTheDocument();
     // Invalid input changes nothing.
     for (const bad of ['0', '-5']) {
       fireEvent.change(box, { target: { value: bad } });
@@ -526,9 +528,11 @@ describe('QuoteBuilder — section acres fill (PR 7)', () => {
     await waitFor(() => expect(acres()).toEqual(['1200', '1200', '80', '1200']));
     expect(mockToast).toHaveBeenCalledWith('success', 'Filled 3 lines');
     expect(box).toHaveValue(null);
+    expect(screen.getByText('3 previously filled lines can be updated. Acres only on 1 typed-quantity line: the quantity stays. 1 line stays unchanged.')).toBeInTheDocument();
     fireEvent.change(box, { target: { value: '120' } });
     fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() => expect(acres()).toEqual(['120', '120', '80', '120']));
+    expect(mockToast).toHaveBeenCalledWith('success', 'Corrected 3 lines');
     // The typed-quantity line keeps its quantity; the rate lines are repriced at 120 ac x 2 gal.
     expect(quantities()).toEqual(['240', '240', '160', '7']);
     expect(screen.queryByText(/: check$/)).not.toBeInTheDocument();
@@ -556,7 +560,7 @@ describe('QuoteBuilder — section acres fill (PR 7)', () => {
     await waitFor(() => expect(screen.getByLabelText('Acres for this section')).toBeEnabled());
     fireEvent.change(screen.getByLabelText('Acres for this section'), { target: { value: '100' } });
     fireEvent.keyDown(screen.getByLabelText('Acres for this section'), { key: 'Enter' });
-    expect(mockToast).toHaveBeenCalledWith('info', 'No blank lines to fill');
+    expect(mockToast).toHaveBeenCalledWith('info', 'No eligible lines to fill');
     expect(acres()).toEqual(['120', '120', '80', '120']);
     // Invalid input says what is needed and changes nothing.
     fireEvent.change(screen.getByLabelText('Acres for this section'), { target: { value: '0' } });
@@ -570,7 +574,9 @@ describe('QuoteBuilder — section acres fill (PR 7)', () => {
     fireEvent.change(box, { target: { value: '50' } });
     fireEvent.click(screen.getByRole('button', { name: 'Fill blank lines' }));
     await waitFor(() => expect(acres()).toEqual(['50', '50', '80', '50']));
-    // A line the rep types in after a fill is the rep's own again: only lines still at the box's figure refill.
+    // A line the rep types in after a fill is the rep's own again, even retyping the same figure.
+    fireEvent.change(screen.getAllByLabelText('Acres')[0], { target: { value: '50.0' } });
+    expect(screen.getByText('2 previously filled lines can be updated. Acres only on 1 typed-quantity line: the quantity stays. 2 lines stay unchanged.')).toBeInTheDocument();
     fireEvent.change(screen.getAllByLabelText('Acres')[0], { target: { value: '55' } });
     fireEvent.change(box, { target: { value: '60' } });
     fireEvent.click(screen.getByRole('button', { name: 'Fill blank lines' }));
@@ -579,7 +585,7 @@ describe('QuoteBuilder — section acres fill (PR 7)', () => {
     fireEvent.change(screen.getAllByLabelText('Acres')[3], { target: { value: '62' } });
     fireEvent.change(box, { target: { value: '70' } });
     fireEvent.click(screen.getByRole('button', { name: 'Fill blank lines' }));
-    expect(mockToast).toHaveBeenCalledWith('info', 'No blank lines to fill');
+    expect(mockToast).toHaveBeenCalledWith('info', 'No eligible lines to fill');
     expect(acres()).toEqual(['55', '61', '80', '62']);
   });
 });

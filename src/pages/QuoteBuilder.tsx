@@ -147,7 +147,8 @@ import type {
 import type { Json } from '../types/supabase';
 import { pairCompareLines } from '../lib/quoteCompare';
 import {
-  SECTION_NAME_SUGGESTIONS, appendSection, copySection, fillBlankAcres, moveBlockedReason, moveSection, parseSectionAcres, passPerAcre,
+  SECTION_NAME_SUGGESTIONS, appendSection, copyMessage, copySection, fillBlankAcres, fillHint, fillPreview, fillResult, lineIsComplete,
+  moveBlockedReason, moveSection, parseSectionAcres, passAcres, passLineCount, passPerAcre, passTotal,
 } from '../lib/quoteSectionPasses';
 
 interface LocalSection {
@@ -693,7 +694,8 @@ export default function QuoteBuilder() {
   // E1 section Acres box (PR 7): its typed value per section key (never saved, not a quote change),
   // and line key -> the acres it filled since the last save or reload, so filling again fixes a typo.
   const [sectionAcresInput, setSectionAcresInput] = useState<Record<string, string>>({});
-  const sectionAcresFilledRef = useRef<Map<string, number>>(new Map());
+  // State, not a ref, so the Fill hint renders from it; never on a line, saved, or in the unsaved check.
+  const [sectionAcresFilled, setSectionAcresFilled] = useState<ReadonlyMap<string, number>>(() => new Map());
   // A duplicated or moved section: scroll to it and focus its name (a copy) or its card (a move) once it renders.
   const focusSectionRef = useRef<{ key: string; target: 'name' | 'card' } | null>(null);
   useEffect(() => {
@@ -801,7 +803,7 @@ export default function QuoteBuilder() {
     setStarterSectionKey(starter?._key ?? null);
     setSections(starter ? [starter] : loaded);
     // A (re)load starts the section Acres boxes empty, with no lines counted as filled by them.
-    sectionAcresFilledRef.current = new Map();
+    setSectionAcresFilled(new Map());
     setSectionAcresInput({});
   }, []);
   const [draftInstanceId, setDraftInstanceId] = useState(() => `new-quote-${nextKey()}`);
@@ -2317,11 +2319,8 @@ export default function QuoteBuilder() {
     // Products turned off since the quote was built are left out: the server refuses to save them.
     const catalog = new Map(products.map((prod) => [prod.id, prod]));
     const kept = { ...source, items: source.items.filter((item) => !item.product_id || catalog.has(item.product_id)) };
+    // Lines, not products: two lines of one turned-off product are two left out.
     const leftOut = source.items.length - kept.items.length;
-    if (leftOut > 0 && !kept.items.some((item) => item.product_id)) {
-      toast('error', 'Every product in this section is turned off, so there is nothing to copy.');
-      return;
-    }
     const copied = copySection<LocalItem, LocalSection>(kept, nextKey);
     // Priced like a newly picked line: today's catalog product, and its own price unit (a kept
     // "/ Qt" label on a per-gallon catalog price would print the wrong unit, Sol).
@@ -2337,10 +2336,9 @@ export default function QuoteBuilder() {
     const changed = copy.items
       .filter((item, i) => quantityTimesDollarsCents(1, item.price_per_unit) !== quantityTimesDollarsCents(1, sourceLines[i].price_per_unit))
       .length;
-    const offSeason = leftOut > 0 ? ` ${leftOut} turned-off ${leftOut === 1 ? 'product was' : 'products were'} left out.` : '';
-    toast(changed > 0 || leftOut > 0 ? 'warning' : 'success', changed > 0
-      ? `Section copied at today's prices: ${changed} ${changed === 1 ? 'price' : 'prices'} changed. Check them, then save.${offSeason}`
-      : `Section copied. Save the quote to keep it.${offSeason}`);
+    // With every product left out the copy is empty; Save refuses an empty section, so the rep adds one.
+    const message = copyMessage(copy.section_name, copy.items.length, changed, leftOut);
+    toast(message.tone, message.text);
   };
 
   const moveSectionBy = (key: string, direction: 'up' | 'down') => {
@@ -2365,10 +2363,15 @@ export default function QuoteBuilder() {
       toast('info', 'Type acres above 0.');
       return;
     }
-    // A snapshot, so a replayed updater sees the same lines as filled-by-the-box.
-    const boxFilled = new Map(sectionAcresFilledRef.current);
+    // The hint and the action read the same lines through the same rule (fillKind).
+    const boxFilled = sectionAcresFilled;
+    const preview = fillPreview(sec.items, boxFilled);
     const { changed } = fillBlankAcres(sec.items, acres, boxFilled);
-    changed.forEach((itemKey) => sectionAcresFilledRef.current.set(itemKey, acres));
+    setSectionAcresFilled((prev) => {
+      const next = new Map(prev);
+      changed.forEach((itemKey) => next.set(itemKey, acres));
+      return next;
+    });
     setSections((prev) => prev.map((s) => {
       if (s._key !== key) return s;
       const filled = fillBlankAcres(s.items, acres, boxFilled);
@@ -2380,9 +2383,7 @@ export default function QuoteBuilder() {
       delete next[key];
       return next;
     });
-    toast(changed.length > 0 ? 'success' : 'info', changed.length > 0
-      ? `Filled ${changed.length} ${changed.length === 1 ? 'line' : 'lines'}`
-      : 'No blank lines to fill');
+    toast(changed.length > 0 ? 'success' : 'info', fillResult(preview.blank, preview.refill));
     // The cleared box disables Fill; keep keyboard focus in the box.
     document.getElementById(`section-acres-${key}`)?.focus();
   };
@@ -3115,7 +3116,7 @@ export default function QuoteBuilder() {
         savedLineIdsRef.current = savedLineIds;
         setSavedLineIdByKey(new Map(savedLineIds));
         // A saved fill counts as the rep's acres: the section box no longer refills it.
-        sectionAcresFilledRef.current = new Map();
+        setSectionAcresFilled(new Map());
         // The save is the new baseline: a later tier change no longer undoes "Use Tier N".
         useTierUndoRef.current = new Map();
         // The save recorded any changed price; read the record the database will check.
@@ -5518,12 +5519,14 @@ export default function QuoteBuilder() {
               <fieldset disabled={formLocked} aria-busy={formLocked} className="min-w-0 space-y-4 pt-4">
       {sections.map((sec) => {
         const isCollapsed = collapsedSections.has(sec._key);
-        const sectionTotal = sec.items.reduce((s, i) => s + i.total_price, 0);
+        // Item 4 (PR 7): product lines summed in exact cents, as the quote total.
+        const sectionTotal = passTotal(sec.items);
         // F2 (PR 7): the pass's selling price per acre while building; never cost.
         const passRate = customerView ? null : passPerAcre(sec.items, (item) => {
           const prod = item.product || products.find((p) => p.id === item.product_id);
-          return showsMissingTierPrice(item, prod, tier);
+          return showsMissingTierPrice(item, prod, tier) || !lineIsComplete(item, prod, unitConversions);
         });
+        const commonAcres = passAcres(sec.items);
         const liveJob = hasLiveJob(sec);
         const sectionLockReason = passLockReason ?? (!referenceDataReady ? 'Products are still loading.' : null);
         const acresLockReason = sectionLockReason ?? (liveJob ? 'A scheduled job keeps these acres.' : null);
@@ -5846,7 +5849,12 @@ export default function QuoteBuilder() {
               item={item}
               onAcres={(value) => {
                 // Typed by the rep: the section Acres box never refills this line.
-                sectionAcresFilledRef.current.delete(item._key);
+                setSectionAcresFilled((prev) => {
+                  if (!prev.has(item._key)) return prev;
+                  const next = new Map(prev);
+                  next.delete(item._key);
+                  return next;
+                });
                 updateItem(sec._key, item._key, {
                   acres: value,
                   acres_source: 'typed',
@@ -5966,6 +5974,13 @@ export default function QuoteBuilder() {
                   </Badge>
                 </div>
               )}
+              {/* Item 1 (PR 7): a collapsed pass says what it holds; on a phone it wraps under the name. */}
+              {isCollapsed && (
+                <span className="text-sm text-secondary tabular-nums max-md:order-[9998] max-md:w-full max-md:pl-11">
+                  {passLineCount(sec.items)} product {passLineCount(sec.items) === 1 ? 'line' : 'lines'}
+                  {commonAcres?.kind === 'common' && ` · ${commonAcres.acres.toLocaleString('en-US')} acres`}
+                </span>
+              )}
               <div className="order-last md:order-none w-full md:w-auto flex flex-wrap items-center gap-2">
                 <div className="flex w-full sm:w-auto items-center gap-2">
                   <span className="text-xs text-secondary whitespace-nowrap">Field</span>
@@ -6015,8 +6030,8 @@ export default function QuoteBuilder() {
                 <span className="text-xs text-secondary max-md:sr-only">Section total</span>
                 <strong className="text-[17px] md:text-lg font-semibold text-nav-dark tabular-nums whitespace-nowrap">{fmt(sectionTotal)}</strong>
                 {passRate && (
-                  passRate.kind === 'mixed'
-                    ? <span className="text-xs text-secondary whitespace-nowrap">Mixed acres</span>
+                  passRate.kind !== 'per_acre'
+                    ? <span className="text-xs text-secondary whitespace-nowrap">{passRate.kind === 'mixed' ? 'Mixed acres' : 'Incomplete line'}</span>
                     : (
                       <span className="text-xs text-secondary tabular-nums whitespace-nowrap">
                         <span aria-hidden="true">{fmt(passRate.dollars)} / acre</span>
@@ -6098,7 +6113,7 @@ export default function QuoteBuilder() {
                       </Button>
                     </div>
                     <p id={`section-acres-help-${sec._key}`} className="mt-1 text-xs text-secondary">
-                      {acresLockReason ?? 'Fills lines with blank or 0 acres, and lines it filled before.'}
+                      {acresLockReason ?? fillHint(fillPreview(sec.items, sectionAcresFilled))}
                     </p>
                   </div>
                 )}

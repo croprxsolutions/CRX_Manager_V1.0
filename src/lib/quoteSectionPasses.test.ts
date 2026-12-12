@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { Product } from '../types';
+import type { Product, UnitConversion } from '../types';
 import {
-  SECTION_NAME_SUGGESTIONS, appendSection, copySection, fillBlankAcres, moveBlockedReason, moveSection, parseSectionAcres,
-  passPerAcre, sectionCopyName,
+  SECTION_NAME_SUGGESTIONS, appendSection, copyMessage, copySection, fillBlankAcres, fillHint, fillPreview, fillResult, lineIsComplete,
+  moveBlockedReason, moveSection, parseSectionAcres, passAcres, passLineCount, passPerAcre, passTotal, sectionCopyName,
 } from './quoteSectionPasses';
 
 const line = (over: Record<string, unknown> = {}) => ({
@@ -101,9 +101,22 @@ describe('copySection', () => {
     expect(source.confidence).toBe('firm');
   });
 
-  it('appends last and renumbers 1..n', () => {
+  it('appends after the highest position and never renumbers existing (tied) positions', () => {
     const out = appendSection([{ _key: 'a', sort_order: 1 }, { _key: 'b', sort_order: 1 }], { _key: 'c', sort_order: 9 });
-    expect(out.map((s) => [s._key, s.sort_order])).toEqual([['a', 1], ['b', 2], ['c', 3]]);
+    expect(out.map((s) => [s._key, s.sort_order])).toEqual([['a', 1], ['b', 1], ['c', 2]]);
+    expect(appendSection([], { _key: 'x', sort_order: 5 })[0].sort_order).toBe(1);
+    expect(appendSection([{ _key: 'a', sort_order: 0 }], { _key: 'x', sort_order: 0 })[1].sort_order).toBe(1);
+  });
+
+  it('keeps notes as entered, intentional blanks included, and the copy is independent', () => {
+    const source = section({ section_notes: '', section_header_notes: null,
+      items: [line({ notes: '' }), line({ _key: 'i2', notes: null }), line({ _key: 'i3', notes: 'Own note' })] });
+    const copy = copySection(source, keys);
+    expect(copy).toMatchObject({ section_notes: '', section_header_notes: null });
+    const copied = copy.items as unknown as Array<{ notes: string | null }>;
+    expect(copied.map((i) => i.notes)).toEqual(['', null, 'Own note']);
+    copied[2].notes = 'Changed on the copy';
+    expect(source.items[2].notes).toBe('Own note');
   });
 
   it('two copies get distinct keys', () => {
@@ -123,9 +136,16 @@ describe('moving sections', () => {
   ];
   const live = (s: { job: boolean }) => s.job;
 
-  it('swaps neighbours and renumbers tied orders 1..n', () => {
+  it('tied neighbours (never-sent quote only) renumber 1..n', () => {
     expect(moveSection(secs, 'b', 'up').map((s) => [s._key, s.sort_order])).toEqual([['b', 1], ['a', 2], ['c', 3], ['d', 4]]);
     expect(moveSection(secs, 'a', 'up')).toBe(secs);
+  });
+
+  it('distinct positions swap only those two; a tie elsewhere stays', () => {
+    const out = moveSection(secs, 'c', 'down');
+    expect(out.map((s) => [s._key, s.sort_order])).toEqual([['a', 1], ['b', 1], ['d', 2], ['c', 3]]);
+    expect(out[0]).toBe(secs[0]);
+    expect(out[1]).toBe(secs[1]);
   });
 
   it('allows two unlocked sections on the same side of a live job', () => {
@@ -151,9 +171,9 @@ describe('moving sections', () => {
 
   it('on a sent quote, two passes sharing a product keep their order; others still move', () => {
     const passes = [
-      { _key: 'x', items: [{ product_id: 'p1' }, { product_id: null }] },
-      { _key: 'y', items: [{ product_id: 'p1' }] },
-      { _key: 'z', items: [{ product_id: 'p2' }] },
+      { _key: 'x', sort_order: 1, items: [{ product_id: 'p1' }, { product_id: null }] },
+      { _key: 'y', sort_order: 2, items: [{ product_id: 'p1' }] },
+      { _key: 'z', sort_order: 3, items: [{ product_id: 'p2' }] },
     ];
     const none = () => false;
     expect(moveBlockedReason(passes, 'x', 'down', none, true)).toBe('On a sent quote, passes with the same product keep their order.');
@@ -161,6 +181,25 @@ describe('moving sections', () => {
     expect(moveBlockedReason(passes, 'y', 'down', none, true)).toBeNull();
     // A draft that was never sent has no sent price to protect.
     expect(moveBlockedReason(passes, 'x', 'down', none, false)).toBeNull();
+  });
+
+  it('on a sent quote, a pass saved in a shared position keeps it; untied passes still swap', () => {
+    const passes = [
+      { _key: 'w', sort_order: 1, items: [{ product_id: 'p1' }] },
+      { _key: 'x', sort_order: 1, items: [{ product_id: 'p2' }] },
+      { _key: 'y', sort_order: 2, items: [{ product_id: 'p3' }] },
+      { _key: 'z', sort_order: 3, items: [{ product_id: 'p4' }] },
+    ];
+    const none = () => false;
+    const reason = 'On a sent quote, passes saved in the same position keep their order.';
+    expect(moveBlockedReason(passes, 'x', 'up', none, true)).toBe(reason);
+    // Swapping x with y would leave w and y tied and split w from x.
+    expect(moveBlockedReason(passes, 'x', 'down', none, true)).toBe(reason);
+    expect(moveBlockedReason(passes, 'y', 'up', none, true)).toBe(reason);
+    expect(moveBlockedReason(passes, 'y', 'down', none, true)).toBeNull();
+    expect(moveSection(passes, 'y', 'down').map((s) => [s._key, s.sort_order])).toEqual([['w', 1], ['x', 1], ['z', 2], ['y', 3]]);
+    // Before the quote is sent the tie may be renumbered.
+    expect(moveBlockedReason(passes, 'x', 'up', none, false)).toBeNull();
   });
 });
 
@@ -194,6 +233,28 @@ describe('section acres fill', () => {
     expect(second.items.find((i) => i._key === 'typed')?.acres).toBe(80);
   });
 
+  it('previews from the same rule: case 8 before and after a first fill', () => {
+    expect(fillPreview(items, new Map())).toEqual({ blank: 3, refill: 0, acresOnly: 1, unchanged: 1 });
+    expect(fillHint(fillPreview(items, new Map())))
+      .toBe('3 lines with blank or 0 acres can be filled. Acres only on 1 typed-quantity line: the quantity stays. 1 line stays unchanged.');
+    const first = fillBlankAcres(items, 1200, new Map());
+    const filled = new Map(first.changed.map((k) => [k, 1200]));
+    expect(fillPreview(first.items, filled)).toEqual({ blank: 0, refill: 3, acresOnly: 1, unchanged: 1 });
+    expect(fillHint(fillPreview(first.items, filled)))
+      .toBe('3 previously filled lines can be updated. Acres only on 1 typed-quantity line: the quantity stays. 1 line stays unchanged.');
+    // A copy's fresh keys never inherit the refill.
+    const rekeyed = first.items.map((i) => ({ ...i, _key: `${i._key}-copy` }));
+    expect(fillPreview(rekeyed, filled)).toEqual({ blank: 0, refill: 0, acresOnly: 0, unchanged: 4 });
+    expect(fillHint(fillPreview(rekeyed, filled))).toBe('No blank or 0 lines to fill. 4 lines stay unchanged.');
+  });
+
+  it('reports filled and corrected lines separately', () => {
+    expect(fillResult(3, 0)).toBe('Filled 3 lines');
+    expect(fillResult(0, 1)).toBe('Corrected 1 line');
+    expect(fillResult(2, 1)).toBe('Filled 2 lines, corrected 1');
+    expect(fillResult(0, 0)).toBe('No eligible lines to fill');
+  });
+
   it('parses like the line Acres box and refuses anything but a number > 0', () => {
     expect(parseSectionAcres('120')).toBe(120);
     expect(parseSectionAcres('12.5')).toBe(12.5);
@@ -220,20 +281,78 @@ describe('pass $/acre', () => {
       priced({ product_id: '', acres: null, total_price: 0 })], none)).toEqual({ kind: 'per_acre', dollars: 5 });
   });
 
-  it('shows mixed acres, or nothing for blank acres, a missing price or no lines', () => {
+  it('shows mixed acres, incomplete for a flagged line, or nothing for blank acres or no lines', () => {
     expect(passPerAcre([priced({ acres: 100 }), priced({ acres: 90 })], none)).toEqual({ kind: 'mixed' });
     expect(passPerAcre([priced({ acres: 100 }), priced({ acres: null })], none)).toBeNull();
     expect(passPerAcre([priced({ acres: 100 }), priced({ acres: 0 })], none)).toBeNull();
-    expect(passPerAcre([priced({ acres: 100, _key: 'x' })], (i) => i._key === 'x')).toBeNull();
+    expect(passPerAcre([priced({ acres: 100, _key: 'x' })], (i) => i._key === 'x')).toEqual({ kind: 'incomplete' });
+    // A typed-quantity line missing acres hides the figure even when the rest share 160 acres.
+    expect(passPerAcre([priced({ acres: 160 }), priced({ acres: null, calc_mode: 'units_direct' })], none)).toBeNull();
     expect(passPerAcre([priced({ product_id: '' })], none)).toBeNull();
     expect(passPerAcre([priced({ acres: Infinity })], none)).toBeNull();
     // Unequal acres say "mixed" before a missing price is considered.
     expect(passPerAcre([priced({ acres: 100, _key: 'x' }), priced({ acres: 90 })], (i) => i._key === 'x')).toEqual({ kind: 'mixed' });
   });
 
+  it('$0.10 + $0.20 + $0.70 over 8 acres is a $1.00 pass at $0.13 / acre', () => {
+    const three = [0.1, 0.2, 0.7].map((total_price) => priced({ acres: 8, total_price }));
+    expect(passTotal(three)).toBe(1);
+    expect(passPerAcre(three, none)).toEqual({ kind: 'per_acre', dollars: 0.13 });
+  });
+
+  it('totals and counts product lines only; a repeated product counts twice', () => {
+    const lines = [priced({ total_price: 5 }), priced({ _key: 'b', total_price: 7 }), priced({ product_id: '', total_price: 99 })];
+    expect(passTotal(lines)).toBe(12);
+    expect(passLineCount(lines)).toBe(2);
+    expect(passAcres([priced({ acres: 120 }), priced({ acres: 120, calc_mode: 'units_direct' }), priced({ product_id: '', acres: null })]))
+      .toEqual({ kind: 'common', acres: 120 });
+    expect(passAcres([priced({ acres: 120 }), priced({ acres: 90 })])).toEqual({ kind: 'mixed' });
+    expect(passAcres([priced({ acres: 120 }), priced({ acres: null })])).toBeNull();
+  });
+
   it('never uses cost', () => {
     const a = passPerAcre([priced({ acres: 10, total_price: 100, current_cost: 1 })], none);
     const b = passPerAcre([priced({ acres: 10, total_price: 100, current_cost: 999 })], none);
     expect(a).toEqual(b);
+  });
+});
+
+describe('lineIsComplete (pass price)', () => {
+  const conv: UnitConversion[] = [{ unit: 'gal', factor_oz: 128 }, { unit: 'fl oz', factor_oz: 1 }, { unit: 'bad', factor_oz: 0 }] as UnitConversion[];
+  const prod = (over: Partial<Product> = {}) => ({ product_form: 'liquid', inventory_unit: 'gal', unit_size: '2.5 gal', ...over }) as Product;
+  const rate = (over: Record<string, unknown> = {}) => line({ calc_mode: 'rate_acres', actual_rate: 2, rate_unit: 'gal', ...over }) as never;
+
+  it('a typed quantity needs a quantity > 0', () => {
+    expect(lineIsComplete(line({ calc_mode: 'units_direct', total_units_needed: 7 }) as never, undefined, [])).toBe(true);
+    expect(lineIsComplete(line({ calc_mode: 'units_direct', total_units_needed: 0 }) as never, prod(), conv)).toBe(false);
+  });
+
+  it('a rate line needs a rate > 0 and known units, matched regardless of case', () => {
+    expect(lineIsComplete(rate(), prod(), conv)).toBe(true);
+    expect(lineIsComplete(rate({ rate_unit: 'GAL' }), prod(), [])).toBe(true);
+    expect(lineIsComplete(rate({ rate_unit: 'FL OZ' }), prod(), conv)).toBe(true);
+    expect(lineIsComplete(rate({ actual_rate: 0 }), prod(), conv)).toBe(false);
+    expect(lineIsComplete(rate(), undefined, conv)).toBe(false);
+    // Missing liquid rate unit, unknown stock unit, a zero factor: never the fallback factor 1.
+    expect(lineIsComplete(rate({ rate_unit: null }), prod(), conv)).toBe(false);
+    expect(lineIsComplete(rate({ rate_unit: 'fl oz' }), prod({ inventory_unit: 'jug' }), conv)).toBe(false);
+    expect(lineIsComplete(rate({ rate_unit: 'bad' }), prod(), conv)).toBe(false);
+  });
+
+  it('seed and each: a blank rate unit is the stock unit', () => {
+    expect(lineIsComplete(rate({ rate_unit: '' }), prod({ product_form: 'seed', inventory_unit: 'bag' }), [])).toBe(true);
+    expect(lineIsComplete(rate({ rate_unit: null }), prod({ product_form: 'each', inventory_unit: 'Each' }), [])).toBe(true);
+    expect(lineIsComplete(rate({ rate_unit: '' }), prod({ product_form: 'seed', inventory_unit: null as never }), [])).toBe(false);
+  });
+});
+
+describe('copyMessage', () => {
+  it('names the copy, says Just quoting, and counts copied, changed and omitted lines separately', () => {
+    expect(copyMessage('Burndown (copy)', 3, 0, 0)).toEqual({ tone: 'success',
+      text: 'Added "Burndown (copy)" as Just quoting with 3 product lines. Save the quote to keep it.' });
+    expect(copyMessage('Burndown (copy)', 1, 1, 2)).toEqual({ tone: 'warning',
+      text: 'Added "Burndown (copy)" as Just quoting with 1 product line. 1 price changed to today\'s price. 2 lines left out: the product is turned off. Check the prices, then save.' });
+    expect(copyMessage('Burndown (copy)', 0, 0, 2).text)
+      .toBe('Added "Burndown (copy)" as Just quoting with 0 product lines. 2 lines left out: the product is turned off. Add a product to it before you save.');
   });
 });

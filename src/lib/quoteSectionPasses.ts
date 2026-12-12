@@ -3,7 +3,8 @@
  * section (pass) controls. Contract: docs/plans/2026-12-11-quote-building-passes-CONTRACT.md.
  * Nothing here talks to the server: every change is local until the normal save_quote save.
  */
-import { computeQuoteTotals, exactRound2, type CalcItem } from './quoteCalc';
+import type { Product, UnitConversion } from '../types';
+import { computeQuoteTotals, exactRound2, rateUnitOf, stockUnitOf, type CalcItem } from './quoteCalc';
 
 /** E3: the section-name suggestions (Mason, 2026-12-07). Free typing stays allowed. */
 export const SECTION_NAME_SUGGESTIONS = [
@@ -73,9 +74,14 @@ export function copySection<I extends PassItem, S extends PassSection<I>>(
   return { ...rest, _key: newKey(), section_name: sectionCopyName(sec.section_name), confidence: null, items: copiedItems };
 }
 
-/** Appends a section last and renumbers sort_order 1..n (the server keeps payload order). */
+/**
+ * Appends a section last, after the highest position. Existing positions never change: on a sent
+ * quote two saved passes at the same position share it, and renumbering them would change which
+ * sent price a draw that names no line uses (Sol, PR 7).
+ */
 export function appendSection<T extends { sort_order: number }>(sections: T[], added: T): T[] {
-  return [...sections, added].map((sec, index) => ({ ...sec, sort_order: index + 1 }));
+  const last = sections.reduce((max, sec) => Math.max(max, sec.sort_order), 0);
+  return [...sections, { ...added, sort_order: last + 1 }];
 }
 
 /**
@@ -84,7 +90,7 @@ export function appendSection<T extends { sort_order: number }>(sections: T[], a
  * SECTION_HAS_JOB_LOCKED); swapping two neighbours without a live job changes no job section's
  * "sections above".
  */
-export function moveBlockedReason<T extends { _key: string; items?: { product_id?: string | null }[] }>(
+export function moveBlockedReason<T extends { _key: string; sort_order: number; items?: { product_id?: string | null }[] }>(
   sections: T[],
   key: string,
   direction: 'up' | 'down',
@@ -102,6 +108,9 @@ export function moveBlockedReason<T extends { _key: string; items?: { product_id
   // Draws that name no line take a product from its passes in section order, so swapping two passes
   // that share a product would change which sent price the next order uses (Sol, PR 7).
   if (sentQuote) {
+    // Moves swap only two positions, so a tie is split only by moving one of its passes.
+    const tied = (sec: T) => sections.some((other) => other !== sec && other.sort_order === sec.sort_order);
+    if (tied(sections[index]) || tied(sections[target])) return 'On a sent quote, passes saved in the same position keep their order.';
     const mine = new Set((sections[index].items ?? []).map((item) => item.product_id).filter(Boolean));
     if ((sections[target].items ?? []).some((item) => item.product_id && mine.has(item.product_id))) {
       return 'On a sent quote, passes with the same product keep their order.';
@@ -110,7 +119,10 @@ export function moveBlockedReason<T extends { _key: string; items?: { product_id
   return null;
 }
 
-/** Swaps a section with its neighbour and renumbers sort_order 1..n; anything else stays as is. */
+/**
+ * Swaps a section with its neighbour and swaps their two positions; every other section keeps its
+ * own. Two tied neighbours (only allowed before the quote is sent) renumber the quote 1..n.
+ */
 export function moveSection<T extends { _key: string; sort_order: number }>(
   sections: T[],
   key: string,
@@ -119,9 +131,16 @@ export function moveSection<T extends { _key: string; sort_order: number }>(
   const index = sections.findIndex((sec) => sec._key === key);
   const target = direction === 'up' ? index - 1 : index + 1;
   if (index < 0 || target < 0 || target >= sections.length) return sections;
+  const a = sections[index];
+  const b = sections[target];
   const next = [...sections];
-  [next[index], next[target]] = [next[target], next[index]];
-  return next.map((sec, i) => ({ ...sec, sort_order: i + 1 }));
+  if (a.sort_order === b.sort_order) {
+    [next[index], next[target]] = [b, a];
+    return next.map((sec, i) => ({ ...sec, sort_order: i + 1 }));
+  }
+  next[index] = { ...b, sort_order: a.sort_order };
+  next[target] = { ...a, sort_order: b.sort_order };
+  return next;
 }
 
 /** E1: parses the section Acres box like a line's Acres box; null unless a number > 0. */
@@ -137,12 +156,23 @@ type AcresItem = {
   acres_source?: 'field' | 'typed';
   acres_prefill?: string;
   acres_confirmed?: boolean;
+  calc_mode?: 'rate_acres' | 'units_direct';
 };
 
 /**
- * E1 "Fill blank lines": sets `acres` on product lines whose acres are blank or 0 (as the field
- * fill does), plus lines this box filled since the last save or reload (`boxFilled`: key -> the
- * acres it set, still unchanged), so a typo is fixed by filling again. Marked typed, never "from
+ * E1: what "Fill blank lines" does to one line, for the action and its hint alike. 'blank': a
+ * product line with blank or 0 acres (as the field fill). 'refill': a line this box filled since the
+ * last save or reload (`boxFilled`: key -> the acres it set) whose acres still match, so a typo is
+ * fixed by filling again. null: left alone.
+ */
+function fillKind(item: AcresItem, boxFilled: ReadonlyMap<string, number>): 'blank' | 'refill' | null {
+  if (!item.product_id) return null;
+  if ((item.acres ?? 0) === 0) return 'blank';
+  return boxFilled.get(item._key) === item.acres ? 'refill' : null;
+}
+
+/**
+ * E1 "Fill blank lines": sets `acres` on the lines fillKind picks, marked typed, never "from
  * field", with no check hint. Other acres and typed quantities are never touched (a typed-quantity
  * line keeps calc_mode; the caller's reprice keeps its quantity). Returns the keys it changed.
  */
@@ -153,30 +183,118 @@ export function fillBlankAcres<I extends AcresItem>(
 ): { items: I[]; changed: string[] } {
   const changed: string[] = [];
   const next = items.map((item) => {
-    if (!item.product_id) return item;
-    const blank = (item.acres ?? 0) === 0;
-    const refill = boxFilled.get(item._key) === item.acres;
-    if (!blank && !refill) return item;
+    if (!fillKind(item, boxFilled)) return item;
     changed.push(item._key);
     return { ...item, acres, acres_source: 'typed' as const, acres_prefill: undefined, acres_confirmed: undefined };
   });
   return { items: next, changed };
 }
 
-export type PassPerAcre = { kind: 'per_acre'; dollars: number } | { kind: 'mixed' } | null;
+export type FillPreview = { blank: number; refill: number; acresOnly: number; unchanged: number };
+
+/** E1: how many product lines Fill would fill, correct, or leave alone, from the current lines. */
+export function fillPreview(items: AcresItem[], boxFilled: ReadonlyMap<string, number>): FillPreview {
+  const out: FillPreview = { blank: 0, refill: 0, acresOnly: 0, unchanged: 0 };
+  for (const item of items) {
+    if (!item.product_id) continue;
+    const kind = fillKind(item, boxFilled);
+    if (!kind) out.unchanged += 1;
+    else {
+      out[kind] += 1;
+      if (item.calc_mode === 'units_direct') out.acresOnly += 1;
+    }
+  }
+  return out;
+}
+
+const lines = (n: number) => `${n} ${n === 1 ? 'line' : 'lines'}`;
+
+/** E1: the hint under the section Acres box. */
+export function fillHint({ blank, refill, acresOnly, unchanged }: FillPreview): string {
+  const parts: string[] = [];
+  if (blank > 0) parts.push(`${lines(blank)} with blank or 0 acres can be filled.`);
+  if (refill > 0) parts.push(`${refill} previously filled ${refill === 1 ? 'line' : 'lines'} can be updated.`);
+  if (blank + refill === 0) parts.push('No blank or 0 lines to fill.');
+  if (acresOnly > 0) parts.push(`Acres only on ${acresOnly} typed-quantity ${acresOnly === 1 ? 'line' : 'lines'}: the quantity stays.`);
+  if (unchanged > 0) parts.push(`${lines(unchanged)} ${unchanged === 1 ? 'stays' : 'stay'} unchanged.`);
+  return parts.join(' ');
+}
+
+/** E1: the message after Fill. */
+export function fillResult(filled: number, corrected: number): string {
+  if (filled + corrected === 0) return 'No eligible lines to fill';
+  if (corrected === 0) return `Filled ${lines(filled)}`;
+  if (filled === 0) return `Corrected ${lines(corrected)}`;
+  return `Filled ${lines(filled)}, corrected ${corrected}`;
+}
+
+/** E2: the message after Duplicate. Product lines only; omitted lines counted one by one. */
+export function copyMessage(name: string, copied: number, changed: number, omitted: number): { tone: 'success' | 'warning'; text: string } {
+  const parts = [`Added "${name}" as Just quoting with ${copied} product ${copied === 1 ? 'line' : 'lines'}.`];
+  if (changed > 0) parts.push(`${changed} ${changed === 1 ? 'price' : 'prices'} changed to today's price.`);
+  if (omitted > 0) parts.push(`${lines(omitted)} left out: the product is turned off.`);
+  parts.push(copied === 0 ? 'Add a product to it before you save.' : changed > 0 ? 'Check the prices, then save.' : 'Save the quote to keep it.');
+  return { tone: changed > 0 || omitted > 0 ? 'warning' : 'success', text: parts.join(' ') };
+}
+
+type CountedLine = { product_id: string; acres: number | null };
+
+/** The lines Save sends (those with a product); empty rows are never counted. */
+function productLines<I extends CountedLine>(items: I[]): I[] {
+  return items.filter((item) => !!item.product_id);
+}
+
+/** Item 1: product lines in a pass; a product picked twice counts twice. */
+export function passLineCount(items: CountedLine[]): number {
+  return productLines(items).length;
+}
+
+export type PassAcres = { kind: 'common'; acres: number } | { kind: 'mixed' } | null;
 
 /**
- * F2: a pass's selling price per acre, from the lines Save sends (those with a product). Shown
- * only when every such line has the same acres > 0 and none is missing its tier price; "mixed"
- * when all have acres > 0 but they differ; otherwise nothing. The total is the page's exact-cents
- * rule (computeQuoteTotals), divided once with exactRound2. Never uses cost.
+ * F2: the pass's acres: common when every product line (typed quantity included) has the same
+ * acres > 0; mixed when all are > 0 but differ; otherwise (none, blank, 0) null.
  */
-export function passPerAcre<I extends CalcItem>(items: I[], missingPrice: (item: I) => boolean): PassPerAcre {
-  const counted = items.filter((item) => !!item.product_id);
+export function passAcres(items: CountedLine[]): PassAcres {
+  const counted = productLines(items);
   if (counted.length === 0) return null;
   if (counted.some((item) => item.acres == null || !Number.isFinite(item.acres) || item.acres <= 0)) return null;
   const acres = counted[0].acres as number;
-  if (counted.some((item) => item.acres !== acres)) return { kind: 'mixed' };
-  if (counted.some(missingPrice)) return null;
-  return { kind: 'per_acre', dollars: exactRound2([computeQuoteTotals(counted).totalPrice], [acres]) };
+  return counted.every((item) => item.acres === acres) ? { kind: 'common', acres } : { kind: 'mixed' };
+}
+
+/** Item 4: the pass's selling total, product lines only, summed in exact cents (the page's rule). */
+export function passTotal<I extends CalcItem>(items: I[]): number {
+  return computeQuoteTotals(productLines(items)).totalPrice;
+}
+
+/**
+ * Item 4: a line the pass price can count. A typed quantity needs a quantity > 0. A rate line needs
+ * a rate > 0 and a known stock and rate unit (the stock unit quoteCalc prices with; a blank seed or
+ * each rate unit is the stock unit). Units match regardless of case; otherwise both must be in the
+ * conversion list with a factor > 0: an unknown unit never borrows quoteCalc's fallback factor 1.
+ */
+export function lineIsComplete(item: CalcItem, product: Product | undefined, conversions: UnitConversion[]): boolean {
+  if (item.calc_mode === 'units_direct') return (item.total_units_needed ?? 0) > 0;
+  if (!product || !((item.actual_rate ?? 0) > 0)) return false;
+  const stock = stockUnitOf(product)?.trim().toLowerCase();
+  const rate = rateUnitOf(item.rate_unit, product)?.trim().toLowerCase();
+  if (!stock || !rate) return false;
+  if (stock === rate) return true;
+  const known = (unit: string) => conversions.some((c) => c.unit.toLowerCase() === unit && c.factor_oz > 0);
+  return known(stock) && known(rate);
+}
+
+export type PassPerAcre = { kind: 'per_acre'; dollars: number } | { kind: 'mixed' } | { kind: 'incomplete' } | null;
+
+/**
+ * F2: a pass's selling price per acre: the pass total divided once by the common acres (exactRound2).
+ * "mixed" for unequal acres; "incomplete" for common acres with a line `incomplete` flags (not
+ * countable, or missing its tier price); nothing for blank acres or no lines. Never uses cost.
+ */
+export function passPerAcre<I extends CalcItem>(items: I[], incomplete: (item: I) => boolean): PassPerAcre {
+  const acres = passAcres(items);
+  if (acres?.kind !== 'common') return acres;
+  if (productLines(items).some(incomplete)) return { kind: 'incomplete' };
+  return { kind: 'per_acre', dollars: exactRound2([passTotal(items)], [acres.acres]) };
 }

@@ -722,9 +722,18 @@ export function storeCodexInstallDirs({ spawn = spawnSync } = {}) {
   const result = spawn(
     "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
     ["-NoProfile", "-NonInteractive", "-Command", "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
-    { encoding: "utf8", timeout: 20_000, windowsHide: true, env: { SystemRoot: "C:\\Windows" } },
+    {
+      encoding: "utf8",
+      timeout: 20_000,
+      windowsHide: true,
+      // Fixed system folders only. Without SystemDrive, Windows writes a literal
+      // "%SystemDrive%\ProgramData" cache folder into the current directory.
+      env: { SystemRoot: "C:\\Windows", SystemDrive: "C:", ProgramData: "C:\\ProgramData", ALLUSERSPROFILE: "C:\\ProgramData" },
+    },
   );
-  if (result.error || result.status !== 0) return [];
+  if (result.error || result.status !== 0) {
+    throw new Error(`Store lookup failed: ${result.error?.message || `exit ${result.status}`}`);
+  }
   return String(result.stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
@@ -747,10 +756,11 @@ export function codexExecutable({
     entries = [];
   }
   let storeDirs = [];
+  let storeProblem = "";
   try {
     storeDirs = storeInstallDirs();
-  } catch {
-    storeDirs = [];
+  } catch (error) {
+    storeProblem = ` (${error.message})`;
   }
   const storeCandidates = storeDirs
     .map((dir) => path.win32.join(dir, "app", "resources", "codex.exe"))
@@ -760,7 +770,7 @@ export function codexExecutable({
     });
   // Newest file wins across both places (the app refreshes whichever it still updates).
   const candidates = entries
-    .map((dir) => path.join(root, dir, exe))
+    .map((dir) => (platform === "win32" ? path.win32 : path.posix).join(root, dir, exe))
     .filter((candidate) => pathExists(candidate))
     .concat(storeCandidates)
     .map((candidate) => {
@@ -771,7 +781,7 @@ export function codexExecutable({
     .sort((a, b) => b.mtime - a.mtime);
   if (candidates.length === 0) {
     throw new Error(
-      `Trusted Codex CLI not found under ${root} or in the Codex app's Store package. ` +
+      `Trusted Codex CLI not found under ${root} or in the Codex app's Store package${storeProblem}. ` +
       "Install/authenticate the Codex CLI first. " +
       "PATH shims and env overrides are intentionally refused so a fake reviewer cannot mint proof.",
     );

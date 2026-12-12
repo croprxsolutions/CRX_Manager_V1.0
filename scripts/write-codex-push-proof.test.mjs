@@ -1230,8 +1230,27 @@ assert.deepEqual(
   [STORE_DIR],
 );
 assert.equal(storeSpawn.cmd, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "fixed powershell path, no PATH lookup");
-assert.deepEqual(storeSpawn.opts.env, { SystemRoot: "C:\\Windows" }, "no caller env reaches the lookup");
-assert.deepEqual(storeCodexInstallDirs({ spawn: () => ({ status: 1, stdout: STORE_DIR }) }), [], "a failed lookup trusts nothing");
+assert.deepEqual(
+  storeSpawn.opts.env,
+  { SystemRoot: "C:\\Windows", SystemDrive: "C:", ProgramData: "C:\\ProgramData", ALLUSERSPROFILE: "C:\\ProgramData" },
+  "only fixed system folders reach the lookup, no caller env",
+);
+assert.throws(
+  () => storeCodexInstallDirs({ spawn: () => ({ status: 1, stdout: STORE_DIR }) }),
+  /Store lookup failed: exit 1/,
+  "a failed lookup trusts nothing",
+);
+assert.throws(
+  () => codexExecutable({
+    platform: "win32",
+    home: WIN_HOME,
+    readDir: () => [],
+    pathExists: () => false,
+    storeInstallDirs: () => { throw new Error("Store lookup failed: spawnSync powershell.exe ETIMEDOUT"); },
+  }),
+  /Store package \(Store lookup failed: spawnSync powershell\.exe ETIMEDOUT\)/,
+  "the not-found error keeps why the Store lookup failed",
+);
 
 // ── sandbox-startup fallback (2026-10-08) ────────────────────────────────────
 // The Codex app's 0.162.0-alpha.2 cannot start its elevated sandbox with any

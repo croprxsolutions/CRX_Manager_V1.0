@@ -73,9 +73,14 @@ describe('rate after a product switch (PR 8, Mason 2026-12-08)', () => {
     const switched = assignQuoteProduct({ product_id: 'other', actual_rate: 32, rate_unit: 'fl oz' }, { ...product, rate_per_acre: 0.25, rate_unit: 'Gal' }, 1);
     expect([switched.actual_rate, switched.rate_unit]).toEqual([0.25, 'Gal']);
   });
-  it('a line with no product yet keeps its rate only when the product has no default', () => {
-    expect(assignQuoteProduct({ product_id: '', actual_rate: 5 }, { ...product, rate_per_acre: null }, 1).actual_rate).toBe(5);
-    expect(assignQuoteProduct({ product_id: '', actual_rate: 5 }, { ...product, rate_per_acre: 24 }, 1).actual_rate).toBe(24);
+  it('uses the catalog unit on first assignment, including when there is no default rate', () => {
+    const unassigned = { product_id: '', actual_rate: 5, rate_unit: 'Lb' };
+    const noDefault = assignQuoteProduct(unassigned, { ...product, rate_per_acre: null, rate_unit: null }, 1);
+    expect([noDefault.actual_rate, noDefault.rate_unit]).toEqual([5, null]);
+    const unitOnly = assignQuoteProduct(unassigned, { ...product, rate_per_acre: null, rate_unit: 'Gal' }, 1);
+    expect([unitOnly.actual_rate, unitOnly.rate_unit]).toEqual([5, 'Gal']);
+    const withDefault = assignQuoteProduct(unassigned, { ...product, rate_per_acre: 24 }, 1);
+    expect([withDefault.actual_rate, withDefault.rate_unit]).toEqual([24, 'fl oz']);
   });
   it('never copies suggested_rate into the rate', () => {
     const line = assignQuoteProduct({ actual_rate: null }, { ...product, rate_per_acre: null, suggested_rate: '24 fl oz' }, 1);

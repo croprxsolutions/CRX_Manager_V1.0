@@ -2,7 +2,7 @@ import type { Product } from '../types';
 import { getQuoteTierPrice, type CalcItem } from './quoteCalc';
 import { preferredQuoteNotes } from './quoteNotes';
 
-type ProductLineInput = { actual_rate: number | null; product_id?: string; rate_unit?: string | null };
+type ProductLineInput = { actual_rate: number | null; product_id?: string };
 type RateFields = { actual_rate: number | null; rate_unit: string | null };
 type ProductLineFields = Pick<CalcItem,
   'product_id' | 'notes' | 'price_per_unit' | 'current_cost' | 'suggested_rate' | 'actual_rate' | 'rate_unit' | 'unit_size'
@@ -21,19 +21,12 @@ export function assignQuoteProduct<T extends ProductLineInput>(
     price_override: null,
     current_cost: product.current_cost || 0,
     suggested_rate: product.suggested_rate || null,
-    ...pickedRate(item, product),
+    actual_rate: product.rate_per_acre ?? (item.product_id ? null : item.actual_rate),
+    rate_unit: product.product_form === 'seed' || product.product_form === 'each'
+      ? product.inventory_unit : product.rate_unit || null,
     unit_size: product.inventory_unit || product.unit_size || null,
     price_unit: product.inventory_unit || null,
   };
-}
-
-/** A replacement takes its own default rate or stays blank. On first assignment, keep an existing rate if the product has none. */
-function pickedRate(item: ProductLineInput, product: Product): RateFields {
-  const catalogUnit = product.product_form === 'seed' || product.product_form === 'each'
-    ? product.inventory_unit : product.rate_unit || null;
-  const keep = item.actual_rate != null && !item.product_id && product.rate_per_acre == null;
-  if (keep) return { actual_rate: item.actual_rate, rate_unit: item.rate_unit || catalogUnit };
-  return { actual_rate: product.rate_per_acre ?? null, rate_unit: catalogUnit };
 }
 
 /** The note shown when a line switches to a different product, so the rep sees what happened to its rate. */

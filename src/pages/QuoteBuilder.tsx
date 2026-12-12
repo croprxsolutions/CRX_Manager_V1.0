@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Tabs from '../components/ui/Tabs';
+import AddCropProgramDialog from '../components/quotes/AddCropProgramDialog';
 import { LastChargedPricesCard } from '../components/quotes/LastChargedPrices';
 import PdfPagePreview from '../components/quotes/PdfPagePreview';
 import { useLastChargedPrices } from '../hooks/useLastChargedPrices';
@@ -55,6 +56,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useLatestRef } from '../hooks/useLatestRef';
+import { useLoad } from '../hooks/useLoad';
 import { useSaveShortcut } from '../hooks/useSaveShortcut';
 import { sanitizeError, supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, rpcAuthErrorMessage, rpcCodeDetail, RpcErrorCodes } from '../lib/db';
 import {
@@ -72,6 +74,7 @@ import { PRODUCT_COLUMNS, QUOTE_COLUMNS, QUOTE_ITEM_COLUMNS, fetchAdminCostField
 import { formatUSD, formatCents } from '../lib/money';
 import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
+import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, validateCommissionSplits } from '../lib/quoteCalc';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
@@ -97,6 +100,8 @@ import { sendEmail, pdfToBase64, buildEmailHtml } from '../lib/emailService';
 import { escapeHtml } from '../lib/proofNotification';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { preferredQuoteNotes } from '../lib/quoteNotes';
+import { assignQuoteProduct } from '../lib/quoteProductLine';
+import { appendQuoteProgramSections, type QuoteProgramImportResult } from '../lib/quoteProgramImport';
 import { adaptQuoteVersionList, orderedQuoteVersionHistory, type QuoteVersionRow, type UnreadableQuoteVersion } from '../lib/quoteVersionAdapter';
 import { resendRequiredMessage, samePrice, sentItemsOf, sentLineState, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from '../lib/quotePriceLock';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
@@ -636,7 +641,9 @@ export default function QuoteBuilder() {
   const customerIdRef = useLatestRef(customerId);
   // Whether a customer was picked since the open quote loaded (picking one and back still counts).
   const customerPickedSinceLoadRef = useRef(false);
-  const [tier, setTier] = useState(1);
+  const [{ tier, appliedTierCustomerId }, setPricingTier] = useState<{ tier: number; appliedTierCustomerId: string | null }>({
+    tier: 1, appliedTierCustomerId: null,
+  });
   // A tier other than the customer's assigned one is saved only once chosen on purpose (KI-105).
   const [tierChoice, setTierChoice] = useState('');
   // What the tier check (KI-105) depends on, as on screen now; Save compares it after its re-read.
@@ -771,7 +778,15 @@ export default function QuoteBuilder() {
   const [isPlanned, setIsPlanned] = useState(false);
   const [wasPlanned, setWasPlanned] = useState(false);
 
-  const [sections, setSections] = useState<LocalSection[]>([makeEmptySection(1)]);
+  const [sections, setSections] = useState<LocalSection[]>(() => [makeEmptySection(1)]);
+  const [starterSectionKey, setStarterSectionKey] = useState<string | null>(() => sections[0]._key);
+  const setLoadedSections = useCallback((loaded: LocalSection[]) => {
+    const starter = loaded.length === 0 ? makeEmptySection(1) : null;
+    setStarterSectionKey(starter?._key ?? null);
+    setSections(starter ? [starter] : loaded);
+  }, []);
+  const [draftInstanceId, setDraftInstanceId] = useState(() => `new-quote-${nextKey()}`);
+  const [cropProgramOpening, setCropProgramOpening] = useState<{ key: string; quoteContext: string } | null>(null);
   // The chosen customer's row: from the picker, the ?customer_id= link, or the saved quote. The
   // picker searches the database, so no customer list is loaded.
   const [customerRow, setCustomerRow] = useState<QuoteCustomer | null>(null);
@@ -900,10 +915,16 @@ export default function QuoteBuilder() {
 
   // Quote template state
   const [quoteTemplates, setQuoteTemplates] = useState<QuoteTemplate[]>([]);
+  const [creatingFromTemplate, setCreatingFromTemplate] = useState(false);
+  // The customer is kept with the pick: the dialog must never create a draft for another quote's customer.
+  const [templateToConfirm, setTemplateToConfirm] = useState<{ templateId: string; customerId: string } | null>(null);
   const [showSaveTemplateModal, setShowSaveTemplateModal] = useState(false);
   const [templateName, setTemplateName] = useState('');
   const [templateDescription, setTemplateDescription] = useState('');
   const [showRolloverModal, setShowRolloverModal] = useState(false);
+  // Counts each opening of the Roll over dialog, and each route change (a visit can carry the open dialog): a reply
+  // closes only the opening and visit it was sent from (Sol r1-r4 MED).
+  const rolloverOpeningRef = useRef(0);
   const [rolloverSeason, setRolloverSeason] = useState(() => computeSeason() + 1);
   const isPhone = useIsPhone();
   // The line table needs 1280 px (at 1024 with the sidebar open its number boxes cut values off); below that each line is a card.
@@ -993,6 +1014,7 @@ export default function QuoteBuilder() {
   const routeQuoteIdRef = useRef<string | null>(id ?? null);
   useLayoutEffect(() => {
     routeQuoteIdRef.current = id ?? null;
+    rolloverOpeningRef.current += 1;
   }, [id]);
   // Set right before a navigate() that follows a committed save, so the router's
   // stale "dirty" check cannot show a false Unsaved Changes prompt (see useUnsavedChanges).
@@ -1155,8 +1177,9 @@ export default function QuoteBuilder() {
 
   // Only the newest read may set the display: an older one (another booking, or before a save) is dropped.
   const plannedHoldsReadRef = useRef(0);
-  const shownQuoteIdRef = useRef<string | null>(null);
-  useLayoutEffect(() => { shownQuoteIdRef.current = quoteId; }, [quoteId]);
+  // undefined once this page is left, so a late answer can tell (Luna on KI-193, LOW).
+  const shownQuoteIdRef = useRef<string | null | undefined>(null);
+  useLayoutEffect(() => { shownQuoteIdRef.current = quoteId; return () => { shownQuoteIdRef.current = undefined; }; }, [quoteId]);
   const loadActivePlannedHolds = useCallback(async (targetQuoteId: string) => {
     // A late read for a booking no longer on screen (a save that finished after another booking
     // opened) neither starts nor cancels the shown booking's read.
@@ -1648,7 +1671,7 @@ export default function QuoteBuilder() {
     setCustomerLoadError(q.customer_id && !loadedCustomer
       ? "This quote's customer could not be loaded. Refresh the page before saving."
       : null);
-    setTier(q.tier);
+    setPricingTier({ tier: q.tier, appliedTierCustomerId: loadedCustomer?.id === q.customer_id ? q.customer_id : null });
     pickedBeforeValidDaysRef.current = false;
     setChosenExpiryDate(q.chosen_expiry_date ?? null);
     setHeaderNotes(q.header_notes || '');
@@ -1668,7 +1691,7 @@ export default function QuoteBuilder() {
         .map((item) => [item._key, { id: item.id as string, productId: item.product_id, price: item.price_per_unit }]),
     );
     setSavedLineIdByKey(new Map(savedLineIdsRef.current));
-    setSections(localSections.length > 0 ? localSections : [makeEmptySection(1)]);
+    setLoadedSections(localSections);
 
     // U13 (#111): which sections already have a job scheduled from them, so the
     // badge renders and the "Schedule Job" button hides on load (not just after
@@ -1718,7 +1741,7 @@ export default function QuoteBuilder() {
     const loadGeneration = ++initialLoadGenerationRef.current;
     setInstalledLoadGeneration(loadGeneration);
     return true;
-  }, [toast, navigate, resetSaveQuoteKeyFor, isAdmin, refreshPriceChanges]);
+  }, [toast, navigate, resetSaveQuoteKeyFor, isAdmin, refreshPriceChanges, setLoadedSections]);
 
   const reloadAfterStaleSave = useCallback(async () => {
     if (!quoteId) return false;
@@ -1841,6 +1864,7 @@ export default function QuoteBuilder() {
       fetchQuote(id);
     } else if (!newQuoteNumberRequestedRef.current) {
       newQuoteNumberRequestedRef.current = true;
+      setDraftInstanceId(`new-quote-${nextKey()}`);
       generateQuoteNumber().then(() => {
         // Allow a tick for state to settle before tracking changes
         setTimeout(() => { initialLoadDone.current = true; }, 0);
@@ -1850,6 +1874,7 @@ export default function QuoteBuilder() {
   }, [id, fetchQuote, fetchReferenceData, isEditing]);
 
   const selectedCustomer = customerRow && customerRow.id === customerId ? customerRow : undefined;
+  const tierApplied = !!selectedCustomer && appliedTierCustomerId === customerId;
   const assignedTier = selectedCustomer?.assigned_tier ?? null;
   const tierMismatch = assignedTier != null && tier !== assignedTier;
   const tierChosen = tierMismatch && tierChoice === tierChoiceKey(id, customerId, tier, assignedTier);
@@ -1900,6 +1925,7 @@ export default function QuoteBuilder() {
       // Clearing is the first half of a change: flag now, so clear-then-pick cannot skip the check (Sol round 10).
       if (customerId) setSections((prev) => prev.map(flagCustomerAcres));
       setCustomerId('');
+      setPricingTier((prev) => ({ ...prev, appliedTierCustomerId: null }));
       setSplitNote(null);
       // A new quote's split that only came from that customer goes with them; a split changed by hand stays. With
       // no customer the blank row is what counts as untouched, so typing their old split back counts as typed (Sol MEDs).
@@ -1916,7 +1942,7 @@ export default function QuoteBuilder() {
     setCustomerId(cust.id);
     setCustomerRow(cust);
     setCustomerLoadError(null);
-    setTier(cust.assigned_tier);
+    setPricingTier({ tier: cust.assigned_tier, appliedTierCustomerId: cust.id });
     applyCustomerSplit(cust);
     recalcAllForTier(cust.assigned_tier);
     // A section's field must belong to the quote's customer: clear any that does not. A saved
@@ -2079,7 +2105,7 @@ export default function QuoteBuilder() {
       toast('error', 'Products are still loading. Try again in a moment.');
       return;
     }
-    setTier(t);
+    setPricingTier((prev) => ({ ...prev, tier: t }));
     const undo = useTierUndoRef.current;
     useTierUndoRef.current = new Map();
     if (!toAssigned || !priceLocked) {
@@ -2223,7 +2249,6 @@ export default function QuoteBuilder() {
   };
 
   const assignProduct = (sectionKey: string, itemKey: string, product: Product) => {
-    const pricePerUnit = getTierPrice(product, tier);
     setSections((prev) =>
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
@@ -2232,23 +2257,11 @@ export default function QuoteBuilder() {
           items: sec.items.map((item) => {
             if (item._key !== itemKey) return item;
             const updated: LocalItem = {
-              ...item,
+              ...assignQuoteProduct(item, product, tier),
               // A new product's acres are checked again: the old product's check does not carry over (Sol, #2713).
               acres_confirmed: undefined,
               acres_prefill: item.product_id && item.product_id !== product.id && (item.acres ?? 0) > 0
                 ? (item.acres_prefill ?? 'product_changed') : item.acres_prefill,
-              product_id: product.id,
-              product,
-              notes: preferredQuoteNotes(product),
-              price_per_unit: pricePerUnit,
-              price_override: null,
-              current_cost: product.current_cost || 0,
-              suggested_rate: product.suggested_rate || null,
-              actual_rate: product.rate_per_acre ?? item.actual_rate ?? null,
-              rate_unit: product.product_form === 'seed' || product.product_form === 'each'
-                ? product.inventory_unit : product.rate_unit || null,
-              unit_size: product.inventory_unit || product.unit_size || null,
-              price_unit: product.inventory_unit || null,
             };
             return recalcItem(updated, tier);
           }),
@@ -3160,22 +3173,65 @@ export default function QuoteBuilder() {
     setTemplateDescription('');
   };
 
+  // Off-season products (20270424000000, Mason 2026-12-08): a template or rollover leaves a turned-off product's
+  // lines out and names it, or refuses when nothing else is left. The note stays until dismissed: the rep may need
+  // the names after the Unsaved Changes prompt or once the new quote has loaded (Sol on #3403, MED).
+  const noteLeftOut = (names: string[] | undefined, quoteNumber: string) => {
+    if (!names?.length) return;
+    const one = names.length === 1;
+    // Named by quote: the note stays across screens, so it must say which quote it is for (Sol on cd8bf22cf, HIGH 2).
+    toast('warning', `${quoteNumber}: ${names.length} off-season product${one ? ' was' : 's were'} left out: ${names.join(', ')}. `
+      + `Add ${one ? 'it' : 'them'} by hand once ${one ? 'it is' : 'they are'} turned back on.`, { sticky: true });
+  };
+  const allTurnedOff = (error: unknown) => {
+    const detail = rpcCodeDetail(error, RpcErrorCodes.QUOTE_ALL_PRODUCTS_TURNED_OFF)
+      ?? rpcCodeDetail(error, RpcErrorCodes.ROLLOVER_PRODUCT_TURNED_OFF);
+    return detail ? detail.charAt(0).toUpperCase() + detail.slice(1) : null;
+  };
+
   // Create from template handler
-  const handleSelectTemplate = async (templateId: string) => {
+  const createFromTemplate = async (templateId: string) => {
     if (!templateId || !customerId || !profile) return;
     // One key per customer until a quote is confirmed: this RPC checks only the key, so an edited retry after a
     // lost reply must replay the quote it already created rather than create a second one.
     const ftScope = customerId;
-    const { data, error } = await supabase.rpc('create_quote_from_template', {
-      p_template_id: templateId,
-      p_customer_id: customerId,
-      p_performed_by: profile.id,
-      p_idempotency_key: fromTemplateIdem.getKeyFor(ftScope),
-    });
-    if (error) { toast('error', 'Failed to create from template'); return; }
-    const result = assertRpcResult<{ quote_id: string; quote_number: string }>(data, 'create_quote_from_template');
-    fromTemplateIdem.resetKeyFor(ftScope);
-    navigate(`/quotes/${result.quote_id}`);
+    const shownAtStart = quoteId;
+    setCreatingFromTemplate(true);
+    try {
+      const { data, error } = await supabase.rpc('create_quote_from_template', {
+        p_template_id: templateId,
+        p_customer_id: customerId,
+        p_performed_by: profile.id,
+        p_idempotency_key: fromTemplateIdem.getKeyFor(ftScope),
+      });
+      if (error) { toast('error', allTurnedOff(error) ?? 'Failed to create from template'); return; }
+      const result = assertRpcResult<{ quote_id?: string; quote_number: string; left_out_products?: string[] }>(data, 'create_quote_from_template');
+      fromTemplateIdem.resetKeyFor(ftScope);
+      // A retry past the receipt answers only "Already processed", with no quote (Luna on KI-193, MED).
+      if (!result.quote_id) { toast('info', 'This quote was already created. Find it under Quotes.'); return; }
+      noteLeftOut(result.left_out_products, result.quote_number);
+      // The rep may have moved on while it ran; the note names the new quote (Luna on KI-193, LOW).
+      if (shownQuoteIdRef.current !== shownAtStart) return;
+      // The draft now exists: a stale dirty check must not hold the rep here, where a second pick makes a second draft.
+      skipUnsavedPromptRef.current = true;
+      navigate(`/quotes/${result.quote_id}`);
+    } finally {
+      setCreatingFromTemplate(false);
+    }
+  };
+
+  // The template's draft replaces this page, at the customer's own tier and default split. Picking the customer
+  // fills those by itself, so only a change beyond what it filled is worth asking about before it is dropped.
+  const handleSelectTemplate = (templateId: string) => {
+    const typed = (snapshot: string) => {
+      const [, , expiry, header, footer, secs, , planned] = JSON.parse(snapshot || '[]') as unknown[];
+      return JSON.stringify([expiry, header, footer, secs, planned]);
+    };
+    const changedByHand = typed(formSnapshot) !== typed(cleanSnapshotRef.current)
+      || (assignedTier !== null && tier !== assignedTier)
+      || !sameSplit(splitNowRef.current, autoSplitRef.current);
+    if (isDirty && changedByHand) setTemplateToConfirm({ templateId, customerId });
+    else void createFromTemplate(templateId);
   };
 
   // Seasonal rollover handler
@@ -3184,6 +3240,8 @@ export default function QuoteBuilder() {
     // One key per source quote until confirmed: this RPC checks only the key, so a changed season after a lost
     // reply must replay the rollover it already made rather than create a second quote.
     const rollScope = quoteId;
+    const shownAtStart = quoteId;
+    const opening = rolloverOpeningRef.current;
     const { data, error } = await supabase.rpc('rollover_quote_to_season', {
       p_quote_id: quoteId,
       p_new_season: rolloverSeason,
@@ -3192,16 +3250,26 @@ export default function QuoteBuilder() {
     });
     if (error) {
       if (hasRpcCode(error, RpcErrorCodes.BOOKING_FULLY_DRAWN)) {
-        toast('error', 'This booking is fully drawn. All quantities are already on orders. Nothing left to roll over.');
+        toast('error', 'This booking is fully drawn. All quantities are already drawn on orders or jobs. Nothing left to roll over.');
+      } else if (hasRpcCode(error, RpcErrorCodes.ROLLOVER_ALREADY_ROLLED)) {
+        // The server names the booking it was already rolled over to; cleaned like the Send path (Sol B7 r2 LOW 21).
+        toast('error', sanitizeError(error));
       } else {
-        toast('error', 'Failed to roll over quote');
+        toast('error', allTurnedOff(error) ?? 'Failed to roll over quote');
       }
       return;
     }
-    const result = assertRpcResult<{ quote_id: string; quote_number: string; season: number; remainder_rollover: boolean }>(data, 'rollover_quote_to_season');
+    const result = assertRpcResult<{ quote_id?: string; quote_number: string; season: number; remainder_rollover: boolean; left_out_products?: string[] }>(data, 'rollover_quote_to_season');
     rolloverIdem.resetKeyFor(rollScope);
+    // The page stays mounted on the new quote: a dialog left open would roll the new draft over on the next press.
+    // Only the opening and visit that sent it: a late reply never closes a dialog opened again, or one the route
+    // carried away and back (Back, Forward, a link) while the reply was pending (Sol r1-r4 MED).
+    if (rolloverOpeningRef.current === opening && routeQuoteIdRef.current === rollScope) setShowRolloverModal(false);
+    if (!result.quote_id) { toast('info', 'This rollover was already made. Find the new booking under Quotes.'); return; }
     toast('success', `Rolled over to season ${result.season}: ${result.quote_number}`);
-    navigate(`/quotes/${result.quote_id}`);
+    noteLeftOut(result.left_out_products, result.quote_number);
+    // The rep may have moved on while it ran; the toast names the new booking (Luna on KI-193, LOW).
+    if (shownQuoteIdRef.current === shownAtStart) navigate(`/quotes/${result.quote_id}`);
   };
 
   // Download and the preview print the same data (the email builds its own, with the stored expiry).
@@ -3258,6 +3326,7 @@ export default function QuoteBuilder() {
       toast('error', `"${prod?.product_name || 'An item'}" has a rate but no acres. Add its acres before downloading the PDF.`);
       return;
     }
+    if (isDirty) { toast('warning', 'You have unsaved changes. Save the quote before downloading the PDF.'); return; }
     if (!(await confirmAutoAcres())) return;
     await runCriticalAction({
       action: async () => {
@@ -4697,10 +4766,86 @@ export default function QuoteBuilder() {
   const pct = (n: number) => `${n.toFixed(1)}%`; // net_margin is already stored as percentage
 
   // Save draft's disabled state, shared by the page's Save buttons, the preview's Save quote and Ctrl+S.
-  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving);
+  // Also off while a template creates its draft: that draft replaces this page, so a save then would race it.
+  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate;
   // Ctrl+S / Cmd+S presses Save draft, only while that button is on screen and can be clicked.
   useSaveShortcut(handleSaveDraft, !loading && !(isEditing && id && installedQuoteId !== id && quoteLoadFailedId === id)
     && (!isEditing || canEdit) && !saveDraftDisabled && !saving && !converting);
+
+  // An edit made during a save, mark-presented, order action or template draft would miss what was written.
+  const formLocked = saving || converting || drawing || markingPresented || bookingAsOrder || creatingFromTemplate;
+  const readOnly = isEditing && !canEdit;
+  const editLocked = formLocked || readOnly;
+  // Another rep can edit prices and booking confidence on a revised quote, but cannot add sections.
+  const otherRepsQuote = isEditing && !isAdmin
+    && (!profile?.id || loadedQuoteOwner?.quoteId !== id || loadedQuoteOwner?.createdBy !== profile.id);
+  const planningLocked = editLocked || otherRepsQuote;
+
+  const programQuoteId = id ?? draftInstanceId;
+  const programQuoteContext = `${location.key}|${programQuoteId}|${quoteId ?? ''}|${quoteLoadCount}`;
+  const canImportProgram = canEdit && !readOnly && !otherRepsQuote && !loading
+    && (isEditing ? quoteId === id && installedQuoteId === id : !quoteNumberLoading);
+  const activeProgramOpening = canImportProgram && cropProgramOpening?.quoteContext === programQuoteContext
+    ? cropProgramOpening : null;
+  const programSaveInProgress = formLocked || revising;
+  const programDisabledReason = otherRepsQuote ? "Only the quote's rep or an admin can add sections from a program."
+    : programSaveInProgress ? 'Wait for the save to finish.'
+    : !canImportProgram ? 'Loading the quote…' : null;
+  const programHint = programDisabledReason ?? (!customerId ? 'Choose the customer first.' : null);
+  const programRead = useLoad(activeProgramOpening?.key ?? null, async () => {
+    const { data, error } = await supabase.from('app_settings').select('setting_value')
+      .eq('setting_key', 'crop_programs').maybeSingle();
+    if (error) throw error;
+    return data?.setting_value ?? null;
+  }, { report: { tags: { source: 'fetch', page: 'quote_builder', action: 'load_crop_programs' } } });
+  // Check the committed opening and edit state even if an older Confirm handler is called.
+  const programAppendRef = useRef<{
+    opening: NonNullable<typeof activeProgramOpening>;
+    starterKey: string | null;
+    quoteId: string;
+    customerId: string;
+    tier: number;
+  } | null>(null);
+  const importedSectionToShow = useRef<string | null>(null);
+  const restoreSectionsFocus = useRef(false);
+  const closeCropProgram = useCallback(() => {
+    programAppendRef.current = null;
+    setCropProgramOpening(null);
+  }, []);
+  useEffect(() => {
+    if (cropProgramOpening && !activeProgramOpening) {
+      restoreSectionsFocus.current = true;
+      closeCropProgram();
+    }
+  }, [cropProgramOpening, activeProgramOpening, closeCropProgram]);
+  useEffect(() => {
+    const importedKey = importedSectionToShow.current;
+    if (!importedKey && !restoreSectionsFocus.current) return;
+    if (loading || (isEditing && installedQuoteId !== id)) return;
+    const target = document.getElementById(`quote-section-${importedKey ?? sections[0]?._key}`);
+    if (!target) return;
+    importedSectionToShow.current = null;
+    restoreSectionsFocus.current = false;
+    target.focus({ preventScroll: true });
+    if (importedKey) target.scrollIntoView?.({ block: 'start' });
+  }, [activeProgramOpening, id, installedQuoteId, isEditing, loading, sections]);
+
+  useLayoutEffect(() => {
+    programAppendRef.current = activeProgramOpening && !programSaveInProgress && tierApplied
+      ? { opening: activeProgramOpening, starterKey: starterSectionKey, quoteId: programQuoteId, customerId, tier } : null;
+    return () => { programAppendRef.current = null; };
+  }, [activeProgramOpening, customerId, programQuoteId, programSaveInProgress, starterSectionKey, tier, tierApplied]);
+  const confirmCropProgram = (result: QuoteProgramImportResult) => {
+    const append = programAppendRef.current;
+    const firstSection = result.sections[0];
+    if (!firstSection || !append || append.opening !== activeProgramOpening || result.quoteId !== append.quoteId
+      || result.customerId !== append.customerId || result.tier !== append.tier) return false;
+    programAppendRef.current = null;
+    importedSectionToShow.current = firstSection._key;
+    setSections((prev) => appendQuoteProgramSections(prev, result.sections, append.starterKey));
+    toast('success', `Added ${result.sections.length} ${result.sections.length === 1 ? 'section' : 'sections'} from ${result.programName}. Save the quote to keep them.`);
+    return true;
+  };
 
   if (loading) {
     return (
@@ -4723,18 +4868,6 @@ export default function QuoteBuilder() {
       />
     );
   }
-
-  // The quote cannot be edited while a save, mark-presented or order creation runs: an edit made then
-  // would not be in what was written, and the page usually moves on afterwards.
-  const formLocked = saving || converting || drawing || markingPresented || bookingAsOrder;
-  // A saved quote whose status can't be edited (sent, accepted, closed...) shows its values but takes no
-  // edits: none could be saved, and each one only raised "Unsaved changes". Tabs, History, collapse,
-  // the job link and Schedule job still work.
-  const readOnly = isEditing && !canEdit;
-  const editLocked = formLocked || readOnly;
-  // Another rep's booking: its save may change prices only (QUOTE_PRICE_ONLY_FOR_OTHER_REPS).
-  const planningLocked = editLocked || (isEditing && !isAdmin
-    && (!profile?.id || loadedQuoteOwner?.quoteId !== id || loadedQuoteOwner?.createdBy !== profile.id));
 
   // Header actions (spec "Actions by state"). Each action keeps today's show and enable
   // conditions and handler; only where it sits changes.
@@ -4765,7 +4898,7 @@ export default function QuoteBuilder() {
       onAction: () => setCustomerView(!customerView),
     },
     ...(quoteId ? [{ id: 'template', label: 'Save as template', icon: <Copy className="w-4 h-4" />, onAction: () => setShowSaveTemplateModal(true) }] : []),
-    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => setShowRolloverModal(true) }] : []),
+    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => { rolloverOpeningRef.current += 1; setShowRolloverModal(true); } }] : []),
     ...(isEditing && !!quoteId && currentStatus === 'draft' && !draftEditLocked && !isDirty ? [{
       id: 'book', label: 'Book and draw all', icon: <ShoppingCart className="w-4 h-4" />,
       onAction: () => setConfirmBookAsOrderOpen(true), disabled: bookingAsOrder,
@@ -5012,6 +5145,10 @@ export default function QuoteBuilder() {
         <Notice tone="warn" icon={<Lock className="h-4.5 w-4.5" aria-hidden="true" />}>
           <span>{DRAFT_EDIT_PERMISSION_MESSAGE} You can still use available job actions.</span>
         </Notice>
+      )}
+
+      {isEditing && quoteId && (
+        <RolloverClosePrompt quoteId={quoteId} quoteNumber={quoteNumber} status={currentStatus} userId={profile?.id || ''} />
       )}
 
       {isEditing && !canEdit && !draftEditLocked && currentStatus !== 'sent' && (
@@ -5653,7 +5790,8 @@ export default function QuoteBuilder() {
         };
 
         return (
-          <Card key={sec._key} padding={false}>
+          <Card key={sec._key} id={`quote-section-${sec._key}`} role="group" aria-label={sec.section_name || 'Untitled section'}
+            tabIndex={-1} className="scroll-mt-24" padding={false}>
             <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5 md:px-4 ${isCollapsed ? '' : 'border-b border-cream-dark'}`}>
               <button
                 type="button"
@@ -5997,19 +6135,38 @@ export default function QuoteBuilder() {
         );
       })}
 
-      {!readOnly && <button
-        type="button"
-        onClick={addSection}
-        className="w-full flex items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors hover:border-crx-green hover:bg-crx-green-tint disabled:opacity-50"
-      >
-        <span className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-crx-green-light text-crx-green">
-          <Plus className="w-4 h-4" aria-hidden="true" />
-        </span>
-        <span className="flex flex-col leading-snug">
-          <span className="font-semibold">Add a section</span>
-          <span className="text-[13px] text-secondary">Group products by field or timing, like &quot;Spring pre-emerge&quot;. Each section gets its own total on the PDF.</span>
-        </span>
-      </button>}
+      {!readOnly && <div className="grid gap-3 sm:grid-cols-2">
+        <button
+          type="button"
+          onClick={addSection}
+          className="w-full flex items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors hover:border-crx-green hover:bg-crx-green-tint disabled:opacity-50"
+        >
+          <span className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-crx-green-light text-crx-green">
+            <Plus className="w-4 h-4" aria-hidden="true" />
+          </span>
+          <span className="flex flex-col leading-snug">
+            <span className="font-semibold">Add a section</span>
+            <span className="text-[13px] text-secondary">Group products by field or timing, like &quot;Spring pre-emerge&quot;. Each section gets its own total on the PDF.</span>
+          </span>
+        </button>
+        <div className="flex flex-col">
+          <button type="button" aria-haspopup="dialog" aria-label="Add a crop program"
+            aria-describedby={programHint ? 'crop-program-hint' : undefined}
+            disabled={!!programDisabledReason}
+            onClick={() => setCropProgramOpening({ key: nextKey(), quoteContext: programQuoteContext })}
+            className="w-full flex flex-1 items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors enabled:hover:border-crx-green enabled:hover:bg-crx-green-tint disabled:opacity-50"
+          >
+            <span className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-crx-green-light text-crx-green">
+              <Plus className="w-4 h-4" aria-hidden="true" />
+            </span>
+            <span className="flex flex-col leading-snug">
+              <span className="font-semibold">Add a crop program</span>
+              <span className="text-[13px] text-secondary">Add sections from a saved program</span>
+            </span>
+          </button>
+          {programHint && <p id="crop-program-hint" className="mt-1 px-4 text-[13px] text-secondary">{programHint}</p>}
+        </div>
+      </div>}
               </fieldset>
             ),
           },
@@ -6370,6 +6527,29 @@ export default function QuoteBuilder() {
       />
 
 
+      <AddCropProgramDialog
+        open={activeProgramOpening !== null}
+        quoteId={programQuoteId}
+        canEdit={canImportProgram}
+        isAdmin={isAdmin}
+        customerView={customerView}
+        customerId={customerId || null}
+        customerLoadError={customerLoadError}
+        tier={tier}
+        tierApplied={tierApplied}
+        products={products}
+        conversions={unitConversions}
+        productsLoadFailed={productsLoadFailed}
+        referenceDataReady={referenceDataReady}
+        saving={programSaveInProgress}
+        programsRead={programRead.status === 'loaded' ? { status: 'loaded', settingValue: programRead.data }
+          : programRead.status === 'failed' ? { status: 'failed', retry: () => { void programRead.reload(); } }
+          : { status: 'loading' }}
+        currentSections={sections}
+        onConfirm={confirmCropProgram}
+        onClose={closeCropProgram}
+      />
+
       <Modal
         open={productSearchOpen !== null}
         onClose={closeProductPicker}
@@ -6712,8 +6892,12 @@ export default function QuoteBuilder() {
           <div className="space-y-4">
             <p className="text-sm text-secondary">
               Creates a new draft quote with the same products and program structure,
-              but with updated pricing from current product prices.
-              Need dates will be reset.
+              but with updated pricing from current product prices. On an open booking, a product that
+              is turned off (off-season) and still has anything left must be turned back on first; on a
+              finished booking it is left out, and you are told which.
+              An open booking's sections keep their level (Firm, Maybe or Just quoting), and their
+              need dates move to the target season; Firm holds stock once the new quote is sent.
+              A finished booking starts as Just quoting with no need dates.
             </p>
             <div>
               <label className="block text-sm font-medium mb-1">Target season</label>
@@ -6784,6 +6968,22 @@ export default function QuoteBuilder() {
           />
         );
       })()}
+
+      <ConfirmModal
+        open={templateToConfirm !== null && !id && templateToConfirm.customerId === customerId}
+        onClose={() => setTemplateToConfirm(null)}
+        onConfirm={() => {
+          const picked = templateToConfirm;
+          setTemplateToConfirm(null);
+          if (picked && !id && picked.customerId === customerId) void createFromTemplate(picked.templateId);
+        }}
+        title="Start from this template?"
+        message="The template makes a new draft at the price tier and split set for this customer. What you changed on this page (lines, notes, expiry, tier, split or Planned) will not be kept."
+        confirmLabel="Use template"
+        cancelLabel="Keep editing"
+        variant="warning"
+        icon={AlertTriangle}
+      />
 
       <ConfirmModal
         open={confirmBookAsOrderOpen}

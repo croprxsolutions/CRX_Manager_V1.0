@@ -2144,6 +2144,8 @@ export interface ProductParentIngredient {
   source: ChemistrySource;
   source_note: string | null;
   status: ChemistryRowStatus;
+  /** CMP2-10: on a retired row, the row a label form move replaced it with. */
+  replaced_by_row_id: string | null;
   row_version: number;
   created_by: string;
   updated_by: string;
@@ -2425,6 +2427,19 @@ export interface ParentChemistryPreview {
   changed: boolean;
   refusal: string | null;
   sizes: ChemistryParentSize[];
+}
+
+/** preview_parent_label_correction (admin, CMP2-10). A refused preview has `refusal` and no fingerprint. */
+export interface LabelCorrectionPreview {
+  parent_id: string;
+  parent_name: string;
+  is_active: boolean;
+  chemistry_version: number;
+  preview_fingerprint: string | null;
+  before: ParentChemistryValues;
+  after: ParentChemistryValues | null;
+  refusal: string | null;
+  sizes: Array<ChemistryParentSize & { epa_registration: string | null }>;
 }
 
 export interface ActiveCostRow {
@@ -2896,7 +2911,7 @@ export interface BlendRecipeItem {
 
 // Phase 2: Billing / Invoices
 
-export type InvoiceType = 'chemical_sale' | 'field_application' | 'misc_charge' | 'credit_memo';
+export type InvoiceType = 'chemical_sale' | 'field_application' | 'misc_charge' | 'credit_memo' | 'opening_balance';
 /** invoice_items.charge_type (CHECK invoice_items_charge_type_check, mig 20261021050000). */
 // 'standing_discount' (billing plan M4b) and 'sales_tax' (M4a) are written only by the database; never offered as types to pick.
 export type InvoiceChargeType = 'freight' | 'application_fee' | 'service' | 'other' | 'standing_discount' | 'sales_tax';
@@ -4377,6 +4392,8 @@ export interface JobChemical {
   rate_per_acre: number | null;
   rate_unit: string | null;
   cost_per_unit_cents?: number | null;
+  /** Exact catalog rate for admin previews, returned by the admin cost lookup as decimal dollars. */
+  catalog_cost_per_line_unit_dollars?: string | null;
   price_per_unit_cents: number;
   // Field-app parity #1 (2026-06-24): ChemMan chemical extras.
   diluent_rate: number | null;
@@ -5007,6 +5024,38 @@ export interface ChemicalHistoryRow {
   notes: string | null;
 }
 
+/** M15 (20270422180000): one billed chemical-sale product line per payer, from get_chemical_sale_history. */
+export interface ChemicalSaleHistoryRow {
+  [k: string]: unknown;
+  invoice_date: string;
+  invoice_id: string;
+  invoice_number: string;
+  invoice_item_id: string;
+  line_order: number;
+  customer_id: string;
+  customer_name: string;
+  account_number: string | null;
+  product_id: string;
+  product_name: string;
+  epa_registration: string | null;
+  manufacturer: string | null;
+  vendor: string | null;
+  category: string | null;
+  is_rup: boolean;
+  crop: string | null;
+  acres: number | null;
+  quantity: number;
+  unit: string | null;
+  unit_price_cents: number;
+  total_cents: number;
+  // NULL for sales reps: cost and margin are admin-only.
+  unit_cost_cents: number | null;
+  total_cost_cents: number | null;
+  margin_pct: number | null;
+  split_group_id: string | null;
+  split_pct: number | null;
+}
+
 export interface SalesDetailRow {
   [k: string]: unknown;
   order_date: string;
@@ -5192,6 +5241,12 @@ export interface PaymentAllocationEntry {
   balance_cents: number;
   days_aged: number;
   allocated_cents: number; // user-editable
+  /** M5: the early-pay offer printed on the invoice (invoices.discount_earned_cents) and its date. */
+  discount_earned_cents?: number;
+  discount_date?: string | null;
+  /** M5: get_invoice_early_pay's reason the offer can no longer be earned, and a discount already taken. */
+  early_pay_blocked?: string | null;
+  early_pay_taken_cents?: number;
 }
 
 export interface PaymentAllocationResult {
@@ -5238,7 +5293,10 @@ export interface YearEndSummaryData {
   season_start: string;
   season_end: string;
   financial: {
+    /** Sales only (M14): an opening balance is opening_balance_cents. */
     total_invoiced_cents: number;
+    /** M14: opening balances carried over from Chem Man this season (absent before M14). */
+    opening_balance_cents?: number;
     total_paid_cents: number;
     prepay_applied_cents: number;
     outstanding_balance_cents: number;
@@ -5253,6 +5311,8 @@ export interface YearEndSummaryData {
   shares: YearEndShareRow[];
   prior_season: {
     total_invoiced_cents: number;
+    /** M14: carried over from Chem Man in that season (not in invoiced or the count; its payments are in paid). */
+    opening_balance_cents?: number;
     total_paid_cents: number;
     invoice_count: number;
     total_acres: number;
@@ -5521,7 +5581,8 @@ export interface MonthlyMargin {
 // ── Global Search ───────────────────────────────────────────────────
 
 export interface CustomerSummary {
-  ar_balance_cents: number;
+  /** null for a sales rep on a customer whose commission split doesn't name them (Mason, #51 Q9). */
+  ar_balance_cents: number | null;
   order_count: number;
   delivery_count: number;
   credit_tier: number;

@@ -7,6 +7,12 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "check_duplicate_blend_ticket": {
+      "chain": "smoke-blend-duplicate-access.sql",
+      "area": ["regression", "security"],
+      "description": "Blend Ticket duplicate lookup follows active role, page access, and row visibility. Exercises exact matches, deleted tickets, denied callers, and grants; invented fixtures roll back.",
+      "covers": ["check_duplicate_blend_ticket"]
+    },
     "get_driver_customers": {
       "chain": "smoke-driver-farm-lookup-chain.sql",
       "container_prover": "prove-driver-lookup-completion-recorded-at-real-schema.mjs",
@@ -41,6 +47,14 @@
       "area": ["regression", "security", "idempotency"],
       "description": "Confirmed payer plan acres on a disposable migrated database. Verifies saved split eligibility, booking ownership, separate Today and Tracker access, attribution changes, exact retries, private history and rolled-back test records.",
       "covers": ["get_job_payer_program_links", "set_job_payer_program_link", "get_payer_program_completion", "get_program_progress_summary"]
+    },
+    "program_owner_link_notice": {
+      "chain": "smoke-program-owner-link-notice.sql",
+      "psql_only": true,
+      "container_prover": "prove-program-owner-link-notice-real-schema.mjs",
+      "area": ["regression", "security", "idempotency"],
+      "description": "REQUIRES 20270423234000. Program owner notice: rep B links a job field to rep A's program and rep A gets exactly one bell notice (title, message, job link, sender checked; rep A reads it, rep B cannot); an exact retry, re-saving the same plan and clearing the link send nothing (a quote with no creator cannot exist: quotes.created_by is NOT NULL); rep A linking their own program sends nothing; an admin's link notifies rep A once and the admin nothing; with rep A's Jobs page turned off, rep A gets a short notice about the quote with no job number, field, farm, sender or job link; rep B never gets one. Rolls back every fixture. A rep's own insert of a payer_program_link notice is refused (only the function writes that type); a team_note still goes through.",
+      "covers": ["set_job_payer_program_link"]
     },
     "split_staging_fixture_stock": {
       "chain": "smoke-staging-fixture-stock-split.sql",
@@ -1321,6 +1335,21 @@
         "regression"
       ]
     },
+    "early_pay_discount": {
+      "chain": "smoke-early-pay-discount.sql",
+      "container_prover": "prove-early-pay-discount-real-schema.mjs",
+      "description": "Migration 20270420190000 (M5; Mason 2026-11-04 and the 4 Nov billing plan: the early-pay discount is taken only when the invoice is paid in full by the discount date, never on a part payment; Taha 2026-12-01: the payment date counts). Two posted $1,237.00 chemical-sale invoices with a 2% ($24.74) offer payable by today + 5: a $1,212.26 check dated today pays the first with the discount (paid, $0.00 owed, one early-pay write-off row of $24.74); a $500.00 part payment leaves $737.00 owed with no discount; voiding the first check gives the discount back ($1,237.00 owed, the row reversed); a sales rep cannot set an offer. Terminal rollback.",
+      "covers": [
+        "set_invoice_early_pay_discount",
+        "_early_pay_discount_sync_20270410",
+        "allocate_payment",
+        "void_payment"
+      ],
+      "area": [
+        "billing",
+        "regression"
+      ]
+    },
     "draft_price_reason": {
       "chain": "smoke-draft-price-reason.sql",
       "container_prover": "prove-draft-price-reason-real-schema.mjs",
@@ -1601,6 +1630,17 @@
       ],
       "area": [
         "billing"
+      ]
+    },
+    "delete_rebate_program": {
+      "chain": "smoke-delete-rebate-program.sql",
+      "description": "Deleting a rebate program removes it and all of its claims in one transaction; a non-admin, a missing key and an unknown program are refused with nothing deleted; a retry with the same key replays and the key cannot be reused for another program.",
+      "covers": [
+        "delete_rebate_program"
+      ],
+      "area": [
+        "idempotency",
+        "security"
       ]
     },
     "create_planned_holds": {
@@ -2386,6 +2426,13 @@
       "covers": ["get_sales_detail_report", "get_sales_summary_report", "financial_dashboard_summary", "_sales_line_payers"],
       "area": ["billing", "regression"]
     },
+    "get_sales_report_with_total": {
+      "chain": "smoke-sales-report-with-total.sql",
+      "container_prover": "prove-sales-distinct-total-real-schema.mjs",
+      "description": "REQUIRES 20270423150000 (#2969). READ-ONLY. As real active profiles under RLS: by product an admin's get_sales_report_with_total groups equal get_sales_summary_report row for row (the existing summary is slow, so the container prover compares all five groupings), and for every grouping its order_total equals the existing monthly summary's summed order counts; a sales rep with Sales Reports visible gets the same groups and total with cost, profit and margin empty; a driver is refused; anon, PUBLIC and service_role cannot execute it. The container prover adds hidden-page and inactive users, split payers, a standing discount, cancelled, deleted and unpriced orders, filters and 1,003 groups. Fails before the migration. Terminal rollback.",
+      "covers": ["get_sales_report_with_total", "get_sales_summary_report"],
+      "area": ["billing", "regression"]
+    },
     "standing_grower_discount": {
       "chain": "smoke-standing-grower-discount.sql",
       "description": "Migration 20270109100100 (billing plan M4b): a 3% customer's delivery invoice drafts at products less 3% (half up, to the cent) with one 'Standing discount 3%' line; freight is not discounted; a re-save never discounts twice; a hand edit or delete of the line is put right at commit; a rep can't set a rate; each invoice keeps the rate it was drafted at (a customer's later change leaves it, posted and unposted amounts never move); Bill Split payers each get their own rate and the group posts, and unposts after a payer's rate changes; a misc-charge draft can't carry the line and a draft switched to misc charge loses it; the office's rate on one sale (set_invoice_standing_discount) sets, clears and restores, relabels at 3.01%, keeps every field of the draft's lines, is replay-safe, and is refused for a rep, a posted invoice and a direct write; the discount's change to a total has its own audit entry; a new empty draft records its customer's rate; a field application draft's total is never changed; a chemical sale drafted and posted in one transaction records its rate, so unposting after a customer change keeps its amount; the office's rate is refused on an unposted invoice; a draft switched to misc charge and posted before any commit is refused; a sale created already posted can't take lines; the anonymous role can't set a rate; the office's rate change has its own audit entry; the change's audit entries add up to it once; returns of a 3% sale (two lines, one in two parts) and of a 3% Bill Split payer's whole share credit the posted totals to the cent. Deferred triggers fired with SET CONSTRAINTS at each commit point. Terminal rollback.",
@@ -2463,6 +2510,14 @@
       "description": "X3/X7 (migration 20270412120000): Payment History and Month-End count one database list. For each of the last 14 months Month-End's payments figure equals the list's count and sum, and get_payments_received (as an active admin) returns exactly the list's rows; with no signed-in user it is refused. Chain: a check recorded and returned today adds 1 to this month's count and leaves its total unchanged, with a + counted payment row and a - uncounted Returned check row. Full cases (closed October unchanged, Prepay Credits checks, year boundary, void vs returned, Office = admin, rollback) run in scripts/smoke/prove-payments-received-one-list-real-schema.mjs. Self-contained fixtures and terminal rollback.",
       "covers": ["get_payments_received", "_payments_received_rows_20270410", "_month_payments_received_20270208"],
       "area": ["billing"]
+    },
+    "online_phone_job_completion_version": {
+      "chain": "smoke-online-phone-job-completion-version.sql",
+      "container_only": true,
+      "container_prover": "prove-online-phone-job-completion-local.mjs",
+      "description": "Local disposable database only. Dispatch version and acres are read together. Assignment changes and removals advance the version. A changed or malformed version is refused without stock, application or invoice writes. An existing caller without a version still completes. A current version completes once, and a matching offline action recognizes the lost online reply. A current queued action processes normally and a stale queued action stays for review. Terminal rollback.",
+      "covers": ["get_dispatched_list", "complete_job", "_complete_job_replay_impl_20261015", "dispatch_location_with_notices", "dispatch_job_locations", "undispatch_job_locations"],
+      "area": ["inventory", "lifecycle"]
     },
     "get_epa_sales_to_check": {
       "chain": "smoke-sales-to-check-dash.sql",

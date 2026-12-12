@@ -394,7 +394,7 @@ export default function GettingStarted() {
             <p>Quotes are organized into <strong>sections</strong> (e.g. &quot;Pre-Emerge&quot;, &quot;Post-Emerge&quot;). Each section can have a &quot;Needed By&quot; date and header notes that appear on the PDF. Add products to each section — quantities, rates, and prices are per-item.</p>
           </GuideStep>
           <GuideStep num={3} title="Use crop programs (optional)">
-            <p>Saved crop programs load into <strong>jobs</strong> today: on a job, click <strong>&quot;Load Program&quot;</strong> to add a program&apos;s products and rates. Quotes can&apos;t load a program yet. Build programs like &quot;2026 Corn Program&quot; under <strong>Crop Programs</strong> in the sidebar.</p>
+            <p>Build reusable programs under <strong>Crop Programs</strong>. On a job, choose <strong>Load Program</strong> to add products and rates. On a quote, choose the customer first. Then choose <strong>Add a crop program</strong>, review the sections and prices, enter acres if known, and add the products. Save the quote to keep the new sections. If a product is missing or inactive, an admin can edit the program and choose the product again.</p>
           </GuideStep>
           <GuideStep num={4} title="Set each section's booking level">
             <p>Each section has a booking level. <strong>Firm</strong> holds stock for the grower once the quote is sent (nothing is held while it is a draft). <strong>Maybe</strong> counts in the Maybe planning total on Purchasing but never holds or buys. <strong>Just quoting</strong> is price only. The <strong>&quot;Planned program&quot;</strong> switch is only needed to schedule spray jobs from the booking; it does not hold stock.</p>

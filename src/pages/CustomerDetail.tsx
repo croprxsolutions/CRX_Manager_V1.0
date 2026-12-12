@@ -21,6 +21,9 @@ import { useLatestRef } from '../hooks/useLatestRef';
 import { supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, sanitizeError } from '../lib/db';
 import { AR_AGING_LABELS, isPricedAgingRow } from '../lib/arAging';
 import CustomerPrepayCards from '../components/prepay/CustomerPrepayCards';
+import OpeningBalanceDialog from '../components/customers/OpeningBalanceDialog';
+import OpeningBalanceLines from '../components/customers/OpeningBalanceLines';
+import { useOpeningBalances } from '../components/customers/useOpeningBalances';
 import { isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
 import SectionCard from '../components/ui/SectionCard';
@@ -62,7 +65,7 @@ import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import CustomerDocuments from '../components/customers/CustomerDocuments';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import { findLikelyDuplicateCustomers, type CustomerDuplicateMatch } from '../lib/customerDuplicates';
-import { downloadYearEndSummaryPdf } from '../lib/yearEndSummaryPdf';
+import { downloadYearEndSummaryPdf, yearEndScopeRefusal } from '../lib/yearEndSummaryPdf';
 import { ORDER_COLUMNS, QUOTE_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
 import type { YearEndSummaryData } from '../types';
@@ -313,6 +316,11 @@ export default function CustomerDetail() {
   const [prepayCredits, setPrepayCredits] = useState<PrepayRow[]>([]);
   const [financialsLoading, setFinancialsLoading] = useState(false);
   const financialsFetched = useRef(false);
+  // M14: opening balances carried over from Chem Man (lines for everyone who sees the card; entering is admin only).
+  const [openingDialog, setOpeningDialog] = useState(false);
+  const opening = useOpeningBalances(isNew ? undefined : id, openSections.has('financials'));
+  // Another customer on the same page: the dialog (and any reply still out for the last customer) never carries over.
+  useEffect(() => { setOpeningDialog(false); }, [id]);
 
   // Parent customer (searched in the database; only the chosen parent's name is kept)
   const [parentName, setParentName] = useState('');
@@ -845,11 +853,19 @@ export default function CustomerDetail() {
         agingRead = true;
 
         // Every statement row, page by page (src/lib/customerStatement.ts); the
-        // card below shows the most recent of them.
-        const { data: txnRows, error: txnError } = await fetchCustomerStatement(id!, ninetyDaysAgo, today);
-        if (txnError) throw new Error(txnError.message);
-        if (isStale()) return;
-        setTransactions((txnRows ?? []) as TxnRow[]);
+        // card below shows the most recent of them. A rep reads it for an own
+        // customer only (Mason, #3146, 8 Dec), so another rep's customer skips it; a
+        // refusal here (the split changed since the aging read) hides it the same way
+        // and the prepay credits still load.
+        if (hidden) {
+          setTransactions([]);
+        } else {
+          const { data: txnRows, error: txnError } = await fetchCustomerStatement(id!, ninetyDaysAgo, today);
+          if (txnError && !hasRpcCode(txnError, 'CUSTOMER_SCOPE_DENIED')) throw new Error(txnError.message);
+          if (isStale()) return;
+          if (txnError) { setAgingHidden(true); setAging(null); }
+          setTransactions((txnError ? [] : txnRows ?? []) as TxnRow[]);
+        }
 
         // Every open prepay credit, page by page, so the prepay total is never short.
         const { data: prepayData, error: prepayError } = await fetchAllRows((from, to) => supabase
@@ -1505,8 +1521,12 @@ export default function CustomerDetail() {
       toast('success', `Season ${season} summary generated`);
       setShowSummaryDialog(false);
     } catch (err: unknown) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'generate_customer_year_end_summary' } });
-      toast('error', sanitizeError(err));
+      const scope = yearEndScopeRefusal(err);
+      if (scope) toast('error', scope);
+      else {
+        Sentry.captureException(toSentryError(err), { extra: { context: 'generate_customer_year_end_summary' } });
+        toast('error', sanitizeError(err));
+      }
     }
     setSummaryLoading(false);
   };
@@ -2344,7 +2364,9 @@ export default function CustomerDetail() {
             <>
               {/* Section A: AR Summary */}
               <Card>
-                <CardHeader title="AR" accent="Summary" />
+                <CardHeader title="AR" accent="Summary" action={isAdmin ? (
+                  <Button variant="secondary" size="sm" showChevron={false} onClick={() => { opening.reload(); setOpeningDialog(true); }}>Opening balance…</Button>
+                ) : undefined} />
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-3">
                   <div>
                     <p className="text-xs text-secondary">Outstanding</p>
@@ -2393,7 +2415,20 @@ export default function CustomerDetail() {
                     </div>
                   );
                 })()}
+                {!agingHidden && <OpeningBalanceLines items={opening.items} />}
               </Card>
+              {isAdmin && (
+                <OpeningBalanceDialog
+                  key={id}
+                  open={openingDialog}
+                  onClose={() => setOpeningDialog(false)}
+                  onRecorded={() => { opening.reload(); financialsFetched.current = false; void fetchTabData('financials'); }}
+                  customerId={id!}
+                  farmName={customer.farm_name ?? ''}
+                  existing={opening.items}
+                  existingState={opening.failed ? 'failed' : opening.ready ? 'ready' : 'loading'}
+                />
+              )}
 
               {/* Section B: Aging Buckets */}
               {aging && aging.total_outstanding > 0 && (
@@ -2435,7 +2470,8 @@ export default function CustomerDetail() {
                 </Card>
               )}
 
-              {/* Section C: Recent Transactions */}
+              {/* Section C: Recent Transactions (statement and running balance: own customers only for a rep) */}
+              {!agingHidden && (
               <Card padding={false}>
                 <div className="p-5">
                   <CardHeader title="Recent" accent="Transactions" />
@@ -2476,6 +2512,7 @@ export default function CustomerDetail() {
                   </div>
                 )}
               </Card>
+              )}
 
               {/* Section D: Prepay Credits and History (M9: refunds, returned checks, the balance check) */}
               <CustomerPrepayCards

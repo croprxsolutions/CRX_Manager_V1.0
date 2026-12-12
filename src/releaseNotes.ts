@@ -6,31 +6,14 @@ export interface ReleaseNotes {
 }
 
 export const releaseNotes: ReleaseNotes = {
-  "version": "0.3.0",
-  "date": "2026-12-10",
+  "version": "0.4.0",
+  "date": "2026-12-12",
   "items": [
-    "Nothing. Release tooling only.",
-    "On the Products page, the Inactive view now shows the date each product was turned off, so seasonal products can be found and turned back on together.",
-    "The Getting Started guide and Crop Programs page now correctly explain where crop programs load and which booking levels hold stock.",
-    "Nothing. Docs only.",
-    "Typed a task and pressed Escape or clicked outside by mistake? The form now asks before throwing the text away.",
-    "If the activity history can't load, the tab says so and offers Try again instead of claiming there is no activity.",
-    "Post or delete a comment and the number on the card and the Comments tab updates straight away.",
-    "If tags or team members can't load in Filters, the panel says so and offers Try again instead of looking empty.",
-    "Clicking a payment, return or commission notice on the Notifications page now lands on that screen's list instead of a page that doesn't exist.",
-    "If the Application Logbook can't load, you now also get an error message, not just a Try again box.",
-    "During a slow save, the X in the corner is greyed out instead of looking like it should work.",
-    "Nothing new on screen. Saving a field no longer quietly turns irrigation back off after another user turned it on.",
-    "the invoice and product links in the Overdue Tasks alert now open the invoice or product.",
-    "nothing changes on screen; screen-reader users hear what each control does.",
-    "two new choices in the Activity Log filter, and no dead clicks on removed tasks.",
-    "a clear \"could not be loaded\" message with Try again instead of an endless spinner after a dropped connection.",
-    "If a Compliance tab can't load, it now shows Try again instead of spinning forever.",
-    "after a save that picks up another user's owner change, the duplicate-name warning reflects the new owner.",
-    "nothing. This is local proof tooling only.",
-    "Team Board asks before throwing away a note you were typing.",
-    "If another admin changed a product while you had it open, Product Detail now asks you to reload instead of silently undoing their change.",
-    "None while the flags are off. Existing job create, edit and save are unchanged.",
-    "What's New now lists only real changes, and links show as plain words."
+    "a quote from a template, or a rollover of a finished booking, now works when a seasonal product is turned off, leaving it out with a note. Rolling over an open booking with a turned-off product that still has quantity left says which product to turn back on first and how much is left at which level.",
+    "Invoices now print in the Chem Man layout, with an activity log, a \"Total due\", a tear-off payment stub and an option to print one page per payer on a split sale.",
+    "On a new quote, picking a template opens the new draft once. A rep who already typed lines or notes is asked first.",
+    "Office staff can complete a job when optional weather or gallons are blank.",
+    "Admins can correct an EPA product's ingredients from its own label (form, strength incl. lb/gal, a.i. or acid equivalent), with the label link and a reason; later EPA lookups show the difference instead of overwriting it.",
+    "after you send a rolled-over booking, CRX offers to close the rest of last season's booking so its stock is released, and reminds you until you do."
   ]
 };

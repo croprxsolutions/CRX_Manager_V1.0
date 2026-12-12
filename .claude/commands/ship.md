@@ -37,7 +37,7 @@ Codex may land a PR into `staging` as an authorized lander (Mason, 2026-12-10), 
 
 ## The review ladder
 
-Subagent reviewers (Step 3) → **Luna** (`gpt-6-luna`/xhigh, advisory; at most two rounds on a Sol-list change) → **Sol** (`gpt-6.2-sol`/high, rerun after each fix until clean, the only proof the gates accept, Sol-list changes only) → the Codex GitHub App on the PR. Ordinary code off the Sol list gets ONE **Terra** final review (`gpt-6.1-terra`/high, `node scripts/luna-review.mjs --terra`; Mason, 2026-11-23). **Astra** (`gpt-6.2-astra`) reviews plans and designs before code (`plan-contract`, `astra-delegation`); it is advisory, never replaces Luna or Sol, and its findings count toward the `AGENTS.md` round caps. Pins: `docs/reference/codex-model-tuning.md`.
+Subagent reviewers (Step 3) → **Luna** (`gpt-6-luna`/xhigh, advisory; at most two rounds on a Sol-list change) → **Sol** (`gpt-6.2-sol`/high, rerun after each fix until clean, the only proof the gates accept, Sol-list changes only) → the Codex GitHub App on the PR. Ordinary code off the Sol list gets ONE **Terra** final review (`gpt-6.1-terra`/high, `node scripts/luna-review.mjs --terra`; Mason, 2026-11-23). **Astra** (`gpt-6.3-astra`) reviews plans and designs before code (`plan-contract`, `astra-delegation`) and any change on request (`node scripts/luna-review.mjs --astra`); it is advisory, never replaces Luna or Sol, and its findings count toward the `AGENTS.md` round caps. Pins: `docs/reference/codex-model-tuning.md`.
 
 ## Step 0 — Branch
 

@@ -299,7 +299,7 @@ for (const run of [["--terra"], "sol"]) {
   assert.equal(other.packets[0]?.files, true, JSON.stringify(run));
 }
 // The cap is for Luna only: an advisory Sol escalation is never stopped and uses up no Luna round.
-for (const runs of [["luna", "luna", "sol"], ["sol", "luna", "luna"]]) {
+for (const runs of [["luna", "luna", "sol"], ["sol", "luna", "luna"], ["luna", "luna", ["--astra"]]]) {
   const mixed = lunaRoundsOn(".claude/hooks/x.mjs", undefined, runs);
   assert.equal(mixed.spawned, 3, runs.join(","));
   assert.doesNotMatch(mixed.printed, /STOP:/, runs.join(","));

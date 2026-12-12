@@ -39,6 +39,8 @@ Pick the worker's model and effort from `docs/reference/claude-model-tuning.md` 
 
 Codex loads the project reviewers from `.codex/agents/`. Each reads the corresponding `.claude/agents/` instructions in the assigned checkout. After a role change or local import, verify discovery in a fresh session and confirm the reviewer can cite its source. Missing required evidence leaves that review incomplete.
 
+For Codex specialist reviews, dispatch from a read-only parent session with no write-capable connectors. A builder with write access starts a separate read-only review session for this step. Verify the parent's restrictions before dispatch and check that the reviewed revision and worktree stayed unchanged afterward. If isolation or the input cannot be verified, the review is incomplete. [Custom agent settings](https://learn.chatgpt.com/docs/agent-configuration/subagents) inherit the parent sandbox even when the role file specifies a different one.
+
 - Worker tests are supporting evidence. The coordinator reviews every accepted diff and runs the real-path verification required by `AGENTS.md`.
 - Money, inventory, auth, RLS, migration, permission, and other business-critical changes keep the exact-SHA independent-review gate.
 - Review prompts are blind first: give the reviewer the scope, goal and rules, never the builder's conclusions or suspected bugs. Ask for every finding with severity, file:line and a failure scenario. Share the other side's position only after the reviewer has written its own findings (2026-11-03).

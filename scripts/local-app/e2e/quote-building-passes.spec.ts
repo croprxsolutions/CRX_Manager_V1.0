@@ -15,7 +15,7 @@ const product = (key: string) => ({ id: randomUUID(), name: `Pass ${key} ${run}`
 const P = {
   rate: product('Rate'), qty: product('Qty'), override: product('Override'), hold: product('Hold'),
   freed: product('Freed'), raised: product('Raised'), twice: product('Twice'), a: product('Alpha'), b: product('Beta'),
-  off: product('Off'), notes: product('Notes'),
+  off: product('Off'), notes: product('Notes'), tie: product('Tie'),
 };
 type Product = typeof P.rate;
 let adminId: string;
@@ -409,6 +409,63 @@ test('case 6: Move up and down saves the new order and changes nothing else', as
   await evidence('case6-move', { before, after, countsBefore, countsAfter: counts() });
 });
 
+
+test('case 13: on a sent quote, removing an unsaved copy keeps tied passes in place, so a draw bills the same price', async ({ page }) => {
+  test.setTimeout(150_000);
+  await startDraft(page);
+  await names(page).first().fill('Tie one');
+  await addLine(page, P.tie, { first: true, qty: 10 });
+  await addSection(page, 'Tie two');
+  await addLine(page, P.tie, { first: true, qty: 10 });
+  for (const name of ['Tie one', 'Tie two']) await level(page, 'Maybe', card(page, name)).click();
+  const id = await save(page);
+  // Older data (Codex, 2026-12-12): both passes at position 1, so the pass first by id shows first.
+  // The $10 line gets line position 2 and the $20 line 1, so a draw takes $20 first; renumbering the
+  // passes in screen order would put the $10 pass ahead.
+  const [early, late] = json<Array<{ id: string; name: string }>>(`SELECT jsonb_agg(jsonb_build_object('id', s.id, 'name', s.section_name) ORDER BY s.id)
+    FROM public.quote_sections s WHERE s.quote_id = '${id}'`);
+  await card(page, early.name).getByRole('spinbutton', { name: 'Price per unit' }).fill('10');
+  await card(page, late.name).getByRole('spinbutton', { name: 'Price per unit' }).fill('20');
+  await save(page);
+  localSql(`BEGIN;
+    UPDATE public.quote_sections SET sort_order = 1 WHERE quote_id = '${id}';
+    UPDATE public.quote_items SET sort_order = CASE WHEN price_per_unit = 10 THEN 2 ELSE 1 END WHERE quote_id = '${id}';
+    COMMIT;`);
+  await page.reload();
+  await expectValues(names(page), [early.name, late.name]);
+  await markPresented(page);
+  await revise(page, id);
+  // The price a fresh 10-unit order (a draw that names no line) bills first: draw_down_quote takes
+  // undrawn lines in (pass position, line position, line id) order (20261029110000_booking_over_draw.sql).
+  const firstDrawPrice = () => Number(localSql(`SELECT i.price_per_unit FROM public.quote_items i
+    JOIN public.quote_sections s ON s.id = i.section_id WHERE i.quote_id = '${id}' AND i.product_id = '${P.tie.id}'
+    ORDER BY s.sort_order, i.sort_order, i.id LIMIT 1`));
+  const control = firstDrawPrice();
+  expect(control).toBe(20);
+
+  // Undoing a copy alone leaves nothing to save.
+  await duplicate(page, early.name);
+  await expectValues(names(page), [early.name, late.name, `${early.name} (copy)`]);
+  await (await sectionMenu(page, `${early.name} (copy)`)).getByRole('menuitem', { name: 'Remove section' }).click();
+  await expectValues(names(page), [early.name, late.name]);
+  await expect(saveChanges(page)).toBeDisabled();
+
+  // Again with a real edit, saved and reloaded: both passes still share position 1 and the draw still bills $20.
+  await duplicate(page, early.name);
+  await (await sectionMenu(page, `${early.name} (copy)`)).getByRole('menuitem', { name: 'Remove section' }).click();
+  await card(page, late.name).getByRole('button', { name: 'Add a note for this section' }).click();
+  await card(page, late.name).getByLabel('Note for this section (prints above its products)').fill('Check the sprayer first');
+  await save(page, saveChanges(page));
+  await page.reload();
+  await expectValues(names(page), [early.name, late.name]);
+  const after = stored(id);
+  expect(after.sections.map((s) => s.sort_order)).toEqual([1, 1]);
+  const afterEdit = firstDrawPrice();
+  expect(afterEdit).toBe(20);
+  await shot(page, 'case13-after-remove');
+  await evidence('case13-tie', { control, afterEdit, sections: after.sections.map((s) => [s.section_name, s.sort_order]),
+    items: after.items.map((i) => [i.section_id, i.sort_order, i.price_per_unit]) });
+});
 test('case 7b-d: line identity follows the existing one-per-product rule', async ({ page }) => {
   test.setTimeout(180_000);
   // 7b: duplicate, then remove the original, on a draft: the copy takes the freed row and its recorded cost.

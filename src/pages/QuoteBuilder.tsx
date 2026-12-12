@@ -1544,7 +1544,9 @@ export default function QuoteBuilder() {
         .from('quote_items')
         .select(`${QUOTE_ITEM_COLUMNS}, product:products(${PRODUCT_COLUMNS}, product_family:product_families(name))`)
         .eq('quote_id', quoteId)
-        .order('sort_order'),
+        // Tied lines show in the order a draw takes them (save_quote: sort_order, then id).
+        .order('sort_order')
+        .order('id'),
     ]);
     if (mustNotInstall()) return false;
 
@@ -2258,9 +2260,8 @@ export default function QuoteBuilder() {
 
           return {
             ...section,
-            items: section.items
-              .filter((item) => item._key !== itemKey)
-              .map((item, index) => ({ ...item, sort_order: index + 1 })),
+            // Survivors keep their positions: renumbering would change which sent price a draw uses (Codex, PR 7).
+            items: section.items.filter((item) => item._key !== itemKey),
           };
         })
       );
@@ -2391,10 +2392,9 @@ export default function QuoteBuilder() {
   };
 
   const removeSection = (key: string) => {
-    setSections((prev) => {
-      const filtered = prev.filter((s) => s._key !== key);
-      return filtered.map((s, i) => ({ ...s, sort_order: i + 1 }));
-    });
+    // Survivors keep their positions: on a sent quote two passes may share one, and renumbering
+    // them would change which sent price a draw that names no line uses (Codex, PR 7).
+    setSections((prev) => prev.filter((s) => s._key !== key));
   };
 
   const updateSectionName = (key: string, name: string) => {
@@ -2503,7 +2503,8 @@ export default function QuoteBuilder() {
     setSections((prev) =>
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
-        newItem.sort_order = sec.items.length + 1;
+        // After the highest position: removals leave gaps, so the count could repeat a kept line's.
+        newItem.sort_order = sec.items.reduce((max, item) => Math.max(max, item.sort_order), 0) + 1;
         return { ...sec, items: [...sec.items, { ...newItem, ...prefilledAcres(sec) }] };
       })
     );
@@ -2536,11 +2537,8 @@ export default function QuoteBuilder() {
     setSections((prev) =>
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
-        const filtered = sec.items.filter((i) => i._key !== itemKey);
-        return {
-          ...sec,
-          items: filtered.map((i, idx) => ({ ...i, sort_order: idx + 1 })),
-        };
+        // Survivors keep their positions (see removeSection).
+        return { ...sec, items: sec.items.filter((i) => i._key !== itemKey) };
       })
     );
   };

@@ -7854,6 +7854,35 @@ describe('QuoteBuilder load failures', () => {
         .toEqual(['Actions for section Pre-emerge corn', 'Actions for section Burndown']);
     });
 
+    it('removing a pass or a line keeps every survivor’s saved position, so a draw bills the same price (Codex, PR 7)', async () => {
+      // Two sent passes share position 1 (older data); a draw takes the tie by id, so renumbering
+      // them on Remove would change which sent price the first partial order bills.
+      const fx = makeQuoteFixture('sent', 7);
+      const first = { ...fx.section, sort_order: 1, section_name: 'Pre-emerge corn' };
+      const second = { ...fx.section, id: 'section-2', section_name: 'Burndown', sort_order: 1, confidence: null };
+      const lines = [1, 1, 3].map((sort, i) => ({ ...fx.item, id: `item-${i + 2}`, section_id: 'section-2', sort_order: sort }));
+      setUpPasses({ status: 'revised', sections: [first, second], items: [{ ...fx.item, sort_order: 1 }, ...lines] });
+      const saveButton = async () => (await screen.findAllByRole('button', { name: /Save changes/ }))[0];
+      await waitFor(async () => expect(await saveButton()).toHaveAttribute('title', 'No changes to save'));
+      // Undoing a new copy alone leaves nothing to save.
+      fireEvent.click(within(await sectionMenu('Pre-emerge corn')).getByRole('menuitem', { name: /Duplicate section/ }));
+      await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(3));
+      fireEvent.click(within(await sectionMenu('Pre-emerge corn (copy)')).getByRole('menuitem', { name: 'Remove section' }));
+      await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(2));
+      await waitFor(async () => expect(await saveButton()).toHaveAttribute('title', 'No changes to save'));
+      // A real edit plus removing a tied line: the kept lines and both passes keep their numbers.
+      fireEvent.change(screen.getAllByRole('combobox', { name: 'Section name' })[1], { target: { value: 'Burndown early' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for line 1 in Burndown early' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Remove line/ }));
+      fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Remove this line?' })).getByRole('button', { name: 'Remove line' }));
+      await waitFor(() => expect(screen.getAllByRole('button', { name: /^Actions for line \d+ in Burndown early/ })).toHaveLength(2));
+      fireEvent.click(await saveButton());
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      const saved = savedSections();
+      expect(saved.map((s) => [s.id, s.sort_order])).toEqual([['section-1', 1], ['section-2', 1]]);
+      expect(saved[1].items.map((i) => [i.id, (i as Record<string, unknown>).sort_order])).toEqual([['item-3', 1], ['item-4', 3]]);
+    });
+
     it('Duplicate counts copied, changed and left-out lines separately; an equal manual price is no change', async () => {
       const fx = makeQuoteFixture('draft', 7);
       // A manual price equal to today's $10, plus two lines of one turned-off product.

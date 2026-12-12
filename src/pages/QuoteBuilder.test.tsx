@@ -7841,14 +7841,14 @@ describe('QuoteBuilder load failures', () => {
       expect(savedSections().map((s) => [s.id, s.sort_order])).toEqual([['section-2', 1], ['section-1', 2]]);
     });
 
-    it('on a sent quote, Move keeps two passes with the same product in order', async () => {
+    it('on a sent quote no pass moves (Mason, 2026-12-12)', async () => {
       const fx = makeQuoteFixture('sent', 7);
       const second = { ...fx.section, id: 'section-2', section_name: 'Burndown', sort_order: 2, confidence: null };
       const first = { ...fx.section, sort_order: 1, section_name: 'Pre-emerge corn' };
       setUpPasses({ status: 'revised', sections: [first, second], items: [fx.item, { ...fx.item, id: 'item-2', section_id: 'section-2' }] });
       const menu = await sectionMenu('Pre-emerge corn');
       expect(within(menu).getByRole('menuitem', { name: /Move down/ })).toHaveAttribute('aria-disabled', 'true');
-      expect(within(menu).getByText('On a sent quote, passes with the same product keep their order.')).toBeInTheDocument();
+      expect(within(menu).getByText('Passes on a sent quote keep their order.')).toBeInTheDocument();
       fireEvent.click(within(menu).getByRole('menuitem', { name: /Move down/ }));
       expect(screen.getAllByRole('button', { name: /^Actions for section /, hidden: true }).map((b) => b.getAttribute('aria-label')))
         .toEqual(['Actions for section Pre-emerge corn', 'Actions for section Burndown']);

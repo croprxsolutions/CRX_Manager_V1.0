@@ -312,6 +312,11 @@ test('case 3 and 4: a copy of a drawn Firm pass on a revised booking follows the
   await expect(card(page, 'Firm pass (copy)').getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue('11.25');
   await expect(card(page, 'Firm pass').getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue('10');
   await shot(page, 'case3-4-copy-of-drawn-firm-pass');
+  // Mason, 2026-12-12: passes on a sent quote keep their order.
+  const sentMenu = await sectionMenu(page, 'Firm pass (copy)');
+  await expect(sentMenu.getByRole('menuitem', { name: /Move up/ })).toHaveAttribute('aria-disabled', 'true');
+  await expect(sentMenu.getByText('Passes on a sent quote keep their order.').first()).toBeVisible();
+  await page.keyboard.press('Escape');
   await save(page, saveChanges(page));
   const blankCopy = { holds: holdsNow(), remaining: remaining() };
   // Rule 9: the 4 drawn come off the blank copy first, so Firm holds its full 10.

@@ -90,7 +90,7 @@ export function appendSection<T extends { sort_order: number }>(sections: T[], a
  * SECTION_HAS_JOB_LOCKED); swapping two neighbours without a live job changes no job section's
  * "sections above".
  */
-export function moveBlockedReason<T extends { _key: string; sort_order: number; items?: { product_id?: string | null }[] }>(
+export function moveBlockedReason<T extends { _key: string }>(
   sections: T[],
   key: string,
   direction: 'up' | 'down',
@@ -105,23 +105,15 @@ export function moveBlockedReason<T extends { _key: string; sort_order: number; 
   if (target >= sections.length) return 'Already the last section.';
   if (hasLiveJob(sections[index])) return 'A section with a scheduled job keeps its place.';
   if (hasLiveJob(sections[target])) return 'Cannot move past a section with a scheduled job.';
-  // Draws that name no line take a product from its passes in section order, so swapping two passes
-  // that share a product would change which sent price the next order uses (Sol, PR 7).
-  if (sentQuote) {
-    // Moves swap only two positions, so a tie is split only by moving one of its passes.
-    const tied = (sec: T) => sections.some((other) => other !== sec && other.sort_order === sec.sort_order);
-    if (tied(sections[index]) || tied(sections[target])) return 'On a sent quote, passes saved in the same position keep their order.';
-    const mine = new Set((sections[index].items ?? []).map((item) => item.product_id).filter(Boolean));
-    if ((sections[target].items ?? []).some((item) => item.product_id && mine.has(item.product_id))) {
-      return 'On a sent quote, passes with the same product keep their order.';
-    }
-  }
+  // Draws that name no line take a product from its passes in section order, so on a sent quote any
+  // reorder can change which sent price the next order uses (Sol, PR 7). Mason, 2026-12-12: block it.
+  if (sentQuote) return 'Passes on a sent quote keep their order.';
   return null;
 }
 
 /**
  * Swaps a section with its neighbour and swaps their two positions; every other section keeps its
- * own. Two tied neighbours (only allowed before the quote is sent) renumber the quote 1..n.
+ * own. A swap touching a shared position renumbers the quote 1..n (never sent, so no draws).
  */
 export function moveSection<T extends { _key: string; sort_order: number }>(
   sections: T[],
@@ -134,7 +126,10 @@ export function moveSection<T extends { _key: string; sort_order: number }>(
   const a = sections[index];
   const b = sections[target];
   const next = [...sections];
-  if (a.sort_order === b.sort_order) {
+  // A swap that touches a shared position would leave the saved order unlike the screen, so renumber
+  // (only reachable before the quote is sent: a sent quote never moves).
+  const shared = (value: number) => sections.filter((sec) => sec.sort_order === value).length > 1;
+  if (shared(a.sort_order) || shared(b.sort_order)) {
     [next[index], next[target]] = [b, a];
     return next.map((sec, i) => ({ ...sec, sort_order: i + 1 }));
   }
@@ -281,8 +276,9 @@ export function lineIsComplete(item: CalcItem, product: Product | undefined, con
   const stock = stockUnitOf(product)?.trim().toLowerCase();
   const rate = rateUnitOf(item.rate_unit, product)?.trim().toLowerCase();
   if (!stock || !rate) return false;
-  if (stock === rate) return true;
   const known = (unit: string) => conversions.some((c) => c.unit.toLowerCase() === unit && c.factor_oz > 0);
+  // Seed and each count in their own unit; any other unit, even when both match, must be a known one.
+  if (stock === rate) return product.product_form === 'seed' || product.product_form === 'each' || known(stock);
   return known(stock) && known(rate);
 }
 

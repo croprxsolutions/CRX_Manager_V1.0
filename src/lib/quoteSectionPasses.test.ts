@@ -169,37 +169,19 @@ describe('moving sections', () => {
     expect(moveBlockedReason(secs, 'd', 'up', () => false)).toBeNull();
   });
 
-  it('on a sent quote, two passes sharing a product keep their order; others still move', () => {
-    const passes = [
-      { _key: 'x', sort_order: 1, items: [{ product_id: 'p1' }, { product_id: null }] },
-      { _key: 'y', sort_order: 2, items: [{ product_id: 'p1' }] },
-      { _key: 'z', sort_order: 3, items: [{ product_id: 'p2' }] },
-    ];
+  it('on a sent quote no pass moves (Mason, 2026-12-12); before it is sent they do', () => {
     const none = () => false;
-    expect(moveBlockedReason(passes, 'x', 'down', none, true)).toBe('On a sent quote, passes with the same product keep their order.');
-    expect(moveBlockedReason(passes, 'y', 'up', none, true)).toBe('On a sent quote, passes with the same product keep their order.');
-    expect(moveBlockedReason(passes, 'y', 'down', none, true)).toBeNull();
-    // A draft that was never sent has no sent price to protect.
-    expect(moveBlockedReason(passes, 'x', 'down', none, false)).toBeNull();
+    expect(moveBlockedReason(secs, 'a', 'down', none, true)).toBe('Passes on a sent quote keep their order.');
+    expect(moveBlockedReason(secs, 'a', 'down', none, false)).toBeNull();
+    // The ends and job locks still give their own reason first.
+    expect(moveBlockedReason(secs, 'a', 'up', none, true)).toBe('Already the first section.');
   });
 
-  it('on a sent quote, a pass saved in a shared position keeps it; untied passes still swap', () => {
-    const passes = [
-      { _key: 'w', sort_order: 1, items: [{ product_id: 'p1' }] },
-      { _key: 'x', sort_order: 1, items: [{ product_id: 'p2' }] },
-      { _key: 'y', sort_order: 2, items: [{ product_id: 'p3' }] },
-      { _key: 'z', sort_order: 3, items: [{ product_id: 'p4' }] },
-    ];
-    const none = () => false;
-    const reason = 'On a sent quote, passes saved in the same position keep their order.';
-    expect(moveBlockedReason(passes, 'x', 'up', none, true)).toBe(reason);
-    // Swapping x with y would leave w and y tied and split w from x.
-    expect(moveBlockedReason(passes, 'x', 'down', none, true)).toBe(reason);
-    expect(moveBlockedReason(passes, 'y', 'up', none, true)).toBe(reason);
-    expect(moveBlockedReason(passes, 'y', 'down', none, true)).toBeNull();
-    expect(moveSection(passes, 'y', 'down').map((s) => [s._key, s.sort_order])).toEqual([['w', 1], ['x', 1], ['z', 2], ['y', 3]]);
-    // Before the quote is sent the tie may be renumbered.
-    expect(moveBlockedReason(passes, 'x', 'up', none, false)).toBeNull();
+  it('a swap touching a shared position renumbers, so the saved order matches the screen (Sol r4)', () => {
+    const passes = [{ _key: 'a', sort_order: 1 }, { _key: 'b', sort_order: 2 }, { _key: 'c', sort_order: 2 }];
+    expect(moveSection(passes, 'a', 'down').map((s) => [s._key, s.sort_order])).toEqual([['b', 1], ['a', 2], ['c', 3]]);
+    const untied = [{ _key: 'a', sort_order: 1 }, { _key: 'b', sort_order: 4 }, { _key: 'c', sort_order: 9 }];
+    expect(moveSection(untied, 'a', 'down').map((s) => [s._key, s.sort_order])).toEqual([['b', 1], ['a', 4], ['c', 9]]);
   });
 });
 
@@ -329,7 +311,10 @@ describe('lineIsComplete (pass price)', () => {
 
   it('a rate line needs a rate > 0 and known units, matched regardless of case', () => {
     expect(lineIsComplete(rate(), prod(), conv)).toBe(true);
-    expect(lineIsComplete(rate({ rate_unit: 'GAL' }), prod(), [])).toBe(true);
+    expect(lineIsComplete(rate({ rate_unit: 'GAL' }), prod(), conv)).toBe(true);
+    // Matching units still have to be known ones (a legacy 'Jug' would price at the fallback factor 1).
+    expect(lineIsComplete(rate({ rate_unit: 'GAL' }), prod(), [])).toBe(false);
+    expect(lineIsComplete(rate({ rate_unit: 'Jug' }), prod({ inventory_unit: 'jug' }), conv)).toBe(false);
     expect(lineIsComplete(rate({ rate_unit: 'FL OZ' }), prod(), conv)).toBe(true);
     expect(lineIsComplete(rate({ actual_rate: 0 }), prod(), conv)).toBe(false);
     expect(lineIsComplete(rate(), undefined, conv)).toBe(false);

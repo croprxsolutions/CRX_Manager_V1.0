@@ -701,6 +701,33 @@ export function defaultCodexBinRoot(platform = process.platform, home = homedir(
   return path.join(home, ".local", "share", "OpenAI", "Codex", "bin");
 }
 
+// The Codex desktop app's Microsoft Store package (#3554). Since 2026-11-10 the
+// app stopped refreshing the AppData bin root and ships its CLI only here.
+// C:\Program Files\WindowsApps is owned by TrustedInstaller, so a user cannot
+// plant a binary in it. Only this exact path shape is trusted: fixed drive, no
+// env-derived Program Files, OpenAI's fixed Store publisher id. Anything else
+// (the user-writable %LOCALAPPDATA%\Microsoft\WindowsApps aliases, another
+// drive, another publisher, a ".." escape) is refused.
+const STORE_CODEX_EXE_RE =
+  /^C:\\Program Files\\WindowsApps\\OpenAI\.Codex_\d+(?:\.\d+){3}_x64__2p2nqsd0c76g0\\app\\resources\\codex\.exe$/i;
+
+export function isTrustedStoreCodexPath(candidate) {
+  return STORE_CODEX_EXE_RE.test(String(candidate));
+}
+
+// A normal user cannot list WindowsApps, so ask Windows where the package lives.
+// The answer is untrusted input: every path it yields must still pass
+// isTrustedStoreCodexPath(), so a shadowed cmdlet cannot widen the trust.
+export function storeCodexInstallDirs({ spawn = spawnSync } = {}) {
+  const result = spawn(
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
+    { encoding: "utf8", timeout: 20_000, windowsHide: true, env: { SystemRoot: "C:\\Windows" } },
+  );
+  if (result.error || result.status !== 0) return [];
+  return String(result.stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
 export function codexExecutable({
   platform = process.platform,
   home = homedir(),
@@ -708,6 +735,8 @@ export function codexExecutable({
   pathExists = existsSync,
   readDir = readdirSync,
   statFn = statSync,
+  storeInstallDirs = platform === "win32" ? storeCodexInstallDirs : () => [],
+  realPath = realpathSync.native,
 } = {}) {
   const root = binRoot || defaultCodexBinRoot(platform, home);
   const exe = platform === "win32" ? "codex.exe" : "codex";
@@ -717,9 +746,23 @@ export function codexExecutable({
   } catch {
     entries = [];
   }
+  let storeDirs = [];
+  try {
+    storeDirs = storeInstallDirs();
+  } catch {
+    storeDirs = [];
+  }
+  const storeCandidates = storeDirs
+    .map((dir) => path.win32.join(dir, "app", "resources", "codex.exe"))
+    .filter((candidate) => {
+      if (!isTrustedStoreCodexPath(candidate) || !pathExists(candidate)) return false;
+      try { return isTrustedStoreCodexPath(realPath(candidate)); } catch { return false; }
+    });
+  // Newest file wins across both places (the app refreshes whichever it still updates).
   const candidates = entries
     .map((dir) => path.join(root, dir, exe))
     .filter((candidate) => pathExists(candidate))
+    .concat(storeCandidates)
     .map((candidate) => {
       let mtime = 0;
       try { mtime = statFn(candidate).mtimeMs; } catch { mtime = 0; }
@@ -728,7 +771,8 @@ export function codexExecutable({
     .sort((a, b) => b.mtime - a.mtime);
   if (candidates.length === 0) {
     throw new Error(
-      `Trusted Codex CLI not found under ${root}. Install/authenticate the Codex CLI first. ` +
+      `Trusted Codex CLI not found under ${root} or in the Codex app's Store package. ` +
+      "Install/authenticate the Codex CLI first. " +
       "PATH shims and env overrides are intentionally refused so a fake reviewer cannot mint proof.",
     );
   }

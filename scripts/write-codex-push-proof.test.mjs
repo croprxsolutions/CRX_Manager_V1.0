@@ -73,6 +73,8 @@ import {
   STAGING_BASE,
   solTargetRef,
   isCodexSandboxStartupFailure,
+  isTrustedStoreCodexPath,
+  storeCodexInstallDirs,
   parseArgs,
   removeSanitizedReviewWorkspace,
   resolveRepoRoot,
@@ -1170,6 +1172,118 @@ assert.throws(
   () => codexExecutable({ platform: "linux", binRoot: fakeRoot, readDir: () => [], pathExists: () => false }),
   /Trusted Codex CLI not found/,
   "missing binary throws instead of trusting PATH",
+);
+
+// ── Store package copy (#3554) ───────────────────────────────────────────────
+// The Codex app's admin-owned Store copy wins whenever it is installed; the AppData
+// bin root is used only without it. User-writable look-alikes are refused.
+const WIN_HOME = "C:\\Users\\mason";
+const WIN_BIN = "C:\\Users\\mason\\AppData\\Local\\OpenAI\\Codex\\bin";
+const APPDATA_EXE = `${WIN_BIN}\\hash1\\codex.exe`;
+const STORE_DIR = "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0";
+const STORE_EXE = `${STORE_DIR}\\app\\resources\\codex.exe`;
+const winResolve = (files, storeDirs, realPath = (p) => p) => codexExecutable({
+  platform: "win32",
+  home: WIN_HOME,
+  readDir: () => ["hash1"],
+  pathExists: (p) => Object.prototype.hasOwnProperty.call(files, p),
+  statFn: (p) => ({ mtimeMs: files[p] }),
+  storeInstallDirs: () => storeDirs,
+  realPath,
+});
+const STORE_DIR_NEXT = "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1215.100.0_x64__2p2nqsd0c76g0";
+const STORE_EXE_NEXT = `${STORE_DIR_NEXT}\\app\\resources\\codex.exe`;
+// The admin-owned Store copy wins whenever it exists, with no probe of AppData copies.
+assert.equal(winResolve({ [APPDATA_EXE]: 100, [STORE_EXE]: 900 }, [STORE_DIR]), STORE_EXE, "Store copy is chosen");
+assert.equal(
+  winResolve({ [APPDATA_EXE]: 900, [STORE_EXE]: 100 }, [STORE_DIR]),
+  STORE_EXE,
+  "Store copy is chosen even when the AppData file is newer on disk",
+);
+assert.equal(
+  winResolve({ [STORE_EXE]: 100, [STORE_EXE_NEXT]: 900 }, [STORE_DIR, STORE_DIR_NEXT]),
+  STORE_EXE_NEXT,
+  "between two installed Store packages the newer file wins",
+);
+assert.equal(winResolve({ [APPDATA_EXE]: 100 }, []), APPDATA_EXE, "no Store package: the AppData copy is chosen");
+assert.equal(
+  winResolve({ [APPDATA_EXE]: 100 }, [STORE_DIR]),
+  APPDATA_EXE,
+  "a Store folder without codex.exe falls back to AppData",
+);
+assert.equal(winResolve({ [STORE_EXE]: 100 }, [STORE_DIR]), STORE_EXE, "Store copy alone is enough");
+const LOOK_ALIKES = [
+  "C:\\Users\\mason\\AppData\\Local\\Microsoft\\WindowsApps\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0",
+  "D:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0",
+  "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1209.2770.0_x64__evilpublisher0",
+  "C:\\Program Files\\WindowsApps\\Evil.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0",
+  "C:\\Users\\mason\\Program Files\\WindowsApps\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0",
+  `${STORE_DIR}\\..\\..\\..\\Users\\mason\\x\\OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0`,
+];
+for (const dir of LOOK_ALIKES) {
+  const fake = path.win32.join(dir, "app", "resources", "codex.exe");
+  assert.equal(isTrustedStoreCodexPath(fake), false, `look-alike is untrusted: ${dir}`);
+  assert.equal(
+    winResolve({ [APPDATA_EXE]: 100, [fake]: 900 }, [dir]),
+    APPDATA_EXE,
+    `newer look-alike is never chosen: ${dir}`,
+  );
+}
+assert.equal(
+  winResolve({ [APPDATA_EXE]: 100, [STORE_EXE]: 900 }, [STORE_DIR], () => "C:\\Users\\mason\\evil\\codex.exe"),
+  APPDATA_EXE,
+  "a Store path that resolves elsewhere on disk is refused",
+);
+assert.throws(
+  () => winResolve({ "C:\\Temp\\codex.exe": 900 }, ["C:\\Temp"]),
+  /Trusted Codex CLI not found/,
+  "only look-alikes and no trusted copy still throws",
+);
+// The real lookup runs a fixed powershell.exe with a stripped environment and keeps only its lines.
+let storeSpawn;
+assert.deepEqual(
+  storeCodexInstallDirs({
+    spawn: (cmd, args, opts) => { storeSpawn = { cmd, args, opts }; return { status: 0, stdout: `${STORE_DIR}\r\n` }; },
+  }),
+  [STORE_DIR],
+);
+assert.equal(storeSpawn.cmd, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "fixed powershell path, no PATH lookup");
+assert.deepEqual(
+  storeSpawn.args,
+  ["-NoProfile", "-NonInteractive", "-Command", "(Appx\\Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
+  "the lookup asks the system Appx module for exactly the OpenAI.Codex package",
+);
+assert.deepEqual(
+  storeSpawn.opts.env,
+  {
+    SystemRoot: "C:\\Windows",
+    SystemDrive: "C:",
+    ProgramData: "C:\\ProgramData",
+    ALLUSERSPROFILE: "C:\\ProgramData",
+    PSModulePath: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules",
+  },
+  "only fixed system folders reach the lookup, no caller env",
+);
+assert.throws(
+  () => storeCodexInstallDirs({ spawn: () => ({ status: 0, stdout: "", stderr: "Access denied" }) }),
+  /Store lookup found no OpenAI\.Codex package: Access denied/,
+  "an empty answer keeps PowerShell's error",
+);
+assert.throws(
+  () => storeCodexInstallDirs({ spawn: () => ({ status: 1, stdout: STORE_DIR }) }),
+  /Store lookup failed: exit 1/,
+  "a failed lookup trusts nothing",
+);
+assert.throws(
+  () => codexExecutable({
+    platform: "win32",
+    home: WIN_HOME,
+    readDir: () => [],
+    pathExists: () => false,
+    storeInstallDirs: () => { throw new Error("Store lookup failed: spawnSync powershell.exe ETIMEDOUT"); },
+  }),
+  /Store package \(Store lookup failed: spawnSync powershell\.exe ETIMEDOUT\)/,
+  "the not-found error keeps why the Store lookup failed",
 );
 
 // ── sandbox-startup fallback (2026-10-08) ────────────────────────────────────

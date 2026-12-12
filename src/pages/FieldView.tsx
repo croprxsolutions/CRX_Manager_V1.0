@@ -95,7 +95,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useQueuedJobCompletions } from '../hooks/useQueuedJobCompletions';
 import { getIdempotencyBindingRejection, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { getOfflineStorageErrorMessage, queueAction } from '../lib/offlineQueue';
-import { supabase, assertRpcResult, sanitizeError } from '../lib/db';
+import { supabase, assertRpcResult, hasRpcCode, RpcErrorCodes, sanitizeError } from '../lib/db';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { Sentry } from '../lib/sentry';
 import { localToday, parseLocalDate } from '../lib/dateUtils';
@@ -838,6 +838,10 @@ export default function FieldView() {
       // party's work. RLS hides other parties' dispatch rows from this client,
       // so ownership can't be pre-computed here; translate the RPC's raw
       // rejection into a friendly explanation instead.
+      if (hasRpcCode(err, RpcErrorCodes.JOB_CHANGED_SINCE_LOADED)) {
+        toast('error', 'This job changed. Cancel this form, tap Reload my jobs, then reopen Complete Job and check the applied acres.');
+        return;
+      }
       const msg = sanitizeError(err);
       toast('error', msg.includes('Not authorized to complete this job')
         ? 'This job is split with another applicator or crew — the office will complete and close it.'

@@ -124,7 +124,17 @@ async function provePhoneCompletion(page: Page, loseReply: boolean) {
       field_acres: [{ field_id: field, acres_applied: 80 }],
     });
     expect(result).toEqual({ status: 'in_progress', acresRecorded: null, stock: 1000, stockWrites: 0, invoices: 0 });
-    await expect(page.getByText(/Reload the job and recheck the applied acres/)).toBeVisible();
+    await expect(page.getByText(/Cancel this form, tap Reload my jobs/)).toBeVisible();
+
+    // Follow the recovery steps without reloading the whole app.
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    const jobsReloaded = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/rpc/get_dispatched_list'));
+    await page.getByRole('button', { name: 'Reload my jobs' }).click();
+    const currentRows = await (await jobsReloaded).json();
+    expect(currentRows.find((row: { job_id: string }) => row.job_id === job).location_acres).toBe(40);
+    await page.getByRole('button', complete).click();
+    await expect(page.getByRole('spinbutton', { name: fieldName })).toHaveValue('40');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 
     // Exercise the separate whole-job view for the fresh completion.
     localSql(`DELETE FROM public.job_location_dispatches WHERE job_id = '${job}';`);

@@ -73,7 +73,7 @@ import { getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinit
 import { clearPendingRetry, loadPendingRetry, markPendingRetryForCheck, savePendingRetry, type PendingRetry } from '../lib/pendingRetry';
 import { logActivity } from '../lib/activityLogger';
 import { PRODUCT_COLUMNS, QUOTE_COLUMNS, QUOTE_ITEM_COLUMNS, fetchAdminCostFields, withAdminCost, withAdminCosts, withAdminNestedCosts } from '../lib/costFields';
-import { formatUSD, formatCents } from '../lib/money';
+import { formatUSD, formatCents, quantityTimesDollarsCents } from '../lib/money';
 import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
@@ -2315,11 +2315,18 @@ export default function QuoteBuilder() {
     const source = sections.find((sec) => sec._key === key);
     if (passLockReason || !source) return;
     // Products turned off since the quote was built are left out: the server refuses to save them.
-    const activeIds = new Set(products.map((prod) => prod.id));
-    const kept = { ...source, items: source.items.filter((item) => !item.product_id || activeIds.has(item.product_id)) };
+    const catalog = new Map(products.map((prod) => [prod.id, prod]));
+    const kept = { ...source, items: source.items.filter((item) => !item.product_id || catalog.has(item.product_id)) };
     const leftOut = source.items.length - kept.items.length;
+    if (leftOut > 0 && !kept.items.some((item) => item.product_id)) {
+      toast('error', 'Every product in this section is turned off, so there is nothing to copy.');
+      return;
+    }
     const copied = copySection<LocalItem, LocalSection>(kept, nextKey);
-    const copy: LocalSection = { ...copied, items: copied.items.map((item) => recalcItem(item, tier)) };
+    // Priced like a newly picked line: today's catalog product, and its own price unit (a kept
+    // "/ Qt" label on a per-gallon catalog price would print the wrong unit, Sol).
+    const copy: LocalSection = { ...copied, items: copied.items.map((item) => recalcItem(
+      { ...item, price_unit: null, product: (item.product_id && catalog.get(item.product_id)) || item.product }, tier)) };
     // A needed-by date the Timing pick filled still follows the copy's timing.
     const autoFilled = autoFilledNeededBy.current.get(key);
     if (autoFilled && autoFilled === source.needed_by_date) autoFilledNeededBy.current.set(copy._key, autoFilled);
@@ -2328,7 +2335,7 @@ export default function QuoteBuilder() {
     // The copy keeps the source's product lines in order, so line i pairs with line i.
     const sourceLines = kept.items.filter((item) => !!item.product_id);
     const changed = copy.items
-      .filter((item, i) => Math.round(item.price_per_unit * 100) !== Math.round(sourceLines[i].price_per_unit * 100))
+      .filter((item, i) => quantityTimesDollarsCents(1, item.price_per_unit) !== quantityTimesDollarsCents(1, sourceLines[i].price_per_unit))
       .length;
     const offSeason = leftOut > 0 ? ` ${leftOut} turned-off ${leftOut === 1 ? 'product was' : 'products were'} left out.` : '';
     toast(changed > 0 || leftOut > 0 ? 'warning' : 'success', changed > 0

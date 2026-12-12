@@ -7777,7 +7777,7 @@ describe('QuoteBuilder load failures', () => {
 
     it('duplicates a pass at the end at Just quoting and today’s price, and saves it as a new section', async () => {
       // The original line was quoted at cost 5; today's product cost is 6.
-      setUpPasses({ items: [{ ...makeQuoteFixture('draft', 7).item, price_override: 12, price_per_unit: 12, total_price: 24, notes: 'Apply early', current_cost: 5 }] });
+      setUpPasses({ items: [{ ...makeQuoteFixture('draft', 7).item, price_override: 12, price_per_unit: 12, total_price: 24, notes: 'Apply early', current_cost: 5, price_unit: 'Qt' }] });
       // The original is marked reviewed; the copy must not carry that.
       fireEvent.click(await screen.findByRole('button', { name: 'Mark reviewed: Pre-emerge corn' }));
       const menu = await sectionMenu('Pre-emerge corn');
@@ -7802,6 +7802,9 @@ describe('QuoteBuilder load failures', () => {
       expect(copy.items[0]).toMatchObject({ id: null, price_per_unit: 10, price_override: null, current_cost: 6,
         calc_mode: 'units_direct', total_units_needed: 2, notes: 'Apply early' });
       expect(copy.items[0].client_key).not.toBe(original.items[0].client_key);
+      // The copy is priced like a newly picked line, so it drops the original's hand-picked price unit.
+      expect((original.items[0] as Record<string, unknown>).price_unit).toBe('Qt');
+      expect((copy.items[0] as Record<string, unknown>).price_unit).toBeNull();
       expect(document.activeElement).toHaveValue('Pre-emerge corn (copy)');
     });
 
@@ -7862,6 +7865,15 @@ describe('QuoteBuilder load failures', () => {
       const [original, copy] = savedSections();
       expect(original.items).toHaveLength(2);
       expect(copy.items).toHaveLength(1);
+    });
+
+    it('Duplicate of a section whose every product is turned off adds nothing and says why', async () => {
+      const fx = makeQuoteFixture('draft', 7);
+      setUpPasses({ items: [{ ...fx.item, product_id: 'prod-off' }] });
+      const menu = await sectionMenu('Pre-emerge corn');
+      fireEvent.click(within(menu).getByRole('menuitem', { name: /Duplicate section/ }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Every product in this section is turned off, so there is nothing to copy.'));
+      expect(screen.getAllByRole('button', { name: /^Actions for section /, hidden: true })).toHaveLength(1);
     });
 
     it('a one-section quote shows Duplicate and a disabled Move, never Remove', async () => {

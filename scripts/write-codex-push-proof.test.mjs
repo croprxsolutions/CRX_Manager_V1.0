@@ -74,8 +74,6 @@ import {
   solTargetRef,
   isCodexSandboxStartupFailure,
   isTrustedStoreCodexPath,
-  parseCodexCliVersion,
-  compareCodexVersions,
   storeCodexInstallDirs,
   parseArgs,
   removeSanitizedReviewWorkspace,
@@ -1184,7 +1182,7 @@ const WIN_BIN = "C:\\Users\\mason\\AppData\\Local\\OpenAI\\Codex\\bin";
 const APPDATA_EXE = `${WIN_BIN}\\hash1\\codex.exe`;
 const STORE_DIR = "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0";
 const STORE_EXE = `${STORE_DIR}\\app\\resources\\codex.exe`;
-const winResolve = (files, storeDirs, realPath = (p) => p, versions = {}) => codexExecutable({
+const winResolve = (files, storeDirs, realPath = (p) => p) => codexExecutable({
   platform: "win32",
   home: WIN_HOME,
   readDir: () => ["hash1"],
@@ -1192,41 +1190,27 @@ const winResolve = (files, storeDirs, realPath = (p) => p, versions = {}) => cod
   statFn: (p) => ({ mtimeMs: files[p] }),
   storeInstallDirs: () => storeDirs,
   realPath,
-  readVersion: (p) => parseCodexCliVersion(versions[p]),
 });
-const OLD_ALPHA = "codex-cli 0.167.0-alpha.3.2";
-const NEW_CLI = "codex-cli 0.177.1";
-// The real version decides, whatever the file times say.
+const STORE_DIR_NEXT = "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1215.100.0_x64__2p2nqsd0c76g0";
+const STORE_EXE_NEXT = `${STORE_DIR_NEXT}\\app\\resources\\codex.exe`;
+// The admin-owned Store copy wins whenever it exists, with no probe of AppData copies.
+assert.equal(winResolve({ [APPDATA_EXE]: 100, [STORE_EXE]: 900 }, [STORE_DIR]), STORE_EXE, "Store copy is chosen");
 assert.equal(
-  winResolve({ [APPDATA_EXE]: 900, [STORE_EXE]: 100 }, [STORE_DIR], undefined, { [APPDATA_EXE]: OLD_ALPHA, [STORE_EXE]: NEW_CLI }),
+  winResolve({ [APPDATA_EXE]: 900, [STORE_EXE]: 100 }, [STORE_DIR]),
   STORE_EXE,
-  "newer Store version is chosen even when the AppData file is newer on disk",
+  "Store copy is chosen even when the AppData file is newer on disk",
 );
 assert.equal(
-  winResolve({ [APPDATA_EXE]: 100, [STORE_EXE]: 900 }, [STORE_DIR], undefined, { [APPDATA_EXE]: "codex-cli 0.180.0", [STORE_EXE]: NEW_CLI }),
+  winResolve({ [STORE_EXE]: 100, [STORE_EXE_NEXT]: 900 }, [STORE_DIR, STORE_DIR_NEXT]),
+  STORE_EXE_NEXT,
+  "between two installed Store packages the newer file wins",
+);
+assert.equal(winResolve({ [APPDATA_EXE]: 100 }, []), APPDATA_EXE, "no Store package: the AppData copy is chosen");
+assert.equal(
+  winResolve({ [APPDATA_EXE]: 100 }, [STORE_DIR]),
   APPDATA_EXE,
-  "newer AppData version is chosen even when the Store file is newer on disk",
+  "a Store folder without codex.exe falls back to AppData",
 );
-assert.equal(
-  winResolve({ [APPDATA_EXE]: 900, [STORE_EXE]: 100 }, [STORE_DIR], undefined, { [APPDATA_EXE]: "codex-cli 0.177.1-alpha.1", [STORE_EXE]: NEW_CLI }),
-  STORE_EXE,
-  "a release beats a pre-release of the same number",
-);
-assert.equal(
-  winResolve({ [APPDATA_EXE]: 100, [STORE_EXE]: 900 }, [STORE_DIR], undefined, { [APPDATA_EXE]: "garbage" }),
-  STORE_EXE,
-  "two unreadable versions: file time decides",
-);
-assert.equal(
-  winResolve({ [APPDATA_EXE]: 900, [STORE_EXE]: 100 }, [STORE_DIR], undefined, { [STORE_EXE]: NEW_CLI }),
-  STORE_EXE,
-  "a readable version beats an unreadable one",
-);
-assert.equal(winResolve({ [APPDATA_EXE]: 100, [STORE_EXE]: 900 }, [STORE_DIR]), STORE_EXE, "equal/unknown versions: newer Store file wins");
-assert.equal(winResolve({ [APPDATA_EXE]: 900, [STORE_EXE]: 100 }, [STORE_DIR]), APPDATA_EXE, "equal/unknown versions: newer AppData file wins");
-assert.deepEqual(parseCodexCliVersion(OLD_ALPHA), [0, 167, 0, 0]);
-assert.deepEqual(parseCodexCliVersion(`${NEW_CLI}\r\n`), [0, 177, 1, 1]);
-assert.ok(compareCodexVersions([0, 177, 1, 1], [0, 167, 0, 0]) > 0);
 assert.equal(winResolve({ [STORE_EXE]: 100 }, [STORE_DIR]), STORE_EXE, "Store copy alone is enough");
 const LOOK_ALIKES = [
   "C:\\Users\\mason\\AppData\\Local\\Microsoft\\WindowsApps\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0",

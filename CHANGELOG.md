@@ -49,6 +49,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* record the switch-gated staging check left from #3548 (#3571)
 * quote upgrades ledger cycle 9 and PR 7 contract (#3569)
 * log three follow-ups from the 2026-12-10 run (#3526)
 * quote page upgrades run ledger (#3508)

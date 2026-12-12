@@ -20,16 +20,16 @@
 
 | PR | Items | Taha gate | Branch | Start commit | Builder rounds | Opus section review | Luna | Sol | Proof | PR | State |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 2 | F1 add a crop program (preview, Just quoting) | n | `claude/quote-pr2-crop-program` (`C:\CRX_wt\quote-pr2`) | `4027407cd2` | Sol phase A, 6 rounds: `362ede5fb2` → `def589dbf4` → `e1838df9cb` → `a152cad49f` → `56d0d211d9` → `9eb0bd350c` (119 tests, typecheck + lint clean, `components/ui` untouched) | Opus per round: r1 money 5 / dialog 21 / tests 15 / compliance 1; r2 16 + compliance 3; r3 8; r4 3; r5 2 LOW; no BLOCKER at any round; r6 checked by tests | not yet | not yet | not yet | | OPEN #3507 at `d61d826560` (staging `ffd01b9659`): 898 tests, 9/9 browser proof cases; Opus reviews clean; Luna r1 2 fixed; Sol CLEAN; waits on Taha review and lands after #3447, #3403, #3409 (rebase, re-run browser spec and fresh Sol) |
+| 2 | F1 add a crop program (preview, Just quoting) | n | `claude/quote-pr2-crop-program` (`C:\CRX_wt\quote-pr2`) | `4027407cd2` | Sol phase A, 6 rounds: `362ede5fb2` → `def589dbf4` → `e1838df9cb` → `a152cad49f` → `56d0d211d9` → `9eb0bd350c` (119 tests, typecheck + lint clean, `components/ui` untouched) | Opus per round: r1 money 5 / dialog 21 / tests 15 / compliance 1; r2 16 + compliance 3; r3 8; r4 3; r5 2 LOW; no BLOCKER at any round; r6 checked by tests | not yet | not yet | not yet | | MERGED 2026-12-12 as #3507 (squash `196b429125`) |
 | 1 | B3 remove-section confirm, B4 block rollover/template while unsaved | y (rollover part) | | | | | | | | | WAITING (QuoteBuilder.tsx PRs) |
 | 3 | B1 sales rep box | Taha reviews before merge | | | | | | | | | BLOCKED: `save_quote` never writes `quotes.salesman_id` (newest body `20270407100000`), so saving the rep inside the normal save needs a `save_quote` migration, now ours (Mason 12-10). Facts being gathered for plan-contract. `/security-review` required. |
 | 4 | 14-day offer #3288 | y | | | | | | | | | WAITING (Taha answer on KI-193) |
 | 4b | What changed since last sent | y | | | | | | | | | NOT STARTED (after PR 4) |
 | 5 | E4 shared Save-check | n | | | | | | | | | NOT STARTED |
 | 6 | Auto-save #3285 | n | | | | | | | | | NOT STARTED (after PR 5) |
-| 7 | E3, E2, E1, F2 building passes fast | n | | | | | | | | | NOT STARTED |
-| 8 | B7 rate on product switch | y | | | | | | | | | NOT STARTED |
-| 9 | E9, B5, P2, E5 step 1 | n | | | | | | | | | NOT STARTED (pdf-output-reviewer for B5) |
+| 7 | E3, E2, E1, F2 building passes fast | n | | | | | | | | | CONTRACT SETTLED ([contract](../plans/2026-12-11-quote-building-passes-CONTRACT.md)); later, after PR 9 |
+| 8 | B7 rate on product switch | y | `claude/quote-pr8-rate-switch` | `196b429125` (rebased) | | Opus 6 fixed | CLEAN r2 | CLEAN `7b89152367` | browser spec `quote-rate-switch.spec.ts` | #3567 | OPEN, waits on Taha review |
+| 9 | E9, B5, P2, E5 step 1 | n | `claude/quote-pr9-polish-v2` | `196b429125` (rebased) | | | | CLEAN `1ee8bc9703` | browser spec `quote-polish.spec.ts` | #3568 | OPEN, waits on Taha review |
 | 10 | Per-acre PDF F2-PDF, F7 | n | | | | | | | | | NOT STARTED (pdf-output-reviewer) |
 | 11 | P1 faster typing | n | | | | | | | | | NOT STARTED (tablet timing first) |
 
@@ -55,3 +55,4 @@
   - Admins count as salespeople everywhere (quotes, orders, invoices, commission reports), on top of being admin: logged as #3509, not now (commissions = money, Taha's lane).
   - PR 3 contract not written yet. Facts: `save_quote` never writes `quotes.salesman_id`; office cannot open quotes; live has 0 quotes. Next: plan-contract for PR 3 (likely DB-first `save_quote` migration, then the screen), `/security-review`.
   - PR 2 #3507 open, waiting on Taha's review; lands after #3447, #3403, #3409 (rebase, re-run browser spec, fresh Sol).
+- **2026-12-12, cycle 9.** PR 2 #3507 merged into staging (squash `196b429125`). Agreed order (Mason, 12-11): PR 2, then PR 8, then PR 9, now; later PR 7, PR 10, PR 3, then PRs 1, 4, 4b, 5, 6 and 11. PR 8 and PR 9 rebased onto staging and opened READY for Taha review (#3567, #3568). The Firm-first draw fix (#3503 / #3546) is paused for a design with Taha until after 12-15; an earlier PR 8 Sol run (before the rebase) flagged it, the rebased run did not. #3549 merged, fixing #3537 (a relinked crop-program product keeps no old rate). New PR 2 follow-ups: #3550 (acres precision and confirm check gaps), #3551 (browser test gaps), #3552 (small wording gaps). Sol on PR 8 and PR 9 (both CLEAN) listed older problems, filed as #3560, #3561, #3563, #3564 (HIGH, money), #3565.

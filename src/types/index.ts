@@ -724,6 +724,11 @@ export interface Customer {
  * whole cents; credit_limit_cents is null when the customer has no limit (the function also maps a
  * stored 0 or negative limit, which means "no limit", to null), otherwise a positive whole-cent limit.
  */
+export type CustomerFinancingAccounts = Pick<
+  Database['public']['Tables']['customer_financing_accounts']['Row'],
+  'cfa_account_number' | 'john_deere_financial_account_number' | 'dll_account_number'
+>;
+
 export interface CustomerCreditExposure {
   customer_id: string;
   credit_limit_cents: number | null;

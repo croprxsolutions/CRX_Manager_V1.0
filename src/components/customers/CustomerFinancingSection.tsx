@@ -1,0 +1,238 @@
+import { useEffect, useRef, useState } from 'react';
+import Button from '../ui/Button';
+import Input from '../ui/Input';
+import { checkMutationResult, supabase } from '../../lib/db';
+import type { CustomerFinancingAccounts } from '../../types';
+
+const FIELDS = [
+  { name: 'cfa_account_number', label: 'CFA' },
+  { name: 'john_deere_financial_account_number', label: 'John Deere Financial' },
+  { name: 'dll_account_number', label: 'DLL' },
+] as const;
+
+const COLUMNS = 'cfa_account_number,john_deere_financial_account_number,dll_account_number,row_version';
+const MAX_LENGTH = 128;
+
+function readAccounts(customerId: string) {
+  return supabase.from('customer_financing_accounts').select(COLUMNS).eq('customer_id', customerId);
+}
+
+function equalValues(left: CustomerFinancingAccounts, right: CustomerFinancingAccounts) {
+  return FIELDS.every(({ name }) => left[name] === right[name]);
+}
+
+const EMPTY_ACCOUNTS: CustomerFinancingAccounts = {
+  cfa_account_number: null,
+  john_deere_financial_account_number: null,
+  dll_account_number: null,
+};
+
+type SavedAccounts = CustomerFinancingAccounts & { row_version: number };
+
+interface Props {
+  customerId: string;
+  onDirtyChange: (dirty: boolean) => void;
+}
+
+export default function CustomerFinancingSection({ customerId, onDirtyChange }: Props) {
+  const [open, setOpen] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  useEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
+
+  return (
+    <div className="border-t border-gray-200 pt-4">
+      <h3 className="font-semibold text-nav-dark">Financing accounts</h3>
+      <Button
+        type="button"
+        variant="secondary"
+        className="mt-2"
+        aria-expanded={open}
+        aria-controls="customer-financing-details"
+        disabled={open && dirty}
+        onClick={() => setOpen(!open)}
+      >
+        {open ? 'Hide account numbers' : 'Show account numbers'}
+      </Button>
+      <div id="customer-financing-details" hidden={!open}>
+        {open && <FinancingEditor customerId={customerId} onDirtyChange={setDirty} />}
+      </div>
+    </div>
+  );
+}
+
+function FinancingEditor({ customerId, onDirtyChange }: Props) {
+  const [saved, setSaved] = useState<SavedAccounts | null>(null);
+  const [draft, setDraft] = useState(EMPTY_ACCOUNTS);
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [conflict, setConflict] = useState(false);
+  const active = useRef(false);
+  const inFlight = useRef(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    active.current = true;
+
+    async function load() {
+      try {
+        const result = await readAccounts(customerId).abortSignal(controller.signal).maybeSingle();
+        if (controller.signal.aborted) return;
+        if (result.error) {
+          setLoadFailed(true);
+        } else {
+          setSaved(result.data);
+          setDraft(result.data ?? EMPTY_ACCOUNTS);
+        }
+      } catch {
+        if (!controller.signal.aborted) setLoadFailed(true);
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+
+    void load();
+    return () => {
+      active.current = false;
+      controller.abort();
+    };
+  }, [customerId, loadAttempt]);
+
+  const baseline = saved ?? EMPTY_ACCOUNTS;
+  const dirty = !equalValues(draft, baseline);
+
+  function reset() {
+    setDraft(baseline);
+    setError('');
+    setMessage('');
+    onDirtyChange(false);
+  }
+
+  function reload() {
+    reset();
+    setConflict(false);
+    setLoading(true);
+    setLoadFailed(false);
+    setLoadAttempt((count) => count + 1);
+  }
+
+  function accept(row: SavedAccounts) {
+    setSaved(row);
+    setDraft(row);
+    setMessage('Financing account numbers saved.');
+    onDirtyChange(false);
+  }
+
+  async function recoverSave(values: CustomerFinancingAccounts) {
+    try {
+      const current = await readAccounts(customerId).maybeSingle();
+      if (!active.current) return;
+      if (!current.error && current.data) {
+        if (equalValues(current.data, values)) {
+          accept(current.data);
+          return;
+        }
+        if (current.data.row_version !== saved?.row_version) {
+          setConflict(true);
+          setError('Someone else saved these financing details. Reload the saved numbers before trying again.');
+          return;
+        }
+      }
+    } catch {
+      // Keep the draft if the database cannot confirm the outcome.
+    }
+
+    if (active.current) setError('Financing account numbers could not be saved. Your edits are still here. Check your access and connection, then try again.');
+  }
+
+  async function save() {
+    if (!dirty || conflict || inFlight.current) return;
+    const values = {
+      cfa_account_number: draft.cfa_account_number?.trim() || null,
+      john_deere_financial_account_number: draft.john_deere_financial_account_number?.trim() || null,
+      dll_account_number: draft.dll_account_number?.trim() || null,
+    };
+    if (equalValues(values, baseline)) {
+      reset();
+      return;
+    }
+
+    inFlight.current = true;
+    setSaving(true);
+    setMessage('');
+    setError('');
+    try {
+      const table = supabase.from('customer_financing_accounts');
+      const result = saved
+        ? await table.update(values).eq('customer_id', customerId).eq('row_version', saved.row_version).select(COLUMNS).maybeSingle()
+        : await table.insert({ customer_id: customerId, ...values }).select(COLUMNS).maybeSingle();
+      if (!active.current) return;
+      checkMutationResult(result, 'save financing account numbers');
+      if (result.data) accept(result.data);
+    } catch {
+      if (!active.current) return;
+
+      await recoverSave(values);
+    } finally {
+      inFlight.current = false;
+      if (active.current) setSaving(false);
+    }
+  }
+
+  if (loading) return <p className="mt-3 text-sm text-secondary" role="status">Loading account numbers…</p>;
+
+  if (loadFailed) {
+    return (
+      <div className="mt-3 space-y-2">
+        <p role="alert" className="text-sm text-red-700">Financing accounts could not be loaded.</p>
+        <Button type="button" variant="secondary" onClick={reload}>Retry</Button>
+      </div>
+    );
+  }
+
+  return (
+    <fieldset disabled={saving} className="mt-3 min-w-0 space-y-3">
+      <legend className="sr-only">Financing account numbers</legend>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {FIELDS.map(({ name, label }) => (
+          <Input
+            key={name}
+            id={name}
+            label={label}
+            value={draft[name] ?? ''}
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={MAX_LENGTH}
+            onChange={(event) => {
+              const next = { ...draft, [name]: event.target.value || null };
+              setDraft(next);
+              setMessage('');
+              onDirtyChange(!equalValues(next, baseline));
+            }}
+          />
+        ))}
+      </div>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {message && <p role="status" className="text-sm text-secondary">{message}</p>}
+      <div className="flex flex-wrap gap-2">
+        {conflict ? (
+          <Button type="button" variant="secondary" onClick={reload}>Discard edits and reload</Button>
+        ) : (
+          <>
+            <Button type="button" disabled={!dirty || saving} onClick={() => void save()}>
+              {saving ? 'Saving…' : 'Save account numbers'}
+            </Button>
+            {dirty && <Button type="button" variant="secondary" onClick={reset}>Discard edits</Button>}
+          </>
+        )}
+      </div>
+    </fieldset>
+  );
+}

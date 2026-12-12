@@ -1,0 +1,69 @@
+import { randomUUID } from 'node:crypto';
+import { expect, test, type Page } from '@playwright/test';
+import { IS_SCREEN_WALK } from '../target.mjs';
+import { localSql } from './local-db';
+
+async function openFinancing(page: Page, customer: string) {
+  await page.goto('/customers/' + customer);
+  await expect(page.getByRole('heading', { name: 'Billing', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Show account numbers', exact: true }).click();
+  await expect(page.getByLabel('CFA', { exact: true })).toBeVisible();
+}
+
+test('customer financing references persist without losing leading zeros or overwriting newer edits', async ({ page, context }) => {
+  test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
+  test.setTimeout(90_000);
+  const customer = randomUUID();
+  localSql(`INSERT INTO public.customers (id, farm_name) VALUES ('${customer}', 'Invented Financing Farm ${customer.slice(0, 8)}');`);
+
+  await page.goto('/login');
+  await page.locator('#email').fill(process.env.LOCAL_TEST_EMAIL!);
+  await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);
+  await page.getByRole('button', { name: /sign in/i }).click();
+  await expect(page).not.toHaveURL(/login/);
+
+  await openFinancing(page, customer);
+  await expect(page.getByLabel('CFA', { exact: true })).toHaveValue('');
+  await page.getByLabel('CFA', { exact: true }).fill('001-CFA');
+  await page.getByLabel('John Deere Financial', { exact: true }).fill('00 JD-123');
+  await page.getByLabel('DLL', { exact: true }).fill('004DLL');
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Customers' }).click();
+  const leavePrompt = page.getByRole('alertdialog', { name: 'Leave without saving?' });
+  await expect(leavePrompt).toBeVisible();
+  await leavePrompt.getByRole('button', { name: 'Keep editing' }).click();
+
+  let lostSaveResponse = false;
+  await page.route('**/rest/v1/customer_financing_accounts?*', async (route) => {
+    if (route.request().method() !== 'POST' || lostSaveResponse) {
+      await route.continue();
+      return;
+    }
+    const result = await route.fetch();
+    expect(result.ok()).toBe(true);
+    lostSaveResponse = true;
+    await route.abort('connectionreset');
+  });
+  await page.getByRole('button', { name: 'Save account numbers', exact: true }).click();
+  await expect(page.getByText('Financing account numbers saved.')).toBeVisible();
+
+  expect(lostSaveResponse).toBe(true);
+
+  const otherTab = await context.newPage();
+  await openFinancing(otherTab, customer);
+  await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('001-CFA');
+  await expect(otherTab.getByLabel('John Deere Financial', { exact: true })).toHaveValue('00 JD-123');
+  await expect(otherTab.getByLabel('DLL', { exact: true })).toHaveValue('004DLL');
+
+  await page.getByLabel('CFA', { exact: true }).fill('000-NEW');
+  await page.getByLabel('DLL', { exact: true }).fill('');
+  await page.getByRole('button', { name: 'Save account numbers', exact: true }).click();
+  await expect(page.getByText('Financing account numbers saved.')).toBeVisible();
+  await otherTab.getByLabel('CFA', { exact: true }).fill('STALE-DRAFT');
+  await otherTab.getByRole('button', { name: 'Save account numbers', exact: true }).click();
+  await expect(otherTab.getByText('Someone else saved these financing details.', { exact: false })).toBeVisible();
+  await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('STALE-DRAFT');
+  await otherTab.getByRole('button', { name: 'Discard edits and reload', exact: true }).click();
+  await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('000-NEW');
+  await expect(otherTab.getByLabel('John Deere Financial', { exact: true })).toHaveValue('00 JD-123');
+  await expect(otherTab.getByLabel('DLL', { exact: true })).toHaveValue('');
+});

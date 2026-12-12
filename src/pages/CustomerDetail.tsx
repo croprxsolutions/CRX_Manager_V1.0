@@ -60,6 +60,8 @@ import YearEndSummaryDialog from '../components/reports/YearEndSummaryDialog';
 import CustomerContacts, { CustomerInteractionsHistory } from '../components/customers/CustomerContacts';
 import LogInteractionModal from '../components/customers/LogInteractionModal';
 import CustomerFacts from '../components/customers/CustomerFacts';
+import CustomerFinancingSection from '../components/customers/CustomerFinancingSection';
+import { hasPageAccess } from '../lib/pagePermissions';
 import CustomerPrepCard from '../components/customers/CustomerPrepCard';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import CustomerDocuments from '../components/customers/CustomerDocuments';
@@ -327,6 +329,7 @@ export default function CustomerDetail() {
 
   // Track dirty state for unsaved changes warning
   const [isDirty, setIsDirty] = useState(false);
+  const [financingDirty, setFinancingDirty] = useState(false);
   const initialLoadDone = useRef(false);
   // Set when the user picks a tier, so the Settings default never overwrites their choice.
   const tierChosenRef = useRef(false);
@@ -340,7 +343,7 @@ export default function CustomerDetail() {
   const suppressDirtyUntilReloadSettlesRef = useRef(false);
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
-  const blocker = useUnsavedChanges(isDirty, skipUnsavedPromptRef);
+  const blocker = useUnsavedChanges(isDirty || financingDirty, skipUnsavedPromptRef);
 
   // The tab loader below guards its writes with a sequence number, but the PRIMARY
   // record needs the same discipline and did not have it. The per-customer reads
@@ -1902,6 +1905,17 @@ export default function CustomerDetail() {
                   />
                 </div>
               </div>
+              {profile?.is_active && hasPageAccess(profile.role, profile.denied_pages, 'customers') && (
+                isNew ? (
+                  <p className="text-sm text-secondary">Save the customer to add financing account numbers.</p>
+                ) : id && (
+                  <CustomerFinancingSection
+                    key={profile.id + ':' + id}
+                    customerId={id}
+                    onDirtyChange={setFinancingDirty}
+                  />
+                )
+              )}
             </div>
           </SectionCard>
 

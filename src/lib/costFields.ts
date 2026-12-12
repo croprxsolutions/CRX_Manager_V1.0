@@ -22,7 +22,7 @@ export const COST_COLUMNS = {
   invoices: ['total_cost_cents'],
   invoice_items: ['cost_cents', 'return_credit_cogs_cents'],
   jobs: ['total_cost_cents'],
-  job_chemicals: ['cost_per_unit_cents'],
+  job_chemicals: ['cost_per_unit_cents', 'catalog_cost_stock_cents', 'catalog_cost_factor'],
   purchase_orders: ['total_cost', 'total_cost_cents'],
   purchase_order_items: ['unit_cost', 'unit_cost_cents'],
   blend_ticket_products: ['unit_cost_cents'],

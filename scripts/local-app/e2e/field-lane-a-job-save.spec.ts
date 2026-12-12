@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { localSql } from './local-db';
 
@@ -34,6 +35,7 @@ let startSwitch = 'false';
 let startRole = 'admin';
 // Stock on hand of the two invented products before the suite: teardown deletes the tank draws, so it restores this (Sol R1 LOW).
 let startStock = '';
+let startCatalogCost = 'NULL';
 
 const sql = (text: string) => localSql(text);
 const setSwitch = (on: boolean) => sql(`UPDATE public.app_settings SET setting_value = '${on}' WHERE setting_key = 'field_batch_stock_enabled';`);
@@ -69,8 +71,19 @@ function saveJobRequests(page: Page): Request[] {
 }
 
 async function save(page: Page, button: RegExp) {
-  const response = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/save_job'), { timeout: 10_000 });
-  await page.getByRole('button', { name: button }).click();
+  const saveButton = page.getByRole('button', { name: button });
+  const policyLoading = page.getByText('Checking the label-rate policy — try Save again in a moment.', { exact: true });
+  const response = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/save_job'), { timeout: 20_000 });
+  await saveButton.click();
+  const readyMessage = await Promise.race([
+    response.then(() => false),
+    policyLoading.waitFor({ state: 'visible', timeout: 1000 }).then(() => true, () => false),
+  ]);
+  if (readyMessage) {
+    // The editor refused this click before sending an RPC. Retry after its loading message.
+    await policyLoading.waitFor({ state: 'hidden' });
+    await saveButton.click();
+  }
   const res = await response.catch(async () => {
     // Say why the screen did not send it (a refusal toast or a confirm dialog).
     const shown = await page.evaluate(() => (window as unknown as { __added?: string[] }).__added?.slice(-15) ?? []);
@@ -122,6 +135,10 @@ async function addLine(page: Page, i: number, source: string | null) {
 
 // One invented farm per run, shared by the steps in order: a failure stops the rest.
 test.describe.configure({ mode: 'serial' });
+test.beforeEach(() => {
+  // Allow for multiple browser reloads and Docker calls in a single scenario.
+  test.setTimeout(90_000);
+});
 
 test.beforeAll(() => {
   actor = sql(`SELECT id FROM public.profiles WHERE email = '${email.replaceAll("'", "''")}';`);
@@ -130,6 +147,8 @@ test.beforeAll(() => {
   startRole = sql(`SELECT role FROM public.profiles WHERE id = '${actor}';`);
   startStock = sql(`SELECT string_agg(format('(%L::uuid, %s)', id, quantity_available), ',') FROM public.inventory
     WHERE product_id IN ('${PRODUCT}', '${OTHER_PRODUCT}');`);
+  startCatalogCost = sql(`SELECT coalesce(current_cost::text, 'NULL') FROM public.products WHERE id = '${PRODUCT}';`);
+  expect(startCatalogCost).toMatch(/^(NULL|\d+(\.\d+)?)$/);
   customerVendor = sql('SELECT id FROM public.vendors WHERE is_customer_source;');
   expect(customerVendor).toMatch(/^[0-9a-f-]{36}$/i);
   sql(`INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${customer}', 'Invented Lane A Farm ${run}', 1);
@@ -141,6 +160,7 @@ test.beforeAll(() => {
     INSERT INTO public.ground_crew_members (crew_id, name) VALUES ('${crew}', '${mixer}');
     INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${otherCustomer}', 'Invented Lane A Other Farm ${run}', 1);
     BEGIN; SET LOCAL session_replication_role = replica; -- the price guard admits only the pricing screens' path
+    UPDATE public.products SET current_cost = coalesce(current_cost, 10) WHERE id = '${PRODUCT}';
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, current_cost)
       VALUES ('${galProduct}', '${galProductName}', 'liquid', 'Gal', 'gal', 6);
     COMMIT;`);
@@ -154,6 +174,7 @@ test.afterAll(() => {
   const ids = `SELECT id FROM public.jobs WHERE customer_id IN (${farms})`;
   // Invented test rows only, in the local test database.
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = ${startCatalogCost} WHERE id = '${PRODUCT}';
     DELETE FROM public.inventory_transactions WHERE field_load_id IN ('${load}', '${load2}', '${load3}');
     ${startStock ? `UPDATE public.inventory i SET quantity_available = s.q FROM (VALUES ${startStock}) s(id, q) WHERE i.id = s.id;` : ''}
     DELETE FROM public.field_load_inputs WHERE load_id IN ('${load}', '${load2}', '${load3}');
@@ -281,6 +302,21 @@ test('switch off: an ordinary job creates without the marker, and an existing ba
   await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
   const ordinary = page.url().split('/').at(-1)!;
   expect(sql(`SELECT stock_path FROM public.jobs WHERE id = '${ordinary}';`)).toBe('at_completion');
+
+  await page.reload();
+  await chemRow(page, 0).getByRole('checkbox', { name: /^Customer supplied/ }).check();
+  const cost = field(page, 0, 'Cost ¢/unit');
+  const originalCost = await cost.inputValue();
+  expect(Number(originalCost)).toBeGreaterThan(0);
+  await cost.fill('');
+  const requests = saveJobRequests(page);
+  await page.getByRole('button', { name: /Save Changes/ }).click();
+  await expect(page.getByText(/its cost is blank/).first()).toBeVisible();
+  expect(requests).toHaveLength(0);
+  await cost.fill(originalCost);
+  const supplied = await save(page, /Save Changes/);
+  expect(supplied.res.ok(), await supplied.res.text()).toBe(true);
+  expect(supplied.body.p_chemicals[0]).toMatchObject({ customer_supplied: true, cost_per_unit_cents: Number(originalCost) });
 
   const batchJob = batchJobs()[1];
   const before = lines(batchJob);
@@ -443,12 +479,13 @@ test('supplier change after a confirmed tank load: the line changes, the load an
   expect(save1.res.ok(), saveText).toBe(true);
   expect(lines(job)).toBe([`${customerVendor}|t|0`, `${customerVendor}|t|0`, 'crx|f|2000'].sort().join(','));
   expect(loadRows()).toBe(loadBefore);
-  // Customer back to a chargeable source: the line bills again once priced.
+  // Customer back to a chargeable source: this fixture has no catalog cost, so the admin enters both amounts.
   await page.reload();
   await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor, customerVendor, ''].sort());
   const back = lineWithSource(page, customerVendor);
   await back.getByLabel('Sourced from', { exact: true }).selectOption(OTHER_VENDOR);
   const backLine = lineWithSource(page, OTHER_VENDOR);
+  await backLine.locator('div:has(> label:text-is("Cost ¢/unit")) input').fill('1600');
   const backPrice = backLine.locator('div:has(> label:text-is("Price ¢/unit")) input');
   await expect(async () => {
     await backPrice.fill('2100');
@@ -461,6 +498,7 @@ test('supplier change after a confirmed tank load: the line changes, the load an
 });
 
 test('database fix: an office save keeps line ids so the next tank confirms, costs stay with their supplier, a tanked job can still change customer', async ({ page }) => {
+  test.setTimeout(180_000);
   setRole('admin');
   setSwitch(true);
   const job = batchJobs()[1]; // the job case 8 mixed a tank for
@@ -595,7 +633,8 @@ test('an archived vendor already on a line stays on it through a save, and is no
   await page.goto(`/jobs/${job}`);
   await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor]);
   await lineWithSource(page, customerVendor).getByLabel('Sourced from', { exact: true }).selectOption(laterArchived);
-  // A Customer line was $0; a chargeable source needs a price before it saves.
+  // The fixture has no catalog cost. Enter the cost and price for the new chargeable source.
+  await lineWithSource(page, laterArchived).locator('div:has(> label:text-is("Cost ¢/unit")) input').fill('1600');
   const archivedPrice = lineWithSource(page, laterArchived).locator('div:has(> label:text-is("Price ¢/unit")) input');
   await expect(async () => {
     await archivedPrice.fill('2000');
@@ -616,18 +655,17 @@ test('an archived vendor already on a line stays on it through a save, and is no
 });
 
 // Sol on #3353: an admin moving a fl oz line off Customer, on a product costed per gal, kept the saved $0 cost.
-test('admin: a line moved off Customer whose catalog cost cannot convert asks for a cost, never saves $0', async ({ page }) => {
+test('admin: moving a Customer line to CRX stock uses a valid catalog conversion', async ({ page }) => {
   setRole('admin');
   setSwitch(true);
   await signIn(page);
-  const requests = saveJobRequests(page);
   await newJob(page);
   await page.getByRole('button', { name: 'Add Chemical' }).click();
   await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
   await page.getByRole('option', { name: galProductName }).first().click();
   await expect(chemRow(page, 0).getByLabel('Sourced from', { exact: true })).toBeEnabled();
   await chemRow(page, 0).getByLabel('Sourced from', { exact: true }).selectOption(customerVendor);
-  await field(page, 0, 'Rate/ac').fill('10');
+  await field(page, 0, 'Rate/ac').fill('160');
   await chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select').selectOption('fl oz');
   await chemRow(page, 0).locator('div:has(> label:text-is("Rate Unit")) select').selectOption('fl oz');
   expect((await save(page, /Save Job/)).res.ok()).toBe(true);
@@ -638,15 +676,159 @@ test('admin: a line moved off Customer whose catalog cost cannot convert asks fo
   await page.reload();
   await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor]);
   await chemRow(page, 0).getByLabel('Sourced from', { exact: true }).selectOption('');
-  // $6 per gal does not convert to fl oz here, so the cost is blank for the admin to fill, not a kept $0.
-  await expect(field(page, 0, 'Cost ¢/unit')).toHaveValue('');
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
   await field(page, 0, 'Price ¢/unit').fill('10');
+  const saved = await save(page, /Save Changes/);
+  expect(saved.res.ok(), await saved.res.text()).toBe(true);
+  expect(saved.body.p_chemicals[0]).toMatchObject({ quantity: 1600, cost_from_catalog: true });
+  expect(sql(`SELECT concat_ws('|', coalesce(source_vendor_id::text, 'crx'), cost_per_unit_cents, customer_supplied) FROM public.job_chemicals WHERE job_id = '${job}';`)).toBe('crx|5|f');
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('7500');
+});
+
+test('admin: a converted catalog cost survives choosing a supplier and reopening the job', async ({ page }) => {
+  test.setTimeout(150_000);
+  setRole('admin');
+  setSwitch(true);
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = 80, rate_per_acre = 160, rate_unit = 'fl oz' WHERE id = '${galProduct}';
+    COMMIT;`);
+  await signIn(page);
+  await newJob(page);
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
+  await page.getByRole('option', { name: galProductName }).first().click();
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
+  const unit = chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select');
+  await unit.selectOption('');
+  await unit.selectOption('fl oz');
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
+  await chemRow(page, 0).getByLabel('Sourced from', { exact: true }).selectOption(OTHER_VENDOR);
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
+  await field(page, 0, 'Price ¢/unit').fill('100');
+  const saved = await save(page, /Save Job/);
+  expect(saved.res.ok(), await saved.res.text()).toBe(true);
+  expect(saved.body.p_chemicals[0]).toMatchObject({ quantity: 1600, cost_from_catalog: true });
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+  const job = page.url().split('/').at(-1)!;
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('100000');
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = 160 WHERE id = '${galProduct}';
+    COMMIT;`);
+  await page.reload();
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([OTHER_VENDOR]);
+  await expect(page.getByText('Total Cost: $1,000.00', { exact: true })).toBeVisible();
+  const source = chemRow(page, 0).getByLabel('Sourced from', { exact: true });
+  await source.selectOption(customerVendor);
+  await field(page, 0, 'Price ¢/unit').fill('0');
+  await source.selectOption(OTHER_VENDOR);
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', '63 rounded');
+  await expect(field(page, 0, 'Price ¢/unit')).toHaveValue('');
+  await field(page, 0, 'Price ¢/unit').fill('101');
+  const restored = await save(page, /Save Changes/);
+  expect(restored.res.ok(), await restored.res.text()).toBe(true);
+  expect(restored.body.p_chemicals[0]).not.toHaveProperty('cost_from_catalog');
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('100000');
+
+  await page.reload();
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', '63 rounded');
+  await field(page, 0, 'Cost ¢/unit').fill('63');
+  const override = await save(page, /Save Changes/);
+  expect(override.res.ok(), await override.res.text()).toBe(true);
+  expect(override.body.p_chemicals[0]).toMatchObject({ cost_manually_entered: true, cost_per_unit_cents: 63 });
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('100800');
+
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = NULL WHERE id = '${galProduct}'; COMMIT;`);
+  await page.reload();
+  await expect.poll(() => shownSources(page)).toEqual([OTHER_VENDOR]);
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  await chemRow(page, 1).getByPlaceholder('Select product...').fill(galProductName);
+  await page.getByRole('option', { name: galProductName }).first().click();
+  await chemRow(page, 1).getByLabel('Sourced from', { exact: true }).selectOption(OTHER_VENDOR);
+  await expect(field(page, 1, 'Cost ¢/unit')).toHaveAttribute('placeholder', 'Calculated on save');
+  await field(page, 1, 'Price ¢/unit').fill('100');
+  const fromSavedSupplier = await save(page, /Save Changes/);
+  expect(fromSavedSupplier.res.ok(), await fromSavedSupplier.res.text()).toBe(true);
+  expect(fromSavedSupplier.body.p_chemicals[1]).toMatchObject({ id: null, cost_from_catalog: true });
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('201600');
+});
+
+test('admin: changing the unit of a sub-cent catalog line asks for a replacement cost', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = .40, tier1_price = 0 WHERE id = '${galProduct}';
+    COMMIT;`);
+  await signIn(page);
+  await newJob(page);
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
+  await page.getByRole('option', { name: galProductName }).first().click();
+  expect((await save(page, /Save Job/)).res.ok()).toBe(true);
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+  const job = page.url().split('/').at(-1)!;
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('500');
+  await page.reload();
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveAttribute('placeholder', '0 rounded');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select').selectOption('Gal');
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveValue('');
+  await expect(field(page, 0, 'Cost ¢/unit')).not.toHaveAttribute('placeholder', '0 rounded');
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET rate_per_acre = NULL, rate_unit = NULL WHERE id = '${galProduct}';
+    COMMIT;`);
+});
+
+test('admin: moving a Customer line to CRX stock asks for a missing catalog cost', async ({ page }) => {
+  setRole('admin');
+  setSwitch(true);
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = NULL WHERE id = '${galProduct}';
+    COMMIT;`);
+  await signIn(page);
+  const requests = saveJobRequests(page);
+  await newJob(page);
+  await page.getByRole('button', { name: 'Add Chemical' }).click();
+  await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
+  await page.getByRole('option', { name: galProductName }).first().click();
+  const source = chemRow(page, 0).getByLabel('Sourced from', { exact: true });
+  await expect(source).toBeEnabled();
+  await source.selectOption(customerVendor);
+  await field(page, 0, 'Rate/ac').fill('1');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select').selectOption('Gal');
+  await chemRow(page, 0).locator('div:has(> label:text-is("Rate Unit")) select').selectOption('Gal');
+  expect((await save(page, /Save Job/)).res.ok()).toBe(true);
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+  const job = page.url().split('/').at(-1)!;
+
+  await page.reload();
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor]);
+  await source.selectOption('');
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveValue('');
+  await field(page, 0, 'Price ¢/unit').fill('1200');
   const sent = requests.length;
   await page.getByRole('button', { name: /Save Changes/ }).click();
   await expect(page.getByText(/its cost is blank/).first()).toBeVisible();
   expect(requests.length).toBe(sent);
-  await field(page, 0, 'Cost ¢/unit').fill('5');
+
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = 0, inventory_unit = 'grams' WHERE id = '${galProduct}';
+    COMMIT;`);
+  await page.reload();
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor]);
+  await source.selectOption('');
+  await expect(field(page, 0, 'Cost ¢/unit')).toHaveValue('');
+  await field(page, 0, 'Price ¢/unit').fill('1200');
+  await page.getByRole('button', { name: /Save Changes/ }).click();
+  await expect(page.getByText(/its cost is blank/).first()).toBeVisible();
+  expect(requests.length).toBe(sent);
+
+  await field(page, 0, 'Cost ¢/unit').fill('600');
   const saved = await save(page, /Save Changes/);
   expect(saved.res.ok(), await saved.res.text()).toBe(true);
-  expect(sql(`SELECT concat_ws('|', coalesce(source_vendor_id::text, 'crx'), cost_per_unit_cents, customer_supplied) FROM public.job_chemicals WHERE job_id = '${job}';`)).toBe('crx|5|f');
+  expect(sql(`SELECT total_cost_cents FROM public.jobs WHERE id = '${job}';`)).toBe('6000');
+});
+
+test('database saves exact catalog cost and refuses unsupported conversion', () => {
+  const smoke = readFileSync(new URL('../../smoke/smoke-save-job-cost-3330.sql', import.meta.url), 'utf8');
+  expect(sql(smoke)).toBe('SMOKE_PASS_ROLLBACK');
 });

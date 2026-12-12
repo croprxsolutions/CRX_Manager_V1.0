@@ -262,6 +262,8 @@ describe('job sourced-from readiness', () => {
     expect(jobSaveErrorMessage({ message: 'FIELD_PLAN_FIELD_HAS_WORK: plan field has recorded spraying' }))
       .toBe("Spraying is already recorded on this field, so it can't be taken off the job yet. Remove that pass in field review first.");
     expect(jobSaveErrorMessage({ message: 'OTHER_SAVE_ERROR: keep the normal error' })).toBeNull();
+    expect(jobSaveErrorMessage({ message: 'CHEM_COST_SUPPLIER_CONFLICT: an admin must enter the cost', details: 'Test product (gal)' }))
+      .toContain('Check Test product (gal). An admin must enter the cost');
   });
 });
 

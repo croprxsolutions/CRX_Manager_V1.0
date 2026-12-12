@@ -107,9 +107,15 @@ export function checkBranchBases(git = healthGit) {
 
 export function checkReviewerPaths(root) {
   const directory = path.join(root, ".codex", "agents");
-  if (!existsSync(directory)) return [];
+  const sources = path.join(root, ".claude", "agents");
+  const installed = existsSync(directory) ? readdirSync(directory) : [];
   const results = [];
-  for (const file of readdirSync(directory).filter(name => name.endsWith("-reviewer.toml"))) {
+  for (const source of existsSync(sources) ? readdirSync(sources) : []) {
+    if (!source.endsWith("-reviewer.md")) continue;
+    const role = source.replace(/\.md$/, ".toml");
+    if (!installed.includes(role)) results.push(check("WARN", role, "missing Codex reviewer"));
+  }
+  for (const file of installed.filter(name => name.endsWith("-reviewer.toml"))) {
     const text = readFileSync(path.join(directory, file), "utf8");
     const refs = text.match(/\.(?:codex|claude)\/(?:agents\/[\w-]+\.md|schema-registry\.json)/gi) ?? [];
     for (const ref of new Set(refs)) {

@@ -194,15 +194,18 @@ try {
     assert.deepEqual(branchChecks(branch).map(c => c.status), ["PASS"]);
   }
   assert.deepEqual(checkReviewerPaths(root), []);
+  mkdirSync(path.join(root, ".claude/agents"), { recursive: true });
+  writeFileSync(path.join(root, ".claude/agents/test-reviewer.md"), "test");
+  assert.match(checkReviewerPaths(root)[0].note, /missing Codex reviewer/);
   const roles = path.join(root, ".codex/agents");
   mkdirSync(roles, { recursive: true });
+  assert.match(checkReviewerPaths(root)[0].note, /missing Codex reviewer/);
   const reviewer = path.join(roles, "test-reviewer.toml");
   writeFileSync(reviewer, 'description = "Read .Codex/schema-registry.json"');
   assert.equal(checkReviewerPaths(root)[0].status, "WARN");
-  writeFileSync(reviewer, 'developer_instructions = "Use .claude/agents/test-reviewer.md"');
+  writeFileSync(reviewer, 'developer_instructions = "Use .claude/agents/missing-reviewer.md"');
   assert.match(checkReviewerPaths(root)[0].note, /missing .claude\/agents/);
-  mkdirSync(path.join(root, ".claude/agents"), { recursive: true });
-  writeFileSync(path.join(root, ".claude/agents/test-reviewer.md"), "test");
+  writeFileSync(reviewer, 'developer_instructions = "Use .claude/agents/test-reviewer.md"');
   assert.deepEqual(checkReviewerPaths(root), []);
 
   assert.equal(

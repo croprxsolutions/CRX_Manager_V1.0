@@ -278,6 +278,16 @@ const NO_UNIT = '__none__';
 // Real box (no pseudo area) for links that sit next to each other, so hit areas can't overlap.
 const LINK_BOX = 'min-h-11 md:inline-flex md:min-h-10 md:items-center';
 const LINK_HIT = "relative min-h-11 md:min-h-0 after:absolute after:inset-x-0 after:top-1/2 after:h-10 after:-translate-y-1/2 after:content-['']";
+// Product picker: rows shown per "Show more" press, and its category toggles.
+const PRODUCT_PICKER_PAGE = 50;
+const PRODUCT_CATEGORY_FILTERS = ['All', 'Herbicide', 'Fungicide', 'Insecticide', 'Adjuvant', 'Fertilizer', 'Seed treatment'] as const;
+type ProductCategoryFilter = typeof PRODUCT_CATEGORY_FILTERS[number];
+// Fertilizer covers Foliar, Liquid and Dry Water Soluble Fertilizer; the rest match exactly (any case).
+const matchesProductCategory = (category: string | null | undefined, filter: ProductCategoryFilter) => {
+  if (filter === 'All') return true;
+  const c = (category ?? '').trim().toLowerCase();
+  return filter === 'Fertilizer' ? c.includes('fertilizer') : c === filter.toLowerCase();
+};
 // Number boxes in the line table and cards: 44 px below 768 px, 40 px above.
 const LINE_INPUT = 'w-full min-w-0 h-11 md:h-10 px-2 rounded-lg border text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green';
 // A number and its unit in one box: the input on the left, the unit on a cream strip on the right.
@@ -809,6 +819,10 @@ export default function QuoteBuilder() {
     itemKey: string;
   } | null>(null);
   const [productQuery, setProductQuery] = useState('');
+  const [productCategory, setProductCategory] = useState<ProductCategoryFilter>('All');
+  // How many picker rows show; any change of search, category, target or reopening starts again at 50.
+  const [productRowCount, setProductRowCount] = useState(PRODUCT_PICKER_PAGE);
+  const productListRef = useRef<HTMLDivElement>(null);
   const [keepProductPickerOpen, setKeepProductPickerOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
   // Products tab: the line waiting on "Remove this line?", and which notes are open for editing.
@@ -2245,6 +2259,7 @@ export default function QuoteBuilder() {
     }
     setProductSearchOpen(null);
     setProductQuery('');
+    setProductCategory('All');
     setKeepProductPickerOpen(false);
   };
 
@@ -4748,9 +4763,10 @@ export default function QuoteBuilder() {
   // A parent's name or nickname finds its sizes (PAR-1).
   const { index: parentIndex } = useProductParents();
   const filteredProducts = useMemo(() => {
-    if (!productQuery.trim()) return products;
+    const inCategory = products.filter((p) => matchesProductCategory(p.category, productCategory));
+    if (!productQuery.trim()) return inCategory;
     const q = productQuery.toLowerCase();
-    return products.filter(
+    return inCategory.filter(
       (p) =>
         p.product_name.toLowerCase().includes(q) ||
         (p.sku && p.sku.toLowerCase().includes(q)) ||
@@ -4759,7 +4775,12 @@ export default function QuoteBuilder() {
         parentIndex.get(p.id)?.name.toLowerCase().includes(q) ||
         parentIndex.get(p.id)?.nickname?.toLowerCase().includes(q)
     );
-  }, [parentIndex, products, productQuery]);
+  }, [parentIndex, products, productQuery, productCategory]);
+  useEffect(() => {
+    setProductRowCount(PRODUCT_PICKER_PAGE);
+    if (productListRef.current) productListRef.current.scrollTop = 0;
+  }, [productQuery, productCategory, productSearchOpen]);
+  const productsLeft = Math.max(0, filteredProducts.length - productRowCount);
 
   const fmt = formatUSD; // quote math is dollar-denominated (not cents)
 
@@ -5496,6 +5517,14 @@ export default function QuoteBuilder() {
                 </p>
               )}
               {lastChargeText && <p className="mt-0.5 text-xs text-secondary">{lastChargeText}</p>}
+              {lineNote(item, defaultNote, noteEditing)}
+            </div>
+          );
+        };
+
+        // A line's note: its editor while open, else the note and its Reset note link.
+        const lineNote = (item: LocalItem, defaultNote: string | null, noteEditing: boolean) => (
+            <>
               {noteEditing ? (
                 <div className="mt-1.5">
                   <textarea
@@ -5514,11 +5543,21 @@ export default function QuoteBuilder() {
                   >
                     Done
                   </button>
+                  {defaultNote && item.notes !== defaultNote && (
+                    <button
+                      type="button"
+                      onClick={() => updateItem(sec._key, item._key, { notes: defaultNote })}
+                      className={`${LINK_BOX} ml-3 text-xs font-medium text-crx-green hover:underline`}
+                    >
+                      Use default note
+                    </button>
+                  )}
                 </div>
               ) : item.notes && (
                 <p className="mt-1 text-xs italic text-secondary break-words">Note: {item.notes}</p>
               )}
-              {defaultNote && item.notes !== defaultNote && (
+              {/* A deliberately blanked note stays blank; the open editor's "Use default note" restores it. */}
+              {!noteEditing && defaultNote && item.notes?.trim() && item.notes !== defaultNote && (
                 <button
                   type="button"
                   onClick={() => updateItem(sec._key, item._key, { notes: defaultNote })}
@@ -5528,9 +5567,8 @@ export default function QuoteBuilder() {
                   Reset note
                 </button>
               )}
-            </div>
-          );
-        };
+            </>
+        );
 
         // The sent, cost and "Use today" hints under a line price.
         const linePriceHints = (item: LocalItem, { todayPriceOffer, sentHint, costAlert, costHint }: LineFacts) => (
@@ -5992,9 +6030,39 @@ export default function QuoteBuilder() {
                       onChange={(e) => updateSectionField(sec._key, 'section_header_notes', e.target.value || null)}
                       id={`section-note-input-${sec._key}`}
                       onFocus={openSectionNote}
+                      // Another rep's booking: Save refuses note changes, so the box is not offered.
+                      disabled={planningLocked}
                       aria-labelledby={`section-note-${sec._key}`}
                       rows={2}
                       placeholder="Section notes for grower (shown above products on PDF)..."
+                      className="w-full text-base md:text-sm border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green resize-y"
+                    />
+                  </div>
+                </div>
+              )}
+              {/* Note printed below the section (section_notes): only from older quotes, rollover, templates or import. */}
+              {/* Cleared text stays '' (saved as no note) so the box stays while the rep retypes; Remove sets null. */}
+              {sec.section_notes != null && (
+                <div className="px-3 md:px-4 pt-2">
+                  <div className="pb-1">
+                    <div className="mb-1 flex items-center gap-2 text-xs text-secondary">
+                      <span id={`section-footer-note-${sec._key}`}>Note printed below this section</span>
+                      <button
+                        type="button"
+                        onClick={() => updateSectionField(sec._key, 'section_notes', null)}
+                        disabled={planningLocked}
+                        aria-label="Remove the note printed below this section"
+                        className={`${LINK_BOX} font-medium text-crx-green hover:underline`}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                    <textarea
+                      value={sec.section_notes}
+                      onChange={(e) => updateSectionField(sec._key, 'section_notes', e.target.value)}
+                      disabled={planningLocked}
+                      aria-labelledby={`section-footer-note-${sec._key}`}
+                      rows={2}
                       className="w-full text-base md:text-sm border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green resize-y"
                     />
                   </div>
@@ -6578,13 +6646,26 @@ export default function QuoteBuilder() {
             />
             Keep open to add several
           </label>
-          <div className="max-h-80 overflow-y-auto divide-y divide-gray-50">
+          <div role="group" aria-label="Product category" className="flex flex-wrap gap-2">
+            {PRODUCT_CATEGORY_FILTERS.map((filter) => (
+              <button
+                key={filter}
+                type="button"
+                aria-pressed={productCategory === filter}
+                onClick={() => setProductCategory(filter)}
+                className={`inline-flex h-11 items-center rounded-full border px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green focus-visible:ring-offset-2 md:h-10 ${productCategory === filter ? 'border-crx-green bg-crx-green-light text-crx-green' : 'border-gray-300 bg-white text-nav-dark hover:bg-gray-50'}`}
+              >
+                {filter}
+              </button>
+            ))}
+          </div>
+          <div ref={productListRef} className="max-h-80 overflow-y-auto divide-y divide-gray-50">
             {filteredProducts.length === 0 ? (
               <p className="text-sm text-secondary py-4 text-center">
-                No products found
+                {productCategory === 'All' ? 'No products found' : `No products found in ${productCategory}. Try All.`}
               </p>
             ) : (
-              filteredProducts.map((p) => {
+              filteredProducts.slice(0, productRowCount).map((p) => {
                 // P2-5: catalog $/acre at this tier, computed correctly from the
                 // product's own rate + units (NOT the broken tierN_price_per_acre
                 // columns) — matches what the line will show once added.
@@ -6609,6 +6690,21 @@ export default function QuoteBuilder() {
                 />
                 );
               })
+            )}
+            {productsLeft > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProductRowCount(productRowCount + PRODUCT_PICKER_PAGE);
+                  // The button leaves once nothing is left; focus then moves to the last row instead of the page.
+                  if (productsLeft <= PRODUCT_PICKER_PAGE) {
+                    requestAnimationFrame(() => (productListRef.current?.lastElementChild as HTMLElement | null)?.focus());
+                  }
+                }}
+                className="min-h-11 w-full px-3 py-2 text-sm font-medium text-crx-green hover:bg-gray-50 hover:underline md:min-h-10"
+              >
+                Show {PRODUCT_PICKER_PAGE} more ({productsLeft} left)
+              </button>
             )}
           </div>
         </div>

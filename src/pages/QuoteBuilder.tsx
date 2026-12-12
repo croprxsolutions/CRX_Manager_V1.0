@@ -2324,8 +2324,10 @@ export default function QuoteBuilder() {
     const copied = copySection<LocalItem, LocalSection>(kept, nextKey);
     // Priced like a newly picked line: today's catalog product, and its own price unit (a kept
     // "/ Qt" label on a per-gallon catalog price would print the wrong unit, Sol).
-    const copy: LocalSection = { ...copied, items: copied.items.map((item) => recalcItem(
-      { ...item, price_unit: null, product: (item.product_id && catalog.get(item.product_id)) || item.product }, tier)) };
+    const copy: LocalSection = { ...copied, items: copied.items.map((item) => {
+      const product = (item.product_id && catalog.get(item.product_id)) || item.product;
+      return recalcItem({ ...item, price_unit: product?.inventory_unit || null, product }, tier);
+    }) };
     // A needed-by date the Timing pick filled still follows the copy's timing.
     const autoFilled = autoFilledNeededBy.current.get(key);
     if (autoFilled && autoFilled === source.needed_by_date) autoFilledNeededBy.current.set(copy._key, autoFilled);

@@ -7802,9 +7802,9 @@ describe('QuoteBuilder load failures', () => {
       expect(copy.items[0]).toMatchObject({ id: null, price_per_unit: 10, price_override: null, current_cost: 6,
         calc_mode: 'units_direct', total_units_needed: 2, notes: 'Apply early' });
       expect(copy.items[0].client_key).not.toBe(original.items[0].client_key);
-      // The copy is priced like a newly picked line, so it drops the original's hand-picked price unit.
+      // The copy is priced like a newly picked line, so it takes the product's own stock unit, not the original's hand-picked one.
       expect((original.items[0] as Record<string, unknown>).price_unit).toBe('Qt');
-      expect((copy.items[0] as Record<string, unknown>).price_unit).toBeNull();
+      expect((copy.items[0] as Record<string, unknown>).price_unit).toBe(makeQuoteFixture('draft', 7).product.inventory_unit);
       expect(document.activeElement).toHaveValue('Pre-emerge corn (copy)');
     });
 

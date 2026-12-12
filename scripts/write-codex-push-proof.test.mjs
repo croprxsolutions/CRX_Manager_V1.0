@@ -1175,8 +1175,8 @@ assert.throws(
 );
 
 // ── Store package copy (#3554) ───────────────────────────────────────────────
-// The Codex app's admin-owned Store copy competes with the AppData bin root on
-// mtime; user-writable look-alikes are refused before they can be picked.
+// The Codex app's admin-owned Store copy wins whenever it is installed; the AppData
+// bin root is used only without it. User-writable look-alikes are refused.
 const WIN_HOME = "C:\\Users\\mason";
 const WIN_BIN = "C:\\Users\\mason\\AppData\\Local\\OpenAI\\Codex\\bin";
 const APPDATA_EXE = `${WIN_BIN}\\hash1\\codex.exe`;

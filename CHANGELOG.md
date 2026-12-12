@@ -71,6 +71,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Explain how to schedule a partial-delivery follow-up (#3562)
 * Record reviewed live database sweep findings (#3324) (#3566)
 * Preserve exact catalog costs on job saves (#3548)
 * Route Astra to gpt-6.3-astra; add on-demand Astra review (#3555)

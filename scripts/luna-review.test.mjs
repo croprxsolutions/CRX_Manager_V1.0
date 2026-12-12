@@ -299,7 +299,7 @@ for (const run of [["--terra"], "sol"]) {
   assert.equal(other.packets[0]?.files, true, JSON.stringify(run));
 }
 // The cap is for Luna only: an advisory Sol escalation is never stopped and uses up no Luna round.
-for (const runs of [["luna", "luna", "sol"], ["sol", "luna", "luna"]]) {
+for (const runs of [["luna", "luna", "sol"], ["sol", "luna", "luna"], ["luna", "luna", ["--astra"]]]) {
   const mixed = lunaRoundsOn(".claude/hooks/x.mjs", undefined, runs);
   assert.equal(mixed.spawned, 3, runs.join(","));
   assert.doesNotMatch(mixed.printed, /STOP:/, runs.join(","));
@@ -349,6 +349,11 @@ for (const counter of ["{\"feature\": 2", "null", "{\"feature\": \"bad\"}"]) {
   // Commit-scoped and Sol runs are not whole-branch rounds: never counted, never stopped.
   const sol = lunaRoundsOn("docs/a.md", seeded, ["sol"]);
   assert.deepEqual([sol.spawned, sol.counter["feature luna-rounds"]], [1, 6]);
+  // An on-demand Astra review runs past the cap, on Astra, and is never counted.
+  const astra = lunaRoundsOn("docs/a.md", seeded, [["--astra"]]);
+  assert.deepEqual([astra.spawned, astra.counter["feature luna-rounds"]], [1, 6]);
+  assert.match(astra.printed, /gpt-6\.3-astra/);
+  assert.match(astra.printed, /ASTRA RESULT:/);
   // A Terra final review (Mason, 2026-11-23) runs on Terra and counts toward both caps like Luna.
   const terra = lunaRoundsOn("docs/a.md", undefined, [["--terra"]]);
   assert.deepEqual([terra.spawned, terra.counter["feature luna-rounds"]], [1, 1]);
@@ -581,6 +586,10 @@ assert.match(nextStepHint("- MED: b.ts:2\n**PRE-EXISTING FOLLOW-UPS**\n- HIGH [P
   assert.equal(parseArgs(["--terra"]).terra, true);
   assert.throws(() => parseArgs(["--terra", "--settled", "s.md"]), /independent final review/);
   assert.throws(() => parseArgs(["--terra", "--sol", "--reason", "r"]), /one reviewer/);
+  assert.equal(parseArgs(["--astra"]).astra, true);
+  assert.throws(() => parseArgs(["--astra", "--terra"]), /one reviewer/);
+  assert.throws(() => parseArgs(["--astra", "--settled", "s.md"]), /independent review/);
+  assert.throws(() => parseArgs(["--astra", "--after-simplify", "a"]), /independent review/);
 
   // End to end: the list reaches Luna's stdin; an oversized one stops the run before Codex.
   const repoDir = path.join(dir, "repo");

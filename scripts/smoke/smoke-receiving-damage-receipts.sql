@@ -1,4 +1,4 @@
--- Container only. Every role and receiving record in this test belongs to the local walkthrough.
+-- Container only. Short receipts use their own title through the existing notice operation.
 SET ROLE postgres;
 BEGIN;
 DO $proof$
@@ -13,6 +13,8 @@ DECLARE
   line_b uuid;
   receipt jsonb;
   receive_key text := gen_random_uuid()::text;
+  good_key text := gen_random_uuid()::text;
+  good_notice_key text;
   notice_key text;
   fallback_key text;
   count_admins bigint;
@@ -37,11 +39,22 @@ BEGIN
     VALUES (po_a,product,10,0,1.00,'gal') RETURNING id INTO line_a;
   INSERT INTO public.purchase_order_items (purchase_order_id,product_id,quantity_ordered,quantity_received,unit_cost,unit_size)
     VALUES (po_b,product,10,0,1.00,'gal') RETURNING id INTO line_b;
-  items := jsonb_build_array(jsonb_build_object('po_item_id',line_a,'quantity',2,'condition','damaged'),
-    jsonb_build_object('po_item_id',line_b,'quantity',3,'condition','wrong_product'));
+  items := jsonb_build_array(jsonb_build_object('po_item_id',line_a,'quantity',2,'condition','short'),
+    jsonb_build_object('po_item_id',line_b,'quantity',3,'condition','short'),
+    jsonb_build_object('po_item_id',line_a,'quantity',1,'condition','good'));
 
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',rep,'role','authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', rep::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.receive_po_items(jsonb_build_array(jsonb_build_object('po_item_id',line_a,'quantity',1,'condition','good')),
+    rep, good_key, false);
+  good_notice_key := 'damaged-receiving:' || po_a || ':' || encode(extensions.digest(convert_to(
+    array_to_json(ARRAY[good_key])::text, 'UTF8'), 'sha256'), 'hex');
+  PERFORM public.notify_damaged_receiving('Old label','Old summary',po_a,good_notice_key);
+  RESET ROLE;
+  IF EXISTS (SELECT FROM public.notifications WHERE related_entity_id = po_a AND notification_type = 'po_damaged_received')
+  THEN RAISE EXCEPTION 'Good-only receipt sent a shortage alert'; END IF;
+
   SET LOCAL ROLE authenticated;
   receipt := public.receive_po_items(items, rep, receive_key, false);
   SELECT 'damaged-receiving:' || po_a || ':' || encode(extensions.digest(convert_to(
@@ -61,8 +74,9 @@ BEGIN
     OR (SELECT count(*) FROM public.notifications n JOIN public.profiles p ON p.id = n.user_id
       WHERE n.related_entity_id = po_a AND n.notification_type = 'po_damaged_received'
         AND n.created_by IS NULL AND p.role = 'admin' AND p.is_active
-        AND n.message LIKE '%INVENTED-DAMAGE-A%2%dama%INVENTED-DAMAGE-B%3%wrong_product%') <> count_admins
-  THEN RAISE EXCEPTION 'Saved multi-order damage notice, recipients or replay changed'; END IF;
+        AND n.title = 'Short Shipment Received on INVENTED-DAMAGE-A'
+        AND n.message = 'Usable quantity received on lines marked Short: INVENTED-DAMAGE-A — Invented Receipt Chemical (2 — short), INVENTED-DAMAGE-B — Invented Receipt Chemical (3 — short)') <> count_admins
+  THEN RAISE EXCEPTION 'Saved multi-order Short notice, recipients or replay changed'; END IF;
 
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',driver,'role','authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', driver::text, true);
@@ -94,7 +108,7 @@ BEGIN
   RESET ROLE;
   IF NOT EXISTS (SELECT FROM public.notifications WHERE user_id = admin AND related_entity_id = po_a AND is_read)
   THEN RAISE EXCEPTION 'Marking a saved damage notice read stopped working'; END IF;
-  IF (SELECT quantity_available FROM public.inventory WHERE product_id = product AND location = 'Main Warehouse') <> 5
+  IF (SELECT quantity_available FROM public.inventory WHERE product_id = product AND location = 'Main Warehouse') <> 7
   THEN RAISE EXCEPTION 'Damage notices changed inventory'; END IF;
 
   receive_key := gen_random_uuid()::text;
@@ -118,7 +132,7 @@ BEGIN
   ALTER TABLE public.notifications DROP CONSTRAINT local_damage_notice_refused;
   IF (SELECT count(*) FROM public.notifications WHERE related_entity_id IN (po_a,po_b)
       AND notification_type = 'po_damaged_received') <> count_admins
-    OR (SELECT quantity_available FROM public.inventory WHERE product_id = product AND location = 'Main Warehouse') <> 8
+    OR (SELECT quantity_available FROM public.inventory WHERE product_id = product AND location = 'Main Warehouse') <> 11
     OR EXISTS (SELECT FROM public.idempotency_keys WHERE idempotency_key = notice_key AND operation = 'notify_damaged_receiving')
   THEN RAISE EXCEPTION 'The failed notice changed receipt or notice state'; END IF;
 
@@ -126,9 +140,22 @@ BEGIN
   PERFORM public.notify_damaged_receiving('Old label','Old summary',po_a,notice_key);
   RESET ROLE;
   IF (SELECT count(*) FROM public.notifications WHERE related_entity_id = po_b
-      AND notification_type = 'po_damaged_received' AND message NOT LIKE '%INVENTED-DAMAGE-A%') <> count_admins
-    OR (SELECT quantity_available FROM public.inventory WHERE product_id = product AND location = 'Main Warehouse') <> 8
-  THEN RAISE EXCEPTION 'Notice retry included a reversed line or changed stock'; END IF;
+      AND notification_type = 'po_damaged_received' AND title = 'Short Shipment Received on INVENTED-DAMAGE-B'
+      AND message NOT LIKE '%INVENTED-DAMAGE-A%') <> count_admins
+    OR (SELECT quantity_available FROM public.inventory WHERE product_id = product AND location = 'Main Warehouse') <> 11
+    OR (SELECT quantity_on_order FROM public.inventory WHERE product_id = product AND location = 'Main Warehouse') <> 9
+    OR (SELECT count(*) FROM public.purchase_orders WHERE id IN (po_a, po_b) AND status = 'partially_received') <> 2
+  THEN RAISE EXCEPTION 'Notice retry included a reversed line or changed stock or the open balance'; END IF;
+
+  PERFORM set_config('request.jwt.claims', '', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  SET LOCAL ROLE service_role;
+  PERFORM public.notify_damaged_receiving('Service label','Service summary',po_b,gen_random_uuid()::text);
+  RESET ROLE;
+  IF (SELECT count(*) FROM public.notifications WHERE related_entity_id = po_b AND notification_type = 'po_damaged_received'
+    AND title = 'Damaged Items Received on Service label'
+    AND message = 'Items received in non-good condition on Service label: Service summary') <> count_admins
+  THEN RAISE EXCEPTION 'Legacy service notice wording changed'; END IF;
 END
 $proof$;
 ROLLBACK;

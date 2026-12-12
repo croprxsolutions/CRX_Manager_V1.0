@@ -614,7 +614,7 @@ These are NOT called directly from the frontend. They power triggers, guards, an
 - `log_note_activity()` — log note activity to activity feed
 
 ### Notification Triggers
-- `notify_damaged_receiving()` — notify on damaged item receipt
+- `notify_damaged_receiving()` — sends active admins a notice from the receiver's saved non-Good lines. The Short notice migration (`20270424090000`, local candidate) uses **Short Shipment Received** when those lines are all Short and shows the recorded usable quantities. Historical batches with an exception and the service call keep the existing wording and notification type.
 - `notify_mentioned_users_in_comment()` — notify users @mentioned in comments
 
 ### Blend Ticket Helpers

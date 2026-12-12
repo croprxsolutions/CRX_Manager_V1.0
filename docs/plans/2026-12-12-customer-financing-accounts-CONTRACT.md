@@ -1,0 +1,28 @@
+# Customer financing accounts
+
+Read against staging commit `62b43d2cd1`, which contains current `origin/main`. A staging metadata query found no financing table and confirmed the existing version and page-access helpers.
+
+## Outcome and access
+
+Staff can save and retrieve one optional account number per customer for CFA, John Deere Financial, and DLL. Add a Financing accounts section under Billing in Customer Setup. Save a new customer first to establish its record. The financing fields have their own save button. The existing unsaved-changes warning covers a dirty financing draft, and the section identifies which button saves it. Order Detail already links to its customer.
+
+Store the three values as text in a dedicated table with one primary-key row per customer. Preserve leading zeros, punctuation, letters, and internal spaces. The screen trims surrounding whitespace and sends null for a blank. Database checks accept null or 1 to 128 characters with no outer spaces or control characters. Existing customers start with all three blank and need no backfill. Keep the numbers out of ordinary customer reads and writes, URLs, activity descriptions, error reports, downloads, printouts, and offline drafts. Fetch the record only when staff deliberately open the section. Closing it clears the numbers from the UI and warns before discarding edits.
+
+Mason confirmed on December 12 that admins, Office staff, and sales reps may read and edit these numbers. The same active-role checks apply to the UI and the database. A rep with Customers disabled cannot read or write the financing table. The database's active billing-staff role check covers Admin and Office regardless of the saved Customers page setting, consistent with Mason's December 10 decision. Only the sales rep path also checks Page Access. These roles can work any customer they can open in Customer Setup, including an inactive customer, consistent with the November 18 deactivation contract. Inactive staff accounts, drivers, applicators, entity recipients, reporting roles and unsigned requests cannot read or write.
+
+The migration clears default table and column privileges for PUBLIC, anon, authenticated, service_role and metabase_ro on the new table. Authenticated users have read permission under the row rules, can supply only the customer ID and lender fields on first save, and can change only the three lender fields on later saves. Separate row rules enforce the approved roles. Verify the application roles cannot erase rows, clear the table, move records, or set version and timestamp metadata. The customer foreign key restricts permanent deletion of a customer that has a financing record. Deactivation keeps the record.
+
+## Save and recovery
+
+Use plain table insert and version-matched update through the shared database client. The existing database trigger increments the row version. A second editor cannot overwrite a newer save from an older form. For concurrent first saves, a duplicate key follows the same recovery path as a timeout or zero-row update. Re-read the authorized record. A matching saved value confirms the outcome. If the version moved and the values differ, keep the draft and require staff to review the latest values before saving again. A denied or unresolved read leaves the draft intact with a neutral failure message. Raw database errors and returned row details stay out of the console, toast and telemetry. In-flight results are bound to the customer and editor that requested them. Only one save is active per editor.
+
+Use the existing Activity feed, as the stock split trigger does, to record who changed the financing details and when in the same transaction. The event uses the authenticated actor, customer ID and a fixed description without account numbers or lender names. Writes without a signed-in actor fail. An insert with all fields blank or an update that leaves the same values adds no event. There is no extra events table or copy of prior numbers.
+
+## Delivery and proof
+
+Ship the database migration first in its own PR with its migration record, `docs/changelog.d` note and disposable database proof. Ship the UI and matching types after the new table is verified on staging. Both changes use the required Sol review. Regenerate the schema registry through the sanctioned workflow after a live release. Roll back the screen by reverting the UI. A reviewed forward migration can lock the financing table while keeping saved records.
+
+- Open a customer with no financing record. Enter different synthetic values in all three fields, with leading zeros, letters and internal spaces. Save and reopen through Customer Setup to check the exact values. Open the order's customer link and find the same record. Use the migrated local app.
+- Correct one number, clear one and leave the third unchanged. Verify an activity event with the actual actor and no number, and verify that the ordinary Customers record does not carry the financing fields. Force an invalid save and confirm the UI and telemetry do not show the rejected value.
+- Compete on the first save and on a later versioned update. Reconcile after a lost response, try navigating away with a dirty draft, and switch customers while a read is in progress. Verify the newest accepted save persists and the next customer never displays the previous draft.
+- As Admin, Office and a permitted rep, read, insert and update. Verify denied cases as rep with Customers disabled, driver, applicator, entity recipient, inactive user and anon. Check effective privileges for the API and reporting roles. Verify deactivation keeps the numbers and owner-only metadata cannot be supplied or overwritten by an authenticated caller.

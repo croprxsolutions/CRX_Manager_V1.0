@@ -355,4 +355,13 @@ describe('copyMessage', () => {
     expect(copyMessage('Burndown (copy)', 0, 0, 2).text)
       .toBe('Added "Burndown (copy)" as Just quoting with 0 product lines. 2 lines left out: the product is turned off. Add a product to it before you save.');
   });
+
+describe('Fill after a product change (Luna round 2)', () => {
+  it('a box-filled line whose product changed is left for the rep to check', () => {
+    const items = [{ _key: 'k', product_id: 'p2', acres: 120, acres_source: 'typed' as const, acres_prefill: 'product_changed' }];
+    const { changed } = fillBlankAcres(items, 80, new Map([['k', 120]]));
+    expect(changed).toEqual([]);
+  });
+});
+
 });

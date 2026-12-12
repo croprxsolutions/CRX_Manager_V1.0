@@ -168,7 +168,8 @@ type AcresItem = {
 function fillKind(item: AcresItem, boxFilled: ReadonlyMap<string, number>): 'blank' | 'refill' | null {
   if (!item.product_id) return null;
   if ((item.acres ?? 0) === 0) return 'blank';
-  return boxFilled.get(item._key) === item.acres ? 'refill' : null;
+  // A later acres check (e.g. the product was changed) makes the line the rep's to review, not the box's.
+  return boxFilled.get(item._key) === item.acres && !item.acres_prefill ? 'refill' : null;
 }
 
 /**

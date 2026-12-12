@@ -5,6 +5,7 @@ Releases of CRX Manager, newest first.
 ## v0.4.0 (2026-12-12)
 
 #### ✨ New Features
+* add a saved crop program to a quote as Just quoting sections (#3507)
 * Codex as a second staging lander (production stays off) (#3485)
 * mark the 2026-12-10 new sizes no return and full tote (#3489)
 * M10 chemical-sale invoice PDF in the Chem Man layout (#3384)
@@ -17,6 +18,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* searching a workflow run log is not the command it names (#3528)
 * a relinked product never keeps the old rate number (#3537) (#3549)
 * let Mason's recorded yes unlock Sol round 6 before a PR exists (#3330) (#3539)
 * print filed batch spray sources (#3502)

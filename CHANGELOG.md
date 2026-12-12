@@ -2,7 +2,7 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.4.0 (2026-12-11)
+## v0.4.0 (2026-12-12)
 
 #### ✨ New Features
 * Codex as a second staging lander (production stays off) (#3485)
@@ -17,6 +17,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* a relinked product never keeps the old rate number (#3537) (#3549)
 * let Mason's recorded yes unlock Sol round 6 before a PR exists (#3330) (#3539)
 * print filed batch spray sources (#3502)
 * preserve page access across role edits (#3516)

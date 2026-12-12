@@ -69,6 +69,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Record reviewed live database sweep findings (#3324) (#3566)
 * Preserve exact catalog costs on job saves (#3548)
 * Route Astra to gpt-6.3-astra; add on-demand Astra review (#3555)
 * Guard online phone completion with the saved job version (#3271 database) (#3531)

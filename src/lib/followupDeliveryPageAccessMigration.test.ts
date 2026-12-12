@@ -1,7 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const migration = readFileSync('supabase/migrations/20270424060000_require_followup_scheduling_page.sql', 'utf8').replaceAll('\r\n', '\n');
+const migrations = 'supabase/migrations';
+const name = readdirSync(migrations).find(file => file.endsWith('_require_followup_scheduling_page.sql'));
+if (!name) throw new Error('Follow-up scheduling page-access migration is missing');
+const migration = readFileSync(join(migrations, name), 'utf8').replaceAll('\r\n', '\n');
 
 describe('follow-up delivery scheduling page-access migration', () => {
   it('allows active reps only when Deliveries or Remainders is enabled, before checking replays', () => {
@@ -12,8 +16,7 @@ describe('follow-up delivery scheduling page-access migration', () => {
     expect(gate).toBeLessThan(replay);
     expect(migration).toContain("role = 'admin'");
     expect(migration).toContain("role = 'sales_rep'");
-    expect(migration).toContain("NOT COALESCE('deliveries' = ANY(denied_pages), false)");
-    expect(migration).toContain("NOT COALESCE('delivery-remainders' = ANY(denied_pages), false)");
+    expect(migration).toMatch(/NOT COALESCE\('deliveries' = ANY\(denied_pages\), false\)\s+OR NOT COALESCE\('delivery-remainders' = ANY\(denied_pages\), false\)/);
     expect(migration).toContain('id = v_actor');
     expect(migration).toContain('is_active = true');
   });

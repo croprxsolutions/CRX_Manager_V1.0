@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { localSql } from './e2e/local-db.ts';
-import { IS_SALES_GAUNTLET, assertCleanEnvironment } from './target.mjs';
+import { IS_SALES_GAUNTLET, IS_SCREEN_WALK, assertCleanEnvironment } from './target.mjs';
 import { interpretResult } from '../smoke/interpret-result.mjs';
 
 assertCleanEnvironment();
-assert.equal(IS_SALES_GAUNTLET, true, 'Current sales checks require the isolated sales.mjs test profile.');
+assert.equal(IS_SALES_GAUNTLET || IS_SCREEN_WALK, true, 'Current sales checks require an isolated sales or screen-walk local profile.');
 const root = new URL('../../', import.meta.url);
 const chains = [
   'smoke-convert-sent-quote-in-one-step.sql',

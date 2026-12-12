@@ -66,4 +66,57 @@ test('customer financing references persist without losing leading zeros or over
   await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('000-NEW');
   await expect(otherTab.getByLabel('John Deere Financial', { exact: true })).toHaveValue('00 JD-123');
   await expect(otherTab.getByLabel('DLL', { exact: true })).toHaveValue('');
+
+  const rejectedNumber = 'INVENTED-PRIVATE-ERROR-DETAIL';
+  const consoleMessages: string[] = [];
+  otherTab.on('console', (message) => consoleMessages.push(message.text()));
+  let rejected = false;
+  await otherTab.route('**/rest/v1/customer_financing_accounts?*', async (route) => {
+    if (route.request().method() !== 'PATCH' || rejected) {
+      await route.continue();
+      return;
+    }
+    rejected = true;
+    await route.fulfill({
+      status: 400,
+      json: { code: '23514', message: 'Invalid account number', details: rejectedNumber },
+    });
+  });
+  await otherTab.getByLabel('DLL', { exact: true }).fill('005DLL');
+  await otherTab.getByRole('button', { name: 'Save account numbers', exact: true }).click();
+  const failure = otherTab.getByRole('alert').filter({ hasText: 'Financing account numbers could not be saved' });
+  await expect(failure).toBeVisible();
+  await expect(failure).not.toContainText(rejectedNumber);
+  expect(consoleMessages.join(' ')).not.toContain(rejectedNumber);
+  await expect(otherTab.getByLabel('DLL', { exact: true })).toHaveValue('005DLL');
+  await otherTab.getByRole('button', { name: 'Discard edits', exact: true }).click();
+  await expect(otherTab.getByLabel('DLL', { exact: true })).toHaveValue('');
+
+  const secondCustomer = randomUUID();
+  const secondFarm = 'Other Invented Financing Farm ' + secondCustomer.slice(0, 8);
+  localSql("INSERT INTO public.customers (id, farm_name) VALUES ('" + secondCustomer + "', '" + secondFarm + "');");
+  const waitingOnRead = Promise.withResolvers<void>();
+  const releaseRead = Promise.withResolvers<void>();
+  await page.getByRole('button', { name: 'Hide account numbers', exact: true }).click();
+  await page.route('**/rest/v1/customer_financing_accounts?*', async (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() === 'GET' && url.searchParams.get('customer_id') === 'eq.' + customer) {
+      waitingOnRead.resolve();
+      await releaseRead.promise;
+    }
+    await route.continue().catch(() => undefined);
+  });
+  try {
+    await page.getByRole('button', { name: 'Show account numbers', exact: true }).click();
+    await waitingOnRead.promise;
+    await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Customers' }).click();
+    await page.getByPlaceholder('Search customers...').filter({ visible: true }).fill(secondFarm);
+    await page.getByText(secondFarm, { exact: true }).filter({ visible: true }).click();
+    await expect(page).toHaveURL('/customers/' + secondCustomer);
+    releaseRead.resolve();
+    await page.getByRole('button', { name: 'Show account numbers', exact: true }).click();
+    await expect(page.getByLabel('CFA', { exact: true })).toHaveValue('');
+  } finally {
+    releaseRead.resolve();
+  }
 });

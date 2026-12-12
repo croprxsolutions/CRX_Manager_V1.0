@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  USERS, applyAsOneMessage, asUser, attempt, buildContainer, claims, psql, removeContainer, scalar, seedUsers,
+  NAME, USERS, applyAsOneMessage, asUser, attempt, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers,
   signIn,
 } from './undo-paths/harness.mjs';
 
@@ -83,6 +83,31 @@ function verify() {
     FROM public.customers c WHERE id = '${CUSTOMER}';`), 't');
 }
 
+
+function verifyBackups() {
+  assert.equal(attempt(USERS.admin, `
+    r := public.run_weekly_db_backup()::jsonb;
+    v := concat_ws('|', r->>'succeeded',
+      EXISTS (
+        SELECT 1 FROM public.backup_snapshots
+        WHERE table_name = 'customers' AND taken_at = (r->>'taken_at')::timestamptz
+          AND data @> jsonb_build_array(jsonb_build_object('id', '${CUSTOMER}'))
+      ),
+      EXISTS (
+        SELECT 1 FROM public.backup_snapshots
+        WHERE taken_at = (r->>'taken_at')::timestamptz
+          AND (table_name = 'customer_financing_accounts' OR data::text LIKE '%000-NEW%')
+      ));
+  `), 'ok|true|t|f', 'weekly in-app backup keeps customers and excludes financing account numbers');
+
+  const backup = docker([
+    'exec', NAME, 'pg_dump', '-U', 'postgres', '-d', 'postgres', '--no-owner',
+    '--no-privileges', '--data-only', '--table=' + TABLE,
+  ]).stdout;
+  assert.match(backup, /COPY public\.customer_financing_accounts /);
+  assert.match(backup, /000-NEW/);
+}
+
 try {
   if (process.env.UNDO_PATHS_REUSE !== '1') {
     buildContainer({ stopBefore: MIGRATION });
@@ -92,6 +117,7 @@ try {
     applyAsOneMessage('supabase/migrations/' + MIGRATION);
   }
   verify();
+  verifyBackups();
   console.log('CUSTOMER_FINANCING_ACCOUNTS_PROOF_PASS');
 } finally {
   removeContainer();

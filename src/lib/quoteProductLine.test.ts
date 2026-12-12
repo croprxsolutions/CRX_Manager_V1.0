@@ -69,14 +69,7 @@ describe('rate after a product switch (PR 8, Mason 2026-12-08)', () => {
     expect(assignQuoteProduct(typed, { ...product, rate_per_acre: 1 }, 1).actual_rate).toBe(1);
     expect(assignQuoteProduct(typed, { ...product, rate_per_acre: null }, 1).actual_rate).toBeNull();
   });
-  it('keeps the typed rate when the same product is picked again', () => {
-    expect(assignQuoteProduct({ ...typed, product_id: product.id }, { ...product, rate_per_acre: null }, 1).actual_rate).toBe(32);
-    expect(assignQuoteProduct({ product_id: product.id, actual_rate: 40 }, { ...product, rate_per_acre: 24 }, 1).actual_rate).toBe(40);
-    expect(assignQuoteProduct({ product_id: product.id, actual_rate: null }, { ...product, rate_per_acre: 24 }, 1).actual_rate).toBe(24);
-  });
-  it('a kept rate keeps its own unit (Sol: 32 fl oz must not become 32 Gal)', () => {
-    const line = assignQuoteProduct({ product_id: product.id, actual_rate: 32, rate_unit: 'fl oz' }, { ...product, rate_per_acre: 0.25, rate_unit: 'Gal' }, 1);
-    expect([line.actual_rate, line.rate_unit]).toEqual([32, 'fl oz']);
+  it('loads the replacement rate and unit together', () => {
     const switched = assignQuoteProduct({ product_id: 'other', actual_rate: 32, rate_unit: 'fl oz' }, { ...product, rate_per_acre: 0.25, rate_unit: 'Gal' }, 1);
     expect([switched.actual_rate, switched.rate_unit]).toEqual([0.25, 'Gal']);
   });

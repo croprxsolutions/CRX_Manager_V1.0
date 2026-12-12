@@ -566,9 +566,13 @@ describe('QuoteBuilder — rate after a product switch', () => {
     await waitFor(() => expect(screen.queryByText(/^Rate changed/)).not.toBeInTheDocument());
   });
 
-  it('shows no note on a direct-quantity line', { timeout: 20000 }, async () => {
-    renderSaved({ ...savedItem, calc_mode: 'units_direct' });
+  it('keeps a direct quantity on a repeat pick and shows no rate note on a switch', { timeout: 20000 }, async () => {
+    renderSaved({ ...savedItem, calc_mode: 'units_direct', total_units_needed: 77, price_per_unit: 8, price_override: 8, notes: 'Custom note' });
     await waitFor(() => expect(acres()).toEqual(['80']));
+    await switchTo('Alpha Chem');
+    expect(screen.getAllByLabelText('Quantity')[0]).toHaveValue(77);
+    expect(screen.getAllByLabelText('Price per unit')[0]).toHaveValue(8);
+    expect(screen.getAllByText('Note: Custom note').length).toBeGreaterThan(0);
     await switchTo('Gamma Chem');
     expect(screen.queryByText('Enter a rate for this product')).not.toBeInTheDocument();
     expect(screen.queryByText(/^Rate changed/)).not.toBeInTheDocument();

@@ -8,7 +8,7 @@ type ProductLineFields = Pick<CalcItem,
   'product_id' | 'notes' | 'price_per_unit' | 'current_cost' | 'suggested_rate' | 'actual_rate' | 'rate_unit' | 'unit_size'
 > & { product: Product; price_override: null; price_unit: string | null };
 
-/** The product fields set by the quote picker, before recalculating the line. */
+/** Apply catalog fields to a first assignment or a different product before recalculating. */
 export function assignQuoteProduct<T extends ProductLineInput>(
   item: T, product: Product, tier: number,
 ): Omit<T, keyof ProductLineFields> & ProductLineFields {
@@ -27,13 +27,11 @@ export function assignQuoteProduct<T extends ProductLineInput>(
   };
 }
 
-/** The rate after a pick: the same product keeps a typed rate; a different product never inherits it and
- *  takes its own default or stays blank (Mason, 2026-12-08); a line with no product yet keeps its rate if the product has none. */
+/** A replacement takes its own default rate or stays blank. On first assignment, keep an existing rate if the product has none. */
 function pickedRate(item: ProductLineInput, product: Product): RateFields {
   const catalogUnit = product.product_form === 'seed' || product.product_form === 'each'
     ? product.inventory_unit : product.rate_unit || null;
-  const keep = item.actual_rate != null && (item.product_id === product.id || (!item.product_id && product.rate_per_acre == null));
-  // A kept rate keeps its own unit: the number means nothing in another unit (Sol, PR 8).
+  const keep = item.actual_rate != null && !item.product_id && product.rate_per_acre == null;
   if (keep) return { actual_rate: item.actual_rate, rate_unit: item.rate_unit || catalogUnit };
   return { actual_rate: product.rate_per_acre ?? null, rate_unit: catalogUnit };
 }

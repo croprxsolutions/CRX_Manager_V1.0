@@ -2286,6 +2286,22 @@ export default function QuoteBuilder() {
         };
       })
     );
+  };
+
+  const pickQuoteProduct = (product: Product) => {
+    if (!productSearchOpen) return;
+    const { sectionKey, itemKey } = productSearchOpen;
+    const currentProductId = sections
+      .find((sec) => sec._key === sectionKey)?.items
+      .find((item) => item._key === itemKey)?.product_id;
+    if (currentProductId !== product.id) {
+      if (currentProductId) {
+        savedLineIdsRef.current.delete(itemKey);
+        switchedLineKeysRef.current.add(itemKey);
+      }
+      assignProduct(sectionKey, itemKey, product);
+    }
+
     if (keepProductPickerOpen) {
       const nextItemKey = addItem(sectionKey);
       setProductSearchOpen({ sectionKey, itemKey: nextItemKey });
@@ -6616,18 +6632,7 @@ export default function QuoteBuilder() {
                 <ProductSearchResultRow
                   key={p.id}
                   product={p}
-                  onClick={() => {
-                    if (!productSearchOpen) return;
-                    const { sectionKey, itemKey } = productSearchOpen;
-                    const currentProductId = sections
-                      .find((sec) => sec._key === sectionKey)?.items
-                      .find((item) => item._key === itemKey)?.product_id;
-                    if (currentProductId && currentProductId !== p.id) {
-                      savedLineIdsRef.current.delete(itemKey);
-                      switchedLineKeysRef.current.add(itemKey);
-                    }
-                    assignProduct(sectionKey, itemKey, p);
-                  }}
+                  onClick={() => pickQuoteProduct(p)}
                   trailing={<><p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p><p className="text-xs text-gray-400">T{tier} price</p>{perAcre != null && <p className="text-xs font-mono text-crx-green" title={`Approx. $/acre at tier ${tier}, applied at this product's standard rate`}>{fmt(perAcre)}/ac</p>}</>}
                 />
                 );

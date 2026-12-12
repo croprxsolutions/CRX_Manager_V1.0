@@ -95,6 +95,8 @@ const PRIORITY_BADGE: Record<string, BadgeVariant> = {
   urgent: 'error',
 };
 
+const PARTIAL_DELIVERY_HELP = 'Enter the quantities you delivered. After completion, office staff can select Create Follow-up Delivery under Remaining Items to schedule the rest.';
+
 interface CreateDeliveryInvoiceResult {
   success: boolean;
   delivery_id: string;
@@ -1995,7 +1997,7 @@ export default function DeliveryDetail() {
 
           {/* Products: one list; a row delivering less than planned turns amber */}
           <section>
-            <h2 className="mb-2 flex items-center font-heading text-xl font-bold text-nav-dark">Products<HelpTip text="Adjust quantities down if you couldn't deliver everything. The remaining items automatically create a follow-up delivery." className="ml-1" /></h2>
+            <h2 className="mb-2 flex items-center font-heading text-xl font-bold text-nav-dark">Products<HelpTip text={PARTIAL_DELIVERY_HELP} className="ml-1" /></h2>
             <ul className="overflow-hidden rounded-xl border border-gray-200 bg-white divide-y divide-gray-100">
               {items.map((item) => {
                 const currentQty = deliveryQtys[item.id] ?? item.quantity;
@@ -2863,7 +2865,7 @@ export default function DeliveryDetail() {
 
           {/* Quantity adjustments per item */}
           <div className="space-y-2 mb-4">
-            <p className="text-sm text-secondary">Adjust quantities if partial delivery:<HelpTip text="Adjust quantities down if you couldn't deliver everything. The remaining items automatically create a follow-up delivery." className="ml-1" /></p>
+            <p className="text-sm text-secondary">Adjust quantities if partial delivery:<HelpTip text={PARTIAL_DELIVERY_HELP} className="ml-1" /></p>
             {items.map((item) => {
               const currentQty = deliveryQtys[item.id] ?? item.quantity;
               return (

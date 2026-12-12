@@ -209,6 +209,14 @@ try {
   assert.match(checkReviewerPaths(root)[0].note, /missing .claude\/agents/);
   writeFileSync(reviewer, 'developer_instructions = "Use .claude/agents/test-reviewer.md"');
   assert.deepEqual(checkReviewerPaths(root), []);
+  writeFileSync(path.join(root, ".claude/agents/test-reviewer.md"), "---\r\nname: test\r\n---\r\n");
+  assert.match(checkReviewerPaths(root)[0].note, /empty shared reviewer/);
+  const badRoot = path.join(root, "broken");
+  for (const dir of [".codex", ".claude"]) {
+    mkdirSync(path.join(badRoot, dir), { recursive: true });
+    writeFileSync(path.join(badRoot, dir, "agents"), "not a directory");
+  }
+  assert.equal(checkReviewerPaths(badRoot).filter(c => c.note === "unreadable reviewer directory").length, 2);
 
   assert.equal(
     summarizeChecks([

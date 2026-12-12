@@ -108,23 +108,37 @@ export function checkBranchBases(git = healthGit) {
 export function checkReviewerPaths(root) {
   const directory = path.join(root, ".codex", "agents");
   const sources = path.join(root, ".claude", "agents");
-  const installed = existsSync(directory) ? readdirSync(directory) : [];
-  const shared = existsSync(sources) ? readdirSync(sources).filter(name => name.endsWith("-reviewer.md")) : [];
   const results = [];
+  function list(folder) {
+    try {
+      return readdirSync(folder);
+    } catch (error) {
+      if (error.code !== "ENOENT") results.push(check("WARN", path.relative(root, folder), "unreadable reviewer directory"));
+      return [];
+    }
+  }
+  function read(folder, file, kind) {
+    try {
+      const text = readFileSync(path.join(folder, file), "utf8");
+      if (!text.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "").trim()) {
+        results.push(check("WARN", file, `empty ${kind} reviewer`));
+      }
+      return text;
+    } catch {
+      results.push(check("WARN", file, `unreadable ${kind} reviewer`));
+      return "";
+    }
+  }
+  const installed = list(directory);
+  const shared = list(sources).filter(name => name.endsWith("-reviewer.md"));
   if (!shared.length) results.push(check("WARN", "Specialist reviewers", "no shared reviewer definitions"));
   for (const source of shared) {
+    read(sources, source, "shared");
     const role = source.replace(/\.md$/, ".toml");
     if (!installed.includes(role)) results.push(check("WARN", role, "missing Codex reviewer"));
   }
   for (const file of installed.filter(name => name.endsWith("-reviewer.toml"))) {
-    let text;
-    try {
-      text = readFileSync(path.join(directory, file), "utf8");
-    } catch {
-      results.push(check("WARN", file, "unreadable Codex reviewer"));
-      continue;
-    }
-    if (!text.trim()) results.push(check("WARN", file, "empty Codex reviewer"));
+    const text = read(directory, file, "Codex");
     const refs = text.match(/\.(?:codex|claude)\/(?:agents\/[\w-]+\.md|schema-registry\.json)/gi) ?? [];
     for (const ref of new Set(refs)) {
       if (!existsSync(path.join(root, ref))) results.push(check("WARN", file, `missing ${ref}`));

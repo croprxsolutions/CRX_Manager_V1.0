@@ -1,9 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { localSql } from './local-db';
 
 test('a stale online phone completion leaves the edited job and stock untouched', async ({ page }) => {
   test.setTimeout(75_000);
+  await provePhoneCompletion(page, false);
+});
+
+test('a committed phone completion survives a lost reply without taking stock twice', async ({ page }) => {
+  test.setTimeout(75_000);
+  await provePhoneCompletion(page, true);
+});
+
+async function provePhoneCompletion(page: Page, loseReply: boolean) {
   const [crew, customer, job, field, jobField, product, officeKey] = Array.from({ length: 7 }, () => randomUUID());
   const tag = job.slice(0, 8);
   const email = `phone-crew-${tag}@fixture.example.test`;
@@ -125,19 +134,24 @@ test('a stale online phone completion leaves the edited job and stock untouched'
     await page.getByRole('button', complete).click();
     await expect(page.getByRole('heading', complete)).toBeVisible();
     await page.getByRole('button', complete).last().click();
-    const freshSent = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/rpc/complete_job'));
-    await confirm.getByRole('button', { name: 'Complete', exact: true }).click();
-    const freshResponse = await freshSent;
-    expect(freshResponse.ok(), await freshResponse.text()).toBe(true);
-    expect(freshResponse.request().postDataJSON().p_applied_info).toMatchObject({
-      expected_job_updated_at: wholeJobVersion,
-      field_acres: [],
-    });
+    if (loseReply) {
+      await completeAfterLostReply(page, job, wholeJobVersion);
+    } else {
+      const freshSent = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/rpc/complete_job'));
+      await confirm.getByRole('button', { name: 'Complete', exact: true }).click();
+      const freshResponse = await freshSent;
+      expect(freshResponse.ok(), await freshResponse.text()).toBe(true);
+      expect(freshResponse.request().postDataJSON().p_applied_info).toMatchObject({
+        expected_job_updated_at: wholeJobVersion,
+        field_acres: [],
+      });
+    }
     expect(Number(localSql(`SELECT total_acres FROM public.application_records WHERE source_type = 'job' AND source_id = '${job}';`))).toBe(40);
     expect(Number(localSql(`SELECT quantity_available FROM public.inventory WHERE product_id = '${product}' AND location = 'Main Warehouse';`))).toBe(960);
-    expect(Number(localSql(`SELECT count(*) FROM public.offline_action_receipts WHERE entity_id = '${job}';`))).toBe(0);
+    expect(Number(localSql(`SELECT count(*) FROM public.offline_action_receipts WHERE entity_id = '${job}';`))).toBe(loseReply ? 1 : 0);
   } finally {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      DELETE FROM public.offline_action_receipts WHERE entity_id = '${job}';
       DELETE FROM public.idempotency_keys WHERE idempotency_key = '${officeKey}' OR result->>'job_id' = '${job}';
       DELETE FROM public.activity_feed WHERE related_entity_id = '${job}';
       DELETE FROM public.application_record_fields WHERE application_record_id IN
@@ -161,4 +175,34 @@ test('a stale online phone completion leaves the edited job and stock untouched'
       DELETE FROM auth.users WHERE id = '${crew}';
       COMMIT;`);
   }
-});
+}
+
+async function completeAfterLostReply(page: Page, job: string, jobVersion: string) {
+  let onlineKey: string | undefined;
+  let onlineStatus: number | undefined;
+  const completeRoute = '**/rest/v1/rpc/complete_job';
+  await page.route(completeRoute, async (route) => {
+    const sent = route.request().postDataJSON();
+    onlineKey = sent.p_idempotency_key;
+    const committed = await route.fetch();
+    onlineStatus = committed.status();
+    if (!committed.ok()) return route.fulfill({ response: committed });
+    await route.abort('failed');
+  });
+
+  const replayed = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/rpc/stage_offline_action')
+    && res.request().postDataJSON().p_entity_id === job);
+  const confirm = page.getByRole('alertdialog', { name: 'Complete this job?' });
+  await confirm.getByRole('button', { name: 'Complete', exact: true }).click();
+  const replayResponse = await replayed;
+  expect(onlineStatus).toBe(200);
+  expect(onlineKey).toEqual(expect.any(String));
+  expect(replayResponse.ok(), await replayResponse.text()).toBe(true);
+  const staged = replayResponse.request().postDataJSON();
+  expect(staged.p_idempotency_key).toBe(onlineKey);
+  expect(staged.p_entity_snapshot_at).toBe(jobVersion);
+  expect(staged.p_payload).toMatchObject({ field_acres: [] });
+  expect(staged.p_payload).not.toHaveProperty('expected_job_updated_at');
+  expect(await replayResponse.json()).toMatchObject({ status: 'succeeded' });
+  await page.unroute(completeRoute);
+}

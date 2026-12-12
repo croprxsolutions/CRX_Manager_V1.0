@@ -26,6 +26,8 @@ import {
   ArrowLeft,
   Clock,
   Lock,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Tabs from '../components/ui/Tabs';
@@ -144,6 +146,9 @@ import type {
 } from '../types';
 import type { Json } from '../types/supabase';
 import { pairCompareLines } from '../lib/quoteCompare';
+import {
+  SECTION_NAME_SUGGESTIONS, appendSection, copySection, fillBlankAcres, moveBlockedReason, moveSection, parseSectionAcres, passPerAcre,
+} from '../lib/quoteSectionPasses';
 
 interface LocalSection {
   _key: string;
@@ -680,6 +685,12 @@ export default function QuoteBuilder() {
   const [timingWindows, setTimingWindows] = useState<TimingWindows | null>(null);
   // Section key -> the needed-by date a Timing pick filled this session, so it still counts as auto-filled on a later day.
   const autoFilledNeededBy = useRef<Map<string, string>>(new Map());
+  // E1 section Acres box (PR 7): its typed value per section key (never saved, not a quote change),
+  // and line key -> the acres it filled since the last save or reload, so filling again fixes a typo.
+  const [sectionAcresInput, setSectionAcresInput] = useState<Record<string, string>>({});
+  const sectionAcresFilledRef = useRef<Map<string, number>>(new Map());
+  // A duplicated section's key, to scroll to it and focus its name once it renders.
+  const focusSectionNameKey = useRef<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     void loadTimingWindows().then((w) => { if (!cancelled) setTimingWindows(w); });
@@ -784,6 +795,9 @@ export default function QuoteBuilder() {
     const starter = loaded.length === 0 ? makeEmptySection(1) : null;
     setStarterSectionKey(starter?._key ?? null);
     setSections(starter ? [starter] : loaded);
+    // A (re)load starts the section Acres boxes empty, with no lines counted as filled by them.
+    sectionAcresFilledRef.current = new Map();
+    setSectionAcresInput({});
   }, []);
   const [draftInstanceId, setDraftInstanceId] = useState(() => `new-quote-${nextKey()}`);
   const [cropProgramOpening, setCropProgramOpening] = useState<{ key: string; quoteContext: string } | null>(null);
@@ -1517,7 +1531,8 @@ export default function QuoteBuilder() {
 
     const initialRowVersion = readRowVersion((quoteRes.data as Quote & { row_version?: unknown }).row_version);
     const [sectionsRes, itemsRes] = await Promise.all([
-      supabase.from('quote_sections').select('*').eq('quote_id', quoteId).order('sort_order'),
+      // Ties in sort_order fall back to id, the order save_quote reads as "above" for a live job's section.
+      supabase.from('quote_sections').select('*').eq('quote_id', quoteId).order('sort_order').order('id'),
       supabase
         .from('quote_items')
         .select(`${QUOTE_ITEM_COLUMNS}, product:products(${PRODUCT_COLUMNS}, product_family:product_families(name))`)
@@ -2278,7 +2293,71 @@ export default function QuoteBuilder() {
   };
 
   const addSection = () => {
+    if (passLockReason) return;
     setSections((prev) => [...prev, makeEmptySection(prev.length + 1)]);
+  };
+
+  // A job scheduled from a saved section and not cancelled freezes its place, field, date and lines.
+  const hasLiveJob = (sec: LocalSection) => Boolean(sec.id && sectionJobs[sec.id] && sectionJobs[sec.id].status !== 'cancelled');
+
+  // E2 Duplicate (PR 7): a clean copy at Just quoting, appended last and priced like newly picked
+  // lines (today's tier price and cost). Nothing reaches the server until Save.
+  const duplicateSection = (key: string) => {
+    if (!referenceDataReady) {
+      toast('error', 'Products are still loading. Try again in a moment.');
+      return;
+    }
+    const source = sections.find((sec) => sec._key === key);
+    if (passLockReason || !source) return;
+    const copied = copySection<LocalItem, LocalSection>(source, nextKey);
+    const copy: LocalSection = { ...copied, items: copied.items.map((item) => recalcItem(item, tier)) };
+    // A needed-by date the Timing pick filled still follows the copy's timing.
+    const autoFilled = autoFilledNeededBy.current.get(key);
+    if (autoFilled && autoFilled === source.needed_by_date) autoFilledNeededBy.current.set(copy._key, autoFilled);
+    focusSectionNameKey.current = copy._key;
+    setSections((prev) => appendSection(prev, copy));
+    // The copy keeps the source's product lines in order, so line i pairs with line i.
+    const sourceLines = source.items.filter((item) => !!item.product_id);
+    const changed = copy.items
+      .filter((item, i) => Math.round(item.price_per_unit * 100) !== Math.round(sourceLines[i].price_per_unit * 100))
+      .length;
+    toast(changed > 0 ? 'warning' : 'success', changed > 0
+      ? `Section copied at today's prices: ${changed} ${changed === 1 ? 'price' : 'prices'} changed. Check them, then save.`
+      : 'Section copied. Save the quote to keep it.');
+  };
+
+  const moveSectionBy = (key: string, direction: 'up' | 'down') => {
+    if (passLockReason || moveBlockedReason(sections, key, direction, hasLiveJob)) return;
+    setSections((prev) => moveSection(prev, key, direction));
+  };
+
+  // E1 "Fill blank lines" (PR 7): the section box's acres on product lines with blank or 0 acres.
+  const fillSectionAcres = (key: string) => {
+    if (!referenceDataReady) {
+      toast('error', 'Products are still loading. Try again in a moment.');
+      return;
+    }
+    const acres = parseSectionAcres(sectionAcresInput[key] ?? '');
+    const sec = sections.find((s) => s._key === key);
+    if (passLockReason || acres == null || !sec || hasLiveJob(sec)) return;
+    // A snapshot, so a replayed updater sees the same lines as filled-by-the-box.
+    const boxFilled = new Map(sectionAcresFilledRef.current);
+    const { changed } = fillBlankAcres(sec.items, acres, boxFilled);
+    changed.forEach((itemKey) => sectionAcresFilledRef.current.set(itemKey, acres));
+    setSections((prev) => prev.map((s) => {
+      if (s._key !== key) return s;
+      const filled = fillBlankAcres(s.items, acres, boxFilled);
+      const repriced = new Set(filled.changed);
+      return { ...s, items: filled.items.map((item) => (repriced.has(item._key) ? recalcItem(item, tier) : item)) };
+    }));
+    setSectionAcresInput((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    toast(changed.length > 0 ? 'success' : 'info', changed.length > 0
+      ? `Filled ${changed.length} ${changed.length === 1 ? 'line' : 'lines'}`
+      : 'No blank lines to fill');
   };
 
   const removeSection = (key: string) => {
@@ -3008,6 +3087,8 @@ export default function QuoteBuilder() {
         }
         savedLineIdsRef.current = savedLineIds;
         setSavedLineIdByKey(new Map(savedLineIds));
+        // A saved fill counts as the rep's acres: the section box no longer refills it.
+        sectionAcresFilledRef.current = new Map();
         // The save is the new baseline: a later tier change no longer undoes "Use Tier N".
         useTierUndoRef.current = new Map();
         // The save recorded any changed price; read the record the database will check.
@@ -4792,6 +4873,12 @@ export default function QuoteBuilder() {
     : programSaveInProgress ? 'Wait for the save to finish.'
     : !canImportProgram ? 'Loading the quote…' : null;
   const programHint = programDisabledReason ?? (!customerId ? 'Choose the customer first.' : null);
+  // PR 7: the section controls (name list, Add, Duplicate, Move, section acres) lock as the program
+  // import does; the server refuses another rep's section changes (QUOTE_PRICE_ONLY_FOR_OTHER_REPS).
+  const passLockReason = readOnly ? 'This quote cannot be edited.'
+    : otherRepsQuote ? "Only the quote's rep or an admin can change sections."
+    : programSaveInProgress ? 'Wait for the save to finish.'
+    : !canImportProgram ? 'Loading the quote…' : null;
   const programRead = useLoad(activeProgramOpening?.key ?? null, async () => {
     const { data, error } = await supabase.from('app_settings').select('setting_value')
       .eq('setting_key', 'crop_programs').maybeSingle();
@@ -4829,6 +4916,16 @@ export default function QuoteBuilder() {
     target.focus({ preventScroll: true });
     if (importedKey) target.scrollIntoView?.({ block: 'start' });
   }, [activeProgramOpening, id, installedQuoteId, isEditing, loading, sections]);
+  // A duplicated section: scroll to it and focus its name.
+  useEffect(() => {
+    const key = focusSectionNameKey.current;
+    if (!key) return;
+    const card = document.getElementById(`quote-section-${key}`);
+    if (!card) return;
+    focusSectionNameKey.current = null;
+    card.scrollIntoView?.({ block: 'start' });
+    card.querySelector<HTMLInputElement>('input[aria-label="Section name"]')?.focus({ preventScroll: true });
+  }, [sections]);
 
   useLayoutEffect(() => {
     programAppendRef.current = activeProgramOpening && !programSaveInProgress && tierApplied
@@ -5393,6 +5490,15 @@ export default function QuoteBuilder() {
       {sections.map((sec) => {
         const isCollapsed = collapsedSections.has(sec._key);
         const sectionTotal = sec.items.reduce((s, i) => s + i.total_price, 0);
+        // F2 (PR 7): the pass's selling price per acre while building; never cost.
+        const perAcre = customerView ? null : passPerAcre(sec.items, (item) => {
+          const prod = item.product || products.find((p) => p.id === item.product_id);
+          return !!prod && item.price_override == null && !item.price_per_unit && isTierPriceMissing(prod, tier);
+        });
+        const liveJob = hasLiveJob(sec);
+        const sectionLockReason = passLockReason ?? (!referenceDataReady ? 'Products are still loading.' : null);
+        const acresLockReason = sectionLockReason ?? (liveJob ? 'A scheduled job keeps these acres.' : null);
+        const moveReason = (direction: 'up' | 'down') => sectionLockReason ?? moveBlockedReason(sections, sec._key, direction, hasLiveJob);
         // A section with a note shows it; the link opens an empty one. Focus keeps it open while it is cleared.
         const sectionNoteOpen = !!sec.section_header_notes || openSectionNotes.has(sec._key);
         const openSectionNote = () => setOpenSectionNotes((prev) => (prev.has(sec._key) ? prev : new Set(prev).add(sec._key)));
@@ -5810,7 +5916,9 @@ export default function QuoteBuilder() {
                 value={sec.section_name}
                 onChange={(e) => updateSectionName(sec._key, e.target.value)}
                 aria-label="Section name"
-                disabled={readOnly}
+                list="section-name-suggestions"
+                disabled={!!passLockReason}
+                title={passLockReason ?? undefined}
                 className="min-w-0 flex-1 md:flex-none md:w-56 h-11 md:h-10 -ml-1.5 px-1.5 rounded-md border border-transparent bg-transparent text-lg font-semibold font-heading text-nav-dark hover:border-gray-200 focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
                 placeholder="Section name"
               />
@@ -5871,14 +5979,28 @@ export default function QuoteBuilder() {
               <div className="ml-auto flex shrink-0 flex-col items-end leading-tight">
                 <span className="text-xs text-secondary max-md:sr-only">Section total</span>
                 <strong className="text-[17px] md:text-lg font-semibold text-nav-dark tabular-nums whitespace-nowrap">{fmt(sectionTotal)}</strong>
+                {perAcre && (
+                  <span className="text-xs text-secondary tabular-nums whitespace-nowrap">
+                    {perAcre.kind === 'mixed' ? 'Mixed acres' : `${fmt(perAcre.dollars)} / acre`}
+                  </span>
+                )}
               </div>
-              {sections.length > 1 && (
-                <ActionMenu
-                  label={`Actions for section ${sec.section_name || 'Untitled section'}`}
-                  disabled={editLocked}
-                  items={[{ id: 'remove-section', label: 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => removeSection(sec._key) }]}
-                />
-              )}
+              <ActionMenu
+                label={`Actions for section ${sec.section_name || 'Untitled section'}`}
+                disabled={editLocked}
+                items={[
+                  { id: 'duplicate-section', label: 'Duplicate section', icon: <Copy className="w-4 h-4" />, onAction: () => duplicateSection(sec._key),
+                    description: 'Adds a copy at the end, at Just quoting and today\'s prices.',
+                    disabled: !!sectionLockReason, disabledReason: sectionLockReason ?? undefined },
+                  { id: 'move-section-up', label: 'Move up', icon: <ArrowUp className="w-4 h-4" />, onAction: () => moveSectionBy(sec._key, 'up'),
+                    disabled: !!moveReason('up'), disabledReason: moveReason('up') ?? undefined },
+                  { id: 'move-section-down', label: 'Move down', icon: <ArrowDown className="w-4 h-4" />, onAction: () => moveSectionBy(sec._key, 'down'),
+                    disabled: !!moveReason('down'), disabledReason: moveReason('down') ?? undefined },
+                  ...(sections.length > 1
+                    ? [{ id: 'remove-section', label: 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => removeSection(sec._key) }]
+                    : []),
+                ]}
+              />
               {sec.id && sectionJobs[sec.id] && sectionJobs[sec.id].status !== 'cancelled' && (
                 <p className="order-last w-full text-xs text-amber-700">
                   Job {sectionJobs[sec.id].job_number} was scheduled from this section. Its products, quantities, prices, needed-by date and field stay as booked; a new name or notes here does not change the job, so change those on the job too.
@@ -5909,6 +6031,35 @@ export default function QuoteBuilder() {
                     disabled={planningLocked || !timingWindows}
                   />
                 </div>
+                {/* E1 (PR 7): one acres figure for the section's blank lines; never saved by itself. */}
+                {!readOnly && (
+                  <div className="min-w-0 flex-1 basis-36 sm:flex-none sm:w-64">
+                    <label htmlFor={`section-acres-${sec._key}`} className="mb-1 block text-sm font-medium text-secondary">Acres for this section</label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id={`section-acres-${sec._key}`}
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step="any"
+                        value={sectionAcresInput[sec._key] ?? ''}
+                        onChange={(e) => { const value = e.target.value; setSectionAcresInput((prev) => ({ ...prev, [sec._key]: value })); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); fillSectionAcres(sec._key); } }}
+                        disabled={!!acresLockReason}
+                        aria-describedby={`section-acres-help-${sec._key}`}
+                        className={`${LINE_INPUT} border-gray-300 w-24 shrink-0`}
+                      />
+                      <Button variant="secondary" size="sm" showChevron={false} className="min-h-11 md:min-h-10 whitespace-nowrap"
+                        disabled={!!acresLockReason || parseSectionAcres(sectionAcresInput[sec._key] ?? '') == null}
+                        onClick={() => fillSectionAcres(sec._key)}>
+                        Fill blank lines
+                      </Button>
+                    </div>
+                    <p id={`section-acres-help-${sec._key}`} className="mt-1 text-xs text-secondary">
+                      {acresLockReason ?? 'Fills lines with blank or 0 acres.'}
+                    </p>
+                  </div>
+                )}
                 {/* Internal rating: hidden in Customer view, like costs. */}
                 {!customerView && (() => {
                   const level = confidenceLevel(sec.confidence);
@@ -6135,20 +6286,28 @@ export default function QuoteBuilder() {
         );
       })}
 
+      <datalist id="section-name-suggestions">
+        {SECTION_NAME_SUGGESTIONS.map((name) => <option key={name} value={name} />)}
+      </datalist>
       {!readOnly && <div className="grid gap-3 sm:grid-cols-2">
+        <div className="flex flex-col">
         <button
           type="button"
           onClick={addSection}
-          className="w-full flex items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors hover:border-crx-green hover:bg-crx-green-tint disabled:opacity-50"
+          disabled={!!passLockReason}
+          aria-describedby={passLockReason ? 'add-section-hint' : undefined}
+          className="w-full flex flex-1 items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors enabled:hover:border-crx-green enabled:hover:bg-crx-green-tint disabled:opacity-50"
         >
           <span className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-crx-green-light text-crx-green">
             <Plus className="w-4 h-4" aria-hidden="true" />
           </span>
           <span className="flex flex-col leading-snug">
             <span className="font-semibold">Add a section</span>
-            <span className="text-[13px] text-secondary">Group products by field or timing, like &quot;Spring pre-emerge&quot;. Each section gets its own total on the PDF.</span>
+            <span className="text-[13px] text-secondary">Group products by field or timing, like &quot;Pre-emerge corn&quot;. Each section gets its own total on the PDF. Use a section&apos;s menu to duplicate or move it.</span>
           </span>
         </button>
+        {passLockReason && <p id="add-section-hint" className="mt-1 px-4 text-[13px] text-secondary">{passLockReason}</p>}
+        </div>
         <div className="flex flex-col">
           <button type="button" aria-haspopup="dialog" aria-label="Add a crop program"
             aria-describedby={programHint ? 'crop-program-hint' : undefined}

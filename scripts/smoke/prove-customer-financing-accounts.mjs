@@ -74,6 +74,9 @@ function verify() {
   for (const column of ['customer_id', 'created_at', 'updated_at', 'row_version']) {
     assert.equal(scalar(`SELECT has_column_privilege('authenticated', '${TABLE}', '${column}', 'UPDATE');`), 'f');
   }
+  for (const column of ['created_at', 'updated_at', 'row_version']) {
+    assert.equal(scalar(`SELECT has_column_privilege('authenticated', '${TABLE}', '${column}', 'INSERT');`), 'f');
+  }
   assert.equal(attempt(USERS.admin, asUser(`UPDATE public.customers SET is_active = false WHERE id = '${CUSTOMER}';
     ${countRecords}`)), 'ok|1');
   assert.equal(scalar(`SELECT (to_jsonb(c) ->> 'cfa_account_number') IS NULL

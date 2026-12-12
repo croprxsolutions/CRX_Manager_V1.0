@@ -2278,8 +2278,7 @@ export default function QuoteBuilder() {
               acres_confirmed: undefined,
               acres_prefill: switched && (item.acres ?? 0) > 0
                 ? (item.acres_prefill ?? 'product_changed') : item.acres_prefill,
-              rate_note: !switched ? item.rate_note
-                : item.calc_mode === 'units_direct' ? undefined : rateSwitchNote(item, assigned),
+              rate_note: switched ? rateSwitchNote(item, assigned, item.calc_mode === 'units_direct') : item.rate_note,
             };
             return recalcItem(updated, tier);
           }),

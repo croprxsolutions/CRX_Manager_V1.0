@@ -36,7 +36,7 @@ describe('hand picker field mapping (proof 4)', () => {
     const saved = {
       _key: 'existing', id: 'saved-row', product_id: 'old-product', product, sort_order: 3,
       notes: 'Old note', actual_rate: 12, rate_unit: 'oz', acres: 40, acres_source: 'typed',
-      acres_confirmed: true, price_override: 21, current_cost: 8, calc_mode: 'units_direct', total_units_needed: 15,
+      acres_confirmed: true, price_override: 21, current_cost: 8, calc_mode: 'units_direct' as const, total_units_needed: 15,
     };
     const seed: Product = {
       ...product, id: 'seed', product_form: 'seed', inventory_unit: 'Lb', rate_per_acre: null,
@@ -46,9 +46,9 @@ describe('hand picker field mapping (proof 4)', () => {
     expect(assigned).toBe(seed);
     expect(mapped).toEqual({
       _key: 'existing', acres: 40, acres_confirmed: true, acres_source: 'typed', actual_rate: null,
-      calc_mode: 'units_direct', current_cost: 0, id: 'saved-row', notes: 'Seed note',
+      calc_mode: 'rate_acres', current_cost: 0, id: 'saved-row', notes: 'Seed note',
       price_override: null, price_per_unit: 10, price_unit: 'Lb', product_id: 'seed',
-      rate_unit: 'Lb', sort_order: 3, suggested_rate: null, total_units_needed: 15, unit_size: 'Lb',
+      rate_unit: 'Lb', sort_order: 3, suggested_rate: null, total_units_needed: null, unit_size: 'Lb',
     });
     expect(saved.price_override).toBe(21);
   });
@@ -94,6 +94,16 @@ describe('rate after a product switch (PR 8, Mason 2026-12-08)', () => {
     expect(rateSwitchNote(before, { actual_rate: 32, rate_unit: 'fl oz' })).toBeUndefined();
     expect(rateSwitchNote({ actual_rate: null, rate_unit: null }, { actual_rate: 1, rate_unit: 'pt' })).toBeUndefined();
     expect(rateSwitchNote({ actual_rate: null, rate_unit: null }, { actual_rate: null, rate_unit: null })).toBe('Enter a rate for this product');
+    expect(rateSwitchNote({ actual_rate: null, rate_unit: null }, { actual_rate: 1, rate_unit: 'pt' }, true)).toBe('Typed quantity cleared. Quantity now uses 1 pt per acre');
+    expect(rateSwitchNote(before, { actual_rate: null, rate_unit: 'pt' }, true)).toBe('Typed quantity cleared. Enter a rate for this product');
+  });
+  it('a replacement drops a typed quantity and works it out from rate and acres (Mason 2026-12-12, #3563)', () => {
+    const typedQty = { product_id: 'old-product', actual_rate: null, calc_mode: 'units_direct' as const, total_units_needed: 10 };
+    const line = assignQuoteProduct(typedQty, product, 1);
+    expect([line.calc_mode, line.total_units_needed, line.actual_rate]).toEqual(['rate_acres', null, 32]);
+    // A blank line's typed quantity has no old product to belong to, so it stays.
+    const fresh = assignQuoteProduct({ ...typedQty, product_id: '' }, product, 1);
+    expect([fresh.calc_mode, fresh.total_units_needed]).toEqual(['units_direct', 10]);
   });
 });
 

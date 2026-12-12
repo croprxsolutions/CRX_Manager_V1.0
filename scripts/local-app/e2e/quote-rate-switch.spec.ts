@@ -288,3 +288,39 @@ test('selecting the same product preserves the rate, incomplete unit, negotiated
     contentType: 'application/json',
   });
 });
+
+// Mason 2026-12-12 (#3563): a replacement drops a typed quantity and works it out from its own rate
+// and the line's existing acres; with no default rate, Save waits for one. Never reuse the old count.
+test('a replacement recalculates a typed quantity from its own rate and the acres', async ({ page }) => {
+  test.setTimeout(120_000);
+  const qty = page.getByLabel('Quantity', { exact: true });
+  await page.goto('/quotes/new');
+  await page.getByRole('combobox', { name: 'Customer', exact: true }).fill(farm);
+  await page.getByRole('option', { name: new RegExp(`^${farm}`) }).click();
+  await page.getByRole('button', { name: 'Add one', exact: true }).click();
+  await choose(page, products[0].name, page.getByRole('button', { name: 'Select product', exact: true }));
+  await page.getByLabel('Acres', { exact: true }).fill('80');
+  await qty.fill('10');
+  await expect(page.getByText('Entered by hand', { exact: true })).toBeVisible();
+  const quoteId = await saveQuote(page);
+  expect(stored(quoteId)).toEqual([expect.objectContaining({ product_id: products[0].id, total_units_needed: 10 })]);
+
+  // To C (no default rate): the 10 is gone and Save asks for a rate.
+  await choose(page, products[2].name, page.getByRole('button', { name: products[0].name, exact: true }));
+  await expect(page.getByText('Typed quantity cleared. Enter a rate for this product', { exact: true })).toBeVisible();
+  await expect(qty).not.toHaveValue('10');
+  await test.info().attach('typed-quantity-no-default', { body: await page.screenshot(), contentType: 'image/png' });
+  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await expect(page.getByText(`"${products[2].name}" in "Section 1" has acres but no rate. Both are required.`)).toBeVisible();
+
+  // To B (1 Gal default): 1 Gal x 80 acres = 80, saved as worked out.
+  await choose(page, products[1].name, page.getByRole('button', { name: products[2].name, exact: true }));
+  await expect(page.getByText('Typed quantity cleared. Quantity now uses 1 Gal per acre', { exact: true })).toBeVisible();
+  await expect(qty).toHaveValue('80');
+  await expect(page.getByText('Entered by hand', { exact: true })).toHaveCount(0);
+  await test.info().attach('typed-quantity-recalculated', { body: await page.screenshot(), contentType: 'image/png' });
+  await saveQuote(page);
+  await expect.poll(() => stored(quoteId)).toEqual([expect.objectContaining({
+    product_id: products[1].id, actual_rate: 1, rate_unit: 'Gal', acres: 80, total_units_needed: 80, total_price: 580,
+  })]);
+});

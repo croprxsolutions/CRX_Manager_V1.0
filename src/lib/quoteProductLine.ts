@@ -1,8 +1,10 @@
 import type { Product } from '../types';
-import { getQuoteTierPrice, type CalcItem } from './quoteCalc';
+import { getQuoteTierPrice, type CalcItem, type CalcMode } from './quoteCalc';
 import { preferredQuoteNotes } from './quoteNotes';
 
-type ProductLineInput = { actual_rate: number | null; product_id?: string };
+type ProductLineInput = {
+  actual_rate: number | null; product_id?: string; calc_mode?: CalcMode; total_units_needed?: number | null;
+};
 type RateFields = { actual_rate: number | null; rate_unit: string | null };
 type ProductLineFields = Pick<CalcItem,
   'product_id' | 'notes' | 'price_per_unit' | 'current_cost' | 'suggested_rate' | 'actual_rate' | 'rate_unit' | 'unit_size'
@@ -26,14 +28,20 @@ export function assignQuoteProduct<T extends ProductLineInput>(
       ? product.inventory_unit : product.rate_unit || null,
     unit_size: product.inventory_unit || product.unit_size || null,
     price_unit: product.inventory_unit || null,
+    // A typed quantity was counted in the old product's stock unit, so a replacement works its quantity
+    // out from its own rate and the line's acres instead (Mason, 2026-12-12; #3563).
+    ...(item.product_id && item.calc_mode === 'units_direct'
+      ? { calc_mode: 'rate_acres' as const, total_units_needed: null } : {}),
   };
 }
 
-/** The note shown when a line switches to a different product, so the rep sees what happened to its rate. */
-export function rateSwitchNote(before: RateFields, after: RateFields): string | undefined {
-  if (after.actual_rate == null) return 'Enter a rate for this product';
+/** The note shown when a line switches to a different product, so the rep sees what happened to its rate
+ *  and, when the old product had a typed quantity, that the quantity was cleared. */
+export function rateSwitchNote(before: RateFields, after: RateFields, typedQuantity = false): string | undefined {
+  const text = (r: RateFields) => `${r.actual_rate} ${r.rate_unit ?? ''}`.trim();
+  if (after.actual_rate == null) return `${typedQuantity ? 'Typed quantity cleared. ' : ''}Enter a rate for this product`;
+  if (typedQuantity) return `Typed quantity cleared. Quantity now uses ${text(after)} per acre`;
   if (before.actual_rate == null) return undefined;
   if (after.actual_rate === before.actual_rate && after.rate_unit === before.rate_unit) return undefined;
-  const text = (r: RateFields) => `${r.actual_rate} ${r.rate_unit ?? ''}`.trim();
   return `Rate changed from ${text(before)} to ${text(after)}`;
 }

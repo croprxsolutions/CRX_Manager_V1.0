@@ -566,7 +566,7 @@ describe('QuoteBuilder — rate after a product switch', () => {
     await waitFor(() => expect(screen.queryByText(/^Rate changed/)).not.toBeInTheDocument());
   });
 
-  it('keeps a direct quantity on a repeat pick and shows no rate note on a switch', { timeout: 20000 }, async () => {
+  it('keeps a direct quantity on a repeat pick; a switch clears it and asks for a rate (#3563)', { timeout: 20000 }, async () => {
     renderSaved({ ...savedItem, calc_mode: 'units_direct', total_units_needed: 77, price_per_unit: 8, price_override: 8, notes: 'Custom note' });
     await waitFor(() => expect(acres()).toEqual(['80']));
     await switchTo('Alpha Chem');
@@ -574,7 +574,22 @@ describe('QuoteBuilder — rate after a product switch', () => {
     expect(screen.getAllByLabelText('Price per unit')[0]).toHaveValue(8);
     expect(screen.getAllByText('Note: Custom note').length).toBeGreaterThan(0);
     await switchTo('Gamma Chem');
-    expect(screen.queryByText('Enter a rate for this product')).not.toBeInTheDocument();
-    expect(screen.queryByText(/^Rate changed/)).not.toBeInTheDocument();
+    expect(screen.getAllByText('Typed quantity cleared. Enter a rate for this product').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Entered by hand')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Save draft'));
+    const confirm = await screen.findByRole('button', { name: "Yes, they're right" }).catch(() => null);
+    if (confirm) fireEvent.click(confirm);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
+    expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
+  });
+
+  it('a replacement with a default rate works a typed quantity out from rate and acres (#3563)', { timeout: 20000 }, async () => {
+    renderSaved({ ...savedItem, calc_mode: 'units_direct', total_units_needed: 10 });
+    await waitFor(() => expect(acres()).toEqual(['80']));
+    await switchTo('Beta Chem');
+    expect(screen.getAllByText('Typed quantity cleared. Quantity now uses 1 pt per acre').length).toBeGreaterThan(0);
+    expect(rateBox().value).toBe('1');
+    expect(screen.getAllByLabelText('Quantity')[0]).not.toHaveValue(10);
+    expect(screen.queryByText('Entered by hand')).not.toBeInTheDocument();
   });
 });

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { localSql } from './local-db';
 
-// PR 9: category filter and "Show more" in the product picker, and the box for the note printed below a section.
+// PR 9: category filter and "Show more" in the product picker, and the notes printed above and below a section.
 const run = randomUUID().slice(0, 8);
 const customerId = randomUUID();
 const farm = `Polish Farm ${run}`;
@@ -31,11 +31,12 @@ async function signIn(page: Page) {
 }
 
 const sectionNotes = (quoteId: string) => localSql(`SELECT coalesce(section_notes, '<null>') FROM public.quote_sections WHERE quote_id = '${quoteId}'`);
+const headerNotes = (quoteId: string) => localSql(`SELECT coalesce(section_header_notes, '<null>') FROM public.quote_sections WHERE quote_id = '${quoteId}'`);
 
 test.beforeAll(seed);
 test.beforeEach(async ({ page }) => signIn(page));
 
-test('picker filters by category and shows 50 at a time; the below-section note can be edited and removed', async ({ page }) => {
+test('picker filters by category and shows 50 at a time; section notes above and below the products', async ({ page }) => {
   test.setTimeout(150_000);
   await page.goto('/quotes/new');
   await page.getByRole('combobox', { name: 'Customer', exact: true }).fill(farm);
@@ -94,4 +95,43 @@ test('picker filters by category and shows 50 at a time; the below-section note 
   await page.getByRole('button', { name: 'Save draft', exact: true }).click();
   expect((await resave).ok()).toBe(true);
   await expect.poll(() => sectionNotes(quoteId)).toBe('<null>');
+
+  // Mason 2026-12-12: add a note above and a note below the products; each box sits where it prints.
+  await page.getByRole('button', { name: 'Add note above products', exact: true }).click();
+  const above = page.getByRole('textbox', { name: 'Note printed above this section' });
+  await expect(above).toBeFocused();
+  await above.fill('Apply before 10am');
+  await page.getByRole('button', { name: 'Add note below products', exact: true }).click();
+  await below.fill('Keep from freezing');
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const [aboveBox, acresBox, belowBox] = await Promise.all([above, page.getByLabel('Acres', { exact: true }), below].map((l) => l.boundingBox()));
+    expect(aboveBox!.y, `above note over the products at ${width}px`).toBeLessThan(acresBox!.y);
+    expect(belowBox!.y, `below note under the products at ${width}px`).toBeGreaterThan(acresBox!.y);
+    await above.scrollIntoViewIfNeeded();
+    await test.info().attach(`section-notes-${width}px`, { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' });
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  resave = page.waitForResponse((r) => r.url().endsWith('/rpc/save_quote'));
+  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  expect((await resave).ok()).toBe(true);
+  await expect.poll(() => headerNotes(quoteId)).toBe('Apply before 10am');
+  await expect.poll(() => sectionNotes(quoteId)).toBe('Keep from freezing');
+
+  // Clear keeps the box open; Remove closes it. Both save as no note and stay gone after a reload.
+  await page.getByRole('button', { name: 'Clear the note printed above this section' }).click();
+  await expect(above).toHaveValue('');
+  await expect(above).toBeVisible();
+  await page.getByRole('button', { name: 'Remove the note printed below this section' }).click();
+  await expect(below).toHaveCount(0);
+  resave = page.waitForResponse((r) => r.url().endsWith('/rpc/save_quote'));
+  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  expect((await resave).ok()).toBe(true);
+  await expect.poll(() => headerNotes(quoteId)).toBe('<null>');
+  await expect.poll(() => sectionNotes(quoteId)).toBe('<null>');
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Add note above products', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add note below products', exact: true })).toBeVisible();
+  await expect(above).toHaveCount(0);
+  await expect(below).toHaveCount(0);
 });

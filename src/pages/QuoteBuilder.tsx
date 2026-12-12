@@ -278,6 +278,9 @@ const NO_UNIT = '__none__';
 // Real box (no pseudo area) for links that sit next to each other, so hit areas can't overlap.
 const LINK_BOX = 'min-h-11 md:inline-flex md:min-h-10 md:items-center';
 const LINK_HIT = "relative min-h-11 md:min-h-0 after:absolute after:inset-x-0 after:top-1/2 after:h-10 after:-translate-y-1/2 after:content-['']";
+// A section's two notes: the PDF prints section_header_notes above its products, section_notes below.
+const SECTION_NOTE_FIELDS = ['section_header_notes', 'section_notes'] as const;
+type SectionNoteField = (typeof SECTION_NOTE_FIELDS)[number];
 // Product picker: rows shown per "Show more" press, and its category toggles.
 const PRODUCT_PICKER_PAGE = 50;
 const PRODUCT_CATEGORY_FILTERS = ['All', 'Herbicide', 'Fungicide', 'Insecticide', 'Adjuvant', 'Fertilizer', 'Seed treatment'] as const;
@@ -331,6 +334,53 @@ function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number
         </p>
       )}
     </>
+  );
+}
+
+/** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
+ *  closes it. An empty note saves as none either way. */
+function SectionNoteEditor({ id, where, value, disabled, onChange, onClear, onRemove }: {
+  id: string; where: 'above' | 'below'; value: string | null; disabled: boolean;
+  onChange: (value: string) => void; onClear: () => void; onRemove: () => void;
+}) {
+  const label = `Note printed ${where} this section`;
+  return (
+    <div className="px-3 md:px-4 pt-2 pb-1">
+      <div className="mb-1 flex flex-wrap items-center gap-x-3 text-xs text-secondary">
+        <span id={id}>{label}</span>
+        {where === 'above' && (
+          <HelpTip text="Prints above this section's products on the PDF. Use for delivery instructions like 'Apply before 10am' or 'Requires cool storage'." />
+        )}
+        <button
+          type="button"
+          onClick={() => { onClear(); document.getElementById(`${id}-input`)?.focus(); }}
+          disabled={disabled}
+          aria-label={`Clear the note printed ${where} this section`}
+          className={`${LINK_BOX} font-medium text-crx-green hover:underline`}
+        >
+          Clear
+        </button>
+        <button
+          type="button"
+          onClick={onRemove}
+          disabled={disabled}
+          aria-label={`Remove the note printed ${where} this section`}
+          className={`${LINK_BOX} font-medium text-crx-green hover:underline`}
+        >
+          Remove
+        </button>
+      </div>
+      <textarea
+        id={`${id}-input`}
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+        aria-labelledby={id}
+        rows={2}
+        placeholder={`Note for the grower, printed ${where} this section's products`}
+        className="w-full text-base md:text-sm border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green resize-y"
+      />
+    </div>
   );
 }
 
@@ -3878,6 +3928,8 @@ export default function QuoteBuilder() {
   // The preview follows the chosen layout and columns (display only: nothing sends or saves this blob).
   const activePdfColumns = customColumns || getTemplateColumns(selectedTemplateId);
   const activePdfColumnsKey = activePdfColumns.join(',');
+  // Line notes print only in a Notes column; the default layout has none.
+  const lineNotesPrint = activePdfColumns.includes('notes');
   // Saving from the preview reloads the saved quote, whose prices can differ: that rebuilds it too.
   const activePreviewKey = `${activePdfColumnsKey}|${quoteLoadCount}`;
   const buildQuotePdfDataRef = useLatestRef(buildQuotePdfData);
@@ -5414,9 +5466,33 @@ export default function QuoteBuilder() {
       {sections.map((sec) => {
         const isCollapsed = collapsedSections.has(sec._key);
         const sectionTotal = sec.items.reduce((s, i) => s + i.total_price, 0);
-        // A section with a note shows it; the link opens an empty one. Focus keeps it open while it is cleared.
-        const sectionNoteOpen = !!sec.section_header_notes || openSectionNotes.has(sec._key);
-        const openSectionNote = () => setOpenSectionNotes((prev) => (prev.has(sec._key) ? prev : new Set(prev).add(sec._key)));
+        // A section note's box shows while it has a value (even '') or was opened by its Add or Clear link.
+        // An empty box saves as no note. Remove closes it.
+        const noteOpen = (field: SectionNoteField) => sec[field] != null || openSectionNotes.has(`${sec._key}:${field}`);
+        const setNoteOpen = (field: SectionNoteField, open: boolean) => setOpenSectionNotes((prev) => {
+          const next = new Set(prev);
+          if (open) next.add(`${sec._key}:${field}`); else next.delete(`${sec._key}:${field}`);
+          return next;
+        });
+        const noteId = (field: SectionNoteField) => `section-${field === 'section_header_notes' ? 'above' : 'below'}-note-${sec._key}`;
+        const sectionNoteEditor = (field: SectionNoteField) => noteOpen(field) && (
+          <SectionNoteEditor
+            id={noteId(field)}
+            where={field === 'section_header_notes' ? 'above' : 'below'}
+            value={sec[field]}
+            // Another rep's booking: Save refuses note changes, so the box is not editable.
+            disabled={planningLocked}
+            onChange={(value) => updateSectionField(sec._key, field, value)}
+            onClear={() => { setNoteOpen(field, true); updateSectionField(sec._key, field, null); }}
+            onRemove={() => { setNoteOpen(field, false); updateSectionField(sec._key, field, null); }}
+          />
+        );
+        const addSectionNote = (field: SectionNoteField) => {
+          setNoteOpen(field, true);
+          // Focus once the textarea has rendered; never on a remount (collapse, tab switch).
+          requestAnimationFrame(() => document.getElementById(`${noteId(field)}-input`)?.focus());
+        };
+        const addableNotes = customerView ? [] : SECTION_NOTE_FIELDS.filter((field) => !noteOpen(field));
 
         // Each line's controls are built once and laid out as a table row (1024 px and up) or a card.
         // What one line needs before its cells are drawn.
@@ -5555,6 +5631,9 @@ export default function QuoteBuilder() {
                 </div>
               ) : item.notes && (
                 <p className="mt-1 text-xs italic text-secondary break-words">Note: {item.notes}</p>
+              )}
+              {!customerView && !lineNotesPrint && (noteEditing || item.notes) && (
+                <p className="mt-0.5 text-xs text-secondary">Not on the PDF: the chosen layout has no Notes column.</p>
               )}
               {/* A deliberately blanked note stays blank; the open editor's "Use default note" restores it. */}
               {!noteEditing && defaultNote && item.notes?.trim() && item.notes !== defaultNote && (
@@ -6017,57 +6096,8 @@ export default function QuoteBuilder() {
 
             {!isCollapsed && (
               <fieldset disabled={readOnly} className="min-w-0">
-              {/* Section note: prints above the section's products on the PDF. Its link sits in the footer. */}
-              {sectionNoteOpen && (
-                <div className="px-3 md:px-4 pt-2">
-                  <div className="pb-1">
-                    <div className="mb-1 flex items-center gap-1 text-xs text-secondary">
-                      <span id={`section-note-${sec._key}`}>Note for this section (prints above its products)</span>
-                      <HelpTip text="These notes print above the items in the PDF. Use for delivery instructions like 'Apply before 10am' or 'Requires cool storage'." />
-                    </div>
-                    <textarea
-                      value={sec.section_header_notes || ''}
-                      onChange={(e) => updateSectionField(sec._key, 'section_header_notes', e.target.value || null)}
-                      id={`section-note-input-${sec._key}`}
-                      onFocus={openSectionNote}
-                      // Another rep's booking: Save refuses note changes, so the box is not offered.
-                      disabled={planningLocked}
-                      aria-labelledby={`section-note-${sec._key}`}
-                      rows={2}
-                      placeholder="Section notes for grower (shown above products on PDF)..."
-                      className="w-full text-base md:text-sm border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green resize-y"
-                    />
-                  </div>
-                </div>
-              )}
-              {/* Note printed below the section (section_notes): only from older quotes, rollover, templates or import. */}
-              {/* Cleared text stays '' (saved as no note) so the box stays while the rep retypes; Remove sets null. */}
-              {sec.section_notes != null && (
-                <div className="px-3 md:px-4 pt-2">
-                  <div className="pb-1">
-                    <div className="mb-1 flex items-center gap-2 text-xs text-secondary">
-                      <span id={`section-footer-note-${sec._key}`}>Note printed below this section</span>
-                      <button
-                        type="button"
-                        onClick={() => updateSectionField(sec._key, 'section_notes', null)}
-                        disabled={planningLocked}
-                        aria-label="Remove the note printed below this section"
-                        className={`${LINK_BOX} font-medium text-crx-green hover:underline`}
-                      >
-                        Remove
-                      </button>
-                    </div>
-                    <textarea
-                      value={sec.section_notes}
-                      onChange={(e) => updateSectionField(sec._key, 'section_notes', e.target.value)}
-                      disabled={planningLocked}
-                      aria-labelledby={`section-footer-note-${sec._key}`}
-                      rows={2}
-                      className="w-full text-base md:text-sm border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green resize-y"
-                    />
-                  </div>
-                </div>
-              )}
+              {/* Each section note's box sits where it prints on the PDF: above or below the products. */}
+              {sectionNoteEditor('section_header_notes')}
               {sec.items.length === 0 ? (
                 <p className="px-3 md:px-4 pt-2 pb-4 text-sm text-secondary">
                   No products yet.{readOnly ? null : ' '}
@@ -6168,8 +6198,10 @@ export default function QuoteBuilder() {
                   </table>
                 </div>
               )}
-              {!readOnly && (sec.items.length > 0 || !sectionNoteOpen) && (
-                <div className="flex flex-col gap-1 border-t border-cream-dark px-3 py-3 md:flex-row md:items-center md:gap-4 md:px-4">
+              {sectionNoteEditor('section_notes')}
+              {/* Customer view is shown to the grower: it offers no new notes. */}
+              {!readOnly && (sec.items.length > 0 || addableNotes.length > 0) && (
+                <div className="flex flex-col gap-1 border-t border-cream-dark px-3 py-3 md:flex-row md:flex-wrap md:items-center md:gap-x-4 md:px-4">
                   {sec.items.length > 0 && (
                     <Button
                       variant="secondary"
@@ -6181,20 +6213,18 @@ export default function QuoteBuilder() {
                       Add product
                     </Button>
                   )}
-                  {!sectionNoteOpen && (
+                  {addableNotes.map((field) => (
                     <button
+                      key={field}
                       type="button"
-                      onClick={() => {
-                        openSectionNote();
-                        // Focus once the textarea has rendered; never on a remount (collapse, tab switch).
-                        requestAnimationFrame(() => document.getElementById(`section-note-input-${sec._key}`)?.focus());
-                      }}
-                      className="-ml-2 inline-flex min-h-11 md:min-h-10 items-center gap-1.5 self-start px-2 text-left text-sm font-medium text-crx-green hover:underline md:self-auto"
+                      onClick={() => addSectionNote(field)}
+                      disabled={planningLocked}
+                      className="-ml-2 inline-flex min-h-11 md:min-h-10 items-center gap-1.5 self-start px-2 text-left text-sm font-medium text-crx-green hover:underline disabled:opacity-50 disabled:no-underline md:self-auto"
                     >
-                      <Plus className="w-3.5 h-3.5 shrink-0" />
-                      Add a note for this section
+                      <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      {field === 'section_header_notes' ? 'Add note above products' : 'Add note below products'}
                     </button>
-                  )}
+                  ))}
                 </div>
               )}
               </fieldset>

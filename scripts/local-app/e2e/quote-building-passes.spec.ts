@@ -69,8 +69,8 @@ const names = (page: Page) => page.getByRole('combobox', { name: 'Section name' 
 const valuesOf = (locator: Locator) => locator.evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value));
 const expectValues = (locator: Locator, values: string[]) => expect.poll(() => valuesOf(locator)).toEqual(values);
 /** A level radio is a hidden input inside its label: click the label, as a rep does. */
-const level = (scope: Page | Locator, name: 'Firm' | 'Maybe' | 'Just quoting') =>
-  scope.locator('label', { has: scope.getByRole('radio', { name, exact: true }) });
+const level = (page: Page, name: 'Firm' | 'Maybe' | 'Just quoting', scope: Page | Locator = page) =>
+  scope.locator('label', { has: page.getByRole('radio', { name, exact: true }) });
 const card = (page: Page, name: string) => page.getByRole('group', { name, exact: true });
 const saveDraft = (page: Page) => page.getByRole('button', { name: 'Save draft', exact: true });
 const saveChanges = (page: Page) => page.getByRole('button', { name: 'Save changes', exact: true });
@@ -197,6 +197,7 @@ test('case 1 and 10: pass names, one-section menu, and another rep’s revised b
     await startDraft(owner);
     await names(owner).first().fill('Burndown');
     await addLine(owner, P.a, { first: true, qty: 3 });
+    await level(owner, 'Maybe').click();
     const repQuote = await save(owner);
     await markPresented(owner);
     await revise(owner, repQuote);
@@ -318,7 +319,7 @@ test('case 3 and 4: a copy of a drawn Firm pass on a revised booking follows the
   const prices = stored(id).items.map((i) => i.price_per_unit);
   expect(prices).toEqual([10, 11.25]);
 
-  await level(card(page, 'Firm pass (copy)'), 'Firm').click();
+  await level(page, 'Firm', card(page, 'Firm pass (copy)')).click();
   await save(page, saveChanges(page));
   const bothFirm = { holds: holdsNow(), remaining: remaining() };
   expect(bothFirm.holds.map((h) => h.held)).toEqual([16]);
@@ -438,6 +439,7 @@ test('case 7b-d: line identity follows the existing one-per-product rule', async
   await startDraft(page);
   await names(page).first().fill('Raised pass');
   await addLine(page, P.raised, { first: true, qty: 5 });
+  await level(page, 'Maybe').click();
   const raisedId = await save(page);
   await markPresented(page);
   await revise(page, raisedId);

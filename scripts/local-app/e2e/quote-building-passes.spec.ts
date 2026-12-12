@@ -643,7 +643,7 @@ test('case 14: fill hint counts, incomplete lines, the exact-cents pass price an
   await addLine(page, P.rate, { acres: 8 });
   await priceCard.getByRole('spinbutton', { name: 'Actual rate' }).last().fill('0');
   await expect(priceCard.getByText('Incomplete line')).toBeVisible();
-  await expect(priceCard.getByText(/ \/ acre$/)).toHaveCount(0);
+  await expect(priceCard.getByText(/per acre for this section/)).toHaveCount(0);
   await priceCard.getByRole('spinbutton', { name: 'Actual rate' }).last().fill('2');
   // 16 Gal at $10 plus $1.00 = $161.00 over 8 acres: $20.125 rounds half away to $20.13.
   await expect(priceCard.getByText('$161.00', { exact: true })).toBeVisible();

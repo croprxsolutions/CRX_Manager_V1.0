@@ -105,6 +105,12 @@ export function checkBranchBases(git = healthGit) {
   return results;
 }
 
+// Independent of directory contents so losing both files for one role is visible.
+export const REQUIRED_REVIEWERS = [
+  "compliance-reviewer", "migration-drift-reviewer", "pdf-output-reviewer",
+  "rls-security-reviewer", "typescript-types-drift-reviewer",
+];
+
 export function checkReviewerPaths(root) {
   const directory = path.join(root, ".codex", "agents");
   const sources = path.join(root, ".claude", "agents");
@@ -129,16 +135,25 @@ export function checkReviewerPaths(root) {
       return "";
     }
   }
-  const installed = list(directory);
+  const installed = list(directory).filter(name => name.endsWith("-reviewer.toml"));
   const shared = list(sources).filter(name => name.endsWith("-reviewer.md"));
-  if (!shared.length) results.push(check("WARN", "Specialist reviewers", "no shared reviewer definitions"));
-  for (const source of shared) {
-    read(sources, source, "shared");
-    const role = source.replace(/\.md$/, ".toml");
-    if (!installed.includes(role)) results.push(check("WARN", role, "missing Codex reviewer"));
+  const names = new Set([...REQUIRED_REVIEWERS, ...shared.map(file => file.slice(0, -3))]);
+  for (const name of names) {
+    if (shared.includes(`${name}.md`)) read(sources, `${name}.md`, "shared");
+    else results.push(check("WARN", name, "missing shared reviewer"));
+    if (!installed.includes(`${name}.toml`)) results.push(check("WARN", name, "missing Codex reviewer"));
   }
-  for (const file of installed.filter(name => name.endsWith("-reviewer.toml"))) {
+  for (const file of installed) {
     const text = read(directory, file, "Codex");
+    const name = file.slice(0, -5);
+    // Check the repository's thin role format. Actual discovery is verified in a fresh session.
+    if (names.has(name)) {
+      const instructions = text.match(/^developer_instructions = """\r?\n([\s\S]*?)\r?\n"""\s*$/m)?.[1];
+      const targets = instructions?.match(/\.claude\/agents\/[\w-]+\.md/g) ?? [];
+      if (text.match(/^name = "([^"]+)"/m)?.[1] !== name || targets.length !== 1 || targets[0] !== `.claude/agents/${name}.md`) {
+        results.push(check("WARN", file, `expected instructions for ${name} from its matching shared file`));
+      }
+    }
     const refs = text.match(/\.(?:codex|claude)\/(?:agents\/[\w-]+\.md|schema-registry\.json)/gi) ?? [];
     for (const ref of new Set(refs)) {
       if (!existsSync(path.join(root, ref))) results.push(check("WARN", file, `missing ${ref}`));

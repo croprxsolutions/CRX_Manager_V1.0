@@ -1,6 +1,6 @@
 -- #3330: round the extended job cost once and preserve the original catalog basis.
 -- Depends on 20270419210200. Keep its costing helper for receipts made before this migration.
--- See docs/reference/migrations.d/20270423190000_job_catalog_cost_basis.md.
+-- See docs/reference/migrations.d/20270424050000_job_catalog_cost_basis.md.
 
 DO $migration$
 DECLARE

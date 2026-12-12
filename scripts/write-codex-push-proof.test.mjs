@@ -1231,9 +1231,25 @@ assert.deepEqual(
 );
 assert.equal(storeSpawn.cmd, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "fixed powershell path, no PATH lookup");
 assert.deepEqual(
+  storeSpawn.args,
+  ["-NoProfile", "-NonInteractive", "-Command", "(Appx\\Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
+  "the lookup asks the system Appx module for exactly the OpenAI.Codex package",
+);
+assert.deepEqual(
   storeSpawn.opts.env,
-  { SystemRoot: "C:\\Windows", SystemDrive: "C:", ProgramData: "C:\\ProgramData", ALLUSERSPROFILE: "C:\\ProgramData" },
+  {
+    SystemRoot: "C:\\Windows",
+    SystemDrive: "C:",
+    ProgramData: "C:\\ProgramData",
+    ALLUSERSPROFILE: "C:\\ProgramData",
+    PSModulePath: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules",
+  },
   "only fixed system folders reach the lookup, no caller env",
+);
+assert.throws(
+  () => storeCodexInstallDirs({ spawn: () => ({ status: 0, stdout: "", stderr: "Access denied" }) }),
+  /Store lookup found no OpenAI\.Codex package: Access denied/,
+  "an empty answer keeps PowerShell's error",
 );
 assert.throws(
   () => storeCodexInstallDirs({ spawn: () => ({ status: 1, stdout: STORE_DIR }) }),

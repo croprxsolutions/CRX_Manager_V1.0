@@ -721,20 +721,32 @@ export function isTrustedStoreCodexPath(candidate) {
 export function storeCodexInstallDirs({ spawn = spawnSync } = {}) {
   const result = spawn(
     "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-Command", "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
+    ["-NoProfile", "-NonInteractive", "-Command", "(Appx\\Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
     {
       encoding: "utf8",
       timeout: 20_000,
       windowsHide: true,
       // Fixed system folders only. Without SystemDrive, Windows writes a literal
-      // "%SystemDrive%\ProgramData" cache folder into the current directory.
-      env: { SystemRoot: "C:\\Windows", SystemDrive: "C:", ProgramData: "C:\\ProgramData", ALLUSERSPROFILE: "C:\\ProgramData" },
+      // "%SystemDrive%\ProgramData" cache folder into the current directory. A fixed
+      // PSModulePath keeps the user's Documents modules from autoloading (admin-only
+      // Program Files modules are still added by PowerShell itself).
+      env: {
+        SystemRoot: "C:\\Windows",
+        SystemDrive: "C:",
+        ProgramData: "C:\\ProgramData",
+        ALLUSERSPROFILE: "C:\\ProgramData",
+        PSModulePath: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules",
+      },
     },
   );
   if (result.error || result.status !== 0) {
     throw new Error(`Store lookup failed: ${result.error?.message || `exit ${result.status}`}`);
   }
-  return String(result.stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const dirs = String(result.stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (dirs.length === 0) {
+    throw new Error(`Store lookup found no OpenAI.Codex package${result.stderr?.trim() ? `: ${result.stderr.trim()}` : ""}`);
+  }
+  return dirs;
 }
 
 export function codexExecutable({

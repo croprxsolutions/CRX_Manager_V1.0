@@ -9,6 +9,9 @@ export interface JobChemicalPayloadSource {
   rate_per_acre: string;
   rate_unit: string;
   cost_per_unit_cents: string;
+  catalog_cost_per_line_unit_dollars?: string | null;
+  cost_manually_entered?: boolean;
+  cost_from_catalog?: boolean;
   price_per_unit_cents: string;
   diluent_rate: string;
   rei_hours: string;
@@ -21,6 +24,16 @@ export interface JobChemicalPayloadSource {
   source_vendor_id?: string | null;
   /** F06: which field the operator typed ('rate' | 'qty'); undefined = unknown. */
   driver?: 'rate' | 'qty';
+}
+
+export function jobChemicalCostFromRecord(line: {
+  cost_per_unit_cents?: number | null;
+  catalog_cost_per_line_unit_dollars?: string | null;
+}): Pick<JobChemicalPayloadSource, 'cost_per_unit_cents' | 'catalog_cost_per_line_unit_dollars'> {
+  return {
+    cost_per_unit_cents: line.cost_per_unit_cents?.toString() || '0',
+    catalog_cost_per_line_unit_dollars: line.catalog_cost_per_line_unit_dollars,
+  };
 }
 
 /**
@@ -48,18 +61,18 @@ export function withVendorDecidedSupply<T extends JobChemicalPayloadSource>(
 
 /**
  * The cost of a batch line moved off "Customer" whose cost is $0 or blank: the catalog cost in the
- * line's unit. When the catalog unit does not convert to the line's (fl oz against gal), an admin,
- * whose typed cost save_job stores, gets a blank cost that the line check asks them to fill, never a
- * silent $0. A rep cannot see the cost and save_job sets it, so that row keeps what it had.
+ * line's unit. If the catalog cost is absent or cannot be filled in that unit, the admin must
+ * enter the cost. A rep cannot see the cost and save_job sets it, so that row keeps what it had.
  */
 export function costTextWhenBillableAgain(
   rawCost: string,
   stockUnit: string | null | undefined,
   lineUnit: string | null | undefined,
-  currentCostDollars: number,
+  currentCostDollars: number | null | undefined,
   costIsTyped: boolean,
 ): string {
-  return priceTextInLineUnit(stockUnit, lineUnit, quantityTimesDollarsCents(1, currentCostDollars))
+  const catalogCents = currentCostDollars == null ? null : quantityTimesDollarsCents(1, currentCostDollars);
+  return priceTextInLineUnit(stockUnit, lineUnit, catalogCents)
     || (costIsTyped ? '' : rawCost);
 }
 
@@ -73,7 +86,9 @@ export function calculateJobChemicalTotals(
     return {
       totalCostCents: totals.totalCostCents + (isNonBillable
         ? 0
-        : centsTimesQuantity(parseInt(row.cost_per_unit_cents) || 0, row.quantity)),
+        : row.catalog_cost_per_line_unit_dollars == null || row.cost_from_catalog
+          ? centsTimesQuantity(parseInt(row.cost_per_unit_cents) || 0, row.quantity)
+          : quantityTimesDollarsCents(row.quantity, row.catalog_cost_per_line_unit_dollars)),
       totalPriceCents: totals.totalPriceCents + (isNonBillable
         ? 0
         : centsTimesQuantity(parseInt(row.price_per_unit_cents) || 0, row.quantity)),
@@ -82,9 +97,17 @@ export function calculateJobChemicalTotals(
 }
 
 // A source-aware batch save sends each line's supplier, and its saved id so the line keeps it (lane A).
-function sourceAwareLineFields(row: JobChemicalPayloadSource) {
-  const supplier = { source_vendor_id: row.source_vendor_id || null };
+function jobChemicalIdentityFields(
+  row: JobChemicalPayloadSource, includeSourceVendor: boolean,
+): { id?: string; source_vendor_id?: string | null } {
+  const supplier = includeSourceVendor ? { source_vendor_id: row.source_vendor_id || null } : {};
   return row.id ? { ...supplier, id: row.id } : supplier;
+}
+
+function jobChemicalCostIntent(row: JobChemicalPayloadSource) {
+  if (row.cost_manually_entered) return { cost_manually_entered: true };
+  if (row.cost_from_catalog) return { cost_from_catalog: true };
+  return {};
 }
 
 export function buildJobChemicalsPayload(
@@ -101,6 +124,7 @@ export function buildJobChemicalsPayload(
     rate_per_acre: Number.isFinite(parsedRatePerAcre) ? parsedRatePerAcre : null,
     rate_unit: row.rate_unit || null,
     cost_per_unit_cents: parseInt(row.cost_per_unit_cents) || 0,
+    ...jobChemicalCostIntent(row),
     price_per_unit_cents: parseInt(row.price_per_unit_cents) || 0,
     diluent_rate: row.diluent_rate || null,
     rei_hours: row.rei_hours === '' ? null : row.rei_hours ?? null,
@@ -115,7 +139,7 @@ export function buildJobChemicalsPayload(
     // client leaves exactly as saved. save_job refuses any other string
     // (CHEM_DRIVER_INVALID), so this narrowing is what keeps a stale tab from being refused.
     driver: row.driver === 'rate' || row.driver === 'qty' ? row.driver : null,
-    ...(includeSourceVendor ? sourceAwareLineFields(row) : {}),
+    ...jobChemicalIdentityFields(row, includeSourceVendor),
     };
   });
 }

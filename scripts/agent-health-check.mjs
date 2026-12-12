@@ -109,14 +109,22 @@ export function checkReviewerPaths(root) {
   const directory = path.join(root, ".codex", "agents");
   const sources = path.join(root, ".claude", "agents");
   const installed = existsSync(directory) ? readdirSync(directory) : [];
+  const shared = existsSync(sources) ? readdirSync(sources).filter(name => name.endsWith("-reviewer.md")) : [];
   const results = [];
-  for (const source of existsSync(sources) ? readdirSync(sources) : []) {
-    if (!source.endsWith("-reviewer.md")) continue;
+  if (!shared.length) results.push(check("WARN", "Specialist reviewers", "no shared reviewer definitions"));
+  for (const source of shared) {
     const role = source.replace(/\.md$/, ".toml");
     if (!installed.includes(role)) results.push(check("WARN", role, "missing Codex reviewer"));
   }
   for (const file of installed.filter(name => name.endsWith("-reviewer.toml"))) {
-    const text = readFileSync(path.join(directory, file), "utf8");
+    let text;
+    try {
+      text = readFileSync(path.join(directory, file), "utf8");
+    } catch {
+      results.push(check("WARN", file, "unreadable Codex reviewer"));
+      continue;
+    }
+    if (!text.trim()) results.push(check("WARN", file, "empty Codex reviewer"));
     const refs = text.match(/\.(?:codex|claude)\/(?:agents\/[\w-]+\.md|schema-registry\.json)/gi) ?? [];
     for (const ref of new Set(refs)) {
       if (!existsSync(path.join(root, ref))) results.push(check("WARN", file, `missing ${ref}`));

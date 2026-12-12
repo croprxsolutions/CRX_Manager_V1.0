@@ -193,7 +193,7 @@ try {
   for (const branch of ["hotfix/fix", "release/next", "main"]) {
     assert.deepEqual(branchChecks(branch).map(c => c.status), ["PASS"]);
   }
-  assert.deepEqual(checkReviewerPaths(root), []);
+  assert.match(checkReviewerPaths(root)[0].note, /no shared reviewer definitions/);
   mkdirSync(path.join(root, ".claude/agents"), { recursive: true });
   writeFileSync(path.join(root, ".claude/agents/test-reviewer.md"), "test");
   assert.match(checkReviewerPaths(root)[0].note, /missing Codex reviewer/);
@@ -201,6 +201,8 @@ try {
   mkdirSync(roles, { recursive: true });
   assert.match(checkReviewerPaths(root)[0].note, /missing Codex reviewer/);
   const reviewer = path.join(roles, "test-reviewer.toml");
+  writeFileSync(reviewer, "  \n");
+  assert.match(checkReviewerPaths(root)[0].note, /empty Codex reviewer/);
   writeFileSync(reviewer, 'description = "Read .Codex/schema-registry.json"');
   assert.equal(checkReviewerPaths(root)[0].status, "WARN");
   writeFileSync(reviewer, 'developer_instructions = "Use .claude/agents/missing-reviewer.md"');

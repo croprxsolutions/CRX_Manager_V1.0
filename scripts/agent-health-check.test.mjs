@@ -25,6 +25,8 @@ import {
   checkClaudeAuth,
   checkCodexAuth,
   checkBranchStaleness,
+  checkBranchBases,
+  checkReviewerPaths,
   checkCodexHookPortability,
   checkCodexRuntimeHooks,
   checkFilesPresent,
@@ -176,6 +178,32 @@ try {
   assert.equal(checkBranchStaleness(() => "0 2").status, "PASS");
   assert.equal(checkBranchStaleness(() => "3 1").status, "WARN");
   assert.equal(checkBranchStaleness(() => "bad output").status, "WARN");
+  const branchChecks = (branch, staging) => checkBranchBases(args => {
+    if (args[0] === "branch") return branch;
+    if (args.at(-1) === "origin/main...HEAD") return "0 241";
+    assert.equal(args.at(-1), "origin/staging...HEAD");
+    if (!staging) throw new Error("missing ref");
+    return staging;
+  });
+  assert.deepEqual(branchChecks("staging", "13 0").map(c => c.status), ["PASS", "WARN"]);
+  assert.match(branchChecks("codex/feature", "3 1")[1].note, /3 commit.*behind origin\/staging; 1 ahead/);
+  assert.equal(branchChecks("codex/feature", "0 2")[1].status, "PASS");
+  assert.match(branchChecks("codex/feature")[1].note, /could not compare origin\/staging/);
+  assert.equal(branchChecks("")[1].status, "WARN");
+  for (const branch of ["hotfix/fix", "release/next", "main"]) {
+    assert.deepEqual(branchChecks(branch).map(c => c.status), ["PASS"]);
+  }
+  assert.deepEqual(checkReviewerPaths(root), []);
+  const roles = path.join(root, ".codex/agents");
+  mkdirSync(roles, { recursive: true });
+  const reviewer = path.join(roles, "test-reviewer.toml");
+  writeFileSync(reviewer, 'description = "Read .Codex/schema-registry.json"');
+  assert.equal(checkReviewerPaths(root)[0].status, "WARN");
+  writeFileSync(reviewer, 'developer_instructions = "Use .claude/agents/test-reviewer.md"');
+  assert.match(checkReviewerPaths(root)[0].note, /missing .claude\/agents/);
+  mkdirSync(path.join(root, ".claude/agents"), { recursive: true });
+  writeFileSync(path.join(root, ".claude/agents/test-reviewer.md"), "test");
+  assert.deepEqual(checkReviewerPaths(root), []);
 
   assert.equal(
     summarizeChecks([

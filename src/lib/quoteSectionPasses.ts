@@ -93,6 +93,7 @@ export function moveBlockedReason<T extends { _key: string }>(
   const index = sections.findIndex((sec) => sec._key === key);
   if (index < 0) return 'This section is not on the quote.';
   const target = direction === 'up' ? index - 1 : index + 1;
+  if (sections.length === 1) return 'This is the only section.';
   if (target < 0) return 'Already the first section.';
   if (target >= sections.length) return 'Already the last section.';
   if (hasLiveJob(sections[index])) return 'A section with a scheduled job keeps its place.';
@@ -164,7 +165,7 @@ export type PassPerAcre = { kind: 'per_acre'; dollars: number } | { kind: 'mixed
 export function passPerAcre<I extends CalcItem>(items: I[], missingPrice: (item: I) => boolean): PassPerAcre {
   const counted = items.filter((item) => !!item.product_id);
   if (counted.length === 0) return null;
-  if (counted.some((item) => item.acres == null || !(item.acres > 0))) return null;
+  if (counted.some((item) => item.acres == null || !Number.isFinite(item.acres) || item.acres <= 0)) return null;
   const acres = counted[0].acres as number;
   if (counted.some((item) => item.acres !== acres)) return { kind: 'mixed' };
   if (counted.some(missingPrice)) return null;

@@ -25,7 +25,7 @@ const line = (over: Record<string, unknown> = {}) => ({
   acres: 120 as number | null,
   acres_source: 'field' as 'field' | 'typed' | undefined,
   acres_prefill: 'field_changed' as string | undefined,
-  acres_confirmed: undefined as boolean | undefined,
+  acres_confirmed: true as boolean | undefined,
   total_units_needed: 22.5 as number | null,
   unit_size: '2.5 gal',
   profit: 1,
@@ -94,7 +94,7 @@ describe('copySection', () => {
       expect(item.price_override).toBeNull();
     }
     expect(first).toMatchObject({ product_id: 'p1', actual_rate: 24, rate_unit: 'oz', suggested_rate: '32 oz', unit_size: '2.5 gal',
-      price_unit: 'gal', notes: 'Apply early', acres: 120, acres_source: 'field', acres_prefill: 'field_changed' });
+      price_unit: 'gal', notes: 'Apply early', acres: 120, acres_source: 'field', acres_prefill: 'field_changed', acres_confirmed: true });
     expect(typedQty).toMatchObject({ calc_mode: 'units_direct', total_units_needed: 7 });
     // The source is untouched.
     expect(source.items[0].id).toBe('row-1');
@@ -139,6 +139,10 @@ describe('moving sections', () => {
     expect(moveBlockedReason(secs, 'c', 'up', live)).toBe('A section with a scheduled job keeps its place.');
     expect(moveBlockedReason(secs, 'b', 'down', live)).toBe('Cannot move past a section with a scheduled job.');
     expect(moveBlockedReason(secs, 'd', 'up', live)).toBe('Cannot move past a section with a scheduled job.');
+  });
+
+  it('a one-section quote says so', () => {
+    expect(moveBlockedReason([secs[0]], 'a', 'down', live)).toBe('This is the only section.');
   });
 
   it('a cancelled job (not live) does not block', () => {
@@ -191,6 +195,10 @@ describe('pass $/acre', () => {
     expect(passPerAcre([priced({ acres: 100, total_price: 1000.01 }), priced({ acres: 100, total_price: 234.55 })], none))
       .toEqual({ kind: 'per_acre', dollars: 12.35 });
     expect(passPerAcre([priced({ acres: 8, total_price: 1 })], none)).toEqual({ kind: 'per_acre', dollars: 0.13 });
+    // A float trap: 2.01 / 2 is 1.0049999... in binary, so plain Math.round gives 1.00.
+    expect(passPerAcre([priced({ acres: 2, total_price: 2.01 })], none)).toEqual({ kind: 'per_acre', dollars: 1.01 });
+    // Summed in cents, not floats: 0.1 + 0.2 + 0.7 is exactly 1.00.
+    expect(passPerAcre([0.1, 0.2, 0.7].map((total_price) => priced({ acres: 1, total_price })), none)).toEqual({ kind: 'per_acre', dollars: 1 });
   });
 
   it('counts a $0 line and ignores lines with no product', () => {
@@ -204,6 +212,9 @@ describe('pass $/acre', () => {
     expect(passPerAcre([priced({ acres: 100 }), priced({ acres: 0 })], none)).toBeNull();
     expect(passPerAcre([priced({ acres: 100, _key: 'x' })], (i) => i._key === 'x')).toBeNull();
     expect(passPerAcre([priced({ product_id: '' })], none)).toBeNull();
+    expect(passPerAcre([priced({ acres: Infinity })], none)).toBeNull();
+    // Unequal acres say "mixed" before a missing price is considered.
+    expect(passPerAcre([priced({ acres: 100, _key: 'x' }), priced({ acres: 90 })], (i) => i._key === 'x')).toEqual({ kind: 'mixed' });
   });
 
   it('never uses cost', () => {

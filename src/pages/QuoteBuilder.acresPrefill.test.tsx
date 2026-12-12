@@ -545,6 +545,25 @@ describe('QuoteBuilder — section acres fill (PR 7)', () => {
     ]);
   });
 
+  it('a save makes the filled acres the rep\'s own: the box no longer refills them', { timeout: 20000 }, async () => {
+    await waitFor(() => expect(acres()).toEqual(['', '0', '80', '']));
+    const box = screen.getByLabelText('Acres for this section');
+    fireEvent.change(box, { target: { value: '120' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill blank lines' }));
+    await waitFor(() => expect(acres()).toEqual(['120', '120', '80', '120']));
+    fireEvent.click(screen.getByText('Save draft'));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+    await waitFor(() => expect(screen.getByLabelText('Acres for this section')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Acres for this section'), { target: { value: '100' } });
+    fireEvent.keyDown(screen.getByLabelText('Acres for this section'), { key: 'Enter' });
+    expect(mockToast).toHaveBeenCalledWith('info', 'No blank lines to fill');
+    expect(acres()).toEqual(['120', '120', '80', '120']);
+    // Invalid input says what is needed and changes nothing.
+    fireEvent.change(screen.getByLabelText('Acres for this section'), { target: { value: '0' } });
+    fireEvent.keyDown(screen.getByLabelText('Acres for this section'), { key: 'Enter' });
+    expect(mockToast).toHaveBeenCalledWith('info', 'Type acres above 0.');
+  });
+
   it('never refills a line the rep typed in after a fill, and says so when no line is blank', { timeout: 20000 }, async () => {
     await waitFor(() => expect(acres()).toEqual(['', '0', '80', '']));
     const box = screen.getByLabelText('Acres for this section');

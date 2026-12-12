@@ -7744,7 +7744,8 @@ describe('QuoteBuilder load failures', () => {
       return screen.getByRole('menu');
     };
     const setUpPasses = (opts: { status?: 'draft' | 'revised'; createdBy?: string; sections?: Array<Record<string, unknown>>;
-      items?: Array<Record<string, unknown>>; jobs?: Array<Record<string, unknown>>; role?: string } = {}) => {
+      items?: Array<Record<string, unknown>>; jobs?: Array<Record<string, unknown>>; role?: string;
+      products?: Array<Record<string, unknown>>; save?: () => Promise<unknown> } = {}) => {
       authState.role = opts.role ?? 'admin';
       const fixture = makeQuoteFixture(opts.status === 'revised' ? 'sent' : 'draft', 7);
       const quote = { ...fixture.quote, status: opts.status ?? 'draft', created_by: opts.createdBy ?? 'user-1' };
@@ -7754,11 +7755,11 @@ describe('QuoteBuilder load failures', () => {
       const items = opts.items ?? [{ ...fixture.item, price_override: 12, price_per_unit: 12, total_price: 24, notes: 'Apply early' }];
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
         : table === 'quote_sections' ? sections : table === 'quote_items' ? items
-          : table === 'customers' ? [{ ...QUOTE_FIXTURE_CUSTOMER }] : table === 'products' ? [fixture.product]
+          : table === 'customers' ? [{ ...QUOTE_FIXTURE_CUSTOMER }] : table === 'products' ? (opts.products ?? [fixture.product])
             : table === 'jobs' ? (opts.jobs ?? []) : [], error: null }));
-      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'save_quote'
+      mockRpc.mockImplementation((name: string) => (name === 'save_quote' && opts.save ? opts.save() : Promise.resolve(name === 'save_quote'
         ? { data: { status: 'saved', quote_id: quote.id, row_version: 8, item_ids: {} }, error: null }
-        : { data: name === 'get_quote_versions' ? [] : null, error: null }));
+        : { data: name === 'get_quote_versions' ? [] : null, error: null })));
       renderQuoteBuilder(quote.id);
       return { fixture, quote, section };
     };
@@ -7775,7 +7776,10 @@ describe('QuoteBuilder load failures', () => {
     });
 
     it('duplicates a pass at the end at Just quoting and today’s price, and saves it as a new section', async () => {
-      setUpPasses();
+      // The original line was quoted at cost 5; today's product cost is 6.
+      setUpPasses({ items: [{ ...makeQuoteFixture('draft', 7).item, price_override: 12, price_per_unit: 12, total_price: 24, notes: 'Apply early', current_cost: 5 }] });
+      // The original is marked reviewed; the copy must not carry that.
+      fireEvent.click(await screen.findByRole('button', { name: 'Mark reviewed: Pre-emerge corn' }));
       const menu = await sectionMenu('Pre-emerge corn');
       fireEvent.click(within(menu).getByRole('menuitem', { name: /Duplicate section/ }));
       await waitFor(() => expect(screen.getAllByRole<HTMLInputElement>('combobox', { name: 'Section name' }).map((i) => i.value))
@@ -7788,8 +7792,8 @@ describe('QuoteBuilder load failures', () => {
       fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
       const [original, copy] = savedSections();
-      expect(original).toMatchObject({ id: 'section-1', sort_order: 1, confidence: 'firm' });
-      expect(original.items[0]).toMatchObject({ id: 'item-1', price_per_unit: 12, price_override: 12 });
+      expect(original).toMatchObject({ id: 'section-1', sort_order: 1, confidence: 'firm', confidence_reviewed: true });
+      expect(original.items[0]).toMatchObject({ id: 'item-1', price_per_unit: 12, price_override: 12, current_cost: 5 });
       expect(copy).toMatchObject({ id: null, section_name: 'Pre-emerge corn (copy)', sort_order: 2, confidence: null,
         timing: 'pre_plant', needed_by_date: '2027-04-01', section_notes: 'Before planting' });
       expect(copy).not.toHaveProperty('confidence_reviewed');
@@ -7798,6 +7802,7 @@ describe('QuoteBuilder load failures', () => {
       expect(copy.items[0]).toMatchObject({ id: null, price_per_unit: 10, price_override: null, current_cost: 6,
         calc_mode: 'units_direct', total_units_needed: 2, notes: 'Apply early' });
       expect(copy.items[0].client_key).not.toBe(original.items[0].client_key);
+      expect(document.activeElement).toHaveValue('Pre-emerge corn (copy)');
     });
 
     it('two quick Duplicates make two removable copies', async () => {
@@ -7807,8 +7812,14 @@ describe('QuoteBuilder load failures', () => {
         fireEvent.click(within(menu).getByRole('menuitem', { name: /Duplicate section/ }));
       }
       await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(3));
-      fireEvent.click(screen.getAllByRole('button', { name: 'Actions for section Pre-emerge corn (copy)' })[1]);
-      expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Remove section' })).toBeInTheDocument();
+      fireEvent.click(screen.getAllByRole('button', { name: 'Actions for section Pre-emerge corn (copy)' })[0]);
+      fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Remove section' }));
+      await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(2));
+      fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      const saved = savedSections();
+      expect(saved.map((s) => s.id)).toEqual(['section-1', null]);
+      expect(new Set(saved.flatMap((s) => [s.client_key, ...s.items.map((i) => i.client_key)])).size).toBe(4);
     });
 
     it('moves a pass and renumbers the order; the ends and a one-section quote disable Move with a reason', async () => {
@@ -7872,6 +7883,52 @@ describe('QuoteBuilder load failures', () => {
       expect(within(jobCard).getByLabelText('Acres for this section')).toBeDisabled();
       expect(within(jobCard).getByText('A scheduled job keeps these acres.')).toBeInTheDocument();
       expect(within(screen.getByRole('group', { name: 'Pre-emerge corn (copy)' })).queryByText(/Job J-7/)).not.toBeInTheDocument();
+      fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      expect(savedSections().map((s) => [s.id, s.sort_order, s.confidence])).toEqual([['section-0', 1, null], ['section-1', 2, 'maybe'], [null, 3, null]]);
+    });
+
+    it('a cancelled job does not freeze its section', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      const top = { ...fixture.section, id: 'section-0', section_name: 'Burndown', sort_order: 1, confidence: null };
+      const jobbed = { ...fixture.section, sort_order: 2, section_name: 'Pre-emerge corn' };
+      const job = { id: 'job-8', job_number: 'J-8', status: 'cancelled', quote_section_id: jobbed.id };
+      setUpPasses({ sections: [top, jobbed], items: [{ ...fixture.item, section_id: 'section-0', id: 'item-0' }, fixture.item], jobs: [job] });
+      const menu = await sectionMenu('Burndown');
+      expect(within(menu).getByRole('menuitem', { name: /Move down/ })).not.toHaveAttribute('aria-disabled');
+      fireEvent.keyDown(menu, { key: 'Escape' });
+      expect(within(screen.getByRole('group', { name: 'Pre-emerge corn' })).getByLabelText('Acres for this section')).toBeEnabled();
+    });
+
+    it('locks the section controls while a save runs', async () => {
+      setUpPasses({ save: () => new Promise(() => {}) });
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Section name' }), { target: { value: 'Renamed' } });
+      fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      expect(screen.getByRole('button', { name: 'Actions for section Renamed' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Add a section/ })).toBeDisabled();
+      expect(screen.getByText('Wait for the save to finish.', { selector: '#add-section-hint' })).toBeInTheDocument();
+      expect(screen.getByLabelText('Acres for this section')).toBeDisabled();
+    });
+
+    it('typing in the section Acres box alone leaves the quote unchanged', async () => {
+      setUpPasses();
+      fireEvent.change(await screen.findByLabelText('Acres for this section'), { target: { value: '50' } });
+      expect(screen.getAllByRole('button', { name: /Save draft/ })[0]).toBeDisabled();
+    });
+
+    it('hides $/acre while a line shows the missing tier price warning', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      const unpriced = { ...fixture.product, id: 'product-2', product_name: 'Unpriced', tier1_price: null };
+      setUpPasses({ products: [fixture.product, unpriced], items: [
+        { ...fixture.item, id: 'a1', acres: 100, current_cost: 4.75 },
+        { ...fixture.item, id: 'a2', product_id: 'product-2', product: unpriced, acres: 100, price_per_unit: 0, total_price: 0, total_units_needed: 2 },
+      ] });
+      expect(await screen.findByText('No tier 1 price. Type one.')).toBeInTheDocument();
+      expect(screen.queryByText(/per acre for this section/)).not.toBeInTheDocument();
+      fireEvent.change(screen.getAllByRole('spinbutton', { name: 'Price per unit' })[1], { target: { value: '5' } });
+      // $20 + $10 over 100 acres: selling price, never the 4.75 cost.
+      expect(await screen.findByText('$0.30 per acre for this section')).toBeInTheDocument();
     });
 
     it('shows each pass’s selling $/acre while building, mixed acres, and nothing in Customer view', async () => {
@@ -7883,12 +7940,12 @@ describe('QuoteBuilder load failures', () => {
         { ...fixture.item, id: 'b1', section_id: 'section-2', acres: 100 },
         { ...fixture.item, id: 'b2', section_id: 'section-2', acres: 90 },
       ] });
-      expect(await screen.findByText('$12.35 / acre')).toBeInTheDocument();
+      expect(await screen.findByText('$12.35 per acre for this section')).toBeInTheDocument();
       expect(screen.getByText('Mixed acres')).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
       fireEvent.click(await screen.findByRole('menuitem', { name: /Customer view/ }));
       expect(await screen.findByText(/^Customer view: cost/)).toBeInTheDocument();
-      expect(screen.queryByText('$12.35 / acre')).not.toBeInTheDocument();
+      expect(screen.queryByText(/per acre for this section/)).not.toBeInTheDocument();
       expect(screen.queryByText('Mixed acres')).not.toBeInTheDocument();
     });
   });

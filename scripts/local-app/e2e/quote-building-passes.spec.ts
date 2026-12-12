@@ -454,7 +454,7 @@ test('case 7b-d: line identity follows the existing one-per-product rule', async
   expect(response.ok()).toBe(false);
   const body = await response.text();
   expect(body).toContain('QUOTE_PRICE_RAISE_NEEDS_GROWER_CONFIRMATION');
-  const toast = page.getByRole('alert').or(page.getByRole('status')).filter({ hasText: /grower|agreed|price/i }).first();
+  const toast = page.getByRole('alert').or(page.getByRole('status')).filter({ hasText: /Grower agreed/ }).first();
   await expect(toast).toBeVisible();
   const toastText = await toast.innerText();
   await shot(page, 'case7c-grower-agreed-refusal');

@@ -148,6 +148,20 @@ describe('moving sections', () => {
   it('a cancelled job (not live) does not block', () => {
     expect(moveBlockedReason(secs, 'd', 'up', () => false)).toBeNull();
   });
+
+  it('on a sent quote, two passes sharing a product keep their order; others still move', () => {
+    const passes = [
+      { _key: 'x', items: [{ product_id: 'p1' }, { product_id: null }] },
+      { _key: 'y', items: [{ product_id: 'p1' }] },
+      { _key: 'z', items: [{ product_id: 'p2' }] },
+    ];
+    const none = () => false;
+    expect(moveBlockedReason(passes, 'x', 'down', none, true)).toBe('On a sent quote, passes with the same product keep their order.');
+    expect(moveBlockedReason(passes, 'y', 'up', none, true)).toBe('On a sent quote, passes with the same product keep their order.');
+    expect(moveBlockedReason(passes, 'y', 'down', none, true)).toBeNull();
+    // A draft that was never sent has no sent price to protect.
+    expect(moveBlockedReason(passes, 'x', 'down', none, false)).toBeNull();
+  });
 });
 
 describe('section acres fill', () => {

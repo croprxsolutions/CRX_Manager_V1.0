@@ -84,11 +84,12 @@ export function appendSection<T extends { sort_order: number }>(sections: T[], a
  * SECTION_HAS_JOB_LOCKED); swapping two neighbours without a live job changes no job section's
  * "sections above".
  */
-export function moveBlockedReason<T extends { _key: string }>(
+export function moveBlockedReason<T extends { _key: string; items?: { product_id?: string | null }[] }>(
   sections: T[],
   key: string,
   direction: 'up' | 'down',
   hasLiveJob: (sec: T) => boolean,
+  sentQuote = false,
 ): string | null {
   const index = sections.findIndex((sec) => sec._key === key);
   if (index < 0) return 'This section is not on the quote.';
@@ -98,6 +99,14 @@ export function moveBlockedReason<T extends { _key: string }>(
   if (target >= sections.length) return 'Already the last section.';
   if (hasLiveJob(sections[index])) return 'A section with a scheduled job keeps its place.';
   if (hasLiveJob(sections[target])) return 'Cannot move past a section with a scheduled job.';
+  // Draws that name no line take a product from its passes in section order, so swapping two passes
+  // that share a product would change which sent price the next order uses (Sol, PR 7).
+  if (sentQuote) {
+    const mine = new Set((sections[index].items ?? []).map((item) => item.product_id).filter(Boolean));
+    if ((sections[target].items ?? []).some((item) => item.product_id && mine.has(item.product_id))) {
+      return 'On a sent quote, passes with the same product keep their order.';
+    }
+  }
   return null;
 }
 

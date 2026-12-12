@@ -2314,7 +2314,11 @@ export default function QuoteBuilder() {
     }
     const source = sections.find((sec) => sec._key === key);
     if (passLockReason || !source) return;
-    const copied = copySection<LocalItem, LocalSection>(source, nextKey);
+    // Products turned off since the quote was built are left out: the server refuses to save them.
+    const activeIds = new Set(products.map((prod) => prod.id));
+    const kept = { ...source, items: source.items.filter((item) => !item.product_id || activeIds.has(item.product_id)) };
+    const leftOut = source.items.length - kept.items.length;
+    const copied = copySection<LocalItem, LocalSection>(kept, nextKey);
     const copy: LocalSection = { ...copied, items: copied.items.map((item) => recalcItem(item, tier)) };
     // A needed-by date the Timing pick filled still follows the copy's timing.
     const autoFilled = autoFilledNeededBy.current.get(key);
@@ -2322,19 +2326,20 @@ export default function QuoteBuilder() {
     focusSectionRef.current = { key: copy._key, target: 'name' };
     setSections((prev) => appendSection(prev, copy));
     // The copy keeps the source's product lines in order, so line i pairs with line i.
-    const sourceLines = source.items.filter((item) => !!item.product_id);
+    const sourceLines = kept.items.filter((item) => !!item.product_id);
     const changed = copy.items
       .filter((item, i) => Math.round(item.price_per_unit * 100) !== Math.round(sourceLines[i].price_per_unit * 100))
       .length;
-    toast(changed > 0 ? 'warning' : 'success', changed > 0
-      ? `Section copied at today's prices: ${changed} ${changed === 1 ? 'price' : 'prices'} changed. Check them, then save.`
-      : 'Section copied. Save the quote to keep it.');
+    const offSeason = leftOut > 0 ? ` ${leftOut} turned-off ${leftOut === 1 ? 'product was' : 'products were'} left out.` : '';
+    toast(changed > 0 || leftOut > 0 ? 'warning' : 'success', changed > 0
+      ? `Section copied at today's prices: ${changed} ${changed === 1 ? 'price' : 'prices'} changed. Check them, then save.${offSeason}`
+      : `Section copied. Save the quote to keep it.${offSeason}`);
   };
 
   const moveSectionBy = (key: string, direction: 'up' | 'down') => {
     const sec = sections.find((s) => s._key === key);
-    if (passLockReason || !sec || moveBlockedReason(sections, key, direction, hasLiveJob)) return;
-    setSections((prev) => (moveBlockedReason(prev, key, direction, hasLiveJob) ? prev : moveSection(prev, key, direction)));
+    if (passLockReason || !sec || moveBlockedReason(sections, key, direction, hasLiveJob, priceLocked)) return;
+    setSections((prev) => (moveBlockedReason(prev, key, direction, hasLiveJob, priceLocked) ? prev : moveSection(prev, key, direction)));
     // Follow the moved section so the rep (and keyboard focus) keeps their place.
     focusSectionRef.current = { key, target: 'card' };
     toast('success', `Moved ${sec.section_name || 'the section'} ${direction}`);
@@ -4893,6 +4898,7 @@ export default function QuoteBuilder() {
   const passLockReason = readOnly ? 'This quote cannot be edited.'
     : otherRepsQuote ? "Only the quote's rep or an admin can change sections."
     : programSaveInProgress ? 'Wait for the save to finish.'
+    : schedulingJobSectionKey ? 'Wait for the job to be scheduled.'
     : !canImportProgram ? 'Loading the quote…' : null;
   const programRead = useLoad(activeProgramOpening?.key ?? null, async () => {
     const { data, error } = await supabase.from('app_settings').select('setting_value')
@@ -5515,7 +5521,7 @@ export default function QuoteBuilder() {
         const sectionLockReason = passLockReason ?? (!referenceDataReady ? 'Products are still loading.' : null);
         const acresLockReason = sectionLockReason ?? (liveJob ? 'A scheduled job keeps these acres.' : null);
         // Move reprices nothing, so it does not wait for products.
-        const moveReason = (direction: 'up' | 'down') => passLockReason ?? moveBlockedReason(sections, sec._key, direction, hasLiveJob);
+        const moveReason = (direction: 'up' | 'down') => passLockReason ?? moveBlockedReason(sections, sec._key, direction, hasLiveJob, priceLocked);
         // A section with a note shows it; the link opens an empty one. Focus keeps it open while it is cleared.
         const sectionNoteOpen = !!sec.section_header_notes || openSectionNotes.has(sec._key);
         const openSectionNote = () => setOpenSectionNotes((prev) => (prev.has(sec._key) ? prev : new Set(prev).add(sec._key)));
@@ -6085,7 +6091,7 @@ export default function QuoteBuilder() {
                       </Button>
                     </div>
                     <p id={`section-acres-help-${sec._key}`} className="mt-1 text-xs text-secondary">
-                      {acresLockReason ?? 'Fills lines with blank or 0 acres.'}
+                      {acresLockReason ?? 'Fills lines with blank or 0 acres, and lines it filled before.'}
                     </p>
                   </div>
                 )}

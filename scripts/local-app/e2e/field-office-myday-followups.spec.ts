@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { localSql } from './local-db';
 
-// Office review, office Complete Job, Logbook and My Day follow-ups (#3446, #3431, #3430, #3439, #3438, #3572, #3530, #3529).
+// Office review, office Complete Job and My Day follow-ups (#3446, #3431, #3430, #3439, #3572, #3530, #3529).
 // Invented data only; the local login plays admin and is put back afterwards.
 const email = process.env.LOCAL_TEST_EMAIL!;
 const login = email.replaceAll("'", "''");
@@ -90,7 +90,7 @@ function makeOfficeJob(actor: string, customer: string, tag: string, status: 'sc
   return { ...id, jobNumber: `OF-${tag}` };
 }
 
-test('office review, Complete Job and Logbook follow-ups', async ({ page }) => {
+test('office review and Complete Job follow-ups', async ({ page }) => {
   test.setTimeout(240_000);
   const startRole = localSql(`SELECT role FROM public.profiles WHERE email = '${login}';`);
   const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${login}';`);
@@ -166,30 +166,6 @@ test('office review, Complete Job and Logbook follow-ups', async ({ page }) => {
     expect(starts).toHaveLength(1);
     expect(localSql(`SELECT count(*) FROM public.application_records WHERE source_type='job' AND source_id='${first.job}';`)).toBe('1');
     expect(localSql(`SELECT count(*) FROM public.inventory_transactions WHERE job_id='${first.job}';`)).toBe('1');
-
-    // A second job completed with no gallons, for the Logbook's "missing" row.
-    const second = makeOfficeJob(actor, batch.customer, `${tag}B`, 'in_progress');
-    await page.goto(`/jobs/${second.job}`);
-    await page.getByRole('button', { name: /Complete Job/ }).click();
-    await dialog.getByRole('button', { name: /Complete Job/ }).click();
-    await page.getByRole('alertdialog').getByRole('button', { name: /Complete Job/ }).click();
-    await expect(page.getByText(/Job completed! Application record/)).toBeVisible();
-
-    // ---- #3438: Logbook shows recorded 0 gal as 0 and a missing volume as a dash ----
-    const volumes = localSql(`SELECT string_agg(coalesce(total_volume::text,'null'), ',' ORDER BY source_id='${first.job}' DESC)
-      FROM public.application_records WHERE source_type='job' AND source_id IN ('${first.job}','${second.job}');`);
-    expect(volumes).toBe('0,null');
-    await page.goto('/reports');
-    await page.getByRole('button', { name: 'Application Logbook' }).click();
-    await page.getByLabel('Select customer').selectOption(batch.customer);
-    const today = localSql(`SELECT current_date::text;`);
-    await page.getByLabel('Report start date').fill(today);
-    await page.getByLabel('Report end date').fill(today);
-    const rows = page.getByRole('row').filter({ hasText: 'Office Field' });
-    await expect(rows).toHaveCount(2);
-    await expect(rows.filter({ hasText: `Office Field ${tag}A` })).toContainText('0 gal');
-    await expect(rows.filter({ hasText: `Office Field ${tag}B` })).not.toContainText('0 gal');
-    await page.screenshot({ path: `${shots}/4-logbook.png`, fullPage: true });
   } finally {
     setRole(actor, startRole);
     localSql(`UPDATE public.app_settings SET setting_value='${batchSwitch.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);

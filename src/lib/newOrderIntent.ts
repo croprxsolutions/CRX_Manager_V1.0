@@ -125,23 +125,44 @@ export function newOrderFormSignature(form: {
 const FINISHED_KEY = 'crx_new_order_finished';
 const FINISHED_KEEP_MS = 48 * 60 * 60 * 1000;
 
-function readFinished(): Record<string, { orderId: string; atMs: number }> {
+// Only well-formed, recent entries count: a hand-edited or old value is ignored, never trusted.
+function readFinished(): Record<string, { orderId: string; atMs: number; done?: boolean }> {
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(FINISHED_KEY) ?? '{}');
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, { orderId: string; atMs: number }> : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const now = Date.now();
+    return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter(([, entry]) => {
+      const e = entry as { orderId?: unknown; atMs?: unknown } | null;
+      return !!e && typeof e.orderId === 'string' && e.orderId.length > 0
+        && typeof e.atMs === 'number' && Number.isFinite(e.atMs) && now - e.atMs < FINISHED_KEEP_MS;
+    })) as Record<string, { orderId: string; atMs: number; done?: boolean }>;
   } catch {
     return {};
   }
 }
 
 export function markDraftFinished(draftId: string, orderId: string): void {
-  const now = Date.now();
-  const kept = Object.fromEntries(Object.entries(readFinished()).filter(([, entry]) => now - entry.atMs < FINISHED_KEEP_MS));
   try {
-    window.localStorage.setItem(FINISHED_KEY, JSON.stringify({ ...kept, [draftId]: { orderId, atMs: now } }));
+    const all = readFinished();
+    window.localStorage.setItem(FINISHED_KEY, JSON.stringify({ ...all, [draftId]: { orderId, atMs: Date.now(), done: all[draftId]?.done === true } }));
   } catch {
     // Storage full or unavailable: the saved request itself still blocks a second send.
   }
+}
+
+/** Marks that the metric, credit notice and confirmation email for this draft's order already ran (once only). */
+export function markEffectsRan(draftId: string): void {
+  try {
+    const all = readFinished();
+    const entry = all[draftId];
+    if (entry) window.localStorage.setItem(FINISHED_KEY, JSON.stringify({ ...all, [draftId]: { ...entry, done: true } }));
+  } catch {
+    // Unavailable: worst case the follow-up work runs a second time on a retry, never a second order.
+  }
+}
+
+export function effectsRanFor(draftId: string): boolean {
+  return readFinished()[draftId]?.done === true;
 }
 
 /** The order this draft already made, or null. */
@@ -164,3 +185,6 @@ export function readStoredDraftId(): string | null {
     return null;
   }
 }
+
+/** The clock, read outside the screen so the screen's own code stays free of time reads. */
+export const sentAtNow = (): number => Date.now();

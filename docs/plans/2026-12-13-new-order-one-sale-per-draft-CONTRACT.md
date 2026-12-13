@@ -80,7 +80,7 @@ Read at `7ac90f6a77`. Function bodies are in the NEWEST definition, `supabase/mi
 | T1. Double click while the credit check is running | one RPC (second press ignored) | one "Creating...", one order |
 | T2. Reply lost AFTER commit; person presses Create again unchanged | key replays, returns stored order | opens that order; no second order, stock entry or notice |
 | T3. Same, but the request never reached the server | retry is the first real commit under that key | one order |
-| T4. Reply lost, person EDITS notes/PO/lines/rep, presses Create | frozen request replays | opens the ORIGINAL order; edits kept as a new draft (4.2) |
+| T4. Reply lost, person EDITS notes/PO/lines/rep, then presses Finish previous order (Create is disabled, D1=B) | frozen request replays | the ORIGINAL order is made once; the edits are kept as a new draft and the page does NOT navigate, a link toast opens the order (4.2.4) |
 | T5. Reply lost, page RELOADED | durable record survives; Create resends frozen request | same as T2; delivery date still honored (frozen) |
 | T6. Reply lost, NEW TAB opened | same record (IndexedDB shared); same draft id only if the draft had already been saved (a blank form in two tabs is two different drafts) | same as T2; tab B sees the notice; if tab A finished first, tab B is told to reload (no resend) |
 | T7. Reply lost, mode switched Direct to Rush (or back) | frozen mode's RPC is used; other RPC never sees the key | same as T2; toggle shows the notice and does not start the other mode |

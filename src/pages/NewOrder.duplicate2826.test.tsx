@@ -214,10 +214,14 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     await waitFor(() => expect(createCalls()).toHaveLength(1));
     await waitForFinishButton();
 
+    fireEvent.change(screen.getByLabelText(/Requested delivery/), { target: { value: '2026-12-29' } });
+    fireEvent.change(screen.getByPlaceholderText('e.g., PO-12345'), { target: { value: 'PO-NEW' } });
     fireEvent.click(screen.getByRole('checkbox', { name: /Ship now, price later/ }));
     finish();
     await waitFor(() => expect(createCalls()).toHaveLength(2));
 
+    // Mode, PO and delivery date changed after the send; the retry is still the first request, byte for byte.
+    expect(createCalls()[1].args).toEqual(createCalls()[0].args);
     expect(createCalls().map((call) => call.name)).toEqual([
       'create_direct_order_with_credit_notice',
       'create_direct_order_with_credit_notice',
@@ -393,7 +397,7 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     const first = await openFilledForm();
     press();
     await waitFor(() => expect(createCalls()).toHaveLength(1));
-    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/No answer/)), { timeout: 3000 });
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/could not finish updating/)), { timeout: 3000 });
     first.unmount();
     H.crashAfterDraft.armed = false;
 
@@ -439,6 +443,66 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     press();
     await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/already created/i)));
     expect(createCalls()).toHaveLength(0);
+  });
+
+  // MED-1: an edit made while the credit check is held belongs to a newer draft: it survives and the page stays put.
+  it('keeps an edit made while the credit check is held, and does not navigate', async () => {
+    seedDraft();
+    let finishCheck!: (ok: boolean) => void;
+    H.creditCheck.mockImplementation(() => new Promise<boolean>((resolve) => { finishCheck = resolve; }));
+    H.createReplies.push(savedReply('order-1'));
+    await openFilledForm();
+    press();
+    await waitFor(() => expect(H.creditCheck).toHaveBeenCalled());
+    fireEvent.change(notesField(), { target: { value: EDITED_NOTES } });
+    await waitFor(() => expect(savedNotes()).toBe(EDITED_NOTES));
+    await act(async () => { finishCheck(true); });
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    expect(createCalls()[0].args.p_notes).toBe(ORIGINAL_NOTES);
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/newer changes stay/i)));
+    expect(H.navigate).not.toHaveBeenCalled();
+    expect(savedNotes()).toBe(EDITED_NOTES);
+    expect(notesField()).toHaveValue(EDITED_NOTES);
+  });
+
+  // MED-6: with no readable browser storage nothing may be sent (fail closed, like Quick Receive).
+  it('sends nothing when this browser cannot save the request first', async () => {
+    seedDraft();
+    await openFilledForm();
+    globalThis.indexedDB = undefined as unknown as IDBFactory;
+    press();
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('error', expect.stringMatching(/nothing was sent/i)));
+    expect(createCalls()).toHaveLength(0);
+  });
+
+  // MED-5: a reply that lands after the person left New Order never pulls them back.
+  it('a late success after leaving the page does not navigate', async () => {
+    seedDraft();
+    let deliverReply!: () => void;
+    H.createReplies.push(() => new Promise<RpcReply>((resolve) => {
+      deliverReply = () => resolve({ data: { order_id: 'order-1', order_number: 'SO-1' }, error: null });
+    }));
+    const view = await openFilledForm();
+    press();
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    view.unmount();
+    await act(async () => { deliverReply(); });
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('success', expect.stringMatching(/was created/i), { sticky: true }));
+    expect(H.navigate).not.toHaveBeenCalled();
+  });
+
+  // MED-3: Start a new order gives a blank form, never a copy of the order just made.
+  it('Start a new order clears the form and uses a new draft id', async () => {
+    seedDraft();
+    await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const oldId = String(savedDraft()?.draftId);
+    markDraftFinished(oldId, 'order-5');
+    press();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start a new order' }));
+    await waitFor(() => expect(notesField()).toHaveValue(''));
+    await waitFor(() => expect(savedDraft()?.draftId === undefined || savedDraft()?.draftId !== oldId).toBe(true));
+    expect(screen.queryByText('Invented Product')).toBeNull();
   });
 
   // Phone: the same Finish control sits on the bottom bar.

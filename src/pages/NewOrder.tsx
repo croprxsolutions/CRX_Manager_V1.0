@@ -37,8 +37,11 @@ import {
   findFinishedOrder,
   isNewOrderRequest,
   markDraftFinished,
+  markEffectsRan,
+  effectsRanFor,
   newOrderFormSignature,
   readStoredDraftId,
+  sentAtNow,
   withCreateLock,
   type NewOrderRequest,
   type OrderFormFields,
@@ -600,6 +603,14 @@ export default function NewOrder() {
   const createInFlightRef = useRef(false);
   // Set when a retry found the saved request past its safe window (the hook's own clock check ran inside the press).
   const [retryExpiredSeen, setRetryExpiredSeen] = useState(false);
+  // A retry the server refused outright: the saved request stays (a refusal does not prove the first send failed).
+  const [retryRefusedSeen, setRetryRefusedSeen] = useState(false);
+  // False once the person has left New Order: a late success then only says where the order is.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   // The order a press made or found, shown as a link when the page stays put.
   const [finishedOrder, setFinishedOrder] = useState<{ orderId: string; kept: boolean } | null>(null);
 
@@ -608,6 +619,8 @@ export default function NewOrder() {
   const previousRequest = savedDirect ?? savedRush;
   const hasPreviousRequest = directIntent.isIntentLocked || rushIntent.isIntentLocked;
   const previousUnreadable = hasPreviousRequest && !previousRequest;
+  // Not shown for the request this very press is sending: it is not waiting, it is on its way.
+  const showPrevious = hasPreviousRequest && !saving;
   const previousExpired = retryExpiredSeen || directIntent.isRetryExpired || rushIntent.isRetryExpired;
   const clearable = directIntent.clearableExpiredRequest ? directIntent : rushIntent.clearableExpiredRequest ? rushIntent : null;
 
@@ -630,6 +643,7 @@ export default function NewOrder() {
     const editedDuringSend = liveSignature !== startSignature;
     const storedDraftId = readStoredDraftId();
     let cleanupFailed = false;
+    const effectsAlreadyRun = effectsRanFor(request.draftId);
     markDraftFinished(request.draftId, orderId);
     if (storedDraftId === request.draftId && liveSignature === request.formSignature) {
       clearDraft();
@@ -646,7 +660,7 @@ export default function NewOrder() {
       cleanupFailed = true;
       try { Sentry.captureException(toSentryError(resolveError), { tags: { source: 'durable-intent-resolve', page: 'new-order', operation: request.operation } }); } catch { /* reporting cannot change the saved order */ }
     }
-    return { cleanupFailed, editedDuringSend };
+    return { cleanupFailed, editedDuringSend, effectsAlreadyRun };
   };
 
   const runCreatedEffects = async (request: NewOrderRequest, result: CreatedOrder, idemKey: string, viaMismatch: boolean) => {
@@ -679,8 +693,12 @@ export default function NewOrder() {
   const completeOrder = async (request: NewOrderRequest, hook: typeof directIntent, result: CreatedOrder, sent: { startSignature: string; idemKey: string; viaMismatch: boolean }) => {
     const orderId = result.order_id;
     const { viaMismatch } = sent;
-    const { cleanupFailed, editedDuringSend } = await settleSale(request, hook, orderId, sent.startSignature);
-    await runCreatedEffects(request, result, sent.idemKey, viaMismatch);
+    const { cleanupFailed, editedDuringSend, effectsAlreadyRun } = await settleSale(request, hook, orderId, sent.startSignature);
+    // Another tab (or an earlier press) already ran the metric, credit notice and email for this order.
+    if (!effectsAlreadyRun) {
+      await runCreatedEffects(request, result, sent.idemKey, viaMismatch);
+      markEffectsRan(request.draftId);
+    }
     if (cleanupFailed) {
       setFinishedOrder({ orderId, kept: false });
       toast('warning', 'The order was saved, but this screen could not finish cleaning up. Open the order instead of creating it again.');
@@ -689,6 +707,11 @@ export default function NewOrder() {
     if (editedDuringSend) {
       setFinishedOrder({ orderId, kept: true });
       toast('warning', 'An earlier order was created. Your newer changes stay on this page as a new draft (saved drafts last 4 hours).');
+      return;
+    }
+    if (!mountedRef.current) {
+      // The person left New Order while this was out: never pull them back to a page they were not on.
+      toast('success', `Order${result.order_number ? ` ${result.order_number}` : ''} was created. Find it under Orders.`, { sticky: true });
       return;
     }
     if (viaMismatch) {
@@ -700,6 +723,16 @@ export default function NewOrder() {
       navigate(`/deliveries/new?order=${encodeURIComponent(orderId)}&date=${encodeURIComponent(request.requestedDeliveryDate)}`);
     } else {
       navigate(`/orders/${orderId}`);
+    }
+  };
+
+  // The order exists once the reply is in: a failure while tidying up is never reported as "may not be saved".
+  const finishAfterCreate = async (request: NewOrderRequest, hook: typeof directIntent, result: CreatedOrder, sent: { startSignature: string; idemKey: string; viaMismatch: boolean }) => {
+    try {
+      await completeOrder(request, hook, result, sent);
+    } catch (error) {
+      try { Sentry.captureException(toSentryError(error), { tags: { source: 'new-order-after-create', operation: request.operation } }); } catch { /* reporting cannot change the saved order */ }
+      toast('warning', 'The order was saved, but this screen could not finish updating. Use Finish previous order to open it without making a second one, or check Orders.');
     }
   };
 
@@ -726,13 +759,22 @@ export default function NewOrder() {
       // instead of letting the next click create a second order.
       const committedOrderId = getCommittedOrderIdFromMismatch(error, request.operation);
       if (committedOrderId) {
-        await completeOrder(request, hook, { order_id: committedOrderId }, { startSignature, idemKey, viaMismatch: true });
+        await finishAfterCreate(request, hook, { order_id: committedOrderId }, { startSignature, idemKey, viaMismatch: true });
         return;
       }
       throw error;
     }
     const result = assertRpcResult<CreatedOrder>(data, request.rpc);
-    await completeOrder(request, hook, result, { startSignature, idemKey, viaMismatch: false });
+    await finishAfterCreate(request, hook, result, { startSignature, idemKey, viaMismatch: false });
+  };
+
+  // True (and the notice shown) when this draft's order already exists, so a refused or stale press says so plainly.
+  const reportAlreadyCreated = (forDraftId: string) => {
+    const orderId = findFinishedOrder(forDraftId);
+    if (!orderId) return false;
+    setFinishedOrder({ orderId, kept: false });
+    toast('warning', 'This order was already created. Nothing was sent.');
+    return true;
   };
 
   const reportSendFailure = async (error: unknown, request: NewOrderRequest, hook: typeof directIntent, phase: 'first' | 'retry') => {
@@ -747,12 +789,14 @@ export default function NewOrder() {
       return;
     }
     if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT) {
+      if (reportAlreadyCreated(request.draftId)) return;
       toast('error', 'This order request changed in another tab, so nothing was sent. Reload this page and check Orders before creating anything.');
       return;
     }
     // A refusal on a RETRY does not prove the first send failed (sign-in expired, role changed), so the saved request stays.
     if (phase === 'retry' && isDefinitiveRpcRejection(error)) {
-      toast('error', sanitizeError(error));
+      setRetryRefusedSeen(true);
+      toast('error', `${sanitizeError(error)} The saved order request stays locked so nothing can be sent twice; the notice on this page says how it unlocks.`);
       Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'create_order_retry' } });
       return;
     }
@@ -761,7 +805,7 @@ export default function NewOrder() {
     if (disposition === 'resolved') {
       const orderId = findFinishedOrder(request.draftId);
       if (orderId) setFinishedOrder({ orderId, kept: true });
-      toast('warning', 'This order was already created in another tab. Nothing was sent twice — check Orders.');
+      toast('warning', 'This order was already created in another tab. Nothing was sent twice. Reload this page and check Orders.');
     } else if (disposition === 'definitive') {
       toast('error', sanitizeError(error));
     } else {
@@ -769,8 +813,7 @@ export default function NewOrder() {
     }
   };
 
-  const sendRequest = async (saved: NewOrderRequest, hook: typeof directIntent, phase: 'first' | 'retry') => {
-    const startSignature = newOrderFormSignature(liveFormRef.current);
+  const sendRequest = async (saved: NewOrderRequest, hook: typeof directIntent, phase: 'first' | 'retry', startSignature: string) => {
     let request = saved;
     try {
       // A retry claims the saved request exactly as Quick Receive does; it never passes the edited form.
@@ -821,7 +864,7 @@ export default function NewOrder() {
 
   // The presses that never start a new sale: a waiting request, an unreadable one, Finish with nothing waiting, an order already made.
   // Returns true when the press was settled here.
-  const settleWithoutNewSale = async (kind: 'create' | 'finish'): Promise<boolean> => {
+  const settleWithoutNewSale = async (kind: 'create' | 'finish', pressSignature: string): Promise<boolean> => {
     const saved = readSavedRequest();
     if (saved) {
       if (kind === 'create') {
@@ -829,7 +872,7 @@ export default function NewOrder() {
       } else if (!saved.request) {
         toast('error', 'The saved order request could not be read, so nothing was sent. Check Orders for this customer before creating anything.');
       } else {
-        await sendRequest(saved.request, saved.hook, 'retry');
+        await sendRequest(saved.request, saved.hook, 'retry', pressSignature);
       }
       return true;
     }
@@ -842,17 +885,11 @@ export default function NewOrder() {
       return true;
     }
     // Another tab or an earlier press already made this draft's order: nothing is sent.
-    const alreadyCreated = findFinishedOrder(draftId);
-    if (alreadyCreated) {
-      setFinishedOrder({ orderId: alreadyCreated, kept: false });
-      toast('warning', 'This order was already created. Nothing was sent.');
-      return true;
-    }
-    return false;
+    return reportAlreadyCreated(draftId);
   };
 
-  const pressInLock = async (kind: 'create' | 'finish', profileId: string) => {
-    if (await settleWithoutNewSale(kind)) return;
+  const pressInLock = async (kind: 'create' | 'finish', profileId: string, pressSignature: string) => {
+    if (await settleWithoutNewSale(kind, pressSignature)) return;
 
     const totalCents = cleanFormTotalCents();
     if (totalCents === null) return;
@@ -884,8 +921,8 @@ export default function NewOrder() {
       customerLabel: selectedCustomer?.farm_name ?? '',
       lineCount: validItems.length,
       totalCents,
-      sentAtMs: Date.now(),
-      formSignature: newOrderFormSignature(liveFormRef.current),
+      sentAtMs: sentAtNow(),
+      formSignature: pressSignature,
     };
     const request: NewOrderRequest = priceLater
       ? { ...facts, mode: 'rush', operation: 'create_rush_order', rpc: 'create_rush_order', args: buildRushArgs(form, profileId) }
@@ -898,6 +935,7 @@ export default function NewOrder() {
       if (!(error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT)) {
         Sentry.captureException(toSentryError(error), { extra: { context: 'persist_new_order_intent' } });
       }
+      if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT && reportAlreadyCreated(draftId)) return;
       toast('error', error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT
         ? 'Another order request needs to be finished first. Reload this page, then use Finish previous order if it shows. Nothing was sent.'
         : 'Cannot safely save this order for a retry, so nothing was sent.');
@@ -905,7 +943,7 @@ export default function NewOrder() {
     }
     // The saved draft carries this sale's id before anything is sent, so a reload comes back to the same sale.
     flushLatestDraft();
-    await sendRequest(claimed, hook, 'first');
+    await sendRequest(claimed, hook, 'first', pressSignature);
   };
 
   const runPress = async (kind: 'create' | 'finish') => {
@@ -917,8 +955,10 @@ export default function NewOrder() {
     }
     createInFlightRef.current = true;
     setSaving(true);
+    // This render's form is what the credit check, the sent arguments and the edited-during-send test all use.
+    const pressSignature = newOrderFormSignature(draftState);
     try {
-      await withCreateLock(profile.id, () => pressInLock(kind, profile.id));
+      await withCreateLock(profile.id, () => pressInLock(kind, profile.id, pressSignature));
     } catch (err: unknown) {
       toast('error', sanitizeError(err));
       Sentry.captureException(err, { tags: { source: 'critical_action', action: 'create_order' } });
@@ -930,9 +970,20 @@ export default function NewOrder() {
 
   const handleSave = () => { void runPress('create'); };
   const handleFinishPrevious = () => { void runPress('finish'); };
+  // A blank form with a new sale id, so it can never be an accidental copy of the order just made.
   const startNewOrder = () => {
+    clearDraft();
     setDraftId(crypto.randomUUID());
     setFinishedOrder(null);
+    setCustomerId('');
+    setOrderName('');
+    setOrderDate(localToday());
+    setRequestedDeliveryDate('');
+    setCustomerPoNumber('');
+    setNotes('');
+    setItems([makeEmptyItem()]);
+    setPriceLater(false);
+    salesRep.clearCustomer();
   };
 
   const filteredProducts = productSearch
@@ -967,16 +1018,25 @@ export default function NewOrder() {
 
   // The unconfirmed create (#2826), described from its own saved request, never from the form being edited.
   const previousNotice = (withClear: boolean) => {
-    if (!hasPreviousRequest) return null;
+    if (!showPrevious) return null;
     const sentAt = previousRequest ? new Date(previousRequest.sentAtMs).toLocaleString() : '';
     const money = previousRequest?.mode === 'rush' ? 'awaiting pricing' : previousRequest ? fmtUsd(previousRequest.totalCents / 100) : '';
     return (
       <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
         {previousUnreadable ? (
-          <p>A saved order request could not be read, so it cannot be sent again. Check Orders for this customer before creating anything.</p>
+          <p>
+            A saved order request could not be read, so it cannot be sent again. Check Orders for this customer before creating anything.
+            {clearable ? '' : ' This saved request unlocks 23 hours after it was sent; if it is too damaged to show a time, ask for it to be cleared.'}
+          </p>
         ) : previousExpired ? (
           <p>
             This order request is too old to send again safely. Check Orders for {previousRequest?.customerLabel || 'this customer'} on {sentAt} before creating anything.
+          </p>
+        ) : retryRefusedSeen ? (
+          <p>
+            The server refused the saved order request{previousRequest ? ` for ${previousRequest.customerLabel || 'this customer'} (sent ${sentAt})` : ''}, so
+            it was not made. It stays saved, and no other order can be sent from this browser, because a refusal on a second try does not prove the first try
+            failed. Check Orders for this customer. After 23 hours from sending, an "I checked the records — clear this" button appears here to clear it. Finish previous order tries it again.
           </p>
         ) : previousRequest ? (
           <p>
@@ -1017,7 +1077,7 @@ export default function NewOrder() {
             </div>
           )}
           {!isPhone && (
-            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={hasPreviousRequest} onFinishPrevious={handleFinishPrevious} />
+            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} />
           )}
         </div>
       </div>
@@ -1529,7 +1589,7 @@ export default function NewOrder() {
 
       {isPhone && previousNotice(false)}
       {isPhone && (
-        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={hasPreviousRequest} onFinishPrevious={handleFinishPrevious} />
+        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} />
       )}
     </div>
   );

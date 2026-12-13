@@ -497,13 +497,12 @@
     },
     "section9_po_ap_high_remediation": {
       "chain": "smoke-section9-po-ap-high-remediation.sql",
-      "description": "REQUIRES 20270424080000. Section 9 PO/AP HIGH closeout: real save/submit/edit/receive/reverse/cancel paths (a non-Main receipt is refused until stock transfers exist, KI-85) keep Main Warehouse on-order equal to authoritative open remainder; vendor and accounting-period browser mutation grants/policies are absent; cancelled-PO bill creation and billed-PO cancellation fail in the shared PO-first lock contract; AP and receiving mutations replay only the same actor plus exact payload; AP aging uses due-date Current/1-30/31-60/61-90/over-90 boundaries and fails closed for unsupported dates; Due This Month ends at Chicago calendar month-end; a real close_accounting_period call makes update_vendor_bill, record_vendor_payment, void_vendor_payment, and void_vendor_bill reject closed-period history without side effects. Self-contained fixtures and terminal rollback. Companion isolated-PostgreSQL provers cover PO/AP and accounting-period concurrency in both winning orders.",
+      "description": "Section 9 PO/AP HIGH closeout: real save/submit/edit/receive/reverse/cancel paths (a non-Main receipt is refused until stock transfers exist, KI-85) keep Main Warehouse on-order equal to authoritative open remainder; vendor and accounting-period browser mutation grants/policies are absent; cancelled-PO bill creation and billed-PO cancellation fail in the shared PO-first lock contract; AP and receiving mutations replay only the same actor plus exact payload; AP aging uses due-date Current/1-30/31-60/61-90/over-90 boundaries and fails closed for unsupported dates; Due This Month ends at Chicago calendar month-end; a real close_accounting_period call makes update_vendor_bill, record_vendor_payment, void_vendor_payment, and void_vendor_bill reject closed-period history without side effects. Self-contained fixtures and terminal rollback. Companion isolated-PostgreSQL provers cover PO/AP and accounting-period concurrency in both winning orders.",
       "covers": [
         "save_purchase_order",
         "submit_purchase_order",
         "receive_po_items",
         "receive_po_items_with_excess_notice",
-        "_require_usable_po_receipt",
         "reverse_receiving_record",
         "cancel_purchase_order",
         "create_vendor_bill",
@@ -982,8 +981,8 @@
       "chain": "smoke-receiving-damage-receipts.sql",
       "container_only": true,
       "container_prover": "prove-receiving-damage-receipts-local.mjs",
-      "description": "CONTAINER ONLY: saved Short lines send one Short Shipment Received alert per active admin with quantities and units. Good alone sends none. Covers read state, legacy references and notice retries.",
-      "covers": ["notify_damaged_receiving"],
+      "description": "CONTAINER ONLY: requires 20270424080000 and 20270424090000. Refused Short and damaged batches leave PO and stock unchanged. Saved Short lines send one Short Shipment Received alert per active admin with quantities and units. Good alone sends none. Covers read state, legacy references and notice retries.",
+      "covers": ["notify_damaged_receiving", "_require_usable_po_receipt"],
       "area": ["inventory", "lifecycle", "idempotency", "security"]
     },
     "remaining_money_inventory_hardening": {

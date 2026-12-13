@@ -21,6 +21,8 @@ DECLARE
   count_admins bigint;
   items jsonb;
   reversed uuid;
+  stock_before numeric;
+  ordered_before numeric;
 BEGIN
   SELECT id INTO STRICT admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY id LIMIT 1;
   SELECT count(*) INTO count_admins FROM public.profiles WHERE role = 'admin' AND is_active;
@@ -55,6 +57,52 @@ BEGIN
   RESET ROLE;
   IF EXISTS (SELECT FROM public.notifications WHERE related_entity_id = po_a AND notification_type = 'po_damaged_received')
   THEN RAISE EXCEPTION 'Good-only receipt sent a shortage alert'; END IF;
+
+  SELECT quantity_available, quantity_on_order INTO STRICT stock_before, ordered_before
+    FROM public.inventory WHERE product_id = product AND location = 'Main Warehouse';
+  SET LOCAL ROLE authenticated;
+  -- Post-installation proof. The exception blocks roll back an unexpected success as well.
+  BEGIN
+    PERFORM public.receive_po_items_with_excess_notice(
+      jsonb_build_array(jsonb_build_object('po_item_id', line_b, 'quantity', 4, 'condition', 'short'),
+        jsonb_build_object('po_item_id', line_b, 'quantity', 6, 'condition', 'good')),
+      rep, 'smk-s9-mixed-filled-short-' || receive_key, false);
+    RAISE EXCEPTION 'SMOKE_FAIL: accepted a Short completed within the same receipt';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.receive_po_items(
+      jsonb_build_array(jsonb_build_object('po_item_id', line_b, 'quantity', 10, 'condition', 'short')),
+      rep, 'smk-s9-filled-short-' || receive_key, false);
+    RAISE EXCEPTION 'SMOKE_FAIL: accepted a full receipt as Short';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.receive_po_items(
+      jsonb_build_array(jsonb_build_object('po_item_id', line_b, 'quantity', 1, 'condition', 'damaged')),
+      rep, 'smk-s9-damaged-' || receive_key, false);
+    RAISE EXCEPTION 'SMOKE_FAIL: accepted a damaged receipt';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_CONDITION_NOT_USABLE:%' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.receive_po_items_with_excess_notice(
+      jsonb_build_array(
+        jsonb_build_object('po_item_id', line_b, 'quantity', 1, 'condition', 'good'),
+        jsonb_build_object('po_item_id', line_b, 'quantity', 1, 'condition', 'damaged')),
+      rep, 'smk-s9-unusable-batch-' || receive_key, false);
+    RAISE EXCEPTION 'SMOKE_FAIL: accepted a batch containing damaged goods';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_CONDITION_NOT_USABLE:%' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  IF (SELECT quantity_received FROM public.purchase_order_items WHERE id = line_b) IS DISTINCT FROM 0
+     OR EXISTS (SELECT FROM public.receiving_records WHERE po_item_id = line_b)
+     OR (SELECT quantity_available FROM public.inventory WHERE product_id = product AND location = 'Main Warehouse') IS DISTINCT FROM stock_before
+     OR (SELECT quantity_on_order FROM public.inventory WHERE product_id = product AND location = 'Main Warehouse') IS DISTINCT FROM ordered_before
+  THEN RAISE EXCEPTION 'SMOKE_FAIL: unusable receipt changed inventory or PO progress'; END IF;
 
   SET LOCAL ROLE authenticated;
   receipt := public.receive_po_items(items, rep, receive_key, false);

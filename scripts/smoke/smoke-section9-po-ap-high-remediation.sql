@@ -186,48 +186,6 @@ BEGIN
       v_actual;
   END IF;
 
-  -- Post-installation proof. The exception blocks roll back an unexpected success as well.
-  BEGIN
-    PERFORM public.receive_po_items_with_excess_notice(
-      jsonb_build_array(jsonb_build_object('po_item_id', v_po_item, 'quantity', 4, 'condition', 'short'),
-        jsonb_build_object('po_item_id', v_po_item, 'quantity', 8, 'condition', 'good')),
-      v_admin, 'smk-s9-mixed-filled-short-' || v_suffix, false);
-    RAISE EXCEPTION 'SMOKE_FAIL: accepted a Short completed within the same receipt';
-  EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
-  END;
-  BEGIN
-    PERFORM public.receive_po_items(
-      jsonb_build_array(jsonb_build_object('po_item_id', v_po_item, 'quantity', 12, 'condition', 'short')),
-      v_admin, 'smk-s9-filled-short-' || v_suffix, false);
-    RAISE EXCEPTION 'SMOKE_FAIL: accepted a full receipt as Short';
-  EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
-  END;
-  BEGIN
-    PERFORM public.receive_po_items(
-      jsonb_build_array(jsonb_build_object('po_item_id', v_po_item, 'quantity', 1, 'condition', 'damaged')),
-      v_admin, 'smk-s9-damaged-' || v_suffix, false);
-    RAISE EXCEPTION 'SMOKE_FAIL: accepted a damaged receipt';
-  EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM NOT LIKE 'RECEIVING_CONDITION_NOT_USABLE:%' THEN RAISE; END IF;
-  END;
-  BEGIN
-    PERFORM public.receive_po_items_with_excess_notice(
-      jsonb_build_array(
-        jsonb_build_object('po_item_id', v_po_item, 'quantity', 1, 'condition', 'good'),
-        jsonb_build_object('po_item_id', v_po_item, 'quantity', 1, 'condition', 'damaged')),
-      v_admin, 'smk-s9-unusable-batch-' || v_suffix, false);
-    RAISE EXCEPTION 'SMOKE_FAIL: accepted a batch containing damaged goods';
-  EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM NOT LIKE 'RECEIVING_CONDITION_NOT_USABLE:%' THEN RAISE; END IF;
-  END;
-  IF (SELECT quantity_received FROM public.purchase_order_items WHERE id = v_po_item) IS DISTINCT FROM 0
-     OR EXISTS (SELECT FROM public.receiving_records WHERE po_item_id = v_po_item)
-     OR (SELECT quantity_available FROM public.inventory WHERE product_id = v_product AND location = 'Main Warehouse') IS DISTINCT FROM v_secondary_before
-     OR (SELECT quantity_on_order FROM public.inventory WHERE product_id = v_product AND location = 'Main Warehouse') IS DISTINCT FROM v_baseline + 12
-  THEN RAISE EXCEPTION 'SMOKE_FAIL: unusable receipt changed inventory or PO progress'; END IF;
-
   -- KI-85 (20261102220000): receiving accepts only Main Warehouse until stock
   -- transfers exist, even when another warehouse row is active.
   INSERT INTO public.warehouses (name, is_active) VALUES ('Secondary Warehouse', true)

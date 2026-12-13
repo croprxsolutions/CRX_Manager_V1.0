@@ -10,6 +10,6 @@ Roll back in a new transaction-scoped migration. Verify the normalized `receive_
 
 Short must leave a positive balance. This check depends on inserting the receipt before incrementing the line. Installation stops if the serialized receiver differs from the version checked by `20270311110000`. The release operator must verify the active version on receiving devices by checking that a full line marked Short cannot advance to confirmation.
 
-After installation, the registered `section9_po_ap_high_remediation` rollback chain checks both receiving operations and unchanged stock on a rejected batch. Use the release workflow for any hosted run.
+After both migrations, the registered container-only `receiving_damage_receipts` test checks both receiving operations and unchanged stock on a rejected batch. The shared Section 9 billing test still runs on the earlier schema.
 
 Run `scripts/smoke/prove-usable-po-receipts-local.sql` on the disposable local staging schema before applying the migration. The proof creates invented historical receipts, installs the migration in the same transaction, exercises the receipt operations, and rolls back the fixtures and trigger.

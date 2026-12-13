@@ -138,8 +138,8 @@ test('a sales rep can edit financing only on their assigned customer', async ({ 
       '{"splits":[{"recipient":"Invented Financing Rep","recipient_user_id":"${rep}","percentage":100}]}'),
       ('${otherCustomer}', '${otherFarm}',
       (SELECT jsonb_build_object('splits', jsonb_build_array(jsonb_build_object(
-        'recipient', 'Invented Other Recipient', 'recipient_user_id', id, 'percentage', 100)))
-        FROM auth.users WHERE email = '${adminEmail}'));
+        'recipient', full_name, 'recipient_user_id', id, 'percentage', 100)))
+        FROM public.profiles WHERE email = '${adminEmail}'));
     COMMIT;`);
 
   await page.goto('/login');

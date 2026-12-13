@@ -21,10 +21,28 @@ import { supabase, assertRpcResult } from '../lib/db';
 import SalesRepField from '../components/orders/SalesRepField';
 import { useActiveSalesReps, useOrderSalesRep } from '../lib/orderSalesRep';
 import { createBelowCostReasonMemo, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { CriticalActionHandledError, runCriticalAction } from '../lib/criticalAction';
+import { sanitizeError } from '../lib/errorSanitizer';
 import { Sentry } from '../lib/sentry';
-import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
-import { fingerprintIntentPayload, getCommittedOrderIdFromMismatch, getIdempotencyBindingRejection } from '../lib/idempotency';
+import {
+  UNCERTAIN_MUTATION_INTENT_CONFLICT,
+  UNCERTAIN_MUTATION_RETRY_EXPIRED,
+  useUncertainMutationIntent,
+} from '../hooks/useUncertainMutationIntent';
+import { useLatestRef } from '../hooks/useLatestRef';
+import ClearExpiredIntentButton from '../components/ClearExpiredIntentButton';
+import { getCommittedOrderIdFromMismatch, isDefinitiveRpcRejection } from '../lib/idempotency';
+import {
+  buildDirectArgs,
+  buildRushArgs,
+  findFinishedOrder,
+  isNewOrderRequest,
+  markDraftFinished,
+  newOrderFormSignature,
+  readStoredDraftId,
+  withCreateLock,
+  type NewOrderRequest,
+  type OrderFormFields,
+} from '../lib/newOrderIntent';
 import { useFormDraft } from '../hooks/useFormDraft';
 import { useCreditLimitCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
@@ -95,8 +113,20 @@ export default function NewOrder() {
   const { toast } = useToast();
   const { profile } = useAuth();
   const { runWithBelowCostApproval } = useBelowCostApproval();
-  const createOrderIdem = useIdempotencyKey('create_direct_order', profile?.id || '');
-  const rushOrderIdem = useIdempotencyKey('create_rush_order', profile?.id || '');
+  // One saved request per create RPC, in this browser (#2826). The retry key is minted from the RPC's own name (the server's
+  // stuck-request clear looks the receipt up by it) and belongs to the draft, never to the editable form.
+  const directIntent = useUncertainMutationIntent<NewOrderRequest>({
+    operation: 'create_direct_order',
+    userId: profile?.id || '',
+    surface: 'new-order',
+    getIntentIdentity: (intent) => intent.draftId,
+  });
+  const rushIntent = useUncertainMutationIntent<NewOrderRequest>({
+    operation: 'create_rush_order',
+    userId: profile?.id || '',
+    surface: 'new-order',
+    getIntentIdentity: (intent) => intent.draftId,
+  });
   const { warning: creditWarning, check: checkCreditLimit, dismiss: dismissCreditWarning } = useCreditLimitCheck();
 
   // Customers this page knows by id: the draft's and the link's customer (read at load) plus each
@@ -156,57 +186,22 @@ export default function NewOrder() {
   // B1 (deep-dive H1): RUP point-of-sale warning — same pattern as QuoteBuilder
   const [rupWarnings, setRupWarnings] = useState<string[]>([]);
 
-  // Codex P2 fix (PR #59, 2026-05-16): each key is scoped to the form's intent.
-  // Page stays mounted after a failed/lost-response submit; editing
-  // customer/items/date and resubmitting must not replay the prior cached
-  // order_id. Same intent = same key (even after editing away and back); changed = its own key.
-  // Hash MUST cover every submitted field (RPC sends customer/date/name/notes
-  // + items[product_id,product_name,quantity,price,cost,unit_size]). Codex
-  // 2026-05-16 follow-up: omitting any field replays prior success silently.
-  // Each key's intent is exactly the arguments its RPC receives, built once and sent as built
-  // (CodeRabbit, 2026-10-18): a field the RPC never sees must not retire a key whose first
-  // attempt may have committed, or the retry would create a second order. JSON-encoded, never
-  // delimiter-joined, so "A|B" + "C" and "A" + "B|C" differ (Sol, 2026-10-18). The rush path
-  // shares this form and keeps its own key and intent (Codex P2).
-  const validIntentItems = items.filter((item) => item.product_id && item.quantity > 0);
-  const directOrderArgs = {
-    p_customer_id: customerId,
-    p_order_date: orderDate,
-    p_order_name: orderName || undefined,
-    p_notes: notes || undefined,
-    p_items: validIntentItems.map((item) => ({
-      product_id: item.product_id,
-      product_name: item.product_name,
-      quantity: item.quantity,
-      price_per_unit: item.price_per_unit,
-      unit_cost: item.unit_cost,
-      unit_size: item.unit_size,
-    })),
-    p_customer_po_number: customerPoNumber.trim() || undefined,
-    p_salesman_id: picksRep ? salesRep.repId ?? undefined : undefined,
-  };
-  const rushOrderArgs = {
-    p_customer_id: customerId,
-    p_items: validIntentItems.map((item) => ({ product_id: item.product_id, qty: item.quantity })),
-    p_notes: notes || undefined,
-    p_customer_po_number: customerPoNumber.trim() || undefined,
-    p_salesman_id: picksRep ? salesRep.repId ?? undefined : undefined,
-  };
   // The below-cost reason approved under each retry key is sent again on a retry under that key:
   // without it the retry no longer matches the committed request, the replay is refused, and a
   // later resubmit could duplicate the order (Codex, PR #951). Keys live only while this page is
-  // mounted and each is scoped to one intent, so a reason never reaches a different request.
+  // mounted; after a reload an approved but unconfirmed create asks for the approval again.
   const [belowCostReasonFor] = useState(createBelowCostReasonMemo);
-  const directOrderScope = fingerprintIntentPayload(directOrderArgs);
-  const rushOrderScope = fingerprintIntentPayload(rushOrderArgs);
 
   // Draft persistence: auto-saves form to sessionStorage so data survives
   // a PWA reload when the user switches away on mobile (e.g. to the calculator).
   // Codex round-7 P2: include priceLater so a reload doesn't silently downgrade a
   // rush (price-later) order back to a normal priced order on submit.
   // The rep pick is part of the draft, so a reload keeps a hand pick or an explicit "No sales rep" (Sol MED).
-  const draftState = { customerId, orderName, orderDate, customerPoNumber, notes, items, priceLater, salesRepId: salesRep.repId, salesRepFilled: salesRep.filledId, salesRepFor: salesRep.filledFor };
-  const { draft, clearDraft, flushLatest: flushLatestDraft } = useFormDraft<typeof draftState>('new-order', draftState);
+  // draftId is the sale's identity (#2826): every Create press on a form carrying it is a retry of the same sale.
+  const [draftId, setDraftId] = useState(() => crypto.randomUUID());
+  const draftState = { draftId, customerId, orderName, orderDate, requestedDeliveryDate, customerPoNumber, notes, items, priceLater, salesRepId: salesRep.repId, salesRepFilled: salesRep.filledId, salesRepFor: salesRep.filledFor };
+  const liveFormRef = useLatestRef(draftState);
+  const { draft, clearDraft, flushNow: flushDraftNow, flushLatest: flushLatestDraft } = useFormDraft<typeof draftState>('new-order', draftState);
 
   // Restore draft on mount (runs once after loading completes)
   const [draftRestored, setDraftRestored] = useState(false);
@@ -221,6 +216,9 @@ export default function NewOrder() {
       setCustomerId(draftCustomerLoaded ? draftCustomerId : '');
       setOrderName(draft.orderName || '');
       setOrderDate(draft.orderDate || localToday());
+      setRequestedDeliveryDate(draft.requestedDeliveryDate || '');
+      // A draft saved before this existed keeps the id this page made.
+      if (draft.draftId) setDraftId(draft.draftId);
       setCustomerPoNumber(draft.customerPoNumber || '');
       setNotes(draft.notes || '');
       if (draft.priceLater) setPriceLater(true);
@@ -594,7 +592,217 @@ export default function NewOrder() {
     setSelectedItemKey(null);
   };
 
-  const handleSave = async () => {
+  // ── Create Order (#2826) ──────────────────────────────────────────────────────────────────────────────────
+  // One sale per draft: the request is saved in this browser before it is sent and a retry resends exactly that
+  // request under its key, however the form, tab or Direct/Rush switch changed since.
+  const createInFlightRef = useRef(false);
+  // Set when a retry found the saved request past its safe window (the hook's own clock check ran inside the press).
+  const [retryExpiredSeen, setRetryExpiredSeen] = useState(false);
+  // The order a press made or found, shown as a link when the page stays put.
+  const [finishedOrder, setFinishedOrder] = useState<{ orderId: string; kept: boolean } | null>(null);
+
+  const savedDirect = isNewOrderRequest(directIntent.unresolvedIntent, 'create_direct_order') ? directIntent.unresolvedIntent : null;
+  const savedRush = isNewOrderRequest(rushIntent.unresolvedIntent, 'create_rush_order') ? rushIntent.unresolvedIntent : null;
+  const previousRequest = savedDirect ?? savedRush;
+  const hasPreviousRequest = directIntent.isIntentLocked || rushIntent.isIntentLocked;
+  const previousUnreadable = hasPreviousRequest && !previousRequest;
+  const previousExpired = retryExpiredSeen || directIntent.isRetryExpired || rushIntent.isRetryExpired;
+  const clearable = directIntent.clearableExpiredRequest ? directIntent : rushIntent.clearableExpiredRequest ? rushIntent : null;
+
+  // Re-reads the saved requests from this browser's storage now (not from React state), so a press made while another
+  // tab was finishing sees what that tab did. getIdempotencyKey re-reads the shared record before it answers.
+  const readSavedRequest = () => {
+    for (const [hook, operation] of [[directIntent, 'create_direct_order'], [rushIntent, 'create_rush_order']] as const) {
+      try { hook.getIdempotencyKey(); } catch { /* only refreshes what this tab knows */ }
+      const saved = hook.getUnresolvedIntent();
+      if (saved !== null) return { hook, request: isNewOrderRequest(saved, operation) ? saved : null };
+    }
+    return null;
+  };
+
+  // Success, in the order that can never send the old form twice: the saved draft first, then the saved request.
+  const completeOrder = async (
+    request: NewOrderRequest,
+    hook: typeof directIntent,
+    result: { order_id: string; order_number?: string; warnings?: string[]; notice_marker_failed?: boolean },
+    startSignature: string,
+    idemKey: string,
+    viaMismatch: boolean,
+  ) => {
+    const orderId = result.order_id;
+    const live = liveFormRef.current;
+    const liveSignature = newOrderFormSignature(live);
+    // Edited while the request was out: this page stays, so the person keeps what they are typing.
+    const editedDuringSend = liveSignature !== startSignature;
+    const storedDraftId = readStoredDraftId();
+    let cleanupFailed = false;
+    markDraftFinished(request.draftId, orderId);
+    if (storedDraftId === request.draftId && liveSignature === request.formSignature) {
+      clearDraft();
+      if (readStoredDraftId() !== null) cleanupFailed = true;
+    } else {
+      // The form is not what was sent: it becomes a new sale. Another tab's newer draft is never overwritten here.
+      const nextDraftId = crypto.randomUUID();
+      setDraftId(nextDraftId);
+      if (storedDraftId === request.draftId || storedDraftId === null) flushDraftNow({ ...live, draftId: nextDraftId });
+    }
+    try {
+      await hook.resolveIntent();
+    } catch (resolveError) {
+      cleanupFailed = true;
+      try { Sentry.captureException(toSentryError(resolveError), { tags: { source: 'durable-intent-resolve', page: 'new-order', operation: request.operation } }); } catch { /* reporting cannot change the saved order */ }
+    }
+    // Success-side work never changes the saved-request state: the order exists whatever these do.
+    try {
+      if (!viaMismatch) {
+        for (const w of result.warnings ?? []) toast('warning', 'Inventory: ' + w);
+        trackBusinessEvent('order_created', request.mode === 'rush'
+          ? {
+            message: `Rush order ${result.order_number} created — needs pricing`,
+            data: { orderId, orderNumber: result.order_number ?? null, itemCount: request.lineCount, priceLater: true },
+          }
+          : {
+            message: `Direct order created${request.orderName ? ` (${request.orderName})` : ''}`,
+            data: { orderId, orderName: request.orderName || null, itemCount: request.lineCount },
+          });
+        if (request.mode === 'direct') {
+          await warnIfSavedDirectOrderOverCreditLimit(request.customerId, idemKey, result.notice_marker_failed, toast);
+          // Wave A.2 / P1-7: the customer "Order Confirmed" email goes out at the creation site (orders are born
+          // confirmed). Fire-and-forget; the helper swallows its own errors.
+          sendOrderConfirmedEmail(orderId);
+        }
+      }
+    } catch (effectError) {
+      try { Sentry.captureException(toSentryError(effectError), { tags: { source: 'new-order-after-create', operation: request.operation } }); } catch { /* ignore */ }
+    }
+    if (cleanupFailed) {
+      setFinishedOrder({ orderId, kept: false });
+      toast('warning', 'The order was saved, but this screen could not finish cleaning up. Open the order instead of creating it again.');
+      return;
+    }
+    if (editedDuringSend) {
+      setFinishedOrder({ orderId, kept: true });
+      toast('warning', 'An earlier order was created. Your newer changes stay on this page as a new draft (saved drafts last 4 hours).');
+      return;
+    }
+    if (viaMismatch) {
+      toast('warning', 'An earlier attempt with this request already created an order. Nothing new was created — opening that order now.');
+    } else {
+      toast('success', 'Order created successfully');
+    }
+    if (request.mode === 'direct' && request.requestedDeliveryDate && request.requestedDeliveryDate >= localToday()) {
+      navigate(`/deliveries/new?order=${encodeURIComponent(orderId)}&date=${encodeURIComponent(request.requestedDeliveryDate)}`);
+    } else {
+      navigate(`/orders/${orderId}`);
+    }
+  };
+
+  const submitFrozen = async (request: NewOrderRequest, hook: typeof directIntent, startSignature: string) => {
+    // Captured BEFORE the call: resolving the saved request retires it.
+    const idemKey = hook.getIdempotencyKey();
+    // The approved below-cost reason is added at send time and deliberately not saved (T13, T16).
+    const send: () => Promise<{ data: unknown; error: unknown }> = request.mode === 'rush'
+      ? () => runWithBelowCostApproval((reason) => supabase.rpc('create_rush_order', withBelowCostReason('create_rush_order', {
+        ...request.args,
+        p_idempotency_key: idemKey,
+      }, belowCostReasonFor(idemKey, reason))))
+      : () => runWithBelowCostApproval((reason) => supabase.rpc('create_direct_order_with_credit_notice', withBelowCostReason('create_direct_order', {
+        ...request.args,
+        p_idempotency_key: idemKey,
+      }, belowCostReasonFor(idemKey, reason))));
+    const { data, error } = await send().catch((err: unknown) => {
+      // Refused or backed out of: nothing committed with that reason, so the next try must not resend it (#2617).
+      if (isBelowCostApprovalHandledError(err)) belowCostReasonFor.forget(idemKey);
+      throw err;
+    });
+    if (error) {
+      // An intent refusal carries the order an earlier attempt under this key already created: open it
+      // instead of letting the next click create a second order.
+      const committedOrderId = getCommittedOrderIdFromMismatch(error, request.operation);
+      if (committedOrderId) {
+        await completeOrder(request, hook, { order_id: committedOrderId }, startSignature, idemKey, true);
+        return;
+      }
+      throw error;
+    }
+    const result = assertRpcResult<{ order_id: string; order_number?: string; warnings?: string[]; notice_marker_failed?: boolean }>(data, request.rpc);
+    await completeOrder(request, hook, result, startSignature, idemKey, false);
+  };
+
+  const reportSendFailure = async (error: unknown, request: NewOrderRequest, hook: typeof directIntent, phase: 'first' | 'retry') => {
+    if (isBelowCostApprovalHandledError(error)) {
+      // Backed out of: nothing was sent. Only the press that saved the request may settle it.
+      if (phase === 'first') await hook.resolveIntent().catch((resolveError: unknown) => Sentry.captureException(toSentryError(resolveError), { tags: { source: 'durable-intent-resolve', page: 'new-order' } }));
+      return;
+    }
+    if (error instanceof Error && error.message === UNCERTAIN_MUTATION_RETRY_EXPIRED) {
+      setRetryExpiredSeen(true);
+      toast('error', 'This saved order request is too old to send again safely, so nothing was sent. Check Orders for this customer before creating anything.');
+      return;
+    }
+    if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT) {
+      toast('error', 'This order request changed in another tab, so nothing was sent. Reload this page and check Orders before creating anything.');
+      return;
+    }
+    // A refusal on a RETRY does not prove the first send failed (sign-in expired, role changed), so the saved request stays.
+    if (phase === 'retry' && isDefinitiveRpcRejection(error)) {
+      toast('error', sanitizeError(error));
+      Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'create_order_retry' } });
+      return;
+    }
+    const disposition = await hook.classifyFailure(error);
+    Sentry.captureException(toSentryError(error), { tags: { source: 'critical_action', action: 'create_order' }, extra: { disposition } });
+    if (disposition === 'resolved') {
+      const orderId = findFinishedOrder(request.draftId);
+      if (orderId) setFinishedOrder({ orderId, kept: true });
+      toast('warning', 'This order was already created in another tab. Nothing was sent twice — check Orders.');
+    } else if (disposition === 'definitive') {
+      toast('error', sanitizeError(error));
+    } else {
+      toast('warning', 'No answer came back, so the order may already be saved. Use Finish previous order to confirm it without making a second one.');
+    }
+  };
+
+  const sendRequest = async (saved: NewOrderRequest, hook: typeof directIntent, phase: 'first' | 'retry') => {
+    const startSignature = newOrderFormSignature(liveFormRef.current);
+    let request = saved;
+    try {
+      // A retry claims the saved request exactly as Quick Receive does; it never passes the edited form.
+      if (phase === 'retry') request = await hook.beginIntent(saved, hook.reviewedRequest);
+      await submitFrozen(request, hook, startSignature);
+    } catch (error: unknown) {
+      await reportSendFailure(error, request, hook, phase);
+    }
+  };
+
+  const pressInLock = async (kind: 'create' | 'finish', profileId: string) => {
+    const saved = readSavedRequest();
+    if (saved) {
+      if (kind === 'create') {
+        toast('warning', 'An earlier order request is still waiting. Use Finish previous order first.');
+      } else if (!saved.request) {
+        toast('error', 'The saved order request could not be read, so nothing was sent. Check Orders for this customer before creating anything.');
+      } else {
+        await sendRequest(saved.request, saved.hook, 'retry');
+      }
+      return;
+    }
+    if (previousUnreadable) {
+      toast('error', 'A saved order request could not be read, so nothing was sent. Check Orders for this customer before creating anything.');
+      return;
+    }
+    if (kind === 'finish') {
+      toast('info', 'No earlier order is waiting to be finished.');
+      return;
+    }
+    // Another tab or an earlier press already made this draft's order: nothing is sent.
+    const alreadyCreated = findFinishedOrder(draftId);
+    if (alreadyCreated) {
+      setFinishedOrder({ orderId: alreadyCreated, kept: false });
+      toast('warning', 'This order was already created. Nothing was sent.');
+      return;
+    }
+
     // The customer's rep is only filled once the rep list has loaded: creating before then would quietly miss it (Luna).
     if (picksRep && salesRepsLoad !== 'ready') {
       toast('error', salesRepsLoad === 'failed' ? "The sales reps couldn't load. Retry them under Sales rep, then create the order." : 'The sales reps are still loading. Try again in a moment.');
@@ -628,11 +836,7 @@ export default function NewOrder() {
       toast('error', 'Please add at least one item with quantity');
       return;
     }
-
-    if (!profile) {
-      toast('error', 'Please wait for profile to load');
-      return;
-    }
+    const totalCents = validItems.reduce((sum, i) => sum + Math.round(i.total_price * 100), 0);
 
     // Guardrail: check credit limit before creating order. SKIP for field staff
     // (#2 Codex round 2 HIGH): their order is an UNPRICED rush order ($0), so the
@@ -641,146 +845,75 @@ export default function NewOrder() {
     // to a driver/applicator. The real credit exposure is assessed when an admin
     // prices the order (price_order) and at post time.
     if (!isFieldStaff) {
-      const totalCents = items.filter(i => i.product_id && i.quantity > 0)
-        .reduce((sum, i) => sum + Math.round(i.total_price * 100), 0);
       const creditOk = await checkCreditLimit({ customerId, newAmountCents: totalCents });
       // The hook lets an overridden over-limit warning through and never a check that could not run.
       if (!creditOk) return;
     }
 
-    await submitOrder();
+    // One reviewed snapshot: the credit check above, the arguments and the saved request all come from this render.
+    const form: OrderFormFields = {
+      customerId, orderDate, orderName, notes, customerPoNumber,
+      salesmanId: picksRep ? salesRep.repId ?? undefined : undefined,
+      items,
+    };
+    const facts = {
+      version: 1 as const,
+      draftId,
+      requestedDeliveryDate,
+      orderName,
+      customerId,
+      customerLabel: selectedCustomer.farm_name ?? '',
+      lineCount: validItems.length,
+      totalCents,
+      sentAtMs: Date.now(),
+      formSignature: newOrderFormSignature(liveFormRef.current),
+    };
+    const request: NewOrderRequest = priceLater
+      ? { ...facts, mode: 'rush', operation: 'create_rush_order', rpc: 'create_rush_order', args: buildRushArgs(form, profileId) }
+      : { ...facts, mode: 'direct', operation: 'create_direct_order', rpc: 'create_direct_order_with_credit_notice', args: buildDirectArgs(form, profileId) };
+    const hook = priceLater ? rushIntent : directIntent;
+    let claimed: NewOrderRequest;
+    try {
+      claimed = await hook.beginIntent(request, hook.reviewedRequest);
+    } catch (error) {
+      if (!(error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT)) {
+        Sentry.captureException(toSentryError(error), { extra: { context: 'persist_new_order_intent' } });
+      }
+      toast('error', error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT
+        ? 'Another order request needs to be finished first. Reload this page, then use Finish previous order if it shows. Nothing was sent.'
+        : 'Cannot safely save this order for a retry, so nothing was sent.');
+      return;
+    }
+    // The saved draft carries this sale's id before anything is sent, so a reload comes back to the same sale.
+    flushLatestDraft();
+    await sendRequest(claimed, hook, 'first');
   };
 
-  const submitOrder = async () => {
-    if (!profile) return;
-    const validItems = validIntentItems;
+  const runPress = async (kind: 'create' | 'finish') => {
+    // Taken before anything is awaited: a second click during the credit check or the lock wait is ignored.
+    if (createInFlightRef.current) return;
+    if (!profile) {
+      toast('error', 'Please wait for profile to load');
+      return;
+    }
+    createInFlightRef.current = true;
     setSaving(true);
+    try {
+      await withCreateLock(profile.id, () => pressInLock(kind, profile.id));
+    } catch (err: unknown) {
+      toast('error', sanitizeError(err));
+      Sentry.captureException(err, { tags: { source: 'critical_action', action: 'create_order' } });
+    } finally {
+      createInFlightRef.current = false;
+      setSaving(false);
+    }
+  };
 
-    await runCriticalAction({
-      action: async () => {
-        // Ship-now/price-later (#2): create an UNPRICED rush order (needs_pricing);
-        // prices are finalized later via the order's Set Pricing panel → price_order.
-        if (priceLater) {
-          const rushKey = rushOrderIdem.getKeyFor(rushOrderScope);
-          // Codex round-9 P2: pass the customer PO INTO the SECDEF RPC (it sets it on the
-          // INSERT as owner). The old follow-up `orders.update({customer_po_number})` hit
-          // the is_admin()-only orders UPDATE RLS, so a sales_rep got a false failure
-          // (order already created, PO lost, not retryable) — no direct order UPDATE here.
-          const { data, error } = await runWithBelowCostApproval((reason) => supabase.rpc('create_rush_order', withBelowCostReason('create_rush_order', {
-            ...rushOrderArgs,
-            p_performed_by: profile.id,
-            p_idempotency_key: rushKey,
-          }, belowCostReasonFor(rushKey, reason)))).catch((err: unknown) => {
-            // Refused or backed out of: nothing committed with that reason, so the next try must not resend it (#2617).
-            if (isBelowCostApprovalHandledError(err)) belowCostReasonFor.forget(rushKey);
-            throw err;
-          });
-          if (error) {
-            // Refused as another request's or another person's retry key: nothing changed, so start the next try fresh.
-            // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
-            const bindingRejection = getIdempotencyBindingRejection(error);
-            if (bindingRejection === 'intent' || bindingRejection === 'actor') rushOrderIdem.resetKeyFor(rushOrderScope);
-            // An intent refusal carries the order an earlier attempt under this key already created: open it
-            // instead of letting the next click, with a fresh key, create a second order.
-            const committedOrderId = getCommittedOrderIdFromMismatch(error, 'create_rush_order');
-            if (committedOrderId) {
-              // The refusal means this form differs from the order that committed, so keep the
-              // draft: the edits are not in that order and must stay recoverable (Sol, 2026-10-18).
-              // Written now, from the latest form state (an edit made while the request was pending counts).
-              flushLatestDraft();
-              toast('warning', 'An earlier attempt with this retry already created an order. Nothing new was created — opening that order now. Your current form is kept as a draft.');
-              navigate(`/orders/${committedOrderId}`);
-              // Already reported above: no generic "created" toast on top of it.
-              throw new CriticalActionHandledError('opened the order an earlier attempt created');
-            }
-            throw error;
-          }
-          const rushResult = assertRpcResult<{ order_id: string; order_number: string; warnings?: string[] }>(data, 'create_rush_order');
-          const rushOrderId = rushResult.order_id;
-          rushOrderIdem.resetKeyFor(rushOrderScope);
-          clearDraft();
-          if (rushResult.warnings && rushResult.warnings.length > 0) {
-            for (const w of rushResult.warnings) toast('warning', 'Inventory: ' + w);
-          }
-          trackBusinessEvent('order_created', {
-            message: `Rush order ${rushResult.order_number} created — needs pricing`,
-            data: { orderId: rushOrderId, orderNumber: rushResult.order_number, itemCount: validItems.length, priceLater: true },
-          });
-          // Admin pricing alert is emitted server-side by create_rush_order (SECDEF,
-          // RLS-bypassing) — Codex P2: the frontend insert failed the notifications
-          // RLS for sales_rep/driver/applicator creators (now a real case).
-          navigate(`/orders/${rushOrderId}`);
-          return;
-        }
-        const idemKey = createOrderIdem.getKeyFor(directOrderScope);
-
-        const { data, error } = await runWithBelowCostApproval((reason) => supabase.rpc('create_direct_order_with_credit_notice', withBelowCostReason('create_direct_order', {
-          ...directOrderArgs,
-          p_performed_by: profile.id,
-          p_idempotency_key: idemKey,
-        }, belowCostReasonFor(idemKey, reason)))).catch((err: unknown) => {
-          // Refused or backed out of: nothing committed with that reason, so the next try must not resend it (#2617).
-          if (isBelowCostApprovalHandledError(err)) belowCostReasonFor.forget(idemKey);
-          throw err;
-        });
-
-        if (error) {
-          // Refused as another request's or another person's retry key: nothing changed, so start the next try fresh.
-          // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
-          const bindingRejection = getIdempotencyBindingRejection(error);
-          if (bindingRejection === 'intent' || bindingRejection === 'actor') createOrderIdem.resetKeyFor(directOrderScope);
-          // An intent refusal carries the order an earlier attempt under this key already created: open it
-          // instead of letting the next click, with a fresh key, create a second order.
-          const committedOrderId = getCommittedOrderIdFromMismatch(error, 'create_direct_order');
-          if (committedOrderId) {
-            // The refusal means this form differs from the order that committed, so keep the
-            // draft: the edits are not in that order and must stay recoverable (Sol, 2026-10-18).
-            // Written now, from the latest form state (an edit made while the request was pending counts).
-            flushLatestDraft();
-            toast('warning', 'An earlier attempt with this retry already created an order. Nothing new was created — opening that order now. Your current form is kept as a draft.');
-            navigate(`/orders/${committedOrderId}`);
-            // Already reported above: no generic "created" toast on top of it.
-            throw new CriticalActionHandledError('opened the order an earlier attempt created');
-          }
-          throw error;
-        }
-
-        const result = assertRpcResult<{ order_id: string; warnings?: string[]; notice_marker_failed?: boolean }>(data, 'create_direct_order_with_credit_notice');
-        createOrderIdem.resetKeyFor(directOrderScope);
-        const orderId = result.order_id;
-
-        clearDraft();
-
-        // Show inventory warnings (non-blocking)
-        const warnings = result.warnings;
-        if (warnings && warnings.length > 0) {
-          for (const w of warnings) {
-            toast('warning', 'Inventory: ' + w);
-          }
-        }
-        trackBusinessEvent('order_created', {
-          message: `Direct order created${orderName ? ` (${orderName})` : ''}`,
-          data: { orderId, orderName: orderName || null, itemCount: items.filter((i) => i.product_id).length },
-        });
-
-        await warnIfSavedDirectOrderOverCreditLimit(customerId, idemKey, result.notice_marker_failed, toast);
-
-        // Wave A.2 / P1-7: send the customer "Order Confirmed" email at the
-        // creation site (orders are born at status='confirmed' — there is no
-        // transition to gate on). Fire-and-forget; helper swallows its own errors.
-        sendOrderConfirmedEmail(orderId);
-
-        if (requestedDeliveryDate) {
-          navigate(`/deliveries/new?order=${encodeURIComponent(orderId)}&date=${encodeURIComponent(requestedDeliveryDate)}`);
-        } else {
-          navigate(`/orders/${orderId}`);
-        }
-      },
-      toast,
-      successMessage: 'Order created successfully',
-      setLoading: setSaving,
-      sentryTag: 'create_order',
-    });
+  const handleSave = () => { void runPress('create'); };
+  const handleFinishPrevious = () => { void runPress('finish'); };
+  const startNewOrder = () => {
+    setDraftId(crypto.randomUUID());
+    setFinishedOrder(null);
   };
 
   const filteredProducts = productSearch
@@ -813,6 +946,31 @@ export default function NewOrder() {
   // Running total for the bar that stays on screen; field staff see no prices.
   const createBarTotal = isFieldStaff ? null : orderTotal;
 
+  // The unconfirmed create (#2826), described from its own saved request, never from the form being edited.
+  const previousNotice = (withClear: boolean) => {
+    if (!hasPreviousRequest) return null;
+    const sentAt = previousRequest ? new Date(previousRequest.sentAtMs).toLocaleString() : '';
+    const money = previousRequest?.mode === 'rush' ? 'awaiting pricing' : previousRequest ? fmtUsd(previousRequest.totalCents / 100) : '';
+    return (
+      <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+        {previousUnreadable ? (
+          <p>A saved order request could not be read, so it cannot be sent again. Check Orders for this customer before creating anything.</p>
+        ) : previousExpired ? (
+          <p>
+            This order request is too old to send again safely. Check Orders for {previousRequest?.customerLabel || 'this customer'} on {sentAt} before creating anything.
+          </p>
+        ) : previousRequest ? (
+          <p>
+            Your last Create Order got no answer, so it may already be saved. <strong>Finish previous order</strong> sends
+            it again without making a second one: {previousRequest.customerLabel || 'customer'}, {previousRequest.lineCount} line{previousRequest.lineCount === 1 ? '' : 's'},{' '}
+            {money}, {previousRequest.mode === 'rush' ? 'Rush' : 'Direct'} order, sent {sentAt}. Changes you made since are not in it and stay as a draft.
+          </p>
+        ) : null}
+        {withClear && clearable && <ClearExpiredIntentButton intent={clearable} operation={clearable === directIntent ? 'create_direct_order' : 'create_rush_order'} />}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4">
       {/* Desktop: the header stays on screen like the Quote Builder's (top-16 = TopBar height; -mx/-mt undo
@@ -840,12 +998,26 @@ export default function NewOrder() {
             </div>
           )}
           {!isPhone && (
-            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} />
+            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={hasPreviousRequest} onFinishPrevious={handleFinishPrevious} />
           )}
         </div>
       </div>
 
       <GuardrailBanner warning={creditWarning} onDismiss={dismissCreditWarning} />
+
+      {previousNotice(true)}
+
+      {finishedOrder && (
+        <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-sm text-emerald-900">
+          <span>
+            {finishedOrder.kept
+              ? 'An earlier order was created from this draft. Your newer changes stay on this page as a new draft.'
+              : 'This order was already created.'}
+          </span>
+          <Button size="sm" variant="secondary" onClick={() => navigate(`/orders/${finishedOrder.orderId}`)}>Open the order</Button>
+          {!finishedOrder.kept && <Button size="sm" variant="secondary" onClick={startNewOrder}>Start a new order</Button>}
+        </div>
+      )}
 
       {rupWarnings.length > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-lg p-3">
@@ -1336,8 +1508,9 @@ export default function NewOrder() {
         </div>
       </Modal>
 
+      {isPhone && previousNotice(false)}
       {isPhone && (
-        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} />
+        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={hasPreviousRequest} onFinishPrevious={handleFinishPrevious} />
       )}
     </div>
   );

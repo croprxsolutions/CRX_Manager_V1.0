@@ -31,6 +31,8 @@ const SUPABASE_TOOLS = [
   "mcp__supabase__apply_migration",
   "mcp__50e15046-cf2c-49da-b8df-ceef27768f63__execute_sql",
   "mcp__50e15046-cf2c-49da-b8df-ceef27768f63__get_advisors",
+  "mcp__50e15046-cf2c-49da-b8df-ceef27768f63__get_project",
+  "mcp__50e15046-cf2c-49da-b8df-ceef27768f63__list_edge_functions",
 ];
 const OTHER_TOOLS = ["mcp__github__list_issues", "Bash", "mcp__Claude_Preview__preview_start"];
 

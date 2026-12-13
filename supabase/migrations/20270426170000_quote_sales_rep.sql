@@ -36,10 +36,12 @@
 --      (Mason 2026-12-13: keep today's behavior).
 --   save_quote's answer gains salesman_id (the rep stored), and a change of rep on a saved quote adds a row to the
 --   new quote_rep_changes log (old rep, new rep, who, when; Mason 2026-12-13), readable by admins and sales reps only. Later orders drawn from a booking whose
---   rep changed go to the new rep; orders already made keep theirs (Mason 2026-12-13; no order code changes).
+--   rep changed go to the new rep; orders already made keep theirs (Mason 2026-12-13; no order code changes). Two
+--   exceptions in the unchanged order code: an over-draw extra sale takes the booking order's rep, and a quote an
+--   admin clears (or names an admin on) still credits its rep creator (both wait for #3509; #3655).
 --   Every other line of the three bodies is staging's, byte for byte (md5 pinned below).
 --
--- NOT CHANGED: the public wrappers and every grant; the guard trigger quotes_guard_rep_salesman_20261015 (kept as
+-- NOT CHANGED: the public wrappers and every grant except the direct write on quotes.salesman_id (1a); the guard trigger quotes_guard_rep_salesman_20261015 (kept as
 --   the backstop: a rep may name only themself); how an order takes its rep from a quote (_quote_rep_20270125: the
 --   quote's rep if an active sales rep, else its creator if an active sales rep and not a rollover, else nobody; so a
 --   quote naming an admin credits its rep creator, or nobody, until #3509 settles admins as salespeople); existing rows (no backfill; production has
@@ -130,6 +132,11 @@ REVOKE ALL ON public.quote_rep_changes FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.quote_rep_changes TO authenticated;
 CREATE POLICY quote_rep_changes_select ON public.quote_rep_changes
   FOR SELECT TO authenticated USING ((SELECT public.is_admin()) OR (SELECT public.is_sales_rep()));
+REVOKE ALL ON SEQUENCE public.quote_rep_changes_id_seq FROM PUBLIC, anon, authenticated;
+
+-- 1a. The rep is written only by the quote functions above: no signed-in caller writes quotes.salesman_id
+--     directly (it bypassed these rules and the log; no screen writes it; final Opus review 2026-12-13).
+REVOKE INSERT (salesman_id), UPDATE (salesman_id) ON public.quotes FROM PUBLIC, anon, authenticated;
 
 -- 1b. Helpers.
 CREATE FUNCTION public._quote_payload_rep_20270426(p_payload jsonb)
@@ -1572,6 +1579,13 @@ BEGIN
                      unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS priv
                  WHERE has_table_privilege(api_role, 'public.quote_rep_changes', priv)) THEN
     RAISE EXCEPTION 'QUOTE_SALES_REP_POSTFLIGHT: the rep log is not read-only for admins and sales reps';
+  END IF;
+  -- No signed-in or anonymous caller writes the rep column or the log's id counter directly.
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY['anon', 'authenticated']) AS api_role, unnest(ARRAY['INSERT', 'UPDATE']) AS priv
+              WHERE has_column_privilege(api_role, 'public.quotes', 'salesman_id', priv)
+                 OR has_sequence_privilege(api_role, 'public.quote_rep_changes_id_seq', 'USAGE')
+                 OR has_sequence_privilege(api_role, 'public.quote_rep_changes_id_seq', 'UPDATE')) THEN
+    RAISE EXCEPTION 'QUOTE_SALES_REP_POSTFLIGHT: a signed-in caller can still write the sales rep directly';
   END IF;
 END
 $postflight$;

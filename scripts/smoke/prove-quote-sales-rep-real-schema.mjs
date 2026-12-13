@@ -227,6 +227,10 @@ function story() {
   // 11c. A rep who rolled over a booking naming nobody cannot then claim it (a blank rollover stays blank).
   psql(`SET session_replication_role = replica; UPDATE public.quotes SET salesman_id = NULL, created_by = '${REP}' WHERE id = '${qRolled2}';`);
   o.rolledClaim = refusal(resave(REP, qRolled2, REP)); o.rolledClaimRep = repOf(qRolled2);
+  // 11d. Nor straight to the table, as a signed-in rep or admin (no screen writes the rep column directly).
+  const direct = (uid) => { const r = psql(`${as(uid)} UPDATE public.quotes SET salesman_id = '${uid}' WHERE id = '${qRolled2}'; COMMIT;`, { allowFailure: true });
+    return /permission denied/.test(`${r.stderr}${r.stdout}`) ? 'denied' : 'WROTE'; };
+  o.directWrite = [REP, ADMIN].map(direct).join(','); o.directWriteRep = repOf(qRolled2);
   // 12. An order's rep from its quote is unchanged (#3509 decides admins on orders): a quote naming an active admin
   //     gives its rep creator; naming an active rep gives that rep; naming nobody, the rep creator.
   const q12 = must(create(REP, fNone).res, 'order-rep quote').quote_id;
@@ -307,6 +311,8 @@ try {
     assert.equal(o.rolledOrderRep, REP, '13: orders from a rolled-over quote still credit the rep');
     assert.match(o.rolledClaim, /^QUOTE_REP_NOT_ALLOWED/, '6: the rep who rolled a blank booking over cannot claim it');
     assert.equal(o.rolledClaimRep, 'NULL', '6: and it stays blank');
+    assert.equal(o.directWrite, 'denied,denied', '6: no signed-in rep or admin writes the rep column directly');
+    assert.equal(o.directWriteRep, 'NULL', '6: so the blank rollover is still blank');
     // 13. Order credit on the records each path produced (the real reader, run on that quote).
     assert.equal(o.adminDefaultOrder, `${REP},NULL`, '13: admin default to a rep credits that rep; to an admin, nobody (#3509)');
     assert.equal(o.adminChangeOrder, REP2, '13: an admin change of rep moves later order credit to the new rep');

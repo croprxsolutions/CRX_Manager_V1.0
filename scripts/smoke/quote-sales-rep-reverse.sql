@@ -1324,6 +1324,8 @@ DROP TABLE public.quote_rep_changes;
 DROP FUNCTION public._quote_new_rep_20270426(uuid, uuid);
 DROP FUNCTION public._assert_quote_rep_eligible_20270426(uuid);
 DROP FUNCTION public._quote_payload_rep_20270426(jsonb);
+-- Staging's direct grant on the rep column (20261022101000) comes back.
+GRANT INSERT (salesman_id), UPDATE (salesman_id) ON public.quotes TO authenticated;
 
 DO $post$
 BEGIN
@@ -1341,6 +1343,9 @@ BEGIN
   END IF;
   IF to_regclass('public.quote_rep_changes') IS NOT NULL THEN
     RAISE EXCEPTION 'QUOTE_SALES_REP_REVERSE: the rep log is still there';
+  END IF;
+  IF NOT has_column_privilege('authenticated', 'public.quotes', 'salesman_id', 'UPDATE') THEN
+    RAISE EXCEPTION 'QUOTE_SALES_REP_REVERSE: staging''s grant on the rep column did not come back';
   END IF;
 END
 $post$;

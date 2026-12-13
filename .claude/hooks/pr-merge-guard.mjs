@@ -78,6 +78,8 @@ import { ownerHoldProblem } from "./pr-owner-hold-lib.mjs";
 import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipStateDirs } from "./coderabbit-skip-lib.mjs";
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "./sol-accept-lib.mjs";
 import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "./taha-lane-lib.mjs";
+import { finalOpusReviewCheck, finalOpusWarning } from "./final-opus-review-lib.mjs";
+import { hasReviewReceipt, receiptDirFor } from "./review-receipt-lib.mjs";
 
 const GITHUB_MERGE_TOOL = /merge_pull_request$/i;
 
@@ -543,6 +545,19 @@ function gateRequest(request) {
   }
   // Ordinary feature-branch merges are not production landings; staging is (sol-risk-lib.mjs).
   if (!GATED_MERGE_BASES.includes(base)) return;
+  // Final Opus review warning (final-opus-review-lib.mjs): notice only, printed at this request's allow points
+  // below from data already read here; it never denies and is never read as permission.
+  let laneFiles = null;
+  const opusNotice = () => {
+    if (base !== "staging") return;
+    const cleanReceipt = (sha) => hasReviewReceipt({ head: sha, kind: "opus", verdict: "clean",
+      dir: receiptDirFor(path.resolve(projectDir, execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: projectDir, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }).trim())) });
+    // A crash here would exit the hook and so refuse the merge: the notice must never change the verdict.
+    try {
+      const { problems } = finalOpusReviewCheck({ body: pr.body, headSha: pr.headRefOid, headRefName: pr.headRefName, files: laneFiles, commits: pr.commits, cleanReceipt });
+      process.stderr.write(finalOpusWarning("PR MERGE GATE", pr.number, problems));
+    } catch { /* notice only */ }
+  };
   // Staging-first: main takes only the release and hotfixes, merged by Taha or Mason (sol-risk-lib.mjs).
   const notAgents = agentMergeProblem(base, String(pr.headRefName || ""));
   if (notAgents) deny(`PR MERGE GATE: this merge is refused: ${notAgents}.`);
@@ -560,7 +575,7 @@ function gateRequest(request) {
       headSha: pr.headRefOid,
       tellTaha: (body) => tellTahaOnGitHub({ repo: request.repo, gh: hardGateGh, pullRequest: Number(pr.number), body }),
       tahaApproved: ({ exactHead }) => tahaApprovedOnGitHub({ repo: request.repo, gh: hardGateGh, pullRequest: Number(pr.number), headSha: pr.headRefOid, exactHead }),
-      files: prFilesOnGitHub({ repo: request.repo, gh: hardGateGh, number: Number(pr.number), headSha: pr.headRefOid }),
+      files: (laneFiles = prFilesOnGitHub({ repo: request.repo, gh: hardGateGh, number: Number(pr.number), headSha: pr.headRefOid })),
       dirs: skipStateDirs([payload?.cwd, process.env.CLAUDE_PROJECT_DIR, process.cwd()]),
       notice: (text) => process.stderr.write(text),
     });
@@ -733,6 +748,7 @@ function gateRequest(request) {
         `${!String(carried.mode).startsWith("owner_accepted") && carried.root_review?.owner_accepted === true ? "; the original review's BLOCKER/HIGH findings were owner-accepted by Mason, not fixed" : ""}.\n`,
       );
     }
+    opusNotice();
     advisoryQueue.push(request);
     return;
   }
@@ -746,6 +762,7 @@ function gateRequest(request) {
       `SOL NOT REQUIRED: ${risk.reason} (docs/reference/sol-required-paths.md; Mason, 2026-10-30). ` +
       `Head ${String(headSha).slice(0, 12)} has every check green.\n`,
     );
+    opusNotice();
     advisoryQueue.push(request);
     return;
   }

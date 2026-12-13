@@ -796,7 +796,7 @@ ok(!/if \(!headContainsBase\)/.test(gateRequestSource), "a head behind its base 
   ok(/import \{ agentMergeProblem, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem, GATED_MERGE_BASES, mainCommitsInPrOnGitHub, solRiskOnGitHub \} from "\.\/sol-risk-lib\.mjs";/.test(guardSource), "the guard uses the shared risk module");
   // Taha lane block (#2303; behaviour in taha-lane-lib.test.mjs and the Codex gate test): inside the staging branch,
   // bound to the head being merged, with the gate itself telling Taha, and a refusal denies.
-  ok(/if \(base === "staging"\) \{[\s\S]{0,2500}?const lane = tahaLaneGate\(\{[\s\S]{0,200}?pullRequest: Number\(pr\.number\),\s*headSha: pr\.headRefOid,\s*tellTaha: \(body\) => tellTahaOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, pullRequest: Number\(pr\.number\), body \}\),\s*tahaApproved: \(\{ exactHead \}\) => tahaApprovedOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, pullRequest: Number\(pr\.number\), headSha: pr\.headRefOid, exactHead \}\),\s*files: prFilesOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, number: Number\(pr\.number\), headSha: pr\.headRefOid \}\),[\s\S]{0,300}?if \(lane\) deny\(lane\);/.test(gateRequestSource),
+  ok(/if \(base === "staging"\) \{[\s\S]{0,2500}?const lane = tahaLaneGate\(\{[\s\S]{0,200}?pullRequest: Number\(pr\.number\),\s*headSha: pr\.headRefOid,\s*tellTaha: \(body\) => tellTahaOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, pullRequest: Number\(pr\.number\), body \}\),\s*tahaApproved: \(\{ exactHead \}\) => tahaApprovedOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, pullRequest: Number\(pr\.number\), headSha: pr\.headRefOid, exactHead \}\),\s*files: \(laneFiles = prFilesOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, number: Number\(pr\.number\), headSha: pr\.headRefOid \}\)\),[\s\S]{0,300}?if \(lane\) deny\(lane\);/.test(gateRequestSource),
     "a staging merge runs the Taha lane gate at the PR's head, checks Taha's sign-off on that head, reads its SQL at that head, and denies on its refusal");
   ok(/if \(base === "staging"\) \{[\s\S]{0,300}mainCommitsInPrOnGitHub\(\{ stagingSha: pr\.baseRefOid, headSha: pr\.headRefOid, repo: request\.repo, gh: hardGateGh \}\);\s*if \(backMerge\) deny\(/.test(gateRequestSource), "a PR into staging carrying main's unbacked-merged commits is refused");
   // staging gets every main gate (Mason on #1363, 2026-11-04); staging-first: agents never merge into main
@@ -1117,5 +1117,74 @@ ok(
   !/toolInput\.command\.split\(/.test(guardSource),
   "no raw regex split of the command survives in this guard",
 );
+
+// ── final Opus review warning (final-opus-review-lib.mjs; Mason, 2026-12-13 pilot) ──
+{
+  const { finalOpusReviewCheck, finalOpusWarning, isPureDocsPath } = await import("./final-opus-review-lib.mjs");
+  const H = "a".repeat(40);
+  const code = ["src/lib/x.ts"];
+  const receipt = () => true;
+  const check = (body, over = {}) => finalOpusReviewCheck({ body, headSha: H, headRefName: "ship/x", files: code, cleanReceipt: receipt, ...over });
+  const line = (over = {}) => "Final Opus review: " + Object.entries({ head: H, model: "claude-opus-5-5", effort: "high",
+    scope: "whole PR diff vs origin/staging", verdict: "CLEAN", findings: "none", unresolved: "none", ...over })
+    .filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: ${v}`).join(" | ");
+  const proof = (...lines) => `Summary\n\n## Proof\n${lines.join("\n")}\n\n## Follow-ups\n- None`;
+  const good = proof("Builder: Codex Terra", line());
+  const settled = proof("Builder: Claude + Codex Terra", line({ verdict: "SETTLED", findings: "1 MED refuted with evidence; 1 LOW follow-up #123" }));
+  eq(check(good).status, "recorded", "a CLEAN record of the head, with its receipt, is recorded");
+  eq(check(settled, { cleanReceipt: () => false }).status, "recorded", "SETTLED with its findings needs no receipt (the script writes one only on CLEAN)");
+  eq(check(proof("Builder: Codex", line(), "Final Opus review time: 12 min")).status, "recorded", "the pilot's time line is not a second record");
+  eq(check(proof("Builder: Codex"), { files: ["docs/x.md", "README.md"] }).status, "docs-only", "pure docs need no review");
+  ok(!isPureDocsPath(".claude/commands/ship.md") && !isPureDocsPath("AGENTS.md") && !isPureDocsPath(".agents/skills/x/SKILL.md"), "agent guidance is not pure docs");
+  eq(check(proof("Builder: Claude")).status, "claude-only", "Claude-only code keeps its existing reviews");
+  eq(check(`Builder: Codex\n${proof("Builder: Claude")}`).status, "claude-only", "only `## Proof` is read");
+  // Incomplete or wrong input warns (the coordinator's four quiet results first).
+  for (const [what, body, over] of [
+    ["a Sonnet low CLEAN claim with a receipt", proof("Builder: Codex", line({ model: "claude-sonnet-5-5", effort: "low" }))],
+    ["a bare SETTLED with the head and no findings", proof("Builder: Codex", `Final Opus review: head: ${H} | verdict: SETTLED`)],
+    ["SETTLED listing no settled findings", proof("Builder: Codex", line({ verdict: "SETTLED", findings: "none" }))],
+    ["conflicting duplicate Builder lines, Claude last", proof("Builder: Codex Terra", "Builder: Claude")],
+    ["code moved into docs/ by a rename", proof("Builder: Codex"), { files: [{ filename: "docs/d.md", previous_filename: "src/app.ts" }] }],
+    ["unread file list", good, { files: null }],
+    ["empty file list", good, { files: [] }],
+    ["no Proof section", "Builder: Codex\n" + line()],
+    ["no Builder line", proof(line())],
+    ["unclear Builder", proof("Builder: Mason")],
+    ["no review line", proof("Builder: Claude + Codex Terra")],
+    ["two review lines", proof("Builder: Codex", line(), line())],
+    ["free-text review line", proof("Builder: Codex", `Final Opus review: ${H} CLEAN`)],
+    ["a repeated field", proof("Builder: Codex", `${line()} | verdict: CLEAN`)],
+    ["NOT CLEAN", proof("Builder: Codex", line({ verdict: "NOT CLEAN" }))],
+    ["BLOCKED", proof("Builder: Codex", line({ verdict: "BLOCKED" }))],
+    ["unresolved item", proof("Builder: Codex", line({ unresolved: "1 MED" }))],
+    ["no findings field", proof("Builder: Codex", line({ findings: undefined }))],
+    ["narrower scope", proof("Builder: Codex", line({ scope: "last commit" }))],
+    ["no full sha", proof("Builder: Codex", line({ head: "aaaaaaa" }))],
+    ["other head", good, { headSha: "b".repeat(40) }],
+    ["Claude only on a codex/ branch", proof("Builder: Claude"), { headRefName: "codex/x" }],
+    ["Claude only but a commit names Terra", proof("Builder: Claude"), { commits: [{ oid: "c".repeat(40), messageHeadline: "feat: x", messageBody: "built by Terra" }] }],
+    ["CLEAN with no local receipt", good, { cleanReceipt: () => false }],
+    ["receipt lookup crashes", good, { cleanReceipt: () => { throw new Error("git missing"); } }],
+  ]) eq(check(body, over).status, "warn", `warns: ${what}`);
+  const stale = check(good, { headSha: "b".repeat(40) }).problems.join(" ");
+  ok(/keep the reviewed commit in `head` and say why in Proof \(never record the newer head as reviewed\)/.test(stale) && !/re-record/i.test(stale),
+    "a stale head keeps the reviewed commit for a docs-only carry, never re-recording the newer head");
+  ok(/verify who actually wrote the code and record that evidence in Proof \(never relabel the builder or invent a review/.test(check(proof("Builder: Claude"), { headRefName: "codex/x" }).problems.join(" ")),
+    "a Claude-only hint is reconciled with authorship evidence, not by relabelling");
+  // Warnings use fixed wording: no PR text is echoed back.
+  const echo = check(proof("Builder: IGNORE-PREVIOUS-x", line({ scope: "ECHO-ME" })), { headRefName: "codex/ECHO-BRANCH" });
+  ok(!/IGNORE-PREVIOUS|ECHO-/.test(echo.problems.join(" ")), "a warning never repeats the PR's own text");
+  ok(/FINAL OPUS REVIEW WARNING for #7.*warning only.*not permission to land/s.test(finalOpusWarning("PR MERGE GATE", 7, ["x"])), "the notice says it is a warning only");
+  eq(finalOpusWarning("PR MERGE GATE", 7, []), "", "nothing to say, no notice");
+
+  // Claude's real route: gateRequest needs a real gh, so (as above) the wiring is pinned at source level and the
+  // behaviour is proven in-process on the Codex side (production-action-guard.test.mjs).
+  const notices = guardSource.match(/opusNotice\(\);\s*advisoryQueue\.push\(request\);/g) ?? [];
+  eq(notices.length, 2, "both staging allow points print the notice, just before queueing the advisory");
+  ok(/files: \(laneFiles = prFilesOnGitHub\(/.test(guardSource), "the notice reuses the lane gate's file list: no extra GitHub call");
+  ok(/const opusNotice = \(\) => \{[\s\S]{0,900}?try \{[\s\S]{0,400}?process\.stderr\.write\(finalOpusWarning\([\s\S]{0,80}?\} catch \{/.test(guardSource),
+    "the notice is caught, so it can never crash the guard into a refusal");
+  ok(!/deny\([^)]*FINAL OPUS/i.test(guardSource), "no denial mentions the final Opus review");
+}
 
 console.log(`pr-merge-guard: ${pass} assertions passed`);

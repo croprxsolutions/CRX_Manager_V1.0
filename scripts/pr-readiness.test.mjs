@@ -236,4 +236,23 @@ assert.equal(badCheckLinks([failRun, failStatus, okRun]),
   "  bad check links:\n    - test: https://github.com/o/r/actions/runs/9/job/1\n    - Vercel: https://vercel.com/x");
 assert.match(formatBlock(7, { title: "t", statusCheckRollup: [failRun] }, { nodes: [] }, "NO SOL NEEDED: x", null),
   /1 bad \(test\)\n  bad check links:\n    - test: https:\/\/github\.com/);
+// Final Opus review line (ship.md › Final Opus review): shared logic, a warning, never a READY signal.
+{
+  const { finalOpusLine } = await import("./pr-readiness.mjs");
+  const H = "d".repeat(40);
+  const rec = `Final Opus review: head: ${H} | model: claude-opus-5-5 | effort: high | scope: whole PR diff vs origin/staging | verdict: CLEAN | findings: none | unresolved: none`;
+  const view = (proof, over = {}) => ({ body: `## Proof\n${proof}\n`, headRefOid: H, headRefName: "ship/x", commits: [], ...over });
+  const line = (proof, over = {}, files = ["src/x.ts"], cleanReceipt = () => true) => finalOpusLine({ view: view(proof, over), files, cleanReceipt });
+  assert.equal(line(`Builder: Codex Terra\n${rec}`), "  final Opus review: recorded for this head (self-reported; not proof)");
+  assert.equal(line("Builder: Claude"), "  final Opus review: not needed (Builder says Claude only)");
+  assert.equal(line("Builder: Codex", {}, ["docs/a.md"]), "  final Opus review: not needed (docs only)");
+  // The coordinator's four quiet results now warn through readiness too.
+  assert.match(line(`Builder: Codex\n${rec.replace("claude-opus-5-5", "claude-sonnet-5-5").replace("high", "low")}`), /WARNING - .*`model` is not `claude-opus-5-5`.*`effort` is not `high`/);
+  assert.match(line(`Builder: Codex\nFinal Opus review: head: ${H} | verdict: SETTLED`), /WARNING - .*no `findings` field/);
+  assert.match(line(`Builder: Codex\nBuilder: Claude\n${rec}`), /WARNING - `## Proof` has more than one `Builder:` line/);
+  assert.match(line("Builder: Codex", {}, [{ filename: "docs/d.md", previous_filename: "src/app.ts" }]), /WARNING - .*no `Final Opus review:` line/);
+  assert.match(line(`Builder: Codex\n${rec}`, {}, null), /WARNING - the PR's file list was not read/);
+  assert.match(line(`Builder: Codex\n${rec}`, {}, ["src/x.ts"], () => false), /WARNING - no clean Opus receipt/);
+}
+
 console.log("pr-readiness.test: all assertions passed");

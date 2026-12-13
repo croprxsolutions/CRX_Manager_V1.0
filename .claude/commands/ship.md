@@ -39,6 +39,26 @@ Codex may land a PR into `staging` as an authorized lander (Mason, 2026-12-10), 
 
 Subagent reviewers (Step 3) → **Luna** (`gpt-6-luna`/xhigh, advisory; at most two rounds on a Sol-list change) → **Sol** (`gpt-6.2-sol`/high, rerun after each fix until clean, the only proof the gates accept, Sol-list changes only) → the Codex GitHub App on the PR. Ordinary code off the Sol list gets ONE **Terra** final review (`gpt-6.1-terra`/high, `node scripts/luna-review.mjs --terra`; Mason, 2026-11-23). **Astra** (`gpt-6.3-astra`) reviews plans and designs before code (`plan-contract`, `astra-delegation`) and any change on request (`node scripts/luna-review.mjs --astra`); it is advisory, never replaces Luna or Sol, and its findings count toward the `AGENTS.md` stop rule, but an `--astra` run is never a capped Luna round. Pins: `docs/reference/codex-model-tuning.md`.
 
+## Final Opus review (pilot, Mason 2026-12-13)
+
+**When.** Before an agent merges one of Mason's PRs into `staging` in which any Codex model (Terra, Luna, Sol, Astra, any GPT model) wrote code, including a Terra build Claude committed, mixed work, and a change that also needs Sol, the lander gets one independent, fresh, read-only Claude Opus 5.5 High review of the whole finished PR diff, whoever pushed. It adds to every other review and gate. Not needed: code only Claude wrote, pure documentation (every file `*.md` or under `docs/`, none under `.claude/`, `.codex/`, `.agents/`, `.github/`, `.husky/`, not `AGENTS.md`, `CLAUDE.md` or a `SKILL.md`; a rename counts by both names), Taha's own PRs. Hotfixes and releases are outside the pilot.
+
+**How.** Once, on the final head, not before every push: from a clean checkout of that head with `origin/staging` fetched, `node scripts/run-claude-review.mjs --scope base-staging --model claude-opus-5-5 --effort high`. Only its `Base-staging review decision: CLEAN` is CLEAN. When the PR changes `scripts/run-claude-review.mjs` itself, use the trusted frozen-diff fallback in `.claude/commands/claude-review.md` instead. A missing, BLOCKED, partial, timed-out or other-head, -model or -scope run, or one whose evidence is unavailable, does not count. Any later code change needs a fresh run on the new head.
+
+**Findings.** BLOCKER/HIGH: fix, then a fresh review; the `AGENTS.md` stop rule applies. MED: fix (then review again) or refute with evidence. LOW: fix, refute or give a follow-up home. A NOT CLEAN run whose findings are all settled is SETTLED, never CLEAN; anything unsettled blocks the merge.
+
+**Record** in `## Proof`: exactly one `Builder:` line and, when a Codex model wrote code, exactly one review line in this shape (every field required; never paste the review itself):
+
+```
+Builder: Codex Terra
+Final Opus review: head: <40-char head> | model: claude-opus-5-5 | effort: high | scope: whole PR diff vs origin/staging | verdict: <CLEAN|SETTLED> | findings: <none, or each finding and how it was settled> | unresolved: none
+Final Opus review time: <minutes> min
+```
+
+The time line sits outside the strict fields and is for the pilot review on 2026-12-27.
+
+**Warning, never a gate.** The lander runs `npm run pr-readiness -- <n>` immediately before the merge and reads its `final Opus review:` line; both merge gates (Claude's and Codex's) also print `FINAL OPUS REVIEW WARNING` on stderr when they allow a staging merge whose record is missing, unclear, incomplete or not for the head, or a CLEAN with no local Opus receipt. Both use data already fetched (`.claude/hooks/final-opus-review-lib.mjs`) and read a self-reported description, so no warning is not permission. Correct every warning before merging, except two that stay by design. After later docs-only commits the record keeps the hash actually reviewed and Proof says why (a docs-only carry forward); a newer head is never recorded as reviewed. A `Builder:` Claude-only line on a `codex/` branch or with a commit naming a Codex model is reconciled by verifying who actually wrote the code and recording that evidence in Proof, never by relabelling the builder or inventing a review; mixed or unknown authorship takes the full rule.
+
 ## Step 0 — Branch
 
 Never work on `main` or `staging`: `git fetch origin && git switch -c ship/<slug> origin/staging` (a hotfix: `hotfix/<name>` from `origin/main`). Tell Mason the branch. Re-check the branch right before every commit.

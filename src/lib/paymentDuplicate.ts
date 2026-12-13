@@ -16,6 +16,10 @@ export const PAYMENT_RETRY_REFUSED_MESSAGE =
 const PLAIN_DUPLICATE_MESSAGE =
   'This attempt was not saved. This customer already has a receipt with this check number and amount. '
   + 'Check Payment History first, or ask an admin to';
+/** A refusal that lands after its form was closed: no Record Anyway, but never silent, or a real second check could go unrecorded. */
+export const CLOSED_FORM_DUPLICATE_MESSAGE =
+  'The payment you closed was not saved: that customer already has a receipt with this check number and amount. '
+  + 'Check Payment History first, or ask an admin to';
 
 export interface DuplicateMatch {
   kind: string;
@@ -75,14 +79,17 @@ export function readDuplicateOutcome(err: unknown): DuplicateOutcome | null {
   return { refusal: parseDuplicateDetail(details) };
 }
 
-/** What a duplicate refusal shows: the warning when it carries a token (and this attempt is still the one on screen), else the plain message. */
+/**
+ * What a duplicate refusal shows: the warning when it carries a token (and this attempt is still the one on screen),
+ * else the plain message; a refusal for a closed form says it was not saved.
+ */
 export function showDuplicateRefusal(
   outcome: DuplicateOutcome,
   attemptIsCurrent: boolean,
   openWarning: (outcome: DuplicateOutcome) => void,
   toast: (type: 'error', message: string) => void,
 ): void {
-  if (!attemptIsCurrent) return;
+  if (!attemptIsCurrent) { toast('error', CLOSED_FORM_DUPLICATE_MESSAGE); return; }
   if (outcome.refusal) openWarning(outcome);
   else toast('error', duplicateCheckMessage(outcome));
 }

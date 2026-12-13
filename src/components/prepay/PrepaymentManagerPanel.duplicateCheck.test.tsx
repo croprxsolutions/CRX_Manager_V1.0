@@ -109,7 +109,7 @@ describe('Prepay Credits: the database duplicate-check warning (#3559)', () => {
     expect(splitCalls()).toHaveLength(1);
   });
 
-  it('closing the form during the save ends it: a duplicate reply that lands after the form was closed and reopened opens no warning', async () => {
+  it('closing the form during the save ends it: a duplicate reply that lands after the form was closed and reopened opens no warning, only a not-saved message', async () => {
     let finish: (value: unknown) => void = () => undefined;
     H.rpc.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     await submitCheck();
@@ -123,7 +123,7 @@ describe('Prepay Credits: the database duplicate-check warning (#3559)', () => {
     await act(async () => { finish(refusal()); await Promise.resolve(); });
     expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument();
     expect(splitCalls()).toHaveLength(1);
-    expect(H.toast).not.toHaveBeenCalled();
+    expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/^The payment you closed was not saved/));
   });
 
   it('the fields lock while a save is in flight (Record Anyway resends only what is on screen); Cancel stays usable', async () => {

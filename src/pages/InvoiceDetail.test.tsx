@@ -911,7 +911,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     expect(payCalls()[1][1].p_idempotency_key).toBe(payCalls()[0][1].p_idempotency_key);
   });
 
-  it('a duplicate reply that lands after the form was closed opens no warning and records nothing', async () => {
+  it('a duplicate reply that lands after the form was closed opens no warning, records nothing, and says it was not saved', async () => {
     tables({ data: [], error: null });
     const save = holdSave();
     await submitPayment();
@@ -924,6 +924,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     await act(async () => { save.finish(duplicateRefusal()); await save.heldSave; });
     expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument();
     expect(payCalls()).toHaveLength(1);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^The payment you closed was not saved/)));
   });
 
   it('a refusal that lands after the form closed reopens it with the message', async () => {

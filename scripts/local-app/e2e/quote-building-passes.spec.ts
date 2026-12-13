@@ -15,7 +15,7 @@ const product = (key: string) => ({ id: randomUUID(), name: `Pass ${key} ${run}`
 const P = {
   rate: product('Rate'), qty: product('Qty'), override: product('Override'), hold: product('Hold'),
   freed: product('Freed'), raised: product('Raised'), twice: product('Twice'), a: product('Alpha'), b: product('Beta'),
-  off: product('Off'), notes: product('Notes'), tie: product('Tie'), priced: product('Priced'),
+  off: product('Off'), notes: product('Notes'), tie: product('Tie'), priced: product('Priced'), mixed: product('Mixed'),
 };
 type Product = typeof P.rate;
 let adminId: string;
@@ -306,6 +306,33 @@ const purchasing = (product: Product) => json<{ committed: number; suggested: nu
     SELECT p FROM jsonb_array_elements(public.get_purchasing_plan(6)->'products') p
     WHERE p->>'product_id' = '${product.id}';
     ROLLBACK;`);
+
+test('#3546: a mixed-unit draft explains the correction and stays unchanged', async ({ page }) => {
+  await startDraft(page);
+  await names(page).first().fill('Mixed units');
+  await addLine(page, P.mixed, { first: true, qty: 12 });
+  const id = await save(page);
+  const field = randomUUID();
+  localSql(`BEGIN;
+    INSERT INTO public.fields(id, customer_id, field_name, total_acres, is_active)
+      VALUES ('${field}', '${customerId}', 'West ${run}', 6, true);
+    UPDATE public.quotes SET is_planned = true WHERE id = '${id}';
+    UPDATE public.quote_sections SET field_id = '${field}' WHERE quote_id = '${id}';
+    UPDATE public.quote_items SET price_unit = 'qt' WHERE quote_id = '${id}';
+    COMMIT;`);
+  const before = stored(id);
+  await page.reload();
+  const schedule = card(page, 'Mixed units').getByRole('button', { name: 'Schedule job', exact: true });
+  await schedule.click();
+  const response = page.waitForResponse(r => r.url().endsWith('/rpc/create_job_from_quote_section') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Schedule anyway' }).click();
+  expect((await (await response).json()).message).toBe('JOB_QUOTE_UNIT_MISMATCH');
+  await expect(page.getByText(/Job not scheduled. Match Price unit to the stock unit/).first()).toBeVisible();
+  await expect(schedule).toBeEnabled();
+  await shot(page, 'mixed-units-refused');
+  expect(stored(id)).toEqual(before);
+  expect(localSql(`SELECT count(*) FROM public.jobs WHERE quote_id = '${id}'`)).toBe('0');
+});
 
 test('#3503, #3546 and #3577: order four, then schedule ten against the same product', async ({ page }) => {
   test.setTimeout(120_000);

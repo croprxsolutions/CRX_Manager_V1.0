@@ -1,4 +1,4 @@
--- #3577. Read only. Candidate list for review before rollout. Conservative superset, including accepted bookings with orders. A mixed booking alone
+-- #3577 / #3546. Include Maybe-only mixtures. Read only. Candidate list for review before rollout. Conservative superset, including accepted bookings with orders. A mixed booking alone
 -- is not proof of an error. Never release stock from this report.
 BEGIN READ ONLY;
 WITH draws AS (
@@ -10,6 +10,8 @@ WITH draws AS (
   ) d GROUP BY quote_id, product_id HAVING sum(quantity_drawn) > 0
 ), mixed AS (
   SELECT q.id, q.quote_number, d.product_id, d.drawn,
+         bool_or(u.stock_unit IS NULL OR NOT public._unit_matches_stock_unit(i.unit_size, u.stock_unit)
+                 OR NOT public._unit_matches_stock_unit(i.price_unit, u.stock_unit)) AS unit_problem,
          sum(i.total_units_needed) FILTER (WHERE s.confidence = 'firm') AS firm,
          sum(i.total_units_needed) FILTER (WHERE s.confidence = 'maybe') AS maybe,
          sum(i.total_units_needed) FILTER (WHERE s.confidence IS NULL) AS just_quoting
@@ -17,11 +19,13 @@ WITH draws AS (
   JOIN public.quotes q ON q.id = d.quote_id
   JOIN public.quote_items i ON i.quote_id = d.quote_id AND i.product_id = d.product_id
   JOIN public.quote_sections s ON s.id = i.section_id AND s.quote_id = q.id
-  WHERE q.deleted_at IS NULL AND (q.status IN ('sent', 'revised', 'accepted') OR (q.status = 'draft' AND q.is_planned IS TRUE)) AND i.total_units_needed > 0
+  JOIN public.products p ON p.id = i.product_id
+  CROSS JOIN LATERAL (SELECT coalesce(nullif(btrim(p.inventory_unit), ''), nullif(btrim(p.unit_size), '')) AS stock_unit) u
+  WHERE q.deleted_at IS NULL AND (q.status IN ('sent', 'revised', 'accepted') OR (q.status = 'draft' AND q.is_planned IS TRUE))
   GROUP BY q.id, q.quote_number, d.product_id, d.drawn
-  HAVING bool_or(s.confidence IS NULL) AND bool_or(s.confidence = 'firm')
+  HAVING bool_or(s.confidence IS NULL) AND bool_or(s.confidence IN ('firm', 'maybe'))
 )
-SELECT m.quote_number, p.product_name, m.firm, coalesce(m.maybe, 0) AS maybe, m.just_quoting, m.drawn,
+SELECT m.quote_number, p.product_name, coalesce(m.firm, 0) AS firm, coalesce(m.maybe, 0) AS maybe, m.just_quoting, m.drawn, m.unit_problem,
        h.quantity AS current_hold, h.expires_at, m.id AS quote_id, m.product_id
 FROM mixed m
 JOIN public.products p ON p.id = m.product_id

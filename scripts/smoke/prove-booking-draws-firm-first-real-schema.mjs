@@ -15,7 +15,7 @@ const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-draws-firm-first-reverse.sql');
 const SIG = 'public._booking_line_remaining(uuid)';
 const OLD_MD5 = 'ca21a846e2d802d78b69251b700ddc61';
-const NEW_MD5 = 'e4e8ac347bff67d935d2d0440575cf31';
+const NEW_MD5 = '3be898e85f7ce7271cb890b31e69b9ea';
 const { admin: ADMIN, rep: REP } = USERS;
 const RUN = Date.now().toString(36);
 const lit = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
@@ -126,7 +126,7 @@ const allHolds = () => scalar(`SELECT count(*) || ':' || md5(COALESCE(string_agg
 const H = (qty, date = '2027-06-15') => `[DFF ${RUN}] Herbicide:${qty}@${date}`;
 const bookingOrders = (q) => `SELECT id FROM public.orders WHERE quote_id = '${q}' AND booking_draw`;
 
-function planned(tag, eligible, blank) {
+function planned(tag, eligible, blank, priceUnit = null) {
   const q = randomUUID(), farm = randomUUID(), a = randomUUID(), b = randomUUID();
   psql(`BEGIN; ${claims(ADMIN)}
     INSERT INTO public.customers (id, farm_name) VALUES ('${farm}', '[DFF ${RUN}] ${tag}');
@@ -137,6 +137,7 @@ function planned(tag, eligible, blank) {
     INSERT INTO public.quote_items (quote_id,section_id,product_id,sort_order,price_per_unit,current_cost,total_units_needed,unit_size,calc_mode)
       VALUES ${blank ? `('${q}','${a}','${product}',0,10.00,3.00,${blank},'gal','units_direct')` : ''}
       ${eligible ? `${blank ? ',' : ''} ('${q}','${b}','${product}',0,12.00,3.00,${eligible},'gal','units_direct')` : ''};
+    ${priceUnit ? `UPDATE public.quote_items SET price_unit='${priceUnit}' WHERE section_id='${a}';` : ''}
     COMMIT;`);
   must(rpc(REP, `public.create_quote_version('${q}', '${REP}', 'presented', '${key('send')}', (SELECT row_version FROM public.quotes WHERE id='${q}'))`), 'send planned');
   return { q, a, b };
@@ -299,6 +300,44 @@ function jobChecks() {
   console.log('PASS downgrade, replayed job save, completion and invoice for $150');
 }
 
+function schedulingChecks() {
+  const mixed = planned('mixed', 10, 12, 'qt');
+  const good = planned('cross', 10, 12);
+  const rep = randomUUID();
+  psql(`INSERT INTO auth.users(id,email,raw_user_meta_data)
+    VALUES ('${rep}', '${rep}@example.invalid', '{"full_name":"[DFF] Other Rep","role":"sales_rep"}');`);
+  const access = allowed => psql(`BEGIN; ${claims(ADMIN)}
+    UPDATE public.profiles SET denied_pages = '${allowed ? '{}' : '{jobs}'}' WHERE id = '${rep}'; COMMIT;`);
+  const scheduleAsRep = (j, token) => rpc(rep,
+    `public.create_job_from_quote_section('${j.q}', '${j.a}', '${rep}', '${token}')`);
+  const bad = key('unit'), ok = key('access');
+  const initial = [current(mixed.q), holdRows(mixed.q), holdRows(good.q), jobDraws()];
+  access(false);
+  assert.match(scheduleAsRep(good,ok).out, /INSUFFICIENT_ROLE/);
+  access(true);
+  assert.match(scheduleAsRep(mixed,bad).out, /JOB_QUOTE_UNIT_MISMATCH/);
+  assert.deepEqual([current(mixed.q), holdRows(mixed.q), holdRows(good.q), jobDraws()], initial);
+  assert.equal(scalar(`SELECT count(*) FROM public.idempotency_keys WHERE idempotency_key IN ('${bad}','${ok}');`), '0');
+  assert.equal(scalar(`SELECT count(*) FROM public.jobs WHERE quote_id IN ('${mixed.q}','${good.q}');`), '0');
+  const answer = must(scheduleAsRep(good,ok), 'another authorized rep');
+  assert.deepEqual(must(scheduleAsRep(good,ok),'replay'), answer);
+  assert.equal(jobState(answer.job_id), '12:12');
+  access(false);
+  assert.match(scheduleAsRep(good,ok).out, /INSUFFICIENT_ROLE/);
+  assert.equal(scalar(`SELECT count(*) FROM public.jobs WHERE quote_id='${good.q}';`), '1');
+  console.log('PASS cross-rep scheduling, access on retry, mixed units refused without changing booking, holds or receipts');
+}
+
+function legacyUnits() {
+  const q = book('legacy',[{name:'Good',conf:'firm',qty:10},{name:'Old',conf:'firm',qty:10},{name:'J',qty:10}]);
+  psql(`BEGIN; ${claims(ADMIN)}
+    UPDATE public.quote_items SET unit_size='qt' WHERE quote_id='${q}'
+      AND section_id=(SELECT id FROM public.quote_sections WHERE quote_id='${q}' AND section_name='Old'); COMMIT;`);
+  ledgerDraw(q,4);
+  assert.equal(remaining(q),'Good:0=6,Old:0=10,J:0=10');
+  console.log('PASS incompatible historical line cannot absorb a gallon draw');
+}
+
 function spill() {
   // The 7 earmarked gallons belong to Maybe. The 2 extra come off Firm, not the new blank.
   const q = book('spill',[{name:'M',conf:'maybe',qty:7},{name:'F',conf:'firm',qty:5},{name:'J',qty:10}]);
@@ -453,6 +492,10 @@ try {
     'false:s:search_path=public, pg_temp');
   assert.equal(scalar(`SELECT has_function_privilege('authenticated', '${SIG}', 'EXECUTE') || ':' || has_function_privilege('anon', '${SIG}', 'EXECUTE')
     || ':' || has_function_privilege('service_role', '${SIG}', 'EXECUTE');`), 'false:false:true');
+  const schedulePath = path.join(ROOT, 'supabase', 'migrations', '20270427130000_quote_job_schedule_checks.sql');
+  const guard = applyAsOneMessage(schedulePath, {allowFailure:true});
+  assert.equal(guard.status, 0, guard.stdout + guard.stderr);
+  assert.match(applyAsOneMessage(schedulePath, {allowFailure:true}).stderr, /SCHEDULE_PREFLIGHT/);
   // No re-sync at apply: every hold row (ids, creators, amounts) and every job draw is byte-identical.
   assert.equal(allHolds(), holdsBefore, 'the apply touches no hold');
   assert.equal(jobDraws(), jobsBefore, 'the apply touches no job draw');
@@ -500,6 +543,13 @@ try {
   allocationChecks();
   jobChecks();
 
+  schedulingChecks();
+  legacyUnits();
+  for (const report of ['booking-draws-review.sql', 'just-quoting-review.sql']) {
+    const result = applyText(report, readFileSync(path.join(ROOT, 'scripts', 'smoke', report), 'utf8'), {single:false});
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.output, /mixed/);
+  }
   spill();
   const beforeReverse = jobDraws();
 

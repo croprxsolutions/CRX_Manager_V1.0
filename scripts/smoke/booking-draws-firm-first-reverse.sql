@@ -17,7 +17,7 @@ BEGIN
     RAISE EXCEPTION 'BOOKING_DRAWS_FIRM_FIRST_REVERSE: run this file as one transaction';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._booking_line_remaining(uuid)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = 'e4e8ac347bff67d935d2d0440575cf31') THEN
+                    AND md5(replace(p.prosrc, chr(13), '')) = '3be898e85f7ce7271cb890b31e69b9ea') THEN
     RAISE EXCEPTION 'BOOKING_DRAWS_FIRM_FIRST_REVERSE: _booking_line_remaining is not the 20270426190000 body; write a reviewed rollback for the current body instead';
   END IF;
 END;

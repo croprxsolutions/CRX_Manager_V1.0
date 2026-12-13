@@ -110,6 +110,41 @@ BEGIN
   IF (after_plan->>'over_drawn')::numeric IS DISTINCT FROM 1 OR (after_plan->>'suggested')::numeric IS DISTINCT FROM 3 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: overdraw or job demand incorrect %', after_plan;
   END IF;
+  -- The seven order gallons use Maybe. One fl oz reserves one hundredth
+  -- of a gallon at the shed. It must replace that full hundredth in Purchasing.
+  UPDATE public.quote_product_draws SET quantity_drawn = 7 WHERE quote_id = booking AND product_id = product;
+  UPDATE public.job_chemicals SET quantity = 1, unit = 'fl oz' WHERE job_id = job;
+  -- This synthetic booking is not Planned, so the job edit clears its manual draw.
+  INSERT INTO public.job_product_draws (quote_id, job_id, product_id, quantity_drawn) VALUES (booking, job, product, 0.01);
+  SELECT p INTO STRICT after_plan FROM jsonb_array_elements(public.get_purchasing_plan(6)->'products') p
+    WHERE p->>'product_id' = product::text;
+  IF (after_plan->>'committed')::numeric IS DISTINCT FROM 10 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: rounded job draw left a shortage %', after_plan;
+  END IF;
+  -- No job, partial hold or receipt survives a refusal. A corrected draft
+  -- schedules once with the same retry key.
+  INSERT INTO public.quotes (quote_number, customer_id, created_by, status, is_planned)
+    VALUES ('Q-JS-' || suffix, farm, actor, 'draft', true) RETURNING id INTO booking;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
+    VALUES (booking, 'Schedule', 1) RETURNING id INTO pass;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, total_units_needed, unit_size, price_unit, calc_mode, price_per_unit)
+    VALUES (booking, pass, product, 12, 'Gal', 'qt', 'units_direct', 20);
+  BEGIN
+    PERFORM public.create_job_from_quote_section(booking, pass, actor, 'jq-schedule-' || suffix);
+    RAISE EXCEPTION 'SMOKE_FAIL: mixed units scheduled';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'JOB_QUOTE_UNIT_MISMATCH' THEN RAISE; END IF;
+  END;
+  IF EXISTS (SELECT 1 FROM public.jobs WHERE quote_id = booking)
+     OR EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = 'jq-schedule-' || suffix) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: refused pass left a job or receipt';
+  END IF;
+  UPDATE public.quote_items SET price_unit = 'gal' WHERE section_id = pass;
+  job := (public.create_job_from_quote_section(booking, pass, actor, 'jq-schedule-' || suffix)->>'job_id')::uuid;
+  IF NOT EXISTS (SELECT 1 FROM public.job_chemicals WHERE job_id = job AND quantity = 12 AND unit = 'Gal')
+     OR (public.create_job_from_quote_section(booking, pass, actor, 'jq-schedule-' || suffix)->>'job_id')::uuid IS DISTINCT FROM job THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: corrected pass did not schedule once in gallons';
+  END IF;
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: price-only passes excluded from purchasing demand';
 END;
 $smoke$;

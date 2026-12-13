@@ -127,6 +127,18 @@ BEGIN
      WHERE j.deleted_at IS NULL AND j.status IN ('scheduled', 'in_progress')
        AND jc.customer_supplied IS NOT TRUE AND COALESCE(jc.quantity, 0) > 0 AND abs(jc.quantity) < 'Infinity'::numeric
   ),
+  -- The shed holds max(actual, rounded draw) once per job/product. Attribute
+  -- only a rounding difference to the first line. Never inflate demand to a stale draw.
+  job_need AS (
+    SELECT x.*, x.qty + CASE WHEN x.line_no = 1 AND NOT x.has_problem AND d.quantity_drawn > x.total_qty
+                                  AND d.quantity_drawn <= ceil(x.total_qty * 100) / 100
+                             THEN d.quantity_drawn - x.total_qty ELSE 0 END AS need
+      FROM (SELECT jcl.*, SUM(qty) OVER w AS total_qty, bool_or(unit_problem) OVER w AS has_problem,
+                   ROW_NUMBER() OVER (w ORDER BY line_id) AS line_no
+              FROM jcl
+              WINDOW w AS (PARTITION BY job_id, product_id)) x
+      LEFT JOIN job_product_draws d ON d.job_id = x.job_id AND d.product_id = x.product_id AND d.quote_id = x.quote_id
+  ),
   -- Draws. A job draw belongs to the job's section when that section is on the same booking;
   -- an order draw (quote_product_draws) never records a section. An active job whose line for
   -- the product cannot be converted (Check units, not counted) draws nothing here, so the
@@ -340,9 +352,9 @@ BEGIN
        AND oi.product_id IS NOT NULL AND oi.quantity_remaining > 0 AND oi.quantity_remaining < 'Infinity'::numeric
     UNION ALL
     -- Active jobs (a line that cannot be converted goes to Check units and reserves nothing).
-    SELECT x.product_id, 'job', 'committed', x.job_date, x.qty, x.quote_id, NULL::uuid, x.job_id,
+    SELECT x.product_id, 'job', 'committed', x.job_date, x.need, x.quote_id, NULL::uuid, x.job_id,
            x.quote_section_id, NULL::text, false, x.unit_problem, x.customer_id, false, x.line_id
-      FROM jcl x WHERE x.qty > 0 AND x.qty < 'Infinity'::numeric
+      FROM job_need x WHERE x.need > 0 AND x.need < 'Infinity'::numeric
     UNION ALL
     -- Manual holds: committed today. Shelf-only holds: shelf stock only (class shelf_hold), never bought for.
     SELECT h.product_id, 'hold', CASE h.hold_use WHEN 'manual' THEN 'committed' ELSE 'shelf_hold' END,
@@ -620,7 +632,7 @@ DECLARE
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_proc p WHERE p.oid = plan_oid
-      AND md5(replace(p.prosrc, chr(13), '')) = 'ef4401576b1e04c20533b98825dcc5f6'
+      AND md5(replace(p.prosrc, chr(13), '')) = '10bc300591ca2252c0114ab147d20fa5'
       AND p.prosecdef AND p.provolatile = 's' AND p.proconfig = ARRAY['search_path=public, pg_temp']
   ) OR has_function_privilege('anon', plan_oid, 'EXECUTE')
     OR NOT has_function_privilege('authenticated', plan_oid, 'EXECUTE') THEN

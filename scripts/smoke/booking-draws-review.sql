@@ -8,8 +8,12 @@ WITH bookings AS (
   FROM bookings b CROSS JOIN LATERAL (WITH li AS (
     SELECT qi.id AS item_id, qi.section_id, qi.product_id, qs.needed_by_date,
            COALESCE(qs.sort_order, 0) AS s_sort, COALESCE(qi.sort_order, 0) AS i_sort,
-           qi.total_units_needed AS qty, CASE qs.confidence WHEN 'firm' THEN 0 WHEN 'maybe' THEN 1 ELSE 2 END AS draw_order
+           qi.total_units_needed AS booked_qty,
+           CASE WHEN _unit_matches_stock_unit(qi.unit_size, COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size))
+                THEN qi.total_units_needed ELSE 0 END AS qty,
+           CASE qs.confidence WHEN 'firm' THEN 0 WHEN 'maybe' THEN 1 ELSE 2 END AS draw_order
       FROM quote_items qi
+      JOIN products p ON p.id = qi.product_id
       JOIN quote_sections qs ON qs.id = qi.section_id
      WHERE qi.quote_id = b.id AND qi.product_id IS NOT NULL AND qi.total_units_needed > 0
   ),
@@ -39,8 +43,8 @@ WITH bookings AS (
     SELECT s1.*, GREATEST(COALESCE(dt.total, 0) - SUM(s1.qty - s1.rem1) OVER (PARTITION BY s1.product_id), 0) AS pool
       FROM s1 LEFT JOIN dt ON dt.product_id = s1.product_id
   )
-  SELECT s2.item_id, s2.section_id, s2.product_id, s2.needed_by_date, s2.qty,
-         s2.rem1 - LEAST(s2.rem1, GREATEST(0, s2.pool
+  SELECT s2.item_id, s2.section_id, s2.product_id, s2.needed_by_date, s2.booked_qty,
+         s2.booked_qty - s2.qty + s2.rem1 - LEAST(s2.rem1, GREATEST(0, s2.pool
            - (SUM(s2.rem1) OVER (PARTITION BY s2.product_id
                                  ORDER BY s2.draw_order, s2.needed_by_date DESC NULLS LAST, s2.s_sort DESC, s2.i_sort DESC, s2.item_id DESC
                                  ROWS UNBOUNDED PRECEDING) - s2.rem1)))
@@ -95,4 +99,29 @@ LEFT JOIN LATERAL (
 ) h ON true
 WHERE b.price_only IS NOT NULL
 ORDER BY q.quote_number, pr.product_name, j.job_number;
+-- Include legacy mismatches independently of draws and confidence. No automatic repairs.
+SELECT q.quote_number, q.id AS booking_id, i.section_id, i.product_id, i.unit_size, i.price_unit,
+       u.stock_unit, j.id AS active_job
+FROM public.quotes q
+JOIN public.quote_items i ON i.quote_id = q.id
+JOIN public.products p ON p.id = i.product_id
+CROSS JOIN LATERAL (SELECT coalesce(nullif(btrim(p.inventory_unit), ''), nullif(btrim(p.unit_size), '')) AS stock_unit) u
+LEFT JOIN public.jobs j ON j.quote_id = q.id AND j.quote_section_id = i.section_id
+  AND j.deleted_at IS NULL AND j.status IN ('scheduled','in_progress')
+WHERE (j.id IS NOT NULL OR (q.deleted_at IS NULL AND q.status IN ('draft','sent','revised','accepted')))
+  AND (u.stock_unit IS NULL OR NOT public._unit_matches_stock_unit(i.unit_size, u.stock_unit)
+       OR NOT public._unit_matches_stock_unit(i.price_unit, u.stock_unit))
+ORDER BY q.id, i.section_id, i.product_id;
+-- Job units may legitimately convert. Review even when today's quote differs
+-- or no longer has the product, since the job still reserves real inventory.
+SELECT j.quote_id, j.job_number, j.id AS job_id, c.product_id, c.quantity, c.unit, u.stock_unit
+FROM public.jobs j
+JOIN public.job_chemicals c ON c.job_id = j.id
+JOIN public.products p ON p.id = c.product_id
+CROSS JOIN LATERAL (SELECT coalesce(nullif(btrim(p.inventory_unit), ''), nullif(btrim(p.unit_size), '')) AS stock_unit) u
+WHERE j.deleted_at IS NULL AND j.status IN ('scheduled','in_progress')
+  AND c.customer_supplied IS NOT TRUE
+  AND (u.stock_unit IS NULL OR nullif(btrim(c.unit), '') IS NULL
+       OR NOT public._unit_matches_stock_unit(c.unit, u.stock_unit))
+ORDER BY j.quote_id, j.id, c.product_id;
 ROLLBACK;

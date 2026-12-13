@@ -45,8 +45,12 @@ AS $function$
   WITH li AS (
     SELECT qi.id AS item_id, qi.section_id, qi.product_id, qs.needed_by_date,
            COALESCE(qs.sort_order, 0) AS s_sort, COALESCE(qi.sort_order, 0) AS i_sort,
-           qi.total_units_needed AS qty, CASE qs.confidence WHEN 'firm' THEN 0 WHEN 'maybe' THEN 1 ELSE 2 END AS draw_order
+           qi.total_units_needed AS booked_qty,
+           CASE WHEN _unit_matches_stock_unit(qi.unit_size, COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size))
+                THEN qi.total_units_needed ELSE 0 END AS qty,
+           CASE qs.confidence WHEN 'firm' THEN 0 WHEN 'maybe' THEN 1 ELSE 2 END AS draw_order
       FROM quote_items qi
+      JOIN products p ON p.id = qi.product_id
       JOIN quote_sections qs ON qs.id = qi.section_id
      WHERE qi.quote_id = p_quote_id AND qi.product_id IS NOT NULL AND qi.total_units_needed > 0
   ),
@@ -76,8 +80,8 @@ AS $function$
     SELECT s1.*, GREATEST(COALESCE(dt.total, 0) - SUM(s1.qty - s1.rem1) OVER (PARTITION BY s1.product_id), 0) AS pool
       FROM s1 LEFT JOIN dt ON dt.product_id = s1.product_id
   )
-  SELECT s2.item_id, s2.section_id, s2.product_id, s2.needed_by_date, s2.qty,
-         s2.rem1 - LEAST(s2.rem1, GREATEST(0, s2.pool
+  SELECT s2.item_id, s2.section_id, s2.product_id, s2.needed_by_date, s2.booked_qty,
+         s2.booked_qty - s2.qty + s2.rem1 - LEAST(s2.rem1, GREATEST(0, s2.pool
            - (SUM(s2.rem1) OVER (PARTITION BY s2.product_id
                                  ORDER BY s2.draw_order, s2.needed_by_date DESC NULLS LAST, s2.s_sort DESC, s2.i_sort DESC, s2.item_id DESC
                                  ROWS UNBOUNDED PRECEDING) - s2.rem1)))
@@ -91,7 +95,7 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_proc p
      WHERE p.oid = to_regprocedure('public._booking_line_remaining(uuid)')
-       AND (md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM 'e4e8ac347bff67d935d2d0440575cf31'
+       AND (md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM '3be898e85f7ce7271cb890b31e69b9ea'
             OR p.proowner <> 'postgres'::regrole OR p.prosecdef OR p.provolatile <> 's'
             OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
             OR ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END

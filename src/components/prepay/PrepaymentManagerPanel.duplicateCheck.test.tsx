@@ -126,6 +126,19 @@ describe('Prepay Credits: the database duplicate-check warning (#3559)', () => {
     expect(H.toast).not.toHaveBeenCalled();
   });
 
+  it('the fields lock while a save is in flight (Record Anyway resends only what is on screen); Cancel stays usable', async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    H.rpc.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    await submitCheck();
+    await waitFor(() => expect(splitCalls()).toHaveLength(1));
+    await waitFor(() => expect(screen.getByLabelText('Check # *')).toBeDisabled());
+    expect(screen.getByLabelText('Total Amount *')).toBeDisabled();
+    expect(screen.getByPlaceholderText('0.00')).toBeDisabled();
+    expect(within(screen.getByRole('dialog', { name: /New Check/ })).getByRole('button', { name: /^Cancel/ })).toBeEnabled();
+    await act(async () => { finish(refusal()); await Promise.resolve(); });
+    await screen.findByText('Possible Duplicate Payment');
+  });
+
   it('Cancel on the warning saves nothing', async () => {
     await submitCheck();
     await screen.findByText('Possible Duplicate Payment');

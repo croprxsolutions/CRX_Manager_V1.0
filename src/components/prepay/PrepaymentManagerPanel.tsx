@@ -1201,6 +1201,8 @@ export default function PrepaymentManagerPanel() {
 
       <Modal open={showNewCheck && duplicateCheck === null} onClose={closeNewCheck} title="New Check — Split Into Buckets">
         <div className="space-y-4">
+          {/* Fields lock while a save is in flight, so Record Anyway can only resend what is on screen. */}
+          <fieldset disabled={savingCheck} className="m-0 min-w-0 border-0 p-0 space-y-4">
           <div>
             <label htmlFor="split-check-customer" className="text-sm font-medium text-nav-dark">Customer *</label>
             <CustomerSearchPicker
@@ -1306,6 +1308,7 @@ export default function PrepaymentManagerPanel() {
               </div>
             </div>
           )}
+          </fieldset>
 
           <div className="flex justify-end gap-3 pt-2">
             <Button variant="ghost" onClick={closeNewCheck}>Cancel</Button>

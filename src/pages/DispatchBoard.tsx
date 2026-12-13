@@ -55,7 +55,7 @@ import { supabase, supabaseUntyped, assertRpcResult, hasRpcCode, RpcErrorCodes }
 import { fetchAllRows } from '../lib/pagedRead';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import { generateIdempotencyKey, isDefinitiveRpcRejection } from '../lib/idempotency';
-import { clearPendingRetry, loadPendingRetry, savePendingRetry, type PendingRetry } from '../lib/pendingRetry';
+import { clearPendingRetry, clearPendingRetryIfMatching, loadPendingRetry, savePendingRetry, type PendingRetry } from '../lib/pendingRetry';
 import type { Json } from '../types/supabase';
 import { Sentry } from '../lib/sentry';
 import { JOB_COLUMNS, JOB_CREW_COLUMNS, usesOfficeJobReads } from '../lib/costFields';
@@ -1129,31 +1129,58 @@ function isPendingReassign(value: unknown): value is PendingReassign {
     && typeof v.choice === 'string' && /^(applicator|crew):./.test(v.choice) && typeof v.licenseOverride === 'boolean';
 }
 
-/** Keeps one lost-reply reassign per user in this tab; the ref mirrors state for the key lookup. */
+/** The picker value of a row's current assignee. */
+function assigneeValue(row: Pick<DispatchedListRow, 'applicator_id' | 'crew_id'>) {
+  return row.applicator_id ? `applicator:${row.applicator_id}` : row.crew_id ? `crew:${row.crew_id}` : '';
+}
+
+/**
+ * Keeps one lost-reply reassign per user in this tab (#3543). Storage is re-read on every use, so its
+ * 24-hour expiry is judged when the change is finished, not when the page loaded.
+ */
 function usePendingReassign(performedBy: string) {
   const name = `dispatch-reassign:${performedBy}`;
-  const [pending, setPending] = useState<PendingRetry<PendingReassign> | null>(() => {
+  const read = useCallback(() => {
     const kept = loadPendingRetry(name, isPendingReassign);
     return kept && kept.request.actorId === performedBy ? kept : null;
-  });
-  const ref = useRef(pending);
-  const set = (next: PendingRetry<PendingReassign> | null) => { ref.current = next; setPending(next); };
-  return {
-    pending,
+  }, [name, performedBy]);
+  const [pending, setPending] = useState(read);
+  const sync = useCallback(() => setPending(read()), [read]);
+  const actions = useMemo(() => ({
     /** The kept key when `scope` is the kept, still-replayable change. */
     keyFor: (scope: string) => {
-      const kept = ref.current;
+      const kept = read();
       return kept && !kept.expired
         && reassignScope(kept.request.jobFieldId, kept.request.choice, kept.request.licenseOverride) === scope ? kept.key : undefined;
+    },
+    /** Another location's unfinished change: it must be finished or dismissed first, never silently replaced. */
+    blockedBy: (jobFieldId: string) => {
+      const kept = read();
+      return kept && !kept.expired && kept.request.jobFieldId !== jobFieldId ? kept.request : null;
     },
     /** False when the browser could not keep it: the caller must not send. */
     keep: (key: string, request: PendingReassign) => {
       if (!savePendingRetry(name, key, request)) return false;
-      set(loadPendingRetry(name, isPendingReassign));
+      sync();
       return true;
     },
-    clear: () => { clearPendingRetry(name); set(null); },
-  };
+    /** Clears only this exact request, so a late reply never removes a newer one. */
+    settle: (key: string, request: PendingReassign) => {
+      clearPendingRetryIfMatching({ name, isValidRequest: isPendingReassign, key, actorId: performedBy, request });
+      sync();
+    },
+    /** True when the reloaded list already shows the kept change: it was saved, so nothing is left to finish. */
+    settleIfShown: (rows: DispatchedListRow[]) => {
+      const kept = read();
+      const row = kept && rows.find((r) => r.job_field_id === kept.request.jobFieldId);
+      if (!kept || !row || assigneeValue(row) !== kept.request.choice) return false;
+      clearPendingRetryIfMatching({ name, isValidRequest: isPendingReassign, key: kept.key, actorId: performedBy, request: kept.request });
+      sync();
+      return true;
+    },
+    dismiss: () => { clearPendingRetry(name); sync(); },
+  }), [name, performedBy, read, sync]);
+  return { pending, ...actions };
 }
 
 function reassignScope(jobFieldId: string, choice: string, licenseOverride: boolean) {
@@ -1248,7 +1275,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
   // A reassign whose reply was lost survives a page reload here, so the same change is re-sent
   // with the same key: the server replays what it saved instead of writing it twice (#3543).
   const kept = usePendingReassign(performedBy);
-  const keptKeyFor = kept.keyFor;
+  const { keyFor: keptKeyFor, settleIfShown } = kept;
   // The scope of the write CURRENTLY in flight (or null). On a reload, fetchRows() clears
   // EVERY cached key EXCEPT this one — the only key that legitimately must survive a reload
   // is the outstanding write's, for its own post-commit-error retry; every other cached key
@@ -1289,7 +1316,8 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
   const [undispatchFor, setUndispatchFor] = useState<DispatchedListRow | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   // License-override prompt for a reassign blocked by LICENSE_EXPIRED (admin only).
-  const [licensePrompt, setLicensePrompt] = useState<ReassignTarget | null>(null);
+  // Keeps the refused change's own assignee, never whatever picker happens to be open (#3543).
+  const [licensePrompt, setLicensePrompt] = useState<{ row: ReassignTarget; choice: string } | null>(null);
 
   // Only the newest list load may update the screen (#3542).
   const fetchSeqRef = useRef(0);
@@ -1341,7 +1369,9 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
       }
       if (seq !== fetchSeqRef.current) return;
       // The RPC includes a 7-day completed tail for FieldView's Done section; the office board hides it.
-      setRows(all.filter((r) => r.dispatch_status === 'dispatched'));
+      const current = all.filter((r) => r.dispatch_status === 'dispatched');
+      setRows(current);
+      if (settleIfShown(current)) toast('info', 'Your earlier reassignment was saved.');
     } catch (err) {
       if (seq !== fetchSeqRef.current) return;
       Sentry.captureException(err, { tags: { source: 'fetch', action: 'get_dispatched_list' } });
@@ -1349,7 +1379,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
       setRows([]);
     }
     setLoading(false);
-  }, [toast, filter.applicatorId, filter.crewId]);
+  }, [toast, filter.applicatorId, filter.crewId, settleIfShown]);
 
   useEffect(() => { fetchRows(); }, [fetchRows]);
 
@@ -1385,6 +1415,11 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
     const pendingRequest: PendingReassign = {
       actorId: performedBy, jobFieldId: row.job_field_id, fieldName: row.field_name ?? null, choice, licenseOverride,
     };
+    const blocking = kept.blockedBy(row.job_field_id);
+    if (blocking) {
+      toast('error', `Finish or dismiss the unfinished reassignment of ${blocking.fieldName || 'another location'} first.`);
+      return;
+    }
     // Idempotency key scoped to the FULL intent (row + chosen assignee + override) so a
     // stale key from a committed-but-errored attempt can only replay the IDENTICAL intent,
     // never a changed assignee on the same row (Codex #37 final-6 MED).
@@ -1393,13 +1428,13 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
     // Mark THIS scope in flight so a concurrent fetchRows() (Reload / filter change)
     // preserves only this key, not a stale one (Codex #37 final-8/9). Cleared when the RPC resolves.
     activeScopeRef.current = { kind: 'reassign', scope };
+    const key = getReassignKey(scope);
     try {
       const payload = [{
         job_field_id: row.job_field_id,
         applicator_id: kind === 'applicator' ? id : null,
         crew_id: kind === 'crew' ? id : null,
       }];
-      const key = getReassignKey(scope);
       // Kept before sending: without it a lost reply could not be finished after a reload.
       if (!kept.keep(key, pendingRequest)) {
         activeScopeRef.current = null;
@@ -1417,7 +1452,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
       if (error) throw error;
       assertRpcResult<{ dispatched: number }>(data, 'dispatch_location_with_notices');
       reassignKeysRef.current.delete(scope); // confirmed success → next reassign of this intent is a new action
-      kept.clear();
+      kept.settle(key, pendingRequest);
       toast('success', `Reassigned ${row.field_name || 'location'}${licenseOverride ? ' (license override)' : ''}`);
 
       setReassignFor(null);
@@ -1427,7 +1462,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
     } catch (err) {
       activeScopeRef.current = null; // RPC rejected (network) — no longer in flight; key kept for retry
       // A definitive refusal saved nothing, so there is nothing to finish later; a lost reply stays kept.
-      if (isDefinitiveRpcRejection(err)) kept.clear();
+      if (isDefinitiveRpcRejection(err)) kept.settle(key, pendingRequest);
       if (hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED)) {
         // The override retry is a DIFFERENT intent (licenseOverride flips true), so it
         // already maps to a DIFFERENT scope/key — no stale-key reuse. Drop this
@@ -1435,7 +1470,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
         reassignKeysRef.current.delete(scope);
         if (isAdmin) {
           setReassignFor(null);
-          setLicensePrompt(row);
+          setLicensePrompt({ row, choice });
         } else {
           toast('error', "An applicator's license has expired — an admin can override if needed.");
         }
@@ -1500,7 +1535,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
         crews={crews}
         disabled={actionPending}
         onFinish={(p) => doReassign({ job_field_id: p.jobFieldId, field_name: p.fieldName }, p.choice, p.licenseOverride)}
-        onDismiss={kept.clear}
+        onDismiss={kept.dismiss}
       />
       {/* Assignee filter (criterion #3) */}
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3">
@@ -1714,10 +1749,9 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
         open={licensePrompt !== null}
         onClose={() => setLicensePrompt(null)}
         onConfirm={() => {
-          const row = licensePrompt;
-          const choice = reassignChoice;
+          const prompt = licensePrompt;
           setLicensePrompt(null);
-          if (row) doReassign(row, choice, true);
+          if (prompt) doReassign(prompt.row, prompt.choice, true);
         }}
         title="Applicator License Expired"
         message="The chosen applicator has an expired license. Reassign anyway? The override is recorded."

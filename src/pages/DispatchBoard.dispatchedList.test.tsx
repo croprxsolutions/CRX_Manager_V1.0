@@ -111,36 +111,68 @@ describe('Dispatched List', () => {
     expect(screen.queryByText('BOB-JOB')).not.toBeInTheDocument();
   });
 
-  it('finishes a lost-reply reassign after a reload with the same key, once (#3543)', async () => {
+  async function loseReplyOnReassign(card: () => HTMLElement) {
+    fireEvent.click(await screen.findByRole('button', { name: /Reassign/ }));
+    fireEvent.change(within(card()).getAllByRole('combobox').at(-1)!, { target: { value: 'applicator:app-amy' } });
+    fireEvent.click(within(card()).getByRole('button', { name: /Save/ }));
+    await waitFor(() => expect(h.dispatchCalls).toHaveLength(1));
+  }
+  const northCard = () => screen.getByText('North 80').closest('div.rounded-xl') as HTMLElement;
+
+  it('after a reload, a lost-reply reassign the list already shows is reported saved, not re-sent (#3543)', async () => {
     let committed = false;
     h.listHandler.fn = () => Promise.resolve({
       data: [committed ? h.row('1', 'North 80', 'app-amy', 'Amy Applicator') : h.row('1', 'North 80', 'app-bob', 'Bob Applicator')],
       error: null,
     });
-    // The server saves the change but the reply never arrives.
     h.dispatchHandler.fn = () => { committed = true; return Promise.reject(new TypeError('Failed to fetch')); };
     const first = renderList();
-    fireEvent.click(await screen.findByRole('button', { name: /Reassign/ }));
-    const card = screen.getByText('North 80').closest('div.rounded-xl') as HTMLElement;
-    fireEvent.change(within(card).getAllByRole('combobox').at(-1)!, { target: { value: 'applicator:app-amy' } });
-    fireEvent.click(within(card).getByRole('button', { name: /Save/ }));
-    await waitFor(() => expect(h.dispatchCalls).toHaveLength(1));
-    const firstKey = h.dispatchCalls[0].p_idempotency_key;
+    await loseReplyOnReassign(northCard);
+    expect(await screen.findByText(/may not have finished/)).toBeInTheDocument();
+    first.unmount();
+    renderList();
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledWith('info', 'Your earlier reassignment was saved.'));
+    expect(screen.queryByText(/may not have finished/)).not.toBeInTheDocument();
+    expect(h.dispatchCalls).toHaveLength(1);
+    expect(sessionStorage.length).toBe(0);
+  });
 
-    // Reload the page: the kept change is offered, not forgotten.
+  it('after a reload, an unconfirmed lost-reply reassign is finished with the same key, once (#3543)', async () => {
+    h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
+    h.dispatchHandler.fn = () => Promise.reject(new TypeError('Failed to fetch'));
+    const first = renderList();
+    await loseReplyOnReassign(northCard);
+    const firstKey = h.dispatchCalls[0].p_idempotency_key;
     first.unmount();
     renderList();
     expect(await screen.findByText(/reassignment of North 80 to Amy Applicator may not have finished/)).toBeInTheDocument();
-
-    // The server replays its saved receipt for the same key.
     h.dispatchHandler.fn = () => Promise.resolve({ data: { dispatched: 1 }, error: null });
     fireEvent.click(screen.getByRole('button', { name: /Finish it/ }));
     await waitFor(() => expect(h.dispatchCalls).toHaveLength(2));
     expect(h.dispatchCalls[1].p_idempotency_key).toBe(firstKey);
     expect(h.dispatchCalls[1].p_assignments).toEqual(h.dispatchCalls[0].p_assignments);
     await waitFor(() => expect(screen.queryByText(/may not have finished/)).not.toBeInTheDocument());
-    expect(await screen.findByText('Amy Applicator', { selector: 'span' })).toBeInTheDocument();
     expect(sessionStorage.length).toBe(0);
+  });
+
+  it('an unfinished reassign on one location blocks a new one elsewhere until finished or dismissed (#3543)', async () => {
+    h.listHandler.fn = () => Promise.resolve({
+      data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator'), h.row('2', 'South 40', 'app-bob', 'Bob Applicator')],
+      error: null,
+    });
+    h.dispatchHandler.fn = () => Promise.reject(new TypeError('Failed to fetch'));
+    renderList();
+    fireEvent.click((await screen.findAllByRole('button', { name: /Reassign/ }))[0]);
+    fireEvent.change(within(northCard()).getAllByRole('combobox').at(-1)!, { target: { value: 'applicator:app-amy' } });
+    fireEvent.click(within(northCard()).getByRole('button', { name: /Save/ }));
+    await waitFor(() => expect(h.dispatchCalls).toHaveLength(1));
+    const south = () => screen.getByText('South 40').closest('div.rounded-xl') as HTMLElement;
+    fireEvent.click(within(south()).getByRole('button', { name: /Reassign/ }));
+    fireEvent.change(within(south()).getAllByRole('combobox').at(-1)!, { target: { value: 'applicator:app-amy' } });
+    fireEvent.click(within(south()).getByRole('button', { name: /Save/ }));
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledWith('error', 'Finish or dismiss the unfinished reassignment of North 80 first.'));
+    expect(h.dispatchCalls).toHaveLength(1);
+    expect(screen.getByText(/North 80 to Amy Applicator may not have finished/)).toBeInTheDocument();
   });
 
   it('a deliberate different reassign after a lost reply gets its own key and replaces the kept one (#3543)', async () => {

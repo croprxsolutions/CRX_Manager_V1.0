@@ -29,7 +29,7 @@ UI polish keeps saving, permissions, totals and other app behaviour unchanged.
 - Touch: keep every target at least 44px on touch devices, including iPad.
   Use the full-size `Button.tsx` / `Dropdown.tsx` controls and `.phone-touch`
   from `src/index.css` on phone screens; verify iPad targets separately.
-- Layout: check desktop 1440, iPad 820 and 1180, and phones 360/390/430px.
+- Layout: check phones at 360, 390 and 430px; tablet and breakpoint widths 768, 820, 1024 and 1180px (iPad portrait and landscape); and desktop at 1280, 1366, 1440 and 1920px (the one list; `DESIGN.md` points here).
   With `PageHeader.tsx`, `DataTable.tsx` and `MobileCardList.tsx`, ensure no page
   horizontal scroll, no big empty regions, and a reachable primary action.
 - Access: give `Input.tsx`, `Dropdown.tsx` and `DatePicker.tsx` visible labels
@@ -39,7 +39,7 @@ UI polish keeps saving, permissions, totals and other app behaviour unchanged.
 ### Before you open the PR
 
 - [ ] Reuse the kit files above and follow `DESIGN.md`.
-- [ ] Check all six widths above, touch targets and the primary action.
+- [ ] Check all eleven widths above, touch targets and the primary action.
 - [ ] Check loading, empty, error and permission-denied states.
 - [ ] Check input labels, visible focus and keyboard navigation.
 - [ ] Run `npm run check:code-health`; fix regressions, never raise the baseline.
@@ -374,7 +374,7 @@ Rules for new pages and for any page a screen-cleanup PR touches. Existing pages
 - `Button` shows no arrow unless you pass `showChevron`. Hand-built buttons follow the same rule.
 
 ### Count bubbles
-- A count beside a tab or jump pill is a small round bubble. On the selected tab or pill it is solid `crx-green` with white text (or white with green text when the pill itself is solid green). On the others it is gray-100 with gray-600 text.
+- A count beside a tab or jump pill is a small round bubble. On the selected tab or pill it is solid `crx-green` with white text (or white with green text when the pill itself is solid green). On the other tabs it is `crx-green-light` with `crx-green` text (`Tabs.tsx`); on the other jump pills it is gray-100 with gray-600 text (`SectionJumpBar.tsx`).
 
 ### Form errors and placeholders
 - Error text and the required asterisk are `red-600`, and an input in error has a `red-500` border. Placeholders are `gray-500`, never lighter (gray-400 fails contrast on white). Keyboard focus shows a full-strength `crx-green` ring. An element with no focus classes of its own gets a 2px `crx-green` outline from `src/index.css` (`crx-green-on-dark` inside the dark backgrounds listed there), never the browser's default.
@@ -423,7 +423,7 @@ The rules for screens built or redesigned with the kit in `src/components/ui/`. 
 - Tables: priority columns stay at 1024px and wider; below 768px rows become cards. The page never scrolls sideways.
 - Headings: the two-tone accent word is for the page title only, not every card title.
 - PDFs follow the layout the owner knows from the old billing software: company block left, logo centred with the document name, document details right, a bill-to block where a window envelope shows it, plain grey table headers, totals right, terms and page number in the footer. No full-width colour banners.
-- Check at 360, 390, 768, 1024, 1280, 1366, 1440 and 1920px before calling a screen done.
+- Check every width in the UI rulebook's Layout line (top of this file) before calling a screen done.
 
 ---
 

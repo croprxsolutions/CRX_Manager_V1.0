@@ -109,6 +109,9 @@ function verify() {
   for (const actor of [ADMIN, OPEN_REP, REMAINDERS_ONLY, DELIVERIES_ONLY]) {
     assert.equal(attempt(actor, scheduleThenCancel(actor, 'remupd-ok-' + actor)), 'ok|scheduled>pending', actor);
   }
+  // A rep denied both pages is refused on the app's path by the follow-up page rule (#3557, 20270424060000).
+  assert.equal(attempt(BOTH_DENIED, schedule(BOTH_DENIED, 'remupd-denied')),
+    '42501|PAGE_ACCESS_DENIED: deliveries, delivery-remainders');
   // Inactive, office and driver stay refused on the app's path too.
   for (const actor of [INACTIVE_REP, OFFICE, DRIVER]) {
     assert.equal(attempt(actor, schedule(actor, 'remupd-role-' + actor)), 'P0001|INSUFFICIENT_ROLE', actor);

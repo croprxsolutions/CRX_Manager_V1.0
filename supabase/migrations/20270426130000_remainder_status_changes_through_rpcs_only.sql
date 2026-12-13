@@ -11,13 +11,15 @@ DO $preflight$
 DECLARE
   v_pol record;
 BEGIN
-  -- Replace only the reviewed policies (20260511060000); refuse if either drifted or another write policy exists.
+  -- Replace only the reviewed policies (20260511060000); refuse if any write policy drifted or another one exists.
+  -- The admin-only DELETE policy is pinned too, so no rep write path survives the apply unnoticed.
   FOR v_pol IN
     SELECT e.policyname, e.cmd, e.reviewed_md5,
            md5(coalesce(p.qual, '') || '|' || coalesce(p.with_check, '') || '|' || array_to_string(p.roles, ',') || '|' || p.permissive) AS live_md5
     FROM (VALUES
         ('del_rem_update', 'UPDATE', '2b8f43c7a00b7548793bc3ac1a8ea09d'),
-        ('del_rem_insert', 'INSERT', 'ee7c54839ccebc1970829f682374c2ba')
+        ('del_rem_insert', 'INSERT', 'ee7c54839ccebc1970829f682374c2ba'),
+        ('del_rem_delete', 'DELETE', '8541f0991b28d512dc95b423500ca491')
     ) AS e(policyname, cmd, reviewed_md5)
     LEFT JOIN pg_catalog.pg_policies p
       ON p.schemaname = 'public' AND p.tablename = 'delivery_remainders' AND p.policyname = e.policyname AND p.cmd = e.cmd
@@ -27,7 +29,7 @@ BEGIN
     END IF;
   END LOOP;
   IF (SELECT count(*) FROM pg_catalog.pg_policies
-       WHERE schemaname = 'public' AND tablename = 'delivery_remainders' AND cmd IN ('UPDATE', 'INSERT', 'ALL')) <> 2 THEN
+       WHERE schemaname = 'public' AND tablename = 'delivery_remainders' AND cmd <> 'SELECT') <> 3 THEN
     RAISE EXCEPTION 'REMAINDER_WRITE_PREFLIGHT: unexpected extra write policy on delivery_remainders';
   END IF;
 END;
@@ -50,8 +52,12 @@ BEGIN
                   WHERE schemaname = 'public' AND tablename = 'delivery_remainders' AND policyname = 'del_rem_insert'
                     AND cmd = 'INSERT' AND permissive = 'PERMISSIVE' AND roles = '{authenticated}'
                     AND qual IS NULL AND with_check = 'is_admin()')
+     OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policies
+                  WHERE schemaname = 'public' AND tablename = 'delivery_remainders' AND policyname = 'del_rem_delete'
+                    AND cmd = 'DELETE' AND permissive = 'PERMISSIVE' AND roles = '{authenticated}'
+                    AND qual = 'is_admin()' AND with_check IS NULL)
      OR (SELECT count(*) FROM pg_catalog.pg_policies
-          WHERE schemaname = 'public' AND tablename = 'delivery_remainders' AND cmd IN ('UPDATE', 'INSERT', 'ALL')) <> 2 THEN
+          WHERE schemaname = 'public' AND tablename = 'delivery_remainders' AND cmd <> 'SELECT') <> 3 THEN
     RAISE EXCEPTION 'POSTFLIGHT_REMAINDER_WRITE_POLICY_CHANGED';
   END IF;
 END;

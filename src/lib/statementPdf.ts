@@ -43,6 +43,7 @@ const fmtDate = (d: string) =>
   new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
 
 const ACCOUNT_POSITION_BLOCK_HEIGHT = 64;
+const PREPAY_LINE_HEIGHT = 14;
 const FOOTER_SAFE_BOTTOM_OFFSET = 32;
 
 function reserveAccountPositionSpace(
@@ -50,8 +51,10 @@ function reserveAccountPositionSpace(
   currentY: number,
   margin: number,
   pageH: number,
+  hasPrepay: boolean,
 ): number {
-  if (currentY + ACCOUNT_POSITION_BLOCK_HEIGHT <= pageH - FOOTER_SAFE_BOTTOM_OFFSET) {
+  const blockHeight = ACCOUNT_POSITION_BLOCK_HEIGHT + (hasPrepay ? PREPAY_LINE_HEIGHT : 0);
+  if (currentY + blockHeight <= pageH - FOOTER_SAFE_BOTTOM_OFFSET) {
     return currentY;
   }
 
@@ -76,7 +79,7 @@ export async function generateStatementPdf(
   const mode = options?.mode ?? data.mode ?? 'summary';
   const showShares = options?.show_shares ?? true;
   const asOfDate = options?.as_of_date ?? data.as_of_date;
-  const { grossOpenInvoiceCents, openCreditCents, netAccountPositionCents } =
+  const { grossOpenInvoiceCents, openCreditCents, availablePrepayCents, netAccountPositionCents } =
     getStatementAccountPosition(data);
 
   let y = 0;
@@ -131,7 +134,7 @@ export async function generateStatementPdf(
 
   // ── Customer Info + Balance Box ────────────────────────────────────
   const c = data.customer;
-  const boxH = 112;
+  const boxH = availablePrepayCents > 0 ? 127 : 112;
   doc.setFillColor(...LIGHT_BG);
   doc.roundedRect(margin, y, pageW - margin * 2, boxH, 4, 4, 'F');
 
@@ -189,9 +192,14 @@ export async function generateStatementPdf(
   doc.setTextColor(...GRAY);
   doc.text(`${data.transactions.length} open invoice(s)`, rightX, y + 74, { align: 'right' });
   doc.text(`Unapplied credits: ${fmt(openCreditCents)}`, rightX, y + 89, { align: 'right' });
+  let netLineY = y + 104;
+  if (availablePrepayCents > 0) {
+    doc.text(`Available prepayment: ${fmt(availablePrepayCents)}`, rightX, netLineY, { align: 'right' });
+    netLineY += 15;
+  }
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(...CHARCOAL);
-  doc.text(`Net account position: ${fmt(netAccountPositionCents)}`, rightX, y + 104, { align: 'right' });
+  doc.text(`Net account position: ${fmt(netAccountPositionCents)}`, rightX, netLineY, { align: 'right' });
 
   y += boxH + 15;
 
@@ -311,11 +319,10 @@ function drawSummaryTransactions(
   // Keep the complete account-position block above the footer. autoTable can
   // finish close enough to the page bottom that drawing these rows in place
   // would overlap the footer or put the net position off-page.
-  y = reserveAccountPositionSpace(doc, y, margin, pageH);
-
   // Account position summary: gross invoices remain separate from credits.
-  const { grossOpenInvoiceCents, openCreditCents, netAccountPositionCents } =
+  const { grossOpenInvoiceCents, openCreditCents, availablePrepayCents, netAccountPositionCents } =
     getStatementAccountPosition(data);
+  y = reserveAccountPositionSpace(doc, y, margin, pageH, availablePrepayCents > 0);
   doc.setDrawColor(200, 200, 200);
   doc.line(pageW - margin - 200, y, pageW - margin, y);
   y += 14;
@@ -328,6 +335,11 @@ function drawSummaryTransactions(
   doc.setFont('helvetica', 'normal');
   doc.text('Unapplied Credits:', pageW - margin - 200, y);
   doc.text(fmt(openCreditCents), pageW - margin, y, { align: 'right' });
+  if (availablePrepayCents > 0) {
+    y += 14;
+    doc.text('Available Prepayment:', pageW - margin - 200, y);
+    doc.text(fmt(availablePrepayCents), pageW - margin, y, { align: 'right' });
+  }
   y += 16;
   doc.setFontSize(11);
   doc.setFont('helvetica', 'bold');
@@ -517,10 +529,10 @@ function drawDetailedTransactions(
   }
 
   // ── Account Position ───────────────────────────────────────────
-  const { grossOpenInvoiceCents, openCreditCents, netAccountPositionCents } =
+  const { grossOpenInvoiceCents, openCreditCents, availablePrepayCents, netAccountPositionCents } =
     getStatementAccountPosition(data);
   y += 10;
-  y = reserveAccountPositionSpace(doc, y, margin, pageH);
+  y = reserveAccountPositionSpace(doc, y, margin, pageH, availablePrepayCents > 0);
   doc.setDrawColor(200, 200, 200);
   doc.line(pageW - margin - 220, y, pageW - margin, y);
   y += 14;
@@ -533,6 +545,11 @@ function drawDetailedTransactions(
   doc.setFont('helvetica', 'normal');
   doc.text('Unapplied Credits:', pageW - margin - 220, y);
   doc.text(fmt(openCreditCents), pageW - margin, y, { align: 'right' });
+  if (availablePrepayCents > 0) {
+    y += 14;
+    doc.text('Available Prepayment:', pageW - margin - 220, y);
+    doc.text(fmt(availablePrepayCents), pageW - margin, y, { align: 'right' });
+  }
   y += 16;
   doc.setFontSize(12);
   doc.setFont('helvetica', 'bold');
@@ -708,10 +725,10 @@ function drawRemittanceStub(
   asOfDate: string,
   currentY: number,
 ) {
-  try {
+  // No try/catch: a failure printing the stub's prepayment or net figure must abort the PDF, never print a partial stub.
   const c = data.customer;
   const aging = data.aging;
-  const { grossOpenInvoiceCents, openCreditCents, netAccountPositionCents } =
+  const { grossOpenInvoiceCents, openCreditCents, availablePrepayCents, netAccountPositionCents } =
     getStatementAccountPosition(data);
   doc.setFontSize(8);
   doc.setFont('helvetica', 'bold');
@@ -828,32 +845,46 @@ function drawRemittanceStub(
   doc.text(fmtDate(asOfDate), margin + 455, accountY);
 
   const balanceY = accountY + 18 + accountNameExtraHeight;
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...GRAY);
-  doc.text('Gross open:', margin, balanceY);
-  doc.setFont('helvetica', 'bold');
-  const balColor = grossOpenInvoiceCents > 0 ? RED : CRX_GREEN;
-  doc.setTextColor(...balColor);
-  doc.text(fmt(grossOpenInvoiceCents), margin + 65, balanceY);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...GRAY);
-  doc.text('Credits:', margin + 180, balanceY);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  doc.text(fmt(openCreditCents), margin + 225, balanceY);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...GRAY);
-  doc.text('Net position:', margin + 350, balanceY);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  doc.text(fmt(netAccountPositionCents), margin + 415, balanceY);
+  const hasPrepay = availablePrepayCents > 0;
+  const money = [grossOpenInvoiceCents, openCreditCents, availablePrepayCents, netAccountPositionCents].map(fmt);
+  // Four figures share one row only while every value is short; a long value moves the prepayment
+  // and net position to a second row so nothing overprints.
+  const twoRows = hasPrepay && money.some((m) => m.length > 9);
+  const label = (text: string, x: number, yy: number) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(...GRAY);
+    doc.text(text, x, yy);
+  };
+  const figure = (text: string, x: number, yy: number, color: readonly [number, number, number] = CHARCOAL) => {
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...color);
+    doc.text(text, x, yy);
+  };
+  const grossColor = grossOpenInvoiceCents > 0 ? RED : CRX_GREEN;
+  let lastRowY = balanceY;
+  label('Gross open:', margin, balanceY);
+  figure(money[0], margin + 65, balanceY, grossColor);
+  label('Credits:', margin + (hasPrepay && !twoRows ? 108 : 180), balanceY);
+  figure(money[1], margin + (hasPrepay && !twoRows ? 146 : 225), balanceY);
+  if (!hasPrepay) {
+    label('Net account position:', margin + 320, balanceY);
+    figure(money[3], margin + 415, balanceY);
+  } else if (!twoRows) {
+    label('Available prepayment:', margin + 198, balanceY);
+    figure(money[2], margin + 290, balanceY);
+    label('Net account position:', margin + 342, balanceY);
+    figure(money[3], margin + 434, balanceY);
+  } else {
+    lastRowY = balanceY + 12;
+    label('Available prepayment:', margin, lastRowY);
+    figure(money[2], margin + 92, lastRowY);
+    label('Net account position:', margin + 250, lastRowY);
+    figure(money[3], margin + 342, lastRowY);
+  }
 
   // Payment line, or a credit-covered-account instruction that cannot be
-  // mistaken for a remittance request.
-  const payY = sy + 108 + accountNameExtraHeight;
+  // mistaken for a remittance request. Placed below the last balance row.
+  const payY = Math.max(sy + 108 + accountNameExtraHeight, lastRowY + 16);
   doc.setFontSize(10);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(...CHARCOAL);
@@ -863,13 +894,9 @@ function drawRemittanceStub(
     doc.line(margin + 80, payY, pageW - margin, payY);
   } else {
     doc.setFontSize(8);
-    doc.text('Credits cover open invoices.', margin, payY);
+    doc.text(hasPrepay ? 'Credits and prepayment cover open invoices.' : 'Credits cover open invoices.', margin, payY);
     doc.setFont('helvetica', 'normal');
     doc.text('Call before sending payment.', margin, payY + 12);
-  }
-  } catch (e) {
-    // eslint-disable-next-line no-console
-    console.error('statementPdf: drawRemittanceStub failed', e);
   }
 }
 

@@ -55,6 +55,8 @@ const renderedStatement: DetailedStatementData = {
   outstanding_balance_cents: 10_000,
   open_credit_cents: 2_500,
   net_account_position_cents: 7_500,
+  prepay_available_cents: 0,
+  amount_due_cents: 7_500,
   as_of_date: '2026-08-03',
   mode: 'summary',
 };
@@ -142,7 +144,7 @@ describe('statement PDF real renderer', () => {
     for (const line of expectedNameLines) expect(finalPageCommands).toContain(line);
     expect(finalPageCommands).toContain('Gross open:');
     expect(finalPageCommands).toContain('Credits:');
-    expect(finalPageCommands).toContain('Net position:');
+    expect(finalPageCommands).toContain('Net account position:');
     expect(finalPageCommands).toContain('Amount Paid  $');
   });
 
@@ -262,6 +264,7 @@ describe('statement PDF real renderer', () => {
       ...renderedStatement,
       open_credit_cents: 12_500,
       net_account_position_cents: -2_500,
+      amount_due_cents: -2_500,
     };
 
     const doc = await generateStatementPdf(creditCoveredStatement);
@@ -282,6 +285,7 @@ describe('statement PDF real renderer', () => {
       ...renderedStatement,
       open_credit_cents: 10_000,
       net_account_position_cents: 0,
+      amount_due_cents: 0,
     };
 
     const doc = await generateStatementPdf(zeroBalanceStatement);
@@ -293,6 +297,94 @@ describe('statement PDF real renderer', () => {
     expect(pageCommands).toContain('CONTACT CROP RX BEFORE PAYMENT:');
     expect(pageCommands).toContain('Phone: 618-843-0413');
     expect(pageCommands).toContain('Website: www.croprxsolutions.com');
+  });
+
+  describe('available prepayment (#3629, real renderer)', () => {
+    // $100.01 owed, no memos, $25.02 prepay -> $74.99 due
+    const prepayStatement = {
+      ...renderedStatement,
+      outstanding_balance_cents: 100_01,
+      open_credit_cents: 0,
+      net_account_position_cents: 100_01,
+      prepay_available_cents: 25_02,
+      amount_due_cents: 74_99,
+      transactions: [{ ...renderedStatement.transactions[0], total_amount_cents: 100_01, balance_cents: 100_01, net_due_cents: 100_01 }],
+    } as unknown as DetailedStatementData;
+
+    it.each(['summary', 'detailed'] as const)('%s: prints $25.02 prepayment and $74.99 due in header, totals and stub on one page', async (mode) => {
+      const doc = await generateStatementPdf({ ...prepayStatement, mode });
+      const pageCommands = doc.internal.pages.flat().join('\n');
+
+      expect(doc.getNumberOfPages()).toBe(1);
+      expect(pageCommands).toContain('Available prepayment: $25.02');
+      expect(pageCommands).toContain('Net account position: $74.99');
+      expect(pageCommands).toContain('Available Prepayment:');
+      expect(pageCommands).toContain('Available prepayment:');
+      expect(pageCommands).toContain('($74.99)');
+      expect(pageCommands).toContain('($25.02)');
+      expect(pageCommands).toContain('PLEASE MAIL WITH PAYMENT TO:');
+      expect(pageCommands).not.toContain('Net account position: $100.01');
+    });
+
+    it('prepayment covering the invoices switches the stub to call-before-paying wording', async () => {
+      const covered = {
+        ...prepayStatement,
+        prepay_available_cents: 100_01,
+        amount_due_cents: 0,
+      } as unknown as DetailedStatementData;
+      const doc = await generateStatementPdf(covered);
+      const pageCommands = doc.internal.pages.flat().join('\n');
+
+      expect(pageCommands).not.toContain('PLEASE MAIL WITH PAYMENT TO:');
+      expect(pageCommands).not.toContain('Amount Paid  $');
+      expect(pageCommands).toContain('CONTACT CROP RX BEFORE PAYMENT:');
+      expect(pageCommands).toContain('Credits and prepayment cover open invoices.');
+    });
+
+    it('memo and prepayment together: $100.00 - $25.00 - $10.00 = $65.00 due', async () => {
+      const both = {
+        ...renderedStatement,
+        open_credit_cents: 25_00,
+        net_account_position_cents: 75_00,
+        prepay_available_cents: 10_00,
+        amount_due_cents: 65_00,
+      } as unknown as DetailedStatementData;
+      const doc = await generateStatementPdf(both);
+      const pageCommands = doc.internal.pages.flat().join('\n');
+
+      expect(pageCommands).toContain('Net account position: $65.00');
+      expect(pageCommands).toContain('Available prepayment: $10.00');
+      expect(pageCommands).toContain('Unapplied credits: $25.00');
+    });
+
+    it('no prepayment: the statement prints no prepayment wording', async () => {
+      const none = {
+        ...renderedStatement,
+        prepay_available_cents: 0,
+        amount_due_cents: 75_00,
+      } as unknown as DetailedStatementData;
+      const doc = await generateStatementPdf(none);
+      const pageCommands = doc.internal.pages.flat().join('\n');
+
+      expect(pageCommands).not.toMatch(/prepay/i);
+      expect(pageCommands).toContain('Net account position: $75.00');
+    });
+
+    it('a very large prepayment still fits on the page (one page, nothing dropped)', async () => {
+      const big = {
+        ...prepayStatement,
+        outstanding_balance_cents: 1_234_567_89,
+        net_account_position_cents: 1_234_567_89,
+        prepay_available_cents: 999_999_99,
+        amount_due_cents: 234_567_90,
+      } as unknown as DetailedStatementData;
+      const doc = await generateStatementPdf(big);
+      const pageCommands = doc.internal.pages.flat().join('\n');
+
+      expect(doc.getNumberOfPages()).toBe(1);
+      expect(pageCommands).toContain('Available prepayment: $999,999.99');
+      expect(pageCommands).toContain('Net account position: $234,567.90');
+    });
   });
 
   it('draws exactly one footer on every page', async () => {

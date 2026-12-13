@@ -21,6 +21,7 @@ const H = vi.hoisted(() => ({
   rpcCalls: [] as Array<{ name: string; args: Record<string, unknown> }>,
   emailLogFilters: [] as unknown[][],
   sendEmail: vi.fn(),
+  statementOverride: {} as Record<string, Record<string, unknown>>,
 }));
 
 const reply = (rows: unknown[] = [], error: { message: string } | null = null, eqCalls?: unknown[][]) => {
@@ -62,9 +63,12 @@ vi.mock('../lib/db', async () => {
         if (name === 'get_detailed_statement_data') {
           const id = String(args.p_customer_id);
           return reply({
-            customer: { farm_name: `Farm ${id}`, email: `${id}@example.com` },
+            customer: { id, farm_name: `Farm ${id}`, email: `${id}@example.com` },
             transactions: [{ id: `t-${id}` }],
-            outstanding_balance_cents: 100, open_credit_cents: 0, net_account_position_cents: 100,
+            as_of_date: String(args.p_as_of_date), mode: String(args.p_mode),
+            outstanding_balance_cents: 100, open_credit_cents: 0, prepay_available_cents: 0,
+            amount_due_cents: 100, net_account_position_cents: 100,
+            ...(H.statementOverride[id] ?? {}),
           } as unknown as unknown[]);
         }
         return reply();
@@ -95,6 +99,7 @@ beforeEach(() => {
   H.emailLog = [];
   H.emailLogFails = false;
   H.rpcCalls = [];
+  H.statementOverride = {};
   H.emailLogFilters = [];
   H.sendEmail.mockResolvedValue({ success: true });
 });
@@ -235,5 +240,55 @@ describe('AR Aging Last emailed column', () => {
     await renderAging();
     await waitFor(() => expect(screen.getAllByText('Could not load')).toHaveLength(3));
     expect(screen.queryByText('None on record')).toBeNull();
+  });
+});
+
+describe('AR Aging statement emails with prepayment (#3629)', () => {
+  const emailAll = async () => {
+    await renderAging();
+    fireEvent.click(box('Big Farm'));
+    fireEvent.click(box('Bigger Acres'));
+    return screen;
+  };
+
+  it('uses the v2 key, and a customer with no open invoice gets no email', async () => {
+    await emailAll();
+    H.statementOverride.c2 = { transactions: [], prepay_available_cents: 5000, amount_due_cents: -5000 };
+    fireEvent.click(screen.getByRole('button', { name: /Email 2 statements/ }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Email Statements' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Email 2 statements' }));
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(1));
+    const arg = H.sendEmail.mock.calls[0][0];
+    expect(arg.customer_id).toBe('c1');
+    expect(arg.idempotency_key).toMatch(/^statement-email-c1-\d{4}-\d{2}-\d{2}-v2$/);
+  });
+
+  it('sends nothing, and names the customer, when one statement cannot be trusted', async () => {
+    await emailAll();
+    H.statementOverride.c2 = { amount_due_cents: 1 };
+    fireEvent.click(screen.getByRole('button', { name: /Email 2 statements/ }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Email Statements' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Email 2 statements' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('Bigger Acres')));
+    expect(H.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('Send again uses a new random id per press; the same press keeps its id', async () => {
+    await emailAll();
+    const press = async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Send again \(2\)/ }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Send Statements Again' });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Send again/ }));
+      await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(H.sendEmail.mock.calls.length));
+    };
+    await press();
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(2));
+    await press();
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(4));
+    const keys = H.sendEmail.mock.calls.map(([a]) => a.idempotency_key as string);
+    expect(keys[0]).toMatch(/-v2-r[0-9a-f-]+$/);
+    // c1 key of press 1 differs from c1 key of press 2; both customers share one id within a press.
+    expect(keys[0]).not.toBe(keys[2]);
+    expect(keys[0].split('-r')[1]).toBe(keys[1].split('-r')[1]);
   });
 });

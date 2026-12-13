@@ -3276,6 +3276,10 @@ export interface DetailedStatementData {
   open_credit_cents: number;
   /** Gross open invoices less unapplied credit memos; may be negative. */
   net_account_position_cents: number;
+  /** The customer's unapplied prepayment (customers.prepay_balance_cents), read in the same snapshot. */
+  prepay_available_cents: number;
+  /** Gross open invoices less unapplied credit memos less available prepayment; may be negative. */
+  amount_due_cents: number;
   as_of_date: string;
   mode: 'summary' | 'detailed';
 }

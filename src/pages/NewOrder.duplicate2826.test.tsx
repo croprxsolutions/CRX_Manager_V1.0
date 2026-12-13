@@ -42,6 +42,8 @@ const H = vi.hoisted(() => {
     approval: vi.fn(),
     // Simulates the page dying between 4.2 step 1 (draft) and step 2 (resolve the saved request).
     crashAfterDraft: { armed: false, reads: 0 },
+    // The Direct over-limit follow-up after a save; a test may hold it to type during the post-save work.
+    creditNotice: vi.fn(() => Promise.resolve()),
   };
 });
 
@@ -66,6 +68,10 @@ vi.mock('../hooks/useGuardrails', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   useCreditLimitCheck: () => ({ warning: null, check: H.creditCheck, dismiss: () => {} }),
 }));
+vi.mock('../lib/creditLimit', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  warnIfSavedDirectOrderOverCreditLimit: () => H.creditNotice(),
+}));
 vi.mock('../hooks/useIsPhone', () => ({ useIsPhone: () => H.isPhone.value }));
 vi.mock('../contexts/BelowCostApprovalContext', () => ({ useBelowCostApproval: () => ({ runWithBelowCostApproval: H.approval }) }));
 vi.mock('../lib/newOrderIntent', async (importOriginal) => {
@@ -73,7 +79,13 @@ vi.mock('../lib/newOrderIntent', async (importOriginal) => {
   return {
     ...actual,
     readStoredDraftId: () => {
-      if (H.crashAfterDraft.armed && ++H.crashAfterDraft.reads === 2) throw new Error('page died');
+      // The first read after a create cleared the saved draft: the check right after the clear (the screen also reads on render).
+      if (H.crashAfterDraft.armed && H.calls.some((call) => call.name.startsWith('create_'))
+        && window.localStorage.getItem('crx_form_draft_new-order') === null) {
+        H.crashAfterDraft.armed = false;
+        H.crashAfterDraft.reads += 1;
+        throw new Error('page died');
+      }
       return actual.readStoredDraftId();
     },
   };
@@ -151,6 +163,8 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     H.approval.mockImplementation((attempt: (reason: string | null, detail: null) => Promise<unknown>) => attempt(null, null));
     H.crashAfterDraft.armed = false;
     H.crashAfterDraft.reads = 0;
+    H.creditNotice.mockReset();
+    H.creditNotice.mockImplementation(() => Promise.resolve());
     window.localStorage.clear();
     window.sessionStorage.clear();
     globalThis.indexedDB = new IDBFactory();
@@ -568,6 +582,58 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
       await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', 'This order was already created. Nothing was sent.'));
     }
     expect(createCalls()).toHaveLength(2);
+  });
+
+  // Sol r3: an edit typed while the post-save work (the Direct credit follow-up) runs is kept, not lost to navigation.
+  it('keeps an edit typed during the post-save work, and does not navigate', async () => {
+    seedDraft();
+    let releaseNotice!: () => void;
+    H.creditNotice.mockImplementation(() => new Promise<void>((resolve) => { releaseNotice = resolve; }));
+    H.createReplies.push(savedReply('order-1'));
+    await openFilledForm();
+    press();
+    await waitFor(() => expect(H.creditNotice).toHaveBeenCalled());
+    fireEvent.change(notesField(), { target: { value: EDITED_NOTES } });
+    await act(async () => { releaseNotice(); });
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/newer changes stay on this page/)));
+    expect(H.navigate).not.toHaveBeenCalled();
+    await waitFor(() => expect(savedNotes()).toBe(EDITED_NOTES));
+    expect(createCalls()).toHaveLength(1);
+  });
+
+  // Sol r3: another tab saved edits under this sale's id; finishing from a tab still showing the sold form keeps them.
+  it('finishing keeps edits another tab saved under the same sale, as a new draft', async () => {
+    seedDraft();
+    H.createReplies.push(lostReply, savedReply('order-1'));
+    await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const oldId = String(savedDraft()?.draftId);
+    press();
+    await waitForFinishButton();
+    const stored = JSON.parse(String(window.localStorage.getItem(DRAFT_KEY))) as { savedAt: number; data: Record<string, unknown> };
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...stored, data: { ...stored.data, notes: EDITED_NOTES } }));
+    finish();
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/order-1'));
+    expect(savedNotes()).toBe(EDITED_NOTES);
+    expect(savedDraft()?.draftId).not.toBe(oldId);
+  });
+
+  // Sol r3: Start a new order in a stale tab never deletes or overwrites another tab's unsent draft.
+  it('Start a new order leaves another tab\'s draft alone', async () => {
+    seedDraft();
+    await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const oldId = String(savedDraft()?.draftId);
+    markDraftFinished(oldId, 'order-5');
+    press();
+    const other = { savedAt: Date.now(), data: { ...savedDraft(), draftId: 'other-tab-draft', notes: EDITED_NOTES } };
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify(other));
+    fireEvent.click(await screen.findByRole('button', { name: 'Start a new order' }));
+    await waitFor(() => expect(notesField()).toHaveValue(''));
+    fireEvent.change(notesField(), { target: { value: 'typed in the stale tab' } });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(savedDraft()?.draftId).toBe('other-tab-draft');
+    expect(savedNotes()).toBe(EDITED_NOTES);
   });
 
   // Phone: the same Finish control sits on the bottom bar.

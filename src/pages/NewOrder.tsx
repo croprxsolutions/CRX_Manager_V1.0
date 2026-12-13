@@ -41,6 +41,8 @@ import {
   effectsRanFor,
   newOrderFormSignature,
   readStoredDraftId,
+  readStoredDraftSignature,
+  rekeyStoredDraft,
   sentAtNow,
   withCreateLock,
   type NewOrderRequest,
@@ -206,7 +208,10 @@ export default function NewOrder() {
   const [draftId, setDraftId] = useState(() => crypto.randomUUID());
   const draftState = { draftId, customerId, orderName, orderDate, requestedDeliveryDate, customerPoNumber, notes, items, priceLater, salesRepId: salesRep.repId, salesRepFilled: salesRep.filledId, salesRepFor: salesRep.filledFor };
   const liveFormRef = useLatestRef(draftState);
-  const { draft, clearDraft, flushNow: flushDraftNow, flushLatest: flushLatestDraft } = useFormDraft<typeof draftState>('new-order', draftState);
+  // A tab never writes over a different sale's draft that another tab saved (Sol r3): it saves only into an empty slot or its own.
+  const storedSlotId = readStoredDraftId();
+  const ownsDraftSlot = storedSlotId === null || storedSlotId === draftId;
+  const { draft, clearDraft, flushNow: flushDraftNow, flushLatest: flushLatestDraft } = useFormDraft<typeof draftState>('new-order', ownsDraftSlot ? draftState : undefined);
 
   // Restore draft on mount (runs once after loading completes)
   const [draftRestored, setDraftRestored] = useState(false);
@@ -635,6 +640,14 @@ export default function NewOrder() {
     return null;
   };
 
+  // The form is not what was sent: it becomes a new sale. Another tab's newer draft is never overwritten here.
+  const keepAsNewSale = (request: NewOrderRequest) => {
+    const nextDraftId = crypto.randomUUID();
+    setDraftId(nextDraftId);
+    const storedDraftId = readStoredDraftId();
+    if (storedDraftId === request.draftId || storedDraftId === null) flushDraftNow({ ...liveFormRef.current, draftId: nextDraftId });
+  };
+
   // Success, in the order that can never send the old form twice: the saved draft first, then the saved request.
   const settleSale = async (request: NewOrderRequest, hook: typeof directIntent, orderId: string, startSignature: string) => {
     const live = liveFormRef.current;
@@ -648,15 +661,16 @@ export default function NewOrder() {
     if (liveSignature === request.formSignature) {
       // The form on screen IS the order just made: never kept under a new id, where the finished check could not see it
       // (Sol r2 HIGH). Another tab's draft, or none (another tab already cleared it), is left alone.
-      if (storedDraftId === request.draftId) {
+      // The saved draft is cleared only when it is exactly the sold form; edits another tab saved under this sale (Sol r3)
+      // are in no order, so they stay as a new sale.
+      if (storedDraftId === request.draftId && readStoredDraftSignature() === request.formSignature) {
         clearDraft();
         if (readStoredDraftId() !== null) cleanupFailed = true;
+      } else if (storedDraftId === request.draftId) {
+        rekeyStoredDraft(crypto.randomUUID());
       }
     } else {
-      // The form is not what was sent: it becomes a new sale. Another tab's newer draft is never overwritten here.
-      const nextDraftId = crypto.randomUUID();
-      setDraftId(nextDraftId);
-      if (storedDraftId === request.draftId || storedDraftId === null) flushDraftNow({ ...live, draftId: nextDraftId });
+      keepAsNewSale(request);
     }
     try {
       await hook.resolveIntent();
@@ -716,6 +730,13 @@ export default function NewOrder() {
     if (!mountedRef.current) {
       // The person left New Order while this was out: never pull them back to a page they were not on.
       toast('success', `Order${result.order_number ? ` ${result.order_number}` : ''} was created. Find it under Orders.`, { sticky: true });
+      return;
+    }
+    // Edited while the cleanup and follow-up work above ran: the first look could not see it, so it is kept the same way (Sol r3).
+    if (newOrderFormSignature(liveFormRef.current) !== sent.startSignature) {
+      keepAsNewSale(request);
+      setFinishedOrder({ orderId, kept: true });
+      toast('warning', 'An earlier order was created. Your newer changes stay on this page as a new draft (saved drafts last 4 hours).');
       return;
     }
     if (viaMismatch) {
@@ -993,9 +1014,16 @@ export default function NewOrder() {
 
   const handleSave = () => { void runPress('create'); };
   const handleFinishPrevious = () => { void runPress('finish'); };
+  // A cleared request may already be an order (the server cannot say): its sale never comes back with Create on (Sol r3).
+  const forgetClearedSale = () => {
+    const saleId = previousRequest?.draftId;
+    if (saleId && readStoredDraftId() === saleId) clearDraft();
+    startNewOrder();
+  };
   // A blank form with a new sale id, so it can never be an accidental copy of the order just made.
   const startNewOrder = () => {
-    clearDraft();
+    // Only this tab's own draft: another tab's unsent draft is never deleted from here (Sol r3).
+    if (readStoredDraftId() === draftId) clearDraft();
     setDraftId(crypto.randomUUID());
     setFinishedOrder(null);
     setCustomerId('');
@@ -1064,7 +1092,7 @@ export default function NewOrder() {
     return (
       <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
         <p>{previousMessage()}</p>
-        {withClear && clearable && <ClearExpiredIntentButton intent={clearable} operation={clearable === directIntent ? 'create_direct_order' : 'create_rush_order'} />}
+        {withClear && clearable && <ClearExpiredIntentButton intent={clearable} operation={clearable === directIntent ? 'create_direct_order' : 'create_rush_order'} onCleared={forgetClearedSale} />}
       </div>
     );
   };

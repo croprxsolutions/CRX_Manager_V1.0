@@ -110,10 +110,17 @@ describe('replay-binding batch 2 call sites keep the key on a receipt refusal', 
     expect(settle).toContain('const live = liveFormRef.current;');
     expect(settle).toContain('const liveSignature = newOrderFormSignature(live);');
     expect(settle.match(/clearDraft\(\)/g)).toHaveLength(1);
-    // Only the exact sold form is cleared, and only from this request's own stored draft; it is never re-saved under a
-    // new id, where the finished check could not see it (Sol r2 HIGH).
-    expect(settle).toMatch(/if \(liveSignature === request\.formSignature\) \{[^}]*?if \(storedDraftId === request\.draftId\) \{\s*\n\s*clearDraft\(\);/);
-    expect(settle).toMatch(/\} else \{[\s\S]*?flushDraftNow\(\{ \.\.\.live, draftId: nextDraftId \}\);/);
+    // Only the exact sold form is cleared, and only when this request's own stored draft is that form too; it is never
+    // re-saved under a new id, where the finished check could not see it (Sol r2 HIGH). Other edits saved under the
+    // sale are kept under a new id (Sol r3).
+    expect(settle).toMatch(/if \(liveSignature === request\.formSignature\) \{[^}]*?if \(storedDraftId === request\.draftId && readStoredDraftSignature\(\) === request\.formSignature\) \{\s*\n\s*clearDraft\(\);/);
+    expect(settle).toMatch(/\} else if \(storedDraftId === request\.draftId\) \{\s*\n\s*rekeyStoredDraft\(crypto\.randomUUID\(\)\);/);
+    expect(settle).toMatch(/\} else \{\s*\n\s*keepAsNewSale\(request\);/);
+    const keep = source.slice(source.indexOf('const keepAsNewSale = '), source.indexOf('const settleSale = async'));
+    expect(keep).toContain('flushDraftNow({ ...liveFormRef.current, draftId: nextDraftId });');
+    // An edit typed during the post-save work is kept the same way before any navigation (Sol r3).
+    const complete = source.slice(source.indexOf('const completeOrder = async'), source.indexOf('// The order exists once the reply is in'));
+    expect(complete).toMatch(/if \(newOrderFormSignature\(liveFormRef\.current\) !== sent\.startSignature\) \{\s*\n\s*keepAsNewSale\(request\);[\s\S]*?return;[\s\S]*navigate\(/);
     expect(source).toMatch(/flushLatestDraft\(\);\s*\n\s*await sendRequest\(claimed, hook, 'first', pressSignature\);/);
   });
 

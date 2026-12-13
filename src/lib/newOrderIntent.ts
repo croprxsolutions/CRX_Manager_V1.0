@@ -187,5 +187,25 @@ export function readStoredDraftId(): string | null {
   }
 }
 
+/** The signature of the draft this browser has saved right now (null when none or unreadable). */
+export function readStoredDraftSignature(): string | null {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem('crx_form_draft_new-order') ?? 'null') as { data?: Parameters<typeof newOrderFormSignature>[0] } | null;
+    return parsed?.data ? newOrderFormSignature(parsed.data) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Gives the saved draft a new sale id and keeps its contents: edits another tab saved under a sale that is now ordered. */
+export function rekeyStoredDraft(draftId: string): void {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem('crx_form_draft_new-order') ?? 'null') as { data?: object } | null;
+    if (parsed?.data) window.localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ ...parsed, data: { ...parsed.data, draftId } }));
+  } catch {
+    // Unavailable: the edits stay under the ordered sale's id, where Create says the order exists and sends nothing.
+  }
+}
+
 /** The clock, read outside the screen so the screen's own code stays free of time reads. */
 export const sentAtNow = (): number => Date.now();

@@ -442,6 +442,9 @@ red('E18', 'returning one check batch through the real return function is stored
   okResult(call(admin, `SELECT public.record_returned_check(NULL, ${q(today)}, 'Invented bank return', ${q(admin)}, ${q(randomUUID())}, ${q(jsonOf(batch).credit_ids[0])});`), 'return');
   const stored = localSql(`SELECT count(*) FROM public.money_reversals WHERE customer_id = ${q(farm.id)} AND kind = 'returned_check'`);
   console.log(`        return of a two-bucket batch stored ${stored} reversal row(s)`);
+  const second = call(admin, `SELECT public.record_returned_check(NULL, ${q(today)}, 'Invented second return', ${q(admin)}, ${q(randomUUID())}, ${q(jsonOf(batch).credit_ids[1])});`);
+  assert(!second.ok && /CHECK_ALREADY_RETURNED/.test(second.err), `the batch was returned a second time: ${second.err ?? second.out}`);
+  assert.equal(localSql(`SELECT count(*) FROM public.money_reversals WHERE customer_id = ${q(farm.id)} AND kind = 'returned_check'`), stored, 'the refused second return still wrote a row');
   okResult(prepay(admin, farm, { ref: REF, total: 10001 }), 'the check entered again after the return');
 });
 
@@ -633,7 +636,7 @@ red('P30', 'owner, SECURITY DEFINER, search path and grants of all five function
   const writers = localSql(`SELECT string_agg(proname, ', ' ORDER BY proname) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
     AND prosrc ~* 'insert\\s+into\\s+(public\\.)?prepay_credits' AND prosrc ~* 'source_type' AND prosrc LIKE '%''check''%'`);
   console.log(`        functions that insert source_type check prepay credits: ${writers}`);
-  assert(writers.includes('_create_prepay_check_splits_replay_impl_20261015'));
+  assert.equal(writers, '_create_prepay_check_splits_replay_impl_20261015', 'an unexpected function also inserts check prepay credits: it would bypass the customer lock');
 });
 
 red('P16r', 'the reverse script restores the previous functions exactly (an old-tab call with the token fails there), and the migration applies cleanly again afterwards (P34)', () => {
@@ -654,6 +657,59 @@ red('P16r', 'the reverse script restores the previous functions exactly (an old-
   const fresh = newFarm('P16r2');
   okResult(pay(admin, fresh, { total: 10001, ref: REF }), 'payment after re-applying');
   mustRefuse(prepay(admin, fresh, { ref: REF, total: 10001 }), 'prepay after re-applying');
+});
+
+red('P38', 'a signed-in user cannot write the override log event type directly; ordinary activity inserts still work; Record Anyway still writes the event (definer writers bypass the policy)', () => {
+  const farm = newFarm('P38');
+  const ins = (type, uid) => call(uid, `INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
+    VALUES (${q(type)}, 'Invented forged entry', ${q(uid)}, 'customer', ${q(farm.id)}, ${q(farm.id)});`);
+  for (const [who, uid] of [['office', office], ['sales rep', rep], ['admin', admin]]) {
+    const r = ins('duplicate_check_recorded_anyway', uid);
+    assert(!r.ok && /row-level security/i.test(r.err), `${who} wrote the override log event directly: ${r.err ?? r.out}`);
+  }
+  assert.equal(overrides(farm), 0);
+  okResult(ins('note_added', office), 'an ordinary activity insert by office');
+  const reset = ins('auth_password_reset_forged', office);
+  assert(!reset.ok && /row-level security/i.test(reset.err), 'the earlier reset-row rule must still hold');
+  okResult(pay(admin, farm, { total: 10001, ref: REF }), 'first receipt');
+  const key = randomUUID();
+  const token = tokenOf(mustRefuse(pay(office, farm, { total: 10001, ref: REF, key }), 'warning'));
+  okResult(pay(office, farm, { total: 10001, ref: REF, key, token }), 'Record Anyway');
+  assert.equal(overrides(farm), 1, 'Record Anyway must still write exactly one override row');
+  const prepayFarm = newFarm('P38b');
+  okResult(prepay(admin, prepayFarm, { ref: REF, total: 10001 }), 'first prepay');
+  const key2 = randomUUID();
+  const token2 = tokenOf(mustRefuse(prepay(office, prepayFarm, { ref: REF, total: 10001, key: key2 }), 'prepay warning'));
+  okResult(prepay(office, prepayFarm, { ref: REF, total: 10001, key: key2, token: token2 }), 'prepay Record Anyway');
+  assert.equal(overrides(prepayFarm), 1);
+});
+
+red('P39', 'the token also covers the number the warning showed: editing the earlier receipt reference after the warning voids the confirmation', () => {
+  const farm = newFarm('P39');
+  okResult(prepay(admin, farm, { ref: REF, total: 10001 }), 'earlier check');
+  const key = randomUUID();
+  const t1 = tokenOf(mustRefuse(pay(office, farm, { total: 10001, ref: REF, key }), 'warning'));
+  asSuper(`UPDATE public.prepay_credits SET reference_number = '78252' WHERE customer_id = ${q(farm.id)};`);
+  const again = mustRefuse(pay(office, farm, { total: 10001, ref: REF, key, token: t1 }), 'Record Anyway with the stale token after the reference changed');
+  assert.notEqual(tokenOf(again), t1, 'the new warning must carry a fresh token');
+  assert.equal(detailOf(again).matches[0].shown_number, '78252');
+  assert.equal(overrides(farm), 0);
+});
+
+red('P40', 'Prepay Credits checks the closed month BEFORE the duplicate lookup: a closed month never offers Record Anyway', () => {
+  const farm = newFarm('P40');
+  okResult(prepay(admin, farm, { ref: REF, total: 10001 }), 'earlier check');
+  const month = localSql(`SELECT date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date)::date`);
+  asSuper(`INSERT INTO public.accounting_periods (period_start, period_end, status)
+    VALUES (DATE '${month}', (DATE '${month}' + interval '1 month - 1 day')::date, 'closed');`);
+  try {
+    const r = prepay(admin, farm, { ref: REF, total: 10001 });
+    assert(!r.ok, 'a prepay check in a closed month was not refused');
+    assert(!refused(r), `the duplicate warning came before the closed-month refusal: ${r.err.trim().slice(0, 300)}`);
+    assert(/PERIOD|closed/i.test(r.err), `refused for the wrong reason: ${r.err.trim().slice(0, 300)}`);
+  } finally {
+    asSuper(`DELETE FROM public.accounting_periods WHERE period_start = DATE '${month}';`);
+  }
 });
 
 // ---- run -----------------------------------------------------------------------------------------------------------

@@ -18,6 +18,9 @@
 --   the signature, so allocate_payment, create_prepay_check_splits and its inner function are dropped and re-created
 --   (as 20270317170000 did): same owner, SECURITY DEFINER, search_path; allocate_payment and the wrapper keep
 --   authenticated + service_role; the inner function keeps NO grants. Each other line of each body is unchanged.
+--   The activity_feed insert policy (activity_insert) gains one more refused event type, duplicate_check_recorded_anyway, so
+--   a signed-in user cannot forge the override log; the two definer writers still write it. The token also covers the
+--   numbers the warning showed, and Prepay Credits checks the closed month before it looks for a duplicate.
 -- ROLLBACK: scripts/smoke/20270426150000_one_check_one_receipt-reverse.sql (re-creates the previous bodies, md5 pinned).
 --   Revert the screens first and run it only after every open tab has refreshed (contract 4.4). No data changes.
 -- ============================================================================
@@ -42,6 +45,15 @@ BEGIN
       OR p.proacl::text IS DISTINCT FROM e.acl;
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'ONE_CHECK_PREFLIGHT: body, owner, search_path or grants drifted for: %; re-review before applying', v_bad;
+  END IF;
+  -- The feed insert rule is exactly what 20270127130000 left (the one this file tightens).
+  IF NOT EXISTS (
+       SELECT 1 FROM pg_policy
+        WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND pg_get_expr(polwithcheck, polrelid) =
+              '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text))') THEN
+    RAISE EXCEPTION 'ONE_CHECK_PREFLIGHT: activity_insert is not the expected policy; re-review before applying';
   END IF;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
         AND proname IN ('allocate_payment', 'create_prepay_check_splits', '_create_prepay_check_splits_replay_impl_20261015',
@@ -135,7 +147,8 @@ BEGIN
                                       'shown_differs', public._normalize_check_ref_20261213(h.shown) IS DISTINCT FROM h.matched)
                    ORDER BY h.pdate DESC NULLS LAST, h.ord, h.rid),
          md5(p_actor::text || '|' || p_customer_id::text || '|' || p_kind || '|'
-             || string_agg(h.kind || ':' || h.rid::text || ':' || COALESCE(h.pdate::text, '') || ':' || h.total::text, ',' ORDER BY h.kind, h.rid))
+             || string_agg(h.kind || ':' || h.rid::text || ':' || COALESCE(h.pdate::text, '') || ':' || h.total::text
+                        || ':' || COALESCE(h.shown, '') || ':' || COALESCE(h.matched, ''), ',' ORDER BY h.kind, h.rid))
     INTO v_count, v_all, v_token
     FROM hit h;
 
@@ -143,7 +156,8 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  -- Record Anyway: only for exactly the receipts the person was shown (same actor, customer, writer, receipts, dates, totals).
+  -- Record Anyway: only for exactly the receipts the person was shown (same actor, customer, writer, receipts, dates, totals, and
+  -- the numbers the warning displayed), so an edit to an earlier receipt's reference after the warning voids the confirmation.
   IF p_token IS NOT NULL AND p_token = v_token THEN
     RETURN jsonb_build_object(
       'matched_receipts', (SELECT jsonb_agg(jsonb_build_object('kind', e->'kind', 'id', e->'id', 'payment_date', e->'payment_date', 'total_cents', e->'total_cents'))
@@ -160,7 +174,7 @@ BEGIN
     'match_count', v_count,
     'matches', (SELECT jsonb_agg(t.e - 'id' ORDER BY t.i) FROM (SELECT e, i FROM jsonb_array_elements(v_all) WITH ORDINALITY AS q(e, i) ORDER BY i LIMIT 5) t),
     'match_token', v_token);
-  RAISE EXCEPTION 'DUPLICATE_CHECK_RECEIPT: this customer already has a receipt with the same check number and amount'
+  RAISE EXCEPTION 'DUPLICATE_CHECK_RECEIPT: this customer already has a receipt with the same check number and amount. If this really is a second check, reload the page and use Record Anyway.'
     USING ERRCODE = 'P0001', DETAIL = v_detail::text;
 END;
 $function$;
@@ -610,6 +624,8 @@ BEGIN
       USING ERRCODE = 'P0001';
   END IF;
 
+  -- The month-end guard first (the credits' own closed-month trigger would refuse it later): a closed month never offers Record Anyway.
+  PERFORM check_period_open((now() AT TIME ZONE 'America/Chicago')::date);
   -- One check, one receipt (#3559 item 1): same per-customer lock as Record Payment, then the shared lookup as its own
   -- statement. The check number is the reference; the check total is the split total just validated.
   PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || p_customer_id::text, 0));
@@ -751,6 +767,12 @@ $function$;
 REVOKE ALL ON FUNCTION public.create_prepay_check_splits(uuid, text, jsonb, uuid, text, bigint, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.create_prepay_check_splits(uuid, text, jsonb, uuid, text, bigint, text) TO authenticated, service_role;
 
+-- ---- the override log is written by the two definer writers only: signed-in users may no longer insert that event type ----
+-- (the same rule as before plus one more refused type; the definer writers' owner bypasses row security, proven locally)
+ALTER POLICY activity_insert ON public.activity_feed
+  WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
+              AND event_type <> 'duplicate_check_recorded_anyway');
+
 NOTIFY pgrst, 'reload schema';
 
 DO $postflight$
@@ -761,9 +783,9 @@ BEGIN
     FROM (VALUES
       ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', '39d85df1c03237c34a37d913bb77ccfe', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.create_prepay_check_splits(uuid,text,jsonb,uuid,text,bigint,text)', '23867467579ea2f3eda73c4e0ba1adda', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', 'aa5434687923db9939fc7bf544c31cf1', true, '{postgres=X/postgres}'),
+      ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', '8cb58a59b53626eae87667147bef01db', true, '{postgres=X/postgres}'),
       ('public._normalize_check_ref_20261213(text)', 'cff81288ff23d158b29319054c43fe55', false, '{postgres=X/postgres}'),
-      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text)', '0868bfd86e0abd5e0f6846bd4f95c2bf', false, '{postgres=X/postgres}')
+      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text)', 'df27308a1494423ce9bd13cb492e83f1', false, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL
@@ -773,6 +795,15 @@ BEGIN
       OR p.proacl::text IS DISTINCT FROM e.acl;
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'ONE_CHECK_POSTFLIGHT: body, owner, search_path or grants wrong for: %', v_bad;
+  END IF;
+  IF NOT EXISTS (
+       SELECT 1 FROM pg_policy
+        WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND strpos(pg_get_expr(polwithcheck, polrelid), 'event_type !~~ ''auth\_password\_reset%''::text') > 0
+          AND strpos(pg_get_expr(polwithcheck, polrelid), 'event_type <> ''duplicate_check_recorded_anyway''::text') > 0
+          AND strpos(pg_get_expr(polwithcheck, polrelid), 'performed_by = ( SELECT auth.uid() AS uid)') > 0) THEN
+    RAISE EXCEPTION 'ONE_CHECK_POSTFLIGHT: activity_insert does not refuse the override-log event type';
   END IF;
   -- Exactly one overload of each function, the old signatures are gone, and no API role can call a helper or the inner function.
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace

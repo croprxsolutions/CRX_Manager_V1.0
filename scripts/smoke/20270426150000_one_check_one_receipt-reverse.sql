@@ -20,9 +20,9 @@ BEGIN
     FROM (VALUES
       ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', '39d85df1c03237c34a37d913bb77ccfe'),
       ('public.create_prepay_check_splits(uuid,text,jsonb,uuid,text,bigint,text)', '23867467579ea2f3eda73c4e0ba1adda'),
-      ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', 'aa5434687923db9939fc7bf544c31cf1'),
+      ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', '8cb58a59b53626eae87667147bef01db'),
       ('public._normalize_check_ref_20261213(text)', 'cff81288ff23d158b29319054c43fe55'),
-      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text)', '0868bfd86e0abd5e0f6846bd4f95c2bf')
+      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text)', 'df27308a1494423ce9bd13cb492e83f1')
     ) AS e(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) <> e.body_md5;
@@ -570,6 +570,10 @@ $function$;
 REVOKE ALL ON FUNCTION public.create_prepay_check_splits(uuid, text, jsonb, uuid, text, bigint) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.create_prepay_check_splits(uuid, text, jsonb, uuid, text, bigint) TO authenticated, service_role;
 
+-- the feed insert rule goes back to what 20270127130000 left
+ALTER POLICY activity_insert ON public.activity_feed
+  WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%');
+
 NOTIFY pgrst, 'reload schema';
 
 DO $postflight$
@@ -590,6 +594,14 @@ BEGIN
       OR p.proacl::text IS DISTINCT FROM e.acl;
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'ONE_CHECK_REVERSE: previous functions not restored exactly: %', v_bad;
+  END IF;
+  IF NOT EXISTS (
+       SELECT 1 FROM pg_policy
+        WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND pg_get_expr(polwithcheck, polrelid) =
+              '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text))') THEN
+    RAISE EXCEPTION 'ONE_CHECK_REVERSE: activity_insert not restored';
   END IF;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
         AND proname IN ('allocate_payment', 'create_prepay_check_splits', '_create_prepay_check_splits_replay_impl_20261015')) <> 3

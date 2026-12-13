@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Plus, Save, Trash2, Users, UserPlus } from 'lucide-react';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
@@ -45,12 +45,17 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
 
   const editFor = (crew: GroundCrew) => edits[crew.id] ?? crew.name;
 
+  // Only the newest member load may fill the list, so a slower load for a crew opened earlier can never
+  // show (and let you remove) that crew's members under another crew (#3718).
+  const memberLoadSeq = useRef(0);
   const loadMembers = useCallback(async (crewId: string) => {
+    const seq = ++memberLoadSeq.current;
     const { data, error } = await supabase
       .from('ground_crew_members')
       .select('*')
       .eq('crew_id', crewId)
       .order('name');
+    if (seq !== memberLoadSeq.current) return;
     if (error) {
       Sentry.captureException(error, { extra: { context: 'GroundCrewsManager.loadMembers' } });
       return;
@@ -59,8 +64,9 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
   }, []);
 
   useEffect(() => {
+    setMembers([]); // never show the previous crew's members while this crew loads
     if (expandedCrewId) loadMembers(expandedCrewId);
-    else setMembers([]);
+    else memberLoadSeq.current += 1;
   }, [expandedCrewId, loadMembers]);
 
   const createCrew = async () => {

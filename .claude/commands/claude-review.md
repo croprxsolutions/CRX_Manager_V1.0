@@ -103,12 +103,20 @@ $blob = git hash-object "$dir\exact.diff"
 $asRun = git hash-object "$dir\as-run.diff"
 if ((Get-Item "$dir\exact.diff").Length -eq 0 -or $blob -notmatch '^[0-9a-f]{40}$' -or $blob -ne $asRun) { throw 'The diffs are empty or differ (a diff driver or text conversion); stop' }
 $saved = Join-Path (git rev-parse --git-common-dir) "opus-final-$head-$($dir.Name).txt"
+$pinned = git rev-parse HEAD
 $cmd = @('scripts/run-claude-review.mjs', '--scope', 'commit', '--commit', $frozen, '--model', 'claude-opus-5-5', '--effort', 'high', '--timeout-ms', '900000', '--reason', "Trusted frozen-diff fallback: whole PR diff of $head vs origin/staging. This checkout is origin/staging, so files on disk are the old versions: judge the changed code from the diff.")
-"head $head`nmerge-base $base`ndiff $blob`ncommand: node $($cmd | ConvertTo-Json -Compress)" | Set-Content -LiteralPath $saved -ErrorAction Stop
-node @cmd 2>&1 | Tee-Object -FilePath $saved -Append
+# One encoding for the terminal and the saved file (UTF-8) on Windows PowerShell 5.1 and PowerShell 7.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+"head $head`nmerge-base $base`ndiff $blob`ncommand: node $($cmd | ConvertTo-Json -Compress)" | Out-File -LiteralPath $saved -Encoding utf8 -ErrorAction Stop
+node @cmd 2>&1 | ForEach-Object { $line = "$_"; $line; $line | Out-File -LiteralPath $saved -Append -Encoding utf8 -ErrorAction Stop }
+$dirty = git status --porcelain
+if ($LASTEXITCODE -ne 0 -or $dirty -or (git rev-parse HEAD) -ne $pinned -or (git rev-parse origin/staging) -ne $pinned) { throw 'The checkout changed during the review; discard the result' }
+git fetch origin "refs/pull/<number>/head"
+if ($LASTEXITCODE -ne 0 -or (git rev-parse FETCH_HEAD) -ne $head) { throw 'The PR head moved or could not be fetched after the review; discard the result' }
+"post-run: clean, pinned at $pinned, PR head unchanged" | Out-File -LiteralPath $saved -Append -Encoding utf8 -ErrorAction Stop
 ```
 
-A run counts only when its saved file names a `Per-run capture:` and that capture shows `Exit code: 0`, `Execution state: VERIFIED`, `Resolved model(s): claude-opus-5-5` and nothing else, and a complete review ending in exactly one `FINAL_VERDICT: SHIP` or `FINAL_VERDICT: NEEDS-WORK` line; the wrapper checks the model and verdict itself only for `base-staging`, so the lander checks them by hand for the fallback. Anything missing, empty or different does not count: run a fresh review.
+A run counts only when its saved file names a `Per-run capture:` (and, for the fallback, ends with the `post-run:` line) and that capture shows `Exit code: 0`, `Execution state: VERIFIED`, `Resolved model(s): claude-opus-5-5` and nothing else, and a complete review ending in exactly one `FINAL_VERDICT: SHIP` or `FINAL_VERDICT: NEEDS-WORK` line; the wrapper checks the model and verdict itself only for `base-staging`, so the lander checks them by hand for the fallback. Anything missing, empty or different does not count: run a fresh review.
 
 For one commit:
 

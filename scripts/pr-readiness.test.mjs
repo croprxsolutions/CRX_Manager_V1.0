@@ -246,7 +246,15 @@ assert.match(formatBlock(7, { title: "t", statusCheckRollup: [failRun] }, { node
   assert.equal(line(`Builder: Codex Terra\n${rec}`), "  final Opus review: recorded for this head (self-reported; not proof)");
   assert.equal(line("Builder: Claude only"), "  final Opus review: not needed (Builder says Claude only)");
   assert.equal(line("", { author: { login: "TahaKhanAbdalli" } }), "  final Opus review: not needed (Taha's own PR)");
-  assert.match(line("Builder: Claude only", { commits: [{ oid: H, messageHeadline: "x", messageBody: "built by Terra" }] }), /WARNING - .*a commit message mentions a Codex model/, "readiness-only commit hint");
+  assert.match(line("Builder: Claude only", { commits: [{ oid: H, messageHeadline: "x", messageBody: "built by Terra" }] }), /WARNING - .*a commit message says a Codex model built or wrote code/, "readiness-only commit hint");
+  // Opus review LOW 2 (2026-12-13): naming a reviewer in a commit is not authorship.
+  assert.equal(line("Builder: Claude only", { commits: [{ oid: H, messageHeadline: "Fix Luna round 1 and Sol findings", messageBody: "Codex review comments addressed" }] }),
+    "  final Opus review: not needed (Builder says Claude only)", "a reviewer name alone is not a commit hint");
+  // Opus review LOW 6 (2026-12-13): the main back-merge is outside the pilot, so no misleading "no Builder line".
+  assert.equal(line("", { headRefName: "main" }), "  final Opus review: not needed (back-merge from main)");
+  // Opus review LOW 1 (2026-12-13): the PR template's ordinary comments above Proof no longer warn.
+  assert.equal(finalOpusLine({ view: view(`Builder: Codex Terra\n${rec}`, { body: `<!-- PRs go to \`staging\` (squash). -->\n## What this does\n\n## Staging proof\n<!-- After it's merged,\nadd the line below. -->\nStaging proof: <link>\n\n## Proof\nBuilder: Codex Terra\n${rec}\n` }), files: ["src/x.ts"], cleanReceipt: () => true }),
+    "  final Opus review: recorded for this head (self-reported; not proof)");
   assert.match(line(`Builder: Codex Terra\n${rec}\n\n## Proof\nBuilder: Claude only`), /WARNING - the description has more than one Proof heading/);
   assert.equal(line("", { author: { login: "someone-else" } }), "  final Opus review: not needed (not Mason's PR; the pilot covers his)");
   assert.equal(line("Builder: Codex Terra", {}, ["docs/a.md"]), "  final Opus review: not needed (docs only)");

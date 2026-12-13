@@ -27,7 +27,12 @@ export function isPureDocsPath(file) {
   return Boolean(f) && (/\.md$/i.test(f) || f.startsWith("docs/")) && !AGENT_SURFACE_RE.test(f);
 }
 
-const CODEX_RE = /\b(?:codex|terra|luna|sol|astra|gpt[-\w.]*)\b/i;
+const MODEL = String.raw`(?:codex|terra|luna|sol|astra|gpt[-\w.]*)`;
+// Explicit authorship wording only ("built by Terra", "Codex wrote", "Co-Authored-By: Codex"); naming a reviewer
+// ("Luna round 1", "Sol findings", "terra-build skill") is not a hint.
+const AUTHORSHIP_RE = new RegExp(String.raw`\b(?:built|written|authored|coded|implemented|generated)\s+(?:by|with|using)\s+${MODEL}\b`
+  + String.raw`|\b${MODEL}(?: (?:built|wrote|authored|implemented|coded|build)|-(?:built|written|authored))\b`
+  + String.raw`|^[ \t]*(?:builder|co-authored-by)[ \t]*:[ \t]*(?:claude[ \t]*\+[ \t]*)?${MODEL}\b`, "im");
 // The only builder values ship.md allows. `Unknown` takes the full review; anything else is unreadable.
 const BUILDERS = new Set(["Claude only", "Unknown", ...["Terra", "Luna", "Sol", "Astra", "GPT"].flatMap((m) => [`Codex ${m}`, `Claude + Codex ${m}`])]);
 // The one record shape ship.md gives; every field is required and these are exact.
@@ -41,7 +46,11 @@ const KEYS = ["head", "model", "effort", "scope", "verdict", "findings", "unreso
 const KEY_RE = new RegExp(`^ ?(${KEYS.join("|")}): `);
 // Any code block, HTML comment or <pre> marker, anywhere on a line (blockquotes and longer fences included).
 const HIDING_RE = /```|~~~|<!--|-->|<\/?pre\b/i;
-const PROOF_HEADING_RE = /^ {0,3}#+[ \t]*proof[ \t#]*$/i;
+// A complete HTML comment (no nested marker) before `## Proof`, like the PR template's, is dropped unread; one
+// holding a record label, heading or code marker is ambiguous and stays, so it still warns.
+const COMMENT_RE = /<!--((?:(?!<!--|-->)[\s\S])*)-->/g;
+const NOT_ORDINARY_RE = /```|~~~|<\/?pre\b|^[ \t]*#|builder[ \t]*:|final opus review/im;
+const PROOF_HEADING_RE =/^ {0,3}#+[ \t]*proof[ \t#]*$/i;
 const SETTLED_CHECK = "it says SETTLED, so before merging the lander checks each finding's settlement (fixed, refuted with evidence, or a follow-up home) against the review's real output, and for a trusted frozen-diff fallback that its saved evidence is complete; nothing may stay open";
 
 /** Values of lines that begin `Label:` in column one (malformed ones too, so a duplicate is never missed). */
@@ -59,8 +68,10 @@ export function proofLines(body) {
   const end = lines.findIndex((l, i) => i > at && /^##?[ \t]/.test(l));
   const section = lines.slice(at + 1, end === -1 ? undefined : end);
   // Examples hide in code blocks and HTML comments; this never parses them, it just will not trust a Proof near one.
-  if (lines.slice(0, at).some((l) => HIDING_RE.test(l)) || section.some((l) => HIDING_RE.test(l))) {
-    return { problem: "the description has a code block or HTML comment in or before `## Proof`, so its lines could be examples: keep everything up to the end of `## Proof` plain text" };
+  // Only the section is ever read for records, so dropping an ordinary comment above it can never add evidence.
+  const before = lines.slice(0, at).join("\n").replace(COMMENT_RE, (c, inner) => (NOT_ORDINARY_RE.test(inner) ? c : ""));
+  if (HIDING_RE.test(before) || section.some((l) => HIDING_RE.test(l))) {
+    return { problem: "the description has a code block or HTML comment in `## Proof`, or before it a code block or an HTML comment that is unclosed or holds a heading, code or record label, so its lines could be examples: keep `## Proof` plain text" };
   }
   if (section.length > MAX_PROOF_LINES) return { problem: "`## Proof` is too long to check, so the record was not read" };
   return { lines: section };
@@ -129,7 +140,7 @@ export function finalOpusReviewProblems({ body, headSha, headRefName, author, fi
     // A branch name or commit text is a hint, never proof either way.
     const hints = [];
     if (/^codex\//i.test(String(headRefName || ""))) hints.push("the branch name starts with codex/");
-    if ((Array.isArray(commits) ? commits : []).some((c) => CODEX_RE.test(`${c?.messageHeadline ?? ""}\n${c?.messageBody ?? ""}`.slice(0, MAX_LINE)))) hints.push("a commit message mentions a Codex model");
+    if ((Array.isArray(commits) ? commits : []).some((c) => AUTHORSHIP_RE.test(`${c?.messageHeadline ?? ""}\n${c?.messageBody ?? ""}`.slice(0, MAX_LINE)))) hints.push("a commit message says a Codex model built or wrote code");
     return hints.length
       ? { status: "warn", problems: [`\`Builder:\` says Claude only, but ${hints.join(" and ")}: verify that no Codex-written code remains in the final diff and record that evidence in Proof (never relabel the builder or invent a review; if it cannot be verified, use \`Builder: Unknown\` and get the review)`] }
       : { status: "claude-only", problems: [] };

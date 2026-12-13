@@ -1255,17 +1255,15 @@ export default function QuoteBuilder() {
     })();
     return () => { cancelled = true; };
   }, [isEditing, quoteId, currentStatus, bookingSettlementAttempt]);
-  // #3662: each drawn product with its name and unit (Remove section reads it per section). A saved line's own
-  // product covers one the active catalog leaves out (deactivated since).
+  // #3662: each drawn product with its name and unit, once per balance read (Remove section reads it per section).
   const drawnProducts = useMemo(() => {
     if (!bookingSettlement?.lines) return null;
-    const catalog = new Map(sections.flatMap((sec) => sec.items).flatMap((item) => (item.product ? [[item.product.id, item.product] as const] : [])));
-    products.forEach((prod) => catalog.set(prod.id, prod));
+    const catalog = new Map(products.map((prod) => [prod.id, prod]));
     return bookingSettlement.lines.map((line) => {
       const product = catalog.get(line.product_id);
       return { product_id: line.product_id, name: product?.product_name || line.product_name || 'Unknown product', unit: product?.inventory_unit ?? null, drawn: Number(line.drawn_qty) || 0 };
     });
-  }, [bookingSettlement, products, sections]);
+  }, [bookingSettlement, products]);
 
   // Item 11 (Mason 2026-10-26): a rep is told when a line's cost has gone up since it was quoted,
   // as yes/no flags only (20261030090000); admins see the costs themselves (QuoteLineCost).
@@ -2523,7 +2521,8 @@ export default function QuoteBuilder() {
     return sectionDrawnBlockReason({
       section: removeSectionLines(sec),
       others: sections.filter((other) => other._key !== sec._key).flatMap(removeSectionLines),
-      drawn: drawnProducts,
+      // A product deactivated since is missing from the active catalog; the section's own line still carries its unit.
+      drawn: drawnProducts.map((d) => (d.unit ? d : { ...d, unit: sec.items.find((item) => item.product_id === d.product_id)?.product?.inventory_unit ?? null })),
     });
   };
   // A new, untouched section goes at once; the menu shows "Remove section…" exactly when an allowed removal asks.

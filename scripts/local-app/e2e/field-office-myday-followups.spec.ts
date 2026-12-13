@@ -94,10 +94,11 @@ test('office review, Complete Job and Logbook follow-ups', async ({ page }) => {
   test.setTimeout(240_000);
   const startRole = localSql(`SELECT role FROM public.profiles WHERE email = '${login}';`);
   const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${login}';`);
-  setRole(actor, 'admin');
   const batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
   const shots = test.info().outputPath();
   try {
+    // Inside try, so the finally block always puts the role back (Luna r2).
+    setRole(actor, 'admin');
     const tag = randomUUID().slice(0, 6).toUpperCase();
     const batch = makeBatchJob(actor, tag);
     await signIn(page, email, process.env.LOCAL_TEST_PASSWORD!);

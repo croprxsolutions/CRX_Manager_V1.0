@@ -71,8 +71,9 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
 
   useEffect(() => {
     openCrewRef.current = expandedCrewId;
-    if (expandedCrewId) loadMembers(expandedCrewId);
-  }, [expandedCrewId, loadMembers]);
+    setNewMemberName(''); // a name typed for one crew is never added to another
+    if (open && expandedCrewId) loadMembers(expandedCrewId); // reopening the manager reloads
+  }, [open, expandedCrewId, loadMembers]);
 
   // Undefined while this crew's members are loading; null if the load failed.
   const members = memberList && memberList.crewId === expandedCrewId ? memberList.rows : undefined;

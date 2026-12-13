@@ -90,7 +90,9 @@ function weatherText(label: string, w: PassWeather | null | undefined): string |
   const parts = [shown(w.temp_f) && `${shown(w.temp_f)}°F`,
     (shown(w.wind_mph) || shown(w.wind_direction)) && `wind ${[shown(w.wind_direction), shown(w.wind_mph) && `${shown(w.wind_mph)} mph`].filter(Boolean).join(' ')}`,
     shown(w.humidity_pct) && `${shown(w.humidity_pct)}% humidity`].filter(Boolean);
-  return parts.length === 0 ? null : `${label}${shown(w.time) ? ` ${shown(w.time)}` : ''}: ${parts.join(', ')}`;
+  // The database returns a time of day with seconds (09:00:00); the crew entered minutes.
+  const time = shown(w.time)?.slice(0, 5);
+  return parts.length === 0 ? null : `${label}${time ? ` ${time}` : ''}: ${parts.join(', ')}`;
 }
 
 /** What close copies into the legal record besides the tanks: weather, crew and restricted-use answers, in plain words. */

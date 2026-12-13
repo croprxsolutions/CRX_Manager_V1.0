@@ -49,7 +49,7 @@ function makeBatchJob(actor: string, tag: string) {
       VALUES ('${id.line}','${id.job}','${id.product}',10,'gal',0.15,'gal',false,500,1200,0,'Main Warehouse');`);
   const confirm = (load: string, gallons: number, amount: number) => {
     const inputs = JSON.stringify([{ product_id: id.product, amount, unit: 'gal', job_id: id.job, job_chemical_id: id.line }]);
-    asUser(actor, `SELECT public.confirm_field_load('${load}'::uuid,'${id.rig}'::uuid,'Followup Mixer ${tag}',${gallons},${gallons - amount},NULL,NULL,
+    asUser(actor, `SELECT public.confirm_field_load('${load}'::uuid,'${id.rig}'::uuid,'Ann Crew ${tag}',${gallons},${gallons - amount},NULL,NULL,
       ARRAY['${id.job}'::uuid],'${inputs}'::jsonb,'confirm-${load}') \\g /dev/null`);
   };
   confirm(id.tank0, 400, 10);
@@ -68,7 +68,7 @@ function makeBatchJob(actor: string, tag: string) {
   pass('a', { field_id: id.field, crew_member_ids: [id.member],
     start_weather: { time: '09:00', temp_f: '70', wind_direction: 'NW', wind_mph: '5', humidity_pct: '40', source: 'manual' } });
   pass('b', { field_id: id.field, notes: 'Typed from the paper sheet' });
-  pass('c', { field_id: null, extra_field_note: 'Corner by the creek' }, 5);
+  pass('c', { field_id: null, extra_field_note: 'Corner by the creek', segments: [] });
   setRole(actor, 'admin');
   return { ...id, jobNumber: `FU-${tag}` };
 }
@@ -113,7 +113,7 @@ test('office review, Complete Job and Logbook follow-ups', async ({ page }) => {
     await expect(paper.getByText('Crew: none')).toBeVisible();
     await expect(panel.getByText(/^Differs from the other pass on this field and day in: weather, crew, note\.$/)).toHaveCount(2);
     // Tank 1: 300 gal mixed + 100 gal carried = 400 gal, holding a quarter of tank 0's 10 gal.
-    await expect(withWeather.getByText(new RegExp(`400 gal: Followup Product ${tag} 5 gal; carried in from an earlier tank: 100 gal holding Followup Product ${tag} 2\\.5 gal$`)))
+    await expect(withWeather.getByText(new RegExp(`400 gal: Followup Product ${tag} 5 gal; carried in from an earlier tank: 100 gal holding Followup Product ${tag} 2\\.5 Gal$`)))
       .toBeVisible();
     await panel.screenshot({ path: `${shots}/1-review-cards.png` });
 
@@ -209,17 +209,17 @@ test('My Day: details refresh, separate Start keys, a late completion reply', as
       reauthentication_token, phone_change, phone_change_token, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
     SELECT '${crew}', instance_id, 'authenticated', 'authenticated', '${crewEmail}',
       extensions.crypt('${password}', extensions.gen_salt('bf')), now(), '', '', '', '', '', '', '', '',
-      '{"provider":"email","providers":["email"]}'::jsonb, '{"full_name":"Invented Applicator"}'::jsonb, now(), now()
+      '{"provider":"email","providers":["email"]}'::jsonb, '{"full_name":"Invented Applicator ${tag}"}'::jsonb, now(), now()
     FROM auth.users ORDER BY created_at LIMIT 1;
     INSERT INTO auth.identities (id, provider_id, user_id, identity_data, provider, created_at, updated_at)
     SELECT gen_random_uuid(), id::text, id, jsonb_build_object('sub', id, 'email', email, 'email_verified', true),
       'email', now(), now() FROM auth.users WHERE id = '${crew}';
-    INSERT INTO public.profiles (id, email, full_name, role, is_active) VALUES ('${crew}', '${crewEmail}', 'Invented Applicator', 'applicator', true);
-    INSERT INTO public.profile_public_directory (id, full_name, role, is_active) VALUES ('${crew}', 'Invented Applicator', 'applicator', true);
+    INSERT INTO public.profiles (id, email, full_name, role, is_active) VALUES ('${crew}', '${crewEmail}', 'Invented Applicator ${tag}', 'applicator', true);
+    INSERT INTO public.profile_public_directory (id, full_name, role, is_active) VALUES ('${crew}', 'Invented Applicator ${tag}', 'applicator', true);
     INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${customer}', 'Invented My Day Farm ${tag}', 1);
     ${jobs.map((j) => `
-    INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, applicator_id, total_acres, stock_path)
-      VALUES ('${j.job}', '${j.jobNumber}', '${customer}', (now() AT TIME ZONE 'America/Chicago')::date, 'scheduled', '${crew}', 40, 'at_completion');
+    INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, applicator_id, total_acres, stock_path, created_by)
+      VALUES ('${j.job}', '${j.jobNumber}', '${customer}', (now() AT TIME ZONE 'America/Chicago')::date, 'scheduled', '${crew}', 40, 'at_completion', '${crew}');
     INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES ('${j.field}', '${customer}', 'My Day Field ${j.jobNumber}', 40);
     INSERT INTO public.job_fields (id, job_id, field_id, acres_to_treat, sort_order) VALUES ('${j.jobField}', '${j.job}', '${j.field}', 40, 0);
     INSERT INTO public.job_location_dispatches (job_id, job_field_id, applicator_id, dispatch_status) VALUES ('${j.job}', '${j.jobField}', '${crew}', 'dispatched');
@@ -236,7 +236,7 @@ test('My Day: details refresh, separate Start keys, a late completion reply', as
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page, crewEmail, password);
   await page.goto('/field');
-  const card = (j: typeof one) => page.locator('div.bg-white', { has: page.getByRole('button', { name: new RegExp(j.jobNumber) }) });
+  const card = (j: typeof one) => page.locator('div.bg-white', { has: page.getByRole('button', { name: new RegExp(j.jobNumber) }) }).last();
 
   // ---- #3572: an office rate change shows after Reload my jobs ----
   await page.getByRole('button', { name: new RegExp(one.jobNumber) }).click();
@@ -249,12 +249,14 @@ test('My Day: details refresh, separate Start keys, a late completion reply', as
   // ---- #3530: Start on job 1 commits but loses its reply; job 2 still starts; job 1's retry replays its own key ----
   const startKeys: { job: string; key: string }[] = [];
   let loseStart = true;
+  let lostStartReply = '';
   await page.route(rpcPath('start_job'), async (route: Route) => {
     const body = route.request().postDataJSON();
     startKeys.push({ job: body.p_job_id, key: body.p_idempotency_key });
     if (!loseStart) return route.continue();
     loseStart = false;
-    await route.fetch();
+    const answered = await route.fetch();
+    lostStartReply = `${answered.status()} ${await answered.text()}`;
     await route.abort('failed');
   });
   const start = async (j: typeof one) => {
@@ -262,7 +264,7 @@ test('My Day: details refresh, separate Start keys, a late completion reply', as
     await page.getByRole('alertdialog').getByRole('button', { name: 'Start Job' }).click();
   };
   await start(one);
-  await expect.poll(() => localSql(`SELECT status FROM public.jobs WHERE id='${one.job}';`)).toBe('in_progress');
+  await expect.poll(() => localSql(`SELECT status FROM public.jobs WHERE id='${one.job}';`), { message: lostStartReply }).toBe('in_progress');
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
   await start(two);
   await expect(page.getByText(`Job ${two.jobNumber} started`)).toBeVisible();
@@ -273,11 +275,15 @@ test('My Day: details refresh, separate Start keys, a late completion reply', as
   let releaseComplete!: () => void;
   const completeHeld = new Promise<void>((resolve) => { releaseComplete = resolve; });
   await page.route(rpcPath('complete_job'), async (route: Route) => { await completeHeld; await route.continue(); });
+  const formHeading = card(two).getByRole('heading', { name: 'Complete Job' });
   await card(two).getByRole('button', { name: 'Complete Job', exact: true }).click();
+  await expect(formHeading).toBeVisible();
   await card(two).getByRole('button', { name: 'Complete Job', exact: true }).last().click();
   await page.getByRole('alertdialog', { name: 'Complete this job?' }).getByRole('button', { name: 'Complete', exact: true }).click();
   await card(two).getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(formHeading).toHaveCount(0);
   await card(two).getByRole('button', { name: 'Complete Job', exact: true }).click();
+  await expect(formHeading).toBeVisible();
   await card(two).getByRole('spinbutton', { name: `My Day Field ${two.jobNumber}` }).fill('33');
   releaseComplete();
   await expect(page.getByText(new RegExp(`Job ${two.jobNumber} completed`))).toBeVisible();

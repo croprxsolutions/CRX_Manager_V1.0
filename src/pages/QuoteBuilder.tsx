@@ -26,6 +26,8 @@ import {
   ArrowLeft,
   Clock,
   Lock,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Tabs from '../components/ui/Tabs';
@@ -71,7 +73,7 @@ import { getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinit
 import { clearPendingRetry, loadPendingRetry, markPendingRetryForCheck, savePendingRetry, type PendingRetry } from '../lib/pendingRetry';
 import { logActivity } from '../lib/activityLogger';
 import { PRODUCT_COLUMNS, QUOTE_COLUMNS, QUOTE_ITEM_COLUMNS, fetchAdminCostFields, withAdminCost, withAdminCosts, withAdminNestedCosts } from '../lib/costFields';
-import { formatUSD, formatCents } from '../lib/money';
+import { formatUSD, formatCents, quantityTimesDollarsCents } from '../lib/money';
 import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
@@ -100,7 +102,7 @@ import { sendEmail, pdfToBase64, buildEmailHtml } from '../lib/emailService';
 import { escapeHtml } from '../lib/proofNotification';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { preferredQuoteNotes } from '../lib/quoteNotes';
-import { assignQuoteProduct } from '../lib/quoteProductLine';
+import { assignQuoteProduct, rateSwitchNote } from '../lib/quoteProductLine';
 import { appendQuoteProgramSections, type QuoteProgramImportResult } from '../lib/quoteProgramImport';
 import { adaptQuoteVersionList, orderedQuoteVersionHistory, type QuoteVersionRow, type UnreadableQuoteVersion } from '../lib/quoteVersionAdapter';
 import { resendRequiredMessage, samePrice, sentItemsOf, sentLineState, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from '../lib/quotePriceLock';
@@ -144,6 +146,10 @@ import type {
 } from '../types';
 import type { Json } from '../types/supabase';
 import { pairCompareLines } from '../lib/quoteCompare';
+import {
+  SECTION_NAME_SUGGESTIONS, appendSection, copyMessage, copySection, fillBlankAcres, fillHint, fillPreview, fillResult, lineIsComplete,
+  moveBlockedReason, moveSection, parseSectionAcres, passAcres, passLineCount, passPerAcre, passTotal,
+} from '../lib/quoteSectionPasses';
 
 interface LocalSection {
   _key: string;
@@ -238,6 +244,8 @@ interface LocalItem {
   // The rep confirmed these flagged acres when saving: no longer highlighted. A later field change
   // or product change flags them again (Mason, 2026-11-27, #2713).
   acres_confirmed?: boolean;
+  // Shown under the rate after a switch to a different product, until the rep edits the rate. Not saved.
+  rate_note?: string;
   total_units_needed: number | null;
   unit_size: string | null;
   profit: number;
@@ -278,6 +286,19 @@ const NO_UNIT = '__none__';
 // Real box (no pseudo area) for links that sit next to each other, so hit areas can't overlap.
 const LINK_BOX = 'min-h-11 md:inline-flex md:min-h-10 md:items-center';
 const LINK_HIT = "relative min-h-11 md:min-h-0 after:absolute after:inset-x-0 after:top-1/2 after:h-10 after:-translate-y-1/2 after:content-['']";
+// A section's two notes: the PDF prints section_header_notes above its products, section_notes below.
+const SECTION_NOTE_FIELDS = ['section_header_notes', 'section_notes'] as const;
+type SectionNoteField = (typeof SECTION_NOTE_FIELDS)[number];
+// Product picker: rows shown per "Show more" press, and its category toggles.
+const PRODUCT_PICKER_PAGE = 50;
+const PRODUCT_CATEGORY_FILTERS = ['All', 'Herbicide', 'Fungicide', 'Insecticide', 'Adjuvant', 'Fertilizer', 'Seed treatment'] as const;
+type ProductCategoryFilter = typeof PRODUCT_CATEGORY_FILTERS[number];
+// Fertilizer covers Foliar, Liquid and Dry Water Soluble Fertilizer; the rest match exactly (any case).
+const matchesProductCategory = (category: string | null | undefined, filter: ProductCategoryFilter) => {
+  if (filter === 'All') return true;
+  const c = (category ?? '').trim().toLowerCase();
+  return filter === 'Fertilizer' ? c.includes('fertilizer') : c === filter.toLowerCase();
+};
 // Number boxes in the line table and cards: 44 px below 768 px, 40 px above.
 const LINE_INPUT = 'w-full min-w-0 h-11 md:h-10 px-2 rounded-lg border text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green';
 // A number and its unit in one box: the input on the left, the unit on a cream strip on the right.
@@ -293,6 +314,16 @@ const UNIT_SELECT = 'w-auto! shrink-0 max-w-[60%] border-l border-gray-200 bg-cr
 // ProductOptionDetails shows, without their labels. Missing ones are left out.
 function productMetaLine(p: ProductOptionPresentationModel): string {
   return [p.sku, p.product_family?.name, productPackageText(p)].filter(Boolean).join(' · ');
+}
+
+/** What happened to a line's rate after a product switch (PR 8). Staff only. */
+function RateNote({ item, hidden }: { item: LocalItem; hidden: boolean }) {
+  const id = rateNoteId(item, hidden);
+  return id ? <p id={id} role="status" className="mt-1 text-xs text-amber-800">{item.rate_note}</p> : null;
+}
+/** The rate note's id while it shows, for the rate box's aria-describedby. */
+function rateNoteId(item: LocalItem, hidden: boolean): string | undefined {
+  return item.rate_note && !hidden ? `line-rate-note-${item._key}` : undefined;
 }
 
 /** A line's Acres box. Auto-filled acres stay highlighted, saying where they came from, until the
@@ -324,6 +355,53 @@ function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number
   );
 }
 
+/** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
+ *  closes it. An empty note saves as none either way. */
+function SectionNoteEditor({ id, where, value, disabled, onChange, onClear, onRemove }: {
+  id: string; where: 'above' | 'below'; value: string | null; disabled: boolean;
+  onChange: (value: string) => void; onClear: () => void; onRemove: () => void;
+}) {
+  const label = `Note printed ${where} this section`;
+  return (
+    <div className="px-3 md:px-4 pt-2 pb-1">
+      <div className="mb-1 flex flex-wrap items-center gap-x-3 text-xs text-secondary">
+        <span id={id}>{label}</span>
+        {where === 'above' && (
+          <HelpTip text="Prints above this section's products on the PDF. Use for delivery instructions like 'Apply before 10am' or 'Requires cool storage'." />
+        )}
+        <button
+          type="button"
+          onClick={() => { onClear(); document.getElementById(`${id}-input`)?.focus(); }}
+          disabled={disabled}
+          aria-label={`Clear the note printed ${where} this section`}
+          className={`${LINK_BOX} font-medium text-crx-green hover:underline`}
+        >
+          Clear
+        </button>
+        <button
+          type="button"
+          onClick={onRemove}
+          disabled={disabled}
+          aria-label={`Remove the note printed ${where} this section`}
+          className={`${LINK_BOX} font-medium text-crx-green hover:underline`}
+        >
+          Remove
+        </button>
+      </div>
+      <textarea
+        id={`${id}-input`}
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+        aria-labelledby={id}
+        rows={2}
+        placeholder={`Note for the grower, printed ${where} this section's products`}
+        className="w-full text-base md:text-sm border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green resize-y"
+      />
+    </div>
+  );
+}
+
 /** Each unchecked auto-filled line as "Product: N ac", so the rep sees what they approve (Sol round 9, #2713). */
 function uncheckedAcresLines(sections: LocalSection[]): string[] {
   const keys = uncheckedAcres(sections);
@@ -337,6 +415,11 @@ function uncheckedAcres(sections: LocalSection[]): Map<string, number | null> {
   return new Map(sections.flatMap((sec) => sec.items)
     .filter((i) => i.acres_prefill && !i.acres_confirmed && i.product_id && i.acres != null)
     .map((i) => [i._key, i.acres]));
+}
+
+// A line the database would refuse for a missing tier price (QUOTE_PRICE_MISSING): it shows the warning and hides the pass $/acre.
+function showsMissingTierPrice(item: LocalItem, prod: Product | undefined, tier: number): prod is Product {
+  return !!prod && item.price_override == null && !item.price_per_unit && isTierPriceMissing(prod, tier);
 }
 
 // The quote's totals: line sums, then rounded to the cent. The page's one totals rule.
@@ -680,6 +763,13 @@ export default function QuoteBuilder() {
   const [timingWindows, setTimingWindows] = useState<TimingWindows | null>(null);
   // Section key -> the needed-by date a Timing pick filled this session, so it still counts as auto-filled on a later day.
   const autoFilledNeededBy = useRef<Map<string, string>>(new Map());
+  // E1 section Acres box (PR 7): its typed value per section key (never saved, not a quote change),
+  // and line key -> the acres it filled since the last save or reload, so filling again fixes a typo.
+  const [sectionAcresInput, setSectionAcresInput] = useState<Record<string, string>>({});
+  // State, not a ref, so the Fill hint renders from it; never on a line, saved, or in the unsaved check.
+  const [sectionAcresFilled, setSectionAcresFilled] = useState<ReadonlyMap<string, number>>(() => new Map());
+  // A duplicated or moved section: scroll to it and focus its name (a copy) or its card (a move) once it renders.
+  const focusSectionRef = useRef<{ key: string; target: 'name' | 'card' } | null>(null);
   useEffect(() => {
     let cancelled = false;
     void loadTimingWindows().then((w) => { if (!cancelled) setTimingWindows(w); });
@@ -784,6 +874,9 @@ export default function QuoteBuilder() {
     const starter = loaded.length === 0 ? makeEmptySection(1) : null;
     setStarterSectionKey(starter?._key ?? null);
     setSections(starter ? [starter] : loaded);
+    // A (re)load starts the section Acres boxes empty, with no lines counted as filled by them.
+    setSectionAcresFilled(new Map());
+    setSectionAcresInput({});
   }, []);
   const [draftInstanceId, setDraftInstanceId] = useState(() => `new-quote-${nextKey()}`);
   const [cropProgramOpening, setCropProgramOpening] = useState<{ key: string; quoteContext: string } | null>(null);
@@ -809,6 +902,10 @@ export default function QuoteBuilder() {
     itemKey: string;
   } | null>(null);
   const [productQuery, setProductQuery] = useState('');
+  const [productCategory, setProductCategory] = useState<ProductCategoryFilter>('All');
+  // How many picker rows show; any change of search, category, target or reopening starts again at 50.
+  const [productRowCount, setProductRowCount] = useState(PRODUCT_PICKER_PAGE);
+  const productListRef = useRef<HTMLDivElement>(null);
   const [keepProductPickerOpen, setKeepProductPickerOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
   // Products tab: the line waiting on "Remove this line?", and which notes are open for editing.
@@ -1086,7 +1183,9 @@ export default function QuoteBuilder() {
   // The form compared as one value, so an edit typed back to what was saved makes the quote clean
   // again (Save turns off, no "Unsaved changes") instead of staying changed.
   const formSnapshot = useMemo(
-    () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned]),
+    // rate_note is a screen hint, not part of the quote.
+    () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned],
+      (key, value) => (key === 'rate_note' ? undefined : value)),
     [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned],
   );
   const cleanSnapshotRef = useRef('');
@@ -1517,12 +1616,15 @@ export default function QuoteBuilder() {
 
     const initialRowVersion = readRowVersion((quoteRes.data as Quote & { row_version?: unknown }).row_version);
     const [sectionsRes, itemsRes] = await Promise.all([
-      supabase.from('quote_sections').select('*').eq('quote_id', quoteId).order('sort_order'),
+      // Ties in sort_order fall back to id, the order save_quote reads as "above" for a live job's section.
+      supabase.from('quote_sections').select('*').eq('quote_id', quoteId).order('sort_order').order('id'),
       supabase
         .from('quote_items')
         .select(`${QUOTE_ITEM_COLUMNS}, product:products(${PRODUCT_COLUMNS}, product_family:product_families(name))`)
         .eq('quote_id', quoteId)
-        .order('sort_order'),
+        // Tied lines show in the order a draw takes them (save_quote: sort_order, then id).
+        .order('sort_order')
+        .order('id'),
     ]);
     if (mustNotInstall()) return false;
 
@@ -2236,15 +2338,15 @@ export default function QuoteBuilder() {
 
           return {
             ...section,
-            items: section.items
-              .filter((item) => item._key !== itemKey)
-              .map((item, index) => ({ ...item, sort_order: index + 1 })),
+            // Survivors keep their positions: renumbering would change which sent price a draw uses (Codex, PR 7).
+            items: section.items.filter((item) => item._key !== itemKey),
           };
         })
       );
     }
     setProductSearchOpen(null);
     setProductQuery('');
+    setProductCategory('All');
     setKeepProductPickerOpen(false);
   };
 
@@ -2256,18 +2358,37 @@ export default function QuoteBuilder() {
           ...sec,
           items: sec.items.map((item) => {
             if (item._key !== itemKey) return item;
+            const assigned = assignQuoteProduct(item, product, tier);
+            const switched = !!item.product_id && item.product_id !== product.id;
             const updated: LocalItem = {
-              ...assignQuoteProduct(item, product, tier),
+              ...assigned,
               // A new product's acres are checked again: the old product's check does not carry over (Sol, #2713).
               acres_confirmed: undefined,
-              acres_prefill: item.product_id && item.product_id !== product.id && (item.acres ?? 0) > 0
+              acres_prefill: switched && (item.acres ?? 0) > 0
                 ? (item.acres_prefill ?? 'product_changed') : item.acres_prefill,
+              rate_note: switched ? rateSwitchNote(item, assigned, item.calc_mode === 'units_direct') : item.rate_note,
             };
             return recalcItem(updated, tier);
           }),
         };
       })
     );
+  };
+
+  const pickQuoteProduct = (product: Product) => {
+    if (!productSearchOpen) return;
+    const { sectionKey, itemKey } = productSearchOpen;
+    const currentProductId = sections
+      .find((sec) => sec._key === sectionKey)?.items
+      .find((item) => item._key === itemKey)?.product_id;
+    if (currentProductId !== product.id) {
+      if (currentProductId) {
+        savedLineIdsRef.current.delete(itemKey);
+        switchedLineKeysRef.current.add(itemKey);
+      }
+      assignProduct(sectionKey, itemKey, product);
+    }
+
     if (keepProductPickerOpen) {
       const nextItemKey = addItem(sectionKey);
       setProductSearchOpen({ sectionKey, itemKey: nextItemKey });
@@ -2278,14 +2399,100 @@ export default function QuoteBuilder() {
   };
 
   const addSection = () => {
-    setSections((prev) => [...prev, makeEmptySection(prev.length + 1)]);
+    if (passLockReason) return;
+    setSections((prev) => appendSection(prev, makeEmptySection(prev.length + 1)));
+  };
+
+  // A job scheduled from a saved section and not cancelled freezes its place, field, date and lines.
+  const hasLiveJob = (sec: LocalSection) => Boolean(sec.id && sectionJobs[sec.id] && sectionJobs[sec.id].status !== 'cancelled');
+
+  // E2 Duplicate (PR 7): a clean copy at Just quoting, appended last and priced like newly picked
+  // lines (today's tier price and cost). Nothing reaches the server until Save.
+  const duplicateSection = (key: string) => {
+    if (!referenceDataReady) {
+      toast('error', 'Products are still loading. Try again in a moment.');
+      return;
+    }
+    const source = sections.find((sec) => sec._key === key);
+    if (passLockReason || !source) return;
+    // Products turned off since the quote was built are left out: the server refuses to save them.
+    const catalog = new Map(products.map((prod) => [prod.id, prod]));
+    const kept = { ...source, items: source.items.filter((item) => !item.product_id || catalog.has(item.product_id)) };
+    // Lines, not products: two lines of one turned-off product are two left out.
+    const leftOut = source.items.length - kept.items.length;
+    const copied = copySection<LocalItem, LocalSection>(kept, nextKey);
+    // Priced like a newly picked line: today's catalog product, and its own price unit (a kept
+    // "/ Qt" label on a per-gallon catalog price would print the wrong unit, Sol).
+    const copy: LocalSection = { ...copied, items: copied.items.map((item) => {
+      const product = (item.product_id && catalog.get(item.product_id)) || item.product;
+      return recalcItem({ ...item, price_unit: product?.inventory_unit || null, product }, tier);
+    }) };
+    // A needed-by date the Timing pick filled still follows the copy's timing.
+    const autoFilled = autoFilledNeededBy.current.get(key);
+    if (autoFilled && autoFilled === source.needed_by_date) autoFilledNeededBy.current.set(copy._key, autoFilled);
+    focusSectionRef.current = { key: copy._key, target: 'name' };
+    setSections((prev) => appendSection(prev, copy));
+    // The copy keeps the source's product lines in order, so line i pairs with line i.
+    const sourceLines = kept.items.filter((item) => !!item.product_id);
+    const changed = copy.items
+      .filter((item, i) => quantityTimesDollarsCents(1, item.price_per_unit) !== quantityTimesDollarsCents(1, sourceLines[i].price_per_unit))
+      .length;
+    // With every product left out the copy is empty; Save refuses an empty section, so the rep adds one.
+    const message = copyMessage(copy.section_name, copy.items.length, changed, leftOut);
+    toast(message.tone, message.text);
+  };
+
+  const moveSectionBy = (key: string, direction: 'up' | 'down') => {
+    const sec = sections.find((s) => s._key === key);
+    if (passLockReason || !sec || moveBlockedReason(sections, key, direction, hasLiveJob, priceLocked)) return;
+    setSections((prev) => (moveBlockedReason(prev, key, direction, hasLiveJob, priceLocked) ? prev : moveSection(prev, key, direction)));
+    // Follow the moved section so the rep (and keyboard focus) keeps their place.
+    focusSectionRef.current = { key, target: 'card' };
+    toast('success', `Moved ${sec.section_name || 'the section'} ${direction}`);
+  };
+
+  // E1 "Fill blank lines" (PR 7): the section box's acres on product lines with blank or 0 acres.
+  const fillSectionAcres = (key: string) => {
+    if (!referenceDataReady) {
+      toast('error', 'Products are still loading. Try again in a moment.');
+      return;
+    }
+    const acres = parseSectionAcres(sectionAcresInput[key] ?? '');
+    const sec = sections.find((s) => s._key === key);
+    if (passLockReason || !sec || hasLiveJob(sec)) return;
+    if (acres == null) {
+      toast('info', 'Type acres above 0.');
+      return;
+    }
+    // The hint and the action read the same lines through the same rule (fillKind).
+    const boxFilled = sectionAcresFilled;
+    const preview = fillPreview(sec.items, boxFilled);
+    const { changed } = fillBlankAcres(sec.items, acres, boxFilled);
+    setSectionAcresFilled((prev) => {
+      const next = new Map(prev);
+      changed.forEach((itemKey) => next.set(itemKey, acres));
+      return next;
+    });
+    setSections((prev) => prev.map((s) => {
+      if (s._key !== key) return s;
+      const filled = fillBlankAcres(s.items, acres, boxFilled);
+      const repriced = new Set(filled.changed);
+      return { ...s, items: filled.items.map((item) => (repriced.has(item._key) ? recalcItem(item, tier) : item)) };
+    }));
+    setSectionAcresInput((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    toast(changed.length > 0 ? 'success' : 'info', fillResult(preview.blank, preview.refill));
+    // The cleared box disables Fill; keep keyboard focus in the box.
+    document.getElementById(`section-acres-${key}`)?.focus();
   };
 
   const removeSection = (key: string) => {
-    setSections((prev) => {
-      const filtered = prev.filter((s) => s._key !== key);
-      return filtered.map((s, i) => ({ ...s, sort_order: i + 1 }));
-    });
+    // Survivors keep their positions: on a sent quote two passes may share one, and renumbering
+    // them would change which sent price a draw that names no line uses (Codex, PR 7).
+    setSections((prev) => prev.filter((s) => s._key !== key));
   };
 
   const updateSectionName = (key: string, name: string) => {
@@ -2394,7 +2601,8 @@ export default function QuoteBuilder() {
     setSections((prev) =>
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
-        newItem.sort_order = sec.items.length + 1;
+        // After the highest position: removals leave gaps, so the count could repeat a kept line's.
+        newItem.sort_order = sec.items.reduce((max, item) => Math.max(max, item.sort_order), 0) + 1;
         return { ...sec, items: [...sec.items, { ...newItem, ...prefilledAcres(sec) }] };
       })
     );
@@ -2427,11 +2635,8 @@ export default function QuoteBuilder() {
     setSections((prev) =>
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
-        const filtered = sec.items.filter((i) => i._key !== itemKey);
-        return {
-          ...sec,
-          items: filtered.map((i, idx) => ({ ...i, sort_order: idx + 1 })),
-        };
+        // Survivors keep their positions (see removeSection).
+        return { ...sec, items: sec.items.filter((i) => i._key !== itemKey) };
       })
     );
   };
@@ -3008,6 +3213,8 @@ export default function QuoteBuilder() {
         }
         savedLineIdsRef.current = savedLineIds;
         setSavedLineIdByKey(new Map(savedLineIds));
+        // A saved fill counts as the rep's acres: the section box no longer refills it.
+        setSectionAcresFilled(new Map());
         // The save is the new baseline: a later tier change no longer undoes "Use Tier N".
         useTierUndoRef.current = new Map();
         // The save recorded any changed price; read the record the database will check.
@@ -3296,6 +3503,7 @@ export default function QuoteBuilder() {
           category: i.product?.category || '',
           notes: i.notes || undefined,
           suggested_rate: i.product?.suggested_rate || undefined,
+          calc_mode: i.calc_mode,
           actual_rate: i.actual_rate || 0,
           rate_unit: i.rate_unit || '',
           acres: i.acres || 0,
@@ -3699,6 +3907,7 @@ export default function QuoteBuilder() {
               category: i.product?.category || '',
               notes: i.notes || undefined,
               suggested_rate: i.product?.suggested_rate || undefined,
+              calc_mode: i.calc_mode,
               actual_rate: i.actual_rate || 0,
               rate_unit: i.rate_unit || '',
               acres: i.acres || 0,
@@ -3863,6 +4072,8 @@ export default function QuoteBuilder() {
   // The preview follows the chosen layout and columns (display only: nothing sends or saves this blob).
   const activePdfColumns = customColumns || getTemplateColumns(selectedTemplateId);
   const activePdfColumnsKey = activePdfColumns.join(',');
+  // Line notes print only in a Notes column; the default layout has none.
+  const lineNotesPrint = activePdfColumns.includes('notes');
   // Saving from the preview reloads the saved quote, whose prices can differ: that rebuilds it too.
   const activePreviewKey = `${activePdfColumnsKey}|${quoteLoadCount}`;
   const buildQuotePdfDataRef = useLatestRef(buildQuotePdfData);
@@ -4748,9 +4959,10 @@ export default function QuoteBuilder() {
   // A parent's name or nickname finds its sizes (PAR-1).
   const { index: parentIndex } = useProductParents();
   const filteredProducts = useMemo(() => {
-    if (!productQuery.trim()) return products;
+    const inCategory = products.filter((p) => matchesProductCategory(p.category, productCategory));
+    if (!productQuery.trim()) return inCategory;
     const q = productQuery.toLowerCase();
-    return products.filter(
+    return inCategory.filter(
       (p) =>
         p.product_name.toLowerCase().includes(q) ||
         (p.sku && p.sku.toLowerCase().includes(q)) ||
@@ -4759,7 +4971,12 @@ export default function QuoteBuilder() {
         parentIndex.get(p.id)?.name.toLowerCase().includes(q) ||
         parentIndex.get(p.id)?.nickname?.toLowerCase().includes(q)
     );
-  }, [parentIndex, products, productQuery]);
+  }, [parentIndex, products, productQuery, productCategory]);
+  useEffect(() => {
+    setProductRowCount(PRODUCT_PICKER_PAGE);
+    if (productListRef.current) productListRef.current.scrollTop = 0;
+  }, [productQuery, productCategory, productSearchOpen]);
+  const productsLeft = Math.max(0, filteredProducts.length - productRowCount);
 
   const fmt = formatUSD; // quote math is dollar-denominated (not cents)
 
@@ -4792,6 +5009,13 @@ export default function QuoteBuilder() {
     : programSaveInProgress ? 'Wait for the save to finish.'
     : !canImportProgram ? 'Loading the quote…' : null;
   const programHint = programDisabledReason ?? (!customerId ? 'Choose the customer first.' : null);
+  // PR 7: the section controls (name list, Add, Duplicate, Move, section acres) lock as the program
+  // import does; the server refuses another rep's section changes (QUOTE_PRICE_ONLY_FOR_OTHER_REPS).
+  const passLockReason = readOnly ? 'This quote cannot be edited.'
+    : otherRepsQuote ? "Only the quote's rep or an admin can change sections."
+    : programSaveInProgress ? 'Wait for the save to finish.'
+    : schedulingJobSectionKey ? 'Wait for the job to be scheduled.'
+    : !canImportProgram ? 'Loading the quote…' : null;
   const programRead = useLoad(activeProgramOpening?.key ?? null, async () => {
     const { data, error } = await supabase.from('app_settings').select('setting_value')
       .eq('setting_key', 'crop_programs').maybeSingle();
@@ -4829,6 +5053,17 @@ export default function QuoteBuilder() {
     target.focus({ preventScroll: true });
     if (importedKey) target.scrollIntoView?.({ block: 'start' });
   }, [activeProgramOpening, id, installedQuoteId, isEditing, loading, sections]);
+  // A duplicated or moved section: scroll to it and focus its name or card.
+  useEffect(() => {
+    const pending = focusSectionRef.current;
+    if (!pending) return;
+    const card = document.getElementById(`quote-section-${pending.key}`);
+    if (!card) return;
+    focusSectionRef.current = null;
+    card.scrollIntoView?.({ block: 'start' });
+    const target = pending.target === 'name' ? card.querySelector<HTMLInputElement>('input[aria-label="Section name"]') : card;
+    target?.focus({ preventScroll: true });
+  }, [sections]);
 
   useLayoutEffect(() => {
     programAppendRef.current = activeProgramOpening && !programSaveInProgress && tierApplied
@@ -5392,10 +5627,46 @@ export default function QuoteBuilder() {
               <fieldset disabled={formLocked} aria-busy={formLocked} className="min-w-0 space-y-4 pt-4">
       {sections.map((sec) => {
         const isCollapsed = collapsedSections.has(sec._key);
-        const sectionTotal = sec.items.reduce((s, i) => s + i.total_price, 0);
-        // A section with a note shows it; the link opens an empty one. Focus keeps it open while it is cleared.
-        const sectionNoteOpen = !!sec.section_header_notes || openSectionNotes.has(sec._key);
-        const openSectionNote = () => setOpenSectionNotes((prev) => (prev.has(sec._key) ? prev : new Set(prev).add(sec._key)));
+        // Item 4 (PR 7): product lines summed in exact cents, as the quote total.
+        const sectionTotal = passTotal(sec.items);
+        // F2 (PR 7): the pass's selling price per acre while building; never cost.
+        const passRate = customerView ? null : passPerAcre(sec.items, (item) => {
+          const prod = item.product || products.find((p) => p.id === item.product_id);
+          return showsMissingTierPrice(item, prod, tier) || !lineIsComplete(item, prod, unitConversions);
+        });
+        const commonAcres = passAcres(sec.items);
+        const liveJob = hasLiveJob(sec);
+        const sectionLockReason = passLockReason ?? (!referenceDataReady ? 'Products are still loading.' : null);
+        const acresLockReason = sectionLockReason ?? (liveJob ? 'A scheduled job keeps these acres.' : null);
+        // Move reprices nothing, so it does not wait for products.
+        const moveReason = (direction: 'up' | 'down') => passLockReason ?? moveBlockedReason(sections, sec._key, direction, hasLiveJob, priceLocked);
+        // A section note's box shows while it has a value (even '') or was opened by its Add or Clear link.
+        // An empty box saves as no note. Remove closes it.
+        const noteOpen = (field: SectionNoteField) => sec[field] != null || openSectionNotes.has(`${sec._key}:${field}`);
+        const setNoteOpen = (field: SectionNoteField, open: boolean) => setOpenSectionNotes((prev) => {
+          const next = new Set(prev);
+          if (open) next.add(`${sec._key}:${field}`); else next.delete(`${sec._key}:${field}`);
+          return next;
+        });
+        const noteId = (field: SectionNoteField) => `section-${field === 'section_header_notes' ? 'above' : 'below'}-note-${sec._key}`;
+        const sectionNoteEditor = (field: SectionNoteField) => noteOpen(field) && (
+          <SectionNoteEditor
+            id={noteId(field)}
+            where={field === 'section_header_notes' ? 'above' : 'below'}
+            value={sec[field]}
+            // Another rep's booking: Save refuses note changes, so the box is not editable.
+            disabled={planningLocked}
+            onChange={(value) => updateSectionField(sec._key, field, value)}
+            onClear={() => { setNoteOpen(field, true); updateSectionField(sec._key, field, null); }}
+            onRemove={() => { setNoteOpen(field, false); updateSectionField(sec._key, field, null); }}
+          />
+        );
+        const addSectionNote = (field: SectionNoteField) => {
+          setNoteOpen(field, true);
+          // Focus once the textarea has rendered; never on a remount (collapse, tab switch).
+          requestAnimationFrame(() => document.getElementById(`${noteId(field)}-input`)?.focus());
+        };
+        const addableNotes = customerView ? [] : SECTION_NOTE_FIELDS.filter((field) => !noteOpen(field));
 
         // Each line's controls are built once and laid out as a table row (1024 px and up) or a card.
         // What one line needs before its cells are drawn.
@@ -5496,6 +5767,14 @@ export default function QuoteBuilder() {
                 </p>
               )}
               {lastChargeText && <p className="mt-0.5 text-xs text-secondary">{lastChargeText}</p>}
+              {lineNote(item, defaultNote, noteEditing)}
+            </div>
+          );
+        };
+
+        // A line's note: its editor while open, else the note and its Reset note link.
+        const lineNote = (item: LocalItem, defaultNote: string | null, noteEditing: boolean) => (
+            <>
               {noteEditing ? (
                 <div className="mt-1.5">
                   <textarea
@@ -5514,11 +5793,24 @@ export default function QuoteBuilder() {
                   >
                     Done
                   </button>
+                  {defaultNote && item.notes !== defaultNote && (
+                    <button
+                      type="button"
+                      onClick={() => updateItem(sec._key, item._key, { notes: defaultNote })}
+                      className={`${LINK_BOX} ml-3 text-xs font-medium text-crx-green hover:underline`}
+                    >
+                      Use default note
+                    </button>
+                  )}
                 </div>
               ) : item.notes && (
                 <p className="mt-1 text-xs italic text-secondary break-words">Note: {item.notes}</p>
               )}
-              {defaultNote && item.notes !== defaultNote && (
+              {!customerView && !lineNotesPrint && (noteEditing || item.notes) && (
+                <p className="mt-0.5 text-xs text-secondary">Not on the PDF: the chosen layout has no Notes column.</p>
+              )}
+              {/* A deliberately blanked note stays blank; the open editor's "Use default note" restores it. */}
+              {!noteEditing && defaultNote && item.notes?.trim() && item.notes !== defaultNote && (
                 <button
                   type="button"
                   onClick={() => updateItem(sec._key, item._key, { notes: defaultNote })}
@@ -5528,9 +5820,8 @@ export default function QuoteBuilder() {
                   Reset note
                 </button>
               )}
-            </div>
-          );
-        };
+            </>
+        );
 
         // The sent, cost and "Use today" hints under a line price.
         const linePriceHints = (item: LocalItem, { todayPriceOffer, sentHint, costAlert, costHint }: LineFacts) => (
@@ -5633,8 +5924,7 @@ export default function QuoteBuilder() {
                 </p>
               )}
               {/* Early warning only: the database refuses this line on save (QUOTE_PRICE_MISSING) */}
-              {!customerView && prod && item.price_override == null && !item.price_per_unit
-                && isTierPriceMissing(prod, tier) && (
+              {!customerView && showsMissingTierPrice(item, prod, tier) && (
                 <p role="status" className="mt-1 flex items-center gap-1 text-xs text-amber-800">
                   <AlertTriangle className="w-3 h-3 shrink-0" />
                   No tier {tier} price. Type one.
@@ -5679,9 +5969,11 @@ export default function QuoteBuilder() {
                         ? parseFloat(e.target.value)
                         : null,
                       calc_mode: 'rate_acres',
+                      rate_note: undefined,
                     })
                   }
                   aria-label="Actual rate"
+                  aria-describedby={rateNoteId(item, customerView)}
                   className={UNIT_BOX_INPUT}
                   step="any"
                   min={0}
@@ -5693,6 +5985,7 @@ export default function QuoteBuilder() {
                   onChange={(v) =>
                     updateItem(sec._key, item._key, {
                       rate_unit: v === NO_UNIT ? null : v || null,
+                      rate_note: undefined,
                     })
                   }
                   options={unitOptions(item.rate_unit, (unit) => unit)}
@@ -5701,6 +5994,7 @@ export default function QuoteBuilder() {
                   className={UNIT_SELECT}
                 />
               </div>
+              <RateNote item={item} hidden={customerView} />
               {item.oz_per_acre != null && (
                 <p className="mt-1 text-xs text-secondary tabular-nums">{item.oz_per_acre.toFixed(2)} oz/acre</p>
               )}
@@ -5709,7 +6003,14 @@ export default function QuoteBuilder() {
           const acres = (
             <LineAcres
               item={item}
-              onAcres={(value) =>
+              onAcres={(value) => {
+                // Typed by the rep: the section Acres box never refills this line.
+                setSectionAcresFilled((prev) => {
+                  if (!prev.has(item._key)) return prev;
+                  const next = new Map(prev);
+                  next.delete(item._key);
+                  return next;
+                });
                 updateItem(sec._key, item._key, {
                   acres: value,
                   acres_source: 'typed',
@@ -5718,8 +6019,8 @@ export default function QuoteBuilder() {
                   calc_mode: item.calc_mode === 'units_direct'
                     ? 'units_direct' // keep units_direct if typing acres alongside units
                     : 'rate_acres',
-                })
-              }
+                });
+              }}
             />
           );
           const quantity = (
@@ -5738,6 +6039,7 @@ export default function QuoteBuilder() {
                         ? parseFloat(e.target.value)
                         : null,
                       calc_mode: 'units_direct',
+                      rate_note: undefined,
                     })
                   }
                   aria-label="Quantity"
@@ -5810,8 +6112,14 @@ export default function QuoteBuilder() {
                 value={sec.section_name}
                 onChange={(e) => updateSectionName(sec._key, e.target.value)}
                 aria-label="Section name"
-                disabled={readOnly}
-                className="min-w-0 flex-1 md:flex-none md:w-56 h-11 md:h-10 -ml-1.5 px-1.5 rounded-md border border-transparent bg-transparent text-lg font-semibold font-heading text-nav-dark hover:border-gray-200 focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
+                list="section-name-suggestions"
+                autoComplete="off"
+                // A starter name ("Section 2") hides the suggestions, which filter by what is typed: select it so typing replaces it.
+                onFocus={(e) => { if (/^Section \d+$/.test(e.target.value)) e.target.select(); }}
+                disabled={!!passLockReason}
+                title={passLockReason ?? undefined}
+                aria-describedby={passLockReason && !readOnly ? 'add-section-hint' : undefined}
+                className="disabled:cursor-not-allowed min-w-0 flex-1 md:flex-none md:w-56 h-11 md:h-10 -ml-1.5 px-1.5 rounded-md border border-transparent bg-transparent text-lg font-semibold font-heading text-nav-dark hover:border-gray-200 focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
                 placeholder="Section name"
               />
               {/* The section's level, so a long booking can be scanned collapsed. Internal: hidden in Customer view. */}
@@ -5822,6 +6130,13 @@ export default function QuoteBuilder() {
                     {confidenceLevel(sec.confidence).label}
                   </Badge>
                 </div>
+              )}
+              {/* Item 1 (PR 7): a collapsed pass says what it holds; on a phone it wraps under the name. */}
+              {isCollapsed && (
+                <span className="text-sm text-secondary tabular-nums max-md:order-[9998] max-md:w-full max-md:pl-11">
+                  {passLineCount(sec.items)} product {passLineCount(sec.items) === 1 ? 'line' : 'lines'}
+                  {commonAcres?.kind === 'common' && ` · ${commonAcres.acres.toLocaleString('en-US')} acres`}
+                </span>
               )}
               <div className="order-last md:order-none w-full md:w-auto flex flex-wrap items-center gap-2">
                 <div className="flex w-full sm:w-auto items-center gap-2">
@@ -5871,14 +6186,33 @@ export default function QuoteBuilder() {
               <div className="ml-auto flex shrink-0 flex-col items-end leading-tight">
                 <span className="text-xs text-secondary max-md:sr-only">Section total</span>
                 <strong className="text-[17px] md:text-lg font-semibold text-nav-dark tabular-nums whitespace-nowrap">{fmt(sectionTotal)}</strong>
+                {passRate && (
+                  passRate.kind !== 'per_acre'
+                    ? <span className="text-xs text-secondary whitespace-nowrap">{passRate.kind === 'mixed' ? 'Mixed acres' : 'Incomplete line'}</span>
+                    : (
+                      <span className="text-xs text-secondary tabular-nums whitespace-nowrap">
+                        <span aria-hidden="true">{fmt(passRate.dollars)} / acre</span>
+                        <span className="sr-only">{fmt(passRate.dollars)} per acre for this section</span>
+                      </span>
+                    )
+                )}
               </div>
-              {sections.length > 1 && (
-                <ActionMenu
-                  label={`Actions for section ${sec.section_name || 'Untitled section'}`}
-                  disabled={editLocked}
-                  items={[{ id: 'remove-section', label: 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => removeSection(sec._key) }]}
-                />
-              )}
+              <ActionMenu
+                label={`Actions for section ${sec.section_name || 'Untitled section'}`}
+                disabled={editLocked}
+                items={[
+                  { id: 'duplicate-section', label: 'Duplicate section', icon: <Copy className="w-4 h-4" />, onAction: () => duplicateSection(sec._key),
+                    description: 'Adds a copy at the end as Just quoting, at today\'s prices.',
+                    disabled: !!sectionLockReason, disabledReason: sectionLockReason ?? undefined },
+                  { id: 'move-section-up', label: 'Move up', icon: <ArrowUp className="w-4 h-4" />, onAction: () => moveSectionBy(sec._key, 'up'),
+                    disabled: !!moveReason('up'), disabledReason: moveReason('up') ?? undefined },
+                  { id: 'move-section-down', label: 'Move down', icon: <ArrowDown className="w-4 h-4" />, onAction: () => moveSectionBy(sec._key, 'down'),
+                    disabled: !!moveReason('down'), disabledReason: moveReason('down') ?? undefined },
+                  ...(sections.length > 1
+                    ? [{ id: 'remove-section', label: 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => removeSection(sec._key) }]
+                    : []),
+                ]}
+              />
               {sec.id && sectionJobs[sec.id] && sectionJobs[sec.id].status !== 'cancelled' && (
                 <p className="order-last w-full text-xs text-amber-700">
                   Job {sectionJobs[sec.id].job_number} was scheduled from this section. Its products, quantities, prices, needed-by date and field stay as booked; a new name or notes here does not change the job, so change those on the job too.
@@ -5909,6 +6243,37 @@ export default function QuoteBuilder() {
                     disabled={planningLocked || !timingWindows}
                   />
                 </div>
+                {/* E1 (PR 7): one acres figure for the section's blank lines; never saved by itself. */}
+                {!readOnly && !customerView && (
+                  <div className="min-w-0 flex-1 basis-36 sm:flex-none sm:w-64">
+                    <label htmlFor={`section-acres-${sec._key}`} className="mb-1 block text-sm font-medium text-secondary">Acres for this section</label>
+                    <div className="flex items-center gap-2">
+                      <div className="w-24 shrink-0">
+                      <input
+                        id={`section-acres-${sec._key}`}
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step="any"
+                        value={sectionAcresInput[sec._key] ?? ''}
+                        onChange={(e) => { const value = e.target.value; setSectionAcresInput((prev) => ({ ...prev, [sec._key]: value })); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); fillSectionAcres(sec._key); } }}
+                        disabled={!!acresLockReason}
+                        aria-describedby={`section-acres-help-${sec._key}`}
+                        className={`${LINE_INPUT} border-gray-300`}
+                      />
+                      </div>
+                      <Button variant="secondary" size="sm" showChevron={false} className="min-h-11 md:min-h-10 whitespace-nowrap"
+                        disabled={!!acresLockReason || parseSectionAcres(sectionAcresInput[sec._key] ?? '') == null}
+                        onClick={() => fillSectionAcres(sec._key)}>
+                        Fill blank lines
+                      </Button>
+                    </div>
+                    <p id={`section-acres-help-${sec._key}`} className="mt-1 text-xs text-secondary">
+                      {acresLockReason ?? fillHint(fillPreview(sec.items, sectionAcresFilled))}
+                    </p>
+                  </div>
+                )}
                 {/* Internal rating: hidden in Customer view, like costs. */}
                 {!customerView && (() => {
                   const level = confidenceLevel(sec.confidence);
@@ -5979,27 +6344,8 @@ export default function QuoteBuilder() {
 
             {!isCollapsed && (
               <fieldset disabled={readOnly} className="min-w-0">
-              {/* Section note: prints above the section's products on the PDF. Its link sits in the footer. */}
-              {sectionNoteOpen && (
-                <div className="px-3 md:px-4 pt-2">
-                  <div className="pb-1">
-                    <div className="mb-1 flex items-center gap-1 text-xs text-secondary">
-                      <span id={`section-note-${sec._key}`}>Note for this section (prints above its products)</span>
-                      <HelpTip text="These notes print above the items in the PDF. Use for delivery instructions like 'Apply before 10am' or 'Requires cool storage'." />
-                    </div>
-                    <textarea
-                      value={sec.section_header_notes || ''}
-                      onChange={(e) => updateSectionField(sec._key, 'section_header_notes', e.target.value || null)}
-                      id={`section-note-input-${sec._key}`}
-                      onFocus={openSectionNote}
-                      aria-labelledby={`section-note-${sec._key}`}
-                      rows={2}
-                      placeholder="Section notes for grower (shown above products on PDF)..."
-                      className="w-full text-base md:text-sm border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green resize-y"
-                    />
-                  </div>
-                </div>
-              )}
+              {/* Each section note's box sits where it prints on the PDF: above or below the products. */}
+              {sectionNoteEditor('section_header_notes')}
               {sec.items.length === 0 ? (
                 <p className="px-3 md:px-4 pt-2 pb-4 text-sm text-secondary">
                   No products yet.{readOnly ? null : ' '}
@@ -6100,8 +6446,10 @@ export default function QuoteBuilder() {
                   </table>
                 </div>
               )}
-              {!readOnly && (sec.items.length > 0 || !sectionNoteOpen) && (
-                <div className="flex flex-col gap-1 border-t border-cream-dark px-3 py-3 md:flex-row md:items-center md:gap-4 md:px-4">
+              {sectionNoteEditor('section_notes')}
+              {/* Customer view is shown to the grower: it offers no new notes. */}
+              {!readOnly && (sec.items.length > 0 || addableNotes.length > 0) && (
+                <div className="flex flex-col gap-1 border-t border-cream-dark px-3 py-3 md:flex-row md:flex-wrap md:items-center md:gap-x-4 md:px-4">
                   {sec.items.length > 0 && (
                     <Button
                       variant="secondary"
@@ -6113,20 +6461,18 @@ export default function QuoteBuilder() {
                       Add product
                     </Button>
                   )}
-                  {!sectionNoteOpen && (
+                  {addableNotes.map((field) => (
                     <button
+                      key={field}
                       type="button"
-                      onClick={() => {
-                        openSectionNote();
-                        // Focus once the textarea has rendered; never on a remount (collapse, tab switch).
-                        requestAnimationFrame(() => document.getElementById(`section-note-input-${sec._key}`)?.focus());
-                      }}
-                      className="-ml-2 inline-flex min-h-11 md:min-h-10 items-center gap-1.5 self-start px-2 text-left text-sm font-medium text-crx-green hover:underline md:self-auto"
+                      onClick={() => addSectionNote(field)}
+                      disabled={planningLocked}
+                      className="-ml-2 inline-flex min-h-11 md:min-h-10 items-center gap-1.5 self-start px-2 text-left text-sm font-medium text-crx-green hover:underline disabled:opacity-50 disabled:no-underline md:self-auto"
                     >
-                      <Plus className="w-3.5 h-3.5 shrink-0" />
-                      Add a note for this section
+                      <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      {field === 'section_header_notes' ? 'Add note above products' : 'Add note below products'}
                     </button>
-                  )}
+                  ))}
                 </div>
               )}
               </fieldset>
@@ -6135,20 +6481,28 @@ export default function QuoteBuilder() {
         );
       })}
 
+      <datalist id="section-name-suggestions">
+        {SECTION_NAME_SUGGESTIONS.map((name) => <option key={name} value={name} />)}
+      </datalist>
       {!readOnly && <div className="grid gap-3 sm:grid-cols-2">
+        <div className="flex flex-col">
         <button
           type="button"
           onClick={addSection}
-          className="w-full flex items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors hover:border-crx-green hover:bg-crx-green-tint disabled:opacity-50"
+          disabled={!!passLockReason}
+          aria-describedby={passLockReason ? 'add-section-hint' : undefined}
+          className="w-full flex flex-1 items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors enabled:hover:border-crx-green enabled:hover:bg-crx-green-tint disabled:opacity-50"
         >
           <span className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-crx-green-light text-crx-green">
             <Plus className="w-4 h-4" aria-hidden="true" />
           </span>
           <span className="flex flex-col leading-snug">
             <span className="font-semibold">Add a section</span>
-            <span className="text-[13px] text-secondary">Group products by field or timing, like &quot;Spring pre-emerge&quot;. Each section gets its own total on the PDF.</span>
+            <span className="text-[13px] text-secondary">Group products by field or timing, like &quot;Pre-emerge corn&quot;. Each section gets its own total on the PDF. Use a section&apos;s ⋯ menu to duplicate or move it.</span>
           </span>
         </button>
+        {passLockReason && <p id="add-section-hint" className="mt-1 px-4 text-[13px] text-secondary">{passLockReason}</p>}
+        </div>
         <div className="flex flex-col">
           <button type="button" aria-haspopup="dialog" aria-label="Add a crop program"
             aria-describedby={programHint ? 'crop-program-hint' : undefined}
@@ -6578,13 +6932,26 @@ export default function QuoteBuilder() {
             />
             Keep open to add several
           </label>
-          <div className="max-h-80 overflow-y-auto divide-y divide-gray-50">
+          <div role="group" aria-label="Product category" className="flex flex-wrap gap-2">
+            {PRODUCT_CATEGORY_FILTERS.map((filter) => (
+              <button
+                key={filter}
+                type="button"
+                aria-pressed={productCategory === filter}
+                onClick={() => setProductCategory(filter)}
+                className={`inline-flex h-11 items-center rounded-full border px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green focus-visible:ring-offset-2 md:h-10 ${productCategory === filter ? 'border-crx-green bg-crx-green-light text-crx-green' : 'border-gray-300 bg-white text-nav-dark hover:bg-gray-50'}`}
+              >
+                {filter}
+              </button>
+            ))}
+          </div>
+          <div ref={productListRef} className="max-h-80 overflow-y-auto divide-y divide-gray-50">
             {filteredProducts.length === 0 ? (
               <p className="text-sm text-secondary py-4 text-center">
-                No products found
+                {productCategory === 'All' ? 'No products found' : `No products found in ${productCategory}. Try All.`}
               </p>
             ) : (
-              filteredProducts.map((p) => {
+              filteredProducts.slice(0, productRowCount).map((p) => {
                 // P2-5: catalog $/acre at this tier, computed correctly from the
                 // product's own rate + units (NOT the broken tierN_price_per_acre
                 // columns) — matches what the line will show once added.
@@ -6593,22 +6960,26 @@ export default function QuoteBuilder() {
                 <ProductSearchResultRow
                   key={p.id}
                   product={p}
-                  onClick={() => {
-                    if (!productSearchOpen) return;
-                    const { sectionKey, itemKey } = productSearchOpen;
-                    const currentProductId = sections
-                      .find((sec) => sec._key === sectionKey)?.items
-                      .find((item) => item._key === itemKey)?.product_id;
-                    if (currentProductId && currentProductId !== p.id) {
-                      savedLineIdsRef.current.delete(itemKey);
-                      switchedLineKeysRef.current.add(itemKey);
-                    }
-                    assignProduct(sectionKey, itemKey, p);
-                  }}
+                  onClick={() => pickQuoteProduct(p)}
                   trailing={<><p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p><p className="text-xs text-gray-400">T{tier} price</p>{perAcre != null && <p className="text-xs font-mono text-crx-green" title={`Approx. $/acre at tier ${tier}, applied at this product's standard rate`}>{fmt(perAcre)}/ac</p>}</>}
                 />
                 );
               })
+            )}
+            {productsLeft > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProductRowCount(productRowCount + PRODUCT_PICKER_PAGE);
+                  // The button leaves once nothing is left; focus then moves to the last row instead of the page.
+                  if (productsLeft <= PRODUCT_PICKER_PAGE) {
+                    requestAnimationFrame(() => (productListRef.current?.lastElementChild as HTMLElement | null)?.focus());
+                  }
+                }}
+                className="min-h-11 w-full px-3 py-2 text-sm font-medium text-crx-green hover:bg-gray-50 hover:underline md:min-h-10"
+              >
+                Show {PRODUCT_PICKER_PAGE} more ({productsLeft} left)
+              </button>
             )}
           </div>
         </div>

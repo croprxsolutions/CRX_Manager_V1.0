@@ -27,7 +27,10 @@ import {
   fitCompanyNameFont,
 } from './companyInfo';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
-import { formatCents as fmt } from './money';
+import { formatCents as fmt, formatExactCents } from './money';
+
+// Prepayment and amount due are formatted from exact integer cents (no floating-point division).
+const exactMoney = (cents: number): string => formatExactCents(BigInt(cents));
 import { getStatementAccountPosition } from './statementBalance';
 import { AR_AGING_LABELS } from './arAging';
 
@@ -63,6 +66,18 @@ function reserveAccountPositionSpace(
 }
 
 // ── Main Generator ──────────────────────────────────────────────────────
+
+/** Wrapped customer lines and the grey box height. The farm name takes at most 3 lines; the billing address keeps every
+ *  wrapped line and the box grows to hold it, so nothing is cut. */
+function customerBlockLayout(doc: jsPDF, c: DetailedStatementData['customer'], minBoxH: number) {
+  const farmLines = (doc.splitTextToSize(c.farm_name.toUpperCase(), 300) as string[]).slice(0, 3);
+  doc.setFontSize(9);
+  doc.setFont('helvetica', 'normal');
+  const addrLines = c.billing_address ? (doc.splitTextToSize(c.billing_address, 300) as string[]) : [];
+  const cityLine = [c.city, c.state, c.zip].filter(Boolean).join(', ');
+  const leftBottom = 46 + (farmLines.length - 1) * 14 + (c.contact_name ? 12 : 0) + 12 * addrLines.length + (cityLine ? 12 : 0) + 6;
+  return { farmLines, addrLines, cityLine, boxH: Math.max(minBoxH, leftBottom) };
+}
 
 export async function generateStatementPdf(
   data: DetailedStatementData,
@@ -134,7 +149,7 @@ export async function generateStatementPdf(
 
   // ── Customer Info + Balance Box ────────────────────────────────────
   const c = data.customer;
-  const boxH = availablePrepayCents > 0 ? 127 : 112;
+  const { farmLines, addrLines, cityLine, boxH } = customerBlockLayout(doc, c, availablePrepayCents > 0 ? 127 : 112);
   doc.setFillColor(...LIGHT_BG);
   doc.roundedRect(margin, y, pageW - margin * 2, boxH, 4, 4, 'F');
 
@@ -146,8 +161,6 @@ export async function generateStatementPdf(
   doc.setFontSize(12);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(...CHARCOAL);
-  // Wrap long farm names so they never reach the TERMS/ACCT column (at most 3 lines).
-  const farmLines = (doc.splitTextToSize(c.farm_name.toUpperCase(), 300) as string[]).slice(0, 3);
   doc.text(farmLines, margin + 12, y + 33);
   doc.setFontSize(9);
   doc.setFont('helvetica', 'normal');
@@ -158,12 +171,10 @@ export async function generateStatementPdf(
     doc.text(`Attn: ${c.contact_name}`, margin + 12, addrY);
     addrY += 12;
   }
-  if (c.billing_address) {
-    const addrLines = (doc.splitTextToSize(c.billing_address, 300) as string[]).slice(0, 2);
+  if (addrLines.length) {
     doc.text(addrLines, margin + 12, addrY);
     addrY += 12 * addrLines.length;
   }
-  const cityLine = [c.city, c.state, c.zip].filter(Boolean).join(', ');
   if (cityLine) {
     doc.text(cityLine, margin + 12, addrY);
   }
@@ -197,12 +208,12 @@ export async function generateStatementPdf(
   doc.text(`Unapplied credits: ${fmt(openCreditCents)}`, rightX, y + 89, { align: 'right' });
   let netLineY = y + 104;
   if (availablePrepayCents > 0) {
-    doc.text(`Available prepayment: ${fmt(availablePrepayCents)}`, rightX, netLineY, { align: 'right' });
+    doc.text(`Available prepayment: ${exactMoney(availablePrepayCents)}`, rightX, netLineY, { align: 'right' });
     netLineY += 15;
   }
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(...CHARCOAL);
-  doc.text(`Net account position: ${fmt(netAccountPositionCents)}`, rightX, netLineY, { align: 'right' });
+  doc.text(`Net account position: ${exactMoney(netAccountPositionCents)}`, rightX, netLineY, { align: 'right' });
 
   y += boxH + 15;
 
@@ -341,13 +352,13 @@ function drawSummaryTransactions(
   if (availablePrepayCents > 0) {
     y += 14;
     doc.text('Available Prepayment:', pageW - margin - 200, y);
-    doc.text(fmt(availablePrepayCents), pageW - margin, y, { align: 'right' });
+    doc.text(exactMoney(availablePrepayCents), pageW - margin, y, { align: 'right' });
   }
   y += 16;
   doc.setFontSize(11);
   doc.setFont('helvetica', 'bold');
   doc.text('Net Account Position:', pageW - margin - 200, y);
-  doc.text(fmt(netAccountPositionCents), pageW - margin, y, { align: 'right' });
+  doc.text(exactMoney(netAccountPositionCents), pageW - margin, y, { align: 'right' });
 
   return y + 20;
 }
@@ -551,7 +562,7 @@ function drawDetailedTransactions(
   if (availablePrepayCents > 0) {
     y += 14;
     doc.text('Available Prepayment:', pageW - margin - 220, y);
-    doc.text(fmt(availablePrepayCents), pageW - margin, y, { align: 'right' });
+    doc.text(exactMoney(availablePrepayCents), pageW - margin, y, { align: 'right' });
   }
   y += 16;
   doc.setFontSize(12);
@@ -559,7 +570,7 @@ function drawDetailedTransactions(
   doc.text('Net Account Position:', pageW - margin - 220, y);
   const totalColor = netAccountPositionCents > 0 ? RED : CRX_GREEN;
   doc.setTextColor(...totalColor);
-  doc.text(fmt(netAccountPositionCents), pageW - margin, y, { align: 'right' });
+  doc.text(exactMoney(netAccountPositionCents), pageW - margin, y, { align: 'right' });
 
   return y + 20;
 }
@@ -849,7 +860,7 @@ function drawRemittanceStub(
 
   const balanceY = accountY + 18 + accountNameExtraHeight;
   const hasPrepay = availablePrepayCents > 0;
-  const money = [grossOpenInvoiceCents, openCreditCents, availablePrepayCents, netAccountPositionCents].map(fmt);
+  const money = [fmt(grossOpenInvoiceCents), fmt(openCreditCents), exactMoney(availablePrepayCents), exactMoney(netAccountPositionCents)];
   // Four figures share one row only while every value is short; a long value moves the prepayment
   // and net position to a second row so nothing overprints.
   const twoRows = hasPrepay && money.some((m) => m.length > 9);

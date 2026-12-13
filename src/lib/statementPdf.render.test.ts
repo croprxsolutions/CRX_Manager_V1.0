@@ -391,6 +391,30 @@ describe('statement PDF real renderer', () => {
       expect(pageCommands).toContain('Net account position: $75.00');
     });
 
+    it('prints a prepayment above 2^46 dollars from exact cents', async () => {
+      const huge = {
+        ...prepayStatement,
+        outstanding_balance_cents: 7036874417766401,
+        net_account_position_cents: 7036874417766401,
+        prepay_available_cents: 7036874417766401,
+        open_credit_cents: 0,
+        amount_due_cents: 0,
+      } as unknown as DetailedStatementData;
+      const pageCommands = (await generateStatementPdf(huge)).internal.pages.flat().join('\n');
+      expect(pageCommands).toContain('$70,368,744,177,664.01');
+    });
+
+    it('keeps every line of a long billing address and grows the box instead of cutting it', async () => {
+      const lines = ['Line one of a long street address', 'Second address line for suite', 'Third address line', 'Fourth address line', 'Fifth address line'];
+      const doc = await generateStatementPdf({
+        ...prepayStatement,
+        customer: { ...prepayStatement.customer, billing_address: lines.join(' ') },
+      } as unknown as DetailedStatementData);
+      const text = doc.internal.pages.flat().join('\n');
+      // Every word of the address is printed somewhere on the page.
+      for (const word of ['Fifth', 'Fourth', 'suite']) expect(text).toContain(word);
+    });
+
     it('a very large prepayment still fits on the page (one page, nothing dropped)', async () => {
       const big = {
         ...prepayStatement,

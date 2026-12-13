@@ -53,6 +53,14 @@ describe('statement email account position', () => {
     expect(html).not.toContain('Balance Due');
   });
 
+  it('formats a prepayment above 2^46 dollars from exact cents', () => {
+    const html = buildStatementEmailContent({
+      ...statement, prepay_available_cents: 7036874417766401, amount_due_cents: 0, net_account_position_cents: 7036874417766401,
+      outstanding_balance_cents: 7036874417766401, open_credit_cents: 0,
+    } as unknown as DetailedStatementData, '2026-08-03');
+    expect(html).toContain('$70,368,744,177,664.01');
+  });
+
   it('fails closed while frontend and RPC versions overlap during rollout', () => {
     const legacyPayload = {
       ...statement,

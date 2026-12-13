@@ -274,7 +274,7 @@ describe('AR Aging statement emails with prepayment (#3629)', () => {
 
   it('uses the v2 key, and a customer with no open invoice gets no email', async () => {
     await emailAll();
-    H.statementOverride.c2 = { transactions: [], prepay_available_cents: 5000, amount_due_cents: -5000 };
+    H.statementOverride.c2 = { transactions: [], outstanding_balance_cents: 0, net_account_position_cents: 0, prepay_available_cents: 5000, amount_due_cents: -5000 };
     fireEvent.click(screen.getByRole('button', { name: /Email 2 statements/ }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Email Statements' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Email 2 statements' }));
@@ -319,7 +319,7 @@ describe('AR Aging statement emails with prepayment (#3629)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Email 2 statements/ }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Email Statements' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Email 2 statements' }));
-    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/Bigger Acres.*PREPAY_BALANCE_DRIFT/)));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/Bigger Acres.*stored prepayment balance doesn't match/)));
     expect(H.sendEmail).not.toHaveBeenCalled();
   });
 
@@ -343,6 +343,33 @@ describe('AR Aging statement emails with prepayment (#3629)', () => {
     expect(keys[3]).toBe(keys[1]);
     // A clean run ends the retry: the next press is a fresh Send again with a new id.
     await waitFor(() => expect(screen.getByRole('button', { name: /Send again \(2\)/ })).toBeTruthy());
+  });
+
+  it('a retry goes to the frozen recipients even after the search filter hides one', async () => {
+    await emailAll();
+    H.sendEmail.mockImplementation(async (a: { customer_id: string }) => {
+      if (a.customer_id === 'c2' && H.sendEmail.mock.calls.length <= 2) throw new Error('network');
+      return { success: true };
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Send again \(2\)/ }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Send Statements Again' })).getByRole('button', { name: /Send again/ }));
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(2));
+    search('Big Farm'); // only c1 is shown now
+    fireEvent.click(await screen.findByRole('button', { name: /Retry the same send \(2\)/ }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Send Statements Again' })).getByRole('button', { name: /Send again/ }));
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(4));
+    const calls = H.sendEmail.mock.calls.map(([x]) => x as { customer_id: string; idempotency_key: string });
+    expect(calls[3].customer_id).toBe('c2');
+    expect(calls[3].idempotency_key).toBe(calls[1].idempotency_key);
+  });
+
+  it('an empty statement for the wrong customer, or no statement at all, stops the batch and names the customer', async () => {
+    await emailAll();
+    H.statementOverride.c2 = { transactions: [], customer: { id: 'someone-else', farm_name: 'X', email: 'x@example.com' } };
+    fireEvent.click(screen.getByRole('button', { name: /Email 2 statements/ }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Email Statements' })).getByRole('button', { name: 'Email 2 statements' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/Bigger Acres/)));
+    expect(H.sendEmail).not.toHaveBeenCalled();
   });
 
   it('changing the date and back after a partial send still retries with the same id', async () => {
@@ -378,18 +405,27 @@ describe('AR Aging reminders with prepayment (#3629)', () => {
     const dialog = await screen.findByRole('alertdialog');
     fireEvent.click(within(dialog).getAllByRole('button').slice(-1)[0]);
   };
-  const candidate = (id: string, cents: number) => ({
+  const candidate = (id: string, cents: number, prepay = 0) => ({
     customer_id: id, farm_name: `Farm ${id}`, email: `${id}@example.com`, total_balance: cents / 100,
-    max_days_past_due: 40, open_credit_cents: 0, invoices: [{ invoice_number: `INV-${id}`, balance_cents: cents, days_past_due: 40 }],
+    max_days_past_due: 40, open_credit_cents: 0, prepay_balance_cents: prepay, invoices: [{ invoice_number: `INV-${id}`, balance_cents: cents, days_past_due: 40 }],
   });
 
   it('holds a customer whose prepayment covers the overdue total, and still reminds one it only partly covers', async () => {
-    H.agingPrepay = { c1: 300, c2: 50 };
-    H.reminderCandidates = [candidate('c1', 300), candidate('c2', 200)];
+    H.reminderCandidates = [candidate('c1', 300, 300), candidate('c2', 200, 50)];
     await renderAging();
     await remind();
     await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(1));
     expect(H.sendEmail.mock.calls[0][0].customer_id).toBe('c2');
+  });
+
+  it('uses the reminder RPC prepayment, not the page load: aging says 0, the RPC says prepay covers it', async () => {
+    H.agingPrepay = { c1: 0 };
+    H.reminderCandidates = [candidate('c1', 300, 300)];
+    await renderAging();
+    await remind();
+    await waitFor(() => expect(H.rpcCalls.some((c) => c.name === 'get_ar_reminder_candidates')).toBe(true));
+    await waitFor(() => expect(H.toast).toHaveBeenCalled());
+    expect(H.sendEmail).not.toHaveBeenCalled();
   });
 
   it('pauses reminders when the As of Date is not today, because the prepayment hold reads that date', async () => {

@@ -172,6 +172,10 @@ export default function ReceivingLogPanel() {
   const { selected, toggleSelect, toggleAll, clearSelection, selectedCount, selectedRows, allSelected } =
     useRowSelection({ data: visibleRecords, pruneTo: loading ? undefined : visibleRecords, getId: (r) => r.id });
 
+  useEffect(() => {
+    if (!selectedCount && !reversing) setReverseModalOpen(false);
+  }, [selectedCount, reversing]);
+
   const checkboxCol = useMemo(
     () => createCheckboxColumn<ReceivingRecord>(selected, toggleSelect, (r) => r.id),
     [selected, toggleSelect]
@@ -225,7 +229,7 @@ export default function ReceivingLogPanel() {
         // Direct .delete() bypasses the inventory rollback and leaves phantom stock.
         try {
           for (const id of ids) {
-            const reason = 'Bulk deleted from receiving log';
+            const reason = 'Bulk reversal from receiving log';
             const intentScope = JSON.stringify({ recordId: id, reason });
             const idemKey = reverseRecIdem.getKeyFor(intentScope);
             const { data, error } = await supabase.rpc('reverse_receiving_record', {
@@ -276,7 +280,7 @@ export default function ReceivingLogPanel() {
       toast,
       setLoading: setReversing,
       successMessage: `Reversed ${selectedRows.length} receiving record(s)`,
-      sentryTag: 'bulk_delete_receiving_records',
+      sentryTag: 'bulk_reverse_receiving_records',
       onSuccess: () => {
         clearSelection();
         fetchData();
@@ -668,7 +672,7 @@ export default function ReceivingLogPanel() {
         open={isAdmin && reverseModalOpen && (selectedCount > 0 || reversing)}
         onClose={() => setReverseModalOpen(false)}
         onConfirm={handleBulkReverse}
-        title={`Reverse ${selectedCount} receiving record${selectedCount === 1 ? '' : 's'}?`}
+        title={reversing ? 'Reversing receipts' : `Reverse ${selectedCount} receiving record${selectedCount === 1 ? '' : 's'}?`}
         message="Reversing a receipt removes its quantity from stock and adjusts the purchase order. Receipts are reversed one at a time. If a reversal fails, earlier reversals stay applied."
         confirmLabel={selectedCount === 1 ? 'Reverse Receipt' : 'Reverse Receipts'}
         cancelLabel="Keep Receipts"

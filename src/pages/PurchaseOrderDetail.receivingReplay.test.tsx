@@ -237,6 +237,29 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     mocks.beginIntentShouldReject = false;
   });
 
+  it.each(['Ea', 'Gal'])('checks fractional %s at Review before a receipt can be posted', async (unit) => {
+    const originalFrom = mocks.from.getMockImplementation()!;
+    const line = { ...poItems[0], product: { ...poItems[0].product, inventory_unit: unit } };
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items' ? query([line]) : originalFrom(table));
+    render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes><Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} /></Routes>
+      </MemoryRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Receive Items' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByRole('spinbutton', { name: 'Quantity for Test Product' }), { target: { value: '1.5' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    const confirm = dialog.queryByRole('button', { name: 'Confirm & Receive' });
+    if (unit === 'Ea') {
+      expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Enter a whole number'));
+      expect(confirm).toBeNull();
+    } else {
+      expect(confirm).toBeInTheDocument();
+    }
+    expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items_with_excess_notice', expect.anything());
+  });
+
   it('keeps a negative line or a zero line with a lot from being skipped beside a positive line', async () => {
     const originalFrom = mocks.from.getMockImplementation()!;
     const extraLine = { ...poItems[0], id: 'po-item-2', product: { ...poItems[0].product, product_name: 'Other Product' } };

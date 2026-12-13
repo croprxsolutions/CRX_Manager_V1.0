@@ -18,6 +18,8 @@ Ship compatible screen restrictions first because current clients explicitly sen
 
 ## Proof
 
+The Opus review added checks for missing, unexpected and mismatched bulk cancel replies. Only the requested PO with status cancelled or already_cancelled counts as a confirmed cancellation. Retain the same key on retry. For a zero-match search, show 0 and disable downloads. A filtered outstanding PDF names its search. Validate fractional whole-item quantities before review on both receipt paths. An expired clear must disable the page and reload before a new request can be entered.
+
 - Browser on migrated local staging with invented data and focused tests. A started incomplete line or duplicate Quick Receive product stays on screen with no write. After correction two products survive reload with their costs. Separate lots save their own notes. Ea 1.5 fails and a fractional gallon passes. A delayed match cannot reuse changed entries. Retry keeps the original intent.
 - Draft 8 and submitted 10 give 10 outstanding. Partial 4 leaves 6. Overages never subtract other lines. Search, CSV and PDF match. Due today stays current, yesterday is late. Inspect desktop, tablet and phone. Test non-admin cost visibility.
 - Test database as real roles. Good and Short add only the entered amount once. Each disallowed condition and a mixed batch fail without receipts, stock, PO status or transaction effects. Verify both entry functions, retry and historical labels, read and reversal. Check existing rows by grouping receiving_records by condition before and after guard installation. No counts change. Verify closed short remains closed. No production verification implied.

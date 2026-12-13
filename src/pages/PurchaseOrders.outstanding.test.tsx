@@ -114,7 +114,7 @@ describe('Outstanding purchase order items', () => {
     expect(screen.getByText('12/12/2026')).not.toHaveClass('text-red-600');
     expect(screen.getByText('12/11/2026')).toHaveClass('text-red-600');
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search by product, vendor, or PO#...' }), { target: { value: 'ALPHA' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search by product, vendor, or PO#...' }), { target: { value: ' ALPHA ' } });
     expect(screen.queryByText('Beta')).not.toBeInTheDocument();
     expect(screen.queryByText('Undated')).not.toBeInTheDocument();
     expect(card('Line Items').getByText('1')).toBeInTheDocument();
@@ -127,13 +127,18 @@ describe('Outstanding purchase order items', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
     const report = mocks.pdf.mock.calls[0][0];
+    expect(report.subtitle).toBe('Search: ALPHA');
     expect(report.data).toEqual([expect.objectContaining({ id: 'alpha-line', unit_size: 'Gal' })]);
     expect(report.columns).toContainEqual({ header: 'Unit', key: 'unit_size' });
+    const remaining = report.columns.find((column) => column.key === 'quantity_remaining')?.format;
+    expect(remaining?.(0.3 - 0.1)).toBe('0.2');
+    expect(remaining?.(0.00001)).toBe('0.00001');
     expect(report.columns.find((column) => column.key === 'expected_delivery_date')?.format?.(basePO.expected_delivery_date)).toBe('12/12/2026');
     expect(report.columns.find((column) => column.key === 'expected_delivery_date')?.format?.(null)).toBe('-');
     await screen.findByRole('button', { name: 'Download PDF' });
 
     fireEvent.change(screen.getByRole('combobox', { name: 'Filter by vendor' }), { target: { value: 'Other Vendor' } });
+    expect(card('Total Qty').getByText('0')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Download PDF' })).toBeDisabled();
   });

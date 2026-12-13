@@ -426,7 +426,7 @@ export default function NewPurchaseOrder() {
                 ))}
               </datalist>
             </div>
-            <p id="new-po-vendor-help" className="mt-1 text-xs text-secondary">Use the exact name from the Vendors page to link this PO to a bill.</p>
+            <p id="new-po-vendor-help" className="mt-1 text-xs text-secondary">Suggestions come from products. To link a bill, use the vendor name shown on the Vendors page.</p>
           </div>
           <Input
             label="Expected Delivery Date"
@@ -526,6 +526,7 @@ export default function NewPurchaseOrder() {
                         <td className="px-4 py-3">
                           <input
                             type="number"
+                            aria-label={`Quantity for ${prod?.product_name || 'line'}`}
                             value={item.quantity_ordered}
                             onChange={(e) => updateItem(item.key, 'quantity_ordered', e.target.value)}
                             min="0"

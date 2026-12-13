@@ -45,6 +45,9 @@ const OUTSTANDING_SEARCH_KEYS = ['product_name', 'vendor', 'po_number'];
 const isCancellable = (po: PurchaseOrder) => CANCELLABLE.includes(po.status);
 const isOverdue = (date: string | null, today: string) => !!date && date < today;
 const formatPdfDate = (date: unknown) => fmtDateCSV(date) || '-';
+// Display only. Avoid subtraction artifacts without rounding tiny open quantities to zero.
+const quantityFormat = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 15, useGrouping: false });
+const displayQuantity = (value: unknown) => quantityFormat.format(Number(value));
 
 /* ── Outstanding item shape (joined from PO items + PO header) ── */
 interface OutstandingItem {
@@ -267,7 +270,7 @@ export default function PurchaseOrders() {
     return true;
   });
 
-  const visiblePOs = applyTableSearchSort(filtered, PO_SEARCH_KEYS, poSearch, null, 'asc');
+  const visiblePOs = applyTableSearchSort(filtered, PO_SEARCH_KEYS, poSearch.trim(), null, 'asc');
   const selectablePOs = visiblePOs.filter(isCancellable);
 
   /* ─── Outstanding items stats & filtering ─── */
@@ -279,7 +282,7 @@ export default function PurchaseOrders() {
   const filteredOutstanding = useMemo(
     () => applyTableSearchSort(
       vendorFilter ? outstandingItems.filter((i) => i.vendor === vendorFilter) : outstandingItems,
-      OUTSTANDING_SEARCH_KEYS, outstandingSearch, null, 'asc'
+      OUTSTANDING_SEARCH_KEYS, outstandingSearch.trim(), null, 'asc'
     ),
     [outstandingItems, outstandingSearch, vendorFilter]
   );
@@ -304,6 +307,10 @@ export default function PurchaseOrders() {
       pruneTo: selectablePOs,
       getId: (p) => p.id,
     });
+
+  useEffect(() => {
+    if (!selectedCount && !cancelling) setCancelModalOpen(false);
+  }, [selectedCount, cancelling]);
 
   const checkboxCol = useMemo(
     () => createCheckboxColumn<PurchaseOrder>(selected, toggleSelect, (p) => p.id, isCancellable),
@@ -394,7 +401,7 @@ export default function PurchaseOrders() {
       sortable: true,
       render: (row) => (
         <span className="font-mono font-semibold text-amber-600">
-          {row.quantity_remaining}{row.unit_size ? ` ${row.unit_size}` : ''}
+          {displayQuantity(row.quantity_remaining)}{row.unit_size ? ` ${row.unit_size}` : ''}
         </span>
       ),
     },
@@ -474,10 +481,10 @@ export default function PurchaseOrders() {
       { key: 'vendor', header: 'Vendor' },
       { key: 'po_number', header: 'PO #' },
       { key: 'product_name', header: 'Product' },
-      { key: 'unit_size', header: 'Unit Size' },
+      { key: 'unit_size', header: 'Unit' },
       { key: 'quantity_ordered', header: 'Qty Ordered' },
       { key: 'quantity_received', header: 'Qty Received' },
-      { key: 'quantity_remaining', header: 'Qty Remaining' },
+      { key: 'quantity_remaining', header: 'Qty Remaining', format: displayQuantity },
       ...(isAdmin ? [
         { key: 'unit_cost', header: 'Unit Cost', format: (v: unknown) => fmtCSV(v as number) },
         { key: 'outstanding_value', header: 'Outstanding Value', format: (v: unknown) => fmtCSV(v as number) },
@@ -498,13 +505,17 @@ export default function PurchaseOrders() {
         { header: 'Unit', key: 'unit_size' },
         { header: 'Ordered', key: 'quantity_ordered', align: 'right' },
         { header: 'Received', key: 'quantity_received', align: 'right' },
-        { header: 'Remaining', key: 'quantity_remaining', align: 'right' },
+        { header: 'Remaining', key: 'quantity_remaining', align: 'right', format: displayQuantity },
         ...(isAdmin ? [{ header: 'Value', key: 'outstanding_value', align: 'right' as const, format: (v: unknown) => fmt(Number(v)) }] : []),
         { header: 'Expected', key: 'expected_delivery_date', format: formatPdfDate },
       ];
+      const filters = [
+        vendorFilter && `Vendor: ${vendorFilter}`,
+        outstandingSearch.trim() && `Search: ${outstandingSearch.trim()}`,
+      ].filter(Boolean);
       await downloadReportPdf({
         title: 'Outstanding PO Items',
-        subtitle: vendorFilter ? `Vendor: ${vendorFilter}` : 'All Vendors',
+        subtitle: filters.join(' | ') || 'All Vendors',
         columns: pdfCols,
         data: filteredOutstanding as unknown as Record<string, unknown>[],
       });
@@ -523,16 +534,21 @@ export default function PurchaseOrders() {
       if (po.status !== 'cancelled' && po.status !== 'closed') {
         // KI-182: one random key per PO, kept while this page is open (a cancel is final), so any retry of
         // the batch replays it; a key built from the user and PO could be guessed and used first elsewhere.
-        const { data, error } = await supabase.rpc('cancel_purchase_order', {
-          p_po_id: po.id,
-          p_performed_by: profile?.id,
-          p_idempotency_key: cancelIdem.getKeyFor(po.id),
-        });
-        if (error) {
-          toast('error', `Failed to cancel PO ${po.po_number}: ${error.message}`);
-        } else {
-          assertRpcResult(data, 'cancel_purchase_order');
+        try {
+          const { data, error } = await supabase.rpc('cancel_purchase_order', {
+            p_po_id: po.id,
+            p_performed_by: profile?.id,
+            p_idempotency_key: cancelIdem.getKeyFor(po.id),
+          });
+          if (error) throw error;
+          const reply = assertRpcResult<{ po_id: string; status: string }>(data, 'cancel_purchase_order');
+          if (reply.po_id !== po.id || !['cancelled', 'already_cancelled'].includes(reply.status)) {
+            throw new Error('Cancellation was not confirmed. Check the order status before retrying.');
+          }
           cancelledCount++;
+        } catch (err) {
+          Sentry.captureException(err, { tags: { action: 'cancel_purchase_order' } });
+          toast('error', `Failed to cancel PO ${po.po_number}: ${sanitizeError(err)}`);
         }
       }
     }
@@ -806,8 +822,8 @@ export default function PurchaseOrders() {
               </div>
               <p className="text-2xl font-semibold font-heading text-blue-600">
                 {outstandingStats.totalQty === null
-                  ? 'By line'
-                  : `${outstandingStats.totalQty.toLocaleString()} ${outstandingStats.unit}`}
+                  ? (outstandingStats.totalItems ? 'By line' : '0')
+                  : `${displayQuantity(outstandingStats.totalQty)} ${outstandingStats.unit}`}
               </p>
             </Card>
             {isAdmin && (

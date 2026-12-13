@@ -361,7 +361,10 @@ export default function QuickReceivePanel() {
       });
       if (error) throw error;
       const results = assertRpcResult<QuickReceiveMatchResult[]>(data, 'match_quick_receive_items');
-      if (receiveIntent.getUnresolvedIntent()) return;
+      if (receiveIntent.getUnresolvedIntent()) {
+        toast('warning', 'A saved receipt needs review. Check receiving history before matching another shipment.');
+        return;
+      }
       setMatchReview({ results, sourceItems });
       setOverrides({});
       setUnmatchedActions({});
@@ -673,7 +676,7 @@ export default function QuickReceivePanel() {
         )}
       </div>
       <p className="text-sm text-secondary -mt-2">
-        {USABLE_RECEIVING_HELP}
+        Match products to open POs automatically. {USABLE_RECEIVING_HELP}
       </p>
 
       {/* ═══════════════════════════════════════════════════════════════
@@ -878,7 +881,7 @@ export default function QuickReceivePanel() {
                             type="text"
                             value={item.notes}
                             onChange={(e) => updateItem(item.key, 'notes', e.target.value)}
-                            placeholder="Any issues..."
+                            placeholder="Lot or delivery notes"
                             className="min-h-11 w-full px-3 py-2.5 text-base md:text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green"
                           />
                         </div>

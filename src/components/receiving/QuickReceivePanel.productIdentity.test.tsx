@@ -368,6 +368,28 @@ describe('QuickReceivePanel Product identity', () => {
     expect(notifyDamagedReceiving).toHaveBeenCalledWith('PO-FROZEN', [expect.objectContaining({ condition: 'short', quantity: 3 })], 'po-frozen', ['receiving-b']);
   });
 
+  it.each(['Ea', 'Gal'])('checks fractional %s before matching', async (unit) => {
+    const originalUnit = siblings[1].inventory_unit;
+    siblings[1].inventory_unit = unit;
+    try {
+      render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Product' }));
+      fireEvent.click(await screen.findByRole('button', { name: /select product/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /SKU-B.*Family B/i }));
+      fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity received' }), { target: { value: '1.5' } });
+      fireEvent.click(screen.getByRole('button', { name: /Review & Match/ }));
+      if (unit === 'Ea') {
+        expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Enter a whole number'));
+        expect(mocks.rpc).not.toHaveBeenCalledWith('match_quick_receive_items', expect.anything());
+      } else {
+        await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('match_quick_receive_items',
+          expect.objectContaining({ p_items: [expect.objectContaining({ product_id: 'product-b', quantity: 1.5 })] })));
+      }
+    } finally {
+      siblings[1].inventory_unit = originalUnit;
+    }
+  });
+
   it('holds unfinished or repeated product rows before requesting a match', async () => {
     render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
     const add = async () => {

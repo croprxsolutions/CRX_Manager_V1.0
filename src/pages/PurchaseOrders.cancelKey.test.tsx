@@ -34,7 +34,7 @@ vi.mock('../lib/db', async () => {
       if (name !== 'cancel_purchase_order') return { data: {}, error: null };
       H.cancelKeys.push(args.p_idempotency_key ?? '');
       H.cancelledIds.push(args.p_po_id ?? '');
-      return H.cancelReplies.shift() ?? { data: { success: true }, error: null };
+      return H.cancelReplies.shift() ?? { data: { status: 'cancelled', po_id: args.p_po_id }, error: null };
     },
   };
   return { ...actual, supabase: client, supabaseUntyped: client };
@@ -63,6 +63,19 @@ async function cancelSelected() {
 }
 
 describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
+  it.each([null, { status: 'cancelled', po_id: 'another' }, { status: 'submitted', po_id: 'po1' }])('allows a retry with the same key after an unexpected reply %j', async (data) => {
+    H.cancelReplies.push({ data, error: null });
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    await screen.findByText('PO-1001');
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    await cancelSelected();
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('Failed to cancel PO PO-1001')));
+    fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+    await cancelSelected();
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Cancelled 1 purchase order(s)'));
+    expect(H.cancelKeys[1]).toBe(H.cancelKeys[0]);
+  });
+
   it('is random, not built from the user and PO, and a retry after a failure reuses it', async () => {
     H.cancelReplies.push({ data: null, error: { message: 'connection reset' } });
     render(<MemoryRouter initialEntries={['/purchase-orders']}><PurchaseOrders /></MemoryRouter>);

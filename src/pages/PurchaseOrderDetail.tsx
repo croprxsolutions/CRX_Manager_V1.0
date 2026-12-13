@@ -98,16 +98,9 @@ function invalidReceiptLine(items: PurchaseOrderItem[], entries: Record<string, 
     if (quantity === 0 && (entry.condition !== 'good' || entry.lot_number.trim() || entry.notes.trim())) {
       return `Enter a quantity greater than zero for "${name}", or remove its receipt details to skip it.`;
     }
-  }
-  return null;
-}
-
-function fractionalReceiptLine(items: PurchaseOrderItem[], entries: Record<string, ReceiveItemState>) {
-  for (const item of items) {
-    const quantity = Number(entries[item.id]?.qty || '0');
-    if (quantity <= 0) continue;
+    if (!quantity) continue;
     const unit = item.product?.inventory_unit?.trim() || item.product?.unit_size?.trim() || '';
-    const message = wholeItemMessage(item.product?.product_name || item.product_name || 'This product', unit, quantity);
+    const message = wholeItemMessage(name, unit, quantity);
     if (message) return message;
   }
   return null;
@@ -1591,7 +1584,7 @@ export default function PurchaseOrderDetail() {
     if (saving) return;
     const entryError = receiveIntent.isIntentLocked
       ? blockedRetry
-      : invalidReceiptLine(items, receiveItems) || fractionalReceiptLine(items, receiveItems);
+      : invalidReceiptLine(items, receiveItems);
     if (entryError) {
       toast('error', entryError);
       return;
@@ -2062,7 +2055,7 @@ export default function PurchaseOrderDetail() {
                             <Input
                               value={ri.notes}
                               onChange={(e) => updateReceiveItem(item.id, 'notes', e.target.value)}
-                              placeholder="Any issues or notes"
+                              placeholder="Lot or delivery notes"
                             />
                           </div>
                         </div>

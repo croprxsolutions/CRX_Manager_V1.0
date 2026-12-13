@@ -27,8 +27,7 @@ import { toSentryError } from '../../lib/sentryError';
 // commitment snapshot from get_inventory_position(). A per-line "Receive" button
 // records receipt in place via the existing receive_po_items RPC (in-full qty,
 // condition 'good', Main Warehouse); partial receipts and printing
-// stay on the PO detail page. Built + compliance-reviewed but NOT fired against
-// live — Mason click-tests it.
+// stay on the PO detail page.
 
 type POItemRaw = {
   id: string;

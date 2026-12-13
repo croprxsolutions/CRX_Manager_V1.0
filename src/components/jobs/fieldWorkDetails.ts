@@ -79,11 +79,11 @@ async function readPassRates(recordIds: string[]): Promise<Map<string, number | 
   return rates;
 }
 
-export interface LoadRow {
+interface LoadRow {
   id: string; confirmed_at: string; finished_gallons: number; mixed_by_name: string; current_revision_id: string | null;
   carried_in_gallons: number | null; carried_in_from_load_id: string | null;
 }
-export interface InputRow {
+interface InputRow {
   load_id: string; revision_id: string; product_name: string; input_amount: number; input_unit: string; is_carried_in?: boolean;
   stock_amount: number | null; stock_unit: string | null;
 }
@@ -97,7 +97,7 @@ const carries = (load: LoadRow) => Number(load.carried_in_gallons ?? 0) > 0 && !
  * What a tank holds from earlier tanks, worked out as _field_load_carried_mix does: each earlier tank's products (in stock
  * units) scaled by the share of that tank carried forward. null when a tank in the chain could not be read.
  */
-export function carriedProducts(load: LoadRow, loads: Map<string, LoadRow>, inputs: InputRow[]): string | null {
+function carriedProducts(load: LoadRow, loads: Map<string, LoadRow>, inputs: InputRow[]): string | null {
   const totals = new Map<string, { name: string; unit: string; amount: number }>();
   let source = load.carried_in_from_load_id ? loads.get(load.carried_in_from_load_id) : undefined;
   let scale = source ? Number(load.carried_in_gallons) / tankGallons(source) : 0;

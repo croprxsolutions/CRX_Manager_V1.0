@@ -645,9 +645,13 @@ export default function NewOrder() {
     let cleanupFailed = false;
     const effectsAlreadyRun = effectsRanFor(request.draftId);
     markDraftFinished(request.draftId, orderId);
-    if (storedDraftId === request.draftId && liveSignature === request.formSignature) {
-      clearDraft();
-      if (readStoredDraftId() !== null) cleanupFailed = true;
+    if (liveSignature === request.formSignature) {
+      // The form on screen IS the order just made: never kept under a new id, where the finished check could not see it
+      // (Sol r2 HIGH). Another tab's draft, or none (another tab already cleared it), is left alone.
+      if (storedDraftId === request.draftId) {
+        clearDraft();
+        if (readStoredDraftId() !== null) cleanupFailed = true;
+      }
     } else {
       // The form is not what was sent: it becomes a new sale. Another tab's newer draft is never overwritten here.
       const nextDraftId = crypto.randomUUID();
@@ -1003,6 +1007,8 @@ export default function NewOrder() {
     setItems([makeEmptyItem()]);
     setPriceLater(false);
     salesRep.clearCustomer();
+    // No rep carried over from the last sale: the next customer fills its own (Sol r2 MED).
+    salesRep.restore(null, null, null);
   };
 
   const filteredProducts = productSearch

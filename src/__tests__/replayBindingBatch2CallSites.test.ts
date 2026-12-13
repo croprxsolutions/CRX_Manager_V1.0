@@ -110,7 +110,9 @@ describe('replay-binding batch 2 call sites keep the key on a receipt refusal', 
     expect(settle).toContain('const live = liveFormRef.current;');
     expect(settle).toContain('const liveSignature = newOrderFormSignature(live);');
     expect(settle.match(/clearDraft\(\)/g)).toHaveLength(1);
-    expect(settle).toMatch(/if \(storedDraftId === request\.draftId && liveSignature === request\.formSignature\) \{\s*\n\s*clearDraft\(\);/);
+    // Only the exact sold form is cleared, and only from this request's own stored draft; it is never re-saved under a
+    // new id, where the finished check could not see it (Sol r2 HIGH).
+    expect(settle).toMatch(/if \(liveSignature === request\.formSignature\) \{[^}]*?if \(storedDraftId === request\.draftId\) \{\s*\n\s*clearDraft\(\);/);
     expect(settle).toMatch(/\} else \{[\s\S]*?flushDraftNow\(\{ \.\.\.live, draftId: nextDraftId \}\);/);
     expect(source).toMatch(/flushLatestDraft\(\);\s*\n\s*await sendRequest\(claimed, hook, 'first', pressSignature\);/);
   });

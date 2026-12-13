@@ -541,6 +541,33 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     await waitFor(() => expect(notesField()).toHaveValue(''));
     await waitFor(() => expect(savedDraft()?.draftId === undefined || savedDraft()?.draftId !== oldId).toBe(true));
     expect(screen.queryByText('Invented Product')).toBeNull();
+    // The last sale's rep is not carried into the new one (Sol r2 MED).
+    expect(screen.getByRole('button', { name: /Sales rep/ })).not.toHaveTextContent('Test Rep One');
+  });
+
+  // Sol r2 HIGH: another tab finished the order and cleared the shared draft; this tab's unchanged form must not come
+  // back under a NEW draft id, where the finished check cannot see it and the next Create would make a second sale.
+  it('finishing an order another tab already cleared does not save the sold form as a new draft', async () => {
+    seedDraft();
+    H.createReplies.push(lostReply, savedReply('order-1'));
+    const first = await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const oldId = String(savedDraft()?.draftId);
+    press();
+    await waitForFinishButton();
+    window.localStorage.removeItem(DRAFT_KEY);
+    finish();
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/order-1'));
+    first.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(savedDraft()?.draftId ?? oldId).toBe(oldId);
+
+    if (savedDraft()) {
+      await openFilledForm();
+      press();
+      await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', 'This order was already created. Nothing was sent.'));
+    }
+    expect(createCalls()).toHaveLength(2);
   });
 
   // Phone: the same Finish control sits on the bottom bar.

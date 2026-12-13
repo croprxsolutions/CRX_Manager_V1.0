@@ -27,7 +27,7 @@ import { ProductSearchResultRow } from '../components/products/ProductSearchResu
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import { costForVendor, fetchPreferredVendorCost } from '../lib/poVendorSuggestion';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
-import { reviewPurchaseOrderCosts, validatePurchaseOrderItems } from '../lib/purchaseOrderDraft';
+import { purchaseOrderDraftIdentity, reviewPurchaseOrderCosts, validatePurchaseOrderItems } from '../lib/purchaseOrderDraft';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 
@@ -79,20 +79,7 @@ export default function NewPurchaseOrder() {
   const saveIdem = useIdempotencyKey('save_purchase_order', profile?.id || '');
   const submitIdem = useIdempotencyKey('submit_purchase_order', profile?.id || '');
 
-  // Codex P2 fix (PR #59, 2026-05-16): reset saveIdem when PO intent changes.
-  // Page stays mounted after failed/lost-response submit; without reset,
-  // editing vendor/items and resubmitting would replay the cached po_id.
-  // Hash MUST cover every submitted field (vendor/date/notes/items + po_id
-  // for retry-on-existing-PO). Codex 2026-05-16 follow-up enforcement.
-  const poIntentHash = [
-    vendor, expectedDate, notes, savedPoId || '',
-    items
-      .filter((item) => item.product_id)
-      // The parsed cost, so a format-only edit (12.5 -> 12.50) keeps the retry key of a lost-response save.
-      .map((i) => `${i.product_id}:${Number(i.quantity_ordered)}:${parsePurchaseOrderUnitCostDollars(i.unit_cost) ?? i.unit_cost}:${i.unit_size || ''}`)
-      .sort()
-      .join(','),
-  ].join('|');
+  const poIntentHash = purchaseOrderDraftIdentity(vendor, expectedDate, notes, savedPoId, items);
   useEffect(() => {
     saveIdem.resetKey();
     // eslint-disable-next-line react-hooks/exhaustive-deps

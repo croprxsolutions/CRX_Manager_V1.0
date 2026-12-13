@@ -3,6 +3,17 @@ import { wholeItemMessage } from './units';
 import { parsePurchaseOrderUnitCostDollars } from './purchaseOrderMoney';
 import { MONEY_PRECISION_MESSAGE } from './parseCents';
 
+// Only fields sent to save identify a retry. A blank row or cost formatting change is harmless.
+export function purchaseOrderDraftIdentity(
+  vendor: string, expectedDate: string, notes: string, poId: string | null, items: POItemDraft[],
+) {
+  const lines = items.filter(item => item.product_id).map(item => JSON.stringify([
+    item.product_id, Number(item.quantity_ordered),
+    parsePurchaseOrderUnitCostDollars(item.unit_cost) ?? item.unit_cost, item.unit_size || '',
+  ]));
+  return JSON.stringify([vendor, expectedDate, notes, poId, lines.sort()]);
+}
+
 export function validatePurchaseOrderItems(
   items: POItemDraft[],
   products: Product[],

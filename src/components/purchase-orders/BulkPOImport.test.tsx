@@ -441,6 +441,7 @@ describe('BulkPOImport', () => {
       raw_text: 'parsed',
       document_type: 'purchase_order',
       parsed_data: {
+        vendor_name: 'Vendor A',
         invoice_number: 'REMOVE-LAST',
         invoice_date: '2026-07-16',
         items: [{ product_name: product.product_name, quantity: 2, unit_cost: 10, unit_size: 'GAL' }],
@@ -458,6 +459,10 @@ describe('BulkPOImport', () => {
 
     expect(screen.getByText('No product lines remain. Remove this PO or reprocess the document.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
+    const header = screen.getByRole('button', { name: /REMOVE-LAST.pdf/i });
+    fireEvent.click(header);
+    expect(header).toHaveTextContent('Needs review');
+    expect(header).not.toHaveTextContent('$0.00');
     expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
   });
 

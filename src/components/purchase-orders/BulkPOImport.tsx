@@ -762,7 +762,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
             <div className="space-y-3 max-h-[500px] overflow-y-auto">
               {parsedPOs.map((po, poIdx) => {
                 // The total sums every line, so any invalid cost makes it meaningless.
-                const poTotalValid = po.items.every((item) => !importRowError(item) && hasWholeCentUnitCost(item));
+                const poTotalValid = po.items.length > 0 && po.items.every((item) => !importRowError(item) && hasWholeCentUnitCost(item));
                 const poTotal = purchaseOrderCentsToDollars(po.items.reduce(
                   (sum, item) => sum + purchaseOrderLineTotalCents(item.quantity_ordered, purchaseOrderCentsToDollars(unitCostCentsOf(item))),
                   0,
@@ -809,7 +809,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                       {!alreadyImported && hasErrors && !hasItems && (
                         <Badge variant="error">Parse Failed</Badge>
                       )}
-                      {!alreadyImported && importBlockReason && hasItems && (
+                      {!alreadyImported && importBlockReason && (hasItems || !hasErrors) && (
                         <Badge variant="error">Needs review</Badge>
                       )}
                       {!alreadyImported && !importBlockReason && hasErrors && hasItems && (

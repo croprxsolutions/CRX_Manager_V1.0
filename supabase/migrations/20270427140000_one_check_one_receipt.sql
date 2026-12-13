@@ -21,7 +21,7 @@
 --   The activity_feed insert policy (activity_insert) gains one more refused event type, duplicate_check_recorded_anyway, so
 --   a signed-in user cannot forge the override log; the two definer writers still write it. The token also covers the
 --   numbers the warning showed, and Prepay Credits checks the closed month before it looks for a duplicate.
--- ROLLBACK: scripts/smoke/20270426150000_one_check_one_receipt-reverse.sql (re-creates the previous bodies, md5 pinned).
+-- ROLLBACK: scripts/smoke/20270427140000_one_check_one_receipt-reverse.sql (re-creates the previous bodies, md5 pinned).
 --   Revert the screens first and run it only after every open tab has refreshed (contract 4.4). No data changes.
 -- caller-analysis: allocate_payment :: REVOKE is from PUBLIC and anon only; authenticated and service_role are re-granted, so offlineSync, InvoiceDetail and PaymentAllocation (signed-in) keep working; the new last argument defaults to NULL
 -- caller-analysis: create_prepay_check_splits :: REVOKE is from PUBLIC and anon only; authenticated and service_role are re-granted, so PrepaymentManagerPanel (signed-in) keeps working; the new last argument defaults to NULL

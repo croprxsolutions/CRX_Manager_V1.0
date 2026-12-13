@@ -78,21 +78,29 @@ export type NewOrderRequest = RequestFacts & (
 
 export type NewOrderOperation = NewOrderRequest['operation'];
 
+function hasRequestArgs(value: unknown): boolean {
+  const args = value as { p_performed_by?: unknown; p_items?: unknown } | null | undefined;
+  return !!args && typeof args === 'object' && typeof args.p_performed_by === 'string' && Array.isArray(args.p_items);
+}
+
+function hasRequestFacts(r: Record<string, unknown>): boolean {
+  return typeof r.customerId === 'string' && typeof r.customerLabel === 'string' && typeof r.orderName === 'string'
+    && typeof r.requestedDeliveryDate === 'string' && typeof r.formSignature === 'string'
+    && typeof r.lineCount === 'number' && typeof r.totalCents === 'number' && typeof r.sentAtMs === 'number';
+}
+
 /** Reads a saved request defensively: anything else is shown as unreadable and never sent. */
 export function isNewOrderRequest(value: unknown, operation: NewOrderOperation): value is NewOrderRequest {
   if (!value || typeof value !== 'object') return false;
   const r = value as Record<string, unknown>;
   const direct = operation === 'create_direct_order';
-  const args = r.args as { p_performed_by?: unknown; p_items?: unknown } | null | undefined;
   return r.version === 1
     && typeof r.draftId === 'string' && r.draftId.length > 0
     && r.operation === operation
     && r.mode === (direct ? 'direct' : 'rush')
     && r.rpc === (direct ? 'create_direct_order_with_credit_notice' : 'create_rush_order')
-    && !!args && typeof args === 'object' && typeof args.p_performed_by === 'string' && Array.isArray(args.p_items)
-    && typeof r.customerId === 'string' && typeof r.customerLabel === 'string' && typeof r.orderName === 'string'
-    && typeof r.requestedDeliveryDate === 'string' && typeof r.formSignature === 'string'
-    && typeof r.lineCount === 'number' && typeof r.totalCents === 'number' && typeof r.sentAtMs === 'number';
+    && hasRequestArgs(r.args)
+    && hasRequestFacts(r);
 }
 
 /** Every field the saved draft stores (line keys ignored), so two forms compare equal only when nothing differs. */

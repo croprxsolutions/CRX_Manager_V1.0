@@ -107,6 +107,8 @@ function makeEmptyItem(): LocalItem {
   };
 }
 
+type CreatedOrder = { order_id: string; order_number?: string; warnings?: string[]; notice_marker_failed?: boolean };
+
 export default function NewOrder() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -621,15 +623,7 @@ export default function NewOrder() {
   };
 
   // Success, in the order that can never send the old form twice: the saved draft first, then the saved request.
-  const completeOrder = async (
-    request: NewOrderRequest,
-    hook: typeof directIntent,
-    result: { order_id: string; order_number?: string; warnings?: string[]; notice_marker_failed?: boolean },
-    startSignature: string,
-    idemKey: string,
-    viaMismatch: boolean,
-  ) => {
-    const orderId = result.order_id;
+  const settleSale = async (request: NewOrderRequest, hook: typeof directIntent, orderId: string, startSignature: string) => {
     const live = liveFormRef.current;
     const liveSignature = newOrderFormSignature(live);
     // Edited while the request was out: this page stays, so the person keeps what they are typing.
@@ -652,6 +646,11 @@ export default function NewOrder() {
       cleanupFailed = true;
       try { Sentry.captureException(toSentryError(resolveError), { tags: { source: 'durable-intent-resolve', page: 'new-order', operation: request.operation } }); } catch { /* reporting cannot change the saved order */ }
     }
+    return { cleanupFailed, editedDuringSend };
+  };
+
+  const runCreatedEffects = async (request: NewOrderRequest, result: CreatedOrder, idemKey: string, viaMismatch: boolean) => {
+    const orderId = result.order_id;
     // Success-side work never changes the saved-request state: the order exists whatever these do.
     try {
       if (!viaMismatch) {
@@ -675,6 +674,13 @@ export default function NewOrder() {
     } catch (effectError) {
       try { Sentry.captureException(toSentryError(effectError), { tags: { source: 'new-order-after-create', operation: request.operation } }); } catch { /* ignore */ }
     }
+  };
+
+  const completeOrder = async (request: NewOrderRequest, hook: typeof directIntent, result: CreatedOrder, sent: { startSignature: string; idemKey: string; viaMismatch: boolean }) => {
+    const orderId = result.order_id;
+    const { viaMismatch } = sent;
+    const { cleanupFailed, editedDuringSend } = await settleSale(request, hook, orderId, sent.startSignature);
+    await runCreatedEffects(request, result, sent.idemKey, viaMismatch);
     if (cleanupFailed) {
       setFinishedOrder({ orderId, kept: false });
       toast('warning', 'The order was saved, but this screen could not finish cleaning up. Open the order instead of creating it again.');
@@ -720,13 +726,13 @@ export default function NewOrder() {
       // instead of letting the next click create a second order.
       const committedOrderId = getCommittedOrderIdFromMismatch(error, request.operation);
       if (committedOrderId) {
-        await completeOrder(request, hook, { order_id: committedOrderId }, startSignature, idemKey, true);
+        await completeOrder(request, hook, { order_id: committedOrderId }, { startSignature, idemKey, viaMismatch: true });
         return;
       }
       throw error;
     }
-    const result = assertRpcResult<{ order_id: string; order_number?: string; warnings?: string[]; notice_marker_failed?: boolean }>(data, request.rpc);
-    await completeOrder(request, hook, result, startSignature, idemKey, false);
+    const result = assertRpcResult<CreatedOrder>(data, request.rpc);
+    await completeOrder(request, hook, result, { startSignature, idemKey, viaMismatch: false });
   };
 
   const reportSendFailure = async (error: unknown, request: NewOrderRequest, hook: typeof directIntent, phase: 'first' | 'retry') => {
@@ -775,6 +781,44 @@ export default function NewOrder() {
     }
   };
 
+  // The refusals a Create press gives before anything is saved or sent; the order total in cents when the form is ready.
+  const cleanFormTotalCents = (): number | null => {
+    // The customer's rep is only filled once the rep list has loaded: creating before then would quietly miss it (Luna).
+    if (picksRep && salesRepsLoad !== 'ready') {
+      toast('error', salesRepsLoad === 'failed' ? "The sales reps couldn't load. Retry them under Sales rep, then create the order." : 'The sales reps are still loading. Try again in a moment.');
+      return null;
+    }
+    // Nor before the customer's rep is filled: this render's create would carry no rep (Sol HIGH 2, 4 Dec).
+    if (repFillPending) {
+      toast('error', "The sales rep is still being filled from the customer. Try again in a moment.");
+      return null;
+    }
+    if (!customerId) {
+      toast('error', customerLoadError ?? 'Please select a customer');
+      return null;
+    }
+    // The order is priced from the customer's tier; never save without the customer's row.
+    if (!selectedCustomer) {
+      toast('error', 'The selected customer could not be loaded. Choose the customer again before saving.');
+      return null;
+    }
+    if (productsLoadFailed) {
+      toast('error', 'Products failed to load. Refresh the page before saving this order.');
+      return null;
+    }
+    if (productsLoading) {
+      toast('error', 'Products are still loading. Try again in a moment.');
+      return null;
+    }
+
+    const validItems = items.filter((item) => item.product_id && item.quantity > 0);
+    if (validItems.length === 0) {
+      toast('error', 'Please add at least one item with quantity');
+      return null;
+    }
+    return validItems.reduce((sum, i) => sum + Math.round(i.total_price * 100), 0);
+  };
+
   const pressInLock = async (kind: 'create' | 'finish', profileId: string) => {
     const saved = readSavedRequest();
     if (saved) {
@@ -803,40 +847,8 @@ export default function NewOrder() {
       return;
     }
 
-    // The customer's rep is only filled once the rep list has loaded: creating before then would quietly miss it (Luna).
-    if (picksRep && salesRepsLoad !== 'ready') {
-      toast('error', salesRepsLoad === 'failed' ? "The sales reps couldn't load. Retry them under Sales rep, then create the order." : 'The sales reps are still loading. Try again in a moment.');
-      return;
-    }
-    // Nor before the customer's rep is filled: this render's create would carry no rep (Sol HIGH 2, 4 Dec).
-    if (repFillPending) {
-      toast('error', "The sales rep is still being filled from the customer. Try again in a moment.");
-      return;
-    }
-    if (!customerId) {
-      toast('error', customerLoadError ?? 'Please select a customer');
-      return;
-    }
-    // The order is priced from the customer's tier; never save without the customer's row.
-    if (!selectedCustomer) {
-      toast('error', 'The selected customer could not be loaded. Choose the customer again before saving.');
-      return;
-    }
-    if (productsLoadFailed) {
-      toast('error', 'Products failed to load. Refresh the page before saving this order.');
-      return;
-    }
-    if (productsLoading) {
-      toast('error', 'Products are still loading. Try again in a moment.');
-      return;
-    }
-
-    const validItems = items.filter((item) => item.product_id && item.quantity > 0);
-    if (validItems.length === 0) {
-      toast('error', 'Please add at least one item with quantity');
-      return;
-    }
-    const totalCents = validItems.reduce((sum, i) => sum + Math.round(i.total_price * 100), 0);
+    const totalCents = cleanFormTotalCents();
+    if (totalCents === null) return;
 
     // Guardrail: check credit limit before creating order. SKIP for field staff
     // (#2 Codex round 2 HIGH): their order is an UNPRICED rush order ($0), so the
@@ -862,7 +874,7 @@ export default function NewOrder() {
       requestedDeliveryDate,
       orderName,
       customerId,
-      customerLabel: selectedCustomer.farm_name ?? '',
+      customerLabel: selectedCustomer?.farm_name ?? '',
       lineCount: validItems.length,
       totalCents,
       sentAtMs: Date.now(),

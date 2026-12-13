@@ -215,6 +215,21 @@ describe('Dispatched List', () => {
     expect(sessionStorage.length).toBe(0);
   });
 
+  it('replacing a kept reassign too old to finish says so (#3689)', async () => {
+    sessionStorage.setItem('crx:pending-retry:dispatch-reassign:admin-1', JSON.stringify({
+      key: 'old-key', sentAt: Date.now() - 25 * 60 * 60 * 1000,
+      request: { actorId: 'admin-1', jobFieldId: 'jf-2', fieldName: 'South 40', choice: 'applicator:app-amy', licenseOverride: false },
+    }));
+    h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
+    renderList();
+    expect(await screen.findByText(/too long ago to finish safely/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /Reassign/ }));
+    fireEvent.change(within(northCard()).getAllByRole('combobox').at(-1)!, { target: { value: 'applicator:app-amy' } });
+    fireEvent.click(within(northCard()).getByRole('button', { name: /Save/ }));
+    await waitFor(() => expect(h.dispatchCalls).toHaveLength(1));
+    expect(stableToast.toast).toHaveBeenCalledWith('info', expect.stringMatching(/older unfinished reassignment of South 40 was too old to finish/));
+  });
+
   it('a refused reassign keeps nothing to finish (#3543)', async () => {
     h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
     h.dispatchHandler.fn = () => Promise.resolve({ data: null, error: { code: 'P0001', message: 'INVALID_APPLICATOR: not active' } });

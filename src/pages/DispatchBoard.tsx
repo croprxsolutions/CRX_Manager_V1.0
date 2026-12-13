@@ -1197,9 +1197,14 @@ function usePendingReassign(performedBy: string) {
       const kept = read();
       return kept && !kept.expired && kept.request.jobFieldId !== jobFieldId ? kept.request : null;
     },
-    /** False when the browser could not keep it: the caller must not send. */
-    keep: (key: string, request: PendingReassign) => {
+    /**
+     * False when the browser could not keep it: the caller must not send. Replacing a kept change too old to
+     * finish is reported through `onReplacedExpired`, never done silently (#3689).
+     */
+    keep: (key: string, request: PendingReassign, onReplacedExpired: (old: PendingReassign) => void) => {
+      const old = read();
       if (!savePendingRetry(name, key, request)) return false;
+      if (old?.expired) onReplacedExpired(old.request);
       sync();
       return true;
     },
@@ -1473,7 +1478,8 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
         crew_id: kind === 'crew' ? id : null,
       }];
       // Kept before sending: without it a lost reply could not be finished after a reload.
-      if (!kept.keep(key, pendingRequest)) {
+      if (!kept.keep(key, pendingRequest, (old) => toast('info',
+        `The older unfinished reassignment of ${old.fieldName || 'a location'} was too old to finish and was cleared. Check the list for what was saved.`))) {
         activeScopeRef.current = null;
         toast('error', 'This browser could not keep the change safely. Nothing was sent.');
         setBusyId(null);

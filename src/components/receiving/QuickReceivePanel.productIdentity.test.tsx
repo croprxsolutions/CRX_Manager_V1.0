@@ -141,7 +141,7 @@ describe('QuickReceivePanel Product identity', () => {
     });
   });
 
-  it.each(['split', 'override', 'filled', 'stale', 'missing'])('sends Short only on partial allocations for %s', async (scenario) => {
+  it.each(['split', 'override', 'filled', 'stale', 'missing', 'leave'])('sends Short only on partial allocations for %s', async (scenario) => {
     mocks.rpc.mockResolvedValueOnce({ data: [{
       product_id: 'product-b', product_name: 'Same Name', quantity_requested: 13, quantity_unmatched: 0,
       has_multiple_costs: scenario !== 'split', allocations: [
@@ -150,7 +150,7 @@ describe('QuickReceivePanel Product identity', () => {
           quantity_allocated: 3, unit_cost: scenario === 'split' ? 10 : 20 },
       ],
     }], error: null });
-    render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
+    const { unmount } = render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'Add Product' }));
     fireEvent.click(await screen.findByRole('button', { name: /select product/i }));
     fireEvent.click(await screen.findByRole('button', { name: /SKU-B.*Family B/i }));
@@ -160,9 +160,17 @@ describe('QuickReceivePanel Product identity', () => {
     fireEvent.click(screen.getByRole('button', { name: /review & match/i }));
     if (scenario !== 'split') fireEvent.click(await screen.findByRole('radio', { name: /PO-B/ }));
     const confirm = await screen.findByRole('button', { name: /confirm & receive/i });
+    expect(screen.getByText(/13 GAL received/i)).toBeInTheDocument();
     if (scenario === 'filled') {
       expect(screen.getByRole('alert')).toHaveTextContent(/choose Good.*balance/i);
       expect(confirm).toBeDisabled();
+      return;
+    }
+    if (scenario === 'leave') {
+      fireEvent.click(confirm);
+      unmount();
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/closed before.*sent/i)));
+      expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items', expect.anything());
       return;
     }
     if (scenario === 'stale' || scenario === 'missing') {
@@ -610,8 +618,8 @@ describe('QuickReceivePanel Product identity', () => {
     fireEvent.change(screen.getByRole('spinbutton', { name: /quantity received/i }), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: /review & match \(1 item\)/i }));
     fireEvent.click(await screen.findByRole('radio', { name: /PO-LOW/ }));
-    expect(screen.getByText(/receives 2; skips 1/)).toBeInTheDocument();
-    expect(screen.getByText(/1 units exceed what the picked PO line has left/)).toBeInTheDocument();
+    expect(screen.getByText(/receives 2 GAL; skips 1 GAL/)).toBeInTheDocument();
+    expect(screen.getByText(/1 GAL exceed what the picked PO line has left/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /confirm & receive/i })).toBeDisabled();
     fireEvent.click(screen.getByRole('radio', { name: /skip the extra units/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirm & receive/i }));

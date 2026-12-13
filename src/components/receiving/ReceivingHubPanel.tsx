@@ -21,7 +21,7 @@ import { getIdempotencyMismatchResult } from '../../lib/idempotency';
 import type { InventoryPositionRow } from '../../types';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { toSentryError } from '../../lib/sentryError';
-import { sumReceiptQuantities } from '../../lib/usableReceiving';
+import { receivingUnit, sumReceiptQuantities } from '../../lib/usableReceiving';
 
 // F5 — Receiving Hub: "To-Ship for inbound". Search a product and see every open
 // purchase-order line for it across vendors (ordered − received), with a
@@ -34,6 +34,7 @@ type POItemRaw = {
   id: string;
   product_name: string | null;
   product_id: string | null;
+  product: { inventory_unit: string | null; unit_size: string | null } | null;
   quantity_ordered: number;
   quantity_received: number;
   unit_size: string | null;
@@ -126,7 +127,7 @@ export default function ReceivingHubPanel() {
         // Every open PO, read page by page (Goal 4): a fixed cap hid the oldest-due POs past it.
         const poRes = await fetchAllRows((from, to) => pageWithList(supabase
           .from('purchase_orders')
-          .select('id, po_number, vendor, status, expected_delivery_date, items:purchase_order_items(id, product_name, product_id, quantity_ordered, quantity_received, unit_size)', { count: 'exact' })
+          .select('id, po_number, vendor, status, expected_delivery_date, items:purchase_order_items(id, product_name, product_id, quantity_ordered, quantity_received, unit_size, product:products(inventory_unit, unit_size))', { count: 'exact' })
           .in('status', ['submitted', 'partially_received'])
           .order('expected_delivery_date', { ascending: true, nullsFirst: false })
           .order('id')
@@ -162,7 +163,7 @@ export default function ReceivingHubPanel() {
         const byProduct = new Map<string, ProductGroup>();
         for (const po of ((poRes.data || []) as unknown as PORaw[])) {
           for (const it of po.items || []) {
-            const remaining = (it.quantity_ordered || 0) - (it.quantity_received || 0);
+            const remaining = sumReceiptQuantities([it.quantity_ordered || 0, -(it.quantity_received || 0)]);
             if (remaining <= 0 || !it.product_id) continue;
             const key = it.product_id;
             let g = byProduct.get(key);
@@ -184,7 +185,7 @@ export default function ReceivingHubPanel() {
               ordered: it.quantity_ordered || 0,
               received: it.quantity_received || 0,
               remaining,
-              unit_size: it.unit_size,
+              unit_size: receivingUnit(it.product, it.unit_size) || null,
             });
           }
         }

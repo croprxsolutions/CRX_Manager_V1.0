@@ -43,7 +43,7 @@ const undated = {
   purchase_orders: { ...basePO, po_number: 'PO-UNDATED', vendor: 'Other Vendor', expected_delivery_date: null },
 };
 const purchaseOrderItems = [
-  alpha, beta, undated,
+  { ...alpha, unit_size: 'case', product: { product_name: 'Alpha', inventory_unit: 'Gal', unit_size: 'case' } }, beta, undated,
   { ...alpha, id: 'no-product', product_id: null, product_name: 'Unlinked Alpha' },
   { ...alpha, id: 'draft-line', product_name: 'Draft Alpha', quantity_ordered: 8, purchase_orders: { ...basePO, status: 'draft' } },
   { ...alpha, id: 'filled-line', product_name: 'Filled Alpha', quantity_received: 10 },
@@ -156,6 +156,20 @@ describe('Outstanding purchase order items', () => {
     expect(report.columns.find((column) => column.key === 'submitted_date')?.format?.('2026-12-11T00:05:00Z')).toBe('12/10/2026');
     expect(report.columns.find((column) => column.key === 'expected_delivery_date')?.format?.('2026-12-12')).toBe('12/12/2026');
     await screen.findByRole('button', { name: 'Download PDF' });
+  });
+
+  it('keeps a tenth of a gallon exact before summing and valuing it', async () => {
+    const prior = { ...purchaseOrderItems[0] };
+    try {
+      Object.assign(purchaseOrderItems[0], { quantity_ordered: 1.2, quantity_received: 1.1 });
+      mocks.rpc.mockResolvedValue({ data: { 'alpha-line': { unit_cost: 10.05 } }, error: null });
+      await openOutstanding();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search by product, vendor, or PO#...' }), { target: { value: 'Alpha' } });
+      expect(card('Total Qty').getByText('0.1 Gal')).toBeInTheDocument();
+      expect(card('Outstanding Value').getByText('$1.01')).toBeInTheDocument();
+    } finally {
+      Object.assign(purchaseOrderItems[0], prior);
+    }
   });
 
   it('keeps cost out of the screen and exports for a sales rep', async () => {

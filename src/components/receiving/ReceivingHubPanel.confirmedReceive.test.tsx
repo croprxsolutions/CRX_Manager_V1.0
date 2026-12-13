@@ -32,7 +32,7 @@ describe('ReceivingHubPanel confirmed receipt', () => {
       chain.order = (...args: unknown[]) => { poOrderCalls.push(args); return chain; };
       const result = Promise.resolve({ data: [{
         id: 'po-a', po_number: 'PO-A', vendor: 'Vendor A', status: 'submitted', expected_delivery_date: null,
-        items: [{ id: 'line-a', product_id: 'product-a', product_name: 'Product A', quantity_ordered: 3, quantity_received: receiptCommitted ? 3 : 0, unit_size: 'GAL' }],
+        items: [{ id: 'line-a', product_id: 'product-a', product_name: 'Product A', quantity_ordered: 3, quantity_received: receiptCommitted ? 3 : 0, unit_size: 'case', product: { inventory_unit: 'GAL', unit_size: 'case' } }],
       }], error: null, count: 1 });
       chain.then = result.then.bind(result);
       return chain;

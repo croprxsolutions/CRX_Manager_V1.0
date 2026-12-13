@@ -15,6 +15,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useActiveWarehouses, warehouseOptions } from '../hooks/useActiveWarehouses';
 import { fingerprintIntentPayload, getIdempotencyBindingRejection } from '../lib/idempotency';
 import {
+  UNCERTAIN_MUTATION_INTENT_CONFLICT,
   UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE,
   UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE,
   useUncertainMutationIntent,
@@ -51,7 +52,7 @@ import { PRODUCT_COLUMNS, PURCHASE_ORDER_COLUMNS, PURCHASE_ORDER_ITEM_COLUMNS, w
 import ClearExpiredIntentButton from '../components/ClearExpiredIntentButton';
 import { toSentryError } from '../lib/sentryError';
 import { wholeItemMessage } from '../lib/units';
-import { blockedRetryMessage, sumReceiptQuantities, checkShortBalances, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../lib/usableReceiving';
+import { blockedRetryMessage, receivingUnit, sumReceiptQuantities, checkShortBalances, CHANGED_RECEIPT_HELP, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../lib/usableReceiving';
 
 const COST_CHANGE_SOURCE_LABEL: Record<PurchaseOrderCostChangeSource, string> = {
   entered: 'Entered on the PO',
@@ -95,7 +96,7 @@ function hasReceiptDetails(entry: ReceiveItemState) {
 }
 
 function receiptUnit(item: PurchaseOrderItem) {
-  return item.product?.inventory_unit?.trim() || item.product?.unit_size?.trim() || '';
+  return receivingUnit(item.product, item.unit_size);
 }
 
 function invalidReceiptLine(items: PurchaseOrderItem[], entries: Record<string, ReceiveItemState>) {
@@ -576,6 +577,14 @@ export default function PurchaseOrderDetail() {
     }));
   };
 
+  const overReceiveError = (wouldOverReceive: boolean) => {
+    if (!wouldOverReceive) return null;
+    if (role !== 'admin') return 'Over-receive requires admin role. Reduce the quantity to remaining-to-receive or fewer.';
+    if (!allowOverReceive) return 'Quantity exceeds remaining-to-receive. Check the over-receive override and provide a reason.';
+    if (!overReceiveReason.trim()) return 'Reason is required when over-receiving.';
+    return null;
+  };
+
   /* ─── Submit receive ─── */
   const handleReceive = async () => {
     if (receiveIntent.isForeignIntentLocked) {
@@ -612,7 +621,7 @@ export default function PurchaseOrderDetail() {
         // A committed receipt reduces the live remaining quantity. Revalidating
         // against that refreshed state would deadlock the exact replay that must
         // reconcile a lost response, so locked retries use the frozen request.
-        request = await receiveIntent.beginIntent(lockedRequest);
+        request = await receiveIntent.beginIntent(lockedRequest, receiveIntent.reviewedRequest);
       } else {
         if (!receiveIntent.isIntentLocked) setReceiveCleanupFailed(false);
         // Defence in depth behind the route-currency guard. `receive_po_items`
@@ -652,19 +661,10 @@ export default function PurchaseOrderDetail() {
           return receiptBalance(poItem, ip.quantity) < 0;
         });
 
-        if (wouldOverReceive) {
-          if (role !== 'admin') {
-            toast('error', 'Over-receive requires admin role. Reduce the quantity to remaining-to-receive or fewer.');
-            return;
-          }
-          if (!allowOverReceive) {
-            toast('error', 'Quantity exceeds remaining-to-receive. Check the over-receive override and provide a reason.');
-            return;
-          }
-          if (!overReceiveReason.trim()) {
-            toast('error', 'Reason is required when over-receiving.');
-            return;
-          }
+        const overrideError = overReceiveError(wouldOverReceive);
+        if (overrideError) {
+          toast('error', overrideError);
+          return;
         }
 
         // Send the reason as a dedicated field. The RPC decides which locked line
@@ -688,10 +688,14 @@ export default function PurchaseOrderDetail() {
           finalPayload,
           allowOverReceive: wouldOverReceive && allowOverReceive,
           storageLocation,
-        });
+        }, receiveIntent.reviewedRequest);
       }
       idemKey = receiveIntent.getIdempotencyKey();
     } catch (error) {
+      if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT) {
+        if (routeIdRef.current === id) setBalanceError(CHANGED_RECEIPT_HELP);
+        return;
+      }
       Sentry.captureException(toSentryError(error), { tags: { source: 'durable-intent', page: 'purchase-order-detail' } });
       // "Nothing was received" is only true for a FIRST attempt. When a frozen
       // request is already pending, this same catch is reached by a RETRY — and the
@@ -2035,7 +2039,7 @@ export default function PurchaseOrderDetail() {
                           </p>
                           <p className="text-xs text-secondary">
                             {remaining > 0 ? `${remaining} remaining` : 'Fully received'} of {item.quantity_ordered}
-                            {item.unit_size && <span> ({item.unit_size})</span>}
+                            {receiptUnit(item) && <span> ({receiptUnit(item)})</span>}
                           </p>
                           {isOverReceive && (
                             <p className="text-xs text-orange-600 font-medium mt-0.5">
@@ -2150,7 +2154,7 @@ export default function PurchaseOrderDetail() {
                           {(item.product as unknown as { product_name: string })?.product_name || 'Unknown'}
                         </td>
                         <td className="px-3 py-2 font-mono">
-                          {ri.qty}
+                          {ri.qty} {receiptUnit(item)}
                           {isOver && (
                             <span className="text-xs text-orange-600 font-medium ml-1">⚠ over</span>
                           )}
@@ -2518,7 +2522,7 @@ export default function PurchaseOrderDetail() {
             <ul className="text-sm text-nav-dark bg-gray-50 rounded-lg p-3 space-y-1">
               {closeShortRemainder.map(({ item, left }) => (
                 <li key={item.id}>
-                  {item.product_name || 'Product'}: {left} {item.unit_size || ''} not coming
+                  {item.product_name || 'Product'}: {left} {receiptUnit(item)} not coming
                 </li>
               ))}
             </ul>

@@ -104,8 +104,8 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
   await page.getByRole('button', { name: /back to edit/i }).click();
   await page.getByRole('spinbutton', { name: /quantity received/i }).last().fill('13');
   await page.getByRole('button', { name: /review & match \(2 items\)/i }).click();
-  await expect(page.getByText('10 units · Good')).toBeVisible();
-  await expect(page.getByText('3 units · Short')).toBeVisible();
+  await expect(page.getByText('10 Gal · Good')).toBeVisible();
+  await expect(page.getByText('3 Gal · Short')).toBeVisible();
   await page.getByRole('radio', { name: 'Skip this product entirely' }).check();
   await page.getByRole('button', { name: /confirm & receive/i }).click();
   await expect(page.getByRole('button', { name: 'Receive Another Shipment' })).toBeVisible();
@@ -116,14 +116,27 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
     AND notification_type = 'po_damaged_received';`)).toBe('0');
   expect(successfulNoticePairs).toBe(2);
 
-  for (const shared of [true, false]) {
+  for (const mode of ['shared', 'during-check', 'independent']) {
+    const shared = mode !== 'independent';
     const stale = fixture('Balance changed');
     const url = `/purchase-orders/${stale.po}`;
     await page.goto(url);
     await page.getByRole('button', { name: 'Receive Items', exact: true }).click();
-    await dialog.getByRole('spinbutton').fill('5');
+    await dialog.getByRole('spinbutton').fill(mode === 'during-check' ? '2' : '5');
     await conditionPicker.selectOption('short');
     await dialog.getByRole('button', { name: 'Review (1 item)' }).click();
+    let resumeCheck = () => {};
+    if (mode === 'during-check') {
+      const held = new Promise<void>(resolve => { resumeCheck = resolve; });
+      const match = '**/rest/v1/purchase_order_items?*';
+      await page.route(match, async route => {
+        await held;
+        await route.continue();
+      }, { times: 1 });
+      const checking = page.waitForRequest(match);
+      await dialog.getByRole('button', { name: 'Confirm & Receive' }).click();
+      await checking;
+    }
     const other = shared ? await page.context().newPage() : await browser.newPage();
     if (!shared) {
       await other.goto('/login');
@@ -140,7 +153,12 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
     await secondDialog.getByRole('button', { name: 'Confirm & Receive' }).click();
     await expect(secondDialog).toHaveCount(0);
     await other.close();
-    if (shared) {
+    resumeCheck();
+    if (mode === 'during-check') {
+      // Five remaining would still permit a new Short of two. The peer save must stop it.
+      await expect(dialog.getByRole('alert')).toContainText(/Receiving activity changed/i);
+      await expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toBeDisabled();
+    } else if (shared) {
       await expect(dialog.getByText(/no longer pending/i)).toBeVisible();
       await expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toHaveCount(0);
       await page.keyboard.press('Escape');

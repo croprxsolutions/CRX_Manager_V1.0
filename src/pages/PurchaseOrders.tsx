@@ -33,7 +33,7 @@ import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { sanitizeError } from '../lib/errorSanitizer';
 import { Sentry } from '../lib/sentry';
 import { toSentryError } from '../lib/sentryError';
-import { sumReceiptQuantities } from '../lib/usableReceiving';
+import { receivingUnit, sumReceiptQuantities } from '../lib/usableReceiving';
 import BulkPOImport from '../components/purchase-orders/BulkPOImport';
 import { SkeletonTable, SkeletonCard } from '../components/ui/Skeleton';
 import type { PurchaseOrder } from '../types';
@@ -188,7 +188,7 @@ export default function PurchaseOrders() {
         quantity_ordered,
         quantity_received,
         unit_size,
-        product:products(product_name),
+        product:products(product_name, inventory_unit, unit_size),
         purchase_orders!inner(po_number, vendor, status, expected_delivery_date)
       `, { count: 'exact' })
       .in('purchase_orders.status', ['submitted', 'partially_received'])
@@ -219,7 +219,8 @@ export default function PurchaseOrders() {
         const po = row.purchase_orders as Record<string, unknown>;
         const ordered = row.quantity_ordered as number;
         const received = row.quantity_received as number;
-        const remaining = ordered - received;
+        const remaining = sumReceiptQuantities([ordered, -received]);
+        const product = row.product as { product_name: string; inventory_unit: string | null; unit_size: string | null } | null;
         return {
           id: row.id as string,
           purchase_order_id: row.purchase_order_id as string,
@@ -227,13 +228,13 @@ export default function PurchaseOrders() {
           vendor: po.vendor as string,
           po_status: po.status as string,
           product_id: row.product_id as string,
-          product_name: (row.product as { product_name: string } | null)?.product_name || (row.product_name as string) || 'Unknown Product',
+          product_name: product?.product_name || (row.product_name as string) || 'Unknown Product',
           quantity_ordered: ordered,
           quantity_received: received,
           quantity_remaining: remaining,
           // Absent for non-admins, who never see unit cost or value.
           unit_cost: (row.unit_cost as number | null | undefined) ?? 0,
-          unit_size: row.unit_size as string | null,
+          unit_size: receivingUnit(product, row.unit_size as string | null) || null,
           expected_delivery_date: po.expected_delivery_date as string | null,
           // Exact whole cents (CodeRabbit money check); dollars only for display.
           outstanding_value_cents: purchaseOrderLineTotalCents(remaining, (row.unit_cost as number | null | undefined) ?? 0),

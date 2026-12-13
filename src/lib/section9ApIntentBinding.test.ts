@@ -254,7 +254,7 @@ describe('Section 9 AP and receiving intent binding', () => {
     );
     expect(purchaseOrderReceive.indexOf('const lockedRequest = receiveIntent.unresolvedIntent;'))
       .toBeLessThan(purchaseOrderReceive.indexOf('const itemsPayload = items'));
-    expect(purchaseOrderReceive).toContain('request = await receiveIntent.beginIntent(lockedRequest);');
+    expect(purchaseOrderReceive).toContain('request = await receiveIntent.beginIntent(lockedRequest, receiveIntent.reviewedRequest);');
     expect(vendorBillDetail).toContain('voidPaymentIdem.getKeyFor(voidPaymentScope)');
     expect(vendorBillDetail).toContain('voidPaymentIdem.resetKeyFor(voidPaymentScope)');
     expect(vendorBillDetail).toContain('voidIdem.getKeyFor(voidBillScope)');

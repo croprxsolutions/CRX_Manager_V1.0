@@ -134,6 +134,7 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 // rather than through IndexedDB: `resolveIntent` is what must be made to reject.
 // `beginIntent` echoes the intent back the way the real hook does.
 vi.mock('../hooks/useUncertainMutationIntent', () => ({
+  UNCERTAIN_MUTATION_INTENT_CONFLICT: 'DURABLE_MUTATION_INTENT_CONFLICT',
   UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE: 'other surface',
   UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE: 'reconciliation',
   useUncertainMutationIntent: () => ({
@@ -256,6 +257,7 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
       expect(confirm).toBeNull();
     } else {
       expect(confirm).toBeInTheDocument();
+      expect(dialog.getByText('1.5 Gal')).toBeInTheDocument();
     }
     expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items_with_excess_notice', expect.anything());
   });

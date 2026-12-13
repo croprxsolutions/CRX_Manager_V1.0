@@ -20,6 +20,7 @@ import { useToast } from '../ui/Toast';
 import { useAuth } from '../../contexts/AuthContext';
 import { sanitizeError, supabase, assertRpcResult } from '../../lib/db';
 import {
+  UNCERTAIN_MUTATION_INTENT_CONFLICT,
   UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE,
   UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE,
   useUncertainMutationIntent,
@@ -44,7 +45,7 @@ import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { toSentryError } from '../../lib/sentryError';
 import { wholeItemMessage } from '../../lib/units';
-import { blockedRetryMessage, checkShortBalances, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../../lib/usableReceiving';
+import { blockedRetryMessage, receivingUnit, checkShortBalances, CHANGED_RECEIPT_HELP, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../../lib/usableReceiving';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 type QuickReceiveDraft = Omit<QuickReceiveItem, 'quantity' | 'condition'> & {
@@ -99,7 +100,7 @@ function validateReceiveRows(
       return { error: `"${item.product_name}" appears more than once. Enter it once and receive separate lots one at a time.` };
     }
     const product = products.find((candidate) => candidate.id === item.product_id);
-    const unit = product?.inventory_unit?.trim() || product?.unit_size?.trim() || '';
+    const unit = receivingUnit(product);
     const message = wholeItemMessage(item.product_name, unit, quantity);
     if (message) return { error: message };
     seenProducts.add(item.product_id);
@@ -527,7 +528,7 @@ export default function QuickReceivePanel() {
     if (!receiveIntent.isIntentLocked) setReceiptCleanupFailed(false);
     if (request) {
       try {
-        request = await receiveIntent.beginIntent(request);
+        request = await receiveIntent.beginIntent(request, receiveIntent.reviewedRequest);
       } catch (error) {
         Sentry.captureException(toSentryError(error), {
           extra: { context: 'coordinate_quick_receive_retry' },
@@ -607,7 +608,10 @@ export default function QuickReceivePanel() {
 
       try {
         const balanceError = await checkShortBalances(itemsPayload);
-        if (!reviewRef.current || receiveIntent.getUnresolvedIntent()) return;
+        if (!reviewRef.current) {
+          toast('warning', 'Quick Receive closed before this receipt was sent. Check the Receiving Log before entering it again.');
+          return;
+        }
         if (balanceError) {
           setMatchReview(current => current === matchReview ? { ...matchReview, balanceError } : current);
           return;
@@ -620,8 +624,12 @@ export default function QuickReceivePanel() {
           storageLocation,
           matchResults,
           sourceItems,
-        });
+        }, receiveIntent.reviewedRequest);
       } catch (error) {
+        if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT) {
+          setMatchReview(current => current === matchReview ? { ...matchReview, balanceError: CHANGED_RECEIPT_HELP } : current);
+          return;
+        }
         Sentry.captureException(toSentryError(error), {
           extra: { context: 'persist_quick_receive_intent' },
         });
@@ -968,6 +976,7 @@ export default function QuickReceivePanel() {
             <div className="space-y-4">
               {matchResults.map((match) => {
                 const sourceItem = matchReview.sourceItems.find((i) => i.product_id === match.product_id);
+                const unit = receivingUnit(products.find(product => product.id === match.product_id)) || 'units';
                 const hasUnmatched = skippedUnits(match) > 0;
                 const allUnmatched = match.allocations.length === 0;
 
@@ -993,7 +1002,7 @@ export default function QuickReceivePanel() {
                       <div>
                         <p className="font-medium text-nav-dark">{match.product_name}</p>
                         <p className="text-xs text-secondary">
-                          {match.quantity_requested} units received
+                          {match.quantity_requested} {unit} received
                           {sourceItem?.lot_number && (
                             <span className="ml-2 font-mono bg-gray-100 px-1.5 py-0.5 rounded">
                               Lot: {sourceItem.lot_number}
@@ -1040,13 +1049,13 @@ export default function QuickReceivePanel() {
                               </span>
                             </div>
                             <span className="text-sm font-mono text-nav-dark">
-                              {alloc.quantity_allocated} units
+                              {alloc.quantity_allocated} {unit}
                               {sourceItem?.condition === 'short' && (
                                 allocationCondition(match, alloc, sourceItem.condition) === 'short' ? ' · Short' : ' · Good'
                               )}
                             </span>
                             <span className="text-xs text-secondary">
-                              ({alloc.po_remaining_after} left on PO)
+                              ({alloc.po_remaining_after} {unit} left on PO)
                             </span>
                           </div>
                         ))}
@@ -1112,13 +1121,13 @@ export default function QuickReceivePanel() {
                                 )}
                               </div>
                               <span className="text-xs text-secondary">
-                                {alloc.po_remaining_before} remaining
+                                {alloc.po_remaining_before} {unit} remaining
                                 {sourceItem?.condition === 'short' && (
                                   allocationCondition(match, alloc, sourceItem.condition) === 'short' ? ' · Short' : ' · Good'
                                 )}
                                 {alloc.po_remaining_before < match.quantity_requested && (
                                   <span className="block text-amber-700">
-                                    receives {alloc.po_remaining_before}; skips {match.quantity_requested - alloc.po_remaining_before}
+                                    receives {alloc.po_remaining_before} {unit}; skips {match.quantity_requested - alloc.po_remaining_before} {unit}
                                   </span>
                                 )}
                               </span>
@@ -1136,8 +1145,8 @@ export default function QuickReceivePanel() {
                           <div className="flex-1">
                             <p className="text-sm font-medium text-amber-800">
                               {allUnmatched
-                                ? `No open PO found for ${match.quantity_unmatched} units`
-                                : `${skippedUnits(match)} units exceed ${overrides[match.product_id] ? 'what the picked PO line has left' : 'open PO capacity'}`}
+                                ? `No open PO found for ${match.quantity_unmatched} ${unit}`
+                                : `${skippedUnits(match)} ${unit} exceed ${overrides[match.product_id] ? 'what the picked PO line has left' : 'open PO capacity'}`}
                             </p>
                             <div className="mt-2 space-y-1.5">
                               {/* Quick Receive never over-receives: that needs an admin and a reason on the PO page. */}

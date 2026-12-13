@@ -4,6 +4,13 @@ import { toSentryError } from './sentryError';
 import { exactDecimalSum } from './chemCalculator';
 import { supabase } from './db';
 
+export function receivingUnit(
+  product?: { inventory_unit?: string | null; unit_size?: string | null } | null,
+  lineUnit?: string | null,
+) {
+  return product?.inventory_unit?.trim() || product?.unit_size?.trim() || lineUnit?.trim() || '';
+}
+
 export function sumReceiptQuantities(values: number[]) {
   const total = exactDecimalSum(values);
   return total ? Number(`${total.coefficient}e-${total.scale}`) : NaN;
@@ -34,6 +41,7 @@ export async function checkShortBalances(items: { po_item_id: string; condition:
   return null;
 }
 
+export const CHANGED_RECEIPT_HELP = 'Receiving activity changed in another tab. Check receiving history before entering these goods again.';
 export const ENDED_RECEIPT_HELP = 'This saved request is no longer pending. Reload and check receiving history before entering another shipment.';
 
 export const USABLE_RECEIVING_CONDITIONS: { value: UsableReceivingCondition; label: string }[] = [

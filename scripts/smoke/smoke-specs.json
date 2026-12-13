@@ -502,7 +502,6 @@
         "save_purchase_order",
         "submit_purchase_order",
         "receive_po_items",
-        "receive_po_items_with_excess_notice",
         "reverse_receiving_record",
         "cancel_purchase_order",
         "create_vendor_bill",
@@ -982,7 +981,7 @@
       "container_only": true,
       "container_prover": "prove-receiving-damage-receipts-local.mjs",
       "description": "CONTAINER ONLY: requires 20270424080000 and 20270424090000. Refused Short and damaged batches leave PO and stock unchanged. Saved Short lines send one Short Shipment Received alert per active admin with quantities and units. Good alone sends none. Covers read state, legacy references and notice retries.",
-      "covers": ["notify_damaged_receiving", "_require_usable_po_receipt"],
+      "covers": ["notify_damaged_receiving", "_require_usable_po_receipt", "receive_po_items_with_excess_notice", "receive_po_items"],
       "area": ["inventory", "lifecycle", "idempotency", "security"]
     },
     "remaining_money_inventory_hardening": {

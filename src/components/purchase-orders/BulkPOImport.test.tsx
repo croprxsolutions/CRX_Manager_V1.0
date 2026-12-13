@@ -425,8 +425,11 @@ describe('BulkPOImport', () => {
     expect(screen.getByText('Already imported and skipped: 1')).toBeInTheDocument();
     expect(mocks.toast).toHaveBeenCalledWith(
       'success',
-      'Imported 1 purchase order. 1 document was already imported and skipped.',
+      'Imported 1 purchase order. 1 document was already imported and skipped. Check skipped purchase order costs in Supplier POs.',
     );
+    expect(defaultProps.onSuccess).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Close'));
+    expect(defaultProps.onSuccess).toHaveBeenCalledTimes(1);
     const calls = mocks.rpc.mock.calls.filter(([rpc]) => rpc === 'save_purchase_order');
     expect(calls).toHaveLength(3);
     expect((calls[2][1] as { p_po_payload: { bulk_import_vendor_reference: string } })

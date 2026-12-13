@@ -486,6 +486,9 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
     }
 
     importingRef.current = true;
+    const resumedBatch = confirmedSourceIndicesRef.current.size > 0;
+    setProductSearchOpen(null);
+    setProductQuery('');
     setUploading(true);
     let newSuccessCount = 0;
     let skippedCount = 0;
@@ -643,11 +646,12 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
         const skippedSummary = sessionSkippedCountRef.current > 0
           ? ` ${sessionSkippedCountRef.current} document${sessionSkippedCountRef.current !== 1 ? 's were' : ' was'} already imported and skipped.`
           : '';
-        const costNote = isAdmin && skippedCount > 0
+        const costNote = isAdmin && sessionSkippedCountRef.current > 0
           ? ' Check skipped purchase order costs in Supplier POs.'
           : '';
         toast('success', `Imported ${sessionImportedCountRef.current} purchase order${sessionImportedCountRef.current !== 1 ? 's' : ''}.${skippedSummary}${costNote}`);
-        if (failedCount === 0) {
+        // The parent closes this dialog on success. Let staff read combined retry results first.
+        if (failedCount === 0 && !resumedBatch) {
           refreshNeededRef.current = false;
           onSuccess();
         }
@@ -1151,7 +1155,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
       </fieldset>
 
       {/* Product Search Modal */}
-      {productSearchOpen && (
+      {!uploading && productSearchOpen && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[60] p-4">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg">
             <div className="p-5 border-b border-gray-100">

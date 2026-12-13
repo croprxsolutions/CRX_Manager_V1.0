@@ -29,6 +29,10 @@ test('customer financing references persist without losing leading zeros or over
   await openFinancing(otherTab, customer);
   await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('');
 
+  const unicodeNumber = '𝟘'.repeat(128);
+  await cfa.fill(unicodeNumber);
+  await expect(cfa).toHaveValue(unicodeNumber);
+
   await cfa.fill('001-CFA');
   for (const [text, message] of [
     ['001-CFA\r\nOther reference', 'Paste just one line'],
@@ -51,6 +55,14 @@ test('customer financing references persist without losing leading zeros or over
 
   await page.getByLabel('John Deere Financial', { exact: true }).fill('00 JD-123');
   await page.getByLabel('DLL', { exact: true }).fill('004DLL');
+  const signOut = page.getByRole('button', { name: /^sign out$/i }).filter({ visible: true });
+  await signOut.click();
+  const signOutPrompt = page.getByRole('alertdialog', { name: 'Sign out with unsaved changes?' });
+  await expect(signOutPrompt).toBeVisible();
+  await signOutPrompt.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(cfa).toHaveValue('001-CFA');
+  await expect(page.getByLabel('DLL', { exact: true })).toHaveValue('004DLL');
+
   await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Customers' }).click();
   const leavePrompt = page.getByRole('alertdialog', { name: 'Leave without saving?' });
   await expect(leavePrompt).toBeVisible();
@@ -71,6 +83,10 @@ test('customer financing references persist without losing leading zeros or over
   });
   try {
     await page.getByRole('button', { name: 'Save account numbers', exact: true }).click();
+    await signOut.click();
+    await expect(page.getByText('Wait for the financing save to finish before signing out.')).toBeVisible();
+    await expect(page).toHaveURL('/customers/' + customer);
+
     await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Customers' }).click();
     await expect(leavePrompt.getByText('Wait for the save to finish', { exact: false })).toBeVisible();
     await expect(leavePrompt.getByRole('button', { name: 'Discard changes' })).toBeDisabled();
@@ -166,6 +182,13 @@ test('customer financing references persist without losing leading zeros or over
   } finally {
     releaseRead.resolve();
   }
+
+  await page.getByLabel('CFA', { exact: true }).fill('UNSAVED-TEST-NUMBER');
+  await signOut.click();
+  await expect(signOutPrompt).toBeVisible();
+  await signOutPrompt.getByRole('button', { name: 'Discard edits and sign out' }).click();
+  await expect(page).toHaveURL(/login/, { timeout: 30_000 });
+  expect(localSql(`SELECT count(*) FROM public.customer_financing_accounts WHERE customer_id = '${secondCustomer}';`)).toBe('0');
 });
 
 test('a sales rep can edit financing only on their assigned customer', async ({ page }) => {

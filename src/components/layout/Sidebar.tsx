@@ -47,6 +47,7 @@ import {
   Power,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { BEFORE_SIGN_OUT_EVENT } from '../../hooks/useUnsavedChanges';
 import { hasPageAccess, getPageKeyFromPath } from '../../lib/pagePermissions';
 import { getVisitCounts, getVisitCountKey, VISIT_COUNTS_CHANGED_EVENT } from '../../lib/recentPages';
 import { supabase } from '../../lib/db';
@@ -332,6 +333,15 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
   const location = useLocation();
   const userRole = profile?.role;
   const mobileDrawerRef = useRef<HTMLElement>(null);
+
+  function requestSignOut() {
+    // Sign-out clears the session before React Router can warn the active editor.
+    if (window.dispatchEvent(new Event(BEFORE_SIGN_OUT_EVENT, { cancelable: true }))) {
+      void signOut();
+    } else {
+      onClose();
+    }
+  }
 
   // Flag-gated per-line split-billing nav link. OFF by default → link hidden, app unchanged.
   const [splitBillingEnabled, setSplitBillingEnabled] = useState(false);
@@ -759,7 +769,7 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
             </div>
           </div>
           <button
-            onClick={signOut}
+            onClick={requestSignOut}
             className="flex items-center gap-2 w-full px-3 py-2 text-sm text-gray-400
               hover:text-white hover:bg-white/5 rounded-lg transition-colors"
           >
@@ -834,7 +844,7 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
                 </div>
               </div>
               <button
-                onClick={signOut}
+                onClick={requestSignOut}
                 className="flex items-center gap-2 w-full px-3 py-2 text-sm text-gray-400
                   hover:text-white hover:bg-white/5 rounded-lg transition-colors"
               >
@@ -853,7 +863,7 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
                 </div>
               </div>
               <button
-                onClick={signOut}
+                onClick={requestSignOut}
                 aria-label="Sign out"
                 className="group relative flex items-center justify-center w-8 h-8 text-gray-400
                   hover:text-white hover:bg-white/5 rounded-lg transition-colors"

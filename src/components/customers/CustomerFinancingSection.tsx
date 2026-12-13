@@ -13,7 +13,8 @@ const FIELDS = [
 
 const COLUMNS = 'cfa_account_number,john_deere_financial_account_number,dll_account_number,row_version';
 const MAX_LENGTH = 128;
-const SAVE_REQUEST_TIMEOUT_MS = 15_000;
+const LENGTH_ERROR = `An account number can contain up to ${MAX_LENGTH} characters.`;
+const REQUEST_TIMEOUT_MS = 15_000;
 
 function readAccounts(customerId: string) {
   return supabase.from('customer_financing_accounts').select(COLUMNS).eq('customer_id', customerId);
@@ -100,7 +101,8 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
 
     async function load() {
       try {
-        const result = await readAccounts(customerId).abortSignal(controller.signal).maybeSingle();
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+        const result = await readAccounts(customerId).abortSignal(signal).maybeSingle();
         if (controller.signal.aborted) return;
         if (result.error) {
           setLoadFailed(true);
@@ -149,7 +151,7 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
 
   async function recoverSave(values: CustomerFinancingAccounts) {
     try {
-      const current = await readAccounts(customerId).abortSignal(AbortSignal.timeout(SAVE_REQUEST_TIMEOUT_MS)).maybeSingle();
+      const current = await readAccounts(customerId).abortSignal(AbortSignal.timeout(REQUEST_TIMEOUT_MS)).maybeSingle();
       if (!active.current) return;
       if (!current.error && current.data) {
         if (equalValues(current.data, values)) {
@@ -166,7 +168,7 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
       // Keep the draft if the database cannot confirm the outcome.
     }
 
-    if (active.current) setError('Financing account numbers could not be saved. Your edits are still here. Check your access and connection, then try again.');
+    if (active.current) setError('The save could not be confirmed. Your edits are still here. Check your access and connection, then try saving again.');
   }
 
   async function save() {
@@ -192,7 +194,7 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
         ? table.update(values).eq('customer_id', customerId).eq('row_version', saved.row_version)
         : table.insert({ customer_id: customerId, ...values });
       const result = await mutation.select(COLUMNS)
-        .abortSignal(AbortSignal.timeout(SAVE_REQUEST_TIMEOUT_MS)).maybeSingle();
+        .abortSignal(AbortSignal.timeout(REQUEST_TIMEOUT_MS)).maybeSingle();
       if (!active.current) return;
       checkMutationResult(result, 'save financing account numbers');
       if (result.data) accept(result.data);
@@ -235,7 +237,6 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
             value={draft[name] ?? ''}
             autoComplete="off"
             spellCheck={false}
-            maxLength={MAX_LENGTH}
             onPaste={(event) => {
               const pasted = event.clipboardData.getData('text/plain');
               if (/[\r\n]/.test(pasted)) {
@@ -244,14 +245,19 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
                 return;
               }
               const { value, selectionStart, selectionEnd } = event.currentTarget;
-              const selectedLength = (selectionEnd ?? 0) - (selectionStart ?? 0);
-              if (value.length - selectedLength + pasted.length > MAX_LENGTH) {
+              const nextValue = value.slice(0, selectionStart ?? 0) + pasted + value.slice(selectionEnd ?? 0);
+              if ([...nextValue].length > MAX_LENGTH) {
                 event.preventDefault();
-                setError(`An account number can contain up to ${MAX_LENGTH} characters.`);
+                setError(LENGTH_ERROR);
               }
             }}
             onChange={(event) => {
-              const next = { ...draft, [name]: event.target.value || null };
+              const value = event.target.value;
+              if ([...value].length > MAX_LENGTH) {
+                setError(LENGTH_ERROR);
+                return;
+              }
+              const next = { ...draft, [name]: value || null };
               setDraft(next);
               setMessage('');
               if (!conflict) setError('');

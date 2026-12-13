@@ -512,6 +512,10 @@ describe('BulkPOImport', () => {
     expect(quantities).toHaveLength(2);
     expect(quantities[1]).toBeDisabled();
     fireEvent.change(quantities[1], { target: { value: '27' } });
+    const close = screen.getByRole('button', { name: 'Close' });
+    expect(close).toBeDisabled();
+    fireEvent.click(close);
+    fireEvent.click(screen.getByRole('dialog').querySelector(':scope > [aria-hidden="true"]')!);
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(defaultProps.onClose).not.toHaveBeenCalled();
     expect((screen.getAllByRole('spinbutton').filter(

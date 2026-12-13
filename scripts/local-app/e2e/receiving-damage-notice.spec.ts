@@ -66,6 +66,9 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
   await page.getByRole('button', { name: /sign in/i }).click();
   await expect(page).not.toHaveURL(/login/);
+  await page.goto('/getting-started');
+  await page.getByRole('button', { name: /Supplier Purchase Orders/i }).click();
+  await expect(page.getByText(/Enter only usable goods.*Choose Short.*Create Task/i)).toBeVisible();
   await page.goto(`/purchase-orders/${detail.po}`);
   await page.getByRole('button', { name: 'Receive Items', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Receive Items' });

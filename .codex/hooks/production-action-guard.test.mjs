@@ -4222,11 +4222,12 @@ try {
       assert.equal(settled.verdict.blocked, false);
       assert.equal(settled.notice, "", "a complete SETTLED record on the head prints nothing");
       assert.equal(ghCalls.length - callsBefore, callsBefore, "the notice adds no GitHub call: both merges make the same calls");
-      assert.match(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "none")}\n`).notice, /no clean Opus receipt/, "CLEAN with no receipt in this repo's git folder warns");
-      recordReviewReceipt({ dir: receiptDirFor(path.resolve(stale.repo, git(stale.repo, ["rev-parse", "--git-common-dir"]))), kind: "opus", head: stale.sha, verdict: "clean" });
-      assert.equal(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "none")}\n`).notice, "", "...and its receipt there quiets it");
+      // The gate reads only what it holds in memory: no receipt (readiness alone checks that), no commit messages.
+      assert.equal(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "none")}\n`).notice, "", "a complete CLEAN record prints nothing; the gate reads no receipt");
+      assert.match(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "1 HIGH pending")}\n`).notice, /says CLEAN but `findings` is not `none`/, "a contradictory CLEAN warns");
       assert.match(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "none")}\n`, "").notice, /file list was not read/, "an unread file list warns");
-      assert.equal(merge("## Proof\nBuilder: Claude\n").notice, "", "Claude-only code needs no final Opus review");
+      assert.equal(merge("## Proof\nBuilder: Claude only\n").notice, "", "Claude-only code needs no final Opus review");
+      assert.match(merge("## Proof\nBuilder: Claude only\n\n## Proof\nBuilder: Codex Terra\n").notice, /more than one `## Proof` section/, "two Proof sections warn");
       // An existing refusal is unchanged: a rewritten base still denies, warning or not.
       const rewritten = git(stale.repo, ["commit-tree", `${githubBase}^{tree}`, "-m", "main rewritten"]);
       const denied = evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: `gh pr merge 123 --squash${PIN}` },

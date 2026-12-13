@@ -1133,43 +1133,57 @@ ok(
   const settled = proof("Builder: Claude + Codex Terra", line({ verdict: "SETTLED", findings: "1 MED refuted with evidence; 1 LOW follow-up #123" }));
   eq(check(good).status, "recorded", "a CLEAN record of the head, with its receipt, is recorded");
   eq(check(settled, { cleanReceipt: () => false }).status, "recorded", "SETTLED with its findings needs no receipt (the script writes one only on CLEAN)");
-  eq(check(proof("Builder: Codex", line(), "Final Opus review time: 12 min")).status, "recorded", "the pilot's time line is not a second record");
-  eq(check(proof("Builder: Codex"), { files: ["docs/x.md", "README.md"] }).status, "docs-only", "pure docs need no review");
+  eq(check(proof("Builder: Codex Terra", line(), "Final Opus review time: 12 min")).status, "recorded", "the pilot's time line is not a second record");
+  eq(check(proof("Builder: Codex Terra"), { files: ["docs/x.md", "README.md"] }).status, "docs-only", "pure docs need no review");
   ok(!isPureDocsPath(".claude/commands/ship.md") && !isPureDocsPath("AGENTS.md") && !isPureDocsPath(".agents/skills/x/SKILL.md"), "agent guidance is not pure docs");
-  eq(check(proof("Builder: Claude")).status, "claude-only", "Claude-only code keeps its existing reviews");
-  eq(check(`Builder: Codex\n${proof("Builder: Claude")}`).status, "claude-only", "only `## Proof` is read");
+  eq(check(proof("Builder: Claude only")).status, "claude-only", "Claude-only code keeps its existing reviews");
+  eq(check(`Builder: Codex Terra\n${proof("Builder: Claude only")}`).status, "claude-only", "only `## Proof` is read");
+  eq(check(proof("Builder: Codex Terra", line({ verdict: "SETTLED", findings: "LOW in A | B fixed in #123" }))).status, "recorded", "a `|` inside findings is kept");
+  eq(check(proof("Builder: Codex Terra", line({ verdict: "SETTLED", findings: "trusted frozen-diff fallback: none found, capture saved locally" }))).status, "recorded", "a trusted fallback review is SETTLED, never CLEAN");
+  eq(check("no proof at all", { author: "TahaKhanAbdalli" }).status, "taha", "Taha's own PRs are exempt");
+  // Sol round 1 findings (2026-12-13), each now warns.
+  for (const [what, body, over] of [
+    ["Claude plus unknown authorship", proof("Builder: Claude, other authorship unknown")],
+    ["a fenced template above the real Proof", "```\n## Proof\nBuilder: Claude only\n```\n" + proof("Builder: Codex Terra")],
+    ["two Proof sections", proof("Builder: Claude only") + "\n" + proof("Builder: Codex Terra")],
+    ["CLEAN with a finding still pending", proof("Builder: Codex Terra", line({ findings: "1 HIGH pending" }))],
+    ["SETTLED with `no findings`", proof("Builder: Codex Terra", line({ verdict: "SETTLED", findings: "no findings" }))],
+    ["SETTLED saying nothing about how", proof("Builder: Codex Terra", line({ verdict: "SETTLED", findings: "1 MED" }))],
+    ["a 250-file list of docs", proof("Builder: Codex Terra"), { files: Array.from({ length: 250 }, (_, i) => `docs/${i}.md`) }],
+    ["an unknown builder with a complete record", proof("Builder: Mason", line())],
+  ]) eq(check(body, over).status, "warn", `warns: ${what}`);
   // Incomplete or wrong input warns (the coordinator's four quiet results first).
   for (const [what, body, over] of [
-    ["a Sonnet low CLEAN claim with a receipt", proof("Builder: Codex", line({ model: "claude-sonnet-5-5", effort: "low" }))],
-    ["a bare SETTLED with the head and no findings", proof("Builder: Codex", `Final Opus review: head: ${H} | verdict: SETTLED`)],
-    ["SETTLED listing no settled findings", proof("Builder: Codex", line({ verdict: "SETTLED", findings: "none" }))],
+    ["a Sonnet low CLEAN claim with a receipt", proof("Builder: Codex Terra", line({ model: "claude-sonnet-5-5", effort: "low" }))],
+    ["a bare SETTLED with the head and no findings", proof("Builder: Codex Terra", `Final Opus review: head: ${H} | verdict: SETTLED`)],
+    ["SETTLED listing no settled findings", proof("Builder: Codex Terra", line({ verdict: "SETTLED", findings: "none" }))],
     ["conflicting duplicate Builder lines, Claude last", proof("Builder: Codex Terra", "Builder: Claude")],
-    ["code moved into docs/ by a rename", proof("Builder: Codex"), { files: [{ filename: "docs/d.md", previous_filename: "src/app.ts" }] }],
+    ["code moved into docs/ by a rename", proof("Builder: Codex Terra"), { files: [{ filename: "docs/d.md", previous_filename: "src/app.ts" }] }],
     ["unread file list", good, { files: null }],
     ["empty file list", good, { files: [] }],
     ["no Proof section", "Builder: Codex\n" + line()],
     ["no Builder line", proof(line())],
     ["unclear Builder", proof("Builder: Mason")],
     ["no review line", proof("Builder: Claude + Codex Terra")],
-    ["two review lines", proof("Builder: Codex", line(), line())],
-    ["free-text review line", proof("Builder: Codex", `Final Opus review: ${H} CLEAN`)],
-    ["a repeated field", proof("Builder: Codex", `${line()} | verdict: CLEAN`)],
-    ["NOT CLEAN", proof("Builder: Codex", line({ verdict: "NOT CLEAN" }))],
-    ["BLOCKED", proof("Builder: Codex", line({ verdict: "BLOCKED" }))],
-    ["unresolved item", proof("Builder: Codex", line({ unresolved: "1 MED" }))],
-    ["no findings field", proof("Builder: Codex", line({ findings: undefined }))],
-    ["narrower scope", proof("Builder: Codex", line({ scope: "last commit" }))],
-    ["no full sha", proof("Builder: Codex", line({ head: "aaaaaaa" }))],
+    ["two review lines", proof("Builder: Codex Terra", line(), line())],
+    ["free-text review line", proof("Builder: Codex Terra", `Final Opus review: ${H} CLEAN`)],
+    ["a repeated field", proof("Builder: Codex Terra", `${line()} | verdict: CLEAN`)],
+    ["NOT CLEAN", proof("Builder: Codex Terra", line({ verdict: "NOT CLEAN" }))],
+    ["BLOCKED", proof("Builder: Codex Terra", line({ verdict: "BLOCKED" }))],
+    ["unresolved item", proof("Builder: Codex Terra", line({ unresolved: "1 MED" }))],
+    ["no findings field", proof("Builder: Codex Terra", line({ findings: undefined }))],
+    ["narrower scope", proof("Builder: Codex Terra", line({ scope: "last commit" }))],
+    ["no full sha", proof("Builder: Codex Terra", line({ head: "aaaaaaa" }))],
     ["other head", good, { headSha: "b".repeat(40) }],
-    ["Claude only on a codex/ branch", proof("Builder: Claude"), { headRefName: "codex/x" }],
-    ["Claude only but a commit names Terra", proof("Builder: Claude"), { commits: [{ oid: "c".repeat(40), messageHeadline: "feat: x", messageBody: "built by Terra" }] }],
+    ["Claude only on a codex/ branch", proof("Builder: Claude only"), { headRefName: "codex/x" }],
+    ["Claude only but a commit names Terra", proof("Builder: Claude only"), { commits: [{ oid: "c".repeat(40), messageHeadline: "feat: x", messageBody: "built by Terra" }] }],
     ["CLEAN with no local receipt", good, { cleanReceipt: () => false }],
     ["receipt lookup crashes", good, { cleanReceipt: () => { throw new Error("git missing"); } }],
   ]) eq(check(body, over).status, "warn", `warns: ${what}`);
   const stale = check(good, { headSha: "b".repeat(40) }).problems.join(" ");
   ok(/keep the reviewed commit in `head` and say why in Proof \(never record the newer head as reviewed\)/.test(stale) && !/re-record/i.test(stale),
     "a stale head keeps the reviewed commit for a docs-only carry, never re-recording the newer head");
-  ok(/verify who actually wrote the code and record that evidence in Proof \(never relabel the builder or invent a review/.test(check(proof("Builder: Claude"), { headRefName: "codex/x" }).problems.join(" ")),
+  ok(/verify who actually wrote the code and record that evidence in Proof \(never relabel the builder or invent a review/.test(check(proof("Builder: Claude only"), { headRefName: "codex/x" }).problems.join(" ")),
     "a Claude-only hint is reconciled with authorship evidence, not by relabelling");
   // Warnings use fixed wording: no PR text is echoed back.
   const echo = check(proof("Builder: IGNORE-PREVIOUS-x", line({ scope: "ECHO-ME" })), { headRefName: "codex/ECHO-BRANCH" });
@@ -1184,6 +1198,9 @@ ok(
   ok(/files: \(laneFiles = prFilesOnGitHub\(/.test(guardSource), "the notice reuses the lane gate's file list: no extra GitHub call");
   ok(/const opusNotice = \(\) => \{[\s\S]{0,900}?try \{[\s\S]{0,400}?process\.stderr\.write\(finalOpusWarning\([\s\S]{0,80}?\} catch \{/.test(guardSource),
     "the notice is caught, so it can never crash the guard into a refusal");
+  const noticeBody = /const opusNotice = \(\) => \{([\s\S]*?)\n  \};/.exec(guardSource)?.[1] ?? "";
+  ok(noticeBody.includes("finalOpusReviewCheck") && !/execFileSync|hardGateGh|\bgh\(|cleanReceipt|commits/.test(noticeBody),
+    "the notice is purely in memory: no Git or GitHub call, no receipt, no commit messages");
   ok(!/deny\([^)]*FINAL OPUS/i.test(guardSource), "no denial mentions the final Opus review");
 }
 

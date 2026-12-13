@@ -238,9 +238,10 @@ export function findSolProof({ view, dirs, gh, now = Date.now() }) {
 }
 
 // Final Opus review record (ship.md › Final Opus review), for a staging PR: a warning, never a READY signal.
+// Commit messages and the local receipt are readiness-only hints; the merge gates read neither.
 export function finalOpusLine({ view, files, cleanReceipt }) {
-  const { status, problems } = finalOpusReviewCheck({ body: view.body, headSha: view.headRefOid, headRefName: view.headRefName, files, commits: view.commits, cleanReceipt });
-  const said = { "docs-only": "not needed (docs only)", "claude-only": "not needed (Builder says Claude only)", recorded: "recorded for this head (self-reported; not proof)" }[status];
+  const { status, problems } = finalOpusReviewCheck({ body: view.body, headSha: view.headRefOid, headRefName: view.headRefName, author: view.author?.login, files, commits: view.commits, cleanReceipt });
+  const said = { taha: "not needed (Taha's own PR)", "docs-only": "not needed (docs only)", "claude-only": "not needed (Builder says Claude only)", recorded: "recorded for this head (self-reported; not proof)" }[status];
   return `  final Opus review: ${said ?? `WARNING - ${problems.join("; ")}`}`;
 }
 

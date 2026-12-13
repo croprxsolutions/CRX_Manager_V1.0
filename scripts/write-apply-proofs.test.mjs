@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -306,13 +307,24 @@ try {
     assert.match(old.stderr, /NO reviewer ran/);
     assert.doesNotMatch(`${old.stdout}${old.stderr}`, /Running trusted Codex|Trusted Codex CLI not found/, 'ordering: refused before any reviewer step');
 
+    // Past the ordering check the script prepares the review: it looks up the trusted Codex CLI, then builds the
+    // sanitized packet. The temp home has no CLI, but a computer with the Codex app installed system-wide still
+    // finds it (codexExecutable), and the packet then stops on this fixture's missing schema registry. Either is an
+    // explicit stop before any reviewer runs, so the test holds with or without an installed CLI.
+    const reachedReviewerStep = (result, label) => {
+      assert.notEqual(result.status, 0, `${label}: stops without minting`);
+      assert.match(result.stderr, /Trusted Codex CLI not found|Could not build or run the sanitized migration-review packet: .*schema-registry\.json/, `${label}: reaches the reviewer preparation step`);
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /Running trusted Codex/, `${label}: no real reviewer runs`);
+      assert.deepEqual(readdirSync(stateDir), ['applied-migrations.json'], `${label}: no proof or capture is written`);
+    };
+
     const fresh = run('20261201110000_product_parent_review_fixes');
     assert.doesNotMatch(fresh.stderr, /ORDERING GUARD/, 'ordering: an in-order stamp is allowed through');
-    assert.match(fresh.stderr, /Trusted Codex CLI not found/, 'ordering: an in-order stamp reaches the reviewer step');
+    reachedReviewerStep(fresh, 'ordering: an in-order stamp');
 
     const replay = run('20261125100000_deliberate_replay', '-- ordering-guard: intentional-replay restoring the reviewed body\nSELECT 1;\n');
     assert.doesNotMatch(replay.stderr, /ORDERING GUARD/, 'ordering: the intentional-replay marker still passes');
-    assert.match(replay.stderr, /Trusted Codex CLI not found/);
+    reachedReviewerStep(replay, 'ordering: the intentional replay');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

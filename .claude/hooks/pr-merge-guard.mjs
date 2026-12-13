@@ -79,7 +79,6 @@ import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipState
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "./sol-accept-lib.mjs";
 import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "./taha-lane-lib.mjs";
 import { finalOpusReviewCheck, finalOpusWarning } from "./final-opus-review-lib.mjs";
-import { hasReviewReceipt, receiptDirFor } from "./review-receipt-lib.mjs";
 
 const GITHUB_MERGE_TOOL = /merge_pull_request$/i;
 
@@ -546,15 +545,13 @@ function gateRequest(request) {
   // Ordinary feature-branch merges are not production landings; staging is (sol-risk-lib.mjs).
   if (!GATED_MERGE_BASES.includes(base)) return;
   // Final Opus review warning (final-opus-review-lib.mjs): notice only, printed at this request's allow points
-  // below from data already read here; it never denies and is never read as permission.
+  // below from data already in memory (no Git or GitHub call); it never denies and is never read as permission.
   let laneFiles = null;
   const opusNotice = () => {
     if (base !== "staging") return;
-    const cleanReceipt = (sha) => hasReviewReceipt({ head: sha, kind: "opus", verdict: "clean",
-      dir: receiptDirFor(path.resolve(projectDir, execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: projectDir, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }).trim())) });
     // A crash here would exit the hook and so refuse the merge: the notice must never change the verdict.
     try {
-      const { problems } = finalOpusReviewCheck({ body: pr.body, headSha: pr.headRefOid, headRefName: pr.headRefName, files: laneFiles, commits: pr.commits, cleanReceipt });
+      const { problems } = finalOpusReviewCheck({ body: pr.body, headSha: pr.headRefOid, headRefName: pr.headRefName, author: pr.author?.login, files: laneFiles });
       process.stderr.write(finalOpusWarning("PR MERGE GATE", pr.number, problems));
     } catch { /* notice only */ }
   };

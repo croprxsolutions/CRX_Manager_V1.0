@@ -79,7 +79,7 @@ import { claimOrRefuse, claimsFileFor } from "../../.claude/hooks/pr-claim-lib.m
 import { ownerHoldProblem } from "../../.claude/hooks/pr-owner-hold-lib.mjs";
 import { isAppRepoPath } from "../../.claude/hooks/app-repo-identity.mjs";
 import { ownerAcceptedForPr, usesCarriedSkip } from "../../.claude/hooks/sol-accept-lib.mjs";
-import { hasReviewReceipt, missingPrePushReviews, prePushReviewRefusal, receiptDirFor } from "../../.claude/hooks/review-receipt-lib.mjs";
+import { missingPrePushReviews, prePushReviewRefusal, receiptDirFor } from "../../.claude/hooks/review-receipt-lib.mjs";
 import { finalOpusReviewCheck, finalOpusWarning } from "../../.claude/hooks/final-opus-review-lib.mjs";
 
 // Sol HIGH finding (2026-08-14, write-scope review): with the Supabase connector
@@ -806,13 +806,12 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
   const notAgents = agentMergeProblem(base, normalize(pullRequest.headRefName));
   if (notAgents) return denied(`CODEX PRODUCTION GATE: this merge is refused: ${notAgents}.`);
   // Final Opus review warning (final-opus-review-lib.mjs, mirror of pr-merge-guard.mjs): notice only, printed at
-  // the allow points below from data already read here; it never denies and is never read as permission.
+  // the allow points below from data already in memory (no Git or GitHub call); it never denies and is never read
+  // as permission.
   let laneFiles = null;
   const allowed = () => {
     try {
-      const cleanReceipt = (sha) => hasReviewReceipt({ head: sha, kind: "opus", verdict: "clean",
-        dir: receiptDirFor(path.resolve(repoDir, String(runGit(["rev-parse", "--git-common-dir"], repoDir)).trim())) });
-      const { problems } = finalOpusReviewCheck({ body: pullRequest.body, headSha: pullRequest.headRefOid, headRefName: pullRequest.headRefName, files: laneFiles, commits: pullRequest.commits, cleanReceipt });
+      const { problems } = finalOpusReviewCheck({ body: pullRequest.body, headSha: pullRequest.headRefOid, headRefName: pullRequest.headRefName, author: pullRequest.author?.login, files: laneFiles });
       process.stderr.write(finalOpusWarning("CODEX PRODUCTION GATE", pullRequest.number, problems));
     } catch { /* notice only: never turns an allow into a refusal */ }
     return { blocked: false, advisoryRequest: request };

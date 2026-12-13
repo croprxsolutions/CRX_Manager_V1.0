@@ -304,6 +304,17 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     expect(await dialog.findByRole('alert')).toHaveTextContent(/balance changed/i);
     expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toBeDisabled();
     expect(dialog.getByRole('button', { name: 'Reload order' })).toBeEnabled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Back' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    expect(dialog.getByRole('alert')).toHaveTextContent(/balance changed/i);
+    expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toBeDisabled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Receive Items' }));
+    const reopened = within(await screen.findByRole('dialog'));
+    fireEvent.change(reopened.getByRole('spinbutton'), { target: { value: '3' } });
+    fireEvent.click(reopened.getByRole('button', { name: 'Review (1 item)' }));
+    expect(reopened.getByRole('alert')).toHaveTextContent(/balance changed/i);
+    expect(reopened.getByRole('button', { name: 'Confirm & Receive' })).toBeDisabled();
     expect(line.quantity_received).toBe(0);
     expect(mocks.rpc.mock.calls.some(([name]) => name.startsWith('receive_po_items'))).toBe(false);
   });
@@ -471,6 +482,10 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     mocks.intent.unresolvedIntent = LOCKED_REQUEST;
     mocks.intent.isIntentLocked = true;
 
+    mocks.resolveIntent.mockImplementationOnce(async () => {
+      mocks.intent.unresolvedIntent = null;
+      mocks.intent.isIntentLocked = false;
+    });
     // The server recognises the key and returns the STORED result as plain success.
     receiveResponse = { data: { receiving_record_ids: ['rr-1'] }, error: null };
 
@@ -496,6 +511,11 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     await waitFor(() => {
       expect(mocks.toast).toHaveBeenCalledWith('success', expect.stringContaining('Receiving reconciled'));
     });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Receive Items' }));
+    const reopened = within(await screen.findByRole('dialog'));
+    expect(reopened.getByRole('spinbutton')).toHaveValue(0);
+    expect(reopened.queryByText(/no longer pending/i)).not.toBeInTheDocument();
 
     // No second slip stamped with this moment and this operator.
     expect(mocks.downloadReceivingPdf).not.toHaveBeenCalled();

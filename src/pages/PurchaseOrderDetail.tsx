@@ -920,7 +920,14 @@ export default function PurchaseOrderDetail() {
         // "the receiving form stays open showing this same receipt" is TRUE. The
         // reopen it used to promise never happened: closing here left the operator
         // with an expiring toast and no visible trace of the blocked intent.
-        if (!cleanupFailed) setReceiveOpen(false);
+        if (!cleanupFailed) {
+          setReceiveOpen(false);
+          // Only our own reconciled retry can resume entry after the order reloads.
+          if (wasLockedReplay && !completedElsewhere && routeIdRef.current === id) {
+            setLoading(true);
+            setReceiveStep('fill');
+          }
+        }
         fetchPO();
         fetchReceivingHistory();
         return completedElsewhere;

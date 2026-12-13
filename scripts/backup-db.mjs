@@ -131,8 +131,10 @@ try { dirStat = statSync(dir); } catch { /* handled below */ }
 if (!dirStat || !dirStat.isDirectory()) fail(`ingest dir not found or not a directory: ${dir}`);
 
 const files = readdirSync(dir);
-if (files.some(file => file.toLowerCase() === `${ENCRYPTED_ONLY_TABLE}.json`)) {
-  fail("Financing account records belong in the encrypted backup only.");
+const financingFile = files.find(file => file.toLowerCase() === `${ENCRYPTED_ONLY_TABLE}.json`);
+if (financingFile) {
+  fail(`Financing account records belong in the encrypted backup only. ` +
+    `Delete ${path.join(dir, financingFile)} now: it holds lender account numbers in plain text.`);
 }
 
 const dumpFiles = files

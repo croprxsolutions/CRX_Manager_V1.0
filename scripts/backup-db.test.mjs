@@ -26,6 +26,7 @@ test("verification refuses a financing dump before parsing and still accepts ord
   const refused = run("--ingest", day, "--expected-tables", "1");
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /encrypted backup only/);
+  assert.match(refused.stderr, /Delete .*customer_financing_accounts\.JSON now/);
   assert.equal(existsSync(path.join(day, "manifest.json")), false);
   assert.equal(existsSync(path.join(parent, "LATEST-OK.json")), false);
 

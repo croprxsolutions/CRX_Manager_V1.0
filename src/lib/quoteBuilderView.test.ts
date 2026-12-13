@@ -105,6 +105,8 @@ describe('sectionDrawnBlockReason', () => {
     expect(sectionDrawnBlockReason({ section: [line('p-atz', 20)], others: [], drawn: [atrazine] }))
       .toBe('12 Gal of Atrazine was already drawn from this booking, so this section stays.');
     expect(sectionDrawnBlockReason({ section: [line('p-atz', 20)], others: [line('p-atz', 11.99)], drawn: [atrazine] })).not.toBeNull();
+    // Save compares the drawn figure exactly: a sliver over what is left still blocks.
+    expect(sectionDrawnBlockReason({ section: [line('p-atz', 20)], others: [line('p-atz', 12)], drawn: [{ ...atrazine, drawn: 12.004 }] })).not.toBeNull();
   });
   it('allows when another section covers the drawn amount', () => {
     expect(sectionDrawnBlockReason({ section: [line('p-atz', 20)], others: [line('p-atz', 12)], drawn: [atrazine] })).toBeNull();

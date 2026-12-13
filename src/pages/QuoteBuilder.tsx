@@ -1255,6 +1255,15 @@ export default function QuoteBuilder() {
     })();
     return () => { cancelled = true; };
   }, [isEditing, quoteId, currentStatus, bookingSettlementAttempt]);
+  // #3662: each drawn product with its name and unit, once per balance read (Remove section reads it per section).
+  const drawnProducts = useMemo(() => {
+    if (!bookingSettlement?.lines) return null;
+    const catalog = new Map(products.map((prod) => [prod.id, prod]));
+    return bookingSettlement.lines.map((line) => {
+      const product = catalog.get(line.product_id);
+      return { product_id: line.product_id, name: product?.product_name || line.product_name || 'Unknown product', unit: product?.inventory_unit ?? null, drawn: Number(line.drawn_qty) || 0 };
+    });
+  }, [bookingSettlement, products]);
 
   // Item 11 (Mason 2026-10-26): a rep is told when a line's cost has gone up since it was quoted,
   // as yes/no flags only (20261030090000); admins see the costs themselves (QuoteLineCost).
@@ -2508,17 +2517,14 @@ export default function QuoteBuilder() {
     const job = sec.id ? sectionJobs[sec.id] : undefined;
     if (passLockReason) return passLockReason;
     if (job) return `Job ${job.job_number} was scheduled from this section, so it stays on this quote.`;
-    if (!isEditing || !(currentStatus === 'sent' || currentStatus === 'revised') || !bookingSettlement?.lines) return null;
+    if (!isEditing || !(currentStatus === 'sent' || currentStatus === 'revised') || !drawnProducts) return null;
     return sectionDrawnBlockReason({
       section: removeSectionLines(sec),
       others: sections.filter((other) => other._key !== sec._key).flatMap(removeSectionLines),
-      drawn: bookingSettlement.lines.map((line) => {
-        const product = products.find((p) => p.id === line.product_id);
-        return { product_id: line.product_id, name: product?.product_name || line.product_name || 'Unknown product', unit: product?.inventory_unit ?? null, drawn: Number(line.drawn_qty) || 0 };
-      }),
+      drawn: drawnProducts,
     });
   };
-  // A new, untouched section goes at once; the menu shows "Remove section…" exactly when this asks.
+  // A new, untouched section goes at once; the menu shows "Remove section…" exactly when an allowed removal asks.
   const removeSectionAsks = (sec: LocalSection) => sectionNeedsRemoveConfirm({
     saved: !!sec.id,
     name: sec.section_name,
@@ -6228,8 +6234,12 @@ export default function QuoteBuilder() {
                   { id: 'move-section-down', label: 'Move down', icon: <ArrowDown className="w-4 h-4" />, onAction: () => moveSectionBy(sec._key, 'down'),
                     disabled: !!moveReason('down'), disabledReason: moveReason('down') ?? undefined },
                   ...(sections.length > 1
-                    ? [{ id: 'remove-section', label: removeSectionAsks(sec) ? 'Remove section…' : 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => requestRemoveSection(sec),
-                      disabled: !!removeSectionBlockedReason(sec), disabledReason: removeSectionBlockedReason(sec) ?? undefined }]
+                    ? (() => {
+                      const blocked = removeSectionBlockedReason(sec);
+                      // The dots promise a question; a greyed-out item opens none.
+                      return [{ id: 'remove-section', label: !blocked && removeSectionAsks(sec) ? 'Remove section…' : 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => requestRemoveSection(sec),
+                        disabled: !!blocked, disabledReason: blocked ?? undefined }];
+                    })()
                     : []),
                 ]}
               />

@@ -121,7 +121,7 @@ test('B3: Remove section asks with the name and line count, Keep loses nothing, 
   // A new section nobody touched goes without a question, as a blank line does.
   await addSection(page);
   await expectNames(page, ['Pre-emerge corn', 'Burndown', 'Section 3']);
-  await (await sectionMenu(page, 'Section 3')).getByRole('menuitem', { name: 'Remove section' }).click();
+  await (await sectionMenu(page, 'Section 3')).getByRole('menuitem', { name: 'Remove section', exact: true }).click();
   await expectNames(page, ['Pre-emerge corn', 'Burndown']);
   await expect(removeDialog(page)).toHaveCount(0);
 
@@ -196,7 +196,8 @@ test('#3662: Remove section is greyed out when the other sections would book les
   const send = page.getByRole('dialog', { name: 'Preview and send' });
   await send.getByRole('button', { name: 'Mark as presented', exact: true }).click();
   await expect(send).toBeHidden();
-  await expect.poll(() => localSql(`SELECT status FROM public.quotes WHERE id = '${booked}'`)).toBe('sent');
+  await page.getByRole('button', { name: 'Revise quote', exact: true }).click();
+  await expect.poll(() => localSql(`SELECT status FROM public.quotes WHERE id = '${booked}'`)).toBe('revised');
   // Test data: 6 Gal drawn of the 8 booked. (A real draw goes through draw_down_quote; only the drawn figure matters here.)
   const setDrawn = (qty: number) => localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     DELETE FROM public.quote_product_draws WHERE quote_id = '${booked}';
@@ -207,7 +208,7 @@ test('#3662: Remove section is greyed out when the other sections would book les
   // The balance card has loaded the drawn amount.
   await expect(page.getByText('Left to draw').first()).toBeVisible();
   let menu = await sectionMenu(page, 'Drawn pass');
-  await expect(menu.getByRole('menuitem', { name: /Remove section/ })).toHaveAttribute('aria-disabled', 'true');
+  await expect(menu.getByRole('menuitem', { name: 'Remove section', exact: true })).toHaveAttribute('aria-disabled', 'true');
   await expect(menu.getByText(`6 Gal of ${P.drawn.name} was already drawn from this booking, so this section stays.`)).toBeVisible();
   await shot(page, '3662-drawn-section-greyed');
   await closeMenu(page);

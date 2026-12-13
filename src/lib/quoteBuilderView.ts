@@ -71,12 +71,13 @@ export function sectionDrawnBlockReason(a: {
   let worst: { name: string; unit: string | null; drawn: number; short: number } | null = null;
   for (const d of a.drawn) {
     if (!books.has(d.product_id) || d.drawn <= 0) continue;
+    // Lines hold whole hundredths, so only the sum is settled; the drawn figure is compared exactly, as Save does.
     const left = hundredths(a.others.reduce((sum, l) => sum + (l.product_id === d.product_id ? (l.units ?? 0) : 0), 0));
-    const short = hundredths(d.drawn - left);
-    if (short > 0 && (!worst || short > worst.short)) worst = { ...d, short };
+    const short = d.drawn - left;
+    if (short > 1e-9 && (!worst || short > worst.short)) worst = { ...d, short };
   }
   if (!worst) return null;
-  return `${hundredths(worst.drawn)}${worst.unit ? ` ${worst.unit}` : ''} of ${worst.name} was already drawn from this booking, so this section stays.`;
+  return `${worst.drawn}${worst.unit ? ` ${worst.unit}` : ''} of ${worst.name} was already drawn from this booking, so this section stays.`;
 }
 
 /** Toast copy after "Use today's prices". Totals are the page's own rounded totals; only formatted here. */

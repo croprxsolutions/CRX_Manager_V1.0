@@ -8532,7 +8532,8 @@ describe('QuoteBuilder load failures', () => {
       setUpPasses({ status: 'revised', ...drawnSections(), settlement: drawnSettlement(3) });
       const reason = '3 gal of Product was already drawn from this booking, so this section stays.';
       const menu = await sectionMenu('Pre-emerge corn');
-      await waitFor(() => expect(within(menu).getByRole('menuitem', { name: /Remove section/ })).toHaveAttribute('aria-disabled', 'true'));
+      // A greyed-out item opens no question, so it shows no dots.
+      await waitFor(() => expect(within(menu).getByRole('menuitem', { name: 'Remove section' })).toHaveAttribute('aria-disabled', 'true'));
       expect(within(menu).getByText(reason)).toBeInTheDocument();
       fireEvent.click(within(menu).getByRole('menuitem', { name: /Remove section/ }));
       fireEvent.keyDown(menu, { key: 'Escape' });
@@ -8544,7 +8545,8 @@ describe('QuoteBuilder load failures', () => {
     it('keeps Remove section allowed when another section still covers what was drawn', async () => {
       // 2 gal drawn; the other section's 2 gal covers it.
       setUpPasses({ status: 'revised', ...drawnSections(), settlement: drawnSettlement(2) });
-      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('get_booking_settlement', expect.anything()));
+      // The balance has loaded (the summary strip shows it), so the rule has run.
+      await screen.findAllByText('Left to draw');
       const menu = await sectionMenu('Pre-emerge corn');
       expect(within(menu).getByRole('menuitem', { name: 'Remove section…' })).not.toHaveAttribute('aria-disabled');
       fireEvent.click(within(menu).getByRole('menuitem', { name: 'Remove section…' }));

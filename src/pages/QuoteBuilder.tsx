@@ -2515,7 +2515,14 @@ export default function QuoteBuilder() {
       confidence: sec.confidence ?? null,
     });
     if (asks) setRemoveSectionTarget(sec._key);
-    else removeSection(sec._key);
+    else removeSectionKeepFocus(sec._key);
+  };
+  // The menu button that removed it goes with the section: keep keyboard focus on a neighbour (Luna, PR 1).
+  const removeSectionKeepFocus = (key: string) => {
+    const at = sections.findIndex((sec) => sec._key === key);
+    const neighbour = sections[at + 1] ?? sections[at - 1];
+    removeSection(key);
+    if (neighbour) requestAnimationFrame(() => document.getElementById(`quote-section-${neighbour._key}`)?.focus());
   };
 
   const updateSectionName = (key: string, name: string) => {
@@ -7383,11 +7390,7 @@ export default function QuoteBuilder() {
               setRemoveSectionTarget(null);
               const blocked = removeSectionBlockedReason(target);
               if (blocked) { toast('warning', blocked); return; }
-              // The menu button that opened the dialog goes with the section: keep keyboard focus on a neighbour.
-              const at = sections.findIndex((sec) => sec._key === target._key);
-              const neighbour = sections[at + 1] ?? sections[at - 1];
-              removeSection(target._key);
-              if (neighbour) requestAnimationFrame(() => document.getElementById(`quote-section-${neighbour._key}`)?.focus());
+              removeSectionKeepFocus(target._key);
             }}
             title="Remove this section?"
             message={removeSectionMessage({

@@ -427,6 +427,15 @@ describe('AR Aging statement emails with prepayment (#3629)', () => {
     expect(keys[2]).toBe(keys[1]);
   });
 
+  it('a pending retry stays reachable when the search hides every selected customer', async () => {
+    await partialResend();
+    search('no such farm');
+    fireEvent.click(await screen.findByRole('button', { name: /Retry the same send \(1\)/ }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Send Statements Again' })).getByRole('button', { name: /Send again/ }));
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(3));
+    expect(H.sendEmail.mock.calls[2][0].customer_id).toBe('c2');
+  });
+
   it('a retry never rebuilds an already-delivered statement, so it cannot block the undelivered one', async () => {
     await partialResend();
     H.statementError.c1 = 'HISTORICAL_BALANCE_RECONSTRUCTION_UNAVAILABLE: paid after the cutoff';

@@ -1025,19 +1025,22 @@ export default function ARaging() {
               >
                 Email {statementCount(selectedVisibleIds.length)}
               </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<RefreshCw className="w-4 h-4" />}
-                onClick={() => {
-                  setEmailResendId((current) => current ?? crypto.randomUUID());
-                  setEmailConfirm('resend');
-                }}
-                loading={emailingStatements}
-              >
-                {emailRetry ? 'Retry the same send' : 'Send again'} ({emailRecipientIds.length})
-              </Button>
             </>
+          )}
+          {/* A pending retry stays reachable whatever the search, ticks or date now show. */}
+          {(selectedVisibleIds.length > 0 || emailRetry) && (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<RefreshCw className="w-4 h-4" />}
+              onClick={() => {
+                setEmailResendId((current) => current ?? crypto.randomUUID());
+                setEmailConfirm('resend');
+              }}
+              loading={emailingStatements}
+            >
+              {emailRetry ? 'Retry the same send' : 'Send again'} ({emailRecipientIds.length})
+            </Button>
           )}
           {profile?.role === 'admin' && (
             <>

@@ -43,6 +43,7 @@ DECLARE
   v_rep_b uuid;
   v_driver uuid;
   v_product uuid;
+  v_cost numeric;
   v_customer uuid;
   v_s uuid[] := ARRAY[]::uuid[];
   v_n uuid[] := ARRAY[]::uuid[];
@@ -66,9 +67,11 @@ BEGIN
   SELECT id INTO v_rep_a FROM public.profiles WHERE role = 'sales_rep' AND is_active ORDER BY created_at, id LIMIT 1;
   SELECT id INTO v_rep_b FROM public.profiles WHERE role = 'sales_rep' AND is_active AND id <> v_rep_a ORDER BY created_at, id LIMIT 1;
   SELECT id INTO v_driver FROM public.profiles WHERE role = 'driver' AND is_active ORDER BY created_at, id LIMIT 1;
-  SELECT id INTO v_product FROM public.products ORDER BY created_at, id LIMIT 1;
+  -- a product with a whole-cents cost, priced $10 above it below, so the below-cost guard never fires
+  SELECT id, current_cost INTO v_product, v_cost FROM public.products
+   WHERE current_cost > 0 AND current_cost = round(current_cost, 2) ORDER BY created_at, id LIMIT 1;
   IF v_admin IS NULL OR v_rep_a IS NULL OR v_rep_b IS NULL OR v_driver IS NULL OR v_product IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin, two active sales reps, an active driver and one product';
+    RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin, two active sales reps, an active driver and one product with a cost';
   END IF;
 
   -- Fixtures are written with no sign-in (as the owner), like the booking-close-guard chain.
@@ -85,7 +88,7 @@ BEGIN
     IF v_i = 1 THEN
       v_sec1 := v_sec;
       INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, current_cost, acres, total_units_needed)
-      VALUES (v_qid, v_sec, v_product, 1, 10, 6, 10, 100);
+      VALUES (v_qid, v_sec, v_product, 1, v_cost + 10, v_cost, 10, 100);
     END IF;
     IF v_i < 4 THEN
       INSERT INTO public.quote_versions (quote_id, sent_by, snapshot_data) VALUES (v_qid, v_admin, '{}'::jsonb);

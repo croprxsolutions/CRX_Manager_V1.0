@@ -173,16 +173,17 @@ test('a sales rep can edit financing only on their assigned customer', async ({ 
   test.setTimeout(90_000);
   const [rep, assignedCustomer, otherCustomer] = [randomUUID(), randomUUID(), randomUUID()];
   const repEmail = `financing-${rep}@fixture.example.test`;
+  const repName = `Invented Financing Rep ${rep.slice(0, 8)}`;
   const adminEmail = process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''");
   const otherFarm = `Invented Other Rep Farm ${otherCustomer.slice(0, 8)}`;
   localSql(`BEGIN;
     INSERT INTO auth.users (id, instance_id, email, encrypted_password, aud, role, email_confirmed_at,
       confirmation_token, recovery_token, email_change, email_change_token_new, raw_user_meta_data, created_at, updated_at)
     SELECT '${rep}', instance_id, '${repEmail}', encrypted_password, aud, role, now(), '', '', '', '',
-      '{"full_name":"Invented Financing Rep"}'::jsonb, now(), now() FROM auth.users WHERE email = '${adminEmail}';
+      jsonb_build_object('full_name', '${repName}'), now(), now() FROM auth.users WHERE email = '${adminEmail}';
     INSERT INTO public.customers (id, farm_name, default_commission_split)
     VALUES ('${assignedCustomer}', 'Invented Assigned Rep Farm ${assignedCustomer.slice(0, 8)}',
-      '{"splits":[{"recipient":"Invented Financing Rep","recipient_user_id":"${rep}","percentage":100}]}'),
+      '{"splits":[{"recipient":"${repName}","recipient_user_id":"${rep}","percentage":100}]}'),
       ('${otherCustomer}', '${otherFarm}',
       (SELECT jsonb_build_object('splits', jsonb_build_array(jsonb_build_object(
         'recipient', full_name, 'recipient_user_id', id, 'percentage', 100)))

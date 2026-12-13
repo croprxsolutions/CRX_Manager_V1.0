@@ -18,6 +18,7 @@ describe('supplier order product columns', () => {
   });
 
   it('preserves dated grades and distinguishes street numbers from line totals', () => {
+    expect(line('01/04/2026 Blend 10-34 2 GL $4.00 GL $8.00')?.product_name).toBe('Blend 10-34');
     expect(line('01/04/2026 Blend 10-34-0 2 GL $4.00 GL $8.00')?.product_name).toBe('Blend 10-34-0');
     for (const address of ['123 Box Rd', '12037 E 1700th Ave']) {
       expect(line('Zinc 2 EA $10.00 ' + address)).toMatchObject({ quantity: 2, hasTotal: false });
@@ -32,7 +33,7 @@ describe('supplier order product columns', () => {
     expect(line('Zinc 1,200 LB $0.00 $0.00')).toMatchObject({ quantity: 1200, unit_cost_text: '0.00' });
     expect(line('Zinc  2 BX  $1,000.50  $2,001.00')).toMatchObject({ quantity: 2, unit_cost_text: '1000.50' });
     expect(line('01/01/2026 Zinc 123-45 2 GL $10.00 GL $20.00')).toMatchObject({
-      product_name: 'Zinc', quantity: 2, unit_size: 'GL',
+      product_name: 'Zinc 123-45', quantity: 2, unit_size: 'GL',
     });
   });
 

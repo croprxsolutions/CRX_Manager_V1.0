@@ -97,7 +97,7 @@ export function recognizePurchaseOrderLine(line: string) {
   }
 
   return {
-    product_name: originalDate ? description.replace(/\s+\d+-\d+$/, '') : description,
+    product_name: description,
     quantity,
     unit_size: tokens[at],
     unit_cost_text: price,

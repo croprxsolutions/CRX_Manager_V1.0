@@ -1166,6 +1166,17 @@ function usePendingReassign(performedBy: string) {
       return kept && !kept.expired
         && reassignScope(kept.request.jobFieldId, kept.request.choice, kept.request.licenseOverride) === scope ? kept.key : undefined;
     },
+    /** The kept, still-finishable change for this location, if any. */
+    unresolvedFor: (jobFieldId: string) => {
+      const kept = read();
+      return kept && !kept.expired && kept.request.jobFieldId === jobFieldId ? kept.request : null;
+    },
+    /** True (and the banner refreshed) when the kept change is now too old to finish safely. */
+    expiredNow: () => {
+      const kept = read();
+      if (kept?.expired) sync();
+      return !!kept?.expired;
+    },
     /** Another location's unfinished change: it must be finished or dismissed first, never silently replaced. */
     blockedBy: (jobFieldId: string) => {
       const kept = read();
@@ -1491,6 +1502,11 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
   }
 
   async function doUndispatch(row: DispatchedListRow) {
+    // An unresolved reassign of this location could still land after the removal (#3543).
+    if (kept.unresolvedFor(row.job_field_id)) {
+      toast('error', `Finish or dismiss the unfinished reassignment of ${row.field_name || 'this location'} first.`);
+      return;
+    }
     setBusyId(row.job_field_id);
     // In flight → a concurrent fetchRows() preserves only THIS key (Codex #37 final-8/9).
     activeScopeRef.current = { kind: 'undispatch', scope: row.job_field_id };
@@ -1541,7 +1557,10 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
         applicators={applicators}
         crews={crews}
         disabled={actionPending}
-        onFinish={(p) => doReassign({ job_field_id: p.jobFieldId, field_name: p.fieldName }, p.choice, p.licenseOverride)}
+        onFinish={(p) => {
+          if (kept.expiredNow()) { toast('error', 'That reassignment is too old to finish safely. Check the list for what was saved.'); return; }
+          doReassign({ job_field_id: p.jobFieldId, field_name: p.fieldName }, p.choice, p.licenseOverride);
+        }}
         onDismiss={kept.dismiss}
       />
       {/* Assignee filter (criterion #3) */}

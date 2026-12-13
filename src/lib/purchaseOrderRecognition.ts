@@ -2,7 +2,7 @@ import { parseDollarsToCents } from './parseCents';
 
 // Use only whole OCR tokens. A partial match can turn a pack size into the order
 // quantity, or drop the last digits from a fractional-cent supplier price.
-const purchaseOrderUnit = /^(?:GL|GALS?|GALLONS?|KG|L|CS|BX|BOX|PAILS?|LBS?|OZ|QT|QUART|PT|PINT|CASES?|EA|EACH|TON|BAGS?|JUGS?|DRUMS?|TOTE)$/i;
+const purchaseOrderUnit = /^(?:PKG|GL|GALS?|GALLONS?|KG|L|CS|BX|BOX|PAILS?|LBS?|OZ|QT|QUART|PT|PINT|CASES?|EA|EACH|TON|BAGS?|JUGS?|DRUMS?|TOTE)$/i;
 const decimal = /^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d+)?$/;
 const packLabel = /(?:\b(?:pack|pkg|size|pack of|package(?: of)?)\s*[:=-]?|\s-|\d\s*[x×])\s*$/i;
 const date = /^\d{1,2}\/\d{1,2}\/\d{4}\s+/;
@@ -22,7 +22,7 @@ function matchesLineTotal(quantity: string, price: string, cents: number) {
 }
 
 function isValidExtendedAmount(rawQuantity: string, price: string, extended: string, repeatedUnit: boolean, currencyPrice: boolean) {
-  if (!currencyPrice && (!repeatedUnit || !/\.\d{2}$/.test(price))) return false;
+  if (!currencyPrice && (!repeatedUnit || !/\.\d{2,}$/.test(price))) return false;
   const total = parseDollarsToCents(extended);
   return total !== null && Number.isSafeInteger(total) && matchesLineTotal(rawQuantity, price, total);
 }
@@ -35,16 +35,17 @@ function orderColumns(tokens: string[], at: number) {
 
   const name = tokens.slice(0, at - 1);
   const description = name.join(' ');
-  if (/^(?:grand total|subtotal|total|total due|sales tax|tax|amount due|balance due|freight|shipping)$/i.test(description)
+  if (/^(?:grand total|subtotal|total|total due|sales tax|tax|amount due|balance due|freight|shipping(?: charges)?|discount|deposit|credit)$/i.test(description)
     || packLabel.test(description) || description.includes('$')) return null;
+  if (name.some(token => purchaseOrderUnit.test(token.replace(/^[+-]?[\d,.]+(?=[a-z])/i, '')) && /^[-+\d.]/.test(token))) return null;
   for (let i = 1; i < name.length; i++) {
-    if (purchaseOrderUnit.test(name[i]) && decimal.test(name[i - 1])
-      && !packLabel.test(name.slice(0, i - 1).join(' '))) return null;
+    if (purchaseOrderUnit.test(name[i]) && /\d/.test(name[i - 1])
+      && (!decimal.test(name[i - 1]) || !packLabel.test(name.slice(0, i - 1).join(' ')))) return null;
   }
   return { rawQuantity, quantity, description };
 }
 
-const streetAddress = /^\d+\s+.+\b(?:ave|avenue|street|st|rd|road|lane|ln|drive|dr|hwy|blvd|boulevard)\.?$/i;
+const streetAddress = /^\d+\s+(?:(?:[a-z.-]+|\d+(?:st|nd|rd|th))\s+){1,5}(?:ave|avenue|street|st|rd|road|lane|ln|drive|dr|hwy|blvd|boulevard)\.?(?:, [a-z .-]+,? [a-z]{2} \d{5}(?:-\d{4})?)?$/i;
 
 function orderAmounts(tokens: string[], at: number, rawQuantity: string, dated: boolean) {
   const price = supplierAmount(tokens[at + 1]);
@@ -61,6 +62,7 @@ function orderAmounts(tokens: string[], at: number, rawQuantity: string, dated: 
   if (!tokens[at + 1].startsWith('$') && !/\.\d{2,}$/.test(price)) return null;
   if (extended !== null) {
     // "2 GAL 18.00 $36.00" can mean 18 jugs, even when 2 × 18 matches.
+    if (/^\$\d+$/.test(tokens[at + 1]) && /^\d{3}(?:\.\d+)?$/.test(rest[0])) return null;
     if (!isValidExtendedAmount(rawQuantity, price, extended, repeatedUnit, tokens[at + 1].startsWith('$'))) return null;
     rest.shift();
   }
@@ -70,8 +72,7 @@ function orderAmounts(tokens: string[], at: number, rawQuantity: string, dated: 
 export function recognizePurchaseOrderLine(line: string) {
   const originalDate = date.test(line.trim());
   if ((line.match(/\d{1,2}\/\d{1,2}\/\d{4}/g) ?? []).length > 1
-    || line.includes('--- PAGE BREAK ---')
-    || /\$\s*\d+\s+\d{3}(?:\.\d{2})?(?:\s|$)/.test(line)) return null;
+    || line.includes('--- PAGE BREAK ---')) return null;
   const row = line.trim().replace(date, '').replace(/\$\s+(?=\d)/g, '$');
   const tokens = row.split(/\s+/);
   // A unit immediately followed by a price ends the quantity column.

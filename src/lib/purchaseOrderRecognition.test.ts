@@ -23,6 +23,8 @@ describe('supplier order product columns', () => {
     for (const address of ['123 Box Rd', '12037 E 1700th Ave']) {
       expect(line('Zinc 2 EA $10.00 ' + address)).toMatchObject({ quantity: 2, hasTotal: false });
     }
+    expect(line('Zinc 2 PKG $10 123 Oak Road, Anytown IA 50000')).toMatchObject({ quantity: 2, hasTotal: false });
+    expect(line('01/04/2026 Copper 2 GL 10.123 GL 20.25')).toMatchObject({ unit_cost_text: '10.123' });
     expect(line('Zinc Package of 4 EA 12 CASE $10.00 $120.00')).toMatchObject({ quantity: 12 });
   });
 
@@ -43,6 +45,9 @@ describe('supplier order product columns', () => {
   });
 
   it.each([
+    '01/04/2026 Zinc 2GL 4 GL 8.00', 'Copper 250 EA $2 500.0', 'Zinc 2 EA $10 19 123 Main St',
+    'Copper 2 EA $10 $20 123 Main St Zinc 2 PKG 5 456 Box Rd', 'Discount 2 EA $10 $20',
+    'Shipping Charges 2 EA $10 $20', 'Copper 2,5 GAL 12 CASE $10 $120', 'Copper 2.5GAL 12 CASE $10 $120',
     'Zinc Package of 4 EA $10.00', 'Copper 250 EA $2 500.00', 'Copper 250 EA $ 2 500.00',
     '01/04/2026 Copper 123-45 2 GL $4.00 GL', '01/04/2026 Copper 01/04/2026 Zinc 2 GL $10 GL $20',
     'Zinc 2 GL --- PAGE BREAK --- 2 GL $10', 'Sales Tax 1 EA $1.00 $1.00', 'Total Due 1 EA $5 $5',

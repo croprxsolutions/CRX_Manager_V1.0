@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import { recognizePurchaseOrderLine as line } from './purchaseOrderRecognition';
+
+describe('supplier order product columns', () => {
+  it('keeps the pack in the description and reads the quantity before the price', () => {
+    expect(line('Sample Pack 4 EA  12 CASE  $10.00  $120.00  Ship here')).toMatchObject({
+      product_name: 'Sample Pack 4 EA', quantity: 12, unit_size: 'CASE',
+      unit_cost_text: '10.00', hasTotal: true,
+    });
+    expect(line('Zinc - 2.5 GAL  90 Gal  $508.56  $45,770.40  12037 E 1700th Ave')).toMatchObject({
+      product_name: 'Zinc - 2.5 GAL', quantity: 90, unit_size: 'Gal',
+    });
+  });
+
+  it('rejects a possible pack and numeric quantity even when they multiply to the amount', () => {
+    expect(line('Sample 2 GAL 18.00 $36.00')).toBeNull();
+    expect(line('Sample 2 GAL 18.00 36.00')).toBeNull();
+  });
+
+  it('preserves whole supplier tokens and exact zero', () => {
+    expect(line('Example Bulk 12 CASE $10.1234 Ship here')).toMatchObject({
+      quantity: 12, unit_cost_text: '10.1234', hasTotal: false,
+    });
+    expect(line('Zinc 1,200 LB $0.00 $0.00')).toMatchObject({ quantity: 1200, unit_cost_text: '0.00' });
+    expect(line('Zinc  2 BX  $1,000.50  $2,001.00')).toMatchObject({ quantity: 2, unit_cost_text: '1000.50' });
+    expect(line('01/01/2026 Zinc 123-45 2 GL $10.00 GL $20.00')).toMatchObject({
+      product_name: 'Zinc', quantity: 2, unit_size: 'GL',
+    });
+  });
+
+  it('carries the supplier total to review when the unit price needs correction', () => {
+    expect(line('Zinc 2 EA $10.123 $20.25')).toMatchObject({ extended_total_text: '20.25', unit_cost_text: '10.123' });
+    expect(line('01/01/2026 Zinc 2 gl 1.00 gl 2.00')).toMatchObject({ quantity: 2 });
+  });
+
+  it.each([
+    'Zinc 2 EA $10.123 $500.00', 'Copper 2 GAL 5 $10.00', 'Total 12 GAL $10.00', 'Zinc 0,500 GAL $10.00', 'Zinc 5 LB $0,100.00',
+    'Roundup PowerMax 2.5 GAL 40', 'Roundup PowerMax 2.5 GAL $40.00', 'Zinc 2 EA 10',
+    'Zinc  5 2 $10.00', 'Zinc 2 EA $2.00 $4.00 4 Copper', 'Zinc 2.5 GAL 40 GAL $45.00 $1,800.00',
+    'Zinc 12 CASE 4 EA $10.00', 'Zinc Pack 4 EA $10.00', 'Zinc Pack 4 EA 12 CASE',
+    'Zinc -2 EA $1.00', 'Zinc 1,2,0 EA $1.00', 'Zinc 12 EA $1,23.45',
+    'Zinc 2 EA $10.00 $19.00', 'Zinc 2 EA $10.00 Copper 5 EA $20.00',
+    'Zinc 2 EA $10.00abc', 'Zinc 2 EA $10.00 4 EA $20.00',
+  ])('does not guess on %s', (row) => {
+    expect(line(row)).toBeNull();
+  });
+});

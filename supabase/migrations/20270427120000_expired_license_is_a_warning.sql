@@ -9,7 +9,7 @@
 -- caller-analysis: dispatch_location_with_notices :: same signature, grants, receipts; drops the admin-only check.
 -- caller-analysis: dispatch_job_locations :: same signature, grants, receipts; drops the admin-only check.
 -- caller-analysis: _dispatch_job_locations_replay_impl_20261015 :: internal; one warning names every expired applicator; history wording.
--- caller-analysis: assign_job_applicator :: same signature, grants, receipts; drops the admin-only check.
+-- caller-analysis: assign_job_applicator :: same signature, grants, receipts; drops the admin-only check; refuses a rep without the Job Schedule page ('jobs') before the receipt lookup.
 -- caller-analysis: _assign_job_applicator_replay_impl_20261015 :: internal; confirmation setting scoped to its own update; history wording.
 -- caller-analysis: _enforce_applicator_license :: trigger; also accepts app.license_warning_confirmed.
 -- ROLLBACK: a reviewed forward migration restoring the six previous bodies (20270427100000, 20270424030000,
@@ -488,6 +488,8 @@ BEGIN
     RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales_rep required';
   END IF;
   -- #3541: p_license_override confirms the expired-license warning; any dispatcher may (Mason, 2026-12-13).
+  -- The whole-job applicator follows the Job Schedule page (Mason, 2026-12-13), checked before any receipt.
+  PERFORM public._require_page_access('jobs');
   END;
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object('actor_id', v_actor, 'p_job_id', p_job_id, 'p_applicator_id', p_applicator_id, 'p_license_override', p_license_override));
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'assign_job_applicator', v_actor, v_fingerprint);

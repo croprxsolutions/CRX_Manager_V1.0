@@ -4,7 +4,7 @@
 -- opened from a job, and the two older RPCs). Admins always pass; reps without the key (or with no saved list)
 -- pass; other roles were already refused by each wrapper's role gate. Contract:
 -- docs/plans/2026-12-13-dispatch-db-fixes-CONTRACT.md part A (Mason, 2026-12-13).
--- caller-analysis: _require_page_access :: adds the 'dispatch' key; every other key and the office/customers branch unchanged.
+-- caller-analysis: _require_page_access :: adds the 'dispatch' and 'jobs' keys ('jobs' is used by 20270427120000); every other key and the office/customers branch unchanged.
 -- caller-analysis: dispatch_location_with_notices :: same signature, grants and receipts; page check before the receipt lookup.
 -- caller-analysis: dispatch_job_locations :: same signature, grants and receipts; page check before the receipt lookup.
 -- caller-analysis: undispatch_job_locations :: same signature, grants and receipts; page check before the receipt lookup.
@@ -39,7 +39,7 @@ DECLARE
   v_role text;
   v_denied text[];
 BEGIN
-  IF p_page IS NULL OR p_page NOT IN ('reports', 'sales-reports', 'inventory', 'customers', 'dispatch') THEN
+  IF p_page IS NULL OR p_page NOT IN ('reports', 'sales-reports', 'inventory', 'customers', 'dispatch', 'jobs') THEN
     RAISE EXCEPTION 'PAGE_ACCESS_UNKNOWN_PAGE: %', p_page;
   END IF;
   -- The caller's own active profile: no user, no profile or an inactive one is refused below.
@@ -57,7 +57,7 @@ END;
 $function$;
 
 COMMENT ON FUNCTION public._require_page_access(text) IS
-  'KI-119: allows active admins, and active sales reps without p_page in profiles.denied_pages. Office follows the same denied-page check for customers only. Pages: reports, sales-reports, inventory, customers, dispatch (#3544).';
+  'KI-119: allows active admins, and active sales reps without p_page in profiles.denied_pages. Office follows the same denied-page check for customers only. Pages: reports, sales-reports, inventory, customers, dispatch (#3544), jobs (#3541 whole-job applicator).';
 
 CREATE OR REPLACE FUNCTION public.dispatch_location_with_notices(
   p_mode text,

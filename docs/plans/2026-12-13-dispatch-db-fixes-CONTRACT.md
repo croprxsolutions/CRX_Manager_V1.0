@@ -10,7 +10,9 @@ Mon 2026-12-14); no PR opens before v0.4.0 is live. Three independent migrations
 - Mason 2026-12-13 (#3544): a rep whose Page Access hides the Dispatch Board may not dispatch, reassign or
   undispatch anywhere (Board, wizard, the wizard opened from a job); no notice is sent. Whole-job applicator on
   Job Detail keeps following the Job Schedule page, including the automatic location sync that assignment
-  already causes (`_sync_job_location_dispatch_on_applicator_change`, existing behavior).
+  already causes (`_sync_job_location_dispatch_on_applicator_change`, existing behavior). Sol round 1 (HIGH)
+  showed the server did not enforce that page, and part C lets reps confirm an expired license there, so
+  `assign_job_applicator` now refuses a rep with `jobs` in `denied_pages` before any receipt (proof A5).
 - Mason 2026-12-13 (#3541): an expired license is **warn only**: anyone allowed to dispatch sees a warning,
   may continue, and it is recorded in history. Replaces the admin-only override.
 - Mason 2026-11-08: activation re-sync does not re-check the license.

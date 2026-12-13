@@ -21,7 +21,7 @@ it('loads account numbers in browsers without AbortSignal.any', async () => {
   try {
     render(<CustomerFinancingSection customerId="test-customer" onDirtyChange={vi.fn()} onSavingChange={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Show account numbers' }));
-    expect(await screen.findByRole('textbox', { name: 'CFA', exact: true })).toHaveValue('');
+    expect(await screen.findByRole('textbox', { name: /^CFA$/ })).toHaveValue('');
     expect(readAccounts).toHaveBeenCalledTimes(1);
   } finally {
     vi.unstubAllGlobals();

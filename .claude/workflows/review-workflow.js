@@ -20,13 +20,16 @@ export const meta = {
 const TARGET = args && typeof args === 'object' ? args.target : args
 const STAGING_REF = 'fsnjredpmakbmhwowjjt'
 const STAGING = TARGET === 'staging'
+// Printed by scripts/staging-db-readonly.mjs only after the lock is written / a staging read succeeds.
+const LOCK_ON = `STAGING_LOCK_ON ${STAGING_REF}`
+const QUERY_OK = `STAGING_QUERY_OK ${STAGING_REF}`
 const DB = STAGING
   ? {
       name: 'the STAGING database',
       how:
         `the STAGING database ONLY, through Bash: \`node scripts/staging-db-readonly.mjs sql "<SELECT ...>"\` and \`node scripts/staging-db-readonly.mjs advisors security|performance\` (read-only, fixed to staging ${STAGING_REF}). ` +
         'NEVER call any Supabase MCP tool (execute_sql, list_tables, get_advisors, ...): those reach PRODUCTION and are blocked during this review. ' +
-        `Start by running \`node scripts/staging-db-readonly.mjs ref\` and include its output (${STAGING_REF}) in evidenceSummary; without it your layer counts as BLOCKED.`,
+        `Every successful read prints "${QUERY_OK}". Quote that line in evidenceSummary after at least one successful staging read; without it your layer counts as BLOCKED (a layer that only reads code still runs one, e.g. \`sql "select 1"\`).`,
       advisors: '`node scripts/staging-db-readonly.mjs advisors security` and `... advisors performance`',
     }
   : {
@@ -96,8 +99,8 @@ function isCompleteLayerReview(review) {
     review &&
       review.executionStatus === 'VERIFIED' &&
       isNonEmptyString(review.evidenceSummary) &&
-      // A staging layer must show it actually read staging.
-      (!STAGING || review.evidenceSummary.includes(STAGING_REF)) &&
+      // A staging layer must show a successful staging read, not just name the ref.
+      (!STAGING || review.evidenceSummary.includes(QUERY_OK)) &&
       Array.isArray(review.findings) &&
       isNonEmptyString(review.summary)
   )
@@ -195,16 +198,33 @@ const LAYERS = [
 
 if (TARGET !== 'staging' && TARGET !== 'production') {
   log(`No valid target (got ${JSON.stringify(TARGET)}). Pass args {target: 'staging'} or {target: 'production'}. Nothing was run.`)
+  return blockedResult('review-workflow needs args.target "staging" or "production"; nothing was run.')
+}
+
+function blockedResult(reason) {
   return {
     confirmed: [], refuted: [], unverified: [], lowerSeverity: [], verifiedSafe: [],
-    blocked: [{ status: 'BLOCKED', layer: 'all', reason: 'review-workflow needs args.target "staging" or "production"; nothing was run.' }],
-    layers: [], target: null, overallStatus: 'BLOCKED', complete: false, clean: false,
+    blocked: [{ status: 'BLOCKED', layer: 'all', reason }],
+    layers: [], target: TARGET || null, overallStatus: 'BLOCKED', complete: false, clean: false,
     counts: { blocker: 0, high: 0, med: 0, low: 0, refuted: 0, unverified: 0, blocked: 1 },
   }
 }
 
 phase('Review')
-log(`Target: ${TARGET}${STAGING ? ` (${STAGING_REF}, Supabase MCP tools must be locked out)` : ''}.`)
+log(`Target: ${TARGET}${STAGING ? ` (${STAGING_REF})` : ''}.`)
+
+if (STAGING) {
+  // Lock out the production-bound Supabase MCP tools BEFORE any reviewer starts.
+  const pre = await agent(
+    'Run exactly this command with Bash from the repository root and return its full output verbatim, nothing else: node scripts/staging-db-readonly.mjs lock',
+    { label: 'preflight:staging-lock', phase: 'Review', effort: 'low' }
+  )
+  if (typeof pre !== 'string' || !pre.includes(LOCK_ON)) {
+    log('Staging lock not confirmed. Nothing was dispatched.')
+    return blockedResult(`Staging lock was not confirmed (expected "${LOCK_ON}"); no reviewer ran, so nothing could reach production.`)
+  }
+}
+
 log('Dispatching 4 review layers in parallel (graph, lifecycle, cross-entity, invariants).')
 
 const reviews = await parallel(

@@ -583,24 +583,38 @@ for (const args of [{}, null, { target: 'prod' }, 'live']) {
   assert.equal(result.clean, false)
 }
 
-// review-workflow staging: prompts route to the staging script, and a layer that
-// cannot show it read staging is BLOCKED, never clean.
+// review-workflow staging: the production lock comes first, prompts route to the
+// staging script, and only a successful staging read counts as evidence.
+const LOCK_LINE = 'STAGING_LOCK_ON fsnjredpmakbmhwowjjt: Supabase MCP tools are blocked'
+const stagingAgent = (layer) => async (prompt, options) =>
+  options.label === 'preflight:staging-lock' ? LOCK_LINE : layer(prompt, options)
+
+for (const preflight of [null, 'Error: no credential', { output: LOCK_LINE }]) {
+  const labels = []
+  const { result } = await runReview(async (_p, options) => {
+    labels.push(options.label)
+    return options.label === 'preflight:staging-lock' ? preflight : completeLayer()
+  }, { target: 'staging' })
+  assert.deepEqual(labels, ['preflight:staging-lock'], 'no reviewer runs until the lock is confirmed')
+  assert.equal(result.overallStatus, 'BLOCKED')
+  assert.equal(result.clean, false)
+}
 {
   const prompts = []
-  const { result } = await runReview(async (prompt) => {
+  const { result } = await runReview(stagingAgent(async (prompt) => {
     prompts.push(prompt)
-    return completeLayer()
-  }, { target: 'staging' })
-  assert.equal(result.overallStatus, 'BLOCKED', 'evidence without the staging ref is not proof of a staging read')
+    return { ...completeLayer(), evidenceSummary: 'staging project ref: fsnjredpmakbmhwowjjt; read source.' }
+  }), { target: 'staging' })
+  assert.equal(result.overallStatus, 'BLOCKED', 'naming the staging ref is not proof of a staging read')
   assert.equal(result.blocked.length, 4)
   assert.ok(prompts.every((p) => p.includes('scripts/staging-db-readonly.mjs') && p.includes('NEVER call any Supabase MCP tool')))
   assert.ok(prompts.every((p) => !p.includes('via Supabase MCP')), 'staging prompts never point at the Supabase MCP')
 }
 {
-  const { result } = await runReview(async () => ({
+  const { result } = await runReview(stagingAgent(async () => ({
     ...completeLayer(),
-    evidenceSummary: 'staging project ref: fsnjredpmakbmhwowjjt; read source and ran read-only staging queries.',
-  }), { target: 'staging' })
+    evidenceSummary: 'Ran staging reads; output ended with STAGING_QUERY_OK fsnjredpmakbmhwowjjt.',
+  })), { target: 'staging' })
   assert.equal(result.overallStatus, 'VERIFIED')
   assert.equal(result.clean, true)
   assert.equal(result.target, 'staging')

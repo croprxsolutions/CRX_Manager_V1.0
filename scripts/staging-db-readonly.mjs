@@ -9,6 +9,9 @@
 //   node scripts/staging-db-readonly.mjs lock     # block Supabase MCP tools in this checkout (6h max)
 //   node scripts/staging-db-readonly.mjs unlock
 //
+// sql and advisors also (re)lock, and print STAGING_QUERY_OK only after a successful
+// read; lock prints STAGING_LOCK_ON. review-workflow.js requires both markers.
+//
 // The lock is read by .claude/hooks/staging-review-lock.mjs: while it exists, every
 // Supabase MCP database tool is denied, because those tools reach production.
 
@@ -53,24 +56,34 @@ export async function stagingAdvisors(kind, { fetchImpl = fetch, token = readCre
   return readJson(res, `advisors ${kind}`);
 }
 
+export const QUERY_OK = `STAGING_QUERY_OK ${STAGING_REF}`;
+export const LOCK_ON = `STAGING_LOCK_ON ${STAGING_REF}`;
+
+function lock(projectDir) {
+  const file = lockPath(projectDir);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `${new Date().toISOString()} staging review; Supabase MCP tools blocked\n`);
+  return file;
+}
+
 export async function main([cmd, ...rest], { projectDir, log = console.log } = {}) {
   switch (cmd) {
     case "ref":
       log(`staging project ref: ${STAGING_REF}`);
       return;
     case "sql":
+      lock(projectDir);
       log(JSON.stringify(await stagingSql(rest.join(" ")), null, 2));
+      log(QUERY_OK);
       return;
     case "advisors":
+      lock(projectDir);
       log(JSON.stringify(await stagingAdvisors(rest[0]), null, 2));
+      log(QUERY_OK);
       return;
-    case "lock": {
-      const file = lockPath(projectDir);
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, `${new Date().toISOString()} staging review; Supabase MCP tools blocked\n`);
-      log(`locked: Supabase MCP tools are blocked in this checkout until unlock (or 6 hours). ${file}`);
+    case "lock":
+      log(`${LOCK_ON}: Supabase MCP tools are blocked in this checkout until unlock (or 6 hours). ${lock(projectDir)}`);
       return;
-    }
     case "unlock":
       rmSync(lockPath(projectDir), { force: true });
       log("unlocked: Supabase MCP tools allowed again in this checkout.");

@@ -17,9 +17,21 @@ WITH bookings AS (
       JOIN quote_sections qs ON qs.id = qi.section_id
      WHERE qi.quote_id = b.id AND qi.product_id IS NOT NULL AND qi.total_units_needed > 0
   ),
+  -- A price draw may contain a raw fallback from a job edit. Match Purchasing:
+  -- never use an unconvertible job/product to release a booking's stock.
+  stock_draws AS (
+    SELECT d.* FROM job_product_draws d
+     WHERE d.quote_id = b.id AND NOT EXISTS (
+       SELECT 1 FROM job_chemicals c JOIN products p ON p.id = c.product_id
+        WHERE c.job_id = d.job_id AND c.product_id = d.product_id AND NOT c.customer_supplied
+          AND c.quantity > 0
+          AND (NOT abs(c.quantity) < 'Infinity'::numeric OR nullif(btrim(c.unit), '') IS NULL
+               OR (field_app_priced_quantity(c.quantity, normalize_rate_unit(c.unit), p.inventory_unit, p.product_form) IS NULL
+                   AND NOT _unit_matches_stock_unit(c.unit, coalesce(nullif(btrim(p.inventory_unit), ''), p.unit_size)))))
+  ),
   jd AS (
     SELECT j.quote_section_id AS section_id, d.product_id, SUM(d.quantity_drawn) AS drawn
-      FROM job_product_draws d
+      FROM stock_draws d
       JOIN jobs j ON j.id = d.job_id
       JOIN quote_sections s ON s.id = j.quote_section_id AND s.quote_id = d.quote_id AND s.confidence IN ('firm', 'maybe')
      WHERE d.quote_id = b.id
@@ -29,7 +41,7 @@ WITH bookings AS (
     SELECT x.product_id, SUM(x.q) AS total
       FROM (SELECT d.product_id, COALESCE(d.quantity_drawn, 0) AS q FROM quote_product_draws d WHERE d.quote_id = b.id
             UNION ALL
-            SELECT d.product_id, COALESCE(d.quantity_drawn, 0) FROM job_product_draws d WHERE d.quote_id = b.id) x
+            SELECT d.product_id, COALESCE(d.quantity_drawn, 0) FROM stock_draws d) x
      GROUP BY 1
   ),
   s1 AS (
@@ -110,7 +122,11 @@ LEFT JOIN public.jobs j ON j.quote_id = q.id AND j.quote_section_id = i.section_
   AND j.deleted_at IS NULL AND j.status IN ('scheduled','in_progress')
 WHERE (j.id IS NOT NULL OR (q.deleted_at IS NULL AND q.status IN ('draft','sent','revised','accepted')))
   AND (u.stock_unit IS NULL OR NOT public._unit_matches_stock_unit(i.unit_size, u.stock_unit)
-       OR NOT public._unit_matches_stock_unit(i.price_unit, u.stock_unit))
+       OR (NOT public._unit_matches_stock_unit(i.price_unit, u.stock_unit)
+           AND public.field_app_priced_quantity(1, i.price_unit, u.stock_unit, p.product_form) IS DISTINCT FROM 1
+           AND NOT (btrim(i.price_unit) ~ '^[a-zA-Z]+$' AND u.stock_unit ~ '^[a-zA-Z]+$'
+                    AND public.normalize_rate_unit(u.stock_unit) IN ('gal','qt','pt','lb','ton','g','kg','l','ml')
+                    AND public.normalize_rate_unit(i.price_unit) = public.normalize_rate_unit(u.stock_unit))))
 ORDER BY q.id, i.section_id, i.product_id;
 -- Job units may legitimately convert. Review even when today's quote differs
 -- or no longer has the product, since the job still reserves real inventory.

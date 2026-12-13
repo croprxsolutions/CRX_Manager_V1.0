@@ -46,7 +46,7 @@ These sharpen the rules above. None changes what Mason chose.
 - T2's reconcile must run the one-time auto-mark (rule 7) **before** deactivating holds. Otherwise today's Planned-program holds on sent bookings would be wrongly released. Drafts lose their holds as planned.
 - "Deactivates Likely, Maybe and draft holds" becomes "Maybe, blank and draft holds".
 - The `quote_sections.confidence` CHECK drops `likely`, with staging rows mapped to Maybe. The save writer and the #1980 picker (Firm / Maybe / Just quoting) change with it. The quote save writer is Taha's through Dec 15.
-- Phase B plan items that change: B7 Duplicate copies as **blank**, not Maybe. Season-end auto-close follows rule 9. The draw order (Maybe/blank before Firm) is unchanged in effect.
+- Phase B plan items that change: B7 Duplicate copies as **blank**, not Maybe. Season-end auto-close follows rule 9. Shared inventory draws use Firm first, then Maybe, then blank. Purchasing keeps the conservative Maybe-first forecast and excludes blank passes.
 - Rule 8's Send reminder and "sent, still just quoting" list are quote-screen work (Taha's area, or after Dec 15).
 
 **Order of landing [Sol 43, BLOCKER]: the one-time switch-on marking must run before (or together with) Plan A PR 3.** PR 3 stops showing blank sections. If it lands first, today's Planned bookings (still blank) would vanish from Purchasing until T2 marks them. Recommendation: split the switch-on marking out of T2 into its own small step placed before PR 3 in the shared queue. It writes quote sections, so it is Taha's area through Dec 15; Taha decides.

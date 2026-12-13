@@ -110,7 +110,7 @@ BEGIN
 
   FOR v_item IN
     SELECT qi.product_id, qi.total_units_needed, qi.price_unit, qi.actual_rate, qi.rate_unit,
-           qi.price_per_unit, qi.current_cost, qi.acres, qi.sort_order, qi.unit_size AS quantity_unit,
+           qi.price_per_unit, qi.current_cost, qi.acres, qi.sort_order, qi.unit_size AS quantity_unit, p.product_form,
            COALESCE(NULLIF(btrim(p.inventory_unit), ''), NULLIF(btrim(p.unit_size), '')) AS stock_unit
     FROM quote_items qi JOIN products p ON p.id = qi.product_id
     WHERE qi.section_id = p_section_id ORDER BY qi.sort_order
@@ -118,9 +118,9 @@ BEGIN
     -- The quantity is already in stock units. Never relabel it as a different price unit.
     IF v_item.stock_unit IS NULL
        OR NOT public._unit_matches_stock_unit(v_item.quantity_unit, v_item.stock_unit)
+       -- Also accept a spelling the job converter maps one-to-one (fluid ounce to fl oz).
        OR (NOT public._unit_matches_stock_unit(v_item.price_unit, v_item.stock_unit)
-           -- An unregistered spelling like Gallon can still mean Gal. Only bare
-           -- units are safe here. Never fold a rate or mix dry and fluid ounces.
+           AND public.field_app_priced_quantity(1, v_item.price_unit, v_item.stock_unit, v_item.product_form) IS DISTINCT FROM 1
            AND NOT (btrim(v_item.price_unit) ~ '^[a-zA-Z]+$' AND v_item.stock_unit ~ '^[a-zA-Z]+$'
                     AND public.normalize_rate_unit(v_item.stock_unit) IN ('gal','qt','pt','lb','ton','g','kg','l','ml')
                     AND public.normalize_rate_unit(v_item.price_unit) = public.normalize_rate_unit(v_item.stock_unit))) THEN
@@ -173,7 +173,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._create_job_from_quote_section_replay_impl_20261015(uuid,uuid,uuid,text)')
-      AND md5(replace(p.prosrc, chr(13), '')) = 'aedf1dcece9de20b0f9afcc8c6123385'
+      AND md5(replace(p.prosrc, chr(13), '')) = '39e2a0760dcfe680d294bb1262d27ee4'
       AND p.proowner = 'postgres'::regrole AND p.prosecdef
       AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[]
       AND p.proacl IS NOT NULL

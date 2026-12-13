@@ -1,6 +1,6 @@
 -- Rollback for 20270426190000_booking_draws_firm_first. Run as ONE transaction:
 --   psql -X -v ON_ERROR_STOP=1 -1 -f scripts/smoke/booking-draws-firm-first-reverse.sql
--- It refuses unless _booking_line_remaining is still the body 20270426190000 installed (md5 3be898e8...; a later
+-- It refuses unless _booking_line_remaining is still the body 20270426190000 installed (md5 b54dff6b...; a later
 -- fix is never overwritten). Restores the 20270407100000 body (md5 ca21a846..., rule 9's old order: Maybe and
 -- blank lines before Firm, no Partial Order line attribution) and re-asserts service_role-only EXECUTE. It
 -- touches no hold or draw: like the forward migration, each booking's holds follow the restored order on its
@@ -17,7 +17,7 @@ BEGIN
     RAISE EXCEPTION 'BOOKING_DRAWS_FIRM_FIRST_REVERSE: run this file as one transaction';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._booking_line_remaining(uuid)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = '3be898e85f7ce7271cb890b31e69b9ea') THEN
+                    AND md5(replace(p.prosrc, chr(13), '')) = 'b54dff6b90cadca29ddec05d223371a8') THEN
     RAISE EXCEPTION 'BOOKING_DRAWS_FIRM_FIRST_REVERSE: _booking_line_remaining is not the 20270426190000 body; write a reviewed rollback for the current body instead';
   END IF;
 END;

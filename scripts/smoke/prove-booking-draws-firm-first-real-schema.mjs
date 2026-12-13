@@ -15,7 +15,7 @@ const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-draws-firm-first-reverse.sql');
 const SIG = 'public._booking_line_remaining(uuid)';
 const OLD_MD5 = 'ca21a846e2d802d78b69251b700ddc61';
-const NEW_MD5 = '3be898e85f7ce7271cb890b31e69b9ea';
+const NEW_MD5 = 'b54dff6b90cadca29ddec05d223371a8';
 const { admin: ADMIN, rep: REP } = USERS;
 const RUN = Date.now().toString(36);
 const lit = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
@@ -37,12 +37,14 @@ const md5Now = () => scalar(`SELECT md5(replace(prosrc, chr(13), '')) FROM pg_pr
 
 let product;
 let product2;
+const dry = randomUUID();
 function seed() {
   product = randomUUID();
   product2 = randomUUID();
   psql(`BEGIN; ALTER TABLE public.products DISABLE TRIGGER trigger_y_require_governed_product_pricing;
     INSERT INTO public.products (id, product_name, unit_size, current_cost, tier1_price, inventory_unit, product_form) VALUES
       ('${product}', '[DFF ${RUN}] Herbicide', 'gal', 3.00, 12.00, 'Gal', 'liquid'),
+      ('${dry}', '[DFF ${RUN}] Dry', 'Lb', 3.00, 12.00, 'Lb', 'dry'),
       ('${product2}', '[DFF ${RUN}] Fungicide', 'gal', 4.00, 15.00, 'Gal', 'liquid');
     ALTER TABLE public.products ENABLE TRIGGER trigger_y_require_governed_product_pricing; COMMIT;`);
 }
@@ -126,7 +128,8 @@ const allHolds = () => scalar(`SELECT count(*) || ':' || md5(COALESCE(string_agg
 const H = (qty, date = '2027-06-15') => `[DFF ${RUN}] Herbicide:${qty}@${date}`;
 const bookingOrders = (q) => `SELECT id FROM public.orders WHERE quote_id = '${q}' AND booking_draw`;
 
-function planned(tag, eligible, blank, priceUnit = null) {
+function planned(tag, eligible, blank, priceUnit = null, prod = product) {
+  const unit = prod === dry ? 'Lb' : 'gal';
   const q = randomUUID(), farm = randomUUID(), a = randomUUID(), b = randomUUID();
   psql(`BEGIN; ${claims(ADMIN)}
     INSERT INTO public.customers (id, farm_name) VALUES ('${farm}', '[DFF ${RUN}] ${tag}');
@@ -135,8 +138,8 @@ function planned(tag, eligible, blank, priceUnit = null) {
     INSERT INTO public.quote_sections (id,quote_id,section_name,sort_order,confidence,needed_by_date) VALUES
       ('${a}','${q}','J',0,NULL,'2027-06-01'),('${b}','${q}','F',1,'firm','2027-06-01');
     INSERT INTO public.quote_items (quote_id,section_id,product_id,sort_order,price_per_unit,current_cost,total_units_needed,unit_size,calc_mode)
-      VALUES ${blank ? `('${q}','${a}','${product}',0,10.00,3.00,${blank},'gal','units_direct')` : ''}
-      ${eligible ? `${blank ? ',' : ''} ('${q}','${b}','${product}',0,12.00,3.00,${eligible},'gal','units_direct')` : ''};
+      VALUES ${blank ? `('${q}','${a}','${prod}',0,10.00,3.00,${blank},'${unit}','units_direct')` : ''}
+      ${eligible ? `${blank ? ',' : ''} ('${q}','${b}','${prod}',0,12.00,3.00,${eligible},'${unit}','units_direct')` : ''};
     ${priceUnit ? `UPDATE public.quote_items SET price_unit='${priceUnit}' WHERE section_id='${a}';` : ''}
     COMMIT;`);
   must(rpc(REP, `public.create_quote_version('${q}', '${REP}', 'presented', '${key('send')}', (SELECT row_version FROM public.quotes WHERE id='${q}'))`), 'send planned');
@@ -214,14 +217,14 @@ function jobBill(tag) {
       FROM public.invoices i JOIN public.invoice_items x ON i.id=x.invoice_id WHERE i.job_id='${id}' AND NOT x.is_application_fee;`)];
 }
 
-function jobEdit(id, qty, note) {
+function jobEdit(id, qty, note, unit = 'gal') {
   const saved = scalar(`SELECT field_id FROM public.job_fields WHERE job_id='${id}' LIMIT 1;`);
   const field = saved || randomUUID();
   if (!saved) psql(`INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active) SELECT '${field}',customer_id,'Plot ${field}',50,true FROM public.jobs WHERE id='${id}';`);
   const payload = scalar(`SELECT jsonb_build_object('customer_id', j.customer_id,'status',j.status,'total_acres', ${qty},
     'quote_id',j.quote_id,'quote_section_id',j.quote_section_id,'job_date',j.job_date,'notes','${note}','field_shares','[]'::jsonb,
     'expected_version',public._job_edit_version(j.id)) FROM public.jobs j WHERE j.id='${id}';`);
-  const chems = scalar(`SELECT jsonb_agg(to_jsonb(jc)||jsonb_build_object('quantity',${qty}, 'unit','gal','rate_unit','gal/ac','rate_per_acre',1)) FROM public.job_chemicals jc WHERE jc.job_id='${id}'`);
+  const chems = scalar(`SELECT jsonb_agg(to_jsonb(jc)||jsonb_build_object('quantity',${qty}, 'unit','${unit}','rate_unit','${unit}/ac','rate_per_acre',1)) FROM public.job_chemicals jc WHERE jc.job_id='${id}'`);
   const call = `public.save_job('${id}','${payload}'::jsonb, '[{"field_id":"${field}","acres_to_treat":${qty}}]'::jsonb,'${chems}'::jsonb,'${ADMIN}','${key('edit')}')`;
   must(rpc(ADMIN,call),'save job');
   must(rpc(ADMIN,call),'replay job');
@@ -326,6 +329,18 @@ function schedulingChecks() {
   assert.match(scheduleAsRep(good,ok).out, /INSUFFICIENT_ROLE/);
   assert.equal(scalar(`SELECT count(*) FROM public.jobs WHERE quote_id='${good.q}';`), '1');
   console.log('PASS cross-rep scheduling, access on retry, mixed units refused without changing booking, holds or receipts');
+}
+
+function editedUnits() {
+  const pass = planned('weight', 100, 100, 'Lb', dry);
+  const id = schedule(pass, pass.a);
+  const state = () => [jobState(id), held(pass.q, dry)];
+  assert.deepEqual(state(), ['100:100', '0']);
+  jobEdit(id, 40, 'unconvertible', 'g');
+  assert.deepEqual(state(), ['40:40', '100'], 'grams do not discharge pounds, price ledger unchanged');
+  jobEdit(id, 40, 'pounds', 'Lb');
+  assert.deepEqual(state(), ['40:40', '60'], 'compatible job edit counts once');
+  console.log('PASS save_job unit edit, replay and correction without losing Firm pounds');
 }
 
 function legacyUnits() {
@@ -544,6 +559,7 @@ try {
   jobChecks();
 
   schedulingChecks();
+  editedUnits();
   legacyUnits();
   const maybeOnly = book('maybeOnly', [{name:'M',conf:'maybe',qty:10},{name:'J',qty:10}]);
   ledgerDraw(maybeOnly,4);

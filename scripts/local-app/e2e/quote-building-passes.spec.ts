@@ -435,7 +435,19 @@ test('case 3 and 4: copying a Firm pass keeps the same hold after an order and u
   await expect(sentMenu.getByRole('menuitem', { name: /Move up/ })).toHaveAttribute('aria-disabled', 'true');
   await expect(sentMenu.getByText('Passes on a sent quote keep their order.').first()).toBeVisible();
   await page.keyboard.press('Escape');
+  // Commit the copy, lose the reply, then retry the same save.
+  await page.route('**/rpc/save_quote', async (route) => {
+    const response = await route.fetch();
+    expect(response.ok(), await response.text()).toBe(true);
+    await route.abort('connectionreset');
+  }, { times: 1 });
+  await saveChanges(page).click();
+  await expect.poll(() => stored(id).sections.length).toBe(2);
+  await expect(saveChanges(page)).toBeEnabled();
+  const committedCopy = stored(id);
+  expect(holdsNow()).toEqual(baseline.holds);
   await save(page, saveChanges(page));
+  expect(stored(id)).toEqual(committedCopy);
   const blankCopy = { holds: holdsNow(), remaining: remaining(), purchasing: purchasing(P.hold) };
   expect(blankCopy.remaining).toEqual([{ section: 'Firm pass', remaining: 6 }, { section: 'Firm pass (copy)', remaining: 10 }]);
   expect(blankCopy.holds).toEqual(baseline.holds);

@@ -11,7 +11,11 @@ WITH draws AS (
 ), mixed AS (
   SELECT q.id, q.quote_number, d.product_id, d.drawn,
          bool_or(u.stock_unit IS NULL OR NOT public._unit_matches_stock_unit(i.unit_size, u.stock_unit)
-                 OR NOT public._unit_matches_stock_unit(i.price_unit, u.stock_unit)) AS unit_problem,
+                 OR (NOT public._unit_matches_stock_unit(i.price_unit, u.stock_unit)
+           AND public.field_app_priced_quantity(1, i.price_unit, u.stock_unit, p.product_form) IS DISTINCT FROM 1
+           AND NOT (btrim(i.price_unit) ~ '^[a-zA-Z]+$' AND u.stock_unit ~ '^[a-zA-Z]+$'
+                    AND public.normalize_rate_unit(u.stock_unit) IN ('gal','qt','pt','lb','ton','g','kg','l','ml')
+                    AND public.normalize_rate_unit(i.price_unit) = public.normalize_rate_unit(u.stock_unit)))) AS unit_problem,
          sum(i.total_units_needed) FILTER (WHERE s.confidence = 'firm') AS firm,
          sum(i.total_units_needed) FILTER (WHERE s.confidence = 'maybe') AS maybe,
          sum(i.total_units_needed) FILTER (WHERE s.confidence IS NULL) AS just_quoting

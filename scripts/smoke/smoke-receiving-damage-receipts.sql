@@ -75,7 +75,7 @@ BEGIN
       WHERE n.related_entity_id = po_a AND n.notification_type = 'po_damaged_received'
         AND n.created_by IS NULL AND p.role = 'admin' AND p.is_active
         AND n.title = 'Short Shipment Received on INVENTED-DAMAGE-A'
-        AND n.message = 'Usable quantity received on lines marked Short: INVENTED-DAMAGE-A — Invented Receipt Chemical (2 — short), INVENTED-DAMAGE-B — Invented Receipt Chemical (3 — short)') <> count_admins
+        AND n.message = 'Usable quantity received on lines marked Short: INVENTED-DAMAGE-A — Invented Receipt Chemical (2 Gal — short), INVENTED-DAMAGE-B — Invented Receipt Chemical (3 Gal — short)') <> count_admins
   THEN RAISE EXCEPTION 'Saved multi-order Short notice, recipients or replay changed'; END IF;
 
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',driver,'role','authenticated')::text, true);

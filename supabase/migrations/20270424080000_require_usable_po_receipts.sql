@@ -1,6 +1,14 @@
 -- Normal PO receiving records only usable stock. Keep historical exceptions readable and reversible.
 SET LOCAL lock_timeout = '5s';
 
+DO $preflight$
+BEGIN
+  IF current_setting('lock_timeout') <> '5s' THEN
+    RAISE EXCEPTION 'USABLE_PO_RECEIPT_TRANSACTION_REQUIRED';
+  END IF;
+END
+$preflight$;
+
 CREATE FUNCTION public._require_usable_po_receipt()
 RETURNS trigger
 LANGUAGE plpgsql

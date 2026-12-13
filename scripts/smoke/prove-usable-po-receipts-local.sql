@@ -96,6 +96,14 @@ BEGIN
      OR has_function_privilege('service_role', 'public._require_usable_po_receipt()', 'EXECUTE')
   THEN RAISE EXCEPTION 'SMOKE_FAIL: guard changed historical counts or exposed its helper'; END IF;
   legacy_id := (f.legacy_reply -> 'receiving_record_ids' ->> 0)::uuid;
+  BEGIN
+    INSERT INTO public.receiving_records (purchase_order_id, po_item_id, product_id, quantity_received, received_by, condition)
+    SELECT purchase_order_id, id, product_id, 1, admin, 'damaged'
+    FROM public.purchase_order_items WHERE id = f.open_line;
+    RAISE EXCEPTION 'SMOKE_FAIL: direct unusable receipt was accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_CONDITION_NOT_USABLE:%' THEN RAISE; END IF;
+  END;
   damage_notice_key := 'damaged-receiving:' || f.legacy_po || ':' || encode(extensions.digest(
     convert_to(array_to_json(ARRAY[f.prefix || '-legacy'])::text, 'UTF8'), 'sha256'), 'hex');
   good_items := jsonb_build_array(jsonb_build_object(

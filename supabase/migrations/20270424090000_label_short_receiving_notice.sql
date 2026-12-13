@@ -97,7 +97,7 @@ BEGIN
     SELECT (array_agg(po.id ORDER BY saved.position))[1],
       (array_agg(po.po_number ORDER BY saved.position))[1],
       string_agg(format('%s — %s (%s — %s)', po.po_number, COALESCE(p.product_name, 'Unknown'),
-        trim_scale(r.quantity_received), r.condition), ', ' ORDER BY saved.position),
+        concat_ws(' ', trim_scale(r.quantity_received), NULLIF(btrim(r.unit_size), '')), r.condition), ', ' ORDER BY saved.position),
       bool_and(r.condition = 'short')
     INTO v_order_id, v_order_number, v_summary, v_short_only
     FROM jsonb_array_elements_text(v_receipt.ids) WITH ORDINALITY AS saved(id, position)

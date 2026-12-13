@@ -468,6 +468,23 @@ red('P35', 'a payment set with no date is not a receipt Payment History lists, s
   assert.equal(out.trim(), 'NO_MATCH');
   mustRefuse(pay(admin, farm, { total: 10001, ref: REF }), 'the dated receipt still matches after the rolled-back test');
 });
+red('P36', 'a prepay batch written by the real writer is found through its customer-keyed audit row (entity_type, entity_id = customer), so the lookup can use that index', () => {
+  const farm = newFarm('P36');
+  okResult(prepay(admin, farm, { ref: REF, total: 10001, splits: [6000, 4001] }), 'two-bucket prepay check');
+  assert.equal(localSql(`SELECT count(*) FROM public.financial_audit_log WHERE operation_type = 'prepay_credit_created' AND entity_type = 'prepay_credit' AND entity_id = ${q(farm.id)}`), '1');
+  const d = detailOf(mustRefuse(pay(admin, farm, { total: 10001, ref: REF }), 'payment for the same check'));
+  assert.equal(d.kind, 'prepay_check'); assert.equal(d.match_count, 1);
+  assert.equal(d.matches[0].total_cents, 10001);
+});
+red('P37', 'the override description names the number that matched (the reference), not the check number typed beside it', () => {
+  const farm = newFarm('P37');
+  okResult(pay(admin, farm, { total: 10001, ref: REF }), 'first receipt');
+  const key = randomUUID();
+  const token = tokenOf(mustRefuse(pay(office, farm, { total: 10001, check: 'AAA-1', ref: REF, key }), 'second payment with a different check number but the same reference'));
+  okResult(pay(office, farm, { total: 10001, check: 'AAA-1', ref: REF, key, token }), 'Record Anyway');
+  const text = localSql(`SELECT description FROM public.activity_feed WHERE event_type = 'duplicate_check_recorded_anyway' AND customer_id = ${q(farm.id)}`);
+  assert(text.startsWith(`Check ${REF} for `), `description should name the matched number: ${text}`);
+});
 red('E15', 'a matched receipt whose date or total is edited while the warning is open: the old token is refused again with a new token', () => {
   const farm = newFarm('E15');
   const a = pay(admin, farm, { total: 10001, ref: REF }); okResult(a, 'receipt');

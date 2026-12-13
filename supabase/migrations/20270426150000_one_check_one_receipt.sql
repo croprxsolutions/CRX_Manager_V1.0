@@ -86,7 +86,13 @@ BEGIN
   -- Earlier receipts are exactly what Payment History lists as a receipt (_payments_received_rows_20270410), for this
   -- customer, at the same whole-check total, minus voided and returned ones. Two receipts match when their number sets
   -- share a value, whichever field each came from.
-  WITH cand AS (
+  WITH aud AS (
+    -- this customer's prepay check creation audit rows only (the writer stores entity_type 'prepay_credit' and the customer id),
+    -- read once and through the (entity_type, entity_id) index
+    SELECT fal.id, fal.new_values -> 'credit_ids' AS ids
+      FROM public.financial_audit_log fal
+     WHERE fal.operation_type = 'prepay_credit_created' AND fal.entity_type = 'prepay_credit' AND fal.entity_id = p_customer_id
+  ), cand AS (
     -- (a) an active payment (the whole check, including a part kept as prepay)
     SELECT 1 AS ord, 'payment'::text AS kind, a.id AS rid, a.payment_date AS pdate,
            COALESCE(a.total_payment_cents, a.total_allocated_cents)::bigint AS total,
@@ -100,22 +106,17 @@ BEGIN
     -- (b) a standalone prepay check batch: the whole batch is summed BEFORE any number filtering, and it counts as
     -- returned when any bucket was (the return covers the whole batch)
     SELECT 2, 'prepay_check', COALESCE(b.audit_id, b.first_credit), (b.created_at AT TIME ZONE 'America/Chicago')::date, b.total, b.nums, b.shown
-      FROM (SELECT pc.created_at, pc.source_reference,
-                   (SELECT fal.id FROM public.financial_audit_log fal
-                     WHERE fal.operation_type = 'prepay_credit_created' AND fal.new_values -> 'credit_ids' ? pc.id::text
-                     ORDER BY fal.id LIMIT 1) AS audit_id,
+      FROM (SELECT pc.created_at, pc.source_reference, pc.audit_id,
                    (array_agg(pc.id ORDER BY pc.id))[1] AS first_credit,
                    sum(pc.original_amount_cents)::bigint AS total,
                    bool_or(EXISTS (SELECT 1 FROM public.money_reversals mr WHERE mr.kind = 'returned_check' AND mr.prepay_credit_id = pc.id)) AS returned,
                    array_remove(array_agg(DISTINCT public._normalize_check_ref_20261213(pc.reference_number))
                                 || array_agg(DISTINCT public._normalize_check_ref_20261213(pc.source_reference)), '') AS nums,
                    string_agg(DISTINCT COALESCE(NULLIF(pc.reference_number, ''), pc.source_reference), ', ') AS shown
-              FROM public.prepay_credits pc
-             WHERE pc.customer_id = p_customer_id AND pc.source_type = 'check' AND pc.allocation_set_id IS NULL AND pc.original_amount_cents > 0
-             GROUP BY pc.created_at, pc.source_reference,
-                      (SELECT fal.id FROM public.financial_audit_log fal
-                        WHERE fal.operation_type = 'prepay_credit_created' AND fal.new_values -> 'credit_ids' ? pc.id::text
-                        ORDER BY fal.id LIMIT 1)) b
+              FROM (SELECT p.*, (SELECT a.id FROM aud a WHERE a.ids ? p.id::text ORDER BY a.id LIMIT 1) AS audit_id
+                      FROM public.prepay_credits p
+                     WHERE p.customer_id = p_customer_id AND p.source_type = 'check' AND p.allocation_set_id IS NULL AND p.original_amount_cents > 0) pc
+             GROUP BY pc.created_at, pc.source_reference, pc.audit_id) b
      WHERE b.total = p_total_cents AND NOT b.returned
     UNION ALL
     -- (c) a live row of the old payments table (none live; Payment History still lists it)
@@ -148,6 +149,8 @@ BEGIN
       'matched_receipts', (SELECT jsonb_agg(jsonb_build_object('kind', e->'kind', 'id', e->'id', 'payment_date', e->'payment_date', 'total_cents', e->'total_cents'))
                              FROM jsonb_array_elements(v_all) AS e),
       'earlier_kind', v_all->0->>'kind',
+      -- the number as typed in THIS request that matched (check number or reference, whichever it was)
+      'request_number', (SELECT r FROM unnest(p_refs) AS r WHERE public._normalize_check_ref_20261213(r) = v_all->0->>'matched_number' LIMIT 1),
       'earlier_date', v_all->0->>'payment_date');
   END IF;
 
@@ -512,7 +515,7 @@ BEGIN
       related_entity_type, related_entity_id, customer_id
     ) VALUES (
       'duplicate_check_recorded_anyway',
-      'Check ' || COALESCE(NULLIF(p_check_number, ''), NULLIF(p_reference_number, '')) || ' for $'
+      'Check ' || COALESCE(v_dup->>'request_number', NULLIF(p_check_number, ''), NULLIF(p_reference_number, '')) || ' for $'
         || (p_total_cents / 100.0)::numeric(12,2) || ' recorded again on purpose; an earlier ' || (v_dup->>'earlier_kind')
         || ' dated ' || COALESCE(v_dup->>'earlier_date', 'an unknown date') || ' has the same check number and amount',
       v_actor, 'allocation_set', v_set_id, p_customer_id
@@ -676,7 +679,7 @@ BEGIN
       related_entity_type, related_entity_id, customer_id
     ) VALUES (
       'duplicate_check_recorded_anyway',
-      'Check ' || p_reference_number || ' for $' || (v_total_cents / 100.0)::numeric(12,2) || ' in ' || jsonb_array_length(p_splits)
+      'Check ' || COALESCE(v_dup->>'request_number', p_reference_number) || ' for $' || (v_total_cents / 100.0)::numeric(12,2) || ' in ' || jsonb_array_length(p_splits)
         || ' bucket(s) recorded again on purpose; an earlier ' || (v_dup->>'earlier_kind')
         || ' dated ' || COALESCE(v_dup->>'earlier_date', 'an unknown date') || ' has the same check number and amount',
       v_actor, 'prepay_credit', v_first_credit, p_customer_id
@@ -756,11 +759,11 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', '253a740d446631358d737438f61bbd53', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', '39d85df1c03237c34a37d913bb77ccfe', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.create_prepay_check_splits(uuid,text,jsonb,uuid,text,bigint,text)', '23867467579ea2f3eda73c4e0ba1adda', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', '28656e988d67d5ba454549b834357cce', true, '{postgres=X/postgres}'),
+      ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', 'aa5434687923db9939fc7bf544c31cf1', true, '{postgres=X/postgres}'),
       ('public._normalize_check_ref_20261213(text)', 'cff81288ff23d158b29319054c43fe55', false, '{postgres=X/postgres}'),
-      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text)', '0e5497e7e62082debfdf8a72300ee643', false, '{postgres=X/postgres}')
+      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text)', '0868bfd86e0abd5e0f6846bd4f95c2bf', false, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL

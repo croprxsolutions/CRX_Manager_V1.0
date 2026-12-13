@@ -140,6 +140,14 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
     if (shared) {
       await expect(dialog.getByText(/no longer pending/i)).toBeVisible();
       await expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await page.getByRole('button', { name: 'Receive Items', exact: true }).click();
+      await expect(dialog.getByRole('spinbutton')).toHaveCount(0);
+      await dialog.getByRole('button', { name: 'Reload order' }).click();
+      await expect(page.getByRole('button', { name: 'Receive Items', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Receive Items', exact: true }).click();
+      await expect(dialog.getByText(/5 remaining/)).toBeVisible();
     } else {
       await dialog.getByRole('button', { name: 'Confirm & Receive' }).click();
       await expect(page.getByText(/PO balance changed/i)).toBeVisible();

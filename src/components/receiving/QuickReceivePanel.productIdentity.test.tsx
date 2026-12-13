@@ -395,6 +395,7 @@ describe('QuickReceivePanel Product identity', () => {
     const retry = await screen.findByRole('button', { name: /retry exact receiving/i });
     if (condition === 'damaged' || duplicate) {
       expect(retry).toBeDisabled();
+      if (condition === 'damaged') expect(screen.getByText(/no longer accepted \(damaged\)/i)).toBeInTheDocument();
       expect(screen.getByText(/check receiving history with an admin/i)).toBeInTheDocument();
       fireEvent.click(retry);
       expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items', expect.anything());

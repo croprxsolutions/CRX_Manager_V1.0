@@ -291,6 +291,7 @@ export default function PurchaseOrderDetail() {
 
   useLayoutEffect(() => {
     routeIdRef.current = id;
+    setReceiveStep('fill');
     setPo(null);
     setItems([]);
     setReceivingHistory([]);
@@ -546,7 +547,7 @@ export default function PurchaseOrderDetail() {
 
   /* ─── Open receive modal ─── */
   const openReceiveModal = () => {
-    if (receiveIntent.isIntentLocked) {
+    if (receiveIntent.isIntentLocked || recoveryEnded) {
       setReceiveStep('recovered');
       setReceiveOpen(true);
       return;
@@ -1985,8 +1986,11 @@ export default function PurchaseOrderDetail() {
         accent="Items"
         size="large"
       >
-        {recoveryEnded ? (
-          <p role="alert">{ENDED_RECEIPT_HELP}</p>
+        {recoveryEnded && !saving ? (
+          <div className="space-y-4">
+            <p role="alert">{ENDED_RECEIPT_HELP}</p>
+            <Button onClick={() => window.location.reload()}>Reload order</Button>
+          </div>
         ) : receiveStep === 'fill' ? (
           <div ref={receiveFillRef} className="space-y-4">
             <p className="text-sm text-secondary">{USABLE_RECEIVING_HELP}</p>

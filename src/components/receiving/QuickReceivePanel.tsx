@@ -109,8 +109,10 @@ function validateReceiveRows(
 
 function blockedRetryMessage(request: QuickReceiveIntent | null) {
   if (!request) return null;
-  if (request.itemsPayload.some((item) => !isUsableReceivingCondition(item.condition))) {
-    return `This saved receipt includes a condition that is no longer accepted. ${BLOCKED_RECEIPT_HELP}`;
+  const retired = request.itemsPayload.filter(item => !isUsableReceivingCondition(item.condition))
+    .map(item => item.condition?.replace(/_/g, ' ') || 'unknown');
+  if (retired.length) {
+    return `This saved receipt includes a condition that is no longer accepted (${[...new Set(retired)].join(', ')}). ${BLOCKED_RECEIPT_HELP}`;
   }
   if (new Set(request.sourceItems.map((item) => item.product_id)).size !== request.sourceItems.length) {
     return `This saved receipt contains repeated products with potentially incorrect lot details. ${BLOCKED_RECEIPT_HELP}`;
@@ -940,8 +942,11 @@ export default function QuickReceivePanel() {
       {/* ═══════════════════════════════════════════════════════════════
          STEP 2: REVIEW ALLOCATIONS
       ═══════════════════════════════════════════════════════════════ */}
-      {step === 'review' && recoveryEnded && (
-        <p role="alert">{ENDED_RECEIPT_HELP}</p>
+      {step === 'review' && recoveryEnded && !saving && (
+        <div className="space-y-4">
+          <p role="alert">{ENDED_RECEIPT_HELP}</p>
+          <Button onClick={() => window.location.reload()}>Reload receiving</Button>
+        </div>
       )}
       {step === 'review' && !recoveryEnded && matchReview && matchResults && (
         <>

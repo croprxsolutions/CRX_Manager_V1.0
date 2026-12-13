@@ -49,6 +49,12 @@ BEGIN
   -- transaction is mid-way through accepting or closing.
   SELECT q.* INTO v_quote FROM quotes q WHERE q.id = p_quote_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Quote not found: %', p_quote_id; END IF;
+  -- Access can change while the request waits on the booking. Hold the
+  -- current permission through commit, after taking the booking lock.
+  PERFORM 1 FROM profiles WHERE id = v_actor AND is_active = true
+    AND (role = 'admin' OR (role = 'sales_rep' AND NOT coalesce('jobs' = ANY (denied_pages), false)))
+    FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
   IF NOT v_quote.is_planned THEN RAISE EXCEPTION 'Quote must be marked as planned to schedule a job'; END IF;
 
   -- U5<<< #103: an 'accepted' booking was converted to a chemical SALE (order +
@@ -112,7 +118,12 @@ BEGIN
     -- The quantity is already in stock units. Never relabel it as a different price unit.
     IF v_item.stock_unit IS NULL
        OR NOT public._unit_matches_stock_unit(v_item.quantity_unit, v_item.stock_unit)
-       OR NOT public._unit_matches_stock_unit(v_item.price_unit, v_item.stock_unit) THEN
+       OR (NOT public._unit_matches_stock_unit(v_item.price_unit, v_item.stock_unit)
+           -- An unregistered spelling like Gallon can still mean Gal. Only bare
+           -- units are safe here. Never fold a rate or mix dry and fluid ounces.
+           AND NOT (btrim(v_item.price_unit) ~ '^[a-zA-Z]+$' AND v_item.stock_unit ~ '^[a-zA-Z]+$'
+                    AND public.normalize_rate_unit(v_item.stock_unit) IN ('gal','qt','pt','lb','ton','g','kg','l','ml')
+                    AND public.normalize_rate_unit(v_item.price_unit) = public.normalize_rate_unit(v_item.stock_unit))) THEN
       RAISE EXCEPTION 'JOB_QUOTE_UNIT_MISMATCH';
     END IF;
     v_sort := v_sort + 1;
@@ -162,7 +173,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._create_job_from_quote_section_replay_impl_20261015(uuid,uuid,uuid,text)')
-      AND md5(replace(p.prosrc, chr(13), '')) = '9989ee886d9292b1352daa01e1a68ca0'
+      AND md5(replace(p.prosrc, chr(13), '')) = 'aedf1dcece9de20b0f9afcc8c6123385'
       AND p.proowner = 'postgres'::regrole AND p.prosecdef
       AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[]
       AND p.proacl IS NOT NULL

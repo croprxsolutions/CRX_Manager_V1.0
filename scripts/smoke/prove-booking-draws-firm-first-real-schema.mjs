@@ -302,7 +302,7 @@ function jobChecks() {
 
 function schedulingChecks() {
   const mixed = planned('mixed', 10, 12, 'qt');
-  const good = planned('cross', 10, 12);
+  const good = planned('cross', 10, 12, 'Gallon');
   const rep = randomUUID();
   psql(`INSERT INTO auth.users(id,email,raw_user_meta_data)
     VALUES ('${rep}', '${rep}@example.invalid', '{"full_name":"[DFF] Other Rep","role":"sales_rep"}');`);

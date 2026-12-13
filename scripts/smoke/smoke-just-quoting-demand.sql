@@ -139,7 +139,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = 'jq-schedule-' || suffix) THEN
     RAISE EXCEPTION 'SMOKE_FAIL: refused pass left a job or receipt';
   END IF;
-  UPDATE public.quote_items SET price_unit = 'gal' WHERE section_id = pass;
+  UPDATE public.quote_items SET price_unit = 'Gallon' WHERE section_id = pass;
   job := (public.create_job_from_quote_section(booking, pass, actor, 'jq-schedule-' || suffix)->>'job_id')::uuid;
   IF NOT EXISTS (SELECT 1 FROM public.job_chemicals WHERE job_id = job AND quantity = 12 AND unit = 'Gal')
      OR (public.create_job_from_quote_section(booking, pass, actor, 'jq-schedule-' || suffix)->>'job_id')::uuid IS DISTINCT FROM job THEN

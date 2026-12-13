@@ -4251,7 +4251,7 @@ export default function QuoteBuilder() {
       })();
     } catch (err: unknown) {
       if (hasRpcCode(err, RpcErrorCodes.JOB_QUOTE_UNIT_MISMATCH)) {
-        toast('error', 'Job not scheduled. Match Price unit and quantity to each product’s stock unit. If the quantity unit is wrong, reselect the product. Check the price and quantity, save, then resend any changes.');
+        toast('error', 'Job not scheduled. Match Price unit and quantity to each product’s stock unit. If the saved quantity unit is wrong, ask the office to review the line. Check the price and quantity before saving and resending changes.');
       } else {
         Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { extra: { context: 'schedule_job_from_quote' } });
         toast('error', hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED) ? resendRequiredMessage(err) : sanitizeError(err));

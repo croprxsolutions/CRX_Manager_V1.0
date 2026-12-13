@@ -19,7 +19,7 @@ Replaces draft assumption A3 and Nov 20 decision 1 in the inventory plan (`docs/
 9. **Follow-on rules (decided by Claude, consistent with the above):**
    - A duplicated booking starts **blank** (was: Maybe), so the same grower is never counted twice, including in the Maybe total. Phase B's send-time "is this additional?" check on a duplicate stays. Roll over keeps the level; the old booking stays open and counted until the new one is **sent** (Phase B B7, unchanged).
    - Season-end **expiry** (not "close": nothing is marked delivered) applies to sent bookings whose sections are all Maybe or blank, with nothing still drawn and no live jobs. Phase B's prepay exception stays.
-   - For inventory, orders count against Firm first, then Maybe, regardless of the price the order used (Mason, December 13, #3503). A recorded spray draw counts against its own pass first. Any unmatched amount uses the same Firm-first order, latest needed date first within each level. The separate job allowance change in #3546 must exclude Just quoting from new allowances.
+   - For inventory, orders count against Firm first, then Maybe, regardless of the price the order used (Mason, December 13, #3503). A recorded spray draw counts against its own pass first. Any unmatched amount uses the same Firm-first order, latest needed date first within each level. Just quoting adds no stock commitment. The shared quoted-price balance still includes those gallons. Scheduled jobs and pickups each consume it once (#3546).
    - Any staging-only "Likely" sections become Maybe. Live has none (the confidence column is not live yet).
 
 ## Clarifications after Sol review (Nov 20, gpt-6.2-sol high, 57 findings; raw review kept in private working notes)

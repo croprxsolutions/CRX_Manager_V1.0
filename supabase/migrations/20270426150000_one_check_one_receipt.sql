@@ -23,6 +23,8 @@
 --   numbers the warning showed, and Prepay Credits checks the closed month before it looks for a duplicate.
 -- ROLLBACK: scripts/smoke/20270426150000_one_check_one_receipt-reverse.sql (re-creates the previous bodies, md5 pinned).
 --   Revert the screens first and run it only after every open tab has refreshed (contract 4.4). No data changes.
+-- caller-analysis: allocate_payment :: REVOKE is from PUBLIC and anon only; authenticated and service_role are re-granted, so offlineSync, InvoiceDetail and PaymentAllocation (signed-in) keep working; the new last argument defaults to NULL
+-- caller-analysis: create_prepay_check_splits :: REVOKE is from PUBLIC and anon only; authenticated and service_role are re-granted, so PrepaymentManagerPanel (signed-in) keeps working; the new last argument defaults to NULL
 -- ============================================================================
 
 SET LOCAL lock_timeout = '10s';
@@ -30,6 +32,7 @@ SET LOCAL lock_timeout = '10s';
 DO $preflight$
 DECLARE
   v_bad text;
+  v_path text;
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
@@ -47,14 +50,18 @@ BEGIN
     RAISE EXCEPTION 'ONE_CHECK_PREFLIGHT: body, owner, search_path or grants drifted for: %; re-review before applying', v_bad;
   END IF;
   -- The feed insert rule is exactly what 20270127130000 left (the one this file tightens).
+  -- search_path is pinned to pg_catalog for the comparison so pg_get_expr always prints auth.uid() schema-qualified.
+  v_path := current_setting('search_path');
+  PERFORM set_config('search_path', 'pg_catalog', true);
   IF NOT EXISTS (
        SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
           AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
-          AND replace(pg_get_expr(polwithcheck, polrelid), 'SELECT auth.uid()', 'SELECT uid()') =
-              '((performed_by = ( SELECT uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text))') THEN
+          AND pg_get_expr(polwithcheck, polrelid) =
+              '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text))') THEN
     RAISE EXCEPTION 'ONE_CHECK_PREFLIGHT: activity_insert is not the expected policy; re-review before applying';
   END IF;
+  PERFORM set_config('search_path', v_path, true);
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
         AND proname IN ('allocate_payment', 'create_prepay_check_splits', '_create_prepay_check_splits_replay_impl_20261015',
                         '_normalize_check_ref_20261213', '_check_duplicate_receipt_20261213')) <> 3 THEN
@@ -778,6 +785,7 @@ NOTIFY pgrst, 'reload schema';
 DO $postflight$
 DECLARE
   v_bad text;
+  v_path text;
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
@@ -796,15 +804,18 @@ BEGIN
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'ONE_CHECK_POSTFLIGHT: body, owner, search_path or grants wrong for: %', v_bad;
   END IF;
+  -- Exact text of the new rule, printed with search_path pinned to pg_catalog (auth.uid() stays schema-qualified).
+  v_path := current_setting('search_path');
+  PERFORM set_config('search_path', 'pg_catalog', true);
   IF NOT EXISTS (
        SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
           AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
-          AND strpos(replace(pg_get_expr(polwithcheck, polrelid), 'SELECT auth.uid()', 'SELECT uid()'), 'event_type !~~ ''auth\_password\_reset%''::text') > 0
-          AND strpos(replace(pg_get_expr(polwithcheck, polrelid), 'SELECT auth.uid()', 'SELECT uid()'), 'event_type <> ''duplicate_check_recorded_anyway''::text') > 0
-          AND strpos(replace(pg_get_expr(polwithcheck, polrelid), 'SELECT auth.uid()', 'SELECT uid()'), 'performed_by = ( SELECT uid() AS uid)') > 0) THEN
+          AND pg_get_expr(polwithcheck, polrelid) =
+              '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text))') THEN
     RAISE EXCEPTION 'ONE_CHECK_POSTFLIGHT: activity_insert does not refuse the override-log event type';
   END IF;
+  PERFORM set_config('search_path', v_path, true);
   -- Exactly one overload of each function, the old signatures are gone, and no API role can call a helper or the inner function.
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
         AND proname IN ('allocate_payment', 'create_prepay_check_splits', '_create_prepay_check_splits_replay_impl_20261015',

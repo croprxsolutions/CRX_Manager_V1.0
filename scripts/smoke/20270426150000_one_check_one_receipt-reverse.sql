@@ -579,6 +579,7 @@ NOTIFY pgrst, 'reload schema';
 DO $postflight$
 DECLARE
   v_bad text;
+  v_path text;
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
@@ -595,14 +596,18 @@ BEGIN
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'ONE_CHECK_REVERSE: previous functions not restored exactly: %', v_bad;
   END IF;
+  -- search_path pinned to pg_catalog so pg_get_expr prints auth.uid() schema-qualified whatever the session's path.
+  v_path := current_setting('search_path');
+  PERFORM set_config('search_path', 'pg_catalog', true);
   IF NOT EXISTS (
        SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
           AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
-          AND replace(pg_get_expr(polwithcheck, polrelid), 'SELECT auth.uid()', 'SELECT uid()') =
-              '((performed_by = ( SELECT uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text))') THEN
+          AND pg_get_expr(polwithcheck, polrelid) =
+              '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text))') THEN
     RAISE EXCEPTION 'ONE_CHECK_REVERSE: activity_insert not restored';
   END IF;
+  PERFORM set_config('search_path', v_path, true);
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
         AND proname IN ('allocate_payment', 'create_prepay_check_splits', '_create_prepay_check_splits_replay_impl_20261015')) <> 3
      OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('_normalize_check_ref_20261213', '_check_duplicate_receipt_20261213')) THEN

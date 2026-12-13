@@ -107,6 +107,23 @@ BEGIN
     RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: a required function is missing or overloaded';
   END IF;
   IF EXISTS (
+    SELECT 1
+    FROM (VALUES
+      ('submit_purchase_order'),
+      ('cancel_purchase_order'),
+      ('_section9_submit_purchase_order_serialized'),
+      ('_section9_cancel_purchase_order_serialized'),
+      ('_submit_purchase_order_replay_impl_20261015'),
+      ('_cancel_purchase_order_replay_impl_20261015'),
+      ('is_office')
+    ) expected(proname)
+    WHERE (SELECT count(*) FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+           WHERE n.nspname = 'public' AND p.proname = expected.proname) <> 1
+  ) THEN
+    RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: a required function name has an overload; stop and re-review';
+  END IF;
+  IF EXISTS (
     SELECT 1 FROM (VALUES
       ('public.submit_purchase_order(uuid,uuid,text)', '98401c8de44201ba1db3df5c015e318c'),
       ('public.cancel_purchase_order(uuid,text,uuid,text)', 'e918d80cd3922103a8731cb6e8ecd606'),

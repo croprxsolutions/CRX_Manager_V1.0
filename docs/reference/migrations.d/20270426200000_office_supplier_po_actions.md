@@ -1,6 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270426200000_office_supplier_po_actions.sql` (SQL sha256: `d490d86b00385cac049db53b954fff4623e2f0be6e99d0e077012a8677ee28eb`). Allows active Office staff to read supplier PO headers and non-cost lines, submit eligible drafts, and cancel eligible POs. Tested locally with no live application.
-
-Mason confirmed Office may read PO notes and cancellation reasons, including dollar amounts entered there. Dedicated cost columns remain unavailable to Office.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270426200000_office_supplier_po_actions.sql` (SQL sha256: `e67c2135399cd55bd1a1266d3bcecb948897fadd4c9a94c0217fef63e43af75f`). Allows active Office staff to read supplier PO headers and non-cost lines, submit eligible drafts, and cancel eligible POs. Tested locally with no live application.
 
 Mason confirmed Office may read PO notes and cancellation reasons, including dollar amounts entered there. Dedicated cost columns remain unavailable to Office.
 
@@ -12,4 +10,4 @@ The local rollback test ran against the forward change with a transaction-scoped
 
 To roll back, revert the Office screen first, then run `scripts/smoke/office-supplier-po-actions-reverse.sql` as one transaction. Run the M8 Office reverse only after this rollback. Office-created PO and activity records remain valid.
 
-Rollback sha256: `079938831258417668c86bd76124e4bd377021c9aeae123db62cb66ac45b809a`.
+Rollback sha256: `25ce1bd924fbbb9e2fe07bf04df5619feab415cd65842661911e608f340fdbc9`.

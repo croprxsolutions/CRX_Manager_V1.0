@@ -819,7 +819,9 @@ export default function NewOrder() {
     return validItems.reduce((sum, i) => sum + Math.round(i.total_price * 100), 0);
   };
 
-  const pressInLock = async (kind: 'create' | 'finish', profileId: string) => {
+  // The presses that never start a new sale: a waiting request, an unreadable one, Finish with nothing waiting, an order already made.
+  // Returns true when the press was settled here.
+  const settleWithoutNewSale = async (kind: 'create' | 'finish'): Promise<boolean> => {
     const saved = readSavedRequest();
     if (saved) {
       if (kind === 'create') {
@@ -829,23 +831,28 @@ export default function NewOrder() {
       } else {
         await sendRequest(saved.request, saved.hook, 'retry');
       }
-      return;
+      return true;
     }
     if (previousUnreadable) {
       toast('error', 'A saved order request could not be read, so nothing was sent. Check Orders for this customer before creating anything.');
-      return;
+      return true;
     }
     if (kind === 'finish') {
       toast('info', 'No earlier order is waiting to be finished.');
-      return;
+      return true;
     }
     // Another tab or an earlier press already made this draft's order: nothing is sent.
     const alreadyCreated = findFinishedOrder(draftId);
     if (alreadyCreated) {
       setFinishedOrder({ orderId: alreadyCreated, kept: false });
       toast('warning', 'This order was already created. Nothing was sent.');
-      return;
+      return true;
     }
+    return false;
+  };
+
+  const pressInLock = async (kind: 'create' | 'finish', profileId: string) => {
+    if (await settleWithoutNewSale(kind)) return;
 
     const totalCents = cleanFormTotalCents();
     if (totalCents === null) return;

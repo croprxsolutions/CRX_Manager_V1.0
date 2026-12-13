@@ -238,6 +238,8 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     // Both clicks land before React redraws the button as disabled, as a fast double click does.
     const createButton = screen.getByRole('button', { name: 'Create Order' });
     act(() => { createButton.click(); createButton.click(); });
+    // The check starts after the saved-request read, a few ticks after the click.
+    await waitFor(() => expect(H.creditCheck).toHaveBeenCalled());
     await act(async () => { finishCheck(true); });
     await waitFor(() => expect(createCalls().length).toBeGreaterThan(0));
 

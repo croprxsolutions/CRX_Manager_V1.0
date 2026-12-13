@@ -115,6 +115,10 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
   expect(localSql(`SELECT count(*) FROM public.notifications WHERE related_entity_id = '${firstPo}'
     AND notification_type = 'po_damaged_received';`)).toBe('0');
   expect(successfulNoticePairs).toBe(2);
+  await page.reload();
+  await page.getByRole('button', { name: /^Notifications(,|$)/i }).click();
+  await page.getByRole('button', { name: new RegExp(quick.poNumber) }).click();
+  await expect(page).toHaveURL(new RegExp('/purchase-orders/' + quick.po + '$'));
 
   for (const mode of ['shared', 'during-check', 'independent']) {
     const shared = mode !== 'independent';

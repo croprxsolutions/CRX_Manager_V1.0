@@ -9,6 +9,7 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import {
   parsePurchaseOrderUnitCostDollars,
   purchaseOrderCentsToDollars,
@@ -58,6 +59,7 @@ export default function NewPurchaseOrder() {
   const [saving, setSaving] = useState(false);
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
   const saveInProgress = useRef<Promise<unknown> | null>(null);
+  const pendingWrite = useRef(false);
   const [savedPoId, setSavedPoId] = useState<string | null>(null);
   const [savedPoNumber, setSavedPoNumber] = useState<string | null>(null);
   const [productSearchOpen, setProductSearchOpen] = useState<string | null>(null);
@@ -85,6 +87,7 @@ export default function NewPurchaseOrder() {
   const poIntentHash = [
     vendor, expectedDate, notes, savedPoId || '',
     items
+      .filter((item) => item.product_id)
       // The parsed cost, so a format-only edit (12.5 -> 12.50) keeps the retry key of a lost-response save.
       .map((i) => `${i.product_id}:${Number(i.quantity_ordered)}:${parsePurchaseOrderUnitCostDollars(i.unit_cost) ?? i.unit_cost}:${i.unit_size || ''}`)
       .sort()
@@ -157,6 +160,8 @@ export default function NewPurchaseOrder() {
     if (!suggestion) return;
     // Applying a new cost while the saved snapshot is in flight can leave it marked clean.
     await saveInProgress.current;
+    // A lost reply must retry the reviewed costs, even if a suggestion arrived while saving.
+    if (pendingWrite.current) return;
     const unitCost = costForVendor(suggestion, vendorRef.current, catalog); // the vendor on the form now, not at selection
     setItems((prev) => prev.map((i) => (i.key === itemKey && i.product_id === product.id && !i.costEdited && Number(i.unit_cost) === catalog
       ? { ...i, suggestion, unit_cost: String(unitCost || ''), ...(unitCost !== catalog ? { costFromAdmin: true } : {}) } : i)));
@@ -311,6 +316,7 @@ export default function NewPurchaseOrder() {
             };
           });
 
+          pendingWrite.current = true;
           const { data, error } = await supabase.rpc('save_purchase_order', {
             // Postgres uses NULL to select the create path; generated RPC types
             // cannot express nullability for a uuid parameter without a default.
@@ -321,13 +327,17 @@ export default function NewPurchaseOrder() {
             p_idempotency_key: idemKey,
           });
 
-          if (error) throw error;
+          if (error) {
+            pendingWrite.current = !isDefinitiveRpcRejection(error);
+            throw error;
+          }
 
           const result = assertRpcResult<{ po_id: string; po_number?: string }>(data, 'save_purchase_order');
           poId = result.po_id;
           if (!poId) throw new Error('Purchase order save did not return an ID');
           if (!result.po_number) throw new Error('Purchase order save did not return its allocated number');
           poNumber = result.po_number;
+          pendingWrite.current = false;
           saveIdem.resetKey();
 
           if (isFirstSave) {
@@ -344,13 +354,18 @@ export default function NewPurchaseOrder() {
 
         if (submitStatus === 'submitted') {
           const submitKey = submitIdem.getKey();
+          pendingWrite.current = true;
           const { data: submitData, error: submitError } = await supabase.rpc('submit_purchase_order', {
             p_po_id: poId,
             p_performed_by: profile.id,
             p_idempotency_key: submitKey,
           });
-          if (submitError) throw submitError;
+          if (submitError) {
+            pendingWrite.current = !isDefinitiveRpcRejection(submitError);
+            throw submitError;
+          }
           assertRpcResult<{ po_id: string; status: string }>(submitData, 'submit_purchase_order');
+          pendingWrite.current = false;
           submitIdem.resetKey();
         }
 

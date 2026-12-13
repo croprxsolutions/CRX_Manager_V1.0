@@ -285,11 +285,22 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     expect(dialog.queryByText(/⚠ over/)).toBeNull();
   });
 
-  it('checks the current balance again when confirming a new Short request', async () => {
+  it('prints the stock unit reviewed for an imported PO line', async () => {
+    const line = { ...poItems[0], unit_size: 'case', product: { ...poItems[0].product, inventory_unit: 'GAL' } };
+    const originalFrom = mocks.from.getMockImplementation()!;
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items' ? query([line]) : originalFrom(table));
+    render(<MemoryRouter initialEntries={['/purchase-orders/po-1']}><Routes><Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} /></Routes></MemoryRouter>);
+    await openReceiveAndSubmit();
+    await waitFor(() => expect(mocks.downloadReceivingPdf).toHaveBeenCalledWith(expect.objectContaining({
+      items: [expect.objectContaining({ quantity_received: 4, unit_size: 'GAL' })],
+    })));
+  });
+
+  it.each(['changed', 'left'])('checks a new Short before sending when the balance changed or the page closed (%s)', async (scenario) => {
     const originalFrom = mocks.from.getMockImplementation()!;
     const line = { ...poItems[0], quantity_ordered: 6 };
     mocks.from.mockImplementation((table: string) => table === 'purchase_order_items' ? query([line]) : originalFrom(table));
-    render(
+    const { unmount } = render(
       <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
         <Routes><Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} /></Routes>
       </MemoryRouter>
@@ -299,6 +310,13 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     fireEvent.change(dialog.getByRole('spinbutton'), { target: { value: '3' } });
     fireEvent.change(dialog.getByLabelText('Condition'), { target: { value: 'short' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    if (scenario === 'left') {
+      fireEvent.click(dialog.getByRole('button', { name: 'Confirm & Receive' }));
+      unmount();
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/closed before.*sent/i)));
+      expect(mocks.rpc.mock.calls.some(([name]) => name.startsWith('receive_po_items'))).toBe(false);
+      return;
+    }
     // A separate receipt changed the database while the loaded line stayed at zero.
     mocks.from.mockImplementation((table: string) => table === 'purchase_order_items'
       ? query([{ ...line, quantity_received: 3 }]) : originalFrom(table));

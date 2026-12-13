@@ -50,7 +50,8 @@ vi.mock('../lib/db', () => ({
   assertRpcResult: <T,>(data: T) => data,
 }));
 
-vi.mock('../lib/idempotency', () => ({
+vi.mock('../lib/idempotency', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../lib/idempotency')>(),
   generateIdempotencyKey: mockGenerateIdempotencyKey,
 }));
 
@@ -171,7 +172,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(submitCalls[0][1].p_idempotency_key).toBe(submitCalls[1][1].p_idempotency_key);
   });
 
-  it('reuses the PO number and save key when the save response is lost', async () => {
+  it('reuses the PO number and save key when the save response is lost and an unused row is added', async () => {
     let saveAttempts = 0;
     mockRpc.mockImplementation(async (name: string) => {
       if (name === 'save_purchase_order') {
@@ -191,6 +192,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
 
     await waitFor(() => expect(saveAttempts).toBe(1));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Submit PO' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Add Item' }));
     fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
 
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/purchase-orders/po-2', { replace: true }));

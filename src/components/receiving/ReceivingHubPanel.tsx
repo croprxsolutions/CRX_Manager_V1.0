@@ -67,7 +67,7 @@ type ProductGroup = {
 };
 
 const fmtUnits = (n: number) =>
-  new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(n || 0);
+  new Intl.NumberFormat('en-US', { maximumSignificantDigits: 15 }).format(n || 0);
 
 const fmtLineQty = (quantity: number, unit: string | null) =>
   `${fmtUnits(quantity)}${unit ? ` ${unit}` : ''}`;

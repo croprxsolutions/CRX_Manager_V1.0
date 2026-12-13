@@ -236,7 +236,13 @@ export default function QuickReceivePanel() {
       sourceItems: recovered.sourceItems,
       blockedRetry: blocked,
     });
-    setOverrides({});
+    const selected: Record<string, string> = {};
+    for (const match of recovered.matchResults) {
+      if (!match.has_multiple_costs) continue;
+      const chosen = match.allocations.find(a => recovered.itemsPayload.some(item => item.po_item_id === a.po_item_id));
+      if (chosen) selected[match.product_id] = chosen.po_item_id;
+    }
+    setOverrides(selected);
     setUnmatchedActions({});
     setStep('review');
   }, [receiveIntent.unresolvedIntent, saving]);
@@ -1066,9 +1072,9 @@ export default function QuickReceivePanel() {
                     {match.has_multiple_costs && match.allocations.length > 0 && (
                       <div className="space-y-2">
                         <p className="text-xs font-medium text-amber-700 mb-2">
-                          ⚠ Same product on multiple POs at different prices. Pick the correct PO:
+                          {receiveIntent.isIntentLocked ? 'Saved PO selection' : '⚠ Same product on multiple POs at different prices. Pick the correct PO:'}
                         </p>
-                        {!overrides[match.product_id] && (
+                        {!receiveIntent.isIntentLocked && !overrides[match.product_id] && (
                           <p className="text-xs font-medium text-red-600 mb-1">
                             Required — pick one to enable Confirm.
                           </p>
@@ -1122,10 +1128,10 @@ export default function QuickReceivePanel() {
                               </div>
                               <span className="text-xs text-secondary">
                                 {alloc.po_remaining_before} {unit} remaining
-                                {sourceItem?.condition === 'short' && (
+                                {overrides[match.product_id] === alloc.po_item_id && sourceItem?.condition === 'short' && (
                                   allocationCondition(match, alloc, sourceItem.condition) === 'short' ? ' · Short' : ' · Good'
                                 )}
-                                {alloc.po_remaining_before < match.quantity_requested && (
+                                {(!receiveIntent.isIntentLocked || overrides[match.product_id] === alloc.po_item_id) && alloc.po_remaining_before < match.quantity_requested && (
                                   <span className="block text-amber-700">
                                     receives {alloc.po_remaining_before} {unit}; skips {match.quantity_requested - alloc.po_remaining_before} {unit}
                                   </span>

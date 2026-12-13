@@ -300,6 +300,7 @@ export default function PurchaseOrderDetail() {
     setCostHistoryStatus('loading');
     setLoading(true);
     setHistoryLoading(true);
+    return () => { routeIdRef.current = undefined; };
   }, [id]);
 
   // Route-currency guard, two halves -- each closes a hole the other cannot.
@@ -677,7 +678,10 @@ export default function PurchaseOrderDetail() {
           : itemsPayload;
 
         const problem = await checkShortBalances(finalPayload);
-        if (routeIdRef.current !== id) return;
+        if (routeIdRef.current !== id) {
+          toast('warning', 'The order closed before this receipt was sent. Check the Receiving Log before entering it again.');
+          return;
+        }
         if (problem) {
           setBalanceError(problem);
           return;
@@ -911,7 +915,7 @@ export default function PurchaseOrderDetail() {
                   quantity_received: ip.quantity,
                   condition: ip.condition,
                   lot_number: ip.lot_number || undefined,
-                  unit_size: poItem?.unit_size || undefined,
+                  unit_size: poItem ? receiptUnit(poItem) || undefined : undefined,
                   notes: ip.notes || undefined,
                 };
               }),

@@ -333,14 +333,17 @@ describe('QuickReceivePanel Product identity', () => {
       quantity_unmatched: 0,
       has_multiple_costs: true,
       allocations: [{
+        po_item_id: 'po-other', purchase_order_id: 'other', po_number: 'PO-OTHER', po_vendor: 'Vendor B',
+        quantity_allocated: 1, unit_cost: 20, po_remaining_before: 1, po_remaining_after: 0,
+      }, {
         po_item_id: 'po-item-frozen',
         purchase_order_id: 'po-frozen',
         po_number: 'PO-FROZEN',
         po_vendor: 'Vendor B',
-        quantity_allocated: 3,
+        quantity_allocated: 2,
         unit_cost: 25,
-        po_remaining_before: 3,
-        po_remaining_after: 0,
+        po_remaining_before: 5,
+        po_remaining_after: 3,
       }],
     };
     const frozenPayload = [{
@@ -414,6 +417,9 @@ describe('QuickReceivePanel Product identity', () => {
       expect(window.localStorage.getItem(storageKey)).toContain('"status":"pending"');
       return;
     }
+    expect(screen.getByRole('radio', { name: /PO-FROZEN.*Short/i })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /PO-OTHER/ })).not.toBeChecked();
+    expect(screen.queryByText(/remaining · Good/i)).not.toBeInTheDocument();
     fireEvent.click(retry);
 
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(

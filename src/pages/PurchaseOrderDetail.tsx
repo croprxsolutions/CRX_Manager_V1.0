@@ -52,7 +52,7 @@ import ClearExpiredIntentButton from '../components/ClearExpiredIntentButton';
 import { toSentryError } from '../lib/sentryError';
 import { exactDecimalSum } from '../lib/chemCalculator';
 import { wholeItemMessage } from '../lib/units';
-import { BLOCKED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP, type UsableReceivingCondition } from '../lib/usableReceiving';
+import { BLOCKED_RECEIPT_HELP, checkShortBalances, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP, type UsableReceivingCondition } from '../lib/usableReceiving';
 
 const COST_CHANGE_SOURCE_LABEL: Record<PurchaseOrderCostChangeSource, string> = {
   entered: 'Entered on the PO',
@@ -201,7 +201,8 @@ export default function PurchaseOrderDetail() {
   const [receiveItems, setReceiveItems] = useState<Record<string, ReceiveItemState>>({});
   const [storageLocation, setStorageLocation] = useState('Main Warehouse');
   const activeWarehouses = useActiveWarehouses();
-  const [receiveStep, setReceiveStep] = useState<'fill' | 'review'>('fill');
+  const [receiveStep, setReceiveStep] = useState<'fill' | 'review' | 'recovered'>('fill');
+  const recoveryEnded = receiveStep === 'recovered' && !receiveIntent.isIntentLocked;
   // Phase 21 — Cleanup G2: over-receive is now opt-in (admin-only) with a required reason.
   // The previous default `p_allow_over_receive: true` produced 15 actual over-receive
   // events in production by accepting whatever quantity was entered without a check.
@@ -218,24 +219,14 @@ export default function PurchaseOrderDetail() {
 
   useEffect(() => {
     const recovered = receiveIntent.unresolvedIntent;
-    if (!recovered) return;
-    const restoredItems: Record<string, ReceiveItemState> = {};
-    recovered.finalPayload.forEach((item) => {
-      if (blockedRetry || !isUsableReceivingCondition(item.condition)) return;
-      restoredItems[item.po_item_id] = {
-        qty: String(item.quantity),
-        condition: item.condition,
-        lot_number: item.lot_number || '',
-        notes: item.notes || '',
-      };
-    });
-    setReceiveItems(restoredItems);
+    // Review reads the frozen payload directly. Never copy it into a fresh draft.
+    if (!recovered || saving) return;
     setStorageLocation(recovered.storageLocation);
     setAllowOverReceive(recovered.allowOverReceive);
     setOverReceiveReason(recovered.finalPayload.find((item) => item.over_receive_reason)?.over_receive_reason || '');
-    setReceiveStep('review');
+    setReceiveStep('recovered');
     setReceiveOpen(true);
-  }, [receiveIntent.unresolvedIntent, blockedRetry]);
+  }, [receiveIntent.unresolvedIntent, saving]);
 
   /* Admin unit-cost entry, correction and confirmation (Option B, Mason 2026-10-20: reps order and receive without cost) */
   const [costOpen, setCostOpen] = useState(false);
@@ -556,7 +547,7 @@ export default function PurchaseOrderDetail() {
   /* ─── Open receive modal ─── */
   const openReceiveModal = () => {
     if (receiveIntent.isIntentLocked) {
-      setReceiveStep('review');
+      setReceiveStep('recovered');
       setReceiveOpen(true);
       return;
     }
@@ -684,6 +675,12 @@ export default function PurchaseOrderDetail() {
             }))
           : itemsPayload;
 
+        const balanceError = await checkShortBalances(finalPayload);
+        if (routeIdRef.current !== id) return;
+        if (balanceError) {
+          toast('error', balanceError);
+          return;
+        }
         request = await receiveIntent.beginIntent({
           performedBy: profile.id,
           itemsPayload,
@@ -1598,7 +1595,7 @@ export default function PurchaseOrderDetail() {
   };
 
   const receiveWithPendingState = async () => {
-    if (saving) return;
+    if (saving || recoveryEnded) return;
     const entryError = receiveIntent.isIntentLocked
       ? blockedRetry
       : invalidReceiptLine(items, receiveItems);
@@ -1988,7 +1985,9 @@ export default function PurchaseOrderDetail() {
         accent="Items"
         size="large"
       >
-        {receiveStep === 'fill' ? (
+        {recoveryEnded ? (
+          <p role="alert">{ENDED_RECEIPT_HELP}</p>
+        ) : receiveStep === 'fill' ? (
           <div ref={receiveFillRef} className="space-y-4">
             <p className="text-sm text-secondary">{USABLE_RECEIVING_HELP}</p>
             {/* Storage location */}

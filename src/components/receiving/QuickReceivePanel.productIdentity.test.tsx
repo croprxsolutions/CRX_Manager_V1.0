@@ -8,6 +8,7 @@ import { downloadReceivingPdf } from '../../lib/receivingPdf';
 import { notifyDamagedReceiving } from '../../lib/notificationTriggers';
 
 const mocks = vi.hoisted(() => ({
+  balance: vi.fn(),
   rpc: vi.fn(),
   toast: vi.fn(),
 }));
@@ -43,7 +44,7 @@ const siblings = [
 
 function productQuery(rows: unknown[] = siblings) {
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'order', 'range']) builder[method] = vi.fn(() => builder);
+  for (const method of ['select', 'eq', 'in', 'order', 'range']) builder[method] = vi.fn(() => builder);
   builder.then = (resolve: (value: unknown) => void) =>
     Promise.resolve({ data: rows, error: null }).then(resolve);
   return builder;
@@ -90,7 +91,10 @@ vi.mock('../../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../../lib/db')>('../../lib/db');
   return { ...actual, supabase: {
     // Only Main Warehouse is an active warehouse (KI-85).
-    from: vi.fn((table: string) => productQuery(table === 'warehouses' ? [{ name: 'Main Warehouse' }] : siblings)),
+    from: vi.fn((table: string) => {
+      if (table === 'purchase_order_items') return mocks.balance();
+      return productQuery(table === 'warehouses' ? [{ name: 'Main Warehouse' }] : siblings);
+    }),
     rpc: mocks.rpc,
   } };
 });
@@ -105,6 +109,7 @@ describe('QuickReceivePanel Product identity', () => {
   afterEach(() => vi.restoreAllMocks());
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.balance.mockReturnValue(productQuery([{ id: 'second', quantity_ordered: 15, quantity_received: 0 }]));
     vi.mocked(Sentry.captureException).mockReset();
     window.sessionStorage.clear();
     window.localStorage.clear();
@@ -136,7 +141,7 @@ describe('QuickReceivePanel Product identity', () => {
     });
   });
 
-  it.each(['split', 'override', 'filled'])('sends Short only on partial allocations for %s', async (scenario) => {
+  it.each(['split', 'override', 'filled', 'stale', 'missing'])('sends Short only on partial allocations for %s', async (scenario) => {
     mocks.rpc.mockResolvedValueOnce({ data: [{
       product_id: 'product-b', product_name: 'Same Name', quantity_requested: 13, quantity_unmatched: 0,
       has_multiple_costs: scenario !== 'split', allocations: [
@@ -158,6 +163,17 @@ describe('QuickReceivePanel Product identity', () => {
     if (scenario === 'filled') {
       expect(screen.getByRole('alert')).toHaveTextContent(/choose Good.*balance/i);
       expect(confirm).toBeDisabled();
+      return;
+    }
+    if (scenario === 'stale' || scenario === 'missing') {
+      mocks.balance.mockReturnValue(productQuery(scenario === 'missing' ? [] : [
+        { id: 'second', quantity_ordered: 15, quantity_received: 2 },
+      ]));
+      fireEvent.click(confirm);
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(
+        scenario === 'missing' ? /could not verify/i : /balance changed/i,
+      )));
+      expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items', expect.anything());
       return;
     }
     fireEvent.click(confirm);
@@ -398,6 +414,7 @@ describe('QuickReceivePanel Product identity', () => {
     expect(await screen.findByText(/successfully received 1 item allocation/i)).toBeInTheDocument();
     await waitFor(() => expect(window.localStorage.getItem(storageKey)).toContain('"status":"resolved"'));
     expect(downloadReceivingPdf).not.toHaveBeenCalled();
+    expect(mocks.balance).not.toHaveBeenCalled();
     expect(notifyDamagedReceiving).toHaveBeenCalledWith('PO-FROZEN', [expect.objectContaining({ condition: 'short', quantity: 3 })], 'po-frozen', ['receiving-b']);
   });
 

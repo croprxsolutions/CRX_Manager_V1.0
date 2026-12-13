@@ -297,10 +297,12 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     fireEvent.change(dialog.getByRole('spinbutton'), { target: { value: '3' } });
     fireEvent.change(dialog.getByLabelText('Condition'), { target: { value: 'short' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
-    // Simulate the loaded line changing between Review and Confirm.
-    line.quantity_received = 3;
+    // A separate receipt changed the database while the loaded line stayed at zero.
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items'
+      ? query([{ ...line, quantity_received: 3 }]) : originalFrom(table));
     fireEvent.click(dialog.getByRole('button', { name: 'Confirm & Receive' }));
-    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/choose Good.*balance/i));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/choose Good.*balance/i)));
+    expect(line.quantity_received).toBe(0);
     expect(mocks.rpc.mock.calls.some(([name]) => name.startsWith('receive_po_items'))).toBe(false);
   });
 

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { localSql } from './local-db';
 
-test('Purchase Order Detail and Quick Receive send one notice per admin for a Short receipt and its retry', async ({ page }) => {
+test('Purchase Order Detail and Quick Receive send one notice per admin for a Short receipt and its retry', async ({ page, browser }) => {
   test.setTimeout(120_000);
   const email = process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''");
   const admin = localSql(`SELECT id FROM public.profiles WHERE email = '${email}' AND role = 'admin' AND is_active;`);
@@ -112,4 +112,57 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
   expect(localSql(`SELECT count(*) FROM public.notifications WHERE related_entity_id = '${firstPo}'
     AND notification_type = 'po_damaged_received';`)).toBe('0');
   expect(successfulNoticePairs).toBe(2);
+
+  for (const shared of [true, false]) {
+    const stale = fixture('Balance changed');
+    const url = `/purchase-orders/${stale.po}`;
+    await page.goto(url);
+    await page.getByRole('button', { name: 'Receive Items', exact: true }).click();
+    await dialog.getByRole('spinbutton').fill('5');
+    await conditionPicker.selectOption('short');
+    await dialog.getByRole('button', { name: 'Review (1 item)' }).click();
+    const other = shared ? await page.context().newPage() : await browser.newPage();
+    if (!shared) {
+      await other.goto('/login');
+      await other.fill('#email', process.env.LOCAL_TEST_EMAIL!);
+      await other.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
+      await other.getByRole('button', { name: /sign in/i }).click();
+      await expect(other).not.toHaveURL(/login/);
+    }
+    await other.goto(url);
+    await other.getByRole('button', { name: 'Receive Items', exact: true }).click();
+    const secondDialog = other.getByRole('dialog', { name: 'Receive Items' });
+    await secondDialog.getByRole('spinbutton').fill('5');
+    await secondDialog.getByRole('button', { name: 'Review (1 item)' }).click();
+    await secondDialog.getByRole('button', { name: 'Confirm & Receive' }).click();
+    await expect(secondDialog).toHaveCount(0);
+    await other.close();
+    if (shared) {
+      await expect(dialog.getByText(/no longer pending/i)).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toHaveCount(0);
+    } else {
+      await dialog.getByRole('button', { name: 'Confirm & Receive' }).click();
+      await expect(page.getByText(/PO balance changed/i)).toBeVisible();
+    }
+    expect(localSql(`SELECT count(*) FROM public.receiving_records WHERE po_item_id = '${stale.line}';`)).toBe('1');
+    expect(localSql(`SELECT quantity_received = 5 FROM public.purchase_order_items WHERE id = '${stale.line}';`)).toBe('t');
+  }
+
+  const sharedQuick = fixture('Shared Quick');
+  await page.goto('/receiving?tab=quick');
+  await expect(page.getByRole('button', { name: 'Add First Product' })).toBeVisible();
+  const quickTab = await page.context().newPage();
+  await quickTab.goto('/receiving?tab=quick');
+  await quickTab.getByRole('button', { name: 'Add First Product' }).click();
+  await quickTab.getByRole('button', { name: /select product/i }).click();
+  await quickTab.getByPlaceholder('Search by name, SKU, or vendor...').fill(sharedQuick.productName);
+  await quickTab.getByRole('button', { name: new RegExp(sharedQuick.productName) }).click();
+  await quickTab.getByRole('spinbutton', { name: /quantity received/i }).fill('5');
+  await quickTab.getByRole('button', { name: /review & match/i }).click();
+  await quickTab.getByRole('button', { name: /confirm & receive/i }).click();
+  await expect(quickTab.getByRole('button', { name: 'Receive Another Shipment' })).toBeVisible();
+  await quickTab.close();
+  await expect(page.getByText(/no longer pending/i)).toBeVisible();
+  await expect(page.getByRole('button', { name: /confirm & receive|back to edit/i })).toHaveCount(0);
+  expect(localSql(`SELECT count(*) FROM public.receiving_records WHERE po_item_id = '${sharedQuick.line}';`)).toBe('1');
 });

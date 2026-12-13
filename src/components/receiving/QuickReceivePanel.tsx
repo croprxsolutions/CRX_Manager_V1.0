@@ -43,7 +43,7 @@ import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { toSentryError } from '../../lib/sentryError';
 import { wholeItemMessage } from '../../lib/units';
-import { BLOCKED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP, type UsableReceivingCondition } from '../../lib/usableReceiving';
+import { BLOCKED_RECEIPT_HELP, checkShortBalances, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP, type UsableReceivingCondition } from '../../lib/usableReceiving';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 type QuickReceiveDraft = Omit<QuickReceiveItem, 'quantity' | 'condition'> & {
@@ -191,8 +191,11 @@ export default function QuickReceivePanel() {
     results: QuickReceiveMatchResult[];
     sourceItems: QuickReceiveItem[];
     blockedRetry?: string | null;
+    recovered?: boolean;
   } | null>(null);
   const matchResults = matchReview?.results;
+  const recoveryEnded = matchReview?.recovered && !receiveIntent.unresolvedIntent;
+  const reviewRef = useRef<HTMLParagraphElement>(null);
   const blockedRetry = blockedRetryMessage(receiveIntent.unresolvedIntent) || matchReview?.blockedRetry;
   const [matching, setMatching] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, string>>({}); // productId -> poItemId
@@ -226,14 +229,12 @@ export default function QuickReceivePanel() {
 
   useEffect(() => {
     const recovered = receiveIntent.unresolvedIntent;
-    if (!recovered) return;
+    if (!recovered || saving) return;
     setVendor(recovered.vendor);
     setStorageLocation(recovered.storageLocation);
     const blocked = blockedRetryMessage(recovered);
-    setItems(blocked ? [] : recovered.sourceItems.flatMap((item) =>
-      isUsableReceivingCondition(item.condition) ? [{ ...item, condition: item.condition }] : [],
-    ));
     setMatchReview({
+      recovered: true,
       results: recovered.matchResults,
       sourceItems: recovered.sourceItems,
       blockedRetry: blocked,
@@ -241,7 +242,7 @@ export default function QuickReceivePanel() {
     setOverrides({});
     setUnmatchedActions({});
     setStep('review');
-  }, [receiveIntent.unresolvedIntent]);
+  }, [receiveIntent.unresolvedIntent, saving]);
 
   /* ─── load products + vendors ─── */
   useEffect(() => {
@@ -382,7 +383,7 @@ export default function QuickReceivePanel() {
         toast('warning', 'A saved receipt needs review. Check receiving history before matching another shipment.');
         return;
       }
-      setMatchReview({ results, sourceItems });
+      setMatchReview(current => current?.recovered ? current : { results, sourceItems });
       setOverrides({});
       setUnmatchedActions({});
       setStep('review');
@@ -540,7 +541,7 @@ export default function QuickReceivePanel() {
         return;
       }
     } else {
-      if (!matchReview) return;
+      if (!matchReview || matchReview.recovered) return;
       const { results: matchResults, sourceItems } = matchReview;
 
       // Defense in depth: refuse to submit if any price-variance product is missing an explicit PO choice.
@@ -608,6 +609,12 @@ export default function QuickReceivePanel() {
       }
 
       try {
+        const balanceError = await checkShortBalances(itemsPayload);
+        if (!reviewRef.current || receiveIntent.getUnresolvedIntent()) return;
+        if (balanceError) {
+          toast('error', balanceError);
+          return;
+        }
         request = await receiveIntent.beginIntent({
           itemsPayload,
           performedBy: profile.id,
@@ -933,11 +940,14 @@ export default function QuickReceivePanel() {
       {/* ═══════════════════════════════════════════════════════════════
          STEP 2: REVIEW ALLOCATIONS
       ═══════════════════════════════════════════════════════════════ */}
-      {step === 'review' && matchReview && matchResults && (
+      {step === 'review' && recoveryEnded && (
+        <p role="alert">{ENDED_RECEIPT_HELP}</p>
+      )}
+      {step === 'review' && !recoveryEnded && matchReview && matchResults && (
         <>
           <Card>
             <CardHeader title="PO" accent="Matching Results" />
-            <p className="text-sm text-secondary mt-1 mb-4">
+            <p ref={reviewRef} className="text-sm text-secondary mt-1 mb-4">
               Review how products were matched to open Purchase Orders. Adjust if needed.
             </p>
             {receiveIntent.isIntentLocked && (

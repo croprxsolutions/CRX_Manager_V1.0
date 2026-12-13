@@ -247,7 +247,7 @@ test('B4: Save as template and Roll over refuse with unsaved edits and while sav
   const rate = page.getByLabel('Actual rate', { exact: true });
   await expect(rate).toHaveValue('2');
   const id = await save(page);
-  // The first save moves to the saved quote's page and reloads it; typing before that settles can be overwritten (#3662 follow-up).
+  // The first save moves to the saved quote's page and reloads it; typing before that settles can be overwritten (#3672).
   await page.waitForLoadState('networkidle');
 
   // Rate 2 is saved; 5 is only on screen.

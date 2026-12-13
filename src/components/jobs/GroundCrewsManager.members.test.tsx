@@ -9,7 +9,7 @@ vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 const h = vi.hoisted(() => ({
-  pending: new Map<string, (rows: unknown[]) => void>(),
+  pending: new Map<string, (rows: unknown[] | null) => void>(),
 }));
 
 vi.mock('../../lib/db', () => ({
@@ -20,7 +20,7 @@ vi.mock('../../lib/db', () => ({
       const chain = {
         select: () => chain,
         eq: (_col: string, v: string) => { crewId = v; return chain; },
-        order: () => new Promise((resolve) => h.pending.set(crewId, (rows) => resolve({ data: rows, error: null }))),
+        order: () => new Promise((resolve) => h.pending.set(crewId, (rows) => resolve(rows === null ? { data: null, error: { message: 'offline' } } : { data: rows, error: null }))),
       };
       return chain;
     },
@@ -45,5 +45,21 @@ describe('GroundCrewsManager members', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText('Al Crew A')).not.toBeInTheDocument();
     expect(screen.getByText('Bea Crew B')).toBeInTheDocument();
+  });
+
+  it('shows loading, not "No members yet", until the crew\'s members arrive; a failure says so', async () => {
+    h.pending.clear();
+    render(<GroundCrewsManager open onClose={vi.fn()} crews={crews} onChanged={vi.fn()} />);
+    const [membersA, membersB] = screen.getAllByRole('button', { name: /Members/ });
+    fireEvent.click(membersA);
+    expect(screen.getByText('Loading members…')).toBeInTheDocument();
+    expect(screen.queryByText('No members yet.')).not.toBeInTheDocument();
+    h.pending.get('crew-a')!([]);
+    expect(await screen.findByText('No members yet.')).toBeInTheDocument();
+    // Switching crews never shows crew A's (empty) result as crew B's.
+    fireEvent.click(membersB);
+    expect(screen.getByText('Loading members…')).toBeInTheDocument();
+    h.pending.get('crew-b')!(null);
+    expect(await screen.findByText(/Could not load members/)).toBeInTheDocument();
   });
 });

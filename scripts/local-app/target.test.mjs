@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { commandExitCode, test as runTest, testedRevision, waitForWalkthroughFrontendStop, walkthroughStackIsRunning } from './app.mjs';
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, Refused,
-  IS_SALES_GAUNTLET, IS_SCREEN_WALK, PROJECT, ROLE_LOGINS,
+  IS_DOC_BYTES, IS_SALES_GAUNTLET, IS_SCREEN_WALK, PROJECT, ROLE_LOGINS,
   sameComposePath, assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, allTcpListeners,
   denyInsideCheckout, fetchSafePort, testResultsDir,
 } from './target.mjs';
@@ -359,7 +359,7 @@ describe('inherited environment', () => {
 describe('saved settings', () => {
   it('accepts what the test app generates', () => assert.doesNotThrow(() => assertLocalState(goodState())));
   it('gives the main lane a login for every role', () => {
-    if (IS_SALES_GAUNTLET) return;
+    if (IS_SALES_GAUNTLET || IS_DOC_BYTES) return;
     assert.deepEqual(ROLE_LOGINS.map(({ role }) => role).sort(), ['applicator', 'driver', 'office', 'sales_rep']);
     assert.ok(ROLE_LOGINS.every(({ email }) => email.endsWith('@crx-local-app.test')));
   });

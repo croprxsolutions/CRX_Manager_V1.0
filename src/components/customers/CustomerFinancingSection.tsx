@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import Button from '../ui/Button';
+import ConfirmModal from '../ui/ConfirmModal';
 import Input from '../ui/Input';
 import { checkMutationResult, supabase } from '../../lib/db';
 import type { CustomerFinancingAccounts } from '../../types';
@@ -32,9 +33,10 @@ type SavedAccounts = CustomerFinancingAccounts & { row_version: number };
 interface Props {
   customerId: string;
   onDirtyChange: (dirty: boolean) => void;
+  onSavingChange: (saving: boolean) => void;
 }
 
-export default function CustomerFinancingSection({ customerId, onDirtyChange }: Props) {
+export default function CustomerFinancingSection({ customerId, onDirtyChange, onSavingChange }: Props) {
   const [open, setOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
 
@@ -42,6 +44,8 @@ export default function CustomerFinancingSection({ customerId, onDirtyChange }: 
     onDirtyChange(dirty);
     return () => onDirtyChange(false);
   }, [dirty, onDirtyChange]);
+
+  useEffect(() => () => onSavingChange(false), [onSavingChange]);
 
   return (
     <div className="border-t border-gray-200 pt-4">
@@ -58,13 +62,18 @@ export default function CustomerFinancingSection({ customerId, onDirtyChange }: 
         {open ? 'Hide account numbers' : 'Show account numbers'}
       </Button>
       <div id="customer-financing-details" hidden={!open}>
-        {open && <FinancingEditor customerId={customerId} onDirtyChange={setDirty} />}
+        {dirty && <p className="mt-2 text-sm text-secondary">Save or discard your edits before hiding the account numbers.</p>}
+        {open && <FinancingEditor
+          customerId={customerId}
+          onDirtyChange={setDirty}
+          onSavingChange={onSavingChange}
+        />}
       </div>
     </div>
   );
 }
 
-function FinancingEditor({ customerId, onDirtyChange }: Props) {
+function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
   const [saved, setSaved] = useState<SavedAccounts | null>(null);
   const [draft, setDraft] = useState(EMPTY_ACCOUNTS);
   const [loading, setLoading] = useState(true);
@@ -74,6 +83,7 @@ function FinancingEditor({ customerId, onDirtyChange }: Props) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const active = useRef(false);
   const inFlight = useRef(false);
 
@@ -166,6 +176,7 @@ function FinancingEditor({ customerId, onDirtyChange }: Props) {
 
     inFlight.current = true;
     setSaving(true);
+    onSavingChange(true);
     setMessage('');
     setError('');
     try {
@@ -176,13 +187,19 @@ function FinancingEditor({ customerId, onDirtyChange }: Props) {
       if (!active.current) return;
       checkMutationResult(result, 'save financing account numbers');
       if (result.data) accept(result.data);
-    } catch {
+    } catch (saveError) {
       if (!active.current) return;
-
+      if (typeof saveError === 'object' && saveError !== null && 'code' in saveError && saveError.code === '23514') {
+        setError('An account number contains a character that is not allowed, such as a tab or hidden space. Retype the number and try again.');
+        return;
+      }
       await recoverSave(values);
     } finally {
       inFlight.current = false;
-      if (active.current) setSaving(false);
+      if (active.current) {
+        setSaving(false);
+        onSavingChange(false);
+      }
     }
   }
 
@@ -223,16 +240,29 @@ function FinancingEditor({ customerId, onDirtyChange }: Props) {
       {message && <p role="status" className="text-sm text-secondary">{message}</p>}
       <div className="flex flex-wrap gap-2">
         {conflict ? (
-          <Button type="button" variant="secondary" onClick={reload}>Discard edits and reload</Button>
+          <Button type="button" variant="secondary" onClick={() => setConfirmDiscard(true)}>Discard edits and reload</Button>
         ) : (
           <>
             <Button type="button" disabled={!dirty || saving} onClick={() => void save()}>
               {saving ? 'Saving…' : 'Save account numbers'}
             </Button>
-            {dirty && <Button type="button" variant="secondary" onClick={reset}>Discard edits</Button>}
+            {dirty && <Button type="button" variant="secondary" onClick={() => setConfirmDiscard(true)}>Discard edits</Button>}
           </>
         )}
       </div>
+      <ConfirmModal
+        open={confirmDiscard}
+        onClose={() => setConfirmDiscard(false)}
+        onConfirm={() => {
+          setConfirmDiscard(false);
+          if (conflict) reload();
+          else reset();
+        }}
+        title="Discard financing edits?"
+        message="Your unsaved financing account numbers will be lost."
+        confirmLabel={conflict ? 'Discard edits and reload' : 'Discard edits'}
+        cancelLabel="Keep editing"
+      />
     </fieldset>
   );
 }

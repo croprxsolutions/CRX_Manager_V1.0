@@ -33,18 +33,29 @@ test('customer financing references persist without losing leading zeros or over
   await leavePrompt.getByRole('button', { name: 'Keep editing' }).click();
 
   let lostSaveResponse = false;
+  const releaseSave = Promise.withResolvers<void>();
   await page.route('**/rest/v1/customer_financing_accounts?*', async (route) => {
     if (route.request().method() !== 'POST' || lostSaveResponse) {
       await route.continue();
       return;
     }
+    await releaseSave.promise;
     const result = await route.fetch();
     expect(result.ok()).toBe(true);
     lostSaveResponse = true;
     await route.abort('connectionreset');
   });
-  await page.getByRole('button', { name: 'Save account numbers', exact: true }).click();
+  try {
+    await page.getByRole('button', { name: 'Save account numbers', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Customers' }).click();
+    await expect(leavePrompt.getByText('Wait for the save to finish', { exact: false })).toBeVisible();
+    await expect(leavePrompt.getByRole('button', { name: 'Discard changes' })).toBeDisabled();
+  } finally {
+    releaseSave.resolve();
+  }
   await expect(page.getByText('Financing account numbers saved.')).toBeVisible();
+  await expect(leavePrompt).toHaveCount(0);
+  await expect(page).toHaveURL('/customers/' + customer);
 
   expect(lostSaveResponse).toBe(true);
 
@@ -63,6 +74,9 @@ test('customer financing references persist without losing leading zeros or over
   await expect(otherTab.getByText('Someone else saved these financing details.', { exact: false })).toBeVisible();
   await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('STALE-DRAFT');
   await otherTab.getByRole('button', { name: 'Discard edits and reload', exact: true }).click();
+  const discardPrompt = otherTab.getByRole('alertdialog', { name: 'Discard financing edits?' });
+  await expect(discardPrompt).toBeVisible();
+  await discardPrompt.getByRole('button', { name: 'Discard edits and reload', exact: true }).click();
   await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('000-NEW');
   await expect(otherTab.getByLabel('John Deere Financial', { exact: true })).toHaveValue('00 JD-123');
   await expect(otherTab.getByLabel('DLL', { exact: true })).toHaveValue('');
@@ -79,17 +93,21 @@ test('customer financing references persist without losing leading zeros or over
     rejected = true;
     await route.fulfill({
       status: 400,
-      json: { code: '23514', message: 'Invalid account number', details: rejectedNumber },
+      json: { code: '23514', message: 'FINANCING_ACCOUNT_NUMBER_INVALID', details: rejectedNumber },
     });
   });
   await otherTab.getByLabel('DLL', { exact: true }).fill('005DLL');
   await otherTab.getByRole('button', { name: 'Save account numbers', exact: true }).click();
-  const failure = otherTab.getByRole('alert').filter({ hasText: 'Financing account numbers could not be saved' });
+  const failure = otherTab.getByRole('alert').filter({ hasText: 'An account number contains a character that is not allowed' });
   await expect(failure).toBeVisible();
   await expect(failure).not.toContainText(rejectedNumber);
   expect(consoleMessages.join(' ')).not.toContain(rejectedNumber);
   await expect(otherTab.getByLabel('DLL', { exact: true })).toHaveValue('005DLL');
   await otherTab.getByRole('button', { name: 'Discard edits', exact: true }).click();
+  await discardPrompt.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(otherTab.getByLabel('DLL', { exact: true })).toHaveValue('005DLL');
+  await otherTab.getByRole('button', { name: 'Discard edits', exact: true }).click();
+  await discardPrompt.getByRole('button', { name: 'Discard edits', exact: true }).click();
   await expect(otherTab.getByLabel('DLL', { exact: true })).toHaveValue('');
 
   const secondCustomer = randomUUID();

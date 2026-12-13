@@ -330,6 +330,7 @@ export default function CustomerDetail() {
   // Track dirty state for unsaved changes warning
   const [isDirty, setIsDirty] = useState(false);
   const [financingDirty, setFinancingDirty] = useState(false);
+  const [financingSaving, setFinancingSaving] = useState(false);
   const initialLoadDone = useRef(false);
   // Set when the user picks a tier, so the Settings default never overwrites their choice.
   const tierChosenRef = useRef(false);
@@ -343,7 +344,11 @@ export default function CustomerDetail() {
   const suppressDirtyUntilReloadSettlesRef = useRef(false);
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
-  const blocker = useUnsavedChanges(isDirty || financingDirty, skipUnsavedPromptRef);
+  const blocker = useUnsavedChanges(isDirty || financingDirty || financingSaving, skipUnsavedPromptRef);
+
+  useEffect(() => {
+    if (!isDirty && !financingDirty && !financingSaving && blocker.state === 'blocked') blocker.reset();
+  }, [blocker, isDirty, financingDirty, financingSaving]);
 
   // The tab loader below guards its writes with a sequence number, but the PRIMARY
   // record needs the same discipline and did not have it. The per-customer reads
@@ -1790,7 +1795,8 @@ export default function CustomerDetail() {
           </SectionCard>
 
           {/* Billing terms, moved out of Contact. Who can edit each field is unchanged: tier, credit limit and
-              discount are admin-only (Mason 2026-11-01); the rest save with Save Changes like any other field. */}
+              discount are admin-only (Mason 2026-11-01). Financing account numbers have their own save button.
+              The other billing fields save with Save Changes. */}
           <SectionCard id="customer-billing" icon={<Receipt className="w-5 h-5" />} title="Billing">
             <div className="space-y-4 p-4 sm:p-5">
               {!isAdmin && (
@@ -1923,6 +1929,7 @@ export default function CustomerDetail() {
                     key={profile.id + ':' + id}
                     customerId={id}
                     onDirtyChange={setFinancingDirty}
+                    onSavingChange={setFinancingSaving}
                   />
                 )
               )}
@@ -2638,6 +2645,8 @@ export default function CustomerDetail() {
 
       <UnsavedChangesModal
         open={blocker.state === 'blocked'}
+        disableLeave={financingSaving}
+        message={financingSaving ? 'Financing account numbers are being saved. Wait for the save to finish before leaving.' : undefined}
         onStay={() => blocker.reset?.()}
         onLeave={() => blocker.proceed?.()}
       />

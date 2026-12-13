@@ -7941,6 +7941,42 @@ describe('QuoteBuilder', () => {
       }
     });
 
+    it('Per Acre picked while the saved layouts are still loading stays picked when they arrive (PR 10)', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      let releaseLayouts: (value: { data: unknown[]; error: null }) => void = () => undefined;
+      const layoutsReply = new Promise<{ data: unknown[]; error: null }>((resolve) => { releaseLayouts = resolve; });
+      mockFrom.mockImplementation((table: string) => (table === 'quote_pdf_templates'
+        ? { select: () => ({ order: () => layoutsReply }) }
+        : buildChain({ data: table === 'products' ? [fixture.product]
+          : table === 'customers' ? [{ ...QUOTE_FIXTURE_CUSTOMER, default_commission_split: { splits: [] } }] : [], error: null })));
+      mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'generate_quote_number' ? 'Q-slow-layouts' : null, error: null }));
+      const router = createMemoryRouter([{ path: '/quotes/new', element: <QuoteBuilder /> }], { initialEntries: ['/quotes/new'] });
+      const view = render(<RouterProvider router={router} />);
+      try {
+        fireEvent.change(await screen.findByRole('combobox', { name: 'Customer' }), { target: { value: 'Farm' } });
+        fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Add one' }));
+        fireEvent.click(screen.getByRole('button', { name: /Select product/i }));
+        const picker = await screen.findByPlaceholderText('Search by name, SKU, category, or vendor...');
+        fireEvent.click(within(picker.closest('[role="dialog"]') as HTMLElement).getAllByText(fixture.product.product_name).slice(-1)[0]);
+        fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '2' } });
+        const dialog = await openPreview();
+        fireEvent.click(within(dialog).getByRole('button', { name: /PDF layout/ }));
+        fireEvent.click(await screen.findByRole('option', { name: 'Per Acre' }));
+        await waitFor(() => expect(within(dialog).getByRole('button', { name: /PDF layout/ })).toHaveTextContent('Per Acre'));
+
+        await act(async () => {
+          releaseLayouts({ data: [{ id: 'tpl-default', template_name: 'Standard', columns: ['product', 'qty', 'total_price'], is_default: true,
+            is_system: true, created_by: null, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }], error: null });
+          await layoutsReply;
+        });
+        expect(within(dialog).getByRole('button', { name: /PDF layout/ })).toHaveTextContent('Per Acre');
+      } finally {
+        view.unmount();
+        router.dispose();
+      }
+    });
+
     it('Ctrl+S saves the quote like Save draft, and does nothing with no changes or while a dialog is open', async () => {
       serveAt('draft');
       await screen.findByRole('heading', { level: 1, name: 'Q-version-test' });

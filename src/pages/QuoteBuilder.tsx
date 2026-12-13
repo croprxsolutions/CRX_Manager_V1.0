@@ -736,6 +736,8 @@ export default function QuoteBuilder() {
   const keepTierChoiceForRef = useRef<string | null>(null);
   // The id a new quote's first save opens: the PDF layout picked in the preview carries over too.
   const keepPdfLayoutForRef = useRef<string | null>(null);
+  // A layout the rep picks while the saved layouts are still loading stays picked (Per Acre is listed at once).
+  const pdfLayoutPickedRef = useRef(false);
   useEffect(() => { tierInputsRef.current = `${customerId}|${tier}|${tierChoice}`; }, [customerId, tier, tierChoice]);
   // The expiry date the rep picked; null = season end (Mason 2026-10-26/27). The database
   // applies it at each send (20261029100000).
@@ -1933,6 +1935,7 @@ export default function QuoteBuilder() {
     // Saving a new quote from the preview opens its saved page; the layout the rep picked stays.
     const keepPdfLayout = !!id && keepPdfLayoutForRef.current === id;
     keepPdfLayoutForRef.current = null;
+    pdfLayoutPickedRef.current = false;
     // Fetch PDF templates (non-critical, inline to avoid TDZ issue with useCallback ordering)
     supabase.from('quote_pdf_templates').select('*').order('is_default', { ascending: false })
       .then(({ data }) => {
@@ -1941,7 +1944,7 @@ export default function QuoteBuilder() {
           setPdfTemplates(templates);
           const defaultTemplate = templates.find((t) => t.is_default);
           if (defaultTemplate) {
-            setSelectedTemplateId((current) => (keepPdfLayout && current && (current === PER_ACRE_LAYOUT.id || templates.some((t) => t.id === current))
+            setSelectedTemplateId((current) => ((keepPdfLayout || pdfLayoutPickedRef.current) && current && (current === PER_ACRE_LAYOUT.id || templates.some((t) => t.id === current))
               ? current : defaultTemplate.id));
           }
         }
@@ -7011,7 +7014,7 @@ export default function QuoteBuilder() {
                 label="PDF layout"
                 value={selectedTemplateId}
                 placeholder="Default layout"
-                onChange={(v) => { setSelectedTemplateId(v); setCustomColumns(null); }}
+                onChange={(v) => { pdfLayoutPickedRef.current = true; setSelectedTemplateId(v); setCustomColumns(null); }}
                 options={pdfLayouts.map((t) => ({ value: t.id, label: t.template_name }))}
                 noHelperRow
               />

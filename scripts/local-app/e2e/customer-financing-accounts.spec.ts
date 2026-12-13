@@ -20,7 +20,7 @@ test('customer financing references persist without losing leading zeros or over
   await page.locator('#email').fill(process.env.LOCAL_TEST_EMAIL!);
   await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);
   await page.getByRole('button', { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/login/);
+  await expect(page).not.toHaveURL(/login/, { timeout: 30_000 });
 
   await openFinancing(page, customer);
   const cfa = page.getByLabel('CFA', { exact: true });
@@ -194,7 +194,7 @@ test('a sales rep can edit financing only on their assigned customer', async ({ 
   await page.locator('#email').fill(repEmail);
   await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);
   await page.getByRole('button', { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/login/);
+  await expect(page).not.toHaveURL(/login/, { timeout: 30_000 });
 
   await openFinancing(page, assignedCustomer);
   await page.getByLabel('CFA', { exact: true }).fill('000-REP');

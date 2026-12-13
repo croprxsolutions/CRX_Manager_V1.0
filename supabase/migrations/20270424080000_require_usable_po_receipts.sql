@@ -20,6 +20,9 @@ BEGIN
      OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc
       WHERE oid = to_regprocedure('public._section9_receive_po_items_intent_impl_20260831(jsonb,uuid,text,boolean)'))
       IS DISTINCT FROM 'c7a4305c894d68733dd3a97fb5eb3688'
+     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc
+      WHERE oid = to_regprocedure('public._section9_receive_po_items_intent_impl_20260826(jsonb,uuid,text,boolean)'))
+      IS DISTINCT FROM '08cde85f8b2ead2395b21971c2efbc87'
   THEN RAISE EXCEPTION 'USABLE_PO_RECEIPT_SOURCE_DRIFT'; END IF;
   IF NOT EXISTS (
     SELECT FROM pg_proc p
@@ -43,7 +46,11 @@ AS $function$
 DECLARE
   remaining numeric;
 BEGIN
-  IF TG_OP = 'UPDATE' AND NEW.condition IS NOT DISTINCT FROM OLD.condition THEN
+  -- Historical rows keep their condition. A saved Short is rechecked when its line or quantity changes.
+  IF TG_OP = 'UPDATE' AND NEW.condition IS NOT DISTINCT FROM OLD.condition
+     AND (NEW.condition IS DISTINCT FROM 'short'
+       OR (NEW.po_item_id, NEW.purchase_order_id, NEW.quantity_received)
+          IS NOT DISTINCT FROM (OLD.po_item_id, OLD.purchase_order_id, OLD.quantity_received)) THEN
     RETURN NEW;
   END IF;
 
@@ -56,8 +63,10 @@ BEGIN
     FROM public.purchase_order_items
     WHERE id = NEW.po_item_id AND purchase_order_id = NEW.purchase_order_id
     FOR UPDATE;
-    -- On a condition correction the saved quantity is already in the line total.
-    IF remaining IS NULL OR remaining <= (CASE WHEN TG_OP = 'INSERT' THEN NEW.quantity_received ELSE 0 END) THEN
+    -- A saved row on the same line is already in the line total; a new or re-pointed row is not.
+    IF remaining IS NULL OR remaining <= (CASE
+        WHEN TG_OP = 'INSERT' OR NEW.po_item_id IS DISTINCT FROM OLD.po_item_id THEN NEW.quantity_received
+        ELSE 0 END) THEN
       RAISE EXCEPTION 'RECEIVING_SHORT_FILLS_LINE: Short requires an existing PO line with a positive remaining balance after this receipt. Check the PO and choose Good if the line is filled.';
     END IF;
   END IF;
@@ -66,10 +75,12 @@ BEGIN
 END;
 $function$;
 
+ALTER FUNCTION public._require_usable_po_receipt() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._require_usable_po_receipt() FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE TRIGGER a2_require_usable_po_receipt
-  BEFORE INSERT OR UPDATE OF condition ON public.receiving_records
+  BEFORE INSERT OR UPDATE OF condition, po_item_id, purchase_order_id, quantity_received
+  ON public.receiving_records
   FOR EACH ROW EXECUTE FUNCTION public._require_usable_po_receipt();
 
 -- Preserve the 20261102220000 wrapper and its grants. Only fresh saves reach the batch check.
@@ -159,6 +170,7 @@ $function$;
 DO $postflight$
 DECLARE
   receiver regprocedure := 'public.receive_po_items(jsonb,uuid,text,boolean)'::regprocedure;
+  guard regprocedure := 'public._require_usable_po_receipt()'::regprocedure;
 BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = receiver)
        IS DISTINCT FROM 'c923dd95230d23e3f3957bf57a023b1f'
@@ -166,5 +178,25 @@ BEGIN
      OR NOT has_function_privilege('authenticated', receiver, 'EXECUTE')
      OR NOT has_function_privilege('service_role', receiver, 'EXECUTE')
   THEN RAISE EXCEPTION 'USABLE_PO_RECEIPT_POSTCONDITION_FAILED'; END IF;
+  -- The guard: pinned body, postgres owner, invoker rights, fixed search_path, no API execute.
+  IF NOT EXISTS (
+    SELECT FROM pg_proc p
+    WHERE p.oid = guard AND p.proowner = 'postgres'::regrole AND NOT p.prosecdef
+      AND p.proconfig = ARRAY['search_path=public, pg_temp']
+      AND md5(replace(p.prosrc, chr(13), '')) = '8b7cd98b0c634e711529dc295cff1e6d'
+  ) OR has_function_privilege('anon', guard, 'EXECUTE')
+     OR has_function_privilege('authenticated', guard, 'EXECUTE')
+     OR has_function_privilege('service_role', guard, 'EXECUTE')
+  THEN RAISE EXCEPTION 'USABLE_PO_RECEIPT_GUARD_POSTCONDITION_FAILED'; END IF;
+  -- The trigger: enabled, BEFORE ROW INSERT OR UPDATE (tgtype 1+2+4+16) of exactly these columns.
+  IF NOT EXISTS (
+    SELECT FROM pg_trigger t
+    WHERE t.tgrelid = 'public.receiving_records'::regclass
+      AND t.tgname = 'a2_require_usable_po_receipt' AND NOT t.tgisinternal
+      AND t.tgfoid = guard AND t.tgenabled = 'O' AND t.tgtype = 23
+      AND (SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_attribute a
+           WHERE a.attrelid = t.tgrelid AND a.attnum = ANY (t.tgattr::int2[]))
+        = ARRAY['condition', 'po_item_id', 'purchase_order_id', 'quantity_received']
+  ) THEN RAISE EXCEPTION 'USABLE_PO_RECEIPT_TRIGGER_POSTCONDITION_FAILED'; END IF;
 END
 $postflight$;

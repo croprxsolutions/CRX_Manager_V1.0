@@ -158,12 +158,17 @@ BEGIN
     allow_excess := rpc = 'receive_po_items_with_excess_notice';
     SET LOCAL ROLE authenticated;
     -- Ten remain open. A Good row followed by a stale Short must roll back together.
-    FOREACH condition_name IN ARRAY ARRAY['filled', 'stale', 'short-first', 'excess'] LOOP
+    FOREACH condition_name IN ARRAY ARRAY['filled', 'stale', 'short-first', 'two-shorts', 'excess'] LOOP
       IF condition_name = 'excess' AND NOT allow_excess THEN CONTINUE; END IF;
       items := jsonb_build_array(jsonb_build_object('po_item_id', f.open_line,
-        'quantity', CASE condition_name WHEN 'excess' THEN 11 WHEN 'stale' THEN 4 WHEN 'short-first' THEN 4 ELSE 10 END,
+        'quantity', CASE condition_name WHEN 'excess' THEN 11 WHEN 'stale' THEN 4 WHEN 'short-first' THEN 4
+          WHEN 'two-shorts' THEN 4 ELSE 10 END,
         'condition', 'short', 'over_receive_reason', 'Proof of rollback'));
-      IF condition_name = 'stale' THEN
+      IF condition_name = 'two-shorts' THEN
+        -- Two Short lots that together fill the line: the second lot's row check refuses the batch.
+        items := jsonb_build_array(jsonb_build_object('po_item_id', f.open_line,
+          'quantity', 6, 'condition', 'short', 'lot_number', 'SHORT-LOT-A')) || items;
+      ELSIF condition_name = 'stale' THEN
         items := jsonb_build_array(jsonb_build_object('po_item_id', f.open_line,
           'quantity', 6, 'condition', 'good')) || items;
       ELSIF condition_name = 'short-first' THEN
@@ -347,6 +352,29 @@ BEGIN
   IF (SELECT status FROM public.purchase_orders WHERE id = f.each_po) IS DISTINCT FROM 'fully_received'
      OR (SELECT count(*) FROM public.receiving_records WHERE po_item_id = f.each_line AND condition = 'short') <> 1
   THEN RAISE EXCEPTION 'SMOKE_FAIL: later completion changed the original Short'; END IF;
+
+  -- A saved Short is rechecked when its quantity or line changes. Historical rows stay editable.
+  first_id := (saved -> 'receiving_record_ids' ->> 0)::uuid;
+  UPDATE public.receiving_records SET notes = 'Short note' WHERE id = first_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'SMOKE_FAIL: missing saved Short'; END IF;
+  BEGIN
+    UPDATE public.receiving_records SET quantity_received = 2 WHERE id = first_id;
+    RAISE EXCEPTION 'SMOKE_FAIL: a Short on a filled line accepted a quantity change';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
+  END;
+  -- The legacy line has 17 open, so moving the three-unit Short there leaves a balance.
+  UPDATE public.receiving_records SET po_item_id = f.legacy_line, purchase_order_id = f.legacy_po WHERE id = first_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'SMOKE_FAIL: Short could not move to an open line'; END IF;
+  BEGIN
+    UPDATE public.receiving_records SET po_item_id = f.each_line, purchase_order_id = f.each_po WHERE id = first_id;
+    RAISE EXCEPTION 'SMOKE_FAIL: a Short moved onto a filled line';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
+  END;
+  UPDATE public.receiving_records SET quantity_received = 2
+    WHERE purchase_order_id = f.legacy_po AND condition = 'mixed';
+  IF NOT FOUND THEN RAISE EXCEPTION 'SMOKE_FAIL: historical Mixed row could not be edited'; END IF;
 END
 $short_boundary$;
 

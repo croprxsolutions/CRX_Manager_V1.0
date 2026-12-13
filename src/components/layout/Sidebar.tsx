@@ -57,6 +57,7 @@ import { rolesForPage, type PagePath } from '../../appPages';
 import type { UserRole } from '../../types';
 import logoWhite from '../../assets/logo_3-01_(3).png';
 import SidebarLinkRow from './SidebarLinkRow';
+import ConfirmModal from '../ui/ConfirmModal';
 
 // --- Types ---
 
@@ -333,14 +334,13 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
   const location = useLocation();
   const userRole = profile?.role;
   const mobileDrawerRef = useRef<HTMLElement>(null);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
 
   function requestSignOut() {
     // Sign-out clears the session before React Router can warn the active editor.
-    if (window.dispatchEvent(new Event(BEFORE_SIGN_OUT_EVENT, { cancelable: true }))) {
-      void signOut();
-    } else {
-      onClose();
-    }
+    const ready = window.dispatchEvent(new Event(BEFORE_SIGN_OUT_EVENT, { cancelable: true }));
+    onClose();
+    if (ready) setConfirmSignOut(true);
   }
 
   // Flag-gated per-line split-billing nav link. OFF by default → link hidden, app unchanged.
@@ -877,6 +877,20 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
           )}
         </div>
       </aside>
+      <ConfirmModal
+        open={confirmSignOut}
+        onClose={() => setConfirmSignOut(false)}
+        onConfirm={() => {
+          setConfirmSignOut(false);
+          if (window.dispatchEvent(new Event(BEFORE_SIGN_OUT_EVENT, { cancelable: true }))) {
+            void signOut();
+          }
+        }}
+        title="Sign out of CRX?"
+        message="Signing out applies to every open CRX tab. Unsaved edits will be lost. Saves already sent may still finish."
+        confirmLabel="Sign out"
+        cancelLabel="Keep working"
+      />
     </>
   );
 }

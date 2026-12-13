@@ -209,7 +209,7 @@ export default function CustomerDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { profile, signOut } = useAuth();
+  const { profile } = useAuth();
   // Cost is admin-only (Mason, 2026-10-15).
   const isAdmin = profile?.role === 'admin';
   const { runWithBelowCostApproval } = useBelowCostApproval();
@@ -331,7 +331,6 @@ export default function CustomerDetail() {
   const [isDirty, setIsDirty] = useState(false);
   const [financingDirty, setFinancingDirty] = useState(false);
   const [financingSaving, setFinancingSaving] = useState(false);
-  const [confirmFinancingSignOut, setConfirmFinancingSignOut] = useState(false);
   const initialLoadDone = useRef(false);
   // Set when the user picks a tier, so the Settings default never overwrites their choice.
   const tierChosenRef = useRef(false);
@@ -352,18 +351,14 @@ export default function CustomerDetail() {
   }, [blocker, isDirty, financingDirty, financingSaving]);
 
   useEffect(() => {
-    if (!financingDirty && !financingSaving) return;
+    if (!financingSaving) return;
     function checkFinancingBeforeSignOut(event: Event) {
       event.preventDefault();
-      if (financingSaving) {
-        toast('warning', 'Wait for the financing save to finish before signing out.');
-        return;
-      }
-      setConfirmFinancingSignOut(true);
+      toast('warning', 'Wait for the financing save to finish before signing out.');
     }
     window.addEventListener(BEFORE_SIGN_OUT_EVENT, checkFinancingBeforeSignOut);
     return () => window.removeEventListener(BEFORE_SIGN_OUT_EVENT, checkFinancingBeforeSignOut);
-  }, [financingDirty, financingSaving, toast]);
+  }, [financingSaving, toast]);
 
   // The tab loader below guards its writes with a sequence number, but the PRIMARY
   // record needs the same discipline and did not have it. The per-customer reads
@@ -2664,20 +2659,6 @@ export default function CustomerDetail() {
         message={financingSaving ? 'Financing account numbers are being saved. Wait for the save to finish before leaving.' : undefined}
         onStay={() => blocker.reset?.()}
         onLeave={() => blocker.proceed?.()}
-      />
-
-      <ConfirmModal
-        open={confirmFinancingSignOut}
-        onClose={() => setConfirmFinancingSignOut(false)}
-        onConfirm={() => {
-          if (financingSaving) return;
-          setConfirmFinancingSignOut(false);
-          void signOut();
-        }}
-        title="Sign out with unsaved changes?"
-        message="Your unsaved financing account numbers and any other unsaved edits on this page will be lost."
-        confirmLabel="Discard edits and sign out"
-        cancelLabel="Keep editing"
       />
 
       {!isNew && id && profile && (

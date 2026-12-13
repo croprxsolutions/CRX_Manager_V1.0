@@ -62,9 +62,9 @@ test('customer financing references persist without losing leading zeros or over
   await page.getByLabel('DLL', { exact: true }).fill('004DLL');
   const signOut = page.getByRole('button', { name: /^sign out$/i }).filter({ visible: true });
   await signOut.click();
-  const signOutPrompt = page.getByRole('alertdialog', { name: 'Sign out with unsaved changes?' });
+  const signOutPrompt = page.getByRole('alertdialog', { name: 'Sign out of CRX?' });
   await expect(signOutPrompt).toBeVisible();
-  await signOutPrompt.getByRole('button', { name: 'Keep editing' }).click();
+  await signOutPrompt.getByRole('button', { name: 'Keep working' }).click();
   await expect(cfa).toHaveValue('001-CFA');
   await expect(page.getByLabel('DLL', { exact: true })).toHaveValue('004DLL');
 
@@ -189,9 +189,13 @@ test('customer financing references persist without losing leading zeros or over
   }
 
   await page.getByLabel('CFA', { exact: true }).fill('UNSAVED-TEST-NUMBER');
-  await signOut.click();
-  await expect(signOutPrompt).toBeVisible();
-  await signOutPrompt.getByRole('button', { name: 'Discard edits and sign out' }).click();
+  await otherTab.getByRole('button', { name: /^sign out$/i }).filter({ visible: true }).click();
+  const otherTabPrompt = otherTab.getByRole('alertdialog', { name: 'Sign out of CRX?' });
+  await expect(otherTabPrompt).toContainText('Signing out applies to every open CRX tab.');
+  await expect(otherTabPrompt).toContainText('Unsaved edits will be lost.');
+  await expect(page.getByLabel('CFA', { exact: true })).toHaveValue('UNSAVED-TEST-NUMBER');
+  await otherTabPrompt.getByRole('button', { name: /^sign out$/i }).click();
+  await expect(otherTab).toHaveURL(/login/, { timeout: 30_000 });
   await expect(page).toHaveURL(/login/, { timeout: 30_000 });
   expect(localSql(`SELECT count(*) FROM public.customer_financing_accounts WHERE customer_id = '${secondCustomer}';`)).toBe('0');
 });

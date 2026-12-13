@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent } from 'react';
 import Button from '../ui/Button';
 import ConfirmModal from '../ui/ConfirmModal';
 import Input from '../ui/Input';
@@ -15,6 +15,15 @@ const COLUMNS = 'cfa_account_number,john_deere_financial_account_number,dll_acco
 const MAX_LENGTH = 128;
 const LENGTH_ERROR = `An account number can contain up to ${MAX_LENGTH} characters.`;
 const REQUEST_TIMEOUT_MS = 15_000;
+
+function pastedAccountError(event: ClipboardEvent<HTMLInputElement>): string | null {
+  const pasted = event.clipboardData.getData('text/plain');
+  if (/[\r\n]/.test(pasted)) return 'Paste just one line for each account number.';
+
+  const { value, selectionStart, selectionEnd } = event.currentTarget;
+  const nextValue = value.slice(0, selectionStart ?? 0) + pasted + value.slice(selectionEnd ?? 0);
+  return [...nextValue].length > MAX_LENGTH ? LENGTH_ERROR : null;
+}
 
 function readAccounts(customerId: string) {
   return supabase.from('customer_financing_accounts').select(COLUMNS).eq('customer_id', customerId);
@@ -242,18 +251,10 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
             autoComplete="off"
             spellCheck={false}
             onPaste={(event) => {
-              const pasted = event.clipboardData.getData('text/plain');
-              if (/[\r\n]/.test(pasted)) {
-                event.preventDefault();
-                setError('Paste just one line for each account number.');
-                return;
-              }
-              const { value, selectionStart, selectionEnd } = event.currentTarget;
-              const nextValue = value.slice(0, selectionStart ?? 0) + pasted + value.slice(selectionEnd ?? 0);
-              if ([...nextValue].length > MAX_LENGTH) {
-                event.preventDefault();
-                setError(LENGTH_ERROR);
-              }
+              const pasteError = pastedAccountError(event);
+              if (!pasteError) return;
+              event.preventDefault();
+              setError(pasteError);
             }}
             onChange={(event) => {
               const value = event.target.value;

@@ -1192,10 +1192,15 @@ function usePendingReassign(performedBy: string) {
       if (kept?.expired) sync();
       return !!kept?.expired;
     },
-    /** Another location's unfinished change: it must be finished or dismissed first, never silently replaced. */
-    blockedBy: (jobFieldId: string) => {
+    /**
+     * Any other unfinished change, including a different assignee for the same location (its lost request
+     * could still land after a newer one, #3689): it must be finished or dismissed first, never replaced.
+     */
+    blockedBy: (scope: string) => {
       const kept = read();
-      return kept && !kept.expired && kept.request.jobFieldId !== jobFieldId ? kept.request : null;
+      return kept && !kept.expired
+        && reassignScope(kept.request.jobFieldId, kept.request.choice, kept.request.licenseOverride) !== scope
+        ? kept.request : null;
     },
     /**
      * False when the browser could not keep it: the caller must not send. Replacing a kept change too old to
@@ -1457,15 +1462,15 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
     const pendingRequest: PendingReassign = {
       actorId: performedBy, jobFieldId: row.job_field_id, fieldName: row.field_name ?? null, choice, licenseOverride,
     };
-    const blocking = kept.blockedBy(row.job_field_id);
-    if (blocking) {
-      toast('error', `Finish or dismiss the unfinished reassignment of ${blocking.fieldName || 'another location'} first.`);
-      return;
-    }
     // Idempotency key scoped to the FULL intent (row + chosen assignee + override) so a
     // stale key from a committed-but-errored attempt can only replay the IDENTICAL intent,
     // never a changed assignee on the same row (Codex #37 final-6 MED).
     const scope = reassignScope(row.job_field_id, choice, licenseOverride);
+    const blocking = kept.blockedBy(scope);
+    if (blocking) {
+      toast('error', `Finish or dismiss the unfinished reassignment of ${blocking.fieldName || 'another location'} first.`);
+      return;
+    }
     setBusyId(row.job_field_id);
     // Mark THIS scope in flight so a concurrent fetchRows() (Reload / filter change)
     // preserves only this key, not a stale one (Codex #37 final-8/9). Cleared when the RPC resolves.

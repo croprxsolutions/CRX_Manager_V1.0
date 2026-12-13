@@ -42,6 +42,7 @@ import path from "node:path";
 const PRUNE_AFTER_DAYS = 56; // 8 weeks
 const DATED_DIR_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ENCRYPTED_ONLY_TABLE = "customer_financing_accounts";
+const FINANCING_COLUMNS = ["cfa_account_number", "john_deere_financial_account_number", "dll_account_number"];
 const INTROSPECTION_SQL =
   `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '${ENCRYPTED_ONLY_TABLE}' ORDER BY 1;`;
 
@@ -157,6 +158,11 @@ for (const f of dumpFiles) {
   }
   if (!Array.isArray(rows)) {
     problems.push(`${f}: expected a raw row ARRAY (as returned by execute_sql), got ${typeof rows}`);
+    continue;
+  }
+  // A financing dump saved under another table's name still carries its lender columns.
+  if (rows.some(row => row && typeof row === "object" && FINANCING_COLUMNS.some(column => Object.hasOwn(row, column)))) {
+    problems.push(`${f}: holds lender account numbers; delete it now, they belong in the encrypted backup only`);
     continue;
   }
   const bytes = statSync(p).size;

@@ -30,6 +30,14 @@ test("verification refuses a financing dump before parsing and still accepts ord
   assert.equal(existsSync(path.join(day, "manifest.json")), false);
   assert.equal(existsSync(path.join(parent, "LATEST-OK.json")), false);
 
+  const renamed = path.join(parent, "2026-12-14");
+  mkdirSync(renamed);
+  writeFileSync(path.join(renamed, "customers.json"), '[{"customer_id":"x","dll_account_number":"INVENTED-1"}]');
+  const renamedRefused = run("--ingest", renamed, "--expected-tables", "1");
+  assert.equal(renamedRefused.status, 1);
+  assert.match(renamedRefused.stderr, /customers\.json: holds lender account numbers/);
+  assert.equal(existsSync(path.join(renamed, "manifest.json")), false);
+
   const safe = path.join(parent, "2026-12-13");
   mkdirSync(safe);
   writeFileSync(path.join(safe, "customers.json"), '[{"farm_name":"Invented Farm"}]');

@@ -164,7 +164,7 @@ export default function NewPurchaseOrder() {
     if (!prod) return;
     preselectApplied.current = true;
     setItems((prev) => prev.map((i, idx) => (idx === 0
-      ? { ...i, product_id: prod.id, unit_cost: String(prod.current_cost || ''), unit_size: prod.unit_size || '', costFromAdmin: isAdmin } : i)));
+      ? { ...i, product_id: prod.id, unit_cost: String(prod.current_cost || ''), unit_size: prod.inventory_unit?.trim() || prod.unit_size || '', costFromAdmin: isAdmin } : i)));
     if (prod.vendor && !vendorRef.current) setVendor(vendorRef.current = prod.vendor);
     if (isAdmin) void suggestPreferredVendorCost(firstItemKey, prod);
   }, [products, preselectProductId, isAdmin, firstItemKey, suggestPreferredVendorCost]);
@@ -199,7 +199,7 @@ export default function NewPurchaseOrder() {
               ...i,
               product_id: product.id,
               unit_cost: String(product.current_cost || ''),
-              unit_size: product.unit_size || '',
+              unit_size: product.inventory_unit?.trim() || product.unit_size || '',
               costFromAdmin: isAdmin,
               costEdited: false, suggestion: undefined,
             }

@@ -17,7 +17,7 @@ export function receiptUnitWarning(poUnit?: string | null, stockUnit?: string | 
   const po = poUnit?.trim();
   const stock = stockUnit?.trim();
   if (!po || !stock || po.toLowerCase() === stock.toLowerCase()) return null;
-  return `PO unit: ${po}. Stock unit: ${stock}. CRX adds the entered number to stock without conversion. Verify the quantity before receiving.`;
+  return `PO unit: ${po}. Stock unit: ${stock}. Use the stock unit. CRX checks units without conversion and rejects incompatible units.`;
 }
 
 export function sumReceiptQuantities(values: number[]) {

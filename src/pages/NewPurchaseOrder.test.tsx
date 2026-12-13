@@ -121,6 +121,17 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(mockRpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
   });
 
+  it('starts in the stock unit and warns on a package label without changing the quantity', async () => {
+    mockCatalog.inventoryUnit = 'Gal';
+    mockCatalog.unitSize = 'case';
+    await fillValidPurchaseOrder();
+    const unit = screen.getByDisplayValue('Gal');
+    fireEvent.change(unit, { target: { value: 'case' } });
+    expect(screen.getByText(/PO unit.*case.*stock unit.*Gal.*without conversion/i)).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton')).toHaveValue(5);
+    expect(screen.getByRole('button', { name: 'Submit PO' })).toBeEnabled();
+  });
+
   it('refuses fractional eaches using the catalog fallback unit before sending a draft', async () => {
     mockCatalog.inventoryUnit = ' ';
     mockCatalog.unitSize = ' Ea ';

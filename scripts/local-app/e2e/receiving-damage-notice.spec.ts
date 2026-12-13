@@ -34,14 +34,14 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
     INSERT INTO public.purchase_orders (id, po_number, vendor, status, created_by, submitted_date)
       VALUES ('${firstPo}', 'FIRST-${firstPo.slice(0, 8)}', 'Invented Vendor', 'submitted', '${admin}', current_date - 1);
     INSERT INTO public.purchase_order_items (id, purchase_order_id, product_id, quantity_ordered, quantity_received, unit_cost, unit_size)
-      VALUES ('${firstLine}', '${firstPo}', '${quick.product}', 10, 0, 1.00, 'case');
+      VALUES ('${firstLine}', '${firstPo}', '${quick.product}', 10, 0, 1.00, 'gal');
     UPDATE public.purchase_order_items SET quantity_ordered = 6 WHERE id = '${quick.line}';
     INSERT INTO public.products (id, product_name, category, product_form, inventory_unit)
       VALUES ('${extraProduct}', '${detailExtraName}', 'Herbicide', 'liquid', 'Gal');
     INSERT INTO public.products (product_name, category, product_form, inventory_unit)
       VALUES ('${unmatchedName}', 'Herbicide', 'liquid', 'Gal');
     INSERT INTO public.purchase_order_items (purchase_order_id, product_id, quantity_ordered, quantity_received, unit_cost, unit_size)
-      VALUES ('${detail.po}', '${extraProduct}', 10, 0, 1.00, 'case');
+      VALUES ('${detail.po}', '${extraProduct}', 10, 0, 1.00, 'gal');
     COMMIT;`);
   const conditionPicker = page.locator('select').filter({ has: page.locator('option[value="short"]') });
   let successfulNoticePairs = 0;
@@ -72,8 +72,6 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
   await page.goto(`/purchase-orders/${detail.po}`);
   await page.getByRole('button', { name: 'Receive Items', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Receive Items' });
-  const mismatch = /PO unit.*case.*stock unit.*Gal.*without conversion/i;
-  await expect(dialog.getByText(mismatch)).toBeVisible();
   for (const input of await dialog.getByRole('spinbutton').all()) await input.fill('2');
   for (const picker of await conditionPicker.all()) await picker.selectOption('short');
   await dialog.getByRole('spinbutton').first().fill('10');
@@ -81,7 +79,6 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
   await expect(page.getByText(/choose Good.*balance/i)).toBeVisible();
   await dialog.getByRole('spinbutton').first().fill('2');
   await dialog.getByRole('button', { name: 'Review (2 items)' }).click();
-  await expect(dialog.getByText(mismatch)).toBeVisible();
   await dialog.getByRole('button', { name: 'Confirm & Receive' }).click();
   await expect(dialog).toHaveCount(0);
   await checkNotice(detail, 2);
@@ -107,8 +104,7 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
   await page.getByRole('button', { name: /back to edit/i }).click();
   await page.getByRole('spinbutton', { name: /quantity received/i }).last().fill('13');
   await page.getByRole('button', { name: /review & match \(2 items\)/i }).click();
-  await expect(page.getByText(mismatch)).toBeVisible();
-  await expect(page.getByText('10 case · Good')).toBeVisible();
+  await expect(page.getByText('10 Gal · Good')).toBeVisible();
   await expect(page.getByText('3 Gal · Short')).toBeVisible();
   await page.getByRole('radio', { name: 'Skip this product entirely' }).check();
   await page.getByRole('button', { name: /confirm & receive/i }).click();
@@ -208,4 +204,15 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
   await page.getByRole('button', { name: 'Reload receiving' }).click();
   await expect(page.getByRole('button', { name: 'Add First Product' })).toBeVisible();
   expect(localSql(`SELECT count(*) FROM public.receiving_records WHERE po_item_id = '${sharedQuick.line}';`)).toBe('1');
+
+  // A truly mismatched line is refused by the database. Exercise the warning before save.
+  await page.goto(`/purchase-orders/new?product=${detail.product}`);
+  const unitField = page.getByPlaceholder('Gal', { exact: true });
+  await expect(unitField).toHaveValue('Gal');
+  await unitField.fill('case');
+  const mismatch = page.getByText(/PO unit.*case.*stock unit.*Gal.*without conversion/i);
+  await expect(mismatch).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save as Draft' })).toBeEnabled();
+  await unitField.fill('Gal');
+  await expect(mismatch).toHaveCount(0);
 });

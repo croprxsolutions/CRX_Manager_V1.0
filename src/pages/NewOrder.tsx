@@ -740,32 +740,37 @@ export default function NewOrder() {
     // Captured BEFORE the call: resolving the saved request retires it.
     const idemKey = hook.getIdempotencyKey();
     // The approved below-cost reason is added at send time and deliberately not saved (T13, T16).
-    const send: () => Promise<{ data: unknown; error: unknown }> = request.mode === 'rush'
-      ? () => runWithBelowCostApproval((reason) => supabase.rpc('create_rush_order', withBelowCostReason('create_rush_order', {
-        ...request.args,
-        p_idempotency_key: idemKey,
-      }, belowCostReasonFor(idemKey, reason))))
-      : () => runWithBelowCostApproval((reason) => supabase.rpc('create_direct_order_with_credit_notice', withBelowCostReason('create_direct_order', {
+    // One literal call per RPC, each reply asserted under its own name (assertRpcCoverage.test.ts).
+    const send = async (): Promise<{ ok: false; error: unknown } | { ok: true; result: CreatedOrder }> => {
+      if (request.mode === 'rush') {
+        const { data, error } = await runWithBelowCostApproval((reason) => supabase.rpc('create_rush_order', withBelowCostReason('create_rush_order', {
+          ...request.args,
+          p_idempotency_key: idemKey,
+        }, belowCostReasonFor(idemKey, reason))));
+        return error ? { ok: false, error } : { ok: true, result: assertRpcResult<CreatedOrder>(data, 'create_rush_order') };
+      }
+      const { data, error } = await runWithBelowCostApproval((reason) => supabase.rpc('create_direct_order_with_credit_notice', withBelowCostReason('create_direct_order', {
         ...request.args,
         p_idempotency_key: idemKey,
       }, belowCostReasonFor(idemKey, reason))));
-    const { data, error } = await send().catch((err: unknown) => {
+      return error ? { ok: false, error } : { ok: true, result: assertRpcResult<CreatedOrder>(data, 'create_direct_order_with_credit_notice') };
+    };
+    const reply = await send().catch((err: unknown) => {
       // Refused or backed out of: nothing committed with that reason, so the next try must not resend it (#2617).
       if (isBelowCostApprovalHandledError(err)) belowCostReasonFor.forget(idemKey);
       throw err;
     });
-    if (error) {
+    if (!reply.ok) {
       // An intent refusal carries the order an earlier attempt under this key already created: open it
       // instead of letting the next click create a second order.
-      const committedOrderId = getCommittedOrderIdFromMismatch(error, request.operation);
+      const committedOrderId = getCommittedOrderIdFromMismatch(reply.error, request.operation);
       if (committedOrderId) {
         await finishAfterCreate(request, hook, { order_id: committedOrderId }, { startSignature, idemKey, viaMismatch: true });
         return;
       }
-      throw error;
+      throw reply.error;
     }
-    const result = assertRpcResult<CreatedOrder>(data, request.rpc);
-    await finishAfterCreate(request, hook, result, { startSignature, idemKey, viaMismatch: false });
+    await finishAfterCreate(request, hook, reply.result, { startSignature, idemKey, viaMismatch: false });
   };
 
   // True (and the notice shown) when this draft's order already exists, so a refused or stale press says so plainly.

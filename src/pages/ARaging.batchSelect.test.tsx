@@ -336,11 +336,12 @@ describe('AR Aging statement emails with prepayment (#3629)', () => {
     };
     await press(/Send again \(2\)/);
     await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(2));
-    await press(/Retry the same send \(2\)/);
-    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(4));
-    const keys = H.sendEmail.mock.calls.map(([a]) => a.idempotency_key as string);
-    expect(keys[2]).toBe(keys[0]);
-    expect(keys[3]).toBe(keys[1]);
+    // c1 was delivered, so only c2 is retried, under c2's same key.
+    await press(/Retry the same send \(1\)/);
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(3));
+    const calls = H.sendEmail.mock.calls.map(([a]) => a as { customer_id: string; idempotency_key: string });
+    expect(calls[2].customer_id).toBe('c2');
+    expect(calls[2].idempotency_key).toBe(calls[1].idempotency_key);
     // A clean run ends the retry: the next press is a fresh Send again with a new id.
     await waitFor(() => expect(screen.getByRole('button', { name: /Send again \(2\)/ })).toBeTruthy());
   });
@@ -355,12 +356,17 @@ describe('AR Aging statement emails with prepayment (#3629)', () => {
     fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Send Statements Again' })).getByRole('button', { name: /Send again/ }));
     await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(2));
     search('Big Farm'); // only c1 is shown now
-    fireEvent.click(await screen.findByRole('button', { name: /Retry the same send \(2\)/ }));
-    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Send Statements Again' })).getByRole('button', { name: /Send again/ }));
-    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(4));
+    fireEvent.click(await screen.findByRole('button', { name: /Retry the same send \(1\)/ }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Send Statements Again' });
+    // The confirm names the frozen customer and date, not "visible customers".
+    expect(dialog.textContent).toContain('Bigger Acres');
+    expect(dialog.textContent).toMatch(/statement date stays \d/);
+    expect(dialog.textContent).not.toContain('Only customers shown in the list');
+    fireEvent.click(within(dialog).getByRole('button', { name: /Send again/ }));
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(3));
     const calls = H.sendEmail.mock.calls.map(([x]) => x as { customer_id: string; idempotency_key: string });
-    expect(calls[3].customer_id).toBe('c2');
-    expect(calls[3].idempotency_key).toBe(calls[1].idempotency_key);
+    expect(calls[2].customer_id).toBe('c2');
+    expect(calls[2].idempotency_key).toBe(calls[1].idempotency_key);
   });
 
   it('an empty statement for the wrong customer, or no statement at all, stops the batch and names the customer', async () => {
@@ -391,11 +397,79 @@ describe('AR Aging statement emails with prepayment (#3629)', () => {
     await waitFor(() => expect(document.querySelector('input[type="date"]')).toBeTruthy());
     fireEvent.change(document.querySelector('input[type="date"]') as HTMLInputElement, { target: { value: original } });
     await screen.findByRole('checkbox', { name: 'Select Small Farm' });
-    await press(/Retry the same send \(2\)/);
-    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(4));
+    await press(/Retry the same send \(1\)/);
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(3));
     const keys = H.sendEmail.mock.calls.map(([a]) => a.idempotency_key as string);
-    expect(keys[2]).toBe(keys[0]);
-    expect(keys[3]).toBe(keys[1]);
+    expect(keys[2]).toBe(keys[1]);
+  });
+
+  const partialResend = async () => {
+    await emailAll();
+    H.sendEmail.mockImplementation(async (a: { customer_id: string }) => {
+      if (a.customer_id === 'c2' && H.sendEmail.mock.calls.length <= 2) throw new Error('network');
+      return { success: true };
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Send again \(2\)/ }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Send Statements Again' })).getByRole('button', { name: /Send again/ }));
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(2));
+    await screen.findByRole('button', { name: /Retry the same send \(1\)/ });
+  };
+
+  it('opening and cancelling the plain Email dialog keeps a pending retry and its id', async () => {
+    await partialResend();
+    fireEvent.click(screen.getByRole('button', { name: /Email 2 statements/ }));
+    const plain = await screen.findByRole('alertdialog', { name: 'Email Statements' });
+    fireEvent.click(within(plain).getByRole('button', { name: /Cancel/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Retry the same send \(1\)/ }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Send Statements Again' })).getByRole('button', { name: /Send again/ }));
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(3));
+    const keys = H.sendEmail.mock.calls.map(([a]) => a.idempotency_key as string);
+    expect(keys[2]).toBe(keys[1]);
+  });
+
+  it('a retry never rebuilds an already-delivered statement, so it cannot block the undelivered one', async () => {
+    await partialResend();
+    H.statementError.c1 = 'HISTORICAL_BALANCE_RECONSTRUCTION_UNAVAILABLE: paid after the cutoff';
+    H.rpcCalls = [];
+    fireEvent.click(screen.getByRole('button', { name: /Retry the same send \(1\)/ }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Send Statements Again' })).getByRole('button', { name: /Send again/ }));
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(3));
+    expect(H.rpcCalls.filter((c) => c.name === 'get_detailed_statement_data').map((c) => c.args.p_customer_id)).toEqual(['c2']);
+  });
+
+  it('a retried customer now skipped (no email) keeps the retry open and says to check the email log', async () => {
+    await partialResend();
+    H.statementOverride.c2 = { customer: { id: 'c2', farm_name: 'Farm c2', email: null } };
+    fireEvent.click(screen.getByRole('button', { name: /Retry the same send \(1\)/ }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Send Statements Again' })).getByRole('button', { name: /Send again/ }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/earlier email may have reached them: check the email log/)));
+    expect(H.sendEmail).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /Retry the same send \(1\)/ })).toBeTruthy();
+  });
+
+  it('a statement that cannot be built is named on screen but never in what goes to Sentry', async () => {
+    const { Sentry } = await import('../lib/sentry');
+    await emailAll();
+    H.statementError.c2 = 'PREPAY_BALANCE_DRIFT: out of step';
+    fireEvent.click(screen.getByRole('button', { name: /Email 2 statements/ }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Email Statements' })).getByRole('button', { name: 'Email 2 statements' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('Bigger Acres')));
+    const reported = JSON.stringify([
+      ...vi.mocked(Sentry.captureException).mock.calls.map(([e, ctx]) => [e instanceof Error ? e.message : e, ctx]),
+      ...vi.mocked(Sentry.captureMessage).mock.calls,
+    ]);
+    expect(reported).not.toContain('Bigger Acres');
+    expect(reported).toContain('c2');
+  });
+
+  it('batch print stops on an empty statement for the wrong customer instead of skipping it', async () => {
+    const { downloadBatchStatements } = await import('../lib/statementPdf');
+    await emailAll();
+    H.statementOverride.c2 = { transactions: [], customer: { id: 'someone-else', farm_name: 'X', email: 'x@example.com' } };
+    fireEvent.click(screen.getByRole('button', { name: /Batch Print \(2\)/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Generate .* Statement/ }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.any(String)));
+    expect(downloadBatchStatements).not.toHaveBeenCalled();
   });
 });
 

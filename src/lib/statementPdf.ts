@@ -69,8 +69,11 @@ function reserveAccountPositionSpace(
 
 /** Wrapped customer lines and the grey box height. The farm name takes at most 3 lines; the billing address keeps every
  *  wrapped line and the box grows to hold it, so nothing is cut. */
-function customerBlockLayout(doc: jsPDF, c: DetailedStatementData['customer'], minBoxH: number) {
-  const farmLines = (doc.splitTextToSize(c.farm_name.toUpperCase(), 300) as string[]).slice(0, 3);
+function customerBlockLayout(doc: JsPDFWithAutoTable, c: DetailedStatementData['customer'], minBoxH: number) {
+  const allFarmLines = doc.splitTextToSize(c.farm_name.toUpperCase(), 300) as string[];
+  const farmLines = allFarmLines.slice(0, 3);
+  // A longer name is cut visibly, never silently (the remittance stub still prints it whole).
+  if (allFarmLines.length > 3) farmLines[2] = `${farmLines[2].replace(/\s*\S{0,3}$/, '')}...`;
   doc.setFontSize(9);
   doc.setFont('helvetica', 'normal');
   const addrLines = c.billing_address ? (doc.splitTextToSize(c.billing_address, 300) as string[]) : [];

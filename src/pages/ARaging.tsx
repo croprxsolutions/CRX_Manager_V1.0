@@ -20,7 +20,7 @@ import DataTable, { type Column } from '../components/ui/DataTable';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import { useToast } from '../components/ui/Toast';
 import { supabase, checkMutationResult, assertRpcResult } from '../lib/db';
-import { runCriticalAction } from '../lib/criticalAction';
+import { runCriticalAction, CriticalActionHandledError } from '../lib/criticalAction';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { applyTableSearchSort } from '../lib/tableSearchSort';
 import { fetchLastStatementEmailedAt, formatStatementEmailedDate } from '../lib/statementEmailLog';
@@ -58,6 +58,9 @@ const AGING_SEARCH_KEYS = ['farm_name'];
 
 type PreparedStatementEmail = { custId: string; stmtData: DetailedStatementData; base64: string; html: string };
 
+// Names the customer for the screen only: it is shown, never sent to Sentry (the cause already went, tagged by id).
+class StatementNotPreparedError extends Error {}
+
 // Fetch, validate and render one customer's statement email. null = nothing to send (no open invoice, so no
 // statement); 'no-email' = no address on file. Any failure names the customer and stops the whole batch.
 async function prepareStatementEmail(
@@ -72,9 +75,9 @@ async function prepareStatementEmail(
   });
   if (error) {
     Sentry.captureException(error, { tags: { source: 'batch_email_statement', customer_id: custId } });
-    throw new Error(`The statement for ${farmName ?? 'a selected customer'} could not be loaded, so no emails were sent. ${sanitizeError(error)}`.trim());
+    throw new StatementNotPreparedError(`The statement for ${farmName ?? 'a selected customer'} could not be loaded, so no emails were sent. ${sanitizeError(error)}`.trim());
   }
-  if (!data) throw new Error(`The statement for ${farmName ?? 'a selected customer'} came back empty, so no emails were sent.`);
+  if (!data) throw new StatementNotPreparedError(`The statement for ${farmName ?? 'a selected customer'} came back empty, so no emails were sent.`);
   const stmtData = assertRpcResult<DetailedStatementData>(data, 'get_detailed_statement_data');
   try {
     // Check the payload is this customer, date and mode before deciding it has nothing to send.
@@ -86,8 +89,28 @@ async function prepareStatementEmail(
     return { custId, stmtData, base64, html };
   } catch (prepareErr) {
     Sentry.captureException(prepareErr, { tags: { source: 'batch_email_statement', customer_id: custId } });
-    throw new Error(`The statement for ${farmName ?? 'a selected customer'} could not be prepared, so no emails were sent. ${prepareErr instanceof Error ? prepareErr.message : ''}`.trim());
+    throw new StatementNotPreparedError(`The statement for ${farmName ?? 'a selected customer'} could not be prepared, so no emails were sent. ${prepareErr instanceof Error ? prepareErr.message : ''}`.trim());
   }
+}
+
+// Resolve, validate and build the attachment of every recipient's statement before the first email goes: one unsafe
+// historical cutoff or unbuildable statement fails the whole batch before it can become an unreported partial send.
+// In a retry, a recipient now skipped (nothing to show, no email) is returned as unresolved: the earlier email may
+// have reached them.
+async function prepareStatementBatch(recipientIds: string[], options: StatementOptions, farmNames: Map<string, string>, isRetry: boolean) {
+  const queue: PreparedStatementEmail[] = [];
+  const retrySkipped: string[] = [];
+  let noEmail = 0;
+  for (const custId of recipientIds) {
+    const prepared = await prepareStatementEmail(custId, options, farmNames.get(custId));
+    if (prepared && prepared !== 'no-email') {
+      queue.push(prepared);
+      continue;
+    }
+    if (prepared === 'no-email') noEmail++;
+    if (isRetry) retrySkipped.push(custId);
+  }
+  return { queue, noEmail, retrySkipped };
 }
 
 /** "1 statement" / "12 statements". */
@@ -147,13 +170,14 @@ export default function ARaging() {
 
   // Confirm modals
   const [showARReminderConfirm, setShowARReminderConfirm] = useState(false);
-  const [showEmailStatementsConfirm, setShowEmailStatementsConfirm] = useState(false);
+  // Which email confirm is open: the plain Email (never touches a pending resend) or Send again / Retry.
+  const [emailConfirm, setEmailConfirm] = useState<'email' | 'resend' | null>(null);
   // A deliberate "send again" press mints one random id; every email of that press carries it, so a retry of the
   // same press is still de-duplicated while a new press sends a fresh, corrected statement.
   const [emailResendId, setEmailResendId] = useState<string | null>(null);
-  // Set after a "Send again" run that had failed or unconfirmed sends: the id stays and the confirmed press's
-  // recipients and date are frozen with it, so a retry goes to the same people whatever the filter or date now show.
-  const [emailRetry, setEmailRetry] = useState<{ recipients: string[]; date: string } | null>(null);
+  // Set after a "Send again" run that had failed or unconfirmed sends: the id stays and the customers not confirmed
+  // delivered, with the date, are frozen with it, so a retry goes to them whatever the filter or date now show.
+  const [emailRetry, setEmailRetry] = useState<{ recipients: string[]; names: string[]; date: string } | null>(null);
 
   // Aging
   const [agingData, setAgingData] = useState<ARAgingPricedRow[]>([]);
@@ -605,12 +629,13 @@ export default function ARaging() {
         if (error) throw error;
 
         const stmtData = assertRpcResult<DetailedStatementData>(data, 'get_detailed_statement_data');
+        // The payload must be this customer, date and mode before "nothing to print" is believed.
+        if (stmtData) getStatementAccountPosition(stmtData, { customerId: printCustomerId, asOfDate: options.as_of_date, mode: options.mode });
         // No open invoice, no document (a customer with only prepayment gets no statement).
         if (!stmtData || !stmtData.transactions || stmtData.transactions.length === 0) {
           toast('info', `No outstanding balance for ${printCustomerName}`);
           return;
         }
-        getStatementAccountPosition(stmtData, { customerId: printCustomerId, asOfDate: options.as_of_date, mode: options.mode });
 
         await downloadStatementPdf(stmtData, options);
       },
@@ -662,11 +687,11 @@ export default function ARaging() {
             throw error;
           }
           const stmtData = assertRpcResult<DetailedStatementData>(data, 'get_detailed_statement_data');
-          if (stmtData && stmtData.transactions && stmtData.transactions.length > 0) {
-            // Validate before any PDF downloads: one untrustworthy statement aborts the whole batch.
-            getStatementAccountPosition(stmtData, { customerId: custId, asOfDate: options.as_of_date, mode: options.mode });
-            stmtDataList.push(stmtData);
-          }
+          // Validate before any PDF downloads, empty ones too (a wrong customer, date or mode must not be skipped
+          // as "nothing to print"): one untrustworthy statement aborts the whole batch.
+          if (!stmtData) throw new Error('A selected statement came back empty, so nothing was downloaded.');
+          getStatementAccountPosition(stmtData, { customerId: custId, asOfDate: options.as_of_date, mode: options.mode });
+          if (stmtData.transactions?.length) stmtDataList.push(stmtData);
         }
 
         if (stmtDataList.length === 0) {
@@ -865,30 +890,36 @@ export default function ARaging() {
   };
 
   // === A6: Email batch statements to selected customers ===
-  // After a "Send again" run: keep the id and freeze recipients + date when something failed; otherwise end the resend.
-  const settleResend = (problems: boolean, recipients: string[], date: string) => {
-    setEmailRetry(problems ? { recipients, date } : null);
-    if (!problems) setEmailResendId(null);
+  // After a "Send again" run: keep the id and freeze, with the date, only the customers whose email is not confirmed
+  // delivered; once none are left the resend ends.
+  const settleResend = (unresolved: string[], names: Map<string, string>, date: string) => {
+    setEmailRetry(unresolved.length > 0 ? { recipients: unresolved, names: unresolved.map((id) => names.get(id) ?? 'a customer'), date } : null);
+    if (unresolved.length === 0) setEmailResendId(null);
   };
   const handleEmailBatchStatements = async (options: StatementOptions, resendId: string | null = null, recipientIds: string[] = selectedVisibleIds) => {
     setShowBatchStatementDialog(false);
+    // A retry of a "Send again" whose earlier emails to these customers are not confirmed delivered.
+    const isRetry = resendId !== null && emailRetry !== null;
     await runCriticalAction({
       action: async () => {
         let sent = 0;
-        let noEmail = 0;
         const sendProblems = { failed: 0, unconfirmed: 0 };
         let statementsDeduped = 0;
-        const statementQueue: PreparedStatementEmail[] = [];
 
-        // Resolve, validate and build the attachment of every selected statement before sending the first
-        // email. If one historical cutoff is unsafe or one statement cannot be built, fail the action before
-        // it can become an unreported partial send.
         const farmNames = new Map(agingData.map((r) => [r.customer_id, r.farm_name]));
-        for (const custId of recipientIds) {
-          const prepared = await prepareStatementEmail(custId, options, farmNames.get(custId));
-          if (prepared === 'no-email') noEmail++;
-          else if (prepared) statementQueue.push(prepared);
+        let batch: Awaited<ReturnType<typeof prepareStatementBatch>>;
+        try {
+          batch = await prepareStatementBatch(recipientIds, options, farmNames, isRetry);
+        } catch (prepareErr) {
+          if (!(prepareErr instanceof StatementNotPreparedError)) throw prepareErr;
+          // Shown on screen only; its cause already went to Sentry under the customer id.
+          toast('error', sanitizeError(prepareErr));
+          throw new CriticalActionHandledError('statement not prepared');
         }
+        const { queue: statementQueue, noEmail } = batch;
+        const retrySkipped = batch.retrySkipped.length;
+        // Customers whose email under this resend id is not confirmed delivered: they stay in the retry.
+        const unresolved = [...batch.retrySkipped];
 
         for (const { custId, stmtData, base64, html } of statementQueue) {
           const custEmail = stmtData.customer.email as string;
@@ -918,12 +949,14 @@ export default function ARaging() {
               }
             } else {
               sendProblems.failed++;
+              unresolved.push(custId);
               Sentry.captureMessage(`Statement email send returned failure for customer ${custId}`, { level: 'error', tags: { action: 'email_batch_statements' } });
             }
           } catch (sendErr) {
             // A failed statement email must be counted and reported — a customer
             // who never received their statement was previously undetectable.
             sendProblems[sendErrorKind(sendErr)]++;
+            unresolved.push(custId);
             Sentry.captureException(sendErr, { tags: { action: 'email_batch_statements', customer_id: custId } });
           }
         }
@@ -931,14 +964,17 @@ export default function ARaging() {
         if (profile) {
           logActivity({ event: 'batch_statements_emailed', description: `Emailed ${sent} statement(s)${resendId ? ' (send again)' : ''}${statementsDeduped > 0 ? ` (${statementsDeduped} already sent — deduped)` : ''}${noEmail > 0 ? ` (${noEmail} had no email)` : ''}${sendProblemsNote(sendProblems.failed, sendProblems.unconfirmed)}`, performedBy: profile.id, entityType: 'system' });
         }
-        const stmtProblems = sendProblemsNote(sendProblems.failed, sendProblems.unconfirmed);
+        const stmtProblems = sendProblemsNote(sendProblems.failed, sendProblems.unconfirmed)
+          + (retrySkipped > 0
+            ? ` — ${retrySkipped} from the earlier send now have nothing to send or no email on file, and the earlier email may have reached them: check the email log`
+            : '');
         if (stmtProblems) {
           toast('error', `Emailed ${sent} statement(s)${stmtProblems}${statementsDeduped > 0 ? `, ${statementsDeduped} already sent` : ''}${noEmail > 0 ? `, ${noEmail} had no email on file` : ''}`);
         } else {
           toast('success', `Emailed ${sent} statement(s)${statementsDeduped > 0 ? ` — ${statementsDeduped} already sent (deduped)` : ''}${noEmail > 0 ? ` — ${noEmail} customer(s) had no email on file` : ''}`);
         }
         // A clean run ends this "send again"; a partial one keeps its id so "Retry the same send" cannot double-send.
-        if (resendId) settleResend(Boolean(stmtProblems), recipientIds, options.as_of_date);
+        if (resendId) settleResend(unresolved, farmNames, options.as_of_date);
       },
       toast,
       setLoading: setEmailingStatements,
@@ -984,11 +1020,7 @@ export default function ARaging() {
                 variant="secondary"
                 size="sm"
                 icon={<Mail className="w-4 h-4" />}
-                onClick={() => {
-                  setEmailResendId(null);
-                  setEmailRetry(null);
-                  setShowEmailStatementsConfirm(true);
-                }}
+                onClick={() => setEmailConfirm('email')}
                 loading={emailingStatements}
               >
                 Email {statementCount(selectedVisibleIds.length)}
@@ -999,7 +1031,7 @@ export default function ARaging() {
                 icon={<RefreshCw className="w-4 h-4" />}
                 onClick={() => {
                   setEmailResendId((current) => current ?? crypto.randomUUID());
-                  setShowEmailStatementsConfirm(true);
+                  setEmailConfirm('resend');
                 }}
                 loading={emailingStatements}
               >
@@ -1470,17 +1502,23 @@ export default function ARaging() {
 
       {/* Email Statements Confirm Modal */}
       <ConfirmModal
-        open={showEmailStatementsConfirm}
-        onClose={() => setShowEmailStatementsConfirm(false)}
+        open={emailConfirm !== null}
+        onClose={() => setEmailConfirm(null)}
         onConfirm={() => {
-          setShowEmailStatementsConfirm(false);
-          handleEmailBatchStatements({ mode: 'summary', show_shares: true, as_of_date: emailRetry?.date ?? asOfDate }, emailResendId, emailRecipientIds);
+          setEmailConfirm(null);
+          if (emailConfirm === 'resend') {
+            handleEmailBatchStatements({ mode: 'summary', show_shares: true, as_of_date: emailRetry?.date ?? asOfDate }, emailResendId, emailRecipientIds);
+          } else {
+            handleEmailBatchStatements({ mode: 'summary', show_shares: true, as_of_date: asOfDate });
+          }
         }}
-        title={emailResendId ? 'Send Statements Again' : 'Email Statements'}
-        message={emailResendId
-          ? `Email a new statement to each of the ${emailRecipientIds.length} selected customer${emailRecipientIds.length === 1 ? '' : 's'}, even if one was already sent for this date? Use this to send a corrected statement. Customers with no email on file or nothing to show are skipped. Only customers shown in the list (after your search) are included.`
-          : `Email a statement to each of the ${emailRecipientIds.length} selected customer${emailRecipientIds.length === 1 ? '' : 's'}? Customers with no email on file or nothing to show are skipped. Only customers shown in the list (after your search) are included.`}
-        confirmLabel={emailResendId ? `Send again ${statementCount(emailRecipientIds.length)}` : `Email ${statementCount(emailRecipientIds.length)}`}
+        title={emailConfirm === 'resend' ? 'Send Statements Again' : 'Email Statements'}
+        message={emailConfirm !== 'resend'
+          ? `Email a statement to each of the ${selectedVisibleIds.length} selected customer${selectedVisibleIds.length === 1 ? '' : 's'}? Customers with no email on file or nothing to show are skipped. Only customers shown in the list (after your search) are included.`
+          : emailRetry
+          ? `Retry the earlier Send again for the ${emailRetry.recipients.length} customer${emailRetry.recipients.length === 1 ? '' : 's'} whose statement was not confirmed delivered: ${emailRetry.names.slice(0, 5).join(', ')}${emailRetry.names.length > 5 ? ` and ${emailRetry.names.length - 5} more` : ''}. The statement date stays ${parseLocalDate(emailRetry.date).toLocaleDateString()}, whatever the list or date on screen now show. Customers already confirmed are not emailed again.`
+          : `Email a new statement to each of the ${emailRecipientIds.length} selected customer${emailRecipientIds.length === 1 ? '' : 's'}, even if one was already sent for this date? Use this to send a corrected statement. Customers with no email on file or nothing to show are skipped. Only customers shown in the list (after your search) are included.`}
+        confirmLabel={emailConfirm === 'resend' ? `Send again ${statementCount(emailRecipientIds.length)}` : `Email ${statementCount(selectedVisibleIds.length)}`}
         variant="info"
         loading={emailingStatements}
       />

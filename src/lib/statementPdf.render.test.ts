@@ -4,7 +4,7 @@ import { DEFAULT_COMPANY_INFO } from './companyInfo';
 import { generateStatementPdf } from './statementPdf';
 
 type Seen = { text: string; x: number; y: number; w: number; size: number };
-const textLog = vi.hoisted(() => ({ on: false, seen: [] as Array<{ text: string; x: number; y: number; w: number; size: number }> }));
+const textLog = vi.hoisted(() => ({ on: false, seen: [] as Array<{ text: string; x: number; y: number; w: number; size: number; lines?: string[] }> }));
 // Same renderer, but every text() call is recorded with its position and measured width.
 vi.mock('jspdf', async (importOriginal) => {
   const actual = await importOriginal<typeof import('jspdf')>();
@@ -15,7 +15,7 @@ vi.mock('jspdf', async (importOriginal) => {
       this.text = ((text: string | string[], x: number, y: number, ...rest: unknown[]) => {
         if (textLog.on) {
           const first = Array.isArray(text) ? String(text[0]) : String(text);
-          textLog.seen.push({ text: first, x: Number(x), y: Number(y), w: this.getTextWidth(first), size: this.getFontSize() });
+          textLog.seen.push({ text: first, x: Number(x), y: Number(y), w: this.getTextWidth(first), size: this.getFontSize(), lines: Array.isArray(text) ? text.map(String) : undefined });
         }
         return original(text, x, y, ...rest);
       }) as typeof this.text;
@@ -525,6 +525,29 @@ describe('statement PDF real renderer', () => {
         textLog.on = false;
       }
     });
+  });
+
+  it('marks a farm name cut after three header lines with "..." and keeps it left of the right column', async () => {
+    const seen = textLog.seen;
+    seen.length = 0;
+    textLog.on = true;
+    try {
+      const words = 'Agricultural Partnership Generations Family Branches Operating Together Holdings';
+      await generateStatementPdf({
+        ...renderedStatement,
+        customer: { ...renderedStatement.customer, farm_name: `${words} ${words} ${words} ${words} END` },
+      });
+      const header = seen.find((e) => e.lines && e.text.startsWith('AGRICULTURAL'))!;
+      const doc = new (await import('jspdf')).jsPDF({ unit: 'pt', format: 'letter' });
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(header.size);
+      expect(header.lines).toHaveLength(3);
+      expect(header.lines![2].endsWith('...')).toBe(true);
+      expect(header.lines!.join(' ')).not.toContain('END');
+      for (const line of header.lines!) expect(header.x + doc.getTextWidth(line)).toBeLessThan(392);
+    } finally {
+      textLog.on = false;
+    }
   });
 });
 

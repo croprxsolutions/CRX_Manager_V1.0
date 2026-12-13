@@ -911,6 +911,21 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     expect(payCalls()[1][1].p_idempotency_key).toBe(payCalls()[0][1].p_idempotency_key);
   });
 
+  it('a duplicate reply that lands after the form was closed opens no warning and records nothing', async () => {
+    tables({ data: [], error: null });
+    const save = holdSave();
+    await submitPayment();
+    await waitFor(() => expect(payCalls()).toHaveLength(1));
+    const dialog = screen.getByRole('dialog', { name: 'Record Payment' });
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: /^Cancel/ })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Cancel/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Record Payment' })).not.toBeInTheDocument());
+
+    await act(async () => { save.finish(duplicateRefusal()); await save.heldSave; });
+    expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument();
+    expect(payCalls()).toHaveLength(1);
+  });
+
   it('a refusal that lands after the form closed reopens it with the message', async () => {
     tables({ data: [], error: null });
     const save = holdSave();

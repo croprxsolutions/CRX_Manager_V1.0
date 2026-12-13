@@ -367,6 +367,10 @@ export default function PaymentAllocation() {
       setPaymentDateInput(startingPaymentDate);
       setPaymentDateRefused(null);
     }
+    // A warning or question about the earlier farm's check must not stay open for this one.
+    submitAttemptRef.current += 1;
+    setPaymentToConfirm(null);
+    setDuplicateToConfirm(null);
     selectedCustomerIdRef.current = c.id;
     setSelectedCustomer(c);
     prepayReadSeq.current += 1;
@@ -381,6 +385,9 @@ export default function PaymentAllocation() {
     invoiceLoadSeq.current += 1;
     setLoadingInvoices(false);
     setInvoicesFailed(false);
+    submitAttemptRef.current += 1;
+    setPaymentToConfirm(null);
+    setDuplicateToConfirm(null);
     selectedCustomerIdRef.current = null;
     setSelectedCustomer(null);
     setCustomerBoxText(null);
@@ -642,6 +649,8 @@ export default function PaymentAllocation() {
     earlierAttemptUnresolved: boolean,
   ) => {
     const duplicate = readDuplicateOutcome(err);
+    // The Record Anyway dialog (kept open, loading, while it was sent) is done; a new warning replaces it below.
+    setDuplicateToConfirm(null);
     const staleList = hasRpcCode(err, RpcErrorCodes.STALE_INVOICE_LIST);
     // An expected refusal, not a failure: kept out of Sentry.
     if (!staleList && !duplicate) Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
@@ -680,12 +689,12 @@ export default function PaymentAllocation() {
     override?: { token: string; paymentDate: string },
   ) => {
     if (!profile || submitAttemptRef.current !== attempt) return;
-    setPaymentToConfirm(null);
-    setDuplicateToConfirm(null);
+    // Not ready: the open warning stays, with its frozen request, so the next click sends it again.
     if (invoicesNotReady) {
       toast('error', 'Wait for the open invoices to load before applying the check.');
       return;
     }
+    setPaymentToConfirm(null);
     setSubmitting(true);
     const earlierAttemptUnresolved = saveUnresolvedRef.current;
     try {
@@ -715,6 +724,7 @@ export default function PaymentAllocation() {
       const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
       allocatePaymentIdem.resetKey();
       saveUnresolvedRef.current = false;
+      setDuplicateToConfirm(null);
       setLastResult(result);
       void readDiscountsTaken(payment.allocations.map((a) => a.invoice_id), new Map(earlyPayRows.flatMap((r) => {
         const line = earlyPayLines.get(r.id);
@@ -1286,9 +1296,12 @@ export default function PaymentAllocation() {
           }
         }}
         title="Possible Duplicate Payment"
-        message={duplicateToConfirm ? duplicateCheckMessage(duplicateToConfirm.outcome) : ''}
+        message={duplicateToConfirm
+          ? duplicateCheckMessage(duplicateToConfirm.outcome, duplicateToConfirm.payment.checkNumber || duplicateToConfirm.payment.reference)
+          : ''}
         confirmLabel="Record Anyway"
         variant="warning"
+        loading={submitting}
       />
     </div>
   );

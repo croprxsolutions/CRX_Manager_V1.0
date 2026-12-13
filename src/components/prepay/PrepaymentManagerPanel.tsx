@@ -78,7 +78,7 @@ interface CheckSaveRequest {
   totalCents: number;
   bucketCount: number;
 }
-type CheckSaveOutcome = { status: 'saved' } | { status: 'duplicate'; outcome: DuplicateOutcome };
+type CheckSaveOutcome = { status: 'saved' } | { status: 'duplicate'; outcome: DuplicateOutcome } | { status: 'abandoned' };
 
 interface BucketSplit {
   label: string;
@@ -465,7 +465,14 @@ export default function PrepaymentManagerPanel() {
     </p>
   ) : null;
 
+  // Closing or reopening the form ends the save in flight as the one on screen: a late warning is ignored.
+  const closeNewCheck = () => {
+    checkAttemptRef.current += 1;
+    setShowNewCheck(false);
+  };
+
   const openNewCheck = () => {
+    checkAttemptRef.current += 1;
     // Codex P2 fix (PR #59, 2026-05-16): reset the splitCheckIdem key on
     // every modal open. Without this, if check A succeeds but the response
     // is lost, then the admin edits the still-open form for a different
@@ -530,6 +537,8 @@ export default function PrepaymentManagerPanel() {
         const splitKey = splitCheckIdem.getKey();
         const performedBy = (await supabase.auth.getUser()).data.user?.id;
         if (!performedBy) throw new Error('Not authenticated');
+        // The form may have been closed or reopened while the sign-in was read: send nothing then.
+        if (checkAttemptRef.current !== attempt) return { status: 'abandoned' };
         const { data, error } = await supabase.rpc('create_prepay_check_splits', {
           p_customer_id: request.customerId,
           p_reference_number: request.referenceNumber,
@@ -569,13 +578,15 @@ export default function PrepaymentManagerPanel() {
       setLoading: setSavingCheck,
       sentryTag: 'split_check',
     });
-    if (!outcome) return;
+    if (!outcome) { setDuplicateCheck(null); return; }
+    if (outcome.status === 'abandoned') return;
     if (outcome.status === 'saved') {
       toast('success', `Check #${request.referenceNumber} split into ${request.bucketCount} bucket(s)`);
       setDuplicateCheck(null);
       setShowNewCheck(false);
       fetchCustomers();
     } else {
+      setDuplicateCheck(null);
       showDuplicateRefusal(outcome.outcome, checkAttemptRef.current === attempt, (refused) => setDuplicateCheck({ outcome: refused, request }), toast);
     }
   };
@@ -1179,16 +1190,16 @@ export default function PrepaymentManagerPanel() {
           const refusal = duplicateCheck?.outcome.refusal;
           if (!duplicateCheck || !refusal) return;
           const { request } = duplicateCheck;
-          setDuplicateCheck(null);
           void submitCheck(request, checkAttemptRef.current, refusal.token);
         }}
         title="Possible Duplicate Payment"
-        message={duplicateCheck ? duplicateCheckMessage(duplicateCheck.outcome) : ''}
+        message={duplicateCheck ? duplicateCheckMessage(duplicateCheck.outcome, duplicateCheck.request.referenceNumber) : ''}
         confirmLabel="Record Anyway"
         variant="warning"
+        loading={savingCheck}
       />
 
-      <Modal open={showNewCheck && duplicateCheck === null} onClose={() => setShowNewCheck(false)} title="New Check — Split Into Buckets">
+      <Modal open={showNewCheck && duplicateCheck === null} onClose={closeNewCheck} title="New Check — Split Into Buckets">
         <div className="space-y-4">
           <div>
             <label htmlFor="split-check-customer" className="text-sm font-medium text-nav-dark">Customer *</label>
@@ -1297,7 +1308,7 @@ export default function PrepaymentManagerPanel() {
           )}
 
           <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setShowNewCheck(false)}>Cancel</Button>
+            <Button variant="ghost" onClick={closeNewCheck}>Cancel</Button>
             <Button onClick={handleSaveCheck} loading={savingCheck} icon={<Plus className="w-4 h-4" />}>
               Save Check
             </Button>

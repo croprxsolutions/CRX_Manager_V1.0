@@ -173,7 +173,8 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
 
     expect(await screen.findByText('Possible Duplicate Payment')).toBeInTheDocument();
     expect(screen.getByText(/already has a receipt with this check number and amount/)).toBeInTheDocument();
-    expect(screen.getByText(/\$500\.00 payment dated 10\/5\/2026 \(check number 1234\)/)).toBeInTheDocument();
+    expect(screen.getByText(/You entered check number #1234\./)).toBeInTheDocument();
+    expect(screen.getByText(/1\. A \$500\.00 payment dated 10\/5\/2026\./)).toBeInTheDocument();
     expect(rpcCalls()).toHaveLength(1);
     expect(rpcCalls()[0][1].p_confirm_duplicate_token).toBeUndefined();
     expect(rpcCalls()[0][1].p_payment_date).toBeUndefined();
@@ -194,8 +195,46 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     refuseUntilToken(duplicateRefusal(JSON.stringify({ kind: 'payment', payment_date: '2026-10-05', match_count: 7, matches, match_token: 'tok-1' })));
     await fillPayment('1234');
     fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
-    expect(await screen.findByText(/Payment History shows it as A-1234, not 1234/)).toBeInTheDocument();
-    expect(screen.getByText(/and 6 more/)).toBeInTheDocument();
+    expect(await screen.findByText(/Payment History shows its number as A-1234\./)).toBeInTheDocument();
+    expect(screen.getByText(/And 6 more\./)).toBeInTheDocument();
+  });
+
+  it('a second refusal after Record Anyway (the match changed) shows the warning again; the next Record Anyway keeps the key and the first day', async () => {
+    tables();
+    mockRpc.mockImplementation((_name: string, args: Record<string, unknown>) => Promise.resolve(
+      args.p_confirm_duplicate_token === 'tok-2' ? saved
+        : duplicateRefusal(JSON.stringify({ kind: 'payment', payment_date: '2026-10-05', match_count: 1, matches: [match], match_token: args.p_confirm_duplicate_token ? 'tok-2' : 'tok-1' }))));
+    await fillPayment('#1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Record Anyway/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    expect(rpcCalls()[1][1].p_confirm_duplicate_token).toBe('tok-1');
+    // The warning is back for the new token, enabled again.
+    await waitFor(() => expect(screen.getByRole('button', { name: /Record Anyway/ })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(3));
+    expect(rpcCalls()[2][1].p_confirm_duplicate_token).toBe('tok-2');
+    expect(rpcCalls()[2][1].p_idempotency_key).toBe(rpcCalls()[0][1].p_idempotency_key);
+    expect(rpcCalls()[2][1].p_payment_date).toBe(rpcCalls()[1][1].p_payment_date);
+    await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
+  });
+
+  it('Record Anyway keeps the day the first attempt was made on when the clock passes midnight in between', async () => {
+    tables();
+    refuseUntilToken();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-10-06T04:30:00Z')); // 11:30 pm on Oct 5 in Chicago
+      await fillPayment('#1234');
+      fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+      await screen.findByText('Possible Duplicate Payment');
+      vi.setSystemTime(new Date('2026-10-06T06:00:00Z')); // after midnight
+      fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+      await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+      expect(rpcCalls()[1][1].p_payment_date).toBe('2026-10-05');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('Cancel on the duplicate warning leaves the payment unsaved and the key unused', async () => {

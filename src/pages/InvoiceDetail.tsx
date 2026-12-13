@@ -379,6 +379,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const [payRetryRefused, setPayRetryRefused] = useState(false);
   // Moved on by leaving this invoice (or answering the duplicate warning), so a late reply drops its warning.
   const payAttemptRef = useRef(0);
+  // The attempt the form was closed during: its late duplicate warning must not pop up over a form the person left.
+  const payClosedRef = useRef(-1);
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('check');
   const [payRef, setPayRef] = useState('');
@@ -1852,15 +1854,23 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     if (text) toast('warning', text);
   };
 
+  // Closing the form mid-save: the save still finishes, but a duplicate warning for it is no longer shown.
+  const closePayModal = () => {
+    payClosedRef.current = payAttemptRef.current;
+    setShowPayModal(false);
+  };
+
   // A refused or failed Record Payment: the duplicate warning, the retry-refused note, or the message.
   const handlePaymentFailure = (err: unknown, attempt: number, entry: PaymentEntry, firstDay: string) => {
     const duplicate = readDuplicateOutcome(err);
     // An expected refusal, not a failure: kept out of Sentry.
     if (!duplicate) Sentry.captureException(toSentryError(err), { extra: { context: 'allocate_payment' } });
+    // Whatever came back, the Record Anyway dialog (kept open, loading, while it was sent) is done.
+    setDuplicatePayment(null);
     if (duplicate) {
       showDuplicateRefusal(
         duplicate,
-        payAttemptRef.current === attempt,
+        payAttemptRef.current === attempt && payClosedRef.current !== attempt,
         (outcome) => setDuplicatePayment({ outcome, payment: entry, paymentDate: firstDay }),
         toast,
       );
@@ -1913,6 +1923,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       }
       toast('success', payMsgParts.join('. '));
       if (filledOffer > 0) void warnIfDiscountMissed(invoiceId, filledOffer);
+      setDuplicatePayment(null);
       setShowPayModal(false);
       setPayAmount('');
       setPayRef('');
@@ -3282,7 +3293,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       {/* Payment Modal */}
       <Modal
         open={showPayModal && !duplicatePayment}
-        onClose={() => setShowPayModal(false)}
+        onClose={closePayModal}
         title="Record Payment"
       >
         <div className="space-y-4">
@@ -3340,7 +3351,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             <p role="alert" className="text-sm text-red-600">{PAYMENT_RETRY_REFUSED_MESSAGE}</p>
           )}
           <div className="flex justify-end gap-3">
-            <Button variant="ghost" onClick={() => setShowPayModal(false)}>Cancel</Button>
+            <Button variant="ghost" onClick={closePayModal}>Cancel</Button>
             <Button onClick={handlePayment} loading={payingInvoice}>Record Payment</Button>
           </div>
         </div>
@@ -3522,14 +3533,14 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         onConfirm={() => {
           const refusal = duplicatePayment?.outcome.refusal;
           if (!duplicatePayment || !refusal) return;
-          setDuplicatePayment(null);
           setPayingInvoice(true);
           void recordPayment(duplicatePayment.payment, payAttemptRef.current, { token: refusal.token, paymentDate: duplicatePayment.paymentDate });
         }}
         title="Possible Duplicate Payment"
-        message={duplicatePayment ? duplicateCheckMessage(duplicatePayment.outcome) : ''}
+        message={duplicatePayment ? duplicateCheckMessage(duplicatePayment.outcome, duplicatePayment.payment.reference) : ''}
         confirmLabel="Record Anyway"
         variant="warning"
+        loading={payingInvoice}
       />
     </div>
   );

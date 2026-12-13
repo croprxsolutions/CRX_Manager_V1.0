@@ -48,20 +48,26 @@ describe('duplicateCheckMessage', () => {
   it('names the earlier receipt, its date and its number', () => {
     const text = duplicateCheckMessage({ refusal: parseDuplicateDetail(detail()) });
     expect(text).toContain('a receipt with this check number and amount');
-    expect(text).toContain('$500.00 payment dated 10/5/2026 (check number 1234)');
+    expect(text).toContain('1. A $500.00 payment dated 10/5/2026.');
   });
 
   it('says so when Payment History shows a different number', () => {
     const text = duplicateCheckMessage({ refusal: parseDuplicateDetail(detail({ matches: [match({ shown_number: 'A-1234', shown_differs: true })] })) });
-    expect(text).toContain('Payment History shows it as A-1234, not 1234');
+    expect(text).toContain('Payment History shows its number as A-1234.');
   });
 
   it('lists the matches sent and counts the rest', () => {
     const five = Array.from({ length: 5 }, (_, i) => match({ total_cents: 50000 + i }));
     const text = duplicateCheckMessage({ refusal: parseDuplicateDetail(detail({ match_count: 8, matches: five })) });
     expect(text).toContain('8 receipts');
-    expect(text).toContain('and 3 more');
-    expect((text.match(/check number 1234/g) ?? []).length).toBe(5);
+    expect(text).toContain('And 3 more.');
+    expect((text.match(/\d\. A \$/g) ?? []).length).toBe(5);
+  });
+
+  it('starts with the number the person typed', () => {
+    const text = duplicateCheckMessage({ refusal: parseDuplicateDetail(detail()) }, ' #1234 ');
+    expect(text.startsWith('You entered check number #1234. ')).toBe(true);
+    expect(duplicateCheckMessage({ refusal: parseDuplicateDetail(detail()) })).not.toContain('You entered');
   });
 
   it('falls back to plain words without a usable detail', () => {

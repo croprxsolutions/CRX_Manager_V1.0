@@ -97,18 +97,20 @@ function dated(day: string | null): string {
   return day ? ` dated ${new Date(`${day}T00:00:00`).toLocaleDateString('en-US')}` : '';
 }
 
-/** The dialog text: every earlier receipt listed (up to the five the database sends, then "and N more"). */
-export function duplicateCheckMessage(outcome: DuplicateOutcome): string {
+/**
+ * The dialog text: the number the person typed, then each earlier receipt as its own numbered sentence (up to the five
+ * the database sends, then "and N more"). The dialog shows plain text, so the receipts are numbered, not line-broken.
+ */
+export function duplicateCheckMessage(outcome: DuplicateOutcome, typedNumber?: string): string {
   const refusal = outcome.refusal;
   if (!refusal) return PLAIN_DUPLICATE_MESSAGE;
-  const lines = refusal.matches.map((m) => {
+  const typed = typedNumber?.trim() ? `You entered check number ${typedNumber.trim()}. ` : '';
+  const lines = refusal.matches.map((m, i) => {
     const what = KIND_WORDS[m.kind] ?? 'receipt';
-    const number = m.matchedNumber ? ` (check number ${m.matchedNumber})` : '';
-    const shown = m.shownDiffers && m.shownNumber
-      ? ` Payment History shows it as ${m.shownNumber}, not ${m.matchedNumber}.` : '';
-    return `A ${formatCents(m.totalCents)} ${what}${dated(m.paymentDate)}${number}.${shown}`;
+    const shown = m.shownNumber ? ` Payment History shows its number as ${m.shownNumber}.` : '';
+    return `${i + 1}. A ${formatCents(m.totalCents)} ${what}${dated(m.paymentDate)}.${m.shownDiffers ? shown : ''}`;
   });
-  const more = refusal.matchCount > refusal.matches.length ? ` and ${refusal.matchCount - refusal.matches.length} more.` : '';
-  return `This customer already has ${refusal.matchCount === 1 ? 'a receipt' : `${refusal.matchCount} receipts`} with this check number and amount: `
+  const more = refusal.matchCount > refusal.matches.length ? ` And ${refusal.matchCount - refusal.matches.length} more.` : '';
+  return `${typed}This customer already has ${refusal.matchCount === 1 ? 'a receipt' : `${refusal.matchCount} receipts`} with this check number and amount: `
     + `${lines.join(' ')}${more} Check Payment History first, or ask an admin to. Record it again only if this is a different check.`;
 }

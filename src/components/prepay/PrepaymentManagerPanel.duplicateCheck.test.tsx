@@ -3,7 +3,7 @@
  * warning, and Record Anyway resends the same request with the token. A refusal is no success, never retires the key.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { buildInMemoryQuery } from '../../test-utils/inMemoryQuery';
 
@@ -107,6 +107,23 @@ describe('Prepay Credits: the database duplicate-check warning (#3559)', () => {
     expect(H.resetKey).not.toHaveBeenCalled();
     expect(H.captureException).not.toHaveBeenCalled();
     expect(splitCalls()).toHaveLength(1);
+  });
+
+  it('closing the form during the save ends it: a duplicate reply that lands after the form was closed and reopened opens no warning', async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    H.rpc.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    await submitCheck();
+    await waitFor(() => expect(splitCalls()).toHaveLength(1));
+    const dialog = screen.getByRole('dialog', { name: /New Check/ });
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Cancel/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /New Check/ })).not.toBeInTheDocument());
+    fireEvent.click(await screen.findByRole('button', { name: /New Check/ }));
+    await screen.findByRole('dialog', { name: /New Check/ });
+
+    await act(async () => { finish(refusal()); await Promise.resolve(); });
+    expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument();
+    expect(splitCalls()).toHaveLength(1);
+    expect(H.toast).not.toHaveBeenCalled();
   });
 
   it('Cancel on the warning saves nothing', async () => {

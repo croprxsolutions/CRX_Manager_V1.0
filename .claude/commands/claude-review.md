@@ -59,7 +59,7 @@ For a branch review:
 node scripts/run-claude-review.mjs --scope base-main --model opus --effort high --timeout-ms 900000 --reason "<what Claude should review>"
 ```
 
-For a Codex feature branch targeting staging, run the trusted base version of the wrapper. The reviewer starts in this checkout with its project guidance loaded, so the wrapper, `.claude/` (hooks, settings, skills, including the wrapper's import `review-receipt-lib.mjs`), `AGENTS.md`, any `CLAUDE.md` or `CLAUDE.local.md` and `.mcp.json` must all match `origin/staging`, and no ignored local guidance (`CLAUDE.local.md`, `.claude/settings.local.json`) may exist. If the branch changes any of them, or the trusted version lacks `base-staging`, use the trusted frozen-diff fallback below. Every step stops on a failed command or empty value. The exact command and its full terminal output go to a new file in this clone's git folder: the per-run capture does not hold the decision line.
+For a Codex feature branch targeting staging, first check that the reviewer would start with trusted code and guidance. Keep local settings intact. Use a fresh checkout if needed. Stop on a failed command.
 
 ```powershell
 git fetch origin refs/heads/staging:refs/remotes/origin/staging
@@ -68,16 +68,17 @@ $dirty = git status --porcelain
 if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Use a clean checkout before reviewing' }
 $local = git ls-files --others --ignored --exclude-standard -- '*CLAUDE.local.md' .claude/settings.local.json
 if ($LASTEXITCODE -ne 0 -or $local) { throw 'Use a fresh checkout without local Claude guidance or settings. Preserve existing files.' }
-git diff --no-ext-diff --no-textconv --quiet origin/staging HEAD -- scripts/run-claude-review.mjs .claude AGENTS.md '*CLAUDE*.md' .mcp.json
+git diff --no-ext-diff --no-textconv --quiet origin/staging HEAD -- scripts/run-claude-review.mjs .claude AGENTS.md docs/workflows/SAFE_DEVELOPMENT_RULES.md '*CLAUDE*.md' .mcp.json
 if ($LASTEXITCODE -ne 0) { throw 'Use the trusted frozen-diff fallback' }
-$head = git rev-parse HEAD
-$saved = Join-Path (git rev-parse --git-common-dir) "opus-final-$head-$([guid]::NewGuid().ToString('N')).txt"
-$cmd = @('scripts/run-claude-review.mjs', '--scope', 'base-staging', '--model', 'claude-opus-5-5', '--effort', 'high', '--timeout-ms', '900000', '--reason', 'Review the full staging feature branch diff before push')
-"command: node $($cmd | ConvertTo-Json -Compress)" | Set-Content $saved
-node @cmd 2>&1 | Tee-Object -FilePath $saved -Append
 ```
 
-Trusted frozen-diff fallback: from a clean checkout of `origin/staging` (so the wrapper and guidance are the trusted ones, with the same local-guidance check), freeze the PR's whole diff as one commit whose parent is the merge base and whose files are the PR head's, prove the wrapper will see exactly the bytes of the PR diff (no diff driver or text conversion; it then decodes and trims them as for every scope), then review that commit, saving the binding, the exact command and the full terminal output in a new file in this clone's git folder. The binding is the PR diff's blob hash, which anyone can recompute from the head and merge base; the frozen commit itself is never needed again. The reviewer's checkout holds the staging versions of every file, so it sees the PR's changes only in the diff: afterwards the lander checks the candidate context, reading the PR head's version (`git show <head>:<path>`) of each changed file a finding or a changed caller depends on and confirming the conclusion holds, and notes that in the disposition details. Record `findings: trusted frozen-diff fallback: diff <blob>; <short summary>; details: <link>` (`ship.md` › Final Opus review).
+If these checks pass and the trusted wrapper supports `base-staging`, run this command on its own. Keep the exact command and full terminal output in the host's private session record along with the matching per-run capture. The decision appears in the terminal output only. If a later lander cannot read both, get a fresh review.
+
+```powershell
+node scripts/run-claude-review.mjs --scope base-staging --model claude-opus-5-5 --effort high --timeout-ms 900000 --reason "Review the full staging PR before merge"
+```
+
+**Trusted frozen-diff fallback.** When the trusted files differ or staging lacks the normal review scope, Claude coordinates a separate read-only Opus session. Codex hands this step to Claude. Use a dedicated checkout without external diff drivers or text converters. Verify that the checkout stays clean and pinned throughout, including after the review. Discard the result on any uncertainty. From a clean checkout of `origin/staging` (so the wrapper and guidance are the trusted ones, with the same local-guidance check), freeze the PR's whole diff as one commit whose parent is the merge base and whose files are the PR head's, prove the wrapper will see exactly the bytes of the PR diff (no diff driver or text conversion; it then decodes and trims them as for every scope), then review that commit, saving the binding, the exact command and the full terminal output in a new file in this clone's git folder. The binding is the PR diff's blob hash, which anyone can recompute from the head and merge base; the frozen commit itself is never needed again. The reviewer's checkout holds the staging versions of every file, so it sees the PR's changes only in the diff: afterwards the lander checks the candidate context, reading the PR head's version (`git show <head>:<path>`) of every file the changed behavior depends on, including unchanged dependencies, and confirming the conclusion holds, and notes that in the disposition details. Record `findings: trusted frozen-diff fallback: diff <blob>; <short summary>; details: <link>` (`ship.md` › Final Opus review).
 
 ```powershell
 $head = '<40-character PR head>'
@@ -86,7 +87,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not refresh origin/staging' }
 git fetch origin "refs/pull/<number>/head"
 if ($LASTEXITCODE -ne 0 -or (git rev-parse FETCH_HEAD) -ne $head) { throw 'The PR head could not be fetched or has moved' }
 $dirty = git status --porcelain
-if ($dirty -or (git rev-parse HEAD) -ne (git rev-parse origin/staging)) { throw 'Use a clean checkout of origin/staging' }
+if ($LASTEXITCODE -ne 0 -or $dirty -or (git rev-parse HEAD) -ne (git rev-parse origin/staging)) { throw 'Use a clean checkout of origin/staging' }
 $local = git ls-files --others --ignored --exclude-standard -- '*CLAUDE.local.md' .claude/settings.local.json
 if ($LASTEXITCODE -ne 0 -or $local) { throw 'Use a fresh checkout without local Claude guidance or settings. Preserve existing files.' }
 $base = git merge-base origin/staging $head
@@ -103,11 +104,11 @@ $asRun = git hash-object "$dir\as-run.diff"
 if ((Get-Item "$dir\exact.diff").Length -eq 0 -or $blob -notmatch '^[0-9a-f]{40}$' -or $blob -ne $asRun) { throw 'The diffs are empty or differ (a diff driver or text conversion); stop' }
 $saved = Join-Path (git rev-parse --git-common-dir) "opus-final-$head-$($dir.Name).txt"
 $cmd = @('scripts/run-claude-review.mjs', '--scope', 'commit', '--commit', $frozen, '--model', 'claude-opus-5-5', '--effort', 'high', '--timeout-ms', '900000', '--reason', "Trusted frozen-diff fallback: whole PR diff of $head vs origin/staging. This checkout is origin/staging, so files on disk are the old versions: judge the changed code from the diff.")
-"head $head`nmerge-base $base`ndiff $blob`ncommand: node $($cmd | ConvertTo-Json -Compress)" | Set-Content $saved
+"head $head`nmerge-base $base`ndiff $blob`ncommand: node $($cmd | ConvertTo-Json -Compress)" | Set-Content -LiteralPath $saved -ErrorAction Stop
 node @cmd 2>&1 | Tee-Object -FilePath $saved -Append
 ```
 
-A run counts only when its saved file names a `Per-run capture:` and that capture shows `Exit code: 0`, `Execution state: VERIFIED`, `Resolved model(s): claude-opus-5-5` and nothing else, and a complete review ending in exactly one `FINAL_VERDICT:` line; the wrapper checks the model and verdict itself only for `base-staging`, so the lander checks them by hand for the fallback. Anything missing, empty or different does not count: run a fresh review.
+A run counts only when its saved file names a `Per-run capture:` and that capture shows `Exit code: 0`, `Execution state: VERIFIED`, `Resolved model(s): claude-opus-5-5` and nothing else, and a complete review ending in exactly one `FINAL_VERDICT: SHIP` or `FINAL_VERDICT: NEEDS-WORK` line; the wrapper checks the model and verdict itself only for `base-staging`, so the lander checks them by hand for the fallback. Anything missing, empty or different does not count: run a fresh review.
 
 For one commit:
 

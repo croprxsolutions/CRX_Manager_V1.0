@@ -1016,35 +1016,29 @@ export default function NewOrder() {
   // Running total for the bar that stays on screen; field staff see no prices.
   const createBarTotal = isFieldStaff ? null : orderTotal;
 
+  // What the amber notice says, from the saved request itself, never from the form being edited.
+  const previousMessage = (): string => {
+    const who = previousRequest?.customerLabel || 'this customer';
+    const sentAt = previousRequest ? new Date(previousRequest.sentAtMs).toLocaleString() : '';
+    if (previousUnreadable) {
+      return `A saved order request could not be read, so it cannot be sent again. Check Orders for this customer before creating anything.${clearable ? '' : ' It unlocks 23 hours after it was sent.'}`;
+    }
+    if (previousExpired) return `This order request is too old to send again safely. Check Orders for ${who} on ${sentAt} before creating anything.`;
+    if (!previousRequest) return '';
+    if (retryRefusedSeen) {
+      return `The server refused the saved order request for ${who} (sent ${sentAt}), so it was not made. It stays saved, and no other order can be sent from this browser, because a refusal on a second try does not prove the first try failed. Check Orders for this customer. Once 23 hours have passed since sending, a "clear this" button appears here. Finish previous order tries it again.`;
+    }
+    const money = previousRequest.mode === 'rush' ? 'awaiting pricing' : fmtUsd(previousRequest.totalCents / 100);
+    const lines = `${previousRequest.lineCount} line${previousRequest.lineCount === 1 ? '' : 's'}`;
+    return `Your last Create Order got no answer, so it may already be saved. Finish previous order sends it again without making a second one: ${who}, ${lines}, ${money}, ${previousRequest.mode === 'rush' ? 'Rush' : 'Direct'} order, sent ${sentAt}. Changes you made since are not in it and stay as a draft.`;
+  };
+
   // The unconfirmed create (#2826), described from its own saved request, never from the form being edited.
   const previousNotice = (withClear: boolean) => {
     if (!showPrevious) return null;
-    const sentAt = previousRequest ? new Date(previousRequest.sentAtMs).toLocaleString() : '';
-    const money = previousRequest?.mode === 'rush' ? 'awaiting pricing' : previousRequest ? fmtUsd(previousRequest.totalCents / 100) : '';
     return (
       <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-        {previousUnreadable ? (
-          <p>
-            A saved order request could not be read, so it cannot be sent again. Check Orders for this customer before creating anything.
-            {clearable ? '' : ' This saved request unlocks 23 hours after it was sent; if it is too damaged to show a time, ask for it to be cleared.'}
-          </p>
-        ) : previousExpired ? (
-          <p>
-            This order request is too old to send again safely. Check Orders for {previousRequest?.customerLabel || 'this customer'} on {sentAt} before creating anything.
-          </p>
-        ) : retryRefusedSeen ? (
-          <p>
-            The server refused the saved order request{previousRequest ? ` for ${previousRequest.customerLabel || 'this customer'} (sent ${sentAt})` : ''}, so
-            it was not made. It stays saved, and no other order can be sent from this browser, because a refusal on a second try does not prove the first try
-            failed. Check Orders for this customer. After 23 hours from sending, an "I checked the records — clear this" button appears here to clear it. Finish previous order tries it again.
-          </p>
-        ) : previousRequest ? (
-          <p>
-            Your last Create Order got no answer, so it may already be saved. <strong>Finish previous order</strong> sends
-            it again without making a second one: {previousRequest.customerLabel || 'customer'}, {previousRequest.lineCount} line{previousRequest.lineCount === 1 ? '' : 's'},{' '}
-            {money}, {previousRequest.mode === 'rush' ? 'Rush' : 'Direct'} order, sent {sentAt}. Changes you made since are not in it and stay as a draft.
-          </p>
-        ) : null}
+        <p>{previousMessage()}</p>
         {withClear && clearable && <ClearExpiredIntentButton intent={clearable} operation={clearable === directIntent ? 'create_direct_order' : 'create_rush_order'} />}
       </div>
     );

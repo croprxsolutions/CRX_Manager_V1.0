@@ -34,8 +34,8 @@
 --      a rolled-over quote keeps an active sales rep named on its source, else takes the source's order rep. Keeping
 --      an admin there would leave the new season's orders crediting nobody, so admins on rollovers wait for #3509
 --      (Mason 2026-12-13: keep today's behavior).
---   save_quote's answer gains salesman_id (the rep stored), and a change of rep on a saved quote adds an activity
---   line naming the old and new rep and who changed it (Mason 2026-12-13). Later orders drawn from a booking whose
+--   save_quote's answer gains salesman_id (the rep stored), and a change of rep on a saved quote adds a row to the
+--   new quote_rep_changes log (old rep, new rep, who, when; Mason 2026-12-13), readable by admins and sales reps only. Later orders drawn from a booking whose
 --   rep changed go to the new rep; orders already made keep theirs (Mason 2026-12-13; no order code changes).
 --   Every other line of the three bodies is staging's, byte for byte (md5 pinned below).
 --
@@ -52,7 +52,7 @@
 --   duplicates and template quotes get the new-quote default. The screen half (PR 3b) adds the Sales rep box.
 --
 -- ROLLBACK: scripts/smoke/quote-sales-rep-reverse.sql (one transaction) restores the three staging bodies and
---   drops the helpers. Reps written meanwhile stay (valid values).
+--   drops the helpers and the rep log. Reps written meanwhile stay (valid values).
 -- ============================================================================
 
 SET LOCAL lock_timeout = '5s';
@@ -97,8 +97,9 @@ BEGIN
   END IF;
   IF to_regprocedure('public._quote_new_rep_20270426(uuid,uuid)') IS NOT NULL
      OR to_regprocedure('public._quote_payload_rep_20270426(jsonb)') IS NOT NULL
-     OR to_regprocedure('public._assert_quote_rep_eligible_20270426(uuid)') IS NOT NULL THEN
-    RAISE EXCEPTION 'QUOTE_SALES_REP_PREFLIGHT: the helpers already exist';
+     OR to_regprocedure('public._assert_quote_rep_eligible_20270426(uuid)') IS NOT NULL
+     OR to_regclass('public.quote_rep_changes') IS NOT NULL THEN
+    RAISE EXCEPTION 'QUOTE_SALES_REP_PREFLIGHT: the helpers or the rep log already exist';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.quotes'::regclass
                   AND tgname = 'quotes_guard_rep_salesman_20261015' AND tgenabled = 'O')
@@ -111,7 +112,26 @@ BEGIN
 END
 $preflight$;
 
--- 1. Helpers.
+-- 1. The rep-change log (Mason 2026-12-13: log each change). Only admins and sales reps read it, as they read
+--    quotes; Office reads activity_feed but not quotes, so the log is not there. Written only by the save body.
+CREATE TABLE public.quote_rep_changes (
+  id         bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  quote_id   uuid        NOT NULL REFERENCES public.quotes(id) ON DELETE CASCADE,
+  from_rep   uuid        NULL,
+  to_rep     uuid        NULL,
+  changed_by uuid        NULL,
+  changed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX quote_rep_changes_quote_idx ON public.quote_rep_changes (quote_id, changed_at);
+COMMENT ON TABLE public.quote_rep_changes IS
+  'Every change of a saved quote''s sales rep: from, to, who, when (Mason 2026-12-13). Written only by the save_quote body.';
+ALTER TABLE public.quote_rep_changes ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.quote_rep_changes FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.quote_rep_changes TO authenticated;
+CREATE POLICY quote_rep_changes_select ON public.quote_rep_changes
+  FOR SELECT TO authenticated USING ((SELECT public.is_admin()) OR (SELECT public.is_sales_rep()));
+
+-- 1b. Helpers.
 CREATE FUNCTION public._quote_payload_rep_20270426(p_payload jsonb)
  RETURNS uuid
  LANGUAGE plpgsql
@@ -1141,23 +1161,11 @@ BEGIN
     v_quote_id,
     now()
   );
-  -- SALES REP: a change of rep on a saved quote is logged with who made it (Mason 2026-12-13).
+  -- SALES REP: a change of rep on a saved quote is logged with who made it (Mason 2026-12-13), in quote_rep_changes,
+  -- which only admins and sales reps read (Office cannot read quotes, so not in activity_feed).
   IF p_quote_id IS NOT NULL AND v_rep IS DISTINCT FROM v_old_rep THEN
-    INSERT INTO activity_feed (id, event_type, description, performed_by, related_entity_type, related_entity_id, created_at)
-    VALUES (
-      gen_random_uuid(),
-      'quote_updated',
-      'Quote ' || COALESCE((SELECT quote_number FROM quotes WHERE id = v_quote_id), '') || ' sales rep changed from '
-        || CASE WHEN v_old_rep IS NULL THEN 'nobody'
-                ELSE COALESCE(NULLIF((SELECT full_name FROM profiles WHERE id = v_old_rep), ''), 'a person with no name') END
-        || ' to '
-        || CASE WHEN v_rep IS NULL THEN 'nobody'
-                ELSE COALESCE(NULLIF((SELECT full_name FROM profiles WHERE id = v_rep), ''), 'a person with no name') END,
-      v_actor,
-      'quote',
-      v_quote_id,
-      now()
-    );
+    INSERT INTO public.quote_rep_changes (quote_id, from_rep, to_rep, changed_by)
+    VALUES (v_quote_id, v_old_rep, v_rep, v_actor);
   END IF;
 
   -- LAYER2-COORD (#4): re-sync this quote's ACTIVE jobs to the edited booking,
@@ -1522,7 +1530,7 @@ BEGIN
                        to_regprocedure('public._duplicate_quote_below_cost_impl_20260810(uuid,uuid,text)'),
                        to_regprocedure('public._create_quote_from_template_replay_impl_20261015(uuid,uuid,uuid,text)'))
          AND md5(replace(p.prosrc, chr(13), '')) = CASE p.proname
-               WHEN '_save_quote_below_cost_impl_20260810' THEN '69ba394be1dccefba2a44dd437f14484'
+               WHEN '_save_quote_below_cost_impl_20260810' THEN '8fd5851db92b4346103ac6cb984e27f3'
                WHEN '_duplicate_quote_below_cost_impl_20260810' THEN '6f6fc3708a1cb66f50d917c7b72f42f7'
                ELSE '730bfb1c3c7be063e248fecd66172a44' END
          AND p.proowner = 'postgres'::regrole AND p.prosecdef
@@ -1552,6 +1560,16 @@ BEGIN
                                   'public._quote_new_rep_20270426(uuid,uuid)']) AS fn
         WHERE has_function_privilege(api_role, fn, 'EXECUTE')) THEN
     RAISE EXCEPTION 'QUOTE_SALES_REP_POSTFLIGHT: a helper is not SECURITY INVOKER, pinned and private';
+  END IF;
+  -- The rep log: RLS on, admins and sales reps read it, no signed-in or anonymous caller writes it.
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.quote_rep_changes'::regclass)
+     OR (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.quote_rep_changes'::regclass) <> 1
+     OR NOT has_table_privilege('authenticated', 'public.quote_rep_changes', 'SELECT')
+     OR has_table_privilege('anon', 'public.quote_rep_changes', 'SELECT')
+     OR EXISTS (SELECT 1 FROM unnest(ARRAY['anon', 'authenticated']) AS api_role,
+                     unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS priv
+                 WHERE has_table_privilege(api_role, 'public.quote_rep_changes', priv)) THEN
+    RAISE EXCEPTION 'QUOTE_SALES_REP_POSTFLIGHT: the rep log is not read-only for admins and sales reps';
   END IF;
 END
 $postflight$;

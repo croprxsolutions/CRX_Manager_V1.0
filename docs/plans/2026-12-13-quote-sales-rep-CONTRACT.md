@@ -32,7 +32,7 @@ Read at `origin/staging` 7ac90f6a77 (2026-12-13). Master list: `docs/plans/2026-
 - Re-emit `_save_quote_below_cost_impl_20260810` with only these changes: read the row's `salesman_id` in the existing locked read; work out the rep (rules below) before the INSERT/UPDATE; write it in the existing single INSERT and single UPDATE.
 - Re-emit `_duplicate_quote_below_cost_impl_20260810` and `_create_quote_from_template_replay_impl_20261015` with one change each: the INSERT names `salesman_id = _quote_new_rep_20270426(actor, customer)`.
 - The rollover trigger function `_quote_rollover_rep_20270125` is NOT changed (pinned): keeping an admin named on the source would leave the new season's orders crediting nobody, because `_quote_rep_20270125` ignores admins and never falls back to the creator on a rollover (merge captain's Opus review, 2026-12-13). Mason 2026-12-13: keep today's behavior; admins on rollovers wait for #3509.
-- `save_quote` answers `salesman_id` (the rep stored), so the screen shows what the database holds (Astra 2, 7). A change of rep on a saved quote adds one `activity_feed` line: old name, new name, who (Mason 2026-12-13).
+- `save_quote` answers `salesman_id` (the rep stored), so the screen shows what the database holds (Astra 2, 7). A change of rep on a saved quote adds a row in the new `quote_rep_changes` log (old rep, new rep, who, when), which only admins and sales reps can read (not `activity_feed`, which Office reads; Sol 2026-12-13) (Mason 2026-12-13).
 - Everything else byte for byte (pinned pre/post md5 in a preflight, as `20270424000000` does). Wrappers, grants, idempotency and `search_path` unchanged. Guard trigger kept as the backstop.
 - Files: the migration, `docs/changelog.d/` record, `supabase/migrations.d/` record if the pattern needs one, a real-schema prover + reverse script under `scripts/smoke/`, `src/lib/rpcIdempotencyScope.test.ts` if its rename map needs the duplicate body, `docs/reference/rpc-functions.md`.
 
@@ -60,7 +60,7 @@ Read at `origin/staging` 7ac90f6a77 (2026-12-13). Master list: `docs/plans/2026-
 - **Visibility side effect:** a quote naming rep X appears in X's Quotes "Mine" filter (`isMyRecord`). Editing rights do not change: a draft stays editable by its creator and admins only; any rep may still change prices on a sent booking.
 - **Stale screen:** a rep change is checked after the existing stale-write check, so a stale screen gets `QUOTE_STALE_WRITE` (reload) first.
 - **Timing:** retry with the same idempotency key returns the first answer while the quote is still at the version that save left; after another save it is `QUOTE_STALE_WRITE` (reload), as today (Astra 21). A changed rep under the same key is `IDEMPOTENCY_PAYLOAD_CONFLICT`. Two editors: the existing `row_version_expected` check refuses the stale one. The rep's eligibility is read in the same transaction as the write; a rep deactivated mid-save is a race we accept (same as every other role check here).
-- **Undo/history:** a change of rep on a saved quote adds one activity line (old name, new name, who). The rollback script (one transaction) restores the three staging bodies and drops the three helpers; rows and activity lines written meanwhile stay.
+- **Undo/history:** a change of rep on a saved quote adds one `quote_rep_changes` row (old rep, new rep, who, when). The rollback script (one transaction) restores the three staging bodies and drops the three helpers and that log (its rows are lost); reps written meanwhile stay.
 
 ## 3. Delivery
 
@@ -84,7 +84,7 @@ Read at `origin/staging` 7ac90f6a77 (2026-12-13). Master list: `docs/plans/2026-
 9. One save = row_version +1 (unchanged invariant).
 10. Duplicate by admin -> customer's assigned rep (not the source's); by rep -> self. Template by admin -> customer's assigned rep; by rep -> self.
 11. Rollover is unchanged: it keeps an active sales rep named on the source; an admin named there is replaced by the source's order rep, and orders from the rolled-over quote still credit that rep (13).
-12. The save answers `salesman_id`; each change of rep on a saved quote adds one activity line with the old and new names.
+12. The save answers `salesman_id`; each change of rep on a saved quote adds one `quote_rep_changes` row; admins and reps read it, Office does not, and nothing goes to `activity_feed`.
 13. Order rep from a quote is unchanged (naming an admin: its rep creator).
 14. Staging bodies (red run) fail the AFTER checks (it stops at the first); candidate passes all; rollback restores bodies; re-apply passes.
 

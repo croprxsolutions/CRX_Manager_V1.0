@@ -1,5 +1,6 @@
 -- Rollback for 20270426100000_quote_sales_rep (Quote Page Upgrades PR 3a). Run as ONE transaction (psql -1).
--- Restores the three staging quote bodies byte for byte and drops the three helpers. Reps written while the
+-- Restores the three staging quote bodies byte for byte, drops the three helpers and the rep log
+-- (quote_rep_changes: its rows are lost). Reps written while the
 -- migration was live stay (each is nobody, or a person who was an active sales rep or admin when saved).
 SET LOCAL lock_timeout = '5s';
 
@@ -18,7 +19,7 @@ BEGIN
        WHERE p.oid IN (to_regprocedure('public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)'),
                        to_regprocedure('public._duplicate_quote_below_cost_impl_20260810(uuid,uuid,text)'),
                        to_regprocedure('public._create_quote_from_template_replay_impl_20261015(uuid,uuid,uuid,text)'))
-         AND md5(replace(p.prosrc, chr(13), '')) IN ('69ba394be1dccefba2a44dd437f14484', '6f6fc3708a1cb66f50d917c7b72f42f7',
+         AND md5(replace(p.prosrc, chr(13), '')) IN ('8fd5851db92b4346103ac6cb984e27f3', '6f6fc3708a1cb66f50d917c7b72f42f7',
                                                    '730bfb1c3c7be063e248fecd66172a44')) <> 3
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_rollover_rep_20270125()')
                      AND md5(replace(p.prosrc, chr(13), '')) = 'bf7d423f408db1e048fc7a6ac8bd3a43') THEN
@@ -1318,6 +1319,7 @@ END;
 $function$
 ;
 
+DROP TABLE public.quote_rep_changes;
 DROP FUNCTION public._quote_new_rep_20270426(uuid, uuid);
 DROP FUNCTION public._assert_quote_rep_eligible_20270426(uuid);
 DROP FUNCTION public._quote_payload_rep_20270426(jsonb);
@@ -1335,6 +1337,9 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_rollover_rep_20270125()')
                      AND md5(replace(p.prosrc, chr(13), '')) = 'bf7d423f408db1e048fc7a6ac8bd3a43') THEN
     RAISE EXCEPTION 'QUOTE_SALES_REP_REVERSE: a restored body is not staging''s';
+  END IF;
+  IF to_regclass('public.quote_rep_changes') IS NOT NULL THEN
+    RAISE EXCEPTION 'QUOTE_SALES_REP_REVERSE: the rep log is still there';
   END IF;
 END
 $post$;

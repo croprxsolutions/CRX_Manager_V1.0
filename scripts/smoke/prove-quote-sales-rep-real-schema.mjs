@@ -162,8 +162,15 @@ function story() {
   o.changeAnswer = must(resave(ADMIN, qa, REP2), 'admin change').salesman_id ?? 'absent'; o.adminChange = repOf(qa);
   o.oneUpdateOnChange = String(Number(rowVersion(qa)) - rvChange);
   must(resave(ADMIN, qa, null), 'admin clear'); o.adminClear = repOf(qa);
-  o.log = scalar(`SELECT string_agg(regexp_replace(description, '^Quote \\S+ ', ''), ' / ' ORDER BY created_at, description)
-    FROM public.activity_feed WHERE related_entity_id = '${qa}' AND description LIKE '%sales rep changed%';`);
+  o.log = scalar(`SELECT CASE WHEN to_regclass('public.quote_rep_changes') IS NULL THEN 'NO LOG' END;`) || scalar(`SELECT
+    string_agg('from ' || COALESCE(f.full_name, 'nobody') || ' to ' || COALESCE(t.full_name, 'nobody') || ' by ' || b.full_name, ' / ' ORDER BY c.id)
+    FROM public.quote_rep_changes c LEFT JOIN public.profiles f ON f.id = c.from_rep LEFT JOIN public.profiles t ON t.id = c.to_rep
+    JOIN public.profiles b ON b.id = c.changed_by WHERE c.quote_id = '${qa}';`);
+  // Who can read the log: an admin and a rep yes, Office no (Office cannot read quotes). Nothing goes to activity_feed.
+  const logRows = (uid) => (psql(`${as(uid)} SELECT 'N=' || count(*) FROM public.quote_rep_changes WHERE quote_id = '${qa}'; ROLLBACK;`,
+    { allowFailure: true }).stdout.match(/N=(\d+)/) ?? [, 'ERR'])[1];
+  o.logReaders = o.log === 'NO LOG' ? 'NO LOG' : [ADMIN, REP, OFFICE].map(logRows).join(',');
+  o.feedRep = scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id = '${qa}' AND description LIKE '%sales rep%';`);
   // 6. The creator rep: nobody -> self only; self -> nobody and another -> self are refused.
   const qr = must(create(REP, fNone).res, 'rep quote').quote_id;
   setRep(qr, null);
@@ -269,8 +276,10 @@ try {
     assert.equal(`${o.adminChange},${o.adminClear}`, `${REP2},NULL`, '5: admin changes and clears');
     assert.equal(o.changeAnswer, REP2, 'the save answers the rep it stored');
     assert.equal(o.oneUpdateOnChange, '1', '9: a save that changes the rep moves row_version once');
-    assert.equal(o.log, 'sales rep changed from [QREP] gone to [QREP] rep2 / sales rep changed from [QREP] rep2 to nobody',
-      'each change of rep is logged once with the old and new names (Mason 2026-12-13); unchanged saves log nothing');
+    assert.equal(o.log, 'from [QREP] gone to [QREP] rep2 by [UNDO] Admin / from [QREP] rep2 to nobody by [UNDO] Admin',
+      'each change of rep is logged once with the old and new rep and who (Mason 2026-12-13); unchanged saves log nothing');
+    assert.equal(o.logReaders, '2,2,0', 'admins and reps read the rep log; Office does not (it cannot read quotes)');
+    assert.equal(o.feedRep, '0', 'the rep change is not written to activity_feed, which Office reads');
     assert.equal(o.repSelf, REP, '6: creator rep NULL -> self');
     assert.match(o.repClear, /^QUOTE_REP_NOT_ALLOWED/, '6: rep cannot clear their name');
     assert.match(o.repTakeOver, /^QUOTE_REP_NOT_ALLOWED/, '6: rep cannot take over another rep\'s name');
@@ -308,10 +317,12 @@ try {
   console.log('[quote-rep] rollback restores the bodies (a second one refused); the candidate re-applies and passes again');
   console.log('QUOTE_SALES_REP_PROOF_PASS');
 } finally {
+  let restored = true;
   if (REUSE && applied && bodies() !== STAGING) {
     const undo = applyText('reverse-cleanup.sql', readFileSync(REVERSE, 'utf8'));
-    if (undo.status !== 0) console.error(`[quote-rep] cleanup could not restore the staging bodies:\n${undo.output}`);
+    restored = undo.status === 0;
+    if (!restored) { process.exitCode = 1; console.error(`[quote-rep] cleanup could not restore the staging bodies (migration record kept):\n${undo.output}`); }
   }
-  if (REUSE && applied) psql(`DELETE FROM supabase_migrations.schema_migrations WHERE version = '${CANDIDATE.slice(0, 14)}';`);
+  if (REUSE && applied && restored) psql(`DELETE FROM supabase_migrations.schema_migrations WHERE version = '${CANDIDATE.slice(0, 14)}';`);
   if (!REUSE) removeContainer();
 }

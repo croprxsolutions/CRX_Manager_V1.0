@@ -366,6 +366,14 @@ BEGIN
   -- The legacy line has 17 open, so moving the three-unit Short there leaves a balance.
   UPDATE public.receiving_records SET po_item_id = f.legacy_line, purchase_order_id = f.legacy_po WHERE id = first_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'SMOKE_FAIL: Short could not move to an open line'; END IF;
+  -- On the same line only the increase counts: 17 open, so growing three to ten adds 7 and is fine; ten to 27 adds 17 and fills it.
+  UPDATE public.receiving_records SET quantity_received = 10 WHERE id = first_id;
+  BEGIN
+    UPDATE public.receiving_records SET quantity_received = 27 WHERE id = first_id;
+    RAISE EXCEPTION 'SMOKE_FAIL: a Short quantity increase filled its line';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
+  END;
   BEGIN
     UPDATE public.receiving_records SET po_item_id = f.each_line, purchase_order_id = f.each_po WHERE id = first_id;
     RAISE EXCEPTION 'SMOKE_FAIL: a Short moved onto a filled line';

@@ -63,10 +63,11 @@ BEGIN
     FROM public.purchase_order_items
     WHERE id = NEW.po_item_id AND purchase_order_id = NEW.purchase_order_id
     FOR UPDATE;
-    -- A saved row on the same line is already in the line total; a new or re-pointed row is not.
+    -- A saved row on the same line is already in the line total, so only its increase counts;
+    -- a new or re-pointed row counts in full.
     IF remaining IS NULL OR remaining <= (CASE
         WHEN TG_OP = 'INSERT' OR NEW.po_item_id IS DISTINCT FROM OLD.po_item_id THEN NEW.quantity_received
-        ELSE 0 END) THEN
+        ELSE GREATEST(NEW.quantity_received - OLD.quantity_received, 0) END) THEN
       RAISE EXCEPTION 'RECEIVING_SHORT_FILLS_LINE: Short requires an existing PO line with a positive remaining balance after this receipt. Check the PO and choose Good if the line is filled.';
     END IF;
   END IF;
@@ -183,7 +184,7 @@ BEGIN
     SELECT FROM pg_proc p
     WHERE p.oid = guard AND p.proowner = 'postgres'::regrole AND NOT p.prosecdef
       AND p.proconfig = ARRAY['search_path=public, pg_temp']
-      AND md5(replace(p.prosrc, chr(13), '')) = '8b7cd98b0c634e711529dc295cff1e6d'
+      AND md5(replace(p.prosrc, chr(13), '')) = 'b35fe243439b1a42a9b9ba257bdebac5'
   ) OR has_function_privilege('anon', guard, 'EXECUTE')
      OR has_function_privilege('authenticated', guard, 'EXECUTE')
      OR has_function_privilege('service_role', guard, 'EXECUTE')

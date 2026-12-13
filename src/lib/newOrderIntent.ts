@@ -123,7 +123,8 @@ export function newOrderFormSignature(form: {
 
 // Which sales this browser has already finished, so a stale tab of the same draft is told instead of sending again.
 const FINISHED_KEY = 'crx_new_order_finished';
-const FINISHED_KEEP_MS = 48 * 60 * 60 * 1000;
+// Long on purpose: a tab left open for days on a draft that already became an order must still be refused.
+const FINISHED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Only well-formed, recent entries count: a hand-edited or old value is ignored, never trusted.
 function readFinished(): Record<string, { orderId: string; atMs: number; done?: boolean }> {

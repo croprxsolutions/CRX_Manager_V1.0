@@ -149,6 +149,12 @@ for (const rush of [false, true]) {
             expect(requestKeys.length).toBe(sentBefore);
           } else {
             await finishButton(retryPage).click();
+            // Edited since the send (notes, or Direct/Rush switched): the page stays and links to the order (contract 4.2).
+            if (!baselineReproduction && (recovery === 'edited' || recovery === 'changed mode')) {
+              await expect(retryPage.getByRole('button', { name: 'Open the order' })).toBeVisible();
+              await expect(retryPage).toHaveURL(/\/orders\/new/);
+              await retryPage.getByRole('button', { name: 'Open the order' }).click();
+            }
           }
 
           if (recovery === 'two tabs together' || recovery === 'stale tab') {
@@ -172,11 +178,19 @@ for (const rush of [false, true]) {
         // stock rows exist at most once.
         const rows = localSql(`SELECT (SELECT count(*) FROM public.order_items WHERE order_id='${firstOrderId}')
           || ':' || (SELECT total_price FROM public.orders WHERE id='${firstOrderId}')
-          || ':' || (SELECT count(*) FROM public.inventory_transactions WHERE product_id='${product}')`);
-        const [lineCount, orderTotal, bookedRows] = rows.split(':');
+          || ':' || (SELECT count(*) FROM public.inventory_transactions WHERE product_id='${product}' AND order_id='${firstOrderId}' AND transaction_type='booked')
+          || ':' || (SELECT count(*) FROM public.inventory_transactions WHERE product_id='${product}')
+          || ':' || (SELECT count(*) FROM public.notifications WHERE related_entity_id='${firstOrderId}' AND notification_type='needs_pricing')
+          || ':' || (SELECT count(*) FROM public.profiles WHERE role='admin' AND is_active)`);
+        const [lineCount, orderTotal, bookedRows, anyStockRows, pricingAlerts, adminCount] = rows.split(':');
         expect(lineCount).toBe('1');
         if (!rush) expect(Number(orderTotal)).toBe(30);
-        expect(Number(bookedRows)).toBeLessThanOrEqual(1);
+        // Exactly one 'booked' stock row for the one line, and no other stock row of any kind.
+        expect(bookedRows).toBe('1');
+        expect(anyStockRows).toBe('1');
+        // A Rush order alerts every active admin exactly once; a Direct order sends no pricing alert.
+        expect(Number(pricingAlerts)).toBe(rush ? Number(adminCount) : 0);
+        if (rush) expect(Number(adminCount)).toBeGreaterThan(0);
         const duplicateExpected = baselineReproduction && recovery !== 'unchanged' && recovery !== 'late success';
         expect(tally).toBe(duplicateExpected ? '2:1' : '1:1');
         await test.info().attach('outcome.json', {

@@ -2,7 +2,7 @@
 // Each test describes what must hold AFTER the fix; the ones marked "fails today" fail on current staging because
 // New Order derives its retry key from the editable form and keeps it only in memory.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { IDBFactory } from 'fake-indexeddb';
 import NewOrder from './NewOrder';
@@ -178,9 +178,45 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     const [first, second] = createCalls();
     expect(second.args.p_idempotency_key).toBe(first.args.p_idempotency_key);
     expect(second.args.p_notes).toBe(ORIGINAL_NOTES);
-    // The edited notes are not in the order that was sent, so they stay as a draft.
+    // The edited notes are not in the order that was sent: they stay as a draft, the page stays put, a link says where the order is.
     await waitFor(() => expect(savedNotes()).toBe(EDITED_NOTES));
-    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/order-1'));
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/newer changes stay/i)));
+    expect(H.navigate).not.toHaveBeenCalled();
+    expect(await screen.findByRole('button', { name: 'Open the order' })).toBeTruthy();
+  });
+
+  // Luna MED1: two tabs racing Direct against Rush with no lock API: only one create is ever sent.
+  it('sends only one create when Direct and Rush race in two tabs without the lock API', async () => {
+    seedDraft();
+    Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+    H.createReplies.push(lostReply, lostReply);
+    let releaseA!: (ok: boolean) => void;
+    const tabA = await openFilledForm();
+    // Tab A (Direct) is held in its credit check; tab B (Rush) goes through meanwhile.
+    H.creditCheck.mockImplementationOnce(() => new Promise<boolean>((resolve) => { releaseA = resolve; }));
+    fireEvent.click(within(tabA.container).getByRole('button', { name: 'Create Order' }));
+    await waitFor(() => expect(H.creditCheck).toHaveBeenCalledTimes(1));
+    const tabB = renderPage();
+    await within(tabB.container).findByText("From Test Farm's assigned rep.", undefined, { timeout: 8000 });
+    fireEvent.click(within(tabB.container).getByRole('checkbox', { name: /Ship now, price later/ }));
+    fireEvent.click(within(tabB.container).getByRole('button', { name: 'Create Order' }));
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    await act(async () => { releaseA(true); });
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('error', expect.stringMatching(/already waiting|nothing was sent/i)));
+    expect(createCalls().map((call) => call.name)).toEqual(['create_rush_order']);
+    Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+  });
+
+  // Luna MED2: a marker older than the old 48 hour limit still refuses a second sale from a tab left open.
+  it('a draft turned into an order days ago still refuses a Create', async () => {
+    seedDraft();
+    await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const draftId = String(savedDraft()?.draftId);
+    window.localStorage.setItem('crx_new_order_finished', JSON.stringify({ [draftId]: { orderId: 'order-7', atMs: Date.now() - 5 * 24 * 60 * 60 * 1000 } }));
+    press();
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/already created/i)));
+    expect(createCalls()).toHaveLength(0);
   });
 
   // Fails today: the key lives in a useRef Map, so a reload (remount) forgets it.
@@ -227,7 +263,9 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
       'create_direct_order_with_credit_notice',
     ]);
     expect(createCalls()[1].args.p_idempotency_key).toBe(createCalls()[0].args.p_idempotency_key);
-    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/order-1'));
+    // The form was edited after the send, so the page stays and says so (MED3).
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/newer changes stay/i)));
+    expect(H.navigate).not.toHaveBeenCalled();
   });
 
   // Fails today: handleSave awaits the credit check before it marks the screen as saving, so a second click starts a

@@ -864,7 +864,7 @@ export default function NewOrder() {
 
   // The presses that never start a new sale: a waiting request, an unreadable one, Finish with nothing waiting, an order already made.
   // Returns true when the press was settled here.
-  const settleWithoutNewSale = async (kind: 'create' | 'finish', pressSignature: string): Promise<boolean> => {
+  const settleWithoutNewSale = async (kind: 'create' | 'finish'): Promise<boolean> => {
     const saved = readSavedRequest();
     if (saved) {
       if (kind === 'create') {
@@ -872,7 +872,8 @@ export default function NewOrder() {
       } else if (!saved.request) {
         toast('error', 'The saved order request could not be read, so nothing was sent. Check Orders for this customer before creating anything.');
       } else {
-        await sendRequest(saved.request, saved.hook, 'retry', pressSignature);
+        // Edits are judged against the form of the ORIGINAL attempt, not the form on screen at this click.
+        await sendRequest(saved.request, saved.hook, 'retry', saved.request.formSignature);
       }
       return true;
     }
@@ -888,8 +889,18 @@ export default function NewOrder() {
     return reportAlreadyCreated(draftId);
   };
 
+  const otherModeTookDraft = async (hook: typeof directIntent, forDraftId: string) => {
+    const other = hook === directIntent ? rushIntent : directIntent;
+    try { other.getIdempotencyKey(); } catch { /* only refreshes what this tab knows */ }
+    const theirs = other.getUnresolvedIntent();
+    if (theirs === null && !findFinishedOrder(forDraftId)) return false;
+    await hook.resolveIntent().catch((resolveError: unknown) => Sentry.captureException(toSentryError(resolveError), { tags: { source: 'durable-intent-resolve', page: 'new-order' } }));
+    if (!reportAlreadyCreated(forDraftId)) toast('error', 'Another order request for this draft is already waiting. Reload this page and use Finish previous order. Nothing was sent.');
+    return true;
+  };
+
   const pressInLock = async (kind: 'create' | 'finish', profileId: string, pressSignature: string) => {
-    if (await settleWithoutNewSale(kind, pressSignature)) return;
+    if (await settleWithoutNewSale(kind)) return;
 
     const totalCents = cleanFormTotalCents();
     if (totalCents === null) return;
@@ -941,6 +952,9 @@ export default function NewOrder() {
         : 'Cannot safely save this order for a retry, so nothing was sent.');
       return;
     }
+    // Saved first, then the other mode is looked at: two tabs racing Direct against Rush (no lock available) both
+    // see each other here, so both back out and nothing is sent.
+    if (await otherModeTookDraft(hook, claimed.draftId)) return;
     // The saved draft carries this sale's id before anything is sent, so a reload comes back to the same sale.
     flushLatestDraft();
     await sendRequest(claimed, hook, 'first', pressSignature);

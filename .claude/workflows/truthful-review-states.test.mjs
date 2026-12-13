@@ -574,7 +574,7 @@ for (const args of [{ only: 'db-security' }, { only: [] }, JSON.stringify({ only
 }
 
 // review-workflow: no target means nothing runs, never a silent production default.
-for (const args of [{}, null, { target: 'prod' }, 'live']) {
+for (const args of [{}, null, { target: 'prod' }, 'live', '{"target":"prod"}', '{not json', '[]']) {
   let calls = 0
   const { result } = await runReview(async () => { calls++; return completeLayer() }, args)
   assert.equal(calls, 0, `no agent runs without a valid target (${JSON.stringify(args)})`)
@@ -610,14 +610,20 @@ for (const preflight of [null, 'Error: no credential', { output: LOCK_LINE }]) {
   assert.ok(prompts.every((p) => p.includes('scripts/staging-db-readonly.mjs') && p.includes('NEVER call any Supabase MCP tool')))
   assert.ok(prompts.every((p) => !p.includes('via Supabase MCP')), 'staging prompts never point at the Supabase MCP')
 }
-{
+// Object args and the harness's JSON-string args both select the target.
+for (const args of [{ target: 'staging' }, '{"target":"staging"}']) {
   const { result } = await runReview(stagingAgent(async () => ({
     ...completeLayer(),
     evidenceSummary: 'Ran staging reads; output ended with STAGING_QUERY_OK fsnjredpmakbmhwowjjt.',
-  })), { target: 'staging' })
+  })), args)
   assert.equal(result.overallStatus, 'VERIFIED')
   assert.equal(result.clean, true)
   assert.equal(result.target, 'staging')
+}
+{
+  const { result } = await runReview(async () => completeLayer(), '{"target":"production"}')
+  assert.equal(result.overallStatus, 'VERIFIED', 'JSON-string production target runs')
+  assert.equal(result.target, 'production')
 }
 
 console.log('PASS truthful review-state regression tests')

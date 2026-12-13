@@ -17,7 +17,14 @@ export const meta = {
 // /notifications "orphan", "drop get_field_geojson" would have caused an outage).
 // Which database the review reads. Required: a run with no valid target does nothing
 // and returns BLOCKED, so it can never fall back to production by default.
-const TARGET = args && typeof args === 'object' ? args.target : args
+// The harness may pass args as a JSON-encoded string (see whole-codebase-audit.js).
+const TARGET = (() => {
+  let a = args
+  if (typeof a === 'string') {
+    try { a = JSON.parse(a) } catch {}
+  }
+  return a && typeof a === 'object' && !Array.isArray(a) ? a.target : a
+})()
 const STAGING_REF = 'fsnjredpmakbmhwowjjt'
 const STAGING = TARGET === 'staging'
 // Printed by scripts/staging-db-readonly.mjs only after the lock is written / a staging read succeeds.

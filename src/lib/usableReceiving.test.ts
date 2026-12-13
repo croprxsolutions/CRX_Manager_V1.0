@@ -17,6 +17,7 @@ describe('usable receipts', () => {
     expect(receiptUnitWarning('case', 'Gal')).toMatch(/case.*Gal.*without conversion/);
     expect(receiptUnitWarning(' gal ', 'Gal')).toBeNull();
     expect(receiptUnitWarning(null, 'Gal')).toBeNull();
+    expect(receiptUnitWarning('Unit', 'Ea')).toMatch(/Unit.*Ea.*validates the labels without conversion/);
   });
 
   it('only checks Short lines and requires a positive remainder', async () => {

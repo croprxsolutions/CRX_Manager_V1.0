@@ -966,6 +966,21 @@ describe('useUncertainMutationIntent', () => {
       return { firstTab, secondTab };
     }
 
+    it('accepts two consecutive receipts on the same screen with distinct keys', async () => {
+      const { result } = renderHook(() => useUncertainMutationIntent({
+        ...options, operation: 'receive_po_items', surface: 'quick-receive',
+      }));
+      const receipt = { batch: 'same delivery size' };
+      await act(async () => result.current.beginIntent(receipt, result.current.reviewedRequest));
+      const firstKey = result.current.getIdempotencyKey();
+      await act(async () => result.current.resolveIntent());
+      await act(async () => result.current.beginIntent(receipt, result.current.reviewedRequest));
+      expect(result.current.getPendingIdempotencyKey()).toBeTruthy();
+      expect(result.current.getIdempotencyKey()).not.toBe(firstKey);
+      await act(async () => result.current.resolveIntent());
+      expect(result.current.getPendingIdempotencyKey()).toBeNull();
+    });
+
     it('refuses a fresh confirmation when another tab finished during a balance read', async () => {
       const { firstTab, secondTab } = renderTwoTabs();
       const review = secondTab.result.current.reviewedRequest;

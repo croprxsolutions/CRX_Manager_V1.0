@@ -489,7 +489,7 @@ export default function NewPurchaseOrder() {
                     <th className="px-4 py-3 font-medium min-w-[220px]">Product</th>
                     <th className="px-4 py-3 font-medium w-28">Qty</th>
                     {isAdmin && <th className="px-4 py-3 font-medium w-32">Unit Cost</th>}
-                    <th className="px-4 py-3 font-medium w-24">Unit Size</th>
+                    <th className="px-4 py-3 font-medium w-24">Unit</th>
                     {isAdmin && <th className="px-4 py-3 font-medium w-32">Line Total</th>}
                     <th className="px-4 py-3 font-medium w-10" />
                   </tr>

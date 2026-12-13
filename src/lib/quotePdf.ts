@@ -104,6 +104,16 @@ function quoteDetails(data: PdfQuoteData): [string, string][] {
   ];
 }
 
+// Summed in whole cents, as the screen's pass total (computeQuoteTotals), so it matches the $/acre's dividend.
+function sectionTotal(section: PdfQuoteSection): number {
+  return section.items.reduce((cents, item) => cents + Math.round(exactRound2([item.total_price]) * 100), 0) / 100;
+}
+
+// F2 (PR 10, Mason 2026-12-13): the pass $/acre prints only on layouts showing the $/Acre column.
+function pdfPassRate(section: PdfQuoteSection, activeCols: string[]): number | null {
+  return activeCols.includes('price_per_acre') && section.per_acre != null ? section.per_acre : null;
+}
+
 export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
   const { default: jsPDF } = await import('jspdf');
   const { default: autoTable } = await import('jspdf-autotable');
@@ -230,12 +240,6 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
     content: PDF_COLUMN_DEFS[c].label,
     styles: { halign: colStyles[i]?.halign ?? ('left' as const) },
   }));
-  // Summed in whole cents, as the screen's pass total (computeQuoteTotals), so it matches the $/acre's dividend.
-  const sectionTotal = (section: PdfQuoteSection) =>
-    section.items.reduce((cents, item) => cents + Math.round(exactRound2([item.total_price]) * 100), 0) / 100;
-  // F2 (PR 10, Mason 2026-12-13): the pass $/acre prints only on layouts showing the $/Acre column.
-  const passRate = (section: PdfQuoteSection) =>
-    activeCols.includes('price_per_acre') && section.per_acre != null ? section.per_acre : null;
 
   for (const section of data.sections) {
     // The section needs room for its title, table heading and a row
@@ -280,7 +284,7 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.25);
     doc.setTextColor(...QUOTE_TEXT);
-    const rate = passRate(section);
+    const rate = pdfPassRate(section, activeCols);
     doc.text(`Section total: ${fmt(sectionTotal(section))}${rate != null ? `  ·  ${fmt(rate)} per acre` : ''}`, pageW - margin - 4.5, y + 11, { align: 'right' });
     y += 16;
 
@@ -298,7 +302,7 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
   doc.setFont('helvetica', 'normal');
   const totalsRows = data.sections.map((section) => {
     const amount = fmt(sectionTotal(section));
-    const rate = passRate(section);
+    const rate = pdfPassRate(section, activeCols);
     const label = rate != null ? [section.section_name, `(${fmt(rate)}/acre)`].filter(Boolean).join(' ') : section.section_name;
     const labelLines = doc.splitTextToSize(label, QUOTE_TOTALS_WIDTH - doc.getTextWidth(amount) - 9) as string[];
     return { labelLines, amount };

@@ -62,7 +62,7 @@ try {
   //    p_salesman_id signature beside its live one (prune the live one after the apply).
   // 52 after 2026-12-10 (#3324): retire the obsolete sales wrapper exception. Keep all four #3097 field entries.
   // 53 after 2026-12-11 (#3324): individually review the new field-load filing wrapper.
-  equal(actorEntries.length, 53, '53 reviewed actor contract sets');
+  equal(actorEntries.length, 55, '55 reviewed actor contract sets');
   for (const name of ['complete_delivery', 'start_and_complete_delivery']) {
     const migrated = actorEntries.filter((entry) => entry.violation_key.startsWith(`${name}(`));
     equal(migrated.map((entry) => entry.suspect_param).sort(), ['p_performed_by', 'p_signed_by'], `${name} keeps one entry per flagged parameter`);
@@ -92,6 +92,23 @@ try {
   for (const entry of poEntries) {
     const catalog = Object.entries(entry.reviewed_contracts).map(([function_key, contract_md5]) => ({ function_key, contract_md5 }));
     equal(subtractAllowlist('actor-forgery', [poRow], poEntries, catalog), [], 'each reviewed purchase-order variant clears its own flag');
+  }
+  for (const signature of [
+    'submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)',
+    'cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)',
+  ]) {
+    const variants = actorEntries.filter((entry) => entry.violation_key === signature);
+    equal(variants.length, 2, `${signature}: retain exactly the live and candidate contracts through rollout`);
+    const row = { violation_key: signature, suspect_param: 'p_performed_by' };
+    const catalogs = variants.map((entry) => Object.entries(entry.reviewed_contracts).map(([function_key, contract_md5]) => ({ function_key, contract_md5 })));
+    check(catalogs[0].find((item) => item.function_key === `public.${signature}`).contract_md5 !== catalogs[1].find((item) => item.function_key === `public.${signature}`).contract_md5,
+      `${signature}: live and candidate wrapper fingerprints differ`);
+    for (const catalog of catalogs) {
+      equal(subtractAllowlist('actor-forgery', [row], variants, catalog), [], `${signature}: each exact live/candidate contract is recognized`);
+      const wrapper = `public.${signature}`;
+      equal(subtractAllowlist('actor-forgery', [row], variants, catalog.map((item) => item.function_key === wrapper ? { ...item, contract_md5: '0'.repeat(32) } : item)).length,
+        1, `${signature}: a third wrapper body remains visible`);
+    }
   }
   const convertEntries = actorEntries.filter((entry) => entry.violation_key.startsWith('convert_quote_to_order('));
   equal(convertEntries.length, 2, 'convert_quote_to_order has exactly one current-live and one candidate contract set');

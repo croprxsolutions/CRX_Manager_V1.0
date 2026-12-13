@@ -1,0 +1,204 @@
+#!/usr/bin/env node
+/**
+ * Real-schema local proof for Office supplier PO view, submit and cancel permissions.
+ * Builds an offline replay, applies the candidate as one migration message, and uses
+ * separate authenticated Office credentials. No live database or business rows are used.
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import {
+  ROOT, USERS, id, buildContainer, applyAsOneMessage, removeContainer,
+  seedUsers, seed, attempt, asUser, scalar, psql
+} from './undo-paths/harness.mjs';
+
+const ADMIN = USERS.admin;
+const REP = USERS.rep;
+const OFFICE = id('f3608');
+const ENTITY = id('f3609');
+const VENDOR = id('f3610');
+const PRODUCT = id('f3611');
+const MIGRATION = path.join(ROOT, 'supabase/migrations/20270426200000_office_supplier_po_actions.sql');
+const REVERSE = path.join(ROOT, 'scripts/smoke/office-supplier-po-actions-reverse.sql');
+let keep = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
+
+function applyCandidate() {
+  const r = applyAsOneMessage(MIGRATION, { allowFailure: true });
+  assert.equal(r.status, 0, `candidate migration failed:\n${r.stderr}\n${r.stdout}`);
+}
+
+function assignOffice() {
+  psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
+    ('${OFFICE}', 'office-po@example.invalid', '{"full_name":"[PROVER] Office PO","role":"driver"}'::jsonb);`);
+  const result = attempt(ADMIN, asUser(`r := public.admin_update_profile('${OFFICE}', 'office', NULL, NULL, NULL, NULL, 'office-po-role')::text; v := r;`), { commit: true });
+  assert.match(result, /^ok\|/i, `admin could not assign Office: ${result}`);
+  assert.equal(scalar(`SELECT role || ':' || is_active FROM public.profiles WHERE id = '${OFFICE}';`), 'office:true');
+  psql(`INSERT INTO auth.users (id,email,raw_user_meta_data) VALUES ('${ENTITY}','office-po-entity@example.invalid','{"full_name":"[PROVER] Entity","role":"entity_recipient"}'::jsonb);
+    UPDATE public.profiles SET role='entity_recipient', is_active=true WHERE id='${ENTITY}';`);
+}
+
+function fixture() {
+  seed('office-supplier-po', `INSERT INTO public.vendors (id, name) VALUES ('${VENDOR}', '[PROVER] Office supplier') ON CONFLICT DO NOTHING;
+    INSERT INTO public.products (id, product_name, sku, unit_size, product_form, inventory_unit, is_active)
+      VALUES ('${PRODUCT}', '[PROVER] Office PO product', 'OFFICE-PO-3608', 'Gal', 'liquid', 'Gal', true) ON CONFLICT DO NOTHING;
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_on_order, unit_size)
+      VALUES ('${PRODUCT}', 'Main Warehouse', 20, 0, 'Gal') ON CONFLICT (product_id, location) DO UPDATE SET quantity_available = 20, quantity_on_order = 0;`);
+}
+
+function saveDraft(key) {
+  const result = attempt(REP, asUser(`r := public.save_purchase_order(NULL,
+    jsonb_build_object('po_number', '${key}', 'vendor', '${VENDOR}', 'status', 'draft'),
+    jsonb_build_array(jsonb_build_object('product_id', '${PRODUCT}', 'product_name', '[PROVER] Office PO product',
+      'quantity_ordered', 7, 'unit_size', 'Gal')),
+    '${REP}', '${key}-save')::text; v := r;`), { commit: true });
+  assert.match(result, /^ok\|/i, `rep draft setup failed: ${result}`);
+  const parsed = JSON.parse(result.slice(result.indexOf('|') + 1));
+  return parsed.po_id;
+}
+
+function officeCall(sql, { commit = true } = {}) {
+  return attempt(OFFICE, asUser(`r := ${sql}; v := COALESCE(r::text, '<null>');`), { commit });
+}
+
+function proveReverse(po) {
+  const reverse = readFileSync(REVERSE, 'utf8');
+  const result = psql(`BEGIN;\n${reverse}\n${`SELECT set_config('request.jwt.claims', '{"sub":"${OFFICE}","role":"authenticated"}', true);`}
+SELECT set_config('request.jwt.claim.sub', '${OFFICE}', true);
+SET LOCAL ROLE authenticated;
+DO $office_after_reverse$
+DECLARE n bigint;
+BEGIN
+  SELECT count(*) INTO n FROM public.purchase_orders WHERE id='${po}';
+  IF n<>0 THEN RAISE EXCEPTION 'PROOF_FAILED Office can still read PO after reverse'; END IF;
+  BEGIN
+    PERFORM public.submit_purchase_order('${po}', '${OFFICE}', 'office-3608-after-reverse');
+    RAISE EXCEPTION 'PROOF_FAILED Office submit still allowed after reverse';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM='PROOF_FAILED Office submit still allowed after reverse' OR SQLERRM NOT LIKE '%INSUFFICIENT_ROLE%' THEN RAISE; END IF;
+  END;
+END
+$office_after_reverse$;
+ROLLBACK;`, { allowFailure: true });
+  assert.equal(result.status, 0, `forward/reverse rollback proof failed:\n${result.stderr}\n${result.stdout}`);
+}
+
+try {
+  buildContainer({ stopBefore: '20270426200000_office_supplier_po_actions.sql' });
+  applyCandidate();
+  seedUsers();
+  assignOffice();
+  fixture();
+
+  const po = saveDraft('OFFICE-3608-SUBMIT');
+  const lineCount = attempt(OFFICE, asUser(`SELECT count(*) INTO n FROM public.purchase_orders WHERE id = '${po}';
+    IF n <> 1 THEN RAISE EXCEPTION 'Office cannot read PO header'; END IF;
+    SELECT count(*) INTO n FROM public.purchase_order_items WHERE purchase_order_id = '${po}'; v := n::text;`));
+  assert.equal(lineCount, 'ok|1', 'Office reads PO line through RLS');
+  assert.equal(scalar("SELECT (NOT has_column_privilege('authenticated', 'public.purchase_order_items', 'unit_cost_cents', 'SELECT'))::text;"), 'true', 'Office role retains cost column lock');
+  const costRead = attempt(OFFICE, asUser(`SELECT unit_cost_cents INTO n FROM public.purchase_order_items WHERE purchase_order_id = '${po}' LIMIT 1; v := n::text;`));
+  assert.match(costRead, /permission denied|insufficient privilege/i, `Office cannot read dollar cost values: ${costRead}`);
+
+  const beforeOnOrder = Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id = '${PRODUCT}' AND location = 'Main Warehouse';`));
+  const submitted = officeCall(`public.submit_purchase_order('${po}', '${OFFICE}', 'office-3608-submit')`);
+  assert.match(submitted, /^ok\|.*submitted/i, `Office submission failed: ${submitted}`);
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${po}';`), 'submitted');
+  assert.equal(Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id = '${PRODUCT}' AND location = 'Main Warehouse';`)), beforeOnOrder + 7, 'on-order quantity increases exactly by open PO remainder');
+  assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id = '${po}' AND event_type IN ('po_submitted','po_status_changed') AND performed_by = '${OFFICE}';`), '2', 'submit and status event belong to Office actor');
+
+  const replay = officeCall(`public.submit_purchase_order('${po}', '${OFFICE}', 'office-3608-submit')`);
+  assert.equal(replay, submitted, 'same-key retry returns saved result');
+  assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id = '${po}' AND event_type IN ('po_submitted','po_status_changed');`), '2', 'replay does not duplicate events');
+
+  const wrongActor = attempt(OFFICE, asUser(`r := public.submit_purchase_order('${po}', '${REP}', 'office-3608-wrong-actor'); v := r::text;`), { commit: true });
+  assert.match(wrongActor, /ACTOR_MISMATCH/i, 'Office cannot submit as another user');
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${po}';`), 'submitted', 'mismatched submit leaves status unchanged');
+  assert.equal(Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id = '${PRODUCT}' AND location = 'Main Warehouse';`)), beforeOnOrder + 7, 'mismatched submit leaves on-order quantity unchanged');
+  assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id = '${po}' AND event_type IN ('po_submitted','po_status_changed');`), '2', 'refusal has no duplicate activity');
+
+  const wrongCancelActor = attempt(OFFICE, asUser(`r := public.cancel_purchase_order('${po}', 'bad actor', '${REP}', 'office-3608-wrong-cancel-actor'); v := r::text;`), { commit: true });
+  assert.match(wrongCancelActor, /ACTOR MISMATCH/i, 'Office cannot cancel as another user');
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${po}';`), 'submitted', 'mismatched cancel leaves status unchanged');
+  assert.equal(Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id = '${PRODUCT}' AND location = 'Main Warehouse';`)), beforeOnOrder + 7, 'mismatched cancel leaves on-order quantity unchanged');
+
+  const cancelled = officeCall(`public.cancel_purchase_order('${po}', 'Office local proof', NULL, 'office-3608-cancel')`);
+  assert.match(cancelled, /^ok\|.*cancelled/i, `Office cancellation failed: ${cancelled}`);
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${po}';`), 'cancelled');
+  assert.equal(Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id = '${PRODUCT}' AND location = 'Main Warehouse';`)), beforeOnOrder, 'cancel removes the open remainder from on-order quantity');
+  assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id = '${po}' AND event_type = 'po_cancelled' AND performed_by = '${OFFICE}';`), '1', 'cancel event belongs to Office actor');
+  assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id = '${po}' AND event_type = 'po_status_changed' AND performed_by = '${OFFICE}';`), '2', 'submit and cancel status events belong to Office actor');
+  const recancel = officeCall(`public.cancel_purchase_order('${po}', 'Office local proof', NULL, 'office-3608-cancel-again')`);
+  assert.match(recancel, /already_cancelled/i, 'a second cancel reports already cancelled');
+  assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id = '${po}' AND event_type IN ('po_cancelled','po_status_changed');`), '3', 'recancel does not create more activity');
+
+  const draftForOfficeCancel = saveDraft('OFFICE-3608-OFFICE-CANCEL-DRAFT');
+  const beforeDraftCancel = Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id = '${PRODUCT}' AND location = 'Main Warehouse';`));
+  const cancelledDraft = officeCall(`public.cancel_purchase_order('${draftForOfficeCancel}', 'Office draft proof', NULL, 'office-3608-cancel-draft')`);
+  assert.match(cancelledDraft, /^ok\|.*cancelled/i, `Office can cancel another rep's eligible draft: ${cancelledDraft}`);
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${draftForOfficeCancel}';`), 'cancelled');
+  assert.equal(Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id = '${PRODUCT}' AND location = 'Main Warehouse';`)), beforeDraftCancel, 'cancelling a draft does not change on-order stock');
+  const crossActorCancelReplay = attempt(REP, asUser(`r := public.cancel_purchase_order('${draftForOfficeCancel}', 'Office draft proof', '${REP}', 'office-3608-cancel-draft'); v := r::text;`));
+  assert.match(crossActorCancelReplay, /IDEMPOTENCY|ACTOR_MISMATCH/i, `another actor cannot replay Office cancellation: ${crossActorCancelReplay}`);
+
+  const repOwnedPo = saveDraft('OFFICE-3608-REP-KEY');
+  const repSubmitted = attempt(REP, asUser(`r := public.submit_purchase_order('${repOwnedPo}', '${REP}', 'office-3608-rep-key'); v := r::text;`), { commit: true });
+  assert.match(repSubmitted, /^ok\|.*submitted/i, `rep idempotency fixture setup failed: ${repSubmitted}`);
+  const crossActorReplay = attempt(OFFICE, asUser(`r := public.submit_purchase_order('${repOwnedPo}', '${OFFICE}', 'office-3608-rep-key'); v := r::text;`));
+  assert.match(crossActorReplay, /IDEMPOTENCY|ACTOR_MISMATCH/i, `Office cannot reuse another actor's retry key: ${crossActorReplay}`);
+
+  for (const [name, uid] of [['driver', USERS.driver], ['applicator', USERS.applicator]]) {
+    const denied = attempt(uid, asUser(`r := public.submit_purchase_order('${po}', '${uid}', 'office-3608-${name}'); v := r::text;`));
+    assert.match(denied, /INSUFFICIENT_ROLE/i, `${name} stays refused: ${denied}`);
+  }
+  const entityDenied = attempt(ENTITY, asUser(`r := public.submit_purchase_order('${po}', '${ENTITY}', 'office-3608-entity'); v := r::text;`));
+  assert.match(entityDenied, /INSUFFICIENT_ROLE/i, `entity recipient stays refused: ${entityDenied}`);
+  assert.equal(scalar("SELECT (NOT has_function_privilege('anon','public.submit_purchase_order(uuid,uuid,text)','EXECUTE') AND NOT has_function_privilege('anon','public.cancel_purchase_order(uuid,text,uuid,text)','EXECUTE'))::text;"), 'true', 'anon cannot execute supplier PO mutations');
+
+  for (const table of ['product_supplier_links', 'supplier_price_observations']) {
+    assert.equal(scalar(`SELECT has_any_column_privilege('authenticated', 'public.${table}', 'SELECT')::text;`), 'false',
+      `no direct read grant for ${table}`);
+  }
+
+  seed('office-related-records', `INSERT INTO public.vendor_bills
+    (vendor_id, purchase_order_id, bill_number, bill_date, due_date, subtotal_cents, total_cents, status)
+    VALUES ('${VENDOR}', '${repOwnedPo}', 'OFFICE-3608-BILL', current_date, current_date + 30, 700, 700, 'unpaid');
+    INSERT INTO public.receiving_records (purchase_order_id, po_item_id, product_id, quantity_received, received_by)
+    SELECT purchase_order_id, id, product_id, 1, '${ADMIN}' FROM public.purchase_order_items WHERE purchase_order_id = '${repOwnedPo}';`);
+  for (const table of ['vendor_bills', 'receiving_records']) {
+    const rows = `FROM public.${table} WHERE purchase_order_id = '${repOwnedPo}'`;
+    assert.equal(scalar(`SELECT count(*) ${rows};`), '1', `missing ${table} fixture`);
+    const r = attempt(OFFICE, asUser(`SELECT count(*) INTO n ${rows}; v := n::text;`));
+    assert.equal(r, 'ok|0', `active Office must not see the ${table} row for a visible PO`);
+  }
+
+  for (const [name, call] of [
+    ['save_purchase_order', `public.save_purchase_order(NULL, '{}'::jsonb, '[]'::jsonb, '${OFFICE}', 'office-3608-forbidden-save')`],
+    ['delete_purchase_order', `public.delete_purchase_order('${po}', '${OFFICE}', 'office-3608-forbidden-delete')`],
+    ['get_admin_cost_fields', `public.get_admin_cost_fields('purchase_order_items', ARRAY['${PRODUCT}'::uuid])`],
+    ['receive_po_items', `public.receive_po_items('[]'::jsonb, '${OFFICE}', 'office-3608-forbidden-receive', false)`],
+    ['receive_po_items_with_excess_notice', `public.receive_po_items_with_excess_notice('[]'::jsonb, '${OFFICE}', 'office-3608-forbidden-receive-notice', false)`],
+    ['reverse_receiving_record', `public.reverse_receiving_record('${id('cafe')}', 'not Office', '${OFFICE}', 'office-3608-forbidden-reverse')`],
+    ['close_purchase_order_short', `public.close_purchase_order_short('${po}', 'not Office', 'office-3608-forbidden-close')`],
+    ['set_purchase_order_item_costs', `public.set_purchase_order_item_costs('${po}', '[]'::jsonb, 'not Office', '${OFFICE}', 'office-3608-forbidden-cost')`],
+  ]) {
+    const r = attempt(OFFICE, asUser(`r := ${call}; v := COALESCE(r::text, 'returned');`));
+    assert.match(r, /INSUFFICIENT_ROLE|Permission denied|NOT_AUTHORIZED|Admin access required|Only admins?/i, `${name} stays unavailable to Office: ${r}`);
+  }
+
+  const inactive = attempt(ADMIN, asUser(`r := public.admin_update_profile('${OFFICE}', NULL, NULL, NULL, false, NULL, 'office-3608-disable')::text; v := r;`), { commit: true });
+  assert.match(inactive, /^ok\|/i, `admin can deactivate proof Office user: ${inactive}`);
+  assert.equal(scalar(`SELECT is_active::text FROM public.profiles WHERE id = '${OFFICE}';`), 'false');
+  const inactiveDenied = attempt(OFFICE, asUser(`r := public.cancel_purchase_order('${po}', 'inactive proof', NULL, 'office-3608-inactive'); v := r::text;`));
+  assert.match(inactiveDenied, /INSUFFICIENT_ROLE/i, `inactive Office profile is refused: ${inactiveDenied}`);
+
+  const restoreOffice = attempt(ADMIN, asUser(`r := public.admin_update_profile('${OFFICE}', 'office', NULL, NULL, true, NULL, 'office-3608-reactivate')::text; v := r;`), { commit: true });
+  assert.match(restoreOffice, /^ok\|/i, `admin restores active Office for reverse proof: ${restoreOffice}`);
+  const rollbackPo = saveDraft('OFFICE-3608-ROLLBACK');
+  proveReverse(rollbackPo);
+
+  console.log('OFFICE_SUPPLIER_PO_ACTIONS_PROOF_PASS');
+} catch (error) {
+  keep = true;
+  throw error;
+} finally {
+  if (!keep) removeContainer();
+}

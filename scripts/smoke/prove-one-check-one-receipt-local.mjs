@@ -588,11 +588,11 @@ control('P31', 'callers built for the old signatures (no token argument, positio
 
 red('P30', 'owner, SECURITY DEFINER, search path and grants of all five functions are exactly the expected ones; no API role can call a helper or the inner function; the other prepay check writers are listed', () => {
   const want = [
-    '_check_duplicate_receipt_20261213:postgres:false:{search_path=public, pg_temp}:{postgres=X/postgres}',
-    '_create_prepay_check_splits_replay_impl_20261015:postgres:true:{search_path=public, pg_temp}:{postgres=X/postgres}',
-    '_normalize_check_ref_20261213:postgres:false:{search_path=public, pg_temp}:{postgres=X/postgres}',
-    'allocate_payment:postgres:true:{search_path=public, pg_temp}:{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}',
-    'create_prepay_check_splits:postgres:true:{search_path=public, pg_temp}:{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}',
+    '_check_duplicate_receipt_20261213:postgres:false:{"search_path=public, pg_temp"}:{postgres=X/postgres}',
+    '_create_prepay_check_splits_replay_impl_20261015:postgres:true:{"search_path=public, pg_temp"}:{postgres=X/postgres}',
+    '_normalize_check_ref_20261213:postgres:false:{"search_path=public, pg_temp"}:{postgres=X/postgres}',
+    'allocate_payment:postgres:true:{"search_path=public, pg_temp"}:{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}',
+    'create_prepay_check_splits:postgres:true:{"search_path=public, pg_temp"}:{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}',
   ].join('\n');
   const got = localSql(`SELECT string_agg(proname || ':' || pg_get_userbyid(proowner) || ':' || prosecdef || ':' || COALESCE(proconfig::text, '') || ':' || COALESCE(proacl::text, '<default>'), E'\\n' ORDER BY proname)
     FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('allocate_payment', 'create_prepay_check_splits', '_create_prepay_check_splits_replay_impl_20261015', '_normalize_check_ref_20261213', '_check_duplicate_receipt_20261213')`);
@@ -613,14 +613,14 @@ red('P16r', 'the reverse script restores the previous functions exactly (an old-
   const farm = newFarm('P16r');
   let reversed = false;
   try {
-    localSql(`BEGIN;\n${rev}\nCOMMIT;`); reversed = true;
+    localSql(`BEGIN;\nSET LOCAL ROLE postgres;\n${rev}\nCOMMIT;`); reversed = true;
     assert.equal(localSql(`SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('_normalize_check_ref_20261213', '_check_duplicate_receipt_20261213')`), '0');
     okResult(pay(admin, farm, { total: 10001, ref: REF }), 'payment on the restored function');
     okResult(prepay(admin, farm, { ref: REF, total: 10001 }), 'the same check in prepay on the restored function (the hole is back, as before the change)');
     const tab = pay(admin, farm, { total: 10001, ref: 'P34', token: 'abc' });
     assert(!tab.ok && /p_confirm_duplicate_token|does not exist|Could not find/.test(tab.err), `a tab sending the token must fail on the old signature: ${tab.err ?? tab.out}`);
   } finally {
-    if (reversed) localSql(`BEGIN;\n${fwd}\nCOMMIT;`);
+    if (reversed) localSql(`BEGIN;\nSET LOCAL ROLE postgres;\n${fwd}\nCOMMIT;`);
   }
   const fresh = newFarm('P16r2');
   okResult(pay(admin, fresh, { total: 10001, ref: REF }), 'payment after re-applying');

@@ -21,7 +21,7 @@ BEGIN
       ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', 'ee89ee5e8a088381274dc6d7b105b283'),
       ('public.create_prepay_check_splits(uuid,text,jsonb,uuid,text,bigint,text)', '23867467579ea2f3eda73c4e0ba1adda'),
       ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', 'afa544bad9674e82ecaacc0b606fce4d'),
-      ('public._normalize_check_ref_20261213(text)', '13a9329fca30226ba1592a01eee1fcde'),
+      ('public._normalize_check_ref_20261213(text)', 'cff81288ff23d158b29319054c43fe55'),
       ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text)', '17e42d855a7c0a99802d2f6ce2af4f44')
     ) AS e(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)

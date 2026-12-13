@@ -58,8 +58,8 @@ CREATE FUNCTION public._normalize_check_ref_20261213(p_ref text)
  STABLE
  SET search_path TO 'public', 'pg_temp'
 AS $function$
-  -- The one rule for "same check number": NFC, strip everything that is not a letter or digit, then lowercase.
-  SELECT COALESCE(lower(regexp_replace(normalize(p_ref, NFC), '[^[:alnum:]]', '', 'g')), '');
+  -- The one rule for "same check number": NFC, strip everything that is not a letter or digit, then lowercase. ICU collation so the rule does not depend on the server locale.
+  SELECT COALESCE(lower(regexp_replace(normalize(p_ref, NFC) COLLATE "und-x-icu", '[^[:alnum:]]', '', 'g') COLLATE "und-x-icu"), '');
 $function$;
 REVOKE ALL ON FUNCTION public._normalize_check_ref_20261213(text) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -759,7 +759,7 @@ BEGIN
       ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', 'ee89ee5e8a088381274dc6d7b105b283', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.create_prepay_check_splits(uuid,text,jsonb,uuid,text,bigint,text)', '23867467579ea2f3eda73c4e0ba1adda', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', 'afa544bad9674e82ecaacc0b606fce4d', true, '{postgres=X/postgres}'),
-      ('public._normalize_check_ref_20261213(text)', '13a9329fca30226ba1592a01eee1fcde', false, '{postgres=X/postgres}'),
+      ('public._normalize_check_ref_20261213(text)', 'cff81288ff23d158b29319054c43fe55', false, '{postgres=X/postgres}'),
       ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text)', '17e42d855a7c0a99802d2f6ce2af4f44', false, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)

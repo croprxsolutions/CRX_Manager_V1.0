@@ -288,6 +288,13 @@ describe('FieldWorkReview', () => {
     expect(await screen.findAllByText('Differs from the other pass on this field and day in: crew.')).toHaveLength(2);
   });
 
+  it('look-alikes compare the saved rate, not its rounded text (Sol r3)', async () => {
+    tables.job_applied_records = [{ id: 'R1', carrier_rate_gpa: 8.0001 }, { id: 'R2', carrier_rate_gpa: 8.0004 }];
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), pass({ record_id: 'R2', duplicate: true })] }), error: null });
+    show();
+    expect(await screen.findAllByText('Differs from the other pass on this field and day in: gallons per acre.')).toHaveLength(2);
+  });
+
   it('a zero-acre note on the same field and day is not a look-alike (Sol r1)', async () => {
     tables.job_applied_records = [{ id: 'R1', carrier_rate_gpa: 10 }, { id: 'R2', carrier_rate_gpa: 10 }, { id: 'R3', carrier_rate_gpa: 10 }];
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), pass({ record_id: 'R2', duplicate: true }), pass({ record_id: 'R3', applied_acres: 0, notes: 'missed the corner' })] }), error: null });

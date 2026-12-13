@@ -271,7 +271,10 @@ export default function FieldView() {
 
   // Per-job expanded detail, fetched lazily on first expand and cached.
   const [details, setDetails] = useState<Record<string, CardDetail>>({});
-  const [detailLoading, setDetailLoading] = useState<string | null>(null);
+  // Every detail version still loading: one card's read must not hide another's spinner (Sol r3).
+  const [detailLoading, setDetailLoading] = useState<ReadonlySet<string>>(new Set());
+  const expandedRef = useRef<string | null>(null);
+  useEffect(() => { expandedRef.current = expandedId; }, [expandedId]);
   const inFlightDetail = useRef<Set<string>>(new Set());
   // Job id -> the newest detail version asked for: an older version's failure must not report over the current card.
   const latestDetailKey = useRef<Map<string, string>>(new Map());
@@ -588,7 +591,7 @@ export default function FieldView() {
     if (details[cacheKey]) return; // cached
     if (inFlightDetail.current.has(cacheKey)) return; // already fetching this exact set
     inFlightDetail.current.add(cacheKey);
-    setDetailLoading(cacheKey);
+    setDetailLoading((current) => new Set(current).add(cacheKey));
     latestDetailKey.current.set(card.job_id, cacheKey);
     try {
       // The customer embed carries who to call and where the farm ships to (crew read it through customers_crew).
@@ -659,11 +662,12 @@ export default function FieldView() {
       setDetails((prev) => ({ ...prev, [cacheKey]: detail }));
     } catch (err) {
       Sentry.captureException(err, { tags: { source: 'fetch', action: 'field_view_card_detail' } });
-      if (latestDetailKey.current.get(card.job_id) === cacheKey) toast('error', 'Failed to load job details');
+      // Only for the card still open, at its newest version (Sol r2, r3).
+      if (latestDetailKey.current.get(card.job_id) === cacheKey && expandedRef.current === card.job_id) toast('error', 'Failed to load job details');
     } finally {
       inFlightDetail.current.delete(cacheKey);
       // An older version's request settling first must not clear the loading state of the current one (Sol r1).
-      setDetailLoading((current) => (current === cacheKey ? null : current));
+      setDetailLoading((current) => { const next = new Set(current); next.delete(cacheKey); return next; });
     }
   }, [details, office, toast]);
 
@@ -865,7 +869,7 @@ export default function FieldView() {
     const badge = jobStatusToDispatchBadge(card.job_status);
     const expanded = expandedId === card.job_id;
     const detail = details[cardDetailCacheKey(card)];
-    const isDetailLoading = detailLoading === cardDetailCacheKey(card);
+    const isDetailLoading = detailLoading.has(cardDetailCacheKey(card));
     const isTerminal = isTerminalJobStatus(card.job_status);
     const dateLabel = card.job_date
       // parseLocalDate, not new Date(): a bare YYYY-MM-DD parses as UTC midnight

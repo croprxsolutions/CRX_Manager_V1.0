@@ -15,7 +15,7 @@ import Select from '../ui/Select';
 import { useToast } from '../ui/Toast';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { PassActions, PassCard } from './FieldWorkPassCard';
-import { acres, clock, day, fieldWorkErrorMessage, lookAlikeDifferences, passRecordFacts, suggestedClosureAcres, passWhere, rateText, type Names, type FieldJobWork, type FieldWorkField, type FieldWorkPass } from './fieldWorkReviewModel';
+import { acres, clock, day, fieldWorkErrorMessage, lookAlikeDifferences, passRecordFacts, suggestedClosureAcres, passWhere, type Names, type FieldJobWork, type FieldWorkField, type FieldWorkPass } from './fieldWorkReviewModel';
 import { generateIdempotencyKey } from '../../lib/idempotency';
 import { distinctLabels, readFieldTags, readFieldWorkDetails, type FieldWorkDetails } from './fieldWorkDetails';
 
@@ -217,11 +217,12 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
     'acres left': `${pass.field.acres_left ?? 0}:${pass.field.resume_note ?? ''}`,
     'applicator': who(pass),
     'rig': rig(pass) ?? '',
-    'gallons per acre': rateText(details?.rates.get(pass.record_id)),
+    // The saved rate itself: the shown text rounds, and a rounded match can still file a different volume (Sol r3).
+    'gallons per acre': String(details?.rates.get(pass.record_id)),
     'tanks': pass.segments.map((s) => `${s.load_id}:${s.applied_acres}`).sort().join(','),
     'weather': record(pass).weather,
-    // Compared by the members filed, not their names: two crews can each have a member of the same name (Sol r1).
-    'crew': details?.crew ? [...(pass.crew_member_ids ?? [])].sort().join(',') : record(pass).crew,
+    // The members filed and the names filed: same-named members of two crews (Sol r1), or one member renamed (Sol r3).
+    'crew': `${[...(pass.crew_member_ids ?? [])].sort().join(',')}|${record(pass).crew}`,
     'restricted-use answers': record(pass).answers,
     'note': pass.notes ?? '',
   });

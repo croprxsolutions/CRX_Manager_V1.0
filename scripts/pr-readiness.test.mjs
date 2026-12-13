@@ -256,6 +256,7 @@ assert.match(formatBlock(7, { title: "t", statusCheckRollup: [failRun] }, { node
   assert.match(line("Builder: Codex Terra", {}, [{ filename: "docs/d.md", previous_filename: "src/app.ts" }]), /WARNING - .*no `Final Opus review:` line/);
   assert.match(line(`Builder: Codex Terra\n${rec}`, {}, null), /WARNING - the PR's file list was not read/);
   assert.match(line(`Builder: Codex Terra\n${rec}`, {}, ["src/x.ts"], () => false), /WARNING - no clean Opus receipt/);
+  assert.match(line(`Builder: Codex Terra\n${rec.replace("CLEAN", "SETTLED").replace("findings: none", "findings: 1 LOW fixed")}`), /CHECK BY HAND - .*real output/, "SETTLED is a check-by-hand line, never recorded");
 }
 
 console.log("pr-readiness.test: all assertions passed");

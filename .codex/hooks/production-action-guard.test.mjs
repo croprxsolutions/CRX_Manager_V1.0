@@ -4202,7 +4202,6 @@ try {
       const record = (verdict, findings) => `Final Opus review: head: ${stale.sha} | model: claude-opus-5-5 | effort: high | scope: whole PR diff vs origin/staging | verdict: ${verdict} | findings: ${findings} | unresolved: none`;
       const withBody = (body) => JSON.stringify({ ...JSON.parse(prAt(githubBase)), number: 123, body });
       const prFiles = "modified\tsrc/components/Label.tsx\t";
-      const ghCalls = [];
       const merge = (body, files = prFiles) => {
         const written = [];
         const real = process.stderr.write;
@@ -4210,18 +4209,20 @@ try {
         let verdict;
         try {
           verdict = evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: `gh pr merge 123 --squash${PIN}` },
-            repoDir: stale.repo, nowMs: now, prFiles: files, runGh: (args) => { ghCalls.push(args); return withBody(body); } });
+            repoDir: stale.repo, nowMs: now, prFiles: files, runGh: () => withBody(body) });
         } finally { process.stderr.write = real; }
-        return { verdict, notice: written.filter((s) => /FINAL OPUS REVIEW WARNING/.test(s)).join("") };
+        return { verdict, notice: written.filter((s) => /FINAL OPUS REVIEW/.test(s)).join("") };
       };
       const missing = merge("## Proof\nBuilder: Codex Terra\n");
       assert.equal(missing.verdict.blocked, false, `the warning never refuses a merge the gates allow: ${missing.verdict.reason || ""}`);
       assert.match(missing.notice, /^CODEX PRODUCTION GATE: FINAL OPUS REVIEW WARNING for #123 .*no `Final Opus review:` line.*not permission to land/);
-      const callsBefore = ghCalls.length;
       const settled = merge(`## Proof\nBuilder: Codex Terra\n${record("SETTLED", "1 LOW follow-up #1")}\n`);
       assert.equal(settled.verdict.blocked, false);
-      assert.equal(settled.notice, "", "a complete SETTLED record on the head prints nothing");
-      assert.equal(ghCalls.length - callsBefore, callsBefore, "the notice adds no GitHub call: both merges make the same calls");
+      assert.match(settled.notice, /FINAL OPUS REVIEW CHECK BY HAND for #123 .*real output/, "a SETTLED record is always a check-by-hand notice");
+      // In memory only, pinned at source: the notice closure makes no Git or GitHub call and reads no receipt.
+      const allowedBody = /const allowed = \(\) => \{([\s\S]*?)\n  \};/.exec(readFileSync(new URL("./production-action-guard.mjs", import.meta.url), "utf8"))?.[1] ?? "";
+      assert.ok(allowedBody.includes("finalOpusReviewCheck") && !/runGh|runGit|execFileSync|spawnSync|cleanReceipt|commits/.test(allowedBody),
+        "the notice adds no Git or GitHub call and reads no receipt or commit messages");
       // The gate reads only what it holds in memory: no receipt (readiness alone checks that), no commit messages.
       assert.equal(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "none")}\n`).notice, "", "a complete CLEAN record prints nothing; the gate reads no receipt");
       assert.match(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "1 HIGH pending")}\n`).notice, /says CLEAN but `findings` is not `none`/, "a contradictory CLEAN warns");

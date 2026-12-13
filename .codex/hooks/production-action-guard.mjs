@@ -811,8 +811,8 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
   let laneFiles = null;
   const allowed = () => {
     try {
-      const { problems } = finalOpusReviewCheck({ body: pullRequest.body, headSha: pullRequest.headRefOid, headRefName: pullRequest.headRefName, author: pullRequest.author?.login, files: laneFiles });
-      process.stderr.write(finalOpusWarning("CODEX PRODUCTION GATE", pullRequest.number, problems));
+      const result = finalOpusReviewCheck({ body: pullRequest.body, headSha: pullRequest.headRefOid, headRefName: pullRequest.headRefName, author: pullRequest.author?.login, files: laneFiles });
+      process.stderr.write(finalOpusWarning("CODEX PRODUCTION GATE", pullRequest.number, result));
     } catch { /* notice only: never turns an allow into a refusal */ }
     return { blocked: false, advisoryRequest: request };
   };

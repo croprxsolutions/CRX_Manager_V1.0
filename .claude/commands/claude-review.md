@@ -59,16 +59,30 @@ For a branch review:
 node scripts/run-claude-review.mjs --scope base-main --model opus --effort high --timeout-ms 900000 --reason "<what Claude should review>"
 ```
 
-For a Codex feature branch targeting staging, run the trusted base version of the wrapper. If the branch changes the wrapper itself, or the trusted version lacks `base-staging`, supply the exact frozen staging diff to a separate read-only review with the trusted runner.
+For a Codex feature branch targeting staging, run the trusted base version of the wrapper. If the branch changes the wrapper or its local import (`.claude/hooks/review-receipt-lib.mjs`), or the trusted version lacks `base-staging`, supply the exact frozen staging diff to a separate read-only review with the trusted runner.
 
 ```powershell
 git fetch origin refs/heads/staging:refs/remotes/origin/staging
 if ($LASTEXITCODE -ne 0) { throw 'Could not refresh origin/staging' }
 $dirty = git status --porcelain
 if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Use a clean checkout before reviewing' }
-git diff --no-ext-diff --no-textconv --quiet origin/staging HEAD -- scripts/run-claude-review.mjs
+git diff --no-ext-diff --no-textconv --quiet origin/staging HEAD -- scripts/run-claude-review.mjs .claude/hooks/review-receipt-lib.mjs
 if ($LASTEXITCODE -ne 0) { throw 'Use the trusted runner with the frozen staging diff' }
 node scripts/run-claude-review.mjs --scope base-staging --model claude-opus-5-5 --effort high --timeout-ms 900000 --reason "Review the full staging feature branch diff before push"
+```
+
+Trusted frozen-diff fallback: from a clean checkout of `origin/staging` (so its wrapper is the trusted one), freeze the PR's whole diff as one commit whose parent is the merge base and whose files are the PR head's, then review that commit. Its diff is exactly what `base-staging` would review. Record `trusted frozen-diff fallback: commit <frozen sha>` (`ship.md` › Final Opus review); anyone can check the binding with `git rev-parse <frozen>^{tree} <head>^{tree}` (equal) and `git rev-parse <frozen>^` (the merge base).
+
+```powershell
+$head = '<40-character PR head>'
+git fetch origin "refs/pull/<number>/head"
+if ($LASTEXITCODE -ne 0 -or (git rev-parse FETCH_HEAD) -ne $head) { throw 'The PR head could not be fetched or has moved' }
+git diff --no-ext-diff --no-textconv --quiet origin/staging HEAD -- scripts/run-claude-review.mjs .claude/hooks/review-receipt-lib.mjs
+if ($LASTEXITCODE -ne 0) { throw 'This checkout is not running the trusted wrapper' }
+$base = git merge-base origin/staging $head
+$frozen = git commit-tree "$head^{tree}" -p $base -m "Frozen whole PR diff of $head"
+if ($LASTEXITCODE -ne 0) { throw 'Could not freeze the PR diff' }
+node scripts/run-claude-review.mjs --scope commit --commit $frozen --model claude-opus-5-5 --effort high --timeout-ms 900000 --reason "Trusted frozen-diff fallback: whole PR diff of $head vs origin/staging"
 ```
 
 For one commit:

@@ -551,8 +551,8 @@ function gateRequest(request) {
     if (base !== "staging") return;
     // A crash here would exit the hook and so refuse the merge: the notice must never change the verdict.
     try {
-      const { problems } = finalOpusReviewCheck({ body: pr.body, headSha: pr.headRefOid, headRefName: pr.headRefName, author: pr.author?.login, files: laneFiles });
-      process.stderr.write(finalOpusWarning("PR MERGE GATE", pr.number, problems));
+      const result = finalOpusReviewCheck({ body: pr.body, headSha: pr.headRefOid, headRefName: pr.headRefName, author: pr.author?.login, files: laneFiles });
+      process.stderr.write(finalOpusWarning("PR MERGE GATE", pr.number, result));
     } catch { /* notice only */ }
   };
   // Staging-first: main takes only the release and hotfixes, merged by Taha or Mason (sol-risk-lib.mjs).

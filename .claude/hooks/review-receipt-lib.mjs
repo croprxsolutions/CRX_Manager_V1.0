@@ -3,8 +3,8 @@
 // builder (Terra). A clean Sol proof on the same commit stands in for it (Sol-list changes stop
 // Luna after two rounds). Codex's push guard REFUSES a push with neither (Mason, 2026-12-09:
 // "Luna required, hard block"); before that it only warned (2026-12-03). The Opus 5.5 pre-push
-// review was dropped the same day; run-claude-review.mjs still writes its receipt (any clean Opus 5.5 run on the
-// commit, whatever its scope or effort), which only pr-readiness's final Opus review line reads, as a hint
+// review was dropped the same day; run-claude-review.mjs still writes its receipt (a clean Opus 5.5 base-main or
+// base-staging run on the commit, whatever its effort), which only pr-readiness's final Opus review line reads, as a hint
 // (final-opus-review-lib.mjs, 2026-12-13).
 // A receipt marks that a review ran on this computer. It is a guard against a forgotten review,
 // not a proof: the Sol gate's own proof file is what the merge gates check.

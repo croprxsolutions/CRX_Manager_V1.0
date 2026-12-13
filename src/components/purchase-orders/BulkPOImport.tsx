@@ -681,7 +681,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
   // ---------- render ----------
 
   return (
-    <Modal open={open} onClose={handleClose} title="Import POs from Documents" size="large">
+    <Modal open={open} onClose={handleClose} closeDisabled={uploading} title="Import POs from Documents" size="large">
       <div className="space-y-4" style={{ maxWidth: '900px' }}>
         {/* Instructions */}
         <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">

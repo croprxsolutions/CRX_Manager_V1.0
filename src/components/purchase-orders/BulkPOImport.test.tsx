@@ -218,6 +218,9 @@ describe('BulkPOImport', () => {
     expect(screen.getByText('Complete every product line or remove unwanted lines to use this upload.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
 
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(defaultProps.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
     expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order', expect.objectContaining({
       p_po_payload: expect.objectContaining({ notes: expect.stringContaining('COMPLETE.pdf') }),
@@ -227,6 +230,10 @@ describe('BulkPOImport', () => {
     expect(screen.getByText('Complete every product line or remove unwanted lines to use this upload.')).toBeInTheDocument();
     expect(screen.queryByText(/successfully imported:/i)).not.toBeInTheDocument();
     expect(defaultProps.onSuccess).not.toHaveBeenCalled();
+    const close = screen.getByRole('button', { name: 'Close' });
+    await waitFor(() => expect(close).toBeEnabled());
+    fireEvent.click(close);
+    expect(defaultProps.onSuccess).toHaveBeenCalledTimes(1);
   });
 
   it('does not silently omit a PO when every row quantity is cleared', async () => {

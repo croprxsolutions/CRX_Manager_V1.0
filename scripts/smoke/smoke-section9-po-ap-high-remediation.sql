@@ -188,6 +188,15 @@ BEGIN
 
   -- Post-installation proof. The exception blocks roll back an unexpected success as well.
   BEGIN
+    PERFORM public.receive_po_items_with_excess_notice(
+      jsonb_build_array(jsonb_build_object('po_item_id', v_po_item, 'quantity', 4, 'condition', 'short'),
+        jsonb_build_object('po_item_id', v_po_item, 'quantity', 8, 'condition', 'good')),
+      v_admin, 'smk-s9-mixed-filled-short-' || v_suffix, false);
+    RAISE EXCEPTION 'SMOKE_FAIL: accepted a Short completed within the same receipt';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
+  END;
+  BEGIN
     PERFORM public.receive_po_items(
       jsonb_build_array(jsonb_build_object('po_item_id', v_po_item, 'quantity', 12, 'condition', 'short')),
       v_admin, 'smk-s9-filled-short-' || v_suffix, false);

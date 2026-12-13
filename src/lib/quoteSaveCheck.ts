@@ -32,6 +32,25 @@ export interface SaveProblem {
   target: SaveProblemTarget;
 }
 
+type LineField = Extract<SaveProblemTarget, { kind: 'line' }>['field'];
+
+/** What one product line is missing, each with the box to fix. */
+function lineProblems(item: SaveCheckItem): [LineField, string][] {
+  // In units_direct mode, only total_units_needed is required.
+  if (item.calc_mode === 'units_direct') {
+    return (item.total_units_needed ?? 0) <= 0 ? [['Quantity', 'has no units needed set.']] : [];
+  }
+  // rate_acres mode: rate, unit and acres.
+  const rate = item.actual_rate ?? 0;
+  const acres = item.acres ?? 0;
+  if (rate === 0 && acres === 0) return [['Actual rate', 'has no rate or acres set.']];
+  const found: [LineField, string][] = [];
+  if (rate > 0 && !item.rate_unit) found.push(['Rate unit', 'has a rate but no rate unit. Please select one.']);
+  if (rate > 0 && !(acres > 0)) found.push(['Acres', 'has a rate but no acres. Both are required.']);
+  if (acres > 0 && !(rate > 0)) found.push(['Actual rate', 'has acres but no rate. Both are required.']);
+  return found;
+}
+
 /** Every plain form problem, in page order (the first is where the page jumps). */
 export function findQuoteSaveProblems<Item extends SaveCheckItem>(input: {
   customerId: string | null | undefined;
@@ -57,25 +76,12 @@ export function findQuoteSaveProblems<Item extends SaveCheckItem>(input: {
     }
     for (const item of sec.items) {
       if (!item.product_id) continue;
-      const add = (field: Extract<SaveProblemTarget, { kind: 'line' }>['field'], what: string) => problems.push({
-        message: `"${input.productName(item) || 'An item'}" in "${sec.section_name}" ${what}`,
-        target: { kind: 'line', sectionKey: sec._key, itemKey: item._key, field },
-      });
-      // In units_direct mode, only total_units_needed is required.
-      if (item.calc_mode === 'units_direct') {
-        if ((item.total_units_needed ?? 0) <= 0) add('Quantity', 'has no units needed set.');
-        continue;
+      for (const [field, what] of lineProblems(item)) {
+        problems.push({
+          message: `"${input.productName(item) || 'An item'}" in "${sec.section_name}" ${what}`,
+          target: { kind: 'line', sectionKey: sec._key, itemKey: item._key, field },
+        });
       }
-      // rate_acres mode: rate, unit and acres.
-      const rate = item.actual_rate ?? 0;
-      const acres = item.acres ?? 0;
-      if (rate === 0 && acres === 0) {
-        add('Actual rate', 'has no rate or acres set.');
-        continue;
-      }
-      if (rate > 0 && !item.rate_unit) add('Rate unit', 'has a rate but no rate unit. Please select one.');
-      if (rate > 0 && !(acres > 0)) add('Acres', 'has a rate but no acres. Both are required.');
-      if (acres > 0 && !(rate > 0)) add('Actual rate', 'has acres but no rate. Both are required.');
     }
   }
   return problems;

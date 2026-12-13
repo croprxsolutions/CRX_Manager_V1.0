@@ -257,13 +257,63 @@ describe('FieldWorkReview', () => {
     expect(screen.queryByRole('button', { name: /^Close remaining acres/ })).not.toBeInTheDocument();
   });
 
-  it('a tank that carried mix from an earlier tank says so', async () => {
-    tables.field_loads = [{ id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 50 }];
-    tables.field_load_inputs = [{ load_id: 'L1', revision_id: 'V1', product_name: 'Weedout', input_amount: 10, input_unit: 'gal', is_carried_in: false },
-      { load_id: 'L1', revision_id: 'V1', product_name: 'Grassout', input_amount: 2, input_unit: 'gal', is_carried_in: true }];
+  it('a tank shows its full volume and the products carried in from earlier tanks, two tanks back (#3431)', async () => {
+    tables.field_loads = [
+      { id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 300, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 100, carried_in_from_load_id: 'L0' },
+      { id: 'L0', confirmed_at: '2026-11-30T14:00:00Z', finished_gallons: 150, mixed_by_name: 'Pat Mixer', current_revision_id: 'V0', carried_in_gallons: 50, carried_in_from_load_id: 'LA' },
+      { id: 'LA', confirmed_at: '2026-11-29T14:00:00Z', finished_gallons: 100, mixed_by_name: 'Pat Mixer', current_revision_id: 'VA', carried_in_gallons: 0, carried_in_from_load_id: null }];
+    tables.field_load_inputs = [
+      { load_id: 'L1', revision_id: 'V1', product_name: 'Boost', input_amount: 1, input_unit: 'gal', stock_amount: 1, stock_unit: 'gal' },
+      { load_id: 'L0', revision_id: 'V0', product_name: 'Weedout', input_amount: 20, input_unit: 'gal', stock_amount: 20, stock_unit: 'gal' },
+      { load_id: 'LA', revision_id: 'VA', product_name: 'Grassout', input_amount: 8, input_unit: 'qt', stock_amount: 8, stock_unit: 'qt' }];
     rpc.mockResolvedValueOnce({ data: work(), error: null });
     show();
-    expect(await screen.findByText(/Weedout 10 gal, Grassout 2 gal \(carried in\); includes 50 gal carried in from an earlier tank$/)).toBeInTheDocument();
+    // Half of L0 (100 of 200 gal) came forward, and L0 held a quarter of LA's tank.
+    expect(await screen.findByText(/^40 ac from: Tank mixed Dec 1, 8:00 AM by Pat Mixer, 400 gal: Boost 1 gal; carried in from an earlier tank: 100 gal holding Grassout 2 qt, Weedout 10 gal$/)).toBeInTheDocument();
+  });
+
+  it('a carried-in tank that cannot be read says so instead of looking empty', async () => {
+    tables.field_loads = [{ id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 50, carried_in_from_load_id: 'LX' }];
+    tables.field_load_inputs = [{ load_id: 'L1', revision_id: 'V1', product_name: 'Weedout', input_amount: 10, input_unit: 'gal', is_carried_in: false, stock_amount: 10, stock_unit: 'gal' }];
+    rpc.mockResolvedValueOnce({ data: work(), error: null });
+    show();
+    expect(await screen.findByText(/450 gal: Weedout 10 gal; carried in from an earlier tank: 50 gal \(its products could not be read\)$/)).toBeInTheDocument();
+  });
+
+  it('look-alike passes show weather, crew and restricted-use answers, and say where they differ (#3446)', async () => {
+    tables.job_applied_records = [{ id: 'R1', carrier_rate_gpa: 10 }, { id: 'R2', carrier_rate_gpa: 10 }];
+    tables.job_applied_record_crew = [{ application_record_id: 'R1', member_name_snapshot: 'Ann Crew' }];
+    const weather = { time: '09:00', temp_f: 70, wind_direction: 'NW', wind_mph: 5, humidity_pct: 40 };
+    const answered = { ...pass().field, rup_values: [{ prompt_id: 'P1', label: 'Wind check', product_id: null, value: 'Done' }] };
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true, start_weather: weather }), pass({ record_id: 'R2', duplicate: true, field: answered })] }), error: null });
+    show();
+    expect(await screen.findByText('Weather: start 09:00: 70°F, wind NW 5 mph, 40% humidity')).toBeInTheDocument();
+    expect(screen.getByText('Crew: Ann Crew')).toBeInTheDocument();
+    expect(screen.getByText('Restricted-use answers: Wind check: Done')).toBeInTheDocument();
+    expect(screen.getAllByText('Differs from the other pass on this field and day in: weather, crew, restricted-use answers.')).toHaveLength(2);
+  });
+
+  it('look-alike passes that match in every shown detail say so', async () => {
+    tables.job_applied_records = [{ id: 'R1', carrier_rate_gpa: 10 }, { id: 'R2', carrier_rate_gpa: 10 }];
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), pass({ record_id: 'R2', duplicate: true })] }), error: null });
+    show();
+    expect(await screen.findAllByText('Matches the other pass on this field and day in every detail shown.')).toHaveLength(2);
+    expect(screen.getAllByText('Crew: none')).toHaveLength(2);
+    expect(screen.getAllByText('Weather: none recorded')).toHaveLength(2);
+  });
+
+  it('the link picker tells same-named fields apart by acres, and holds back ones it cannot (#3430)', async () => {
+    tables.fields = [];
+    const noteOnly = pass({ field: { ...pass().field, field_id: null, field_name: null, extra_field: true, extra_field_note: 'corner by the creek' } } as Partial<FieldWorkPass>);
+    rpc.mockResolvedValueOnce({ data: work({ fields: [], passes: [noteOnly] }), error: null })
+      .mockResolvedValueOnce({ data: [{ field_id: 'F7', field_name: 'Creek', acres: 20 }, { field_id: 'F8', field_name: 'Creek', acres: 35 },
+        { field_id: 'F9', field_name: 'Pond', acres: 10 }, { field_id: 'F10', field_name: 'Pond', acres: 10 }], error: null });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: /^Link pass .* to a field/ }));
+    expect(await screen.findByRole('option', { name: 'Creek (extra, 20 ac)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Creek (extra, 35 ac)' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Pond/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/2 fields share a name and could not be told apart/)).toBeInTheDocument();
   });
 
   it('a tank corrected while the close confirmation is open withdraws it', async () => {

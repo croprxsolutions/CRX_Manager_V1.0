@@ -14,7 +14,7 @@ import ReasonModal from '../ui/ReasonModal';
 import Select from '../ui/Select';
 import { useToast } from '../ui/Toast';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
-import { fieldWorkErrorMessage, suggestedClosureAcres, type FieldJobWork, type FieldWorkField, type FieldWorkPass } from './fieldWorkReviewModel';
+import { fieldWorkErrorMessage, lookAlikeDifferences, passRecordFacts, suggestedClosureAcres, type FieldJobWork, type FieldWorkField, type FieldWorkPass } from './fieldWorkReviewModel';
 import { BUSINESS_TIMEZONE, parseLocalDate } from '../../lib/dateUtils';
 import { generateIdempotencyKey } from '../../lib/idempotency';
 import { distinctLabels, readFieldTags, readFieldWorkDetails, type FieldWorkDetails, type TankInfo } from './fieldWorkDetails';
@@ -234,8 +234,9 @@ function PassActions({ pass, label, busy, canRemove, tanksKnown, fieldKnown, onR
 const rateText = (rate: number | null | undefined) => (rate === undefined ? ''
   : ` · ${rate === null ? 'no gallons per acre recorded' : `${rate.toLocaleString('en-US', { maximumFractionDigits: 3 })} gal/acre`}`);
 
-function PassCard({ pass, where, who, rig, tanks, rate, actions }: {
-  pass: FieldWorkPass; where: string; who: string; rig: string | null; tanks: Map<string, TankInfo> | null; rate: number | null | undefined; actions: ReactNode;
+function PassCard({ pass, where, who, rig, tanks, rate, record, differences, actions }: {
+  pass: FieldWorkPass; where: string; who: string; rig: string | null; tanks: Map<string, TankInfo> | null; rate: number | null | undefined;
+  record: ReturnType<typeof passRecordFacts>; differences: string[] | null; actions: ReactNode;
 }) {
   const removed = pass.review_decision === 'removed';
   const times = [clock(pass.start_at), clock(pass.end_at)].filter(Boolean).join('–');
@@ -263,6 +264,17 @@ function PassCard({ pass, where, who, rig, tanks, rate, actions }: {
           {/* Acres per tank: two look-alike passes can share tanks but split the acres differently. */}
           {pass.segments.map((segment) => <li key={segment.segment_id}>{acres(segment.applied_acres)} from: {tankLine(tanks.get(segment.load_id))}</li>)}
         </ul>
+      )}
+      {/* Close copies these into the legal record, so look-alike passes must show them to be told apart (#3446). */}
+      <p className="mt-1 text-secondary">Weather: {record.weather}</p>
+      <p className="text-secondary">Crew: {record.crew}</p>
+      <p className="text-secondary">Restricted-use answers: {record.answers}</p>
+      {differences && (
+        <p className="mt-1 font-medium text-nav-dark">
+          {differences.length > 0
+            ? `Differs from the other pass on this field and day in: ${differences.join(', ')}.`
+            : 'Matches the other pass on this field and day in every detail shown.'}
+        </p>
       )}
       {(pass.field.acres_left ?? 0) > 0 && (
         <p className="mt-1 text-nav-dark">Crew left {acres(pass.field.acres_left)}{pass.field.resume_note ? `: ${pass.field.resume_note}` : ''}</p>
@@ -301,6 +313,20 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
   canRemove: (pass: FieldWorkPass) => boolean; who: (pass: FieldWorkPass) => string; rig: (pass: FieldWorkPass) => string | null;
   onReview: (pass: FieldWorkPass, decision: 'kept' | 'clear', message: string) => void; onPending: (pending: Pending) => void;
 }) {
+  const record = (pass: FieldWorkPass) => passRecordFacts(pass, details?.crew.get(pass.record_id));
+  // Everything a look-alike pass can differ in, under the words the card uses for it.
+  const facts = (pass: FieldWorkPass): Record<string, string> => ({
+    'times': [clock(pass.start_at), clock(pass.end_at)].join('–'),
+    'acres': acres(pass.applied_acres),
+    'applicator': who(pass),
+    'rig': rig(pass) ?? '',
+    'gallons per acre': rateText(details?.rates.get(pass.record_id)),
+    'tanks': pass.segments.map((s) => `${s.load_id}:${s.applied_acres}`).sort().join(','),
+    'weather': record(pass).weather,
+    'crew': record(pass).crew,
+    'restricted-use answers': record(pass).answers,
+    'note': pass.notes ?? '',
+  });
   return (
     <div className="space-y-2">
       <h4 className="font-medium text-nav-dark">Passes ({passes.length})</h4>
@@ -309,6 +335,7 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
         {passes.map((pass) => (
           <PassCard key={pass.record_id} pass={pass} where={passWhere(pass, names)} who={who(pass)} rig={rig(pass)}
             tanks={details?.tanks ?? null} rate={details ? details.rates.get(pass.record_id) : undefined}
+            record={record(pass)} differences={pass.duplicate && details ? lookAlikeDifferences(pass, passes, facts) : null}
             actions={open && (
               <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}`} busy={busy}
                 canRemove={canRemove(pass)} tanksKnown={details !== null && details.rates.has(pass.record_id) && pass.segments.every((seg) => details.tanks.has(seg.load_id))}
@@ -415,10 +442,10 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
     ...plannedFields.filter((f) => f.planned_acres > 0).map((f) => ({ id: f.field_id, name: f.field_name, kind: `planned, ${acres(f.planned_acres)}` })),
     ...extras,
   ];
-  const labels = distinctLabels(all, tags);
+  // Same-named fields are told apart by farm / FSA tag or by planned-or-extra and acres (#3430); any still alike are not offered.
+  const told = distinctLabels(all, new Map(all.map((c) => [c.id, [tags.get(c.id), c.kind].filter(Boolean).join(' · ')])));
   // Every choice shows its farm / FSA tag: the field the crew sprayed may be missing from this list, so a unique name proves nothing.
-  const shown = (c: Choice) => { const l = labels.get(c.id) as string; const t = tags.get(c.id); return t && !l.includes(t) ? `${l} · ${t}` : l; };
-  const choices = all.filter((c) => labels.get(c.id)).map((c) => ({ value: c.id, label: `${shown(c)} (${c.kind})` }));
+  const choices = all.filter((c) => told.get(c.id)).map((c) => ({ value: c.id, label: `${[c.name, tags.get(c.id)].filter(Boolean).join(' · ')} (${c.kind})` }));
   const hidden = all.length - choices.length;
   const link = () => {
     if (!pass) return;

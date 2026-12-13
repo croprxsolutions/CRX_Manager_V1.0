@@ -690,11 +690,12 @@ export default function FieldView() {
       const { data, error } = await supabase.rpc('start_job', {
         p_job_id: card.job_id,
         p_performed_by: profile.id,
-        p_idempotency_key: startIdem.getKey(),
+        // One key per job (#3530): a lost reply on one job's Start must not hold its key over another job's Start.
+        p_idempotency_key: startIdem.getKeyFor(card.job_id),
       });
       if (error) throw error;
       assertRpcResult(data, 'start_job');
-      startIdem.resetKey();
+      startIdem.resetKeyFor(card.job_id);
       toast('success', `Job ${card.job_number} started`);
       setStartConfirmFor(null);
       // Starting changes the job version. Refresh the card and any expanded detail.
@@ -736,9 +737,10 @@ export default function FieldView() {
     setCompleteConfirmFor(card);
   };
 
-  // A reply closes and clears only its own job's form: another job's form opened meanwhile keeps its draft.
-  const closeCompleteFormFor = (jobId: string) => {
-    if (completeFormCardRef.current?.job_id !== jobId) return;
+  // A reply closes and clears only the form it was sent from: another job's form, or this job's form reopened while
+  // the reply was pending (#3529), keeps its draft. Each opening makes a new card object, so identity marks the session.
+  const closeCompleteFormFor = (session: CompletionCard) => {
+    if (completeFormCardRef.current !== session) return;
     completeFormCardRef.current = null;
     setCompleteFormCard(null);
     setCompleteForm(emptyCompleteForm());
@@ -790,7 +792,7 @@ export default function FieldView() {
         completeIdem.resetKeyFor(completeScope);
         markQueued(card.job_id);
         toast('success', `Job ${card.job_number} saved offline — it will retry when connected and remain saved if it needs attention`);
-        closeCompleteFormFor(card.job_id);
+        closeCompleteFormFor(card);
       } catch (error) {
         toast('error', getOfflineStorageErrorMessage(error));
       }
@@ -814,7 +816,7 @@ export default function FieldView() {
       const result = assertRpcResult<{ record_number?: string }>(data, 'complete_job');
       completeIdem.resetKeyFor(completeScope);
       toast('success', `Job ${card.job_number} completed${result.record_number ? ` — record ${result.record_number}` : ''}`);
-      closeCompleteFormFor(card.job_id);
+      closeCompleteFormFor(card);
       await fetchCards();
     } catch (err) {
       if (shouldQueueCompletion(err, replyStatus)) {
@@ -828,7 +830,7 @@ export default function FieldView() {
       // typed values stay in completeForm if the job is still open and the form is reopened.
       if (getIdempotencyBindingRejection(err)) {
         completeIdem.resetKeyFor(completeScope);
-        closeCompleteFormFor(card.job_id);
+        closeCompleteFormFor(card);
         fetchCards();
       }
       Sentry.captureException(err, { tags: { source: 'critical_action', action: 'field_view_complete_job' } });

@@ -11,6 +11,10 @@ export interface FieldWorkField {
   reported_acres_left: number;
 }
 
+export interface PassWeather {
+  time: string | null; temp_f: number | string | null; wind_direction: string | null; wind_mph: number | string | null; humidity_pct: number | string | null;
+}
+
 export interface FieldWorkPass {
   record_id: string;
   applicator_id: string | null;
@@ -25,6 +29,9 @@ export interface FieldWorkPass {
   notes: string | null;
   applied_acres: number | null;
   duplicate: boolean;
+  start_weather?: PassWeather | null;
+  end_weather?: PassWeather | null;
+  crew_member_ids?: string[];
   field: {
     field_id: string | null;
     field_name: string | null;
@@ -32,6 +39,7 @@ export interface FieldWorkPass {
     extra_field_note: string | null;
     acres_left: number | null;
     resume_note: string | null;
+    rup_values?: { prompt_id: string; label: string | null; product_id: string | null; value: string }[] | null;
   };
   created_by: string | null;
   segments: { segment_id: string; load_id: string; applied_acres: number; changed: boolean; current_revision_id?: string | null }[];
@@ -62,4 +70,38 @@ export function fieldWorkErrorMessage(error: unknown): string {
 export function suggestedClosureAcres(field: FieldWorkField): number {
   if (field.closed_acres > 0) return Math.max(field.closed_acres, field.reported_acres_left);
   return field.reported_acres_left > 0 ? field.reported_acres_left : field.acres_left;
+}
+
+const shown = (value: number | string | null | undefined) => (value === null || value === undefined || String(value).trim() === '' ? null : String(value).trim());
+
+function weatherText(label: string, w: PassWeather | null | undefined): string | null {
+  if (!w) return null;
+  const parts = [shown(w.temp_f) && `${shown(w.temp_f)}°F`,
+    (shown(w.wind_mph) || shown(w.wind_direction)) && `wind ${[shown(w.wind_direction), shown(w.wind_mph) && `${shown(w.wind_mph)} mph`].filter(Boolean).join(' ')}`,
+    shown(w.humidity_pct) && `${shown(w.humidity_pct)}% humidity`].filter(Boolean);
+  return parts.length === 0 ? null : `${label}${shown(w.time) ? ` ${shown(w.time)}` : ''}: ${parts.join(', ')}`;
+}
+
+/** What close copies into the legal record besides the tanks: weather, crew and restricted-use answers, in plain words. */
+export function passRecordFacts(pass: FieldWorkPass, crew: string[] | undefined) {
+  const weather = [weatherText('start', pass.start_weather), weatherText('end', pass.end_weather)].filter(Boolean).join(' · ');
+  const answers = (pass.field.rup_values ?? []).map((a) => `${a.label ?? 'Answer'}: ${a.value}`).join('; ');
+  return {
+    weather: weather || 'none recorded',
+    crew: crew === undefined ? 'could not load' : crew.length > 0 ? crew.join(', ') : 'none',
+    answers: answers || 'none',
+  };
+}
+
+/**
+ * For a look-alike pass (same field and spray day as another live pass, the database's duplicate rule), what differs from
+ * the others: the office keeps one, and close files the kept pass's details. Empty when every detail shown matches; null
+ * when no other live pass on screen shares its field and day.
+ */
+export function lookAlikeDifferences(pass: FieldWorkPass, passes: FieldWorkPass[], facts: (p: FieldWorkPass) => Record<string, string>): string[] | null {
+  const others = passes.filter((p) => p.record_id !== pass.record_id && p.review_decision !== 'removed'
+    && p.field.field_id !== null && p.field.field_id === pass.field.field_id && p.spray_date === pass.spray_date);
+  if (others.length === 0) return null;
+  const mine = facts(pass);
+  return Object.keys(mine).filter((key) => others.some((other) => facts(other)[key] !== mine[key]));
 }

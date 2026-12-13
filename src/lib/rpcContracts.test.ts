@@ -3170,6 +3170,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   trg_freeze_credit_sales_tax_20270109: '#1868 trigger function (20270109100400): deferred constraint trigger and immediate clear trigger on invoices for credit memos, both call _freeze_credit_sales_tax_20270109; never an RPC, every API-role EXECUTE is revoked',
   // 20270410150000 (#2679 count once, local candidate): trigger function, never an RPC. Prune once applied.
   // REI/PHI not applicable (local candidate 20270303130000): re-issued trigger function, never an RPC. Prune once applied.
+  // Quote Page Upgrades PR 3a (local candidate 20270426100000). Prune the note once applied.
+  _quote_rollover_rep_20270125: 'quote rollover rep trigger function (20270323130000, re-emitted by local candidate 20270426100000 to keep an active admin rep): BEFORE INSERT row trigger on quotes, records the rollover source and fills the rep only while rollover_quote_to_season (keyed) sets its marker; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   write_product_change_history: 'product history trigger function (re-issued in 20270303130000 to watch the REI/PHI not-applicable flags): AFTER INSERT/UPDATE row trigger on products, appends one history row per changed watched field inside the writing statement; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // Brand PR B part B-1b private helpers, applied live 2026-11-12; these remain internal to the recopy workflow.
   _invoice_brand_recopy: 'internal B-1b helper (20270106110000): called only by the recopy trigger and the one-time backfill; rewrites only the derived brand snapshot on open drafts; every API-role EXECUTE is revoked',

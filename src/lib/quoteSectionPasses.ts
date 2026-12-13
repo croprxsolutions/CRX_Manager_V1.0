@@ -28,6 +28,7 @@ type PassItem = {
   quoted_cost?: unknown;
   use_todays_price?: boolean;
   grower_confirmed_cents?: number;
+  rate_note?: string;
 };
 
 type PassSection<I extends PassItem> = {
@@ -42,7 +43,7 @@ type PassSection<I extends PassItem> = {
   items: I[];
 };
 
-type DroppedItemFields = 'id' | 'quoted_cost' | 'use_todays_price' | 'grower_confirmed_cents';
+type DroppedItemFields = 'id' | 'quoted_cost' | 'use_todays_price' | 'grower_confirmed_cents' | 'rate_note';
 type DroppedSectionFields = 'id' | 'confidence_set_at_switch_on' | 'confidence_reviewed' | 'confidence_loaded' | 'items';
 export type CopiedItem<I extends PassItem> = Omit<I, DroppedItemFields>;
 export type CopiedSection<I extends PassItem, S extends PassSection<I>> = Omit<S, DroppedSectionFields> & { items: CopiedItem<I>[] };
@@ -68,7 +69,8 @@ export function copySection<I extends PassItem, S extends PassSection<I>>(
   const copiedItems = items
     .filter((item) => !!item.product_id)
     .map((item, index): CopiedItem<I> => {
-      const { id: _itemId, quoted_cost: _cost, use_todays_price: _today, grower_confirmed_cents: _tick, ...kept } = item;
+      // rate_note is the source line's product-switch hint (PR 8); a copy switched nothing.
+      const { id: _itemId, quoted_cost: _cost, use_todays_price: _today, grower_confirmed_cents: _tick, rate_note: _note, ...kept } = item;
       return { ...kept, _key: newKey(), sort_order: index + 1, price_override: null };
     });
   return { ...rest, _key: newKey(), section_name: sectionCopyName(sec.section_name), confidence: null, items: copiedItems };

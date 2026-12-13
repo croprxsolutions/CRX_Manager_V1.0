@@ -453,8 +453,8 @@ test('case 13: on a sent quote, removing an unsaved copy keeps tied passes in pl
   // Again with a real edit, saved and reloaded: both passes still share position 1 and the draw still bills $20.
   await duplicate(page, early.name);
   await (await sectionMenu(page, `${early.name} (copy)`)).getByRole('menuitem', { name: 'Remove section' }).click();
-  await card(page, late.name).getByRole('button', { name: 'Add a note for this section' }).click();
-  await card(page, late.name).getByLabel('Note for this section (prints above its products)').fill('Check the sprayer first');
+  await card(page, late.name).getByRole('button', { name: 'Add note above products', exact: true }).click();
+  await card(page, late.name).getByRole('textbox', { name: 'Note printed above this section', exact: true }).fill('Check the sprayer first');
   await save(page, saveChanges(page));
   await page.reload();
   await expectValues(names(page), [early.name, late.name]);
@@ -610,8 +610,8 @@ test('case 12: notes above and below travel with a copy and a move; copy feedbac
   await addLine(page, P.notes, { first: true, acres: 80 });
   await addLine(page, P.qty, { qty: 7, acres: '' });
   await addLine(page, P.override, { qty: 4, acres: '', price: '12.50' });
-  await page.getByRole('button', { name: 'Add a note for this section' }).click();
-  await page.getByLabel('Note for this section (prints above its products)').fill('Above the products');
+  await page.getByRole('button', { name: 'Add note above products', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Note printed above this section', exact: true }).fill('Above the products');
   await addSection(page, 'Off pass');
   await addLine(page, P.a, { first: true, qty: 1, acres: '' });
   await addLine(page, P.off, { qty: 1, acres: '' });
@@ -643,7 +643,7 @@ test('case 12: notes above and below travel with a copy and a move; copy feedbac
   await duplicate(page, 'Notes pass');
   await expect(page.getByText('Added "Notes pass (copy)" as Just quoting with 3 product lines. 1 price changed to today\'s price. Check the prices, then save.')).toBeVisible();
   const copy = card(page, 'Notes pass (copy)');
-  const note = (scope: Locator) => scope.getByLabel('Note for this section (prints above its products)');
+  const note = (scope: Locator) => scope.getByRole('textbox', { name: 'Note printed above this section', exact: true });
   await expect(note(copy)).toHaveValue('Above the products');
   await note(copy).fill('Copy only');
   await expect(note(card(page, 'Notes pass'))).toHaveValue('Above the products');

@@ -119,6 +119,11 @@ describe('copySection', () => {
     expect(source.items[2].notes).toBe('Own note');
   });
 
+  it('drops the source line\'s product-switch note', () => {
+    const copy = copySection(section({ items: [line({ rate_note: 'Typed quantity cleared' })] }), keys);
+    expect(copy.items[0]).not.toHaveProperty('rate_note');
+  });
+
   it('two copies get distinct keys', () => {
     const a = copySection(section(), keys);
     const b = copySection(section(), keys);

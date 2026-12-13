@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState , useCallback } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Plus, Trash2, Save } from 'lucide-react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, Save } from 'lucide-react';
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
 import Skeleton from '../components/ui/Skeleton';
 import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { useToast } from '../components/ui/Toast';
+import { usePurchaseOrderFeedback } from '../hooks/usePurchaseOrderFeedback';
 import { useAuth } from '../contexts/AuthContext';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { isDefinitiveRpcRejection } from '../lib/idempotency';
@@ -22,24 +23,32 @@ import { runCriticalAction } from '../lib/criticalAction';
 import { formatUSD as fmt } from '../lib/money';
 import type { POItemDraft, Product } from '../types';
 import { Sentry } from '../lib/sentry';
-import { ProductOptionDetails, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
+import { type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { ProductSearchResultRow } from '../components/products/ProductSearchResultRow';
+import NewPurchaseOrderItems from '../components/purchase-orders/NewPurchaseOrderItems';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import { costForVendor, fetchPreferredVendorCost } from '../lib/poVendorSuggestion';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { purchaseOrderDraftIdentity, reviewPurchaseOrderCosts, validatePurchaseOrderItems } from '../lib/purchaseOrderDraft';
-import { receiptUnitWarning } from '../lib/usableReceiving';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 
 let keyCounter = 0;
 const nextKey = () => `poi_${++keyCounter}`;
 
-export default function NewPurchaseOrder() {
+export default function NewPurchaseOrderRoute() {
+  const { key } = useLocation();
+  const { profile } = useAuth();
+  return <NewPurchaseOrder key={JSON.stringify([profile?.id, key])} />;
+}
+
+// A new history entry (or account) gets a clean form; unsaved edits are still guarded before navigation.
+function NewPurchaseOrder() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { profile } = useAuth();
-  const { toast } = useToast();
+  const { toast: toastLocal } = useToast();
+  const { isCurrent, notify } = usePurchaseOrderFeedback(profile?.id);
   // Purchase cost is admin-only (Mason, 2026-10-18 and 2026-10-20, Option B): reps create the purchase
   // order without unit cost; the server gives a rep line the catalog cost and flags it for an admin.
   const isAdmin = profile?.role === 'admin';
@@ -109,7 +118,7 @@ export default function NewPurchaseOrder() {
     if (seq !== productLoadSeqRef.current) return;
     if (loadError) {
       Sentry.captureException(loadError, { tags: { source: 'fetch', action: 'load_purchase_order_products' } });
-      toast('error', 'Failed to load Products. Retry before creating this purchase order.');
+      toastLocal('error', 'Failed to load Products. Retry before creating this purchase order.');
       // Never a short or earlier list.
       setProducts([]);
       setProductsLoadFailed(true);
@@ -228,36 +237,41 @@ export default function NewPurchaseOrder() {
   const handleSave = async (submitStatus: 'draft' | 'submitted') => {
     if (saveInProgress.current) return;
     if (productsLoadFailed) {
-      toast('error', 'Products could not be loaded. Use Retry before saving this purchase order.');
+      toastLocal('error', 'Products could not be loaded. Use Retry before saving this purchase order.');
       return;
     }
     if (!vendor.trim()) {
-      toast('error', 'Please enter a vendor name');
+      toastLocal('error', 'Please enter a vendor name');
       return;
     }
     const validation = validatePurchaseOrderItems(items, products, fieldsRef.current?.querySelectorAll('input[type="number"]'));
     if ('error' in validation) {
-      toast('error', validation.error);
+      toastLocal('error', validation.error);
       return;
     }
     const { validItems } = validation;
     if (validItems.length === 0) {
-      toast('error', 'Add at least one item with a product and quantity');
+      toastLocal('error', 'Add at least one item with a product and quantity');
       return;
     }
 
     const costs = isAdmin ? reviewPurchaseOrderCosts(validItems, items, products) : {};
     if (costs.error) {
-      toast('error', costs.error);
+      toastLocal('error', costs.error);
       return;
     }
-    if (costs.warning) toast('warning', costs.warning);
+    if (costs.warning) toastLocal('warning', costs.warning);
 
     if (!profile) {
-      toast('error', 'Please wait for profile to load');
+      toastLocal('error', 'Please wait for profile to load');
       return;
     }
 
+    let confirmedDraft = savedPoNumber;
+    let submitAttempted = false;
+    let submitRefused = false;
+    let draftRefused = false;
+    let completedOnCurrentPage = false;
     const write = runCriticalAction({
       action: async () => {
         let poId = savedPoId;
@@ -314,7 +328,8 @@ export default function NewPurchaseOrder() {
           });
 
           if (error) {
-            pendingWrite.current = !isDefinitiveRpcRejection(error);
+            draftRefused = isDefinitiveRpcRejection(error);
+            pendingWrite.current = !draftRefused;
             throw error;
           }
 
@@ -323,6 +338,7 @@ export default function NewPurchaseOrder() {
           if (!poId) throw new Error('Purchase order save did not return an ID');
           if (!result.po_number) throw new Error('Purchase order save did not return its allocated number');
           poNumber = result.po_number;
+          confirmedDraft = poNumber;
           pendingWrite.current = false;
           saveIdem.resetKey();
 
@@ -340,6 +356,7 @@ export default function NewPurchaseOrder() {
 
         if (submitStatus === 'submitted') {
           const submitKey = submitIdem.getKey();
+          submitAttempted = true;
           pendingWrite.current = true;
           const { data: submitData, error: submitError } = await supabase.rpc('submit_purchase_order', {
             p_po_id: poId,
@@ -347,7 +364,8 @@ export default function NewPurchaseOrder() {
             p_idempotency_key: submitKey,
           });
           if (submitError) {
-            pendingWrite.current = !isDefinitiveRpcRejection(submitError);
+            submitRefused = isDefinitiveRpcRejection(submitError);
+            pendingWrite.current = !submitRefused;
             throw submitError;
           }
           assertRpcResult<{ po_id: string; status: string }>(submitData, 'submit_purchase_order');
@@ -356,12 +374,26 @@ export default function NewPurchaseOrder() {
         }
 
         setIsDirty(false);
-        skipUnsavedPromptRef.current = true;
-        navigate(`/purchase-orders/${poId}`, { replace: true });
+        completedOnCurrentPage = isCurrent();
+        if (completedOnCurrentPage) {
+          skipUnsavedPromptRef.current = true;
+          navigate(`/purchase-orders/${poId}`, { replace: true });
+        }
 
         return { poNumber, isFirstSave };
       },
-      toast,
+      toast: (kind, message) => {
+        const order = confirmedDraft || 'Purchase order';
+        if (kind === 'error' && confirmedDraft && submitStatus === 'submitted') {
+          notify('error', `${order} has a saved draft. ${!submitAttempted ? (draftRefused ? 'The draft update was refused. No submission was sent.' : 'The draft update was not confirmed. No submission was sent.') : submitRefused ? 'Submission was refused. Check the saved order.' : 'Submission was not confirmed. Check the order before retrying.'} ${message}`);
+        } else if (kind === 'success' && completedOnCurrentPage) {
+          notify(kind, message);
+        } else if (!isCurrent()) {
+          notify(kind, `Earlier ${order === 'Purchase order' ? 'purchase order' : `order (${order})`}: ${message}`);
+        } else {
+          notify(kind, message);
+        }
+      },
       successMessage: submitStatus === 'submitted'
         ? 'Purchase order submitted'
         : !savedPoId ? 'Draft created' : 'Draft saved',
@@ -446,158 +478,18 @@ export default function NewPurchaseOrder() {
         </div>
       </Card>
 
-      <Card padding={false}>
-        <div className="p-5">
-          <div className="flex items-center justify-between mb-4">
-            <CardHeader title="Line" accent="Items" />
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<Plus className="w-3 h-3" />}
-              showChevron={false}
-              onClick={addItem}
-            >
-              Add Item
-            </Button>
-          </div>
-
-          {productsLoadFailed && (
-            <p role="alert" className="px-4 pt-3 text-sm text-red-600">
-              Products could not be loaded. This purchase order cannot be saved until they load.
-              <button
-                type="button"
-                onClick={() => { setProductsLoading(true); fetchProducts(); }}
-                className="ml-2 font-medium text-red-700 underline hover:text-red-800"
-              >
-                Retry
-              </button>
-            </p>
-          )}
-
-          {items.length === 0 ? (
-            <p className="text-sm text-secondary text-center py-6">
-              No items added.{' '}
-              <button onClick={addItem} className="text-crx-green hover:underline font-medium">
-                Add one
-              </button>
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-gray-100 text-left text-xs text-secondary uppercase tracking-wide">
-                    <th className="px-4 py-3 font-medium min-w-[220px]">Product</th>
-                    <th className="px-4 py-3 font-medium w-28">Qty</th>
-                    {isAdmin && <th className="px-4 py-3 font-medium w-32">Unit Cost</th>}
-                    <th className="px-4 py-3 font-medium w-24">Unit</th>
-                    {isAdmin && <th className="px-4 py-3 font-medium w-32">Line Total</th>}
-                    <th className="px-4 py-3 font-medium w-10" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((item) => {
-                    const prod = products.find((p) => p.id === item.product_id);
-                    const unitCost = parsePurchaseOrderUnitCostDollars(item.unit_cost);
-                    return (
-                      <tr key={item.key} className="border-b border-gray-50 hover:bg-crx-green-tint transition-colors">
-                        <td className="px-4 py-3">
-                          {prod ? (
-                            <button
-                              onClick={() => {
-                                setProductSearchOpen(item.key);
-                                setProductQuery('');
-                              }}
-                              className="text-left"
-                            >
-                              <p className="font-medium text-nav-dark">{prod.product_name}</p>
-                              <ProductOptionDetails product={prod} />
-                              <span className="block text-xs text-amber-800">{receiptUnitWarning(item.unit_size, prod.inventory_unit)}</span>
-                            </button>
-                          ) : (
-                            <button
-                              onClick={() => {
-                                setProductSearchOpen(item.key);
-                                setProductQuery('');
-                              }}
-                              className="text-crx-green hover:underline font-medium text-sm"
-                            >
-                              Select Product
-                            </button>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
-                          <input
-                            type="number"
-                            aria-label={`Quantity for ${prod?.product_name || 'line'}`}
-                            value={item.quantity_ordered}
-                            onChange={(e) => updateItem(item.key, 'quantity_ordered', e.target.value)}
-                            min="0"
-                            step="any"
-                            className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green"
-                          />
-                        </td>
-                        {isAdmin && (
-                        <td className="px-4 py-3">
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            aria-label={`Unit cost for ${prod?.product_name || 'line'}`}
-                            // A chosen product with a blank or bad cost is announced as invalid, and the totals show "—" (#2683).
-                            aria-invalid={!!item.product_id && unitCost === null}
-                            value={item.unit_cost}
-                            onChange={(e) => updateItem(item.key, 'unit_cost', e.target.value)}
-                            className={`w-full px-2 py-1.5 text-sm border rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green ${item.product_id && unitCost === null ? 'border-red-400' : 'border-gray-200'}`}
-                          />
-                        </td>
-                        )}
-                        <td className="px-4 py-3">
-                          <input
-                            type="text"
-                            value={item.unit_size}
-                            onChange={(e) => updateItem(item.key, 'unit_size', e.target.value)}
-                            className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green"
-                            placeholder="Gal"
-                          />
-                        </td>
-                        {isAdmin && (
-                        <td className="px-4 py-3 font-mono text-nav-dark">
-                          {unitCost === null ? '—' : fmt(purchaseOrderCentsToDollars(
-                            purchaseOrderLineTotalCents(Number(item.quantity_ordered), unitCost)))}
-                        </td>
-                        )}
-                        <td className="px-4 py-3">
-                          {items.length > 1 && (
-                            <button
-                              onClick={() => removeItem(item.key)}
-                              className="p-1 rounded text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors"
-                              aria-label="Remove line item"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-                {isAdmin && (
-                <tfoot>
-                  <tr className="border-t border-gray-200">
-                    <td colSpan={4} className="px-4 py-3 text-right font-medium text-secondary">
-                      Total
-                    </td>
-                    <td className="px-4 py-3 font-mono font-semibold text-nav-dark">
-                      {items.some((i) => i.product_id && parsePurchaseOrderUnitCostDollars(i.unit_cost) === null) ? '—' : fmt(totalCost)}
-                    </td>
-                    <td />
-                  </tr>
-                </tfoot>
-                )}
-              </table>
-            </div>
-          )}
-        </div>
-      </Card>
+      <NewPurchaseOrderItems
+        items={items}
+        products={products}
+        isAdmin={isAdmin}
+        totalCost={totalCost}
+        productsLoadFailed={productsLoadFailed}
+        addItem={addItem}
+        retryProducts={() => { setProductsLoading(true); fetchProducts(); }}
+        removeItem={removeItem}
+        updateItem={updateItem}
+        selectProduct={(key) => { setProductSearchOpen(key); setProductQuery(''); }}
+      />
       </fieldset>
 
       <div className="flex justify-end gap-3">

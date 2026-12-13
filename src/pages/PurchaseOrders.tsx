@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { localToday, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import {
@@ -22,6 +22,7 @@ import BulkDeleteConfirmModal from '../components/ui/BulkDeleteConfirmModal';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import { useToast } from '../components/ui/Toast';
+import { usePurchaseOrderFeedback } from '../hooks/usePurchaseOrderFeedback';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
@@ -73,8 +74,28 @@ interface OutstandingItem {
   outstanding_value_cents: number;
 }
 
+// A confirmed batch belongs to this account in this tab, even across page changes.
+const activeCancellations = new Map<string, string>();
+const cancellationKeys = new Map<string, Map<string, string>>();
+const cancellationNotices = new Map<string, string>();
+const cancellationListeners = new Set<() => void>();
+function subscribeToCancellation(listener: () => void) {
+  cancellationListeners.add(listener);
+  return () => { cancellationListeners.delete(listener); };
+}
+function showCancellation(userId: string, progress: string) {
+  if (progress) activeCancellations.set(userId, progress);
+  else activeCancellations.delete(userId);
+  if (activeCancellations.size > 0) window.addEventListener('beforeunload', preventBatchUnload);
+  else window.removeEventListener('beforeunload', preventBatchUnload);
+  for (const listener of cancellationListeners) listener();
+}
+function preventBatchUnload(event: BeforeUnloadEvent) { event.preventDefault(); }
+
 export default function PurchaseOrders() {
   const { role, profile } = useAuth();
+  const authUserIdRef = useRef(profile?.id);
+  useEffect(() => { authUserIdRef.current = profile?.id; }, [profile?.id]);
   const navigate = useNavigate();
   const { toast } = useToast();
   const cancelIdem = useIdempotencyKey('cancel_purchase_order', profile?.id || '');
@@ -93,7 +114,12 @@ export default function PurchaseOrders() {
   const [costReviewFlagsLoaded, setCostReviewFlagsLoaded] = useState(true);
   const [importOpen, setImportOpen] = useState(false);
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
+  const { notify } = usePurchaseOrderFeedback(profile?.id);
+  const cancelProgress = useSyncExternalStore(subscribeToCancellation,
+    () => activeCancellations.get(profile?.id || '') ?? '');
+  const cancellationNotice = useSyncExternalStore(subscribeToCancellation,
+    () => cancellationNotices.get(profile?.id || '') ?? '');
+  const cancelling = !!cancelProgress;
   const [exporting, setExporting] = useState(false);
   const [activeTab, setActiveTab] = useState<'all' | 'outstanding'>('all');
 
@@ -104,9 +130,19 @@ export default function PurchaseOrders() {
   const [outstandingFailed, setOutstandingFailed] = useState(false);
   const [vendorFilter, setVendorFilter] = useState('');
   const [outstandingSearch, setOutstandingSearch] = useState('');
+  const wasCancelling = useRef(cancelling);
 
   const canManagePO = role === 'admin' || role === 'sales_rep';
-  const canBulkAction = canManagePO;
+  useEffect(() => {
+    if (!profile?.id || !cancellationNotice) return;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (data.session?.user.id !== profile.id || cancellationNotices.get(profile.id) !== cancellationNotice) return;
+      cancellationNotices.delete(profile.id);
+      toast('warning', cancellationNotice);
+      for (const listener of cancellationListeners) listener();
+    }).catch(() => undefined);
+  }, [cancellationNotice, profile?.id, toast]);
+  const canBulkAction = canManagePO && !cancelling;
 
   // A refresh after a receive/cancel/delete is a multi-page read; an older,
   // slower load must not overwrite the newer list, so only the latest may set state.
@@ -252,7 +288,7 @@ export default function PurchaseOrders() {
   }, [toast, isAdmin]);
 
   useEffect(() => {
-    fetchPOs();
+    void fetchPOs();
   }, [fetchPOs]);
 
   // Load each time the tab is opened, so it is current and a failure can be
@@ -261,6 +297,14 @@ export default function PurchaseOrders() {
   useEffect(() => {
     if (activeTab === 'outstanding') fetchOutstandingItems();
   }, [activeTab, fetchOutstandingItems]);
+
+  useEffect(() => {
+    const batchJustFinished = wasCancelling.current && !cancelling;
+    wasCancelling.current = cancelling;
+    if (!batchJustFinished) return;
+    void fetchPOs();
+    if (activeTab === 'outstanding') void fetchOutstandingItems();
+  }, [activeTab, cancelling, fetchPOs, fetchOutstandingItems]);
 
   /* ─── Summary stats ─── */
   const counts = useMemo(() => {
@@ -542,38 +586,65 @@ export default function PurchaseOrders() {
   };
 
   const handleCancel = async () => {
-    setCancelling(true);
+    if (!profile || activeCancellations.has(profile.id)) return;
+    setCancelModalOpen(false);
+    const batch = selectedRows.filter(isCancellable);
     let cancelledCount = 0;
-    for (const po of selectedRows) {
-      // A closed-short PO is final; the server refuses to cancel it.
-      if (po.status !== 'cancelled' && po.status !== 'closed') {
-        // KI-182: one random key per PO, kept while this page is open (a cancel is final), so any retry of
-        // the batch replays it; a key built from the user and PO could be guessed and used first elsewhere.
+    let stoppedForAccountChange = false;
+    try {
+      for (const [index, po] of batch.entries()) {
+        showCancellation(profile.id, `Preparing cancellation ${po.po_number} (${index + 1} of ${batch.length})`);
+        let sessionUserId: string | undefined;
+        try {
+          const { data: { session } } = await supabase.auth.getSession();
+          sessionUserId = session?.user.id;
+        } catch (err) {
+          Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order_session_check' } });
+        }
+        if (sessionUserId !== profile.id) {
+          stoppedForAccountChange = true;
+          break;
+        }
+        showCancellation(profile.id, `Cancelling ${po.po_number} (${index + 1} of ${batch.length})`);
+        // KI-182: retain one random key per user and PO across route changes, so an uncertain result replays
+        // the same intent; a key built from the user and PO could be guessed and used first elsewhere.
+        const userKeys = cancellationKeys.get(profile.id) ?? new Map<string, string>();
+        cancellationKeys.set(profile.id, userKeys);
+        const idempotencyKey = userKeys.get(po.id) ?? cancelIdem.getKeyFor(po.id);
+        userKeys.set(po.id, idempotencyKey);
         try {
           const { data, error } = await supabase.rpc('cancel_purchase_order', {
             p_po_id: po.id,
-            p_performed_by: profile?.id,
-            p_idempotency_key: cancelIdem.getKeyFor(po.id),
+            p_performed_by: profile.id,
+            p_idempotency_key: idempotencyKey,
           });
           if (error) throw error;
           const reply = assertRpcResult<{ po_id: string; status: string }>(data, 'cancel_purchase_order');
           if (reply.po_id !== po.id || !['cancelled', 'already_cancelled'].includes(reply.status)) {
             throw new Error('Cancellation was not confirmed. Check the order status before retrying.');
           }
+          cancelIdem.resetKeyFor(po.id);
+          userKeys.delete(po.id);
           cancelledCount++;
+          if (!userKeys.size) cancellationKeys.delete(profile.id);
         } catch (err) {
           Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order' } });
-          toast('error', `Failed to cancel PO ${po.po_number}: ${sanitizeError(err)}`);
+          notify('error', `Failed to cancel PO ${po.po_number}: ${sanitizeError(err)}`);
         }
       }
+      if (cancelledCount > 0) {
+        notify('success', `Cancelled ${cancelledCount} purchase order(s)`);
+      }
+    } finally {
+      if (profile?.id) {
+        if (stoppedForAccountChange) {
+          cancellationNotices.set(profile.id, 'The PO cancellation batch stopped after a sign-in change. Review the remaining purchase orders before retrying.');
+          for (const listener of cancellationListeners) listener();
+        }
+        if (authUserIdRef.current === profile.id) clearSelection();
+      }
+      showCancellation(profile.id, '');
     }
-    if (cancelledCount > 0) {
-      toast('success', `Cancelled ${cancelledCount} purchase order(s)`);
-    }
-    clearSelection();
-    fetchPOs();
-    setCancelling(false);
-    setCancelModalOpen(false);
   };
 
   const bulkActions = [
@@ -651,6 +722,13 @@ export default function PurchaseOrders() {
           </>
         )}
       />
+
+      {cancelProgress && (
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <strong>{cancelProgress}</strong>
+          <p>Moving to another page in the app won’t stop it; refreshing or closing this tab will. Cancellations cannot be undone.</p>
+        </div>
+      )}
 
       {/* Tab Toggle */}
       <div className="flex border-b border-gray-200">
@@ -931,7 +1009,6 @@ export default function PurchaseOrders() {
         entityName="purchase order"
         actionWord="cancel"
         onConfirm={handleCancel}
-        loading={cancelling}
       />
     </div>
   );

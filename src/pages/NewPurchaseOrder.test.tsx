@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const { mockNavigate, mockRpc, mockToast, mockGenerateIdempotencyKey, mockAuth, mockCatalog } = vi.hoisted(() => ({
   mockNavigate: vi.fn(),
   mockRpc: vi.fn(),
   mockToast: vi.fn(),
   mockGenerateIdempotencyKey: vi.fn(),
-  mockAuth: { role: 'sales_rep' },
+  mockAuth: { role: 'sales_rep', profileId: 'user-1' },
   // How many upcoming catalog reads fail.
   mockCatalog: { failuresLeft: 0, inventoryUnit: null as string | null, unitSize: 'Gallon' },
 }));
@@ -36,14 +36,16 @@ function buildProductsQuery() {
   return chain;
 }
 
-const mockSearch = vi.hoisted(() => ({ value: '' }));
+const mockSearch = vi.hoisted(() => ({ value: '', location: { key: 'start' } }));
 vi.mock('react-router-dom', () => ({
+  useLocation: () => mockSearch.location,
   useNavigate: () => mockNavigate,
   useSearchParams: () => [new URLSearchParams(mockSearch.value), vi.fn()],
 }));
 
 vi.mock('../lib/db', () => ({
   supabase: {
+    auth: { getSession: async () => ({ data: { session: { user: { id: mockAuth.profileId } } } }) },
     from: vi.fn(() => buildProductsQuery()),
     rpc: mockRpc,
   },
@@ -56,7 +58,7 @@ vi.mock('../lib/idempotency', async (importOriginal) => ({
 }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: mockAuth.role, full_name: 'Sales User' } }),
+  useAuth: () => ({ profile: { id: mockAuth.profileId, role: mockAuth.role, full_name: 'Sales User' } }),
 }));
 
 // A non-admin's catalog carries no cost; an admin's carries the real one.
@@ -81,7 +83,7 @@ vi.mock('../lib/sentry', () => ({
 import NewPurchaseOrder from './NewPurchaseOrder';
 
 async function fillValidPurchaseOrder() {
-  render(<NewPurchaseOrder />);
+  const view = render(<NewPurchaseOrder />);
 
   fireEvent.click(await screen.findByRole('button', { name: 'Select Product' }));
   fireEvent.click(screen.getByRole('button', { name: /Test Herbicide/ }));
@@ -92,12 +94,15 @@ async function fillValidPurchaseOrder() {
   const [quantity] = screen.getAllByRole('spinbutton');
   fireEvent.change(quantity, { target: { value: '5' } });
   await waitFor(() => expect(screen.getByDisplayValue('Test Vendor')).toBeInTheDocument());
+  return view;
 }
 
 describe('NewPurchaseOrder save and submit workflow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockSearch.location = { key: 'start' };
     mockAuth.role = 'sales_rep';
+    mockAuth.profileId = 'user-1';
     mockCatalog.failuresLeft = 0;
     mockCatalog.inventoryUnit = null;
     mockCatalog.unitSize = 'Gallon';
@@ -144,6 +149,88 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(mockRpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
   });
 
+  it.each(['reopened', 'new URL'])('reports a late submission without redirecting a second form (%s)', async (mode) => {
+    let finish!: (result: unknown) => void;
+    mockRpc.mockImplementation((name: string) => name === 'submit_purchase_order'
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve({ data: { po_id: 'po-1', po_number: 'PO-1' }, error: null }));
+    const first = await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
+    await waitFor(() => expect(finish).toBeDefined());
+    if (mode === 'reopened') {
+      first.unmount();
+      render(<NewPurchaseOrder />);
+    } else {
+      mockSearch.location = { key: 'second' };
+      first.rerender(<NewPurchaseOrder />);
+    }
+    expect(await screen.findByPlaceholderText('Enter or select vendor...')).toHaveValue('');
+    finish({ data: { po_id: 'po-1', status: 'submitted' }, error: null });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Earlier order (PO-1)')));
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('does not redirect or show a pending submit result after the signed-in user changes', async () => {
+    let finish!: (result: unknown) => void;
+    mockRpc.mockImplementation((name: string) => name === 'submit_purchase_order'
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve({ data: { po_id: 'po-1', po_number: 'PO-1' }, error: null }));
+    const form = await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
+    await waitFor(() => expect(finish).toBeDefined());
+
+    mockAuth.profileId = 'user-2';
+    form.rerender(<NewPurchaseOrder />);
+    expect(await screen.findByPlaceholderText('Enter or select vendor...')).toHaveValue('');
+    mockToast.mockClear();
+    mockNavigate.mockClear();
+    await act(async () => {
+      finish({ data: { po_id: 'po-1', status: 'submitted' }, error: null });
+      await Promise.resolve();
+    });
+
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it('reports a late definitive submission refusal after the form closes', async () => {
+    let finish!: (result: unknown) => void;
+    mockRpc.mockImplementation((name: string) => name === 'submit_purchase_order'
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve({ data: { po_id: 'po-1', po_number: 'PO-1' }, error: null }));
+    const first = await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
+    await waitFor(() => expect(finish).toBeDefined());
+    first.unmount();
+    render(<NewPurchaseOrder />);
+    finish({ data: null, error: { code: '42501', message: 'Submit denied' } });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Submission was refused')));
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('reports a late unconfirmed draft update after the form closes', async () => {
+    let saveAttempts = 0;
+    let finish!: (result: unknown) => void;
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'save_purchase_order') return Promise.resolve({ data: {}, error: null });
+      saveAttempts += 1;
+      if (saveAttempts === 2) return new Promise(resolve => { finish = resolve; });
+      return Promise.resolve({ data: { po_id: 'po-1', po_number: 'PO-1' }, error: null });
+    });
+    const first = await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/purchase-orders/po-1', { replace: true }));
+    mockNavigate.mockClear();
+    fireEvent.change(screen.getByLabelText('Notes printed on the PO (optional)'), { target: { value: 'updated notes' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
+    await waitFor(() => expect(finish).toBeDefined());
+    first.unmount();
+    render(<NewPurchaseOrder />);
+    finish({ data: null, error: { code: '42501', message: 'Save refused' } });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('The draft update was refused')));
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
   it('saves a draft before submit and retries a lost submit response without resaving', async () => {
     let submitAttempts = 0;
     const calls: string[] = [];
@@ -169,6 +256,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
 
     await waitFor(() => expect(submitAttempts).toBe(1));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('PO-TEST-1 has a saved draft. Submission was not confirmed')));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Submit PO' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
 

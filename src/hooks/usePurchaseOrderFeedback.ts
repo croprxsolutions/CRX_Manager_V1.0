@@ -1,0 +1,26 @@
+import { useLayoutEffect, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
+import { useToast } from '../components/ui/Toast';
+import { supabase } from '../lib/db';
+
+// A late PO reply still belongs to its sender, even after another page opens.
+export function usePurchaseOrderFeedback(userId: string | undefined) {
+  const { toast } = useToast();
+  const location = useLocation();
+  const current = useRef<typeof location | null>(null);
+  const owner = useRef(userId);
+  useLayoutEffect(() => {
+    owner.current = userId;
+    current.current = location;
+    return () => { current.current = null; };
+  }, [location, userId]);
+
+  const isCurrent = () => current.current === location && owner.current === userId;
+  const notify: typeof toast = (variant, message) => {
+    if (!userId) return;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (data.session?.user.id === userId) toast(variant, message);
+    }).catch(() => undefined);
+  };
+  return { isCurrent, notify };
+}

@@ -457,16 +457,25 @@ describe('BulkPOImport', () => {
     expect(screen.queryByText('EARLIER.pdf')).not.toBeInTheDocument();
   });
 
-  it('does not lock a row on an incomplete save receipt and shows the retry summary', async () => {
-    mocks.rpc.mockResolvedValueOnce({ data: { po_number: 'PO-1001' }, error: null });
+  it.each(['timeout', 'incomplete receipt'])('retries the same document after %s', async problem => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    mocks.rpc.mockResolvedValueOnce(problem === 'timeout'
+      ? { status: 0, error: { message: 'Request timed out' }, data: null }
+      : { data: { po_number: 'PO-1001' }, error: null });
     render(<BulkPOImport {...defaultProps} />);
     fireEvent.change(document.querySelector('#po-pdf-upload')!, {
       target: { files: [new File(['one'], 'RETRY.pdf', { type: 'application/pdf' })] },
     });
     fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
     fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/1 purchase order failed/i)));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save unconfirmed');
+    expect(timeout).toHaveBeenCalledWith(60_000);
+    timeout.mockRestore();
     expect(mocks.abortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
+    const ref = screen.getByDisplayValue('RETRY.pdf');
+    expect(ref).toBeDisabled();
+    fireEvent.change(ref, { target: { value: 'REKEYED' } });
+    expect(ref).toHaveValue('RETRY.pdf');
     expect(screen.queryByText('Save confirmed')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
     expect(await screen.findByText('Import Complete')).toBeInTheDocument();

@@ -58,6 +58,7 @@ interface ParsedPOItem {
 interface ParsedPO {
   source_file: string;
   source_index: number;
+  unconfirmed?: boolean;
   source_size: number;
   source_last_modified: number;
   vendor_name: string;
@@ -385,7 +386,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
   const updatePOField = (poIdx: number, field: 'vendor_name' | 'invoice_number' | 'invoice_date', value: string) => {
     if (importingRef.current) return;
     setParsedPOs((prev) => {
-      if (!prev?.[poIdx] || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
+      if (!prev?.[poIdx] || prev[poIdx].unconfirmed || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
       const copy = [...prev];
       copy[poIdx] = { ...copy[poIdx], [field]: value };
       return copy;
@@ -400,7 +401,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
   ) => {
     if (importingRef.current) return;
     setParsedPOs((prev) => {
-      if (!prev?.[poIdx] || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
+      if (!prev?.[poIdx] || prev[poIdx].unconfirmed || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
       const copy = [...prev];
       const items = [...copy[poIdx].items];
       items[itemIdx] = { ...items[itemIdx], [field]: value };
@@ -412,7 +413,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
   const assignProduct = (poIdx: number, itemIdx: number, product: Product) => {
     if (importingRef.current) return;
     setParsedPOs((prev) => {
-      if (!prev?.[poIdx] || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
+      if (!prev?.[poIdx] || prev[poIdx].unconfirmed || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
       const copy = [...prev];
       const items = [...copy[poIdx].items];
       items[itemIdx] = {
@@ -436,7 +437,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
   const removeItem = (poIdx: number, itemIdx: number) => {
     if (importingRef.current) return;
     setParsedPOs((prev) => {
-      if (!prev?.[poIdx] || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
+      if (!prev?.[poIdx] || prev[poIdx].unconfirmed || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
       const copy = [...prev];
       const items = copy[poIdx].items.filter((_, i) => i !== itemIdx);
       copy[poIdx] = { ...copy[poIdx], items };
@@ -447,7 +448,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
   const removePO = (poIdx: number) => {
     if (importingRef.current) return;
     setParsedPOs((prev) => {
-      if (!prev?.[poIdx] || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
+      if (!prev?.[poIdx] || prev[poIdx].unconfirmed || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
       return prev.filter((_, i) => i !== poIdx);
     });
   };
@@ -485,11 +486,13 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
     setUploading(true);
     let newSuccessCount = 0;
     let skippedCount = 0;
-    let failedCount = 0;
+    // A completed pass must not hide unresolved documents that never entered the queue.
+    let failedCount = parsedPOs.filter(po => !confirmedSourceIndicesRef.current.has(po.source_index)).length - importable.length;
     let unclassifiedFailureCount = 0;
 
     try {
       for (const po of importable) {
+        let awaitingReceipt = false;
         try {
           if (po.items.some((item) => item.quantity_ordered > 0 && !item.matched_product)) {
             toast('error', `${po.source_file}: resolve every positive-quantity Product before importing.`);
@@ -553,7 +556,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
               unit_cost_cents: unitCostCents,
             };
           });
-          const { data: poData, error: poError } = await supabase.rpc('save_purchase_order', {
+          awaitingReceipt = true;
+          const { data: poData, error: poError, status } = await supabase.rpc('save_purchase_order', {
             // Postgres uses NULL to select the create path; generated RPC types
             // cannot express nullability for a uuid parameter without a default.
             p_po_id: null as unknown as string,
@@ -579,7 +583,11 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
             p_idempotency_key: pendingIntent.idempotencyKey,
           }).abortSignal(AbortSignal.timeout(60_000));
 
-          if (poError || !poData) throw poError;
+          if (poError) {
+            awaitingReceipt = status === 0;
+            throw poError;
+          }
+          if (!poData) throw new Error('Missing purchase order receipt');
           const savedPO = assertRpcResult<{
             po_id: string;
             status?: 'saved' | 'already_imported';
@@ -588,6 +596,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
           if (typeof savedPO.po_id !== 'string' || !savedPO.po_id.trim() || typeof savedPO.po_number !== 'string' || !savedPO.po_number.trim()) {
             throw new Error('Purchase order save did not return its ID and number');
           }
+          awaitingReceipt = false;
           markBulkPOIntentImported(
             pendingIntentsRef.current,
             intentKey,
@@ -599,6 +608,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
           setConfirmedSourceIndices(new Set(confirmedSourceIndicesRef.current));
           savePendingBulkPOIntents(localStorage, profile.id, pendingIntentsRef.current);
 
+          setPendingIntentsView(snapshotPendingIntents(pendingIntentsRef.current));
           const samePOReplay = Boolean(
             previouslyImportedPoId && previouslyImportedPoId === savedPO.po_id,
           );
@@ -615,6 +625,12 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
           }
         } catch (error) {
           Sentry.captureException(toSentryError(error), { extra: { context: 'Error importing PO' } });
+          if (awaitingReceipt || po.unconfirmed) {
+            setParsedPOs(current => current?.map(row => row.source_index === po.source_index
+              ? { ...row, unconfirmed: true } : row) ?? null);
+            failedCount++;
+            continue;
+          }
           const guidance = bulkPOImportFailureGuidance(error);
           if (guidance) {
             toast('error', `${po.source_file}: ${guidance}`);
@@ -824,7 +840,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                 const createdThisSession = createdSourceIndices.has(po.source_index);
 
                 return (
-                  <fieldset key={poIdx} disabled={uploading || confirmedThisSession} className="min-w-0 border border-gray-200 rounded-lg overflow-hidden">
+                  <fieldset key={poIdx} disabled={uploading || confirmedThisSession || po.unconfirmed} className="min-w-0 border border-gray-200 rounded-lg overflow-hidden">
                     {/* PO header */}
                     <div
                       className="p-4 bg-gray-50 flex items-center gap-3 cursor-pointer hover:bg-gray-100 transition-colors"
@@ -847,17 +863,22 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                           {isAdmin && <> &middot;{' '}{poTotalValid ? fmt(poTotal) : '—'}</>}
                         </p>
                       </div>
+                      {po.unconfirmed && !confirmedThisSession && (
+                        <p role="alert" className="text-xs text-red-700">
+                          Save unconfirmed. Retry this order unchanged. Check Supplier POs before starting a new import.
+                        </p>
+                      )}
                       {alreadyImported && !createdThisSession && (
                         <Badge variant="info">Previously imported</Badge>
                       )}
                       {createdThisSession && <Badge variant="info">Save confirmed</Badge>}
-                      {!confirmedThisSession && !alreadyImported && hasErrors && !hasItems && (
+                      {!po.unconfirmed && !confirmedThisSession && !alreadyImported && hasErrors && !hasItems && (
                         <Badge variant="error">Parse Failed</Badge>
                       )}
-                      {!confirmedThisSession && !alreadyImported && hasErrors && hasItems && (
+                      {!po.unconfirmed && !confirmedThisSession && !alreadyImported && hasErrors && hasItems && (
                         <Badge variant="warning">Partial</Badge>
                       )}
-                      {!confirmedThisSession && !alreadyImported && !hasErrors && hasItems && (
+                      {!po.unconfirmed && !confirmedThisSession && !alreadyImported && !hasErrors && hasItems && (
                         <Badge variant="success">Ready</Badge>
                       )}
                       <button

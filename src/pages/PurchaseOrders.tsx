@@ -91,6 +91,15 @@ function showCancellation(userId: string, progress: string) {
   for (const listener of cancellationListeners) listener();
 }
 function preventBatchUnload(event: BeforeUnloadEvent) { event.preventDefault(); }
+async function isSameCancellationAccount(userId: string) {
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    return session?.user.id === userId;
+  } catch (err) {
+    Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order_session_check' } });
+    return true;
+  }
+}
 
 export default function PurchaseOrders() {
   const { role, profile } = useAuth();
@@ -594,16 +603,7 @@ export default function PurchaseOrders() {
     try {
       for (const [index, po] of batch.entries()) {
         showCancellation(profile.id, `Preparing cancellation ${po.po_number} (${index + 1} of ${batch.length})`);
-        let sessionUserId: string | undefined;
-        let sessionChecked = false;
-        try {
-          const { data: { session } } = await supabase.auth.getSession();
-          sessionUserId = session?.user.id;
-          sessionChecked = true;
-        } catch (err) {
-          Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order_session_check' } });
-        }
-        if (sessionChecked && sessionUserId !== profile.id) {
+        if (!await isSameCancellationAccount(profile.id)) {
           stoppedForAccountChange = true;
           break;
         }

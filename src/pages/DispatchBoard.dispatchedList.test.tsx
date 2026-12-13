@@ -232,6 +232,7 @@ describe('Dispatched List', () => {
     fireEvent.click(within(northCard()).getByRole('button', { name: /Save/ }));
     await waitFor(() => expect(h.dispatchCalls).toHaveLength(1));
     expect(stableToast.toast).toHaveBeenCalledWith('info', expect.stringMatching(/older unfinished reassignment of South 40 was too old to finish/));
+    expect(h.dispatchCalls[0].p_idempotency_key).not.toBe('old-key');
   });
 
   it('a refused reassign keeps nothing to finish (#3543)', async () => {

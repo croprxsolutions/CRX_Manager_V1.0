@@ -1181,6 +1181,11 @@ function usePendingReassign(performedBy: string) {
       return kept && !kept.expired
         && reassignScope(kept.request.jobFieldId, kept.request.choice, kept.request.licenseOverride) === scope ? kept.key : undefined;
     },
+    /** The key of a kept change that is too old to finish, if any. */
+    expiredKey: () => {
+      const kept = read();
+      return kept?.expired ? kept.key : undefined;
+    },
     /** The kept, still-finishable change for this location, if any. */
     unresolvedFor: (jobFieldId: string) => {
       const kept = read();
@@ -1324,7 +1329,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
   // A reassign whose reply was lost survives a page reload here, so the same change is re-sent
   // with the same key: the server replays what it saved instead of writing it twice (#3543).
   const kept = usePendingReassign(performedBy);
-  const { keyFor: keptKeyFor, settleIfShown } = kept;
+  const { keyFor: keptKeyFor, expiredKey: keptExpiredKey, settleIfShown } = kept;
   // The scope of the write CURRENTLY in flight (or null). On a reload, fetchRows() clears
   // EVERY cached key EXCEPT this one — the only key that legitimately must survive a reload
   // is the outstanding write's, for its own post-commit-error retry; every other cached key
@@ -1338,12 +1343,13 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
     const keptKey = keptKeyFor(scope);
     if (keptKey) return keptKey;
     let key = reassignKeysRef.current.get(scope);
-    if (!key) {
+    // A key whose kept change is too old to finish must never be re-sent: its receipt may be gone (#3689).
+    if (!key || key === keptExpiredKey()) {
       key = generateIdempotencyKey('dispatch_job_locations', `${performedBy}:${scope}`);
       reassignKeysRef.current.set(scope, key);
     }
     return key;
-  }, [performedBy, keptKeyFor]);
+  }, [performedBy, keptKeyFor, keptExpiredKey]);
 
   /** Get (or mint once) the undispatch key for a specific row. */
   const getUndispatchKey = useCallback((jobFieldId: string): string => {

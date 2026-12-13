@@ -1129,6 +1129,74 @@ function isPendingReassign(value: unknown): value is PendingReassign {
     && typeof v.choice === 'string' && /^(applicator|crew):./.test(v.choice) && typeof v.licenseOverride === 'boolean';
 }
 
+/** Keeps one lost-reply reassign per user in this tab; the ref mirrors state for the key lookup. */
+function usePendingReassign(performedBy: string) {
+  const name = `dispatch-reassign:${performedBy}`;
+  const [pending, setPending] = useState<PendingRetry<PendingReassign> | null>(() => {
+    const kept = loadPendingRetry(name, isPendingReassign);
+    return kept && kept.request.actorId === performedBy ? kept : null;
+  });
+  const ref = useRef(pending);
+  const set = (next: PendingRetry<PendingReassign> | null) => { ref.current = next; setPending(next); };
+  return {
+    pending,
+    /** The kept key when `scope` is the kept, still-replayable change. */
+    keyFor: (scope: string) => {
+      const kept = ref.current;
+      return kept && !kept.expired
+        && reassignScope(kept.request.jobFieldId, kept.request.choice, kept.request.licenseOverride) === scope ? kept.key : undefined;
+    },
+    /** False when the browser could not keep it: the caller must not send. */
+    keep: (key: string, request: PendingReassign) => {
+      if (!savePendingRetry(name, key, request)) return false;
+      set(loadPendingRetry(name, isPendingReassign));
+      return true;
+    },
+    clear: () => { clearPendingRetry(name); set(null); },
+  };
+}
+
+function reassignScope(jobFieldId: string, choice: string, licenseOverride: boolean) {
+  return `${jobFieldId}|${choice}|${licenseOverride ? 'ovr' : 'noovr'}`;
+}
+
+function PendingReassignBanner({ pending, applicators, crews, disabled, onFinish, onDismiss }: {
+  pending: PendingRetry<PendingReassign> | null;
+  applicators: { id: string; full_name: string }[];
+  crews: { id: string; name: string }[];
+  disabled: boolean;
+  onFinish: (request: PendingReassign) => void;
+  onDismiss: () => void;
+}) {
+  if (!pending) return null;
+  const field = pending.request.fieldName || 'a location';
+  const [kind, id] = pending.request.choice.split(':');
+  const assigneeName = (kind === 'applicator'
+    ? applicators.find((a) => a.id === id)?.full_name
+    : crews.find((c) => c.id === id)?.name) || 'the chosen assignee';
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+      <span className="flex-1 min-w-[200px]">
+        {pending.expired
+          ? `A reassignment of ${field} to ${assigneeName} lost its reply too long ago to finish safely. Check the list below for what was saved.`
+          : `A reassignment of ${field} to ${assigneeName} may not have finished: the reply was lost.`}
+      </span>
+      {!pending.expired && (
+        <button
+          onClick={() => onFinish(pending.request)}
+          disabled={disabled}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-xs font-semibold min-h-[44px] disabled:opacity-40"
+        >
+          <RotateCcw className="w-3.5 h-3.5" /> Finish it
+        </button>
+      )}
+      <button onClick={onDismiss} className="px-3 py-2 rounded-lg hover:bg-slate-800 text-xs font-medium min-h-[44px]">
+        Dismiss
+      </button>
+    </div>
+  );
+}
+
 interface DispatchedListProps {
   applicators: Pick<Profile, 'id' | 'full_name' | 'role'>[];
   crews: { id: string; name: string }[];
@@ -1179,13 +1247,8 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
   const undispatchKeysRef = useRef<Map<string, string>>(new Map());
   // A reassign whose reply was lost survives a page reload here, so the same change is re-sent
   // with the same key: the server replays what it saved instead of writing it twice (#3543).
-  const pendingName = `dispatch-reassign:${performedBy}`;
-  const [pendingReassign, setPendingReassign] = useState<PendingRetry<PendingReassign> | null>(() => {
-    const kept = loadPendingRetry(pendingName, isPendingReassign);
-    return kept && kept.request.actorId === performedBy ? kept : null;
-  });
-  const pendingReassignRef = useRef(pendingReassign);
-  pendingReassignRef.current = pendingReassign;
+  const kept = usePendingReassign(performedBy);
+  const keptKeyFor = kept.keyFor;
   // The scope of the write CURRENTLY in flight (or null). On a reload, fetchRows() clears
   // EVERY cached key EXCEPT this one — the only key that legitimately must survive a reload
   // is the outstanding write's, for its own post-commit-error retry; every other cached key
@@ -1194,22 +1257,17 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
   // busy-ness changes don't re-fire its effect.
   const activeScopeRef = useRef<{ kind: 'reassign' | 'undispatch'; scope: string } | null>(null);
 
-  /** Build the intent-scoped cache key for a reassign (row + chosen assignee + override). */
-  const reassignScope = (jobFieldId: string, choice: string, licenseOverride: boolean) =>
-    `${jobFieldId}|${choice}|${licenseOverride ? 'ovr' : 'noovr'}`;
-
   /** Get (or mint once) the reassign idempotency key for a specific row+intent. */
   const getReassignKey = useCallback((scope: string): string => {
-    const kept = pendingReassignRef.current;
-    if (kept && !kept.expired
-      && reassignScope(kept.request.jobFieldId, kept.request.choice, kept.request.licenseOverride) === scope) return kept.key;
+    const keptKey = keptKeyFor(scope);
+    if (keptKey) return keptKey;
     let key = reassignKeysRef.current.get(scope);
     if (!key) {
       key = generateIdempotencyKey('dispatch_job_locations', `${performedBy}:${scope}`);
       reassignKeysRef.current.set(scope, key);
     }
     return key;
-  }, [performedBy]);
+  }, [performedBy, keptKeyFor]);
 
   /** Get (or mint once) the undispatch key for a specific row. */
   const getUndispatchKey = useCallback((jobFieldId: string): string => {
@@ -1343,13 +1401,12 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
       }];
       const key = getReassignKey(scope);
       // Kept before sending: without it a lost reply could not be finished after a reload.
-      if (!savePendingRetry(pendingName, key, pendingRequest)) {
+      if (!kept.keep(key, pendingRequest)) {
         activeScopeRef.current = null;
         toast('error', 'This browser could not keep the change safely. Nothing was sent.');
         setBusyId(null);
         return;
       }
-      setPendingReassign(loadPendingRetry(pendingName, isPendingReassign));
       const { data, error } = await supabase.rpc('dispatch_location_with_notices', {
         p_mode: 'reassign',
         p_assignments: payload as unknown as Json,
@@ -1360,8 +1417,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
       if (error) throw error;
       assertRpcResult<{ dispatched: number }>(data, 'dispatch_location_with_notices');
       reassignKeysRef.current.delete(scope); // confirmed success → next reassign of this intent is a new action
-      clearPendingRetry(pendingName);
-      setPendingReassign(null);
+      kept.clear();
       toast('success', `Reassigned ${row.field_name || 'location'}${licenseOverride ? ' (license override)' : ''}`);
 
       setReassignFor(null);
@@ -1371,10 +1427,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
     } catch (err) {
       activeScopeRef.current = null; // RPC rejected (network) — no longer in flight; key kept for retry
       // A definitive refusal saved nothing, so there is nothing to finish later; a lost reply stays kept.
-      if (isDefinitiveRpcRejection(err)) {
-        clearPendingRetry(pendingName);
-        setPendingReassign(null);
-      }
+      if (isDefinitiveRpcRejection(err)) kept.clear();
       if (hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED)) {
         // The override retry is a DIFFERENT intent (licenseOverride flips true), so it
         // already maps to a DIFFERENT scope/key — no stale-key reuse. Drop this
@@ -1439,50 +1492,16 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
     );
   }
 
-  const pendingAssigneeName = pendingReassign
-    ? (() => {
-        const [kind, id] = pendingReassign.request.choice.split(':');
-        return kind === 'applicator'
-          ? applicators.find((a) => a.id === id)?.full_name
-          : crews.find((c) => c.id === id)?.name;
-      })() || 'the chosen assignee'
-    : '';
-
-  function dismissPendingReassign() {
-    clearPendingRetry(pendingName);
-    setPendingReassign(null);
-  }
-
   return (
     <div className="p-3 sm:p-4 space-y-3 overflow-y-auto h-[calc(100vh-12rem)]">
-      {pendingReassign && busyId === null && (
-        <div role="status" className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
-          <span className="flex-1 min-w-[200px]">
-            {pendingReassign.expired
-              ? `A reassignment of ${pendingReassign.request.fieldName || 'a location'} to ${pendingAssigneeName} lost its reply too long ago to finish safely. Check the list below for what was saved.`
-              : `A reassignment of ${pendingReassign.request.fieldName || 'a location'} to ${pendingAssigneeName} may not have finished: the reply was lost.`}
-          </span>
-          {!pendingReassign.expired && (
-            <button
-              onClick={() => doReassign(
-                { job_field_id: pendingReassign.request.jobFieldId, field_name: pendingReassign.request.fieldName },
-                pendingReassign.request.choice,
-                pendingReassign.request.licenseOverride,
-              )}
-              disabled={actionPending}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-xs font-semibold min-h-[44px]"
-            >
-              <RotateCcw className="w-3.5 h-3.5" /> Finish it
-            </button>
-          )}
-          <button
-            onClick={dismissPendingReassign}
-            className="px-3 py-2 rounded-lg hover:bg-slate-800 text-xs font-medium min-h-[44px]"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
+      <PendingReassignBanner
+        pending={busyId === null ? kept.pending : null}
+        applicators={applicators}
+        crews={crews}
+        disabled={actionPending}
+        onFinish={(p) => doReassign({ job_field_id: p.jobFieldId, field_name: p.fieldName }, p.choice, p.licenseOverride)}
+        onDismiss={kept.clear}
+      />
       {/* Assignee filter (criterion #3) */}
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3">
         <label className="flex items-center gap-2 text-sm text-slate-300">

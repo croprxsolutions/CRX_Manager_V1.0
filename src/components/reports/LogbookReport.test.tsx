@@ -132,7 +132,10 @@ it('shows a recorded zero gallons as 0, and only a missing volume as a dash (#34
   const zero = (await screen.findByText('Zero volume')).closest('tr');
   const none = screen.getByText('No volume').closest('tr');
   if (!zero || !none) throw new Error('Expected report rows');
-  expect(zero.textContent).toContain('0 gal');
-  expect(none.textContent).not.toContain('0 gal');
-  expect([...none.querySelectorAll('td')].some((cell) => cell.textContent === '-')).toBe(true);
+  // The Volume column itself, not a dash from another column (Luna).
+  const column = screen.getAllByRole('columnheader').findIndex((h) => h.textContent?.trim() === 'Volume');
+  expect(column).toBeGreaterThanOrEqual(0);
+  const volume = (tr: Element) => tr.querySelectorAll('td')[column]?.textContent?.trim();
+  expect(volume(zero)).toBe('0 gal');
+  expect(volume(none)).toBe('-');
 });

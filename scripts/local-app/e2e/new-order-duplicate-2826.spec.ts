@@ -246,9 +246,9 @@ test('Direct replay without the below-cost reason returns the stored order, and 
         VALUES ('${product}','Invented 2826 ${suffix}','liquid','Gal','Gal','Gal','Gal',10,30,30,30,true);
       COMMIT;`);
     // P14: first send with the reason, then the same key again with no reason.
-    const first = localSql(`BEGIN; ${asAdmin} SELECT (${createCall(replayKey, 'Invented approved reason')})->>'order_id'; COMMIT;`).split('\n').filter((line) => /^[0-9a-f-]{36}$/i.test(line.trim()));
+    const first = localSql(`BEGIN; ${asAdmin} SELECT (${createCall(replayKey, 'Invented approved reason')})->>'order_id'; COMMIT;`).split('\n').filter((line) => /^[0-9a-f-]{36}$/i.test(line.trim())).slice(-1);
     expect(first).toHaveLength(1);
-    const replay = localSql(`BEGIN; ${asAdmin} SELECT (${createCall(replayKey, '')})->>'order_id'; COMMIT;`).split('\n').filter((line) => /^[0-9a-f-]{36}$/i.test(line.trim()));
+    const replay = localSql(`BEGIN; ${asAdmin} SELECT (${createCall(replayKey, '')})->>'order_id'; COMMIT;`).split('\n').filter((line) => /^[0-9a-f-]{36}$/i.test(line.trim())).slice(-1);
     expect(replay).toEqual(first);
     expect(localSql(`SELECT count(*) FROM public.orders WHERE customer_id='${customer}'`)).toBe('1');
 

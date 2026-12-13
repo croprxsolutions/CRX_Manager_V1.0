@@ -98,6 +98,7 @@ import { computeSeason, seasonEndDate } from '../utils/season';
 import { loadQuoteValidDays, pickedExpiryStart, loadTimingWindows, timingWindowStart, type BookingTiming, type BookingConfidence, type TimingWindows } from '../lib/appSettingDefaults';
 import Select from '../components/ui/Select';
 import { downloadQuotePdf, generateQuotePdf } from '../lib/quotePdf';
+import { PER_ACRE_LAYOUT } from '../lib/quotePdfLayout';
 import { sendEmail, pdfToBase64, buildEmailHtml } from '../lib/emailService';
 import { escapeHtml } from '../lib/proofNotification';
 import { checkRUPCompliance } from '../lib/rupCompliance';
@@ -114,7 +115,7 @@ import Switch from '../components/ui/Switch';
 import TransactionThread from '../components/ui/TransactionThread';
 import ActionMenu, { type ActionMenuItem } from '../components/ui/ActionMenu';
 import { useIsBelowXl, useIsPhone } from '../hooks/useIsPhone';
-import { lineNeedsRemoveConfirm, primaryAction, todaysPricesMessage } from '../lib/quoteBuilderView';
+import { lineNeedsRemoveConfirm, primaryAction, removeSectionMessage, sectionNeedsRemoveConfirm, todaysPricesMessage } from '../lib/quoteBuilderView';
 import { formatChargedOn } from '../lib/lastChargedPrices';
 import { quoteBadgeVariant, quoteStatusLabel } from '../lib/quoteStatusLabel';
 import CommissionSplitEditor from '../components/ui/CommissionSplitEditor';
@@ -735,6 +736,8 @@ export default function QuoteBuilder() {
   const keepTierChoiceForRef = useRef<string | null>(null);
   // The id a new quote's first save opens: the PDF layout picked in the preview carries over too.
   const keepPdfLayoutForRef = useRef<string | null>(null);
+  // A layout the rep picks while the saved layouts are still loading stays picked (Per Acre is listed at once).
+  const pdfLayoutPickedRef = useRef(false);
   useEffect(() => { tierInputsRef.current = `${customerId}|${tier}|${tierChoice}`; }, [customerId, tier, tierChoice]);
   // The expiry date the rep picked; null = season end (Mason 2026-10-26/27). The database
   // applies it at each send (20261029100000).
@@ -910,6 +913,7 @@ export default function QuoteBuilder() {
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
   // Products tab: the line waiting on "Remove this line?", and which notes are open for editing.
   const [removeLineTarget, setRemoveLineTarget] = useState<{ sectionKey: string; itemKey: string } | null>(null);
+  const [removeSectionTarget, setRemoveSectionTarget] = useState<string | null>(null);
   const [openSectionNotes, setOpenSectionNotes] = useState<Set<string>>(new Set());
   const [editingLineNote, setEditingLineNote] = useState<string | null>(null);
   const [rupWarnings, setRupWarnings] = useState<string[]>([]);
@@ -1932,6 +1936,7 @@ export default function QuoteBuilder() {
     // Saving a new quote from the preview opens its saved page; the layout the rep picked stays.
     const keepPdfLayout = !!id && keepPdfLayoutForRef.current === id;
     keepPdfLayoutForRef.current = null;
+    pdfLayoutPickedRef.current = false;
     // Fetch PDF templates (non-critical, inline to avoid TDZ issue with useCallback ordering)
     supabase.from('quote_pdf_templates').select('*').order('is_default', { ascending: false })
       .then(({ data }) => {
@@ -1940,7 +1945,7 @@ export default function QuoteBuilder() {
           setPdfTemplates(templates);
           const defaultTemplate = templates.find((t) => t.is_default);
           if (defaultTemplate) {
-            setSelectedTemplateId((current) => (keepPdfLayout && current && templates.some((t) => t.id === current)
+            setSelectedTemplateId((current) => ((keepPdfLayout || pdfLayoutPickedRef.current) && current && (current === PER_ACRE_LAYOUT.id || templates.some((t) => t.id === current))
               ? current : defaultTemplate.id));
           }
         }
@@ -2493,6 +2498,35 @@ export default function QuoteBuilder() {
     // Survivors keep their positions: on a sent quote two passes may share one, and renumbering
     // them would change which sent price a draw that names no line uses (Codex, PR 7).
     setSections((prev) => prev.filter((s) => s._key !== key));
+  };
+
+  // B3 (PR 1): the section locks Duplicate and Move use, then any job, cancelled too: save_quote refuses dropping its
+  // section (SECTION_HAS_JOB). A new, untouched section goes at once.
+  const removeSectionBlockedReason = (sec: LocalSection) => {
+    const job = sec.id ? sectionJobs[sec.id] : undefined;
+    return passLockReason ?? (job ? `Job ${job.job_number} was scheduled from this section, so it stays on this quote.` : null);
+  };
+  const requestRemoveSection = (sec: LocalSection) => {
+    if (removeSectionBlockedReason(sec)) return;
+    const asks = sectionNeedsRemoveConfirm({
+      saved: !!sec.id,
+      name: sec.section_name,
+      anyLineNeedsConfirm: sec.items.some((item) => lineNeedsRemoveConfirm({ product_id: item.product_id || null, units_needed: item.total_units_needed, edited: hasUserEnteredItemValues(item) })),
+      notes: [sec.section_notes, sec.section_header_notes],
+      fieldId: sec.field_id,
+      neededBy: sec.needed_by_date,
+      timing: sec.timing ?? null,
+      confidence: sec.confidence ?? null,
+    });
+    if (asks) setRemoveSectionTarget(sec._key);
+    else removeSectionKeepFocus(sec._key);
+  };
+  // The menu button that removed it goes with the section: keep keyboard focus on a neighbour (Luna, PR 1).
+  const removeSectionKeepFocus = (key: string) => {
+    const at = sections.findIndex((sec) => sec._key === key);
+    const neighbour = sections[at + 1] ?? sections[at - 1];
+    removeSection(key);
+    if (neighbour) requestAnimationFrame(() => document.getElementById(`quote-section-${neighbour._key}`)?.focus());
   };
 
   const updateSectionName = (key: string, name: string) => {
@@ -3363,6 +3397,7 @@ export default function QuoteBuilder() {
   // Save as template handler
   const handleSaveTemplate = async () => {
     if (!quoteId || !profile) return;
+    if (saveFirstReason) { setShowSaveTemplateModal(false); toast('warning', saveFirstReason); return; }
     const tmplIdemKey = saveTemplateIdem.getKey();
     const { data, error } = await supabase.rpc('save_quote_template', {
       p_quote_id: quoteId,
@@ -3444,6 +3479,7 @@ export default function QuoteBuilder() {
   // Seasonal rollover handler
   const handleRollover = async () => {
     if (!quoteId || !profile) return;
+    if (saveFirstReason) { setShowRolloverModal(false); toast('warning', saveFirstReason); return; }
     // One key per source quote until confirmed: this RPC checks only the key, so a changed season after a lost
     // reply must replay the rollover it already made rather than create a second quote.
     const rollScope = quoteId;
@@ -3479,49 +3515,55 @@ export default function QuoteBuilder() {
     if (shownQuoteIdRef.current === shownAtStart) navigate(`/quotes/${result.quote_id}`);
   };
 
-  // Download and the preview print the same data (the email builds its own, with the stored expiry).
-  const buildQuotePdfData = () => ({
+  // F2 (PR 7, PR 10): a pass's selling $/acre, one rule for the screen and the PDF; never cost.
+  const sectionPassRate = (sec: LocalSection) => passPerAcre(sec.items, (item) => {
+    const prod = item.product || products.find((p) => p.id === item.product_id);
+    return showsMissingTierPrice(item, prod, tier) || !lineIsComplete(item, prod, unitConversions);
+  });
+
+  // Download, the preview and the email print the same data; the email passes its stored dates.
+  const buildQuotePdfData = (dates?: { created_at: string; expires_at: string }) => ({
     quote_number: quoteNumber,
     customer_name: selectedCustomer?.farm_name || 'Customer',
     customer_email: selectedCustomer?.email || undefined,
     customer_phone: selectedCustomer?.phone || undefined,
     customer_address: selectedCustomer?.billing_address || undefined,
     sales_rep_name: profile?.full_name || 'Sales Rep',
-    created_at: new Date().toISOString(),
-    expires_at: parseLocalDate(chosenExpiryDate ?? seasonEnd).toISOString(),
+    created_at: dates?.created_at ?? new Date().toISOString(),
+    expires_at: dates?.expires_at ?? parseLocalDate(chosenExpiryDate ?? seasonEnd).toISOString(),
     tier,
     header_notes: headerNotes || undefined,
     footer_notes: footerNotes || undefined,
-    sections: sections.map((sec) => ({
-      section_name: sec.section_name,
-      section_notes: sec.section_notes || undefined,
-      section_header_notes: sec.section_header_notes || undefined,
-      items: sec.items
-        .filter((i) => i.product_id)
-        .map((i) => ({
-          product_name: i.product?.product_name || '',
-          category: i.product?.category || '',
-          notes: i.notes || undefined,
-          suggested_rate: i.product?.suggested_rate || undefined,
-          calc_mode: i.calc_mode,
-          actual_rate: i.actual_rate || 0,
-          rate_unit: i.rate_unit || '',
-          acres: i.acres || 0,
-          total_units_needed: i.total_units_needed || 0,
-          inventory_unit: i.product?.inventory_unit || undefined,
-          unit_size: i.product?.unit_size || undefined,
-          price_per_unit: i.price_per_unit,
-          price_unit: i.price_unit || undefined,
-          price_per_acre: i.price_per_acre || undefined,
-          total_price: i.total_price,
-        })),
-    })),
-    totals: {
-      totalPrice: totals.totalPrice,
-      totalCost: totals.totalCost,
-      totalProfit: totals.totalProfit,
-      avgMargin: totals.totalMarginPct,
-    },
+    sections: sections.map((sec) => {
+      const rate = sectionPassRate(sec);
+      return {
+        section_name: sec.section_name,
+        section_notes: sec.section_notes || undefined,
+        section_header_notes: sec.section_header_notes || undefined,
+        per_acre: rate?.kind === 'per_acre' ? rate.dollars : undefined,
+        items: sec.items
+          .filter((i) => i.product_id)
+          .map((i) => ({
+            product_name: i.product?.product_name || '',
+            category: i.product?.category || '',
+            notes: i.notes || undefined,
+            suggested_rate: i.product?.suggested_rate || undefined,
+            calc_mode: i.calc_mode,
+            actual_rate: i.actual_rate || 0,
+            rate_unit: i.rate_unit || '',
+            acres: i.acres || 0,
+            total_units_needed: i.total_units_needed || 0,
+            inventory_unit: i.product?.inventory_unit || undefined,
+            unit_size: i.product?.unit_size || undefined,
+            price_per_unit: i.price_per_unit,
+            price_unit: i.price_unit || undefined,
+            // A typed-quantity line keeps its last $/acre after its acres are cleared; no acres, no $/acre (PR 10).
+            price_per_acre: (i.acres ?? 0) > 0 ? i.price_per_acre || undefined : undefined,
+            total_price: i.total_price,
+          })),
+      };
+    }),
+    totals: { totalPrice: totals.totalPrice },
   });
 
   // === GAP FIX #1: Download Quote as PDF ===
@@ -3881,52 +3923,12 @@ export default function QuoteBuilder() {
         toast('error', 'The quote was frozen, but the email was NOT sent: its expiry date could not be read. Email it again.');
         return;
       }
-      // Same rich (download) PDF the customer would receive.
-      const pdfData = {
-        quote_number: quoteNumber,
-        customer_name: selectedCustomer?.farm_name || 'Customer',
-        customer_email: selectedCustomer?.email || undefined,
-        customer_phone: selectedCustomer?.phone || undefined,
-        customer_address: selectedCustomer?.billing_address || undefined,
-        sales_rep_name: profile?.full_name || 'Sales Rep',
-        // Codex round-8 P2: the issue date stays the quote's persisted created_at, not today's.
-        // The expiry is the one this send stored (a date-only value, read as a local date).
+      // Same PDF as preview and download. Codex round-8 P2: the issue date stays the quote's persisted
+      // created_at, not today's; the expiry is the one this send stored (a date-only value, read as a local date).
+      const pdfData = buildQuotePdfData({
         created_at: quoteCreatedAt || new Date().toISOString(),
         expires_at: parseLocalDate(sentExpiry).toISOString(),
-        tier,
-        header_notes: headerNotes || undefined,
-        footer_notes: footerNotes || undefined,
-        sections: sections.map((sec) => ({
-          section_name: sec.section_name,
-          section_notes: sec.section_notes || undefined,
-          section_header_notes: sec.section_header_notes || undefined,
-          items: sec.items
-            .filter((i) => i.product_id)
-            .map((i) => ({
-              product_name: i.product?.product_name || '',
-              category: i.product?.category || '',
-              notes: i.notes || undefined,
-              suggested_rate: i.product?.suggested_rate || undefined,
-              calc_mode: i.calc_mode,
-              actual_rate: i.actual_rate || 0,
-              rate_unit: i.rate_unit || '',
-              acres: i.acres || 0,
-              total_units_needed: i.total_units_needed || 0,
-              inventory_unit: i.product?.inventory_unit || undefined,
-              unit_size: i.product?.unit_size || undefined,
-              price_per_unit: i.price_per_unit,
-              price_unit: i.price_unit || undefined,
-              price_per_acre: i.price_per_acre || undefined,
-              total_price: i.total_price,
-            })),
-        })),
-        totals: {
-          totalPrice: totals.totalPrice,
-          totalCost: totals.totalCost,
-          totalProfit: totals.totalProfit,
-          avgMargin: totals.totalMarginPct,
-        },
-      };
+      });
       const doc = await generateQuotePdf(pdfData, customColumns || getTemplateColumns(selectedTemplateId));
       const base64 = pdfToBase64(doc);
       const idemKey = emailQuoteIdem.getKey();
@@ -4064,9 +4066,11 @@ export default function QuoteBuilder() {
     { key: 'total_price', label: 'Total' },
   ] as const;
 
+  // The saved layouts, then the Per Acre layout (PR 10), which lives in code.
+  const pdfLayouts = [...pdfTemplates.map((t) => ({ id: t.id, template_name: t.template_name, columns: t.columns as readonly string[] })), PER_ACRE_LAYOUT];
   const getTemplateColumns = (templateId: string | null): string[] => {
-    const t = pdfTemplates.find((p) => p.id === templateId);
-    return t ? (t.columns as string[]) : ['product', 'actual_rate', 'acres', 'qty', 'price_unit', 'total_price'];
+    const t = pdfLayouts.find((p) => p.id === templateId);
+    return t ? [...t.columns] : ['product', 'actual_rate', 'acres', 'qty', 'price_unit', 'total_price'];
   };
 
   // The preview follows the chosen layout and columns (display only: nothing sends or saves this blob).
@@ -5005,6 +5009,9 @@ export default function QuoteBuilder() {
   const activeProgramOpening = canImportProgram && cropProgramOpening?.quoteContext === programQuoteContext
     ? cropProgramOpening : null;
   const programSaveInProgress = formLocked || revising;
+  // B4 (PR 1): the template and the rollover copy the SAVED quote, so unsaved or in-flight edits would be left out.
+  const saveFirstReason = programSaveInProgress ? 'Wait for the save to finish.'
+    : isDirty ? 'Save first. Your unsaved changes would be left out.' : null;
   const programDisabledReason = otherRepsQuote ? "Only the quote's rep or an admin can add sections from a program."
     : programSaveInProgress ? 'Wait for the save to finish.'
     : !canImportProgram ? 'Loading the quote…' : null;
@@ -5132,8 +5139,10 @@ export default function QuoteBuilder() {
       icon: customerView ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />,
       onAction: () => setCustomerView(!customerView),
     },
-    ...(quoteId ? [{ id: 'template', label: 'Save as template', icon: <Copy className="w-4 h-4" />, onAction: () => setShowSaveTemplateModal(true) }] : []),
-    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => { rolloverOpeningRef.current += 1; setShowRolloverModal(true); } }] : []),
+    ...(quoteId ? [{ id: 'template', label: 'Save as template', icon: <Copy className="w-4 h-4" />, onAction: () => setShowSaveTemplateModal(true),
+      disabled: !!saveFirstReason, disabledReason: saveFirstReason ?? undefined }] : []),
+    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => { rolloverOpeningRef.current += 1; setShowRolloverModal(true); },
+      disabled: !!saveFirstReason, disabledReason: saveFirstReason ?? undefined }] : []),
     ...(isEditing && !!quoteId && currentStatus === 'draft' && !draftEditLocked && !isDirty ? [{
       id: 'book', label: 'Book and draw all', icon: <ShoppingCart className="w-4 h-4" />,
       onAction: () => setConfirmBookAsOrderOpen(true), disabled: bookingAsOrder,
@@ -5630,10 +5639,7 @@ export default function QuoteBuilder() {
         // Item 4 (PR 7): product lines summed in exact cents, as the quote total.
         const sectionTotal = passTotal(sec.items);
         // F2 (PR 7): the pass's selling price per acre while building; never cost.
-        const passRate = customerView ? null : passPerAcre(sec.items, (item) => {
-          const prod = item.product || products.find((p) => p.id === item.product_id);
-          return showsMissingTierPrice(item, prod, tier) || !lineIsComplete(item, prod, unitConversions);
-        });
+        const passRate = customerView ? null : sectionPassRate(sec);
         const commonAcres = passAcres(sec.items);
         const liveJob = hasLiveJob(sec);
         const sectionLockReason = passLockReason ?? (!referenceDataReady ? 'Products are still loading.' : null);
@@ -6209,7 +6215,8 @@ export default function QuoteBuilder() {
                   { id: 'move-section-down', label: 'Move down', icon: <ArrowDown className="w-4 h-4" />, onAction: () => moveSectionBy(sec._key, 'down'),
                     disabled: !!moveReason('down'), disabledReason: moveReason('down') ?? undefined },
                   ...(sections.length > 1
-                    ? [{ id: 'remove-section', label: 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => removeSection(sec._key) }]
+                    ? [{ id: 'remove-section', label: 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => requestRemoveSection(sec),
+                      disabled: !!removeSectionBlockedReason(sec), disabledReason: removeSectionBlockedReason(sec) ?? undefined }]
                     : []),
                 ]}
               />
@@ -7045,8 +7052,8 @@ export default function QuoteBuilder() {
                 label="PDF layout"
                 value={selectedTemplateId}
                 placeholder="Default layout"
-                onChange={(v) => { setSelectedTemplateId(v); setCustomColumns(null); }}
-                options={pdfTemplates.map((t) => ({ value: t.id, label: t.template_name }))}
+                onChange={(v) => { pdfLayoutPickedRef.current = true; setSelectedTemplateId(v); setCustomColumns(null); }}
+                options={pdfLayouts.map((t) => ({ value: t.id, label: t.template_name }))}
                 noHelperRow
               />
               <fieldset className="flex min-w-0 flex-col gap-2.5">
@@ -7335,6 +7342,34 @@ export default function QuoteBuilder() {
             message={`${prod?.product_name ?? 'This line'}${quantity}, ${fmt(target.total_price)}. The quote total drops to ${fmt(totalAfter)}.`}
             confirmLabel="Remove line"
             cancelLabel="Keep line"
+            variant="danger"
+          />
+        );
+      })()}
+
+      {/* B3 (PR 1): names the section and its line count; a booked quote's saved section says what Save changes. */}
+      {(() => {
+        const target = removeSectionTarget ? sections.find((sec) => sec._key === removeSectionTarget) : undefined;
+        if (!target) return null;
+        return (
+          <ConfirmModal
+            open
+            onClose={() => setRemoveSectionTarget(null)}
+            onConfirm={() => {
+              setRemoveSectionTarget(null);
+              const blocked = removeSectionBlockedReason(target);
+              if (blocked) { toast('warning', blocked); return; }
+              removeSectionKeepFocus(target._key);
+            }}
+            title="Remove this section?"
+            message={removeSectionMessage({
+              name: target.section_name,
+              lineCount: passLineCount(target.items),
+              booked: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
+              firm: target.confidence_loaded === 'firm',
+            })}
+            confirmLabel="Remove section"
+            cancelLabel="Keep section"
             variant="danger"
           />
         );

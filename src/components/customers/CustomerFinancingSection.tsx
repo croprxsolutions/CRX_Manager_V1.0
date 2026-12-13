@@ -13,6 +13,7 @@ const FIELDS = [
 
 const COLUMNS = 'cfa_account_number,john_deere_financial_account_number,dll_account_number,row_version';
 const MAX_LENGTH = 128;
+const SAVE_REQUEST_TIMEOUT_MS = 15_000;
 
 function readAccounts(customerId: string) {
   return supabase.from('customer_financing_accounts').select(COLUMNS).eq('customer_id', customerId);
@@ -54,7 +55,7 @@ export default function CustomerFinancingSection({ customerId, onDirtyChange, on
   useEffect(() => () => onSavingChange(false), [onSavingChange]);
 
   return (
-    <div className="border-t border-gray-200 pt-4">
+    <div className="border-t border-gray-200 pt-4 print:hidden">
       <h3 className="font-semibold text-nav-dark">Financing accounts</h3>
       <Button
         type="button"
@@ -148,7 +149,7 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
 
   async function recoverSave(values: CustomerFinancingAccounts) {
     try {
-      const current = await readAccounts(customerId).maybeSingle();
+      const current = await readAccounts(customerId).abortSignal(AbortSignal.timeout(SAVE_REQUEST_TIMEOUT_MS)).maybeSingle();
       if (!active.current) return;
       if (!current.error && current.data) {
         if (equalValues(current.data, values)) {
@@ -187,9 +188,11 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
     setError('');
     try {
       const table = supabase.from('customer_financing_accounts');
-      const result = saved
-        ? await table.update(values).eq('customer_id', customerId).eq('row_version', saved.row_version).select(COLUMNS).maybeSingle()
-        : await table.insert({ customer_id: customerId, ...values }).select(COLUMNS).maybeSingle();
+      const mutation = saved
+        ? table.update(values).eq('customer_id', customerId).eq('row_version', saved.row_version)
+        : table.insert({ customer_id: customerId, ...values });
+      const result = await mutation.select(COLUMNS)
+        .abortSignal(AbortSignal.timeout(SAVE_REQUEST_TIMEOUT_MS)).maybeSingle();
       if (!active.current) return;
       checkMutationResult(result, 'save financing account numbers');
       if (result.data) accept(result.data);
@@ -233,10 +236,25 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
             autoComplete="off"
             spellCheck={false}
             maxLength={MAX_LENGTH}
+            onPaste={(event) => {
+              const pasted = event.clipboardData.getData('text/plain');
+              if (/[\r\n]/.test(pasted)) {
+                event.preventDefault();
+                setError('Paste just one line for each account number.');
+                return;
+              }
+              const { value, selectionStart, selectionEnd } = event.currentTarget;
+              const selectedLength = (selectionEnd ?? 0) - (selectionStart ?? 0);
+              if (value.length - selectedLength + pasted.length > MAX_LENGTH) {
+                event.preventDefault();
+                setError(`An account number can contain up to ${MAX_LENGTH} characters.`);
+              }
+            }}
             onChange={(event) => {
               const next = { ...draft, [name]: event.target.value || null };
               setDraft(next);
               setMessage('');
+              if (!conflict) setError('');
               onDirtyChange(!equalValues(next, baseline));
             }}
           />

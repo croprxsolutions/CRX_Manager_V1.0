@@ -23,8 +23,32 @@ test('customer financing references persist without losing leading zeros or over
   await expect(page).not.toHaveURL(/login/);
 
   await openFinancing(page, customer);
-  await expect(page.getByLabel('CFA', { exact: true })).toHaveValue('');
-  await page.getByLabel('CFA', { exact: true }).fill('001-CFA');
+  const cfa = page.getByLabel('CFA', { exact: true });
+  await expect(cfa).toHaveValue('');
+  const otherTab = await context.newPage();
+  await openFinancing(otherTab, customer);
+  await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('');
+
+  await cfa.fill('001-CFA');
+  for (const [text, message] of [
+    ['001-CFA\r\nOther reference', 'Paste just one line'],
+    ['0'.repeat(129), 'up to 128 characters'],
+  ]) {
+    const preventedPaste = await cfa.evaluate((input, pastedText) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', pastedText);
+      return !input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+    }, text);
+    expect(preventedPaste).toBe(true);
+    await expect(page.getByRole('alert').filter({ hasText: message })).toBeVisible();
+    await expect(cfa).toHaveValue('001-CFA');
+  }
+
+  await page.emulateMedia({ media: 'print' });
+  await expect(cfa).toBeHidden();
+  await page.emulateMedia({ media: 'screen' });
+  await expect(cfa).toBeVisible();
+
   await page.getByLabel('John Deere Financial', { exact: true }).fill('00 JD-123');
   await page.getByLabel('DLL', { exact: true }).fill('004DLL');
   await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Customers' }).click();
@@ -59,8 +83,14 @@ test('customer financing references persist without losing leading zeros or over
 
   expect(lostSaveResponse).toBe(true);
 
-  const otherTab = await context.newPage();
-  await openFinancing(otherTab, customer);
+  await otherTab.getByLabel('CFA', { exact: true }).fill('STALE-INSERT');
+  await otherTab.getByRole('button', { name: 'Save account numbers', exact: true }).click();
+  await expect(otherTab.getByText('Someone else saved these financing details.', { exact: false })).toBeVisible();
+  await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('STALE-INSERT');
+  await otherTab.getByRole('button', { name: 'Discard edits and reload', exact: true }).click();
+  const discardPrompt = otherTab.getByRole('alertdialog', { name: 'Discard financing edits?' });
+  await expect(discardPrompt).toBeVisible();
+  await discardPrompt.getByRole('button', { name: 'Discard edits and reload', exact: true }).click();
   await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('001-CFA');
   await expect(otherTab.getByLabel('John Deere Financial', { exact: true })).toHaveValue('00 JD-123');
   await expect(otherTab.getByLabel('DLL', { exact: true })).toHaveValue('004DLL');
@@ -74,7 +104,6 @@ test('customer financing references persist without losing leading zeros or over
   await expect(otherTab.getByText('Someone else saved these financing details.', { exact: false })).toBeVisible();
   await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('STALE-DRAFT');
   await otherTab.getByRole('button', { name: 'Discard edits and reload', exact: true }).click();
-  const discardPrompt = otherTab.getByRole('alertdialog', { name: 'Discard financing edits?' });
   await expect(discardPrompt).toBeVisible();
   await discardPrompt.getByRole('button', { name: 'Discard edits and reload', exact: true }).click();
   await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('000-NEW');

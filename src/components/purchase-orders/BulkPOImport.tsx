@@ -244,6 +244,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
   const [parsing, setParsing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const importingRef = useRef(false);
+  const parseSequence = useRef(0);
+  const attemptedSave = useRef(false);
   const confirmedSourceIndicesRef = useRef(new Set<number>());
   const createdSourceIndicesRef = useRef(new Set<number>());
   const sessionImportedCountRef = useRef(0);
@@ -331,29 +333,25 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
       valid.push(f);
     }
     if (valid.length > 0) {
+      clearBatch();
       setFiles(valid);
-      setParsedPOs(null);
-      setUploadResults(null);
-      confirmedSourceIndicesRef.current.clear();
-      createdSourceIndicesRef.current.clear();
-      sessionImportedCountRef.current = 0;
-      sessionSkippedCountRef.current = 0;
-      setConfirmedSourceIndices(new Set());
-      setCreatedSourceIndices(new Set());
     }
     e.target.value = '';
   };
 
   const handleParse = async () => {
     if (importingRef.current || files.length === 0) return;
+    const request = ++parseSequence.current;
     setParsing(true);
     try {
       const results: ParsedPO[] = [];
       for (const [sourceIndex, file] of files.entries()) {
         try {
           const parsed = await parseWithVisionOCR(file, file.name, sourceIndex, products);
+          if (request !== parseSequence.current) return;
           results.push(parsed);
         } catch (err) {
+          if (request !== parseSequence.current) return;
           Sentry.captureException(toSentryError(err), { extra: { context: `Error parsing ${file.name}` } });
           results.push({
             source_file: file.name,
@@ -374,17 +372,11 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
         toast('error', 'Could not extract any line items from the uploaded files.');
       }
       setParsedPOs(results);
-      confirmedSourceIndicesRef.current.clear();
-      createdSourceIndicesRef.current.clear();
-      sessionImportedCountRef.current = 0;
-      sessionSkippedCountRef.current = 0;
-      setConfirmedSourceIndices(new Set());
-      setCreatedSourceIndices(new Set());
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'Parse error' } });
       toast('error', 'Error processing files');
     } finally {
-      setParsing(false);
+      if (request === parseSequence.current) setParsing(false);
     }
   };
 
@@ -486,7 +478,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
     }
 
     importingRef.current = true;
-    const resumedBatch = confirmedSourceIndicesRef.current.size > 0;
+    const resumedBatch = attemptedSave.current;
+    attemptedSave.current = true;
     setProductSearchOpen(null);
     setProductQuery('');
     setUploading(true);
@@ -584,7 +577,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
             p_items: itemsPayload,
             p_performed_by: profile.id,
             p_idempotency_key: pendingIntent.idempotencyKey,
-          });
+          }).abortSignal(AbortSignal.timeout(60_000));
 
           if (poError || !poData) throw poError;
           const savedPO = assertRpcResult<{
@@ -592,8 +585,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
             status?: 'saved' | 'already_imported';
             po_number?: string;
           }>(poData, 'save_purchase_order');
-          if (!savedPO.po_number) {
-            throw new Error('Purchase order save did not return its allocated PO number');
+          if (typeof savedPO.po_id !== 'string' || !savedPO.po_id.trim() || typeof savedPO.po_number !== 'string' || !savedPO.po_number.trim()) {
+            throw new Error('Purchase order save did not return its ID and number');
           }
           markBulkPOIntentImported(
             pendingIntentsRef.current,
@@ -653,9 +646,10 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
         // The parent closes this dialog on success. Let staff read combined retry results first.
         if (failedCount === 0 && !resumedBatch) {
           refreshNeededRef.current = false;
+          clearBatch();
           onSuccess();
         }
-      } else if (failedCount === 0 && skippedCount > 0) {
+      } else if (skippedCount > 0) {
         const costNote = isAdmin
           ? ' Check skipped purchase order costs in Supplier POs.'
           : '';
@@ -674,17 +668,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
 
   const handleClose = () => {
     if (importingRef.current) return;
-    setFiles([]);
-    setParsedPOs(null);
-    setUploadResults(null);
-    confirmedSourceIndicesRef.current.clear();
-    createdSourceIndicesRef.current.clear();
-    sessionImportedCountRef.current = 0;
-    sessionSkippedCountRef.current = 0;
-    setConfirmedSourceIndices(new Set());
-    setCreatedSourceIndices(new Set());
-    setProductSearchOpen(null);
-    setProductQuery('');
+    clearBatch();
     if (refreshNeededRef.current) {
       refreshNeededRef.current = false;
       onSuccess();
@@ -693,8 +677,13 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
     }
   };
 
-  const reset = () => {
-    if (importingRef.current) return;
+  const clearBatch = () => {
+    parseSequence.current++;
+    setParsing(false);
+    attemptedSave.current = false;
+    setShowRawText(null);
+    setProductSearchOpen(null);
+    setProductQuery('');
     setFiles([]);
     setParsedPOs(null);
     setUploadResults(null);
@@ -721,7 +710,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
       && positiveItems.length > 0
       && positiveItems.every((item) => item.matched_product)
       && (!isAdmin || savedLinesHaveWholeCentCosts(po));
-  }).length ?? 0;
+  }) ?? [];
+  const totalImportableItems = importablePOs.reduce((sum, po) => sum + po.items.filter(item => item.quantity_ordered > 0).length, 0);
 
   const filteredProducts = products.filter((p) => {
     if (!productQuery.trim()) return true;
@@ -860,14 +850,14 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                       {alreadyImported && !createdThisSession && (
                         <Badge variant="info">Previously imported</Badge>
                       )}
-                      {createdThisSession && <Badge variant="info">Saved in this batch</Badge>}
-                      {!alreadyImported && hasErrors && !hasItems && (
+                      {createdThisSession && <Badge variant="info">Save confirmed</Badge>}
+                      {!confirmedThisSession && !alreadyImported && hasErrors && !hasItems && (
                         <Badge variant="error">Parse Failed</Badge>
                       )}
-                      {!alreadyImported && hasErrors && hasItems && (
+                      {!confirmedThisSession && !alreadyImported && hasErrors && hasItems && (
                         <Badge variant="warning">Partial</Badge>
                       )}
-                      {!alreadyImported && !hasErrors && hasItems && (
+                      {!confirmedThisSession && !alreadyImported && !hasErrors && hasItems && (
                         <Badge variant="success">Ready</Badge>
                       )}
                       <button
@@ -899,10 +889,10 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                             <div className="flex items-center justify-between mb-1">
                               <p className="text-xs font-medium text-amber-800">Parse warnings:</p>
                               <button
-                                onClick={() => setShowRawText(showRawText === poIdx ? null : poIdx)}
+                                onClick={() => setShowRawText(showRawText === po.source_index ? null : po.source_index)}
                                 className="text-xs text-amber-700 underline hover:text-amber-900"
                               >
-                                {showRawText === poIdx ? 'Hide raw text' : 'Show raw text (debug)'}
+                                {showRawText === po.source_index ? 'Hide raw text' : 'Show raw text (debug)'}
                               </button>
                             </div>
                             <ul className="text-xs text-amber-700 space-y-0.5">
@@ -910,12 +900,12 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                                 <li key={i}>&bull; {err}</li>
                               ))}
                             </ul>
-                            {showRawText === poIdx && po.raw_text && (
+                            {showRawText === po.source_index && po.raw_text && (
                               <pre className="mt-2 p-2 bg-white border border-amber-200 rounded text-xs text-gray-600 overflow-auto max-h-48 whitespace-pre-wrap font-mono">
                                 {po.raw_text || '(no text extracted — PDF may be a scanned image)'}
                               </pre>
                             )}
-                            {showRawText === poIdx && !po.raw_text && (
+                            {showRawText === po.source_index && !po.raw_text && (
                               <p className="mt-2 text-xs text-red-600 font-medium">
                                 No text could be extracted. This PDF is likely a scanned image. Use the Blend Tickets OCR feature or a text-based PDF export from your vendor.
                               </p>
@@ -1118,13 +1108,13 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
 
             {/* Action buttons */}
             <div className="flex justify-between items-center pt-2">
-              <Button variant="secondary" onClick={reset}>
+              <Button variant="secondary" onClick={() => { if (!importingRef.current) clearBatch(); }}>
                 Choose Different Files
               </Button>
-              <Button onClick={handleImport} disabled={uploading || importablePOs === 0}>
+              <Button onClick={handleImport} disabled={uploading || importablePOs.length === 0}>
                 {uploading
                   ? 'Importing...'
-                  : `Import ${importablePOs} PO${importablePOs !== 1 ? 's' : ''} (${totalMatched} items)`}
+                  : `Import ${importablePOs.length} PO${importablePOs.length !== 1 ? 's' : ''} (${totalImportableItems} item${totalImportableItems === 1 ? '' : 's'})`}
               </Button>
             </div>
           </div>

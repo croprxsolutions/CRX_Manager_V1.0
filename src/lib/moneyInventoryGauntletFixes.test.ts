@@ -275,7 +275,7 @@ describe('money and inventory gauntlet fixes', () => {
     expect(bulkImport).toContain('getPendingBulkPOIntent(pendingIntentsRef.current, intentKey)');
     expect(bulkImport).toContain('savedPO.po_number');
     expect(bulkImport).toContain('refreshNeededRef.current = true');
-    expect(bulkImport).toMatch(/if \(failedCount === 0 && !resumedBatch\) \{\s+refreshNeededRef\.current = false;\s+onSuccess\(\)/);
+    expect(bulkImport).toMatch(/if \(failedCount === 0 && !resumedBatch\) \{\s+refreshNeededRef\.current = false;\s+clearBatch\(\);\s+onSuccess\(\)/);
     expect(bulkImport).toContain('if (refreshNeededRef.current)');
     expect(bulkImport).toContain('sessionImportedCountRef.current += newSuccessCount');
     expect(bulkImport).toContain('sessionSkippedCountRef.current += skippedCount');

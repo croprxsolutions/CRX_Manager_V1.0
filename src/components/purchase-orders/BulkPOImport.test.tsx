@@ -8,6 +8,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   rpc: vi.fn(),
+  abortSignal: vi.fn(),
   processDocumentWithOCR: vi.fn(),
   toast: vi.fn(),
   role: 'admin',
@@ -54,7 +55,10 @@ vi.mock('../../lib/costFields', async (importOriginal) => ({
 }));
 
 vi.mock('../../lib/db', () => ({
-  supabase: { from: mocks.from, rpc: mocks.rpc },
+  supabase: { from: mocks.from, rpc: (...args: unknown[]) => ({ abortSignal: (signal: AbortSignal) => {
+    mocks.abortSignal(signal);
+    return mocks.rpc(...args);
+  } }) },
   assertRpcResult: (value: unknown) => value,
 }));
 
@@ -382,7 +386,7 @@ describe('BulkPOImport', () => {
 
     // The session badge is driven by render state published after the import, not by
     // re-reading the mutable marker ref (React 19 follow-up, 2026-10-14).
-    await waitFor(() => expect(screen.getAllByText('Saved in this batch')).toHaveLength(1));
+    await waitFor(() => expect(screen.getAllByText('Save confirmed')).toHaveLength(1));
   });
 
   it('retains duplicate skips and distinguishes a prior PO from a new PO after retry', async () => {
@@ -414,7 +418,7 @@ describe('BulkPOImport', () => {
       expect.stringMatching(/1 purchase order failed/i),
     ));
     await waitFor(() => expect(screen.getAllByText('Previously imported')).toHaveLength(1));
-    expect(screen.queryByText('Saved in this batch')).not.toBeInTheDocument();
+    expect(screen.queryByText('Save confirmed')).not.toBeInTheDocument();
     expect(screen.getByDisplayValue('INV-301.pdf')).toBeDisabled();
     expect(screen.getByDisplayValue('INV-302.pdf')).toBeEnabled();
     expect(screen.getByText(/To re-import it after deletion, choose the files again\./)).toBeInTheDocument();
@@ -434,6 +438,40 @@ describe('BulkPOImport', () => {
     expect(calls).toHaveLength(3);
     expect((calls[2][1] as { p_po_payload: { bulk_import_vendor_reference: string } })
       .p_po_payload.bulk_import_vendor_reference).toBe('INV-302.pdf');
+  });
+
+  it('ignores a late recognition result after selecting different files', async () => {
+    let finish!: (result: unknown) => void;
+    mocks.processDocumentWithOCR.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    render(<BulkPOImport {...defaultProps} />);
+    const upload = (name: string) => fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['test'], name, { type: 'application/pdf' })] },
+    });
+    upload('EARLIER.pdf');
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    upload('CURRENT.pdf');
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    expect(await screen.findByDisplayValue('CURRENT.pdf')).toBeInTheDocument();
+    await act(async () => { finish({ success: false, error: 'old result' }); });
+    expect(screen.getByDisplayValue('CURRENT.pdf')).toBeInTheDocument();
+    expect(screen.queryByText('EARLIER.pdf')).not.toBeInTheDocument();
+  });
+
+  it('does not lock a row on an incomplete save receipt and shows the retry summary', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: { po_number: 'PO-1001' }, error: null });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'RETRY.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/1 purchase order failed/i)));
+    expect(mocks.abortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(screen.queryByText('Save confirmed')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+    expect(await screen.findByText('Import Complete')).toBeInTheDocument();
+    expect(defaultProps.onSuccess).not.toHaveBeenCalled();
+    expect(mocks.rpc.mock.calls[0][1]).toEqual(mocks.rpc.mock.calls[1][1]);
   });
 
   it('shows cumulative counts when a failed row becomes a duplicate on retry', async () => {
@@ -538,7 +576,8 @@ describe('BulkPOImport', () => {
 
     await waitFor(() => expect(screen.getByDisplayValue('INV-201.pdf')).toBeDisabled());
     await waitFor(() => expect(screen.getByDisplayValue('INV-202.pdf')).toBeEnabled());
-    expect(screen.getByText('Saved in this batch')).toBeInTheDocument();
+    expect(screen.getByText('Save confirmed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /import 1 po .*1 item/i })).toBeEnabled();
     const saveArgs = mocks.rpc.mock.calls
       .filter(([rpc]) => rpc === 'save_purchase_order')
       .map(([, args]) => args as { p_items: Array<{ quantity_ordered: number }> });

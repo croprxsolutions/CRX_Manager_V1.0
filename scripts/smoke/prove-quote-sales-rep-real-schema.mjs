@@ -25,6 +25,10 @@ import path from 'node:path';
 const REUSE = process.env.CRX_PROVER_REUSE === '1';
 const RED = process.env.QUOTE_REP_RED === '1';
 process.env.UNDO_PATHS_CONTAINER ||= `crx-quote-rep-${process.pid}-${Date.now().toString(36)}`;
+// Reuse only a throwaway local prover container: never a walkthrough lane, staging or live database.
+if (REUSE && !/^crx-(quote-rep|undo-paths)-/.test(process.env.UNDO_PATHS_CONTAINER)) {
+  throw new Error('CRX_PROVER_REUSE=1 needs UNDO_PATHS_CONTAINER naming a crx-quote-rep-* or crx-undo-paths-* prover container');
+}
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT, applyAsOneMessage, id } =
   await import('./undo-paths/harness.mjs');
 
@@ -304,6 +308,6 @@ try {
     const undo = applyText('reverse-cleanup.sql', readFileSync(REVERSE, 'utf8'));
     if (undo.status !== 0) console.error(`[quote-rep] cleanup could not restore the staging bodies:\n${undo.output}`);
   }
-  if (REUSE) psql(`DELETE FROM supabase_migrations.schema_migrations WHERE version = '${CANDIDATE.slice(0, 14)}';`);
+  if (REUSE && applied) psql(`DELETE FROM supabase_migrations.schema_migrations WHERE version = '${CANDIDATE.slice(0, 14)}';`);
   if (!REUSE) removeContainer();
 }

@@ -4,7 +4,7 @@ Read at `origin/staging` 7ac90f6a77 (2026-12-13). Master list: `docs/plans/2026-
 
 ## Established decisions (Mason, 2026-12-10, ledger cycle 8)
 
-1. A sales rep puts only their own name on their own quote. A rep cannot take over a quote that names another rep.
+1. A sales rep puts only their own name on their own quote. A rep cannot take over a quote that names another rep. A rep who rolled over a booking that names nobody cannot then put their name on it: the blank stays blank, as before this change (rollover is unchanged, Mason 2026-12-13; final Opus review MED).
 2. A new quote made by an admin defaults to the customer's assigned sales rep (`customers.assigned_sales_rep`); the admin may change it to any active sales rep or admin, or clear it. Admins are also sales reps.
 3. If the customer's assigned rep is inactive or not a sales rep or admin (for example office), the rep is left blank for the admin to pick.
 4. Duplicate and template quotes follow the new-quote rule. Rollover keeps the original rep. Existing quotes keep their saved rep (never silently reassigned).

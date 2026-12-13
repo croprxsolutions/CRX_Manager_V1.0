@@ -134,9 +134,13 @@ const N = (v) => v ?? 'NULL';
 /** Every case on the current bodies; returns observed values (asserted by the caller). */
 function story() {
   const o = {};
+  // The order-credit reader, run on the record a path produced.
+  const orderRep = (q) => scalar(`SELECT COALESCE(public._quote_rep_20270125(q.id, q.customer_id)::text, 'NULL') FROM public.quotes q WHERE q.id = '${q}';`);
   const fRep = farm('rep', REP), fAdmin = farm('admin', ADMIN2), fGone = farm('gone', GONE), fOffice = farm('office', OFFICE), fNone = farm('none');
   // 1. Admin, no key: the customer's assigned rep when an active sales rep or admin, else nobody.
-  o.adminDefault = [fRep, fAdmin, fGone, fOffice, fNone].map((f) => repOf(must(create(ADMIN, f).res, 'admin create').quote_id)).join(',');
+  const qDefault = [fRep, fAdmin, fGone, fOffice, fNone].map((f) => must(create(ADMIN, f).res, 'admin create').quote_id);
+  o.adminDefault = qDefault.map(repOf).join(',');
+  o.adminDefaultOrder = qDefault.slice(0, 2).map(orderRep).join(',');
   // 2. Admin names a rep, an admin, nobody; an inactive or office person is refused and no quote is made.
   o.adminPick = [REP2, ADMIN2, null].map((r) => repOf(must(create(ADMIN, fRep, r).res, 'admin pick').quote_id)).join(',');
   const before = quoteCount();
@@ -160,6 +164,7 @@ function story() {
   o.adminToGoneUnchanged = `${repOf(qa)}|${rowVersion(qa) === rv}`;
   const rvChange = Number(rowVersion(qa));
   o.changeAnswer = must(resave(ADMIN, qa, REP2), 'admin change').salesman_id ?? 'absent'; o.adminChange = repOf(qa);
+  o.adminChangeOrder = orderRep(qa);
   o.oneUpdateOnChange = String(Number(rowVersion(qa)) - rvChange);
   must(resave(ADMIN, qa, null), 'admin clear'); o.adminClear = repOf(qa);
   o.log = scalar(`SELECT CASE WHEN to_regclass('public.quote_rep_changes') IS NULL THEN 'NO LOG' END;`) || scalar(`SELECT
@@ -195,11 +200,13 @@ function story() {
   // 10. Duplicate and template follow the new-quote rule (not the source's rep).
   const src = must(create(ADMIN, fAdmin, REP2).res, 'duplicate source').quote_id;
   o.dupAdmin = repOf(must(rpc(ADMIN, `public.duplicate_quote('${src}', '${ADMIN}', '${key('dup')}')`), 'admin duplicate').quote_id);
-  o.dupRep = repOf(must(rpc(REP, `public.duplicate_quote('${src}', '${REP}', '${key('dup')}')`), 'rep duplicate').quote_id);
+  const qDupRep = must(rpc(REP, `public.duplicate_quote('${src}', '${REP}', '${key('dup')}')`), 'rep duplicate').quote_id;
+  o.dupRep = repOf(qDupRep); o.dupRepOrder = orderRep(qDupRep);
   const tmpl = randomUUID();
   psql(`INSERT INTO public.quote_templates (id, template_name, sections) VALUES ('${tmpl}', '[QREP ${RUN}] T',
     ${lit([{ section_name: 'S1', sort_order: 0, items: [{ product_id: PRODUCT, sort_order: 0, calc_mode: 'units_direct' }] }])});`);
-  o.tmplAdmin = [fRep, fGone].map((f) => repOf(must(rpc(ADMIN, `public.create_quote_from_template('${tmpl}', '${f}', '${ADMIN}', '${key('tmpl')}')`), 'admin template').quote_id)).join(',');
+  const qTmpl = [fRep, fGone].map((f) => must(rpc(ADMIN, `public.create_quote_from_template('${tmpl}', '${f}', '${ADMIN}', '${key('tmpl')}')`), 'admin template').quote_id);
+  o.tmplAdmin = qTmpl.map(repOf).join(','); o.tmplAdminOrder = orderRep(qTmpl[0]);
   o.tmplRep = repOf(must(rpc(REP, `public.create_quote_from_template('${tmpl}', '${fAdmin}', '${REP}', '${key('tmpl')}')`), 'rep template').quote_id);
   // 11. Rollover keeps the source's rep.
   const qroll = must(create(ADMIN, fNone, REP2).res, 'rollover source').quote_id;
@@ -215,10 +222,13 @@ function story() {
   psql(`SET session_replication_role = replica; UPDATE public.quotes SET status = 'accepted' WHERE id = '${qroll2}';`);
   const rolled2 = must(rpc(ADMIN, `public.rollover_quote_to_season('${qroll2}', 2028, '${ADMIN}', '${key('roll')}')`), 'rollover 2');
   o.rolloverAdmin = repOf(rolled2.new_quote_id ?? rolled2.quote_id);
-  o.rolledOrderRep = scalar(`SELECT COALESCE(public._quote_rep_20270125(q.id, q.customer_id)::text, 'NULL') FROM public.quotes q WHERE q.id = '${rolled2.new_quote_id ?? rolled2.quote_id}';`);
+  const qRolled2 = rolled2.new_quote_id ?? rolled2.quote_id;
+  o.rolledOrderRep = orderRep(qRolled2);
+  // 11c. A rep who rolled over a booking naming nobody cannot then claim it (a blank rollover stays blank).
+  psql(`SET session_replication_role = replica; UPDATE public.quotes SET salesman_id = NULL, created_by = '${REP}' WHERE id = '${qRolled2}';`);
+  o.rolledClaim = refusal(resave(REP, qRolled2, REP)); o.rolledClaimRep = repOf(qRolled2);
   // 12. An order's rep from its quote is unchanged (#3509 decides admins on orders): a quote naming an active admin
   //     gives its rep creator; naming an active rep gives that rep; naming nobody, the rep creator.
-  const orderRep = (q) => scalar(`SELECT COALESCE(public._quote_rep_20270125(q.id, q.customer_id)::text, 'NULL') FROM public.quotes q WHERE q.id = '${q}';`);
   const q12 = must(create(REP, fNone).res, 'order-rep quote').quote_id;
   const reps12 = [ADMIN2, REP2, null].map((r) => { setRep(q12, r); return orderRep(q12); });
   o.orderRep = reps12.join(',');
@@ -295,6 +305,13 @@ try {
     assert.equal(o.rollover, REP2, '11: rollover keeps the source rep');
     assert.equal(o.rolloverAdmin, REP, '11: rollover unchanged: an admin named on the source is replaced by its rep creator (#3509)');
     assert.equal(o.rolledOrderRep, REP, '13: orders from a rolled-over quote still credit the rep');
+    assert.match(o.rolledClaim, /^QUOTE_REP_NOT_ALLOWED/, '6: the rep who rolled a blank booking over cannot claim it');
+    assert.equal(o.rolledClaimRep, 'NULL', '6: and it stays blank');
+    // 13. Order credit on the records each path produced (the real reader, run on that quote).
+    assert.equal(o.adminDefaultOrder, `${REP},NULL`, '13: admin default to a rep credits that rep; to an admin, nobody (#3509)');
+    assert.equal(o.adminChangeOrder, REP2, '13: an admin change of rep moves later order credit to the new rep');
+    assert.equal(o.dupRepOrder, REP, '13: a rep duplicate credits the rep');
+    assert.equal(o.tmplAdminOrder, REP, '13: an admin template quote credits the customer rep');
     assert.equal(o.orderRep, `${REP},${REP2},${REP}`, '12: order rep unchanged: a quote naming an admin gives its rep creator (#3509); a rep, that rep; nobody, its rep creator');
   };
   const a = story();

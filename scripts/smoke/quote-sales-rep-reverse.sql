@@ -2,6 +2,7 @@
 -- Restores the three staging quote bodies byte for byte, drops the three helpers and the rep log
 -- (quote_rep_changes: its rows are lost). Reps written while the
 -- migration was live stay (each is nobody, or a person who was an active sales rep or admin when saved).
+-- DESTRUCTIVE on a live database once the log has rows: running it there needs Mason's explicit yes first.
 SET LOCAL lock_timeout = '5s';
 
 CREATE TEMP TABLE quote_sales_rep_reverse_tx ON COMMIT DROP AS
@@ -19,7 +20,7 @@ BEGIN
        WHERE p.oid IN (to_regprocedure('public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)'),
                        to_regprocedure('public._duplicate_quote_below_cost_impl_20260810(uuid,uuid,text)'),
                        to_regprocedure('public._create_quote_from_template_replay_impl_20261015(uuid,uuid,uuid,text)'))
-         AND md5(replace(p.prosrc, chr(13), '')) IN ('8fd5851db92b4346103ac6cb984e27f3', '6f6fc3708a1cb66f50d917c7b72f42f7',
+         AND md5(replace(p.prosrc, chr(13), '')) IN ('3986fb5186bf13bca6eb8c05f2717f64', '6f6fc3708a1cb66f50d917c7b72f42f7',
                                                    '730bfb1c3c7be063e248fecd66172a44')) <> 3
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_rollover_rep_20270125()')
                      AND md5(replace(p.prosrc, chr(13), '')) = 'bf7d423f408db1e048fc7a6ac8bd3a43') THEN

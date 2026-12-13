@@ -401,11 +401,13 @@ BEGIN
 
     -- SALES REP: a missing key, or the saved rep sent back, keeps the saved rep (never re-checked, so a quote whose
     -- rep has since left still saves). A change: an admin names any active sales rep or admin, or clears it; the
-    -- quote's own rep-creator may only put their own name on a quote that names nobody.
+    -- quote's own rep-creator may only put their own name on a quote that names nobody, and not on a rolled-over
+    -- quote (whoever rolled it over is its creator; a blank rollover stays blank, as today; Mason 2026-12-13).
     v_rep := CASE WHEN v_rep_given THEN public._quote_payload_rep_20270426(p_quote_payload) ELSE v_old_rep END;
     IF v_rep IS DISTINCT FROM v_old_rep THEN
       IF NOT public.is_admin()
-         AND NOT (v_old_rep IS NULL AND v_rep = v_actor AND v_quote_owner IS NOT DISTINCT FROM v_actor) THEN
+         AND NOT (v_old_rep IS NULL AND v_rep = v_actor AND v_quote_owner IS NOT DISTINCT FROM v_actor
+                  AND NOT EXISTS (SELECT 1 FROM public.quote_rollover_sources WHERE quote_id = p_quote_id)) THEN
         RAISE EXCEPTION 'QUOTE_REP_NOT_ALLOWED: a sales rep can put only their own name on their own quote, and only when it names no rep'
           USING ERRCODE = 'P0001';
       END IF;
@@ -1530,7 +1532,7 @@ BEGIN
                        to_regprocedure('public._duplicate_quote_below_cost_impl_20260810(uuid,uuid,text)'),
                        to_regprocedure('public._create_quote_from_template_replay_impl_20261015(uuid,uuid,uuid,text)'))
          AND md5(replace(p.prosrc, chr(13), '')) = CASE p.proname
-               WHEN '_save_quote_below_cost_impl_20260810' THEN '8fd5851db92b4346103ac6cb984e27f3'
+               WHEN '_save_quote_below_cost_impl_20260810' THEN '3986fb5186bf13bca6eb8c05f2717f64'
                WHEN '_duplicate_quote_below_cost_impl_20260810' THEN '6f6fc3708a1cb66f50d917c7b72f42f7'
                ELSE '730bfb1c3c7be063e248fecd66172a44' END
          AND p.proowner = 'postgres'::regrole AND p.prosecdef

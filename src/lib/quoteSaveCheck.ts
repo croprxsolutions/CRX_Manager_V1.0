@@ -45,7 +45,7 @@ function lineProblems(item: SaveCheckItem): [LineField, string][] {
   const acres = item.acres ?? 0;
   if (rate === 0 && acres === 0) return [['Actual rate', 'has no rate or acres set.']];
   const found: [LineField, string][] = [];
-  if (rate > 0 && !item.rate_unit) found.push(['Rate unit', 'has a rate but no rate unit. Please select one.']);
+  if (rate > 0 && !item.rate_unit) found.push(['Rate unit', 'has a rate but no unit. Please select one.']);
   if (rate > 0 && !(acres > 0)) found.push(['Acres', 'has a rate but no acres. Both are required.']);
   if (acres > 0 && !(rate > 0)) found.push(['Actual rate', 'has acres but no rate. Both are required.']);
   return found;

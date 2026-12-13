@@ -40,7 +40,7 @@ describe('findQuoteSaveProblems', () => {
       'Section "Empty" has no products. Add items or remove the section.',
       '"Alpha" in "Corn" has no units needed set.',
       '"Alpha" in "Corn" has no rate or acres set.',
-      '"Alpha" in "Corn" has a rate but no rate unit. Please select one.',
+      '"Alpha" in "Corn" has a rate but no unit. Please select one.',
       '"Alpha" in "Corn" has a rate but no acres. Both are required.',
       '"Alpha" in "Corn" has acres but no rate. Both are required.',
     ]);

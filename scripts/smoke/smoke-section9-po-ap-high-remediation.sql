@@ -189,6 +189,14 @@ BEGIN
   -- Post-installation proof. The exception blocks roll back an unexpected success as well.
   BEGIN
     PERFORM public.receive_po_items(
+      jsonb_build_array(jsonb_build_object('po_item_id', v_po_item, 'quantity', 12, 'condition', 'short')),
+      v_admin, 'smk-s9-filled-short-' || v_suffix, false);
+    RAISE EXCEPTION 'SMOKE_FAIL: accepted a full receipt as Short';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.receive_po_items(
       jsonb_build_array(jsonb_build_object('po_item_id', v_po_item, 'quantity', 1, 'condition', 'damaged')),
       v_admin, 'smk-s9-damaged-' || v_suffix, false);
     RAISE EXCEPTION 'SMOKE_FAIL: accepted a damaged receipt';

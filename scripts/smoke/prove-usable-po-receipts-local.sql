@@ -147,6 +147,24 @@ BEGIN
   FOREACH rpc IN ARRAY ARRAY['receive_po_items', 'receive_po_items_with_excess_notice'] LOOP
     allow_excess := rpc = 'receive_po_items_with_excess_notice';
     SET LOCAL ROLE authenticated;
+    -- Ten remain open. A Good row followed by a stale Short must roll back together.
+    FOREACH condition_name IN ARRAY ARRAY['filled', 'stale', 'excess'] LOOP
+      IF condition_name = 'excess' AND NOT allow_excess THEN CONTINUE; END IF;
+      items := jsonb_build_array(jsonb_build_object('po_item_id', f.open_line,
+        'quantity', CASE condition_name WHEN 'excess' THEN 11 WHEN 'stale' THEN 8 ELSE 10 END,
+        'condition', 'short', 'over_receive_reason', 'Proof of rollback'));
+      IF condition_name = 'stale' THEN
+        items := jsonb_build_array(jsonb_build_object('po_item_id', f.open_line,
+          'quantity', 2, 'condition', 'good')) || items;
+      END IF;
+      BEGIN
+        EXECUTE format('SELECT public.%I($1,$2,$3,$4)', rpc)
+          USING items, admin, f.prefix || '-refused-' || rpc || '-' || condition_name, allow_excess;
+        RAISE EXCEPTION 'SMOKE_FAIL: % accepted a % Short', rpc, condition_name;
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
+      END;
+    END LOOP;
     FOREACH condition_name IN ARRAY ARRAY['damaged', 'wrong_product', 'mixed', 'batch', 'fractional-damaged'] LOOP
       items := CASE condition_name
         WHEN 'batch' THEN jsonb_build_array(
@@ -258,6 +276,66 @@ BEGIN
   THEN RAISE EXCEPTION 'SMOKE_FAIL: historical or closed-short reversal changed stock, evidence or PO state'; END IF;
 END
 $after_guard$;
+
+DO $short_boundary$
+DECLARE
+  f receipt_fixture%ROWTYPE;
+  actor uuid;
+  items jsonb;
+  saved jsonb;
+  first_id uuid;
+  second_actor uuid := (SELECT id FROM receipt_actors WHERE fixture_role = 'sales_rep' AND is_active);
+BEGIN
+  SELECT * INTO STRICT f FROM receipt_fixture;
+  SELECT id INTO STRICT actor FROM receipt_actors WHERE fixture_role = 'admin';
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', actor, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', actor::text, true);
+  items := jsonb_build_array(jsonb_build_object('po_item_id', f.each_line, 'quantity', 3, 'condition', 'short'));
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM public.receive_po_items(jsonb_set(items, '{0,quantity}', '1.5'), actor, f.prefix || '-half', false);
+    RAISE EXCEPTION 'SMOKE_FAIL: fractional whole item posted as Short';
+  EXCEPTION WHEN check_violation THEN
+    IF SQLERRM NOT LIKE 'WHOLE_ITEMS_ONLY:%' THEN RAISE; END IF;
+  END;
+  first_id := (public.receive_po_items(jsonb_build_array(jsonb_build_object(
+    'po_item_id', f.each_line, 'quantity', 4, 'condition', 'good')), actor, f.prefix || '-first', false)
+    -> 'receiving_record_ids' ->> 0)::uuid;
+  saved := public.receive_po_items(items, actor, f.prefix || '-three-of-six', false);
+  RESET ROLE;
+  -- A different receiver reviewed three when six were open. The first receipt left only three.
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', second_actor, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', second_actor::text, true);
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM public.receive_po_items_with_excess_notice(items, auth.uid(), f.prefix || '-stale-review', false);
+    RAISE EXCEPTION 'SMOKE_FAIL: another receiver filled a stale Short';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', actor, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', actor::text, true);
+  -- Existing quantities already count toward the line total. A condition-only update must not add four again.
+  UPDATE public.receiving_records SET condition = 'short' WHERE id = first_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'SMOKE_FAIL: missing Good receipt'; END IF;
+  UPDATE public.receiving_records SET condition = 'good' WHERE id = first_id;
+  SET LOCAL ROLE authenticated;
+  PERFORM public.receive_po_items(jsonb_set(items, '{0,condition}', '"good"'), actor, f.prefix || '-finish', false);
+  IF public.receive_po_items(items, actor, f.prefix || '-three-of-six', false) IS DISTINCT FROM saved
+  THEN RAISE EXCEPTION 'SMOKE_FAIL: Short retry failed after a later Good completion'; END IF;
+  RESET ROLE;
+  BEGIN
+    UPDATE public.receiving_records SET condition = 'short' WHERE id = first_id;
+    RAISE EXCEPTION 'SMOKE_FAIL: filled line allowed a change to Short';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'RECEIVING_SHORT_FILLS_LINE:%' THEN RAISE; END IF;
+  END;
+  IF (SELECT status FROM public.purchase_orders WHERE id = f.each_po) IS DISTINCT FROM 'fully_received'
+     OR (SELECT count(*) FROM public.receiving_records WHERE po_item_id = f.each_line AND condition = 'short') <> 1
+  THEN RAISE EXCEPTION 'SMOKE_FAIL: later completion changed the original Short'; END IF;
+END
+$short_boundary$;
 
 ROLLBACK;
 SELECT 'USABLE_PO_RECEIPTS_PROOF_PASS';

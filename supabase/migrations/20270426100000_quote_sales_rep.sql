@@ -9,7 +9,7 @@
 --   a sales rep puts only their own name on their own quote; an admin's new quote defaults to the customer's
 --   assigned rep (blank when that person is inactive or not a sales rep or admin) and the admin may name any
 --   active sales rep or admin, or clear it; duplicates and template quotes follow the new-quote rule; rollover
---   keeps the original rep; existing quotes keep their saved rep.
+--   is unchanged; existing quotes keep their saved rep.
 --
 -- WHAT:
 --   1. Three private helpers, SECURITY INVOKER, search_path public, pg_temp, executable by no API role:
@@ -30,13 +30,14 @@
 --   3. Re-emits _duplicate_quote_below_cost_impl_20260810 (duplicate_quote's body, 20260812115236) and
 --      _create_quote_from_template_replay_impl_20261015 (create_quote_from_template's body, 20270424000000):
 --      their INSERT names salesman_id = _quote_new_rep_20270426(maker, customer). Nothing else changes.
---   4. Re-emits the trigger function _quote_rollover_rep_20270125 (20270323130000): a rolled-over quote keeps an
---      active ADMIN named on its source too (it kept only an active sales rep, so an admin's name was replaced by the
---      creator's; Astra contract challenge 2026-12-13). Its order-rep fallback is unchanged.
+--   4. Does NOT change the rollover trigger _quote_rollover_rep_20270125 (20270323130000; pinned unchanged below):
+--      a rolled-over quote keeps an active sales rep named on its source, else takes the source's order rep. Keeping
+--      an admin there would leave the new season's orders crediting nobody, so admins on rollovers wait for #3509
+--      (Mason 2026-12-13: keep today's behavior).
 --   save_quote's answer gains salesman_id (the rep stored), and a change of rep on a saved quote adds an activity
 --   line naming the old and new rep and who changed it (Mason 2026-12-13). Later orders drawn from a booking whose
 --   rep changed go to the new rep; orders already made keep theirs (Mason 2026-12-13; no order code changes).
---   Every other line of the four bodies is staging's, byte for byte (md5 pinned below).
+--   Every other line of the three bodies is staging's, byte for byte (md5 pinned below).
 --
 -- NOT CHANGED: the public wrappers and every grant; the guard trigger quotes_guard_rep_salesman_20261015 (kept as
 --   the backstop: a rep may name only themself); how an order takes its rep from a quote (_quote_rep_20270125: the
@@ -50,7 +51,7 @@
 -- ROLLOUT: the deployed screen never sends salesman_id, so its saves keep each saved rep, and its new quotes,
 --   duplicates and template quotes get the new-quote default. The screen half (PR 3b) adds the Sales rep box.
 --
--- ROLLBACK: scripts/smoke/quote-sales-rep-reverse.sql (one transaction) restores the four staging bodies and
+-- ROLLBACK: scripts/smoke/quote-sales-rep-reverse.sql (one transaction) restores the three staging bodies and
 --   drops the helpers. Reps written meanwhile stay (valid values).
 -- ============================================================================
 
@@ -162,7 +163,7 @@ REVOKE ALL ON FUNCTION public._quote_payload_rep_20270426(jsonb) FROM PUBLIC, an
 REVOKE ALL ON FUNCTION public._assert_quote_rep_eligible_20270426(uuid) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._quote_new_rep_20270426(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- 2-4. The four bodies (CREATE OR REPLACE keeps each one's OID, owner, grants and settings).
+-- 2-3. The three bodies (CREATE OR REPLACE keeps each one's OID, owner, grants and settings).
 
 CREATE OR REPLACE FUNCTION public._save_quote_below_cost_impl_20260810(p_quote_id uuid, p_quote_payload jsonb, p_sections jsonb, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
@@ -384,7 +385,7 @@ BEGIN
     v_rep := CASE WHEN v_rep_given THEN public._quote_payload_rep_20270426(p_quote_payload) ELSE v_old_rep END;
     IF v_rep IS DISTINCT FROM v_old_rep THEN
       IF NOT public.is_admin()
-         AND NOT (v_old_rep IS NULL AND v_rep = v_actor AND v_quote_owner = v_actor) THEN
+         AND NOT (v_old_rep IS NULL AND v_rep = v_actor AND v_quote_owner IS NOT DISTINCT FROM v_actor) THEN
         RAISE EXCEPTION 'QUOTE_REP_NOT_ALLOWED: a sales rep can put only their own name on their own quote, and only when it names no rep'
           USING ERRCODE = 'P0001';
       END IF;
@@ -1513,41 +1514,15 @@ BEGIN
 END;
 $function$;
 
-CREATE OR REPLACE FUNCTION public._quote_rollover_rep_20270125()
- RETURNS trigger
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-DECLARE
-  v_source text := current_setting('crx.quote_rollover_source', true);
-  v_rep uuid;
-BEGIN
-  IF v_source IS NULL OR v_source !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
-    RETURN NEW;
-  END IF;
-  INSERT INTO quote_rollover_sources (quote_id, source_quote_id) VALUES (NEW.id, v_source::uuid);
-  -- SALES REP (PR 3): an active admin named on the source is kept too (admins are sales reps, Mason 2026-12-10).
-  IF NEW.salesman_id IS NULL
-     OR NOT EXISTS (SELECT 1 FROM profiles WHERE id = NEW.salesman_id AND role IN ('sales_rep', 'admin') AND is_active) THEN
-    v_rep := public._quote_rep_20270125(v_source::uuid, NEW.customer_id);
-    IF v_rep IS NOT NULL THEN
-      NEW.salesman_id := v_rep;
-    END IF;
-  END IF;
-  RETURN NEW;
-END
-$function$;
-
 DO $postflight$
 BEGIN
-  -- The four bodies are this file's, still private and SECURITY DEFINER with a pinned search_path.
+  -- The three bodies are this file's; the rollover trigger function is staging's, untouched, still private and SECURITY DEFINER with a pinned search_path.
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.oid IN (to_regprocedure('public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)'),
                        to_regprocedure('public._duplicate_quote_below_cost_impl_20260810(uuid,uuid,text)'),
                        to_regprocedure('public._create_quote_from_template_replay_impl_20261015(uuid,uuid,uuid,text)'))
          AND md5(replace(p.prosrc, chr(13), '')) = CASE p.proname
-               WHEN '_save_quote_below_cost_impl_20260810' THEN '702ba63b2bf3362bfc3184b195ee21ae'
+               WHEN '_save_quote_below_cost_impl_20260810' THEN '69ba394be1dccefba2a44dd437f14484'
                WHEN '_duplicate_quote_below_cost_impl_20260810' THEN '6f6fc3708a1cb66f50d917c7b72f42f7'
                ELSE '730bfb1c3c7be063e248fecd66172a44' END
          AND p.proowner = 'postgres'::regrole AND p.prosecdef
@@ -1556,7 +1531,7 @@ BEGIN
                      FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1)
              IS NOT DISTINCT FROM ARRAY['postgres']::text[]) <> 3
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_rollover_rep_20270125()')
-            AND md5(replace(p.prosrc, chr(13), '')) = '654e8be966f4e8e5f9907a768dddd82a'
+            AND md5(replace(p.prosrc, chr(13), '')) = 'bf7d423f408db1e048fc7a6ac8bd3a43'
             AND p.proowner = 'postgres'::regrole AND p.prosecdef
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
             AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END

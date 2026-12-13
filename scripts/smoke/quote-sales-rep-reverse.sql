@@ -1,5 +1,5 @@
 -- Rollback for 20270426100000_quote_sales_rep (Quote Page Upgrades PR 3a). Run as ONE transaction (psql -1).
--- Restores the four staging quote bodies byte for byte and drops the three helpers. Reps written while the
+-- Restores the three staging quote bodies byte for byte and drops the three helpers. Reps written while the
 -- migration was live stay (each is nobody, or a person who was an active sales rep or admin when saved).
 SET LOCAL lock_timeout = '5s';
 
@@ -18,10 +18,10 @@ BEGIN
        WHERE p.oid IN (to_regprocedure('public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)'),
                        to_regprocedure('public._duplicate_quote_below_cost_impl_20260810(uuid,uuid,text)'),
                        to_regprocedure('public._create_quote_from_template_replay_impl_20261015(uuid,uuid,uuid,text)'))
-         AND md5(replace(p.prosrc, chr(13), '')) IN ('702ba63b2bf3362bfc3184b195ee21ae', '6f6fc3708a1cb66f50d917c7b72f42f7',
+         AND md5(replace(p.prosrc, chr(13), '')) IN ('69ba394be1dccefba2a44dd437f14484', '6f6fc3708a1cb66f50d917c7b72f42f7',
                                                    '730bfb1c3c7be063e248fecd66172a44')) <> 3
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_rollover_rep_20270125()')
-                     AND md5(replace(p.prosrc, chr(13), '')) = '654e8be966f4e8e5f9907a768dddd82a') THEN
+                     AND md5(replace(p.prosrc, chr(13), '')) = 'bf7d423f408db1e048fc7a6ac8bd3a43') THEN
     RAISE EXCEPTION 'QUOTE_SALES_REP_REVERSE: the migration''s bodies are not in place (not applied, or already rolled back)';
   END IF;
 END
@@ -1317,31 +1317,6 @@ BEGIN
 END;
 $function$
 ;
-
-CREATE OR REPLACE FUNCTION public._quote_rollover_rep_20270125()
- RETURNS trigger
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-DECLARE
-  v_source text := current_setting('crx.quote_rollover_source', true);
-  v_rep uuid;
-BEGIN
-  IF v_source IS NULL OR v_source !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
-    RETURN NEW;
-  END IF;
-  INSERT INTO quote_rollover_sources (quote_id, source_quote_id) VALUES (NEW.id, v_source::uuid);
-  IF NEW.salesman_id IS NULL
-     OR NOT EXISTS (SELECT 1 FROM profiles WHERE id = NEW.salesman_id AND role = 'sales_rep' AND is_active) THEN
-    v_rep := public._quote_rep_20270125(v_source::uuid, NEW.customer_id);
-    IF v_rep IS NOT NULL THEN
-      NEW.salesman_id := v_rep;
-    END IF;
-  END IF;
-  RETURN NEW;
-END
-$function$;
 
 DROP FUNCTION public._quote_new_rep_20270426(uuid, uuid);
 DROP FUNCTION public._assert_quote_rep_eligible_20270426(uuid);

@@ -200,13 +200,15 @@ function story() {
   psql(`SET session_replication_role = replica; UPDATE public.quotes SET status = 'accepted' WHERE id = '${qroll}';`);
   const rolled = must(rpc(ADMIN, `public.rollover_quote_to_season('${qroll}', 2028, '${ADMIN}', '${key('roll')}')`), 'rollover');
   o.rollover = repOf(rolled.new_quote_id ?? rolled.quote_id);
-  // 11b. ... including an active admin named on the source (created by a rep, so the old fallback named the creator).
+  // 11b. Rollover is unchanged (Mason 2026-12-13): an admin named on a rep's source is replaced by the source's order
+  //      rep (its rep creator), so the new season's orders still credit that rep.
   const qroll2 = must(create(REP, fNone).res, 'rollover source 2').quote_id;
   send(REP, qroll2);
   setRep(qroll2, ADMIN2);
   psql(`SET session_replication_role = replica; UPDATE public.quotes SET status = 'accepted' WHERE id = '${qroll2}';`);
   const rolled2 = must(rpc(ADMIN, `public.rollover_quote_to_season('${qroll2}', 2028, '${ADMIN}', '${key('roll')}')`), 'rollover 2');
   o.rolloverAdmin = repOf(rolled2.new_quote_id ?? rolled2.quote_id);
+  o.rolledOrderRep = scalar(`SELECT COALESCE(public._quote_rep_20270125(q.id, q.customer_id)::text, 'NULL') FROM public.quotes q WHERE q.id = '${rolled2.new_quote_id ?? rolled2.quote_id}';`);
   // 12. An order's rep from its quote is unchanged (#3509 decides admins on orders): a quote naming an active admin
   //     gives its rep creator; naming an active rep gives that rep; naming nobody, the rep creator.
   const orderRep = (q) => scalar(`SELECT COALESCE(public._quote_rep_20270125(q.id, q.customer_id)::text, 'NULL') FROM public.quotes q WHERE q.id = '${q}';`);
@@ -228,6 +230,7 @@ try {
   assert.equal(b.repNew, 'NULL,NULL,NULL', 'BEFORE the payload key is ignored');
   assert.equal(`${b.dupAdmin},${b.tmplAdmin}`, 'NULL,NULL,NULL', 'BEFORE duplicates and template quotes name nobody');
   assert.equal(b.rolloverAdmin, REP, 'BEFORE a rollover replaces an admin named on the source with its rep creator');
+  assert.equal(b.rolledOrderRep, REP, 'BEFORE orders from that rolled-over quote credit the rep');
   assert.equal(b.orderRep, `${REP},${REP2},${REP}`, 'BEFORE a quote naming an admin gives its orders the rep creator');
   console.log('[quote-rep] BEFORE: new, duplicated and template quotes name no rep; the payload key is ignored');
 
@@ -241,7 +244,7 @@ try {
     applied = true;
     const ok = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
     assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`);
-    assert.ok(bodies().split('/').every((m, i) => m !== STAGING.split('/')[i]), 'all four bodies change');
+    assert.ok(bodies().split('/').every((m, i) => (i < 3) === (m !== STAGING.split('/')[i])), 'the three quote bodies change; the rollover trigger does not');
     const again = applyText('again.sql', text);
     assert.notEqual(again.status, 0);
     assert.match(again.output, /QUOTE_SALES_REP_PREFLIGHT/);
@@ -281,7 +284,8 @@ try {
     assert.equal(`${o.dupAdmin},${o.dupRep}`, `${ADMIN2},${REP}`, '10: duplicate follows the new-quote rule');
     assert.equal(`${o.tmplAdmin},${o.tmplRep}`, `${REP},NULL,${REP}`, '10: template follows the new-quote rule');
     assert.equal(o.rollover, REP2, '11: rollover keeps the source rep');
-    assert.equal(o.rolloverAdmin, ADMIN2, '11: rollover keeps an active admin named on the source');
+    assert.equal(o.rolloverAdmin, REP, '11: rollover unchanged: an admin named on the source is replaced by its rep creator (#3509)');
+    assert.equal(o.rolledOrderRep, REP, '13: orders from a rolled-over quote still credit the rep');
     assert.equal(o.orderRep, `${REP},${REP2},${REP}`, '12: order rep unchanged: a quote naming an admin gives its rep creator (#3509); a rep, that rep; nobody, its rep creator');
   };
   const a = story();

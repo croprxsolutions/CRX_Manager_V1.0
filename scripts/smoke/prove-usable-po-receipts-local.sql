@@ -1,6 +1,16 @@
--- Disposable staging schema before the usable-receipt migration. Run with psql -X -f.
+-- LOCAL ONLY: run through prove-usable-po-receipts-local.mjs, which calls
+-- assertLocalState before connecting. Never run with a hosted CLI or generic
+-- database connection; this file inserts fixture users before rolling back.
+-- Disposable staging schema before the usable-receipt migration.
 \set ON_ERROR_STOP on
 BEGIN;
+DO $local_target_guard$
+BEGIN
+  IF current_setting('crx.local_receipts_proof', true) IS DISTINCT FROM 'local-docker-verified' THEN
+    RAISE EXCEPTION 'LOCAL_RECEIPTS_PROOF_REFUSED: run through prove-usable-po-receipts-local.mjs after its local target checks';
+  END IF;
+END
+$local_target_guard$;
 CREATE TEMP TABLE receipt_actors AS
 SELECT gen_random_uuid() AS id, fixture_role, is_active
 FROM (VALUES ('admin', true), ('sales_rep', true), ('sales_rep', false),

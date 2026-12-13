@@ -1,4 +1,8 @@
 -- Normal PO receiving records only usable stock. Keep historical exceptions readable and reversible.
+-- idempotency-body-check: exempt. This compatibility wrapper checks replay before
+-- delegating fresh receipt writes to the unchanged, serialized receiver, which
+-- owns idempotency persistence and request binding. The final-batch check only
+-- validates those newly saved rows while the serialized receiver holds its locks.
 SET LOCAL lock_timeout = '5s';
 
 DO $preflight$
@@ -17,6 +21,16 @@ BEGIN
       WHERE oid = to_regprocedure('public._section9_receive_po_items_intent_impl_20260831(jsonb,uuid,text,boolean)'))
       IS DISTINCT FROM 'c7a4305c894d68733dd3a97fb5eb3688'
   THEN RAISE EXCEPTION 'USABLE_PO_RECEIPT_SOURCE_DRIFT'; END IF;
+  IF NOT EXISTS (
+    SELECT FROM pg_proc p
+    WHERE p.oid = to_regprocedure('public.receive_po_items(jsonb,uuid,text,boolean)')
+      AND p.proowner = 'postgres'::regrole AND p.prosecdef
+      AND p.proconfig = ARRAY['search_path=public, pg_temp']
+      AND cardinality(p.proacl) = 3
+      AND p.proacl @> ARRAY['postgres=X/postgres','authenticated=X/postgres','service_role=X/postgres']::aclitem[]
+  ) OR has_function_privilege('anon', 'public.receive_po_items(jsonb,uuid,text,boolean)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'USABLE_PO_RECEIPT_GRANT_OR_SECURITY_DRIFT';
+  END IF;
 END
 $preflight$;
 
@@ -38,13 +52,13 @@ BEGIN
   END IF;
 
   IF NEW.condition = 'short' THEN
-    SELECT quantity_ordered - quantity_received INTO remaining
+    SELECT quantity_ordered - COALESCE(quantity_received, 0) INTO remaining
     FROM public.purchase_order_items
     WHERE id = NEW.po_item_id AND purchase_order_id = NEW.purchase_order_id
     FOR UPDATE;
     -- On a condition correction the saved quantity is already in the line total.
     IF remaining IS NULL OR remaining <= (CASE WHEN TG_OP = 'INSERT' THEN NEW.quantity_received ELSE 0 END) THEN
-      RAISE EXCEPTION 'RECEIVING_SHORT_FILLS_LINE: Nothing was received. Check the current PO balance. Choose Good if the delivery fills the line.';
+      RAISE EXCEPTION 'RECEIVING_SHORT_FILLS_LINE: Short requires an existing PO line with a positive remaining balance after this receipt. Check the PO and choose Good if the line is filled.';
     END IF;
   END IF;
 
@@ -133,7 +147,7 @@ BEGIN
     JOIN public.purchase_order_items p ON p.id = r.po_item_id
     WHERE r.condition = 'short' AND p.quantity_received >= p.quantity_ordered
   ) THEN
-    RAISE EXCEPTION 'RECEIVING_SHORT_FILLS_LINE: Nothing was received. Check the current PO balance. Choose Good if the delivery fills the line.';
+    RAISE EXCEPTION 'RECEIVING_SHORT_FILLS_LINE: Short requires an existing PO line with a positive remaining balance after this receipt. Check the PO and choose Good if the line is filled.';
   END IF;
   UPDATE public.idempotency_keys SET request_fingerprint = v_fingerprint, request_actor_id = v_actor
    WHERE idempotency_key = p_idempotency_key AND operation = 'receive_po_items';

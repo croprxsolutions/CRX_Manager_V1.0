@@ -122,3 +122,21 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'IDEMPOTENCY_RECEIPT_MISSING'; END IF;
 END
 $function$;
+
+DO $postflight$
+DECLARE
+  notice regprocedure := 'public.notify_damaged_receiving(text,text,uuid,text)'::regprocedure;
+BEGIN
+  IF NOT EXISTS (
+    SELECT FROM pg_proc p
+    WHERE p.oid = notice
+      AND md5(replace(p.prosrc, chr(13), '')) = 'a7edf585651faca6173cbbdfab347133'
+      AND p.proowner = 'postgres'::regrole AND p.prosecdef
+      AND p.proconfig = ARRAY['search_path=public, pg_temp']
+      AND cardinality(p.proacl) = 3
+      AND p.proacl @> ARRAY['postgres=X/postgres','authenticated=X/postgres','service_role=X/postgres']::aclitem[]
+  ) OR has_function_privilege('anon', notice, 'EXECUTE') THEN
+    RAISE EXCEPTION 'RECEIVING_SHORT_NOTICE_POSTCONDITION_FAILED';
+  END IF;
+END
+$postflight$;

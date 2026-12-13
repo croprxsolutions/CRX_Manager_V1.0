@@ -124,7 +124,9 @@ describe('Outstanding purchase order items', () => {
     expect(card('Overdue').getByText('0')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
-    expect(mocks.csv).toHaveBeenCalledWith([expect.objectContaining({ id: 'alpha-line', unit_size: 'Gal' })], expect.any(Array), 'outstanding_po_items');
+    expect(mocks.csv).toHaveBeenCalledWith([expect.objectContaining({ id: 'alpha-line', unit_size: 'Gal' })], expect.any(Array), 'outstanding_po_items_filtered');
+    const columns = mocks.csv.mock.calls[0][1] as { header: string; format?: () => string }[];
+    expect(columns.find(column => column.header === 'Report Filters')?.format?.()).toBe('Search: ALPHA');
 
     fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
     const report = mocks.pdf.mock.calls[0][0];
@@ -181,7 +183,10 @@ describe('Outstanding purchase order items', () => {
     expect(mocks.rpc).not.toHaveBeenCalledWith('get_admin_cost_fields', expect.anything());
 
     fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
-    expect(mocks.csv.mock.calls[0][1].map((column: { key: string }) => column.key)).not.toContain('unit_cost');
+    expect(mocks.csv.mock.calls[0][2]).toBe('outstanding_po_items');
+    const keys = mocks.csv.mock.calls[0][1].map((column: { key: string }) => column.key);
+    expect(keys).not.toContain('filters');
+    expect(keys).not.toContain('unit_cost');
     fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
     expect(mocks.pdf.mock.calls[0][0].columns.map((column) => column.key)).not.toContain('outstanding_value');
     await screen.findByRole('button', { name: 'Download PDF' });

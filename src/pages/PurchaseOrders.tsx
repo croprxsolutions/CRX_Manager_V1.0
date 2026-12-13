@@ -482,6 +482,11 @@ export default function PurchaseOrders() {
     setExporting(false);
   };
 
+  const outstandingFilters = [
+    vendorFilter && `Vendor: ${vendorFilter}`,
+    outstandingSearch.trim() && `Search: ${outstandingSearch.trim()}`,
+  ].filter(Boolean).join(' | ');
+
   const handleExportOutstandingCSV = () => {
     exportToCSV(filteredOutstanding as unknown as Record<string, unknown>[], [
       { key: 'vendor', header: 'Vendor' },
@@ -497,7 +502,8 @@ export default function PurchaseOrders() {
       ] : []),
       { key: 'po_status', header: 'PO Status' },
       { key: 'expected_delivery_date', header: 'Expected Delivery', format: (v) => fmtDateCSV(v as string) },
-    ], 'outstanding_po_items');
+      ...(outstandingFilters ? [{ key: 'filters', header: 'Report Filters', format: () => outstandingFilters }] : []),
+    ], outstandingFilters ? 'outstanding_po_items_filtered' : 'outstanding_po_items');
     toast('success', `Exported ${filteredOutstanding.length} outstanding item(s) to CSV`);
   };
 
@@ -515,13 +521,9 @@ export default function PurchaseOrders() {
         ...(isAdmin ? [{ header: 'Value', key: 'outstanding_value', align: 'right' as const, format: (v: unknown) => fmt(Number(v)) }] : []),
         { header: 'Expected', key: 'expected_delivery_date', format: formatPdfDate },
       ];
-      const filters = [
-        vendorFilter && `Vendor: ${vendorFilter}`,
-        outstandingSearch.trim() && `Search: ${outstandingSearch.trim()}`,
-      ].filter(Boolean);
       await downloadReportPdf({
         title: 'Outstanding PO Items',
-        subtitle: filters.join(' | ') || 'All Vendors',
+        subtitle: outstandingFilters || 'All Vendors',
         columns: pdfCols,
         data: filteredOutstanding as unknown as Record<string, unknown>[],
       });

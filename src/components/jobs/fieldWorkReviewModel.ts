@@ -1,5 +1,16 @@
 // Shapes and pure helpers for FieldWorkReview (kept apart so the component file exports only the component).
 import { sanitizeError } from '../../lib/db';
+import { BUSINESS_TIMEZONE, parseLocalDate } from '../../lib/dateUtils';
+
+export const acres = (value: number | null | undefined) =>
+  `${Number(value ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ac`;
+export const day = (value: string | null) => (value
+  ? parseLocalDate(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+  : 'No date');
+export const clock = (value: string | null) => (value
+  ? new Date(value).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: BUSINESS_TIMEZONE })
+  : null);
+
 
 export interface FieldWorkField {
   field_id: string;
@@ -105,3 +116,10 @@ export function lookAlikeDifferences(pass: FieldWorkPass, passes: FieldWorkPass[
   const mine = facts(pass);
   return Object.keys(mine).filter((key) => others.some((other) => facts(other)[key] !== mine[key]));
 }
+
+export type Names = (id: string | null, name: string) => string;
+export const passWhere = (pass: FieldWorkPass, names: Names) => (pass.field.field_name !== null
+  ? names(pass.field.field_id, pass.field.field_name)
+  : `Note only: ${pass.field.extra_field_note ?? 'no field named'}`);
+export const rateText = (rate: number | null | undefined) => (rate === undefined ? ''
+  : ` · ${rate === null ? 'no gallons per acre recorded' : `${rate.toLocaleString('en-US', { maximumFractionDigits: 3 })} gal/acre`}`);

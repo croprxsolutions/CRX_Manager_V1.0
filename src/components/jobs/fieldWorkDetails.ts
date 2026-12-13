@@ -134,6 +134,46 @@ async function readPassCrew(recordIds: string[]): Promise<Map<string, string[]>>
   return crew;
 }
 
+/** The job's tanks, each with its full volume and contents (carried-in products included). */
+async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
+  const tanks = new Map<string, TankInfo>();
+  if (ids.length === 0) return tanks;
+  // The job's tanks, then the earlier tanks they carried mix from (another job's tanks too), so carried products show.
+  const loads = new Map<string, LoadRow>();
+  const asked = new Set<string>();
+  for (let want = ids; want.length > 0 && asked.size <= CARRY_DEPTH * ids.length;) {
+    want.forEach((id) => asked.add(id));
+    const read = await supabaseUntyped.from('field_loads').select(LOAD_COLUMNS).in('id', want);
+    if (read.error) throw read.error;
+    for (const row of (read.data ?? []) as LoadRow[]) loads.set(row.id, row);
+    if (loads.size >= TANK_INPUT_READ_CAP) throw new Error('Too many tank lines to show at once.');
+    want = unique([...loads.values()].filter(carries).map((l) => l.carried_in_from_load_id as string).filter((id) => !asked.has(id)));
+  }
+  const revisions = unique([...loads.values()].map((l) => l.current_revision_id ?? '').filter(Boolean));
+  // Only the current revision of each tank, and refuse a read that may have hit the server's row cap: an incomplete
+  // tank list must not look complete when the office decides between look-alike passes.
+  const inputs = revisions.length === 0 ? { data: [], error: null } : await supabaseUntyped.from('field_load_inputs')
+    .select('load_id, revision_id, product_name, input_amount, input_unit, is_carried_in, stock_amount, stock_unit').in('revision_id', revisions);
+  if (inputs.error) throw inputs.error;
+  if ((inputs.data ?? []).length >= TANK_INPUT_READ_CAP) throw new Error('Too many tank lines to show at once.');
+  const inputRows = (inputs.data ?? []) as InputRow[];
+  for (const id of ids) {
+    const load = loads.get(id);
+    if (!load) continue;
+    const contents = inputRows.filter((i) => i.load_id === load.id && i.revision_id === load.current_revision_id)
+      .map((i) => `${i.product_name} ${amount(i.input_amount)} ${i.input_unit}${i.is_carried_in ? ' (carried in)' : ''}`).join(', ');
+    // Mix carried from an earlier tank is part of what this tank sprayed: list its products and gallons.
+    let carried = '';
+    if (carries(load)) {
+      const products = carriedProducts(load, loads, inputRows);
+      carried = `; carried in from an earlier tank: ${amount(Number(load.carried_in_gallons))} gal`
+        + (products === null ? ' (its products could not be read)' : products ? ` holding ${products}` : '');
+    }
+    tanks.set(load.id, { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, contents: `${contents || 'no products listed'}${carried}` });
+  }
+  return tanks;
+}
+
 export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): Promise<FieldWorkDetails> {
   const links = await supabaseUntyped.from('field_load_jobs').select('load_id').eq('job_id', jobId);
   if (links.error) throw links.error;
@@ -145,41 +185,6 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   const recordIds = work.passes.map((p) => p.record_id);
   const rates = await readPassRates(recordIds);
   const crew = await readPassCrew(recordIds);
-  const tanks = new Map<string, TankInfo>();
-  if (ids.length > 0) {
-    // The job's tanks, then the earlier tanks they carried mix from (another job's tanks too), so carried products show.
-    const loads = new Map<string, LoadRow>();
-    const asked = new Set<string>();
-    for (let want = ids; want.length > 0 && asked.size <= CARRY_DEPTH * ids.length;) {
-      want.forEach((id) => asked.add(id));
-      const read = await supabaseUntyped.from('field_loads').select(LOAD_COLUMNS).in('id', want);
-      if (read.error) throw read.error;
-      for (const row of (read.data ?? []) as LoadRow[]) loads.set(row.id, row);
-      if (loads.size >= TANK_INPUT_READ_CAP) throw new Error('Too many tank lines to show at once.');
-      want = unique([...loads.values()].filter(carries).map((l) => l.carried_in_from_load_id as string).filter((id) => !asked.has(id)));
-    }
-    const revisions = unique([...loads.values()].map((l) => l.current_revision_id ?? '').filter(Boolean));
-    // Only the current revision of each tank, and refuse a read that may have hit the server's row cap: an incomplete
-    // tank list must not look complete when the office decides between look-alike passes.
-    const inputs = revisions.length === 0 ? { data: [], error: null } : await supabaseUntyped.from('field_load_inputs')
-      .select('load_id, revision_id, product_name, input_amount, input_unit, is_carried_in, stock_amount, stock_unit').in('revision_id', revisions);
-    if (inputs.error) throw inputs.error;
-    if ((inputs.data ?? []).length >= TANK_INPUT_READ_CAP) throw new Error('Too many tank lines to show at once.');
-    const inputRows = (inputs.data ?? []) as InputRow[];
-    for (const id of ids) {
-      const load = loads.get(id);
-      if (!load) continue;
-      const contents = inputRows.filter((i) => i.load_id === load.id && i.revision_id === load.current_revision_id)
-        .map((i) => `${i.product_name} ${amount(i.input_amount)} ${i.input_unit}${i.is_carried_in ? ' (carried in)' : ''}`).join(', ');
-      // Mix carried from an earlier tank is part of what this tank sprayed: list its products and gallons.
-      let carried = '';
-      if (carries(load)) {
-        const products = carriedProducts(load, loads, inputRows);
-        carried = `; carried in from an earlier tank: ${amount(Number(load.carried_in_gallons))} gal`
-          + (products === null ? ' (its products could not be read)' : products ? ` holding ${products}` : '');
-      }
-      tanks.set(load.id, { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, contents: `${contents || 'no products listed'}${carried}` });
-    }
-  }
+  const tanks = await readTanks(ids);
   return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew };
 }

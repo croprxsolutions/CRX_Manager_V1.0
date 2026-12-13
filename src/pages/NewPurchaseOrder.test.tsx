@@ -149,7 +149,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(mockRpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
   });
 
-  it.each(['reopened', 'new URL'])('reports a late submission without redirecting a second form (%s)', async (mode) => {
+  it.each(['reopened', 'new URL'])('reports a late submission without losing or redirecting its form (%s)', async (mode) => {
     let finish!: (result: unknown) => void;
     mockRpc.mockImplementation((name: string) => name === 'submit_purchase_order'
       ? new Promise(resolve => { finish = resolve; })
@@ -164,7 +164,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
       mockSearch.location = { key: 'second' };
       first.rerender(<NewPurchaseOrder />);
     }
-    expect(await screen.findByPlaceholderText('Enter or select vendor...')).toHaveValue('');
+    expect(await screen.findByPlaceholderText('Enter or select vendor...')).toHaveValue(mode === 'new URL' ? 'Test Vendor' : '');
     finish({ data: { po_id: 'po-1', status: 'submitted' }, error: null });
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Earlier order (PO-1)')));
     expect(mockNavigate).not.toHaveBeenCalled();

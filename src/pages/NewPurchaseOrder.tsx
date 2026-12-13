@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState , useCallback } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Save } from 'lucide-react';
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -37,12 +37,14 @@ let keyCounter = 0;
 const nextKey = () => `poi_${++keyCounter}`;
 
 export default function NewPurchaseOrderRoute() {
-  const { key } = useLocation();
   const { profile } = useAuth();
-  return <NewPurchaseOrder key={JSON.stringify([profile?.id, key])} />;
+  // A fresh history entry for this route must not discard the form while a
+  // create/submit response is unresolved. Keep the user boundary so a switched
+  // account still receives a clean form.
+  return <NewPurchaseOrder key={profile?.id || 'profile-loading'} />;
 }
 
-// A new history entry (or account) gets a clean form; unsaved edits are still guarded before navigation.
+// A new mount (or account) gets a clean form; unsaved edits are still guarded before navigation.
 function NewPurchaseOrder() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();

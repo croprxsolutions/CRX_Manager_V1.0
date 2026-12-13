@@ -1148,6 +1148,21 @@ function assigneeValue(row: Pick<DispatchedListRow, 'applicator_id' | 'crew_id'>
 }
 
 /**
+ * What to tell the dispatcher after a reassign the server accepted. A replayed key returns the earlier
+ * saved receipt even if someone has changed the location since, so check the reloaded row (#3543).
+ */
+function reassignOutcome(
+  reloaded: DispatchedListRow[] | null, target: ReassignTarget, choice: string, licenseOverride: boolean,
+): ['success' | 'info', string] {
+  const label = target.field_name || 'location';
+  const now = reloaded?.find((r) => r.job_field_id === target.job_field_id);
+  if (now && assigneeValue(now) !== choice) {
+    return ['info', `Your reassignment of ${label} was saved earlier, but it has been changed since. The list shows who has it now.`];
+  }
+  return ['success', `Reassigned ${label}${licenseOverride ? ' (license override)' : ''}`];
+}
+
+/**
  * Keeps one lost-reply reassign per user in this tab (#3543). Storage is re-read on every use, so its
  * 24-hour expiry is judged when the change is finished, not when the page loaded.
  */
@@ -1346,7 +1361,8 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
   // Only the newest list load may update the screen (#3542).
   const fetchSeqRef = useRef(0);
 
-  const fetchRows = useCallback(async () => {
+  // Resolves to the rows shown, or null when the load failed or a newer one replaced it.
+  const fetchRows = useCallback(async (): Promise<DispatchedListRow[] | null> => {
     const seq = ++fetchSeqRef.current;
     // Discard cached idempotency keys whenever the list reloads — EXCEPT the one write
     // currently in flight (if any). Once the rows are re-read, a location's dispatch
@@ -1385,18 +1401,21 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
         all.push(...rowsPage);
         if (rowsPage.length < DISPATCH_PAGE) break;
       }
-      if (seq !== fetchSeqRef.current) return;
+      if (seq !== fetchSeqRef.current) return null;
       // The RPC includes a 7-day completed tail for FieldView's Done section; the office board hides it.
       const current = all.filter((r) => r.dispatch_status === 'dispatched');
       setRows(current);
       if (settleIfShown(current)) toast('info', 'Your earlier reassignment was saved.');
+      setLoading(false);
+      return current;
     } catch (err) {
-      if (seq !== fetchSeqRef.current) return;
+      if (seq !== fetchSeqRef.current) return null;
       Sentry.captureException(err, { tags: { source: 'fetch', action: 'get_dispatched_list' } });
       toast('error', 'Failed to load the dispatched list');
       setRows([]);
     }
     setLoading(false);
+    return null;
   }, [toast, filter.applicatorId, filter.crewId, settleIfShown]);
 
   useEffect(() => { fetchRows(); }, [fetchRows]);
@@ -1471,11 +1490,9 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
       assertRpcResult<{ dispatched: number }>(data, 'dispatch_location_with_notices');
       reassignKeysRef.current.delete(scope); // confirmed success → next reassign of this intent is a new action
       kept.settle(key, pendingRequest);
-      toast('success', `Reassigned ${row.field_name || 'location'}${licenseOverride ? ' (license override)' : ''}`);
-
       setReassignFor(null);
       setReassignChoice('');
-      await fetchRows();
+      toast(...reassignOutcome(await fetchRows(), row, choice, licenseOverride));
       onChanged(); // keep the job-row 'Assigned To' on the board in sync (criterion #4/#5)
     } catch (err) {
       activeScopeRef.current = null; // RPC rejected (network) — no longer in flight; key kept for retry

@@ -155,6 +155,25 @@ describe('Dispatched List', () => {
     expect(sessionStorage.length).toBe(0);
   });
 
+  it('finishing a kept reassign after someone else changed the location says so, not "Reassigned" (#3543)', async () => {
+    const crewRow = { ...h.row('1', 'North 80', 'app-bob', 'Crew One'), applicator_id: null, crew_id: 'crew-1', assignee_kind: 'crew' };
+    let changedByOther = false;
+    h.listHandler.fn = () => Promise.resolve({
+      data: [changedByOther ? crewRow : h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null,
+    });
+    h.dispatchHandler.fn = () => Promise.reject(new TypeError('Failed to fetch'));
+    const first = renderList();
+    await loseReplyOnReassign(northCard);
+    first.unmount();
+    changedByOther = true; // another dispatcher moved North 80 to the crew
+    renderList();
+    expect(await screen.findByText(/reassignment of North 80 to Amy Applicator may not have finished/)).toBeInTheDocument();
+    h.dispatchHandler.fn = () => Promise.resolve({ data: { dispatched: 1 }, error: null }); // the saved receipt replays
+    fireEvent.click(screen.getByRole('button', { name: /Finish it/ }));
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledWith('info', expect.stringMatching(/North 80 was saved earlier, but it has been changed since/)));
+    expect(stableToast.toast).not.toHaveBeenCalledWith('success', expect.stringMatching(/Reassigned/));
+  });
+
   it('an unfinished reassign on one location blocks a new one elsewhere until finished or dismissed (#3543)', async () => {
     h.listHandler.fn = () => Promise.resolve({
       data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator'), h.row('2', 'South 40', 'app-bob', 'Bob Applicator')],

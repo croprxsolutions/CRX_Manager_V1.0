@@ -300,7 +300,14 @@ async function drawFour(page: Page, product: Product) {
   return page.url().split('/').at(-1)!;
 }
 
-test('#3503: four billed at the price-only rate leave six Firm in inventory', async ({ page }) => {
+const purchasing = (product: Product) => json<{ committed: number; suggested: number; could_add: number; rows: Array<{ kind: string; quantity: number }> }>(`BEGIN;
+    SET LOCAL ROLE authenticated;
+    SET LOCAL request.jwt.claim.sub = '${adminId}';
+    SELECT p FROM jsonb_array_elements(public.get_purchasing_plan(6)->'products') p
+    WHERE p->>'product_id' = '${product.id}';
+    ROLLBACK;`);
+
+test('#3503, #3546 and #3577: order four, then schedule ten against the same product', async ({ page }) => {
   test.setTimeout(120_000);
   await startDraft(page);
   await names(page).first().fill('Price only');
@@ -309,7 +316,15 @@ test('#3503: four billed at the price-only rate leave six Firm in inventory', as
   await addLine(page, P.priced, { first: true, qty: 10 });
   await level(page, 'Firm').last().click();
   const id = await save(page);
-  localSql(`UPDATE public.quote_sections SET needed_by_date = (now() AT TIME ZONE 'America/Chicago')::date + 10 WHERE quote_id = '${id}'`);
+  const field = randomUUID();
+  localSql(`BEGIN;
+    INSERT INTO public.fields(id, customer_id, field_name, total_acres, is_active)
+      VALUES ('${field}', '${customerId}', 'East ${run}', 5, true);
+    UPDATE public.quotes SET is_planned = true WHERE id = '${id}';
+    UPDATE public.quote_sections SET needed_by_date = (now() AT TIME ZONE 'America/Chicago')::date + 10,
+      field_id = CASE WHEN section_name = 'Price only' THEN '${field}'::uuid ELSE field_id END
+      WHERE quote_id = '${id}';
+    COMMIT;`);
   await page.reload();
   await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
   await page.getByRole('button', { name: 'Mark as presented', exact: true }).click();
@@ -327,7 +342,32 @@ test('#3503: four billed at the price-only rate leave six Firm in inventory', as
   const held = localSql(`SELECT trim_scale(sum(quantity)) FROM public.inventory_holds
     WHERE source_id = '${id}' AND product_id = '${P.priced.id}' AND hold_type = 'crop_program' AND is_active`);
   expect(held).toBe('6');
-  await evidence('price-only-order', { billed, held });
+  const result = purchasing(P.priced);
+  expect(result).toMatchObject({ committed: 10, suggested: 10, could_add: 0 });
+  expect(result.rows).toHaveLength(2);
+  expect(result.rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'order', quantity: 4 }),
+    expect.objectContaining({ kind: 'booking', confidence: 'firm', quantity: 6 }),
+  ]));
+  await evidence('price-only-order', { billed, held, result });
+
+  await page.goto(`/quotes/${id}`);
+  await card(page, 'Price only').getByRole('button', { name: 'Schedule job', exact: true }).click();
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/i);
+  const job = page.url().split('/').at(-1)!;
+  const holds = json<{ job: number; booking: number }>(`SELECT jsonb_build_object(
+    'job', coalesce(sum(quantity) FILTER (WHERE source_id = '${job}' AND hold_type = 'job'), 0),
+    'booking', coalesce(sum(quantity) FILTER (WHERE source_id = '${id}' AND hold_type = 'crop_program'), 0))
+    FROM public.inventory_holds WHERE product_id = '${P.priced.id}' AND is_active`);
+  expect(holds).toEqual({ job: 10, booking: 0 });
+  const scheduled = purchasing(P.priced);
+  expect(scheduled).toMatchObject({ committed: 14, suggested: 14, could_add: 0 });
+  expect(scheduled.rows).toHaveLength(2);
+  expect(scheduled.rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'order', quantity: 4 }),
+    expect.objectContaining({ kind: 'job', quantity: 10 }),
+  ]));
+  await evidence('order-then-job', { holds, scheduled });
 });
 
 test('case 3 and 4: copying a Firm pass keeps the same hold after an order and uses today’s price', async ({ page }) => {
@@ -350,7 +390,8 @@ test('case 3 and 4: copying a Firm pass keeps the same hold after an order and u
     WHERE source_id = '${id}' AND hold_type = 'crop_program' AND is_active AND product_id = '${P.hold.id}' GROUP BY 1) h`);
   const remaining = () => json<Array<{ section: string; remaining: number }>>(`SELECT coalesce(jsonb_agg(jsonb_build_object('section', s.section_name, 'remaining', r.remaining)
     ORDER BY s.sort_order), '[]') FROM public._booking_line_remaining('${id}') r JOIN public.quote_sections s ON s.id = r.section_id`);
-  const baseline = { holds: holdsNow(), remaining: remaining() };
+  const baseline = { holds: holdsNow(), remaining: remaining(), purchasing: purchasing(P.hold) };
+  expect(baseline.purchasing).toMatchObject({ committed: 10, suggested: 10, could_add: 0 });
   expect(baseline.remaining).toEqual([{ section: 'Firm pass', remaining: 6 }]);
   expect(baseline.holds.map((h) => h.held)).toEqual([6]);
 
@@ -368,20 +409,44 @@ test('case 3 and 4: copying a Firm pass keeps the same hold after an order and u
   await expect(sentMenu.getByText('Passes on a sent quote keep their order.').first()).toBeVisible();
   await page.keyboard.press('Escape');
   await save(page, saveChanges(page));
-  const blankCopy = { holds: holdsNow(), remaining: remaining() };
+  const blankCopy = { holds: holdsNow(), remaining: remaining(), purchasing: purchasing(P.hold) };
   expect(blankCopy.remaining).toEqual([{ section: 'Firm pass', remaining: 6 }, { section: 'Firm pass (copy)', remaining: 10 }]);
   expect(blankCopy.holds).toEqual(baseline.holds);
+  await evidence('case3-draw', { baseline, blankCopy });
+  await page.goto('/inventory');
+  await page.getByRole('tab', { name: 'Purchasing' }).click();
+  const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Show details for ' + P.hold.name }) });
+  await expect(row).toBeVisible();
+  await shot(page, 'case3-purchasing');
+  await expect(page.getByRole('columnheader', { name: 'Could add' })).toHaveCount(0);
+  const table = page.getByRole('table').filter({ has: row });
+  const columns = await table.getByRole('columnheader').allTextContents();
+  for (const name of ['Committed', 'To buy']) {
+    expect(columns).toContain(name);
+    await expect(row.getByRole('cell').nth(columns.indexOf(name))).toHaveText('10');
+  }
+  await page.goto(`/quotes/${id}`);
+  expect(holdsNow()).toEqual(blankCopy.holds);
+  expect(blankCopy.purchasing).toEqual(baseline.purchasing);
   const prices = stored(id).items.map((i) => i.price_per_unit);
   expect(prices).toEqual([10, 11.25]);
 
+  const quantity = card(page, 'Firm pass (copy)').getByRole('spinbutton', { name: 'Quantity' });
+  await quantity.fill('17');
+  await save(page, saveChanges(page));
+  expect(purchasing(P.hold)).toEqual(baseline.purchasing);
+  expect(holdsNow()).toEqual(baseline.holds);
+  await quantity.fill('10');
   await level(page, 'Firm', card(page, 'Firm pass (copy)')).click();
   await save(page, saveChanges(page));
-  const bothFirm = { holds: holdsNow(), remaining: remaining() };
+  const bothFirm = { holds: holdsNow(), remaining: remaining(), purchasing: purchasing(P.hold) };
+  expect(bothFirm.purchasing).toMatchObject({ committed: 20, suggested: 20, could_add: 0 });
   expect(bothFirm.holds.map((h) => h.held)).toEqual([16]);
 
   await removeSection(page, 'Firm pass (copy)');
   await save(page, saveChanges(page));
-  const removed = { holds: holdsNow(), remaining: remaining() };
+  const removed = { holds: holdsNow(), remaining: remaining(), purchasing: purchasing(P.hold) };
+  expect(removed.purchasing).toEqual(baseline.purchasing);
   expect(removed.holds.map((h) => h.held)).toEqual([6]);
   expect(removed.holds.map((h) => h.expires)).toEqual(baseline.holds.map((h) => h.expires));
   await evidence('case3-4-holds', { baseline, blankCopy, bothFirm, removed, prices });

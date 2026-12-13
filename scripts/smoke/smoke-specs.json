@@ -1195,6 +1195,16 @@
         "lifecycle"
       ]
     },
+    "just_quoting_demand": {
+      "chain": "smoke-just-quoting-demand.sql",
+      "description": "#3577. Price-only passes create no purchasing demand. Preserve real draws, jobs, Maybe and excess-draw warnings. Terminal rollback.",
+      "covers": [
+        "get_purchasing_plan"
+      ],
+      "area": [
+        "inventory"
+      ]
+    },
     "purchasing_plan": {
       "chain": "smoke-purchasing-plan.sql",
       "container_prover": "prove-purchasing-plan-reservations-real-schema.mjs",

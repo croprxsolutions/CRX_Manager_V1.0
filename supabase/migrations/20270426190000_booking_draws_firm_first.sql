@@ -1,5 +1,5 @@
 -- #3503 | An order's billed tier does not specify which stock was picked up.
--- Mason, 2026-12-13. Keep job attribution. Apply shared draws to Firm, Maybe,
+-- Mason, 2026-12-13. Keep Firm and Maybe job attribution. Apply shared draws to Firm, Maybe,
 -- then Just quoting. Keep latest-needed first and all existing tie-breakers.
 -- No changes to billing, job allocation, timestamps or stored holds at install.
 -- Compare old and proposed holds before rollout. Hold any reductions for review.
@@ -54,7 +54,7 @@ AS $function$
     SELECT j.quote_section_id AS section_id, d.product_id, SUM(d.quantity_drawn) AS drawn
       FROM job_product_draws d
       JOIN jobs j ON j.id = d.job_id
-      JOIN quote_sections s ON s.id = j.quote_section_id AND s.quote_id = d.quote_id
+      JOIN quote_sections s ON s.id = j.quote_section_id AND s.quote_id = d.quote_id AND s.confidence IN ('firm', 'maybe')
      WHERE d.quote_id = p_quote_id
      GROUP BY 1, 2
   ),
@@ -91,7 +91,7 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_proc p
      WHERE p.oid = to_regprocedure('public._booking_line_remaining(uuid)')
-       AND (md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM '652bdd8072a05b1e10e291db2010323e'
+       AND (md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM 'e4e8ac347bff67d935d2d0440575cf31'
             OR p.proowner <> 'postgres'::regrole OR p.prosecdef OR p.provolatile <> 's'
             OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
             OR ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END

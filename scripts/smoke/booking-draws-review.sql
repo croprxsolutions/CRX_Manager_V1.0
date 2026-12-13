@@ -1,5 +1,6 @@
 -- Read-only, before #3503. Private output only. Review each changed quantity/expiry
 -- and active jobs using a product on a price-only pass with Mason before rollout.
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 WITH bookings AS (
   SELECT id FROM public.quotes WHERE deleted_at IS NULL AND status IN ('sent','revised')
 ), proposed AS (
@@ -16,7 +17,7 @@ WITH bookings AS (
     SELECT j.quote_section_id AS section_id, d.product_id, SUM(d.quantity_drawn) AS drawn
       FROM job_product_draws d
       JOIN jobs j ON j.id = d.job_id
-      JOIN quote_sections s ON s.id = j.quote_section_id AND s.quote_id = d.quote_id
+      JOIN quote_sections s ON s.id = j.quote_section_id AND s.quote_id = d.quote_id AND s.confidence IN ('firm', 'maybe')
      WHERE d.quote_id = b.id
      GROUP BY 1, 2
   ),
@@ -60,6 +61,8 @@ WITH bookings AS (
 SELECT id AS booking_id, product_id, expiry, sum(old_qty) AS held, sum(new_qty) AS proposed
 FROM amounts GROUP BY 1,2,3 HAVING sum(old_qty) IS DISTINCT FROM sum(new_qty) ORDER BY 1,2,3;
 
+-- Include jobs with no draw and old draws with no current chemical line.
+-- Review IDs and quantities privately. Do not treat an excess as approval to release it.
 WITH job_products AS (
   SELECT j.quote_id, j.id AS job_id, c.product_id
   FROM public.jobs j JOIN public.job_chemicals c ON c.job_id=j.id
@@ -70,11 +73,26 @@ WITH job_products AS (
   FROM public.job_product_draws d JOIN public.jobs j ON j.id=d.job_id AND j.quote_id=d.quote_id
   WHERE j.deleted_at IS NULL AND j.status IN ('scheduled','in_progress') AND d.quantity_drawn>0
 )
-SELECT p.quote_id, p.job_id, p.product_id
+SELECT q.quote_number, j.job_number, pr.product_name, p.quote_id, p.job_id, p.product_id,
+       b.eligible, b.price_only, coalesce(o.quantity_drawn,0) AS ordered,
+       coalesce(d.quantity_drawn,0) AS current_job_draw, coalesce(h.quantity,0) AS job_hold
 FROM job_products p
-WHERE EXISTS (
-  SELECT 1 FROM public.quote_items qi
-  JOIN public.quote_sections s ON s.id=qi.section_id AND s.quote_id=qi.quote_id
-  WHERE qi.quote_id=p.quote_id AND qi.product_id=p.product_id AND s.confidence IS NULL
-)
-ORDER BY 1,2,3;
+JOIN public.quotes q ON q.id=p.quote_id
+JOIN public.jobs j ON j.id=p.job_id
+JOIN public.products pr ON pr.id=p.product_id
+CROSS JOIN LATERAL (
+  SELECT coalesce(sum(i.total_units_needed) FILTER (WHERE s.confidence IN ('firm','maybe')),0) AS eligible,
+         sum(i.total_units_needed) FILTER (WHERE s.confidence IS NULL) AS price_only
+  FROM public.quote_items i
+  JOIN public.quote_sections s ON s.id=i.section_id AND s.quote_id=i.quote_id
+  WHERE i.quote_id=p.quote_id AND i.product_id=p.product_id
+) b
+LEFT JOIN public.quote_product_draws o ON o.quote_id=p.quote_id AND o.product_id=p.product_id
+LEFT JOIN public.job_product_draws d ON d.job_id=p.job_id AND d.product_id=p.product_id AND d.quote_id=p.quote_id
+LEFT JOIN LATERAL (
+  SELECT sum(ih.quantity) AS quantity FROM public.inventory_holds ih
+  WHERE ih.hold_type='job' AND ih.is_active AND ih.source_id=p.job_id AND ih.product_id=p.product_id
+) h ON true
+WHERE b.price_only IS NOT NULL
+ORDER BY q.quote_number, pr.product_name, j.job_number;
+ROLLBACK;

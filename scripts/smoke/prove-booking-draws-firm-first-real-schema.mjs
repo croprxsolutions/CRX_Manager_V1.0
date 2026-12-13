@@ -1,4 +1,4 @@
-// #3503 | Real PostgreSQL, synthetic data only. Run with node scripts/smoke/prove-booking-draws-firm-first-real-schema.mjs
+// #3503, #3546, #3577 | Real PostgreSQL, synthetic data only. Run with node scripts/smoke/prove-booking-draws-firm-first-real-schema.mjs
 // Check both sides of the change and the reverse in a disposable Docker database.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -10,12 +10,12 @@ process.env.UNDO_PATHS_CONTAINER = `crx-dff-${process.pid}-${Date.now().toString
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT, applyAsOneMessage } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270426120000_booking_draws_firm_first.sql';
+const CANDIDATE = '20270426190000_booking_draws_firm_first.sql';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-draws-firm-first-reverse.sql');
 const SIG = 'public._booking_line_remaining(uuid)';
 const OLD_MD5 = 'ca21a846e2d802d78b69251b700ddc61';
-const NEW_MD5 = '652bdd8072a05b1e10e291db2010323e';
+const NEW_MD5 = 'e4e8ac347bff67d935d2d0440575cf31';
 const { admin: ADMIN, rep: REP } = USERS;
 const RUN = Date.now().toString(36);
 const lit = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
@@ -134,13 +134,19 @@ function planned(tag, eligible, blank) {
       VALUES ('${q}', 'QJ-${RUN}-${tag}', '${farm}', '${REP}', '${REP}', 'draft', true, '{"splits":[]}', CURRENT_DATE+60);
     INSERT INTO public.quote_sections (id,quote_id,section_name,sort_order,confidence,needed_by_date) VALUES
       ('${a}','${q}','J',0,NULL,'2027-06-01'),('${b}','${q}','F',1,'firm','2027-06-01');
-    INSERT INTO public.quote_items (quote_id,section_id,product_id,sort_order,price_per_unit,current_cost,total_units_needed,unit_size)
-      VALUES ('${q}','${a}','${product}',0,10.00,3.00,${blank},'gal')
-      ${eligible ? `, ('${q}','${b}','${product}',0,12.00,3.00,${eligible},'gal')` : ''};
+    INSERT INTO public.quote_items (quote_id,section_id,product_id,sort_order,price_per_unit,current_cost,total_units_needed,unit_size,calc_mode)
+      VALUES ${blank ? `('${q}','${a}','${product}',0,10.00,3.00,${blank},'gal','units_direct')` : ''}
+      ${eligible ? `${blank ? ',' : ''} ('${q}','${b}','${product}',0,12.00,3.00,${eligible},'gal','units_direct')` : ''};
     COMMIT;`);
   must(rpc(REP, `public.create_quote_version('${q}', '${REP}', 'presented', '${key('send')}', (SELECT row_version FROM public.quotes WHERE id='${q}'))`), 'send planned');
   return { q, a, b };
 }
+function schedule({q}, section) {
+  must(rpc(ADMIN, `public.create_job_from_quote_section('${q}', '${section}', '${ADMIN}', '${key('job')}')`), 'schedule');
+  return scalar(`SELECT id FROM public.jobs WHERE quote_id='${q}' AND quote_section_id='${section}';`);
+}
+const jobState = (id) => scalar(`SELECT COALESCE((SELECT trim_scale(SUM(quantity_drawn)) FROM public.job_product_draws WHERE job_id='${id}'),0)
+  || ':' || COALESCE((SELECT trim_scale(SUM(quantity)) FROM public.inventory_holds WHERE source_id='${id}' AND is_active AND hold_type='job'),0);`);
 const orderPrice = q => scalar(`SELECT string_agg(s.section_name || '=' || trim_scale(oi.price_per_unit), ',' ORDER BY s.sort_order)
   FROM public.order_items oi JOIN public.quote_items qi ON qi.id=oi.quote_item_id JOIN public.quote_sections s ON s.id=qi.section_id
   WHERE oi.order_id IN (${bookingOrders(q)});`);
@@ -181,6 +187,118 @@ function cancelRest(tag) {
   assert.deepEqual(snapshot(),after, 'the final hold and a fresh recomputation agree');
   return after;
 }
+function jobBill(tag) {
+  const j = planned(tag,10,15);
+  const id = schedule(j,j.a);
+  const field = randomUUID();
+  psql(`BEGIN; ${claims(ADMIN)}
+    INSERT INTO public.fields (id,customer_id,field_name,total_acres,is_active)
+      SELECT '${field}',customer_id,'DFF',15,true FROM public.jobs WHERE id='${id}';
+    INSERT INTO public.field_billing_defaults(field_id,customer_id,split_pct,is_primary)
+      SELECT '${field}',customer_id,100,true FROM public.jobs WHERE id='${id}';
+    INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${id}','${field}',15,1);
+    UPDATE public.jobs SET total_acres=15, status='in_progress',stock_path='at_completion' WHERE id='${id}';
+    COMMIT;`);
+  const inShed = () => scalar(`SELECT trim_scale(quantity_available) FROM public.inventory WHERE product_id='${product}' AND location='Main Warehouse';`);
+  const before = inShed();
+  const active = jobState(id);
+  assert.deepEqual([held(j.q), remaining(j.q)], ['0', 'J:0=10,F:0=0']);
+  must(rpc(ADMIN, `public.complete_job('${id}', '{}'::jsonb, '${ADMIN}', '${key('complete')}')`),'complete job');
+  const done = jobState(id);
+  assert.equal(inShed(), scalar(`SELECT trim_scale('${before}'::numeric - 15)`));
+  must(rpc(ADMIN, `public.transfer_job_to_invoice('${id}', '${ADMIN}', '${key('transfer')}')`),'bill job');
+  assert.equal(jobState(id),done);
+  assert.deepEqual([held(j.q), remaining(j.q)], ['0', 'J:0=10,F:0=0']);
+  return [active,done,scalar(`SELECT trim_scale(SUM(x.quantity)) || ':' || SUM(x.extended_cents)
+      FROM public.invoices i JOIN public.invoice_items x ON i.id=x.invoice_id WHERE i.job_id='${id}' AND NOT x.is_application_fee;`)];
+}
+
+function jobEdit(id, qty, note) {
+  const saved = scalar(`SELECT field_id FROM public.job_fields WHERE job_id='${id}' LIMIT 1;`);
+  const field = saved || randomUUID();
+  if (!saved) psql(`INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active) SELECT '${field}',customer_id,'Plot ${field}',50,true FROM public.jobs WHERE id='${id}';`);
+  const payload = scalar(`SELECT jsonb_build_object('customer_id', j.customer_id,'status',j.status,'total_acres', ${qty},
+    'quote_id',j.quote_id,'quote_section_id',j.quote_section_id,'job_date',j.job_date,'notes','${note}','field_shares','[]'::jsonb,
+    'expected_version',public._job_edit_version(j.id)) FROM public.jobs j WHERE j.id='${id}';`);
+  const chems = scalar(`SELECT jsonb_agg(to_jsonb(jc)||jsonb_build_object('quantity',${qty}, 'unit','gal','rate_unit','gal/ac','rate_per_acre',1)) FROM public.job_chemicals jc WHERE jc.job_id='${id}'`);
+  const call = `public.save_job('${id}','${payload}'::jsonb, '[{"field_id":"${field}","acres_to_treat":${qty}}]'::jsonb,'${chems}'::jsonb,'${ADMIN}','${key('edit')}')`;
+  must(rpc(ADMIN,call),'save job');
+  must(rpc(ADMIN,call),'replay job');
+}
+function downgrade(q) {
+  const data = current(q);
+  data.quote.status = 'revised';
+  for (const s of data.sections) {
+   s.confidence = null;
+   for (const item of s.items) {
+     item.price_per_unit = s.section_name === 'J' ? 10 : 12;
+     item.current_cost = 3;
+   }
+  }
+  must(rpc(REP,`public.save_quote('${q}',${lit(data.quote)},${lit(data.sections)},'${REP}','${key('downgrade')}')`),'downgrade');
+}
+
+const changeQty = (job,qty) => psql(`BEGIN; ${claims(ADMIN)} UPDATE public.job_chemicals SET quantity=${qty} WHERE job_id='${job}'; COMMIT;`);
+
+function jobChecks() {
+  const only = planned('only', 0, 100);
+  const id = schedule(only, only.a);
+  changeQty(id, 40);
+  assert.deepEqual([jobState(id), held(only.q), remaining(only.q)], ['40:40', '0', 'J:0=60']);
+  const extra = rpc(REP, `public.draw_down_quote('${only.q}', '[{"product_id":"${product}","quantity":61}]'::jsonb,
+    '${REP}', '${key('extra')}', NULL, (SELECT row_version FROM public.quotes WHERE id='${only.q}'))`);
+  assert.equal(extra.ok, false);
+  assert.match(extra.out, /BOOKING_OVERDRAWN/);
+  drawDown(only.q, 60);
+  assert.equal(remaining(only.q), 'J:0=0');
+  assert.equal(jobState(id), '40:40');
+  const cancel = `public.edit_jobs(ARRAY['${id}']::uuid[], NULL, 'cancel', '${ADMIN}', '${key('cancel')}')`;
+  must(rpc(ADMIN, cancel), 'cancel job');
+  must(rpc(ADMIN, cancel), 'repeat cancellation');
+  assert.deepEqual([jobState(id), held(only.q), remaining(only.q)], ['0:0', '0', 'J:0=40']);
+  console.log('PASS price-only pickup limit, job hold, cancellation and replay');
+
+  const first = planned('first', 10, 10);
+  drawDown(first.q, 4);
+  const late = schedule(first, first.a);
+  assert.deepEqual([jobState(late), held(first.q), remaining(first.q)], ['10:10', '0', 'J:0=6,F:0=0']);
+  const prior = planned('prior', 10, 10);
+  const job = schedule(prior, prior.b);
+  drawDown(prior.q, 10);
+  jobEdit(job, 10, 'same amount');
+  assert.deepEqual([jobState(job), held(prior.q), remaining(prior.q)], ['10:10', '0', 'J:0=0,F:0=0']);
+
+  const two = planned('two', 20, 12);
+  const north = schedule(two, two.a);
+  const south = schedule(two, two.b);
+  const state = () => [jobState(north), jobState(south), held(two.q), remaining(two.q)];
+  changeQty(south, 8);
+  assert.deepEqual(state(), ['12:12', '8:8', '0', 'J:0=12,F:0=0']);
+  changeQty(north, 15);
+  assert.deepEqual(state(), ['15:15', '8:8', '0', 'J:0=9,F:0=0']);
+  changeQty(south, 5);
+  assert.deepEqual(state(), ['15:15', '5:5', '0', 'J:0=12,F:0=0']);
+  console.log('PASS both order sequences and 20/23/20 shared job gallons');
+
+  const down = planned('down', 20, 0);
+  const active = schedule(down, down.b);
+  jobEdit(active, 8, 'eight');
+  assert.equal(held(down.q), '12');
+  downgrade(down.q);
+  jobEdit(active, 8, 'keep eight');
+  assert.deepEqual([jobState(active), held(down.q), remaining(down.q)], ['8:8', '0', 'F:0=12']);
+  jobEdit(active, 9, 'one more');
+  assert.deepEqual([jobState(active), held(down.q), remaining(down.q)], ['9:9', '0', 'F:0=11']);
+  const small = planned('small', 1, 1);
+  const oz = schedule(small, small.a);
+  psql(`BEGIN; ${claims(ADMIN)} UPDATE public.job_chemicals SET quantity=1, unit='fl oz' WHERE job_id='${oz}'; COMMIT;`);
+  assert.deepEqual([jobState(oz), held(small.q)], ['0.01:0.01', '0.99']);
+  psql(`BEGIN; ${claims(ADMIN)} UPDATE public.job_chemicals SET customer_supplied=true WHERE job_id='${oz}'; COMMIT;`);
+  assert.deepEqual([jobState(oz), held(small.q)], ['0:0', '1']);
+  assert.deepEqual(jobBill('invoice'), ['15:15', '15:0', '15:15000']);
+  console.log('PASS downgrade, replayed job save, completion and invoice for $150');
+}
+
 function spill() {
   // The 7 earmarked gallons belong to Maybe. The 2 extra come off Firm, not the new blank.
   const q = book('spill',[{name:'M',conf:'maybe',qty:7},{name:'F',conf:'firm',qty:5},{name:'J',qty:10}]);
@@ -297,12 +415,17 @@ try {
   drawDown(P10c, 15);
   psql(`UPDATE public.quote_product_draws SET quantity_drawn = 5 WHERE quote_id = '${P10c}';`);
 
-  const F = { P1, P2, P3, P4, P5, P6none, P6firm, P7, P8, P8n, P9, P10v, P10x, P10c };
+  // The job uses its own price but the same product allowance as the Firm pass.
+  const priorJob = planned('before', 10, 15);
+  const existing = schedule(priorJob, priorJob.a);
+  assert.equal(jobState(existing), '15:15');
+  const F = { P11: priorJob.q, P1, P2, P3, P4, P5, P6none, P6firm, P7, P8, P8n, P9, P10v, P10x, P10c };
   const snap = () => Object.fromEntries(Object.entries(F).map(([k, q]) => [k, [remaining(q), holdRows(q)]]));
   const before = snap();
   console.log("[dff] BEFORE (today's order):");
   for (const [k, [r, h]] of Object.entries(before)) console.log(`[dff]   ${k}: lines ${r} | holds ${h.replaceAll(`[DFF ${RUN}] `, '') || '(none)'}`);
   const expectBefore = {
+    P11: ['J:0=0,F:0=10', H(10)],
     P1: ['F:0=20,J:0=15', H(20)], P2: ['F:0=40,M:0=0,J:0=0', H(40)], P3: ['F:0=5,M:0=10,J:0=0', H(5)],
     P4: ['M:0=0,M:1=0,F:0=3', `[DFF ${RUN}] Fungicide:10@2027-06-15,${H(3)}`], P5: ['A:0=6,B:0=2', `${H(2)},${H(6)}`],
     P6none: ['F:0=40,M:0=10,J:0=10', H(40)], P6firm: ['A:0=25,B:0=0', H(25, '2027-05-15')],
@@ -340,6 +463,7 @@ try {
   const after = snap();
   const expectAfter = {
     ...expectBefore,
+    P11: ['J:0=10,F:0=0', ''],
     P1: ['F:0=15,J:0=20', H(15)], P2: ['F:0=0,M:0=20,J:0=20', ''], P3: ['F:0=0,M:0=5,J:0=10', ''],
     P7: ['A:0=100,B:0=0', ''], P8: ['M:0=20,F:0=5', H(5)], P8n: ['M:0=20,F:0=5', H(5)],
     P9: ['M:0=10,F:0=5,J:0=10', H(5)], P10c: ['M:0=20,F:0=15', H(15)],
@@ -366,7 +490,15 @@ try {
   assert.equal(jobDraws(), jobsBefore, 'job_product_draws byte-identical');
   console.log(`[dff] AFTER via RPCs: P1 Firm hold ${held(P1b)} (was 20); P8 Firm hold ${held(P8b)} (Maybe line named); job draws ${jobDraws()} identical`);
 
+  assert.equal(jobState(existing), '15:15');
+  const buy = uid => rpc(uid, 'public.get_purchasing_plan(6)');
+  assert.equal(buy(USERS.driver).ok, false, 'driver cannot read Purchasing');
+  must(buy(ADMIN), 'admin reads Purchasing');
+  const smoke = applyText('purchasing.sql', readFileSync(path.join(ROOT, 'scripts', 'smoke', 'smoke-just-quoting-demand.sql'), 'utf8'));
+  assert.notEqual(smoke.status, 0);
+  assert.match(smoke.output, /SMOKE_PASS_ROLLBACK: price-only passes excluded/);
   allocationChecks();
+  jobChecks();
 
   spill();
   const beforeReverse = jobDraws();
@@ -380,7 +512,7 @@ try {
   assert.equal(jobDraws(), beforeReverse, 'ROLLBACK job_product_draws byte-identical');
   const reverseAgain = applyText('reverse-again.sql', readFileSync(REVERSE, 'utf8'));
   assert.notEqual(reverseAgain.status, 0);
-  assert.match(reverseAgain.output, /BOOKING_DRAWS_FIRM_FIRST_REVERSE: _booking_line_remaining is not the 20270426120000 body/);
+  assert.match(reverseAgain.output, /BOOKING_DRAWS_FIRM_FIRST_REVERSE: _booking_line_remaining is not the 20270426190000 body/);
   console.log("[dff] ROLLBACK: old body back (md5 ca21a846), holds back to today's order on the next touch; a second rollback refused");
   console.log('BOOKING_DRAWS_FIRM_FIRST_PROOF_PASS');
 } finally {

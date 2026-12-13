@@ -185,13 +185,19 @@ test('B3: a job section cannot be removed; a booked Firm section says what savin
 test('#3662: Remove section is greyed out when the other sections would book less than was drawn, and allowed when another covers it', async ({ page }) => {
   test.setTimeout(180_000);
   await startDraft(page);
+  // Maybe sections: booked without holding stock, so no Just-quoting question at send.
   await names(page).first().fill('Drawn pass');
   await addLine(page, P.drawn, { first: true, qty: 4 });
+  await level(page, 'Maybe').last().click();
   await addSection(page, 'Cover pass');
   await addLine(page, P.drawn, { first: true, qty: 4 });
+  await level(page, 'Maybe').last().click();
   await addSection(page, 'Other pass');
   await addLine(page, P.b, { first: true, qty: 2 });
+  await level(page, 'Maybe').last().click();
   const booked = await save(page);
+  localSql(`UPDATE public.quote_sections SET needed_by_date = (now() AT TIME ZONE 'America/Chicago')::date + 10 WHERE quote_id = '${booked}'`);
+  await page.reload();
   await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
   const send = page.getByRole('dialog', { name: 'Preview and send' });
   await send.getByRole('button', { name: 'Mark as presented', exact: true }).click();
@@ -241,9 +247,12 @@ test('B4: Save as template and Roll over refuse with unsaved edits and while sav
   const rate = page.getByLabel('Actual rate', { exact: true });
   await expect(rate).toHaveValue('2');
   const id = await save(page);
+  // The first save moves to the saved quote's page and reloads it; typing before that settles can be overwritten (#3662 follow-up).
+  await page.waitForLoadState('networkidle');
 
   // Rate 2 is saved; 5 is only on screen.
   await rate.fill('5');
+  await expect(saveDraft(page)).toBeEnabled();
   let menu = await moreMenu(page);
   for (const name of [/Save as template/, /Roll over to next season/]) {
     await expect(menu.getByRole('menuitem', { name })).toHaveAttribute('aria-disabled', 'true');

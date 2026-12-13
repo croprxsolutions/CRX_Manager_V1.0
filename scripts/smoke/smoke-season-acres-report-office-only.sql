@@ -1,5 +1,5 @@
 -- ============================================================================
--- ROLLED-BACK smoke: get_field_season_acres_report credits the payer, shows no price or cost, and is office only
+-- ROLLED-BACK smoke: get_field_season_acres_report credits the payer, shows no price or cost, and answers admins and sales reps only (Office, driver and applicator refused)
 -- (20270419180000 field application services, re-created by 20270423140000_season_acres_credit_payer)
 -- ----------------------------------------------------------------------------
 -- Read-only report. Builds one job with two sprayed fields on a [SMOKE] grower A: a field A pays alone (10 acres) and a

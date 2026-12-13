@@ -6,6 +6,24 @@
 -- Read-only: nothing is posted, applied or moved. DB first: the screens merge only after this is applied.
 -- Rollback: roll forward with a corrected function; never drop it while updated screens are live.
 
+
+-- Preflight: refuse unless the function is exactly the reviewed m8 definition (body, owner, settings, grants).
+DO $preflight$
+BEGIN
+  IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public' AND p.proname = 'get_detailed_statement_data') <> 1 THEN
+    RAISE EXCEPTION 'STATEMENT_PREPAY_PREFLIGHT: get_detailed_statement_data is missing or has more than one overload';
+  END IF;
+  IF to_regprocedure('public.require_billing_staff()') IS NULL THEN
+    RAISE EXCEPTION 'STATEMENT_PREPAY_PREFLIGHT: require_billing_staff() is missing (the M8 office-role migration is not applied)';
+  END IF;
+  IF (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text || '|' || p.proleakproof::text || '|' || p.proowner::regrole::text || '|' || COALESCE((SELECT string_agg(c, chr(31) ORDER BY c) FROM unnest(p.proconfig) AS u(c)), '<none>') || '|' || pg_get_function_arguments(p.oid) || '|' || CASE WHEN p.proacl IS NULL THEN '<default>' ELSE COALESCE((SELECT string_agg(g, chr(31) ORDER BY g) FROM (SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END || ':' || a.privilege_type || ':' || a.is_grantable::text || ':' || a.grantor::regrole::text AS g FROM aclexplode(p.proacl) a) x), '<empty>') END) FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_detailed_statement_data(uuid,date,text)'))
+       IS DISTINCT FROM '7ea5b2a205885e7a2a4cf0a29b425208' THEN
+    RAISE EXCEPTION 'STATEMENT_PREPAY_PREFLIGHT: get_detailed_statement_data drifted from the reviewed m8 definition';
+  END IF;
+END
+$preflight$;
+
 CREATE OR REPLACE FUNCTION public.get_detailed_statement_data(p_customer_id uuid, p_as_of_date date, p_mode text DEFAULT 'summary'::text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -324,3 +342,26 @@ BEGIN
   );
 END;
 $function$;
+
+-- Postflight: the re-emit kept owner, SECURITY DEFINER, STABLE, search_path and grants; the new keys are present.
+DO $postflight$
+DECLARE
+  v_p pg_proc%ROWTYPE;
+  v_oid oid := to_regprocedure('public.get_detailed_statement_data(uuid,date,text)');
+BEGIN
+  SELECT * INTO v_p FROM pg_proc WHERE oid = v_oid;
+  IF v_p.proowner::regrole::text <> 'postgres' OR NOT v_p.prosecdef OR v_p.provolatile <> 's'
+     OR v_p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] THEN
+    RAISE EXCEPTION 'STATEMENT_PREPAY_POSTFLIGHT: owner, SECURITY DEFINER, STABLE or search_path changed';
+  END IF;
+  IF NOT has_function_privilege('authenticated', v_oid, 'EXECUTE')
+     OR NOT has_function_privilege('service_role', v_oid, 'EXECUTE')
+     OR has_function_privilege('anon', v_oid, 'EXECUTE')
+     OR EXISTS (SELECT 1 FROM aclexplode(v_p.proacl) a WHERE a.grantee = 0) THEN
+    RAISE EXCEPTION 'STATEMENT_PREPAY_POSTFLIGHT: grants changed (need authenticated and service_role, no anon or PUBLIC)';
+  END IF;
+  IF v_p.prosrc NOT LIKE '%prepay_available_cents%' OR v_p.prosrc NOT LIKE '%amount_due_cents%' THEN
+    RAISE EXCEPTION 'STATEMENT_PREPAY_POSTFLIGHT: new payload keys missing';
+  END IF;
+END
+$postflight$;

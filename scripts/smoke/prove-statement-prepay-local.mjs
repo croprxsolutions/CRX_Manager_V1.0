@@ -287,27 +287,42 @@ control('P14', 'the new function body differs from the m8 body by added lines on
   assert(added.length > 0 && added.length < 60, `${added.length} added lines`);
   assert(added.every((l) => /prepay|PREPAY|v_prepay|HISTORICAL|invoices i|customer_id|invoice_date|statement_invoice_was_posted_as_of|FROM|WHERE|AND|NOT EXISTS|THEN|SELECT|INTO|IF|END IF|^\s*$|--|\)|amount_due/.test(l)), 'an added line is not about prepay');
 });
-observe('P15', 'a credit moved to another customer after the date (with and without the cache edited in step): what each statement does', () => {
-  for (const synced of [false, true]) {
-    const a = newFarm('P15a'); const b = newFarm('P15b');
-    owe(a, 10001, BACK); owe(b, 10001, BACK); const cr = credit(a, 3000, BACK);
-    owner(`UPDATE public.prepay_credits SET customer_id = ${q(b.id)}, updated_at = now() WHERE id = ${q(cr)};`);
-    if (synced) owner(`UPDATE public.customers SET prepay_balance_cents = 0 WHERE id = ${q(a.id)}; UPDATE public.customers SET prepay_balance_cents = 3000 WHERE id = ${q(b.id)};`);
-    const sa = stmt(admin, a, PAST); const sb = stmt(admin, b, PAST);
-    const say = (r) => (r.ok ? `prints prepay ${jsonOf(r).prepay_available_cents}` : `refused: ${r.err.trim().split('\n')[0].slice(0, 90)}`);
-    console.log(`        P15 cache ${synced ? 'edited in step' : 'left alone'}: old owner ${say(sa)}; new owner ${say(sb)}`);
-    if (!synced) assert(!sa.ok && !sb.ok, 'with the cache left alone, a moved credit must refuse both customers');
-  }
+const moveCredit = (label, synced) => {
+  const a = newFarm(`${label}a`); const b = newFarm(`${label}b`);
+  owe(a, 10001, BACK); owe(b, 10001, BACK); const cr = credit(a, 3000, BACK);
+  owner(`UPDATE public.prepay_credits SET customer_id = ${q(b.id)}, updated_at = now() WHERE id = ${q(cr)};`);
+  if (synced) owner(`UPDATE public.customers SET prepay_balance_cents = 0 WHERE id = ${q(a.id)}; UPDATE public.customers SET prepay_balance_cents = 3000 WHERE id = ${q(b.id)};`);
+  return [stmt(admin, a, PAST), stmt(admin, b, PAST)];
+};
+const say = (r) => (r.ok ? `prints prepay ${jsonOf(r).prepay_available_cents}` : `refused: ${r.err.trim().split('\n')[0].slice(0, 90)}`);
+red('P15a', 'a credit moved to another customer after the date, cache left alone: both statements are refused (drift)', () => {
+  const [sa, sb] = moveCredit('P15a', false);
+  assert(!sa.ok && !sb.ok, `a moved credit must refuse both customers (old owner ${say(sa)}; new owner ${say(sb)})`);
 });
-observe('P16', 'a credit hard-deleted after the date (with and without the cache edited in step): what the statement does', () => {
-  for (const synced of [false, true]) {
-    const a = newFarm('P16'); owe(a, 10001, BACK); const cr = credit(a, 3000, BACK);
-    owner(`DELETE FROM public.prepay_credits WHERE id = ${q(cr)};`);
-    if (synced) owner(`UPDATE public.customers SET prepay_balance_cents = 0 WHERE id = ${q(a.id)};`);
-    const r = stmt(admin, a, PAST);
-    console.log(`        P16 cache ${synced ? 'edited in step' : 'left alone'}: ${r.ok ? `prints prepay ${jsonOf(r).prepay_available_cents}` : `refused: ${r.err.trim().split('\n')[0].slice(0, 90)}`}`);
-    if (!synced) assert(!r.ok, 'with the cache left alone, a deleted credit must refuse');
-  }
+observe('P15b', 'a credit moved to another customer after the date, cache edited in step: what each statement does', () => {
+  const [sa, sb] = moveCredit('P15b', true);
+  console.log(`        P15b old owner ${say(sa)}; new owner ${say(sb)}`);
+});
+const deleteCredit = (label, synced) => {
+  const a = newFarm(label); owe(a, 10001, BACK); const cr = credit(a, 3000, BACK);
+  owner(`DELETE FROM public.prepay_credits WHERE id = ${q(cr)};`);
+  if (synced) owner(`UPDATE public.customers SET prepay_balance_cents = 0 WHERE id = ${q(a.id)};`);
+  return stmt(admin, a, PAST);
+};
+red('P16a', 'a credit hard-deleted after the date, cache left alone: the statement is refused (drift)', () => {
+  const r = deleteCredit('P16a', false);
+  assert(!r.ok, `a deleted credit must refuse (${say(r)})`);
+});
+observe('P16b', 'a credit hard-deleted after the date, cache edited in step: what the statement does', () => {
+  console.log(`        P16b ${say(deleteCredit('P16b', true))}`);
+});
+red('P19', 'a refund today: the statement lists the refund line with no effect on what is owed, and prepay drops by the refund', () => {
+  const farm = newFarm('P19'); owe(farm, 10001); const cr = credit(farm, 5000);
+  okResult(call(admin, `SELECT public.record_outside_refund(${q(farm.id)}, 1000, ${q(today)}, ${q('RF19' + tag)}, 'Invented proof refund', ${q(cr)}, auth.uid(), ${q(randomUUID())});`), 'refund');
+  const s = stmtOk(farm);
+  const line = s.transactions.find((t) => /Refund paid/.test(t.description ?? t.descr ?? ''));
+  assert(line, `no refund line in the statement: ${JSON.stringify(s.transactions).slice(0, 300)}`);
+  assert.deepEqual([s.outstanding_balance_cents, s.prepay_available_cents, s.amount_due_cents], [10001, 4000, 6001]);
 });
 red('P17', 'a direct edit of the cached prepay balance trips the drift refusal (or the edit itself is blocked)', () => {
   const farm = newFarm('P17'); owe(farm, 10001); credit(farm, 2502);

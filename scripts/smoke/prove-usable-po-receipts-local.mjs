@@ -35,13 +35,12 @@ target.assertLocalState(state);
 const sqlPath = new URL('./prove-usable-po-receipts-local.sql', import.meta.url);
 let sql = readFileSync(sqlPath, 'utf8').replace(/^\\set ON_ERROR_STOP on\s*$/m, '');
 sql = sql.replace('BEGIN;', "BEGIN;\nSET LOCAL crx.local_receipts_proof = 'local-docker-verified';");
-for (const stamp of ['20270424080000', '20270424090000']) {
-  const migrationPath = resolve(sourceRoot, 'supabase/migrations', `${stamp}_${stamp === '20270424080000' ? 'require_usable_po_receipts' : 'label_short_receiving_notice'}.sql`);
-  const migration = readFileSync(migrationPath, 'utf8');
-  const include = `\\ir ../../supabase/migrations/${stamp}_${stamp === '20270424080000' ? 'require_usable_po_receipts' : 'label_short_receiving_notice'}.sql`;
-  sql = sql.replace(include, () => migration);
+for (const file of ['20270424080000_require_usable_po_receipts.sql', '20270424090000_label_short_receiving_notice.sql']) {
+  const include = `\\ir ../../supabase/migrations/${file}`;
+  assert.ok(sql.includes(include), `Missing proof include for ${file}`);
+  sql = sql.replace(include, () => readFileSync(resolve(sourceRoot, 'supabase/migrations', file), 'utf8'));
 }
 
 const output = localSql(sql);
-assert.match(output, /USABLE_PO_RECEIPTS_PROOF_PASS$/);
+assert.equal(output, 'USABLE_PO_RECEIPTS_PROOF_PASS');
 process.stdout.write('USABLE_PO_RECEIPTS_PROOF_PASS\n');

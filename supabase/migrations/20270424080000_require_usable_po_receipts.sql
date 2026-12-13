@@ -1,8 +1,8 @@
 -- Normal PO receiving records only usable stock. Keep historical exceptions readable and reversible.
--- idempotency-body-check: exempt. This compatibility wrapper checks replay before
--- delegating fresh receipt writes to the unchanged, serialized receiver, which
--- owns idempotency persistence and request binding. The final-batch check only
--- validates those newly saved rows while the serialized receiver holds its locks.
+-- idempotency-body-check: exempt. This wrapper reads idempotency_keys through
+-- check_idempotency_intent with the receive_po_items operation literal.
+-- The delegated _section9_receive_po_items_serialized saves the key via
+-- save_idempotency. This wrapper binds the request below, after the batch check.
 SET LOCAL lock_timeout = '5s';
 
 DO $preflight$

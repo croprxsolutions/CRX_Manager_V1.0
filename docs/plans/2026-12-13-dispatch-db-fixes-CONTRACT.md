@@ -41,7 +41,7 @@ the table itself has no client write policy (RPC-only writes, `20260707020000:84
 **Proof (local migrated DB, invented data, real roles via `request.jwt.claims`):**
 A1. Rep with `dispatch` denied: wizard, reassign, remove and both legacy RPCs each refused `PAGE_ACCESS_DENIED`;
     no dispatch, activity, notification, receipt or job-version change.
-A2. Rep without it, rep with null `denied_pages`, admin with `dispatch` in `denied_pages`: all succeed.
+A2. Rep without it, rep denied a different page (`denied_pages` is NOT NULL, so a null list cannot occur), admin with `dispatch` in `denied_pages`: all succeed.
 A3. Rep succeeds, then `dispatch` is denied, then the same key is retried: refused.
 A4. `_require_page_access('customers')` still passes an office user; `reports` still refuses one.
 
@@ -89,7 +89,8 @@ widened to reps. Job Detail saves an expired assignment by saving the job withou
 
 **Contract.**
 - Same expiry rule (latest active license before today in Chicago; untracked = allowed; crews unchecked).
-- Without the flag (false or null, `COALESCE` everywhere, Astra #20), a dispatch with any expired applicator
+- Without the flag (false or null, `COALESCE` everywhere, Astra #20; `dispatch_location_with_notices` keeps
+  refusing an explicit null with `INVALID_LICENSE_OVERRIDE`, which is stricter and writes nothing), a dispatch with any expired applicator
   raises `LICENSE_EXPIRED` naming **every** expired applicator and date in the request (Astra #16); a screen
   shows all of them and one "Continue anyway" re-sends with the flag (new idempotency key: the flag is in the
   fingerprint, Astra #51).
@@ -115,11 +116,11 @@ Disproved: 48 (0 mismatched rows live), 54 (`_send_dispatch_location_notice` onl
 `failed_notifications` rows in the same transaction), 28 (0 null expiries live), 41 (#3574 reloads the form).
 Accepted with proof: 33, 35 (deadlock aborts one whole transaction), 39, 12.
 Kept as existing rules (no change requested): 19, 25-27, 29, 30, 34, 52, 53.
-Named follow-ups (rare; filed as issues at PR time): 42/43/55 crew delete erases historical dispatch rows;
-44 cancelled row removed by crew delete lets a later activation refill the location; 45 profile deletion
-cascades dispatch rows (profiles are deactivated in practice); 46 crew membership or crew deactivation does not
-advance the job version; 7 crew deletion by a rep without the Dispatch Board page; 40 old phone builds without
-`expected_job_updated_at`.
+Named follow-ups (rare; filed 2026-12-13): 42/43/55 crew delete erases historical dispatch rows (#3703);
+44 cancelled row removed by crew delete lets a later activation refill the location (#3704); 45 profile deletion
+cascades dispatch rows, profiles are deactivated in practice (#3705); 46 crew membership or crew deactivation does
+not advance the job version (#3706); 7 crew deletion by a rep without the Dispatch Board page (#3707); 40 old phone
+builds without `expected_job_updated_at` (#3708).
 Remaining evidence items (6, 8-10, 13, 15, 22, 23, 31, 32, 49, 50, 57, 58) become the proof cases above or the
 PR's `## Proof`; none needs a business answer.
 

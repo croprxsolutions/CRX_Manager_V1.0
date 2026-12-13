@@ -69,7 +69,8 @@ try {
 }
 
 // Same binary the review gates use (Store app copy first); the AppData bin folders hold stale builds.
-const codex = codexExecutable()
+let codex
+try { codex = codexExecutable() } catch { codex = 'codex' } // no app install: keep the old PATH fallback
 // Prompt goes on STDIN (codex reads instructions from stdin when no positional
 // prompt is given), so there is no argv length limit.
 // Model is pinned to the cheap read-only hunter tier — `--ignore-user-config` drops

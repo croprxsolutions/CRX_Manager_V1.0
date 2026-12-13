@@ -18,7 +18,7 @@ import Button from '../ui/Button';
 import Badge from '../ui/Badge';
 import { useToast } from '../ui/Toast';
 import { useAuth } from '../../contexts/AuthContext';
-import { sanitizeError, supabase, assertRpcResult } from '../../lib/db';
+import { hasRpcCode, RpcErrorCodes, sanitizeError, supabase, assertRpcResult } from '../../lib/db';
 import {
   UNCERTAIN_MUTATION_INTENT_CONFLICT,
   UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE,
@@ -45,7 +45,7 @@ import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { toSentryError } from '../../lib/sentryError';
 import { wholeItemMessage } from '../../lib/units';
-import { blockedRetryMessage, receivingUnit, checkShortBalances, CHANGED_RECEIPT_HELP, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../../lib/usableReceiving';
+import { blockedRetryMessage, receiptUnitWarning, receivingUnit, checkShortBalances, CHANGED_RECEIPT_HELP, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../../lib/usableReceiving';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 type QuickReceiveDraft = Omit<QuickReceiveItem, 'quantity' | 'condition'> & {
@@ -495,6 +495,8 @@ export default function QuickReceivePanel() {
               candidate.allocations.some((allocation) => allocation.po_item_id === item.po_item_id)
             );
             return {
+              unit_size: receivingUnit(products.find(product => product.id === match?.product_id),
+                match?.allocations.find(a => a.po_item_id === item.po_item_id)?.unit_size) || undefined,
               product_name: match?.product_name || 'Unknown',
               quantity_received: item.quantity,
               condition: item.condition,
@@ -569,6 +571,7 @@ export default function QuickReceivePanel() {
       }
 
       const itemsPayload: QuickReceivePayloadItem[] = [];
+      const filledBySplit: string[] = [];
       if (matchResults.some(needsGood)) {
         toast('error', 'Choose Good for filled lines. Short requires a remaining balance.');
         return;
@@ -594,6 +597,7 @@ export default function QuickReceivePanel() {
             storage_location: storageLocation,
           });
         } else {
+          if (sourceItem.condition === 'short') filledBySplit.push(...match.allocations.map(a => a.po_item_id));
           for (const allocation of match.allocations) {
             itemsPayload.push({
               po_item_id: allocation.po_item_id,
@@ -613,7 +617,7 @@ export default function QuickReceivePanel() {
       }
 
       try {
-        const balanceError = await checkShortBalances(itemsPayload);
+        const balanceError = await checkShortBalances(itemsPayload, filledBySplit);
         if (!reviewRef.current) {
           toast('warning', 'Quick Receive closed before this receipt was sent. Check the Receiving Log before entering it again.');
           return;
@@ -644,6 +648,10 @@ export default function QuickReceivePanel() {
       }
     }
 
+    if (!reviewRef.current) {
+      toast('warning', 'Quick Receive closed during receipt preparation. Check receiving history and the saved request before entering goods again.');
+      return;
+    }
     try {
       await submitQuickReceive(request);
     } catch (error: unknown) {
@@ -656,6 +664,9 @@ export default function QuickReceivePanel() {
         setReceiveCount(request.itemsPayload.length);
         setStep('success');
       } else if (disposition === 'definitive') {
+        if (hasRpcCode(error, RpcErrorCodes.RECEIVING_SHORT_FILLS_LINE)) {
+          setMatchReview(current => current && { ...current, balanceError: sanitizeError(error) });
+        }
         toast('error', sanitizeError(error));
       } else {
         toast('warning', 'The receipt may already be recorded. Retry the locked request unchanged to reconcile it.');
@@ -982,7 +993,9 @@ export default function QuickReceivePanel() {
             <div className="space-y-4">
               {matchResults.map((match) => {
                 const sourceItem = matchReview.sourceItems.find((i) => i.product_id === match.product_id);
-                const unit = receivingUnit(products.find(product => product.id === match.product_id)) || 'units';
+                const product = products.find(product => product.id === match.product_id);
+                const unit = receivingUnit(product) || 'units';
+                const allocationUnit = (a: QuickReceiveAllocation) => receivingUnit(product, a.unit_size) || unit;
                 const hasUnmatched = skippedUnits(match) > 0;
                 const allUnmatched = match.allocations.length === 0;
 
@@ -1008,7 +1021,7 @@ export default function QuickReceivePanel() {
                       <div>
                         <p className="font-medium text-nav-dark">{match.product_name}</p>
                         <p className="text-xs text-secondary">
-                          {match.quantity_requested} {unit} received
+                          {match.quantity_requested} {match.allocations.some(a => receiptUnitWarning(a.unit_size, product?.inventory_unit)) ? 'total' : unit} received
                           {sourceItem?.lot_number && (
                             <span className="ml-2 font-mono bg-gray-100 px-1.5 py-0.5 rounded">
                               Lot: {sourceItem.lot_number}
@@ -1053,15 +1066,16 @@ export default function QuickReceivePanel() {
                               <span className="text-xs text-secondary ml-2">
                                 {alloc.po_vendor}
                               </span>
+                              <span className="block text-xs text-amber-800">{receiptUnitWarning(alloc.unit_size, product?.inventory_unit)}</span>
                             </div>
                             <span className="text-sm font-mono text-nav-dark">
-                              {alloc.quantity_allocated} {unit}
+                              {alloc.quantity_allocated} {allocationUnit(alloc)}
                               {sourceItem?.condition === 'short' && (
                                 allocationCondition(match, alloc, sourceItem.condition) === 'short' ? ' · Short' : ' · Good'
                               )}
                             </span>
                             <span className="text-xs text-secondary">
-                              ({alloc.po_remaining_after} {unit} left on PO)
+                              ({alloc.po_remaining_after} {allocationUnit(alloc)} left on PO)
                             </span>
                           </div>
                         ))}
@@ -1110,6 +1124,7 @@ export default function QuickReceivePanel() {
                                 <span className="text-sm font-medium text-nav-dark">
                                   {alloc.po_number}
                                 </span>
+                                <span className="block text-xs text-amber-800">{receiptUnitWarning(alloc.unit_size, product?.inventory_unit)}</span>
                                 {isAdmin && (
                                   <span className="text-sm ml-2 font-mono">
                                     @ {fmt(alloc.unit_cost ?? 0)}/unit
@@ -1127,13 +1142,13 @@ export default function QuickReceivePanel() {
                                 )}
                               </div>
                               <span className="text-xs text-secondary">
-                                {alloc.po_remaining_before} {unit} remaining
+                                {alloc.po_remaining_before} {allocationUnit(alloc)} remaining
                                 {overrides[match.product_id] === alloc.po_item_id && sourceItem?.condition === 'short' && (
                                   allocationCondition(match, alloc, sourceItem.condition) === 'short' ? ' · Short' : ' · Good'
                                 )}
                                 {(!receiveIntent.isIntentLocked || overrides[match.product_id] === alloc.po_item_id) && alloc.po_remaining_before < match.quantity_requested && (
                                   <span className="block text-amber-700">
-                                    receives {alloc.po_remaining_before} {unit}; skips {match.quantity_requested - alloc.po_remaining_before} {unit}
+                                    receives {alloc.po_remaining_before} {allocationUnit(alloc)}; skips {match.quantity_requested - alloc.po_remaining_before} {allocationUnit(alloc)}
                                   </span>
                                 )}
                               </span>

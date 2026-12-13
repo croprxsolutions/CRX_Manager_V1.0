@@ -6,3 +6,4 @@
 - Open a linked purchase order directly from the notification bell, including a Short shipment notice.
 - Verify the returned order and cancellation status before reporting a bulk cancellation as successful. Unconfirmed replies can be retried. Outstanding reports identify the search used and show zero for an empty view.
 - Check whole items before receipt review. The shortage alert title depends on the companion database change. Confirm both changes are present before releasing to staff.
+- Preserve the PO unit and warn before receiving when it differs from the stock unit. CRX posts the entered number without converting it. Check filled lines of a split shortage again before posting.

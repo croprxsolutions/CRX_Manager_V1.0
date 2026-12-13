@@ -107,7 +107,8 @@ describe('Outstanding purchase order items', () => {
 
     expect(mocks.in).toHaveBeenCalledWith('purchase_orders.status', ['submitted', 'partially_received']);
     expect(screen.queryByText(/Unlinked Alpha|Draft Alpha|Filled Alpha|Overreceived Alpha/)).not.toBeInTheDocument();
-    expect(screen.getByText('10 Gal')).toBeInTheDocument();
+    expect(screen.getByText('10 case')).toBeInTheDocument();
+    expect(screen.getByText(/PO unit.*case.*stock unit.*Gal.*without conversion/i)).toBeInTheDocument();
     expect(screen.getByText('6 Ea')).toBeInTheDocument();
     expect(screen.getByText('Undated')).toBeInTheDocument();
     expect(card('Total Qty').getByText('By line')).toBeInTheDocument();
@@ -119,20 +120,21 @@ describe('Outstanding purchase order items', () => {
     expect(screen.queryByText('Beta')).not.toBeInTheDocument();
     expect(screen.queryByText('Undated')).not.toBeInTheDocument();
     expect(card('Line Items').getByText('1')).toBeInTheDocument();
-    expect(card('Total Qty').getByText('10 Gal')).toBeInTheDocument();
+    expect(card('Total Qty').getByText('10 case')).toBeInTheDocument();
     expect(card('Outstanding Value').getByText('$125.00')).toBeInTheDocument();
     expect(card('Overdue').getByText('0')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
-    expect(mocks.csv).toHaveBeenCalledWith([expect.objectContaining({ id: 'alpha-line', unit_size: 'Gal' })], expect.any(Array), 'outstanding_po_items_filtered');
+    expect(mocks.csv).toHaveBeenCalledWith([expect.objectContaining({ id: 'alpha-line', unit_size: 'case' })], expect.any(Array), 'outstanding_po_items_filtered');
     const columns = mocks.csv.mock.calls[0][1] as { header: string; format?: () => string }[];
     expect(columns.find(column => column.header === 'Report Filters')?.format?.()).toBe('Search: ALPHA');
 
     fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
     const report = mocks.pdf.mock.calls[0][0];
     expect(report.subtitle).toBe('Search: ALPHA');
-    expect(report.data).toEqual([expect.objectContaining({ id: 'alpha-line', unit_size: 'Gal' })]);
+    expect(report.data).toEqual([expect.objectContaining({ id: 'alpha-line', unit_size: 'case' })]);
     expect(report.columns).toContainEqual({ header: 'Unit', key: 'unit_size' });
+    expect(report.columns).toContainEqual({ header: 'Unit Warning', key: 'unit_warning' });
     const remaining = report.columns.find((column) => column.key === 'quantity_remaining')?.format;
     expect(remaining?.(0.3 - 0.1)).toBe('0.2');
     expect(remaining?.(0.00001)).toBe('0.00001');
@@ -163,7 +165,7 @@ describe('Outstanding purchase order items', () => {
   it('keeps a tenth of a gallon exact before summing and valuing it', async () => {
     const prior = { ...purchaseOrderItems[0] };
     try {
-      Object.assign(purchaseOrderItems[0], { quantity_ordered: 1.2, quantity_received: 1.1 });
+      Object.assign(purchaseOrderItems[0], { unit_size: 'Gal', quantity_ordered: 1.2, quantity_received: 1.1 });
       mocks.rpc.mockResolvedValue({ data: { 'alpha-line': { unit_cost: 10.05 } }, error: null });
       await openOutstanding();
       fireEvent.change(screen.getByRole('textbox', { name: 'Search by product, vendor, or PO#...' }), { target: { value: 'Alpha' } });

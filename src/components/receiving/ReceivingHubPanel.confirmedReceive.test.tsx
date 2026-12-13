@@ -79,7 +79,7 @@ describe('ReceivingHubPanel confirmed receipt', () => {
   it('keeps small positive balances visible', async () => {
     ordered = 0.004;
     render(<MemoryRouter><ReceivingHubPanel /></MemoryRouter>);
-    expect((await screen.findAllByText(/0\.004 GAL/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/0\.004 case/)).length).toBeGreaterThan(0);
   });
 
   it('orders each PO items list by the embed alias, which PostgREST requires', async () => {
@@ -98,7 +98,8 @@ describe('ReceivingHubPanel confirmed receipt', () => {
     const receiveButtons = await screen.findAllByRole('button', { name: /receive/i });
     fireEvent.click(receiveButtons[0]);
     const dialog = await screen.findByRole('dialog', { name: 'Receive Stock' });
-    expect(within(dialog).getByText(/3 GAL remaining\./)).toBeInTheDocument();
+    expect(within(dialog).getByText(/3 case remaining\./)).toBeInTheDocument();
+    expect(within(dialog).getByText(/PO unit.*case.*stock unit.*GAL.*without conversion/i)).toBeInTheDocument();
     const loadsBefore = mocks.from.mock.calls.length;
     fireEvent.click(within(dialog).getByRole('button', { name: /^receive$/i }));
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringContaining('receipt was saved once')));

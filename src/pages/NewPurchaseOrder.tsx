@@ -28,13 +28,12 @@ import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import { costForVendor, fetchPreferredVendorCost } from '../lib/poVendorSuggestion';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { purchaseOrderDraftIdentity, reviewPurchaseOrderCosts, validatePurchaseOrderItems } from '../lib/purchaseOrderDraft';
+import { receiptUnitWarning } from '../lib/usableReceiving';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 
 let keyCounter = 0;
-function nextKey() {
-  return `poi_${++keyCounter}`;
-}
+const nextKey = () => `poi_${++keyCounter}`;
 
 export default function NewPurchaseOrder() {
   const navigate = useNavigate();
@@ -512,6 +511,7 @@ export default function NewPurchaseOrder() {
                             >
                               <p className="font-medium text-nav-dark">{prod.product_name}</p>
                               <ProductOptionDetails product={prod} />
+                              <span className="block text-xs text-amber-800">{receiptUnitWarning(item.unit_size, prod.inventory_unit)}</span>
                             </button>
                           ) : (
                             <button

@@ -21,7 +21,7 @@ import { getIdempotencyMismatchResult } from '../../lib/idempotency';
 import type { InventoryPositionRow } from '../../types';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { toSentryError } from '../../lib/sentryError';
-import { receivingUnit, sumReceiptQuantities } from '../../lib/usableReceiving';
+import { receiptUnitWarning, receivingUnit, sumReceiptQuantities } from '../../lib/usableReceiving';
 
 // F5 — Receiving Hub: "To-Ship for inbound". Search a product and see every open
 // purchase-order line for it across vendors (ordered − received), with a
@@ -57,6 +57,7 @@ export type POLine = {
   ordered: number;
   received: number;
   remaining: number;
+  unit_warning?: string | null;
   unit_size: string | null;
 };
 type ProductGroup = {
@@ -186,6 +187,7 @@ export default function ReceivingHubPanel() {
               received: it.quantity_received || 0,
               remaining,
               unit_size: receivingUnit(it.product, it.unit_size) || null,
+              unit_warning: receiptUnitWarning(it.unit_size, it.product?.inventory_unit),
             });
           }
         }
@@ -501,6 +503,7 @@ export default function ReceivingHubPanel() {
             <span className="font-medium text-nav-dark">{receiveTarget?.line.vendor}</span>.{' '}
             {receiveTarget && `${fmtLineQty(receiveTarget.line.remaining, receiveTarget.line.unit_size)} remaining.`}
           </p>
+          {receiveTarget?.line.unit_warning && <p role="alert" className="text-sm text-amber-800">{receiveTarget.line.unit_warning}</p>}
           <div>
             <label htmlFor="receive-qty" className="block text-xs font-medium text-secondary mb-1">Quantity to receive (full receipt)</label>
             <input

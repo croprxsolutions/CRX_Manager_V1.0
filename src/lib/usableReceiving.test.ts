@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { blockedRetryMessage, checkShortBalances, isUsableReceivingCondition, sumReceiptQuantities } from './usableReceiving';
+import { receiptUnitWarning, receivingUnit, blockedRetryMessage, checkShortBalances, isUsableReceivingCondition, sumReceiptQuantities } from './usableReceiving';
 
 const { read, capture } = vi.hoisted(() => ({ read: vi.fn(), capture: vi.fn() }));
 vi.mock('./db', () => ({ supabase: { from: () => ({ select: () => ({ in: read }) }) } }));
@@ -9,6 +9,15 @@ const short = { po_item_id: 'line', condition: 'short', quantity: 0.2 };
 
 describe('usable receipts', () => {
   beforeEach(() => vi.resetAllMocks());
+
+  it('preserves the PO unit, explains a mismatch and ignores case and whitespace', () => {
+    const product = { inventory_unit: 'Gal', unit_size: '4 x 1' };
+    expect(receivingUnit(product, ' case ')).toBe('case');
+    expect(receivingUnit(product, '')).toBe('Gal');
+    expect(receiptUnitWarning('case', 'Gal')).toMatch(/case.*Gal.*without conversion/);
+    expect(receiptUnitWarning(' gal ', 'Gal')).toBeNull();
+    expect(receiptUnitWarning(null, 'Gal')).toBeNull();
+  });
 
   it('only checks Short lines and requires a positive remainder', async () => {
     expect(await checkShortBalances([{ ...short, condition: 'good' }])).toBeNull();

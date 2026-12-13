@@ -9,7 +9,7 @@ import Input from '../components/ui/Input';
 import Select from '../components/ui/Select';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
-import { supabase, sanitizeError, assertRpcResult, hasRpcCode } from '../lib/db';
+import { supabase, sanitizeError, assertRpcResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { runCriticalAction } from '../lib/criticalAction';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useActiveWarehouses, warehouseOptions } from '../hooks/useActiveWarehouses';
@@ -52,7 +52,7 @@ import { PRODUCT_COLUMNS, PURCHASE_ORDER_COLUMNS, PURCHASE_ORDER_ITEM_COLUMNS, w
 import ClearExpiredIntentButton from '../components/ClearExpiredIntentButton';
 import { toSentryError } from '../lib/sentryError';
 import { wholeItemMessage } from '../lib/units';
-import { blockedRetryMessage, receivingUnit, sumReceiptQuantities, checkShortBalances, CHANGED_RECEIPT_HELP, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../lib/usableReceiving';
+import { blockedRetryMessage, receiptUnitWarning, receivingUnit, sumReceiptQuantities, checkShortBalances, CHANGED_RECEIPT_HELP, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../lib/usableReceiving';
 
 const COST_CHANGE_SOURCE_LABEL: Record<PurchaseOrderCostChangeSource, string> = {
   entered: 'Entered on the PO',
@@ -117,7 +117,7 @@ function invalidReceiptLine(items: PurchaseOrderItem[], entries: Record<string, 
     if (entry.condition === 'short' && balance <= 0) {
       return `Choose Good for "${name}". Short requires a remaining balance.`;
     }
-    const message = wholeItemMessage(name, receiptUnit(item), quantity);
+    const message = wholeItemMessage(name, receivingUnit(item.product) || receiptUnit(item), quantity);
     if (message) return message;
   }
   return null;
@@ -186,7 +186,9 @@ export default function PurchaseOrderDetail() {
     purchaseOrderPdfFingerprint(po, items),
   );
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [savingOther, setSaving] = useState(false);
+  const [receiving, setReceiving] = useState(false);
+  const saving = savingOther || receiving;
   const [quickTaskOpen, setQuickTaskOpen] = useState(false);
 
   /* Receive modal state */
@@ -219,13 +221,13 @@ export default function PurchaseOrderDetail() {
   useEffect(() => {
     const recovered = receiveIntent.unresolvedIntent;
     // Review reads the frozen payload directly. Never copy it into a fresh draft.
-    if (!recovered || saving) return;
+    if (!recovered || receiving) return;
     setStorageLocation(recovered.storageLocation);
     setAllowOverReceive(recovered.allowOverReceive);
     setOverReceiveReason(recovered.finalPayload.find((item) => item.over_receive_reason)?.over_receive_reason || '');
     setReceiveStep('recovered');
     setReceiveOpen(true);
-  }, [receiveIntent.unresolvedIntent, saving]);
+  }, [receiveIntent.unresolvedIntent, receiving]);
 
   /* Admin unit-cost entry, correction and confirmation (Option B, Mason 2026-10-20: reps order and receive without cost) */
   const [costOpen, setCostOpen] = useState(false);
@@ -588,14 +590,6 @@ export default function PurchaseOrderDetail() {
 
   /* ─── Submit receive ─── */
   const handleReceive = async () => {
-    if (receiveIntent.isForeignIntentLocked) {
-      toast('error', UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE);
-      return;
-    }
-    if (receiveIntent.isRetryExpired) {
-      toast('error', UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE);
-      return;
-    }
     if (!profile) return;
 
     let request: ReceivePoIntent;
@@ -694,6 +688,10 @@ export default function PurchaseOrderDetail() {
           storageLocation,
         }, receiveIntent.reviewedRequest);
       }
+      if (routeIdRef.current !== id) {
+        toast('warning', 'Order closed during receipt preparation. Check receiving history and the saved request before entering goods again.');
+        return;
+      }
       idemKey = receiveIntent.getIdempotencyKey();
     } catch (error) {
       Sentry.captureException(toSentryError(error), { tags: { source: 'durable-intent', page: 'purchase-order-detail' } });
@@ -752,6 +750,9 @@ export default function PurchaseOrderDetail() {
               completedElsewhere = true;
               toast('warning', 'This receiving update completed in another tab. The PO has been refreshed instead of receiving it twice.');
             } else if (disposition === 'definitive') {
+              if (routeIdRef.current === id && hasRpcCode(error, RpcErrorCodes.RECEIVING_SHORT_FILLS_LINE)) {
+                setBalanceError(sanitizeError(error));
+              }
               throw error;
             } else {
               throw new Error('The receiving update may already be recorded. Retry the locked request unchanged to reconcile it.');
@@ -1612,6 +1613,14 @@ export default function PurchaseOrderDetail() {
 
   const receiveWithPendingState = async () => {
     if (saving || recoveryEnded || staleBalance) return;
+    if (receiveIntent.isForeignIntentLocked) {
+      toast('error', UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE);
+      return;
+    }
+    if (receiveIntent.isRetryExpired) {
+      toast('error', UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE);
+      return;
+    }
     const entryError = receiveIntent.isIntentLocked
       ? blockedRetry
       : invalidReceiptLine(items, receiveItems);
@@ -1619,11 +1628,11 @@ export default function PurchaseOrderDetail() {
       toast('error', entryError);
       return;
     }
-    setSaving(true);
+    setReceiving(true);
     try {
       await handleReceive();
     } finally {
-      setSaving(false);
+      setReceiving(false);
     }
   };
 
@@ -1796,7 +1805,7 @@ export default function PurchaseOrderDetail() {
                     <td className="px-4 py-3 font-medium text-nav-dark">
                       {(item.product as unknown as { product_name: string })?.product_name || 'Unknown'}
                     </td>
-                    <td className="px-4 py-3">{item.quantity_ordered}</td>
+                    <td className="px-4 py-3">{item.quantity_ordered} {receiptUnit(item)}</td>
                     <td className="px-4 py-3">
                       <span
                         className={
@@ -2045,6 +2054,7 @@ export default function PurchaseOrderDetail() {
                             {remaining > 0 ? `${remaining} remaining` : 'Fully received'} of {item.quantity_ordered}
                             {receiptUnit(item) && <span> ({receiptUnit(item)})</span>}
                           </p>
+                          <p className="text-xs text-amber-800">{receiptUnitWarning(item.unit_size, item.product?.inventory_unit)}</p>
                           {isOverReceive && (
                             <p className="text-xs text-orange-600 font-medium mt-0.5">
                               ⚠ Over-receive: {-afterReceipt} extra — admin will be notified
@@ -2158,7 +2168,8 @@ export default function PurchaseOrderDetail() {
                           {(item.product as unknown as { product_name: string })?.product_name || 'Unknown'}
                         </td>
                         <td className="px-3 py-2 font-mono">
-                          {ri.qty} {receiptUnit(item)}
+                          {ri.qty} {receiptUnit(item) && `(${receiptUnit(item)})`}
+                          <span className="block font-sans text-xs text-amber-800">{receiptUnitWarning(item.unit_size, item.product?.inventory_unit)}</span>
                           {isOver && (
                             <span className="text-xs text-orange-600 font-medium ml-1">⚠ over</span>
                           )}

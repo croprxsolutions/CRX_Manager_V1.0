@@ -8,7 +8,16 @@ export function receivingUnit(
   product?: { inventory_unit?: string | null; unit_size?: string | null } | null,
   lineUnit?: string | null,
 ) {
-  return product?.inventory_unit?.trim() || product?.unit_size?.trim() || lineUnit?.trim() || '';
+  const stock = product?.inventory_unit?.trim();
+  const line = lineUnit?.trim();
+  return line && line.toLowerCase() !== stock?.toLowerCase() ? line : stock || product?.unit_size?.trim() || '';
+}
+
+export function receiptUnitWarning(poUnit?: string | null, stockUnit?: string | null) {
+  const po = poUnit?.trim();
+  const stock = stockUnit?.trim();
+  if (!po || !stock || po.toLowerCase() === stock.toLowerCase()) return null;
+  return `PO unit: ${po}. Stock unit: ${stock}. CRX adds the entered number to stock without conversion. Verify the quantity before receiving.`;
 }
 
 export function sumReceiptQuantities(values: number[]) {
@@ -17,8 +26,11 @@ export function sumReceiptQuantities(values: number[]) {
 }
 
 // Fresh submissions only. A committed retry already reduced these balances.
-export async function checkShortBalances(items: { po_item_id: string; condition: string; quantity: number }[]) {
-  const shorts = items.filter(item => item.condition === 'short');
+export async function checkShortBalances(
+  items: { po_item_id: string; condition: string; quantity: number }[],
+  filledBySplit: string[] = [],
+) {
+  const shorts = items.filter(item => item.condition === 'short' || filledBySplit.includes(item.po_item_id));
   if (!shorts.length) return null;
   const unavailable = 'Could not verify the PO balance.';
   let data;
@@ -36,7 +48,8 @@ export async function checkShortBalances(items: { po_item_id: string; condition:
     const line = data?.find(row => row.id === item.po_item_id);
     const balance = line && exactDecimalSum([line.quantity_ordered, -line.quantity_received, -item.quantity]);
     if (!balance) return unavailable;
-    if (balance.coefficient <= 0n) return 'The PO balance changed. Review the order and choose Good if no balance will remain.';
+    if (item.condition === 'good' && balance.coefficient !== 0n) return 'The PO balance changed on a filled line. Match this shipment again.';
+    if (item.condition === 'short' && balance.coefficient <= 0n) return 'The PO balance changed. Review the order and choose Good if no balance will remain.';
   }
   return null;
 }

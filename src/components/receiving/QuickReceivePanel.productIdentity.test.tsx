@@ -109,7 +109,7 @@ describe('QuickReceivePanel Product identity', () => {
   afterEach(() => vi.restoreAllMocks());
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.balance.mockReturnValue(productQuery([{ id: 'second', quantity_ordered: 15, quantity_received: 0 }]));
+    mocks.balance.mockReturnValue(productQuery([{ id: 'first', quantity_ordered: 10, quantity_received: 0 }, { id: 'second', quantity_ordered: 15, quantity_received: 0 }]));
     vi.mocked(Sentry.captureException).mockReset();
     window.sessionStorage.clear();
     window.localStorage.clear();
@@ -141,13 +141,14 @@ describe('QuickReceivePanel Product identity', () => {
     });
   });
 
-  it.each(['split', 'override', 'filled', 'stale', 'missing', 'leave'])('sends Short only on partial allocations for %s', async (scenario) => {
+  it.each(['split', 'reversed', 'server', 'override', 'filled', 'stale', 'missing', 'leave'])('sends Short only on partial allocations for %s', async (scenario) => {
+    const split = scenario === 'split' || scenario === 'reversed';
     mocks.rpc.mockResolvedValueOnce({ data: [{
       product_id: 'product-b', product_name: 'Same Name', quantity_requested: 13, quantity_unmatched: 0,
-      has_multiple_costs: scenario !== 'split', allocations: [
-        { po_item_id: 'first', po_number: 'PO-A', po_remaining_before: 10, quantity_allocated: 10, unit_cost: 10 },
-        { po_item_id: 'second', po_number: 'PO-B', po_remaining_before: scenario === 'split' ? 6 : scenario === 'filled' ? 13 : 15,
-          quantity_allocated: 3, unit_cost: scenario === 'split' ? 10 : 20 },
+      has_multiple_costs: !split, allocations: [
+        { po_item_id: 'first', po_number: 'PO-A', unit_size: 'case', po_remaining_before: 10, quantity_allocated: 10, unit_cost: 10 },
+        { po_item_id: 'second', po_number: 'PO-B', po_remaining_before: split ? 6 : scenario === 'filled' ? 13 : 15,
+          quantity_allocated: 3, unit_cost: split ? 10 : 20 },
       ],
     }], error: null });
     const { unmount } = render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
@@ -158,9 +159,28 @@ describe('QuickReceivePanel Product identity', () => {
     fireEvent.click(screen.getByRole('button', { name: /expand details/i }));
     fireEvent.change(screen.getByRole('option', { name: 'Short' }).parentElement!, { target: { value: 'short' } });
     fireEvent.click(screen.getByRole('button', { name: /review & match/i }));
-    if (scenario !== 'split') fireEvent.click(await screen.findByRole('radio', { name: /PO-B/ }));
+    if (!split) fireEvent.click(await screen.findByRole('radio', { name: /PO-B/ }));
     const confirm = await screen.findByRole('button', { name: /confirm & receive/i });
-    expect(screen.getByText(/13 GAL received/i)).toBeInTheDocument();
+    expect(screen.getByText(/13 total received/i)).toBeInTheDocument();
+    if (split) expect(screen.getByText(/PO unit.*case.*stock unit.*GAL.*without conversion/i)).toBeInTheDocument();
+    if (scenario === 'reversed') {
+      mocks.balance.mockReturnValue(productQuery([
+        { id: 'first', quantity_ordered: 12, quantity_received: 0 },
+        { id: 'second', quantity_ordered: 6, quantity_received: 0 },
+      ]));
+      fireEvent.click(confirm);
+      expect(await screen.findByRole('alert')).toHaveTextContent(/balance changed/i);
+      expect(confirm).toBeDisabled();
+      expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items', expect.anything());
+      return;
+    }
+    if (scenario === 'server') {
+      mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'RECEIVING_SHORT_FILLS_LINE: stale' } });
+      fireEvent.click(confirm);
+      expect(await screen.findByRole('alert')).toHaveTextContent(/check the current PO balance/i);
+      expect(confirm).toBeDisabled();
+      return;
+    }
     if (scenario === 'filled') {
       expect(screen.getByRole('alert')).toHaveTextContent(/choose Good.*balance/i);
       expect(confirm).toBeDisabled();

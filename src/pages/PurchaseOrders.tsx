@@ -33,7 +33,7 @@ import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { sanitizeError } from '../lib/errorSanitizer';
 import { Sentry } from '../lib/sentry';
 import { toSentryError } from '../lib/sentryError';
-import { receivingUnit, sumReceiptQuantities } from '../lib/usableReceiving';
+import { receiptUnitWarning, receivingUnit, sumReceiptQuantities } from '../lib/usableReceiving';
 import BulkPOImport from '../components/purchase-orders/BulkPOImport';
 import { SkeletonTable, SkeletonCard } from '../components/ui/Skeleton';
 import type { PurchaseOrder } from '../types';
@@ -67,6 +67,7 @@ interface OutstandingItem {
   quantity_remaining: number;
   unit_cost: number;
   unit_size: string | null;
+  unit_warning: string | null;
   expected_delivery_date: string | null;
   outstanding_value: number;
   outstanding_value_cents: number;
@@ -235,6 +236,7 @@ export default function PurchaseOrders() {
           // Absent for non-admins, who never see unit cost or value.
           unit_cost: (row.unit_cost as number | null | undefined) ?? 0,
           unit_size: receivingUnit(product, row.unit_size as string | null) || null,
+          unit_warning: receiptUnitWarning(row.unit_size as string | null, product?.inventory_unit),
           expected_delivery_date: po.expected_delivery_date as string | null,
           // Exact whole cents (CodeRabbit money check); dollars only for display.
           outstanding_value_cents: purchaseOrderLineTotalCents(remaining, (row.unit_cost as number | null | undefined) ?? 0),
@@ -406,9 +408,12 @@ export default function PurchaseOrders() {
       header: 'Remaining',
       sortable: true,
       render: (row) => (
-        <span className="font-mono font-semibold text-amber-600">
-          {displayQuantity(row.quantity_remaining)}{row.unit_size ? ` ${row.unit_size}` : ''}
-        </span>
+        <>
+          <span className="font-mono font-semibold text-amber-600">
+            {displayQuantity(row.quantity_remaining)}{row.unit_size ? ` ${row.unit_size}` : ''}
+          </span>
+          {row.unit_warning && <span className="block whitespace-normal text-xs text-amber-800">{row.unit_warning}</span>}
+        </>
       ),
     },
     {
@@ -493,6 +498,7 @@ export default function PurchaseOrders() {
       { key: 'po_number', header: 'PO #' },
       { key: 'product_name', header: 'Product' },
       { key: 'unit_size', header: 'Unit' },
+      ...(filteredOutstanding.some(row => row.unit_warning) ? [{ key: 'unit_warning', header: 'Unit Warning' }] : []),
       { key: 'quantity_ordered', header: 'Qty Ordered' },
       { key: 'quantity_received', header: 'Qty Received' },
       { key: 'quantity_remaining', header: 'Qty Remaining', format: displayQuantity },
@@ -515,6 +521,7 @@ export default function PurchaseOrders() {
         { header: 'PO #', key: 'po_number' },
         { header: 'Product', key: 'product_name' },
         { header: 'Unit', key: 'unit_size' },
+        ...(filteredOutstanding.some(row => row.unit_warning) ? [{ header: 'Unit Warning', key: 'unit_warning' }] : []),
         { header: 'Ordered', key: 'quantity_ordered', align: 'right' },
         { header: 'Received', key: 'quantity_received', align: 'right' },
         { header: 'Remaining', key: 'quantity_remaining', align: 'right', format: displayQuantity },

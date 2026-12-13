@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => ({
   // the post-commit cleanup. That is the retry case the preparation catch must
   // describe honestly.
   beginIntentError: '',
+  onPrepare: vi.fn(),
 }));
 
 const po = {
@@ -96,6 +97,7 @@ function query(data: unknown) {
 }
 
 vi.mock('../lib/db', async () => ({
+  ...await vi.importActual<typeof import('../lib/db')>('../lib/db'),
   supabase: { from: mocks.from, rpc: mocks.rpc },
   sanitizeError: (await vi.importActual<typeof import('../lib/errorSanitizer')>(
     '../lib/errorSanitizer',
@@ -144,6 +146,7 @@ vi.mock('../hooks/useUncertainMutationIntent', () => ({
     get unresolvedIntent() { return mocks.intent.unresolvedIntent; },
     beginIntent: async (intent: unknown) => {
       if (mocks.beginIntentError) throw new Error(mocks.beginIntentError);
+      mocks.onPrepare();
       return intent;
     },
     getIdempotencyKey: () => 'idem-1',
@@ -257,7 +260,8 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
       expect(confirm).toBeNull();
     } else {
       expect(confirm).toBeInTheDocument();
-      expect(dialog.getByText('1.5 Gal')).toBeInTheDocument();
+      expect(dialog.getByText('1.5 (2.5 GL)')).toBeInTheDocument();
+      expect(dialog.getByText(/PO unit.*2.5 GL.*stock unit.*Gal.*without conversion/i)).toBeInTheDocument();
     }
     expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items_with_excess_notice', expect.anything());
   });
@@ -285,18 +289,18 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     expect(dialog.queryByText(/⚠ over/)).toBeNull();
   });
 
-  it('prints the stock unit reviewed for an imported PO line', async () => {
+  it('prints the original order unit reviewed for an imported PO line', async () => {
     const line = { ...poItems[0], unit_size: 'case', product: { ...poItems[0].product, inventory_unit: 'GAL' } };
     const originalFrom = mocks.from.getMockImplementation()!;
     mocks.from.mockImplementation((table: string) => table === 'purchase_order_items' ? query([line]) : originalFrom(table));
     render(<MemoryRouter initialEntries={['/purchase-orders/po-1']}><Routes><Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} /></Routes></MemoryRouter>);
     await openReceiveAndSubmit();
     await waitFor(() => expect(mocks.downloadReceivingPdf).toHaveBeenCalledWith(expect.objectContaining({
-      items: [expect.objectContaining({ quantity_received: 4, unit_size: 'GAL' })],
+      items: [expect.objectContaining({ quantity_received: 4, unit_size: 'case' })],
     })));
   });
 
-  it.each(['changed', 'left'])('checks a new Short before sending when the balance changed or the page closed (%s)', async (scenario) => {
+  it.each(['changed', 'left', 'preparing'])('checks a new Short before sending when the balance changed or the page closed (%s)', async (scenario) => {
     const originalFrom = mocks.from.getMockImplementation()!;
     const line = { ...poItems[0], quantity_ordered: 6 };
     mocks.from.mockImplementation((table: string) => table === 'purchase_order_items' ? query([line]) : originalFrom(table));
@@ -310,6 +314,13 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     fireEvent.change(dialog.getByRole('spinbutton'), { target: { value: '3' } });
     fireEvent.change(dialog.getByLabelText('Condition'), { target: { value: 'short' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    if (scenario === 'preparing') {
+      mocks.onPrepare.mockImplementationOnce(unmount);
+      fireEvent.click(dialog.getByRole('button', { name: 'Confirm & Receive' }));
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/closed during receipt preparation/i)));
+      expect(mocks.rpc.mock.calls.some(([name]) => name.startsWith('receive_po_items'))).toBe(false);
+      return;
+    }
     if (scenario === 'left') {
       fireEvent.click(dialog.getByRole('button', { name: 'Confirm & Receive' }));
       unmount();

@@ -118,3 +118,21 @@ it('shows a toast as well as Try again when the logbook read throws (#3022)', as
   expect(toast).toHaveBeenCalledWith('error', 'Failed to load logbook. Try again.');
   expectExportsUnavailable();
 });
+
+it('shows a recorded zero gallons as 0, and only a missing volume as a dash (#3438)', async () => {
+  rpc.mockImplementation(() => pagedRpcReply({ data: [
+    { ...row('Zero volume'), total_volume: 0, total_volume_unit: 'gal' },
+    { ...row('No volume'), total_volume: null, total_volume_unit: null },
+  ], error: null }));
+  render(<LogbookReport />);
+  await screen.findByRole('option', { name: 'Farm A' });
+  changeCustomer('farm-a');
+  changeDate('start', '2026-11-01');
+  changeDate('end', '2026-11-30');
+  const zero = (await screen.findByText('Zero volume')).closest('tr');
+  const none = screen.getByText('No volume').closest('tr');
+  if (!zero || !none) throw new Error('Expected report rows');
+  expect(zero.textContent).toContain('0 gal');
+  expect(none.textContent).not.toContain('0 gal');
+  expect([...none.querySelectorAll('td')].some((cell) => cell.textContent === '-')).toBe(true);
+});

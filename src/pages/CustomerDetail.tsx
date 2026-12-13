@@ -1511,6 +1511,16 @@ export default function CustomerDetail() {
     );
   }
 
+  const commissionSplits = customer.default_commission_split?.splits;
+  const canEditFinancing = profile?.is_active && (
+    profile.role === 'admin' || profile.role === 'office'
+    || (profile.role === 'sales_rep' && customer.id === id
+      && hasPageAccess(profile.role, profile.denied_pages, 'customers')
+      && Array.isArray(commissionSplits)
+      && commissionSplits.some((split) => typeof split?.recipient_user_id === 'string'
+        && split.recipient_user_id.trim().toLowerCase() === profile.id))
+  );
+
   const handleGenerateSummary = async (season: number, options: YearEndSummaryOptions) => {
     if (!id || isNew) return;
     setSummaryLoading(true);
@@ -1905,7 +1915,7 @@ export default function CustomerDetail() {
                   />
                 </div>
               </div>
-              {profile?.is_active && hasPageAccess(profile.role, profile.denied_pages, 'customers') && (
+              {canEditFinancing && (
                 isNew ? (
                   <p className="text-sm text-secondary">Save the customer to add financing account numbers.</p>
                 ) : id && (

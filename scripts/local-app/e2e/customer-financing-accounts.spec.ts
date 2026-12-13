@@ -120,3 +120,45 @@ test('customer financing references persist without losing leading zeros or over
     releaseRead.resolve();
   }
 });
+
+test('a sales rep can edit financing only on their assigned customer', async ({ page }) => {
+  test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
+  test.setTimeout(90_000);
+  const [rep, assignedCustomer, otherCustomer] = [randomUUID(), randomUUID(), randomUUID()];
+  const repEmail = `financing-${rep}@fixture.example.test`;
+  const adminEmail = process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''");
+  const otherFarm = `Invented Other Rep Farm ${otherCustomer.slice(0, 8)}`;
+  localSql(`BEGIN;
+    INSERT INTO auth.users (id, instance_id, email, encrypted_password, aud, role, email_confirmed_at,
+      confirmation_token, recovery_token, email_change, email_change_token_new, raw_user_meta_data, created_at, updated_at)
+    SELECT '${rep}', instance_id, '${repEmail}', encrypted_password, aud, role, now(), '', '', '', '',
+      '{"full_name":"Invented Financing Rep"}'::jsonb, now(), now() FROM auth.users WHERE email = '${adminEmail}';
+    INSERT INTO public.customers (id, farm_name, default_commission_split)
+    VALUES ('${assignedCustomer}', 'Invented Assigned Rep Farm ${assignedCustomer.slice(0, 8)}',
+      '{"splits":[{"recipient":"Invented Financing Rep","recipient_user_id":"${rep}","percentage":100}]}'),
+      ('${otherCustomer}', '${otherFarm}',
+      (SELECT jsonb_build_object('splits', jsonb_build_array(jsonb_build_object(
+        'recipient', 'Invented Other Recipient', 'recipient_user_id', id, 'percentage', 100)))
+        FROM auth.users WHERE email = '${adminEmail}'));
+    COMMIT;`);
+
+  await page.goto('/login');
+  await page.locator('#email').fill(repEmail);
+  await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);
+  await page.getByRole('button', { name: /sign in/i }).click();
+  await expect(page).not.toHaveURL(/login/);
+
+  await openFinancing(page, assignedCustomer);
+  await page.getByLabel('CFA', { exact: true }).fill('000-REP');
+  await page.getByRole('button', { name: 'Save account numbers', exact: true }).click();
+  await expect(page.getByText('Financing account numbers saved.')).toBeVisible();
+  await openFinancing(page, assignedCustomer);
+  await expect(page.getByLabel('CFA', { exact: true })).toHaveValue('000-REP');
+
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Customers' }).click();
+  await page.getByPlaceholder('Search customers...').filter({ visible: true }).fill(otherFarm);
+  await page.getByText(otherFarm, { exact: true }).filter({ visible: true }).click();
+  await expect(page).toHaveURL('/customers/' + otherCustomer);
+  await expect(page.getByRole('heading', { name: 'Billing', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Financing accounts', exact: true })).toHaveCount(0);
+});

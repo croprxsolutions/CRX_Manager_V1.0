@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Before/after proof for 20270426160000_field_invoice_money_batch.sql (#2776, #2906, #2907, #3247, #3249, #3252,
+ * Before/after proof for 20270427160000_field_invoice_money_batch.sql (#2776, #2906, #2907, #3247, #3249, #3252,
  * #3253). Contract: docs/plans/2026-12-13-field-invoice-money-batch-CONTRACT.md.
  *
  * Builds the production-schema replay up to the migration (undo-paths harness, no network), runs every case on the
@@ -16,7 +16,7 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { ROOT, USERS, applyAsOneMessage, asUser, attempt, buildContainer, id, psql, refuse, removeContainer, seedUsers } from './undo-paths/harness.mjs';
 
-const FILE = '20270426160000_field_invoice_money_batch.sql';
+const FILE = '20270427160000_field_invoice_money_batch.sql';
 const ADMIN = USERS.admin;
 const REP = USERS.rep;
 const A = id('fb0a'); const B = id('fb0b');

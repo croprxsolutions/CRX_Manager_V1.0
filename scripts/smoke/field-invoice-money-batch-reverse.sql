@@ -1,4 +1,4 @@
--- Reverse of 20270426160000_field_invoice_money_batch.sql: restores the writer (20270419190000 body, md5
+-- Reverse of 20270427160000_field_invoice_money_batch.sql: restores the writer (20270419190000 body, md5
 -- 282f308e1ca1b7e7391ae9f7cd7416c9) and save_field_app_invoice (20270228200000 body, md5 397f1c5c70f4a7e73566263f2cc18f06),
 -- and drops the GL/LB helper. Run in one transaction. CREATE OR REPLACE keeps owners, modes and grants.
 SET LOCAL lock_timeout = '5s';

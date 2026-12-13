@@ -277,8 +277,9 @@ try {
 }
 
 // Ordering pre-check (PR #1586): a stamp older than one already live is refused
-// before any reviewer runs. The temp home has no Codex CLI, so a migration that
-// passes the pre-check stops at "Trusted Codex CLI not found" and no real review runs.
+// before any reviewer runs. A migration that passes the pre-check stops before review
+// either way: "Trusted Codex CLI not found", or, where the Codex app is installed, the
+// packet build on this fixture's missing schema registry (see reachedReviewerStep).
 {
   const root = tempDir('crx-apply-proof-ordering-');
   try {

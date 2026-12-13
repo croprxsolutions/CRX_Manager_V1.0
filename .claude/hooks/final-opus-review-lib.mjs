@@ -39,13 +39,13 @@ export const REQUIRED_FIELDS = Object.freeze({
 });
 const KEYS = ["head", "model", "effort", "scope", "verdict", "findings", "unresolved"];
 const KEY_RE = new RegExp(`^ ?(${KEYS.join("|")}): `);
-// Any code block or HTML comment marker, anywhere on a line (blockquotes and longer fences included).
-const HIDING_RE = /```|~~~|<!--|-->/;
-const PROOF_HEADING_RE = /^ {0,3}#+[ \t]*proof\b/i;
+// Any code block, HTML comment or <pre> marker, anywhere on a line (blockquotes and longer fences included).
+const HIDING_RE = /```|~~~|<!--|-->|<\/?pre\b/i;
+const PROOF_HEADING_RE = /^ {0,3}#+[ \t]*proof[ \t#]*$/i;
 const SETTLED_CHECK = "it says SETTLED, so before merging the lander checks each finding's settlement (fixed, refuted with evidence, or a follow-up home) against the review's real output, and for a trusted frozen-diff fallback that its saved evidence is complete; nothing may stay open";
 
-/** Values of lines that begin exactly `Label: ` in column one. */
-const labelled = (lines, label) => lines.filter((l) => l.startsWith(`${label}: `)).map((l) => l.slice(label.length + 2).trim());
+/** Values of lines that begin `Label:` in column one (malformed ones too, so a duplicate is never missed). */
+const labelled = (lines, label) => lines.filter((l) => l.startsWith(`${label}:`)).map((l) => l.slice(label.length + 1).trim());
 
 /** The one `## Proof` section's lines, or a fixed reason it cannot be read safely. */
 export function proofLines(body) {
@@ -118,6 +118,10 @@ export function finalOpusReviewProblems({ body, headSha, headRefName, author, fi
   if (proof.problem) return { status: "warn", problems: [proof.problem] };
   const builders = labelled(proof.lines, "Builder");
   if (builders.length > 1) return { status: "warn", problems: ["`## Proof` has more than one `Builder:` line"] };
+  // The builder line comes first, so a later heading the section cut missed cannot supply it.
+  if (builders.length && !proof.lines.find((l) => l.trim())?.startsWith("Builder:")) {
+    return { status: "warn", problems: ["the `Builder:` line is not the first line of `## Proof`"] };
+  }
   const builder = builders[0] ?? "";
   const records = labelled(proof.lines, "Final Opus review");
   if (builder === "Claude only") {

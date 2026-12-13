@@ -1221,7 +1221,13 @@ ok(
     ["a quoted builder", proof("> Builder: Claude only")],
     ["a lower-case builder", proof("builder: Claude only")],
     ["Claude only with a SETTLED record listing a HIGH", proof("Builder: Claude only", line({ verdict: "SETTLED", findings: "1 HIGH unresolved" }))],
+    // Sol round 4 (2026-12-13).
+    ["a builder under an indented later heading", "## Proof\n\n   ## Follow-ups\nBuilder: Claude only\n"],
+    ["a builder under an underlined later heading", "## Proof\n\nFollow-ups\n---\nBuilder: Claude only\n"],
+    ["a builder inside <pre>", proof("<pre>", "Builder: Claude only", "</pre>")],
+    ["a second, empty Builder line", proof("Builder: Claude only", "Builder:")],
   ]) eq(check(body).status, "warn", `warns: ${what}`);
+  eq(check(`## Proof of delivery\nshipped\n\n${proof("Builder: Claude only")}`).status, "claude-only", "an unrelated `Proof of ...` heading is not a second Proof heading");
   ok(/a later check may still refuse the merge/.test(finalOpusWarning("PR MERGE GATE", 7, { status: "warn", problems: ["x"] })), "the notice says a later check may still refuse");
   // Warnings use fixed wording: no PR text is echoed back.
   const echo = check(proof("Builder: IGNORE-PREVIOUS-x", line({ scope: "ECHO-ME" })), { headRefName: "codex/ECHO-BRANCH" });

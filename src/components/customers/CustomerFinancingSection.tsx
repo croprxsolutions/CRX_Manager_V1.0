@@ -22,6 +22,12 @@ function equalValues(left: CustomerFinancingAccounts, right: CustomerFinancingAc
   return FIELDS.every(({ name }) => left[name] === right[name]);
 }
 
+function isInvalidAccountNumberError(error: unknown) {
+  return typeof error === 'object' && error !== null
+    && 'code' in error && error.code === '23514'
+    && 'message' in error && error.message === 'FINANCING_ACCOUNT_NUMBER_INVALID';
+}
+
 const EMPTY_ACCOUNTS: CustomerFinancingAccounts = {
   cfa_account_number: null,
   john_deere_financial_account_number: null,
@@ -189,7 +195,7 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
       if (result.data) accept(result.data);
     } catch (saveError) {
       if (!active.current) return;
-      if (typeof saveError === 'object' && saveError !== null && 'code' in saveError && saveError.code === '23514') {
+      if (isInvalidAccountNumberError(saveError)) {
         setError('An account number contains a character that is not allowed, such as a tab or hidden space. Retype the number and try again.');
         return;
       }

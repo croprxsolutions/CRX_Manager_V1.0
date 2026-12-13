@@ -1,7 +1,7 @@
 ## 2026-12-13 — A previous supplier document can replace a newer review
 
-**Severity** MED. **Area** Supplier purchase orders and receiving. **Status** UNVERIFIED in the browser. **Owner** Unassigned.
+**Severity** MED. **Area** Supplier purchase orders and receiving. **Status** OPEN. **Owner** Unassigned.
 
-Source review found that recognition can finish after staff replace the file or reopen the dialog. Keep the latest selection and ignore results from a superseded file. Check both delayed success and refusal.
+The local browser displayed the first file’s results after a second file was selected while recognition was still running. Keep the latest selection and ignore replies for a superseded file. The test used simulated recognition and an isolated local database.
 
 Found during review of #3613. The behavior predates that change.

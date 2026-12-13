@@ -1,7 +1,7 @@
 ## 2026-12-13 — Later edits may be lost while a batch of supplier POs saves
 
-**Severity** HIGH. **Area** Supplier purchase orders and receiving. **Status** UNVERIFIED in the browser. **Owner** Unassigned.
+**Severity** HIGH. **Area** Supplier purchase orders and receiving. **Status** OPEN. **Owner** Unassigned.
 
-Source review found that an import keeps the earlier copy of each order while the form still accepts changes. An edit to a later document can appear successful without being saved. Keep staff changes and the confirmed batch consistent. Verify with a delayed first save and a second document.
+In a local two-document test, an edit to the second order changed 12 to 27 on screen while the first order saved. The browser sent 12 and the database stored 12. Both orders appeared successful. Keep the confirmed batch consistent with what staff see. The test used simulated recognition and an isolated local database.
 
 Found during review of #3613. The behavior predates that change.

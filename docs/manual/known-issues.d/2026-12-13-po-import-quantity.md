@@ -1,7 +1,7 @@
 ## 2026-12-13 — Supplier PO import can silently omit an edited line
 
-**Severity** HIGH. **Area** Supplier purchase orders and receiving. **Status** UNVERIFIED in the browser. **Owner** Unassigned.
+**Severity** HIGH. **Area** Supplier purchase orders and receiving. **Status** OPEN. **Owner** Unassigned.
 
-Source review found that the import screen filters for positive quantities. Clearing a matched quantity or entering a negative amount can exclude the line while another line permits a successful import. Require staff to resolve incomplete lines or explicitly remove them. Confirm in a browser with two matched lines.
+The local browser saved only the remaining line after staff cleared one matched quantity. It reported both test orders as successful. Require staff to resolve incomplete lines or explicitly remove them. The test used simulated recognition and an isolated local database.
 
 Found during review of #3613. The behavior predates that change.

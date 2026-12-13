@@ -3,6 +3,27 @@ import type { DetailedStatementData } from '../types';
 import { DEFAULT_COMPANY_INFO } from './companyInfo';
 import { generateStatementPdf } from './statementPdf';
 
+type Seen = { text: string; x: number; y: number; w: number; size: number };
+const textLog = vi.hoisted(() => ({ on: false, seen: [] as Array<{ text: string; x: number; y: number; w: number; size: number }> }));
+// Same renderer, but every text() call is recorded with its position and measured width.
+vi.mock('jspdf', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('jspdf')>();
+  class Recording extends actual.jsPDF {
+    constructor(...args: ConstructorParameters<typeof actual.jsPDF>) {
+      super(...args);
+      const original = this.text.bind(this) as (...a: unknown[]) => unknown;
+      this.text = ((text: string | string[], x: number, y: number, ...rest: unknown[]) => {
+        if (textLog.on) {
+          const first = Array.isArray(text) ? String(text[0]) : String(text);
+          textLog.seen.push({ text: first, x: Number(x), y: Number(y), w: this.getTextWidth(first), size: this.getFontSize() });
+        }
+        return original(text, x, y, ...rest);
+      }) as typeof this.text;
+    }
+  }
+  return { ...actual, jsPDF: Recording, default: Recording };
+});
+
 const companyInfo = vi.hoisted(() => ({ load: vi.fn() }));
 vi.mock('./companyInfoForPdf', () => ({ loadCompanyInfoForPdf: companyInfo.load }));
 companyInfo.load.mockResolvedValue(DEFAULT_COMPANY_INFO);
@@ -436,4 +457,50 @@ describe('statement PDF real renderer', () => {
       }
     }
   });
+
+  // Layout proof from real text positions: long money values and a 3-line farm name must not overprint.
+  describe.each(['summary', 'detailed'] as const)('long figures and a long farm name (%s)', (mode) => {
+    it('keeps labels clear of figures, the stub inside the page, and the name left of the right column', async () => {
+      const seen = textLog.seen;
+      seen.length = 0;
+      textLog.on = true;
+      try {
+        const big = 123_456_789;
+        const doc = await generateStatementPdf({
+          ...renderedStatement,
+          mode,
+          customer: {
+            ...renderedStatement.customer,
+            farm_name: 'Extremely Long Agricultural Partnership Name With Multiple Generations And Several Family Branches Operating Together LLC',
+            contact_name: 'Pat Contact',
+          },
+          outstanding_balance_cents: big,
+          open_credit_cents: big,
+          prepay_available_cents: big,
+          net_account_position_cents: -big,
+          amount_due_cents: -big,
+        });
+        const pageH = doc.internal.pageSize.getHeight();
+        const last = (t: string) => [...seen].reverse().find((e) => e.text === t)!;
+        const rowFigure = (l: Seen) => seen.filter((e) => e.y === l.y && e.x > l.x && e.text.includes('$')).sort((a, b) => a.x - b.x)[0];
+        const labels = ['Gross open:', 'Credits:', 'Available prepayment:', 'Net account position:'].map(last);
+        for (const l of labels) {
+          expect(l, 'label printed').toBeDefined();
+          const f = rowFigure(l);
+          expect(f, `${l.text} has a figure`).toBeDefined();
+          expect(l.x + l.w).toBeLessThan(f.x);
+        }
+        const second = last('Available prepayment:');
+        const payLine = last('Credits and prepayment cover open invoices.');
+        expect(second.y + 3).toBeLessThan(payLine.y - 8);
+        expect(payLine.y + 12).toBeLessThan(pageH - 26);
+        // Header: the wrapped name sits left of the right-hand account column (right edge starts near x=392).
+        const nameLine = seen.find((e) => e.text.startsWith('EXTREMELY LONG'))!;
+        expect(nameLine.x + nameLine.w).toBeLessThan(392);
+      } finally {
+        textLog.on = false;
+      }
+    });
+  });
 });
+

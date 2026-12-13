@@ -146,19 +146,22 @@ export async function generateStatementPdf(
   doc.setFontSize(12);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(...CHARCOAL);
-  doc.text(c.farm_name.toUpperCase(), margin + 12, y + 33);
+  // Wrap long farm names so they never reach the TERMS/ACCT column (at most 3 lines).
+  const farmLines = (doc.splitTextToSize(c.farm_name.toUpperCase(), 300) as string[]).slice(0, 3);
+  doc.text(farmLines, margin + 12, y + 33);
   doc.setFontSize(9);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(...GRAY);
 
-  let addrY = y + 46;
+  let addrY = y + 46 + (farmLines.length - 1) * 14;
   if (c.contact_name) {
     doc.text(`Attn: ${c.contact_name}`, margin + 12, addrY);
     addrY += 12;
   }
   if (c.billing_address) {
-    doc.text(c.billing_address, margin + 12, addrY);
-    addrY += 12;
+    const addrLines = (doc.splitTextToSize(c.billing_address, 300) as string[]).slice(0, 2);
+    doc.text(addrLines, margin + 12, addrY);
+    addrY += 12 * addrLines.length;
   }
   const cityLine = [c.city, c.state, c.zip].filter(Boolean).join(', ');
   if (cityLine) {

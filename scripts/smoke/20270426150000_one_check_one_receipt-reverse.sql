@@ -1,4 +1,4 @@
--- Reverse of 20270426150000_one_check_one_receipt.sql. Run as a reviewed migration, in one transaction, ONLY after the
+-- Reverse of 20270427140000_one_check_one_receipt.sql. Run as a reviewed migration, in one transaction, ONLY after the
 -- screens that send p_confirm_duplicate_token are reverted AND every open tab has refreshed (a tab loaded before the
 -- revert still sends the token and would fail against the old signatures); otherwise run it outside working hours.
 -- Re-creates the previous allocate_payment (20270408100000), create_prepay_check_splits (20261016060000) and its inner

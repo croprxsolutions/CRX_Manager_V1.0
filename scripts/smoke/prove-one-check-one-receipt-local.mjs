@@ -640,8 +640,8 @@ red('P30', 'owner, SECURITY DEFINER, search path and grants of all five function
 });
 
 red('P16r', 'the reverse script restores the previous functions exactly (an old-tab call with the token fails there), and the migration applies cleanly again afterwards (P34)', () => {
-  const rev = readFileSync(resolve(root, 'scripts/smoke/20270426150000_one_check_one_receipt-reverse.sql'), 'utf8');
-  const fwd = readFileSync(resolve(root, 'supabase/migrations/20270426150000_one_check_one_receipt.sql'), 'utf8');
+  const rev = readFileSync(resolve(root, 'scripts/smoke/20270427140000_one_check_one_receipt-reverse.sql'), 'utf8');
+  const fwd = readFileSync(resolve(root, 'supabase/migrations/20270427140000_one_check_one_receipt.sql'), 'utf8');
   const farm = newFarm('P16r');
   let reversed = false;
   try {

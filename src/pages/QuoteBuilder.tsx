@@ -60,7 +60,6 @@ import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useLatestRef } from '../hooks/useLatestRef';
 import { useLoad } from '../hooks/useLoad';
 import { useSaveShortcut } from '../hooks/useSaveShortcut';
-import { hasPageAccess } from '../lib/pagePermissions';
 import { sanitizeError, supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, rpcAuthErrorMessage, rpcCodeDetail, RpcErrorCodes } from '../lib/db';
 import {
   convertQuoteToOrderWithRowVersion,
@@ -1178,8 +1177,9 @@ export default function QuoteBuilder() {
   // means it was converted to a chemical SALE (order) so scheduling a job would
   // double-count the product (finding #103 — QUOTE_ALREADY_CONVERTED). Draft
   // stays schedulable (warn-only). (#103)
-  const canScheduleJobs = isPlanned && (profile?.role === 'admin' || profile?.role === 'sales_rep')
-    && hasPageAccess(profile.role, profile.denied_pages ?? [], 'jobs')
+  // Match save_job without importing the Jobs screens through the route registry.
+  const canScheduleJobs = isPlanned && (profile?.role === 'admin'
+    || (profile?.role === 'sales_rep' && !profile.denied_pages?.includes('jobs')))
     && !['accepted', 'declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short'].includes(currentStatus);
   // Show an inline explanation where the Schedule-Job button would be, on an
   // accepted planned booking, so the user knows to make a standalone job. (#103)
@@ -4251,7 +4251,7 @@ export default function QuoteBuilder() {
       })();
     } catch (err: unknown) {
       if (hasRpcCode(err, RpcErrorCodes.JOB_QUOTE_UNIT_MISMATCH)) {
-        toast('error', 'Job not scheduled. Match Price unit to the stock unit for each product in this pass. Check the quantity and price, then save and resend any changes before scheduling.');
+        toast('error', 'Job not scheduled. Match Price unit and quantity to each product’s stock unit. If the quantity unit is wrong, reselect the product. Check the price and quantity, save, then resend any changes.');
       } else {
         Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { extra: { context: 'schedule_job_from_quote' } });
         toast('error', hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED) ? resendRequiredMessage(err) : sanitizeError(err));

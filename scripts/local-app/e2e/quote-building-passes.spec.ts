@@ -327,7 +327,7 @@ test('#3546: a mixed-unit draft explains the correction and stays unchanged', as
   const response = page.waitForResponse(r => r.url().endsWith('/rpc/create_job_from_quote_section') && r.request().method() === 'POST');
   await page.getByRole('button', { name: 'Schedule anyway' }).click();
   expect((await (await response).json()).message).toBe('JOB_QUOTE_UNIT_MISMATCH');
-  await expect(page.getByText(/Job not scheduled. Match Price unit to the stock unit/).first()).toBeVisible();
+  await expect(page.getByText(/Job not scheduled. Match Price unit and quantity/).first()).toBeVisible();
   await expect(schedule).toBeEnabled();
   await shot(page, 'mixed-units-refused');
   expect(stored(id)).toEqual(before);

@@ -241,7 +241,7 @@ export function findSolProof({ view, dirs, gh, now = Date.now() }) {
 // Commit messages and the local receipt are readiness-only hints; the merge gates read neither.
 export function finalOpusLine({ view, files, cleanReceipt }) {
   const { status, problems } = finalOpusReviewCheck({ body: view.body, headSha: view.headRefOid, headRefName: view.headRefName, author: view.author?.login, files, commits: view.commits, cleanReceipt });
-  const said = { taha: "not needed (Taha's own PR)", "docs-only": "not needed (docs only)", "claude-only": "not needed (Builder says Claude only)", recorded: "recorded for this head (self-reported; not proof)" }[status];
+  const said = { taha: "not needed (Taha's own PR)", "not-mason": "not needed (not Mason's PR; the pilot covers his)","docs-only": "not needed (docs only)", "claude-only": "not needed (Builder says Claude only)", recorded: "recorded for this head (self-reported; not proof)" }[status];
   return `  final Opus review: ${said ?? `${status === "verify" ? "CHECK BY HAND" : "WARNING"} - ${problems.join("; ")}`}`;
 }
 

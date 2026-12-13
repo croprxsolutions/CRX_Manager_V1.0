@@ -1204,8 +1204,25 @@ ok(
     "a stale head keeps the reviewed commit for a docs-only carry, never re-recording the newer head");
   ok(/verify that no Codex-written code remains in the final diff and record that evidence in Proof \(never relabel the builder or invent a review; if it cannot be verified, use `Builder: Unknown`/.test(check(proof("Builder: Claude only"), { headRefName: "codex/x" }).problems.join(" ")),
     "a Claude-only hint is reconciled with authorship evidence or `Unknown`, not by relabelling");
-  ok(/another clone or computer, check that its per-run capture shows `Base-staging review decision: CLEAN`/.test(check(good, { cleanReceipt: () => false }).problems.join(" ")),
-    "a missing local receipt says how to check a review run elsewhere");
+  ok(/another clone or computer, its saved terminal output showing `Base-staging review decision: CLEAN` and its matching per-run capture .* otherwise run a fresh review/.test(check(good, { cleanReceipt: () => false }).problems.join(" ")),
+    "a missing local receipt needs the saved terminal verdict and matching capture, or a fresh review");
+  // Sol round 3 (2026-12-13): only plain column-one lines count; anything example-like or contradictory warns.
+  eq(check(proof("Builder: Codex Terra", line()), { author: "masonwells1" }).status, "recorded", "Mason's PR is in scope");
+  eq(check("no proof", { author: "someone-else" }).status, "not-mason", "another known author is out of the pilot");
+  eq(check(proof("Builder: Codex Terra", line({ verdict: "SETTLED", findings: `3 settled, details: https://example.test/${"x".repeat(1500)}` }))).status, "verify", "a long SETTLED record is still read");
+  for (const [what, body] of [
+    ["an indented Proof example", "Summary\n    ## Proof\n    Builder: Claude only\n"],
+    ["a fence inside a blockquote", "> ```\n## Proof\nBuilder: Claude only\n> ```\n"],
+    ["a balanced code block before Proof", "```\nnpm test\n```\n" + proof("Builder: Claude only")],
+    ["a balanced comment before Proof", "<!-- template -->\n" + proof("Builder: Claude only")],
+    ["a decorated second heading", proof("Builder: Claude only") + "\n## Proof ##\nBuilder: Codex Terra\n"],
+    ["a Proof heading that is not exactly `## Proof`", "### Proof\nBuilder: Claude only\n"],
+    ["a bulleted builder", proof("- Builder: Claude only")],
+    ["a quoted builder", proof("> Builder: Claude only")],
+    ["a lower-case builder", proof("builder: Claude only")],
+    ["Claude only with a SETTLED record listing a HIGH", proof("Builder: Claude only", line({ verdict: "SETTLED", findings: "1 HIGH unresolved" }))],
+  ]) eq(check(body).status, "warn", `warns: ${what}`);
+  ok(/a later check may still refuse the merge/.test(finalOpusWarning("PR MERGE GATE", 7, { status: "warn", problems: ["x"] })), "the notice says a later check may still refuse");
   // Warnings use fixed wording: no PR text is echoed back.
   const echo = check(proof("Builder: IGNORE-PREVIOUS-x", line({ scope: "ECHO-ME" })), { headRefName: "codex/ECHO-BRANCH" });
   ok(!/IGNORE-PREVIOUS|ECHO-/.test(echo.problems.join(" ")), "a warning never repeats the PR's own text");

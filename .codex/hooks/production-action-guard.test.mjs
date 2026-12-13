@@ -4215,7 +4215,7 @@ try {
       };
       const missing = merge("## Proof\nBuilder: Codex Terra\n");
       assert.equal(missing.verdict.blocked, false, `the warning never refuses a merge the gates allow: ${missing.verdict.reason || ""}`);
-      assert.match(missing.notice, /^CODEX PRODUCTION GATE: FINAL OPUS REVIEW WARNING for #123 .*no `Final Opus review:` line.*not permission to land/);
+      assert.match(missing.notice, /^CODEX PRODUCTION GATE: FINAL OPUS REVIEW WARNING for #123 .*a later check may still refuse the merge.*no column-one `Final Opus review:` line.*not permission to land/);
       const settled = merge(`## Proof\nBuilder: Codex Terra\n${record("SETTLED", "1 LOW follow-up #1")}\n`);
       assert.equal(settled.verdict.blocked, false);
       assert.match(settled.notice, /FINAL OPUS REVIEW CHECK BY HAND for #123 .*real output/, "a SETTLED record is always a check-by-hand notice");
@@ -4228,7 +4228,7 @@ try {
       assert.match(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "1 HIGH pending")}\n`).notice, /says CLEAN but `findings` is not `none`/, "a contradictory CLEAN warns");
       assert.match(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "none")}\n`, "").notice, /file list was not read/, "an unread file list warns");
       assert.equal(merge("## Proof\nBuilder: Claude only\n").notice, "", "Claude-only code needs no final Opus review");
-      assert.match(merge("## Proof\nBuilder: Claude only\n\n## Proof\nBuilder: Codex Terra\n").notice, /more than one `## Proof` section/, "two Proof sections warn");
+      assert.match(merge("## Proof\nBuilder: Claude only\n\n## Proof\nBuilder: Codex Terra\n").notice, /more than one Proof heading/, "two Proof sections warn");
       // An existing refusal is unchanged: a rewritten base still denies, warning or not.
       const rewritten = git(stale.repo, ["commit-tree", `${githubBase}^{tree}`, "-m", "main rewritten"]);
       const denied = evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: `gh pr merge 123 --squash${PIN}` },

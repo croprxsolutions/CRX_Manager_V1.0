@@ -595,13 +595,15 @@ export default function PurchaseOrders() {
       for (const [index, po] of batch.entries()) {
         showCancellation(profile.id, `Preparing cancellation ${po.po_number} (${index + 1} of ${batch.length})`);
         let sessionUserId: string | undefined;
+        let sessionChecked = false;
         try {
           const { data: { session } } = await supabase.auth.getSession();
           sessionUserId = session?.user.id;
+          sessionChecked = true;
         } catch (err) {
           Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order_session_check' } });
         }
-        if (sessionUserId !== profile.id) {
+        if (sessionChecked && sessionUserId !== profile.id) {
           stoppedForAccountChange = true;
           break;
         }
@@ -656,6 +658,12 @@ export default function PurchaseOrders() {
   if (loading) {
     return (
       <div className="p-6 space-y-6">
+        {cancelProgress && (
+          <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+            <strong>{cancelProgress}</strong>
+            <p>Moving to another page in the app won’t stop it; refreshing or closing this tab will. Cancellations cannot be undone.</p>
+          </div>
+        )}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <SkeletonCard />
           <SkeletonCard />

@@ -20,7 +20,7 @@ export function usePurchaseOrderFeedback(userId: string | undefined) {
     if (!userId) return;
     void supabase.auth.getSession().then(({ data }) => {
       if (data.session?.user.id === userId) toast(variant, message);
-    }).catch(() => undefined);
+    }).catch(() => toast('warning', 'A purchase order update may have completed. Check the order list before retrying.'));
   };
   return { isCurrent, notify };
 }

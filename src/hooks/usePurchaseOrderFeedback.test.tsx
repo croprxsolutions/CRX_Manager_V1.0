@@ -5,12 +5,16 @@ const state = vi.hoisted(() => ({
   location: { key: 'first' },
   toast: vi.fn(),
   sessionUser: 'user-1' as string | null,
+  sessionError: false,
 }));
 
 vi.mock('react-router-dom', () => ({ useLocation: () => state.location }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: state.toast }) }));
 vi.mock('../lib/db', () => ({
-  supabase: { auth: { getSession: async () => ({ data: { session: state.sessionUser ? { user: { id: state.sessionUser } } : null } }) } },
+  supabase: { auth: { getSession: async () => {
+    if (state.sessionError) throw new Error('temporary session lookup failure');
+    return { data: { session: state.sessionUser ? { user: { id: state.sessionUser } } : null } };
+  } } },
 }));
 
 import { usePurchaseOrderFeedback } from './usePurchaseOrderFeedback';
@@ -18,6 +22,7 @@ import { usePurchaseOrderFeedback } from './usePurchaseOrderFeedback';
 beforeEach(() => {
   state.location = { key: 'first' };
   state.sessionUser = 'user-1';
+  state.sessionError = false;
   state.toast.mockReset();
 });
 
@@ -64,5 +69,15 @@ describe('usePurchaseOrderFeedback', () => {
 
     await act(async () => { lateNotify('error', 'Earlier purchase order failed'); });
     await waitFor(() => expect(state.toast).not.toHaveBeenCalled());
+  });
+
+  it('shows a generic recovery message if a late reply session check fails', async () => {
+    state.sessionError = true;
+    const { result } = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    act(() => { result.current.notify('success', 'Private PO details'); });
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith(
+      'warning', 'A purchase order update may have completed. Check the order list before retrying.',
+    ));
+    expect(state.toast).not.toHaveBeenCalledWith('success', 'Private PO details');
   });
 });

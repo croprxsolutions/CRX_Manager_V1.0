@@ -3,6 +3,7 @@
  * anyone could work out and use first), and a retry after a failed cancel sends the same code again.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -13,13 +14,18 @@ const H = vi.hoisted(() => ({
   cancelReplies: [] as Array<{ data: unknown; error: unknown } | Promise<{ data: unknown; error: unknown }>>,
   toast: vi.fn(),
   sessionUser: 'user-1' as string | null,
+  sessionError: false,
   profileUser: 'user-1',
+  deferPOFetch: false,
+  releasePOFetch: null as null | (() => void),
 }));
 
-function rows(data: unknown) {
+function rows(data: unknown, deferred = false) {
   const q: Record<string, unknown> = new Proxy({}, {
     get(_t, prop) {
-      if (prop === 'then') return (resolve: (v: unknown) => unknown) => Promise.resolve({ data, error: null, count: null }).then(resolve);
+      if (prop === 'then') return (resolve: (v: unknown) => unknown) => (deferred
+        ? new Promise<{ data: unknown; error: null; count: null }>((done) => { H.releasePOFetch = () => done({ data, error: null, count: null }); })
+        : Promise.resolve({ data, error: null, count: null })).then(resolve);
       return () => q;
     },
   });
@@ -31,8 +37,14 @@ const PO = { id: 'po1', po_number: 'PO-1001', vendor: 'Acme Chem', status: 'subm
 vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   const client = {
-    auth: { getSession: async () => ({ data: { session: H.sessionUser ? { user: { id: H.sessionUser } } : null } }) },
-    from: (table: string) => rows(table === 'purchase_orders' ? H.orders : []),
+    auth: { getSession: async () => {
+      if (H.sessionError) {
+        H.sessionError = false;
+        throw new Error('temporary session lookup failure');
+      }
+      return { data: { session: H.sessionUser ? { user: { id: H.sessionUser } } : null } };
+    } },
+    from: (table: string) => rows(table === 'purchase_orders' ? H.orders : [], table === 'purchase_orders' && H.deferPOFetch),
     rpc: async (name: string, args: { p_po_id?: string; p_idempotency_key?: string }) => {
       if (name !== 'cancel_purchase_order') return { data: {}, error: null };
       H.cancelKeys.push(args.p_idempotency_key ?? '');
@@ -64,6 +76,9 @@ beforeEach(() => {
   H.cancelledIds = [];
   H.cancelReplies = [];
   H.sessionUser = 'user-1';
+  H.sessionError = false;
+  H.deferPOFetch = false;
+  H.releasePOFetch = null;
   H.profileUser = 'user-1';
   H.toast.mockClear();
 });
@@ -74,7 +89,25 @@ async function cancelSelected(count = 1) {
   fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: new RegExp(`Cancel ${count} purchase order`) }));
 }
 
+function PurchaseOrdersRouteSwitch() {
+  const [showOrders, setShowOrders] = useState(true);
+  return <>
+    <button onClick={() => setShowOrders((visible) => !visible)}>{showOrders ? 'Leave PO list' : 'Return to PO list'}</button>
+    {showOrders && <PurchaseOrders />}
+  </>;
+}
+
 describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
+  it('keeps the confirmed batch going when the session lookup temporarily fails', async () => {
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    await screen.findByText('PO-1001');
+    H.sessionError = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    await cancelSelected();
+    await waitFor(() => expect(H.cancelledIds).toEqual(['po1']));
+    expect(H.toast).toHaveBeenCalledWith('success', 'Cancelled 1 purchase order(s)');
+  });
+
   it.each([null, { status: 'cancelled', po_id: 'another' }, { status: 'submitted', po_id: 'po1' }])('allows a retry with the same key after an unexpected reply %j', async (data) => {
     H.cancelReplies.push({ data, error: null });
     render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
@@ -136,7 +169,7 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     let finishSecond!: (value: Reply) => void;
     H.cancelReplies.push(new Promise<Reply>(resolve => { finishFirst = resolve; }),
       new Promise<Reply>(resolve => { finishSecond = resolve; }));
-    const list = render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    render(<MemoryRouter><PurchaseOrdersRouteSwitch /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel POs' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /Cancel 2 purchase orders/ }));
@@ -149,14 +182,18 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Cancel POs' })).not.toBeInTheDocument();
     expect(H.cancelledIds).toEqual(['po1']);
-    list.unmount();
+    fireEvent.click(screen.getByRole('button', { name: 'Leave PO list' }));
     const offPageUnload = new Event('beforeunload', { cancelable: true });
     fireEvent(window, offPageUnload);
     expect(offPageUnload.defaultPrevented).toBe(true);
-    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    H.deferPOFetch = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Return to PO list' }));
     expect(await screen.findByText('Cancelling PO-1001 (1 of 2)')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Select All' })).not.toBeInTheDocument();
+    H.deferPOFetch = false;
+    H.releasePOFetch?.();
     finishFirst({ data: { po_id: 'po1', status: 'cancelled' }, error: null });
+    await waitFor(() => expect(H.cancelledIds).toEqual(['po1', 'po2']));
     expect(await screen.findByText('Cancelling PO-1002 (2 of 2)')).toBeVisible();
     finishSecond({ data: null, error: { message: 'refused' } });
     await waitFor(() => expect(screen.queryByText(/Cancelling PO/)).not.toBeInTheDocument());
@@ -192,6 +229,7 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('stopped after a sign-in change')));
     expect(H.cancelledIds).toEqual(['po1']);
   });
+
 
   it('drops hidden selections and cancels only the rows matched by search', async () => {
     H.orders.push({ ...PO, id: 'po2', po_number: 'PO-1002', vendor: 'Second Vendor' });

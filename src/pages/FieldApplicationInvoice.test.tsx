@@ -925,6 +925,8 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     { rate: 0, productId: null, description: 'Example chemical', message: 'Enter a rate greater than 0 for "Example chemical", or remove it.' },
     { rate: null, productId: 'product-1', description: '', message: 'Enter a rate greater than 0 for "the unnamed chemical", or remove it.' },
     { rate: 16.00005, productId: null, description: 'Example chemical', message: 'The rate for "Example chemical" has more than 4 decimal places. Enter it with at most 4 decimal places, or in a smaller unit.' },
+    // Luna round 1: within a floating-point tolerance of four places, but not exactly four places.
+    { rate: 1.00000000005, productId: null, description: 'Example chemical', message: 'The rate for "Example chemical" has more than 4 decimal places. Enter it with at most 4 decimal places, or in a smaller unit.' },
   ])('refuses a chemical with rate $rate before calling the server', async ({ rate, productId, description, message }) => {
     const existingFrom = mockFrom.getMockImplementation()!;
     const linesFrom = makeFromMock({
@@ -946,15 +948,19 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
   });
 
   // #3252 (Mason, 2026-12-13: convert): a price typed per oz on a product now sold per Gal shows, and saves, per Gal.
-  it('converts a typed price to the product\'s new sold unit on load and saves it in that unit', async () => {
+  // Luna round 1: 990569 cents/mg is 28082160324.4999... cents/oz exactly (floating point says .5 and rounds up).
+  it.each([
+    { cents: 100, stored: 'oz', sold: 'Gal', form: 'liquid', converted: 12800 },
+    { cents: 990569, stored: 'mg', sold: 'oz', form: 'dry', converted: 28082160324 },
+  ])('converts a typed price per $stored to per $sold on load and saves it in that unit', async ({ cents, stored, sold, form, converted }) => {
     const existingFrom = mockFrom.getMockImplementation()!;
     const linesFrom = makeFromMock({
       invoice_items: { data: [{
         id: 'chem-1', product_id: 'product-1', description: 'Example chemical', rate_per_acre: 16, rate_unit: 'oz',
-        quantity: 1, unit_size: 'oz', unit_price_cents: 100, extended_cents: 100, cost_cents: 0, sort_order: 0,
-        price_source: 'manual', product_form: 'liquid',
+        quantity: 1, unit_size: stored, unit_price_cents: cents, extended_cents: cents, cost_cents: 0, sort_order: 0,
+        price_source: 'manual', product_form: form,
       }] },
-      products: { data: [{ id: 'product-1', inventory_unit: 'Gal' }] },
+      products: { data: [{ id: 'product-1', inventory_unit: sold }] },
     });
     mockFrom.mockImplementation((table: string) =>
       table === 'invoice_items' || table === 'products' ? linesFrom(table) : existingFrom(table),
@@ -965,11 +971,11 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     }));
     await renderPage();
     await screen.findByText(/Field Application INV-1001/);
-    expect(mockToast).toHaveBeenCalledWith('info', 'The sold unit changed for "Example chemical" from per oz to per Gal, so the typed price is shown converted. Check it before you save.');
+    expect(mockToast).toHaveBeenCalledWith('info', `The sold unit changed for "Example chemical" from per ${stored} to per ${sold}, so the typed price is shown converted. Check it before you save.`);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
 
     expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({
-      p_chemicals: [expect.objectContaining({ unit_size: 'Gal', unit_price_cents: 12800, manual_override: true })],
+      p_chemicals: [expect.objectContaining({ unit_size: sold, unit_price_cents: converted, manual_override: true })],
     }));
   });
 

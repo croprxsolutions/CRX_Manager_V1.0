@@ -261,18 +261,25 @@ function metricLineFactors(line: ChemicalLine): { rateFactor: number; soldFactor
 }
 
 /**
- * #3252 (Mason, 2026-12-13: convert): how many of `fromUnit` make one `toUnit` (128 for oz -> gal), else null.
- * Matches the writer's converter, including its gram and milligram dry factors.
+ * #3252 (Mason, 2026-12-13: convert): a price typed per `fromUnit`, as whole cents per `toUnit` ($1.00/oz -> $128.00/gal),
+ * else null. Exact decimal math rounded half away from zero, as the writer's ROUND(cents * factor) does.
  */
-function unitsPerUnit(toUnit: string, fromUnit: string, form: Parameters<typeof fieldAppPricedQuantity>[3]): number | null {
-  const to = toUnit.trim().toLowerCase();
-  const from = fromUnit.trim().toLowerCase();
-  if (form === 'dry' && (METRIC_DRY_OZ.has(to) || METRIC_DRY_OZ.has(from))) {
-    const toOz = METRIC_DRY_OZ.get(to) ?? fieldAppPricedQuantity(1, to, 'oz', 'dry');
-    const fromOz = METRIC_DRY_OZ.get(from) ?? fieldAppPricedQuantity(1, from, 'oz', 'dry');
-    return toOz == null || fromOz == null || fromOz <= 0 ? null : toOz / fromOz;
-  }
-  return fieldAppPricedQuantity(1, to, from, form);
+function convertPriceCents(cents: number, toUnit: string, fromUnit: string, form: Parameters<typeof fieldAppPricedQuantity>[3]): number | null {
+  const ozIn = (unit: string) => {
+    const u = unit.trim().toLowerCase();
+    return form === 'dry' && METRIC_DRY_OZ.has(u) ? METRIC_DRY_OZ.get(u)! : fieldAppPricedQuantity(1, u, 'oz', form);
+  };
+  const toOz = ozIn(toUnit);
+  const fromOz = ozIn(fromUnit);
+  if (toOz == null || fromOz == null || toOz <= 0 || fromOz <= 0) return null;
+  const [c, t, f] = [cents, toOz, fromOz].map((n) => exactDecimalSum([n]));
+  if (!c || !t || !f) return null;
+  const numerator = c.coefficient * t.coefficient * 10n ** BigInt(f.scale);
+  const denominator = f.coefficient * 10n ** BigInt(c.scale + t.scale);
+  const magnitude = numerator < 0n ? -numerator : numerator;
+  const rounded = magnitude / denominator + (2n * (magnitude % denominator) >= denominator ? 1n : 0n);
+  const result = Number(numerator < 0n ? -rounded : rounded);
+  return Number.isSafeInteger(result) ? result : null;
 }
 
 function estimateMetricLine(line: ChemicalLine, appliedAcres: ExactDecimal | null): number | null {
@@ -1536,12 +1543,9 @@ export default function FieldApplicationInvoice() {
         // keep the stored unit, and Save explains what to do.
         const storedUnit = typeof it.unit_size === 'string' ? it.unit_size.trim() : '';
         const currentSoldUnit = label?.inventory_unit?.trim() ?? '';
-        const unitsPerSoldUnit = pid && it.price_source === 'manual' && storedUnit && currentSoldUnit
+        const convertedPriceCents = pid && it.price_source === 'manual' && storedUnit && currentSoldUnit
           && storedUnit.toLowerCase() !== currentSoldUnit.toLowerCase()
-          ? unitsPerUnit(currentSoldUnit, storedUnit, asProductForm(it.product_form as string | null))
-          : null;
-        const convertedPriceCents = unitsPerSoldUnit != null && unitsPerSoldUnit > 0
-          ? Math.round(((it.unit_price_cents as number) || 0) * unitsPerSoldUnit)
+          ? convertPriceCents((it.unit_price_cents as number) || 0, currentSoldUnit, storedUnit, asProductForm(it.product_form as string | null))
           : null;
         if (convertedPriceCents != null) {
           convertedPrices.push(`"${(it.description as string) || 'a chemical'}" from per ${storedUnit} to per ${currentSoldUnit}`);
@@ -2058,7 +2062,8 @@ export default function FieldApplicationInvoice() {
       return;
     }
     // The line stores the rate at four places; the server refuses a rate it cannot store exactly.
-    const tooPrecise = chemicalsToSave.find((c) => Math.abs((c.rate_per_acre ?? 0) * 10000 - Math.round((c.rate_per_acre ?? 0) * 10000)) > 1e-6);
+    // Compared as decimals: the rate is sent as its shortest decimal text, which the server reads exactly.
+    const tooPrecise = chemicalsToSave.find((c) => Number((c.rate_per_acre ?? 0).toFixed(4)) !== c.rate_per_acre);
     if (tooPrecise) {
       toast('error', `The rate for "${tooPrecise.product_name.trim() || 'the unnamed chemical'}" has more than 4 decimal places. Enter it with at most 4 decimal places, or in a smaller unit.`);
       return;

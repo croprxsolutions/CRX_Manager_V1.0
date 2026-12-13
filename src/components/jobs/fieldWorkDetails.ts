@@ -4,8 +4,7 @@
 import { supabaseUntyped } from '../../lib/db';
 import type { FieldJobWork } from './fieldWorkReviewModel';
 
-/** complete is false when the tank's carried-in products could not all be listed; look-alike decisions then wait. */
-export interface TankInfo { loadId: string; confirmedAt: string; gallons: number; mixedBy: string; contents: string; complete: boolean }
+export interface TankInfo { loadId: string; confirmedAt: string; gallons: number; mixedBy: string; contents: string }
 export interface FieldWorkDetails {
   tanks: Map<string, TankInfo>;
   /** The job has at least one confirmed tank; the database refuses End unsprayed without one. */
@@ -28,6 +27,7 @@ const amount = (value: number) => Number(value).toLocaleString('en-US', { maximu
 
 interface FieldTagRow {
   id: string; county: string | null; fsa_farm_number: string | null; fsa_tract_number: string | null; fsa_field_number: string | null;
+  override_acres: number | string | null; measured_acres: number | string | null; total_acres: number | string | null;
   customer: { farm_name: string | null } | { farm_name: string | null }[] | null;
 }
 
@@ -35,17 +35,23 @@ function fieldTag(row: FieldTagRow): string {
   const customer = Array.isArray(row.customer) ? row.customer[0] : row.customer;
   const fsa = [row.fsa_farm_number && `farm ${row.fsa_farm_number}`, row.fsa_tract_number && `tract ${row.fsa_tract_number}`,
     row.fsa_field_number && `field ${row.fsa_field_number}`].filter(Boolean).join(', ');
-  return [customer?.farm_name, fsa && `FSA ${fsa}`, row.county && `${row.county} County`].filter(Boolean).join(' · ');
+  // The field's whole size, as the extra-field list counts it: a job's planned acres are a different measure (Sol r2).
+  const size = Number(row.override_acres ?? row.measured_acres ?? row.total_acres ?? 0);
+  return [customer?.farm_name, fsa && `FSA ${fsa}`, row.county && `${row.county} County`, size > 0 && `${amount(size)} ac field`].filter(Boolean).join(' · ');
 }
 
 export async function readFieldTags(ids: string[]): Promise<Map<string, string>> {
   const tags = new Map<string, string>();
   const wanted = unique(ids.filter(Boolean));
   if (wanted.length === 0) return tags;
-  const { data, error } = await supabaseUntyped.from('fields')
-    .select('id, county, fsa_farm_number, fsa_tract_number, fsa_field_number, customer:customers(farm_name)').in('id', wanted);
-  if (error) throw error;
-  for (const row of (data ?? []) as FieldTagRow[]) tags.set(row.id, fieldTag(row));
+  // In batches: a long id list in one request can pass the gateway's URL limit (Sol r2).
+  for (let at = 0; at < wanted.length; at += 100) {
+    const { data, error } = await supabaseUntyped.from('fields')
+      .select('id, county, fsa_farm_number, fsa_tract_number, fsa_field_number, override_acres, measured_acres, total_acres, customer:customers(farm_name)')
+      .in('id', wanted.slice(at, at + 100));
+    if (error) throw error;
+    for (const row of (data ?? []) as FieldTagRow[]) tags.set(row.id, fieldTag(row));
+  }
   return tags;
 }
 
@@ -100,9 +106,9 @@ const carries = (load: LoadRow) => Number(load.carried_in_gallons ?? 0) > 0 && !
 /**
  * What a tank holds from earlier tanks, worked out as _field_load_carried_mix does: each earlier tank's products (in stock
  * units) scaled by the share of that tank carried forward. null when a tank in the chain could not be read; a product with
- * no stock-unit conversion is named but marks the list incomplete (close refuses it too).
+ * no stock-unit conversion is named with its amount unknown, so the office sees it (close refuses it until fixed).
  */
-function carriedProducts(load: LoadRow, loads: Map<string, LoadRow>, inputs: InputRow[]): { text: string; complete: boolean } | null {
+function carriedProducts(load: LoadRow, loads: Map<string, LoadRow>, inputs: InputRow[]): string | null {
   const unconverted = new Set<string>();
   const totals = new Map<string, { name: string; unit: string; amount: number }>();
   let source = load.carried_in_from_load_id ? loads.get(load.carried_in_from_load_id) : undefined;
@@ -129,7 +135,7 @@ function carriedProducts(load: LoadRow, loads: Map<string, LoadRow>, inputs: Inp
   if (carries(load) && !loads.get(load.carried_in_from_load_id as string)) return null;
   const listed = [...totals.values()].sort((a, b) => a.name.localeCompare(b.name)).map((t) => `${t.name} ${amount(t.amount)} ${t.unit}`.trim());
   const missing = [...unconverted].sort().map((name) => `${name} (amount unknown: no stock-unit conversion)`);
-  return { text: [...listed, ...missing].join(', '), complete: missing.length === 0 };
+  return [...listed, ...missing].join(', ');
 }
 
 /** Product id → name for the given ids. */
@@ -147,12 +153,14 @@ async function readProductNames(ids: string[]): Promise<Map<string, string>> {
 async function readPassCrew(recordIds: string[]): Promise<Map<string, string[]>> {
   const crew = new Map<string, string[]>(recordIds.map((id) => [id, []]));
   if (recordIds.length === 0) return crew;
-  const read = await supabaseUntyped.from('job_applied_record_crew').select('application_record_id, member_name_snapshot').in('application_record_id', recordIds);
+  const read = await supabaseUntyped.from('job_applied_record_crew').select('application_record_id, member_name_snapshot, crew_name_snapshot').in('application_record_id', recordIds);
   if (read.error) throw read.error;
   // A read that may have hit the server's row cap would show passes past it as having no crew.
   if ((read.data ?? []).length >= TANK_INPUT_READ_CAP) throw new Error('Too many crew lines to show at once.');
-  for (const row of (read.data ?? []) as { application_record_id: string; member_name_snapshot: string | null }[]) {
-    crew.get(row.application_record_id)?.push(row.member_name_snapshot ?? 'Unnamed crew member');
+  for (const row of (read.data ?? []) as { application_record_id: string; member_name_snapshot: string | null; crew_name_snapshot?: string | null }[]) {
+    // The crew name tells apart members of the same name on different crews (Sol r2).
+    const name = row.member_name_snapshot ?? 'Unnamed crew member';
+    crew.get(row.application_record_id)?.push(row.crew_name_snapshot ? `${name} (${row.crew_name_snapshot})` : name);
   }
   for (const names of crew.values()) names.sort((a, b) => a.localeCompare(b));
   return crew;
@@ -164,14 +172,12 @@ function tankInfo(load: LoadRow, loads: Map<string, LoadRow>, inputRows: InputRo
     .map((i) => `${i.product_name} ${amount(i.input_amount)} ${i.input_unit}${i.is_carried_in ? ' (carried in)' : ''}`).join(', ');
   // Mix carried from an earlier tank is part of what this tank sprayed: list its products and gallons.
   let carried = '';
-  let complete = true;
   if (carries(load)) {
     const products = carriedProducts(load, loads, inputRows);
-    complete = products?.complete ?? false;
     carried = `; carried in from an earlier tank: ${amount(Number(load.carried_in_gallons))} gal`
-      + (products === null ? ' (its products could not be read)' : products.text ? ` holding ${products.text}` : '');
+      + (products === null ? ' (its products could not be read)' : products ? ` holding ${products}` : '');
   }
-  return { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, contents: `${contents || 'no products listed'}${carried}`, complete };
+  return { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, contents: `${contents || 'no products listed'}${carried}` };
 }
 
 /** The job's tanks, each with its full volume and contents (carried-in products included). */

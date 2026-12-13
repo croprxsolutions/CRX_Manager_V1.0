@@ -273,6 +273,8 @@ export default function FieldView() {
   const [details, setDetails] = useState<Record<string, CardDetail>>({});
   const [detailLoading, setDetailLoading] = useState<string | null>(null);
   const inFlightDetail = useRef<Set<string>>(new Set());
+  // Job id -> the newest detail version asked for: an older version's failure must not report over the current card.
+  const latestDetailKey = useRef<Map<string, string>>(new Map());
 
   // Start Job (online-only, mirrors FieldStop's Arrive step).
   const [startConfirmFor, setStartConfirmFor] = useState<FieldViewJobCard | null>(null);
@@ -587,6 +589,7 @@ export default function FieldView() {
     if (inFlightDetail.current.has(cacheKey)) return; // already fetching this exact set
     inFlightDetail.current.add(cacheKey);
     setDetailLoading(cacheKey);
+    latestDetailKey.current.set(card.job_id, cacheKey);
     try {
       // The customer embed carries who to call and where the farm ships to (crew read it through customers_crew).
       const jobQuery = office
@@ -656,7 +659,7 @@ export default function FieldView() {
       setDetails((prev) => ({ ...prev, [cacheKey]: detail }));
     } catch (err) {
       Sentry.captureException(err, { tags: { source: 'fetch', action: 'field_view_card_detail' } });
-      toast('error', 'Failed to load job details');
+      if (latestDetailKey.current.get(card.job_id) === cacheKey) toast('error', 'Failed to load job details');
     } finally {
       inFlightDetail.current.delete(cacheKey);
       // An older version's request settling first must not clear the loading state of the current one (Sol r1).

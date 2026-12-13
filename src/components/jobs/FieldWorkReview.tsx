@@ -236,7 +236,7 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
             record={record(pass)} differences={pass.duplicate && details ? lookAlikeDifferences(pass, passes, facts) : null}
             actions={open && (
               <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}`} busy={busy}
-                canRemove={canRemove(pass)} tanksKnown={details !== null && details.crew !== null && details.rates.has(pass.record_id) && pass.segments.every((seg) => details.tanks.get(seg.load_id)?.complete === true)}
+                canRemove={canRemove(pass)} tanksKnown={details !== null && details.crew !== null && details.rates.has(pass.record_id) && pass.segments.every((seg) => details.tanks.has(seg.load_id))}
                 fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
                 onReview={(decision, message) => onReview(pass, decision, message)}
                 onRemove={() => onPending({ kind: 'remove', pass })}
@@ -286,7 +286,7 @@ function ClosureDialog({ jobId, field, busy, send, names, onClose }: {
   );
 }
 
-interface Choice { id: string; name: string; kind: string; size: string }
+interface Choice { id: string; name: string; kind: string }
 
 function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, onClose }: {
   jobId: string; pass: FieldWorkPass | null; plannedFields: FieldWorkField[]; busy: boolean; hasUnsavedEdits: boolean; send: Send; onClose: () => void;
@@ -321,7 +321,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
         const { data, error } = await supabaseUntyped.rpc('get_field_extra_field_choices', { p_job_id: jobId });
         if (error) throw error;
         rows = assertRpcResult<{ field_id: string; field_name: string; acres: number }[] | null>(data, 'get_field_extra_field_choices') ?? [];
-        if (!cancelled) setExtras(rows.map((f) => ({ id: f.field_id, name: f.field_name, kind: `extra, ${acres(f.acres)}`, size: acres(f.acres) })));
+        if (!cancelled) setExtras(rows.map((f) => ({ id: f.field_id, name: f.field_name, kind: `extra, ${acres(f.acres)}` })));
       } catch (error) {
         if (!cancelled) {
           toast('error', `Extra fields could not load: ${fieldWorkErrorMessage(error)}.`);
@@ -341,12 +341,12 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
     return () => { cancelled = true; };
   }, [jobId, pass, plannedKey, toast, attempt]);
   const all: Choice[] = [
-    ...plannedFields.filter((f) => f.planned_acres > 0).map((f) => ({ id: f.field_id, name: f.field_name, kind: `planned, ${acres(f.planned_acres)}`, size: acres(f.planned_acres) })),
+    ...plannedFields.filter((f) => f.planned_acres > 0).map((f) => ({ id: f.field_id, name: f.field_name, kind: `planned, ${acres(f.planned_acres)}` })),
     ...extras,
   ];
-  // Same-named fields are told apart by farm / FSA tag or by acres (#3430). Planned-or-extra is not a field's identity, so
-  // same name, tag and acres stay withheld (Sol r1).
-  const told = distinctLabels(all, new Map(all.map((c) => [c.id, [tags.get(c.id), c.size].filter(Boolean).join(' · ')])));
+  // Same-named fields are told apart by farm, FSA number, county or the field's whole acres (#3430). Planned-or-extra and
+  // a job's planned acres are not a field's identity, so fields alike in all of those stay withheld (Sol r1, r2).
+  const told = distinctLabels(all, tags);
   // Every choice shows its farm / FSA tag: the field the crew sprayed may be missing from this list, so a unique name proves nothing.
   const choices = all.filter((c) => told.get(c.id)).map((c) => ({ value: c.id, label: `${[c.name, tags.get(c.id)].filter(Boolean).join(' · ')} (${c.kind})` }));
   const hidden = all.length - choices.length;

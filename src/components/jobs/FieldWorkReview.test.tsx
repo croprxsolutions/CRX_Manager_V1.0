@@ -329,32 +329,34 @@ describe('FieldWorkReview', () => {
   });
 
   it('the link picker tells same-named fields apart by acres, and holds back ones it cannot (#3430)', async () => {
-    tables.fields = [];
+    tables.fields = [['F7', 20], ['F8', 35], ['F9', 10], ['F10', 10]].map(([id, size]) => ({ id, total_acres: size }));
     const noteOnly = pass({ field: { ...pass().field, field_id: null, field_name: null, extra_field: true, extra_field_note: 'corner by the creek' } } as Partial<FieldWorkPass>);
     rpc.mockResolvedValueOnce({ data: work({ fields: [], passes: [noteOnly] }), error: null })
       .mockResolvedValueOnce({ data: [{ field_id: 'F7', field_name: 'Creek', acres: 20 }, { field_id: 'F8', field_name: 'Creek', acres: 35 },
         { field_id: 'F9', field_name: 'Pond', acres: 10 }, { field_id: 'F10', field_name: 'Pond', acres: 10 }], error: null });
     show();
     fireEvent.click(await screen.findByRole('button', { name: /^Link pass .* to a field/ }));
-    expect(await screen.findByRole('option', { name: 'Creek (extra, 20 ac)' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Creek (extra, 35 ac)' })).toBeInTheDocument();
+    expect(await screen.findByRole('option', { name: 'Creek · 20 ac field (extra, 20 ac)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Creek · 35 ac field (extra, 35 ac)' })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /Pond/ })).not.toBeInTheDocument();
     expect(screen.getByText(/2 fields share a name and could not be told apart/)).toBeInTheDocument();
   });
 
-  it('a planned and an extra field with the same name and acres are not told apart by planned-or-extra (Sol r1)', async () => {
+  it('a planned and an extra field with the same name and field size are withheld, whatever the planned acres (Sol r1, r2)', async () => {
     tables.fields = [];
     const noteOnly = pass({ field: { ...pass().field, field_id: null, field_name: null, extra_field: true, extra_field_note: 'corner' } } as Partial<FieldWorkPass>);
+    // Sol r2: a job planning 20 of a 35-acre field must not look different from another 35-acre field of that name.
+    tables.fields = [{ id: 'F1', total_acres: 35 }, { id: 'F7', total_acres: 35 }];
     const planned = { ...work().fields[0], field_id: 'F1', field_name: 'Creek', planned_acres: 20 };
     rpc.mockResolvedValueOnce({ data: work({ fields: [planned], passes: [noteOnly] }), error: null })
-      .mockResolvedValueOnce({ data: [{ field_id: 'F7', field_name: 'Creek', acres: 20 }], error: null });
+      .mockResolvedValueOnce({ data: [{ field_id: 'F7', field_name: 'Creek', acres: 35 }], error: null });
     show();
     fireEvent.click(await screen.findByRole('button', { name: /^Link pass .* to a field/ }));
     expect(await screen.findByText(/2 fields share a name and could not be told apart/)).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /Creek/ })).not.toBeInTheDocument();
   });
 
-  it('a carried-in product with no stock-unit conversion is named and holds look-alike decisions (Luna r1)', async () => {
+  it('a carried-in product with no stock-unit conversion is named, and the office can still decide (Luna r1, Sol r2)', async () => {
     tables.field_loads = [
       { id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 300, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 100, carried_in_from_load_id: 'L0' },
       { id: 'L0', confirmed_at: '2026-11-30T14:00:00Z', finished_gallons: 200, mixed_by_name: 'Pat Mixer', current_revision_id: 'V0', carried_in_gallons: 0, carried_in_from_load_id: null }];
@@ -362,7 +364,7 @@ describe('FieldWorkReview', () => {
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), pass({ record_id: 'R2', duplicate: true })] }), error: null });
     show();
     expect(await screen.findAllByText(/holding Oddunit \(amount unknown: no stock-unit conversion\)$/)).toHaveLength(2);
-    expect(screen.getAllByText('Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.')).toHaveLength(2);
+    expect(screen.queryByText(/could not load\. Refresh before keeping/)).not.toBeInTheDocument();
   });
 
   it('a restricted-use answer for a product names the product (Luna r1)', async () => {

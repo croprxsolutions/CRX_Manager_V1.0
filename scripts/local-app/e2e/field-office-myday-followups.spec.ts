@@ -247,7 +247,8 @@ test('My Day: details refresh, separate Start keys, a late completion reply', as
   await expect(card(one).getByText('2 Gal/ac')).toBeVisible();
   await card(one).screenshot({ path: `${shots}/5-myday-refreshed-rate.png` });
 
-  // ---- #3530: Start on job 1 commits but loses its reply; job 2 still starts; job 1's retry replays its own key ----
+  // ---- #3530: Start on job 1 commits but loses its reply; job 2 still starts, with its own key (Sol r2: a retry of job 1
+  // replaying its key is proven by FieldView.queuedCompletion.test.tsx, not here) ----
   const startKeys: { job: string; key: string }[] = [];
   let loseStart = true;
   let lostStartReply = '';

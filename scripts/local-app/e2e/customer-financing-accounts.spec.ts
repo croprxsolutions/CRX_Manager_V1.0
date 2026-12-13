@@ -13,6 +13,9 @@ async function openFinancing(page: Page, customer: string) {
 test('customer financing references persist without losing leading zeros or overwriting newer edits', async ({ page, context }) => {
   test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
   test.setTimeout(90_000);
+  await page.addInitScript(() => {
+    Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true });
+  });
   const customer = randomUUID();
   localSql(`INSERT INTO public.customers (id, farm_name) VALUES ('${customer}', 'Invented Financing Farm ${customer.slice(0, 8)}');`);
 

@@ -97,13 +97,14 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
 
   useEffect(() => {
     const controller = new AbortController();
+    const deadline = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    let current = true;
     active.current = true;
 
     async function load() {
       try {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
-        const result = await readAccounts(customerId).abortSignal(signal).maybeSingle();
-        if (controller.signal.aborted) return;
+        const result = await readAccounts(customerId).abortSignal(controller.signal).maybeSingle();
+        if (!current) return;
         if (result.error) {
           setLoadFailed(true);
         } else {
@@ -111,15 +112,18 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
           setDraft(result.data ?? EMPTY_ACCOUNTS);
         }
       } catch {
-        if (!controller.signal.aborted) setLoadFailed(true);
+        if (current) setLoadFailed(true);
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        window.clearTimeout(deadline);
+        if (current) setLoading(false);
       }
     }
 
     void load();
     return () => {
+      current = false;
       active.current = false;
+      window.clearTimeout(deadline);
       controller.abort();
     };
   }, [customerId, loadAttempt]);

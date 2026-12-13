@@ -545,10 +545,17 @@ try {
 
   schedulingChecks();
   legacyUnits();
+  const maybeOnly = book('maybeOnly', [{name:'M',conf:'maybe',qty:10},{name:'J',qty:10}]);
+  ledgerDraw(maybeOnly,4);
   for (const report of ['booking-draws-review.sql', 'just-quoting-review.sql']) {
     const result = applyText(report, readFileSync(path.join(ROOT, 'scripts', 'smoke', report), 'utf8'), {single:false});
     assert.equal(result.status, 0, result.output);
-    assert.match(result.output, /mixed/);
+    if (report === 'booking-draws-review.sql') {
+      assert.ok(result.output.includes(`QJ-${RUN}-mixed`), 'flag the refused pass even without a draw');
+    } else {
+      assert.ok(result.output.includes(`QDFF-${RUN}-maybeOnly`), 'report drawn Maybe and Just quoting without Firm');
+      assert.match(result.output, /-legacy .*\| t +\|/, 'flag the mismatched line in the drawn quantity report');
+    }
   }
   spill();
   const beforeReverse = jobDraws();

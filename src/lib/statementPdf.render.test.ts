@@ -477,7 +477,7 @@ describe('statement PDF real renderer', () => {
           outstanding_balance_cents: big,
           open_credit_cents: big,
           prepay_available_cents: big,
-          net_account_position_cents: -big,
+          net_account_position_cents: 0, // gross - credit memos
           amount_due_cents: -big,
         });
         const pageH = doc.internal.pageSize.getHeight();

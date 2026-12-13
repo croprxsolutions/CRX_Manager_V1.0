@@ -22,6 +22,10 @@ const H = vi.hoisted(() => ({
   emailLogFilters: [] as unknown[][],
   sendEmail: vi.fn(),
   statementOverride: {} as Record<string, Record<string, unknown>>,
+  statementError: {} as Record<string, string>,
+  agingFails: false,
+  agingPrepay: {} as Record<string, number>,
+  reminderCandidates: [] as Row[],
 }));
 
 const reply = (rows: unknown[] = [], error: { message: string } | null = null, eqCalls?: unknown[][]) => {
@@ -38,6 +42,12 @@ const reply = (rows: unknown[] = [], error: { message: string } | null = null, e
   return chain;
 };
 
+const noRow = (): object => new Proxy({}, {
+  get: (_t, prop) => (prop === 'then'
+    ? (resolve: (v: unknown) => unknown) => resolve({ data: null, error: null })
+    : () => noRow()),
+});
+
 const amounts = (n: number) => ({
   current_amount: n, days_30: 0, days_60: 0, days_90: 0, over_90: 0, total_outstanding: n,
   prepay_balance_cents: 0, open_credit_cents: 0, unavailable_reason: null,
@@ -53,15 +63,22 @@ vi.mock('../lib/db', async () => {
   return {
     ...actual,
     supabase: {
-      from: (table: string) => (table === 'email_log'
+      from: (table: string) => (table === 'ar_reminder_tracking'
+        // Nothing sent today: maybeSingle() resolves to no row.
+        ? noRow()
+        : table === 'email_log'
         ? reply(H.emailLog, H.emailLogFails ? { message: 'denied' } : null, H.emailLogFilters)
         : reply()),
       rpc: (name: string, args: Record<string, unknown>) => {
         H.rpcCalls.push({ name, args });
-        if (name === 'get_ar_aging') return reply(AGING);
+        if (name === 'get_ar_aging') {
+          return H.agingFails ? reply([], { message: 'down' }) : reply(AGING.map((r) => ({ ...r, prepay_balance_cents: H.agingPrepay[r.customer_id] ?? 0 })));
+        }
+        if (name === 'get_ar_reminder_candidates') return reply(H.reminderCandidates);
         // Each customer's statement carries that customer's own email and one transaction.
         if (name === 'get_detailed_statement_data') {
           const id = String(args.p_customer_id);
+          if (H.statementError[id]) return reply([], { message: H.statementError[id] });
           return reply({
             customer: { id, farm_name: `Farm ${id}`, email: `${id}@example.com` },
             transactions: [{ id: `t-${id}` }],
@@ -100,6 +117,10 @@ beforeEach(() => {
   H.emailLogFails = false;
   H.rpcCalls = [];
   H.statementOverride = {};
+  H.statementError = {};
+  H.agingFails = false;
+  H.agingPrepay = {};
+  H.reminderCandidates = [];
   H.emailLogFilters = [];
   H.sendEmail.mockResolvedValue({ success: true });
 });
@@ -290,5 +311,69 @@ describe('AR Aging statement emails with prepayment (#3629)', () => {
     // c1 key of press 1 differs from c1 key of press 2; both customers share one id within a press.
     expect(keys[0]).not.toBe(keys[2]);
     expect(keys[0].split('-r')[1]).toBe(keys[1].split('-r')[1]);
+  });
+
+  it('names the customer when the statement cannot even be loaded, and sends nothing', async () => {
+    await emailAll();
+    H.statementError.c2 = 'PREPAY_BALANCE_DRIFT: out of step';
+    fireEvent.click(screen.getByRole('button', { name: /Email 2 statements/ }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Email Statements' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Email 2 statements' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/Bigger Acres.*PREPAY_BALANCE_DRIFT/)));
+    expect(H.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('a retry after a partial failure reuses the same Send again id, so sent customers are not sent twice', async () => {
+    await emailAll();
+    H.sendEmail.mockImplementation(async (a: { customer_id: string }) => {
+      if (a.customer_id === 'c2' && H.sendEmail.mock.calls.length <= 2) throw new Error('network');
+      return { success: true };
+    });
+    const press = async (label: RegExp) => {
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Send Statements Again' });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Send again/ }));
+    };
+    await press(/Send again \(2\)/);
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(2));
+    await press(/Retry the same send \(2\)/);
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(4));
+    const keys = H.sendEmail.mock.calls.map(([a]) => a.idempotency_key as string);
+    expect(keys[2]).toBe(keys[0]);
+    expect(keys[3]).toBe(keys[1]);
+    // A clean run ends the retry: the next press is a fresh Send again with a new id.
+    await waitFor(() => expect(screen.getByRole('button', { name: /Send again \(2\)/ })).toBeTruthy());
+  });
+});
+
+describe('AR Aging reminders with prepayment (#3629)', () => {
+  const remind = async () => {
+    fireEvent.click(screen.getByRole('button', { name: /Send AR Reminders/ }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getAllByRole('button').slice(-1)[0]);
+  };
+  const candidate = (id: string, cents: number) => ({
+    customer_id: id, farm_name: `Farm ${id}`, email: `${id}@example.com`, total_balance: cents / 100,
+    max_days_past_due: 40, open_credit_cents: 0, invoices: [{ invoice_number: `INV-${id}`, balance_cents: cents, days_past_due: 40 }],
+  });
+
+  it('holds a customer whose prepayment covers the overdue total, and still reminds one it only partly covers', async () => {
+    H.agingPrepay = { c1: 300, c2: 50 };
+    H.reminderCandidates = [candidate('c1', 300), candidate('c2', 200)];
+    await renderAging();
+    await remind();
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(1));
+    expect(H.sendEmail.mock.calls[0][0].customer_id).toBe('c2');
+  });
+
+  it('refuses to send reminders when the aging list failed to load', async () => {
+    H.agingFails = true;
+    H.reminderCandidates = [candidate('c1', 300)];
+    render(<MemoryRouter><ARaging /></MemoryRouter>);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load AR aging data'));
+    const button = screen.getByRole('button', { name: /Send AR Reminders/ }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(H.sendEmail).not.toHaveBeenCalled();
+    expect(H.rpcCalls.some((c) => c.name === 'get_ar_reminder_candidates')).toBe(false);
   });
 });

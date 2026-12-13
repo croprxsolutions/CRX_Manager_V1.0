@@ -17,6 +17,10 @@ const base = {
 } as unknown as DetailedStatementData;
 
 describe('getStatementAccountPosition', () => {
+  it('refuses a payload whose net account position is not gross less credit memos', () => {
+    expect(() => getStatementAccountPosition({ ...base, net_account_position_cents: 199_99 } as DetailedStatementData)).toThrow();
+  });
+
   it('returns the authoritative figures from a complete payload', () => {
     expect(getStatementAccountPosition(base)).toEqual({
       grossOpenInvoiceCents: 250_00,

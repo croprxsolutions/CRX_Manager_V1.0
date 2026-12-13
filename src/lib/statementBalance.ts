@@ -12,7 +12,8 @@ export type StatementRequest = { customerId: string; asOfDate: string; mode: 'su
 /**
  * The ONE place statement balance figures are read. It returns the account-position figures and
  * rejects legacy or inconsistent RPC payloads before a customer-facing document can be generated.
- * `netAccountPositionCents` is the amount due after credit memos and available prepayment.
+ * `netAccountPositionCents` carries the payload's `amount_due_cents` (after credit memos and available prepayment);
+ * the payload's own `net_account_position_cents` (credit memos only) must still equal gross - credits.
  * A missing figure is never treated as zero.
  */
 export function getStatementAccountPosition(data: DetailedStatementData, request?: StatementRequest) {
@@ -29,6 +30,7 @@ export function getStatementAccountPosition(data: DetailedStatementData, request
     credits < 0 ||
     prepay < 0 ||
     gross - credits - prepay !== due ||
+    data.net_account_position_cents !== gross - credits ||
     (request &&
       (data.customer?.id !== request.customerId ||
         data.as_of_date !== request.asOfDate ||

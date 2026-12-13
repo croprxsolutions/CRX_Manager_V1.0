@@ -4,3 +4,4 @@
 - Emailing statements to several customers now builds every selected statement first and sends nothing if any one fails, naming that customer.
 - A new "Send again" button re-sends a corrected statement even when one already went out for that date. The automatic send key changed (adds -v2), so earlier sent emails are left alone.
 - The overdue-reminder hold now also counts available prepayment: a customer whose credit memos plus prepayment cover the whole overdue total is held, partial cover still reminds.
+- After a "Send again" run with failed or unconfirmed sends, the button becomes "Retry the same send" and reuses the same id, so customers already sent are not emailed twice. Reminders are paused (and the button disabled) while the aging list has not loaded, so a prepaid customer is never reminded by mistake. Month-End and statement screens explain a prepayment total that is out of step in plain words.

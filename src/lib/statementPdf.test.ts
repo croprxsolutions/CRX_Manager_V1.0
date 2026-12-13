@@ -338,6 +338,9 @@ describe('generateStatementPdf', () => {
         over_120_cents: 2000,
       },
       outstanding_balance_cents: 52000,
+      open_credit_cents: 0,
+      prepay_available_cents: 0,
+      net_account_position_cents: 52000,
       amount_due_cents: 52000,
     }));
     expect(doc).toBe(mockDoc);

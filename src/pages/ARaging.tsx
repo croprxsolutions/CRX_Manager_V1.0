@@ -55,7 +55,6 @@ type TabKey = 'aging' | 'statement' | 'season';
 // The aging table's search box matches the customer name.
 const AGING_SEARCH_KEYS = ['farm_name'];
 
-/** "1 statement" / "12 statements". */
 type PreparedStatementEmail = { custId: string; stmtData: DetailedStatementData; base64: string; html: string };
 
 // Fetch, validate and render one customer's statement email. null = nothing to send (no open invoice, so no
@@ -72,7 +71,7 @@ async function prepareStatementEmail(
   });
   if (error) {
     Sentry.captureException(error, { tags: { source: 'batch_email_statement', customer_id: custId } });
-    throw error;
+    throw new Error(`The statement for ${farmName ?? 'a selected customer'} could not be loaded, so no emails were sent. ${error.message ?? ''}`.trim());
   }
   const stmtData = assertRpcResult<DetailedStatementData>(data, 'get_detailed_statement_data');
   if (!stmtData?.transactions?.length) return null;
@@ -88,6 +87,7 @@ async function prepareStatementEmail(
   }
 }
 
+/** "1 statement" / "12 statements". */
 function statementCount(n: number): string {
   return `${n} statement${n === 1 ? '' : 's'}`;
 }
@@ -146,6 +146,8 @@ export default function ARaging() {
   // A deliberate "send again" press mints one random id; every email of that press carries it, so a retry of the
   // same press is still de-duplicated while a new press sends a fresh, corrected statement.
   const [emailResendId, setEmailResendId] = useState<string | null>(null);
+  // True after a "Send again" run that had failed or unconfirmed sends: the same id is kept so a retry cannot double-send.
+  const [emailRetryPending, setEmailRetryPending] = useState(false);
 
   // Aging
   const [agingData, setAgingData] = useState<ARAgingPricedRow[]>([]);
@@ -679,6 +681,11 @@ export default function ARaging() {
   const handleSendARReminders = async () => {
     if (!profile) return;
     setShowARReminderConfirm(false);
+    // The prepayment hold needs the Aging figures; without them a prepaid customer would be dunned.
+    if (loading || agingFailed || agingData.length === 0) {
+      toast('error', 'Reminders are paused until the aging list has loaded, so prepaid customers are not reminded by mistake. Reload the page and try again.');
+      return;
+    }
     await runCriticalAction({
       action: async () => {
         const { data, error } = await supabase.rpc('get_ar_reminder_candidates');
@@ -909,13 +916,18 @@ export default function ARaging() {
         }
 
         if (profile) {
-          logActivity({ event: 'batch_statements_emailed', description: `Emailed ${sent} statement(s)${statementsDeduped > 0 ? ` (${statementsDeduped} already sent — deduped)` : ''}${noEmail > 0 ? ` (${noEmail} had no email)` : ''}${sendProblemsNote(sendProblems.failed, sendProblems.unconfirmed)}`, performedBy: profile.id, entityType: 'system' });
+          logActivity({ event: 'batch_statements_emailed', description: `Emailed ${sent} statement(s)${resendId ? ' (send again)' : ''}${statementsDeduped > 0 ? ` (${statementsDeduped} already sent — deduped)` : ''}${noEmail > 0 ? ` (${noEmail} had no email)` : ''}${sendProblemsNote(sendProblems.failed, sendProblems.unconfirmed)}`, performedBy: profile.id, entityType: 'system' });
         }
         const stmtProblems = sendProblemsNote(sendProblems.failed, sendProblems.unconfirmed);
         if (stmtProblems) {
           toast('error', `Emailed ${sent} statement(s)${stmtProblems}${statementsDeduped > 0 ? `, ${statementsDeduped} already sent` : ''}${noEmail > 0 ? `, ${noEmail} had no email on file` : ''}`);
         } else {
           toast('success', `Emailed ${sent} statement(s)${statementsDeduped > 0 ? ` — ${statementsDeduped} already sent (deduped)` : ''}${noEmail > 0 ? ` — ${noEmail} customer(s) had no email on file` : ''}`);
+        }
+        // A clean run ends this "send again"; a partial one keeps its id so "Retry the same send" cannot double-send.
+        if (resendId) {
+          setEmailRetryPending(Boolean(stmtProblems));
+          if (!stmtProblems) setEmailResendId(null);
         }
       },
       toast,
@@ -964,6 +976,7 @@ export default function ARaging() {
                 icon={<Mail className="w-4 h-4" />}
                 onClick={() => {
                   setEmailResendId(null);
+                  setEmailRetryPending(false);
                   setShowEmailStatementsConfirm(true);
                 }}
                 loading={emailingStatements}
@@ -975,12 +988,12 @@ export default function ARaging() {
                 size="sm"
                 icon={<RefreshCw className="w-4 h-4" />}
                 onClick={() => {
-                  setEmailResendId(crypto.randomUUID());
+                  setEmailResendId((current) => current ?? crypto.randomUUID());
                   setShowEmailStatementsConfirm(true);
                 }}
                 loading={emailingStatements}
               >
-                Send again ({selectedVisibleIds.length})
+                {emailRetryPending ? 'Retry the same send' : 'Send again'} ({selectedVisibleIds.length})
               </Button>
             </>
           )}
@@ -991,6 +1004,7 @@ export default function ARaging() {
                 size="sm"
                 icon={<Send className="w-4 h-4" />}
                 onClick={() => setShowARReminderConfirm(true)}
+                disabled={agingFailed || loading}
                 loading={sendingReminders}
               >
                 Send AR Reminders
@@ -1041,7 +1055,7 @@ export default function ARaging() {
                 <input
                   type="date"
                   value={asOfDate}
-                  onChange={(e) => setAsOfDate(e.target.value)}
+                  onChange={(e) => { setAsOfDate(e.target.value); setEmailResendId(null); setEmailRetryPending(false); }}
                   className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                 />
               </div>

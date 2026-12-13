@@ -586,7 +586,7 @@ export default function FieldView() {
     if (details[cacheKey]) return; // cached
     if (inFlightDetail.current.has(cacheKey)) return; // already fetching this exact set
     inFlightDetail.current.add(cacheKey);
-    setDetailLoading(card.job_id);
+    setDetailLoading(cacheKey);
     try {
       // The customer embed carries who to call and where the farm ships to (crew read it through customers_crew).
       const jobQuery = office
@@ -659,7 +659,8 @@ export default function FieldView() {
       toast('error', 'Failed to load job details');
     } finally {
       inFlightDetail.current.delete(cacheKey);
-      setDetailLoading(null);
+      // An older version's request settling first must not clear the loading state of the current one (Sol r1).
+      setDetailLoading((current) => (current === cacheKey ? null : current));
     }
   }, [details, office, toast]);
 
@@ -861,7 +862,7 @@ export default function FieldView() {
     const badge = jobStatusToDispatchBadge(card.job_status);
     const expanded = expandedId === card.job_id;
     const detail = details[cardDetailCacheKey(card)];
-    const isDetailLoading = detailLoading === card.job_id;
+    const isDetailLoading = detailLoading === cardDetailCacheKey(card);
     const isTerminal = isTerminalJobStatus(card.job_status);
     const dateLabel = card.job_date
       // parseLocalDate, not new Date(): a bare YYYY-MM-DD parses as UTC midnight

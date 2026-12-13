@@ -15,7 +15,8 @@ export interface FieldWorkDetails {
   /** Pass record id → gallons per acre; two look-alike passes can differ only in the rate that sets the filed dose. */
   rates: Map<string, number | null>;
   /** Pass record id → crew member names saved with the pass (close copies them into the legal record). */
-  crew: Map<string, string[]>;
+  /** null when the crew lines could not be read in full; look-alike decisions then wait. */
+  crew: Map<string, string[]> | null;
   /** Product id → name, for restricted-use answers given for a particular product. */
   productNames: Map<string, string>;
 }
@@ -213,8 +214,9 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
     .catch(() => new Map<string, string>());
   const recordIds = work.passes.map((p) => p.record_id);
   const rates = await readPassRates(recordIds);
-  const crew = await readPassCrew(recordIds);
-  const productNames = await readProductNames(work.passes.flatMap((p) => (p.field.rup_values ?? []).map((a) => a.product_id ?? '')));
+  // These two only add words to the cards: a failed read must not throw away the tanks and rates read above (Sol r1).
+  const crew = await readPassCrew(recordIds).catch(() => null);
+  const productNames = await readProductNames(work.passes.flatMap((p) => (p.field.rup_values ?? []).map((a) => a.product_id ?? ''))).catch(() => new Map<string, string>());
   const tanks = await readTanks(ids);
   return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew, productNames };
 }

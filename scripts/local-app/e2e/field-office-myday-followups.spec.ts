@@ -273,6 +273,8 @@ test('My Day: details refresh, separate Start keys, a late completion reply', as
   expect(startKeys[1].key).not.toBe(startKeys[0].key);
 
   // ---- #3529: a late completion reply on job 2 while its form is reopened ----
+  // What the browser can see: the reply lands once, with stock taken once. The reopened form's draft cannot be checked
+  // here because a completed job hides its form; FieldView.queuedCompletion.test.tsx proves the draft is kept (Sol r1).
   let releaseComplete!: () => void;
   const completeHeld = new Promise<void>((resolve) => { releaseComplete = resolve; });
   await page.route(rpcPath('complete_job'), async (route: Route) => { await completeHeld; await route.continue(); });

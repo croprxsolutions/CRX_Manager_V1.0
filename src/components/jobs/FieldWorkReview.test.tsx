@@ -183,7 +183,7 @@ describe('FieldWorkReview', () => {
     show();
     expect(await screen.findByText(/10 gal\/acre/)).toBeInTheDocument();
     expect(screen.getByText(/· 5 gal\/acre/)).toBeInTheDocument();
-    expect(screen.getAllByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toHaveLength(1);
+    expect(screen.getAllByText('Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.')).toHaveLength(1);
   });
 
   it('each pass names the tank it sprayed and what is in it now', async () => {
@@ -197,12 +197,12 @@ describe('FieldWorkReview', () => {
     tables.field_load_inputs = Array.from({ length: 1000 }, (_, i) => ({ load_id: 'L1', revision_id: 'V1', product_name: `P${i}`, input_amount: 1, input_unit: 'gal' }));
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
     const view = show();
-    expect(await screen.findByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
+    expect(await screen.findByText('Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
     view.unmount();
     tables = defaultTables();
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true, segments: [{ segment_id: 'S9', load_id: 'L9', applied_acres: 40, changed: false }] })] }), error: null });
     show();
-    expect(await screen.findByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
+    expect(await screen.findByText('Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
   });
 
@@ -229,7 +229,7 @@ describe('FieldWorkReview', () => {
     tableError = { message: 'permission denied' };
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
     show();
-    expect(await screen.findByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
+    expect(await screen.findByText('Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
   });
 
@@ -280,12 +280,27 @@ describe('FieldWorkReview', () => {
     expect(await screen.findByText(/450 gal: Weedout 10 gal; carried in from an earlier tank: 50 gal \(its products could not be read\)$/)).toBeInTheDocument();
   });
 
+  it('look-alikes compare the crew members filed, not their names (Sol r1)', async () => {
+    tables.job_applied_records = [{ id: 'R1', carrier_rate_gpa: 10 }, { id: 'R2', carrier_rate_gpa: 10 }];
+    tables.job_applied_record_crew = [{ application_record_id: 'R1', member_name_snapshot: 'Ann Crew' }, { application_record_id: 'R2', member_name_snapshot: 'Ann Crew' }];
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true, crew_member_ids: ['M1'] }), pass({ record_id: 'R2', duplicate: true, crew_member_ids: ['M9'] })] }), error: null });
+    show();
+    expect(await screen.findAllByText('Differs from the other pass on this field and day in: crew.')).toHaveLength(2);
+  });
+
+  it('a zero-acre note on the same field and day is not a look-alike (Sol r1)', async () => {
+    tables.job_applied_records = [{ id: 'R1', carrier_rate_gpa: 10 }, { id: 'R2', carrier_rate_gpa: 10 }, { id: 'R3', carrier_rate_gpa: 10 }];
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), pass({ record_id: 'R2', duplicate: true }), pass({ record_id: 'R3', applied_acres: 0, notes: 'missed the corner' })] }), error: null });
+    show();
+    expect(await screen.findAllByText('Matches the other pass on this field and day in every detail shown.')).toHaveLength(2);
+  });
+
   it('look-alike passes show weather, crew and restricted-use answers, and say where they differ (#3446)', async () => {
     tables.job_applied_records = [{ id: 'R1', carrier_rate_gpa: 10 }, { id: 'R2', carrier_rate_gpa: 10 }];
     tables.job_applied_record_crew = [{ application_record_id: 'R1', member_name_snapshot: 'Ann Crew' }];
     const weather = { time: '09:00', temp_f: 70, wind_direction: 'NW', wind_mph: 5, humidity_pct: 40 };
     const answered = { ...pass().field, rup_values: [{ prompt_id: 'P1', label: 'Wind check', product_id: null, value: 'Done' }] };
-    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true, start_weather: weather }), pass({ record_id: 'R2', duplicate: true, field: answered })] }), error: null });
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true, start_weather: weather, crew_member_ids: ['M1'] }), pass({ record_id: 'R2', duplicate: true, field: answered })] }), error: null });
     show();
     expect(await screen.findByText('Weather: start 09:00: 70°F, wind NW 5 mph, 40% humidity')).toBeInTheDocument();
     expect(screen.getByText('Crew: Ann Crew')).toBeInTheDocument();
@@ -327,6 +342,18 @@ describe('FieldWorkReview', () => {
     expect(screen.getByText(/2 fields share a name and could not be told apart/)).toBeInTheDocument();
   });
 
+  it('a planned and an extra field with the same name and acres are not told apart by planned-or-extra (Sol r1)', async () => {
+    tables.fields = [];
+    const noteOnly = pass({ field: { ...pass().field, field_id: null, field_name: null, extra_field: true, extra_field_note: 'corner' } } as Partial<FieldWorkPass>);
+    const planned = { ...work().fields[0], field_id: 'F1', field_name: 'Creek', planned_acres: 20 };
+    rpc.mockResolvedValueOnce({ data: work({ fields: [planned], passes: [noteOnly] }), error: null })
+      .mockResolvedValueOnce({ data: [{ field_id: 'F7', field_name: 'Creek', acres: 20 }], error: null });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: /^Link pass .* to a field/ }));
+    expect(await screen.findByText(/2 fields share a name and could not be told apart/)).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Creek/ })).not.toBeInTheDocument();
+  });
+
   it('a carried-in product with no stock-unit conversion is named and holds look-alike decisions (Luna r1)', async () => {
     tables.field_loads = [
       { id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 300, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 100, carried_in_from_load_id: 'L0' },
@@ -335,7 +362,7 @@ describe('FieldWorkReview', () => {
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), pass({ record_id: 'R2', duplicate: true })] }), error: null });
     show();
     expect(await screen.findAllByText(/holding Oddunit \(amount unknown: no stock-unit conversion\)$/)).toHaveLength(2);
-    expect(screen.getAllByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toHaveLength(2);
+    expect(screen.getAllByText('Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.')).toHaveLength(2);
   });
 
   it('a restricted-use answer for a product names the product (Luna r1)', async () => {
@@ -350,7 +377,7 @@ describe('FieldWorkReview', () => {
     tables.job_applied_record_crew = Array.from({ length: 1000 }, (_, i) => ({ application_record_id: 'R1', member_name_snapshot: `M${i}` }));
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
     show();
-    expect(await screen.findByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
+    expect(await screen.findByText('Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
   });
 
   it('a tank corrected while the close confirmation is open withdraws it', async () => {

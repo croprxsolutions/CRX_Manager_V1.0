@@ -116,7 +116,8 @@ export function passRecordFacts(pass: FieldWorkPass, crew: string[] | undefined,
  * when no other live pass on screen shares its field and day.
  */
 export function lookAlikeDifferences(pass: FieldWorkPass, passes: FieldWorkPass[], facts: (p: FieldWorkPass) => Record<string, string>): string[] | null {
-  const others = passes.filter((p) => p.record_id !== pass.record_id && p.review_decision !== 'removed'
+  // Only sprayed passes count, as in the database's duplicate rule: a zero-acre note on the same field is not a look-alike.
+  const others = passes.filter((p) => p.record_id !== pass.record_id && p.review_decision !== 'removed' && Number(p.applied_acres) > 0
     && p.field.field_id !== null && p.field.field_id === pass.field.field_id && p.spray_date === pass.spray_date);
   if (others.length === 0) return null;
   const mine = facts(pass);

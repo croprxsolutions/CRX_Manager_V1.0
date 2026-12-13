@@ -4198,7 +4198,9 @@ export default function JobDetail() {
       // second Start would refuse before the completion below could replay its saved result.
       const { data: saved, error: savedErr } = await supabase.from('jobs').select('status').eq('id', id!).maybeSingle();
       if (savedErr) throw savedErr;
-      if (saved?.status === 'scheduled') {
+      // An assigned applicator cannot read the jobs row (office-only policy): fall back to the screen's status. Start's
+      // per-job key is kept after a lost reply, so a repeat Start replays its saved result instead of refusing (Sol r1).
+      if ((saved ? saved.status : status) === 'scheduled') {
         const startKey = startJobIdem.getKeyFor(id!);
         const { data: startData, error: startErr } = await supabase.rpc('start_job', {
           p_job_id: id!,
@@ -6254,7 +6256,8 @@ export default function JobDetail() {
           {completeDraftKept && (
             <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">
               <span>These are the entries from your last try. Check them before completing.</span>
-              <Button size="sm" variant="ghost" onClick={() => {
+              {/* A weather reply still on its way would write back into the cleared form (Sol r1). */}
+              <Button size="sm" variant="ghost" disabled={fetchingWeather} onClick={() => {
                 setAppliedInfo({ wind_speed: '', wind_direction: '', temperature: '', humidity: '', actual_gallons_applied: '', notes: '' });
                 setCompleteDraftKept(false);
               }}>Clear entries</Button>

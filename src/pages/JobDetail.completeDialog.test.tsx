@@ -118,9 +118,11 @@ function mountAt(path: string) {
 
 // The job row as the database holds it now; a committed completion moves it on even when its reply is lost.
 let dbStatus = 'scheduled';
+// An assigned applicator's read of the jobs row returns no row (office-only policy).
+let rowHidden = false;
 function serveJob(job: Record<string, unknown>) {
   mockFrom.mockImplementation((table: string) => {
-    if (table === 'jobs') return buildChain({ data: { ...job, status: dbStatus }, error: null });
+    if (table === 'jobs') return buildChain({ data: rowHidden ? null : { ...job, status: dbStatus }, error: null });
     return buildChain({ data: [], error: null });
   });
 }
@@ -128,6 +130,7 @@ function serveJob(job: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks();
   dbStatus = 'scheduled';
+  rowHidden = false;
   mockRpc.mockResolvedValue({ data: null, error: null });
 });
 
@@ -168,6 +171,19 @@ describe('JobDetail — office Complete Job (#3439)', () => {
     await waitFor(() => expect(calls('complete_job')).toHaveLength(2));
     expect(calls('start_job')).toHaveLength(1);
     expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('AR-7'));
+  });
+
+  it('when the jobs row cannot be read, a scheduled job still starts before completing (Sol r1)', async () => {
+    serveJob(makeJob({ status: 'scheduled' }));
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'complete_job' ? { data: { record_number: 'AR-8' }, error: null }
+      : fn === 'start_job' ? { data: { success: true }, error: null } : { data: null, error: null }));
+    mountAt('/jobs/job-x');
+    await screen.findByRole('heading', { name: 'J-0001' });
+    const dialog = await openDialog();
+    rowHidden = true;
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(calls('start_job')).toHaveLength(1);
   });
 
   it('while Complete is saving, the form is locked and cannot be closed', async () => {

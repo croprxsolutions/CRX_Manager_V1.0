@@ -157,6 +157,22 @@ async function readPassCrew(recordIds: string[]): Promise<Map<string, string[]>>
   return crew;
 }
 
+/** One tank as the review shows it: its own lines on the current revision, then what it carried in. */
+function tankInfo(load: LoadRow, loads: Map<string, LoadRow>, inputRows: InputRow[]): TankInfo {
+  const contents = inputRows.filter((i) => i.load_id === load.id && i.revision_id === load.current_revision_id)
+    .map((i) => `${i.product_name} ${amount(i.input_amount)} ${i.input_unit}${i.is_carried_in ? ' (carried in)' : ''}`).join(', ');
+  // Mix carried from an earlier tank is part of what this tank sprayed: list its products and gallons.
+  let carried = '';
+  let complete = true;
+  if (carries(load)) {
+    const products = carriedProducts(load, loads, inputRows);
+    complete = products?.complete ?? false;
+    carried = `; carried in from an earlier tank: ${amount(Number(load.carried_in_gallons))} gal`
+      + (products === null ? ' (its products could not be read)' : products.text ? ` holding ${products.text}` : '');
+  }
+  return { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, contents: `${contents || 'no products listed'}${carried}`, complete };
+}
+
 /** The job's tanks, each with its full volume and contents (carried-in products included). */
 async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
   const tanks = new Map<string, TankInfo>();
@@ -182,19 +198,7 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
   const inputRows = (inputs.data ?? []) as InputRow[];
   for (const id of ids) {
     const load = loads.get(id);
-    if (!load) continue;
-    const contents = inputRows.filter((i) => i.load_id === load.id && i.revision_id === load.current_revision_id)
-      .map((i) => `${i.product_name} ${amount(i.input_amount)} ${i.input_unit}${i.is_carried_in ? ' (carried in)' : ''}`).join(', ');
-    // Mix carried from an earlier tank is part of what this tank sprayed: list its products and gallons.
-    let carried = '';
-    let complete = true;
-    if (carries(load)) {
-      const products = carriedProducts(load, loads, inputRows);
-      complete = products?.complete ?? false;
-      carried = `; carried in from an earlier tank: ${amount(Number(load.carried_in_gallons))} gal`
-        + (products === null ? ' (its products could not be read)' : products.text ? ` holding ${products.text}` : '');
-    }
-    tanks.set(load.id, { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, contents: `${contents || 'no products listed'}${carried}`, complete });
+    if (load) tanks.set(load.id, tankInfo(load, loads, inputRows));
   }
   return tanks;
 }

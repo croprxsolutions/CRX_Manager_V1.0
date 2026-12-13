@@ -24,7 +24,7 @@
 --        new quote, admin:       the id sent (eligible) or null; no key -> _quote_new_rep_20270426
 --        saved quote, no key or the saved rep sent back: unchanged, never re-checked
 --        saved quote, a change:  an admin, to an eligible person or null; the quote's creator rep only from nobody
---                                to themself; anyone else (incl. the price-only path for another rep's sent
+--                                to themself, never on a rolled-over quote; anyone else (incl. the price-only path for another rep's sent
 --                                quote) -> QUOTE_REP_NOT_ALLOWED
 --      The idempotency fingerprint already covers the whole payload, so the key joins it unchanged.
 --   3. Re-emits _duplicate_quote_below_cost_impl_20260810 (duplicate_quote's body, 20260812115236) and
@@ -54,7 +54,8 @@
 --   duplicates and template quotes get the new-quote default. The screen half (PR 3b) adds the Sales rep box.
 --
 -- ROLLBACK: scripts/smoke/quote-sales-rep-reverse.sql (one transaction) restores the three staging bodies and
---   drops the helpers and the rep log. Reps written meanwhile stay (valid values).
+--   drops the helpers and the rep log (its rows are lost: live use needs Mason's yes), and gives signed-in users
+--   back the direct write on quotes.salesman_id that staging has. Reps written meanwhile stay (valid values).
 -- ============================================================================
 
 SET LOCAL lock_timeout = '5s';

@@ -1344,7 +1344,8 @@ BEGIN
   IF to_regclass('public.quote_rep_changes') IS NOT NULL THEN
     RAISE EXCEPTION 'QUOTE_SALES_REP_REVERSE: the rep log is still there';
   END IF;
-  IF NOT has_column_privilege('authenticated', 'public.quotes', 'salesman_id', 'UPDATE') THEN
+  IF NOT has_column_privilege('authenticated', 'public.quotes', 'salesman_id', 'UPDATE')
+     OR NOT has_column_privilege('authenticated', 'public.quotes', 'salesman_id', 'INSERT') THEN
     RAISE EXCEPTION 'QUOTE_SALES_REP_REVERSE: staging''s grant on the rep column did not come back';
   END IF;
 END

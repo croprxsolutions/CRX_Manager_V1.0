@@ -33,7 +33,7 @@ Read at `origin/staging` 7ac90f6a77 (2026-12-13). Master list: `docs/plans/2026-
 - Re-emit `_duplicate_quote_below_cost_impl_20260810` and `_create_quote_from_template_replay_impl_20261015` with one change each: the INSERT names `salesman_id = _quote_new_rep_20270426(actor, customer)`.
 - The rollover trigger function `_quote_rollover_rep_20270125` is NOT changed (pinned): keeping an admin named on the source would leave the new season's orders crediting nobody, because `_quote_rep_20270125` ignores admins and never falls back to the creator on a rollover (merge captain's Opus review, 2026-12-13). Mason 2026-12-13: keep today's behavior; admins on rollovers wait for #3509.
 - `save_quote` answers `salesman_id` (the rep stored), so the screen shows what the database holds (Astra 2, 7). A change of rep on a saved quote adds a row in the new `quote_rep_changes` log (old rep, new rep, who, when), which only admins and sales reps can read (not `activity_feed`, which Office reads; Sol 2026-12-13) (Mason 2026-12-13).
-- Everything else byte for byte (pinned pre/post md5 in a preflight, as `20270424000000` does). Wrappers, grants, idempotency and `search_path` unchanged. Guard trigger kept as the backstop.
+- Everything else byte for byte (pinned pre/post md5 in a preflight, as `20270424000000` does). Wrappers, idempotency and `search_path` unchanged; the only grant change revokes the direct write of `quotes.salesman_id` (below). Guard trigger kept as the backstop.
 - Files: the migration, `docs/changelog.d/` record, `supabase/migrations.d/` record if the pattern needs one, a real-schema prover + reverse script under `scripts/smoke/`, `src/lib/rpcIdempotencyScope.test.ts` if its rename map needs the duplicate body, `docs/reference/rpc-functions.md`.
 
 **Who may set the rep (server, inside `save_quote`), by payload key `salesman_id`:**
@@ -99,4 +99,4 @@ Read at `origin/staging` 7ac90f6a77 (2026-12-13). Master list: `docs/plans/2026-
 
 ## Open business decisions
 
-None left. Follow-ups: should the rep named on a quote also be able to edit a draft someone else created (today only the creator and admins can)? Should a direct API write of `quotes.salesman_id` by an admin get the same eligibility check (trigger)? Rollover can still carry an inactive rep forward when no fallback exists (Taha's 30 Nov rule, unchanged).
+None left. Follow-ups: should the rep named on a quote also be able to edit a draft someone else created (today only the creator and admins can)? (A direct API write of `quotes.salesman_id` is now revoked, so it is no longer a follow-up.) Rollover can still carry an inactive rep forward when no fallback exists (Taha's 30 Nov rule, unchanged).

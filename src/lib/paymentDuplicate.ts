@@ -17,7 +17,7 @@ const PLAIN_DUPLICATE_MESSAGE =
   'This attempt was not saved. This customer already has a receipt with this check number and amount. '
   + 'Check Payment History first, or ask an admin to';
 /** A refusal that lands after its form was closed: no Record Anyway, but never silent, or a real second check could go unrecorded. */
-export const CLOSED_FORM_DUPLICATE_MESSAGE =
+const CLOSED_FORM_DUPLICATE_MESSAGE =
   'The payment you closed was not saved: that customer already has a receipt with this check number and amount. '
   + 'Check Payment History first, or ask an admin to';
 

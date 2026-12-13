@@ -15,7 +15,7 @@ const product = (key: string) => ({ id: randomUUID(), name: `Pass ${key} ${run}`
 const P = {
   rate: product('Rate'), qty: product('Qty'), override: product('Override'), hold: product('Hold'),
   freed: product('Freed'), raised: product('Raised'), twice: product('Twice'), a: product('Alpha'), b: product('Beta'),
-  off: product('Off'), notes: product('Notes'), tie: product('Tie'),
+  off: product('Off'), notes: product('Notes'), tie: product('Tie'), priced: product('Priced'),
 };
 type Product = typeof P.rate;
 let adminId: string;
@@ -281,7 +281,50 @@ test('case 2 and 7a: Duplicate makes a clean Just quoting copy at today’s pric
   await evidence('case2-7a-stored', { before, after });
 });
 
-test('case 3 and 4: a copy of a drawn Firm pass on a revised booking follows the rule-9 draw order, at today’s price', async ({ page }) => {
+async function drawFour(page: Page, product: Product) {
+  await page.getByRole('button', { name: 'Draw from booking', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Choose amounts/ }).click();
+  await page.getByLabel('Quantity to draw for ' + product.name).fill('4');
+  await page.getByRole('button', { name: 'Create order', exact: true }).click();
+  const confirm = page.getByRole('button', { name: 'Create order anyway' });
+  const orderUrl = /\/orders\/[0-9a-f-]{36}$/i;
+  await expect.poll(async () => orderUrl.test(page.url()) || await confirm.isVisible()).toBe(true);
+  if (await confirm.isVisible()) await confirm.click();
+  await expect(page).toHaveURL(orderUrl);
+  return page.url().split('/').at(-1)!;
+}
+
+test('#3503: four billed at the price-only rate leave six Firm in inventory', async ({ page }) => {
+  test.setTimeout(120_000);
+  await startDraft(page);
+  await names(page).first().fill('Price only');
+  await addLine(page, P.priced, { first: true, qty: 10, price: '12' });
+  await addSection(page, 'Firm');
+  await addLine(page, P.priced, { first: true, qty: 10 });
+  await level(page, 'Firm').last().click();
+  const id = await save(page);
+  localSql(`UPDATE public.quote_sections SET needed_by_date = (now() AT TIME ZONE 'America/Chicago')::date + 10 WHERE quote_id = '${id}'`);
+  await page.reload();
+  await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
+  await page.getByRole('button', { name: 'Mark as presented', exact: true }).click();
+  const reminder = page.getByRole('alertdialog', { name: /just quoting/ });
+  await reminder.getByRole('button', { name: 'Mark as presented' }).click();
+  await page.getByRole('button', { name: 'Revise quote', exact: true }).click();
+  await reminder.getByRole('button', { name: 'Revise', exact: true }).click();
+  await expect(saveChanges(page)).toBeDisabled();
+  const order = await drawFour(page, P.priced);
+  const billed = json<{price: number; qty: number; section: string}>(`SELECT jsonb_build_object(
+    'price', oi.price_per_unit, 'qty', oi.total_units_needed, 'section', s.section_name)
+    FROM public.order_items oi JOIN public.quote_items qi ON qi.id = oi.quote_item_id
+    JOIN public.quote_sections s ON s.id = qi.section_id WHERE oi.order_id = '${order}'`);
+  expect(billed).toEqual({ price: 12, qty: 4, section: 'Price only' });
+  const held = localSql(`SELECT trim_scale(sum(quantity)) FROM public.inventory_holds
+    WHERE source_id = '${id}' AND product_id = '${P.priced.id}' AND hold_type = 'crop_program' AND is_active`);
+  expect(held).toBe('6');
+  await evidence('price-only-order', { billed, held });
+});
+
+test('case 3 and 4: copying a Firm pass keeps the same hold after an order and uses today’s price', async ({ page }) => {
   test.setTimeout(150_000);
   await startDraft(page);
   await names(page).first().fill('Firm pass');
@@ -292,14 +335,15 @@ test('case 3 and 4: a copy of a drawn Firm pass on a revised booking follows the
   await page.reload();
   await markPresented(page);
   await revise(page, id);
-  // An order drew 4 (an order draw names no line), then the booking is saved once so holds reflect it.
-  localSql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${id}', '${P.hold.id}', 4)`);
+  await drawFour(page, P.hold);
+  await page.goto(`/quotes/${id}`);
+  await expect(saveChanges(page)).toBeDisabled();
+
   const holdsNow = () => json<Array<{ expires: string; held: number }>>(`SELECT coalesce(jsonb_agg(jsonb_build_object('expires', e, 'held', q) ORDER BY e), '[]') FROM (
     SELECT expires_at::date::text AS e, sum(quantity) AS q FROM public.inventory_holds
     WHERE source_id = '${id}' AND hold_type = 'crop_program' AND is_active AND product_id = '${P.hold.id}' GROUP BY 1) h`);
   const remaining = () => json<Array<{ section: string; remaining: number }>>(`SELECT coalesce(jsonb_agg(jsonb_build_object('section', s.section_name, 'remaining', r.remaining)
     ORDER BY s.sort_order), '[]') FROM public._booking_line_remaining('${id}') r JOIN public.quote_sections s ON s.id = r.section_id`);
-  localSql(`SELECT public._sync_planned_holds('${id}', '${adminId}')`);
   const baseline = { holds: holdsNow(), remaining: remaining() };
   expect(baseline.remaining).toEqual([{ section: 'Firm pass', remaining: 6 }]);
   expect(baseline.holds.map((h) => h.held)).toEqual([6]);
@@ -319,9 +363,8 @@ test('case 3 and 4: a copy of a drawn Firm pass on a revised booking follows the
   await page.keyboard.press('Escape');
   await save(page, saveChanges(page));
   const blankCopy = { holds: holdsNow(), remaining: remaining() };
-  // Rule 9: the 4 drawn come off the blank copy first, so Firm holds its full 10.
-  expect(blankCopy.remaining).toEqual([{ section: 'Firm pass', remaining: 10 }, { section: 'Firm pass (copy)', remaining: 6 }]);
-  expect(blankCopy.holds.map((h) => h.held)).toEqual([10]);
+  expect(blankCopy.remaining).toEqual([{ section: 'Firm pass', remaining: 6 }, { section: 'Firm pass (copy)', remaining: 10 }]);
+  expect(blankCopy.holds).toEqual(baseline.holds);
   const prices = stored(id).items.map((i) => i.price_per_unit);
   expect(prices).toEqual([10, 11.25]);
 

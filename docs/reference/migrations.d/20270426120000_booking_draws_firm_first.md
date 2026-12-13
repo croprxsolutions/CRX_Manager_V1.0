@@ -1,0 +1,5 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270426120000_booking_draws_firm_first.sql` (SQL sha256: `81f654eec88bbd45f9d60ab8e02a31b6b6b59c4f610c037d60e9be2a7f66821f`) changes the ordering in `_booking_line_remaining(uuid)`. It keeps existing job attribution, then counts the order ledger and other shared draws against Firm, Maybe and finally Just quoting. A line used for pricing cannot shield the Firm reservation. All ownership, grants and signatures stay unchanged.
+
+Check `scripts/smoke/booking-draws-review.sql` privately on the target before applying. Review all differences with Mason. The migration writes no holds or historical draws. Until the next normal refresh, an existing stored hold may be higher than the new calculation. The reporting of remaining inactive products in rollover uses this helper. Rollover copy order, order tiers and invoice calculations stay unchanged.
+
+Before any new activity, reverse in a single transaction with `scripts/smoke/booking-draws-firm-first-reverse.sql`. If bookings have changed, pause writes and review the affected holds and expiry dates for reconciliation first. Use the normal reviewed migration path on shared targets.

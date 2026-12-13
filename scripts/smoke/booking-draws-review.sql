@@ -1,0 +1,80 @@
+-- Read-only, before #3503. Private output only. Review each changed quantity/expiry
+-- and active jobs using a product on a price-only pass with Mason before rollout.
+WITH bookings AS (
+  SELECT id FROM public.quotes WHERE deleted_at IS NULL AND status IN ('sent','revised')
+), proposed AS (
+  SELECT b.id, r.product_id, (r.needed_by_date + 14) AS expiry, sum(r.remaining) AS qty
+  FROM bookings b CROSS JOIN LATERAL (WITH li AS (
+    SELECT qi.id AS item_id, qi.section_id, qi.product_id, qs.needed_by_date,
+           COALESCE(qs.sort_order, 0) AS s_sort, COALESCE(qi.sort_order, 0) AS i_sort,
+           qi.total_units_needed AS qty, CASE qs.confidence WHEN 'firm' THEN 0 WHEN 'maybe' THEN 1 ELSE 2 END AS draw_order
+      FROM quote_items qi
+      JOIN quote_sections qs ON qs.id = qi.section_id
+     WHERE qi.quote_id = b.id AND qi.product_id IS NOT NULL AND qi.total_units_needed > 0
+  ),
+  jd AS (
+    SELECT j.quote_section_id AS section_id, d.product_id, SUM(d.quantity_drawn) AS drawn
+      FROM job_product_draws d
+      JOIN jobs j ON j.id = d.job_id
+      JOIN quote_sections s ON s.id = j.quote_section_id AND s.quote_id = d.quote_id
+     WHERE d.quote_id = b.id
+     GROUP BY 1, 2
+  ),
+  dt AS (
+    SELECT x.product_id, SUM(x.q) AS total
+      FROM (SELECT d.product_id, COALESCE(d.quantity_drawn, 0) AS q FROM quote_product_draws d WHERE d.quote_id = b.id
+            UNION ALL
+            SELECT d.product_id, COALESCE(d.quantity_drawn, 0) FROM job_product_draws d WHERE d.quote_id = b.id) x
+     GROUP BY 1
+  ),
+  s1 AS (
+    SELECT li.*,
+           li.qty - LEAST(li.qty, GREATEST(0, COALESCE(jd.drawn, 0)
+             - (SUM(li.qty) OVER (PARTITION BY li.section_id, li.product_id ORDER BY li.i_sort, li.item_id
+                                  ROWS UNBOUNDED PRECEDING) - li.qty))) AS rem1
+      FROM li LEFT JOIN jd ON jd.section_id = li.section_id AND jd.product_id = li.product_id
+  ),
+  s2 AS (
+    SELECT s1.*, GREATEST(COALESCE(dt.total, 0) - SUM(s1.qty - s1.rem1) OVER (PARTITION BY s1.product_id), 0) AS pool
+      FROM s1 LEFT JOIN dt ON dt.product_id = s1.product_id
+  )
+  SELECT s2.item_id, s2.section_id, s2.product_id, s2.needed_by_date, s2.qty,
+         s2.rem1 - LEAST(s2.rem1, GREATEST(0, s2.pool
+           - (SUM(s2.rem1) OVER (PARTITION BY s2.product_id
+                                 ORDER BY s2.draw_order, s2.needed_by_date DESC NULLS LAST, s2.s_sort DESC, s2.i_sort DESC, s2.item_id DESC
+                                 ROWS UNBOUNDED PRECEDING) - s2.rem1)))
+    FROM s2
+  ) r(item_id, section_id, product_id, needed_by_date, booked, remaining)
+  JOIN public.quote_sections qs ON qs.id=r.section_id
+  WHERE qs.confidence='firm' AND r.remaining>0
+  GROUP BY 1,2,3
+), actual AS (
+  SELECT h.source_id AS id, h.product_id, h.expires_at::date AS expiry, sum(h.quantity) AS qty
+  FROM public.inventory_holds h JOIN bookings b ON b.id=h.source_id
+  WHERE h.hold_type='crop_program' AND h.is_active GROUP BY 1,2,3
+), amounts AS (
+  SELECT id, product_id, expiry, qty AS old_qty, 0 AS new_qty FROM actual
+  UNION ALL
+  SELECT id, product_id, expiry, 0, qty FROM proposed
+)
+SELECT id AS booking_id, product_id, expiry, sum(old_qty) AS held, sum(new_qty) AS proposed
+FROM amounts GROUP BY 1,2,3 HAVING sum(old_qty) IS DISTINCT FROM sum(new_qty) ORDER BY 1,2,3;
+
+WITH job_products AS (
+  SELECT j.quote_id, j.id AS job_id, c.product_id
+  FROM public.jobs j JOIN public.job_chemicals c ON c.job_id=j.id
+  WHERE j.deleted_at IS NULL AND j.status IN ('scheduled','in_progress')
+    AND NOT c.customer_supplied AND c.quantity>0
+  UNION
+  SELECT d.quote_id, d.job_id, d.product_id
+  FROM public.job_product_draws d JOIN public.jobs j ON j.id=d.job_id AND j.quote_id=d.quote_id
+  WHERE j.deleted_at IS NULL AND j.status IN ('scheduled','in_progress') AND d.quantity_drawn>0
+)
+SELECT p.quote_id, p.job_id, p.product_id
+FROM job_products p
+WHERE EXISTS (
+  SELECT 1 FROM public.quote_items qi
+  JOIN public.quote_sections s ON s.id=qi.section_id AND s.quote_id=qi.quote_id
+  WHERE qi.quote_id=p.quote_id AND qi.product_id=p.product_id AND s.confidence IS NULL
+)
+ORDER BY 1,2,3;

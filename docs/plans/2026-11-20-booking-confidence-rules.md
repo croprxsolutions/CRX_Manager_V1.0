@@ -13,13 +13,13 @@ Replaces draft assumption A3 and Nov 20 decision 1 in the inventory plan (`docs/
 6. **Changes take effect at once.** Any rep can change a level via Revise; every change is logged (who, when, from, to).
    - Firm → Maybe or blank: the hold is released right away and the amount leaves the buy (stock already bought shows as surplus).
    - Maybe or blank → Firm: the hold is created right away. If stock is short, the soonest-needed grower gets it first and the gap shows as a buy.
-   - Scheduling a spray job still makes its section Firm.
+   - Scheduling a spray job reserves its actual chemical demand. It leaves the section level alone (Mason, December 13, #3546).
 7. **Switch-on, one time:** **sent or revised** bookings with the old Planned Program switch on become Firm (they already hold stock). Other sent or revised bookings become Maybe. Drafts stay blank. Only blank sections that still have something owed are marked; a level someone already chose is kept. Each auto-marked section is tagged "set at switch-on" so reps can review it. The Planned Program switch is retired.
 8. **What reps see:** a badge on each section (Firm / Maybe / Just quoting). On Send or Revise with blank sections, a reminder says "These sections are just a quote and won't reserve or buy stock" and lets them continue (never blocks). Admins get a "sent, still just quoting" list on Purchasing.
 9. **Follow-on rules (decided by Claude, consistent with the above):**
    - A duplicated booking starts **blank** (was: Maybe), so the same grower is never counted twice, including in the Maybe total. Phase B's send-time "is this additional?" check on a duplicate stays. Roll over keeps the level; the old booking stays open and counted until the new one is **sent** (Phase B B7, unchanged).
    - Season-end **expiry** (not "close": nothing is marked delivered) applies to sent bookings whose sections are all Maybe or blank, with nothing still drawn and no live jobs. Phase B's prepay exception stays.
-   - Unknown draws come off blank and Maybe lines first (one tier, latest-needed first), then Firm. A draw that names its line always comes off that line.
+   - For inventory, orders count against Firm first, then Maybe, regardless of the price the order used (Mason, December 13, #3503). A recorded spray draw counts against its own pass first. Any unmatched amount uses the same Firm-first order, latest needed date first within each level. The separate job allowance change in #3546 must exclude Just quoting from new allowances.
    - Any staging-only "Likely" sections become Maybe. Live has none (the confidence column is not live yet).
 
 ## Clarifications after Sol review (Nov 20, gpt-6.2-sol high, 57 findings; raw review kept in private working notes)
@@ -27,7 +27,7 @@ Replaces draft assumption A3 and Nov 20 decision 1 in the inventory plan (`docs/
 These sharpen the rules above. None changes what Mason chose.
 - **C1 [Sol 1].** "Only Firm buys" means Firm is the only *booking level* that buys. Open orders, scheduled spray jobs, manual holds and negative stock still create buys as today.
 - **C2 [Sol 11].** Firm sets stock aside only on a booking that can hold: sent, revised, or accepted with no order (Phase B). A Firm section on a draft is saved but holds nothing until the booking is sent.
-- **C3 [Sol 17–20].** A spray job can be scheduled from a Firm, Maybe or blank section of a sent, revised or accepted booking. Scheduling makes it Firm in the same save. If a Firm section with a live job is later set to Maybe or blank, only the rest not on the job is released; the job's own amount stays counted.
+- **C3 [Sol 17–20].** The scheduling screen accepts a Firm, Maybe or blank section of a Planned draft, sent or revised booking. An accepted booking cannot start another linked job. Mason clarified the reservation rule on December 13. Scheduling reserves only the amount on the job and keeps the pass level unchanged. A later order cannot take the job’s existing booking allowance. If a Firm section with a live job is later set to Maybe or blank, only the rest not on the job is released; the job's own amount stays counted.
 - **C4 [Sol 7, 9, 10].** The Maybe grand total = every open Maybe amount after draws. Undated, past-window and wrong-unit amounts are shown on their own lines, not hidden. Blank sections leave the timing review list and appear only on the admin "sent, still just quoting" list, one row per section, admins only (enforced by the server, not just the screen).
 - **C5 [Sol 3, 4, 5, 27, 28, 29, 33].** Unchanged from settled plans and carried forward as-is: soonest-needed Firm gets scarce stock first, ties go to the booking sent first, holds are never refused; "Firm, needs a date" list; wrong-unit lines never count; manual holds need a date; "use the held stock" on same-customer orders; D5 with the Oct 1 release (Q7).
 

@@ -6,7 +6,7 @@ Mason's decision is recorded in [the decision log](../manual/decision-log.d/2026
 
 ## Change
 
-Replace the existing `public.create_followup_delivery(uuid,date,uuid,text)` wrapper body in one new migration. Keep its signature, grants, actor binding, active-profile requirement, search path, idempotency fingerprint/receipt behavior and inner implementation call. Add the page-access condition to the active profile gate before idempotency replay, so a retry is also refused if the rep has since lost both pages. Do not change RLS, UI routes, scheduling entry points or the private implementation.
+Replace the existing `public.create_followup_delivery(uuid,date,uuid,text)` wrapper body in one new migration. Keep its signature, grants, actor binding, active-profile requirement, search path, idempotency fingerprint/receipt behavior and inner implementation call. Add the page-access condition to the active profile gate before idempotency replay, so a retry is also refused if the rep has since lost both pages. Do not change RLS, UI routes, scheduling entry points or the private implementation. A rep denied both pages gets `PAGE_ACCESS_DENIED: deliveries, delivery-remainders` so the app shows its ask-an-administrator message; wrong-role and inactive users keep `INSUFFICIENT_ROLE`. A preflight pins the wrapper and implementation bodies (md5), owner, security definer, search path and grants, and refuses on drift.
 
 ## Proof cases
 
@@ -16,6 +16,9 @@ Replace the existing `public.create_followup_delivery(uuid,date,uuid,text)` wrap
 - Active sales rep denied both pages is refused by the RPC; the normal browser redirects away from both denied pages.
 - After a successful follow-up, revoking both page permissions refuses a retry; the already saved follow-up remains.
 - Assigned driver can read the eligible delivery but has no scheduling action and is refused by the RPC.
+- Office and an inactive rep are refused while another allowed rep exists.
+- A drifted wrapper makes the migration refuse before replacing it.
+- Executable proof: `node scripts/smoke/prove-followup-scheduling-page-access-real-schema.mjs`.
 - Existing follow-up idempotency smoke remains green.
 
 All business data and execution proof are confined to a private local database. No production or staging writes are part of this change.

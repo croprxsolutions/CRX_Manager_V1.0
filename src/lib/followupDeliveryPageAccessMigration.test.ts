@@ -8,17 +8,24 @@ if (!name) throw new Error('Follow-up scheduling page-access migration is missin
 const migration = readFileSync(join(migrations, name), 'utf8').replaceAll('\r\n', '\n');
 
 describe('follow-up delivery scheduling page-access migration', () => {
+  // Text checks only; scripts/smoke/prove-followup-scheduling-page-access-real-schema.mjs runs the cases on the real schema.
   it('allows active reps only when Deliveries or Remainders is enabled, before checking replays', () => {
-    const gate = migration.indexOf('IF NOT EXISTS (');
+    const gate = migration.indexOf("RAISE EXCEPTION 'PAGE_ACCESS_DENIED: deliveries, delivery-remainders' USING ERRCODE = '42501'");
     const replay = migration.indexOf("public.check_idempotency_intent(p_idempotency_key, 'create_followup_delivery'");
+    const impl = migration.indexOf('v_result := public._create_followup_delivery_replay_impl_20261015(');
 
     expect(gate).toBeGreaterThan(-1);
     expect(gate).toBeLessThan(replay);
-    expect(migration).toContain("role = 'admin'");
-    expect(migration).toContain("role = 'sales_rep'");
-    expect(migration).toMatch(/NOT COALESCE\('deliveries' = ANY\(denied_pages\), false\)\s+OR NOT COALESCE\('delivery-remainders' = ANY\(denied_pages\), false\)/);
-    expect(migration).toContain('id = v_actor');
-    expect(migration).toContain('is_active = true');
+    expect(replay).toBeLessThan(impl);
+    expect(migration).toMatch(/FROM public\.profiles\s+WHERE id = v_actor AND is_active = true;/);
+    expect(migration).toContain("IF v_role IS NULL OR v_role NOT IN ('admin', 'sales_rep') THEN");
+    expect(migration).toContain("IF v_role = 'sales_rep' AND 'deliveries' = ANY(v_denied) AND 'delivery-remainders' = ANY(v_denied) THEN");
+  });
+
+  it('refuses to replace a wrapper or impl that drifted from the reviewed bodies', () => {
+    expect(migration.indexOf('DO $preflight$')).toBeLessThan(migration.indexOf('CREATE OR REPLACE FUNCTION public.create_followup_delivery('));
+    expect(migration).toContain("'bf02d979a206b76a48f71007fa9e2d29'");
+    expect(migration).toContain("'f855d0af02d8e32438d28f100b565837'");
   });
 
   it('keeps the existing wrapper signature, security metadata, grants and idempotent delegate', () => {

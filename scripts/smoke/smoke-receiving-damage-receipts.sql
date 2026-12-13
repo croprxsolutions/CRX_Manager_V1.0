@@ -1,4 +1,5 @@
--- Container only. Short receipts use their own title through the existing notice operation.
+-- Container only. Verify the target is the local walkthrough before using these invented fixtures.
+-- Short receipts use their own title through the existing notice operation.
 SET ROLE postgres;
 BEGIN;
 DO $proof$
@@ -109,7 +110,7 @@ BEGIN
   IF NOT EXISTS (SELECT FROM public.notifications WHERE user_id = admin AND related_entity_id = po_a AND is_read)
   THEN RAISE EXCEPTION 'Marking a saved damage notice read stopped working'; END IF;
   IF (SELECT quantity_available FROM public.inventory WHERE product_id = product AND location = 'Main Warehouse') <> 7
-  THEN RAISE EXCEPTION 'Damage notices changed inventory'; END IF;
+  THEN RAISE EXCEPTION 'Short shipment notices changed inventory'; END IF;
 
   receive_key := gen_random_uuid()::text;
   SET LOCAL ROLE authenticated;

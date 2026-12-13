@@ -502,6 +502,8 @@
         "save_purchase_order",
         "submit_purchase_order",
         "receive_po_items",
+        "receive_po_items_with_excess_notice",
+        "_require_usable_po_receipt",
         "reverse_receiving_record",
         "cancel_purchase_order",
         "create_vendor_bill",

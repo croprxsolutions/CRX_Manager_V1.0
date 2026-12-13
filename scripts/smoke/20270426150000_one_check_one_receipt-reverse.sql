@@ -18,11 +18,11 @@ BEGIN
   END IF;
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', 'ee89ee5e8a088381274dc6d7b105b283'),
+      ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', '253a740d446631358d737438f61bbd53'),
       ('public.create_prepay_check_splits(uuid,text,jsonb,uuid,text,bigint,text)', '23867467579ea2f3eda73c4e0ba1adda'),
-      ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', 'afa544bad9674e82ecaacc0b606fce4d'),
+      ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', '28656e988d67d5ba454549b834357cce'),
       ('public._normalize_check_ref_20261213(text)', 'cff81288ff23d158b29319054c43fe55'),
-      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text)', '17e42d855a7c0a99802d2f6ce2af4f44')
+      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text)', '0e5497e7e62082debfdf8a72300ee643')
     ) AS e(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) <> e.body_md5;

@@ -456,6 +456,18 @@ red('P28', 'a Record Anyway token goes stale when the matched receipt is voided 
   assert.notEqual(tokenOf(again), t1, 'the new refusal must carry a fresh token');
   assert.deepEqual(counts(farm), [0, 1]);
 });
+red('P35', 'a payment set with no date is not a receipt Payment History lists, so it never matches (the database forbids one; proven with the guard lifted inside a rolled-back transaction)', () => {
+  assert.equal(localSql(`SELECT convalidated FROM pg_constraint WHERE conname = 'allocation_sets_payment_has_date'`), 't');
+  const farm = newFarm('P35');
+  const a = pay(admin, farm, { total: 10001, ref: REF }); okResult(a, 'receipt');
+  const out = localSql(`BEGIN;
+    ALTER TABLE public.allocation_sets DROP CONSTRAINT allocation_sets_payment_has_date;
+    UPDATE public.allocation_sets SET payment_date = NULL WHERE id = ${q(jsonOf(a).allocation_set_id)};
+    SELECT COALESCE(public._check_duplicate_receipt_20261213(${q(farm.id)}, ARRAY['${REF}'], 10001, NULL, NULL, 'payment')::text, 'NO_MATCH');
+    ROLLBACK;`).split('\n').pop();
+  assert.equal(out.trim(), 'NO_MATCH');
+  mustRefuse(pay(admin, farm, { total: 10001, ref: REF }), 'the dated receipt still matches after the rolled-back test');
+});
 red('E15', 'a matched receipt whose date or total is edited while the warning is open: the old token is refused again with a new token', () => {
   const farm = newFarm('E15');
   const a = pay(admin, farm, { total: 10001, ref: REF }); okResult(a, 'receipt');

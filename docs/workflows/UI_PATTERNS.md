@@ -29,7 +29,7 @@ UI polish keeps saving, permissions, totals and other app behaviour unchanged.
 - Touch: keep every target at least 44px on touch devices, including iPad.
   Use the full-size `Button.tsx` / `Dropdown.tsx` controls and `.phone-touch`
   from `src/index.css` on phone screens; verify iPad targets separately.
-- Layout: check phones at 360, 390 and 430px; tablet and breakpoint widths 768, 820, 1024 and 1180px (iPad portrait and landscape); and desktop at 1280, 1366, 1440 and 1920px (the one list; `DESIGN.md` points here).
+- Layout: check desktop 1440, iPad 820 and 1180, and phones 360/390/430px.
   With `PageHeader.tsx`, `DataTable.tsx` and `MobileCardList.tsx`, ensure no page
   horizontal scroll, no big empty regions, and a reachable primary action.
 - Access: give `Input.tsx`, `Dropdown.tsx` and `DatePicker.tsx` visible labels
@@ -39,7 +39,7 @@ UI polish keeps saving, permissions, totals and other app behaviour unchanged.
 ### Before you open the PR
 
 - [ ] Reuse the kit files above and follow `DESIGN.md`.
-- [ ] Check all eleven widths above, touch targets and the primary action.
+- [ ] Check all six widths above, touch targets and the primary action.
 - [ ] Check loading, empty, error and permission-denied states.
 - [ ] Check input labels, visible focus and keyboard navigation.
 - [ ] Run `npm run check:code-health`; fix regressions, never raise the baseline.

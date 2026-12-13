@@ -273,7 +273,7 @@ Chosen 2026-11-02. Label-left rows, a Save per sub-part, Cream Shadow section ba
 - **Do** build filters as search, dropdowns and toggle chips. An active chip is green-tinted with a check; "Clear" appears only when something is filtered, in a reserved spot.
 - **Do** keep priority table columns at 1024px and wider, turn rows into cards below 768px, and never let the page scroll sideways.
 - **Do** make PDFs follow the layout the owner knows from the old billing software: company block left, logo centred with the document name, document details right, a bill-to block where a window envelope shows it, plain grey table headers, totals right, terms and page number in the footer.
-- **Do** check every screen at the widths in the UI rulebook's Layout line (`docs/workflows/UI_PATTERNS.md`): phones at 360, 390 and 430px; tablet and breakpoint widths 768, 820, 1024 and 1180px (iPad portrait and landscape); and desktop at 1280, 1366, 1440 and 1920px.
+- **Do** check every screen at the six widths in the UI rulebook's Layout line (`docs/workflows/UI_PATTERNS.md`): desktop 1440, iPad 820 and 1180, and phones 360, 390 and 430px.
 - **Do** keep the light theme: cream page, white surfaces, Charcoal text.
 
 ### Don't:

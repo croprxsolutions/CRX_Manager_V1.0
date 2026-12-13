@@ -1129,6 +1129,19 @@ function isPendingReassign(value: unknown): value is PendingReassign {
     && typeof v.choice === 'string' && /^(applicator|crew):./.test(v.choice) && typeof v.licenseOverride === 'boolean';
 }
 
+/** Drops every cached key except the one write still in flight (see fetchRows). */
+function keepOnlyActiveKey(
+  active: { kind: 'reassign' | 'undispatch'; scope: string } | null,
+  reassignKeys: Map<string, string>,
+  undispatchKeys: Map<string, string>,
+) {
+  for (const [kind, keys] of [['reassign', reassignKeys], ['undispatch', undispatchKeys]] as const) {
+    const keep = active?.kind === kind ? keys.get(active.scope) : undefined;
+    keys.clear();
+    if (active && keep) keys.set(active.scope, keep);
+  }
+}
+
 /** The picker value of a row's current assignee. */
 function assigneeValue(row: Pick<DispatchedListRow, 'applicator_id' | 'crew_id'>) {
   return row.applicator_id ? `applicator:${row.applicator_id}` : row.crew_id ? `crew:${row.crew_id}` : '';
@@ -1335,13 +1348,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
     // post-commit-error retry (a mid-write Reload/filter-change must not drop it and cause
     // a double-execute — Codex #37 final-8); preserving that single active scope rather
     // than the whole cache closes the "preserved a DIFFERENT stale key" gap (final-9).
-    const active = activeScopeRef.current;
-    const keepReassign = active?.kind === 'reassign' ? reassignKeysRef.current.get(active.scope) : undefined;
-    const keepUndispatch = active?.kind === 'undispatch' ? undispatchKeysRef.current.get(active.scope) : undefined;
-    reassignKeysRef.current.clear();
-    undispatchKeysRef.current.clear();
-    if (active?.kind === 'reassign' && keepReassign) reassignKeysRef.current.set(active.scope, keepReassign);
-    if (active?.kind === 'undispatch' && keepUndispatch) undispatchKeysRef.current.set(active.scope, keepUndispatch);
+    keepOnlyActiveKey(activeScopeRef.current, reassignKeysRef.current, undispatchKeysRef.current);
     setLoading(true);
     try {
       // Push the assignee filter to the SERVER (p_applicator_id / p_crew_id) AND page

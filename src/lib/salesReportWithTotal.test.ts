@@ -67,6 +67,7 @@ describe('parseSalesReportWithTotal', () => {
     ['product rows for a month request', [group()], 'month'],
     ['a month row with an id', [group({ group_key: '2026-11', group_id: 'x' })], 'month'],
     ['a month that is not YYYY-MM', [group({ group_key: '2026-13', group_id: null })], 'month'],
+    ['a month key with a trailing line break', [group({ group_key: '2026-11\n', group_id: null })], 'month'],
     ['month rows for a product request', [group({ group_key: '2026-11', group_id: null })], 'product'],
     ['month rows for a rep request', [group({ group_key: '2026-11', group_id: null })], 'sales_rep'],
     ['an unknown grouping', [group()], 'category'],

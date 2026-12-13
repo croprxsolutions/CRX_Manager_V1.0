@@ -63,9 +63,10 @@ const groupsAreUnique = (groups: SalesSummaryRow[]) =>
  * Checks the reply before the screen shows it; returns null for anything malformed or
  * self-contradictory, so the report shows an error instead of wrong totals.
  *
- * Accepted limit (#3517): a product or customer reply that drops a whole group whose orders all
- * appear in other groups still passes; the reply carries nothing to check it against. The
- * database function is the authority and is proven separately.
+ * Accepted limits (#3517): a product or customer reply that drops a whole group whose orders all
+ * appear in other groups still passes, and product and customer groups (both id-keyed) cannot be
+ * told apart; the reply carries nothing to check either against. The database function is the
+ * authority and is proven separately.
  */
 export function parseSalesReportWithTotal(data: unknown, groupBy: string): SalesReportWithTotal | null {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;

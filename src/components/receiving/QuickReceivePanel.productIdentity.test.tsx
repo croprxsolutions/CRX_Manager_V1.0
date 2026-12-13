@@ -170,9 +170,13 @@ describe('QuickReceivePanel Product identity', () => {
         { id: 'second', quantity_ordered: 15, quantity_received: 2 },
       ]));
       fireEvent.click(confirm);
-      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(
-        scenario === 'missing' ? /could not verify/i : /balance changed/i,
-      )));
+      expect(await screen.findByRole('alert')).toHaveTextContent(scenario === 'missing' ? /could not verify/i : /balance changed/i);
+      expect(confirm).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: /back to edit/i }));
+      fireEvent.change(screen.getByRole('option', { name: 'Good' }).parentElement!, { target: { value: 'good' } });
+      fireEvent.click(screen.getByRole('button', { name: /review & match/i }));
+      expect(await screen.findByRole('button', { name: /confirm & receive/i })).toBeEnabled();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items', expect.anything());
       return;
     }

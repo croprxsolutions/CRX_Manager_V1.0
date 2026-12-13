@@ -150,7 +150,11 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
       await expect(dialog.getByText(/5 remaining/)).toBeVisible();
     } else {
       await dialog.getByRole('button', { name: 'Confirm & Receive' }).click();
-      await expect(page.getByText(/PO balance changed/i)).toBeVisible();
+      await expect(dialog.getByRole('alert')).toContainText(/PO balance changed/i);
+      await expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toBeDisabled();
+      await dialog.getByRole('button', { name: 'Reload order' }).click();
+      await page.getByRole('button', { name: 'Receive Items', exact: true }).click();
+      await expect(dialog.getByText(/5 remaining/)).toBeVisible();
     }
     expect(localSql(`SELECT count(*) FROM public.receiving_records WHERE po_item_id = '${stale.line}';`)).toBe('1');
     expect(localSql(`SELECT quantity_received = 5 FROM public.purchase_order_items WHERE id = '${stale.line}';`)).toBe('t');
@@ -172,5 +176,7 @@ test('Purchase Order Detail and Quick Receive send one notice per admin for a Sh
   await quickTab.close();
   await expect(page.getByText(/no longer pending/i)).toBeVisible();
   await expect(page.getByRole('button', { name: /confirm & receive|back to edit/i })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Reload receiving' }).click();
+  await expect(page.getByRole('button', { name: 'Add First Product' })).toBeVisible();
   expect(localSql(`SELECT count(*) FROM public.receiving_records WHERE po_item_id = '${sharedQuick.line}';`)).toBe('1');
 });

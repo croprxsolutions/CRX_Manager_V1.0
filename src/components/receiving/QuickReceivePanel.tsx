@@ -33,6 +33,7 @@ import { formatUSD as fmt } from '../../lib/money';
 import type {
   Product,
   QuickReceiveItem,
+  UsableReceivingCondition,
   QuickReceiveAllocation,
   QuickReceiveMatchResult,
 } from '../../types';
@@ -43,7 +44,7 @@ import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { toSentryError } from '../../lib/sentryError';
 import { wholeItemMessage } from '../../lib/units';
-import { BLOCKED_RECEIPT_HELP, checkShortBalances, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP, type UsableReceivingCondition } from '../../lib/usableReceiving';
+import { blockedRetryMessage, checkShortBalances, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../../lib/usableReceiving';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 type QuickReceiveDraft = Omit<QuickReceiveItem, 'quantity' | 'condition'> & {
@@ -107,17 +108,8 @@ function validateReceiveRows(
   return { sourceItems };
 }
 
-function blockedRetryMessage(request: QuickReceiveIntent | null) {
-  if (!request) return null;
-  const retired = request.itemsPayload.filter(item => !isUsableReceivingCondition(item.condition))
-    .map(item => item.condition?.replace(/_/g, ' ') || 'unknown');
-  if (retired.length) {
-    return `This saved receipt includes a condition that is no longer accepted (${[...new Set(retired)].join(', ')}). ${BLOCKED_RECEIPT_HELP}`;
-  }
-  if (new Set(request.sourceItems.map((item) => item.product_id)).size !== request.sourceItems.length) {
-    return `This saved receipt contains repeated products with potentially incorrect lot details. ${BLOCKED_RECEIPT_HELP}`;
-  }
-  return null;
+function quickRetryMessage(request: QuickReceiveIntent | null) {
+  return blockedRetryMessage(request?.itemsPayload, request?.sourceItems);
 }
 
 const conditionVariant = (c: string): 'success' | 'error' | 'warning' | 'default' => {
@@ -193,12 +185,14 @@ export default function QuickReceivePanel() {
     results: QuickReceiveMatchResult[];
     sourceItems: QuickReceiveItem[];
     blockedRetry?: string | null;
+    balanceError?: string;
     recovered?: boolean;
   } | null>(null);
   const matchResults = matchReview?.results;
-  const recoveryEnded = matchReview?.recovered && !receiveIntent.unresolvedIntent;
+  const recoveryEnded = matchReview?.recovered && !receiveIntent.isIntentLocked;
+  const staleBalance = !receiveIntent.isIntentLocked && matchReview?.balanceError;
   const reviewRef = useRef<HTMLParagraphElement>(null);
-  const blockedRetry = blockedRetryMessage(receiveIntent.unresolvedIntent) || matchReview?.blockedRetry;
+  const blockedRetry = quickRetryMessage(receiveIntent.unresolvedIntent) || matchReview?.blockedRetry;
   const [matching, setMatching] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, string>>({}); // productId -> poItemId
   const [unmatchedActions, setUnmatchedActions] = useState<Record<string, 'skip'>>({});
@@ -234,7 +228,7 @@ export default function QuickReceivePanel() {
     if (!recovered || saving) return;
     setVendor(recovered.vendor);
     setStorageLocation(recovered.storageLocation);
-    const blocked = blockedRetryMessage(recovered);
+    const blocked = quickRetryMessage(recovered);
     setMatchReview({
       recovered: true,
       results: recovered.matchResults,
@@ -402,7 +396,7 @@ export default function QuickReceivePanel() {
   ═══════════════════════════════════════════════════════════════════ */
   const submitQuickReceive = async (request: QuickReceiveIntent) => {
     // Another tab can claim the same payload before this tab prepares its request.
-    const blocked = blockedRetryMessage(request);
+    const blocked = quickRetryMessage(request);
     if (blocked) {
       toast('error', blocked);
       return;
@@ -514,6 +508,7 @@ export default function QuickReceivePanel() {
   };
 
   const handleConfirmReceive = async () => {
+    if (staleBalance) return;
     if (receiveIntent.isForeignIntentLocked) {
       toast('error', UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE);
       return;
@@ -614,7 +609,7 @@ export default function QuickReceivePanel() {
         const balanceError = await checkShortBalances(itemsPayload);
         if (!reviewRef.current || receiveIntent.getUnresolvedIntent()) return;
         if (balanceError) {
-          toast('error', balanceError);
+          setMatchReview(current => current === matchReview ? { ...matchReview, balanceError } : current);
           return;
         }
         request = await receiveIntent.beginIntent({
@@ -1178,6 +1173,11 @@ export default function QuickReceivePanel() {
           </Card>
 
           {/* Action buttons */}
+          {staleBalance && (
+            <p role="alert" className="mb-3 text-sm text-red-700">
+              {staleBalance} Go back to edit and match the products again.
+            </p>
+          )}
           {(() => {
             const hasUnresolvedVariance = matchResults.some(
               (m) => m.has_multiple_costs && m.allocations.length > 0 && !overrides[m.product_id],
@@ -1203,7 +1203,7 @@ export default function QuickReceivePanel() {
                 </Button>
                 <Button
                   onClick={receiveWithPendingState}
-                  disabled={receiveIntent.isForeignIntentLocked || receiveIntent.isRetryExpired || !!blockedRetry || saving || blocked}
+                  disabled={receiveIntent.isForeignIntentLocked || receiveIntent.isRetryExpired || !!blockedRetry || !!staleBalance || saving || blocked}
                   icon={<PackageCheck className="w-4 h-4" />}
                   title={blockReason}
                 >

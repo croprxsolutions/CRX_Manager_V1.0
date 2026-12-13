@@ -301,7 +301,9 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     mocks.from.mockImplementation((table: string) => table === 'purchase_order_items'
       ? query([{ ...line, quantity_received: 3 }]) : originalFrom(table));
     fireEvent.click(dialog.getByRole('button', { name: 'Confirm & Receive' }));
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/choose Good.*balance/i)));
+    expect(await dialog.findByRole('alert')).toHaveTextContent(/balance changed/i);
+    expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: 'Reload order' })).toBeEnabled();
     expect(line.quantity_received).toBe(0);
     expect(mocks.rpc.mock.calls.some(([name]) => name.startsWith('receive_po_items'))).toBe(false);
   });

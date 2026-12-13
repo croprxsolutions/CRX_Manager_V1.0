@@ -44,6 +44,7 @@ const undated = {
 };
 const purchaseOrderItems = [
   alpha, beta, undated,
+  { ...alpha, id: 'no-product', product_id: null, product_name: 'Unlinked Alpha' },
   { ...alpha, id: 'draft-line', product_name: 'Draft Alpha', quantity_ordered: 8, purchase_orders: { ...basePO, status: 'draft' } },
   { ...alpha, id: 'filled-line', product_name: 'Filled Alpha', quantity_received: 10 },
   { ...alpha, id: 'overreceived-line', product_name: 'Overreceived Alpha', quantity_received: 11 },
@@ -105,7 +106,7 @@ describe('Outstanding purchase order items', () => {
     await openOutstanding();
 
     expect(mocks.in).toHaveBeenCalledWith('purchase_orders.status', ['submitted', 'partially_received']);
-    expect(screen.queryByText(/Draft Alpha|Filled Alpha|Overreceived Alpha/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Unlinked Alpha|Draft Alpha|Filled Alpha|Overreceived Alpha/)).not.toBeInTheDocument();
     expect(screen.getByText('10 Gal')).toBeInTheDocument();
     expect(screen.getByText('6 Ea')).toBeInTheDocument();
     expect(screen.getByText('Undated')).toBeInTheDocument();
@@ -152,6 +153,7 @@ describe('Outstanding purchase order items', () => {
     const report = mocks.pdf.mock.calls[0][0];
     expect(report.data).toHaveLength(1);
     expect(report.columns.find((column) => column.key === 'submitted_date')?.format?.('2026-12-10')).toBe('12/10/2026');
+    expect(report.columns.find((column) => column.key === 'submitted_date')?.format?.('2026-12-11T00:05:00Z')).toBe('12/10/2026');
     expect(report.columns.find((column) => column.key === 'expected_delivery_date')?.format?.('2026-12-12')).toBe('12/12/2026');
     await screen.findByRole('button', { name: 'Download PDF' });
   });

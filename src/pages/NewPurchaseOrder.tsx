@@ -19,14 +19,14 @@ import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { supabase, assertRpcResult } from '../lib/db';
 import { runCriticalAction } from '../lib/criticalAction';
 import { formatUSD as fmt } from '../lib/money';
-import type { Product } from '../types';
+import type { POItemDraft, Product } from '../types';
 import { Sentry } from '../lib/sentry';
 import { ProductOptionDetails, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { ProductSearchResultRow } from '../components/products/ProductSearchResultRow';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import { costForVendor, fetchPreferredVendorCost } from '../lib/poVendorSuggestion';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
-import { reviewPurchaseOrderCosts, validatePurchaseOrderItems, type POItemDraft } from '../lib/purchaseOrderDraft';
+import { reviewPurchaseOrderCosts, validatePurchaseOrderItems } from '../lib/purchaseOrderDraft';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 

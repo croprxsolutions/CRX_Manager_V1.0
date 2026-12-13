@@ -1,22 +1,7 @@
-import type { Product } from '../types';
-import type { CostSuggestion } from './poVendorSuggestion';
+import type { POItemDraft, Product } from '../types';
 import { wholeItemMessage } from './units';
 import { parsePurchaseOrderUnitCostDollars } from './purchaseOrderMoney';
 import { MONEY_PRECISION_MESSAGE } from './parseCents';
-
-export interface POItemDraft {
-  key: string;
-  product_id: string;
-  quantity_ordered: string;
-  unit_cost: string;
-  unit_size: string;
-  /** True once unit_cost came from an admin's costed catalog or an admin's typing. */
-  costFromAdmin?: boolean;
-  /** The user typed this line's unit cost, so no suggestion replaces it. */
-  costEdited?: boolean;
-  // The preferred vendor's last cost, applied while the PO is for that vendor.
-  suggestion?: CostSuggestion;
-}
 
 export function validatePurchaseOrderItems(
   items: POItemDraft[],

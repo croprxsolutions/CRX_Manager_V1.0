@@ -21,6 +21,7 @@ import { getIdempotencyMismatchResult } from '../../lib/idempotency';
 import type { InventoryPositionRow } from '../../types';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { toSentryError } from '../../lib/sentryError';
+import { sumReceiptQuantities } from '../../lib/usableReceiving';
 
 // F5 — Receiving Hub: "To-Ship for inbound". Search a product and see every open
 // purchase-order line for it across vendors (ordered − received), with a
@@ -73,7 +74,7 @@ const fmtLineQty = (quantity: number, unit: string | null) =>
 function formatRemainingTotal(lines: POLine[]): string {
   const unit = lines[0]?.unit_size?.trim();
   if (!unit || lines.some((line) => line.unit_size?.trim().toLowerCase() !== unit.toLowerCase())) return '';
-  return fmtLineQty(lines.reduce((sum, line) => sum + line.remaining, 0), unit);
+  return fmtLineQty(sumReceiptQuantities(lines.map(line => line.remaining)), unit);
 }
 
 export default function ReceivingHubPanel() {

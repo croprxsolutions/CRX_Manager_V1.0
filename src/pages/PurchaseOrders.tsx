@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { localToday, parseLocalDate } from '../lib/dateUtils';
+import { localToday, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import {
   Plus,
   Upload,
@@ -32,6 +32,8 @@ import { purchaseOrderCentsToDollars, purchaseOrderLineTotalCents } from '../lib
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { sanitizeError } from '../lib/errorSanitizer';
 import { Sentry } from '../lib/sentry';
+import { toSentryError } from '../lib/sentryError';
+import { sumReceiptQuantities } from '../lib/usableReceiving';
 import BulkPOImport from '../components/purchase-orders/BulkPOImport';
 import { SkeletonTable, SkeletonCard } from '../components/ui/Skeleton';
 import type { PurchaseOrder } from '../types';
@@ -45,6 +47,8 @@ const OUTSTANDING_SEARCH_KEYS = ['product_name', 'vendor', 'po_number'];
 const isCancellable = (po: PurchaseOrder) => CANCELLABLE.includes(po.status);
 const isOverdue = (date: string | null, today: string) => !!date && date < today;
 const formatPdfDate = (date: unknown) => fmtDateCSV(date) || '-';
+const formatSubmittedDate = (date: unknown) =>
+  formatPdfDate(typeof date === 'string' && date.includes('T') ? todayInBusinessTz(new Date(date)) : date);
 // Display only. Avoid subtraction artifacts without rounding tiny open quantities to zero.
 const quantityFormat = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 15, useGrouping: false });
 const displayQuantity = (value: unknown) => quantityFormat.format(Number(value));
@@ -210,6 +214,7 @@ export default function PurchaseOrders() {
       return;
     }
     const items: OutstandingItem[] = (costedRows as Record<string, unknown>[])
+      .filter((row) => row.product_id)
       .map((row) => {
         const po = row.purchase_orders as Record<string, unknown>;
         const ordered = row.quantity_ordered as number;
@@ -292,7 +297,7 @@ export default function PurchaseOrders() {
     const totalItems = filteredOutstanding.length;
     const unit = filteredOutstanding[0]?.unit_size?.trim();
     const singleUnit = unit && filteredOutstanding.every((i) => i.unit_size?.trim().toLowerCase() === unit.toLowerCase());
-    const totalQty = singleUnit ? filteredOutstanding.reduce((s, i) => s + i.quantity_remaining, 0) : null;
+    const totalQty = singleUnit ? sumReceiptQuantities(filteredOutstanding.map(i => i.quantity_remaining)) : null;
     const totalValue = purchaseOrderCentsToDollars(
       filteredOutstanding.reduce((s, i) => s + i.outstanding_value_cents, 0));
     const vendorCount = new Set(filteredOutstanding.map((i) => i.vendor)).size;
@@ -460,7 +465,7 @@ export default function PurchaseOrders() {
         { header: 'Vendor', key: 'vendor' },
         { header: 'Status', key: 'status' },
         ...(isAdmin ? [{ header: 'Total Cost', key: 'total_cost', align: 'right' as const, format: (v: unknown) => fmt(Number(v)) }] : []),
-        { header: 'Submitted', key: 'submitted_date', format: formatPdfDate },
+        { header: 'Submitted', key: 'submitted_date', format: formatSubmittedDate },
         { header: 'Expected', key: 'expected_delivery_date', format: formatPdfDate },
       ];
       await downloadReportPdf({
@@ -547,7 +552,7 @@ export default function PurchaseOrders() {
           }
           cancelledCount++;
         } catch (err) {
-          Sentry.captureException(err, { tags: { action: 'cancel_purchase_order' } });
+          Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order' } });
           toast('error', `Failed to cancel PO ${po.po_number}: ${sanitizeError(err)}`);
         }
       }

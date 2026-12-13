@@ -35,7 +35,7 @@ import QuickTaskModal from '../components/team/QuickTaskModal';
 import RelatedNotes from '../components/team/RelatedNotes';
 import HelpTip from '../components/ui/HelpTip';
 import PurchaseOrderVendorBills from '../components/purchase-orders/PurchaseOrderVendorBills';
-import type { PurchaseOrder, PurchaseOrderItem, PurchaseOrderItemCostChange, PurchaseOrderCostChangeSource, POStatus, ReceivingRecord, ReceivingCondition, LinkedEntityType, Vendor } from '../types';
+import type { PurchaseOrder, PurchaseOrderItem, PurchaseOrderItemCostChange, PurchaseOrderCostChangeSource, POStatus, ReceivingRecord, ReceivingCondition, UsableReceivingCondition, LinkedEntityType, Vendor } from '../types';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import { buildPurchaseOrderEmailPayload, purchaseOrderEmailBlocker, sendEmail } from '../lib/emailService';
 import { COMPANY_ORDERING_EMAIL } from '../lib/companyInfo';
@@ -50,9 +50,8 @@ import { ProductSearchResultRow } from '../components/products/ProductSearchResu
 import { PRODUCT_COLUMNS, PURCHASE_ORDER_COLUMNS, PURCHASE_ORDER_ITEM_COLUMNS, withAdminCost, withAdminCosts } from '../lib/costFields';
 import ClearExpiredIntentButton from '../components/ClearExpiredIntentButton';
 import { toSentryError } from '../lib/sentryError';
-import { exactDecimalSum } from '../lib/chemCalculator';
 import { wholeItemMessage } from '../lib/units';
-import { BLOCKED_RECEIPT_HELP, checkShortBalances, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP, type UsableReceivingCondition } from '../lib/usableReceiving';
+import { blockedRetryMessage, sumReceiptQuantities, checkShortBalances, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../lib/usableReceiving';
 
 const COST_CHANGE_SOURCE_LABEL: Record<PurchaseOrderCostChangeSource, string> = {
   entered: 'Entered on the PO',
@@ -88,8 +87,7 @@ interface ReceiveItemState {
 }
 
 function receiptBalance(item: PurchaseOrderItem, quantity = 0) {
-  const balance = exactDecimalSum([item.quantity_ordered, -item.quantity_received, -quantity]);
-  return balance ? Number(`${balance.coefficient}e-${balance.scale}`) : NaN;
+  return sumReceiptQuantities([item.quantity_ordered, -item.quantity_received, -quantity]);
 }
 
 function hasReceiptDetails(entry: ReceiveItemState) {
@@ -193,9 +191,9 @@ export default function PurchaseOrderDetail() {
   /* Receive modal state */
   const [receiveOpen, setReceiveOpen] = useState(false);
   const receiveFillRef = useRef<HTMLDivElement>(null);
-  const blockedRetry = receiveIntent.unresolvedIntent?.finalPayload.some((item) => !isUsableReceivingCondition(item.condition))
-    ? `This saved receipt includes a condition that is no longer accepted. ${BLOCKED_RECEIPT_HELP}`
-    : null;
+  const blockedRetry = blockedRetryMessage(receiveIntent.unresolvedIntent?.finalPayload);
+  const [balanceError, setBalanceError] = useState<string | null>(null);
+  const staleBalance = !receiveIntent.isIntentLocked && balanceError;
   const canCloseReceive = !saving && (!receiveIntent.isIntentLocked || receiveIntent.isForeignIntentLocked || !!blockedRetry);
   const [receiveCleanupFailed, setReceiveCleanupFailed] = useState(false);
   const [receiveItems, setReceiveItems] = useState<Record<string, ReceiveItemState>>({});
@@ -291,6 +289,7 @@ export default function PurchaseOrderDetail() {
 
   useLayoutEffect(() => {
     routeIdRef.current = id;
+    setBalanceError(null);
     setReceiveStep('fill');
     setPo(null);
     setItems([]);
@@ -416,6 +415,7 @@ export default function PurchaseOrderDetail() {
       }
       setPo(poData as PurchaseOrder);
       setItems(itemsData);
+      setBalanceError(null);
     } else {
       // A missing PO must not leave the previously loaded PO's lines on screen.
       setPo(null);
@@ -676,10 +676,10 @@ export default function PurchaseOrderDetail() {
             }))
           : itemsPayload;
 
-        const balanceError = await checkShortBalances(finalPayload);
+        const problem = await checkShortBalances(finalPayload);
         if (routeIdRef.current !== id) return;
-        if (balanceError) {
-          toast('error', balanceError);
+        if (problem) {
+          setBalanceError(problem);
           return;
         }
         request = await receiveIntent.beginIntent({
@@ -1596,7 +1596,7 @@ export default function PurchaseOrderDetail() {
   };
 
   const receiveWithPendingState = async () => {
-    if (saving || recoveryEnded) return;
+    if (saving || recoveryEnded || staleBalance) return;
     const entryError = receiveIntent.isIntentLocked
       ? blockedRetry
       : invalidReceiptLine(items, receiveItems);
@@ -2206,6 +2206,12 @@ export default function PurchaseOrderDetail() {
               );
             })()}
 
+            {staleBalance && (
+              <div className="space-y-2">
+                <p role="alert" className="text-sm text-red-700">{staleBalance} Reload the order and enter the receipt again.</p>
+                <Button onClick={() => window.location.reload()}>Reload order</Button>
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="ghost" onClick={() => setReceiveStep('fill')} disabled={saving || receiveIntent.isIntentLocked}>
                 Back
@@ -2213,7 +2219,7 @@ export default function PurchaseOrderDetail() {
               <Button variant="secondary" onClick={() => setReceiveOpen(false)} disabled={!canCloseReceive}>
                 Cancel
               </Button>
-              <Button onClick={receiveWithPendingState} loading={saving} disabled={receiveIntent.isForeignIntentLocked || receiveIntent.isRetryExpired || !!blockedRetry}>
+              <Button onClick={receiveWithPendingState} loading={saving} disabled={receiveIntent.isForeignIntentLocked || receiveIntent.isRetryExpired || !!blockedRetry || !!staleBalance}>
                 {receiveIntent.isIntentLocked ? 'Retry Exact Receiving' : 'Confirm & Receive'}
               </Button>
             </div>

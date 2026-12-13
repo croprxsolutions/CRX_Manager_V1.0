@@ -147,7 +147,7 @@ BEGIN
     JOIN public.purchase_order_items p ON p.id = r.po_item_id
     WHERE r.condition = 'short' AND p.quantity_received >= p.quantity_ordered
   ) THEN
-    RAISE EXCEPTION 'RECEIVING_SHORT_FILLS_LINE: Short requires an existing PO line with a positive remaining balance after this receipt. Check the PO and choose Good if the line is filled.';
+    RAISE EXCEPTION 'RECEIVING_SHORT_FILLS_LINE: Nothing was received. Check the current PO balance. Choose Good if the delivery fills the line.';
   END IF;
   UPDATE public.idempotency_keys SET request_fingerprint = v_fingerprint, request_actor_id = v_actor
    WHERE idempotency_key = p_idempotency_key AND operation = 'receive_po_items';

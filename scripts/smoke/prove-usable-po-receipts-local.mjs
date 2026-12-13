@@ -1,18 +1,30 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
-const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-const lanePath = process.platform === 'win32' ? root.toLowerCase() : root;
+function gitRoot(path) {
+  return execFileSync('git', ['-C', path, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+}
+
+const targetRoot = resolve(process.cwd());
+assert.equal(resolve(gitRoot(targetRoot)), targetRoot, 'Run this wrapper from the pre-migration checkout root.');
+const sourceArg = process.argv.slice(2);
+assert.equal(sourceArg.length, 2, 'Usage: node <wrapper-path> --source <database-branch-checkout>');
+assert.equal(sourceArg[0], '--source', 'Usage: node <wrapper-path> --source <database-branch-checkout>');
+const sourceRoot = resolve(sourceArg[1]);
+assert.equal(resolve(gitRoot(sourceRoot)), sourceRoot, '--source must be a Git checkout root.');
+
+const lanePath = process.platform === 'win32' ? targetRoot.toLowerCase() : targetRoot;
 process.env.CRX_LOCAL_APP_PROFILE = 'screen-walk';
 process.env.CRX_LOCAL_APP_LANE = createHash('sha256').update(lanePath).digest('hex').slice(0, 8);
-const target = await import('../local-app/target.mjs');
-const { localSql } = await import('../local-app/e2e/local-db.ts');
+const target = await import(pathToFileURL(resolve(targetRoot, 'scripts/local-app/target.mjs')).href);
+const { localSql } = await import(pathToFileURL(resolve(targetRoot, 'scripts/local-app/e2e/local-db.ts')).href);
 target.assertCleanEnvironment();
 
-const statePath = resolve(root, 'scripts/local-app', target.STATE_FOLDER, 'local.env');
+const statePath = resolve(targetRoot, 'scripts/local-app', target.STATE_FOLDER, 'local.env');
 const raw = readFileSync(statePath, 'utf8');
 const state = Object.fromEntries(raw.split(/\r?\n/).filter(line => line.includes('=') && !line.startsWith('#')).map(line => {
   const equals = line.indexOf('=');
@@ -24,9 +36,10 @@ const sqlPath = new URL('./prove-usable-po-receipts-local.sql', import.meta.url)
 let sql = readFileSync(sqlPath, 'utf8').replace(/^\\set ON_ERROR_STOP on\s*$/m, '');
 sql = sql.replace('BEGIN;', "BEGIN;\nSET LOCAL crx.local_receipts_proof = 'local-docker-verified';");
 for (const stamp of ['20270424080000', '20270424090000']) {
-  const migrationPath = resolve(root, 'supabase/migrations', `${stamp}_${stamp === '20270424080000' ? 'require_usable_po_receipts' : 'label_short_receiving_notice'}.sql`);
+  const migrationPath = resolve(sourceRoot, 'supabase/migrations', `${stamp}_${stamp === '20270424080000' ? 'require_usable_po_receipts' : 'label_short_receiving_notice'}.sql`);
   const migration = readFileSync(migrationPath, 'utf8');
-  sql = sql.replace(`\\ir ../../supabase/migrations/${stamp}_${stamp === '20270424080000' ? 'require_usable_po_receipts' : 'label_short_receiving_notice'}.sql`, migration);
+  const include = `\\ir ../../supabase/migrations/${stamp}_${stamp === '20270424080000' ? 'require_usable_po_receipts' : 'label_short_receiving_notice'}.sql`;
+  sql = sql.replace(include, () => migration);
 }
 
 const output = localSql(sql);

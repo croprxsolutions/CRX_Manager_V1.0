@@ -1029,13 +1029,13 @@ DECLARE
   v_helper oid := to_regprocedure('public._field_app_invoice_gl_lb(numeric,text,text)');
   r record;
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_writer) IS DISTINCT FROM '__WRITER_MD5__' THEN
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_writer) IS DISTINCT FROM '85731f4357a9be02aebc0dfb65f9d595' THEN
     RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_POSTFLIGHT: the installed writer does not match the reviewed body';
   END IF;
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_wrapper) IS DISTINCT FROM '__WRAPPER_MD5__' THEN
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_wrapper) IS DISTINCT FROM '3f4570c8b6fc630d8d389c8c79262c52' THEN
     RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_POSTFLIGHT: the installed save_field_app_invoice does not match the reviewed body';
   END IF;
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_helper) IS DISTINCT FROM '__HELPER_MD5__' THEN
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_helper) IS DISTINCT FROM 'cb61ace31751cea44aef4e0b4f169206' THEN
     RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_POSTFLIGHT: the installed GL/LB helper does not match the reviewed body';
   END IF;
   FOR r IN SELECT p.oid, p.proowner, p.prosecdef, p.proconfig FROM pg_proc p WHERE p.oid IN (v_writer, v_wrapper) LOOP

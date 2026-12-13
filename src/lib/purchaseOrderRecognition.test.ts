@@ -17,6 +17,14 @@ describe('supplier order product columns', () => {
     expect(line('Sample 2 GAL 18.00 36.00')).toBeNull();
   });
 
+  it('preserves dated grades and distinguishes street numbers from line totals', () => {
+    expect(line('01/04/2026 Blend 10-34-0 2 GL $4.00 GL $8.00')?.product_name).toBe('Blend 10-34-0');
+    for (const address of ['123 Box Rd', '12037 E 1700th Ave']) {
+      expect(line('Zinc 2 EA $10.00 ' + address)).toMatchObject({ quantity: 2, hasTotal: false });
+    }
+    expect(line('Zinc Package of 4 EA 12 CASE $10.00 $120.00')).toMatchObject({ quantity: 12 });
+  });
+
   it('preserves whole supplier tokens and exact zero', () => {
     expect(line('Example Bulk 12 CASE $10.1234 Ship here')).toMatchObject({
       quantity: 12, unit_cost_text: '10.1234', hasTotal: false,
@@ -34,6 +42,10 @@ describe('supplier order product columns', () => {
   });
 
   it.each([
+    'Zinc Package of 4 EA $10.00', 'Copper 250 EA $2 500.00', 'Copper 250 EA $ 2 500.00',
+    '01/04/2026 Copper 123-45 2 GL $4.00 GL', '01/04/2026 Copper 01/04/2026 Zinc 2 GL $10 GL $20',
+    'Zinc 2 GL --- PAGE BREAK --- 2 GL $10', 'Sales Tax 1 EA $1.00 $1.00', 'Total Due 1 EA $5 $5',
+    'Zinc 2 EA $10.00 $20.00 123 Box Rd Copper 2 EA 5', 'Zinc 2 EA $10.00 Ship here Copper 3 GL 5',
     'Zinc 2 EA $10.123 $500.00', 'Copper 2 GAL 5 $10.00', 'Total 12 GAL $10.00', 'Zinc 0,500 GAL $10.00', 'Zinc 5 LB $0,100.00',
     'Roundup PowerMax 2.5 GAL 40', 'Roundup PowerMax 2.5 GAL $40.00', 'Zinc 2 EA 10',
     'Zinc  5 2 $10.00', 'Zinc 2 EA $2.00 $4.00 4 Copper', 'Zinc 2.5 GAL 40 GAL $45.00 $1,800.00',

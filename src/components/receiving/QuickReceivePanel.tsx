@@ -564,7 +564,10 @@ export default function QuickReceivePanel() {
       }
 
       const itemsPayload: QuickReceivePayloadItem[] = [];
-      if (matchResults.some(needsGood)) return;
+      if (matchResults.some(needsGood)) {
+        toast('error', 'Choose Good for filled lines. Short requires a remaining balance.');
+        return;
+      }
       for (const match of matchResults) {
         const sourceItem = sourceItems.find((item) => item.product_id === match.product_id);
         if (!sourceItem) continue;

@@ -283,6 +283,27 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     expect(dialog.queryByText(/⚠ over/)).toBeNull();
   });
 
+  it('checks the current balance again when confirming a new Short request', async () => {
+    const originalFrom = mocks.from.getMockImplementation()!;
+    const line = { ...poItems[0], quantity_ordered: 6 };
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items' ? query([line]) : originalFrom(table));
+    render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes><Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} /></Routes>
+      </MemoryRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Receive Items' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByRole('spinbutton'), { target: { value: '3' } });
+    fireEvent.change(dialog.getByLabelText('Condition'), { target: { value: 'short' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    // Simulate the loaded line changing between Review and Confirm.
+    line.quantity_received = 3;
+    fireEvent.click(dialog.getByRole('button', { name: 'Confirm & Receive' }));
+    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/choose Good.*balance/i));
+    expect(mocks.rpc.mock.calls.some(([name]) => name.startsWith('receive_po_items'))).toBe(false);
+  });
+
   it('keeps a negative line or a zero line with a lot from being skipped beside a positive line', async () => {
     const originalFrom = mocks.from.getMockImplementation()!;
     const extraLine = { ...poItems[0], id: 'po-item-2', product: { ...poItems[0].product, product_name: 'Other Product' } };

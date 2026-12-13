@@ -92,6 +92,14 @@ function receiptBalance(item: PurchaseOrderItem, quantity = 0) {
   return balance ? Number(`${balance.coefficient}e-${balance.scale}`) : NaN;
 }
 
+function hasReceiptDetails(entry: ReceiveItemState) {
+  return entry.condition !== 'good' || entry.lot_number.trim() !== '' || entry.notes.trim() !== '';
+}
+
+function receiptUnit(item: PurchaseOrderItem) {
+  return item.product?.inventory_unit?.trim() || item.product?.unit_size?.trim() || '';
+}
+
 function invalidReceiptLine(items: PurchaseOrderItem[], entries: Record<string, ReceiveItemState>) {
   for (const item of items) {
     const entry = entries[item.id];
@@ -101,17 +109,16 @@ function invalidReceiptLine(items: PurchaseOrderItem[], entries: Record<string, 
     if (!Number.isFinite(quantity) || quantity < 0) {
       return `Enter zero or a positive quantity for "${name}".`;
     }
-    if (quantity === 0 && (entry.condition !== 'good' || entry.lot_number.trim() || entry.notes.trim())) {
+    if (quantity === 0 && hasReceiptDetails(entry)) {
       return `Enter a quantity greater than zero for "${name}", or remove its receipt details to skip it.`;
     }
     if (!quantity) continue;
-    if (entry.condition === 'short') {
-      if (receiptBalance(item, quantity) <= 0) {
-        return `Choose Good for "${name}". Short requires a remaining balance.`;
-      }
+    const balance = receiptBalance(item, quantity);
+    if (!Number.isFinite(balance)) return `Reload the order to check the balance for "${name}".`;
+    if (entry.condition === 'short' && balance <= 0) {
+      return `Choose Good for "${name}". Short requires a remaining balance.`;
     }
-    const unit = item.product?.inventory_unit?.trim() || item.product?.unit_size?.trim() || '';
-    const message = wholeItemMessage(name, unit, quantity);
+    const message = wholeItemMessage(name, receiptUnit(item), quantity);
     if (message) return message;
   }
   return null;

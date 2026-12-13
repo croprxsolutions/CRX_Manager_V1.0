@@ -1,6 +1,6 @@
 -- Rollback for 20270426190000_booking_draws_firm_first. Run as ONE transaction:
 --   psql -X -v ON_ERROR_STOP=1 -1 -f scripts/smoke/booking-draws-firm-first-reverse.sql
--- It refuses unless _booking_line_remaining is still the body 20270426190000 installed (md5 e4e8ac34...; a later
+-- It refuses unless _booking_line_remaining is still the body 20270426190000 installed (md5 3be898e8...; a later
 -- fix is never overwritten). Restores the 20270407100000 body (md5 ca21a846..., rule 9's old order: Maybe and
 -- blank lines before Firm, no Partial Order line attribution) and re-asserts service_role-only EXECUTE. It
 -- touches no hold or draw: like the forward migration, each booking's holds follow the restored order on its

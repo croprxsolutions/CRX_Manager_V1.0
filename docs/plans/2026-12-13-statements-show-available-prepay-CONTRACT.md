@@ -211,3 +211,6 @@ None. R2 changes how staff "send again" works but not any business rule; it is a
 - D2: keep the label "Net account position".
 - D3: Customer Statement tab and Customer > Financials unchanged.
 - D4: accept old tabs/sent emails; announce a reload; staff choose any corrected resends (agent decision).
+
+## Settled for Luna
+- Deferred, no code (MED): an admin hard-deleting a zeroed credit row through the direct API can make a past statement pass the drift check. No app screen does this; a follow-up will revoke direct DELETE on prepay_credits.

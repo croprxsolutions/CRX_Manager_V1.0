@@ -326,13 +326,17 @@ red('P19', 'a refund today: the statement lists the refund line with no effect o
 });
 red('P17', 'a direct edit of the cached prepay balance trips the drift refusal (or the edit itself is blocked)', () => {
   const farm = newFarm('P17'); owe(farm, 10001); credit(farm, 2502);
-  let blocked = null;
-  try { localSql(`UPDATE public.customers SET prepay_balance_cents = 9999 WHERE id = ${q(farm.id)};`); } catch (e) { blocked = String(e.stderr ?? e.message).trim().split('\n')[0]; }
-  if (blocked) { console.log(`        P17 the edit itself is blocked: ${blocked.slice(0, 120)}`); return; }
-  refusedWith(stmt(admin, farm), 'PREPAY_BALANCE_DRIFT', 'statement after a cache edit');
   const f2 = newFarm('P17b'); owe(f2, 10001);
-  owner(`UPDATE public.customers SET prepay_balance_cents = 500 WHERE id = ${q(f2.id)};`); // cache says 500, no credit rows
-  refusedWith(stmt(admin, f2), 'PREPAY_BALANCE_DRIFT', 'statement with a cache and no credits');
+  // Put both caches back afterwards so a rerun's P13a (cache = sum of credits) still holds.
+  const restore = () => owner(`UPDATE public.customers SET prepay_balance_cents = 2502 WHERE id = ${q(farm.id)}; UPDATE public.customers SET prepay_balance_cents = 0 WHERE id = ${q(f2.id)};`);
+  try {
+    let blocked = null;
+    try { localSql(`UPDATE public.customers SET prepay_balance_cents = 9999 WHERE id = ${q(farm.id)};`); } catch (e) { blocked = String(e.stderr ?? e.message).trim().split('\n')[0]; }
+    if (blocked) { console.log(`        P17 the edit itself is blocked: ${blocked.slice(0, 120)}`); return; }
+    refusedWith(stmt(admin, farm), 'PREPAY_BALANCE_DRIFT', 'statement after a cache edit');
+    owner(`UPDATE public.customers SET prepay_balance_cents = 500 WHERE id = ${q(f2.id)};`); // cache says 500, no credit rows
+    refusedWith(stmt(admin, f2), 'PREPAY_BALANCE_DRIFT', 'statement with a cache and no credits');
+  } finally { restore(); }
 });
 red('P21', 'prepay-only customer (no invoice): a past date is refused; today returns the figure with no transactions', () => {
   const farm = newFarm('P21'); credit(farm, 2502, BACK);
@@ -359,12 +363,17 @@ red('BOUNDARY', 'amount table: prepay 0, 1, 2502, exactly the gross, 1 cent over
 
 // ---- run -----------------------------------------------------------------------------------------------------------
 let failed = 0;
+let observed = 0;
 for (const c of cases) {
-  try { await c.fn(); console.log(`PASS  ${c.id} [${c.kind}] ${c.name}`); } catch (e) {
+  try {
+    await c.fn();
+    if (c.kind === 'OBSERVE') { observed += 1; console.log(`OBSERVE  ${c.id} ${c.name}\n        OBSERVE, not asserted: admin direct-SQL path, no app screen does this`); } else console.log(`PASS  ${c.id} [${c.kind}] ${c.name}`);
+  } catch (e) {
     failed += 1;
     console.log(`FAIL  ${c.id} [${c.kind}] ${c.name}\n        -> ${String(e.message).split('\n')[0].slice(0, 400)}`);
   }
 }
-console.log(`${cases.length - failed} of ${cases.length} cases pass; ${failed} fail`);
+const asserted = cases.length - observed;
+console.log(`${asserted - failed} of ${asserted} asserted cases pass; ${failed} fail; ${observed} observed, not counted`);
 if (failed) process.exit(1);
 console.log('STATEMENT_PREPAY_PROOF_PASS');

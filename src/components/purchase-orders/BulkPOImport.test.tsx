@@ -535,6 +535,26 @@ describe('BulkPOImport', () => {
     ));
   });
 
+  it('checks a whole-cent supplier line total before saving and after edits', async () => {
+    const row = { product_name: product.product_name, quantity: 2, unit_cost_text: '10.00', hasTotal: true, extended_total_text: '12.00', unit_size: 'GAL' };
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true, parsed_data: { vendor_name: 'Test', invoice_number: 'PAIR', items: [row] },
+    });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'PAIR.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    const cost = await screen.findByRole('spinbutton', { name: /unit cost for/i });
+    expect(cost).toHaveAccessibleDescription(/do not match the supplier line total/i);
+    expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
+    fireEvent.change(cost, { target: { value: '6.00' } });
+    expect(screen.getByRole('button', { name: /import 1 po/i })).toBeEnabled();
+    fireEvent.change(cost, { target: { value: '6.01' } });
+    expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+  });
+
   it('explains why a removed line no longer agrees with the original supplier subtotal', async () => {
     const row = { product_name: product.product_name, quantity: 2, unit_cost_text: '10.00', hasTotal: true, extended_total_text: '20.00', unit_size: 'GAL' };
     mocks.processDocumentWithOCR.mockResolvedValue({
@@ -627,7 +647,7 @@ describe('BulkPOImport', () => {
         vendor_name: 'Vendor A',
         invoice_number: 'INV-PICK',
         invoice_date: '2026-07-16',
-        items: [{ product_name: 'Unknown Product', quantity: 2, unit_cost_text: '5', extended_total_text: '10.00', hasTotal: true, unit_size: 'GAL' }],
+        items: [{ product_name: 'Unknown Product', quantity: 2, unit_cost_text: '5', hasTotal: false, unit_size: 'GAL' }],
       },
       confidence: 1,
       processing_time_ms: 1,
@@ -657,6 +677,10 @@ describe('BulkPOImport', () => {
   });
 
   it('refuses a typed cost whose dollar number cannot carry its exact cents, and saves agreeing dollars and cents otherwise', async () => {
+    const row = { product_name: product.product_name, quantity: 2, unit_cost_text: '1234567.89', hasTotal: true, extended_total_text: '2469135.78', unit_size: 'GAL' };
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true, parsed_data: { vendor_name: 'Test', invoice_number: 'LARGEST', items: [row] },
+    });
     render(<BulkPOImport {...defaultProps} />);
     fireEvent.change(document.querySelector('#po-pdf-upload')!, {
       target: { files: [new File(['one'], 'INV-LARGEST.pdf', { type: 'application/pdf' })] },

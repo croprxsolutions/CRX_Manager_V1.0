@@ -224,9 +224,6 @@ async function parseWithVisionOCR(
     const total = ocrItem.extended_total_text;
     const checked = ocrItem.hasTotal === true && typeof total === 'string' && isWholeCentDollarInput(total)
       && typeof price === 'string' && /^\d+(?:\.\d+)?$/.test(price);
-    // Only fractional prices still need a total check when corrected. An exact
-    // pair was already reconciled during recognition, before intentional edits.
-    const needsCorrection = checked && !isWholeCentDollarInput(price);
     return {
       extracted_name: ocrItem.product_name,
       matched_product: product,
@@ -235,7 +232,7 @@ async function parseWithVisionOCR(
       // Never prefill a lone amount. It may be the extended price.
       unit_cost_text: checked ? price : '',
       reference_amount: checked ? undefined : (price || String(ocrItem.unit_cost ?? '')).replace(/^\$/, ''),
-      extended_total_text: needsCorrection ? total : undefined,
+      extended_total_text: checked ? total : undefined,
       unit_size: ocrItem.unit_size || '',
       notes: '',
     };

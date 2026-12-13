@@ -692,10 +692,6 @@ export default function PurchaseOrderDetail() {
       }
       idemKey = receiveIntent.getIdempotencyKey();
     } catch (error) {
-      if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT) {
-        if (routeIdRef.current === id) setBalanceError(CHANGED_RECEIPT_HELP);
-        return;
-      }
       Sentry.captureException(toSentryError(error), { tags: { source: 'durable-intent', page: 'purchase-order-detail' } });
       // "Nothing was received" is only true for a FIRST attempt. When a frozen
       // request is already pending, this same catch is reached by a RETRY — and the
@@ -714,6 +710,10 @@ export default function PurchaseOrderDetail() {
           + 'goods again on another device. An earlier attempt may already have recorded them. '
           + 'Reload this page and check the receiving history below before doing anything else.',
         );
+        return;
+      }
+      if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT) {
+        if (routeIdRef.current === id) setBalanceError(CHANGED_RECEIPT_HELP);
         return;
       }
       toast('error', 'Receiving could not be safely prepared. Nothing was received; refresh and try again.');

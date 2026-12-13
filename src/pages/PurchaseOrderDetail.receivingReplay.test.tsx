@@ -49,7 +49,7 @@ const mocks = vi.hoisted(() => ({
   // When the durable store is genuinely broken, preparation rejects too — not just
   // the post-commit cleanup. That is the retry case the preparation catch must
   // describe honestly.
-  beginIntentShouldReject: false,
+  beginIntentError: '',
 }));
 
 const po = {
@@ -143,7 +143,7 @@ vi.mock('../hooks/useUncertainMutationIntent', () => ({
     get isIntentLocked() { return mocks.intent.isIntentLocked; },
     get unresolvedIntent() { return mocks.intent.unresolvedIntent; },
     beginIntent: async (intent: unknown) => {
-      if (mocks.beginIntentShouldReject) throw new Error('QuotaExceededError');
+      if (mocks.beginIntentError) throw new Error(mocks.beginIntentError);
       return intent;
     },
     getIdempotencyKey: () => 'idem-1',
@@ -235,7 +235,7 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     mocks.intent.isIntentLocked = false;
     mocks.intent.isRetryExpired = false;
     mocks.intent.isForeignIntentLocked = false;
-    mocks.beginIntentShouldReject = false;
+    mocks.beginIntentError = '';
   });
 
   it.each(['Ea', 'Gal'])('checks fractional %s at Review before a receipt can be posted', async (unit) => {
@@ -559,7 +559,7 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
   // contradicts the warning they just read and sends them to another device, where
   // no local pending intent exists, a fresh key is minted, and the goods can be
   // received twice.
-  it('does not tell a retrying operator that nothing was received', async () => {
+  it.each(['QuotaExceededError', 'DURABLE_MUTATION_INTENT_CONFLICT'])('warns a retrying operator when preparation fails with %s', async (problem) => {
     mocks.intent.unresolvedIntent = LOCKED_REQUEST;
     mocks.intent.isIntentLocked = true;
     receiveResponse = { data: { receiving_record_ids: ['rr-1'] }, error: null };
@@ -574,8 +574,7 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
 
     const retry = await screen.findByRole('button', { name: /Retry Exact Receiving/i });
 
-    // The local store is still broken, so preparation itself now rejects.
-    mocks.beginIntentShouldReject = true;
+    mocks.beginIntentError = problem;
     fireEvent.click(retry);
 
     await waitFor(() => {
@@ -585,6 +584,9 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
       'error',
       'Receiving could not be safely prepared. Nothing was received; refresh and try again.',
     );
+    expect(mocks.captureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      tags: { source: 'durable-intent', page: 'purchase-order-detail' },
+    }));
     // Nothing was sent to the server on this attempt.
     expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items_with_excess_notice', expect.anything());
   });

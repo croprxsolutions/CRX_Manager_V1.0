@@ -51,8 +51,8 @@ BEGIN
        SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
           AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
-          AND pg_get_expr(polwithcheck, polrelid) =
-              '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text))') THEN
+          AND replace(pg_get_expr(polwithcheck, polrelid), 'SELECT auth.uid()', 'SELECT uid()') =
+              '((performed_by = ( SELECT uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text))') THEN
     RAISE EXCEPTION 'ONE_CHECK_PREFLIGHT: activity_insert is not the expected policy; re-review before applying';
   END IF;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
@@ -800,9 +800,9 @@ BEGIN
        SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
           AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
-          AND strpos(pg_get_expr(polwithcheck, polrelid), 'event_type !~~ ''auth\_password\_reset%''::text') > 0
-          AND strpos(pg_get_expr(polwithcheck, polrelid), 'event_type <> ''duplicate_check_recorded_anyway''::text') > 0
-          AND strpos(pg_get_expr(polwithcheck, polrelid), 'performed_by = ( SELECT auth.uid() AS uid)') > 0) THEN
+          AND strpos(replace(pg_get_expr(polwithcheck, polrelid), 'SELECT auth.uid()', 'SELECT uid()'), 'event_type !~~ ''auth\_password\_reset%''::text') > 0
+          AND strpos(replace(pg_get_expr(polwithcheck, polrelid), 'SELECT auth.uid()', 'SELECT uid()'), 'event_type <> ''duplicate_check_recorded_anyway''::text') > 0
+          AND strpos(replace(pg_get_expr(polwithcheck, polrelid), 'SELECT auth.uid()', 'SELECT uid()'), 'performed_by = ( SELECT uid() AS uid)') > 0) THEN
     RAISE EXCEPTION 'ONE_CHECK_POSTFLIGHT: activity_insert does not refuse the override-log event type';
   END IF;
   -- Exactly one overload of each function, the old signatures are gone, and no API role can call a helper or the inner function.

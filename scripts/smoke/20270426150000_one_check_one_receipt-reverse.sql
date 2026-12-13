@@ -599,8 +599,8 @@ BEGIN
        SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
           AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
-          AND pg_get_expr(polwithcheck, polrelid) =
-              '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text))') THEN
+          AND replace(pg_get_expr(polwithcheck, polrelid), 'SELECT auth.uid()', 'SELECT uid()') =
+              '((performed_by = ( SELECT uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text))') THEN
     RAISE EXCEPTION 'ONE_CHECK_REVERSE: activity_insert not restored';
   END IF;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace

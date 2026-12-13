@@ -260,8 +260,8 @@ import { Plus, Edit, Trash2, Search } from 'lucide-react';
 - Tables: use the shared DataTable/table components
 - Modals: use the shared Modal component
 - Forms: standard controlled inputs with `useState`
-- Loading states: show a spinner or skeleton while `loading === true`
-- Error states: show error message in red text
+- Loading states: skeleton rows shaped like the content (`Skeleton.tsx`) while `loading === true`, never a lone spinner in the middle of a page (Controls and feedback › Empty, loading)
+- Error states: a failed read shows `LoadFailedState` (next line); a failed action shows an error `Toast`; a field error is red-600 text in the field's helper line
 - A list whose read failed: show `LoadFailedState` (from `src/components/ui/EmptyState.tsx`, with Try again), or pass `loadError` and `onRetry` to `DataTable`/`EditableDataTable`. Never let a failed read fall through to the empty "No … found" message.
 
 ---
@@ -374,7 +374,7 @@ Rules for new pages and for any page a screen-cleanup PR touches. Existing pages
 - `Button` shows no arrow unless you pass `showChevron`. Hand-built buttons follow the same rule.
 
 ### Count bubbles
-- A count beside a tab or jump pill is a small round bubble. On the selected tab or pill it is solid `crx-green` with white text (or white with green text when the pill itself is solid green). On the others it is gray-100 with gray-600 text.
+- A count beside a tab or jump pill is a small round bubble. On the selected tab or pill it is solid `crx-green` with white text (or white with green text when the pill itself is solid green). On the other tabs it is `crx-green-light` with `crx-green` text (`Tabs.tsx`); on the other jump pills it is gray-100 with gray-600 text (`SectionJumpBar.tsx`).
 
 ### Form errors and placeholders
 - Error text and the required asterisk are `red-600`, and an input in error has a `red-500` border. Placeholders are `gray-500`, never lighter (gray-400 fails contrast on white). Keyboard focus shows a full-strength `crx-green` ring. An element with no focus classes of its own gets a 2px `crx-green` outline from `src/index.css` (`crx-green-on-dark` inside the dark backgrounds listed there), never the browser's default.
@@ -423,7 +423,7 @@ The rules for screens built or redesigned with the kit in `src/components/ui/`. 
 - Tables: priority columns stay at 1024px and wider; below 768px rows become cards. The page never scrolls sideways.
 - Headings: the two-tone accent word is for the page title only, not every card title.
 - PDFs follow the layout the owner knows from the old billing software: company block left, logo centred with the document name, document details right, a bill-to block where a window envelope shows it, plain grey table headers, totals right, terms and page number in the footer. No full-width colour banners.
-- Check at 360, 390, 768, 1024, 1280, 1366, 1440 and 1920px before calling a screen done.
+- Check every width in the UI rulebook's Layout line (top of this file) before calling a screen done.
 
 ---
 

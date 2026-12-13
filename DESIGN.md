@@ -23,6 +23,11 @@ typography:
     fontSize: "1.5rem"
     fontWeight: 600
     lineHeight: 1.2
+  page-title-large:
+    fontFamily: "Barlow Semi Condensed, sans-serif"
+    fontSize: "2.25rem"
+    fontWeight: 700
+    lineHeight: 1.25
   section-title:
     fontFamily: "Barlow Semi Condensed, sans-serif"
     fontSize: "1.125rem"
@@ -90,6 +95,10 @@ components:
     textColor: "{colors.crx-green}"
     typography: "{typography.label}"
   tab-count-active:
+    backgroundColor: "{colors.crx-green}"
+    textColor: "{colors.white}"
+    rounded: "{rounded.full}"
+  tab-count:
     backgroundColor: "{colors.crx-green-light}"
     textColor: "{colors.crx-green}"
     rounded: "{rounded.full}"
@@ -164,7 +173,8 @@ Badges and toasts use fixed Tailwind 3 pairs: emerald for success/paid/completed
 **Character:** a condensed, slightly agricultural-industrial heading face over a neutral, highly legible UI sans. Headings stay compact so long record names fit; body text stays plain.
 
 ### Hierarchy
-- **Page title** (Barlow 600, 1.5rem): one per page through `PageHeader`; the phone top bar uses 1.125rem rising to 1.25rem on desktop. Sanctioned exception: the Quotes list builds the same markup by hand, because on phones its title and New quote share one row.
+- **Style D page title** (Barlow 700, 2.25rem): `PageHeader large`, used by every new screen and every screen rebuilt in Style D (`docs/workflows/UI_PATTERNS.md` › Style D).
+- **Page title** (Barlow 600, 1.5rem): screens not yet moved to Style D, one per page through `PageHeader`; the phone top bar uses 1.125rem rising to 1.25rem on desktop. Sanctioned exception: the Quotes list builds the same markup by hand, because on phones its title and New quote share one row.
 - **Section title** (Barlow 600, 1.125rem): card headers (`CardHeader`).
 - **Modal title** (Barlow 600, `text-xl` rising to `md:text-2xl`): the `Modal` heading.
 - **Accent word** (Barlow 300, crx-green): the second half of a split heading.
@@ -232,7 +242,7 @@ An on/off setting. Props: `label`, `description`, `isSelected`, `onChange(boolea
 An info button labelled "More info" that opens on press (and by keyboard). It holds help text, so the page needs no explanatory paragraphs; one short line under a field is fine. Place it beside the control, never inside another button, link or clickable header. For a sortable `DataTable` column, pass it as `headerExtra`, which renders next to the sort button rather than inside it.
 
 ### Tabs (`Tabs`)
-Underline tabs: Inter 500 at 0.875rem, a 2px crx-green underline and green text on the active tab, Slate Ink otherwise, optional count bubble (solid crx-green with white text when active). Arrow-key navigation, scrolls horizontally on phones. Pages keep the active tab in the `?tab=` URL parameter.
+Underline tabs: Inter 500 at 0.875rem, a 2px crx-green underline and green text on the active tab, Slate Ink otherwise, optional count bubble (solid crx-green with white text when active, Green Wash with crx-green text otherwise). Arrow-key navigation, scrolls horizontally on phones. Pages keep the active tab in the `?tab=` URL parameter.
 
 ### Workspace link bar (`WorkspaceTabs`)
 A row of round pills under the top bar that link between sibling pages of one workspace. Active pill is solid crx-green with white text; inactive pills fill Cream Shadow on hover. Use this to move between pages and `Tabs` to switch views within one page.
@@ -269,7 +279,7 @@ Chosen 2026-11-02. Label-left rows, a Save per sub-part, Cream Shadow section ba
 - **Do** build filters as search, dropdowns and toggle chips. An active chip is green-tinted with a check; "Clear" appears only when something is filtered, in a reserved spot.
 - **Do** keep priority table columns at 1024px and wider, turn rows into cards below 768px, and never let the page scroll sideways.
 - **Do** make PDFs follow the layout the owner knows from the old billing software: company block left, logo centred with the document name, document details right, a bill-to block where a window envelope shows it, plain grey table headers, totals right, terms and page number in the footer.
-- **Do** check every screen at 360, 390, 768, 1024, 1280, 1366, 1440 and 1920px before calling it done.
+- **Do** check every screen at the six widths in the UI rulebook's Layout line (`docs/workflows/UI_PATTERNS.md`): desktop 1440, iPad 820 and 1180, and phones 360, 390 and 430px.
 - **Do** keep the light theme: cream page, white surfaces, Charcoal text.
 
 ### Don't:

@@ -207,11 +207,14 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
   canRemove: (pass: FieldWorkPass) => boolean; who: (pass: FieldWorkPass) => string; rig: (pass: FieldWorkPass) => string | null;
   onReview: (pass: FieldWorkPass, decision: 'kept' | 'clear', message: string) => void; onPending: (pending: Pending) => void;
 }) {
-  const record = (pass: FieldWorkPass) => passRecordFacts(pass, details?.crew.get(pass.record_id));
+  const record = (pass: FieldWorkPass) => passRecordFacts(pass, details?.crew.get(pass.record_id), details?.productNames);
   // Everything a look-alike pass can differ in, under the words the card uses for it.
   const facts = (pass: FieldWorkPass): Record<string, string> => ({
     'times': [clock(pass.start_at), clock(pass.end_at)].join('–'),
     'acres': acres(pass.applied_acres),
+    'entry': pass.entry_source ?? '',
+    'tank corrections': pass.segments.some((s) => s.changed) ? 'corrected' : '',
+    'acres left': `${pass.field.acres_left ?? 0}:${pass.field.resume_note ?? ''}`,
     'applicator': who(pass),
     'rig': rig(pass) ?? '',
     'gallons per acre': rateText(details?.rates.get(pass.record_id)),
@@ -232,7 +235,7 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
             record={record(pass)} differences={pass.duplicate && details ? lookAlikeDifferences(pass, passes, facts) : null}
             actions={open && (
               <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}`} busy={busy}
-                canRemove={canRemove(pass)} tanksKnown={details !== null && details.rates.has(pass.record_id) && pass.segments.every((seg) => details.tanks.has(seg.load_id))}
+                canRemove={canRemove(pass)} tanksKnown={details !== null && details.rates.has(pass.record_id) && pass.segments.every((seg) => details.tanks.get(seg.load_id)?.complete === true)}
                 fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
                 onReview={(decision, message) => onReview(pass, decision, message)}
                 onRemove={() => onPending({ kind: 'remove', pass })}
@@ -296,6 +299,8 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
   const [loaded, setLoaded] = useState(false);
   // A failed extra-field read keeps Link off: a missing same-named extra would make a planned name look unique.
   const [extrasFailed, setExtrasFailed] = useState(false);
+  // A failed farm / FSA read keeps Link off too: without the tags no field's identity is proven (Luna r1).
+  const [tagsFailed, setTagsFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   // The ids only, so a reload of the same fields (after a refused save) keeps the chosen field.
   const plannedKey = plannedFields.map((f) => f.field_id).join(',');
@@ -307,6 +312,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
     setTags(new Map());
     setLoaded(false);
     setExtrasFailed(false);
+    setTagsFailed(false);
     const planned = plannedKey ? plannedKey.split(',') : [];
     void (async () => {
       let rows: { field_id: string; field_name: string; acres: number }[] = [];
@@ -326,7 +332,8 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
         const read = await readFieldTags([...planned, ...rows.map((f) => f.field_id)]);
         if (!cancelled) setTags(read);
       } catch {
-        // Without tags, only fields whose names are unique are offered (distinctLabels).
+        if (!cancelled) setTagsFailed(true);
+        return;
       }
       if (!cancelled) setLoaded(true);
     })();
@@ -352,7 +359,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
       footer={(
         <div className="flex justify-end gap-2">
           <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button disabled={busy || hasUnsavedEdits || !loaded || !choices.some((c) => c.value === fieldId)} loading={busy || (!loaded && !extrasFailed)} onClick={link}>Link</Button>
+          <Button disabled={busy || hasUnsavedEdits || !loaded || !choices.some((c) => c.value === fieldId)} loading={busy || (!loaded && !extrasFailed && !tagsFailed)} onClick={link}>Link</Button>
         </div>
       )}>
       <div className="space-y-3">
@@ -370,9 +377,9 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
         )}
         {/* Linking an extra field picks its payer from the saved customer, so an unsaved customer change would be lost on it. */}
         {hasUnsavedEdits && <p className="text-sm text-nav-dark">Save or discard your job edits before linking: the link uses the saved job's customer.</p>}
-        {extrasFailed && (
+        {(extrasFailed || tagsFailed) && (
           <p role="alert" className="text-sm text-red-700">
-            The extra fields could not load, so Link stays off until they do.{' '}
+            {extrasFailed ? 'The extra fields' : 'The farm and FSA numbers'} could not load, so Link stays off until they do.{' '}
             <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
           </p>
         )}

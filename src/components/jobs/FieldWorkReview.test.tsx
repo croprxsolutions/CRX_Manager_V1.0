@@ -302,6 +302,17 @@ describe('FieldWorkReview', () => {
     expect(screen.getAllByText('Weather: none recorded')).toHaveLength(2);
   });
 
+  it('the link picker keeps Link off when the farm and FSA numbers cannot load (Luna r1)', async () => {
+    const noteOnly = pass({ field: { ...pass().field, field_id: null, field_name: null, extra_field: true, extra_field_note: 'corner' } } as Partial<FieldWorkPass>);
+    rpc.mockResolvedValueOnce({ data: work({ passes: [noteOnly] }), error: null })
+      .mockResolvedValueOnce({ data: [{ field_id: 'F7', field_name: 'Creek', acres: 20 }], error: null });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: /^Link pass .* to a field/ }));
+    tableError = { message: 'permission denied' };
+    expect(await screen.findByText(/The farm and FSA numbers could not load, so Link stays off/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Link' })).toBeDisabled();
+  });
+
   it('the link picker tells same-named fields apart by acres, and holds back ones it cannot (#3430)', async () => {
     tables.fields = [];
     const noteOnly = pass({ field: { ...pass().field, field_id: null, field_name: null, extra_field: true, extra_field_note: 'corner by the creek' } } as Partial<FieldWorkPass>);
@@ -314,6 +325,32 @@ describe('FieldWorkReview', () => {
     expect(screen.getByRole('option', { name: 'Creek (extra, 35 ac)' })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /Pond/ })).not.toBeInTheDocument();
     expect(screen.getByText(/2 fields share a name and could not be told apart/)).toBeInTheDocument();
+  });
+
+  it('a carried-in product with no stock-unit conversion is named and holds look-alike decisions (Luna r1)', async () => {
+    tables.field_loads = [
+      { id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 300, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 100, carried_in_from_load_id: 'L0' },
+      { id: 'L0', confirmed_at: '2026-11-30T14:00:00Z', finished_gallons: 200, mixed_by_name: 'Pat Mixer', current_revision_id: 'V0', carried_in_gallons: 0, carried_in_from_load_id: null }];
+    tables.field_load_inputs = [{ load_id: 'L0', revision_id: 'V0', product_name: 'Oddunit', input_amount: 3, input_unit: 'bag', stock_amount: null, stock_unit: null }];
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), pass({ record_id: 'R2', duplicate: true })] }), error: null });
+    show();
+    expect(await screen.findAllByText(/holding Oddunit \(amount unknown: no stock-unit conversion\)$/)).toHaveLength(2);
+    expect(screen.getAllByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toHaveLength(2);
+  });
+
+  it('a restricted-use answer for a product names the product (Luna r1)', async () => {
+    tables.products = [{ id: 'PX', product_name: 'Strongkill' }];
+    const answered = { ...pass().field, rup_values: [{ prompt_id: 'P1', label: 'Buffer checked', product_id: 'PX', value: 'Yes' }] };
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ field: answered })] }), error: null });
+    show();
+    expect(await screen.findByText('Restricted-use answers: Buffer checked (Strongkill): Yes')).toBeInTheDocument();
+  });
+
+  it('a crew read that may be cut off holds look-alike decisions (Luna r1)', async () => {
+    tables.job_applied_record_crew = Array.from({ length: 1000 }, (_, i) => ({ application_record_id: 'R1', member_name_snapshot: `M${i}` }));
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
+    show();
+    expect(await screen.findByText('Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
   });
 
   it('a tank corrected while the close confirmation is open withdraws it', async () => {

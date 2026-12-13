@@ -24,6 +24,7 @@ export interface FieldWorkField {
 
 export interface PassWeather {
   time: string | null; temp_f: number | string | null; wind_direction: string | null; wind_mph: number | string | null; humidity_pct: number | string | null;
+  source?: string | null;
 }
 
 export interface FieldWorkPass {
@@ -92,13 +93,16 @@ function weatherText(label: string, w: PassWeather | null | undefined): string |
     shown(w.humidity_pct) && `${shown(w.humidity_pct)}% humidity`].filter(Boolean);
   // The database returns a time of day with seconds (09:00:00); the crew entered minutes.
   const time = shown(w.time)?.slice(0, 5);
-  return parts.length === 0 ? null : `${label}${time ? ` ${time}` : ''}: ${parts.join(', ')}`;
+  // The legal record keeps where the reading came from (typed or a weather service).
+  const source = shown(w.source);
+  return parts.length === 0 ? null : `${label}${time ? ` ${time}` : ''}: ${parts.join(', ')}${source ? ` (${source})` : ''}`;
 }
 
 /** What close copies into the legal record besides the tanks: weather, crew and restricted-use answers, in plain words. */
-export function passRecordFacts(pass: FieldWorkPass, crew: string[] | undefined) {
+export function passRecordFacts(pass: FieldWorkPass, crew: string[] | undefined, productNames: Map<string, string> = new Map()) {
   const weather = [weatherText('start', pass.start_weather), weatherText('end', pass.end_weather)].filter(Boolean).join(' · ');
-  const answers = (pass.field.rup_values ?? []).map((a) => `${a.label ?? 'Answer'}: ${a.value}`).join('; ');
+  // An answer given for one restricted-use product names it: two passes can share the text but not the product.
+  const answers = (pass.field.rup_values ?? []).map((a) => `${a.label ?? 'Answer'}${a.product_id ? ` (${productNames.get(a.product_id) ?? `product ${a.product_id}`})` : ''}: ${a.value}`).join('; ');
   return {
     weather: weather || 'none recorded',
     crew: crew === undefined ? 'could not load' : crew.length > 0 ? crew.join(', ') : 'none',

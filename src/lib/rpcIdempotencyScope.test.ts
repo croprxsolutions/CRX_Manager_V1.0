@@ -328,7 +328,7 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // wrapper's receipt namespace. 20261027040000 (sent-price lock) re-emits the live bodies;
   // changing the literal would orphan existing receipts.
   _save_quote_below_cost_impl_20260810: ['save_quote'],
-  // Same RENAME for duplicate_quote's body (20260812115237); 20270426100000 re-emits it only so the copy names the
+  // Same RENAME for duplicate_quote's body (20260812115237); 20270426170000 re-emits it only so the copy names the
   // new-quote sales rep. Changing the literal would orphan existing receipts.
   _duplicate_quote_below_cost_impl_20260810: ['duplicate_quote'],
   _create_quote_version_owner_impl: ['create_quote_version'],

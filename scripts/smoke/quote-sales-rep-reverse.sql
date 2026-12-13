@@ -1,4 +1,4 @@
--- Rollback for 20270426100000_quote_sales_rep (Quote Page Upgrades PR 3a). Run as ONE transaction (psql -1).
+-- Rollback for 20270426170000_quote_sales_rep (Quote Page Upgrades PR 3a). Run as ONE transaction (psql -1).
 -- Restores the three staging quote bodies byte for byte, drops the three helpers and the rep log
 -- (quote_rep_changes: its rows are lost). Reps written while the
 -- migration was live stay (each is nobody, or a person who was an active sales rep or admin when saved).

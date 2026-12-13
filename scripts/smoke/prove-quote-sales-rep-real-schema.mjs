@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270426100000_quote_sales_rep (Quote Page Upgrades PR 3a; Mason 2026-12-10, contract
+ * Real-schema proof for 20270426170000_quote_sales_rep (Quote Page Upgrades PR 3a; Mason 2026-12-10, contract
  * docs/plans/2026-12-13-quote-sales-rep-CONTRACT.md). Builds the production baseline plus every replayable
  * migration before the candidate (Docker, no network), then checks save_quote, duplicate_quote,
  * create_quote_from_template and rollover_quote_to_season as the signed-in caller, before the candidate, after it,
@@ -32,7 +32,7 @@ if (REUSE && !/^crx-(quote-rep|undo-paths)-/.test(process.env.UNDO_PATHS_CONTAIN
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT, applyAsOneMessage, id } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270426100000_quote_sales_rep.sql';
+const CANDIDATE = '20270426170000_quote_sales_rep.sql';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'quote-sales-rep-reverse.sql');
 const SIGS = ['public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)',

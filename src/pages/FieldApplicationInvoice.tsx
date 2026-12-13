@@ -279,6 +279,9 @@ function convertPriceCents(cents: number, toUnit: string, fromUnit: string, form
   const magnitude = numerator < 0n ? -numerator : numerator;
   const rounded = magnitude / denominator + (2n * (magnitude % denominator) >= denominator ? 1n : 0n);
   const result = Number(numerator < 0n ? -rounded : rounded);
+  // A positive price under half a cent per the new unit is not converted: the line keeps its old unit, so Save
+  // refuses it (FIELD_APP_PRICE_UNIT_CHANGED) instead of saving a free line.
+  if (cents > 0 && result === 0) return null;
   return Number.isSafeInteger(result) ? result : null;
 }
 

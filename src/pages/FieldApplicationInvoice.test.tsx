@@ -947,6 +947,33 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_field_app_invoice')).toBe(false);
   });
 
+  // Codex review on #3726: 50 cents/Gal is under half a cent per oz; it keeps its unit so Save refuses it, never 0.
+  it('keeps a positive typed price that would convert to 0 cents in its old unit', async () => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const linesFrom = makeFromMock({
+      invoice_items: { data: [{
+        id: 'chem-1', product_id: 'product-1', description: 'Example chemical', rate_per_acre: 16, rate_unit: 'oz',
+        quantity: 1, unit_size: 'Gal', unit_price_cents: 50, extended_cents: 50, cost_cents: 0, sort_order: 0,
+        price_source: 'manual', product_form: 'liquid',
+      }] },
+      products: { data: [{ id: 'product-1', inventory_unit: 'oz' }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'invoice_items' || table === 'products' ? linesFrom(table) : existingFrom(table),
+    );
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'save_field_app_invoice' ? { invoice_ids: ['inv-solo'], invoice_group_id: null, saved_location_ids: [] } : { success: true },
+      error: null,
+    }));
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({
+      p_chemicals: [expect.objectContaining({ unit_size: 'Gal', unit_price_cents: 50, manual_override: true })],
+    }));
+  });
+
   // #3252 (Mason, 2026-12-13: convert): a price typed per oz on a product now sold per Gal shows, and saves, per Gal.
   // Luna round 1: 990569 cents/mg is 28082160324.4999... cents/oz exactly (floating point says .5 and rounds up).
   it.each([

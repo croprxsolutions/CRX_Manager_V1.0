@@ -22,7 +22,7 @@ function pastedAccountError(event: ClipboardEvent<HTMLInputElement>): string | n
 
   const { value, selectionStart, selectionEnd } = event.currentTarget;
   const nextValue = value.slice(0, selectionStart ?? 0) + pasted + value.slice(selectionEnd ?? 0);
-  return [...nextValue].length > MAX_LENGTH ? LENGTH_ERROR : null;
+  return [...nextValue.trim()].length > MAX_LENGTH ? LENGTH_ERROR : null;
 }
 
 function readAccounts(customerId: string) {
@@ -181,7 +181,7 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
       // Keep the draft if the database cannot confirm the outcome.
     }
 
-    if (active.current) setError('The save could not be confirmed. Your edits are still here. Check your access and connection, then try saving again.');
+    if (active.current) setError('The save could not be confirmed and may still finish. Your edits are still here. Check your access and connection, then try saving again.');
   }
 
   async function save() {
@@ -258,7 +258,7 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
             }}
             onChange={(event) => {
               const value = event.target.value;
-              if ([...value].length > MAX_LENGTH) {
+              if ([...value.trim()].length > MAX_LENGTH) {
                 setError(LENGTH_ERROR);
                 return;
               }
@@ -294,7 +294,7 @@ function FinancingEditor({ customerId, onDirtyChange, onSavingChange }: Props) {
           else reset();
         }}
         title="Discard financing edits?"
-        message="Your unsaved financing account numbers will be lost."
+        message="This clears the unsaved edits shown here. A save already sent may still finish."
         confirmLabel={conflict ? 'Discard edits and reload' : 'Discard edits'}
         cancelLabel="Keep editing"
       />

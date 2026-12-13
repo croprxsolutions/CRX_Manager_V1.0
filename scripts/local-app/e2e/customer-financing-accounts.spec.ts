@@ -32,7 +32,14 @@ test('customer financing references persist without losing leading zeros or over
   await openFinancing(otherTab, customer);
   await expect(otherTab.getByLabel('CFA', { exact: true })).toHaveValue('');
 
-  const unicodeNumber = '𝟘'.repeat(128);
+  const pasteWasPrevented = (text: string) => cfa.evaluate((input, pastedText) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', pastedText);
+    return !input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+  }, text);
+
+  const unicodeNumber = '𝟘'.repeat(128) + ' ';
+  expect(await pasteWasPrevented(unicodeNumber)).toBe(false);
   await cfa.fill(unicodeNumber);
   await expect(cfa).toHaveValue(unicodeNumber);
 
@@ -41,12 +48,7 @@ test('customer financing references persist without losing leading zeros or over
     ['001-CFA\r\nOther reference', 'Paste just one line'],
     ['0'.repeat(129), 'up to 128 characters'],
   ]) {
-    const preventedPaste = await cfa.evaluate((input, pastedText) => {
-      const clipboardData = new DataTransfer();
-      clipboardData.setData('text/plain', pastedText);
-      return !input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
-    }, text);
-    expect(preventedPaste).toBe(true);
+    expect(await pasteWasPrevented(text)).toBe(true);
     await expect(page.getByRole('alert').filter({ hasText: message })).toBeVisible();
     await expect(cfa).toHaveValue('001-CFA');
   }

@@ -63,7 +63,9 @@ export function findQuoteSaveProblems<Item extends SaveCheckItem>(input: {
   if (!input.customerId) {
     problems.push({ message: input.customerLoadError ?? 'Please select a customer', target: { kind: 'customer' } });
   }
-  const splitError = validateCommissionSplits(input.commissionSplits);
+  // A new quote's blank starter split is filled by picking the customer: don't ask for it before then.
+  const starterSplit = !input.customerId && input.commissionSplits.length === 1 && !input.commissionSplits[0].recipient;
+  const splitError = starterSplit ? null : validateCommissionSplits(input.commissionSplits);
   if (splitError) problems.push({ message: splitError, target: { kind: 'commission' } });
 
   for (const sec of input.sections) {

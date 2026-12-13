@@ -48,6 +48,12 @@ describe('findQuoteSaveProblems', () => {
     expect(found[5].target).toEqual({ kind: 'line', sectionKey: 's1', itemKey: 'c', field: 'Rate unit' });
   });
 
+  it('does not ask for the blank starter commission split before a customer is picked', () => {
+    const starter = [{ recipient: '', percentage: 100 }];
+    expect(messages({ customerId: '', commissionSplits: starter })).toEqual(['Please select a customer']);
+    expect(messages({ commissionSplits: starter })).toEqual(['Every commission split needs a recipient']);
+  });
+
   it('keeps the customer load error and the unnamed-product fallback', () => {
     expect(messages({ customerId: null, customerLoadError: 'Could not load' })).toEqual(['Could not load']);
     expect(messages({ productName: () => undefined, sections: [section([line({ actual_rate: null })])] }))

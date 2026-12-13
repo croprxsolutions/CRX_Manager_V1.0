@@ -50,6 +50,7 @@ import { ProductSearchResultRow } from '../components/products/ProductSearchResu
 import { PRODUCT_COLUMNS, PURCHASE_ORDER_COLUMNS, PURCHASE_ORDER_ITEM_COLUMNS, withAdminCost, withAdminCosts } from '../lib/costFields';
 import ClearExpiredIntentButton from '../components/ClearExpiredIntentButton';
 import { toSentryError } from '../lib/sentryError';
+import { exactDecimalSum } from '../lib/chemCalculator';
 import { wholeItemMessage } from '../lib/units';
 import { BLOCKED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP, type UsableReceivingCondition } from '../lib/usableReceiving';
 
@@ -86,6 +87,11 @@ interface ReceiveItemState {
   notes: string;
 }
 
+function receiptBalance(item: PurchaseOrderItem, quantity = 0) {
+  const balance = exactDecimalSum([item.quantity_ordered, -item.quantity_received, -quantity]);
+  return balance ? Number(`${balance.coefficient}e-${balance.scale}`) : NaN;
+}
+
 function invalidReceiptLine(items: PurchaseOrderItem[], entries: Record<string, ReceiveItemState>) {
   for (const item of items) {
     const entry = entries[item.id];
@@ -99,6 +105,11 @@ function invalidReceiptLine(items: PurchaseOrderItem[], entries: Record<string, 
       return `Enter a quantity greater than zero for "${name}", or remove its receipt details to skip it.`;
     }
     if (!quantity) continue;
+    if (entry.condition === 'short') {
+      if (receiptBalance(item, quantity) <= 0) {
+        return `Choose Good for "${name}". Short requires a remaining balance.`;
+      }
+    }
     const unit = item.product?.inventory_unit?.trim() || item.product?.unit_size?.trim() || '';
     const message = wholeItemMessage(name, unit, quantity);
     if (message) return message;
@@ -639,8 +650,7 @@ export default function PurchaseOrderDetail() {
         const wouldOverReceive = itemsPayload.some((ip) => {
           const poItem = items.find((i) => i.id === ip.po_item_id);
           if (!poItem) return false;
-          const remaining = (poItem.quantity_ordered || 0) - (poItem.quantity_received || 0);
-          return ip.quantity > remaining;
+          return receiptBalance(poItem, ip.quantity) < 0;
         });
 
         if (wouldOverReceive) {
@@ -1548,7 +1558,7 @@ export default function PurchaseOrderDetail() {
 
   /* What a close short takes off order: each line's unreceived remainder */
   const closeShortRemainder = items
-    .map((item) => ({ item, left: (item.quantity_ordered || 0) - (item.quantity_received || 0) }))
+    .map((item) => ({ item, left: receiptBalance(item) }))
     .filter(({ left }) => left > 0);
   const statusLabel = po.status === 'closed' ? 'closed short' : po.status.replace(/_/g, ' ');
 
@@ -1989,11 +1999,12 @@ export default function PurchaseOrderDetail() {
               <h4 className="text-sm font-medium text-nav-dark mb-3">Items to Receive</h4>
               <div className="space-y-4">
                 {items.map((item) => {
-                  const remaining = item.quantity_ordered - item.quantity_received;
+                  const remaining = receiptBalance(item);
                   const ri = receiveItems[item.id];
                   if (!ri) return null;
                   const enteredQty = Number(ri.qty);
-                  const isOverReceive = enteredQty > 0 && enteredQty > remaining;
+                  const afterReceipt = receiptBalance(item, enteredQty);
+                  const isOverReceive = enteredQty > 0 && afterReceipt < 0;
 
                   return (
                     <div
@@ -2011,7 +2022,7 @@ export default function PurchaseOrderDetail() {
                           </p>
                           {isOverReceive && (
                             <p className="text-xs text-orange-600 font-medium mt-0.5">
-                              ⚠ Over-receive: {enteredQty - remaining} extra — admin will be notified
+                              ⚠ Over-receive: {-afterReceipt} extra — admin will be notified
                             </p>
                           )}
                         </div>
@@ -2115,8 +2126,7 @@ export default function PurchaseOrderDetail() {
                   {reviewItems.map((item) => {
                     const ri = reviewEntries[item.id];
                     const enteredQty = Number(ri.qty);
-                    const remaining = item.quantity_ordered - item.quantity_received;
-                    const isOver = enteredQty > remaining;
+                    const isOver = receiptBalance(item, enteredQty) < 0;
                     return (
                       <tr key={item.id} className="border-b border-gray-50">
                         <td className="px-3 py-2 font-medium text-nav-dark">
@@ -2147,8 +2157,7 @@ export default function PurchaseOrderDetail() {
             {(() => {
               const wouldOver = reviewItems.some((item) => {
                 const qty = Number(reviewEntries[item.id]?.qty);
-                const remaining = (item.quantity_ordered || 0) - (item.quantity_received || 0);
-                return qty > remaining;
+                return receiptBalance(item, qty) < 0;
               });
               if (!wouldOver) return null;
               if (role !== 'admin') {

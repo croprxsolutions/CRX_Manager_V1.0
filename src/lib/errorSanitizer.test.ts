@@ -169,6 +169,11 @@ describe('sanitizeError', () => {
     expect(message).toContain('Reload');
     expect(message).not.toContain('INVOICE_SAVE_NOT_DRAFT');
   });
+  it('asks the receiver to review a stale Short allocation', () => {
+    expect(sanitizeError({ code: 'P0001', message: 'RECEIVING_SHORT_FILLS_LINE: stale' }))
+      .toBe('Nothing was received. Check the current PO balance and review again. Choose Good if the delivery fills the line.');
+  });
+
   it('explains when a receipt includes goods that cannot be stocked', () => {
     expect(sanitizeError({ code: 'P0001', message: 'RECEIVING_CONDITION_NOT_USABLE: exception goods cannot be stocked' }))
       .toBe('Nothing was received. Enter only the usable quantity. Set aside any exceptions and report them using Create Task on the purchase order.');

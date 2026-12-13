@@ -260,6 +260,29 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items_with_excess_notice', expect.anything());
   });
 
+  it.each([[1.1, 0.2, '0.9'], [0.3, 0.1, '0.2']] as const)('requires Good at the exact decimal balance of %s after %s', async (ordered, received, quantity) => {
+    const originalFrom = mocks.from.getMockImplementation()!;
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items'
+      ? query([{ ...poItems[0], quantity_ordered: ordered, quantity_received: received }])
+      : originalFrom(table));
+    render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes><Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} /></Routes>
+      </MemoryRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Receive Items' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByRole('spinbutton'), { target: { value: quantity } });
+    fireEvent.change(dialog.getByLabelText('Condition'), { target: { value: 'short' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/choose Good.*balance/i));
+    expect(dialog.queryByRole('button', { name: 'Confirm & Receive' })).toBeNull();
+    fireEvent.change(dialog.getByLabelText('Condition'), { target: { value: 'good' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toBeEnabled();
+    expect(dialog.queryByText(/⚠ over/)).toBeNull();
+  });
+
   it('keeps a negative line or a zero line with a lot from being skipped beside a positive line', async () => {
     const originalFrom = mocks.from.getMockImplementation()!;
     const extraLine = { ...poItems[0], id: 'po-item-2', product: { ...poItems[0].product, product_name: 'Other Product' } };

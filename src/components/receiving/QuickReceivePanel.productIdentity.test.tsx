@@ -136,6 +136,27 @@ describe('QuickReceivePanel Product identity', () => {
     });
   });
 
+  it('checks Short against the chosen PO capacity when an override replaces the proposed split', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: [{
+      product_id: 'product-b', product_name: 'Same Name', quantity_requested: 3, quantity_unmatched: 0,
+      has_multiple_costs: true, allocations: [
+        { po_item_id: 'first', po_number: 'PO-A', po_remaining_before: 2, quantity_allocated: 2, unit_cost: 10 },
+        { po_item_id: 'second', po_number: 'PO-B', po_remaining_before: 3, quantity_allocated: 1, unit_cost: 20 },
+      ],
+    }], error: null });
+    render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Product' }));
+    fireEvent.click(await screen.findByRole('button', { name: /select product/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /SKU-B.*Family B/i }));
+    fireEvent.change(screen.getByRole('spinbutton', { name: /quantity received/i }), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: /expand details/i }));
+    fireEvent.change(screen.getByRole('option', { name: 'Short' }).parentElement!, { target: { value: 'short' } });
+    fireEvent.click(screen.getByRole('button', { name: /review & match/i }));
+    fireEvent.click(await screen.findByRole('radio', { name: /PO-B/ }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/choose Good.*balance/i);
+    expect(screen.getByRole('button', { name: /confirm & receive/i })).toBeDisabled();
+  });
+
   it.each([false, true])('distinguishes siblings and receives only the returned PO allocation, cleanup blocked=%s', async (cleanupBlocked) => {
     let cleanupSpy: ReturnType<typeof vi.spyOn> | undefined;
     if (cleanupBlocked) {

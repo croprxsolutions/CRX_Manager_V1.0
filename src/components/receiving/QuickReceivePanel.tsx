@@ -33,6 +33,7 @@ import { formatUSD as fmt } from '../../lib/money';
 import type {
   Product,
   QuickReceiveItem,
+  QuickReceiveAllocation,
   QuickReceiveMatchResult,
 } from '../../types';
 import { ProductOptionDetails, type ProductOptionPresentationModel } from '../products/ProductOptionPresentation';
@@ -203,6 +204,22 @@ export default function QuickReceivePanel() {
   };
 
   /* ─── step 3 / submission ─── */
+  // A price override sends the requested quantity to one line, capped at its capacity.
+  const allocationCondition = (match: QuickReceiveMatchResult, allocation: QuickReceiveAllocation, condition: string) => {
+    const frozen = receiveIntent.unresolvedIntent?.itemsPayload.find(item => item.po_item_id === allocation.po_item_id);
+    if (frozen) return frozen.condition;
+    const quantity = match.has_multiple_costs ? match.quantity_requested : allocation.quantity_allocated;
+    return condition === 'short' && quantity < allocation.po_remaining_before ? 'short' : 'good';
+  };
+  const needsGood = (match: QuickReceiveMatchResult) => {
+    if (receiveIntent.isIntentLocked || !match.allocations.length) return false;
+    const source = matchReview?.sourceItems.find(item => item.product_id === match.product_id);
+    if (source?.condition !== 'short') return false;
+    const selected = match.has_multiple_costs
+      ? match.allocations.filter(a => a.po_item_id === overrides[match.product_id])
+      : match.allocations;
+    return selected.length > 0 && selected.every(a => allocationCondition(match, a, source.condition) === 'good');
+  };
   const [saving, setSaving] = useState(false);
   const [receiveCount, setReceiveCount] = useState(0);
   const [receiptCleanupFailed, setReceiptCleanupFailed] = useState(false);
@@ -547,6 +564,7 @@ export default function QuickReceivePanel() {
       }
 
       const itemsPayload: QuickReceivePayloadItem[] = [];
+      if (matchResults.some(needsGood)) return;
       for (const match of matchResults) {
         const sourceItem = sourceItems.find((item) => item.product_id === match.product_id);
         if (!sourceItem) continue;
@@ -558,11 +576,11 @@ export default function QuickReceivePanel() {
           // Never more than the chosen line has left: Quick Receive never over-receives (KI-85).
           const chosen = match.allocations.find((allocation) => allocation.po_item_id === manualOverride);
           const quantity = Math.min(match.quantity_requested, chosen?.po_remaining_before ?? 0);
-          if (quantity <= 0) continue;
+          if (!chosen || quantity <= 0) continue;
           itemsPayload.push({
             po_item_id: manualOverride,
             quantity,
-            condition: sourceItem.condition,
+            condition: allocationCondition(match, chosen, sourceItem.condition),
             lot_number: sourceItem.lot_number || null,
             notes: sourceItem.notes || null,
             storage_location: storageLocation,
@@ -572,7 +590,7 @@ export default function QuickReceivePanel() {
             itemsPayload.push({
               po_item_id: allocation.po_item_id,
               quantity: allocation.quantity_allocated,
-              condition: sourceItem.condition,
+              condition: allocationCondition(match, allocation, sourceItem.condition),
               lot_number: sourceItem.lot_number || null,
               notes: sourceItem.notes || null,
               storage_location: storageLocation,
@@ -971,7 +989,7 @@ export default function QuickReceivePanel() {
                         </p>
                       </div>
                       <div className="flex gap-2">
-                        {sourceItem && sourceItem.condition !== 'good' && (
+                        {allUnmatched && sourceItem && sourceItem.condition !== 'good' && (
                           <Badge variant={conditionVariant(sourceItem.condition)}>
                             {sourceItem.condition.replace(/_/g, ' ')}
                           </Badge>
@@ -987,6 +1005,11 @@ export default function QuickReceivePanel() {
                     </div>
 
                     {/* Allocations */}
+                    {needsGood(match) && (
+                      <p role="alert" className="mb-2 text-sm text-red-700">
+                        Go back to edit and choose Good for {match.product_name}. Short requires a remaining balance.
+                      </p>
+                    )}
                     {match.allocations.length > 0 && !match.has_multiple_costs && (
                       <div className="space-y-2">
                         {match.allocations.map((alloc) => (
@@ -1005,6 +1028,9 @@ export default function QuickReceivePanel() {
                             </div>
                             <span className="text-sm font-mono text-nav-dark">
                               {alloc.quantity_allocated} units
+                              {sourceItem?.condition === 'short' && (
+                                allocationCondition(match, alloc, sourceItem.condition) === 'short' ? ' · Short' : ' · Good'
+                              )}
                             </span>
                             <span className="text-xs text-secondary">
                               ({alloc.po_remaining_after} left on PO)
@@ -1074,6 +1100,9 @@ export default function QuickReceivePanel() {
                               </div>
                               <span className="text-xs text-secondary">
                                 {alloc.po_remaining_before} remaining
+                                {sourceItem?.condition === 'short' && (
+                                  allocationCondition(match, alloc, sourceItem.condition) === 'short' ? ' · Short' : ' · Good'
+                                )}
                                 {alloc.po_remaining_before < match.quantity_requested && (
                                   <span className="block text-amber-700">
                                     receives {alloc.po_remaining_before}; skips {match.quantity_requested - alloc.po_remaining_before}
@@ -1139,7 +1168,7 @@ export default function QuickReceivePanel() {
             const hasUnresolvedUnmatched = matchResults.some(
               (m) => m.allocations.length > 0 && skippedUnits(m) > 0 && !unmatchedActions[m.product_id],
             );
-            const blocked = !receiveIntent.isIntentLocked && (hasUnresolvedVariance || hasUnresolvedUnmatched);
+            const blocked = !receiveIntent.isIntentLocked && (hasUnresolvedVariance || hasUnresolvedUnmatched || matchResults.some(needsGood));
             const blockReason = hasUnresolvedVariance
               ? 'Pick a PO for each price-variance product before continuing.'
               : hasUnresolvedUnmatched

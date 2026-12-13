@@ -277,7 +277,7 @@ The normal path is `draft` → `submitted` → `fully_received`, passing through
 - `src/pages/PurchaseOrderDetail.tsx` — PO detail with receive modal
 
 ### Receiving flow
-Record only usable goods. Choose **Good** for an expected shipment, including a planned partial delivery. Choose **Short** if fewer usable goods arrived than expected. Short sends an admin notice and leaves any unfilled balance open. Set aside damaged, wrong or mixed goods and use **Create Task** on the PO to report them. With no usable goods, create the task without recording a receipt. Historical conditions remain visible. For an incorrect receipt, an admin reviews the history and reverses the receipt before recording the corrected amount where allowed.
+Record only usable goods. Choose **Good** for an expected shipment, including a planned partial delivery. Choose **Short** if fewer usable goods arrived than expected. A Short receipt must leave a balance. Quick Receive marks filled lines Good and partial lines Short for that product. If all selected lines fill, choose Good. One notice lists the Short lines and opens the first affected PO. Set aside damaged, wrong or mixed goods and use **Create Task** on the PO to report them. With no usable goods, create the task without recording a receipt. Historical conditions remain visible. For an incorrect receipt, an admin reviews the history and reverses the receipt before recording the corrected amount where allowed.
 
 1. Open a submitted PO
 2. Click "Receive Items" to open the two-step receive modal

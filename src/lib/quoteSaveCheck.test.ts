@@ -54,6 +54,13 @@ describe('findQuoteSaveProblems', () => {
     expect(messages({ commissionSplits: starter })).toEqual(['Every commission split needs a recipient']);
   });
 
+  it('refuses a typed negative rate or acres, in either mode', () => {
+    expect(messages({ sections: [section([
+      line({ actual_rate: -2, acres: -40 }),
+      line({ _key: 'l2', calc_mode: 'units_direct', total_units_needed: 5, actual_rate: null, acres: -1 }),
+    ])] })).toEqual(['"Alpha" in "Corn" has a negative rate.', '"Alpha" in "Corn" has negative acres.']);
+  });
+
   it('keeps the customer load error and the unnamed-product fallback', () => {
     expect(messages({ customerId: null, customerLoadError: 'Could not load' })).toEqual(['Could not load']);
     expect(messages({ productName: () => undefined, sections: [section([line({ actual_rate: null })])] }))

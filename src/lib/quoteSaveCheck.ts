@@ -36,6 +36,9 @@ type LineField = Extract<SaveProblemTarget, { kind: 'line' }>['field'];
 
 /** What one product line is missing, each with the box to fix. */
 function lineProblems(item: SaveCheckItem): [LineField, string][] {
+  // The boxes say min 0, but Save is not a form submit, so nothing else stops a typed minus.
+  if ((item.actual_rate ?? 0) < 0) return [['Actual rate', 'has a negative rate.']];
+  if ((item.acres ?? 0) < 0) return [['Acres', 'has negative acres.']];
   // In units_direct mode, only total_units_needed is required.
   if (item.calc_mode === 'units_direct') {
     return (item.total_units_needed ?? 0) <= 0 ? [['Quantity', 'has no units needed set.']] : [];

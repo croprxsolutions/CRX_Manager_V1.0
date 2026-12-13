@@ -2802,8 +2802,14 @@ export default function QuoteBuilder() {
   const [jumpCount, setJumpCount] = useState(0);
   const goToProblem = (target: SaveProblemTarget) => {
     jumpTargetRef.current = target;
-    setActiveTab('products');
+    // Save can be pressed inside a pop-up: close it, or the list and the box stay hidden behind it.
+    setShowPreviewModal(false);
+    setPreviewPdfBlob(null);
+    setConfirmConvertOpen(false);
+    setConfirmBookAsOrderOpen(false);
+    setDuplicateOrderConfirmOpen(false);
     if (target.kind === 'section' || target.kind === 'line') {
+      setActiveTab('products');
       setCollapsedSections((prev) => {
         const next = new Set(prev);
         next.delete(target.sectionKey);
@@ -7537,8 +7543,13 @@ export default function QuoteBuilder() {
       {saveProblems.length > 0 && (
         <div role="region" aria-label="Problems to fix before saving"
           className={`sticky z-20 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 shadow-lg ${hasBottomBar ? 'bottom-[calc(7.5rem+env(safe-area-inset-bottom))]' : 'bottom-4'}`}>
-          <p className="font-semibold">{notSavedMessage(saveProblems.length)}</p>
-          <ul className="max-h-40 overflow-y-auto">
+          <div className="flex items-center justify-between gap-3">
+            <p className="font-semibold">{notSavedMessage(saveProblems.length)}</p>
+            <button type="button" onClick={() => setSaveProblemsFor(null)} className="min-h-11 md:min-h-8 px-2 font-medium underline">
+              Hide
+            </button>
+          </div>
+          <ul className="max-h-24 overflow-y-auto">
             {saveProblems.map((problem, index) => (
               <li key={index}>
                 <button type="button" onClick={() => goToProblem(problem.target)}

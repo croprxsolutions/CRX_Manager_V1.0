@@ -49,6 +49,7 @@ for (const viewport of [{ name: 'desktop', width: 1280, height: 800 }, { name: '
     const problems = page.getByRole('region', { name: 'Problems to fix before saving' });
 
     // No customer yet: it is listed with the rest, not on its own.
+    await page.getByRole('button', { name: 'Add one' }).click();
     await chooseProduct(page);
     await page.getByLabel('Actual rate').fill('');
     await page.getByLabel('Acres', { exact: true }).fill('40');
@@ -96,8 +97,17 @@ for (const viewport of [{ name: 'desktop', width: 1280, height: 800 }, { name: '
     await expect(acresQuestion).toHaveCount(0);
     expect(saveRequests).toBe(0);
 
-    await section1.getByLabel('Actual rate').first().fill('2');
+    // Save quote inside the preview pop-up: the pop-up closes so the list and the box are in sight.
+    await page.getByRole('button', { name: /Preview/ }).first().click();
+    const preview = page.getByRole('dialog', { name: 'Preview and send' });
+    await preview.getByRole('button', { name: 'Save quote', exact: true }).click();
+    await expect(preview).toHaveCount(0);
+    await expect(section1.getByLabel('Actual rate').first()).toBeFocused();
+    await shot(page, `${viewport.name}-from-preview`);
+
+    await problems.getByRole('button', { name: 'Hide' }).click();
     await expect(problems).toHaveCount(0);
+    await section1.getByLabel('Actual rate').first().fill('2');
     await save.click();
     await expect(acresQuestion).toBeVisible();
     await acresQuestion.click();

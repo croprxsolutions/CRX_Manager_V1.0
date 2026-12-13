@@ -344,6 +344,32 @@ describe('AR Aging statement emails with prepayment (#3629)', () => {
     // A clean run ends the retry: the next press is a fresh Send again with a new id.
     await waitFor(() => expect(screen.getByRole('button', { name: /Send again \(2\)/ })).toBeTruthy());
   });
+
+  it('changing the date and back after a partial send still retries with the same id', async () => {
+    await emailAll();
+    H.sendEmail.mockImplementation(async (a: { customer_id: string }) => {
+      if (a.customer_id === 'c2' && H.sendEmail.mock.calls.length <= 2) throw new Error('network');
+      return { success: true };
+    });
+    const press = async (label: RegExp) => {
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Send Statements Again' });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Send again/ }));
+    };
+    await press(/Send again \(2\)/);
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(2));
+    const date = document.querySelector('input[type="date"]') as HTMLInputElement;
+    const original = date.value;
+    fireEvent.change(date, { target: { value: '2026-01-01' } });
+    await waitFor(() => expect(document.querySelector('input[type="date"]')).toBeTruthy());
+    fireEvent.change(document.querySelector('input[type="date"]') as HTMLInputElement, { target: { value: original } });
+    await screen.findByRole('checkbox', { name: 'Select Small Farm' });
+    await press(/Retry the same send \(2\)/);
+    await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(4));
+    const keys = H.sendEmail.mock.calls.map(([a]) => a.idempotency_key as string);
+    expect(keys[2]).toBe(keys[0]);
+    expect(keys[3]).toBe(keys[1]);
+  });
 });
 
 describe('AR Aging reminders with prepayment (#3629)', () => {
@@ -364,6 +390,19 @@ describe('AR Aging reminders with prepayment (#3629)', () => {
     await remind();
     await waitFor(() => expect(H.sendEmail).toHaveBeenCalledTimes(1));
     expect(H.sendEmail.mock.calls[0][0].customer_id).toBe('c2');
+  });
+
+  it('pauses reminders when the As of Date is not today, because the prepayment hold reads that date', async () => {
+    H.reminderCandidates = [candidate('c1', 300)];
+    await renderAging();
+    fireEvent.change(document.querySelector('input[type="date"]') as HTMLInputElement, { target: { value: '2026-01-01' } });
+    const button = await waitFor(() => {
+      const b = screen.getByRole('button', { name: /Send AR Reminders/ }) as HTMLButtonElement;
+      expect(b.disabled).toBe(true);
+      return b;
+    });
+    expect(button.title).toMatch(/set the As of Date to today/i);
+    expect(H.rpcCalls.some((c) => c.name === 'get_ar_reminder_candidates')).toBe(false);
   });
 
   it('refuses to send reminders when the aging list failed to load', async () => {

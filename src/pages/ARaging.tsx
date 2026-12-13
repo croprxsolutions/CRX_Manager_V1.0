@@ -111,6 +111,8 @@ function sendErrorKind(err: unknown): 'failed' | 'unconfirmed' {
   return err instanceof EmailUnconfirmedError ? 'unconfirmed' : 'failed';
 }
 
+const REMINDER_DATE_REASON = 'Reminders use the aging figures for today. Set the As of Date to today to send them.';
+
 export default function ARaging() {
   const { toast } = useToast();
   const { profile } = useAuth();
@@ -678,12 +680,18 @@ export default function ARaging() {
   };
 
   // === A5: Send AR Reminders to all overdue customers ===
+  // The prepayment hold reads the Aging figures for the date on screen, so reminders only run for today.
+  const remindersAllowedForDate = asOfDate === todayInBusinessTz();
   const handleSendARReminders = async () => {
     if (!profile) return;
     setShowARReminderConfirm(false);
     // The prepayment hold needs the Aging figures; without them a prepaid customer would be dunned.
     if (loading || agingFailed || agingData.length === 0) {
       toast('error', 'Reminders are paused until the aging list has loaded, so prepaid customers are not reminded by mistake. Reload the page and try again.');
+      return;
+    }
+    if (!remindersAllowedForDate) {
+      toast('error', REMINDER_DATE_REASON);
       return;
     }
     await runCriticalAction({
@@ -1004,7 +1012,8 @@ export default function ARaging() {
                 size="sm"
                 icon={<Send className="w-4 h-4" />}
                 onClick={() => setShowARReminderConfirm(true)}
-                disabled={agingFailed || loading}
+                disabled={agingFailed || loading || !remindersAllowedForDate}
+                title={remindersAllowedForDate ? undefined : REMINDER_DATE_REASON}
                 loading={sendingReminders}
               >
                 Send AR Reminders
@@ -1055,7 +1064,9 @@ export default function ARaging() {
                 <input
                   type="date"
                   value={asOfDate}
-                  onChange={(e) => { setAsOfDate(e.target.value); setEmailResendId(null); setEmailRetryPending(false); }}
+                  disabled={emailingStatements}
+                  // The resend id is kept across a date change: the email key includes the date, and a half-finished send must retry with the same id.
+                  onChange={(e) => setAsOfDate(e.target.value)}
                   className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                 />
               </div>

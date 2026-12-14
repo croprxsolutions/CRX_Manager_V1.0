@@ -29,7 +29,7 @@ import ConfirmModal from '../ui/ConfirmModal';
 import { Sentry } from '../../lib/sentry';
 import { useToast } from '../ui/Toast';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
-import { dispatchExpired, rejectedBeforeSave, replayMessage, stillAssigned, type DispatchAttempt } from './dispatchRetry';
+import { dispatchExpired, rejectedBeforeSave, replayMessage, stillAssigned } from './dispatchRetry';
 import {
   DISPATCH_STEPS,
   toggleLocation,
@@ -105,7 +105,10 @@ export default function DispatchWizard({
   const dispatchIdem = useIdempotencyKey('dispatch_job_locations', performedBy);
   const pending = useRef<symbol | null>(null);
   const closedRequest = useRef<symbol | null>(null);
-  const attempts = useRef(new Map<string, DispatchAttempt>());
+  const attempts = useRef(new Map<string, {
+    actor: string; payload: DispatchAssignmentPayload[]; assignments: AssignmentMap;
+    sentAt: number; started: number; override: boolean; request: symbol;
+  }>());
   const [retire, setRetire] = useState<string | null>(null);
   const [restore, setRestore] = useState<string | null>(null);
   const [slow, setSlow] = useState(false);
@@ -241,7 +244,7 @@ export default function DispatchWizard({
         toast('error', 'Clear the board filters to see the earlier dispatch before retrying.');
         return;
       }
-      if (dispatchExpired(attempt) || !attempt.payload.every(available) || (attempt.override && !isAdmin)) {
+      if (dispatchExpired(attempt.sentAt, attempt.started) || !attempt.payload.every(available) || (attempt.override && !isAdmin)) {
         setRetire(prior);
         return;
       }

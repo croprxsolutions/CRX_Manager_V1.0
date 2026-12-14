@@ -14,8 +14,8 @@
 --               price_per_acre = ROUND(price_per_unit × rate × rate-unit oz ÷ stock-unit oz, 2)
 --               (the same formula save_quote already uses for 'rate_acres' lines)
 --     no rate:  both NULL (blank)
---   Unit factors are looked up exactly as save_quote does (unit_conversions by lower-case unit, stock
---   unit COALESCE(inventory_unit, unit_size, 'Ea'), missing factor = 1). One trigger covers every
+--   Units are read as the screen reads them (quoteCalc stockUnitOf / rateUnitOf); a blank or unknown
+--   rate or stock unit stores blank, never factor 1 (Luna 2026-12-14). One trigger covers every
 --   writer: save_quote's line UPDATE, _rollover_store_totals_20270417, duplicate and template copies.
 --
 -- NOT CHANGED: quantity, price_per_unit, total_price, profit, margin, quote totals, 'rate_acres' lines,
@@ -35,6 +35,8 @@ CREATE OR REPLACE FUNCTION public._quote_item_per_acre_from_rate_20270428()
  SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
+  v_stock text;
+  v_rate text;
   v_rate_oz numeric;
   v_inv_oz numeric;
 BEGIN
@@ -42,26 +44,43 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  NEW.oz_per_acre := NULL;
+  NEW.price_per_acre := NULL;
   IF COALESCE(NEW.actual_rate, 0) <= 0 THEN
-    NEW.oz_per_acre := NULL;
-    NEW.price_per_acre := NULL;
     RETURN NEW;
   END IF;
 
-  SELECT COALESCE(rc.factor_oz, 1), COALESCE(ic.factor_oz, 1)
-    INTO v_rate_oz, v_inv_oz
+  -- Stock and rate unit as the screen reads them (quoteCalc stockUnitOf / rateUnitOf): seed and each
+  -- count in their own inventory unit, and a blank seed/each rate unit is that unit.
+  SELECT LOWER(BTRIM(CASE WHEN p.product_form IN ('seed', 'each') THEN p.inventory_unit
+                          ELSE COALESCE(p.inventory_unit, p.unit_size) END)),
+         LOWER(BTRIM(CASE WHEN p.product_form IN ('seed', 'each') AND NULLIF(BTRIM(NEW.rate_unit), '') IS NULL
+                          THEN p.inventory_unit ELSE NEW.rate_unit END))
+    INTO v_stock, v_rate
     FROM public.products p
-    LEFT JOIN public.unit_conversions rc ON LOWER(rc.unit) = LOWER(NEW.rate_unit)
-    LEFT JOIN public.unit_conversions ic
-      ON LOWER(ic.unit) = LOWER(COALESCE(p.inventory_unit, p.unit_size, 'Ea'))
    WHERE p.id = NEW.product_id;
 
-  NEW.oz_per_acre := ROUND(NEW.actual_rate * COALESCE(v_rate_oz, 1), 2);
-  NEW.price_per_acre := CASE
-    WHEN COALESCE(v_inv_oz, 1) > 0
-      THEN ROUND(COALESCE(NEW.price_per_unit, 0) * (NEW.actual_rate * COALESCE(v_rate_oz, 1) / COALESCE(v_inv_oz, 1)), 2)
-    ELSE 0
-  END;
+  IF NULLIF(v_stock, '') IS NULL OR NULLIF(v_rate, '') IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  -- Never the fallback factor 1 for an unknown unit: blank instead (Luna, 2026-12-14). The same unit on
+  -- both sides needs no conversion.
+  SELECT factor_oz INTO v_inv_oz FROM public.unit_conversions
+   WHERE LOWER(unit) = v_stock AND factor_oz > 0 ORDER BY unit LIMIT 1;
+  IF v_rate = v_stock THEN
+    v_inv_oz := COALESCE(v_inv_oz, 1);
+    v_rate_oz := v_inv_oz;
+  ELSE
+    SELECT factor_oz INTO v_rate_oz FROM public.unit_conversions
+     WHERE LOWER(unit) = v_rate AND factor_oz > 0 ORDER BY unit LIMIT 1;
+    IF v_rate_oz IS NULL OR v_inv_oz IS NULL THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+
+  NEW.oz_per_acre := ROUND(NEW.actual_rate * v_rate_oz, 2);
+  NEW.price_per_acre := ROUND(COALESCE(NEW.price_per_unit, 0) * (NEW.actual_rate * v_rate_oz / v_inv_oz), 2);
   RETURN NEW;
 END;
 $function$;

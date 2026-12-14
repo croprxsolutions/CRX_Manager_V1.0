@@ -503,6 +503,17 @@ describe('recalcItem', () => {
     expect(result.total_price).toBe(50);
   });
 
+  it('units_direct: a blank or unknown rate unit leaves $/acre and acres blank, never factor 1 (Luna)', () => {
+    const product = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Gallon' });
+    for (const rate_unit of [null, '', 'Bushel']) {
+      const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 50, acres: 1, actual_rate: 0.3, rate_unit });
+      const result = recalcItem(item, product, 1, conversions);
+      expect(result.price_per_acre).toBeNull();
+      expect(result.oz_per_acre).toBeNull();
+      expect(acresForUnits(50, item, product, conversions)).toBeNull();
+    }
+  });
+
   it('acresForUnits: a typed quantity covers quantity ÷ rate acres; no rate gives null', () => {
     const product = makeProduct({ inventory_unit: 'Gallon' });
     expect(acresForUnits(50, { actual_rate: 0.3, rate_unit: 'Gallon' }, product, conversions)).toBe(166.67);

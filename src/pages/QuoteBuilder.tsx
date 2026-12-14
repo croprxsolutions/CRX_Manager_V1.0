@@ -78,7 +78,7 @@ import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine } from '../lib/quoteCalc';
+import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine } from '../lib/quoteCalc';
 import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
@@ -2455,7 +2455,9 @@ export default function QuoteBuilder() {
 
   // A typed quantity fills blank acres as quantity ÷ rate; typed acres stay (Mason, 2026-12-14).
   const typeQuantity = (sectionKey: string, item: LocalItem, product: Product | undefined, value: string) => {
-    const units = value ? parseFloat(value) : null;
+    const typed = value ? parseFloat(value) : null;
+    // Acres follow the quantity as it settles (to the cent), not the raw keystrokes (Luna, 2026-12-14).
+    const units = typed != null && Number.isFinite(typed) ? exactRound2([typed]) : typed;
     const acres = product && !((item.acres ?? 0) > 0) ? acresForUnits(units, item, product, unitConversions) : null;
     if (acres != null) forgetSectionAcres([item._key]);
     updateItem(sectionKey, item._key, {

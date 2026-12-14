@@ -779,6 +779,10 @@ export default function QuoteBuilder() {
   // The late settings reply below reads the current quote's season end, not the one at mount.
   const seasonEndRef = useRef(seasonEnd);
   useEffect(() => { seasonEndRef.current = seasonEnd; }, [seasonEnd]);
+  const applyLoadedExpiry = (q: Pick<Quote, 'id' | 'season' | 'chosen_expiry_date'>) => {
+    setChosenExpiryDate(q.chosen_expiry_date ?? null);
+    setLoadedSeason({ quoteId: q.id, season: q.season ?? null });
+  };
   // Settings "Default Quote Valid Days": where "Pick a date" starts (null = season end).
   const [quoteValidDays, setQuoteValidDays] = useState<number | null>(null);
   // Set when "Pick a date" is chosen before the setting arrives, so the start is redone once it does.
@@ -1847,8 +1851,7 @@ export default function QuoteBuilder() {
       : null);
     setPricingTier({ tier: q.tier, appliedTierCustomerId: loadedCustomer?.id === q.customer_id ? q.customer_id : null });
     pickedBeforeValidDaysRef.current = false;
-    setChosenExpiryDate(q.chosen_expiry_date ?? null);
-    setLoadedSeason({ quoteId: q.id, season: q.season ?? null });
+    applyLoadedExpiry(q);
     setHeaderNotes(q.header_notes || '');
     setFooterNotes(q.footer_notes || '');
     setStatus(q.status);

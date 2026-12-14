@@ -52,6 +52,7 @@ import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import DataTable, { type Column } from '../components/ui/DataTable';
 import { supabase } from '../lib/db';
+import { fetchAllRows } from '../lib/pagedRead';
 import { Sentry } from '../lib/sentry';
 
 interface Row {
@@ -69,11 +70,14 @@ export default function CustomerAccounts() {
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(false);
-    const { data, error } = await supabase
+    // A plain read stops at 1,000 rows; a list the person searches must be read completely.
+    const { data, error } = await fetchAllRows<Row>((from, to) => supabase
       .from('customers')
-      .select('id, farm_name, assigned_tier')
+      .select('id, farm_name, assigned_tier', { count: 'exact' })
       .eq('is_active', true)
-      .order('farm_name');
+      .order('farm_name')
+      .order('id')
+      .range(from, to));
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_customers' } });
       setLoadError(true);
@@ -116,6 +120,16 @@ export default function CustomerAccounts() {
           loadError={loadError}
           onRetry={() => void load()}
           onRowClick={(r) => navigate(`/customers/${r.id}`)}
+          mobileRow={(r) => (
+            <button
+              type="button"
+              onClick={() => navigate(`/customers/${r.id}`)}
+              className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left"
+            >
+              <span className="font-medium">{r.farm_name}</span>
+              {r.assigned_tier != null && <span className="text-sm text-gray-600">Tier {r.assigned_tier}</span>}
+            </button>
+          )}
           emptyTitle="No customers yet"
           emptyDescription="Customers you add show up here with their pricing tier."
         />
@@ -202,14 +216,14 @@ const LINES = [
 export default function DeliveryStopScreen() {
   const navigate = useNavigate();
   return (
-    <div className="phone-touch min-h-screen bg-cream">
+    <div className="phone-touch flex min-h-screen flex-col bg-cream">
       <PhoneHeader
         title="Henderson Farms"
         eyebrow="DEL-00412 · Stop 3 of 8"
         back={{ label: 'My route', onClick: () => navigate('/my-route') }}
         steps={{ labels: ['Arrive', 'Unload', 'Sign', 'Done'], current: 1 }}
       />
-      <div className="p-4">
+      <div className="flex-1 p-4">
         <ul className="divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white">
           {LINES.map((l) => (
             <li key={l.id} className="flex items-center justify-between gap-3 px-4 py-3">

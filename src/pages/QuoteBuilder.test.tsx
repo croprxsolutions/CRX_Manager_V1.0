@@ -3176,6 +3176,24 @@ describe('QuoteBuilder', () => {
       expect(screen.getByRole('button', { name: 'Mark as presented' })).toBeDisabled();
     });
 
+    it('hides the PDF totals only for this quote: redraws the preview, locks during an email, resets on another quote', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', email: 'grower@example.com', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      mockRpc.mockImplementation((name: string) => (name === 'create_quote_version' ? new Promise(() => {}) : Promise.resolve({ data: null, error: null })));
+      renderQuoteBuilderWithQuoteSwitch(fixture.quote.id, 'quote-b');
+      const lastPdf = () => (mockGenerateQuotePdf.mock.calls.at(-1) as unknown as [{ hide_totals?: boolean }])[0];
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      await waitFor(() => expect(lastPdf().hide_totals).toBe(false));
+      fireEvent.click(screen.getByRole('switch', { name: /Hide totals on the PDF/ }));
+      await waitFor(() => expect(lastPdf().hide_totals).toBe(true));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Email to grower' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Email to grower' }));
+      await waitFor(() => expect(screen.getByRole('switch', { name: /Hide totals on the PDF/ })).toBeDisabled());
+      fireEvent.click(screen.getByText('Jump to quote B'));
+      // The open panel stays; the other quote starts with totals shown.
+      await waitFor(() => expect(screen.getByRole('switch', { name: /Hide totals on the PDF/ })).not.toBeChecked());
+    });
+
     it('drops an older holds read that answers after a newer one (Sol r3 HIGH 2)', async () => {
       const fixture = makeQuoteFixture('sent', 7);
       const section = { ...fixture.section, confidence: 'firm' };
@@ -3586,6 +3604,68 @@ describe('QuoteBuilder', () => {
 
       expect(expiresTrigger()).toHaveTextContent('Sep 30, 2026 (season end)');
       expect((await saveDraftPayload()).chosen_expiry_date).toBeNull();
+    });
+
+    // 20270428100000 (Mason 2026-12-10): a quote rolled over to a later season runs to that season's end.
+    it('a rolled-over quote for next season opens on next season end', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2027 });
+      renderQuoteBuilder(quote.id);
+      await screen.findByText('Save draft');
+
+      expect(expiresTrigger()).toHaveTextContent('Sep 30, 2027 (season end)');
+      expect(screen.getByText(/Expires Sep 30, 2027/)).toBeInTheDocument();
+      const payload = await saveDraftPayload();
+      expect(payload.chosen_expiry_date).toBeNull();
+      expect(payload.expires_at).toBe('2027-09-30');
+    });
+
+    // Sol 2026-12-14: a rolled-over quote sent before the fix keeps its stored date; the header shows that,
+    // not next season's end, while Expires still offers what a re-send would store.
+    it('a sent quote shows its stored expiry, not a re-worked one', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2027, status: 'sent', expires_at: '2026-09-30' });
+      renderQuoteBuilder(quote.id);
+
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+      expect(screen.queryByText(/Expires Sep 30, 2027/)).not.toBeInTheDocument();
+    });
+
+    // Codex on #3850: Revise quote (no reload) prints what the revision's next send stores, not the stored date.
+    it('revising that sent quote shows the season end its next send stores', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2027, status: 'sent', expires_at: '2026-09-30' });
+      renderQuoteBuilder(quote.id);
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Revise quote' }));
+      expect(await screen.findByText(/Expires Sep 30, 2027/)).toBeInTheDocument();
+    });
+
+    // Sol 2026-12-14 round 2: a revised quote's pick switched back to season end shows the season end the next send stores.
+    it('a revised quote with a pick switched to season end shows the season end', async () => {
+      const quote = serveDraft({ chosen_expiry_date: '2026-12-15', status: 'revised', expires_at: '2026-12-15' });
+      renderQuoteBuilder(quote.id);
+      expect(await screen.findByText(/Expires Dec 15, 2026/)).toBeInTheDocument();
+
+      await waitFor(() => expect(expiresTrigger()).toBeEnabled());
+      fireEvent.click(expiresTrigger());
+      fireEvent.click(screen.getByRole('option', { name: 'Sep 30, 2026 (season end)' }));
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+    });
+
+    // Sol 2026-12-14 round 3: a saved, unsent revision with its pick cleared shows what its next send stores.
+    it('a saved revision with its pick cleared shows the season end, not the old stored pick', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, status: 'revised', expires_at: '2026-12-15' });
+      renderQuoteBuilder(quote.id);
+
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+      expect(screen.queryByText(/Expires Dec 15, 2026/)).not.toBeInTheDocument();
+    });
+
+    it('a quote with an earlier season keeps this season end', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2025 });
+      renderQuoteBuilder(quote.id);
+      await screen.findByText('Save draft');
+
+      expect(expiresTrigger()).toHaveTextContent('Sep 30, 2026 (season end)');
     });
   });
 
@@ -7744,7 +7824,7 @@ describe('QuoteBuilder', () => {
         mockGenerateQuotePdf.mockImplementationOnce(() => Promise.reject(new Error('boom')) as never);
         fireEvent.click(within(dialog).getByRole('button', { name: 'Category' }));
         await advance(200);
-        expect(screen.getByText('Preview could not update. Download and email use the columns you picked.')).toBeInTheDocument();
+        expect(screen.getByText('Preview could not update. Download and email use the columns and totals setting you picked.')).toBeInTheDocument();
         expect(screen.getByTestId('pdf-preview')).toHaveAttribute('data-tag', 'A');
 
         mockGenerateQuotePdf.mockImplementationOnce(() => tagged('D'));

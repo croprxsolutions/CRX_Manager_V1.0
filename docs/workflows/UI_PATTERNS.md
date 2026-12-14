@@ -50,7 +50,7 @@ UI polish keeps saving, permissions, totals and other app behaviour unchanged.
 
 Follow `.claude/skills/new-page/SKILL.md` — it is the maintained step-by-step source. In short:
 
-1. **Create the page component** in `src/pages/` as a `default` export (required for lazy loading).
+1. **Create the page component** in `src/pages/` as a `default` export (required for lazy loading), starting from the skill's Style D starter for its kind: list page, settings or record page, or phone screen.
 2. **Add the lazy import** in `src/appPages.tsx`, the shared page list:
 
    ```typescript
@@ -429,7 +429,7 @@ The rules for screens built or redesigned with the kit in `src/components/ui/`. 
 
 ## Style D: Compact and Bold
 
-The app-wide look Mason chose on 2026-11-02. It joins packed, label-left rows with bold headings and section icons. Every new screen follows it, and every screen rebuilt in the look-and-feel program moves to it. The mockups (Settings on desktop, a field stop on a phone) are reference pictures, not code. Name every colour by its token; the hex codes below are only there so you can match the mockups.
+The app-wide look Mason chose on 2026-11-02. It joins packed, label-left rows with bold headings and section icons. Every new screen follows it, and every screen rebuilt in the look-and-feel program moves to it. It also follows `DESIGN.md` › Do's and Don'ts › Looks generated: avoid. The mockups (Settings on desktop, a field stop on a phone) are reference pictures, not code. Name every colour by its token; the hex codes below are only there so you can match the mockups.
 
 ### Desktop
 - **Page title:** a large Barlow Semi Condensed heading (`font-heading`, about 2.25rem, bold) with the light `crx-green` accent word, and one short line under it saying what the page affects.

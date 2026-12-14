@@ -95,7 +95,7 @@ So the map is the **checklist**; the live DB + code are the **truth**. Your job 
 
 ## 3. Step 0 — Freshen the map, then load its claims
 
-1. **Freshen** (so the map reflects current code): `npm run generate-map`. Note the printed
+1. **Freshen** only in a disposable copy matching the source under review. Run `npm run generate-map` there and read the map there. Never rewrite the original tracked map. If you cannot isolate the same source, report incomplete evidence. Note the printed
    stats line (`N routes · N RPC calls · N issues`). If `npm` isn't desired, proceed with the
    committed map but **note in the report that the map was not re-freshened**.
 2. **Load claims** into working memory:
@@ -253,8 +253,7 @@ than by missed bugs.** Prefer a short, true report over a long, speculative one.
 
 ## 7. Output — the report file
 
-Write **one** file: `docs/audits/<YYYY-MM-DD>-map-drift-audit.md` (use the real date; ask the
-user or read it from the environment — never fabricate it). Nothing else is written or changed.
+Write one report at `docs/audits/<YYYY-MM-DD>-map-drift-audit.md`. Read today's Chicago date from the host with `node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"`. Leave the source checkout otherwise unchanged.
 
 ```markdown
 # Map-Drift Audit — <YYYY-MM-DD>

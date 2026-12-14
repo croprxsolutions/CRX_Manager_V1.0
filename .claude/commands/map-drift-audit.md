@@ -10,7 +10,7 @@ The full, canonical instructions live in **`docs/audits/map-drift-audit-prompt.m
 
 In summary, that prompt makes you:
 
-- **Step 0** — freshen the map (`npm run generate-map`) and load its claims (the `NODES`/`EDGES` arrays in `docs/app-workflow-map.html` + the hardcoded `DATA_FLOW_EDGES` in `scripts/generate-workflow-map.mjs`).
+- **Step 0** — freshen the map only in an isolated disposable copy of the scoped source (`npm run generate-map`) and load its claims (the `NODES`/`EDGES` arrays in `docs/app-workflow-map.html` + the hardcoded `DATA_FLOW_EDGES` in `scripts/generate-workflow-map.mjs`).
 - **Passes 0–6** — run the seven reconciliation passes against the live DB (project `rhyzpcqhnizqbxphqdkr`) + `src/`:
   0. harvest the map's own auto-checks · 1. asserted-flow verification · 2. RPC reality (missing / overloaded / `search_path`) · 3. lifecycle vs live CHECK constraints · 4. role / RLS coherence · 5. missing connections · 6. **map defects** (where the generator itself is stale).
 - **Adversarial gate** — try to *refute* every BLOCKER/HIGH against live before it enters the report. A finding with no live-confirmed `file:line` / migration / constraint / RPC citation does not count.

@@ -8,7 +8,7 @@ Use "where are we across everything" or "catch me up" for a read-only summary of
 
 Show Mason the status of ALL his parallel work at once — every worktree, every loop, every parked migration — so he doesn't have to ask "where are we at?" in each window separately.
 
-Use this when Mason asks anything like: "where are we", "status", "progress", "catch me up", "what's going on across everything", "how's the other work going".
+Use this for parallel work or “how's the other work going?”. Bare “status” defaults to the current checkout unless the conversation clearly asks for all work.
 
 ## Steps
 

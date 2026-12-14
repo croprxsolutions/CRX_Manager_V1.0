@@ -1,6 +1,6 @@
 Use "is this migration safe?" or "review this migration" to check a CRX database change. Review alone never authorizes application.
 
-Review-only requests end after Step 2. Report the verdict, blockers, other findings, refutations and missing evidence. Never create, replace or delete proof files for a question. Inline SQL is review-only. Steps 3–5 require a separately authorized delivery task with a migration file on disk.
+For review-only requests complete Steps 1–2, verify the evidence below and report. Never create, replace or delete proof files for a question. Inline SQL is review-only. Steps 3–5 require a separately authorized delivery task with a migration file on disk.
 
 ## What this catches
 The B7/B8/B9 (2026-05-26) class and the March-2026 40-bug class: anon-EXECUTE-able SECURITY DEFINER DML, missing `search_path`, missing RLS on new tables, actor-forgery, CHECK-constraint regressions, function-overload collisions, column-name drift, and `updated_at` writes on tables that lack the column.
@@ -18,7 +18,9 @@ Invoke the `migration-review` Workflow with the migration as args:
 The workflow runs `rls-security-reviewer` + `migration-drift-reviewer` + `typescript-types-drift-reviewer` in parallel, then has independent skeptics try to **refute** every BLOCKER (a blocker is only dropped if BOTH skeptics refute it — security-conservative). It returns:
 `{ migration, verdict: 'clean' | 'blocked', realBlockers[], refutedBlockers[], allFindings[], reviewers[] }`.
 
-### 3a. If verdict is `'clean'`
+Check the actual responses of all three reviewers and both independent refutations for each dismissed blocker. A reviewer list or a workflow label alone is insufficient. Missing results, unverified findings or an unresolved HIGH or BLOCKER mean incomplete or blocked. Never call that clean or proceed to proof. Report findings, refutations and gaps. Stop here for questions and inline SQL.
+
+### 3a. Verified clean verdict during authorized delivery
 1. Stamp the proof with the sanctioned wrapper — do NOT hand-write the JSON (it computes
    the timestamp, the guard's slug rule, and the content-binding `queryHash` from the
    on-disk file itself):
@@ -29,8 +31,7 @@ The workflow runs `rls-security-reviewer` + `migration-drift-reviewer` + `typesc
    the proof pair (reviewer-charter half + separate Sol/high half) only on a CLEAN machine verdict —
    there is no way to stamp a proof without that run (a BLOCKERS or failed run mints
    nothing; fix the findings or park the migration).
-   Use the exact on-disk migration name. Proofs expire after 24 hours. Follow ship for the live state check and the required file-based apply path.
-   `apply_migration`, or the guard won't match the proof. Proofs expire after 24 hours (Mason, 2026-10-29; live state is re-checked at apply).
+   Use the exact on-disk migration basename without the .sql extension. Proofs expire after 24 hours. Follow ship for the live state check and the required file-based apply path.
    If the migration is edited after stamping, the hash no longer matches — re-run the
    review, then re-stamp.
 2. Tell Mason it's clean, list any MED/LOW findings as FYI (not blockers), and list the `refutedBlockers` so he can see what was checked and dismissed.

@@ -1,6 +1,6 @@
 Use "is this ready to commit?" to check the current CRX changes before committing. Report findings without committing.
 
-Run a comprehensive pre-commit check on the CRX Manager project. This is the bridge between "I made changes" and "git commit" — it auto-dispatches the right subagent reviewers based on what changed, then runs the local validation suite.
+For a readiness question inspect the diff, run read-only reviews and check existing evidence for this revision. Report missing results as unverified and stop before any installation, build, test run, generated output or change. The full pre-commit procedure below is for authorized implementation or delivery work.
 
 ## Step 1: Detect what changed in this session
 

@@ -27,7 +27,9 @@ node scripts/staging-db-readonly.mjs ref      # confirm fsnjredpmakbmhwowjjt
 
 Run the workflow with `{ target: "staging" }`, then **always** `node scripts/staging-db-readonly.mjs unlock`, even if it failed (a forgotten lock expires after 6 hours). Agents read staging only through `scripts/staging-db-readonly.mjs sql|advisors`; a layer whose evidence does not show the staging ref counts as BLOCKED. In the report, write the target in **Scope** and say "staging" wherever the template below says "live". Production runs keep the Supabase MCP path below.
 
-## Step 0 — Refresh ground truth (do these in parallel)
+## Step 0 — Refresh ground truth
+
+Run the map generator only in an isolated disposable copy matching the source under review. Use the resulting map for the audit and leave the original tracked map untouched. If isolation or source fidelity is unavailable, report incomplete evidence. Check status in the original folder.
 
 ```bash
 npm run generate-map

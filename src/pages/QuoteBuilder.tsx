@@ -1072,6 +1072,8 @@ export default function QuoteBuilder() {
   const [pdfTemplates, setPdfTemplates] = useState<QuotePdfTemplate[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [customColumns, setCustomColumns] = useState<string[] | null>(null);
+  // The customer PDF leaves out section totals and the totals box (several options on one quote). Per session, like the columns.
+  const [hidePdfTotals, setHidePdfTotals] = useState(false);
 
   // Quote template state
   const [quoteTemplates, setQuoteTemplates] = useState<QuoteTemplate[]>([]);
@@ -2026,6 +2028,8 @@ export default function QuoteBuilder() {
     const keepPdfLayout = !!id && keepPdfLayoutForRef.current === id;
     keepPdfLayoutForRef.current = null;
     pdfLayoutPickedRef.current = false;
+    // Hidden totals stay off on another quote, so one quote's choice never hides another's unseen.
+    if (!keepPdfLayout) setHidePdfTotals(false);
     // Fetch PDF templates (non-critical, inline to avoid TDZ issue with useCallback ordering)
     supabase.from('quote_pdf_templates').select('*').order('is_default', { ascending: false })
       .then(({ data }) => {
@@ -3694,6 +3698,7 @@ export default function QuoteBuilder() {
       };
     }),
     totals: { totalPrice: totals.totalPrice },
+    hide_totals: hidePdfTotals,
   });
 
   // === GAP FIX #1: Download Quote as PDF ===
@@ -3974,7 +3979,7 @@ export default function QuoteBuilder() {
         const run = ++previewRunRef.current;
         const doc = await generateQuotePdf(buildQuotePdfData(), columns);
         if (run !== previewRunRef.current) return;
-        previewColumnsKeyRef.current = `${columns.join(',')}|${quoteLoadCount}`;
+        previewColumnsKeyRef.current = `${columns.join(',')}|${quoteLoadCount}|${hidePdfTotals}`;
         setPreviewBuiltKey(previewColumnsKeyRef.current);
         setPreviewPdfBlob(doc.output('blob'));
         setShowPreviewModal(true);
@@ -4212,7 +4217,7 @@ export default function QuoteBuilder() {
   // Line notes print only in a Notes column; the default layout has none.
   const lineNotesPrint = activePdfColumns.includes('notes');
   // Saving from the preview reloads the saved quote, whose prices can differ: that rebuilds it too.
-  const activePreviewKey = `${activePdfColumnsKey}|${quoteLoadCount}`;
+  const activePreviewKey = `${activePdfColumnsKey}|${quoteLoadCount}|${hidePdfTotals}`;
   const buildQuotePdfDataRef = useLatestRef(buildQuotePdfData);
   useEffect(() => {
     if (!showPreviewModal || previewColumnsKeyRef.current === activePreviewKey) {
@@ -7342,6 +7347,12 @@ export default function QuoteBuilder() {
                 </div>
                 <p className="text-sm text-secondary">The preview updates as you pick.</p>
               </fieldset>
+              <Switch
+                label="Hide totals on the PDF"
+                description="Leaves out each section total and the quote total box. Line prices still print."
+                isSelected={hidePdfTotals}
+                onChange={setHidePdfTotals}
+              />
               <div className="flex flex-col gap-1.5 rounded-lg border border-cream-dark bg-cream p-3.5 text-sm">
                 <span className="font-medium text-nav-dark">Sending to</span>
                 <span className="break-all text-nav-dark">{selectedCustomer?.email || 'No email address on file'}</span>

@@ -66,6 +66,8 @@ interface PdfQuoteData {
   header_notes?: string;
   footer_notes?: string;
   sections: PdfQuoteSection[];
+  /** Leaves out each section total and the totals box, for quotes showing several options (Mason 2026-12-14). */
+  hide_totals?: boolean;
   // Selling total only: cost, profit and margin never reach a customer document (PR 10).
   totals: {
     totalPrice: number;
@@ -280,13 +282,21 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
     });
 
     y = (doc as JsPDFWithAutoTable).lastAutoTable.finalY;
-    if (y + 14 > pageBottom) newPage();
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.25);
-    doc.setTextColor(...QUOTE_TEXT);
     const rate = pdfPassRate(section, activeCols);
-    doc.text(`Section total: ${fmt(sectionTotal(section))}${rate != null ? `  ·  ${fmt(rate)} per acre` : ''}`, pageW - margin - 4.5, y + 11, { align: 'right' });
-    y += 16;
+    // Hidden totals keep the pass $/acre: it is a price, not a total (Mason 2026-12-14).
+    const sectionLine = data.hide_totals
+      ? (rate != null ? `${fmt(rate)} per acre` : null)
+      : `Section total: ${fmt(sectionTotal(section))}${rate != null ? `  ·  ${fmt(rate)} per acre` : ''}`;
+    if (sectionLine) {
+      if (y + 14 > pageBottom) newPage();
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.25);
+      doc.setTextColor(...QUOTE_TEXT);
+      doc.text(sectionLine, pageW - margin - 4.5, y + 11, { align: 'right' });
+      y += 16;
+    } else {
+      y += 6;
+    }
 
     if (section.section_notes) {
       doc.setFontSize(8);
@@ -297,44 +307,46 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
   }
 
   // ─── Totals box: each section, then the quote total ───────
-  const totalsX = pageW - margin - QUOTE_TOTALS_WIDTH;
-  doc.setFontSize(8.25);
-  doc.setFont('helvetica', 'normal');
-  const totalsRows = data.sections.map((section) => {
-    const amount = fmt(sectionTotal(section));
-    const rate = pdfPassRate(section, activeCols);
-    const label = rate != null ? [section.section_name, `(${fmt(rate)}/acre)`].filter(Boolean).join(' ') : section.section_name;
-    const labelLines = doc.splitTextToSize(label, QUOTE_TOTALS_WIDTH - doc.getTextWidth(amount) - 9) as string[];
-    return { labelLines, amount };
-  });
-  const totalsH = totalsRows.reduce((h, r) => h + r.labelLines.length * 12, 0) + 40;
-  y += 15;
-  if (y + totalsH > pageBottom) newPage();
-  doc.setDrawColor(...QUOTE_TEXT);
-  doc.setLineWidth(1.5);
-  doc.line(totalsX, y, pageW - margin, y);
-  y += 4;
-  doc.setTextColor(...QUOTE_TEXT);
-  for (const { labelLines, amount } of totalsRows) {
-    // Totals taller than a page carry on over the next one.
-    if (y + labelLines.length * 12 > pageBottom) newPage();
-    // Wrapped lines use the row's 12 pt spacing.
-    doc.text(labelLines, totalsX, y + 10, { lineHeightFactor: 12 / 8.25 });
-    doc.text(amount, pageW - margin, y + 10, { align: 'right' });
-    y += labelLines.length * 12;
+  if (!data.hide_totals) {
+    const totalsX = pageW - margin - QUOTE_TOTALS_WIDTH;
+    doc.setFontSize(8.25);
+    doc.setFont('helvetica', 'normal');
+    const totalsRows = data.sections.map((section) => {
+      const amount = fmt(sectionTotal(section));
+      const rate = pdfPassRate(section, activeCols);
+      const label = rate != null ? [section.section_name, `(${fmt(rate)}/acre)`].filter(Boolean).join(' ') : section.section_name;
+      const labelLines = doc.splitTextToSize(label, QUOTE_TOTALS_WIDTH - doc.getTextWidth(amount) - 9) as string[];
+      return { labelLines, amount };
+    });
+    const totalsH = totalsRows.reduce((h, r) => h + r.labelLines.length * 12, 0) + 40;
+    y += 15;
+    if (y + totalsH > pageBottom) newPage();
+    doc.setDrawColor(...QUOTE_TEXT);
+    doc.setLineWidth(1.5);
+    doc.line(totalsX, y, pageW - margin, y);
+    y += 4;
+    doc.setTextColor(...QUOTE_TEXT);
+    for (const { labelLines, amount } of totalsRows) {
+      // Totals taller than a page carry on over the next one.
+      if (y + labelLines.length * 12 > pageBottom) newPage();
+      // Wrapped lines use the row's 12 pt spacing.
+      doc.text(labelLines, totalsX, y + 10, { lineHeightFactor: 12 / 8.25 });
+      doc.text(amount, pageW - margin, y + 10, { align: 'right' });
+      y += labelLines.length * 12;
+    }
+    y += 5;
+    if (y + 26 > pageBottom) newPage();
+    doc.setDrawColor(...QUOTE_TOTALS_RULE);
+    doc.setLineWidth(0.75);
+    doc.line(totalsX, y, pageW - margin, y);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.75);
+    doc.text('Quote total', totalsX, y + 18);
+    doc.setFontSize(13.5);
+    doc.setTextColor(...CRX_GREEN);
+    doc.text(fmt(data.totals.totalPrice), pageW - margin, y + 18, { align: 'right' });
+    y += 26;
   }
-  y += 5;
-  if (y + 26 > pageBottom) newPage();
-  doc.setDrawColor(...QUOTE_TOTALS_RULE);
-  doc.setLineWidth(0.75);
-  doc.line(totalsX, y, pageW - margin, y);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.75);
-  doc.text('Quote total', totalsX, y + 18);
-  doc.setFontSize(13.5);
-  doc.setTextColor(...CRX_GREEN);
-  doc.text(fmt(data.totals.totalPrice), pageW - margin, y + 18, { align: 'right' });
-  y += 26;
 
   // ─── Bottom note, after the totals ────────────────────────
   if (data.footer_notes) {

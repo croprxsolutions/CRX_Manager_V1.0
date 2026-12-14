@@ -39,8 +39,8 @@ function browserEntry() {
   return JSON.stringify([window.location.href, window.history.state?.key, window.history.state?.idx]);
 }
 
-function savedDraftNotice(id: string | null, number: string | null) {
-  return id && number ? { id, number, status: 'draft' as const } : null;
+function earlierDraft(id: string | null, number: string | null) {
+  return id && number ? { id, number, status: 'unchanged' as const } : null;
 }
 
 function verifySubmission(receipt: { po_id: string; status: string }, poId: string) {
@@ -92,16 +92,16 @@ function NewPurchaseOrder() {
   const [vendors, setVendors] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [writeRole, setWriteRole] = useState(profile?.role);
-  const [checkSubmission, setCheckSubmission] = useState(false);
+  const [retryRefused, setRetryRefused] = useState(false);
   const [writeUncertain, setWriteUncertain] = useState(false);
   const [uncertainAction, setUncertainAction] = useState<'draft' | 'submitted' | null>(null);
   const [savedOrderNotice, setSavedOrderNotice] = useState<{
     id: string;
     number: string;
-    status: 'draft' | 'submitted';
+    status: 'draft' | 'submitted' | 'unchanged';
   } | null>(null);
   const roleChanged = (saving || writeUncertain) && profile?.role !== writeRole;
-  const retryBlocked = roleChanged || checkSubmission;
+  const retryBlocked = roleChanged || retryRefused;
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
   const saveInProgress = useRef<Promise<unknown> | null>(null);
   const pendingWrite = useRef(false);
@@ -224,7 +224,7 @@ function NewPurchaseOrder() {
     setIsDirty(false);
     skipUnsavedPromptRef.current = false;
     setProductSearchOpen(null);
-    setSavedOrderNotice(null);
+    // The router can finish a new entry after the reply. Keep its recovery link until dismissed.
     preselectApplied.current = false;
     preselectTargetKey.current = newLineKey;
     uncertainWriteLocation.current = null;
@@ -347,7 +347,7 @@ function NewPurchaseOrder() {
     }
 
     let confirmedDraft = savedPoNumber;
-    let draftForFailure = savedDraftNotice(savedPoId, savedPoNumber);
+    let draftForFailure: typeof savedOrderNotice = earlierDraft(savedPoId, savedPoNumber);
     const retryingUncertainWrite = pendingWrite.current;
     const startedLocation = uncertainWriteLocation.current ?? {
       key: location.key,
@@ -365,14 +365,14 @@ function NewPurchaseOrder() {
     let submitRefused = false;
     let draftRefused = false;
 
-    const handleRejection = (error: unknown, submitting: boolean) => {
+    const handleRejection = (error: unknown) => {
       const refused = isDefinitiveNewWriteRejection(error, retryingUncertainWrite);
       pendingWrite.current = !refused;
       setWriteUncertain(!refused);
       setUncertainAction(refused ? null : submitStatus);
       if (refused) uncertainWriteLocation.current = null;
-      // A retry refusal does not establish the outcome of the first submission.
-      if (submitting && retryingUncertainWrite && isDefinitiveRpcRejection(error)) setCheckSubmission(true);
+      // A refused retry cannot establish whether the original write committed.
+      if (retryingUncertainWrite && isDefinitiveRpcRejection(error)) setRetryRefused(true);
       return refused;
     };
     const write = runCriticalAction({
@@ -432,7 +432,7 @@ function NewPurchaseOrder() {
           });
 
           if (error) {
-            draftRefused = handleRejection(error, false);
+            draftRefused = handleRejection(error);
             throw error;
           }
 
@@ -471,7 +471,7 @@ function NewPurchaseOrder() {
             p_idempotency_key: submitKey,
           });
           if (submitError) {
-            submitRefused = handleRejection(submitError, true);
+            submitRefused = handleRejection(submitError);
             throw submitError;
           }
           const receipt = assertRpcResult<{ po_id: string; status: string }>(submitData, 'submit_purchase_order');
@@ -561,17 +561,22 @@ function NewPurchaseOrder() {
         <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
           We could not confirm this purchase order update. Its details are locked.{' '}
           {roleChanged ? 'Your role changed. Ask an admin to check the order before continuing.'
-            : checkSubmission ? 'The retry was refused. Check the current order before continuing.'
+            : retryRefused ? 'The retry was refused. Ask an admin to check the original order before correcting it.'
             : 'Retry the same action with the original details before starting another purchase order.'}
-          {retryBlocked && savedPoId && (
-            <a className="ml-2 underline" href={`/purchase-orders/${savedPoId}`}>Check order status</a>
+          {retryBlocked && (
+            <a className="ml-2 underline" href={savedPoId ? `/purchase-orders/${savedPoId}` : '/purchase-orders'}
+              onClick={(event) => { event.preventDefault(); navigate(event.currentTarget.pathname); }}>
+              {savedPoId ? 'Check order status' : 'Check order list'}
+            </a>
           )}
         </div>
       )}
       {savedOrderNotice && (
         <div role="status" className="flex items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-950">
           <span>
-            {savedOrderNotice.number} was {savedOrderNotice.status === 'submitted' ? 'submitted' : 'saved as a draft'} while you opened another reorder.
+            {savedOrderNotice.status === 'unchanged'
+              ? `Changes to ${savedOrderNotice.number} were refused. Check the existing draft.`
+              : `${savedOrderNotice.number} was ${savedOrderNotice.status === 'submitted' ? 'submitted' : 'saved as a draft'} while you opened another reorder.`}
             {' '}<a
               className="font-medium underline"
               href={`/purchase-orders/${savedOrderNotice.id}`}
@@ -670,6 +675,7 @@ function NewPurchaseOrder() {
 
       {productSearchOpen && !saving && !writeUncertain && (
         <NewPurchaseOrderProductPicker
+          open={blocker.state !== 'blocked'}
           products={products}
           isAdmin={isAdmin}
           productsLoadFailed={productsLoadFailed}

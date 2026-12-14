@@ -7,12 +7,16 @@ const state = vi.hoisted(() => ({
   sessionUser: 'user-1' as string | null,
   sessionError: false,
   sessionResolvedError: false,
+  emitSession: null as null | ((event: string, session: { user: {id: string} }) => void),
 }));
 
 vi.mock('react-router-dom', () => ({ useLocation: () => state.location }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: state.toast }) }));
 vi.mock('../lib/db', () => ({
-  supabase: { auth: { onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }), getSession: async () => {
+  supabase: { auth: { onAuthStateChange: (callback: typeof state.emitSession) => {
+    state.emitSession = callback;
+    return { data: { subscription: { unsubscribe: () => { if (state.emitSession === callback) state.emitSession = null; } } } };
+  }, getSession: async () => {
     if (state.sessionResolvedError) {
       state.sessionResolvedError = false;
       return { data: { session: null }, error: new Error('temporary session lookup failure') };
@@ -139,6 +143,20 @@ describe('usePurchaseOrderFeedback', () => {
     const list = renderHook(() => usePurchaseOrderFeedback('original'));
     await waitFor(() => expect(state.toast).toHaveBeenCalledWith('warning', expect.stringContaining('Check the order list')));
     list.unmount();
+  });
+
+  it('delivers a recovery notice off the PO pages when the account is confirmed after both reads fail', async () => {
+    const sender = renderHook(() => usePurchaseOrderFeedback('dashboard-user'));
+    const lateNotify = sender.result.current.notify;
+    sender.unmount();
+    state.sessionUser = 'dashboard-user';
+    state.sessionError = true;
+    state.sessionResolvedError = true;
+    await act(async () => lateNotify('success', 'Draft created'));
+    expect(state.toast).not.toHaveBeenCalled();
+    act(() => state.emitSession?.('TOKEN_REFRESHED', {user: {id: 'dashboard-user'}}));
+    expect(state.toast).toHaveBeenCalledWith('warning', expect.stringContaining('Check the order list'));
+    expect(state.emitSession).toBeNull();
   });
 
   it('keeps a failed session-check recovery notice for its account after the form closes', async () => {

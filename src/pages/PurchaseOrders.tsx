@@ -173,9 +173,10 @@ export default function PurchaseOrders() {
       for (const listener of cancellationListeners) listener();
     };
     void isSameCancellationAccount(userId).then((same) => {
-      if (same) revealNotice(pendingNotice);
+      if (same && authUserIdRef.current === userId) revealNotice(pendingNotice);
       else if (same === null && authUserIdRef.current === userId) {
-        revealNotice('We could not confirm your account during cancellation. Review order statuses before retrying.');
+        // Retain the counts for the next verified visit.
+        toast('warning', 'We could not confirm your account during cancellation. Review order statuses before retrying.');
       }
     });
   }, [cancellationNotice, profile?.id, toast]);
@@ -340,6 +341,10 @@ export default function PurchaseOrders() {
     setRefreshing(true);
     void fetchPOs();
     if (activeTab === 'outstanding') void fetchOutstandingItems();
+    else {
+      fetchOutstandingSeq.current++;
+      setOutstandingItems([]);
+    }
   }, [activeTab, fetchPOs, fetchOutstandingItems]);
 
   useLayoutEffect(() => {
@@ -817,7 +822,7 @@ export default function PurchaseOrders() {
         >
           <Package className="w-4 h-4" />
           Outstanding Items
-          {outstandingItems.length > 0 && (
+          {!cancelling && !outstandingLoading && outstandingItems.length > 0 && (
             <span className={`text-xs px-1.5 py-0.5 rounded-full ${
               activeTab === 'outstanding' ? 'bg-crx-green/10 text-crx-green' : 'bg-gray-100 text-secondary'
             }`}>
@@ -831,7 +836,7 @@ export default function PurchaseOrders() {
       {activeTab === 'all' && (
         <>
           {/* Hide previous counts until the latest read succeeds. */}
-          {!loadFailed && !refreshing && (
+          {!cancelling && !loadFailed && !refreshing && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'draft' ? '' : 'draft')} className="text-left">
               <Card>
@@ -976,7 +981,10 @@ onRowClick={!cancelling && !refreshing ? (row) => navigate(`/purchase-orders/${r
       )}
 
       {/* ─── Outstanding Items Tab ─── */}
-      {activeTab === 'outstanding' && (
+      {activeTab === 'outstanding' && cancelling && (
+        <p role="status">Outstanding items will refresh when cancellations finish.</p>
+      )}
+      {activeTab === 'outstanding' && !cancelling && (
         <>
           {/* Summary Cards: hidden after a failed read, where the totals would read 0 and $0 */}
           {!outstandingLoading && !outstandingFailed && (

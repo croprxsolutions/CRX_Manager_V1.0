@@ -6,7 +6,7 @@ const { mockNavigate, mockRpc, mockToast, mockGenerateIdempotencyKey, mockAuth, 
   mockRpc: vi.fn(),
   mockToast: vi.fn(),
   mockGenerateIdempotencyKey: vi.fn(),
-  mockAuth: { role: 'sales_rep', profileId: 'user-1' },
+  mockAuth: { role: 'sales_rep', profileId: 'user-1', blocked: false },
   // How many upcoming catalog reads fail.
   mockCatalog: {
     failuresLeft: 0,
@@ -101,7 +101,7 @@ vi.mock('../components/ui/Toast', () => ({
 }));
 
 vi.mock('../hooks/useUnsavedChanges', () => ({
-  useUnsavedChanges: () => ({ state: 'unblocked' }),
+  useUnsavedChanges: () => ({ state: mockAuth.blocked ? 'blocked' : 'unblocked', reset: () => { mockAuth.blocked = false; } }),
 }));
 
 vi.mock('../lib/sentry', () => ({
@@ -132,6 +132,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     mockSearch.value = '';
     mockAuth.role = 'sales_rep';
     mockAuth.profileId = 'user-1';
+    mockAuth.blocked = false;
     mockCatalog.failuresLeft = 0;
     mockCatalog.inventoryUnit = null;
     mockCatalog.unitSize = 'Gallon';
@@ -229,19 +230,24 @@ describe('NewPurchaseOrder save and submit workflow', () => {
       mockRpc.mockImplementation((name: string) => name === 'submit_purchase_order'
         ? new Promise(resolve => { finish = resolve; })
         : Promise.resolve({ data: { po_id: 'po-1', po_number: 'PO-1' }, error: null }));
-      await fillValidPurchaseOrder();
+      const form = await fillValidPurchaseOrder();
       fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
       await waitFor(() => expect(finish).toBeDefined());
       window.history.replaceState({ key: 'second' }, '', destination);
       await act(async () => finish({ data: { po_id: 'po-1', status: 'submitted' }, error: null }));
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Purchase order submitted'));
       expect(mockNavigate).not.toHaveBeenCalled();
+      if (destination === '/purchase-orders/new') {
+        mockSearch.location = { key: 'second', pathname: destination, search: '' };
+        form.rerender(<NewPurchaseOrder />);
+        expect(screen.getByRole('link', { name: 'View this order' })).toHaveAttribute('href', '/purchase-orders/po-1');
+      }
     } finally {
       window.history.replaceState(priorState, '', priorUrl);
     }
   });
 
-  it('links the saved draft after a new same-route entry while its save is delayed', async () => {
+  it.each(['/purchase-orders/new', '/purchase-orders/new/'])('separates the earlier draft from the new entry at %s', async (pathname) => {
     let finish!: (result: unknown) => void;
     mockRpc.mockImplementation((name: string) => name === 'save_purchase_order'
       ? new Promise(resolve => { finish = resolve; })
@@ -250,7 +256,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
     await waitFor(() => expect(finish).toBeDefined());
 
-    mockSearch.location = { key: 'second', pathname: '/purchase-orders/new', search: '' };
+    mockSearch.location = { key: 'second', pathname, search: '' };
     form.rerender(<NewPurchaseOrder />);
     expect(screen.getByPlaceholderText('Enter or select vendor...')).toHaveValue('Test Vendor');
     expect(screen.getByRole('button', { name: 'Save as Draft' })).toBeDisabled();
@@ -261,6 +267,14 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     });
     expect(await screen.findByRole('status')).toHaveTextContent('PO-DELAYED was saved as a draft while you opened another reorder.');
     expect(screen.getByRole('link', { name: 'View this order' })).toHaveAttribute('href', '/purchase-orders/po-delayed');
+    expect(screen.getByPlaceholderText('Enter or select vendor...')).toHaveValue('');
+    expect(screen.getByRole('button', {name: 'Save as Draft'})).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Select Product' }));
+    fireEvent.click(screen.getByRole('button', { name: /Test Herbicide/ }));
+    fireEvent.change(screen.getAllByRole('spinbutton')[0], { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', {name: 'Save as Draft'}));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(2));
+    expect(mockRpc.mock.calls[1][1].p_po_id).toBeNull();
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
@@ -298,6 +312,19 @@ describe('NewPurchaseOrder save and submit workflow', () => {
 
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it('preserves the picker search when Escape dismisses the unsaved changes prompt', async () => {
+    const form = render(<NewPurchaseOrder />);
+    fireEvent.click(await screen.findByRole('button', {name: 'Select Product'}));
+    fireEvent.change(screen.getByLabelText('Search products'), {target:{value:'Herb'}});
+    mockAuth.blocked = true;
+    form.rerender(<NewPurchaseOrder />);
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+    fireEvent.keyDown(document, {key:'Escape'});
+    form.rerender(<NewPurchaseOrder />);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Search products')).toHaveValue('Herb');
   });
 
   it('keeps the picker keyboard focus inside the dialog and closes with Escape', async () => {
@@ -338,7 +365,10 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     await screen.findByRole('alert');
     expect(mockNavigate).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
-    expect(await screen.findByRole('link', { name: /Check order status/ })).toHaveAttribute('href', '/purchase-orders/po-1');
+    const check = await screen.findByRole('link', { name: /Check order status/ });
+    expect(check).toHaveAttribute('href', '/purchase-orders/po-1');
+    expect(fireEvent.click(check)).toBe(false);
+    expect(mockNavigate).toHaveBeenCalledWith('/purchase-orders/po-1');
     expect(screen.getByRole('button', { name: 'Submit PO' })).toBeDisabled();
     expect(screen.getByRole('alert')).not.toHaveTextContent(/retry the same/i);
     expect(mockRpc).toHaveBeenCalledTimes(3);
@@ -552,6 +582,36 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(screen.queryByRole('button', { name: /Second Herbicide/ })).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent(/details are locked/i);
     expect(screen.getByRole('button', { name: 'Submit PO' })).toBeDisabled();
+  });
+
+  it('describes a refused draft edit without claiming that the changes were saved', async () => {
+    let finish!: (reply: unknown) => void;
+    mockRpc.mockResolvedValueOnce({ data: { po_id: 'po-1', po_number: 'PO-1' }, error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'Submit refused' } })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const form = await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', {name:'Submit PO'}));
+    await waitFor(() => expect(screen.getByRole('button', {name:'Save Draft'})).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Notes printed on the PO (optional)'), {target: {value:'Edited'}});
+    fireEvent.click(screen.getByRole('button', {name:'Save Draft'}));
+    await waitFor(() => expect(finish).toBeDefined());
+    mockSearch.location = { key: 'another', pathname: '/purchase-orders/new', search: '' };
+    form.rerender(<NewPurchaseOrder />);
+    await act(async () => finish({ data: null, error: { code: 'P0001', message: 'Save refused' } }));
+    expect(screen.getByRole('status')).toHaveTextContent('Changes to PO-1 were refused');
+    expect(screen.getByRole('link', {name:'View this order'})).toHaveAttribute('href','/purchase-orders/po-1');
+  });
+
+  it('directs a refused retry to reconciliation without unlocking the original save', async () => {
+    mockRpc.mockResolvedValueOnce({ data:null, error:new Error('No reply') })
+      .mockResolvedValueOnce({ data:null, error:{ code:'P0001', message:'Incompatible unit' } });
+    await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button',{name:'Save as Draft'}));
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button',{name:'Save as Draft'}));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/ask an admin/i));
+    expect(screen.getByRole('button',{name:'Save as Draft'})).toBeDisabled();
+    expect(screen.getByRole('link',{name:'Check order list'})).toHaveAttribute('href','/purchase-orders');
   });
 
   it('links a saved draft and keeps the newer reorder after submission is refused', async () => {

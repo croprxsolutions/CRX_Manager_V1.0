@@ -9,6 +9,7 @@ import type { Product } from '../../types';
 export type PickerProduct = Product & ProductOptionPresentationModel;
 
 interface NewPurchaseOrderProductPickerProps {
+  open: boolean;
   products: PickerProduct[];
   isAdmin: boolean;
   productsLoadFailed: boolean;
@@ -17,6 +18,7 @@ interface NewPurchaseOrderProductPickerProps {
 }
 
 export default function NewPurchaseOrderProductPicker({
+  open,
   products,
   isAdmin,
   productsLoadFailed,
@@ -31,7 +33,7 @@ export default function NewPurchaseOrderProductPicker({
     || !!product.vendor?.toLowerCase().includes(normalizedQuery));
 
   return (
-    <Modal open title="Select Product" onClose={onClose}
+    <Modal open={open} title="Select Product" onClose={onClose}
       footer={<Button variant="secondary" onClick={onClose}>Cancel</Button>}>
       <input
         value={query}

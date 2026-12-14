@@ -3,15 +3,33 @@ import { useLocation } from 'react-router-dom';
 import { useToast } from '../components/ui/Toast';
 import { supabase } from '../lib/db';
 
-const pendingRecoveryUsers = new Set<string>();
+const pendingRecoveryUsers = new Map<string, (() => void) | null>();
 const recoveryListeners = new Set<() => void>();
 export const PURCHASE_ORDERS_CHANGED = 'purchase-orders-changed';
 const RECOVERY_MESSAGE = 'A purchase order update may have completed. Check the order list before retrying.';
 const withoutOrderNumbers = (message: string) => message.replace(/\bPO-[A-Z0-9-]+\b/gi, 'purchase order');
 
-function queueRecovery(userId: string) {
-  pendingRecoveryUsers.add(userId);
+function takeRecovery(userId: string) {
+  pendingRecoveryUsers.get(userId)?.();
+  return pendingRecoveryUsers.delete(userId);
+}
+
+function queueRecovery(userId: string, onVerified?: () => void) {
+  if (!pendingRecoveryUsers.has(userId)) pendingRecoveryUsers.set(userId, null);
+  // A result can arrive on a page without a purchasing listener. Wait for a
+  // verified session there too, without showing another account the result.
+  if (onVerified && !pendingRecoveryUsers.get(userId)) {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user.id === userId && takeRecovery(userId)) onVerified();
+    });
+    pendingRecoveryUsers.set(userId, () => subscription.unsubscribe());
+  }
   for (const listener of recoveryListeners) listener();
+}
+
+// Router paths are case-insensitive and tolerate trailing slashes.
+function sameRoute(left: string, right: string) {
+  return left.replace(/\/+$/, '').toLowerCase() === right.replace(/\/+$/, '').toLowerCase();
 }
 
 // A late PO reply still belongs to its sender, even after another page opens.
@@ -32,7 +50,7 @@ export function usePurchaseOrderFeedback(userId: string | undefined) {
     const checkRecovery = () => {
       if (!pendingRecoveryUsers.has(userId)) return;
       void supabase.auth.getSession().then(({ data, error }) => {
-        if (active && !error && data.session?.user.id === userId && pendingRecoveryUsers.delete(userId)) {
+        if (active && !error && data.session?.user.id === userId && takeRecovery(userId)) {
           toast('warning', RECOVERY_MESSAGE);
         }
       }).catch(() => undefined);
@@ -53,7 +71,7 @@ export function usePurchaseOrderFeedback(userId: string | undefined) {
       toast('warning', RECOVERY_MESSAGE);
       return;
     }
-    queueRecovery(userId);
+    queueRecovery(userId, () => toast('warning', RECOVERY_MESSAGE));
   };
   // The sender may have moved outside purchasing, where no recovery listener is mounted.
   const readSenderSession = async () => {
@@ -86,8 +104,7 @@ export function usePurchaseOrderFeedback(userId: string | undefined) {
     && current.current.search === search
     && owner.current === userId;
   const isCurrentAtPath = (pathname: string) =>
-    current.current?.pathname === pathname
-    && owner.current === userId;
+    !!current.current && sameRoute(current.current.pathname, pathname) && owner.current === userId;
 
   return { isCurrentAtLocation, isCurrentAtPath, notify };
 }

@@ -312,6 +312,8 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Outstanding Items/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled());
     expect(screen.getByRole('button', { name: 'Download PDF' })).toBeDisabled();
+    expect(await screen.findByText(/Outstanding items will refresh/)).toBeVisible();
+    const totalsWhileBusy = screen.queryByText('Total Qty');
     finishFirst({ data: { po_id: 'po1', status: 'cancelled' }, error: null });
     await waitFor(() => expect(H.cancelledIds).toEqual(['po1', 'po2']));
     expect(await screen.findByText('Cancelling PO-1002 (2 of 2)')).toBeVisible();
@@ -322,6 +324,7 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     const unloadAfterBatch = new Event('beforeunload', { cancelable: true });
     fireEvent(window, unloadAfterBatch);
     expect(unloadAfterBatch.defaultPrevented).toBe(false);
+    expect(totalsWhileBusy).toBeNull();
     expect(progressWarning).toMatch(/requests already sent may still complete/i);
     expect(H.cancelledIds).toEqual(['po1', 'po2']);
     expect(H.toast).toHaveBeenCalledWith('success', 'Cancelled 1 purchase order(s)');
@@ -346,6 +349,19 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     await cancelSelected();
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('could not confirm')));
     expect(H.cancelledIds).toEqual([]);
+  });
+
+  it('retains interrupted counts when showing them requires another session check', async () => {
+    H.orders.push({ ...PO, id: 'po2', po_number: 'PO-1002' });
+    const list = render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+    H.sessionFailureReads = [2, 3, 4].map(n => n + H.sessionReads);
+    await cancelSelected(2);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('could not confirm')));
+    list.unmount();
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('1 confirmed, 0 unconfirmed, 1 not attempted')));
+    expect(H.cancelledIds).toEqual(['po1']);
   });
 
   it('uses the final account check to deliver the result without another account lookup', async () => {

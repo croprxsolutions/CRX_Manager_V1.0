@@ -181,6 +181,7 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     expect(mockToast).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(rpcCalls()).toHaveLength(2));
     expect(rpcCalls()[1][1]).toMatchObject({ p_customer_id: 'cust-1', p_total_cents: 50000, p_check_number: '#1234', p_payment_method: 'check', p_confirm_duplicate_token: 'tok-1' });
     expect(rpcCalls()[1][1].p_idempotency_key).toBe(rpcCalls()[0][1].p_idempotency_key);
@@ -207,11 +208,13 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     await fillPayment('#1234');
     fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
     fireEvent.click(await screen.findByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(rpcCalls()).toHaveLength(2));
     expect(rpcCalls()[1][1].p_confirm_duplicate_token).toBe('tok-1');
     // The warning is back for the new token, enabled again.
     await waitFor(() => expect(screen.getByRole('button', { name: /Record Anyway/ })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(rpcCalls()).toHaveLength(3));
     expect(rpcCalls()[2][1].p_confirm_duplicate_token).toBe('tok-2');
     expect(rpcCalls()[2][1].p_idempotency_key).toBe(rpcCalls()[0][1].p_idempotency_key);
@@ -232,6 +235,7 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     await fillPayment('#1234');
     fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
     fireEvent.click(await screen.findByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(rpcCalls()).toHaveLength(2));
     await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
 
@@ -241,6 +245,19 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     expect(rpcCalls()[2][1].p_idempotency_key).toBe(rpcCalls()[0][1].p_idempotency_key);
     expect(rpcCalls()[2][1].p_payment_date).toBe(rpcCalls()[1][1].p_payment_date);
     expect(rpcCalls()[2][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it('one tap on Record Anyway (a double tap on Continue landing on it) records nothing; only a second, separate tap sends it', async () => {
+    tables();
+    refuseUntilToken();
+    await fillPayment('#1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Record Anyway$/ }));
+    expect(await screen.findByRole('button', { name: /^Confirm Record Anyway$/ })).toBeInTheDocument();
+    expect(rpcCalls()).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /^Confirm Record Anyway$/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    expect(rpcCalls()[1][1].p_confirm_duplicate_token).toBe('tok-1');
   });
 
   it('a Record Anyway the database refused outright (nothing saved) no longer fixes the day of the next try', async () => {
@@ -256,6 +273,7 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     await fillPayment('#1234');
     fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
     fireEvent.click(await screen.findByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(rpcCalls()).toHaveLength(2));
     expect(rpcCalls()[1][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
@@ -277,6 +295,7 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
       await screen.findByText('Possible Duplicate Payment');
       vi.setSystemTime(new Date('2026-10-06T06:00:00Z')); // after midnight
       fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
       await waitFor(() => expect(rpcCalls()).toHaveLength(2));
       expect(rpcCalls()[1][1].p_payment_date).toBe('2026-10-05');
     } finally {

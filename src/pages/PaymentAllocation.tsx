@@ -35,6 +35,7 @@ import {
   duplicateCheckMessage,
   readDuplicateOutcome,
   showDuplicateRefusal,
+  useTwoTapRecordAnyway,
   type DuplicateOutcome,
 } from '../lib/paymentDuplicate';
 import {
@@ -240,6 +241,7 @@ export default function PaymentAllocation() {
   // A payment waiting on the user's answer. Each holds what was validated, so the answer saves exactly that.
   const [paymentToConfirm, setPaymentToConfirm] = useState<PaymentToConfirm | null>(null);
   const [duplicateToConfirm, setDuplicateToConfirm] = useState<DuplicateToConfirm | null>(null);
+  const recordAnyway = useTwoTapRecordAnyway(duplicateToConfirm?.outcome);
   // Bumped by every Apply Payment click and by every way out of a warning: a late reply for an earlier attempt
   // may not open a warning (or reuse a token) for the attempt now on screen.
   const submitAttemptRef = useRef(0);
@@ -1297,18 +1299,18 @@ export default function PaymentAllocation() {
       <ConfirmModal
         open={duplicateToConfirm !== null}
         onClose={() => { submitAttemptRef.current += 1; setDuplicateToConfirm(null); }}
-        onConfirm={() => {
+        onConfirm={() => recordAnyway.confirm(() => {
           const refusal = duplicateToConfirm?.outcome.refusal;
           if (duplicateToConfirm && refusal) {
             void executeSubmit(duplicateToConfirm.payment, submitAttemptRef.current,
               { token: refusal.token, paymentDate: duplicateToConfirm.paymentDate });
           }
-        }}
+        })}
         title="Possible Duplicate Payment"
         message={duplicateToConfirm
           ? duplicateCheckMessage(duplicateToConfirm.outcome, duplicateToConfirm.payment.checkNumber || duplicateToConfirm.payment.reference)
           : ''}
-        confirmLabel="Record Anyway"
+        confirmLabel={recordAnyway.label}
         variant="warning"
         loading={submitting}
       />

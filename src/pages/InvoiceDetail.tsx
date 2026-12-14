@@ -19,6 +19,7 @@ import {
   duplicateCheckMessage,
   readDuplicateOutcome,
   showDuplicateRefusal,
+  useTwoTapRecordAnyway,
   type DuplicateOutcome,
 } from '../lib/paymentDuplicate';
 import { requireGroupVersions, requirePostVersion } from '../lib/invoicePostVersion';
@@ -375,6 +376,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   // The database refused a check it already holds a receipt for: waiting on the user's answer. paymentDate is the
   // first attempt's day, sent explicitly by Record Anyway.
   const [duplicatePayment, setDuplicatePayment] = useState<{ outcome: DuplicateOutcome; payment: PaymentEntry; paymentDate: string } | null>(null);
+  const recordAnyway = useTwoTapRecordAnyway(duplicatePayment?.outcome);
   // A refused edited retry: stays in the form until the next attempt, a toast is too short for it.
   const [payRetryRefused, setPayRetryRefused] = useState(false);
   // Moved on by leaving this invoice (or answering the duplicate warning), so a late reply drops its warning.
@@ -3541,15 +3543,15 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       <ConfirmModal
         open={duplicatePayment !== null}
         onClose={() => { payAttemptRef.current += 1; setDuplicatePayment(null); }}
-        onConfirm={() => {
+        onConfirm={() => recordAnyway.confirm(() => {
           const refusal = duplicatePayment?.outcome.refusal;
           if (!duplicatePayment || !refusal) return;
           setPayingInvoice(true);
           void recordPayment(duplicatePayment.payment, payAttemptRef.current, { token: refusal.token, paymentDate: duplicatePayment.paymentDate });
-        }}
+        })}
         title="Possible Duplicate Payment"
         message={duplicatePayment ? duplicateCheckMessage(duplicatePayment.outcome, duplicatePayment.payment.reference) : ''}
-        confirmLabel="Record Anyway"
+        confirmLabel={recordAnyway.label}
         variant="warning"
         loading={payingInvoice}
       />

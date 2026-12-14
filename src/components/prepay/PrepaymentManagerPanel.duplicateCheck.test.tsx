@@ -89,6 +89,7 @@ describe('Prepay Credits: the database duplicate-check warning (#3559)', () => {
     expect(H.logActivity).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(splitCalls()).toHaveLength(2));
     expect(splitCalls()[1][1]).toMatchObject({
       p_customer_id: 'c1', p_reference_number: '4521', p_expected_total_cents: 30000, p_idempotency_key: 'idem-1', p_confirm_duplicate_token: 'tok-9',

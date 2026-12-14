@@ -4,6 +4,7 @@
  * DETAIL (the earlier receipts and a match token). "Record Anyway" resends the same request with that
  * token. The screens no longer look the payment up themselves.
  */
+import { useState } from 'react';
 import { hasRpcCode, RpcErrorCodes } from './db';
 import { formatCents } from './money';
 
@@ -120,4 +121,17 @@ export function duplicateCheckMessage(outcome: DuplicateOutcome, typedNumber?: s
   const more = refusal.matchCount > refusal.matches.length ? ` And ${refusal.matchCount - refusal.matches.length} more.` : '';
   return `${typed}This customer already has ${refusal.matchCount === 1 ? 'a receipt' : `${refusal.matchCount} receipts`} with this check number and amount: `
     + `${lines.join(' ')}${more} Check Payment History first, or ask an admin to. Record it again only if this is a different check.`;
+}
+
+/**
+ * Record Anyway takes two separate taps. The warning opens where the button that sent the save was, so the second tap of
+ * a double tap would otherwise record a duplicate on its own. Each new warning (a new refusal) starts unarmed.
+ */
+export function useTwoTapRecordAnyway(outcome: DuplicateOutcome | undefined) {
+  const [armedFor, setArmedFor] = useState<DuplicateOutcome | null>(null);
+  const armed = outcome !== undefined && armedFor === outcome;
+  return {
+    label: armed ? 'Confirm Record Anyway' : 'Record Anyway',
+    confirm: (record: () => void) => { if (armed) record(); else if (outcome) setArmedFor(outcome); },
+  };
 }

@@ -855,6 +855,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     expect(mockToast).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Payment of $500.00 recorded'));
     expect(payCalls()).toHaveLength(2);
     expect(payCalls()[1][1]).toMatchObject({ p_total_cents: 50000, p_reference_number: '1234', p_payment_method: 'check', p_confirm_duplicate_token: 'tok-1' });
@@ -875,6 +876,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     await submitPayment();
     await screen.findByText('Possible Duplicate Payment');
     fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.anything()));
     await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
 
@@ -901,6 +903,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     await submitPayment();
     await screen.findByText('Possible Duplicate Payment');
     fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(payCalls()).toHaveLength(2));
     expect(payCalls()[1][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());

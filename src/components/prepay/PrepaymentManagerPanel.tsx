@@ -27,7 +27,7 @@ import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCen
 import { logActivity } from '../../lib/activityLogger';
 import { formatCents as fmt } from '../../lib/money';
 import { getIdempotencyBindingRejection } from '../../lib/idempotency';
-import { duplicateCheckMessage, readDuplicateOutcome, showDuplicateRefusal, type DuplicateOutcome } from '../../lib/paymentDuplicate';
+import { duplicateCheckMessage, readDuplicateOutcome, showDuplicateRefusal, useTwoTapRecordAnyway, type DuplicateOutcome } from '../../lib/paymentDuplicate';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../../lib/pagedRead';
 import { toSentryError } from '../../lib/sentryError';
 
@@ -162,6 +162,7 @@ export default function PrepaymentManagerPanel() {
   // The database refused a check it already holds a receipt for. The frozen request is what Record Anyway resends
   // (same retry key, same details) with the database's token.
   const [duplicateCheck, setDuplicateCheck] = useState<{ outcome: DuplicateOutcome; request: CheckSaveRequest } | null>(null);
+  const recordAnyway = useTwoTapRecordAnyway(duplicateCheck?.outcome);
   // Bumped by every Save click and by closing the warning: a late reply for an earlier attempt may not open it.
   const checkAttemptRef = useRef(0);
 
@@ -1186,15 +1187,15 @@ export default function PrepaymentManagerPanel() {
       <ConfirmModal
         open={duplicateCheck !== null}
         onClose={() => { checkAttemptRef.current += 1; setDuplicateCheck(null); }}
-        onConfirm={() => {
+        onConfirm={() => recordAnyway.confirm(() => {
           const refusal = duplicateCheck?.outcome.refusal;
           if (!duplicateCheck || !refusal) return;
           const { request } = duplicateCheck;
           void submitCheck(request, checkAttemptRef.current, refusal.token);
-        }}
+        })}
         title="Possible Duplicate Payment"
         message={duplicateCheck ? duplicateCheckMessage(duplicateCheck.outcome, duplicateCheck.request.referenceNumber) : ''}
-        confirmLabel="Record Anyway"
+        confirmLabel={recordAnyway.label}
         variant="warning"
         loading={savingCheck}
       />

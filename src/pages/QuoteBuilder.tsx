@@ -1240,8 +1240,11 @@ export default function QuoteBuilder() {
   const pickRep = (value: string) => setPickedRep({ id: value === NO_REP ? null : value, load: quoteLoadCount });
   // "Prepared by" needs the staff names; a PDF made before they load would leave the row out without saying so.
   const pdfWaitsForStaff = () => {
-    // Only when the name it needs is not known yet: the signed-in person's own name always is (Sol r2 MED).
-    const needed = shownRepId ?? (quoteId ? (loadedQuoteOwner?.createdBy ?? null) : (profile?.id ?? null));
+    // Only when the name it needs is not known yet: the signed-in person's own name always is (Sol r2 MED). A new
+    // admin quote left alone waits too while its customer has a rep, who can't be checked until the list loads.
+    const customerRep = !quoteId && !pick && profile?.role !== 'sales_rep' && customerRow?.id === customerId
+      ? customerRow?.assigned_sales_rep : null;
+    const needed = shownRepId ?? customerRep ?? (quoteId ? (loadedQuoteOwner?.createdBy ?? null) : (profile?.id ?? null));
     if (staffLoad === 'ready' || !needed || needed === profile?.id) return false;
     toast('warning', staffLoad === 'failed'
       ? "The sales reps couldn't load, so the PDF can't name its rep. Use Retry under Sales rep, then try again."

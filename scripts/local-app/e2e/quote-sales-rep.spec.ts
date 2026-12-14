@@ -281,4 +281,13 @@ test('with the staff list down, a customer change still keeps the rep, and the P
   expect(moved.sent).not.toHaveProperty('salesman_id');
   expect(moved.answer.salesman_id).toBe(otherAdmin.id);
   expect(savedRep(quoteId)).toBe(otherAdmin.id);
+
+  // A new admin quote left alone for a customer with a rep: that rep can't be checked yet, so the PDF waits rather
+  // than naming the admin (Codex App P2).
+  await page.goto('/quotes/new');
+  await pickCustomer(page, farmRep.name);
+  await addLine(page);
+  await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
+  await expect(page.getByText("The sales reps couldn't load, so the PDF can't name its rep.", { exact: false })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Preview and send' })).toHaveCount(0);
 });

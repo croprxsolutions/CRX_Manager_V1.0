@@ -103,6 +103,7 @@ describe('BulkPOImport', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.rpc.mockReset();
     mocks.role = 'admin';
     localStorage.clear();
     mocks.from.mockReturnValue(chainable({ data: [product], error: null }));
@@ -458,7 +459,6 @@ describe('BulkPOImport', () => {
   });
 
   it.each(['timeout', 'gateway timeout', 'rate limit', 'incomplete receipt'])('retries the same document after %s', async problem => {
-    const timer = vi.spyOn(globalThis, 'setTimeout');
     if (problem === 'timeout') {
       mocks.rpc.mockImplementationOnce(() => new Promise(resolve => {
         const signal = mocks.abortSignal.mock.calls[0][0] as AbortSignal;
@@ -469,12 +469,15 @@ describe('BulkPOImport', () => {
         ? { status: problem === 'rate limit' ? 429 : 504, error: { message: 'Gateway timeout' }, data: null }
         : { data: { po_number: 'PO-1001' }, error: null });
     }
-    render(<BulkPOImport {...defaultProps} />);
+    // Let the catalog resolve before matching these files.
+    await act(async () => { render(<BulkPOImport {...defaultProps} />); });
     fireEvent.change(document.querySelector('#po-pdf-upload')!, {
       target: { files: [new File(['one'], 'RETRY.pdf', { type: 'application/pdf' }), new File(['next'], 'NEXT.pdf', { type: 'application/pdf' })] },
     });
     fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
-    fireEvent.click(await screen.findByRole('button', { name: /import 2 pos/i }));
+    const submit = await screen.findByRole('button', { name: /import 2 pos/i });
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    fireEvent.click(submit);
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
     const deadline = timer.mock.calls.find(([, ms]) => ms === 60_000);
     timer.mockRestore();
@@ -509,6 +512,9 @@ describe('BulkPOImport', () => {
     fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent('ask an admin');
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order', expect.objectContaining({
+      p_po_payload: expect.objectContaining({ notes: expect.stringContaining('\nVendor ref: LOST.pdf') }),
+    }));
     expect(defaultProps.onSuccess).toHaveBeenCalledWith([{ vendor: 'Vendor A', reference: 'LOST.pdf' }]);
   });
 

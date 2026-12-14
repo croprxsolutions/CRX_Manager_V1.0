@@ -582,7 +582,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
               status: 'draft',
               submitted_date: null,
               expected_delivery_date: null,
-              notes: noteParts.join('. '),
+              notes: noteParts.join('\n'),
               // PostgreSQL alone derives the durable claim from vendor +
               // reference. This flag opts into that path without trusting a
               // browser-computed Unicode digest.

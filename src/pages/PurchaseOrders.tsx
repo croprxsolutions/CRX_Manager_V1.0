@@ -46,6 +46,9 @@ const PO_SEARCH_KEYS = ['po_number', 'vendor', 'vendorReference'];
 
 function importReference({ notes }: PurchaseOrder) {
   if (!notes?.startsWith('Imported from PDF: ')) return '';
+  const [, reference] = notes.split(/\r?\n/, 2);
+  if (reference?.startsWith('Vendor ref: ')) return reference.slice('Vendor ref: '.length).trim();
+  // Older imports separated fields and appended notes with periods.
   const marker = '. Vendor ref: ';
   const start = notes.lastIndexOf(marker);
   return start < 0 ? '' : notes.slice(start + marker.length).split(/\.\s|[\r\n]/, 1)[0].trim();

@@ -51,6 +51,7 @@ vi.mock('../components/purchase-orders/BulkPOImport', () => ({
     open ? <button onClick={() => onSuccess([
       { vendor: 'Acme Chem', reference: 'INV.503-B' },
       { vendor: 'Acme Chem', reference: 'ABC-42' },
+      { vendor: 'Acme Chem', reference: 'AB. 123' },
     ])}>Close after lost replies</button> : null,
 }));
 
@@ -127,6 +128,7 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
     await screen.findByText('PO-1001');
     H.orders = [
+      { ...PO, id: 'dotted', po_number: 'PO-dotted', notes: 'Imported from PDF: test.pdf\nVendor ref: AB. 123\nVendor date: 2026-12-01\nDelivery at noon' },
       { ...PO, id: 'fresh', po_number: 'PO-fresh', notes: 'Imported from PDF: first.pdf. Vendor ref: INV.503-B. Delivery at noon' },
       { ...PO, id: 'other', po_number: 'PO-other', vendor: 'Other', notes: 'Imported from PDF: second.pdf. Vendor ref: ABC-42' },
       { ...PO, id: 'longer', po_number: 'PO-longer', notes: 'Imported from PDF: third.pdf. Vendor ref: ABC-420' },
@@ -136,6 +138,7 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     fireEvent.click(screen.getByText('Close after lost replies'));
     expect(screen.queryByText('PO-1001')).not.toBeInTheDocument();
     expect(await screen.findByText('PO-fresh')).toBeInTheDocument();
+    expect(screen.getByText('Vendor ref: AB. 123')).toBeInTheDocument();
     expect(screen.getByText('Vendor ref: INV.503-B')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('ask an admin');
     expect(screen.getByRole('alert')).toHaveTextContent('Acme Chem · ABC-42');

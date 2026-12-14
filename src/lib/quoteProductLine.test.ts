@@ -32,24 +32,6 @@ describe('hand picker field mapping (proof 4)', () => {
     });
   });
 
-  it('keeps a price typed before the first product pick, but not across a switch (#3815)', () => {
-    const first = assignQuoteProduct({ product_id: '', actual_rate: null, price_override: 8 }, product, 1);
-    expect([first.price_per_unit, first.price_override, first.price_unit]).toEqual([8, 8, 'Gal']);
-    const perQuart = assignQuoteProduct({ product_id: '', actual_rate: null, price_override: 8, price_unit: 'qt' }, product, 1);
-    expect([perQuart.price_per_unit, perQuart.price_unit]).toEqual([8, 'qt']);
-  });
-
-  it('keeps a typed note on the first pick, and says when it changes a typed rate (#3815)', () => {
-    const noCatalogRate = { ...product, rate_per_acre: null, rate_unit: 'Gal' };
-    const typed = { product_id: '', actual_rate: 32, rate_unit: 'fl oz', notes: 'Rep note' };
-    const first = assignQuoteProduct(typed, noCatalogRate, 1);
-    expect([first.actual_rate, first.rate_unit, first.notes]).toEqual([32, 'Gal', 'Rep note']);
-    expect(rateSwitchNote(typed, first)).toBe('Rate changed from 32 fl oz to 32 Gal');
-    expect(assignQuoteProduct({ product_id: '', actual_rate: null, notes: null }, noCatalogRate, 1).notes).toBe('Quote note');
-    const switched = assignQuoteProduct({ product_id: 'old-product', actual_rate: 12, price_override: 8 }, product, 1);
-    expect([switched.price_per_unit, switched.price_override]).toEqual([10, null]);
-  });
-
   it('matches the hand picker when swapping a seed product onto a saved line', () => {
     const saved = {
       _key: 'existing', id: 'saved-row', product_id: 'old-product', product, sort_order: 3,

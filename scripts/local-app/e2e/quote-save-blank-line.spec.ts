@@ -1,5 +1,5 @@
-// #3815 (Mason, 2026-12-13): Save draft lists a line that has typed values but no product, instead of
-// saving the rest and silently dropping what was typed on it.
+// #3815 (Mason, 2026-12-14): a new quote line's boxes stay locked until a product is picked, so nothing is
+// typed and then dropped by Save draft or put in a unit the product changes. Picking the product opens them.
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { localSql } from './local-db';
@@ -28,7 +28,13 @@ async function signIn(page: Page) {
   await expect(page).not.toHaveURL(/\/login/);
 }
 
-test('Save draft lists a typed line with no product instead of dropping it', async ({ page }) => {
+async function pickProduct(page: Page) {
+  await page.getByRole('button', { name: 'Select product', exact: true }).click();
+  await page.getByPlaceholder(/search by name, SKU, category, or vendor/i).fill(product.name);
+  await page.getByRole('dialog', { name: 'Select Product' }).getByRole('button', { name: new RegExp(product.name) }).click();
+}
+
+test('a line without a product is locked until one is picked, and Save draft saves', async ({ page }) => {
   let saveRequests = 0;
   page.on('request', (request) => { if (request.url().endsWith('/rpc/save_quote')) saveRequests += 1; });
   await signIn(page);
@@ -37,35 +43,30 @@ test('Save draft lists a typed line with no product instead of dropping it', asy
   await page.getByRole('option', { name: new RegExp(`^${farm}`) }).click();
   await expect(async () => {
     await page.getByRole('button', { name: 'Add one' }).click({ timeout: 1000 });
-    await expect(page.getByRole('button', { name: 'Select product', exact: true })).toBeVisible({ timeout: 1000 });
+    await expect(page.getByRole('button', { name: 'Select product', exact: true })).toBeVisible({ timeout: 5000 });
   }).toPass();
-  await page.getByRole('button', { name: 'Select product', exact: true }).click();
-  await page.getByPlaceholder(/search by name, SKU, category, or vendor/i).fill(product.name);
-  await page.getByRole('dialog', { name: 'Select Product' }).getByRole('button', { name: new RegExp(product.name) }).click();
+  await pickProduct(page);
   await page.getByLabel('Actual rate').fill('2');
   await page.getByLabel('Acres', { exact: true }).fill('40');
 
-  // A second line with a typed price and acres but no product.
+  // A second line: every box is locked until its product is picked.
   const section1 = page.getByRole('group', { name: 'Section 1', exact: true });
   await section1.getByRole('button', { name: 'Add product', exact: true }).click();
-  await page.getByLabel('Price per unit').last().fill('8');
+  for (const label of ['Actual rate', 'Quantity', 'Price per unit']) await expect(page.getByLabel(label).last()).toBeDisabled();
+  await expect(page.getByLabel('Acres', { exact: true }).last()).toBeDisabled();
+  await page.getByRole('button', { name: 'Actions for line 2 in Section 1' }).click();
+  await expect(page.getByRole('menuitem', { name: /Add note/ })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await test.info().attach('locked-line', { body: await page.screenshot(), contentType: 'image/png' });
+
+  await pickProduct(page);
+  for (const label of ['Actual rate', 'Quantity', 'Price per unit']) await expect(page.getByLabel(label).last()).toBeEnabled();
+  await expect(page.getByLabel('Price per unit').last()).toHaveValue('10');
   await page.getByLabel('Acres', { exact: true }).last().fill('12');
 
   await page.getByRole('button', { name: 'Save draft', exact: true }).first().click();
-  const problems = page.getByRole('region', { name: 'Problems to fix before saving' });
-  await expect(problems.getByRole('listitem')).toHaveText([
-    'A line in "Section 1" has no product. Pick a product or remove the line.',
-  ]);
-  await expect(page.getByRole('button', { name: 'Select product', exact: true })).toBeFocused();
-  await test.info().attach('typed-line-without-product', { body: await page.screenshot(), contentType: 'image/png' });
-  expect(saveRequests).toBe(0);
-
-  // Following the prompt keeps what was typed: picking the product does not replace the typed price.
-  await page.getByRole('button', { name: 'Select product', exact: true }).click();
-  await page.getByPlaceholder(/search by name, SKU, category, or vendor/i).fill(product.name);
-  await page.getByRole('dialog', { name: 'Select Product' }).getByRole('button', { name: new RegExp(product.name) }).click();
-  await expect(page.getByLabel('Price per unit').last()).toHaveValue('8');
-  await expect(page.getByLabel('Acres', { exact: true }).last()).toHaveValue('12');
-  await expect(problems).toHaveCount(0);
-  await test.info().attach('typed-price-kept', { body: await page.screenshot(), contentType: 'image/png' });
+  await expect(page).toHaveURL(/\/quotes\/[a-f0-9-]{36}$/);
+  await expect(page.getByRole('region', { name: 'Problems to fix before saving' })).toHaveCount(0);
+  expect(saveRequests).toBe(1);
+  await test.info().attach('saved', { body: await page.screenshot(), contentType: 'image/png' });
 });

@@ -312,11 +312,11 @@ const matchesProductCategory = (category: string | null | undefined, filter: Pro
   return filter === 'Fertilizer' ? c.includes('fertilizer') : c === filter.toLowerCase();
 };
 // Number boxes in the line table and cards: 44 px below 768 px, 40 px above.
-const LINE_INPUT = 'w-full min-w-0 h-11 md:h-10 px-2 rounded-lg border text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green';
+const LINE_INPUT = 'w-full min-w-0 h-11 md:h-10 px-2 rounded-lg border text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:bg-gray-50 disabled:cursor-not-allowed';
 // A number and its unit in one box: the input on the left, the unit on a cream strip on the right.
 // The caller adds the border colour (the input's hand-set states tint the whole box).
-const UNIT_BOX = 'flex w-full min-w-0 h-11 md:h-10 items-stretch overflow-hidden rounded-lg border focus-within:border-crx-green focus-within:ring-2 focus-within:ring-crx-green/20';
-const UNIT_BOX_INPUT = 'w-full min-w-0 flex-1 bg-transparent px-1.5 text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none';
+const UNIT_BOX = 'flex w-full min-w-0 h-11 md:h-10 items-stretch overflow-hidden rounded-lg border focus-within:border-crx-green focus-within:ring-2 focus-within:ring-crx-green/20 has-[input:disabled]:bg-gray-50!';
+const UNIT_BOX_INPUT = 'w-full min-w-0 flex-1 bg-transparent px-1.5 text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none disabled:cursor-not-allowed';
 const UNIT_STRIP = 'shrink-0 flex items-center border-l border-gray-200 bg-cream px-2 text-sm text-secondary';
 // The unit Dropdown as the box's right end: its trigger loses its own border and fills the strip.
 // The box clips the trigger's ring, so keyboard focus (RAC's data-focus-visible) tints it and draws an inset ring.
@@ -340,7 +340,7 @@ function rateNoteId(item: LocalItem, hidden: boolean): string | undefined {
 
 /** A line's Acres box. Auto-filled acres stay highlighted, saying where they came from, until the
  *  rep types there or confirms them when saving (Mason, #2445). */
-function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number | null) => void }) {
+function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acres: number | null) => void; disabled: boolean }) {
   const hintId = `line-acres-hint-${item._key}`;
   const unchecked = !!item.acres_prefill && !item.acres_confirmed;
   return (
@@ -351,6 +351,7 @@ function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number
         onChange={(e) => onAcres(e.target.value ? parseFloat(e.target.value) : null)}
         aria-label="Acres"
         aria-describedby={unchecked ? hintId : undefined}
+        disabled={disabled}
         className={`${LINE_INPUT} ${unchecked ? 'border-amber-400 bg-amber-50' : 'border-gray-300'}`}
         step="any"
         min={0}
@@ -2434,9 +2435,7 @@ export default function QuoteBuilder() {
               acres_confirmed: undefined,
               acres_prefill: switched && (item.acres ?? 0) > 0
                 ? (item.acres_prefill ?? 'product_changed') : item.acres_prefill,
-              // A first pick that changes a rate the rep typed says so too (Sol, #3815).
-              rate_note: switched || (!item.product_id && item.actual_rate != null)
-                ? rateSwitchNote(item, assigned, switched && item.calc_mode === 'units_direct') : item.rate_note,
+              rate_note: switched ? rateSwitchNote(item, assigned, item.calc_mode === 'units_direct') : item.rate_note,
             };
             return recalcItem(updated, tier);
           }),
@@ -6117,6 +6116,7 @@ export default function QuoteBuilder() {
                     });
                   }}
                   aria-label="Price per unit"
+                  disabled={!item.product_id}
                   // A stated $0 tier price shows as 0.00, not as a missing price.
                   placeholder={prod ? '0.00' : undefined}
                   className={UNIT_BOX_INPUT}
@@ -6134,7 +6134,7 @@ export default function QuoteBuilder() {
                   }
                   options={unitOptions(item.price_unit, (unit) => `/ ${unit}`)}
                   placeholder="--"
-                  disabled={editLocked}
+                  disabled={editLocked || !item.product_id}
                   className={UNIT_SELECT}
                 />
               </div>
@@ -6192,6 +6192,9 @@ export default function QuoteBuilder() {
           const f = lineFacts(item);
           const { prod, openPicker, allowNoUnit, unitOptions } = f;
           const product = lineProduct(item, f);
+          // Mason, 2026-12-14 (#3815): a line's boxes open once it has a product, so nothing is typed in a unit the
+          // product then changes. Save still lists a no-product line that holds values (filled before this).
+          const noProduct = !item.product_id;
           const rate = (
             <>
               <div className={`${UNIT_BOX} border-gray-300 bg-white`}>
@@ -6209,6 +6212,7 @@ export default function QuoteBuilder() {
                   }
                   aria-label="Actual rate"
                   aria-describedby={rateNoteId(item, customerView)}
+                  disabled={noProduct}
                   className={UNIT_BOX_INPUT}
                   step="any"
                   min={0}
@@ -6225,7 +6229,7 @@ export default function QuoteBuilder() {
                   }
                   options={unitOptions(item.rate_unit, (unit) => unit)}
                   placeholder="--"
-                  disabled={editLocked}
+                  disabled={editLocked || noProduct}
                   className={UNIT_SELECT}
                 />
               </div>
@@ -6238,6 +6242,7 @@ export default function QuoteBuilder() {
           const acres = (
             <LineAcres
               item={item}
+              disabled={noProduct}
               onAcres={(value) => {
                 // Typed by the rep: the section Acres box never refills this line.
                 setSectionAcresFilled((prev) => {
@@ -6278,6 +6283,7 @@ export default function QuoteBuilder() {
                     })
                   }
                   aria-label="Quantity"
+                  disabled={noProduct}
                   className={UNIT_BOX_INPUT}
                   step="any"
                   min={0}
@@ -6311,7 +6317,10 @@ export default function QuoteBuilder() {
               disabled={editLocked}
               items={[
                 ...(prod ? [{ id: 'change', label: 'Change product', onAction: openPicker }] : []),
-                { id: 'note', label: item.notes ? 'Edit note' : 'Add note', onAction: () => setEditingLineNote(item._key) },
+                {
+                  id: 'note', label: item.notes ? 'Edit note' : 'Add note', onAction: () => setEditingLineNote(item._key),
+                  ...(prod ? {} : { disabled: true, disabledReason: 'Pick a product first' }),
+                },
                 {
                   id: 'remove',
                   label: lineNeedsRemoveConfirm({ product_id: item.product_id || null, units_needed: item.total_units_needed, edited: hasUserEnteredItemValues(item) }) ? 'Remove line…' : 'Remove line',

@@ -3611,6 +3611,18 @@ describe('QuoteBuilder', () => {
       expect(screen.queryByText(/Expires Sep 30, 2027/)).not.toBeInTheDocument();
     });
 
+    // Sol 2026-12-14 round 2: a revised quote's pick switched back to season end shows the season end the next send stores.
+    it('a revised quote with a pick switched to season end shows the season end', async () => {
+      const quote = serveDraft({ chosen_expiry_date: '2026-12-15', status: 'revised', expires_at: '2026-12-15' });
+      renderQuoteBuilder(quote.id);
+      expect(await screen.findByText(/Expires Dec 15, 2026/)).toBeInTheDocument();
+
+      await waitFor(() => expect(expiresTrigger()).toBeEnabled());
+      fireEvent.click(expiresTrigger());
+      fireEvent.click(screen.getByRole('option', { name: 'Sep 30, 2026 (season end)' }));
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+    });
+
     it('a quote with an earlier season keeps this season end', async () => {
       const quote = serveDraft({ chosen_expiry_date: null, season: 2025 });
       renderQuoteBuilder(quote.id);

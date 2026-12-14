@@ -790,7 +790,10 @@ export default function QuoteBuilder() {
   const applyLoadedExpiry = (q: Pick<Quote, 'id' | 'season' | 'chosen_expiry_date' | 'status' | 'expires_at'>) => {
     setChosenExpiryDate(q.chosen_expiry_date ?? null);
     setLoadedSeason({
-      quoteId: q.id, season: q.season ?? null, sentExpiry: q.status === 'draft' ? null : q.expires_at || null,
+      // Only a send with no picked date stored a season end; a stored pick never outlives its pick.
+      quoteId: q.id,
+      season: q.season ?? null,
+      sentExpiry: q.status === 'draft' || q.chosen_expiry_date ? null : q.expires_at || null,
     });
   };
   // Settings "Default Quote Valid Days": where "Pick a date" starts (null = season end).

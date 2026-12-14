@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  savedPriceUnit,
   getTierPrice,
   getQuoteTierPrice,
   isTierPriceMissing,
@@ -216,6 +217,20 @@ describe('getConversionFactor', () => {
 // ---------------------------------------------------------------------------
 // recalcItem — core pricing logic
 // ---------------------------------------------------------------------------
+
+describe('savedPriceUnit (#3582)', () => {
+  const product = makeProduct({ inventory_unit: 'Gallon' });
+  it('corrects a stated unit to the unit the saved quantity was counted in', () => {
+    expect(savedPriceUnit({ price_unit: 'Quart', unit_size: 'Gallon', product })).toBe('Gallon');
+    expect(savedPriceUnit({ price_unit: 'Quart', unit_size: null, product })).toBe('Gallon');
+  });
+  it('keeps the quoted quantity unit when the catalog unit changed since', () => {
+    expect(savedPriceUnit({ price_unit: 'Gallon', unit_size: 'Gallon', product: makeProduct({ inventory_unit: 'Quart' }) })).toBe('Gallon');
+  });
+  it('names no unit for a line saved with none', () => {
+    expect(savedPriceUnit({ price_unit: null, unit_size: 'Gallon', product })).toBeNull();
+  });
+});
 
 describe('recalcItem', () => {
   it('prices per the unit it prints: a "/ Quart" pick on a 10-gallon line cannot save $100 for $10/qt (#3582)', () => {

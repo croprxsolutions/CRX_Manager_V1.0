@@ -94,6 +94,15 @@ export function stockUnitOf(product: Product): string | null {
     : product.inventory_unit || product.unit_size;
 }
 
+/**
+ * A saved line's price unit: a stated one is the unit its saved quantity was counted in, kept as unit_size
+ * (#3582). A line saved with none (bulk import) keeps none: naming one would vouch for an unchecked price (Sol).
+ */
+export function savedPriceUnit(line: { price_unit?: string | null; unit_size: string | null; product?: Product | null }): string | null {
+  if (!line.price_unit) return null;
+  return line.unit_size || (line.product ? stockUnitOf(line.product) : null) || line.price_unit;
+}
+
 /** A blank seed/each rate unit means the stock unit, never the 1-oz default. */
 export function rateUnitOf(rateUnit: string | null | undefined, product: Product): string | null {
   return (product.product_form === 'seed' || product.product_form === 'each') && !rateUnit?.trim()

@@ -78,7 +78,7 @@ import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, stockUnitOf } from '../lib/quoteCalc';
+import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, savedPriceUnit } from '../lib/quoteCalc';
 import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
@@ -1825,11 +1825,7 @@ export default function QuoteBuilder() {
             net_margin: item.net_margin ?? 0,
             product: item.product,
             calc_mode: (item.calc_mode as CalcMode) || 'rate_acres',
-            // A stated price unit is the unit the quantity was counted in, kept as unit_size (#3582). A line saved
-            // with none (bulk import) keeps none: naming one would vouch for an unchecked price (Sol).
-            price_unit: item.price_unit
-              ? item.unit_size || (item.product ? stockUnitOf(item.product) : null) || item.price_unit
-              : null,
+            price_unit: savedPriceUnit(item),
           };
         }),
     }));

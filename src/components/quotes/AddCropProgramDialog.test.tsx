@@ -495,6 +495,30 @@ describe('AddCropProgramDialog', () => {
     expect(screen.queryByText(notice)).not.toBeInTheDocument();
   });
 
+  it.each(['second', null])('keeps the reset notice across an intermediate customer %s', (customerId) => {
+    const { update } = openDialog();
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '80' } });
+    update({ customerId, tierApplied: false });
+    update({ customerId: 'third' });
+    expect(acresBox()).toHaveValue('');
+    expect(screen.getByText(/Acres cleared/)).toBeVisible();
+    fireEvent.change(acresBox(), { target: { value: '30' } });
+    expect(screen.queryByText(/Acres cleared/)).not.toBeInTheDocument();
+  });
+
+  it('removes the reset notice when a changed program list clears the selection', () => {
+    const { update } = openDialog();
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '80' } });
+    update({ customerId: 'second' });
+    expect(screen.getByText(/Acres cleared/)).toBeVisible();
+    update({ customerId: 'second', programsRead: {
+      status: 'loaded', settingValue: JSON.stringify([{ ...program, name: 'Replacement' }]),
+    } });
+    expect(screen.queryByText(/Acres cleared/)).not.toBeInTheDocument();
+  });
+
   it('does not report a reset for blank acres', () => {
     const { update } = openDialog();
     pick();

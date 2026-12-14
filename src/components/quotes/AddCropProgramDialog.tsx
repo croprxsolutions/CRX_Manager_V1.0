@@ -217,7 +217,7 @@ type Review = {
 type CommittedVersion = { version: number; shownAt: number };
 
 function resetAcresOnCustomerChange(review: Review, customerChanged: boolean) {
-  return customerChanged ? { acresText: '', acresCleared: review.acresText !== '' } : {};
+  return customerChanged ? { acresText: '', acresCleared: review.acresCleared || review.acresText !== '' } : {};
 }
 
 function reviewAfterInputChange(review: Review, customerId: string | null, programsReady: boolean, fresh: PreviewSnapshot | null): Review {
@@ -263,7 +263,7 @@ function useProgramReview(
   if (settingValue !== undefined && review.settingValue !== settingValue) {
     setReview({
       ...review, customerId, customerPreviewPending: false, settingValue, programsReady, program: null, snapshot: null,
-      ...resetAcresOnCustomerChange(review, customerChanged),
+      acresCleared: false, acresText: customerChanged ? '' : review.acresText,
       message: null, showReviewHint: false, version: review.version + 1,
     });
   } else {

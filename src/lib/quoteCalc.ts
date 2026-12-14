@@ -95,12 +95,11 @@ export function stockUnitOf(product: Product): string | null {
 }
 
 /**
- * A saved line's price unit: a stated one is the unit its saved quantity was counted in, kept as unit_size
- * (#3582). A line saved with none (bulk import) keeps none: naming one would vouch for an unchecked price (Sol).
+ * A saved line's price unit: the unit its saved quantity was counted in, kept as unit_size, else the stock
+ * unit. A line saved with none (bulk import, templates) gets it too (#3582; Mason 2026-12-14: fill it in).
  */
 export function savedPriceUnit(line: { price_unit?: string | null; unit_size: string | null; product?: Product | null }): string | null {
-  if (!line.price_unit) return null;
-  return line.unit_size || (line.product ? stockUnitOf(line.product) : null) || line.price_unit;
+  return line.unit_size || (line.product ? stockUnitOf(line.product) : null) || line.price_unit || null;
 }
 
 /** A blank seed/each rate unit means the stock unit, never the 1-oz default. */
@@ -184,9 +183,9 @@ export function recalcItem<T extends CalcItem>(
   const mode = item.calc_mode || 'rate_acres';
   // Stock unit: inventory_unit, falling back to unit_size for liquid/dry only
   const inventoryUnitFactorOz = getConversionFactor(stockUnitOf(product), conversions);
-  // A stated price unit is always the stock unit the quantity is counted in (#3582). A line with none (bulk
-  // import) keeps none: naming a unit would vouch for a price nobody checked (Sol).
-  const priceUnit = item.price_unit ? { price_unit: stockUnitOf(product) } : {};
+  // The price is always per the stock unit the quantity is counted in, so that is the unit it prints, also on
+  // a line saved with none (#3582; Mason 2026-12-14: fill it in).
+  const priceUnit = 'price_unit' in item ? { price_unit: stockUnitOf(product) } : {};
 
   if (mode === 'units_direct') {
     // User entered total_units_needed directly — skip rate×acres computation

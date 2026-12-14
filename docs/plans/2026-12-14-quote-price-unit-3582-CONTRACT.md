@@ -15,7 +15,7 @@ Read at `origin/staging` d372c5e869 (2026-12-14).
 
 A quote line's price is always per the unit its quantity and total are figured in. The rep can no longer pick a different price unit; the line shows that unit as fixed text. The PDF, the saved line and the job made from it all carry that same unit. No price is converted, no total changes, no database change.
 
-Smallest change, one shared place: `recalcItem` sets `price_unit = stockUnitOf(product)` on every line it prices that states a price unit (a line with none keeps none). New lines (`assignQuoteProduct`) start from the same helper; Duplicate keeps staging's own line (the copy names the stock unit, since it is repriced at today's catalog price). QuoteBuilder replaces the dropdown with the fixed label. A saved line that states a price unit loads with the unit its saved quantity was counted in: its own `unit_size` snapshot (set from the stock unit when the product was picked), else today's stock unit. The PDF prints the quantity and the price in that one unit. Files: `src/lib/quoteCalc.ts`, `src/lib/quoteProductLine.ts`, `src/lib/quotePdf.ts`, `src/lib/quoteProgramImport.ts` (type only), `src/pages/QuoteBuilder.tsx`, tests.
+Smallest change, one shared place: `recalcItem` sets `price_unit = stockUnitOf(product)` on every line it prices, including a line saved with none. New lines (`assignQuoteProduct`) start from the same helper; Duplicate keeps staging's own line (the copy names the stock unit, since it is repriced at today's catalog price). QuoteBuilder replaces the dropdown with the fixed label. A saved line loads with the unit its saved quantity was counted in: its own `unit_size` snapshot (set from the stock unit when the product was picked), else today's stock unit; a line saved with no unit gets it too (Mason, 2026-12-14). The PDF prints the quantity and the price in that one unit. Files: `src/lib/quoteCalc.ts`, `src/lib/quoteProductLine.ts`, `src/lib/quotePdf.ts`, `src/lib/quoteProgramImport.ts` (type only), `src/pages/QuoteBuilder.tsx`, tests.
 
 Authority: unchanged (who may edit or save a quote is not touched).
 
@@ -40,9 +40,11 @@ Screen-only PR into `staging`. No migration.
 
 - Server check: `save_quote` could refuse or overwrite a `price_unit` different from the product's stock unit, so a stale tab or direct API call cannot mislabel. Needs a `save_quote` re-emit (Taha's lane); logged as a known-issue follow-up.
 
-## Open business decisions
+## Business decisions
 
-None. The issue allows either converting or limiting; limiting changes no money and matches every downstream reader. Converting would need `save_quote`, Schedule job and invoices to learn unit conversion, which is a larger money change.
+- **Lines saved with no price unit (bulk import, templates) — Mason, 2026-12-14: A, fill in the stock unit.** The line's total is already figured per the stock unit, so this makes the label match the money and gives Schedule job the right unit. Option B (leave blank and refuse Save/Schedule until the product is re-picked) was declined. Bulk import ignoring a CSV price-unit column is fixed separately (#3931).
+
+Other than that, none. The issue allows either converting or limiting; limiting changes no money and matches every downstream reader. Converting would need `save_quote`, Schedule job and invoices to learn unit conversion, which is a larger money change.
 
 ## Challenge (Astra gpt-6.3-astra high, 2026-12-14, 70 findings) — how each group was settled
 
@@ -61,3 +63,4 @@ None. The issue allows either converting or limiting; limiting changes no money 
 - Catalog stock unit changed after a quote is saved (Luna round 2 MED): pre-existing money error on staging (the math already counts the new unit against the kept price); this change only makes the label match. Follow-up #3926.
 - Lines saved with no price unit (Sol round 2 HIGH): the first build named the stock unit on load and on recalculation for every line, which would vouch for an unchecked bulk-imported price. Now only a stated unit is corrected; a line with none keeps none, as on staging (unit test plus a screen test).
 - Duplicate of a line saved with no unit (Sol round 3 HIGH): the first build dropped Duplicate's own unit line and relied on `recalcItem`, so a copy of a blank-unit line stayed blank and Schedule job fell back to the container size. Duplicate's line is restored as on staging; a screen test covers it. Rounds 1–3 all concerned when a line names its unit; each fix moved the change back toward staging behavior.
+- Sol round 4 HIGH (removing the picker left blank template/import lines with no way to name their unit, so Schedule job fell back to the container size): rounds 2 and 4 pulled opposite ways on the same question, so the stop rule sent it to Mason. His answer (A, 2026-12-14) fills the stock unit in on load and on recalculation.

@@ -7507,11 +7507,11 @@ describe('QuoteBuilder', () => {
       expect(within(box).getByLabelText('Price unit')).toHaveTextContent('/ gal');
     });
 
-    it('a saved line with no price unit (bulk import) keeps none: no unit is vouched for (#3582, Sol)', async () => {
+    it('a saved line with no price unit (bulk import, template) shows its stock unit (#3582, Mason 2026-12-14)', async () => {
       serveLines('Product', { price_unit: null });
       await loaded();
       const box = within(firstRow()).getByRole('spinbutton', { name: 'Price per unit' }).parentElement as HTMLElement;
-      expect(within(box).getByLabelText('Price unit')).toHaveTextContent('--');
+      expect(within(box).getByLabelText('Price unit')).toHaveTextContent('/ gal');
     });
 
     it('the section header always shows the Section total', async () => {
@@ -8297,7 +8297,7 @@ describe('QuoteBuilder load failures', () => {
       expect(document.activeElement).toHaveValue('Pre-emerge corn (copy)');
     });
 
-    it('duplicating a line saved with no price unit gives the copy the stock unit, as a newly picked line (#3582, Sol)', async () => {
+    it('a line saved with no price unit and its duplicate both save the stock unit (#3582, Mason 2026-12-14)', async () => {
       setUpPasses({ items: [{ ...makeQuoteFixture('draft', 7).item, price_unit: null }] });
       const menu = await sectionMenu('Pre-emerge corn');
       fireEvent.click(within(menu).getByRole('menuitem', { name: /Duplicate section/ }));
@@ -8305,7 +8305,7 @@ describe('QuoteBuilder load failures', () => {
       fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
       const [original, copy] = savedSections();
-      expect((original.items[0] as Record<string, unknown>).price_unit).toBeNull();
+      expect((original.items[0] as Record<string, unknown>).price_unit).toBe('gal');
       expect((copy.items[0] as Record<string, unknown>).price_unit).toBe(makeQuoteFixture('draft', 7).product.inventory_unit);
     });
 

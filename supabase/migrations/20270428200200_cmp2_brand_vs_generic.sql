@@ -136,8 +136,9 @@ ALTER TABLE public.product_parent_ingredients
   ADD COLUMN IF NOT EXISTS label_decimal_places smallint
     CONSTRAINT product_parent_ingredients_label_precision CHECK (
       label_decimal_places IS NULL OR (
-        source = 'label' AND strength_value IS NOT NULL AND label_decimal_places BETWEEN 0 AND 10
-        AND strength_value = round(strength_value, label_decimal_places)
+        source = 'label' AND label_decimal_places BETWEEN 0 AND 10
+        -- A printed precision requires a matching strength. CHECK alone accepts unknown.
+        AND (strength_value = round(strength_value, label_decimal_places)) IS TRUE
       )
     );
 COMMENT ON COLUMN public.product_parent_ingredients.label_decimal_places IS

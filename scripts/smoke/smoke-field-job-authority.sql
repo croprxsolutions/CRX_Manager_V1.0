@@ -22,6 +22,8 @@ DECLARE
   payload jsonb;
   stamp timestamptz;
   example record;
+  bad record;
+  sprayed numeric;
   remaining numeric := 1000;
 BEGIN
   SET LOCAL session_replication_role = replica;
@@ -49,6 +51,7 @@ BEGIN
     ('other rep', seller, scheduler, NULL::uuid, false, NULL::text, NULL::text, NULL::text),
     ('creatorless', seller, NULL, NULL, false, NULL, NULL, NULL),
     ('Jobs denied', denied_rep, denied_rep, NULL, false, NULL, NULL, NULL),
+    ('denied seller', denied_rep, scheduler, booking, false, NULL, NULL, NULL),
     ('scheduler', scheduler, scheduler, booking, false, NULL, NULL, NULL),
     ('no seller', scheduler, scheduler, no_seller, false, NULL, NULL, NULL),
     ('mismatched section', seller, seller, booking, false, NULL, NULL, NULL),
@@ -58,7 +61,8 @@ BEGIN
     ('different customer', seller, seller, booking, false, NULL, NULL, NULL),
     ('batch scheduler', scheduler, scheduler, booking, false, NULL, NULL, NULL),
     ('batch seller', seller, scheduler, booking, true, NULL, NULL, NULL),
-    ('trim', scheduler, scheduler, NULL, true, E' Same\n', 'Same', 'Same'),
+    ('trim', scheduler, scheduler, NULL, true, E'\u00a0Same\n', 'Same', 'Same'),
+    ('prior seller', scheduler, scheduler, booking, true, NULL, 'All sprayed', 'All sprayed'),
     ('owner', scheduler, scheduler, NULL, true, 'Planned pass', 'Skipped ditch', E'Planned: Planned pass\nCompletion: Skipped ditch'),
     ('admin', admin_id, NULL, NULL, true, 'Plan', E' \t\n', 'Plan'),
     ('office', office_id, scheduler, booking, true, NULL, 'Late finish', 'Late finish'),
@@ -71,6 +75,10 @@ BEGIN
     k := gen_random_uuid()::text;
     action := gen_random_uuid();
     payload := jsonb_build_object('notes', example.actual);
+    sprayed := CASE WHEN example.label = 'seller' THEN 5 WHEN example.actor = office_id THEN 8 ELSE 10 END;
+    INSERT INTO public.app_settings (setting_key, setting_value)
+      VALUES ('auto_draft_invoice_on_job_completion', (example.actor = office_id)::text)
+      ON CONFLICT (setting_key) DO UPDATE SET setting_value = excluded.setting_value;
     SET LOCAL session_replication_role = replica;
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path,
                              quote_id, quote_section_id, season, notes)
@@ -78,13 +86,17 @@ BEGIN
               CASE WHEN example.label LIKE 'batch %' THEN 'batch' ELSE 'at_completion' END,
               example.linked, CASE WHEN example.label = 'mismatched section' THEN other_section WHEN example.linked = booking THEN section END, 2026, example.plan);
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (job, field, 10, 0);
-    IF example.label = 'partial' THEN
+    IF example.label = 'seller' THEN
+      UPDATE public.job_fields SET acres_to_treat = 5 WHERE job_id = job;
+      INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (job, field_two, 5, 1);
+    ELSIF example.label = 'partial' THEN
       INSERT INTO public.job_location_dispatches (job_id, job_field_id, applicator_id, dispatch_status)
         SELECT job, id, crew, 'dispatched' FROM public.job_fields WHERE job_id = job;
       INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (job, field_two, 10, 1);
       UPDATE public.jobs SET total_acres = 20 WHERE id = job;
     END IF;
     UPDATE public.quotes SET deleted_at = CASE WHEN example.label = 'deleted booking' THEN now() END,
+      salesman_id = CASE example.label WHEN 'denied seller' THEN denied_rep WHEN 'prior seller' THEN scheduler ELSE seller END,
       customer_id = CASE WHEN example.label = 'different customer' THEN gen_random_uuid() ELSE customer END
       WHERE id = booking;
     INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit,
@@ -122,17 +134,69 @@ BEGIN
         RAISE EXCEPTION 'SMOKE_FAIL: % start or retry', example.label;
       END IF;
       RESET ROLE;
-      IF example.label = 'batch seller' THEN CONTINUE; END IF;
+      IF example.label = 'batch seller' THEN
+        PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', office_id, 'role', 'authenticated')::text, true);
+        PERFORM set_config('request.jwt.claim.sub', office_id::text, true);
+        SET LOCAL ROLE authenticated;
+        BEGIN
+          PERFORM public.complete_job(job, payload, office_id, gen_random_uuid()::text);
+          RAISE EXCEPTION 'SMOKE_FAIL: Office closed a batch job';
+        EXCEPTION WHEN raise_exception THEN
+          IF SQLERRM <> 'Not authorized to complete this job' THEN RAISE; END IF;
+        END;
+        RESET ROLE;
+        CONTINUE;
+      END IF;
     END IF;
     SELECT updated_at INTO STRICT stamp FROM public.jobs WHERE id = job;
     k := gen_random_uuid()::text;
+    IF example.actor = office_id AND NOT EXISTS (
+      SELECT 1 FROM public.inventory_holds WHERE source_id = job AND hold_type = 'job'
+    ) THEN RAISE EXCEPTION 'SMOKE_FAIL: missing Office job hold'; END IF;
     SET LOCAL ROLE authenticated;
+    IF example.label IN ('seller', 'office', 'queued office', 'reassigned') THEN
+      payload := payload || jsonb_build_object('field_acres', jsonb_build_array(
+        jsonb_build_object('field_id', field, 'acres_applied', sprayed)));
+      IF example.label = 'seller' THEN
+        payload := jsonb_set(payload, '{field_acres}', (payload->'field_acres') ||
+          jsonb_build_array(jsonb_build_object('field_id', field_two, 'acres_applied', 0)));
+      END IF;
+      IF example.label IN ('seller', 'office') THEN
+        payload := payload || jsonb_build_object('expected_job_updated_at', stamp);
+        FOR bad IN SELECT * FROM (VALUES
+          (jsonb_build_object('notes', '40 acres sprayed'), 'Review the started job%'),
+          (payload - 'expected_job_updated_at', 'Review the started job%'),
+          (payload - 'field_acres', 'Confirm acres sprayed%'),
+          (jsonb_set(payload, '{field_acres}', '[]'), 'Confirm acres sprayed%'),
+          (payload #- '{field_acres,0}', 'Confirm acres sprayed%'),
+          (jsonb_set(payload, '{field_acres,0,acres_applied}', '0'), 'NOTHING_SPRAYED%'),
+          (payload || jsonb_build_object('expected_job_updated_at', stamp - interval '1 second'), 'JOB_CHANGED_SINCE_LOADED%')
+        ) t(input, reason) LOOP
+          BEGIN
+            PERFORM public.complete_job(job, bad.input, example.actor, k);
+            RAISE EXCEPTION 'SMOKE_FAIL: % accepted %', example.label, bad.input;
+          EXCEPTION WHEN raise_exception OR invalid_parameter_value THEN
+            IF SQLERRM NOT LIKE bad.reason THEN RAISE; END IF;
+          END;
+        END LOOP;
+        RESET ROLE;
+        IF NOT EXISTS (SELECT 1 FROM public.jobs WHERE id = job AND status = 'in_progress' AND updated_at = stamp)
+           OR EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = k)
+           OR EXISTS (SELECT 1 FROM public.application_records WHERE source_id = job)
+           OR EXISTS (SELECT 1 FROM public.inventory_transactions WHERE job_id = job)
+           OR EXISTS (SELECT 1 FROM public.invoices WHERE job_id = job) THEN
+          RAISE EXCEPTION 'SMOKE_FAIL: % invalid acres changed job', example.label;
+        END IF;
+        SET LOCAL ROLE authenticated;
+      END IF;
+    END IF;
     IF NOT example.allowed THEN
       BEGIN
         PERFORM public.complete_job(job, payload, example.actor, k);
         RAISE EXCEPTION 'SMOKE_FAIL: % completed', example.label;
       EXCEPTION WHEN raise_exception THEN
-        IF SQLERRM <> 'Not authorized to complete this job' THEN RAISE; END IF;
+        IF SQLERRM <> (CASE WHEN example.actor = crew THEN 'Not authorized to complete this job'
+          ELSE 'This job needs its selling rep or job creator with Jobs access. Ask an admin for help.' END) THEN RAISE; END IF;
       END;
       response := public.stage_offline_action(action, 'complete_job', job, 1, now(), payload, k, stamp);
     ELSIF example.label = 'reassigned' THEN
@@ -146,6 +210,14 @@ BEGIN
       response := public.process_offline_action(action, k);
     ELSE
       IF example.label = 'queued office' THEN
+        response := public.stage_offline_action(action, 'complete_job', job, 1, now(), payload - 'field_acres', k, stamp);
+        IF response->>'status' IS DISTINCT FROM 'received' THEN RAISE EXCEPTION 'SMOKE_FAIL: Office staging %', response; END IF;
+        response := public.process_offline_action(action, k);
+        IF response->>'status' IS DISTINCT FROM 'needs_review' OR response->>'failure_code' IS DISTINCT FROM 'PAYLOAD_INVALID' THEN
+          RAISE EXCEPTION 'SMOKE_FAIL: offline acres refusal %', response;
+        END IF;
+        action := gen_random_uuid();
+        k := gen_random_uuid()::text;
         response := public.stage_offline_action(action, 'complete_job', job, 1, now(), payload, k, stamp);
         IF response->>'status' IS DISTINCT FROM 'received' THEN RAISE EXCEPTION 'SMOKE_FAIL: Office staging %', response; END IF;
         response := public.process_offline_action(action, k)->'result';
@@ -168,9 +240,15 @@ BEGIN
         UPDATE public.quotes SET salesman_id = seller WHERE id = booking;
         SET LOCAL session_replication_role = origin;
       END IF;
-      remaining := remaining - 10;
+      IF example.actor = office_id AND (
+         EXISTS (SELECT 1 FROM public.inventory_holds WHERE source_id = job AND hold_type = 'job')
+         OR EXISTS (SELECT 1 FROM public.invoices WHERE job_id = job)
+         OR NOT EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = job
+           AND event_type = 'auto_draft_skipped' AND performed_by = office_id)
+      ) THEN RAISE EXCEPTION 'SMOKE_FAIL: Office hold or draft'; END IF;
+      remaining := remaining - sprayed;
       IF NOT EXISTS (SELECT 1 FROM public.application_records WHERE source_id = job AND source_type = 'job'
-                     AND notes IS NOT DISTINCT FROM example.filed AND created_by = example.actor)
+                     AND total_acres = sprayed AND notes IS NOT DISTINCT FROM example.filed AND created_by = example.actor)
          OR NOT EXISTS (SELECT 1 FROM public.job_applied_info WHERE job_id = job AND notes IS NOT DISTINCT FROM example.actual)
          OR (SELECT count(*) FROM public.inventory_transactions WHERE job_id = job) <> 1 THEN
         RAISE EXCEPTION 'SMOKE_FAIL: % filing, snapshot or stock', example.label;

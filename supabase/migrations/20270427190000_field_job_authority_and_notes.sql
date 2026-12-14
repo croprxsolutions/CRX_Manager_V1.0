@@ -4,6 +4,7 @@
 -- caller-analysis: start_job :: JobDetail, FieldView. Same public wrapper and actor-bound receipts.
 -- caller-analysis: complete_job :: JobDetail, FieldView and process_offline_action. Same request and result.
 -- caller-analysis: stage_offline_action :: offlineReceipts. Only the job authorization branch changes.
+-- caller-analysis: process_offline_action :: offlineReceipts. Forward the checked job version. Same receipt and delivery contract.
 -- caller-analysis: _start_job_replay_impl_20261015 :: start_job only.
 -- caller-analysis: _complete_job_replay_impl_20261015 :: complete_job only.
 
@@ -17,6 +18,7 @@ BEGIN
       ('public.complete_job(uuid,jsonb,uuid,text)', 'cc89c587c8e71f1b48fe1e2c5effbc9a'),
       ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '4341955eb2acd2815f83d0eb69ded6c1'),
       ('public.stage_offline_action(uuid,text,uuid,integer,timestamptz,jsonb,text,timestamptz)', '6459f1fc5389f2685fa1a675f6026248'),
+      ('public.process_offline_action(uuid,text)', '0461eebf65f23ccc8fe3852375eb9c78'),
       ('public._enforce_job_live_on_open_booking()', '08a8fed5fb807e1763cf40886078fc4c'),
       ('public._field_work_is_office(uuid)', '5904b0c34bc4c0315c39702c20356482'),
       ('public.next_application_record_number()', '5364a8bb55fa9342d8f3c09c03de2ca7'),
@@ -43,31 +45,37 @@ AS $function$
 DECLARE
   v_actor uuid := auth.uid();
   v_job record;
+  v_role text;
 BEGIN
   IF v_actor IS NULL THEN RETURN false; END IF;
-  IF public.is_admin() THEN RETURN true; END IF;
   IF (public.is_office() OR public._field_work_is_office(v_actor)) IS NOT TRUE THEN RETURN false; END IF;
 
   SELECT created_by, quote_id, quote_section_id, customer_id INTO v_job
     FROM public.jobs WHERE id = p_job_id AND deleted_at IS NULL;
   IF NOT FOUND THEN RETURN false; END IF;
-  IF public.is_office() THEN RETURN true; END IF;
-
-  -- _field_work_is_office admits only admins and active reps with Jobs access.
-  IF v_job.quote_id IS NULL THEN
-    RETURN v_job.quote_section_id IS NULL AND v_job.created_by IS NOT DISTINCT FROM v_actor;
-  END IF;
+  SELECT role INTO v_role FROM public.profiles WHERE id = v_actor AND is_active;
+  IF NOT FOUND THEN RETURN false; END IF;
 
   -- Mason, Dec 13: the seller owns a booking job, even when someone else scheduled it.
   -- Match the lock strength of the later reservation sync. Never take these
   -- locks while staging, which still has to wait for the online receipt.
-  IF p_lock THEN
+  IF p_lock AND v_role = 'sales_rep' AND v_job.quote_id IS NOT NULL THEN
     PERFORM 1 FROM public.quotes WHERE id = v_job.quote_id AND salesman_id = v_actor FOR UPDATE;
     IF NOT FOUND THEN RETURN false; END IF;
     IF v_job.quote_section_id IS NOT NULL THEN
       PERFORM 1 FROM public.quote_sections WHERE id = v_job.quote_section_id FOR SHARE;
       IF NOT FOUND THEN RETURN false; END IF;
     END IF;
+  END IF;
+  IF p_lock THEN
+    -- A role or page grant may have changed while waiting for this booking.
+    PERFORM 1 FROM public.profiles WHERE id = v_actor AND is_active AND role = v_role FOR SHARE;
+    IF NOT FOUND THEN RETURN false; END IF;
+  END IF;
+  IF v_role IN ('admin', 'office') THEN RETURN true; END IF;
+  IF v_role <> 'sales_rep' OR public._field_work_is_office(v_actor) IS NOT TRUE THEN RETURN false; END IF;
+  IF v_job.quote_id IS NULL THEN
+    RETURN v_job.quote_section_id IS NULL AND v_job.created_by IS NOT DISTINCT FROM v_actor;
   END IF;
   RETURN EXISTS (
     SELECT 1 FROM public.quotes q
@@ -111,7 +119,7 @@ BEGIN
   END IF;
 
   IF NOT (
-    public._job_staff_can_start_or_complete(p_job_id, true)
+    public._job_staff_can_start_or_complete(p_job_id, v_job.status = 'scheduled')
     OR public._is_job_applicator(p_job_id)  -- KI-73 part C: access ends when the job ends
     OR (is_applicator() AND public._is_dispatched_to_me(p_job_id))
   ) THEN
@@ -206,6 +214,13 @@ BEGIN
       RAISE EXCEPTION 'Not authorized to complete this job';
     END IF;
     PERFORM 1 FROM public.jobs j WHERE j.id = p_job_id FOR NO KEY UPDATE;
+    -- Billing Office has no general read grant. Don't distinguish missing,
+    -- hidden and batch jobs in the refusal on this new path.
+    IF public.is_office() AND NOT EXISTS (
+      SELECT 1 FROM public.jobs j WHERE j.id = p_job_id AND j.deleted_at IS NULL AND j.stock_path = 'at_completion'
+    ) THEN
+      RAISE EXCEPTION 'Not authorized to complete this job';
+    END IF;
     IF EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = p_job_id AND j.stock_path = 'batch') THEN
       RAISE EXCEPTION 'BATCH_JOB_COMPLETION_FORBIDDEN: batch jobs close through field review';
     END IF;
@@ -279,6 +294,7 @@ DECLARE
   v_field_name     text;
   v_field_size     numeric;
   v_given          jsonb := '{}'::jsonb;
+  v_confirm_acres  boolean;
   v_planned        numeric := 0;
   v_applicator_id      uuid;
   v_applicator_name    text;
@@ -365,6 +381,9 @@ BEGIN
       )
     )
   ) THEN
+    IF public.is_sales_rep() THEN
+      RAISE EXCEPTION 'This job needs its selling rep or job creator with Jobs access. Ask an admin for help.';
+    END IF;
     RAISE EXCEPTION 'Not authorized to complete this job';
   END IF;
 
@@ -376,6 +395,15 @@ BEGIN
   IF jsonb_typeof(p_applied_info) = 'object' AND p_applied_info ? 'expected_job_updated_at'
      AND (p_applied_info->>'expected_job_updated_at')::timestamptz IS DISTINCT FROM v_job.updated_at THEN
     RAISE EXCEPTION 'JOB_CHANGED_SINCE_LOADED: This job changed after you opened it. Reload the job and recheck the applied acres before completing.';
+  END IF;
+
+  -- Existing callers keep their previous contract. Never silently use planned
+  -- acres for staff newly admitted by #3711. Ownership was checked above.
+  v_confirm_acres := public.is_office() OR (public.is_sales_rep() AND EXISTS (
+    SELECT 1 FROM public.quotes q WHERE q.id = v_job.quote_id AND q.created_by IS DISTINCT FROM v_actor
+  ));
+  IF v_confirm_acres AND (p_applied_info->>'expected_job_updated_at') IS NULL THEN
+    RAISE EXCEPTION 'Review the started job and confirm acres sprayed for every field before completing. Use a form that supports per-field acres.' USING ERRCODE = '22023';
   END IF;
 
   -- KI-185: the acres sprayed on each job field, by its master field (a field is on a job once:
@@ -414,6 +442,12 @@ BEGIN
       END IF;
       v_given := v_given || jsonb_build_object(v_match::text, v_acres_txt::numeric);
     END LOOP;
+  END IF;
+  IF v_confirm_acres AND (v_given = '{}'::jsonb OR EXISTS (
+    SELECT 1 FROM public.job_fields jf LEFT JOIN public.fields f ON f.id = jf.field_id
+     WHERE jf.job_id = p_job_id AND (f.id IS NULL OR NOT (v_given ? jf.field_id::text))
+  )) THEN
+    RAISE EXCEPTION 'Confirm acres sprayed for every field before completing this job.' USING ERRCODE = '22023';
   END IF;
 
   -- Fires A4's jobs lifecycle trigger → _sync_job_holds releases this job's hold
@@ -567,10 +601,10 @@ BEGIN
     'gallons',
     v_job.vehicle_id, v_weather,
     CASE
-      WHEN coalesce(v_actual_note, '') !~ '[^[:space:]]' THEN
-        CASE WHEN v_job.notes ~ '[^[:space:]]' THEN v_job.notes END
-      WHEN coalesce(v_job.notes, '') !~ '[^[:space:]]'
-        OR btrim(v_job.notes, E' \t\n\r\f\013') = btrim(v_actual_note, E' \t\n\r\f\013') THEN v_actual_note
+      WHEN coalesce(v_actual_note, '') !~ E'[^[:space:]\u00a0]' THEN
+        CASE WHEN v_job.notes ~ E'[^[:space:]\u00a0]' THEN v_job.notes END
+      WHEN coalesce(v_job.notes, '') !~ E'[^[:space:]\u00a0]'
+        OR btrim(v_job.notes, E' \t\n\r\f\013\u00a0') = btrim(v_actual_note, E' \t\n\r\f\013\u00a0') THEN v_actual_note
       ELSE 'Planned: ' || v_job.notes || E'\nCompletion: ' || v_actual_note
     END,
     v_job.season,
@@ -602,7 +636,7 @@ BEGIN
 
   -- KI-185 (Mason, 2026-11-22, answer 4): a job with 0 acres sprayed on every field is not completed; the office cancels it.
   -- A job planned at 0 (blank) acres on every field is not a short spray: it completes and bills its plan, as today (Taha, 2026-12-07).
-  IF v_field_count > 0 AND v_acres_sum = 0 AND v_planned > 0 THEN
+  IF v_acres_sum = 0 AND (v_confirm_acres OR (v_field_count > 0 AND v_planned > 0)) THEN
     RAISE EXCEPTION 'NOTHING_SPRAYED: every field on this job has 0 acres sprayed. Nothing was completed; cancel the job instead.' USING ERRCODE = 'P0001';
   END IF;
 
@@ -1512,3 +1546,279 @@ END;
 $fn$;
 REVOKE ALL ON FUNCTION public.next_application_record_number() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.next_application_record_number() TO service_role;
+
+-- 20260714203709. Only the job path and its refusal message change.
+CREATE OR REPLACE FUNCTION public.process_offline_action(
+  p_client_action_id uuid,
+  p_idempotency_key text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_receipt public.offline_action_receipts%ROWTYPE;
+  v_result jsonb;
+  v_sqlstate text;
+  v_message text;
+  v_failure_code text;
+  v_failure_summary text;
+  v_target_updated_at timestamptz;
+BEGIN
+  IF v_actor IS NULL THEN
+    RAISE EXCEPTION 'AUTH_REQUIRED';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles p
+    WHERE p.id = v_actor AND p.is_active = true
+  ) THEN
+    RAISE EXCEPTION 'NOT_AUTHORIZED: active profile required';
+  END IF;
+  IF p_client_action_id IS NULL OR p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
+    RAISE EXCEPTION 'PAYLOAD_INVALID: action ID and idempotency key are required';
+  END IF;
+
+  SELECT *
+    INTO v_receipt
+    FROM public.offline_action_receipts r
+   WHERE r.client_action_id = p_client_action_id
+   FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'TARGET_NOT_FOUND: offline receipt not found';
+  END IF;
+  IF v_receipt.actor_id IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+  IF v_receipt.idempotency_key IS DISTINCT FROM p_idempotency_key THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSE';
+  END IF;
+
+  IF v_receipt.status = 'succeeded' THEN
+    RETURN jsonb_build_object(
+      'client_action_id', v_receipt.client_action_id,
+      'operation', v_receipt.operation,
+      'entity_id', v_receipt.entity_id,
+      'status', v_receipt.status,
+      'result', v_receipt.result,
+      'attempt_count', v_receipt.attempt_count,
+      'succeeded_at', v_receipt.succeeded_at,
+      'updated_at', v_receipt.updated_at
+    );
+  END IF;
+  IF v_receipt.status = 'needs_review' THEN
+    RAISE EXCEPTION 'OFFLINE_ACTION_NEEDS_REVIEW';
+  END IF;
+
+  -- Re-check immediately before the canonical mutation. This closes the gap
+  -- where staging committed as received, the target changed, and processing
+  -- retried later after a weak-connection interruption.
+  IF v_receipt.entity_snapshot_at IS NOT NULL THEN
+    IF v_receipt.operation = 'complete_delivery' THEN
+      SELECT d.updated_at INTO v_target_updated_at
+      FROM public.deliveries d
+      WHERE d.id = v_receipt.entity_id
+      FOR UPDATE;
+    ELSE
+      -- Take the same per-request lock as online completion before the job lock.
+      PERFORM pg_advisory_xact_lock(hashtextextended('crx:idempotency:' || p_idempotency_key, 0));
+      SELECT j.updated_at INTO v_target_updated_at
+      FROM public.jobs j
+      WHERE j.id = v_receipt.entity_id
+      FOR UPDATE;
+    END IF;
+  END IF;
+
+  IF v_receipt.entity_snapshot_at IS NULL
+     OR v_target_updated_at IS DISTINCT FROM v_receipt.entity_snapshot_at THEN
+    v_failure_code := CASE
+      WHEN v_receipt.entity_snapshot_at IS NULL THEN 'LEGACY_OUTCOME_UNKNOWN'
+      ELSE 'TARGET_STATE_CONFLICT'
+    END;
+    v_failure_summary := CASE
+      WHEN v_receipt.entity_snapshot_at IS NULL
+        THEN 'This saved action does not include a target snapshot. Office review is required before it can run.'
+      ELSE 'The delivery or job changed after this action reached the server. Office review is required.'
+    END;
+    UPDATE public.offline_action_receipts
+       SET status = 'needs_review',
+           failure_code = v_failure_code,
+           failure_summary = v_failure_summary,
+           needs_review_at = now()
+     WHERE client_action_id = p_client_action_id;
+    RETURN jsonb_build_object(
+      'client_action_id', v_receipt.client_action_id,
+      'operation', v_receipt.operation,
+      'entity_id', v_receipt.entity_id,
+      'status', 'needs_review',
+      'failure_code', v_failure_code,
+      'failure_summary', v_failure_summary,
+      'attempt_count', v_receipt.attempt_count
+    );
+  END IF;
+
+  IF v_receipt.attempt_count >= 50 THEN
+    UPDATE public.offline_action_receipts
+       SET status = 'needs_review',
+           failure_code = 'RETRY_LIMIT',
+           failure_summary = 'The server retry limit was reached. Office review is required.',
+           needs_review_at = now()
+     WHERE client_action_id = p_client_action_id;
+    RETURN jsonb_build_object(
+      'client_action_id', v_receipt.client_action_id,
+      'operation', v_receipt.operation,
+      'entity_id', v_receipt.entity_id,
+      'status', 'needs_review',
+      'failure_code', 'RETRY_LIMIT',
+      'failure_summary', 'The server retry limit was reached. Office review is required.'
+    );
+  END IF;
+
+  UPDATE public.offline_action_receipts
+     SET attempt_count = attempt_count + 1,
+         last_attempt_at = now()
+   WHERE client_action_id = p_client_action_id;
+
+  BEGIN
+    IF v_receipt.operation = 'complete_delivery' THEN
+      SELECT public.complete_delivery(
+        p_delivery_id => v_receipt.entity_id,
+        p_signed_by => v_receipt.request_payload->>'signed_by',
+        p_performed_by => v_actor,
+        p_quantities => v_receipt.request_payload->'quantities',
+        p_issue_type => v_receipt.request_payload->>'issue_type',
+        p_issue_notes => v_receipt.request_payload->>'issue_notes',
+        p_idempotency_key => v_receipt.idempotency_key,
+        p_completed_at => (v_receipt.request_payload->>'completed_at')::timestamptz
+      ) INTO v_result;
+
+      IF jsonb_typeof(v_result) <> 'object'
+         OR v_result->>'delivery_id' IS DISTINCT FROM v_receipt.entity_id::text
+         OR v_result->>'status' NOT IN ('completed', 'partial') THEN
+        RAISE EXCEPTION 'OFFLINE_RESULT_INVALID';
+      END IF;
+
+    ELSIF v_receipt.operation = 'complete_job' THEN
+      SELECT public.complete_job(
+        p_job_id => v_receipt.entity_id,
+        -- Forward the checked version without changing the stored payload or replay fingerprint.
+        p_applied_info => v_receipt.request_payload ||
+          jsonb_build_object('expected_job_updated_at', v_receipt.entity_snapshot_at),
+        p_performed_by => v_actor,
+        p_idempotency_key => v_receipt.idempotency_key
+      ) INTO v_result;
+
+      IF jsonb_typeof(v_result) <> 'object'
+         OR v_result->'success' IS DISTINCT FROM 'true'::jsonb
+         OR v_result->>'job_id' IS DISTINCT FROM v_receipt.entity_id::text
+         OR COALESCE(btrim(v_result->>'record_number'), '') = '' THEN
+        RAISE EXCEPTION 'OFFLINE_RESULT_INVALID';
+      END IF;
+
+    ELSE
+      RAISE EXCEPTION 'UNSUPPORTED_OPERATION';
+    END IF;
+
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS
+      v_sqlstate = RETURNED_SQLSTATE,
+      v_message = MESSAGE_TEXT;
+
+    -- These classes are retryable infrastructure/transaction failures. Re-raise
+    -- so this entire call, including attempt_count, rolls back to received.
+    IF left(v_sqlstate, 2) IN ('08', '40', '53', '57', '58') THEN
+      RAISE;
+    END IF;
+
+    -- The canonical functions currently use stable English tokens rather than
+    -- structured SQLSTATEs for business failures. Keep these phrases aligned
+    -- with their live definitions; the rolled-back smoke deliberately catches
+    -- drift in the lifecycle-conflict phrase.
+    IF v_message = 'OFFLINE_RESULT_INVALID' THEN
+      v_failure_code := 'RESULT_INVALID';
+      v_failure_summary := 'The business action returned an unexpected result. Office review is required.';
+    ELSIF v_message IN (
+      'Not authorized to complete this delivery',
+      'Not authorized to complete this job',
+      'This job needs its selling rep or job creator with Jobs access. Ask an admin for help.'
+    ) THEN
+      v_failure_code := 'NOT_AUTHORIZED';
+      v_failure_summary := 'The current user is not authorized to complete this delivery or job.';
+    ELSIF v_message LIKE 'Delivery not found:%'
+       OR v_message LIKE 'Job not found:%' THEN
+      v_failure_code := 'TARGET_NOT_FOUND';
+      v_failure_summary := 'The referenced delivery or job no longer exists.';
+    ELSIF v_message LIKE 'Delivery must be in_progress to complete%'
+       OR v_message LIKE 'Job must be in_progress before completion.%' THEN
+      v_failure_code := 'TARGET_STATE_CONFLICT';
+      v_failure_summary := 'The delivery or job changed after this offline action was saved. Office comparison is required.';
+    ELSIF v_message ILIKE '%IDEMPOTENCY%CROSS%OP%'
+       OR v_message ILIKE '%idempotency%reuse%' THEN
+      v_failure_code := 'IDEMPOTENCY_KEY_REUSE';
+      v_failure_summary := 'The idempotency key is already tied to different work. Office review is required.';
+    ELSIF v_sqlstate = '23505' THEN
+      -- A canonical UNIQUE failure is not necessarily an idempotency collision
+      -- (for example, a record-number collision). Do not mislabel it.
+      v_failure_code := 'UNEXPECTED_SERVER_ERROR';
+      v_failure_summary := 'The business action hit an unexpected uniqueness conflict. Office review is required.';
+    ELSIF v_receipt.operation = 'complete_job' AND
+        (v_message LIKE 'Confirm acres sprayed%' OR v_message LIKE 'NOTHING_SPRAYED:%') THEN
+      v_failure_code := 'PAYLOAD_INVALID';
+      v_failure_summary := 'Check the acres sprayed on every field before completing this job.';
+    ELSIF left(v_sqlstate, 2) IN ('22', '23') THEN
+      v_failure_code := 'PAYLOAD_INVALID';
+      v_failure_summary := 'The saved action no longer satisfies the database contract. Office review is required.';
+    ELSE
+      v_failure_code := 'UNEXPECTED_SERVER_ERROR';
+      v_failure_summary := 'The server could not safely complete this action. Office review is required.';
+    END IF;
+
+    UPDATE public.offline_action_receipts
+       SET status = 'needs_review',
+           result = NULL,
+           failure_code = v_failure_code,
+           failure_summary = v_failure_summary,
+           needs_review_at = now()
+     WHERE client_action_id = p_client_action_id;
+
+    RETURN jsonb_build_object(
+      'client_action_id', v_receipt.client_action_id,
+      'operation', v_receipt.operation,
+      'entity_id', v_receipt.entity_id,
+      'status', 'needs_review',
+      'failure_code', v_failure_code,
+      'failure_summary', v_failure_summary,
+      'attempt_count', v_receipt.attempt_count + 1
+    );
+  END;
+
+  UPDATE public.offline_action_receipts
+     SET status = 'succeeded',
+         result = v_result,
+         failure_code = NULL,
+         failure_summary = NULL,
+         succeeded_at = now(),
+         needs_review_at = NULL
+   WHERE client_action_id = p_client_action_id
+   RETURNING * INTO v_receipt;
+
+  RETURN jsonb_build_object(
+    'client_action_id', v_receipt.client_action_id,
+    'operation', v_receipt.operation,
+    'entity_id', v_receipt.entity_id,
+    'status', v_receipt.status,
+    'result', v_receipt.result,
+    'attempt_count', v_receipt.attempt_count,
+    'succeeded_at', v_receipt.succeeded_at,
+    'updated_at', v_receipt.updated_at
+  );
+END;
+$function$;
+
+
+REVOKE ALL ON FUNCTION public.process_offline_action(uuid, text)
+  FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.process_offline_action(uuid, text)
+  TO authenticated, service_role;

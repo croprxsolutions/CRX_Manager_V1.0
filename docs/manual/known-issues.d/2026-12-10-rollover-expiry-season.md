@@ -1,6 +1,6 @@
 ## 2026-12-10 — A quote rolled over to a later season expires at the end of the current season
 
-**Severity:** MED. **Area:** Quotes / bookings (rollover, send, booked prices, stock holds). **Status:** OPEN; rule decided (Mason, 2026-12-10, on #3409), fix not built yet. **Owner:** Taha (quoting lane). **Tracked:** #3409 (Test 1 finding).
+**Severity:** MED. **Area:** Quotes / bookings (rollover, send, booked prices, stock holds). **Status:** FIX IN REVIEW (migration `20270428100000_quote_expiry_own_season` + Quote Builder; not applied yet); rule decided (Mason, 2026-12-10, on #3409). **Owner:** Mason's agents (Mason took it from Taha 2026-12-13). **Tracked:** #3409 (Test 1 finding); contract `docs/plans/2026-12-14-quote-expiry-own-season-CONTRACT.md`.
 
 A quote rolled over to a later season (for example, Roll over to season 2028 in December 2026) shows "valid until 9/30/2027", and the database stores that date when the quote is sent. The send step (`_create_quote_version_owner_impl`, migration `20261029100000_booking_season_end_expiry`) sets the expiry to the rep's picked date, else `season_end_date(compute_season(today))`: the end of the season the send happens in, not the quote's own season.
 

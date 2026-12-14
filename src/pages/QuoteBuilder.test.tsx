@@ -7475,7 +7475,9 @@ describe('QuoteBuilder', () => {
       const boxOf = (name: string) => within(row).getByRole('spinbutton', { name }).parentElement as HTMLElement;
 
       expect(within(boxOf('Actual rate')).getByRole('button', { name: /Rate unit/ })).toHaveTextContent('gal');
-      expect(within(boxOf('Price per unit')).getByRole('button', { name: /Price unit/ })).toHaveTextContent('/ gal');
+      // The price unit is fixed text: the unit the quantity is counted in, never a pick (#3582).
+      expect(within(boxOf('Price per unit')).queryByRole('button', { name: /Price unit/ })).not.toBeInTheDocument();
+      expect(within(boxOf('Price per unit')).getByLabelText('Price unit')).toHaveTextContent('/ gal');
       expect(boxOf('Quantity')).toHaveTextContent('gal');
       // Entered by hand keeps its green box and caption.
       expect(boxOf('Quantity')).toHaveClass('border-crx-green');
@@ -7486,16 +7488,23 @@ describe('QuoteBuilder', () => {
       }
 
       // The box clips the trigger's own ring, so keyboard focus marks the unit trigger inside it.
-      const priceUnit = within(boxOf('Price per unit')).getByRole('button', { name: /Price unit/ });
+      const rateUnit = within(boxOf('Actual rate')).getByRole('button', { name: /Rate unit/ });
       fireEvent.keyDown(document.body, { key: 'Tab' });
-      act(() => priceUnit.focus());
-      expect(priceUnit).toHaveAttribute('data-focus-visible', 'true');
-      expect(priceUnit.closest('.w-auto\\!')?.className).toMatch(/\[&_button\[data-focus-visible\]\]:ring-2/);
-      act(() => priceUnit.blur());
+      act(() => rateUnit.focus());
+      expect(rateUnit).toHaveAttribute('data-focus-visible', 'true');
+      expect(rateUnit.closest('.w-auto\\!')?.className).toMatch(/\[&_button\[data-focus-visible\]\]:ring-2/);
+      act(() => rateUnit.blur());
 
       fireEvent.change(within(row).getByRole('spinbutton', { name: 'Price per unit' }), { target: { value: '12' } });
       expect(boxOf('Price per unit')).toHaveClass('border-amber-400');
       expect(within(row).getByRole('button', { name: 'Reset the manual price' })).toBeInTheDocument();
+    });
+
+    it('a saved line labelled per quart on a per-gallon quantity loads per gallon (#3582)', async () => {
+      serveLines('Product', { price_unit: 'qt' });
+      await loaded();
+      const box = within(firstRow()).getByRole('spinbutton', { name: 'Price per unit' }).parentElement as HTMLElement;
+      expect(within(box).getByLabelText('Price unit')).toHaveTextContent('/ gal');
     });
 
     it('the section header always shows the Section total', async () => {

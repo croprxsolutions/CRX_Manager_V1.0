@@ -36,6 +36,7 @@ export interface CalcItem {
   notes: string | null;
   sort_order: number;
   calc_mode?: CalcMode;
+  price_unit?: string | null;
 }
 
 /** Get tier price from product — pure function.
@@ -174,6 +175,8 @@ export function recalcItem<T extends CalcItem>(
   const mode = item.calc_mode || 'rate_acres';
   // Stock unit: inventory_unit, falling back to unit_size for liquid/dry only
   const inventoryUnitFactorOz = getConversionFactor(stockUnitOf(product), conversions);
+  // The price is always per the stock unit the quantity is counted in, so that is the unit it prints (#3582).
+  const priceUnit = 'price_unit' in item ? { price_unit: stockUnitOf(product) } : {};
 
   if (mode === 'units_direct') {
     // User entered total_units_needed directly — skip rate×acres computation
@@ -191,6 +194,7 @@ export function recalcItem<T extends CalcItem>(
 
     return {
       ...item,
+      ...priceUnit,
       price_per_unit: pricePerUnit,
       current_cost: cost,
       oz_per_acre: ozPerAcre,
@@ -213,6 +217,7 @@ export function recalcItem<T extends CalcItem>(
 
   return {
     ...item,
+    ...priceUnit,
     price_per_unit: pricePerUnit,
     current_cost: cost,
     oz_per_acre: exactRound2([actualRate, rateUnitFactorOz]),

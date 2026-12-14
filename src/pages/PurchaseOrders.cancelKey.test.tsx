@@ -64,7 +64,11 @@ beforeEach(() => {
   H.cancelReplies = [];
   H.toast.mockClear();
 });
-afterEach(cleanup);
+afterEach(() => {
+  const dismiss = screen.queryByRole('button', { name: 'Show all orders' });
+  if (dismiss) fireEvent.click(dismiss);
+  cleanup();
+});
 
 async function cancelSelected() {
   fireEvent.click(await screen.findByRole('button', { name: 'Cancel POs' }));
@@ -128,7 +132,7 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
     await screen.findByText('PO-1001');
     H.orders = [
-      { ...PO, id: 'legacy', po_number: 'PO-legacy', notes: 'Imported from PDF: a.pdf. Vendor ref: AB. 123. Vendor date: 2026-12-01' },
+      { ...PO, id: 'legacy', po_number: 'PO-legacy', notes: 'Imported from PDF: a.pdf. Vendor ref: AB. 123. Vendor date: 2026-12-01\nVendor ref: ABC-42' },
       { ...PO, id: 'extra', po_number: 'PO-extra', notes: 'Imported from PDF: a.pdf. Vendor ref: Other. Vendor ref: ABC-42' },
       { ...PO, id: 'wide', po_number: 'PO-wide', notes: 'Imported from PDF: a.pdf\nVendor ref: ＡＢＣ-42' },
       { ...PO, id: 'dotted', po_number: 'PO-dotted', notes: 'Imported from PDF: test.pdf\nVendor ref: AB. 123\nVendor date: 2026-12-01\nDelivery at noon' },

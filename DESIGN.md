@@ -23,6 +23,11 @@ typography:
     fontSize: "1.5rem"
     fontWeight: 600
     lineHeight: 1.2
+  page-title-large:
+    fontFamily: "Barlow Semi Condensed, sans-serif"
+    fontSize: "2.25rem"
+    fontWeight: 700
+    lineHeight: 1.25
   section-title:
     fontFamily: "Barlow Semi Condensed, sans-serif"
     fontSize: "1.125rem"
@@ -168,7 +173,8 @@ Badges and toasts use fixed Tailwind 3 pairs: emerald for success/paid/completed
 **Character:** a condensed, slightly agricultural-industrial heading face over a neutral, highly legible UI sans. Headings stay compact so long record names fit; body text stays plain.
 
 ### Hierarchy
-- **Page title** (Barlow 600, 1.5rem): one per page through `PageHeader`; the phone top bar uses 1.125rem rising to 1.25rem on desktop. Sanctioned exception: the Quotes list builds the same markup by hand, because on phones its title and New quote share one row.
+- **Style D page title** (Barlow 700, 2.25rem): `PageHeader large`, used by every new screen and every screen rebuilt in Style D (`docs/workflows/UI_PATTERNS.md` › Style D).
+- **Page title** (Barlow 600, 1.5rem): screens not yet moved to Style D, one per page through `PageHeader`; the phone top bar uses 1.125rem rising to 1.25rem on desktop. Sanctioned exception: the Quotes list builds the same markup by hand, because on phones its title and New quote share one row.
 - **Section title** (Barlow 600, 1.125rem): card headers (`CardHeader`).
 - **Modal title** (Barlow 600, `text-xl` rising to `md:text-2xl`): the `Modal` heading.
 - **Accent word** (Barlow 300, crx-green): the second half of a split heading.
@@ -208,7 +214,7 @@ Gently rounded, never sharp and never bubbly. Buttons, inputs and icon buttons u
 All shared pieces live in `src/components/ui/` and `src/components/layout/`. Use them before writing new markup.
 
 ### Buttons (`Button`)
-- **Variants:** primary (crx-green, white text, small shadow), secondary (white with a gray border), ghost (text only, gray hover fill), danger (red-600). Sizes sm, md (default) and lg.
+- **Variants:** primary (crx-green, white text, small shadow), secondary (white with a gray border), ghost (text only, gray hover fill), danger (red-600). Sizes sm, md (default) and lg. md is at least 44px tall below 768px and 40px above, lg at least 44px, meeting the touch rule; sm (about 32px) is for dense desktop rows only, and `.phone-touch` lifts it to 44px on phone screens.
 - **States:** colour transitions over 150ms; disabled is 50% opacity; `loading` swaps the icon for a spinner. Pass `showChevron` only on a button that goes to another page or the next step; Save and other in-place actions never show the › arrow.
 
 ### Status badges (`Badge`)

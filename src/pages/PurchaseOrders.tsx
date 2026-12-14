@@ -50,12 +50,11 @@ let pendingReview: { userId: string; orders: { vendor: string; reference: string
 
 function importReference({ notes }: PurchaseOrder) {
   if (!notes?.startsWith('Imported from PDF: ')) return '';
-  const [, reference] = notes.split(/\r?\n/, 2);
-  if (reference?.startsWith('Vendor ref: ')) return reference.slice('Vendor ref: '.length).trim();
+  const [header, reference] = notes.split(/\r?\n/, 2);
   // Older imports separated fields and appended notes with periods.
   const marker = '. Vendor ref: ';
-  const [header] = notes.split(/\r?\n/, 1);
   const fields = header.split(marker);
+  if (fields.length === 1 && reference?.startsWith('Vendor ref: ')) return reference.slice('Vendor ref: '.length).trim();
   return fields.length === 2 ? fields[1].split('. Vendor date: ', 1)[0].trim() : '';
 }
 
@@ -773,7 +772,7 @@ export default function PurchaseOrders() {
           {recovering && (
             <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
               <p>Unconfirmed imports. Only matching vendors and references are shown. Check each order against the original.
-                Older or edited notes may be incomplete. If a match is missing or unclear, ask an admin to check before importing again.</p>
+                These are possible matches from notes. Older or edited notes may be incomplete. Reloading clears this warning. If a match is missing or unclear, ask an admin to check before importing again.</p>
               <ul>{unconfirmed.map(({ vendor, reference }, index) => (
                 <li key={index} className="break-words">{vendor} · {reference}</li>
               ))}</ul>

@@ -779,8 +779,6 @@ export default function QuoteBuilder() {
   const loadedExpiry = loadedSeason && loadedSeason.quoteId === id ? loadedSeason : null;
   // Default expiry = end of the quote's own season, as the send stores it (20270428100000).
   const seasonEnd = quoteSeasonEnd(loadedExpiry?.season ?? null);
-  // Header and PDF: a picked date, else what the last send stored, else what the next send will store.
-  const shownExpiry = chosenExpiryDate ?? loadedExpiry?.sentExpiry ?? seasonEnd;
   // A send stores exactly the date this page works out, so after one the worked-out date is shown.
   const clearSentExpiry = () => setLoadedSeason((prev) => prev && { ...prev, sentExpiry: null });
   // The late settings reply below reads the current quote's season end, not the one at mount.
@@ -854,6 +852,11 @@ export default function QuoteBuilder() {
   // Only a new quote allocates a number; an existing quote's number arrives with its row.
   const [quoteNumberLoading, setQuoteNumberLoading] = useState(!id);
   const [status, setStatus] = useState<QuoteStatus>('draft');
+  // Header and PDF: a picked date, else what an issued quote's last send stored, else what the next send will
+  // store. A revision in progress (Revise quote, no reload) prints what its next send stores.
+  const shownExpiry = chosenExpiryDate
+    ?? (['draft', 'revised'].includes(status) ? null : loadedExpiry?.sentExpiry)
+    ?? seasonEnd;
   const [quoteId, setQuoteId] = useState<string | null>(id || null);
   // The saved quote whose snapshot is on screen. `quoteId` starts as the URL's id
   // before anything loads, so it cannot tell a loaded quote from a failed first load.

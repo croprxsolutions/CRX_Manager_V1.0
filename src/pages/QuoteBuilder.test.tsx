@@ -3611,6 +3611,16 @@ describe('QuoteBuilder', () => {
       expect(screen.queryByText(/Expires Sep 30, 2027/)).not.toBeInTheDocument();
     });
 
+    // Codex on #3850: Revise quote (no reload) prints what the revision's next send stores, not the stored date.
+    it('revising that sent quote shows the season end its next send stores', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2027, status: 'sent', expires_at: '2026-09-30' });
+      renderQuoteBuilder(quote.id);
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Revise quote' }));
+      expect(await screen.findByText(/Expires Sep 30, 2027/)).toBeInTheDocument();
+    });
+
     // Sol 2026-12-14 round 2: a revised quote's pick switched back to season end shows the season end the next send stores.
     it('a revised quote with a pick switched to season end shows the season end', async () => {
       const quote = serveDraft({ chosen_expiry_date: '2026-12-15', status: 'revised', expires_at: '2026-12-15' });

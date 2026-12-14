@@ -700,6 +700,11 @@ try {
       assert.equal(commandDescription(`---\ndescription: ${empty}\n---\nOpening.\n`), "Opening.", `description: ${empty}`);
     }
     assert.equal(commandDescription("---\ndescription: nullable fields stay\n---\nOpening.\n"), "nullable fields stay");
+    // A plain description continued on indented lines is multiline YAML: not parsed, so the
+    // opening line wins (never just its first half). The next key at column one is not a continuation.
+    assert.equal(commandDescription("---\ndescription: Undo a bad\n  production deploy.\n---\nOpening.\n"), "Opening.");
+    assert.equal(commandDescription("---\r\ndescription: Undo a bad\r\n\tdeploy.\r\n---\r\nOpening.\r\n"), "Opening.");
+    assert.equal(commandDescription("---\ndescription: One line.\nmodel: sonnet\n---\nOpening.\n"), "One line.");
     assert.equal(commandDescription("---\ndescription: Undo a deploy. # owner note\n---\nOpening.\n"), "Undo a deploy.");
     assert.equal(commandDescription("---\ndescription: Port the C# helper.\n---\nOpening.\n"), "Port the C# helper.");
     assert.equal(commandDescription("\n\n# Heading opener\n\nText.\n"), "Heading opener");

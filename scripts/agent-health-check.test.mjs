@@ -826,14 +826,30 @@ try {
     // hard-coded install folder as a fallback. (Each is a CLI that acts on import, so its wiring is
     // pinned from source; the finder's behavior is exercised above and in write-codex-push-proof.test.mjs.)
     const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
-    for (const script of ["codex-build.mjs", "codex-hunt.mjs", "overnight-codex-gate.mjs"]) {
+    const noPathOrFixedFolder = (script, source) => {
+      assert.doesNotMatch(source, /=\s*['"]codex['"]|return ['"]codex['"]/, `${script} must not fall back to a PATH codex`);
+      assert.doesNotMatch(source, /AppData[\\/]+Local[\\/]+OpenAI|binRoot/i, `${script} must keep the finder's own per-user root`);
+    };
+    for (const script of ["codex-build.mjs", "codex-hunt.mjs"]) {
       const source = readFileSync(path.join(scriptsDir, script), "utf8");
       assert.match(source, /import \{ localCodexExecutable \} from '\.\/lib\/local-codex\.mjs'/, `${script} must import the local finder`);
       assert.match(source, /try \{\s*codex = localCodexExecutable\(\)\s*\} catch \(error\) \{[\s\S]{0,200}?\bfail\(error\.message\)/, `${script} must stop when no trusted Codex exists`);
       assert.doesNotMatch(source, /(?<!local)[Cc]odexExecutable\(/, `${script} must not call the unfiltered finder`);
-      assert.doesNotMatch(source, /=\s*['"]codex['"]|return ['"]codex['"]/, `${script} must not fall back to a PATH codex`);
-      assert.doesNotMatch(source, /AppData[\\/]+Local[\\/]+OpenAI/i, `${script} must not hard-code an install folder`);
+      noPathOrFixedFolder(script, source);
     }
+    // The overnight gate is a protected file, so it imports no unprotected helper it did not
+    // already have: it calls the protected shared finder itself with the same real-folder filter.
+    const gate = readFileSync(path.join(scriptsDir, "overnight-codex-gate.mjs"), "utf8");
+    assert.deepEqual(
+      [...gate.matchAll(/^import .* from '([^']+)'$/gm)].map((match) => match[1]),
+      ["node:child_process", "node:fs", "./write-codex-push-proof.mjs", "./lib/codex-computer-use.mjs"],
+      "overnight gate must not gain an import",
+    );
+    assert.match(gate, /try \{\s*codex = codexExecutable\(\{ readDir: realVersionDirs \}\)\s*\} catch \(error\) \{[\s\S]{0,200}?\bfail\(error\.message\)/);
+    const linkFilter = ".filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())";
+    assert.ok(gate.includes(linkFilter), "overnight gate must skip linked version folders");
+    assert.ok(readFileSync(path.join(scriptsDir, "lib", "local-codex.mjs"), "utf8").includes(linkFilter), "the gate's filter must match the local finder's");
+    noPathOrFixedFolder("overnight-codex-gate.mjs", gate);
     // Health uses the same local finder by default, and that finder depends only on the shared
     // resolver, never on health's other checks.
     const healthSource = readFileSync(path.join(scriptsDir, "agent-health-check.mjs"), "utf8");

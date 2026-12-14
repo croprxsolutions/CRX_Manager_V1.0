@@ -21,10 +21,12 @@
  *   This wrapper is ADVISORY either way — it writes no proof JSON, so it can
  *   never satisfy (or corrupt) the push / migration-apply gates, which keep
  *   hard-requiring a `gpt-6.2-sol`/high proof minted by write-codex-push-proof.mjs.
- * - Starts the trusted local Codex (`localCodexExecutable()` in
- *   lib/local-codex.mjs: the shared finder's Store copy, else the newest real
- *   AppData version folder, linked folders skipped); with neither it prints
- *   GATE-FAILED and exits 2, never trying a `codex` on PATH. Runs an ephemeral, user-config-isolated
+ * - Starts the trusted Codex from the protected shared finder (`codexExecutable()`
+ *   in write-codex-push-proof.mjs, its own per-user AppData root): the Store copy,
+ *   else the newest real AppData version folder, linked folders skipped (the same
+ *   filter as lib/local-codex.mjs, kept here so this protected gate imports no
+ *   unprotected helper); with neither it prints GATE-FAILED and exits 2, never
+ *   trying a `codex` on PATH. Runs an ephemeral, user-config-isolated
  *   `codex exec` review under the read-only sandbox. The model and effort are
  *   always pinned explicitly here and never inherited from workstation
  *   configuration — an unpinned call would silently take whatever
@@ -38,9 +40,8 @@
  * only a permission-friendly shell around the same `codex exec` the skill documents.
  */
 import { spawnSync, execSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { CODEX_REVIEW_EFFORT, CODEX_REVIEW_MODEL } from './write-codex-push-proof.mjs'
-import { localCodexExecutable } from './lib/local-codex.mjs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { CODEX_REVIEW_EFFORT, CODEX_REVIEW_MODEL, codexExecutable } from './write-codex-push-proof.mjs'
 import { NO_LIVE_TOOL_ARGS } from './lib/codex-computer-use.mjs'
 
 function fail(msg, code = 2) {
@@ -86,10 +87,14 @@ try {
   repoRoot = process.cwd()
 }
 
-// The trusted local Codex (Store app copy first, linked AppData folders skipped); never PATH.
+// The protected shared finder with only real AppData version folders listed (a symlink or
+// junction can point anywhere); Store app copy first; never PATH.
+const realVersionDirs = (root) => readdirSync(root, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+  .map((entry) => entry.name)
 let codex
 try {
-  codex = localCodexExecutable()
+  codex = codexExecutable({ readDir: realVersionDirs })
 } catch (error) {
   process.stdout.write(`\nGATE-FAILED: no trusted Codex CLI: ${error.message}\n`)
   fail(error.message)

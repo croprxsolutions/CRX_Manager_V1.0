@@ -5136,15 +5136,17 @@ export default function QuoteBuilder() {
   // saves or asks (so never during Send, Book or Schedule). Never a draft a spray job was made from: its save
   // re-syncs the job's stock, and auto-save never touches holds or orders.
   const autoSaveJobOff = isEditing && status === 'draft' && sections.some(hasLiveJob);
-  const autoSaveDue = (): boolean => isEditing && !!id && status === 'draft' && quoteId === id && installedQuoteId === id
-    && !loading && canEdit && isDirty && !customerView && !autoSaveJobOff
-    && !formLocked && !revising && !schedulingJobSectionKey && !emailingGrower && !statusActionLoading
-    && !staleSaveOpen && !acresCheck && !quoteVersionRecoveryRequiredRef.current
-    // Still loading: wait for the next tick rather than stop.
-    && referenceDataReady && !productsLoadFailed && unresolvedFieldIds.length === 0 && !!quoteNumber
-    && !(customerId && !selectedCustomer)
-    // Any open pop-up (preview and send, book, schedule, below-cost approval, leave-page) waits too.
-    && !document.querySelector('[aria-modal="true"]');
+  const autoSaveDue = (): boolean => {
+    const ready: unknown[] = [isEditing, id, status === 'draft', quoteId === id, installedQuoteId === id, canEdit, isDirty,
+      // Still loading: wait for the next tick rather than stop.
+      referenceDataReady, unresolvedFieldIds.length === 0, quoteNumber];
+    const busy: unknown[] = [loading, customerView, autoSaveJobOff, formLocked, revising, schedulingJobSectionKey,
+      emailingGrower, statusActionLoading, staleSaveOpen, acresCheck, quoteVersionRecoveryRequiredRef.current,
+      productsLoadFailed, customerId && !selectedCustomer,
+      // Any open pop-up (preview and send, book, schedule, below-cost approval, leave-page) waits too.
+      document.querySelector('[aria-modal="true"]')];
+    return ready.every(Boolean) && !busy.some(Boolean);
+  };
   const runAutoSave = async () => {
     const quoteAtTick = id;
     if (!quoteAtTick || autoSaveInFlightRef.current !== null || autoSavePausedRef.current || !autoSaveDue()) return;

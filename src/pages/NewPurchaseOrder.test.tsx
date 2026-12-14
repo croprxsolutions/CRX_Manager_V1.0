@@ -36,7 +36,10 @@ function buildProductsQuery() {
   return chain;
 }
 
-const mockSearch = vi.hoisted(() => ({ value: '', location: { key: 'start' } }));
+const mockSearch = vi.hoisted(() => ({
+  value: '',
+  location: { key: 'start', pathname: '/purchase-orders/new', search: '' },
+}));
 vi.mock('react-router-dom', () => ({
   useLocation: () => mockSearch.location,
   useNavigate: () => mockNavigate,
@@ -100,7 +103,7 @@ async function fillValidPurchaseOrder() {
 describe('NewPurchaseOrder save and submit workflow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockSearch.location = { key: 'start' };
+    mockSearch.location = { key: 'start', pathname: '/purchase-orders/new', search: '' };
     mockAuth.role = 'sales_rep';
     mockAuth.profileId = 'user-1';
     mockCatalog.failuresLeft = 0;
@@ -149,7 +152,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(mockRpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
   });
 
-  it.each(['reopened', 'new URL'])('reports a late submission without losing or redirecting its form (%s)', async (mode) => {
+  it.each(['reopened', 'new URL'])('reports a late submission and keeps same-route recovery with its order (%s)', async (mode) => {
     let finish!: (result: unknown) => void;
     mockRpc.mockImplementation((name: string) => name === 'submit_purchase_order'
       ? new Promise(resolve => { finish = resolve; })
@@ -161,13 +164,55 @@ describe('NewPurchaseOrder save and submit workflow', () => {
       first.unmount();
       render(<NewPurchaseOrder />);
     } else {
-      mockSearch.location = { key: 'second' };
+      mockSearch.location = { key: 'second', pathname: '/purchase-orders/new', search: '' };
       first.rerender(<NewPurchaseOrder />);
     }
     expect(await screen.findByPlaceholderText('Enter or select vendor...')).toHaveValue(mode === 'new URL' ? 'Test Vendor' : '');
-    finish({ data: { po_id: 'po-1', status: 'submitted' }, error: null });
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Earlier order (PO-1)')));
-    expect(mockNavigate).not.toHaveBeenCalled();
+    await act(async () => {
+      finish({ data: { po_id: 'po-1', status: 'submitted' }, error: null });
+      await Promise.resolve();
+    });
+    if (mode === 'new URL') {
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/purchase-orders/po-1', { replace: true }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Purchase order submitted'));
+    } else {
+      expect(mockNavigate).not.toHaveBeenCalled();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Earlier order (PO-1)')));
+    }
+  });
+
+  it('opens the saved draft after a new same-route entry while its save is delayed', async () => {
+    let finish!: (result: unknown) => void;
+    mockRpc.mockImplementation((name: string) => name === 'save_purchase_order'
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve({ data: {}, error: null }));
+    const form = await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
+    await waitFor(() => expect(finish).toBeDefined());
+
+    mockSearch.location = { key: 'second', pathname: '/purchase-orders/new', search: '' };
+    form.rerender(<NewPurchaseOrder />);
+    expect(screen.getByPlaceholderText('Enter or select vendor...')).toHaveValue('Test Vendor');
+    expect(screen.getByRole('button', { name: 'Save as Draft' })).toBeDisabled();
+
+    await act(async () => {
+      finish({ data: { po_id: 'po-delayed', po_number: 'PO-DELAYED' }, error: null });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/purchase-orders/po-delayed', { replace: true }));
+  });
+
+  it('locks the original details and keeps the same action available after an uncertain reply', async () => {
+    mockRpc.mockImplementation(async (name: string) => name === 'save_purchase_order'
+      ? { data: null, error: new Error('Save response lost') }
+      : { data: {}, error: null });
+    await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/details are locked/i);
+    expect(screen.getByPlaceholderText('Enter or select vendor...')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save as Draft' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Submit PO' })).toBeDisabled();
   });
 
   it('does not redirect or show a pending submit result after the signed-in user changes', async () => {

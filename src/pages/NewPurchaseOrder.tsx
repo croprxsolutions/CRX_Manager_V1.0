@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState , useCallback } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Save } from 'lucide-react';
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -47,10 +47,11 @@ export default function NewPurchaseOrderRoute() {
 // A new mount (or account) gets a clean form; unsaved edits are still guarded before navigation.
 function NewPurchaseOrder() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const { profile } = useAuth();
   const { toast: toastLocal } = useToast();
-  const { isCurrent, notify } = usePurchaseOrderFeedback(profile?.id);
+  const { isCurrent, isCurrentAtRoute, notify } = usePurchaseOrderFeedback(profile?.id);
   // Purchase cost is admin-only (Mason, 2026-10-18 and 2026-10-20, Option B): reps create the purchase
   // order without unit cost; the server gives a rep line the catalog cost and flags it for an admin.
   const isAdmin = profile?.role === 'admin';
@@ -67,6 +68,8 @@ function NewPurchaseOrder() {
   const [products, setProducts] = useState<PickerProduct[]>([]);
   const [vendors, setVendors] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [writeUncertain, setWriteUncertain] = useState(false);
+  const [uncertainAction, setUncertainAction] = useState<'draft' | 'submitted' | null>(null);
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
   const saveInProgress = useRef<Promise<unknown> | null>(null);
   const pendingWrite = useRef(false);
@@ -86,12 +89,12 @@ function NewPurchaseOrder() {
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
   const blocker = useUnsavedChanges(isDirty, skipUnsavedPromptRef);
-  const saveIdem = useIdempotencyKey('save_purchase_order', profile?.id || '');
-  const submitIdem = useIdempotencyKey('submit_purchase_order', profile?.id || '');
+  const { getKey: getSaveKey, resetKey: resetSaveKey } = useIdempotencyKey('save_purchase_order', profile?.id || '');
+  const { getKey: getSubmitKey, resetKey: resetSubmitKey } = useIdempotencyKey('submit_purchase_order', profile?.id || '');
 
   const poIntentHash = purchaseOrderDraftIdentity(vendor, expectedDate, notes, savedPoId, items);
   useEffect(() => {
-    saveIdem.resetKey();
+    resetSaveKey();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [poIntentHash]);
 
@@ -168,6 +171,30 @@ function NewPurchaseOrder() {
   // Reorder deep-link: pre-fill the first line from ?product=<id> once products load.
   const preselectProductId = searchParams.get('product') || '';
   const preselectApplied = useRef(false);
+  const locationKeyRef = useRef(location.key);
+  useEffect(() => {
+    if (locationKeyRef.current === location.key) return;
+    locationKeyRef.current = location.key;
+    // A repeated New PO entry normally starts a fresh form. While a write is
+    // unresolved, retain its original values and retry key; a confirmed result
+    // will take staff to that order's detail page.
+    if (saveInProgress.current || pendingWrite.current) return;
+    vendorRef.current = '';
+    setVendor('');
+    setExpectedDate('');
+    setNotes('');
+    setItems([{ key: nextKey(), product_id: '', quantity_ordered: '', unit_cost: '', unit_size: '' }]);
+    setSavedPoId(null);
+    savedPoIdRef.current = null;
+    setSavedPoNumber(null);
+    setIsDirty(false);
+    skipUnsavedPromptRef.current = false;
+    setProductSearchOpen(null);
+    setProductQuery('');
+    preselectApplied.current = false;
+    resetSaveKey();
+    resetSubmitKey();
+  }, [location.key, resetSaveKey, resetSubmitKey]);
   const firstItemKey = items[0]?.key ?? '';
   useEffect(() => {
     if (preselectApplied.current || !preselectProductId || products.length === 0) return;
@@ -270,6 +297,7 @@ function NewPurchaseOrder() {
     }
 
     let confirmedDraft = savedPoNumber;
+    const startedPath = location.pathname;
     let submitAttempted = false;
     let submitRefused = false;
     let draftRefused = false;
@@ -287,7 +315,7 @@ function NewPurchaseOrder() {
         const shouldSaveDraft = submitStatus === 'draft' || !poId || isDirty;
 
         if (shouldSaveDraft) {
-          const idemKey = saveIdem.getKey();
+          const idemKey = getSaveKey();
 
           const poPayload = {
             // New PO numbers are allocated atomically by save_purchase_order.
@@ -319,6 +347,7 @@ function NewPurchaseOrder() {
           });
 
           pendingWrite.current = true;
+          setWriteUncertain(false);
           const { data, error } = await supabase.rpc('save_purchase_order', {
             // Postgres uses NULL to select the create path; generated RPC types
             // cannot express nullability for a uuid parameter without a default.
@@ -332,6 +361,8 @@ function NewPurchaseOrder() {
           if (error) {
             draftRefused = isDefinitiveRpcRejection(error);
             pendingWrite.current = !draftRefused;
+            setWriteUncertain(!draftRefused);
+            setUncertainAction(!draftRefused ? submitStatus : null);
             throw error;
           }
 
@@ -342,7 +373,9 @@ function NewPurchaseOrder() {
           poNumber = result.po_number;
           confirmedDraft = poNumber;
           pendingWrite.current = false;
-          saveIdem.resetKey();
+          setWriteUncertain(false);
+          setUncertainAction(null);
+          resetSaveKey();
 
           if (isFirstSave) {
             setSavedPoId(savedPoIdRef.current = poId);
@@ -357,9 +390,10 @@ function NewPurchaseOrder() {
         if (!poId) throw new Error('Purchase order ID is unavailable');
 
         if (submitStatus === 'submitted') {
-          const submitKey = submitIdem.getKey();
+          const submitKey = getSubmitKey();
           submitAttempted = true;
           pendingWrite.current = true;
+          setWriteUncertain(false);
           const { data: submitData, error: submitError } = await supabase.rpc('submit_purchase_order', {
             p_po_id: poId,
             p_performed_by: profile.id,
@@ -368,15 +402,19 @@ function NewPurchaseOrder() {
           if (submitError) {
             submitRefused = isDefinitiveRpcRejection(submitError);
             pendingWrite.current = !submitRefused;
+            setWriteUncertain(!submitRefused);
+            setUncertainAction(!submitRefused ? 'submitted' : null);
             throw submitError;
           }
           assertRpcResult<{ po_id: string; status: string }>(submitData, 'submit_purchase_order');
           pendingWrite.current = false;
-          submitIdem.resetKey();
+          setWriteUncertain(false);
+          setUncertainAction(null);
+          resetSubmitKey();
         }
 
         setIsDirty(false);
-        completedOnCurrentPage = isCurrent();
+        completedOnCurrentPage = isCurrent() || isCurrentAtRoute(startedPath);
         if (completedOnCurrentPage) {
           skipUnsavedPromptRef.current = true;
           navigate(`/purchase-orders/${poId}`, { replace: true });
@@ -385,6 +423,10 @@ function NewPurchaseOrder() {
         return { poNumber, isFirstSave };
       },
       toast: (kind, message) => {
+        if (kind === 'error' && pendingWrite.current) {
+          setWriteUncertain(true);
+          setUncertainAction(submitStatus);
+        }
         const order = confirmedDraft || 'Purchase order';
         if (kind === 'error' && confirmedDraft && submitStatus === 'submitted') {
           notify('error', `${order} has a saved draft. ${!submitAttempted ? (draftRefused ? 'The draft update was refused. No submission was sent.' : 'The draft update was not confirmed. No submission was sent.') : submitRefused ? 'Submission was refused. Check the saved order.' : 'Submission was not confirmed. Check the order before retrying.'} ${message}`);
@@ -438,7 +480,12 @@ function NewPurchaseOrder() {
       </button>
 
       {/* Locked while a new record saves: an edit typed then would be neither saved nor warned about. */}
-      <fieldset ref={fieldsRef} disabled={saving} className="min-w-0 space-y-4">
+      {writeUncertain && (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          We could not confirm this purchase order update. Its details are locked. Retry the same action with the original details before starting another purchase order.
+        </div>
+      )}
+      <fieldset ref={fieldsRef} disabled={saving || writeUncertain} className="min-w-0 space-y-4">
       <Card>
         <CardHeader title="New Purchase" accent="Order" />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
@@ -503,13 +550,13 @@ function NewPurchaseOrder() {
           icon={<Save className="w-4 h-4" />}
           showChevron={false}
           onClick={() => handleSave('draft')}
-          disabled={saving || productsLoadFailed}
+          disabled={saving || productsLoadFailed || (writeUncertain && uncertainAction !== 'draft')}
         >
           {savedPoId ? 'Save Draft' : 'Save as Draft'}
         </Button>
         <Button
           onClick={() => handleSave('submitted')}
-          disabled={saving || productsLoadFailed}
+          disabled={saving || productsLoadFailed || (writeUncertain && uncertainAction !== 'submitted')}
         >
           {saving ? 'Saving...' : 'Submit PO'}
         </Button>

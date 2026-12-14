@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 
 const state = vi.hoisted(() => ({
-  location: { key: 'first' },
+  location: { key: 'first', pathname: '/purchase-orders/new', search: '' },
   toast: vi.fn(),
   sessionUser: 'user-1' as string | null,
   sessionError: false,
@@ -20,7 +20,7 @@ vi.mock('../lib/db', () => ({
 import { usePurchaseOrderFeedback } from './usePurchaseOrderFeedback';
 
 beforeEach(() => {
-  state.location = { key: 'first' };
+  state.location = { key: 'first', pathname: '/purchase-orders/new', search: '' };
   state.sessionUser = 'user-1';
   state.sessionError = false;
   state.toast.mockReset();
@@ -33,12 +33,35 @@ describe('usePurchaseOrderFeedback', () => {
     await waitFor(() => expect(state.toast).toHaveBeenCalledWith('success', 'Purchase order saved'));
   });
 
+  it('treats a new history entry at the same route as the active form', () => {
+    const { result, rerender } = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    const isCurrentAtRoute = result.current.isCurrentAtRoute;
+    act(() => { state.location = { key: 'second', pathname: '/purchase-orders/new', search: '' }; });
+    rerender();
+
+    expect(isCurrentAtRoute('/purchase-orders/new')).toBe(true);
+    expect(isCurrentAtRoute('/purchase-orders')).toBe(false);
+  });
+
+  it('does not treat a switched account or unmounted route as current', () => {
+    const { result, rerender, unmount } = renderHook(({ userId }) => usePurchaseOrderFeedback(userId), {
+      initialProps: { userId: 'user-1' },
+    });
+    const isCurrentAtRoute = result.current.isCurrentAtRoute;
+    act(() => { state.location = { key: 'second', pathname: '/purchase-orders/new', search: '' }; });
+    rerender({ userId: 'user-2' });
+
+    expect(isCurrentAtRoute('/purchase-orders/new')).toBe(false);
+    unmount();
+    expect(isCurrentAtRoute('/purchase-orders/new')).toBe(false);
+  });
+
   it('does not show a late reply after a different account signs in', async () => {
     const { result, rerender } = renderHook(({ userId }) => usePurchaseOrderFeedback(userId), {
       initialProps: { userId: 'user-1' },
     });
     const lateNotify = result.current.notify;
-    act(() => { state.location = { key: 'second' }; });
+    act(() => { state.location = { ...state.location, key: 'second' }; });
     rerender({ userId: 'user-1' });
     state.sessionUser = 'user-2';
 
@@ -51,7 +74,7 @@ describe('usePurchaseOrderFeedback', () => {
       initialProps: { userId: 'user-1' },
     });
     const lateNotify = result.current.notify;
-    act(() => { state.location = { key: 'second' }; });
+    act(() => { state.location = { ...state.location, key: 'second' }; });
     rerender({ userId: 'user-1' });
 
     await act(async () => { lateNotify('error', 'Earlier purchase order failed'); });
@@ -63,7 +86,7 @@ describe('usePurchaseOrderFeedback', () => {
       initialProps: { userId: 'user-1' },
     });
     const lateNotify = result.current.notify;
-    act(() => { state.location = { key: 'second' }; });
+    act(() => { state.location = { ...state.location, key: 'second' }; });
     rerender({ userId: 'user-1' });
     state.sessionUser = null;
 

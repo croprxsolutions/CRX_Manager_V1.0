@@ -22,5 +22,9 @@ export function usePurchaseOrderFeedback(userId: string | undefined) {
       if (data.session?.user.id === userId) toast(variant, message);
     }).catch(() => toast('warning', 'A purchase order update may have completed. Check the order list before retrying.'));
   };
-  return { isCurrent, notify };
+  const isCurrentAtRoute = (pathname: string) =>
+    current.current?.pathname === pathname
+    && owner.current === userId;
+
+  return { isCurrent, isCurrentAtRoute, notify };
 }

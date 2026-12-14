@@ -60,7 +60,8 @@ interface PdfQuoteData {
   customer_email?: string;
   customer_phone?: string;
   customer_address?: string;
-  sales_rep_name: string;
+  /** "Prepared by": the quote's rep, else its creator; the row is left out when there is neither. */
+  sales_rep_name?: string;
   created_at: string;
   expires_at: string;
   tier: number;
@@ -89,7 +90,8 @@ const PDF_COLUMN_DEFS: Record<string, { label: string; getValue: (item: PdfQuote
   },
   rate_unit: { label: 'Unit', getValue: (item) => item.rate_unit || '' },
   acres: { label: 'Acres', getValue: (item) => item.acres?.toLocaleString() || '0' },
-  qty: { label: 'Qty', getValue: (item) => `${item.total_units_needed?.toLocaleString() || '0'}${item.inventory_unit ? ' ' + item.inventory_unit : ''}` },
+  // Quantity and price print one unit: the one the line's total is figured in (#3582).
+  qty: { label: 'Qty', getValue: (item) => `${item.total_units_needed?.toLocaleString() || '0'}${item.price_unit || item.inventory_unit ? ' ' + (item.price_unit || item.inventory_unit) : ''}` },
   unit_size: { label: 'Container', getValue: (item) => item.unit_size || '' },
   price_unit: { label: 'Price/Unit', getValue: (item) => `${fmt(item.price_per_unit)}${item.price_unit || item.inventory_unit ? '/' + (item.price_unit || item.inventory_unit) : ''}`, align: 'right' },
   price_per_acre: { label: '$/Acre', getValue: (item) => item.price_per_acre != null ? fmt(item.price_per_acre) : '-', align: 'right' },
@@ -105,7 +107,7 @@ function quoteDetails(data: PdfQuoteData): [string, string][] {
     ['Quote #', data.quote_number],
     ['Quote date', new Date(data.created_at).toLocaleDateString()],
     ['Valid until', new Date(data.expires_at).toLocaleDateString()],
-    ['Prepared by', data.sales_rep_name],
+    ...(data.sales_rep_name ? [['Prepared by', data.sales_rep_name] as [string, string]] : []),
   ];
 }
 

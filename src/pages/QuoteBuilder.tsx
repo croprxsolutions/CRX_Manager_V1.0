@@ -4380,6 +4380,11 @@ export default function QuoteBuilder() {
         toast('success', `Job scheduled from "${sec.section_name}"`);
         navigate(`/jobs/${result.job_id}`);
       }
+      // A late read must not toast on, or touch, another booking this screen has moved to.
+      const shownAtStart = shownQuoteIdRef.current;
+      const noNumber = () => {
+        if (!canOpenJobs && shownQuoteIdRef.current === shownAtStart) toast('success', `Job scheduled from "${sec.section_name}". Reload the booking to see its job number.`);
+      };
       void (async () => {
         try {
           const { data: createdJob, error: createdJobError } = await supabase
@@ -4387,18 +4392,15 @@ export default function QuoteBuilder() {
             .select('customer_id, job_number')
             .eq('id', result.job_id)
             .single();
-          if (createdJobError) {
-            if (!canOpenJobs) toast('success', `Job scheduled from "${sec.section_name}"`);
-            return;
-          }
-          if (!canOpenJobs) {
+          if (createdJobError) { noNumber(); return; }
+          if (!canOpenJobs && shownQuoteIdRef.current === shownAtStart) {
             setSectionJobs((prev) => (prev[sec.id as string]?.id === result.job_id ? { ...prev, [sec.id as string]: { ...prev[sec.id as string], job_number: createdJob.job_number } } : prev));
             toast('success', `Job ${createdJob.job_number} scheduled from "${sec.section_name}"`);
           }
           void warnIfOverCreditLimit(createdJob.customer_id, toast);
         } catch {
           // Non-blocking — the job is already committed and navigation has started.
-          if (!canOpenJobs) toast('success', `Job scheduled from "${sec.section_name}"`);
+          noNumber();
         }
       })();
     } catch (err: unknown) {

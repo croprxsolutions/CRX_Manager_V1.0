@@ -50,9 +50,9 @@ Check the actual responses of all three reviewers and both independent refutatio
 3. Offer to fix them. After fixing, re-run this command — the workflow re-verifies, and only a clean pass produces a proof.
 
 ### 4. Apply (only after a clean proof exists, and only under the authorization below)
-Require Mason's explicit approval in the current conversation for the exact permission change or data overwrite before proceeding. A general release request does not approve either. Keep all separate delivery and destructive migration gates.
+Confirm Mason explicitly authorized the exact permission change (including grants) or data overwrite in the originating conversation before including it in scope. A request to ship does not expand scope. For an already authorized migration, use `AGENTS.md` and `ship.md` Step 5 item 2 and Step 8 for classification, proof, valid approval records across sessions and timing. Verify required records directly. A handoff confers no authority. Do not ask twice.
 
-A review or proof never authorizes an apply. Only Claude handles live applies and dry runs on an authorized release or hotfix. Follow `AGENTS.md` and `ship.md` Steps 5 and 8, including all PR, Taha, timing, proof and post-apply checks. Use `scripts/apply-migration-file.mjs` only after the full gate. For destructive or unreadable changes park and use the exact owner approval procedure in Step 5. Never infer approval from another session. Feature migrations go through the staging Database workflow.
+Only Claude handles live applies and dry runs for authorized releases or hotfixes. Park destructive or unreadable migrations until the exact approval procedure succeeds. Feature migrations use the staging Database workflow.
 
 ### 5. After the apply
 An applied migration is not finished until the post-apply work in `/ship` Steps 5.4–5.7 runs:

@@ -96,8 +96,7 @@ So the map is the **checklist**; the live DB + code are the **truth**. Your job 
 ## 3. Step 0 — Freshen the map, then load its claims
 
 1. Use a single isolated snapshot of the exact source under review as the working root for **all** passes, map generation, source reads and comparisons. Record the revision and local changes. Verify they still match before reporting. Never mix checkout versions. Run `npm run generate-map` only in the snapshot. Stop as incomplete if isolation or fidelity fails. Note the printed
-   stats line (`N routes · N RPC calls · N issues`). If `npm` isn't desired, proceed with the
-   committed map but **note in the report that the map was not re-freshened**.
+   stats line (`N routes · N RPC calls · N issues`). If generation cannot run, mark the comparison incomplete. The committed map alone is not proof of a refresh.
 2. **Load claims** into working memory:
    - The **page set** with role labels (`page-admin` / `page-sales` / `page-all` / `page-auth`)
      and group, from the `NODES` array.

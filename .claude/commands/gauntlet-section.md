@@ -44,7 +44,7 @@ git ls-remote origin refs/heads/main
 git rev-list --left-right --count origin/main...HEAD
 ```
 
-Verify the advertised main SHA matches the local tracking ref before using the count. If different or unavailable, report stale evidence and stop.
+Check the advertised main SHA against the tracking ref before using the count. If stale, refresh with `git fetch origin main` in the dedicated audit checkout and repeat the comparison. Keep a read-only source checkout untouched. Verify the fresh SHA and record the actual fetch time for Section 5. If freshness cannot be established, report the section incomplete.
 
 If the branch is **behind** `origin/main`, say so before reporting any drift finding — a behind branch manufactures false "live is ahead of the repo" findings. This is the #1 false BLOCKER in this repo.
 

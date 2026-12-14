@@ -8,6 +8,8 @@ per the unit its quantity is counted in.
   product's stock unit, and new lines start from the same unit.
 - A saved line opens with the unit its saved quantity was counted in (its own `unit_size`).
 - The PDF prints the quantity and the price in that one unit.
+- Bulk quote import saves that unit on each line too (it saved none, so Schedule job fell back to the
+  product's container size).
 - No price, quantity or total changes; no database change. A live read-only check found no saved line
   with a different unit. The server-side check is a follow-up
   (`docs/manual/known-issues.d/2026-12-14-quote-price-unit-server-check.md`).

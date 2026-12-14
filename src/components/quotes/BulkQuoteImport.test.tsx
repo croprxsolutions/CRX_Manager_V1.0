@@ -557,6 +557,9 @@ describe('BulkQuoteImport', () => {
 
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('save_quote', expect.anything()));
     expect(screen.queryByText(/Unsupported inventory unit/i)).not.toBeInTheDocument();
+    // The line saves the unit its quantity is counted in, so Schedule job never falls back to the container (#3582).
+    const saved = mocks.rpc.mock.calls.find(([name]) => name === 'save_quote')?.[1] as { p_sections: Array<{ items: Array<Record<string, unknown>> }> };
+    expect(saved.p_sections[0].items[0]).toEqual(expect.objectContaining({ price_unit: 'Gallon', unit_size: 'Gallon', total_units_needed: 2.5 }));
   });
 
   it('uses a different retry key when the same quote number has changed payload content', async () => {

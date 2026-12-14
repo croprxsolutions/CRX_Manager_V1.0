@@ -904,8 +904,9 @@ export default function BulkQuoteImport({ open, onClose, onSuccess }: BulkQuoteI
                 profit,
                 net_margin,
                 calc_mode: 'rate_acres',
-                price_unit: null,
-                unit_size: null,
+                // The unit the quantity is counted in, so the price, PDF and scheduled job read it (#3582).
+                price_unit: inventoryUnit || null,
+                unit_size: inventoryUnit || null,
                 notes: item.notes || null,
               };
             });

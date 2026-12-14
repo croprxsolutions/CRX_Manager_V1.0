@@ -525,7 +525,7 @@
       "suspect_param": "p_performed_by",
       "reviewed_contracts": {
         "auth.uid()": "d0f4a847e4284ab3265335fd66ce2a12",
-        "public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "e0d86e2c94087b602656abdc4efe1434",
+        "public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "864fc5da2b19c6768402ad0a1447397e",
         "public._cancel_purchase_order_replay_impl_20261015(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "7c220ceec99b5df12e8003268d695860",
         "public.caller_page_allowed(p_page text)": "d569eee40ca56b61a98d58ba4a1a681d",
         "public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "45084a6e1bf50508fb1935037848fdca",

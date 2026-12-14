@@ -135,6 +135,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name='20270426200000_office_supplier_po_actions') THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: forward migration is not recorded';
   END IF;
+  -- ALTER POLICY needs an ACCESS EXCLUSIVE table lock. Take it before checking policies so
+  -- concurrent policy DDL cannot change either read rule before rollback restores it.
+  -- lock_timeout above makes contention fail fast; the lock is held only through this transaction.
+  LOCK TABLE public.purchase_orders, public.purchase_order_items IN ACCESS EXCLUSIVE MODE;
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')), chr(13), ''))
        IS DISTINCT FROM '43596c6120b8a0f3cb2a37d1ccf560eb'
      OR (SELECT (prosecdef AND proowner = 'postgres'::regrole AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
@@ -173,7 +177,7 @@ BEGIN
       ('public.submit_purchase_order(uuid,uuid,text)','f31d8568979a3ae03d63b3e2b96a4130'),
       ('public.cancel_purchase_order(uuid,text,uuid,text)','bc02d0b3345e0589f7bcf0546c0dd1ff'),
       ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)','1b940b125bb3eb333bcb044496b2877a'),
-      ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)','bc5dbfb6a3b6593997197fa278e70a01'),
+      ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)','90ca4c7044cdb5ef800d39faa79737b0'),
       ('public._submit_purchase_order_replay_impl_20261015(uuid,uuid,text)','288dd9fe46876b3c1f6e3c74ae324066'),
       ('public._cancel_purchase_order_replay_impl_20261015(uuid,text,uuid,text)','5f625a2eec88ecb6b1685e2bcfe5465f'),
       ('public.is_office()','71c198844ddb03f8d86ce7035de8eb55')

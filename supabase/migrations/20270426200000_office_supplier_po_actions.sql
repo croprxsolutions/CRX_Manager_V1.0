@@ -158,6 +158,11 @@ BEGIN
     RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: run this file as one transaction';
   END IF;
 
+  -- ALTER POLICY needs an ACCESS EXCLUSIVE table lock. Take it before checking policies so
+  -- concurrent policy DDL cannot tighten a predicate between this check and our ALTER POLICY.
+  -- lock_timeout above makes contention fail fast; the lock is held only through this transaction.
+  LOCK TABLE public.purchase_orders, public.purchase_order_items IN ACCESS EXCLUSIVE MODE;
+
   IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270405130000_m8_office_role')
      OR NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270423233000_office_reads_customer_prep_card')
      OR NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270103180000_po_close_short') THEN

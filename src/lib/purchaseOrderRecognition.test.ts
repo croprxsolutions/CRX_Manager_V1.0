@@ -45,13 +45,16 @@ describe('supplier order product columns', () => {
   });
 
   it('preserves whole counts with leading zeros and a decimal suffix', () => {
+    expect(line('Zinc 2 EA $10 $20 Ship to: 123 Main St')).toMatchObject({ quantity: 2 });
     expect(line('Zinc 007 EA $10 $70')).toMatchObject({ quantity: 7 });
     expect(line('Zinc 2.0 EA $10 $20')).toMatchObject({ quantity: 2 });
     expect(line('Zinc 12 CASE $120.00')).toMatchObject({ quantity: 12, hasTotal: false });
   });
 
   it.each([
-    'Zinc 2 GAL 18.00', 'Zinc 2 LB 18.00', 'Freight Charge 1 EA $10.00', 'Fuel Surcharge 1 EA $5 $5',
+    'Zinc 1, 200 EA $10 $2000', 'Zinc 1 200 EA $10 $2000', 'Zinc − 2 EA $10 $20',
+    'Zinc – 2 EA $10 $20', 'Zinc 20 EA $1 20.00', 'Copper 2 0.50 1.00 Zinc 2 EA $10.00 $20.00',
+    'Total: 2 EA $10 $20', 'Zinc 2 GAL 18.00', 'Zinc 2 LB 18.00', 'Freight Charge 1 EA $10.00', 'Fuel Surcharge 1 EA $5 $5',
     'Delivery Fee 1 EA $4 $4', 'Handling 1 EA $10 $10', 'Environmental Fee 1 EA $5 $5',
     '01/04/2026 Zinc 2GL 4 GL 8.00', 'Copper 250 EA $2 500.0', 'Zinc 2 EA $10 19 123 Main St',
     'Copper 2 EA $10 $20 123 Main St Zinc 2 PKG 5 456 Box Rd', 'Discount 2 EA $10 $20',

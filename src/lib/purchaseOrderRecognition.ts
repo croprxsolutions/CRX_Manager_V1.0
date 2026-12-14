@@ -21,12 +21,19 @@ function matchesLineTotal(quantity: string, price: string, cents: number) {
   return (product + scale / 2n) / scale === BigInt(cents);
 }
 
-function isValidExtendedAmount(rawQuantity: string, price: string, repeatedUnit: boolean, priceToken: string, totalToken: string) {
-  if (!priceToken.startsWith('$') && !repeatedUnit) return false;
-  // A split thousands group such as "$2 500.00" is not a verified pair.
-  if (/^\$\d+$/.test(priceToken) && /^\d{3}(?:\.\d+)?$/.test(totalToken)) return false;
-  const total = parseDollarsToCents(supplierAmount(totalToken)!);
+function isValidExtendedAmount(rawQuantity: string, price: string, extended: string, repeatedUnit: boolean, markedPair: boolean) {
+  // Without separate markers a single amount can split into a matching pair ($1 20.00).
+  if (!markedPair && !repeatedUnit) return false;
+  const total = parseDollarsToCents(extended);
   return total !== null && Number.isSafeInteger(total) && matchesLineTotal(rawQuantity, price, total);
+}
+
+function ambiguousDescription(description: string) {
+  // Fragments of a number, detached signs and joined item rows are not product labels.
+  return /(?:^|\s)(?:[\d,.]+|[+−–—-])$|\b\d[\d,.]*\s+\d[\d,.]*(?:\s|$)/.test(description)
+    || /^(?:grand total|subtotal|total|sales tax|tax|amount due|balance due|discount|deposit|credit)\b/i.test(description)
+    || /\b(?:freight|shipping|handling|surcharges?|charges?|fees?)\b/i.test(description)
+    || packLabel.test(description) || description.includes('$');
 }
 
 function orderColumns(tokens: string[], at: number) {
@@ -37,9 +44,7 @@ function orderColumns(tokens: string[], at: number) {
 
   const name = tokens.slice(0, at - 1);
   const description = name.join(' ');
-  if (/^(?:grand total|subtotal|total|total due|sales tax|tax|amount due|balance due|freight|shipping(?: charges)?|discount|deposit|credit)$/i.test(description)
-    || /\b(?:freight|shipping|handling|surcharges?|charges?|fees?)\b/i.test(description)
-    || packLabel.test(description) || description.includes('$')) return null;
+  if (ambiguousDescription(description)) return null;
   if (name.some(token => purchaseOrderUnit.test(token.replace(/^[+-]?[\d,.]+(?=[a-z])/i, '')) && /^[-+\d.]/.test(token))) return null;
   for (let i = 1; i < name.length; i++) {
     if (purchaseOrderUnit.test(name[i]) && /\d/.test(name[i - 1])
@@ -68,7 +73,8 @@ function orderAmounts(tokens: string[], at: number, rawQuantity: string, dated: 
   // A bare number after a volume or weight could be the missing pack count.
   if (!currencyPrice && extended === null && !/^(?:CS|CASE|CASES|EA|EACH|PKG)$/i.test(tokens[at])) return null;
   if (extended !== null) {
-    if (!isValidExtendedAmount(rawQuantity, price, repeatedUnit, tokens[at + 1], rest[0])) return null;
+    const markedPair = currencyPrice && rest[0].startsWith('$');
+    if (!isValidExtendedAmount(rawQuantity, price, extended, repeatedUnit, markedPair)) return null;
     rest.shift();
   }
   return { price, extended, rest };
@@ -96,7 +102,7 @@ export function recognizePurchaseOrderLine(line: string) {
   // Only a recognizable address may follow the amounts, never another product.
   const suffix = rest.join(' ');
   if (suffix && !/^(?:ship here|ship to)$/i.test(suffix)) {
-    const address = suffix.replace(/^ship to\s+/i, '');
+    const address = suffix.replace(/^ship to:?\s+/i, '');
     if (!streetAddress.test(address) || /[$]|\d+\.\d+/.test(address)) return null;
     const words = address.replace(/\bbox (?:rd|road)\b/i, '').split(/\s+/);
     if (words.some(word => purchaseOrderUnit.test(word))) return null;

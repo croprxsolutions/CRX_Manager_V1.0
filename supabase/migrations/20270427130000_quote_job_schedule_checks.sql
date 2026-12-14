@@ -183,3 +183,44 @@ BEGIN
   END IF;
 END;
 $postflight$;
+
+-- #3546, Mason 2026-12-13 (option A): a job scheduled from a booking may not carry a line whose
+-- unit cannot be converted to the product's stock unit (grams on a pound product). No count of
+-- such a line against the booking is right, so the save is refused, as scheduling refuses mixed
+-- units. Fires on every writer (save_job deletes and re-inserts lines). Existing rows are not
+-- touched; an UPDATE that leaves job, product, quantity, unit and supply unchanged does not fire.
+-- idempotency-body-check: exempt -- trigger function, not a callable RPC; no API role may execute it.
+CREATE FUNCTION public._job_chemical_unit_convertible()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_name text;
+BEGIN
+  IF NEW.customer_supplied IS TRUE OR NEW.product_id IS NULL OR COALESCE(NEW.quantity, 0) <= 0 THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW.job_id IS NOT DISTINCT FROM OLD.job_id AND NEW.product_id IS NOT DISTINCT FROM OLD.product_id
+     AND NEW.quantity IS NOT DISTINCT FROM OLD.quantity AND NEW.unit IS NOT DISTINCT FROM OLD.unit
+     AND NEW.customer_supplied IS NOT DISTINCT FROM OLD.customer_supplied THEN
+    RETURN NEW;
+  END IF;
+  -- A blank unit is the stock unit (save_job refuses it separately as CHEM_UNIT_UNSPECIFIED).
+  SELECT p.product_name INTO v_name
+    FROM jobs j JOIN products p ON p.id = NEW.product_id
+   WHERE j.id = NEW.job_id AND j.quote_id IS NOT NULL
+     AND public.field_app_priced_quantity(NEW.quantity, public.normalize_rate_unit(NEW.unit), p.inventory_unit, p.product_form) IS NULL
+     AND NOT public._unit_matches_stock_unit(NEW.unit, COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size));
+  IF FOUND THEN
+    RAISE EXCEPTION 'JOB_UNIT_UNCONVERTIBLE' USING DETAIL = v_name;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._job_chemical_unit_convertible() FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE TRIGGER job_chemicals_unit_convertible
+  BEFORE INSERT OR UPDATE OF job_id, product_id, quantity, unit, customer_supplied ON public.job_chemicals
+  FOR EACH ROW EXECUTE FUNCTION public._job_chemical_unit_convertible();

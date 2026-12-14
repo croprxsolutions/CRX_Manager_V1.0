@@ -217,7 +217,7 @@ function jobBill(tag) {
       FROM public.invoices i JOIN public.invoice_items x ON i.id=x.invoice_id WHERE i.job_id='${id}' AND NOT x.is_application_fee;`)];
 }
 
-function jobEdit(id, qty, note, unit = 'gal') {
+function jobEdit(id, qty, note, unit = 'gal', refused = false) {
   const saved = scalar(`SELECT field_id FROM public.job_fields WHERE job_id='${id}' LIMIT 1;`);
   const field = saved || randomUUID();
   if (!saved) psql(`INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active) SELECT '${field}',customer_id,'Plot ${field}',50,true FROM public.jobs WHERE id='${id}';`);
@@ -226,6 +226,11 @@ function jobEdit(id, qty, note, unit = 'gal') {
     'expected_version',public._job_edit_version(j.id)) FROM public.jobs j WHERE j.id='${id}';`);
   const chems = scalar(`SELECT jsonb_agg(to_jsonb(jc)||jsonb_build_object('quantity',${qty}, 'unit','${unit}','rate_unit','${unit}/ac','rate_per_acre',1)) FROM public.job_chemicals jc WHERE jc.job_id='${id}'`);
   const call = `public.save_job('${id}','${payload}'::jsonb, '[{"field_id":"${field}","acres_to_treat":${qty}}]'::jsonb,'${chems}'::jsonb,'${ADMIN}','${key('edit')}')`;
+  if (refused) {
+    const r = rpc(ADMIN, call);
+    assert.ok(!r.ok && r.out.includes('JOB_UNIT_UNCONVERTIBLE'), `unconvertible job edit must be refused:\n${r.out}`);
+    return;
+  }
   must(rpc(ADMIN,call),'save job');
   must(rpc(ADMIN,call),'replay job');
 }
@@ -336,19 +341,22 @@ function editedUnits() {
   const id = schedule(pass, pass.a);
   const state = () => [jobState(id), held(pass.q, dry)];
   assert.deepEqual(state(), ['100:100', '0']);
-  jobEdit(id, 40, 'unconvertible', 'g');
-  assert.deepEqual(state(), ['40:40', '100'], 'grams do not discharge pounds, price ledger unchanged');
+  jobEdit(id, 40, 'unconvertible', 'g', true);
+  assert.deepEqual(state(), ['100:100', '0'], 'a grams edit of a booking job is refused and changes nothing');
   jobEdit(id, 40, 'pounds', 'Lb');
   assert.deepEqual(state(), ['40:40', '60'], 'compatible job edit counts once');
-  console.log('PASS save_job unit edit, replay and correction without losing Firm pounds');
+  console.log('PASS save_job refuses an unconvertible unit on a booking job; a compatible edit counts once');
 }
 
-// A completed job's stock already left the shed, so its draw counts even in grams (Purchasing agrees).
+// A legacy grams line (saved before the refusal existed) on a completed job: its stock already
+// left the shed, so its draw counts against the booking (Purchasing agrees).
 function completedEditedUnits() {
   const pass = planned('weightDone', 100, 100, 'Lb', dry);
   const id = schedule(pass, pass.a);
-  jobEdit(id, 40, 'unconvertible', 'g');
-  assert.equal(held(pass.q, dry), '100');
+  psql('ALTER TABLE public.job_chemicals DISABLE TRIGGER job_chemicals_unit_convertible;');
+  jobEdit(id, 40, 'legacy grams', 'g');
+  psql('ALTER TABLE public.job_chemicals ENABLE TRIGGER job_chemicals_unit_convertible;');
+  assert.equal(held(pass.q, dry), '100', 'an active legacy grams job never releases Firm pounds');
   psql(`BEGIN; ${claims(ADMIN)}
     INSERT INTO public.inventory(product_id,location,quantity_available,quantity_prebooked,unit_size)
       VALUES ('${dry}', 'Main Warehouse', 1000, 0, 'Lb');
@@ -359,11 +367,7 @@ function completedEditedUnits() {
   must(rpc(ADMIN, `public.complete_job('${id}', '{}'::jsonb, '${ADMIN}', '${key('complete')}')`), 'complete grams job');
   touch(pass.q);
   assert.equal(held(pass.q, dry), '60', 'a completed draw is never reserved a second time');
-  const blank = planned('weightBlank', 100, 100, 'Lb', dry);
-  const blankJob = schedule(blank, blank.a);
-  jobEdit(blankJob, 40, 'blank unit', '');
-  assert.equal(held(blank.q, dry), '60', 'a blank unit is the stock unit, as in Purchasing');
-  console.log('PASS completed unconvertible job and blank unit both count their draw once');
+  console.log('PASS a completed legacy grams job counts its draw once');
 }
 
 function legacyUnits() {

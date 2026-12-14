@@ -369,6 +369,29 @@ function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number
 
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
+// A hand-typed quantity stays until the rep refigures it from rate × acres, or refigures acres from it (Mason, 2026-12-14).
+function HandTypedQuantityNote({ item, locked, acresLocked, onRefigureQty, onRefigureAcres }: {
+  item: LocalItem; locked: boolean; acresLocked: boolean; onRefigureQty: () => void; onRefigureAcres: () => void;
+}) {
+  if (item.calc_mode !== 'units_direct') return null;
+  const canRefigure = !locked && (item.actual_rate ?? 0) > 0;
+  return (
+    <p className="mt-1 flex items-center gap-2 text-xs text-crx-green">
+      Entered by hand
+      {canRefigure && (
+        <button type="button" onClick={onRefigureQty} className="underline hover:no-underline" aria-label="Refigure quantity from rate and acres">
+          Refigure qty
+        </button>
+      )}
+      {canRefigure && !acresLocked && (
+        <button type="button" onClick={onRefigureAcres} className="underline hover:no-underline" aria-label="Refigure acres from quantity and rate">
+          Refigure acres
+        </button>
+      )}
+    </p>
+  );
+}
+
 function SectionNoteEditor({ id, where, value, disabled, onChange, onClear, onRemove }: {
   id: string; where: 'above' | 'below'; value: string | null; disabled: boolean;
   onChange: (value: string) => void; onClear: () => void; onRemove: () => void;
@@ -2422,6 +2445,27 @@ export default function QuoteBuilder() {
     );
   };
 
+  // Typed or refigured acres: the section Acres box never refills these lines.
+  const forgetSectionAcres = (itemKeys: string[]) => setSectionAcresFilled((prev) => {
+    if (!itemKeys.some((key) => prev.has(key))) return prev;
+    const next = new Map(prev);
+    for (const key of itemKeys) next.delete(key);
+    return next;
+  });
+
+  // A typed quantity fills blank acres as quantity ÷ rate; typed acres stay (Mason, 2026-12-14).
+  const typeQuantity = (sectionKey: string, item: LocalItem, product: Product | undefined, value: string) => {
+    const units = value ? parseFloat(value) : null;
+    const acres = product && !((item.acres ?? 0) > 0) ? acresForUnits(units, item, product, unitConversions) : null;
+    if (acres != null) forgetSectionAcres([item._key]);
+    updateItem(sectionKey, item._key, {
+      total_units_needed: units,
+      calc_mode: 'units_direct',
+      rate_note: undefined,
+      ...(acres != null ? { acres, acres_source: 'typed' as const, acres_prefill: undefined, acres_confirmed: undefined } : {}),
+    });
+  };
+
   // Refigure acres from a hand-typed quantity and the rate (quantity ÷ rate), for one line or every
   // hand-typed line in a section; lines with no rate keep their acres (Mason, 2026-12-14).
   const refigureAcres = (sectionKey: string, onlyItemKey?: string) => {
@@ -2439,12 +2483,7 @@ export default function QuoteBuilder() {
       if (acres != null) refigured.set(item._key, acres);
     }
     if (refigured.size === 0) return;
-    setSectionAcresFilled((prev) => {
-      if (![...refigured.keys()].some((key) => prev.has(key))) return prev;
-      const next = new Map(prev);
-      for (const key of refigured.keys()) next.delete(key);
-      return next;
-    });
+    forgetSectionAcres([...refigured.keys()]);
     setSections((prev) => prev.map((s) => (s._key !== sectionKey ? s : {
       ...s,
       items: s.items.map((item) => {
@@ -6247,18 +6286,14 @@ export default function QuoteBuilder() {
           );
         };
 
-        const linePerAcre = (item: LocalItem) => `${item.price_per_acre != null ? fmt(item.price_per_acre) : '–'} / acre`;
+        // A hand-typed line with no rate has no $/acre: say what fills it (Mason, 2026-12-14).
+        const linePerAcre = (item: LocalItem) => (item.price_per_acre == null && item.calc_mode === 'units_direct'
+          ? 'Add a rate to show $/acre'
+          : `${item.price_per_acre != null ? fmt(item.price_per_acre) : '–'} / acre`);
         const lineParts = (item: LocalItem, n: number) => {
           const f = lineFacts(item);
           const { prod, openPicker, allowNoUnit, unitOptions } = f;
           const product = lineProduct(item, f);
-          // Typed acres or a refigured quantity: the section Acres box never refills this line.
-          const forgetSectionAcres = () => setSectionAcresFilled((prev) => {
-            if (!prev.has(item._key)) return prev;
-            const next = new Map(prev);
-            next.delete(item._key);
-            return next;
-          });
           const rate = (
             <>
               <div className={`${UNIT_BOX} border-gray-300 bg-white`}>
@@ -6306,7 +6341,7 @@ export default function QuoteBuilder() {
             <LineAcres
               item={item}
               onAcres={(value) => {
-                forgetSectionAcres();
+                forgetSectionAcres([item._key]);
                 updateItem(sec._key, item._key, {
                   acres: value,
                   acres_source: 'typed',
@@ -6328,18 +6363,7 @@ export default function QuoteBuilder() {
                 <input
                   type="number"
                   value={item.total_units_needed ?? ''}
-                  onChange={(e) => {
-                    const units = e.target.value ? parseFloat(e.target.value) : null;
-                    // A typed quantity fills blank acres as quantity ÷ rate; typed acres stay (Mason, 2026-12-14).
-                    const acres = prod && !((item.acres ?? 0) > 0) ? acresForUnits(units, item, prod, unitConversions) : null;
-                    if (acres != null) forgetSectionAcres();
-                    updateItem(sec._key, item._key, {
-                      total_units_needed: units,
-                      calc_mode: 'units_direct',
-                      rate_note: undefined,
-                      ...(acres != null ? { acres, acres_source: 'typed' as const, acres_prefill: undefined, acres_confirmed: undefined } : {}),
-                    });
-                  }}
+                  onChange={(e) => typeQuantity(sec._key, item, prod, e.target.value)}
                   aria-label="Quantity"
                   className={UNIT_BOX_INPUT}
                   step="any"
@@ -6347,33 +6371,13 @@ export default function QuoteBuilder() {
                 />
                 {prod?.inventory_unit && <span className={UNIT_STRIP}>{prod.inventory_unit}</span>}
               </div>
-              {item.calc_mode === 'units_direct' && (
-                <p className="mt-1 flex items-center gap-2 text-xs text-crx-green">
-                  Entered by hand
-                  {!editLocked && (item.actual_rate ?? 0) > 0 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => updateItem(sec._key, item._key, { calc_mode: 'rate_acres', rate_note: undefined })}
-                        className="underline hover:no-underline"
-                        aria-label="Refigure quantity from rate and acres"
-                      >
-                        Refigure qty
-                      </button>
-                      {!acresLockReason && (
-                        <button
-                          type="button"
-                          onClick={() => refigureAcres(sec._key, item._key)}
-                          className="underline hover:no-underline"
-                          aria-label="Refigure acres from quantity and rate"
-                        >
-                          Refigure acres
-                        </button>
-                      )}
-                    </>
-                  )}
-                </p>
-              )}
+              <HandTypedQuantityNote
+                item={item}
+                locked={editLocked}
+                acresLocked={!!acresLockReason}
+                onRefigureQty={() => updateItem(sec._key, item._key, { calc_mode: 'rate_acres', rate_note: undefined })}
+                onRefigureAcres={() => refigureAcres(sec._key, item._key)}
+              />
             </>
           );
           const price = linePrice(item, f);

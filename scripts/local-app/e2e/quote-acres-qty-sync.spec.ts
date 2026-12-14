@@ -81,7 +81,7 @@ test('acres and quantity follow each other; $/acre stays rate x price; Refigure;
   await save(page);
   const quoteId = page.url().split('/').pop()!;
   // acres | units | $/acre | oz/acre | mode | total
-  expect(stored(quoteId)).toBe('160.00|50.00|6.00|38.40|units_direct|1000.00');
+  expect(stored(quoteId)).toBe('160|50.00|6.00|38.40|units_direct|1000.00');
 
   // Refigure acres: the line button, then the section button, set acres to quantity ÷ rate.
   await page.getByRole('button', { name: 'Refigure acres from quantity and rate' }).click();
@@ -97,7 +97,7 @@ test('acres and quantity follow each other; $/acre stays rate x price; Refigure;
   await rate.fill('');
   await qty.fill('2.5');
   await expect(acres).toHaveValue('166.67');
-  await expect(page.getByText('– / acre').first()).toBeVisible();
+  await expect(page.getByText('Add a rate to show $/acre').first()).toBeVisible();
   await save(page);
   expect(stored(quoteId)).toBe('166.67|2.50|||units_direct|50.00');
 });

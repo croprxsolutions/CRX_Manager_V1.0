@@ -7408,7 +7408,7 @@ describe('QuoteBuilder', () => {
         const cells = within(firstRow()).getAllByRole('cell');
         expect(cells[6].textContent).toMatch(/^\$20\.00\$2\.50 \/ acre/);
         const second = within(table).getAllByRole('row')[2];
-        expect(within(second).getAllByRole('cell')[6].textContent).toMatch(/^\$30\.00– \/ acre/);
+        expect(within(second).getAllByRole('cell')[6].textContent).toMatch(/^\$30\.00Add a rate to show \$\/acre/);
         expect(screen.getByRole('columnheader', { name: 'Cost · margin' })).toBeInTheDocument();
         expect(cells[6].textContent).toBe('$20.00$2.50 / acre');
         expect(cells[7].textContent).toMatch(/\$8\.00 · 40\.0%$/);

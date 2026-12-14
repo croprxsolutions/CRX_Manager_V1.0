@@ -75,7 +75,7 @@ test('the price unit is fixed to the quantity unit; saved row and PDF agree on $
   // No price-unit pick remains: the label is the unit the 10 is counted in.
   await expect(priceBox(page).getByRole('button', { name: /Price unit/ })).toHaveCount(0);
   await expect(priceBox(page).getByLabel('Price unit')).toHaveText('/ Gal');
-  await test.info().attach('line', { body: await page.getByRole('article').first().screenshot(), contentType: 'image/png' });
+  await test.info().attach('line', { body: await page.screenshot(), contentType: 'image/png' });
 
   const saved = page.waitForResponse((r) => r.url().endsWith('/rpc/save_quote'));
   await page.getByRole('button', { name: 'Save draft', exact: true }).click();

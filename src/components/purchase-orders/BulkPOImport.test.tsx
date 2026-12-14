@@ -445,6 +445,10 @@ describe('BulkPOImport', () => {
     });
     fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
     const incompleteQuantity = await screen.findByRole('spinbutton', { name: 'Quantity for Atrazine 4L, PO 1, line 1' });
+    const blocked = screen.getByRole('button', { name: /import 0 pos/i });
+    expect(blocked).toBeDisabled();
+    fireEvent.click(blocked);
+    expect(mocks.rpc).not.toHaveBeenCalled();
     fireEvent.click(incompleteQuantity.closest('tr')!.querySelector('button[aria-label="Remove item"]')!);
     fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
 
@@ -579,8 +583,10 @@ describe('BulkPOImport', () => {
     fireEvent.change(qty, { target: { value: '' } });
     expect(screen.getByText('Needs review')).toBeInTheDocument();
     expect(screen.queryByText(/Import will verify/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Check the previous import under PO-DELETED/)).toBeInTheDocument();
     const reference = screen.getByPlaceholderText('Reference #...');
     fireEvent.change(reference, { target: { value: '' } });
+    expect(screen.queryByText(/PO-DELETED/)).not.toBeInTheDocument();
     expect(screen.getByText(/Enter the vendor invoice number/)).toBeInTheDocument();
     fireEvent.change(qty, { target: { value: '2' } });
     expect(screen.getByText('Needs review')).toBeInTheDocument();

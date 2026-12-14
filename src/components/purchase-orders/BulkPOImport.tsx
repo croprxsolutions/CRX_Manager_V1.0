@@ -1003,6 +1003,9 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                     {/* Expanded content */}
                     {po.expanded && (
                       <div className="p-4 space-y-3">
+                        {importBlockReason && importedIntent?.status === 'imported' && importedIntent.poNumber && (
+                          <p className="text-sm text-blue-900">Check the previous import under {importedIntent.poNumber} in Supplier POs before retrying.</p>
+                        )}
                         {alreadyImported && !createdThisSession && (
                           <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-sm text-blue-900">
                             {confirmedThisSession

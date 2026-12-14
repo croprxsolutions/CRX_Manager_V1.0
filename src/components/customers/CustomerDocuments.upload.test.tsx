@@ -1,0 +1,105 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import CustomerDocuments from './CustomerDocuments';
+
+const mocks = vi.hoisted(() => ({
+  toast: vi.fn(), upload: vi.fn(), insert: vi.fn(), read: vi.fn(), log: vi.fn(),
+}));
+vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'rep', role: 'sales_rep' } }) }));
+vi.mock('../../lib/customerDocumentFiles', () => ({ uploadCustomerDocumentFile: mocks.upload }));
+vi.mock('../../lib/activityLogger', () => ({ logActivity: mocks.log }));
+vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
+vi.mock('../../lib/db', async (original) => ({
+  ...await original<typeof import('../../lib/db')>(),
+  supabase: { from: () => {
+    const filters: Record<string, unknown> = {};
+    const chain = {
+      select: () => chain, order: () => chain, limit: () => chain,
+      eq: (key: string, value: unknown) => { filters[key] = value; return chain; },
+      is: () => chain,
+      insert: (row: unknown) => ({ select: () => ({ single: () => mocks.insert(row) }) }),
+      then: (resolve: (value: unknown) => void) => resolve(mocks.read(filters)),
+    };
+    return chain;
+  } },
+}));
+
+const form = (open: boolean) => <CustomerDocuments customerId="farm" userId="rep" open={open} />;
+const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Upload document' }));
+const failure = { data: null, error: new Error('Lost reply') };
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.upload.mockResolvedValue('farm/one.pdf');
+  mocks.read.mockReturnValue({ data: [], error: null });
+});
+
+async function prepare() {
+  const view = render(form(true));
+  await screen.findByText(/No documents have been uploaded/);
+  fireEvent.change(screen.getByLabelText('File'), {
+    target: { files: [new File(['abc'], 'test.pdf', { type: 'application/pdf' })] },
+  });
+  return view;
+}
+
+it('recognizes a committed upload after a lost reply and clears only the submitted draft', async () => {
+  const view = await prepare();
+  mocks.insert.mockImplementation(async (row) => {
+    mocks.read.mockReturnValue({ data: [{ ...row, id: 'saved', deleted_at: null }], error: null });
+    return failure;
+  });
+  submit();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Document uploaded'));
+  view.rerender(form(false));
+  view.rerender(form(true));
+  expect(await screen.findByLabelText('Download test.pdf')).toBeVisible();
+  expect(screen.queryByText(/Selected:/)).toBeNull();
+  expect(mocks.log).toHaveBeenCalledTimes(1);
+});
+
+it('does not transfer bytes again on an unconfirmed insert, including after closing the fold', async () => {
+  const view = await prepare();
+  mocks.insert.mockResolvedValueOnce(failure).mockImplementation(async (row) => ({ data: { ...row, id: 'saved' }, error: null }));
+  submit();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.any(String)));
+  view.rerender(form(false));
+  view.rerender(form(true));
+  submit();
+  await waitFor(() => expect(mocks.insert).toHaveBeenCalledTimes(2));
+  expect(mocks.upload).toHaveBeenCalledTimes(1);
+  expect(mocks.insert.mock.calls[1]).toEqual(mocks.insert.mock.calls[0]);
+});
+
+it('keeps edits made after a lost reply when the original row becomes visible on retry', async () => {
+  await prepare();
+  mocks.insert.mockResolvedValueOnce(failure);
+  submit();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.any(String)));
+  const notes = screen.getByLabelText(/Notes/);
+  fireEvent.change(notes, { target: { value: 'Newer draft' } });
+  mocks.read.mockReturnValue({ data: [{ ...mocks.insert.mock.calls[0][0], id: 'saved' }], error: null });
+  submit();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Document uploaded'));
+  expect(mocks.upload).toHaveBeenCalledTimes(1);
+  expect(mocks.insert).toHaveBeenCalledTimes(1);
+  expect(notes).toHaveValue('Newer draft');
+});
+
+it('never reports success for a path conflict without a visible receipt', async () => {
+  await prepare();
+  mocks.insert.mockResolvedValue({ data: null, error: { code: '23505' } });
+  submit();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/no longer visible/)));
+  expect(mocks.log).not.toHaveBeenCalled();
+  expect(mocks.upload).toHaveBeenCalledTimes(1);
+});
+
+it('does not upload when checking for an existing file fails', async () => {
+  await prepare();
+  mocks.read.mockReturnValue(failure);
+  submit();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.any(String)));
+  expect(mocks.upload).not.toHaveBeenCalled();
+});

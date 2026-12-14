@@ -1,6 +1,6 @@
 ## 2026-12-13 - Codex finder: health skips linked folders; install and trust limits written down
 
-- `npm run agent-health` now lists only real version folders under `AppData\Local\OpenAI\Codex\bin`; a symlink or junction there (which can point anywhere) is skipped, and links alone count as no install. Its warning now says the Codex Store copy is unavailable (not installed, or the Store lookup failed) and the AppData copy in use can be an old build.
+- `npm run agent-health` continues to list only real version folders under `AppData\Local\OpenAI\Codex\bin`; a symlink or junction there (which can point anywhere) is skipped, and links alone count as no install. Its warning now says the Codex Store copy is unavailable (not installed, or the Store lookup failed) and the AppData copy in use can be an old build.
 - The Codex skill descriptions generator treats an empty `description:` or one holding only a YAML comment as missing and uses the command's opening line; a trailing ` # comment` is dropped. Its test no longer pins the number of commands, but still needs one realistic trigger phrase for every command-only command.
 
 Install and trust limits, unchanged on purpose:

@@ -11,7 +11,9 @@ The B7/B8/B9 (2026-05-26) class and the March-2026 40-bug class: anon-EXECUTE-ab
 The argument is the migration file path (preferred), e.g. `supabase/migrations/20260530120000_add_foo.sql`. If the user is about to apply inline SQL with no file, capture the `name` and `sql` instead.
 
 ### 2. Run the workflow
-Invoke the `migration-review` Workflow with the migration as args:
+Use Claude's `migration-review` Workflow where available. If unavailable, or if individual results are missing from the summary, dispatch the same three named read-only reviewers directly for missing evidence and collect their separate responses. For each blocker collect two independent skeptic responses before dismissing it. Preserve every unresolved finding. If a required reviewer cannot run, report the gap. Direct reviews never replace the delivery proof wrapper.
+
+Workflow arguments:
 - file on disk:  `args = { file: '<path>' }`
 - inline SQL:    `args = { name: '<name>', sql: '<the SQL>' }`
 

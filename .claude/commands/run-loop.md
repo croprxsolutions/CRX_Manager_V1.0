@@ -60,4 +60,4 @@ Mason's 30-day usage analysis (2026-08-18) attributed the bulk of the month's to
 - NEVER launch into a worktree another session may own without Mason's answer.
 - NEVER invent an ad-hoc loop variant because the doc is incomplete — incomplete docs go back to Mason.
 - At the 25MB MARATHON CAP, hand off per the Model & Context Budget section above — never keep cycling in a capped session, whether or not the sentinel hook is present to say so.
-- Edge-fn deploys and data deletion stay gated on Mason's explicit OK no matter what the mission doc says. Live migration applies stay behind migration-apply-guard no matter what the doc says — non-destructive = full proof gate under autonomous landing; destructive, data-overwriting or permission-changing = Mason's `I approve` for that exact file.
+- Edge deployments and deleting data require Mason's explicit approval in this conversation. Never override the migration apply guard. Use the live authority and approval procedure in `AGENTS.md` and `ship.md` Steps 5 and 8.

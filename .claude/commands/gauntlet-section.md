@@ -64,6 +64,8 @@ Every `source` must look like something a second person can re-run: a file path,
 
 ## Step 2 — Run the workflow
 
+If the Claude Workflow runtime is unavailable, follow the project handoff to Claude for this exact audit scope and read-only target. Preserve all holds. If it cannot run, report blocked coverage. Never infer a passing section.
+
 Invoke the `gauntlet-sections-loop` Workflow with:
 
 ```json

@@ -2,7 +2,7 @@ Use "ship it", "land it" or "get this change into staging" for the protected CRX
 
 Drive a coding job through review, a pull request, and an authorized merge under `AGENTS.md` › Safety and Protected Delivery. Claude or Codex lands staging merges; production stays with Claude, Taha and Mason. Honor guard refusals and the written delivery policy below.
 
-**The job** is everything after `/ship`. If none was given, ask Mason what it is, then proceed.
+**The job** is the change identified by the request and current conversation, including any text after `/ship`. If context leaves more than one plausible job or none, ask which change Mason means.
 
 ## Codex delivery policy
 

@@ -18,6 +18,8 @@ Lead with **recommendations**, not just lists — for every real issue, say what
 
 ## Target — staging or production (required)
 
+Before taking the target lock, prepare the disposable checkout in Step 0 from the exact scoped source. Use that same checkout as the working directory for map generation, target checks, locks, the workflow and every reviewer. Verify the refreshed map is visible there. Keep the final report in the requested location. If the Claude Workflow runtime is unavailable, use the project handoff to Claude for this read-only audit, preserving the target and scope. If unavailable report incomplete coverage.
+
 The workflow needs `args: { target: "staging" }` or `{ target: "production" }`; with neither it runs nothing and returns BLOCKED. Reviewing a change headed for staging, or whenever production must not be queried, use **staging**:
 
 ```bash
@@ -29,7 +31,7 @@ Run the workflow with `{ target: "staging" }`, then **always** `node scripts/sta
 
 ## Step 0 — Refresh ground truth
 
-Run the map generator only in an isolated disposable copy matching the source under review. Use the resulting map for the audit and leave the original tracked map untouched. If isolation or source fidelity is unavailable, report incomplete evidence. Check status in the original folder.
+Generate the map in that disposable checkout only. Leave the original tracked map untouched. If isolation or source fidelity is unavailable, report incomplete evidence. Check status in the original folder separately.
 
 ```bash
 npm run generate-map

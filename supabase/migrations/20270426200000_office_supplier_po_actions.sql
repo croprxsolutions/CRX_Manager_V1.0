@@ -88,6 +88,7 @@ DECLARE
   v_expected_column_read boolean;
   r record;
   v_trigger text;
+  v_trigger_enabled "char";
 BEGIN
   IF to_regclass('pg_temp.office_supplier_po_transaction') IS NULL THEN
     RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: run this file as one transaction';
@@ -180,12 +181,13 @@ BEGIN
     RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: row level security is not enabled';
   END IF;
 
-  SELECT pg_get_triggerdef(t.oid) INTO v_trigger
+  SELECT pg_get_triggerdef(t.oid), t.tgenabled INTO v_trigger, v_trigger_enabled
   FROM pg_trigger t
   WHERE t.tgrelid = 'public.idempotency_keys'::regclass
     AND t.tgname = 'require_bound_replay_receipt_20261015'
     AND NOT t.tgisinternal;
-  IF v_trigger IS NULL OR md5(v_trigger) IS DISTINCT FROM '77a2728c90a1d0d1850ee9830f8ebc13'
+  IF v_trigger IS NULL OR v_trigger_enabled IS DISTINCT FROM 'O'::"char"
+     OR md5(v_trigger) IS DISTINCT FROM '77a2728c90a1d0d1850ee9830f8ebc13'
      OR v_trigger NOT LIKE '%submit_purchase_order%'
      OR v_trigger NOT LIKE '%cancel_purchase_order%' THEN
     RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: replay receipt guard drifted or no longer covers both operations';

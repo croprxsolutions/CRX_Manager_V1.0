@@ -122,6 +122,8 @@ try {
 
   const cancelled = officeCall(`public.cancel_purchase_order('${po}', 'Office local proof', NULL, 'office-3608-cancel')`);
   assert.match(cancelled, /^ok\|.*cancelled/i, `Office cancellation failed: ${cancelled}`);
+  const cancelRetry = officeCall(`public.cancel_purchase_order('${po}', 'Office local proof', NULL, 'office-3608-cancel')`);
+  assert.equal(cancelRetry, cancelled, 'same-key cancel retry returns its saved result');
   assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${po}';`), 'cancelled');
   assert.equal(Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id = '${PRODUCT}' AND location = 'Main Warehouse';`)), beforeOnOrder, 'cancel removes the open remainder from on-order quantity');
   assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id = '${po}' AND event_type = 'po_cancelled' AND performed_by = '${OFFICE}';`), '1', 'cancel event belongs to Office actor');
@@ -144,6 +146,55 @@ try {
   assert.match(repSubmitted, /^ok\|.*submitted/i, `rep idempotency fixture setup failed: ${repSubmitted}`);
   const crossActorReplay = attempt(OFFICE, asUser(`r := public.submit_purchase_order('${repOwnedPo}', '${OFFICE}', 'office-3608-rep-key'); v := r::text;`));
   assert.match(crossActorReplay, /IDEMPOTENCY|ACTOR_MISMATCH/i, `Office cannot reuse another actor's retry key: ${crossActorReplay}`);
+
+  function submitAsRep(poId, key) {
+    const result = attempt(REP, asUser(`r := public.submit_purchase_order('${poId}', '${REP}', '${key}')::text; v := r;`), { commit: true });
+    assert.match(result, /^ok\|.*submitted/i, `rep fixture submit failed for ${poId}: ${result}`);
+  }
+  function receiveFor(poId, quantity, key) {
+    const itemId = scalar(`SELECT id FROM public.purchase_order_items WHERE purchase_order_id = '${poId}';`);
+    const result = attempt(ADMIN, asUser(`r := public.receive_po_items(jsonb_build_array(jsonb_build_object(
+      'po_item_id', '${itemId}', 'quantity', ${quantity}, 'storage_location', 'Main Warehouse', 'condition', 'good')),
+      '${ADMIN}', '${key}', false)::text; v := r;`), { commit: true });
+    assert.match(result, /^ok\|/i, `fixture receive failed for ${poId}: ${result}`);
+  }
+  function officeCancelRefusal(poId, key, pattern, label) {
+    const result = attempt(OFFICE, asUser(`r := public.cancel_purchase_order('${poId}', 'refusal proof', NULL, '${key}')::text; v := r;`));
+    assert.match(result, pattern, `${label}: ${result}`);
+    return result;
+  }
+
+  const missingCancel = officeCancelRefusal(id('cafe'), 'office-3608-missing', /not found/i, 'missing PO stays protected');
+  assert.match(missingCancel, /purchase order not found/i);
+
+  const billedPo = saveDraft('OFFICE-3608-BILLED-CANCEL');
+  submitAsRep(billedPo, 'office-3608-billed-submit');
+  seed('office-billed-cancel', `INSERT INTO public.vendor_bills
+    (vendor_id, purchase_order_id, bill_number, bill_date, due_date, subtotal_cents, total_cents, status)
+    VALUES ('${VENDOR}', '${billedPo}', 'OFFICE-3608-CANCEL-BILL', current_date, current_date + 30, 700, 700, 'unpaid');`);
+  officeCancelRefusal(billedPo, 'office-3608-billed-cancel', /PO_HAS_ACTIVE_BILLS/i, 'billed PO stays protected');
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${billedPo}';`), 'submitted');
+
+  const receivedPo = saveDraft('OFFICE-3608-RECEIVED-CANCEL');
+  submitAsRep(receivedPo, 'office-3608-received-submit');
+  receiveFor(receivedPo, 1, 'office-3608-received-one');
+  officeCancelRefusal(receivedPo, 'office-3608-received-cancel', /already received/i, 'part-received PO stays protected');
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${receivedPo}';`), 'partially_received');
+
+  const fullyReceivedPo = saveDraft('OFFICE-3608-FULLY-RECEIVED-CANCEL');
+  submitAsRep(fullyReceivedPo, 'office-3608-fully-submit');
+  receiveFor(fullyReceivedPo, 7, 'office-3608-received-all');
+  officeCancelRefusal(fullyReceivedPo, 'office-3608-fully-cancel', /already received/i, 'fully received PO stays protected');
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${fullyReceivedPo}';`), 'fully_received');
+
+  const closedPo = saveDraft('OFFICE-3608-CLOSED-CANCEL');
+  submitAsRep(closedPo, 'office-3608-closed-submit');
+  receiveFor(closedPo, 1, 'office-3608-closed-receive');
+  const closeResult = attempt(ADMIN, asUser(`r := public.close_purchase_order_short('${closedPo}',
+    'supplier will not send the balance', 'office-3608-close-short')::text; v := r;`), { commit: true });
+  assert.match(closeResult, /^ok\|.*closed/i, `admin closed-short fixture failed: ${closeResult}`);
+  officeCancelRefusal(closedPo, 'office-3608-closed-cancel', /PO_CLOSED/i, 'closed PO stays protected');
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${closedPo}';`), 'closed');
 
   for (const [name, uid] of [['driver', USERS.driver], ['applicator', USERS.applicator]]) {
     const denied = attempt(uid, asUser(`r := public.submit_purchase_order('${po}', '${uid}', 'office-3608-${name}'); v := r::text;`));
@@ -197,7 +248,6 @@ try {
 
   console.log('OFFICE_SUPPLIER_PO_ACTIONS_PROOF_PASS');
 } catch (error) {
-  keep = true;
   throw error;
 } finally {
   if (!keep) removeContainer();

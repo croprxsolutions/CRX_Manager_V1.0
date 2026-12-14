@@ -79,6 +79,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name='20270426200000_office_supplier_po_actions') THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: forward migration is not recorded';
   END IF;
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.purchase_orders'::regclass)
+     OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.purchase_order_items'::regclass) THEN
+    RAISE EXCEPTION 'OFFICE_PO_REVERSE: row level security is not enabled on both PO tables';
+  END IF;
   IF (SELECT count(*) FROM pg_temp.office_po_reverse_before)<>7 THEN RAISE EXCEPTION 'OFFICE_PO_REVERSE: required function missing'; END IF;
   IF EXISTS (
     SELECT 1

@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 
 
 const ROOT = process.cwd();
-const CANDIDATE = '20270428160000_cmp2_brand_vs_generic.sql';
+const CANDIDATE = '20270428200200_cmp2_brand_vs_generic.sql';
 const MIGRATION = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const FIXTURE = path.join(ROOT, 'scripts', 'smoke', 'fixtures', 'cmp2-brand-vs-generic.sql');
 const NAME = `crx-cmp2-proof-${process.pid}-${Date.now().toString(36)}`;
@@ -369,7 +369,7 @@ try {
   // P7: recursively inspect the full rep projection. Its bytes cannot carry admin economics or hidden history.
   const repBefore = compare(REP, [P.brand, P.singleBrand]);
   assert.equal(repBefore.is_admin, false);
-  const forbidden = allKeys(repBefore).filter((k) => /(^|_)(cost|profit|margin)(_|$)|cost_date|rank|internal|difference/i.test(k));
+  const forbidden = allKeys(repBefore).filter((k) => /(^|_)(cost|profit|margin|date)(_|$)|rank|internal|difference/i.test(k));
   assert.deepEqual(forbidden, [], `restricted key leaked to rep: ${forbidden.join(', ')}`);
   assert.equal(JSON.stringify(repBefore).includes('"cost'), false);
   // Capture the private and shared state before either kind of temporary scenario.
@@ -387,7 +387,7 @@ try {
   }
   const swap = [{ brand_product_id: S.brand1, acid_ingredient_id: A.gly, product_id: S.altGly }];
   const swapOk = compare(REP, [P.brand], 1, swap);
-  assert.deepEqual(allKeys(swapOk).filter(k => /(^|_)(cost|profit|margin)(_|$)|cost_date|rank|internal|difference/i.test(k)), []);
+  assert.deepEqual(allKeys(swapOk).filter(k => /(^|_)(cost|profit|margin|date)(_|$)|rank|internal|difference/i.test(k)), []);
   const swappedComponent = componentOf(rowOf(swapOk, P.brand, S.brand1), A.gly);
   assert.equal(swappedComponent.swapped, true); assert.equal(swappedComponent.product.product_id, S.altGly);
   assert.equal(componentOf(rowOf(swapOk, P.brand, S.brand2), A.gly).product.product_id, S.glyRef);
@@ -570,6 +570,20 @@ try {
       PERFORM public.set_cmp_generic_parent('${P.singleGeneric}', true, r2->'impact', (r2->>'row_version')::int, 'reinstate-only-copy');`)}
     ${compareSize(P.singleBrand, S.singleBrand)}
     ASSERT r->>'copy_status' = 'automatic' AND r#>>'{copy,product,product_id}' = '${S.singleGeneric}' AND r->'build' = 'null', r::text;
+  `);
+  checks('P16 inactive generic families remain identifiable for withdrawal but cannot be confirmed', `
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.product_parents SET is_active = false WHERE id = '${P.singleGeneric}';
+    SET LOCAL session_replication_role = origin;
+    ${asUser(`r3 := public.list_cmp_reference_generics();
+      SELECT value INTO STRICT r2 FROM jsonb_array_elements(r3->'generic_parents') WHERE value->>'parent_id' = '${P.singleGeneric}';
+      ASSERT r2->'is_active' = 'false' AND r2->'enabled' = 'true';
+      PERFORM public.set_cmp_generic_parent('${P.singleGeneric}', false, r2->'impact', (r2->>'row_version')::int, 'withdraw-inactive');
+      r3 := public.list_cmp_reference_generics();
+      SELECT value INTO STRICT r2 FROM jsonb_array_elements(r3->'generic_parents') WHERE value->>'parent_id' = '${P.singleGeneric}';
+      ASSERT r2->'is_active' = 'false' AND r2->'enabled' = 'false';`)}
+    ${refuse(`PERFORM public.set_cmp_generic_parent('${P.singleGeneric}', true, r2->'impact', (r2->>'row_version')::int, 'restore-inactive');`)}
+    ASSERT t LIKE 'CMP_INVALID: Choose an active parent%', t;
   `);
   const restoredImpact = management().generic_parents.find(g => g.parent_id === P.glyRef).impact;
   checks('P23 changed pick invalidates a withdrawal preview, and a clear preserves its new revision', `
@@ -883,6 +897,18 @@ try {
     '${JSON.stringify([{ brand_product_id: S.brand1, acid_ingredient_id: A.gly, product_id: S.altGly }])}'::jsonb)`;
   const asRep = claims(REP).replaceAll('SELECT set_config', 'PERFORM set_config');
   const asAdmin = claims(ADMIN).replaceAll('SELECT set_config', 'PERFORM set_config');
+  checks('P7/P19 the verified tier date on a swapped component is admin-only', `
+    INSERT INTO public.cost_history (product_id, changed_by, old_cost, new_cost, old_tier1_price, new_tier1_price,
+      change_source, old_pricing_version, new_pricing_version, changed_at)
+    SELECT id, '${ADMIN}', current_cost, current_cost, tier1_price + 1, tier1_price,
+      'products_inline', 1, 2, '2026-12-14 01:00+00' FROM public.products WHERE id = '${S.altGly}';
+    ${compareSize(P.brand, S.brand1, 'r', 1, swap)}
+    SELECT c INTO STRICT r2 FROM jsonb_array_elements(r->'components') c WHERE c#>>'{product,product_id}' = '${S.altGly}';
+    ASSERT r2->>'price_date' = '2026-12-13', r2::text;
+    ${asRep}
+    ${asUser('r := ' + repRequest + ';')}
+    ASSERT r::text NOT LIKE '%"price_date"%';
+  `);
   checks('P20 cost-only change cannot affect the rep projection, even in a swapped comparison', `
     ${asRep}
     ${asUser('r := ' + repRequest + ';')}

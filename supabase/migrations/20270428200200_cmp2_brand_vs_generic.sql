@@ -959,7 +959,7 @@ BEGIN
     'product', p_product,
     'price_per_acre', public._cmp_ratio(p_revenue),
     'price_per_equivalent_unit', public._cmp_ratio(public._cmp_fraction(p_revenue[1] * p_rate[2], p_revenue[2] * p_rate[1])),
-    'price_reason', p_price_reason, 'price_date', p_date,
+    'price_reason', p_price_reason,
     'savings', public._cmp_ratio(v_savings), 'savings_percent', public._cmp_percent(v_savings, p_baseline_revenue)
   );
   IF NOT p_admin THEN RETURN v_result; END IF;
@@ -968,6 +968,7 @@ BEGIN
   v_margin := public._cmp_percent(v_profit, p_revenue);
   v_base_margin := public._cmp_percent(v_base_profit, p_baseline_revenue);
   RETURN v_result || jsonb_build_object(
+    'price_date', p_date,
     'cost_per_acre', public._cmp_ratio(p_cost),
     'cost_per_equivalent_unit', public._cmp_ratio(public._cmp_fraction(p_cost[1] * p_rate[2], p_cost[2] * p_rate[1])),
     'cost_reason', p_cost_reason, 'cost_savings', public._cmp_ratio(public._cmp_sum(p_baseline_cost, p_cost, -1)),
@@ -1151,7 +1152,7 @@ BEGIN
       LEFT JOIN public.product_parent_members m ON m.product_id = r.product_id
       WHERE (i.status = 'active' AND i.canonical_ingredient_id IS NULL) OR r.acid_ingredient_id IS NOT NULL), '[]'::jsonb),
     'generic_parents', COALESCE((SELECT jsonb_agg(jsonb_build_object('parent_id', pp.id, 'parent_name', pp.name,
-      'enabled', COALESCE(g.enabled, false), 'row_version', COALESCE(g.row_version, 1),
+      'is_active', pp.is_active, 'enabled', COALESCE(g.enabled, false), 'row_version', COALESCE(g.row_version, 1),
       'impact', public._cmp_impact(pp.id)) ORDER BY pp.name, pp.id)
       FROM public.product_parents pp LEFT JOIN public.cmp_generic_parents g ON g.parent_id = pp.id
       WHERE pp.is_active OR g.parent_id IS NOT NULL), '[]'::jsonb),
@@ -1335,7 +1336,7 @@ BEGIN
         'swapped', v_swap IS NOT NULL, 'problem', v_reference_problem,
         'forms', v_chemical->'forms', 'reference_form', v_reference_form,
         'reference_formulation', v_candidate->>'formulation', 'reference_safener', v_candidate->>'safener',
-        'price_per_acre', public._cmp_ratio(v_price.amount), 'price_date', v_price.price_date,
+        'price_per_acre', public._cmp_ratio(v_price.amount),
         'price_reason', COALESCE(v_reference_problem, v_price.reason));
       IF p_admin THEN
         SELECT * INTO v_cost FROM public._cmp_price_for_size(v_reference_size, v_candidate->>'form', v_qty, 0);
@@ -1345,6 +1346,7 @@ BEGIN
             (v_chemical->>'acid_name') || ': ' || COALESCE(v_reference_problem, v_cost.reason));
         END IF;
         v_component := v_component || jsonb_build_object(
+          'price_date', v_price.price_date,
           'cost_per_acre', public._cmp_ratio(v_cost.amount),
           'cost_reason', COALESCE(v_reference_problem, v_cost.reason));
       END IF;

@@ -73,7 +73,7 @@ public signature, type, grant, or pricing implementation changes.
 
 ---
 
-## Brand vs Generic (pending 20270428160000)
+## Brand vs Generic (pending 20270428200200)
 
 | Function | Inputs | Result |
 |---|---|---|

@@ -2,7 +2,7 @@
 
 > Count as of 2026-10-14: 161 tables in `.claude/schema-registry.json` (regenerated from live 2026-10-14 17:28 UTC by PR #921, `migrations_high_water` `20261014150257`) and in `src/types/supabase.ts`, plus 2 views (`profile_public_view`, `view_unmigrated_products`); no migration on disk after that refresh creates or drops a table. The one table added since the previous count (160, 2026-09-26) is `delivery_external_billings` (`20261007150000_record_deliveries_billed_outside_crx`); the 4 added before that (156, 2026-08-09) are `below_cost_approvals`, `commission_history_cutover`, `commission_earned_state_ledger`, and `commission_settlement_events`. The per-table sections below are a curated tour, not an exhaustive enumeration of all 161 tables; **`.claude/schema-registry.json`** is the machine-readable source of truth for current columns, constraints, and enum values — prefer it over this prose doc when a fact is load-bearing.
 
-## Brand vs Generic (pending 20270428160000)
+## Brand vs Generic (pending 20270428200200)
 
 The four comparison tables are private to database functions. `cmp_generic_parents` holds the admin-reviewed generic list, `cmp_reference_generics` the size chosen per chemical, and `cmp_copy_overrides` the automatic, selected or suppressed direct copy per brand. Clearing retains the revision. The private `cmp_choice_history` records one before/after event per revision with the actor and time. `product_parent_ingredients.label_decimal_places` records verified printed precision and is null when unknown. Unequal strengths need verified precision and the administrator’s label link.
 

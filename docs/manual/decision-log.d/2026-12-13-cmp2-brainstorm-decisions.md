@@ -13,3 +13,5 @@
 **Registration history (Mason, 2026-12-14)** A changed PDF link or acceptance date expires verification for close matches even if restored. An admin must check the label again. Unrelated changes leave verification alone. A simultaneous choice can be recorded, but the next read must flag an invalid choice and withhold its comparison. Exact normalized matches remain available.
 
 **Package moves (Mason, 2026-12-14)** Hold the moved size until a new EPA check of the receiving family or the size confirms it. A lookup already in progress cannot verify the new membership. Leave unrelated verified sizes available.
+
+**Shared choices (Mason, 2026-12-14)** Include a distinguishing code alongside every shared choice and confirmation, even when this takes additional room. Keep legitimate choices available when names look alike.

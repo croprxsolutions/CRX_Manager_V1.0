@@ -191,8 +191,10 @@ it('releases the location after the server rejects the original crew on retry', 
   finish(['North']);
   const retry = screen.getByRole('button', { name: 'Finish Dispatching' });
   await waitFor(() => expect(retry).toBeEnabled());
+  expect(toast).toHaveBeenLastCalledWith('error', expect.stringContaining('could not be confirmed'));
   fireEvent.click(retry);
   await waitFor(() => expect(retry).toBeEnabled());
+  expect(toast).toHaveBeenLastCalledWith('error', expect.stringContaining('Dispatch failed. Check'));
   view.rerender(wizard(false));
   view.rerender(wizard(true));
   finish(['North', 'South']);

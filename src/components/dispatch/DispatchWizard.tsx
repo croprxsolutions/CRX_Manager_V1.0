@@ -294,12 +294,14 @@ export default function DispatchWizard({
   function reportFailure(err: unknown, scope: string, request: symbol, retry: boolean) {
     if (attempts.current.get(scope)?.request !== request) return;
     const expired = hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED);
-    if (expired || rejectedBeforeSave(err, retry)) attempts.current.delete(scope);
+    const rejected = rejectedBeforeSave(err, retry);
+    if (expired || rejected) attempts.current.delete(scope);
     if (closedRequest.current === request) onDispatched([]);
     else if (pending.current !== request) return;
     if (expired && isAdmin && pending.current === request) return setLicenseOverridePrompt(true);
     if (!expired) Sentry.captureException(err, { tags: { source: 'action', action: 'dispatch_job_locations' } });
     toast('error', expired ? "Dispatch failed because an applicator's license expired. An admin can override if needed."
+      : rejected ? 'Dispatch failed. Check that the job is still open and the selected crew or applicator is active before trying again.'
       : 'Dispatch could not be confirmed. Retry the same assignments or check the dispatched list.');
   }
 

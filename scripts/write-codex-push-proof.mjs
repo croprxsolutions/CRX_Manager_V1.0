@@ -2242,13 +2242,14 @@ export function codeHealthBeforeSol(root, baseSha, headSha, {
 
 // Pre-push runs `npm run typecheck` (tsconfig.app.json, test files included); a type error found
 // there after Sol means a fix and a second Sol run (PR #3943, 2026-12-14: a test-only error found
-// at push cost a round). Run it first when a .ts/.tsx file changed; an unreadable diff runs it anyway.
+// at push cost a round). Run it first when a .ts/.tsx file (git may quote the name) or a tsconfig or
+// package file changed; an unreadable diff runs it anyway.
 export function typecheckBeforeSol(root, baseSha, headSha, {
   git = (args) => runGit(args, { cwd: root, fallback: null }),
   spawn = spawnSync,
 } = {}) {
   const changed = git(["diff", "--name-only", `${baseSha}...${headSha}`]);
-  if (changed !== null && !/\.tsx?$/m.test(changed)) return { ok: true, ran: false, output: "" };
+  if (changed !== null && !/(\.tsx?"?|(^|\/)tsconfig[^/\n]*\.json|^package(-lock)?\.json)$/m.test(changed)) return { ok: true, ran: false, output: "" };
   const result = spawn(process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit", "-p", "tsconfig.app.json"], { cwd: root, encoding: "utf8" });
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   const errors = output.split(/\r?\n/).filter((line) => /error TS\d+/.test(line)).slice(0, 20).join("\n");

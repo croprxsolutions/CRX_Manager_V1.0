@@ -333,4 +333,15 @@ test('auto-save: one quote\'s save that never answers does not stop auto-save on
   expect(savedQty(quoteB)).toBe('4');
   expect(savedQty(quoteA)).toBe('2');
   await shot(page, '3889-autosave-after-switch');
+
+  // Back on quote A, its first request is still unanswered: no second save overlaps it (Luna r2).
+  await page.evaluate((to) => { window.history.pushState({}, '', to); window.dispatchEvent(new PopStateEvent('popstate')); }, `/quotes/${quoteA}`);
+  await expect(page).toHaveURL(new RegExp(`/quotes/${quoteA}$`));
+  await expect(qty(page)).toHaveValue('2');
+  const watch = watchSaves(page);
+  await qty(page).fill('6');
+  await page.waitForTimeout(TICK);
+  expect(watch.statuses).toEqual([]);
+  expect(savedQty(quoteA)).toBe('2');
+  watch.stop();
 });

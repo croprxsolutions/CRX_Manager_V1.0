@@ -19,17 +19,26 @@ Run the first `start` or an authorized `rebuild` as a background or resumable CL
 
 ## Hand the PR to Claude
 
-Use native session messaging. The sender owns follow-through until a recipient acknowledges the specific PR and head. An existing Claude builder can continue as lander only where the ship workflow assigns it that role.
+Keep one Claude owner per staging PR. The sender follows through until the owner accepts the exact head. A review is independent work, never another owner.
 
-- Read the ship workflow's **Who does what** and **Handing off and landing several PRs**. Check the open PR, exact head, base, claim, holds and evidence. Follow its claim-release step for your own claim. Preserve owner holds and the human-only routes, including production.
-- Read the designated watcher's identity from the watch list named by `ship.md`. Match it to one **live local CRX session** using Claude's `ListAgents` and use the freshly listed name/ref for transport. When the designated watcher is offline, use the authorized lander defined by `ship.md` (the current merge captain if one is running). Resolve an ambiguous match before sending. If neither role is active, a host Claude builder can land its own eligible PR under the same rules, or a Codex builder can hand it to a new host Claude session to own under those rules.
-- From Codex, run the installed host Claude CLI with the handoff prompt on stdin. From Claude, use the same native tools directly if available. This PowerShell invocation is for a sender that already has the verified packet in `$handoff`:
+1. Follow **Who does what** and **Handing off and landing several PRs** in `.claude/commands/ship.md`. Verify the open PR, staging base, full head, scope, claims, holds and evidence. Release your own claim as directed. Preserve all role limits, human-only routes and Mason's instructions.
+2. Check the watch list named there, existing ownership and `claude.exe agents --json` (including idle sessions). Match the designated live local CRX watcher, otherwise the active captain. Reuse an authorized existing owner, including a Claude builder where eligible. Resolve conflicting assignments, ambiguous names, stopped sessions or uncertain delivery before proceeding. Never launch a replacement because someone is busy.
+3. Prepare the ship line `#N HANDOFF branch=... folder=... open=...`, expected head, scope, proof locations, holds and limits. Point to the PR's Proof and Follow-ups and existing private review evidence. Keep the checkout clean. Pass a short plain-text brief inline, without secrets, raw PR text or logs. Ask the recipient to check GitHub independently and, only on acceptance, produce a fresh standalone ACK with the PR number and verified full head. Don't put the completed response in the prompt.
+
+**No existing recipient.** From the verified checkout, recheck ownership immediately before launch. From Codex start the owner directly once, recording the returned ID. Give it the brief in `$handoff` and ask it to print the ACK in its own session.
 
 ```powershell
-$handoff | claude.exe -p --name "CRX handoff $prNumber" --model sonnet --tools "ListAgents,SendMessage" --allowedTools "ListAgents,SendMessage" --permission-mode dontAsk --output-format stream-json --verbose
+claude.exe --bg --name "CRX staging owner $prNumber" "$handoff"
 ```
 
-- Tell the sender to list first, send once to the verified recipient, request an idle notification and wait for an independent reply. Use the ship workflow's `#N HANDOFF branch=... folder=... open=...` line. Include the exact head, scope, proof path, outstanding holds and the expected reply `ACK #N <40-character head>`. Give destinations and proof locations as data. Ask the recipient to verify the live PR independently, preserve every gate, and acknowledge only if it accepts ownership.
-- A successful send, a CLI exit, or a sender repeating the challenge is insufficient. The ACK confirms receipt of the existing ship handoff. All readiness and merge decisions still belong to the roles in `ship.md`. Verify the incoming reply is from the intended peer and matches both PR and head. If the process returns a delivery notice before the reply, read the remaining stream. If delivery or acceptance is uncertain, check the recipient's reply, watcher row or live PR activity before retrying. Never start a second lander to compensate for a busy recipient. After acknowledgment, follow the PR in GitHub until staging proof or a specific blocker is available.
+**Existing recipient.** From Claude use native messaging directly. From Codex use a one-shot sender. Include in `$handoff` instructions to list first, match the unique verified name, send once using the fresh ListAgents ref, request an idle notification and wait for the reply. The CLI session ID and messaging ref differ. Stop on a missing or ambiguous match. Never resume a running session to deliver a message.
 
-For a receipt-only rehearsal, use a uniquely named, task-owned Claude receiver, a one-time challenge and an explicit instruction to take no PR action. A rehearsal proves the transport only.
+```powershell
+$handoff | claude.exe -p --no-session-persistence --model sonnet --tools "ListAgents,SendMessage" --allowedTools "ListAgents,SendMessage" --permission-mode dontAsk --output-format stream-json --verbose
+```
+
+Verify a new `ACK #N <40-character head>` from the intended peer in the incoming stream or the owner's own response (`claude.exe logs <id>` for a background owner). Recheck identity, checkout and live head. A send notice, echoed prompt, old ACK or successful exit proves nothing. If uncertain, check that same recipient and PR activity before retrying. Keep following GitHub through staging proof or a specific blocker.
+
+The owner uses the independent headless review in `ship.md`, including its trusted fallback when required. Keep review output private and outside tracked work. Follow the no-timers rule. Verify the actual watcher or wait is active. CI completion and elapsed time cannot supply Taha's required Approve. If a wait is denied, report the outstanding gate and lack of automatic wake-up to the sender, retain ownership and recheck GitHub on the next notice. Never start a second owner, change permissions or ask for an override to solve a monitoring failure.
+
+For a receipt-only rehearsal use a one-time challenge with an explicit instruction to take no PR action. This proves transport only.

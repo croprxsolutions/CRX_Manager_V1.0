@@ -111,16 +111,20 @@ export function passRecordFacts(pass: FieldWorkPass, crew: string[] | undefined,
 }
 
 /** Numbers refer to the visible list, even when a note or removed pass sits between two matches. */
-export function lookAlikeDifferences(pass: FieldWorkPass, passes: FieldWorkPass[], facts: (p: FieldWorkPass) => Record<string, string> | null) {
+export function lookAlikeDifferences(pass: FieldWorkPass, passes: FieldWorkPass[], facts: (p: FieldWorkPass) => Record<string, string> | 'missing' | 'tooLong') {
   const peers = passes.filter((p) => p.review_decision !== 'removed' && Number(p.applied_acres) > 0
     && p.field.field_id !== null && p.field.field_id === pass.field.field_id && p.spray_date === pass.spray_date);
   const mine = facts(pass);
-  if (!mine) return null;
+  if (typeof mine === 'string') return null;
   const lines: string[] = [];
   for (const peer of peers) {
     if (peer === pass) continue;
     const other = facts(peer);
-    if (!other) return null;
+    if (other === 'missing') return null;
+    if (other === 'tooLong') {
+      lines.push(`Cannot compare with pass ${passes.indexOf(peer) + 1} because its tank history is too long to file.`);
+      continue;
+    }
     const differences = Object.keys(mine).filter((key) => mine[key] !== other[key]);
     const label = peers.length > 2 ? `pass ${passes.indexOf(peer) + 1}` : 'the other pass on this field and day';
     lines.push(differences.length

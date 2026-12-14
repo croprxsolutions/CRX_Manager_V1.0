@@ -29,8 +29,7 @@ import ConfirmModal from '../ui/ConfirmModal';
 import { Sentry } from '../../lib/sentry';
 import { useToast } from '../ui/Toast';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
-import { chunkIds } from '../../lib/dispatchDisplay';
-import { isDefinitiveRpcRejection } from '../../lib/idempotency';
+import { rejectedBeforeSave, replayMessage, stillAssigned } from './dispatchRetry';
 import {
   DISPATCH_STEPS,
   toggleLocation,
@@ -64,6 +63,7 @@ interface DispatchWizardProps {
   onClose: () => void;
   /** All dispatchable field locations, flattened across the visible jobs. */
   locations: DispatchLocation[];
+  filtered?: boolean;
   applicators: WizardApplicator[];
   crews: WizardCrew[];
   performedBy: string;
@@ -88,27 +88,11 @@ const STEP_META: Record<DispatchStep, { n: number; label: string }> = {
   finish: { n: 3, label: 'Finish Dispatching' },
 };
 
-// A replay confirms the earlier save. Another dispatcher may have moved a location since.
-async function stillAssigned(payload: DispatchAssignmentPayload[]) {
-  const signal = AbortSignal.timeout(15_000);
-  const sent = new Map(payload.map((row) => [row.job_field_id, row]));
-  for (const ids of chunkIds([...sent.keys()])) {
-    const { data, error } = await supabase.from('job_location_dispatches')
-      .select('job_field_id, applicator_id, crew_id').eq('dispatch_status', 'dispatched')
-      .in('job_field_id', ids).abortSignal(signal);
-    if (error) throw error;
-    if (data.length !== ids.length || data.some((row) => {
-      const wanted = sent.get(row.job_field_id);
-      return !wanted || wanted.applicator_id !== row.applicator_id || wanted.crew_id !== row.crew_id;
-    })) return false;
-  }
-  return true;
-}
-
 export default function DispatchWizard({
   open,
   onClose,
   locations,
+  filtered = false,
   applicators,
   crews,
   performedBy,
@@ -119,10 +103,12 @@ export default function DispatchWizard({
   const { toast } = useToast();
   const dispatchIdem = useIdempotencyKey('dispatch_job_locations', performedBy);
   const pending = useRef<symbol | null>(null);
+  const closedRequest = useRef<symbol | null>(null);
   const attempts = useRef(new Map<string, {
-    actor: string; payload: DispatchAssignmentPayload[]; sentAt: number; started: number; override: boolean;
+    actor: string; payload: DispatchAssignmentPayload[]; assignments: AssignmentMap; sentAt: number; started: number; override: boolean;
   }>());
   const [retire, setRetire] = useState<string | null>(null);
+  const [restore, setRestore] = useState<string | null>(null);
   const [slow, setSlow] = useState(false);
 
   const [step, setStep] = useState<DispatchStep>('select');
@@ -146,6 +132,7 @@ export default function DispatchWizard({
     setLicenseOverridePrompt(false);
     setStealConfirmOpen(false);
     setRetire(null);
+    setRestore(null);
     setSlow(false);
   }, []);
 
@@ -168,10 +155,14 @@ export default function DispatchWizard({
     }
   }, [open, initialSelectedIds, reset]);
 
-  useLayoutEffect(() => () => { pending.current = null; }, [open]);
+  useLayoutEffect(() => () => {
+    pending.current = null;
+    if (!open) closedRequest.current = null;
+  }, [open, performedBy]);
 
   const handleClose = useCallback(() => {
     if (pending.current && !slow) return;
+    closedRequest.current = pending.current;
     pending.current = null;
     reset();
     onClose();
@@ -249,12 +240,16 @@ export default function DispatchWizard({
       if (attempt.actor !== performedBy || !attempt.payload.some((row) => selected.has(row.job_field_id))) continue;
       // Use both clocks so sleep or changing the system clock cannot extend the 24-hour retry window.
       const age = Math.max(Date.now() - attempt.sentAt, performance.now() - attempt.started);
+      if (filtered && !attempt.payload.every(available)) {
+        toast('error', 'Clear the board filters to see the earlier dispatch before retrying.');
+        return;
+      }
       if (age >= 86_400_000 - 30_000 || !attempt.payload.every(available) || (attempt.override && !isAdmin)) {
         setRetire(prior);
         return;
       }
       if (prior !== scope) {
-        toast('error', 'A location is in an earlier dispatch. Retry the original assignments before changing them.');
+        setRestore(prior);
         return;
       }
       if (attempt.override && !licenseOverride) {
@@ -263,8 +258,17 @@ export default function DispatchWizard({
       }
     }
     const prior = attempts.current.get(scope);
-    if (!prior) attempts.current.set(scope, { actor: performedBy, payload, sentAt: Date.now(), started: performance.now(), override: licenseOverride });
+    if (!prior) attempts.current.set(scope, { actor: performedBy, payload, assignments, sentAt: Date.now(), started: performance.now(), override: licenseOverride });
     return { payload, scope, retry: !!prior };
+  }
+
+  function restoreAttempt() {
+    const attempt = restore && attempts.current.get(restore);
+    setRestore(null);
+    if (!attempt || attempt.actor !== performedBy || !attempt.payload.every(available)) return;
+    setSelected(new Set(attempt.payload.map((row) => row.job_field_id)));
+    setAssignments(attempt.assignments);
+    setStep('finish');
   }
 
   function clearAttempt() {
@@ -299,17 +303,19 @@ export default function DispatchWizard({
         p_idempotency_key: key,
         p_license_override: licenseOverride,
       });
-      if (pending.current !== request) return;
       if (error) throw error;
       const result = assertRpcResult<{ dispatched: number }>(data, 'dispatch_location_with_notices');
       const current = !retry || await stillAssigned(payload).catch(() => null);
+      // A deliberate slow close can still advance the parent's saved version, only until the next open.
+      if (closedRequest.current === request) {
+        onDispatched(current === false ? [] : payload);
+        return;
+      }
       if (pending.current !== request) return;
       dispatchIdem.resetKeyFor(scope);
       attempts.current.delete(attempt.scope);
       if (!current) {
-        toast('info', current === null
-          ? 'Dispatch was saved. Current assignments could not be checked. Check the dispatched list before sending again.'
-          : 'The earlier dispatch was saved, but the assignments have changed. Check the dispatched list.');
+        toast('info', replayMessage(current));
         // On read failure use only our confirmed write. A later conflicting edit still fails Job Detail's version check.
         onDispatched(current === null ? payload : []);
         onClose();
@@ -322,7 +328,7 @@ export default function DispatchWizard({
       onClose();
     } catch (err) {
       if (pending.current !== request) return;
-      if (isDefinitiveRpcRejection(err)) attempts.current.delete(attempt.scope);
+      if (rejectedBeforeSave(err, retry)) attempts.current.delete(attempt.scope);
       // An assignee's licenses are all expired: an admin can override; others are blocked.
       if (hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED)) {
         // This rejection saved nothing. The override already has a separate key.
@@ -611,6 +617,14 @@ export default function DispatchWizard({
         </div>
       </div>
 
+      <ConfirmModal
+        open={restore !== null}
+        onClose={() => setRestore(null)}
+        onConfirm={restoreAttempt}
+        title="Restore the earlier dispatch?"
+        message="A location is in an unconfirmed dispatch. Restore its original assignments to review and retry them. This replaces your current selections without sending anything."
+        confirmLabel="Restore assignments"
+      />
       <ConfirmModal
         open={retire !== null}
         onClose={() => setRetire(null)}

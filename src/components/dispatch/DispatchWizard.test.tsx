@@ -29,7 +29,7 @@ function finish(order: string[]) {
 
 const onClose = vi.fn();
 const onDispatched = vi.fn();
-const wizard = (open: boolean, choices = locations) => <DispatchWizard open={open} locations={choices} onClose={onClose}
+const wizard = (open: boolean, choices = locations, filtered = false) => <DispatchWizard open={open} locations={choices} filtered={filtered} onClose={onClose}
   onDispatched={onDispatched} applicators={[]} crews={[{ id: 'c', name: 'Crew' }]} performedBy="admin" isAdmin />;
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
@@ -44,6 +44,20 @@ it('lets a slow dispatch finish even after the dispatcher can leave', async () =
   expect(screen.getByRole('button', { name: 'Finish Dispatching' })).toBeDisabled();
   await act(async () => reply({ data: { dispatched: 1 } }));
   expect(onDispatched).toHaveBeenCalledOnce();
+});
+
+it('reports a confirmed slow save to the parent while still closed', async () => {
+  vi.useFakeTimers();
+  let reply!: (result: unknown) => void;
+  rpc.mockReset().mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+  const view = render(wizard(true));
+  finish(['North']);
+  act(() => vi.advanceTimersByTime(31_000));
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  view.rerender(wizard(false));
+  await act(async () => reply({ data: { dispatched: 1 } }));
+  expect(onDispatched).toHaveBeenCalledWith(rpc.mock.calls[0][1].p_assignments);
+  expect(onClose).toHaveBeenCalledOnce();
 });
 
 it.each(['success', 'license error'])('ignores a late %s after an external close and reopen (#3719)', async (outcome) => {
@@ -96,12 +110,31 @@ it('holds a changed dispatch that overlaps a lost reply but allows unrelated loc
   view.rerender(wizard(true));
   finish(['North', 'South']);
   expect(rpc).toHaveBeenCalledTimes(1);
-  expect(toast).toHaveBeenCalledWith('error', expect.stringContaining('earlier dispatch'));
+  fireEvent.click(screen.getByRole('button', { name: 'Restore assignments' }));
+  expect(screen.getByText('1 location selected')).toBeVisible();
+  expect(rpc).toHaveBeenCalledTimes(1);
   view.rerender(wizard(false));
   view.rerender(wizard(true));
   finish(['South']);
   await waitFor(() => expect(onDispatched).toHaveBeenCalledOnce());
   expect(rpc.mock.calls[1][1].p_idempotency_key).not.toBe(rpc.mock.calls[0][1].p_idempotency_key);
+});
+
+it('preserves a lost request through a refused retry and board filters', async () => {
+  rpc.mockReset().mockRejectedValueOnce(new TypeError('lost reply'))
+    .mockResolvedValueOnce({ error: { code: 'PGRST301', message: 'expired' } });
+  const view = render(wizard(true));
+  finish(['North', 'South']);
+  const retry = screen.getByRole('button', { name: 'Finish Dispatching' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await waitFor(() => expect(retry).toBeEnabled());
+  view.rerender(wizard(false));
+  view.rerender(wizard(true, locations.slice(0, 1), true));
+  finish(['North']);
+  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('button', { name: 'Clear attempt' })).not.toBeInTheDocument();
+  expect(toast).toHaveBeenCalledWith('error', expect.stringContaining('filters'));
 });
 
 it('can retire a lost request when a location is gone without sending another notice', async () => {

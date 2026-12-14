@@ -232,7 +232,10 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
     if (mixes.includes('missing')) return 'missing';
     return mixes.includes('tooLong') ? 'tooLong' : 'complete';
   };
-  const facts = (pass: FieldWorkPass) => reviewStatus(pass) === 'complete' ? passFacts(pass) : null;
+  const facts = (pass: FieldWorkPass) => {
+    const status = reviewStatus(pass);
+    return status === 'complete' ? passFacts(pass) : status;
+  };
   return (
     <div className="space-y-2">
       <h4 className="font-medium text-nav-dark">Passes ({passes.length})</h4>

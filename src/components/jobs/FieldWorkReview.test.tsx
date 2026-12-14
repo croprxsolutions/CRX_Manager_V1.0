@@ -294,17 +294,20 @@ describe('FieldWorkReview', () => {
 
   it('a capped tank input read does not hide End unsprayed (#3728)', async () => {
     tables.field_load_inputs = Array(1000).fill(tables.field_load_inputs[0]);
+    const slice = vi.spyOn(tables.field_load_inputs, 'slice');
     rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [] }), error: null });
     show();
     expect(await screen.findByRole('button', { name: 'End unsprayed' })).toBeEnabled();
+    expect(slice).not.toHaveBeenCalled();
   });
 
   it('a failed tank input read leaves the confirmed link available to End unsprayed', async () => {
     tables.field_load_inputs = [];
-    vi.spyOn(tables.field_load_inputs, 'slice').mockImplementation(() => { throw new Error('read failed'); });
-    rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [] }), error: null });
+    const slice = vi.spyOn(tables.field_load_inputs, 'slice').mockImplementation(() => { throw new Error('read failed'); });
+    rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [pass({ applied_acres: 0 })] }), error: null });
     show();
     expect(await screen.findByRole('button', { name: 'End unsprayed' })).toBeEnabled();
+    expect(slice).toHaveBeenCalled();
   });
 
   it.each([100, 101])('handles a chain with %i earlier tanks at the filing limit', async (count) => {
@@ -313,12 +316,15 @@ describe('FieldWorkReview', () => {
       finished_gallons: 100, mixed_by_name: 'Pat', confirmed_at: '2026-12-01T14:00:00Z',
       carried_in_from_load_id: index < count ? 'L' + (index + 2) : null, carried_in_gallons: index < count ? 10 : 0,
     }));
-    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
+    tables.job_applied_records.push({ id: 'R3', carrier_rate_gpa: 5 });
+    const others = ['R2', 'R3'].map((record_id) => pass({ record_id, duplicate: true, segments: [{ ...pass().segments[0], load_id: 'L2' }] }));
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), ...others] }), error: null });
     show();
-    expect(await screen.findByRole('button', { name: /^Remove pass North/ })).toBeEnabled();
-    if (count === 100) expect(screen.getByRole('button', { name: /^Keep pass North/ })).toBeEnabled();
-    else {
-      expect(screen.queryByRole('button', { name: /^Keep pass North/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /^Remove pass North.*pass 1$/ })).toBeEnabled();
+    expect(screen.getAllByRole('button', { name: /^Keep pass North/ })).toHaveLength(count === 100 ? 3 : 2);
+    expect(screen.getByText(/Matches pass 3/)).toBeVisible();
+    if (count === 101) {
+      expect(screen.queryByRole('button', { name: /^Keep pass North.*pass 1$/ })).not.toBeInTheDocument();
       expect(screen.getByText(/more than 100 earlier tanks/)).toBeVisible();
     }
   });

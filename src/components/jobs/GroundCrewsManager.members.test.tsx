@@ -37,7 +37,7 @@ const crews = [
 describe('GroundCrewsManager members', () => {
   it.each(['Bea', 'Al'])('keeps the next draft "%s" when an add finishes (#3729)', async (next) => {
     let saved!: () => void;
-    h.save.mockReturnValueOnce(new Promise<void>((resolve) => { saved = resolve; }));
+    h.save.mockClear().mockReturnValueOnce(new Promise<void>((resolve) => { saved = resolve; }));
     render(<GroundCrewsManager open onClose={vi.fn()} crews={crews} onChanged={vi.fn()} />);
     fireEvent.click(screen.getAllByRole('button', { name: /Members/ })[0]);
     h.pending.get('crew-a')!([]);
@@ -45,6 +45,7 @@ describe('GroundCrewsManager members', () => {
     const input = screen.getByLabelText('New member name');
     fireEvent.change(input, { target: { value: 'Al' } });
     fireEvent.keyDown(input, { key: 'Enter' });
+    expect(h.save).toHaveBeenCalledOnce();
     fireEvent.change(input, { target: { value: '' } });
     fireEvent.change(input, { target: { value: next } });
     await act(async () => saved());

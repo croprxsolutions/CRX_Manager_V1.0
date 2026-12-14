@@ -229,7 +229,8 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   const links = await supabaseUntyped.from('field_load_jobs').select('load_id').eq('job_id', jobId);
   if (links.error) throw links.error;
   const jobLoads = ((links.data ?? []) as { load_id: string }[]).map((row) => row.load_id);
-  const ids = unique([...jobLoads, ...work.passes.flatMap((pass) => pass.segments.map((segment) => segment.load_id))]);
+  // Only pass cards display mixes. A job with no passes needs just the confirmed link.
+  const ids = unique(work.passes.flatMap((pass) => pass.segments.map((segment) => segment.load_id)));
   // A tag read failure only leaves same-named fields untold (and unactionable); the tanks still show.
   const fieldTags = await readFieldTags([...work.fields.map((f) => f.field_id), ...work.passes.map((p) => p.field.field_id ?? '')])
     .catch(() => new Map<string, string>());

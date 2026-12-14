@@ -2,6 +2,7 @@
 -- Revert the Office PO screen first. Run this file in one transaction and stop on any drift.
 -- This does not delete Office-created PO or activity records.
 SET LOCAL lock_timeout = '5s';
+SET LOCAL search_path = public, pg_temp;
 
 CREATE TEMP TABLE office_po_reverse_xact ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS xid;
@@ -90,44 +91,49 @@ CREATE TEMP TABLE office_po_reverse_replacements(
 INSERT INTO office_po_reverse_replacements(signature,old_gate,old_message,new_gate,new_message) VALUES
  ('public.submit_purchase_order(uuid,uuid,text)',
   'IF NOT (public.is_admin() OR public.is_sales_rep()) THEN','',
-  E'v_is_office := public.is_office();\n  IF NOT (public.is_admin() OR public.is_sales_rep()\n      OR (v_is_office AND public.caller_page_allowed(''purchase-orders''))) THEN',''),
+  E'SELECT public.is_admin(), public.is_sales_rep(), public.is_office(), public.caller_page_allowed(''purchase-orders'')\n    INTO v_is_admin, v_is_sales_rep, v_is_office, v_has_purchase_orders_access;\n  IF NOT (v_is_admin OR v_is_sales_rep OR (v_is_office AND v_has_purchase_orders_access)) THEN',''),
  ('public.cancel_purchase_order(uuid,text,uuid,text)',
   'IF NOT (public.is_admin() OR public.is_sales_rep()) THEN',
   'INSUFFICIENT_ROLE: only admins or sales reps can cancel purchase orders',
-  E'IF NOT (public.is_admin() OR public.is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN',
+  E'SELECT public.is_admin(), public.is_sales_rep(), public.is_office(), public.caller_page_allowed(''purchase-orders'')\n    INTO v_is_admin, v_is_sales_rep, v_is_office, v_has_purchase_orders_access;\n  IF NOT (v_is_admin OR v_is_sales_rep OR (v_is_office AND v_has_purchase_orders_access)) THEN',
   'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders'),
  ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)',
   'IF NOT (is_admin() OR is_sales_rep()) THEN','',
-  E'v_is_office := public.is_office();\n  IF NOT (is_admin() OR is_sales_rep()\n      OR (v_is_office AND public.caller_page_allowed(''purchase-orders''))) THEN',''),
+  E'SELECT public.is_admin(), public.is_sales_rep(), public.is_office(), public.caller_page_allowed(''purchase-orders'')\n    INTO v_is_admin, v_is_sales_rep, v_is_office, v_has_purchase_orders_access;\n  IF NOT (v_is_admin OR v_is_sales_rep OR (v_is_office AND v_has_purchase_orders_access)) THEN',''),
  ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)',
   'IF NOT (is_admin() OR is_sales_rep()) THEN',
   'INSUFFICIENT_ROLE: only admins or sales reps can cancel purchase orders',
-  E'v_is_office := public.is_office();\n  IF NOT (is_admin() OR is_sales_rep()\n      OR (v_is_office AND public.caller_page_allowed(''purchase-orders''))) THEN',
+  E'SELECT public.is_admin(), public.is_sales_rep(), public.is_office(), public.caller_page_allowed(''purchase-orders'')\n    INTO v_is_admin, v_is_sales_rep, v_is_office, v_has_purchase_orders_access;\n  IF NOT (v_is_admin OR v_is_sales_rep OR (v_is_office AND v_has_purchase_orders_access)) THEN',
   'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders');
 
 UPDATE office_po_reverse_replacements
 SET new_context = E'END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_SUBMIT_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
     old_context = E'END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
-    new_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_is_office boolean;\n  v_fingerprint text;',
+    new_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_is_admin boolean;\n  v_is_sales_rep boolean;\n  v_is_office boolean;\n  v_has_purchase_orders_access boolean;\n  v_fingerprint text;',
     old_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_fingerprint text;'
 WHERE signature = 'public.submit_purchase_order(uuid,uuid,text)';
 
 UPDATE office_po_reverse_replacements
+SET new_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_is_admin boolean;\n  v_is_sales_rep boolean;\n  v_is_office boolean;\n  v_has_purchase_orders_access boolean;\n  v_fingerprint text;\n  v_replay jsonb;\n  v_result jsonb;',
+    old_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_fingerprint text;\n  v_replay jsonb;\n  v_result jsonb;'
+WHERE signature = 'public.cancel_purchase_order(uuid,text,uuid,text)';
+
+UPDATE office_po_reverse_replacements
 SET new_context = E'END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_SUBMIT_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
     old_context = E'END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
-    new_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_is_office boolean;\n  v_status text;',
+    new_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_is_admin boolean;\n  v_is_sales_rep boolean;\n  v_is_office boolean;\n  v_has_purchase_orders_access boolean;\n  v_status text;',
     old_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_status text;'
 WHERE signature = 'public._section9_submit_purchase_order_serialized(uuid,uuid,text)';
 
 UPDATE office_po_reverse_replacements
-SET new_context = E'  END IF;\n  IF public.is_office() AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
+SET new_context = E'  END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
     old_context = E'  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object('
 WHERE signature = 'public.cancel_purchase_order(uuid,text,uuid,text)';
 
 UPDATE office_po_reverse_replacements
 SET new_context = E'  END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
     old_context = E'  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
-    new_declarations = E'DECLARE\n  v_is_office boolean;\n  v_po record;',
+    new_declarations = E'DECLARE\n  v_is_admin boolean;\n  v_is_sales_rep boolean;\n  v_is_office boolean;\n  v_has_purchase_orders_access boolean;\n  v_po record;',
     old_declarations = E'DECLARE\n  v_po record;',
     new_bill_block = E'  IF v_active_bill_count > 0 THEN\n    IF v_is_office THEN\n      RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: an active vendor bill prevents this PO from being cancelled. Contact an administrator.'';\n    END IF;\n    RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.'',\n      v_po.po_number, v_active_bill_count;\n  END IF;',
     old_bill_block = E'  IF v_active_bill_count > 0 THEN\n    RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.'',\n      v_po.po_number, v_active_bill_count;\n  END IF;'
@@ -162,6 +168,13 @@ BEGIN
      OR NOT has_function_privilege('authenticated', 'public.caller_page_allowed(text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.caller_page_allowed(text)', 'EXECUTE')
      OR has_function_privilege('service_role', 'public.caller_page_allowed(text)', 'EXECUTE')
+     OR (SELECT COALESCE(string_agg(CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
+          || ':' || a.privilege_type || ':' || a.is_grantable::text || ':' || a.grantor::regrole::text, '|' ORDER BY
+          CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,
+          a.privilege_type, a.is_grantable, a.grantor::regrole::text), '<empty>')
+         FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+         WHERE p.oid = to_regprocedure('public.caller_page_allowed(text)'))
+       IS DISTINCT FROM 'authenticated:EXECUTE:false:postgres|postgres:EXECUTE:false:postgres'
      OR obj_description(to_regprocedure('public.caller_page_allowed(text)'), 'pg_proc') IS DISTINCT FROM
        'Checks Page Access for the caller''s own active profile: true for an active admin, or for any other active role without p_page in denied_pages; false for an unknown page key. It does not check role: use it alongside each policy''s role and row checks. Purchase Orders is enforced for Office supplier PO reads and actions.' THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: caller_page_allowed drifted after the forward migration';
@@ -188,10 +201,10 @@ BEGIN
   ) THEN RAISE EXCEPTION 'OFFICE_PO_REVERSE: a required function name has an overload; stop'; END IF;
   IF EXISTS (
     SELECT 1 FROM (VALUES
-      ('public.submit_purchase_order(uuid,uuid,text)','b9f7fa02045a3b6e1369167b38d4a483'),
-      ('public.cancel_purchase_order(uuid,text,uuid,text)','bc02d0b3345e0589f7bcf0546c0dd1ff'),
-      ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)','79dff3a537dd1f00474ec1ac09fead71'),
-      ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)','90ca4c7044cdb5ef800d39faa79737b0'),
+      ('public.submit_purchase_order(uuid,uuid,text)','23e4f12cc2a2196dac1fc12201997b5a'),
+      ('public.cancel_purchase_order(uuid,text,uuid,text)','62497f0b26cf05242c5a349393daa3bb'),
+      ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)','0dca16d23b205f36d0ae0caa0bc32fcf'),
+      ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)','de697a1c7b6e4110795df9bd1fde7cf9'),
       ('public._submit_purchase_order_replay_impl_20261015(uuid,uuid,text)','288dd9fe46876b3c1f6e3c74ae324066'),
       ('public._cancel_purchase_order_replay_impl_20261015(uuid,text,uuid,text)','5f625a2eec88ecb6b1685e2bcfe5465f'),
       ('public.is_office()','71c198844ddb03f8d86ce7035de8eb55')
@@ -202,12 +215,12 @@ BEGIN
 
   SELECT count(*) INTO v_count FROM pg_policies WHERE schemaname='public' AND tablename='purchase_orders'
     AND policyname='po_select' AND permissive='PERMISSIVE' AND roles=ARRAY['authenticated']::name[]
-    AND cmd='SELECT' AND regexp_replace(qual,'[[:space:]]','','g')='(is_admin()ORis_sales_rep()OR((SELECTis_office()ASis_office)AND(SELECTcaller_page_allowed(''purchase-orders''::text)AScaller_page_allowed)))';
+    AND cmd='SELECT' AND regexp_replace(qual,'[[:space:]]','','g')='(is_admin()ORis_sales_rep()OR((SELECTis_office()ASis_office)AND(current_setting(''transaction_isolation''::text)=''readcommitted''::text)AND(SELECTcaller_page_allowed(''purchase-orders''::text)AScaller_page_allowed)))';
   IF v_count<>1 OR (SELECT count(*) FROM pg_policies WHERE schemaname='public' AND tablename='purchase_orders' AND cmd IN ('SELECT','ALL'))<>1 THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: purchase_orders SELECT or ALL policy drift'; END IF;
   SELECT count(*) INTO v_count FROM pg_policies WHERE schemaname='public' AND tablename='purchase_order_items'
     AND policyname='po_items_select' AND permissive='PERMISSIVE' AND roles=ARRAY['authenticated']::name[]
-    AND cmd='SELECT' AND regexp_replace(qual,'[[:space:]]','','g')='(is_admin()ORis_sales_rep()OR((SELECTis_office()ASis_office)AND(SELECTcaller_page_allowed(''purchase-orders''::text)AScaller_page_allowed)))';
+    AND cmd='SELECT' AND regexp_replace(qual,'[[:space:]]','','g')='(is_admin()ORis_sales_rep()OR((SELECTis_office()ASis_office)AND(current_setting(''transaction_isolation''::text)=''readcommitted''::text)AND(SELECTcaller_page_allowed(''purchase-orders''::text)AScaller_page_allowed)))';
   IF v_count<>1 OR (SELECT count(*) FROM pg_policies WHERE schemaname='public' AND tablename='purchase_order_items' AND cmd IN ('SELECT','ALL'))<>1 THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: purchase_order_items SELECT or ALL policy drift'; END IF;
 END
@@ -497,6 +510,13 @@ BEGIN
      OR NOT has_function_privilege('authenticated', 'public.caller_page_allowed(text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.caller_page_allowed(text)', 'EXECUTE')
      OR has_function_privilege('service_role', 'public.caller_page_allowed(text)', 'EXECUTE')
+     OR (SELECT COALESCE(string_agg(CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
+          || ':' || a.privilege_type || ':' || a.is_grantable::text || ':' || a.grantor::regrole::text, '|' ORDER BY
+          CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,
+          a.privilege_type, a.is_grantable, a.grantor::regrole::text), '<empty>')
+         FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+         WHERE p.oid = to_regprocedure('public.caller_page_allowed(text)'))
+       IS DISTINCT FROM 'authenticated:EXECUTE:false:postgres|postgres:EXECUTE:false:postgres'
      OR obj_description(to_regprocedure('public.caller_page_allowed(text)'), 'pg_proc') IS DISTINCT FROM
        'Checks Page Access for the caller''s own active profile: true for an active admin, or for any other active role without p_page in denied_pages; false for an unknown page key. It does not check role: use it alongside each policy''s role and row checks.' THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: original caller_page_allowed Page Access helper was not restored';

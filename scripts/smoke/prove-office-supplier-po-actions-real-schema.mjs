@@ -136,16 +136,65 @@ try {
     'public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'
   ])).stdout}`);
   assert.equal(scalar(functionContractSql(['public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'])),
-    'public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)|0a1d9646d170eaae8749f66a04d55bf5',
+    'public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)|b9ba7461f10f9674b7712e8ba5ce5523',
     'public submit allowlist contract matches migrated code');
   assert.equal(scalar(functionContractSql(['public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'])),
-    'public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)|ba7dbeb18daba019a3a590a08f3c0b11',
+    'public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)|65d011dd0cf1a11a98e3aa7f91617cad',
     'serialized submit allowlist contract matches migrated code');
   assert.equal(scalar(functionContractSql(['public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'])),
-    'public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)|ea4a64b66af89f6ac3c48d6bf45a8151',
+    'public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)|f5e96b45d2ca553c01502eb67183f003',
     'public cancel allowlist contract matches migrated code');
+  assert.equal(scalar(functionContractSql(['public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'])),
+    'public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)|77822b0fb53b58bddd9c094a61dd68f4',
+    'serialized cancel allowlist contract matches migrated code');
+  const allowlist = JSON.parse(readFileSync(path.join(ROOT, 'scripts/db-invariant-sweeps/allowlist.json'), 'utf8')).entries;
+  const candidateSubmitAllowlist = allowlist.find((entry) => entry.predicate === 'actor-forgery'
+    && entry.violation_key === 'submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'
+    && entry.dated === '2026-12-14');
+  const candidateCancelAllowlist = allowlist.find((entry) => entry.predicate === 'actor-forgery'
+    && entry.violation_key === 'cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'
+    && entry.dated === '2026-12-14');
+  assert.ok(candidateSubmitAllowlist && candidateCancelAllowlist, 'current Office candidate allowlist entries are present');
+  assert.equal(candidateSubmitAllowlist.reviewed_contracts['public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'],
+    'b9ba7461f10f9674b7712e8ba5ce5523');
+  assert.equal(candidateSubmitAllowlist.reviewed_contracts['public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'],
+    '65d011dd0cf1a11a98e3aa7f91617cad');
+  assert.equal(candidateCancelAllowlist.reviewed_contracts['public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'],
+    'f5e96b45d2ca553c01502eb67183f003');
+  assert.equal(candidateCancelAllowlist.reviewed_contracts['public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'],
+    '77822b0fb53b58bddd9c094a61dd68f4');
+  const rollbackSubmitAllowlist = allowlist.find((entry) => entry.predicate === 'actor-forgery'
+    && entry.violation_key === 'submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'
+    && entry.dated === '2026-12-12');
+  const rollbackCancelAllowlist = allowlist.find((entry) => entry.predicate === 'actor-forgery'
+    && entry.violation_key === 'cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'
+    && entry.dated === '2026-12-12');
+  assert.equal(rollbackSubmitAllowlist.reviewed_contracts['public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'],
+    'f82f9fda2dafc054ee0a31bbcd78494c', 'pre-Office submit contract remains available for rollback');
+  assert.equal(rollbackCancelAllowlist.reviewed_contracts['public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'],
+    '857c474e1b3e8da4aa7927cdbb3e16e4', 'pre-Office cancel contract remains available for rollback');
+  const migrationSql = readFileSync(MIGRATION, 'utf8').replace(/\r\n/g, '\n');
+  const migrationHash = createHash('sha256').update(migrationSql, 'utf8').digest('hex');
+  const noteBeforeApply = readFileSync(path.join(ROOT, 'docs/reference/migrations.d/20270426200000_office_supplier_po_actions.md'), 'utf8');
+  const sqlPin = /canonical LF SQL sha256: `([a-f0-9]{64})`/.exec(noteBeforeApply);
+  assert.ok(sqlPin, 'migration note records canonical LF SQL digest');
+  assert.equal(migrationHash, sqlPin[1], 'migration note SQL digest matches exact LF migration bytes');
+  assert.equal(scalar(`SELECT encode(digest(convert_to(statements[1], 'UTF8'), 'sha256'), 'hex')
+    FROM supabase_migrations.schema_migrations WHERE name='20270426200000_office_supplier_po_actions';`),
+    migrationHash, 'stored migration-ledger SQL digest matches exact candidate migration bytes');
   assert.equal(scalar(`SELECT (NOT proleakproof)::text FROM pg_proc WHERE oid='public.caller_page_allowed(text)'::regprocedure;`),
     'true', 'the helper is not leakproof');
+  assert.equal(scalar(`SELECT COALESCE(string_agg(CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
+    || ':' || a.privilege_type || ':' || a.is_grantable::text || ':' || a.grantor::regrole::text, '|' ORDER BY
+    CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,a.privilege_type,a.is_grantable,a.grantor::regrole::text), '<empty>')
+    FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a WHERE p.oid='public.caller_page_allowed(text)'::regprocedure;`),
+    'authenticated:EXECUTE:false:postgres|postgres:EXECUTE:false:postgres',
+    'Page Access helper has exactly the authenticated and owner execute ACL without grant options');
+  assert.equal(scalar(`SELECT count(*)::text FROM pg_policies
+    WHERE schemaname='public' AND tablename IN ('purchase_orders','purchase_order_items')
+      AND regexp_replace(qual, '[[:space:]]', '', 'g') =
+        '(is_admin()ORis_sales_rep()OR((SELECTis_office()ASis_office)AND(current_setting(''transaction_isolation''::text)=''readcommitted''::text)AND(SELECTcaller_page_allowed(''purchase-orders''::text)AScaller_page_allowed)))';`),
+    '2', 'both Office read policies bind the Office branch to Read Committed and Purchase Orders Page Access');
   assert.equal(scalar(`SELECT count(*)::text FROM pg_proc WHERE oid IN (
       'public.submit_purchase_order(uuid,uuid,text)'::regprocedure,
       'public._section9_submit_purchase_order_serialized(uuid,uuid,text)'::regprocedure)
@@ -154,6 +203,13 @@ try {
   assert.equal(scalar(`SELECT ((length(prosrc) - length(replace(prosrc, 'public.is_office()', '')))
     / length('public.is_office()'))::text FROM pg_proc WHERE oid = 'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)'::regprocedure;`),
     '1', 'Office status is read once and cached before the cancellation authorization and bill-count branch');
+  assert.equal(scalar(`SELECT count(*)::text FROM pg_proc WHERE oid IN (
+      'public.submit_purchase_order(uuid,uuid,text)'::regprocedure,
+      'public.cancel_purchase_order(uuid,text,uuid,text)'::regprocedure,
+      'public._section9_submit_purchase_order_serialized(uuid,uuid,text)'::regprocedure,
+      'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)'::regprocedure)
+      AND prosrc LIKE '%INTO v_is_admin, v_is_sales_rep, v_is_office, v_has_purchase_orders_access%';`),
+    '4', 'all public and serialized write gates classify role and Page Access in one statement snapshot');
   assert.equal(scalar(`SELECT position('IF v_is_office THEN' IN prosrc) > 0 FROM pg_proc
     WHERE oid = 'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)'::regprocedure;`),
     't', 'Office bill refusal uses the cached Office classification');
@@ -262,6 +318,18 @@ try {
     `Office submit is refused before replay or mutation in repeatable-read transactions: ${officeRepeatableReadSubmit}`);
   assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${officeRepeatableReadPo}';`), 'draft',
     'repeatable-read Office submit refusal leaves the PO draft');
+  const officeRepeatableReadReplay = attemptAtRepeatableRead(OFFICE,
+    `public.submit_purchase_order('${po}', '${OFFICE}', 'office-3608-submit')`);
+  assert.match(officeRepeatableReadReplay, /OFFICE_SUBMIT_REQUIRES_READ_COMMITTED/i,
+    `Office replay is refused before the cached result in repeatable-read transactions: ${officeRepeatableReadReplay}`);
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${po}';`), 'cancelled',
+    'repeatable-read Office replay attempt leaves the prior cancelled PO unchanged');
+  const officeRepeatableReadCancelReplay = attemptAtRepeatableRead(OFFICE,
+    `public.cancel_purchase_order('${po}', 'Office local proof', NULL, 'office-3608-cancel')`);
+  assert.match(officeRepeatableReadCancelReplay, /OFFICE_CANCEL_REQUIRES_READ_COMMITTED/i,
+    `Office cancellation replay is refused before the cached result in repeatable-read transactions: ${officeRepeatableReadCancelReplay}`);
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${po}';`), 'cancelled',
+    'repeatable-read Office cancel replay attempt leaves the prior cancelled PO unchanged');
   submitAsRep(officeRepeatableReadPo, 'office-3608-repeatable-read-office-submit');
   const officeRepeatableReadCancel = attemptAtRepeatableRead(OFFICE,
     `public.cancel_purchase_order('${officeRepeatableReadPo}', 'repeatable read proof', NULL, 'office-3608-repeatable-read-office-cancel')`);
@@ -282,6 +350,26 @@ try {
     `admin submit behavior remains available in repeatable read: ${adminRepeatableReadSubmit}`);
   assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${adminRepeatableReadSubmitPo}';`), 'submitted',
     'admin repeatable-read submit still succeeds');
+
+  const repRepeatableReadPo = saveDraft('OFFICE-3608-REPEATABLE-READ-REP');
+  const repRepeatableReadSubmit = attemptAtRepeatableRead(REP,
+    `public.submit_purchase_order('${repRepeatableReadPo}', '${REP}', 'office-3608-repeatable-read-rep-submit')`, { commit: true });
+  assert.match(repRepeatableReadSubmit, /^ok\|.*submitted/i,
+    `sales rep submit behavior remains available in repeatable read: ${repRepeatableReadSubmit}`);
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${repRepeatableReadPo}';`), 'submitted',
+    'sales rep repeatable-read submit still succeeds');
+  const repRepeatableReadCancel = attemptAtRepeatableRead(REP,
+    `public.cancel_purchase_order('${repRepeatableReadPo}', 'repeatable read rep proof', NULL, 'office-3608-repeatable-read-rep-cancel')`, { commit: true });
+  assert.match(repRepeatableReadCancel, /^ok\|.*cancelled/i,
+    `sales rep cancel behavior remains available in repeatable read: ${repRepeatableReadCancel}`);
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${repRepeatableReadPo}';`), 'cancelled',
+    'sales rep repeatable-read cancellation still succeeds');
+
+  const officeRepeatableReadRead = attemptAtRepeatableRead(OFFICE,
+    `jsonb_build_array((SELECT count(*) FROM public.purchase_orders WHERE id='${po}'),
+      (SELECT count(*) FROM public.purchase_order_items WHERE purchase_order_id='${po}'))`);
+  assert.equal(officeRepeatableReadRead, 'ok|[0, 0]',
+    `Office row visibility is refused inside Repeatable Read: ${officeRepeatableReadRead}`);
 
   const missingCancel = officeCancelRefusal(id('cafe'), 'office-3608-missing', /not found/i, 'missing PO stays protected');
   assert.match(missingCancel, /purchase order not found/i);
@@ -319,12 +407,13 @@ try {
   officeCancelRefusal(closedPo, 'office-3608-closed-cancel', /PO_CLOSED/i, 'closed PO stays protected');
   assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${closedPo}';`), 'closed');
 
-  for (const [name, uid] of [['driver', USERS.driver], ['applicator', USERS.applicator]]) {
-    const denied = attempt(uid, asUser(`r := public.submit_purchase_order('${po}', '${uid}', 'office-3608-${name}'); v := r::text;`));
-    assert.match(denied, /INSUFFICIENT_ROLE/i, `${name} stays refused: ${denied}`);
+  for (const [name, uid] of [['driver', USERS.driver], ['applicator', USERS.applicator], ['entity recipient', ENTITY]]) {
+    const safeName = name.replaceAll(' ', '-');
+    const deniedSubmit = attempt(uid, asUser(`r := public.submit_purchase_order('${po}', '${uid}', 'office-3608-${safeName}-submit'); v := r::text;`));
+    assert.match(deniedSubmit, /INSUFFICIENT_ROLE/i, `${name} submit stays refused: ${deniedSubmit}`);
+    const deniedCancel = attempt(uid, asUser(`r := public.cancel_purchase_order('${po}', 'role matrix proof', NULL, 'office-3608-${safeName}-cancel'); v := r::text;`));
+    assert.match(deniedCancel, /INSUFFICIENT_ROLE/i, `${name} cancellation stays refused: ${deniedCancel}`);
   }
-  const entityDenied = attempt(ENTITY, asUser(`r := public.submit_purchase_order('${po}', '${ENTITY}', 'office-3608-entity'); v := r::text;`));
-  assert.match(entityDenied, /INSUFFICIENT_ROLE/i, `entity recipient stays refused: ${entityDenied}`);
   assert.equal(scalar("SELECT (NOT has_function_privilege('anon','public.submit_purchase_order(uuid,uuid,text)','EXECUTE') AND NOT has_function_privilege('anon','public.cancel_purchase_order(uuid,text,uuid,text)','EXECUTE'))::text;"), 'true', 'anon cannot execute supplier PO mutations');
 
   for (const table of ['product_supplier_links', 'supplier_price_observations']) {
@@ -363,6 +452,8 @@ try {
   assert.equal(scalar(`SELECT is_active::text FROM public.profiles WHERE id = '${OFFICE}';`), 'false');
   const inactiveDenied = attempt(OFFICE, asUser(`r := public.cancel_purchase_order('${po}', 'inactive proof', NULL, 'office-3608-inactive'); v := r::text;`));
   assert.match(inactiveDenied, /INSUFFICIENT_ROLE/i, `inactive Office profile is refused: ${inactiveDenied}`);
+  const inactiveSubmitDenied = attempt(OFFICE, asUser(`r := public.submit_purchase_order('${po}', '${OFFICE}', 'office-3608-inactive-submit'); v := r::text;`));
+  assert.match(inactiveSubmitDenied, /INSUFFICIENT_ROLE/i, `inactive Office submit is refused: ${inactiveSubmitDenied}`);
 
   const restoreOffice = attempt(ADMIN, asUser(`r := public.admin_update_profile('${OFFICE}', 'office', NULL, NULL, true, NULL, 'office-3608-reactivate')::text; v := r;`), { commit: true });
   assert.match(restoreOffice, /^ok\|/i, `admin restores active Office for reverse proof: ${restoreOffice}`);

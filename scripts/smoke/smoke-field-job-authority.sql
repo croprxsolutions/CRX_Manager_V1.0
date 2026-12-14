@@ -37,8 +37,12 @@ BEGIN
   INSERT INTO public.customers (id, farm_name) VALUES (customer, '[SMOKE] Invented job farm');
   INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES (field, customer, '[SMOKE] Field', 10);
   INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES (field_two, customer, '[SMOKE] Second', 10);
+  INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary)
+    VALUES (field, customer, 100, true), (field_two, customer, 100, true);
   INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, rate_unit, container_unit,
     rate_per_acre, is_active) VALUES (product, '[SMOKE] Product', product::text, 'liquid', 'Gal', 'Gal', 'Gal', 'Gal', 1, true);
+  UPDATE public.products SET current_cost = 5, tier1_price = 15, tier2_price = 15, tier3_price = 15, pricing_version = 1
+    WHERE id = product;
   INSERT INTO public.inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order)
     VALUES (product, 'Main Warehouse', 'Gal', remaining, 0, 0);
   INSERT INTO public.quotes (id, quote_number, customer_id, created_by, salesman_id, status)
@@ -61,7 +65,8 @@ BEGIN
     ('different customer', seller, seller, booking, false, NULL, NULL, NULL),
     ('batch scheduler', scheduler, scheduler, booking, false, NULL, NULL, NULL),
     ('batch seller', seller, scheduler, booking, true, NULL, NULL, NULL),
-    ('trim', scheduler, scheduler, NULL, true, E'\u00a0Same\n', 'Same', 'Same'),
+    ('trim', scheduler, scheduler, NULL, true, E'\u00a0\u2003Same\n', 'Same', 'Same'),
+    ('zero plan', seller, admin_id, booking, true, NULL, NULL, NULL),
     ('prior seller', scheduler, scheduler, booking, true, NULL, 'All sprayed', 'All sprayed'),
     ('owner', scheduler, scheduler, NULL, true, 'Planned pass', 'Skipped ditch', E'Planned: Planned pass\nCompletion: Skipped ditch'),
     ('admin', admin_id, NULL, NULL, true, 'Plan', E' \t\n', 'Plan'),
@@ -77,7 +82,7 @@ BEGIN
     payload := jsonb_build_object('notes', example.actual);
     sprayed := CASE WHEN example.label = 'seller' THEN 5 WHEN example.actor = office_id THEN 8 ELSE 10 END;
     INSERT INTO public.app_settings (setting_key, setting_value)
-      VALUES ('auto_draft_invoice_on_job_completion', (example.actor = office_id)::text)
+      VALUES ('auto_draft_invoice_on_job_completion', (example.actor = office_id OR example.label = 'seller')::text)
       ON CONFLICT (setting_key) DO UPDATE SET setting_value = excluded.setting_value;
     SET LOCAL session_replication_role = replica;
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path,
@@ -86,7 +91,10 @@ BEGIN
               CASE WHEN example.label LIKE 'batch %' THEN 'batch' ELSE 'at_completion' END,
               example.linked, CASE WHEN example.label = 'mismatched section' THEN other_section WHEN example.linked = booking THEN section END, 2026, example.plan);
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (job, field, 10, 0);
-    IF example.label = 'seller' THEN
+    IF example.label = 'zero plan' THEN
+      UPDATE public.job_fields SET acres_to_treat = 0 WHERE job_id = job;
+      UPDATE public.jobs SET total_acres = 0 WHERE id = job;
+    ELSIF example.label = 'seller' THEN
       UPDATE public.job_fields SET acres_to_treat = 5 WHERE job_id = job;
       INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (job, field_two, 5, 1);
     ELSIF example.label = 'partial' THEN
@@ -144,6 +152,10 @@ BEGIN
         EXCEPTION WHEN raise_exception THEN
           IF SQLERRM <> 'Not authorized to complete this job' THEN RAISE; END IF;
         END;
+        response := public.stage_offline_action(action, 'complete_job', job, 1, now(), payload, gen_random_uuid()::text, now());
+        IF response->>'failure_code' IS DISTINCT FROM 'NOT_AUTHORIZED' THEN
+          RAISE EXCEPTION 'SMOKE_FAIL: Office staged batch job %', response;
+        END IF;
         RESET ROLE;
         CONTINUE;
       END IF;
@@ -154,8 +166,19 @@ BEGIN
       SELECT 1 FROM public.inventory_holds WHERE source_id = job AND hold_type = 'job'
     ) THEN RAISE EXCEPTION 'SMOKE_FAIL: missing Office job hold'; END IF;
     SET LOCAL ROLE authenticated;
+    IF example.label = 'zero plan' THEN
+      BEGIN
+        PERFORM public.complete_job(job, jsonb_build_object('acres_confirmed', true, 'expected_job_updated_at', stamp,
+          'field_acres', jsonb_build_array(jsonb_build_object('field_id', field, 'acres_applied', 0))), seller, k);
+        RAISE EXCEPTION 'SMOKE_FAIL: zero acres filed';
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM NOT LIKE 'NOTHING_SPRAYED%' THEN RAISE; END IF;
+      END;
+      RESET ROLE;
+      CONTINUE;
+    END IF;
     IF example.label IN ('seller', 'office', 'queued office', 'reassigned') THEN
-      payload := payload || jsonb_build_object('field_acres', jsonb_build_array(
+      payload := payload || jsonb_build_object('acres_confirmed', true, 'field_acres', jsonb_build_array(
         jsonb_build_object('field_id', field, 'acres_applied', sprayed)));
       IF example.label = 'seller' THEN
         payload := jsonb_set(payload, '{field_acres}', (payload->'field_acres') ||
@@ -166,6 +189,9 @@ BEGIN
         FOR bad IN SELECT * FROM (VALUES
           (jsonb_build_object('notes', '40 acres sprayed'), 'Review the started job%'),
           (payload - 'expected_job_updated_at', 'Review the started job%'),
+          (payload - 'acres_confirmed', 'Confirm acres sprayed%'),
+          (payload || '{"acres_confirmed":false}'::jsonb, 'Confirm acres sprayed%'),
+          (payload || '{"acres_confirmed":"true"}'::jsonb, 'Confirm acres sprayed%'),
           (payload - 'field_acres', 'Confirm acres sprayed%'),
           (jsonb_set(payload, '{field_acres}', '[]'), 'Confirm acres sprayed%'),
           (payload #- '{field_acres,0}', 'Confirm acres sprayed%'),
@@ -236,6 +262,10 @@ BEGIN
       END IF;
       RESET ROLE;
       IF example.label = 'seller' THEN
+        IF EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = job AND event_type = 'auto_draft_skipped')
+           OR NOT EXISTS (SELECT 1 FROM public.invoices WHERE job_id = job) THEN
+          RAISE EXCEPTION 'SMOKE_FAIL: expected seller draft';
+        END IF;
         SET LOCAL session_replication_role = replica;
         UPDATE public.quotes SET salesman_id = seller WHERE id = booking;
         SET LOCAL session_replication_role = origin;

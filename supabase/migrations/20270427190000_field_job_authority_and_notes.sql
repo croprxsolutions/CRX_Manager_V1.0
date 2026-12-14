@@ -3,7 +3,7 @@
 -- No table, row policy, client signature or invoice permission changes.
 -- caller-analysis: start_job :: JobDetail, FieldView. Same public wrapper and actor-bound receipts.
 -- caller-analysis: complete_job :: JobDetail, FieldView and process_offline_action. Same request and result.
--- caller-analysis: stage_offline_action :: offlineReceipts. Only the job authorization branch changes.
+-- caller-analysis: stage_offline_action :: offlineReceipts. Keep explicit acreage confirmation for jobs.
 -- caller-analysis: process_offline_action :: offlineReceipts. Forward the checked job version. Same receipt and delivery contract.
 -- caller-analysis: _start_job_replay_impl_20261015 :: start_job only.
 -- caller-analysis: _complete_job_replay_impl_20261015 :: complete_job only.
@@ -142,6 +142,7 @@ BEGIN
   END IF;
 
   IF v_job.status != 'scheduled' THEN
+    IF public.is_office() THEN RAISE EXCEPTION 'Not authorized to start this job'; END IF;
     RAISE EXCEPTION 'Cannot start job — current status is %, expected scheduled', v_job.status;
   END IF;
 
@@ -252,6 +253,7 @@ DECLARE
   v_existing       jsonb;
   v_job            record;
   v_actual_note    text := p_applied_info->>'notes';
+  v_note_space constant text := E' \t\n\r\f\013\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000';
   v_record_number  text;
   v_record_id      uuid;
   v_product_data   jsonb;
@@ -443,7 +445,10 @@ BEGIN
       v_given := v_given || jsonb_build_object(v_match::text, v_acres_txt::numeric);
     END LOOP;
   END IF;
-  IF v_confirm_acres AND (v_given = '{}'::jsonb OR EXISTS (
+  -- Crew View seeds field_acres from the plan. Only an explicit confirmation
+  -- of the reviewed values can enable a newly admitted completion.
+  IF v_confirm_acres AND ((p_applied_info->'acres_confirmed') IS DISTINCT FROM 'true'::jsonb
+    OR v_given = '{}'::jsonb OR EXISTS (
     SELECT 1 FROM public.job_fields jf LEFT JOIN public.fields f ON f.id = jf.field_id
      WHERE jf.job_id = p_job_id AND (f.id IS NULL OR NOT (v_given ? jf.field_id::text))
   )) THEN
@@ -601,10 +606,10 @@ BEGIN
     'gallons',
     v_job.vehicle_id, v_weather,
     CASE
-      WHEN coalesce(v_actual_note, '') !~ E'[^[:space:]\u00a0]' THEN
-        CASE WHEN v_job.notes ~ E'[^[:space:]\u00a0]' THEN v_job.notes END
-      WHEN coalesce(v_job.notes, '') !~ E'[^[:space:]\u00a0]'
-        OR btrim(v_job.notes, E' \t\n\r\f\013\u00a0') = btrim(v_actual_note, E' \t\n\r\f\013\u00a0') THEN v_actual_note
+      WHEN nullif(btrim(v_actual_note, v_note_space), '') IS NULL THEN
+        CASE WHEN btrim(v_job.notes, v_note_space) <> '' THEN v_job.notes END
+      WHEN nullif(btrim(v_job.notes, v_note_space), '') IS NULL
+        OR btrim(v_job.notes, v_note_space) = btrim(v_actual_note, v_note_space) THEN v_actual_note
       ELSE 'Planned: ' || v_job.notes || E'\nCompletion: ' || v_actual_note
     END,
     v_job.season,
@@ -1063,9 +1068,15 @@ BEGIN
   ELSE
     IF (p_payload - ARRAY[
       'actual_start_time', 'actual_end_time', 'wind_speed', 'wind_direction',
-      'temperature', 'humidity', 'actual_gallons_applied', 'notes', 'field_acres'
+      'temperature', 'humidity', 'actual_gallons_applied', 'notes', 'field_acres', 'acres_confirmed'
     ]) <> '{}'::jsonb THEN
       RAISE EXCEPTION 'PAYLOAD_INVALID: unsupported complete_job field';
+    END IF;
+    IF p_payload ? 'acres_confirmed' THEN
+      IF jsonb_typeof(p_payload->'acres_confirmed') <> 'boolean' THEN
+        RAISE EXCEPTION 'PAYLOAD_INVALID: acres_confirmed must be a boolean';
+      END IF;
+      v_canonical := v_canonical || jsonb_build_object('acres_confirmed', p_payload->'acres_confirmed');
     END IF;
 
     FOREACH v_key IN ARRAY ARRAY['wind_speed', 'temperature', 'humidity', 'actual_gallons_applied']::text[]
@@ -1167,7 +1178,9 @@ BEGIN
      WHERE j.id = p_entity_id;
     v_target_exists := FOUND;
 
-    v_authorized := v_target_exists AND (
+    v_authorized := v_target_exists AND (v_actor_role <> 'office' OR EXISTS (
+      SELECT 1 FROM public.jobs WHERE id = p_entity_id AND stock_path = 'at_completion' AND deleted_at IS NULL
+    )) AND (
       public._job_staff_can_start_or_complete(p_entity_id, false)
       OR public._is_job_applicator(p_entity_id)  -- KI-73 part C: access ends when the job ends
       OR (

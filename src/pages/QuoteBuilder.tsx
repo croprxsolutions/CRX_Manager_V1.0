@@ -314,11 +314,11 @@ const matchesProductCategory = (category: string | null | undefined, filter: Pro
   return filter === 'Fertilizer' ? c.includes('fertilizer') : c === filter.toLowerCase();
 };
 // Number boxes in the line table and cards: 44 px below 768 px, 40 px above.
-const LINE_INPUT = 'w-full min-w-0 h-11 md:h-10 px-2 rounded-lg border text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green';
+const LINE_INPUT = 'w-full min-w-0 h-11 md:h-10 px-2 rounded-lg border text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:bg-gray-50 disabled:cursor-not-allowed';
 // A number and its unit in one box: the input on the left, the unit on a cream strip on the right.
 // The caller adds the border colour (the input's hand-set states tint the whole box).
-const UNIT_BOX = 'flex w-full min-w-0 h-11 md:h-10 items-stretch overflow-hidden rounded-lg border focus-within:border-crx-green focus-within:ring-2 focus-within:ring-crx-green/20';
-const UNIT_BOX_INPUT = 'w-full min-w-0 flex-1 bg-transparent px-1.5 text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none';
+const UNIT_BOX = 'flex w-full min-w-0 h-11 md:h-10 items-stretch overflow-hidden rounded-lg border focus-within:border-crx-green focus-within:ring-2 focus-within:ring-crx-green/20 has-[input:disabled]:bg-gray-50!';
+const UNIT_BOX_INPUT = 'w-full min-w-0 flex-1 bg-transparent px-1.5 text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none disabled:cursor-not-allowed';
 const UNIT_STRIP = 'shrink-0 flex items-center border-l border-gray-200 bg-cream px-2 text-sm text-secondary';
 // The unit Dropdown as the box's right end: its trigger loses its own border and fills the strip.
 // The box clips the trigger's ring, so keyboard focus (RAC's data-focus-visible) tints it and draws an inset ring.
@@ -342,7 +342,7 @@ function rateNoteId(item: LocalItem, hidden: boolean): string | undefined {
 
 /** A line's Acres box. Auto-filled acres stay highlighted, saying where they came from, until the
  *  rep types there or confirms them when saving (Mason, #2445). */
-function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number | null) => void }) {
+function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acres: number | null) => void; disabled: boolean }) {
   const hintId = `line-acres-hint-${item._key}`;
   const unchecked = !!item.acres_prefill && !item.acres_confirmed;
   return (
@@ -353,6 +353,7 @@ function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number
         onChange={(e) => onAcres(e.target.value ? parseFloat(e.target.value) : null)}
         aria-label="Acres"
         aria-describedby={unchecked ? hintId : undefined}
+        disabled={disabled}
         className={`${LINE_INPUT} ${unchecked ? 'border-amber-400 bg-amber-50' : 'border-gray-300'}`}
         step="any"
         min={0}
@@ -602,7 +603,7 @@ export default function QuoteBuilder() {
   const navigate = useNavigate();
   const location = useLocation();
   const { toast } = useToast();
-  const { profile } = useAuth();
+  const { profile, deniedPages } = useAuth();
   const { runWithBelowCostApproval } = useBelowCostApproval();
   const convertQuoteIdem = useIdempotencyKey('convert_quote_to_order', profile?.id || '');
   // A committed conversion can be replayed from the idempotency cache with
@@ -888,7 +889,7 @@ export default function QuoteBuilder() {
   const [installedQuoteId, setInstalledQuoteId] = useState<string | null>(null);
   // Counts quotes loaded from the database: an open preview rebuilds from the loaded (saved) prices.
   const [quoteLoadCount, setQuoteLoadCount] = useState(0);
-  const [loadedQuoteOwner, setLoadedQuoteOwner] = useState<{ quoteId: string; createdBy: string | null } | null>(null);
+  const [loadedQuoteOwner, setLoadedQuoteOwner] = useState<{ quoteId: string; createdBy: string | null; salesmanId: string | null } | null>(null);
   // Scoped by the quote this save actually TARGETS. F1 makes an ambiguous reply
   // RETAIN this key, and QuoteBuilder does not remount when only `:id` changes (no
   // `<x>/:id` route in src/App.tsx carries a `key` prop). Page-wide, an unresolved
@@ -1097,6 +1098,8 @@ export default function QuoteBuilder() {
   const [pdfTemplates, setPdfTemplates] = useState<QuotePdfTemplate[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [customColumns, setCustomColumns] = useState<string[] | null>(null);
+  // The customer PDF leaves out section totals and the totals box (several options on one quote). Per session, like the columns.
+  const [hidePdfTotals, setHidePdfTotals] = useState(false);
 
   // Quote template state
   const [quoteTemplates, setQuoteTemplates] = useState<QuoteTemplate[]>([]);
@@ -1261,7 +1264,15 @@ export default function QuoteBuilder() {
   // means it was converted to a chemical SALE (order) so scheduling a job would
   // double-count the product (finding #103 — QUOTE_ALREADY_CONVERTED). Draft
   // stays schedulable (warn-only). (#103)
-  const canScheduleJobs = isPlanned && !['accepted', 'declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short'].includes(currentStatus);
+  // #3866 (Mason, 2026-12-14): only an admin or the booking's saved rep (quotes.salesman_id) may schedule; no creator fallback.
+  const isBookingRep = profile?.role === 'sales_rep' && !!profile.id && loadedQuoteOwner?.quoteId === quoteId && loadedQuoteOwner?.salesmanId === profile.id;
+  // A user without the Job Schedule page cannot open a job, so the screen never sends them there. Only admins and reps
+  // schedule, both roles of that page; pagePermissions is not imported here because it pulls in every page (proof 5).
+  const canOpenJobs = isAdmin || !deniedPages.includes('jobs');
+  const bookingTakesJobs = isPlanned && !['accepted', 'declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short'].includes(currentStatus);
+  const canScheduleJobs = bookingTakesJobs && (isAdmin || isBookingRep);
+  // Another rep sees why the button is missing (UI_PATTERNS: hide denied actions and say why), once the rep is known.
+  const scheduleBlockedNotRep = bookingTakesJobs && profile?.role === 'sales_rep' && !isBookingRep && loadedQuoteOwner?.quoteId === quoteId;
   // Show an inline explanation where the Schedule-Job button would be, on an
   // accepted planned booking, so the user knows to make a standalone job. (#103)
   const scheduleBlockedAccepted = isPlanned && currentStatus === 'accepted';
@@ -1879,7 +1890,7 @@ export default function QuoteBuilder() {
     setQuoteId(q.id);
     setInstalledQuoteId(q.id);
     setQuoteLoadCount((n) => n + 1);
-    setLoadedQuoteOwner({ quoteId: q.id, createdBy: q.created_by ?? null });
+    setLoadedQuoteOwner({ quoteId: q.id, createdBy: q.created_by ?? null, salesmanId: q.salesman_id ?? null });
     setQuoteLoadFailedId(null);
     setQuoteNumber(q.quote_number);
     setCustomerId(q.customer_id);
@@ -2051,6 +2062,8 @@ export default function QuoteBuilder() {
     const keepPdfLayout = !!id && keepPdfLayoutForRef.current === id;
     keepPdfLayoutForRef.current = null;
     pdfLayoutPickedRef.current = false;
+    // Hidden totals stay off on another quote, so one quote's choice never hides another's unseen.
+    if (!keepPdfLayout) setHidePdfTotals(false);
     // Fetch PDF templates (non-critical, inline to avoid TDZ issue with useCallback ordering)
     supabase.from('quote_pdf_templates').select('*').order('is_default', { ascending: false })
       .then(({ data }) => {
@@ -2978,6 +2991,8 @@ export default function QuoteBuilder() {
     commissionSplits: commissionSplit.splits,
     sections,
     productName: (item) => (item.product || products.find((p) => p.id === item.product_id))?.product_name,
+    // A typed-then-cleared quantity leaves the mode switched with nothing in it: that alone is not typed work (Sol).
+    hasTypedValues: (item) => hasUserEnteredItemValues({ ...item, calc_mode: 'rate_acres' }),
   });
   const saveProblems = saveProblemsFor === saveProblemsScope ? saveProblemsNow() : [];
   if (saveProblemsFor !== null && saveProblems.length === 0) setSaveProblemsFor(null);
@@ -3369,7 +3384,7 @@ export default function QuoteBuilder() {
         return null;
       }
 
-      const result = assertRpcResult<{ quote_id: string; commission_split?: CommissionSplit | null; row_version?: unknown; item_ids?: Record<string, unknown> | null; item_prices?: Record<string, unknown> | null; section_ids?: Record<string, unknown> | null }>(data, 'save_quote');
+      const result = assertRpcResult<{ quote_id: string; commission_split?: CommissionSplit | null; row_version?: unknown; item_ids?: Record<string, unknown> | null; item_prices?: Record<string, unknown> | null; section_ids?: Record<string, unknown> | null; salesman_id?: string | null }>(data, 'save_quote');
       // A save_quote that answers with an EMPTY payload and no error is ambiguous —
       // the row may already be committed — so retiring the key first would send the
       // user's retry under a fresh key the server cannot replay, writing the quote
@@ -3500,7 +3515,9 @@ export default function QuoteBuilder() {
       if (!quoteId || !isEditing) {
         setQuoteId(savedQuoteId);
         setInstalledQuoteId(savedQuoteId);
-        setLoadedQuoteOwner({ quoteId: savedQuoteId, createdBy: profile.id });
+        setLoadedQuoteOwner({ quoteId: savedQuoteId, createdBy: profile.id, salesmanId: result.salesman_id ?? null });
+      } else if (result.salesman_id !== undefined) {
+        setLoadedQuoteOwner((o) => (o && o.quoteId === savedQuoteId ? { ...o, salesmanId: result.salesman_id ?? null } : o));
       }
       // The database priced a line from the catalog as it is now, which changed since this page
       // loaded, so the lines and totals shown are not the saved ones. The save stands, but no
@@ -3778,6 +3795,7 @@ export default function QuoteBuilder() {
       };
     }),
     totals: { totalPrice: totals.totalPrice },
+    hide_totals: hidePdfTotals,
   });
 
   // === GAP FIX #1: Download Quote as PDF ===
@@ -4058,7 +4076,7 @@ export default function QuoteBuilder() {
         const run = ++previewRunRef.current;
         const doc = await generateQuotePdf(buildQuotePdfData(), columns);
         if (run !== previewRunRef.current) return;
-        previewColumnsKeyRef.current = `${columns.join(',')}|${quoteLoadCount}`;
+        previewColumnsKeyRef.current = `${columns.join(',')}|${quoteLoadCount}|${hidePdfTotals}`;
         setPreviewBuiltKey(previewColumnsKeyRef.current);
         setPreviewPdfBlob(doc.output('blob'));
         setShowPreviewModal(true);
@@ -4296,7 +4314,7 @@ export default function QuoteBuilder() {
   // Line notes print only in a Notes column; the default layout has none.
   const lineNotesPrint = activePdfColumns.includes('notes');
   // Saving from the preview reloads the saved quote, whose prices can differ: that rebuilds it too.
-  const activePreviewKey = `${activePdfColumnsKey}|${quoteLoadCount}`;
+  const activePreviewKey = `${activePdfColumnsKey}|${quoteLoadCount}|${hidePdfTotals}`;
   const buildQuotePdfDataRef = useLatestRef(buildQuotePdfData);
   useEffect(() => {
     if (!showPreviewModal || previewColumnsKeyRef.current === activePreviewKey) {
@@ -4451,24 +4469,40 @@ export default function QuoteBuilder() {
       // a second job for the same section anyway — this makes that visible
       // BEFORE the user clicks, instead of via an error toast).
       setSectionJobs((prev) => ({ ...prev, [sec.id as string]: { id: result.job_id, job_number: '(new)', status: 'scheduled' } }));
-      toast('success', `Job scheduled from "${sec.section_name}"`);
-      navigate(`/jobs/${result.job_id}`);
+      // #3866 (Mason, 2026-12-14): the booking's rep may schedule without the Job Schedule page;
+      // such a user stays on the booking and is told the job number instead of opening a page they can't.
+      if (canOpenJobs) {
+        toast('success', `Job scheduled from "${sec.section_name}"`);
+        navigate(`/jobs/${result.job_id}`);
+      }
+      // A late read must not toast on, or touch, another booking this screen has moved to.
+      const shownAtStart = shownQuoteIdRef.current;
+      const noNumber = () => {
+        if (!canOpenJobs && shownQuoteIdRef.current === shownAtStart) toast('success', `Job scheduled from "${sec.section_name}". Reload the booking to see its job number.`);
+      };
       void (async () => {
         try {
           const { data: createdJob, error: createdJobError } = await supabase
             .from('jobs')
-            .select('customer_id')
+            .select('customer_id, job_number')
             .eq('id', result.job_id)
             .single();
-          if (createdJobError) return;
+          if (createdJobError) { noNumber(); return; }
+          if (!canOpenJobs && shownQuoteIdRef.current === shownAtStart) {
+            setSectionJobs((prev) => (prev[sec.id as string]?.id === result.job_id ? { ...prev, [sec.id as string]: { ...prev[sec.id as string], job_number: createdJob.job_number } } : prev));
+            toast('success', `Job ${createdJob.job_number} scheduled from "${sec.section_name}"`);
+          }
           void warnIfOverCreditLimit(createdJob.customer_id, toast);
         } catch {
           // Non-blocking — the job is already committed and navigation has started.
+          noNumber();
         }
       })();
     } catch (err: unknown) {
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { extra: { context: 'schedule_job_from_quote' } });
-      toast('error', hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED) ? resendRequiredMessage(err) : sanitizeError(err));
+      toast('error', hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED) ? resendRequiredMessage(err)
+        : hasRpcCode(err, RpcErrorCodes.QUOTE_NOT_YOUR_BOOKING) ? "Only this booking's rep or an admin can schedule a job from it."
+        : sanitizeError(err));
     }
     setSchedulingJobSectionKey(null);
   };
@@ -6069,7 +6103,10 @@ export default function QuoteBuilder() {
         };
         const lineFacts = (item: LocalItem) => {
           const priceFacts = linePriceFacts(item);
-          return { ...priceFacts, ...lineProductFacts(item, priceFacts) };
+          // Mason, 2026-12-14 (#3815): a line's boxes open once it has a product, so nothing is typed in a unit the
+          // product then changes. Save still lists a no-product line that holds values (filled before this).
+          const noProduct = !item.product_id;
+          return { ...priceFacts, ...lineProductFacts(item, priceFacts), noProduct, unitLocked: editLocked || noProduct };
         };
         type LineFacts = ReturnType<typeof lineFacts>;
 
@@ -6089,6 +6126,7 @@ export default function QuoteBuilder() {
                 <button
                   type="button"
                   onClick={openPicker}
+                  aria-label="Select product"
                   className={`${LINK_HIT} inline-flex items-center gap-1 font-medium text-crx-green hover:underline`}
                 >
                   <Search className="w-3.5 h-3.5" />
@@ -6202,7 +6240,7 @@ export default function QuoteBuilder() {
           )
         );
         const linePrice = (item: LocalItem, f: LineFacts) => {
-          const { prod, allowNoUnit, unitOptions } = f;
+          const { prod, allowNoUnit, unitOptions, noProduct, unitLocked } = f;
           return (
             <>
               <div className={`${UNIT_BOX} ${
@@ -6227,6 +6265,7 @@ export default function QuoteBuilder() {
                     });
                   }}
                   aria-label="Price per unit"
+                  disabled={noProduct}
                   // A stated $0 tier price shows as 0.00, not as a missing price.
                   placeholder={prod ? '0.00' : undefined}
                   className={UNIT_BOX_INPUT}
@@ -6244,7 +6283,7 @@ export default function QuoteBuilder() {
                   }
                   options={unitOptions(item.price_unit, (unit) => `/ ${unit}`)}
                   placeholder="--"
-                  disabled={editLocked}
+                  disabled={unitLocked}
                   className={UNIT_SELECT}
                 />
               </div>
@@ -6303,7 +6342,7 @@ export default function QuoteBuilder() {
           : `${item.price_per_acre != null ? fmt(item.price_per_acre) : '–'} / acre`);
         const lineParts = (item: LocalItem, n: number) => {
           const f = lineFacts(item);
-          const { prod, openPicker, allowNoUnit, unitOptions } = f;
+          const { prod, openPicker, allowNoUnit, unitOptions, noProduct, unitLocked } = f;
           const product = lineProduct(item, f);
           const rate = (
             <>
@@ -6322,6 +6361,7 @@ export default function QuoteBuilder() {
                   }
                   aria-label="Actual rate"
                   aria-describedby={rateNoteId(item, customerView)}
+                  disabled={noProduct}
                   className={UNIT_BOX_INPUT}
                   step="any"
                   min={0}
@@ -6338,7 +6378,7 @@ export default function QuoteBuilder() {
                   }
                   options={unitOptions(item.rate_unit, (unit) => unit)}
                   placeholder="--"
-                  disabled={editLocked}
+                  disabled={unitLocked}
                   className={UNIT_SELECT}
                 />
               </div>
@@ -6351,6 +6391,7 @@ export default function QuoteBuilder() {
           const acres = (
             <LineAcres
               item={item}
+              disabled={noProduct}
               onAcres={(value) => {
                 forgetSectionAcres([item._key]);
                 updateItem(sec._key, item._key, {
@@ -6377,6 +6418,7 @@ export default function QuoteBuilder() {
                   value={item.total_units_needed ?? ''}
                   onChange={(e) => typeQuantity(sec._key, item, prod, e.target.value)}
                   aria-label="Quantity"
+                  disabled={noProduct}
                   className={UNIT_BOX_INPUT}
                   step="any"
                   min={0}
@@ -6417,7 +6459,10 @@ export default function QuoteBuilder() {
               disabled={editLocked}
               items={[
                 ...(prod ? [{ id: 'change', label: 'Change product', onAction: openPicker }] : []),
-                { id: 'note', label: item.notes ? 'Edit note' : 'Add note', onAction: () => setEditingLineNote(item._key) },
+                {
+                  id: 'note', label: item.notes ? 'Edit note' : 'Add note', onAction: () => setEditingLineNote(item._key),
+                  ...(prod ? {} : { disabled: true, disabledReason: 'Pick a product first' }),
+                },
                 {
                   id: 'remove',
                   label: lineNeedsRemoveConfirm({ product_id: item.product_id || null, units_needed: item.total_units_needed, edited: hasUserEnteredItemValues(item) }) ? 'Remove line…' : 'Remove line',
@@ -6498,7 +6543,10 @@ export default function QuoteBuilder() {
                 {/* U13 (#111): per-section job badge: a section that already has a
                     scheduled job links straight to it (and the Schedule job button
                     hides, since a 2nd job per section is rejected server-side). */}
-                {sec.id && sectionJobs[sec.id] && (
+                {sec.id && sectionJobs[sec.id] && !canOpenJobs && (
+                  <Badge className="shrink-0" variant={statusToBadgeVariant[sectionJobs[sec.id].status] || 'info'}>Job {sectionJobs[sec.id].job_number}</Badge>
+                )}
+                {sec.id && sectionJobs[sec.id] && canOpenJobs && (
                   <button
                     type="button"
                     onClick={() => navigate(`/jobs/${sectionJobs[sec.id as string].id}`)}
@@ -6514,6 +6562,13 @@ export default function QuoteBuilder() {
                   <Button variant="ghost" size="sm" icon={<CalendarClock className="w-3.5 h-3.5" />} showChevron={false} onClick={() => sec.id && currentStatus === 'draft' && !isDirty ? setConfirmDraftScheduleKey(sec._key) : handleScheduleJob(sec._key)} loading={schedulingJobSectionKey === sec._key} className="min-h-11 md:min-h-10">
                     Schedule job
                   </Button>
+                )}
+                {scheduleBlockedNotRep && quoteId && sec.id && sec.items.length > 0 && !sectionJobs[sec.id] && (
+                  <span className="inline-flex items-center gap-1 text-xs text-secondary">
+                    <Lock className="w-3 h-3" aria-hidden="true" />
+                    Only the booking's rep can schedule
+                    <HelpTip text="Only this booking's rep or an admin can schedule a spray job from it. Ask them to schedule it." />
+                  </span>
                 )}
                 {scheduleBlockedAccepted && quoteId && sec.id && sec.items.length > 0 && (
                   <span className="inline-flex items-center gap-1 text-xs text-secondary">
@@ -7390,7 +7445,7 @@ export default function QuoteBuilder() {
           <div className="min-h-0 flex-1 overflow-y-auto md:contents">
             <div className="bg-cream-dark p-4 md:row-span-2 md:overflow-y-auto md:p-7">
               {previewRebuild === 'failed' && (
-                <p className="mb-3 text-sm text-secondary">Preview could not update. Download and email use the columns you picked.</p>
+                <p className="mb-3 text-sm text-secondary">Preview could not update. Download and email use the columns and totals setting you picked.</p>
               )}
               <div role="status" aria-live="polite" className={previewRebuild === 'updating' ? 'mb-3 text-xs text-secondary' : 'sr-only'}>
                 {previewRebuild === 'updating' ? 'Updating preview…' : ''}
@@ -7431,6 +7486,13 @@ export default function QuoteBuilder() {
                 </div>
                 <p className="text-sm text-secondary">The preview updates as you pick.</p>
               </fieldset>
+              <Switch
+                label="Hide totals on the PDF"
+                description="Leaves out each section total and the quote total box. Line prices still print."
+                isSelected={hidePdfTotals}
+                onChange={setHidePdfTotals}
+                isDisabled={emailingGrower}
+              />
               <div className="flex flex-col gap-1.5 rounded-lg border border-cream-dark bg-cream p-3.5 text-sm">
                 <span className="font-medium text-nav-dark">Sending to</span>
                 <span className="break-all text-nav-dark">{selectedCustomer?.email || 'No email address on file'}</span>

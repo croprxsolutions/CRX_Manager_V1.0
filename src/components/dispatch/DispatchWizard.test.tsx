@@ -8,7 +8,7 @@ const toast = vi.fn();
 vi.mock('../../lib/db', async (original) => ({
   ...await original<typeof import('../../lib/db')>(),
   supabase: {
-    rpc: (...args: unknown[]) => ({ abortSignal: () => rpc(...args) }),
+    rpc: (...args: unknown[]) => rpc(...args),
     from: () => ({ select: () => ({ eq: () => ({ in: () => ({ abortSignal: read }) }) }) }),
   },
 }));
@@ -29,9 +29,22 @@ function finish(order: string[]) {
 
 const onClose = vi.fn();
 const onDispatched = vi.fn();
-const wizard = (open: boolean) => <DispatchWizard open={open} locations={locations} onClose={onClose}
+const wizard = (open: boolean, choices = locations) => <DispatchWizard open={open} locations={choices} onClose={onClose}
   onDispatched={onDispatched} applicators={[]} crews={[{ id: 'c', name: 'Crew' }]} performedBy="admin" isAdmin />;
-afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.clearAllMocks(); });
+
+it('lets a slow dispatch finish even after the dispatcher can leave', async () => {
+  vi.useFakeTimers();
+  let reply!: (result: unknown) => void;
+  rpc.mockReset().mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+  render(wizard(true));
+  finish(['North']);
+  act(() => vi.advanceTimersByTime(31_000));
+  expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Finish Dispatching' })).toBeDisabled();
+  await act(async () => reply({ data: { dispatched: 1 } }));
+  expect(onDispatched).toHaveBeenCalledOnce();
+});
 
 it.each(['success', 'license error'])('ignores a late %s after an external close and reopen (#3719)', async (outcome) => {
   let reply!: (result: unknown) => void;
@@ -71,7 +84,7 @@ it.each(['changed', 'unreadable'])('refreshes without claiming a replayed assign
   fireEvent.click(retry);
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(toast).toHaveBeenCalledWith('info', expect.stringContaining(state === 'changed' ? 'assignments have changed' : 'could not be checked'));
-  expect(onDispatched).toHaveBeenCalledWith([]);
+  expect(onDispatched).toHaveBeenCalledWith(state === 'changed' ? [] : rpc.mock.calls[0][1].p_assignments);
 });
 
 it('holds a changed dispatch that overlaps a lost reply but allows unrelated locations', async () => {
@@ -91,7 +104,40 @@ it('holds a changed dispatch that overlaps a lost reply but allows unrelated loc
   expect(rpc.mock.calls[1][1].p_idempotency_key).not.toBe(rpc.mock.calls[0][1].p_idempotency_key);
 });
 
-it('requires confirmation again for a lost override and never retries an expired receipt', async () => {
+it('can retire a lost request when a location is gone without sending another notice', async () => {
+  rpc.mockReset().mockRejectedValueOnce(new TypeError('lost reply')).mockResolvedValueOnce({ data: { dispatched: 1 } });
+  const view = render(wizard(true));
+  finish(['North', 'South']);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled());
+  view.rerender(wizard(false));
+  view.rerender(wizard(true, locations.slice(0, 1)));
+  finish(['North']);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear attempt' }));
+  expect(rpc).toHaveBeenCalledTimes(1);
+  expect(onDispatched).toHaveBeenCalledWith([]);
+  view.rerender(wizard(false));
+  view.rerender(wizard(true));
+  finish(['North']);
+  await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+});
+
+it('releases the location after the server rejects the original crew on retry', async () => {
+  rpc.mockReset().mockRejectedValueOnce(new TypeError('lost reply'))
+    .mockResolvedValueOnce({ error: { code: 'P0001', message: 'INVALID_CREW: inactive' } })
+    .mockResolvedValueOnce({ data: { dispatched: 2 } });
+  const view = render(wizard(true));
+  finish(['North']);
+  const retry = screen.getByRole('button', { name: 'Finish Dispatching' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await waitFor(() => expect(retry).toBeEnabled());
+  view.rerender(wizard(false));
+  view.rerender(wizard(true));
+  finish(['North', 'South']);
+  await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
+});
+
+it.each(['wall', 'elapsed'])('requires confirmation again for a lost override and checks %s time for expiry', async (clock) => {
   rpc.mockReset().mockResolvedValueOnce({ error: { message: 'LICENSE_EXPIRED' } })
     .mockRejectedValue(new TypeError('lost reply'));
   const view = render(wizard(true));
@@ -106,7 +152,8 @@ it('requires confirmation again for a lost override and never retries an expired
   expect(rpc.mock.calls[2]).toEqual(rpc.mock.calls[1]);
   expect(rpc.mock.calls[1][1].p_license_override).toBe(true);
   expect(rpc.mock.calls[1][1].p_idempotency_key).not.toBe(rpc.mock.calls[0][1].p_idempotency_key);
-  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 86_400_000);
+  if (clock === 'wall') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 86_400_000);
+  else vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 86_400_000);
   fireEvent.click(retry);
   fireEvent.click(await screen.findByRole('button', { name: 'Clear attempt' }));
   expect(rpc).toHaveBeenCalledTimes(3);

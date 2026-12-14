@@ -118,9 +118,12 @@ export default function DispatchWizard({
 }: DispatchWizardProps) {
   const { toast } = useToast();
   const dispatchIdem = useIdempotencyKey('dispatch_job_locations', performedBy);
-  const pending = useRef<AbortSignal | null>(null);
-  const attempts = useRef(new Map<string, { actor: string; fields: string[]; sentAt: number; override: boolean }>());
-  const [expired, setExpired] = useState<string | null>(null);
+  const pending = useRef<symbol | null>(null);
+  const attempts = useRef(new Map<string, {
+    actor: string; payload: DispatchAssignmentPayload[]; sentAt: number; started: number; override: boolean;
+  }>());
+  const [retire, setRetire] = useState<string | null>(null);
+  const [slow, setSlow] = useState(false);
 
   const [step, setStep] = useState<DispatchStep>('select');
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -142,7 +145,8 @@ export default function DispatchWizard({
     setSubmitting(false);
     setLicenseOverridePrompt(false);
     setStealConfirmOpen(false);
-    setExpired(null);
+    setRetire(null);
+    setSlow(false);
   }, []);
 
   // U13 (Codex R1 #4): pre-select EXACTLY ONCE per open (job-scoped callers).
@@ -167,10 +171,11 @@ export default function DispatchWizard({
   useLayoutEffect(() => () => { pending.current = null; }, [open]);
 
   const handleClose = useCallback(() => {
-    if (pending.current) return;
+    if (pending.current && !slow) return;
+    pending.current = null;
     reset();
     onClose();
-  }, [reset, onClose]);
+  }, [reset, onClose, slow]);
 
   // Locations grouped by job for the Step 1 picker.
   const jobsWithLocations = useMemo(() => {
@@ -233,14 +238,19 @@ export default function DispatchWizard({
     if (activeAssignee) setAssignments((m) => assignAll(m, selected, activeAssignee));
   }
 
+  const available = (row: DispatchAssignmentPayload) =>
+    locations.some((loc) => loc.jobFieldId === row.job_field_id)
+    && assigneeOptions.some((a) => a.id === (a.kind === 'crew' ? row.crew_id : row.applicator_id));
+
   function dispatchAttempt(licenseOverride: boolean) {
     const payload = buildDispatchPayload(selected, assignments).sort((a, b) => a.job_field_id.localeCompare(b.job_field_id));
     const scope = JSON.stringify([performedBy, payload]);
     for (const [prior, attempt] of attempts.current) {
-      if (attempt.actor !== performedBy || !attempt.fields.some((id) => selected.has(id))) continue;
-      // Leave time for the request to finish before the server's 24-hour receipt expires.
-      if (Date.now() - attempt.sentAt >= 86_400_000 - 30_000) {
-        setExpired(prior);
+      if (attempt.actor !== performedBy || !attempt.payload.some((row) => selected.has(row.job_field_id))) continue;
+      // Use both clocks so sleep or changing the system clock cannot extend the 24-hour retry window.
+      const age = Math.max(Date.now() - attempt.sentAt, performance.now() - attempt.started);
+      if (age >= 86_400_000 - 30_000 || !attempt.payload.every(available) || (attempt.override && !isAdmin)) {
+        setRetire(prior);
         return;
       }
       if (prior !== scope) {
@@ -248,22 +258,22 @@ export default function DispatchWizard({
         return;
       }
       if (attempt.override && !licenseOverride) {
-        if (isAdmin) setLicenseOverridePrompt(true);
-        else toast('error', 'Check the dispatched list before retrying this override.');
+        setLicenseOverridePrompt(true);
         return;
       }
     }
     const prior = attempts.current.get(scope);
-    if (!prior) attempts.current.set(scope, { actor: performedBy, fields: [...selected], sentAt: Date.now(), override: licenseOverride });
+    if (!prior) attempts.current.set(scope, { actor: performedBy, payload, sentAt: Date.now(), started: performance.now(), override: licenseOverride });
     return { payload, scope, retry: !!prior };
   }
 
-  function clearExpired() {
-    if (!expired) return;
-    const attempt = attempts.current.get(expired);
+  function clearAttempt() {
+    if (!retire) return;
+    const attempt = attempts.current.get(retire);
     if (attempt?.actor === performedBy) {
-      dispatchIdem.resetKeyFor(JSON.stringify([expired, attempt.override]));
-      attempts.current.delete(expired);
+      dispatchIdem.resetKeyFor(JSON.stringify([retire, attempt.override]));
+      attempts.current.delete(retire);
+      onDispatched([]);
     }
     handleClose();
   }
@@ -275,8 +285,12 @@ export default function DispatchWizard({
     const { payload, retry } = attempt;
     const scope = JSON.stringify([attempt.scope, licenseOverride]);
     const key = dispatchIdem.getKeyFor(scope);
-    const signal = AbortSignal.timeout(30_000);
-    pending.current = signal;
+    const request = Symbol();
+    pending.current = request;
+    // A slow reply can still confirm a commit. Let the dispatcher leave without aborting it.
+    const timer = window.setTimeout(() => {
+      if (pending.current === request) setSlow(true);
+    }, 30_000);
     setSubmitting(true);
     try {
       const { data, error } = await supabase.rpc('dispatch_location_with_notices', {
@@ -284,20 +298,20 @@ export default function DispatchWizard({
         p_assignments: payload as unknown as Json,
         p_idempotency_key: key,
         p_license_override: licenseOverride,
-      }).abortSignal(signal);
-      if (pending.current !== signal) return;
+      });
+      if (pending.current !== request) return;
       if (error) throw error;
       const result = assertRpcResult<{ dispatched: number }>(data, 'dispatch_location_with_notices');
       const current = !retry || await stillAssigned(payload).catch(() => null);
-      if (pending.current !== signal) return;
+      if (pending.current !== request) return;
       dispatchIdem.resetKeyFor(scope);
       attempts.current.delete(attempt.scope);
       if (!current) {
         toast('info', current === null
           ? 'Dispatch was saved. Current assignments could not be checked. Check the dispatched list before sending again.'
           : 'The earlier dispatch was saved, but the assignments have changed. Check the dispatched list.');
-        // Refresh the board without advancing Job Detail's saved assignments to a stale value.
-        onDispatched([]);
+        // On read failure use only our confirmed write. A later conflicting edit still fails Job Detail's version check.
+        onDispatched(current === null ? payload : []);
         onClose();
         return;
       }
@@ -307,8 +321,8 @@ export default function DispatchWizard({
       reset();
       onClose();
     } catch (err) {
-      if (pending.current !== signal) return;
-      if (!retry && isDefinitiveRpcRejection(err)) attempts.current.delete(attempt.scope);
+      if (pending.current !== request) return;
+      if (isDefinitiveRpcRejection(err)) attempts.current.delete(attempt.scope);
       // An assignee's licenses are all expired: an admin can override; others are blocked.
       if (hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED)) {
         // This rejection saved nothing. The override already has a separate key.
@@ -323,25 +337,28 @@ export default function DispatchWizard({
       Sentry.captureException(err, { tags: { source: 'action', action: 'dispatch_job_locations' } });
       toast('error', 'Dispatch could not be confirmed. Retry the same assignments or check the dispatched list.');
     } finally {
-      if (pending.current === signal) {
+      window.clearTimeout(timer);
+      if (pending.current === request) {
         pending.current = null;
+        setSlow(false);
         setSubmitting(false);
       }
     }
   }
 
   if (!open) return null;
+  const closeDisabled = submitting && !slow;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true" aria-label="Dispatch Jobs wizard">
-      <button type="button" aria-label="Close dispatch wizard" className="absolute inset-0 bg-black/70" disabled={submitting} onClick={handleClose} />
+      <button type="button" aria-label="Close dispatch wizard" className="absolute inset-0 bg-black/70" disabled={closeDisabled} onClick={handleClose} />
       <div className="relative w-full max-w-3xl mx-4 max-h-[92vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl text-slate-100">
         {/* Header + stepper */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
           <h2 className="text-base font-semibold flex items-center gap-2">
             <Send className="w-5 h-5 text-crx-green-on-dark" /> Dispatch Jobs
           </h2>
-          <button onClick={handleClose} disabled={submitting} aria-label="Close" className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-40">
+          <button onClick={handleClose} disabled={closeDisabled} aria-label="Close" className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-40">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -547,6 +564,7 @@ export default function DispatchWizard({
         </div>
 
         {/* Footer nav */}
+        {slow && <p role="status" className="px-5 text-sm text-amber-200">Still saving. Closing won’t cancel this dispatch. Check the dispatched list before sending again.</p>}
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-t border-slate-800">
           <div className="text-xs text-slate-500">
             {selected.size} location{selected.size === 1 ? '' : 's'} selected
@@ -594,11 +612,11 @@ export default function DispatchWizard({
       </div>
 
       <ConfirmModal
-        open={expired !== null}
-        onClose={() => setExpired(null)}
-        onConfirm={clearExpired}
-        title="Clear the expired dispatch attempt?"
-        message="This dispatch is too old to retry safely. Check the dispatched list first. Clearing closes the wizard without sending or undoing anything. You can then start a new dispatch."
+        open={retire !== null}
+        onClose={() => setRetire(null)}
+        onConfirm={clearAttempt}
+        title="Clear the earlier dispatch attempt?"
+        message="The retry expired or the original assignments are no longer available. Check the dispatched list first to avoid sending another notice. Clearing closes the wizard without sending or undoing anything."
         confirmLabel="Clear attempt"
         variant="warning"
       />

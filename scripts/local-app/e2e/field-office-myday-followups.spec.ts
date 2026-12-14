@@ -127,7 +127,8 @@ test('field review compares three passes, holds unknown mix and preserves End un
         FROM public.field_loads CROSS JOIN generate_series(1,1000) n WHERE id='${batch.tank0}';
       COMMIT;`);
     await page.reload();
-    await expect(panel.getByText(/Extra line 1000 /)).toHaveCount(3);
+    // UUID order is random, so any individual input can be on the first page.
+    await expect.poll(async () => (await panel.innerText()).match(/Extra line \d+ /g)?.length).toBe(3000);
     await page.goto(`/jobs/${unsprayed}`);
     await expect(panel.getByRole('button', { name: 'End unsprayed' })).toBeEnabled();
     await panel.screenshot({ path: test.info().outputPath('unsprayed.png') });

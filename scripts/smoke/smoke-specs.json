@@ -1610,7 +1610,7 @@
     },
     "get_detailed_statement_data": {
       "chain": "smoke-detailed-statement-balance-disclosure.sql",
-      "description": "Detailed and batch statement consistency: an overdue-only synthetic customer is included in the month-end batch; a finance-charge invoice exposes linked charge metadata without adding it twice to net_due_cents; gross open invoices, unapplied credit memos, and net account position reconcile exactly; forged actors and a non-admin empty-result probe raise their exact authorization errors. Synthetic fixtures and candidate function replacements roll back.",
+      "description": "Detailed and batch statement consistency: an overdue-only synthetic customer is included in the month-end batch; a finance-charge invoice exposes linked charge metadata without adding it twice to net_due_cents; gross open invoices, unapplied credit memos, and net account position reconcile exactly; available prepayment and amount due after prepayment (#3629, full cases in prove-statement-prepay-local.mjs) are 0 and equal to net for a customer with no prepay; forged actors and a non-admin empty-result probe raise their exact authorization errors. Synthetic fixtures and candidate function replacements roll back.",
       "covers": [
         "get_detailed_statement_data",
         "generate_batch_statements"
@@ -2515,8 +2515,8 @@
       "chain": "smoke-online-phone-job-completion-version.sql",
       "container_only": true,
       "container_prover": "prove-online-phone-job-completion-local.mjs",
-      "description": "Local disposable database only. Dispatch version and acres are read together. Assignment changes and removals advance the version. A changed or malformed version is refused without stock, application or invoice writes. An existing caller without a version still completes. A current version completes once, and a matching offline action recognizes the lost online reply. A current queued action processes normally and a stale queued action stays for review. Terminal rollback.",
-      "covers": ["get_dispatched_list", "complete_job", "_complete_job_replay_impl_20261015", "dispatch_location_with_notices", "dispatch_job_locations", "undispatch_job_locations"],
+      "description": "Local disposable database only. The same runner also runs smoke-field-job-authority.sql for rep ownership and Office access at Start and Complete, including actual acres, a current job version and skipped automatic drafts. Filed notes reach field history. Print stamps preserve open and queued forms, while mixed edits and equal-acre field swaps require a reload. Dispatch version and acres are read together. Assignment changes and removals advance the version. A changed or malformed version is refused without stock, application or invoice writes. An existing caller without a version still completes. A current version completes once, and a matching offline action recognizes the lost online reply. A current queued action processes normally and a stale queued action stays for review. Terminal rollback.",
+      "covers": ["get_dispatched_list", "complete_job", "_complete_job_replay_impl_20261015", "stamp_job_printed", "_advance_job_updated_at", "start_job", "_start_job_replay_impl_20261015", "stage_offline_action", "process_offline_action", "_job_staff_can_start_or_complete", "_enforce_job_live_on_open_booking", "next_application_record_number", "dispatch_location_with_notices", "dispatch_job_locations", "undispatch_job_locations"],
       "area": ["inventory", "lifecycle"]
     },
     "get_epa_sales_to_check": {
@@ -2524,6 +2524,149 @@
       "description": "#3033 (migration 20270417110000): Sales to check answers an active admin, refuses no signed-in user, and lists no line as not reviewed whose only number is a saved dash. Posted-line cases run in scripts/smoke/prove-job-invoice-kept-no-epa-real-schema.mjs. Reads only; terminal rollback.",
       "covers": ["get_epa_sales_to_check"],
       "area": ["regression"]
+    },
+    "get_product_msrp": {
+      "chain": "smoke-msrp-staff-only.sql",
+      "description": "v0.4.0 MSRP step 1: get_product_msrp answers admins and sales reps only (anon, driver/applicator refused); the version_product_msrp trigger moves pricing_version exactly once per MSRP change. Terminal rollback.",
+      "covers": [
+        "get_product_msrp",
+        "version_product_msrp"
+      ],
+      "area": [
+        "regression",
+        "security"
+      ],
+      "container_prover": "prove-msrp-staff-only-step1-real-schema.mjs"
+    },
+    "correct_parent_chemistry_from_label": {
+      "chain": "smoke-parent-label-correction.sql",
+      "description": "v0.4.0: label-correction preview and apply on a parent product, idempotent replay, refusals write nothing. Terminal rollback.",
+      "covers": [
+        "correct_parent_chemistry_from_label",
+        "preview_parent_label_correction",
+        "_apply_label_correction",
+        "_label_correction_fingerprint"
+      ],
+      "area": [
+        "regression",
+        "idempotency"
+      ],
+      "container_prover": "prove-cmp2-label-corrections-real-schema.mjs"
+    },
+    "caller_page_allowed": {
+      "chain": "smoke-caller-page-allowed.sql",
+      "description": "v0.4.0: page-access check honours role and denied pages for the signed-in caller. Edits profiles only inside the rolled-back transaction.",
+      "covers": [
+        "caller_page_allowed"
+      ],
+      "area": [
+        "regression",
+        "security"
+      ]
+    },
+    "get_rep_customer_purchase_flags": {
+      "chain": "smoke-rep-customer-purchase-flags.sql",
+      "description": "v0.4.0: rep purchase flags show only the calling rep's customers. Reopens overlapping accounting periods only inside the rolled-back transaction.",
+      "covers": [
+        "get_rep_customer_purchase_flags"
+      ],
+      "area": [
+        "regression",
+        "security"
+      ]
+    },
+    "get_rollover_close_state": {
+      "chain": "smoke-rollover-close-prompt.sql",
+      "description": "v0.4.0: rollover close prompt state and closing a rolled-over source booking. Terminal rollback.",
+      "covers": [
+        "get_rollover_close_state",
+        "close_rolled_over_source",
+        "_rollover_open_work_20270417"
+      ],
+      "area": [
+        "regression"
+      ]
+    },
+    "get_chemical_sale_history": {
+      "chain": "smoke-chemical-sale-history-cost-admin-only.sql",
+      "description": "v0.4.0: chemical sale history shows cost to admins only. Posts a synthetic order/delivery/invoice that is rolled back.",
+      "covers": [
+        "get_chemical_sale_history"
+      ],
+      "area": [
+        "billing",
+        "security"
+      ]
+    },
+    "get_field_season_acres_report": {
+      "chain": "smoke-season-acres-report-office-only.sql",
+      "description": "v0.4.0: season acres report credits each payer its share of sprayed acres, shows no price or cost, and refuses driver/applicator/office profiles. Terminal rollback.",
+      "covers": [
+        "get_field_season_acres_report"
+      ],
+      "area": [
+        "regression",
+        "security"
+      ]
+    },
+    "get_mixable_job_recipe": {
+      "chain": "smoke-mixable-job-recipe-no-cost.sql",
+      "description": "v0.4.0: mixable job recipe returns no cost fields. Sets field_batch_stock_enabled only inside the rolled-back transaction.",
+      "covers": [
+        "get_mixable_job_recipe"
+      ],
+      "area": [
+        "regression",
+        "security"
+      ]
+    },
+    "get_admin_cost_fields": {
+      "chain": "smoke-admin-cost-fields-admin-only.sql",
+      "description": "v0.4.0: admin cost fields are refused to non-admins. Terminal rollback.",
+      "covers": [
+        "get_admin_cost_fields"
+      ],
+      "area": [
+        "regression",
+        "security"
+      ]
+    },
+    "record_opening_balance": {
+      "chain": "smoke-opening-balances.sql",
+      "description": "M14 opening balances: owed posts an opening_balance invoice (one line, rep scope), credit raises prepay once, idempotent replay, duplicate refusal, payment and void legs, rep scope on the reader, guard triggers. Terminal rollback.",
+      "covers": [
+        "record_opening_balance",
+        "get_customer_opening_balances"
+      ],
+      "area": [
+        "billing",
+        "security",
+        "idempotency",
+        "regression"
+      ]
+    },
+    "get_invoice_early_pay": {
+      "chain": "smoke-get-invoice-early-pay.sql",
+      "description": "Early-pay read behind invoice screens and PDFs: offer, filters and 500/501 cap, part payment, taken on full on-time payment, given back on void, blocked words, scope per role. Terminal rollback.",
+      "covers": [
+        "get_invoice_early_pay"
+      ],
+      "area": [
+        "billing",
+        "security",
+        "regression"
+      ]
+    },
+    "customer_financing_rep_owns": {
+      "chain": "smoke-customer-financing-rep-owns.sql",
+      "description": "Financing account numbers: rep-owns check is true only for a rep on the customer's commission split; table RLS, row_version, bad-value refusal and activity entries follow it. Terminal rollback.",
+      "covers": [
+        "customer_financing_rep_owns"
+      ],
+      "area": [
+        "security",
+        "regression"
+      ]
     }
   }
 }

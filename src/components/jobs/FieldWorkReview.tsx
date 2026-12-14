@@ -226,11 +226,13 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
     'restricted-use answers': record(pass).answers,
     'note': pass.notes ?? '',
   });
-  const facts = (pass: FieldWorkPass) => {
-    if (!details?.crew || !details.rates.has(pass.record_id)
-      || !pass.segments.every((s) => details.tanks.get(s.load_id)?.complete)) return null;
-    return passFacts(pass);
+  const reviewStatus = (pass: FieldWorkPass) => {
+    if (!details?.crew || !details.rates.has(pass.record_id)) return 'missing';
+    const mixes = pass.segments.map((s) => details.tanks.get(s.load_id)?.mix ?? 'missing');
+    if (mixes.includes('missing')) return 'missing';
+    return mixes.includes('tooLong') ? 'tooLong' : 'complete';
   };
+  const facts = (pass: FieldWorkPass) => reviewStatus(pass) === 'complete' ? passFacts(pass) : null;
   return (
     <div className="space-y-2">
       <h4 className="font-medium text-nav-dark">Passes ({passes.length})</h4>
@@ -244,7 +246,7 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
               record={record(pass)} differences={differences}
               actions={open && (
                 <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}, pass ${index + 1}`} busy={busy}
-                  canRemove={canRemove(pass)} tanksKnown={differences !== null}
+                  canRemove={canRemove(pass)} tanksKnown={differences !== null} historyTooLong={reviewStatus(pass) === 'tooLong'}
                   fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
                   onReview={(decision, message) => onReview(pass, decision, message)}
                   onRemove={() => onPending({ kind: 'remove', pass })}

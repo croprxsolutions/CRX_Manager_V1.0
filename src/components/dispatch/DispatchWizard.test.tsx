@@ -61,23 +61,40 @@ it.each(['success', 'license error'])('ignores a late %s after an external close
   }
 });
 
-it('does not claim a replayed assignment that has since moved', async () => {
+it.each(['changed', 'unreadable'])('refreshes without claiming a replayed assignment that is %s', async (state) => {
   rpc.mockReset().mockRejectedValueOnce(new TypeError('lost reply')).mockResolvedValueOnce({ data: { dispatched: 1 } });
-  read.mockResolvedValueOnce({ data: [], error: null });
+  read.mockResolvedValueOnce({ data: [], error: state === 'changed' ? null : new Error('offline') });
   render(wizard(true));
   finish(['North']);
   const retry = screen.getByRole('button', { name: 'Finish Dispatching' });
   await waitFor(() => expect(retry).toBeEnabled());
   fireEvent.click(retry);
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-  expect(toast).toHaveBeenCalledWith('info', expect.stringContaining('assignments have changed'));
-  expect(onDispatched).not.toHaveBeenCalled();
+  expect(toast).toHaveBeenCalledWith('info', expect.stringContaining(state === 'changed' ? 'assignments have changed' : 'could not be checked'));
+  expect(onDispatched).toHaveBeenCalledWith([]);
+});
+
+it('holds a changed dispatch that overlaps a lost reply but allows unrelated locations', async () => {
+  rpc.mockReset().mockRejectedValueOnce(new TypeError('lost reply')).mockResolvedValueOnce({ data: { dispatched: 1 } });
+  const view = render(wizard(true));
+  finish(['North']);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled());
+  view.rerender(wizard(false));
+  view.rerender(wizard(true));
+  finish(['North', 'South']);
+  expect(rpc).toHaveBeenCalledTimes(1);
+  expect(toast).toHaveBeenCalledWith('error', expect.stringContaining('earlier dispatch'));
+  view.rerender(wizard(false));
+  view.rerender(wizard(true));
+  finish(['South']);
+  await waitFor(() => expect(onDispatched).toHaveBeenCalledOnce());
+  expect(rpc.mock.calls[1][1].p_idempotency_key).not.toBe(rpc.mock.calls[0][1].p_idempotency_key);
 });
 
 it('requires confirmation again for a lost override and never retries an expired receipt', async () => {
   rpc.mockReset().mockResolvedValueOnce({ error: { message: 'LICENSE_EXPIRED' } })
     .mockRejectedValue(new TypeError('lost reply'));
-  render(wizard(true));
+  const view = render(wizard(true));
   finish(['North']);
   const confirm = async () => fireEvent.click(await screen.findByRole('button', { name: 'Dispatch Anyway' }));
   await confirm();
@@ -91,7 +108,12 @@ it('requires confirmation again for a lost override and never retries an expired
   expect(rpc.mock.calls[1][1].p_idempotency_key).not.toBe(rpc.mock.calls[0][1].p_idempotency_key);
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 86_400_000);
   fireEvent.click(retry);
-  await confirm();
+  fireEvent.click(await screen.findByRole('button', { name: 'Clear attempt' }));
   expect(rpc).toHaveBeenCalledTimes(3);
-  expect(toast).toHaveBeenCalledWith('error', expect.stringContaining('too old'));
+  view.rerender(wizard(false));
+  view.rerender(wizard(true));
+  finish(['North']);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled());
+  expect(rpc.mock.calls[3][1].p_license_override).toBe(false);
+  expect(rpc.mock.calls[3][1].p_idempotency_key).not.toBe(rpc.mock.calls[2][1].p_idempotency_key);
 });

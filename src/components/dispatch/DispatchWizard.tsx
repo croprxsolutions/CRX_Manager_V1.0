@@ -30,6 +30,7 @@ import { Sentry } from '../../lib/sentry';
 import { useToast } from '../ui/Toast';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { chunkIds } from '../../lib/dispatchDisplay';
+import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import {
   DISPATCH_STEPS,
   toggleLocation,
@@ -88,7 +89,8 @@ const STEP_META: Record<DispatchStep, { n: number; label: string }> = {
 };
 
 // A replay confirms the earlier save. Another dispatcher may have moved a location since.
-async function stillAssigned(payload: DispatchAssignmentPayload[], signal: AbortSignal) {
+async function stillAssigned(payload: DispatchAssignmentPayload[]) {
+  const signal = AbortSignal.timeout(15_000);
   const sent = new Map(payload.map((row) => [row.job_field_id, row]));
   for (const ids of chunkIds([...sent.keys()])) {
     const { data, error } = await supabase.from('job_location_dispatches')
@@ -117,7 +119,8 @@ export default function DispatchWizard({
   const { toast } = useToast();
   const dispatchIdem = useIdempotencyKey('dispatch_job_locations', performedBy);
   const pending = useRef<AbortSignal | null>(null);
-  const sentAt = useRef(new Map<string, number>());
+  const attempts = useRef(new Map<string, { actor: string; fields: string[]; sentAt: number; override: boolean }>());
+  const [expired, setExpired] = useState<string | null>(null);
 
   const [step, setStep] = useState<DispatchStep>('select');
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -139,6 +142,7 @@ export default function DispatchWizard({
     setSubmitting(false);
     setLicenseOverridePrompt(false);
     setStealConfirmOpen(false);
+    setExpired(null);
   }, []);
 
   // U13 (Codex R1 #4): pre-select EXACTLY ONCE per open (job-scoped callers).
@@ -231,28 +235,46 @@ export default function DispatchWizard({
 
   function dispatchAttempt(licenseOverride: boolean) {
     const payload = buildDispatchPayload(selected, assignments).sort((a, b) => a.job_field_id.localeCompare(b.job_field_id));
-    if (!licenseOverride && dispatchIdem.hasKeyFor(JSON.stringify([payload, true]))) {
-      if (isAdmin) setLicenseOverridePrompt(true);
-      else toast('error', 'Check the dispatched list before retrying this override.');
-      return;
+    const scope = JSON.stringify([performedBy, payload]);
+    for (const [prior, attempt] of attempts.current) {
+      if (attempt.actor !== performedBy || !attempt.fields.some((id) => selected.has(id))) continue;
+      // Leave time for the request to finish before the server's 24-hour receipt expires.
+      if (Date.now() - attempt.sentAt >= 86_400_000 - 30_000) {
+        setExpired(prior);
+        return;
+      }
+      if (prior !== scope) {
+        toast('error', 'A location is in an earlier dispatch. Retry the original assignments before changing them.');
+        return;
+      }
+      if (attempt.override && !licenseOverride) {
+        if (isAdmin) setLicenseOverridePrompt(true);
+        else toast('error', 'Check the dispatched list before retrying this override.');
+        return;
+      }
     }
-    const scope = JSON.stringify([payload, licenseOverride]);
-    const key = dispatchIdem.getKeyFor(scope);
-    const firstSent = sentAt.current.get(key);
-    // Leave room for the request to finish before the server's 24-hour receipt expires.
-    if (firstSent !== undefined && Date.now() - firstSent >= 86_400_000 - 30_000) {
-      toast('error', 'This dispatch is too old to retry. Check the dispatched list before starting again.');
-      return;
+    const prior = attempts.current.get(scope);
+    if (!prior) attempts.current.set(scope, { actor: performedBy, fields: [...selected], sentAt: Date.now(), override: licenseOverride });
+    return { payload, scope, retry: !!prior };
+  }
+
+  function clearExpired() {
+    if (!expired) return;
+    const attempt = attempts.current.get(expired);
+    if (attempt?.actor === performedBy) {
+      dispatchIdem.resetKeyFor(JSON.stringify([expired, attempt.override]));
+      attempts.current.delete(expired);
     }
-    sentAt.current.set(key, firstSent ?? Date.now());
-    return { payload, key, scope, retry: firstSent !== undefined };
+    handleClose();
   }
 
   async function handleFinish(licenseOverride = false) {
     if (pending.current || !canAdvanceToFinish(selected, assignments)) return;
     const attempt = dispatchAttempt(licenseOverride);
     if (!attempt) return;
-    const { payload, key, scope, retry } = attempt;
+    const { payload, retry } = attempt;
+    const scope = JSON.stringify([attempt.scope, licenseOverride]);
+    const key = dispatchIdem.getKeyFor(scope);
     const signal = AbortSignal.timeout(30_000);
     pending.current = signal;
     setSubmitting(true);
@@ -266,12 +288,16 @@ export default function DispatchWizard({
       if (pending.current !== signal) return;
       if (error) throw error;
       const result = assertRpcResult<{ dispatched: number }>(data, 'dispatch_location_with_notices');
-      const current = !retry || await stillAssigned(payload, signal);
+      const current = !retry || await stillAssigned(payload).catch(() => null);
       if (pending.current !== signal) return;
       dispatchIdem.resetKeyFor(scope);
-      sentAt.current.delete(key);
+      attempts.current.delete(attempt.scope);
       if (!current) {
-        toast('info', 'The earlier dispatch was saved, but the assignments have changed. Refresh the list before dispatching again.');
+        toast('info', current === null
+          ? 'Dispatch was saved. Current assignments could not be checked. Check the dispatched list before sending again.'
+          : 'The earlier dispatch was saved, but the assignments have changed. Check the dispatched list.');
+        // Refresh the board without advancing Job Detail's saved assignments to a stale value.
+        onDispatched([]);
         onClose();
         return;
       }
@@ -282,10 +308,11 @@ export default function DispatchWizard({
       onClose();
     } catch (err) {
       if (pending.current !== signal) return;
+      if (!retry && isDefinitiveRpcRejection(err)) attempts.current.delete(attempt.scope);
       // An assignee's licenses are all expired: an admin can override; others are blocked.
       if (hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED)) {
         // This rejection saved nothing. The override already has a separate key.
-        sentAt.current.delete(key);
+        attempts.current.delete(attempt.scope);
         if (isAdmin) {
           setLicenseOverridePrompt(true);
         } else {
@@ -565,6 +592,16 @@ export default function DispatchWizard({
           </div>
         </div>
       </div>
+
+      <ConfirmModal
+        open={expired !== null}
+        onClose={() => setExpired(null)}
+        onConfirm={clearExpired}
+        title="Clear the expired dispatch attempt?"
+        message="This dispatch is too old to retry safely. Check the dispatched list first. Clearing closes the wizard without sending or undoing anything. You can then start a new dispatch."
+        confirmLabel="Clear attempt"
+        variant="warning"
+      />
 
       {/* License-expired override (admin only) — mirrors the whole-job assign flow. */}
       <ConfirmModal

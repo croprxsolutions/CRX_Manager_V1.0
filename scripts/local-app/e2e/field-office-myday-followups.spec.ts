@@ -92,7 +92,7 @@ function makeOfficeJob(actor: string, customer: string, tag: string, status: 'sc
 }
 
 test('field review compares three passes, holds unknown mix and preserves End unsprayed (#3728)', async ({ page }) => {
-  test.setTimeout(150_000);
+  test.setTimeout(240_000);
   const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${login}' AND role = 'admin';`);
   const original = localSql("SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';");
   const tag = randomUUID().slice(0, 6);
@@ -131,6 +131,11 @@ test('field review compares three passes, holds unknown mix and preserves End un
     await page.goto(`/jobs/${unsprayed}`);
     await expect(panel.getByRole('button', { name: 'End unsprayed' })).toBeEnabled();
     await panel.screenshot({ path: test.info().outputPath('unsprayed.png') });
+    await panel.getByRole('button', { name: 'End unsprayed' }).click();
+    await page.locator('#reason-modal-textarea').fill('Rain stopped work before spraying');
+    await page.getByRole('dialog').getByRole('button', { name: 'End unsprayed' }).click();
+    await expect.poll(() => localSql(`SELECT status FROM public.jobs WHERE id='${unsprayed}' AND field_ended_unsprayed_at IS NOT NULL;`)).toBe('completed');
+    expect(localSql(`SELECT count(*) FROM public.application_records WHERE source_id='${unsprayed}';`)).toBe('0');
   } finally {
     setRole(actor, 'admin');
     localSql(`UPDATE public.app_settings SET setting_value='${original.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
@@ -147,17 +152,22 @@ test('Logbook filters by the saved Central application date after midnight UTC (
       VALUES ('${field}','${customer}','Logbook Field ${tag}',40,true,'IA');
     INSERT INTO public.application_records(record_number,source_type,source_id,customer_id,field_id,application_date,total_volume,total_volume_unit)
       VALUES ('LB-${tag}','job',gen_random_uuid(),'${customer}','${field}',
-        ('2026-12-14 01:00+00'::timestamptz AT TIME ZONE 'America/Chicago')::date,0,'gal');
+        ('2026-12-14 01:00+00'::timestamptz AT TIME ZONE 'America/Chicago')::date,0,'gal'),
+        ('NEXT-${tag}','job',gen_random_uuid(),'${customer}','${field}','2026-12-14',99,'gal');
     COMMIT;
-    SELECT application_date FROM public.application_records WHERE customer_id='${customer}';`);
+    SELECT application_date FROM public.application_records WHERE record_number='LB-${tag}';`);
   expect(date).toBe('2026-12-13');
   await signIn(page, email, process.env.LOCAL_TEST_PASSWORD!);
   await page.goto('/reports');
   await page.getByRole('button', { name: 'Application Logbook' }).click();
   await page.getByLabel('Select customer').selectOption(customer);
   await page.getByLabel('Report start date').fill(date);
+  const rows = page.getByRole('row').filter({ hasText: `Logbook Field ${tag}` });
+  await page.getByLabel('Report end date').fill('2026-12-14');
+  await expect(rows).toHaveCount(2);
   await page.getByLabel('Report end date').fill(date);
-  await expect(page.getByRole('row').filter({ hasText: `Logbook Field ${tag}` })).toContainText('0 gal');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('0 gal');
 });
 
 test('typing the next crew member while the first saves keeps both names (#3729)', async ({ page }) => {

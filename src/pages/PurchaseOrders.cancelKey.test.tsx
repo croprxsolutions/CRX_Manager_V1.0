@@ -18,6 +18,7 @@ const H = vi.hoisted(() => ({
   sessionUser: 'user-1' as string | null,
   sessionError: false,
   sessionResolvedError: false,
+  sessionReads: 0,
   profileUser: 'user-1',
   deferPOFetch: false,
   releasePOFetch: null as null | (() => void),
@@ -41,6 +42,7 @@ vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   const client = {
     auth: { getSession: async () => {
+      H.sessionReads++;
       if (H.sessionResolvedError) {
         H.sessionResolvedError = false;
         return { data: { session: null }, error: new Error('temporary session lookup failure') };
@@ -114,6 +116,7 @@ beforeEach(() => {
   H.sessionUser = 'user-1';
   H.sessionError = false;
   H.sessionResolvedError = false;
+  H.sessionReads = 0;
   H.deferPOFetch = false;
   H.releasePOFetch = null;
   H.profileUser = 'user-1';
@@ -269,6 +272,47 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     expect(H.cancelledIds).toEqual(['po1', 'po2']);
     expect(H.toast).toHaveBeenCalledWith('success', 'Cancelled 1 purchase order(s)');
     expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('PO-1002'));
+  });
+
+  it('stops before sending if a second lookup cannot confirm the account', async () => {
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+    H.sessionError = true;
+    H.sessionResolvedError = true;
+    await cancelSelected();
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('could not confirm')));
+    expect(H.cancelledIds).toEqual([]);
+  });
+
+  it('uses the final account check to deliver the result without another account lookup', async () => {
+    let finish!: (reply: { data: unknown; error: unknown }) => void;
+    H.cancelReplies.push(new Promise((resolve) => { finish = resolve; }));
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+    await cancelSelected();
+    await waitFor(() => expect(H.cancelledIds).toEqual(['po1']));
+    const before = H.sessionReads;
+    finish({ data: { status: 'cancelled', po_id: 'po1' }, error: null });
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Cancelled 1 purchase order(s)'));
+    expect(H.sessionReads - before).toBe(1);
+  });
+
+  it('keeps a notice for the sender when the final account check stays unavailable', async () => {
+    let finish!: (reply: { data: unknown; error: unknown }) => void;
+    H.cancelReplies.push(new Promise((resolve) => { finish = resolve; }));
+    const view = render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+    await cancelSelected();
+    await waitFor(() => expect(H.cancelledIds).toEqual(['po1']));
+    view.unmount();
+    H.sessionError = true;
+    H.sessionResolvedError = true;
+    finish({ data: { status: 'cancelled', po_id: 'po1' }, error: null });
+    await waitFor(() => expect(H.sessionError).toBe(false));
+    expect(H.toast).not.toHaveBeenCalledWith('success', expect.any(String));
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('could not confirm')));
+    expect(H.cancelledIds).toEqual(['po1']);
   });
 
   it('stops the remaining batch after the signed-in account changes', async () => {

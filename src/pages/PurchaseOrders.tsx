@@ -22,7 +22,6 @@ import BulkDeleteConfirmModal from '../components/ui/BulkDeleteConfirmModal';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import { useToast } from '../components/ui/Toast';
-import { usePurchaseOrderFeedback } from '../hooks/usePurchaseOrderFeedback';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
@@ -109,14 +108,11 @@ function preventBatchUnload(event: BeforeUnloadEvent) { event.preventDefault(); 
 async function isSameCancellationAccount(userId: string) {
   try {
     const { data: { session }, error } = await supabase.auth.getSession();
-    if (error) {
-      Sentry.captureException(toSentryError(error), { tags: { action: 'cancel_purchase_order_session_check' } });
-      return true;
-    }
+    if (error) throw error;
     return session?.user.id === userId;
   } catch (err) {
     Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order_session_check' } });
-    return true;
+    return null;
   }
 }
 
@@ -144,7 +140,6 @@ export default function PurchaseOrders() {
   const [review, setReview] = useState(() => pendingReview);
   const unconfirmed = review && review.userId === profile?.id ? review.orders : [];
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
-  const { notify } = usePurchaseOrderFeedback(profile?.id);
   const cancelProgress = useSyncExternalStore(subscribeToCancellation,
     () => activeCancellations.get(profile?.id || '') ?? '');
   const cancellationNotice = useSyncExternalStore(subscribeToCancellation,
@@ -165,8 +160,8 @@ export default function PurchaseOrders() {
   const canManagePO = role === 'admin' || role === 'sales_rep';
   useEffect(() => {
     if (!profile?.id || !cancellationNotice) return;
-    void supabase.auth.getSession().then(({ data }) => {
-      if (data.session?.user.id !== profile.id || cancellationNotices.get(profile.id) !== cancellationNotice) return;
+    void isSameCancellationAccount(profile.id).then((same) => {
+      if (!same || cancellationNotices.get(profile.id) !== cancellationNotice) return;
       cancellationNotices.delete(profile.id);
       toast('warning', cancellationNotice);
       for (const listener of cancellationListeners) listener();
@@ -635,14 +630,19 @@ export default function PurchaseOrders() {
     setCancelModalOpen(false);
     const batch = selectedRows.filter(isCancellable);
     let cancelledCount = 0;
-    let stoppedForAccountChange = false;
+    const confirmOwner = async () => {
+      // Retry a transient read once. Only a confirmed owner can continue or see results.
+      const same = await isSameCancellationAccount(profile.id) ?? await isSameCancellationAccount(profile.id);
+      if (same && authUserIdRef.current === profile.id) return true;
+      cancellationNotices.set(profile.id, same === null
+        ? 'We could not confirm your account during cancellation. Review order statuses before retrying.'
+        : 'Your account changed while purchase orders were being cancelled. Review their statuses before retrying.');
+      return false;
+    };
     try {
       for (const [index, po] of batch.entries()) {
         showCancellation(profile.id, `Preparing cancellation ${po.po_number} (${index + 1} of ${batch.length})`);
-        if (!await isSameCancellationAccount(profile.id)) {
-          stoppedForAccountChange = true;
-          break;
-        }
+        if (!await confirmOwner()) return;
         showCancellation(profile.id, `Cancelling ${po.po_number} (${index + 1} of ${batch.length})`);
         // KI-182: retain one random key per user and PO across route changes, so an uncertain result replays
         // the same intent; a key built from the user and PO could be guessed and used first elsewhere.
@@ -667,23 +667,15 @@ export default function PurchaseOrders() {
           if (!userKeys.size) cancellationKeys.delete(profile.id);
         } catch (err) {
           Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order' } });
-          notify('error', `Failed to cancel PO ${po.po_number}: ${sanitizeError(err)}`);
+          if (!await confirmOwner()) return;
+          toast('error', `Failed to cancel PO ${po.po_number}: ${sanitizeError(err)}`);
         }
       }
-      if (!stoppedForAccountChange && !await isSameCancellationAccount(profile.id)) {
-        stoppedForAccountChange = true;
-      }
-      if (cancelledCount > 0) {
-        notify('success', `Cancelled ${cancelledCount} purchase order(s)`);
+      if (cancelledCount > 0 && await confirmOwner()) {
+        toast('success', `Cancelled ${cancelledCount} purchase order(s)`);
       }
     } finally {
-      if (profile?.id) {
-        if (stoppedForAccountChange) {
-          cancellationNotices.set(profile.id, 'Your account changed while purchase orders were being cancelled. Review their statuses before retrying.');
-          for (const listener of cancellationListeners) listener();
-        }
-        if (authUserIdRef.current === profile.id) clearSelection();
-      }
+      if (authUserIdRef.current === profile.id) clearSelection();
       showCancellation(profile.id, '');
     }
   };

@@ -65,6 +65,13 @@ describe('findQuoteSaveProblems', () => {
     ]);
   });
 
+  it('still lists the line\'s other problems next to a negative (#3797)', () => {
+    expect(messages({ sections: [section([line({ actual_rate: -2, rate_unit: null })])] })).toEqual([
+      '"Alpha" in "Corn" has a negative rate.',
+      '"Alpha" in "Corn" has a rate but no unit. Please select one.',
+    ]);
+  });
+
   it('refuses a sub-cent price at the price box, alongside the line\'s other problems (#3798)', () => {
     const found = check({ sections: [section([line({ price_per_unit: 10.005, actual_rate: null })])] });
     expect(found.map((p) => p.message)).toEqual([

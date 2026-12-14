@@ -43,9 +43,13 @@ function lineProblems(item: SaveCheckItem): [LineField, string][] {
   if (!isWholeCentDollarInput(String(Math.abs(item.price_per_unit)))) {
     found.push(['Price per unit', `has a price with more than two decimal places. ${MONEY_PRECISION_MESSAGE}`]);
   }
-  // A negative skips the rate/acres pairing it would confuse.
-  const negatives = negativeProblems(item);
-  return [...found, ...(negatives.length > 0 ? negatives : amountProblems(item))];
+  // The other checks read the amounts as if the sign were fixed, so a negative hides nothing else.
+  const unsigned = (n: number | null) => (n == null ? null : Math.abs(n));
+  return [
+    ...found,
+    ...negativeProblems(item),
+    ...amountProblems({ ...item, actual_rate: unsigned(item.actual_rate), acres: unsigned(item.acres) }),
+  ];
 }
 
 /** The boxes say min 0, but Save is not a form submit, so nothing else stops a typed minus. Both at once (#3797). */

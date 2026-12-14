@@ -209,7 +209,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
     } catch (error) {
       if (lookupId === null && isDefinitiveRpcRejection(error)) startKeys.current.delete(epaNumber);
       if (mounted.current && (lookupId === null || latestLookup.current.get(epaNumber) === lookupId)) {
-        const refusal = lookupId === null && isDefinitiveRpcRejection(error);
+        const refusal = lookupId === null && (isDefinitiveRpcRejection(error) || refusalCode(error) === 'EPA_NUMBER_NOT_ON_PARENT');
         setLookupErrors((errors) => {
           const prior = errors[epaNumber];
           if (prior?.refusal && !refusal && !hasAnswer(loaded.state, epaNumber, prior)) return errors;

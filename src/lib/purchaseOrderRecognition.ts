@@ -22,7 +22,7 @@ function matchesLineTotal(quantity: string, price: string, cents: number) {
 }
 
 function isValidExtendedAmount(rawQuantity: string, price: string, extended: string, repeatedUnit: boolean, currencyPrice: boolean) {
-  if (!currencyPrice && (!repeatedUnit || !/\.\d{2,}$/.test(price))) return false;
+  if (!currencyPrice && !repeatedUnit) return false;
   const total = parseDollarsToCents(extended);
   return total !== null && Number.isSafeInteger(total) && matchesLineTotal(rawQuantity, price, total);
 }
@@ -36,6 +36,7 @@ function orderColumns(tokens: string[], at: number) {
   const name = tokens.slice(0, at - 1);
   const description = name.join(' ');
   if (/^(?:grand total|subtotal|total|total due|sales tax|tax|amount due|balance due|freight|shipping(?: charges)?|discount|deposit|credit)$/i.test(description)
+    || /\b(?:freight|shipping|handling|surcharges?|charges?|fees?)\b/i.test(description)
     || packLabel.test(description) || description.includes('$')) return null;
   if (name.some(token => purchaseOrderUnit.test(token.replace(/^[+-]?[\d,.]+(?=[a-z])/i, '')) && /^[-+\d.]/.test(token))) return null;
   for (let i = 1; i < name.length; i++) {
@@ -49,21 +50,25 @@ const streetAddress = /^\d+\s+(?:(?:[a-z.-]+|\d+(?:st|nd|rd|th))\s+){1,5}(?:ave|
 
 function orderAmounts(tokens: string[], at: number, rawQuantity: string, dated: boolean) {
   const price = supplierAmount(tokens[at + 1]);
+  // Bound the decimal scale before converting a noisy OCR token to BigInt.
   if (price === null || price.length > 40 || !Number.isFinite(Number(price))) return null;
   const rest = tokens.slice(at + 2);
-  const repeatedUnit = purchaseOrderUnit.test(rest[0]) && rest[0].toUpperCase() === tokens[at].toUpperCase() && dated;
+  const repeatedUnit = dated && purchaseOrderUnit.test(rest[0] ?? '') && rest[0].toUpperCase() === tokens[at].toUpperCase();
   if (repeatedUnit) rest.shift();
   const street = streetAddress.test(rest.join(' '));
-  const extended = rest.length && !street ? supplierAmount(rest[0]) : null;
+  const extended = (rest.length && !street) ? supplierAmount(rest[0]) : null;
   // Fractional package counts can describe pack size rather than ordered
   // quantity, so keep them in manual review even when a price is explicit.
   if (!Number.isInteger(Number(rawQuantity))) return null;
   if (extended === null && repeatedUnit) return null;
-  if (!tokens[at + 1].startsWith('$') && !/\.\d{2,}$/.test(price)) return null;
+  const currencyPrice = tokens[at + 1].startsWith('$');
+  if (!currencyPrice && !/\.\d{2,}$/.test(price)) return null;
+  // A bare number after a volume or weight could be the missing pack count.
+  if (!currencyPrice && extended === null && !/^(?:CS|CASE|CASES|EA|EACH|PKG)$/i.test(tokens[at])) return null;
   if (extended !== null) {
     // "2 GAL 18.00 $36.00" can mean 18 jugs, even when 2 × 18 matches.
     if (/^\$\d+$/.test(tokens[at + 1]) && /^\d{3}(?:\.\d+)?$/.test(rest[0])) return null;
-    if (!isValidExtendedAmount(rawQuantity, price, extended, repeatedUnit, tokens[at + 1].startsWith('$'))) return null;
+    if (!isValidExtendedAmount(rawQuantity, price, extended, repeatedUnit, currencyPrice)) return null;
     rest.shift();
   }
   return { price, extended, rest };

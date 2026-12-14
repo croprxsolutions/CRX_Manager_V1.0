@@ -3,6 +3,7 @@
  * the coming auto-save (PR 6) use the same rules. Confirmations (acres check, "Grower agreed", price
  * tier) and load-state refusals are not here: they stay in the page, after these are clear.
  */
+import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE } from './parseCents';
 import { validateCommissionSplits } from './quoteCalc';
 
 export interface SaveCheckItem {
@@ -13,6 +14,7 @@ export interface SaveCheckItem {
   actual_rate: number | null;
   rate_unit: string | null;
   acres: number | null;
+  price_per_unit: number;
 }
 
 export interface SaveCheckSection<Item extends SaveCheckItem = SaveCheckItem> {
@@ -25,7 +27,7 @@ export type SaveProblemTarget =
   | { kind: 'customer' }
   | { kind: 'commission' }
   | { kind: 'section'; sectionKey: string }
-  | { kind: 'line'; sectionKey: string; itemKey: string; field: 'Quantity' | 'Actual rate' | 'Rate unit' | 'Acres' };
+  | { kind: 'line'; sectionKey: string; itemKey: string; field: 'Quantity' | 'Actual rate' | 'Rate unit' | 'Acres' | 'Price per unit' };
 
 export interface SaveProblem {
   message: string;
@@ -36,18 +38,28 @@ type LineField = Extract<SaveProblemTarget, { kind: 'line' }>['field'];
 
 /** What one product line is missing, each with the box to fix. */
 function lineProblems(item: SaveCheckItem): [LineField, string][] {
+  const found: [LineField, string][] = [];
+  // The database stores whole cents and refuses 10.005, so refuse it here first (#3798).
+  if (!isWholeCentDollarInput(String(Math.abs(item.price_per_unit)))) {
+    found.push(['Price per unit', `has a price with more than two decimal places. ${MONEY_PRECISION_MESSAGE}`]);
+  }
   // The boxes say min 0, but Save is not a form submit, so nothing else stops a typed minus.
-  if ((item.actual_rate ?? 0) < 0) return [['Actual rate', 'has a negative rate.']];
-  if ((item.acres ?? 0) < 0) return [['Acres', 'has negative acres.']];
+  // List both negatives at once (#3797), then skip the rate/acres pairing they would confuse.
+  if ((item.actual_rate ?? 0) < 0) found.push(['Actual rate', 'has a negative rate.']);
+  if ((item.acres ?? 0) < 0) found.push(['Acres', 'has negative acres.']);
+  if ((item.actual_rate ?? 0) < 0 || (item.acres ?? 0) < 0) return found;
   // In units_direct mode, only total_units_needed is required.
   if (item.calc_mode === 'units_direct') {
-    return (item.total_units_needed ?? 0) <= 0 ? [['Quantity', 'has no units needed set.']] : [];
+    if ((item.total_units_needed ?? 0) <= 0) found.push(['Quantity', 'has no units needed set.']);
+    return found;
   }
   // rate_acres mode: rate, unit and acres.
   const rate = item.actual_rate ?? 0;
   const acres = item.acres ?? 0;
-  if (rate === 0 && acres === 0) return [['Actual rate', 'has no rate or acres set.']];
-  const found: [LineField, string][] = [];
+  if (rate === 0 && acres === 0) {
+    found.push(['Actual rate', 'has no rate or acres set.']);
+    return found;
+  }
   if (rate > 0 && !item.rate_unit) found.push(['Rate unit', 'has a rate but no unit. Please select one.']);
   if (rate > 0 && !(acres > 0)) found.push(['Acres', 'has a rate but no acres. Both are required.']);
   if (acres > 0 && !(rate > 0)) found.push(['Actual rate', 'has acres but no rate. Both are required.']);

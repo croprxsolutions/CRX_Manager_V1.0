@@ -1,7 +1,22 @@
 import { hasRpcCode, RpcErrorCodes, supabase } from '../../lib/db';
 import { chunkIds } from '../../lib/dispatchDisplay';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
-import type { DispatchAssignmentPayload } from '../../lib/dispatchWizard';
+import type { AssignmentMap, DispatchAssignmentPayload } from '../../lib/dispatchWizard';
+
+export interface DispatchAttempt {
+  actor: string;
+  payload: DispatchAssignmentPayload[];
+  assignments: AssignmentMap;
+  sentAt: number;
+  started: number;
+  override: boolean;
+  request: symbol;
+}
+
+export function dispatchExpired(attempt: DispatchAttempt) {
+  // Stay well inside the 24-hour receipt lifetime even after sleep, clock changes or transit delays.
+  return Math.max(Date.now() - attempt.sentAt, performance.now() - attempt.started) >= 12 * 60 * 60 * 1000;
+}
 
 // A replay confirms the earlier save. Another dispatcher may have moved a location since.
 export async function stillAssigned(payload: DispatchAssignmentPayload[]) {

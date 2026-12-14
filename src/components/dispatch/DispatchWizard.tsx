@@ -29,7 +29,7 @@ import ConfirmModal from '../ui/ConfirmModal';
 import { Sentry } from '../../lib/sentry';
 import { useToast } from '../ui/Toast';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
-import { rejectedBeforeSave, replayMessage, stillAssigned } from './dispatchRetry';
+import { dispatchExpired, rejectedBeforeSave, replayMessage, stillAssigned, type DispatchAttempt } from './dispatchRetry';
 import {
   DISPATCH_STEPS,
   toggleLocation,
@@ -63,6 +63,7 @@ interface DispatchWizardProps {
   onClose: () => void;
   /** All dispatchable field locations, flattened across the visible jobs. */
   locations: DispatchLocation[];
+  /** Board filters may hide locations from an earlier attempt. */
   filtered?: boolean;
   applicators: WizardApplicator[];
   crews: WizardCrew[];
@@ -104,9 +105,7 @@ export default function DispatchWizard({
   const dispatchIdem = useIdempotencyKey('dispatch_job_locations', performedBy);
   const pending = useRef<symbol | null>(null);
   const closedRequest = useRef<symbol | null>(null);
-  const attempts = useRef(new Map<string, {
-    actor: string; payload: DispatchAssignmentPayload[]; assignments: AssignmentMap; sentAt: number; started: number; override: boolean;
-  }>());
+  const attempts = useRef(new Map<string, DispatchAttempt>());
   const [retire, setRetire] = useState<string | null>(null);
   const [restore, setRestore] = useState<string | null>(null);
   const [slow, setSlow] = useState(false);
@@ -238,13 +237,11 @@ export default function DispatchWizard({
     const scope = JSON.stringify([performedBy, payload]);
     for (const [prior, attempt] of attempts.current) {
       if (attempt.actor !== performedBy || !attempt.payload.some((row) => selected.has(row.job_field_id))) continue;
-      // Stay well inside the 24-hour receipt lifetime even after sleep, clock changes or transit delays.
-      const age = Math.max(Date.now() - attempt.sentAt, performance.now() - attempt.started);
       if (filtered && !attempt.payload.every(available)) {
         toast('error', 'Clear the board filters to see the earlier dispatch before retrying.');
         return;
       }
-      if (age >= 12 * 60 * 60 * 1000 || !attempt.payload.every(available) || (attempt.override && !isAdmin)) {
+      if (dispatchExpired(attempt) || !attempt.payload.every(available) || (attempt.override && !isAdmin)) {
         setRetire(prior);
         return;
       }
@@ -258,8 +255,10 @@ export default function DispatchWizard({
       }
     }
     const prior = attempts.current.get(scope);
-    if (!prior) attempts.current.set(scope, { actor: performedBy, payload, assignments, sentAt: Date.now(), started: performance.now(), override: licenseOverride });
-    return { payload, scope, retry: !!prior };
+    const request = Symbol();
+    if (prior) prior.request = request;
+    else attempts.current.set(scope, { actor: performedBy, payload, assignments, sentAt: Date.now(), started: performance.now(), override: licenseOverride, request });
+    return { payload, scope, request, retry: !!prior };
   }
 
   function restoreAttempt() {
@@ -289,14 +288,25 @@ export default function DispatchWizard({
     onDispatched(current === false ? [] : sent);
   }
 
+  function reportFailure(err: unknown, scope: string, request: symbol, retry: boolean) {
+    if (attempts.current.get(scope)?.request !== request) return;
+    const expired = hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED);
+    if (expired || rejectedBeforeSave(err, retry)) attempts.current.delete(scope);
+    if (closedRequest.current === request) onDispatched([]);
+    else if (pending.current !== request) return;
+    if (expired && isAdmin && pending.current === request) return setLicenseOverridePrompt(true);
+    if (!expired) Sentry.captureException(err, { tags: { source: 'action', action: 'dispatch_job_locations' } });
+    toast('error', expired ? "Dispatch failed because an applicator's license expired. An admin can override if needed."
+      : 'Dispatch could not be confirmed. Retry the same assignments or check the dispatched list.');
+  }
+
   async function handleFinish(licenseOverride = false) {
     if (pending.current || !canAdvanceToFinish(selected, assignments)) return;
     const attempt = dispatchAttempt(licenseOverride);
     if (!attempt) return;
-    const { payload, retry } = attempt;
+    const { payload, retry, request } = attempt;
     const scope = JSON.stringify([attempt.scope, licenseOverride]);
     const key = dispatchIdem.getKeyFor(scope);
-    const request = Symbol();
     pending.current = request;
     // A slow reply can still confirm a commit. Let the dispatcher leave without aborting it.
     const timer = window.setTimeout(() => {
@@ -322,21 +332,7 @@ export default function DispatchWizard({
       reset();
       onClose();
     } catch (err) {
-      if (pending.current !== request) return;
-      if (rejectedBeforeSave(err, retry)) attempts.current.delete(attempt.scope);
-      // An assignee's licenses are all expired: an admin can override; others are blocked.
-      if (hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED)) {
-        // This rejection saved nothing. The override already has a separate key.
-        attempts.current.delete(attempt.scope);
-        if (isAdmin) {
-          setLicenseOverridePrompt(true);
-        } else {
-          toast('error', "An applicator's license has expired — an admin can override if needed.");
-        }
-        return;
-      }
-      Sentry.captureException(err, { tags: { source: 'action', action: 'dispatch_job_locations' } });
-      toast('error', 'Dispatch could not be confirmed. Retry the same assignments or check the dispatched list.');
+      reportFailure(err, attempt.scope, request, retry);
     } finally {
       window.clearTimeout(timer);
       if (pending.current === request) {

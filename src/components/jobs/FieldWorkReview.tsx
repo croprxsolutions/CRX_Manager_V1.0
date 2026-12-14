@@ -242,14 +242,14 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
       {passes.length === 0 && <p className="text-sm text-secondary">No passes logged yet.</p>}
       <ul className="space-y-2">
         {passes.map((pass, index) => {
-          const differences = pass.duplicate ? lookAlikeDifferences(pass, passes, facts) : null;
+          const comparison = pass.duplicate ? lookAlikeDifferences(pass, passes, facts) : null;
           return (
             <PassCard key={pass.record_id} pass={pass} where={passWhere(pass, names)} number={index + 1} who={who(pass)} rig={rig(pass)}
               tanks={details?.tanks ?? null} rate={details?.rates.get(pass.record_id)}
-              record={record(pass)} differences={differences}
+              record={record(pass)} differences={Array.isArray(comparison) ? comparison : null}
               actions={open && (
                 <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}, pass ${index + 1}`} busy={busy}
-                  canRemove={canRemove(pass)} tanksKnown={differences !== null} historyTooLong={reviewStatus(pass) === 'tooLong'}
+                  canRemove={canRemove(pass)} tanksKnown={Array.isArray(comparison)} historyTooLong={comparison === 'tooLong'}
                   fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
                   onReview={(decision, message) => onReview(pass, decision, message)}
                   onRemove={() => onPending({ kind: 'remove', pass })}

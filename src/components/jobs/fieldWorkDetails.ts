@@ -3,6 +3,7 @@
 // read these tables directly (field_loads*_office_select, 20270413210000); nothing here writes.
 import { supabaseUntyped } from '../../lib/db';
 import { fetchAllRowsForIds } from '../../lib/pagedRead';
+import { Sentry } from '../../lib/sentry';
 import type { FieldJobWork } from './fieldWorkReviewModel';
 
 export interface TankInfo {
@@ -240,6 +241,9 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   const crew = await readPassCrew(recordIds).catch(() => null);
   const productNames = await readProductNames(work.passes.flatMap((p) => (p.field.rup_values ?? []).map((a) => a.product_id ?? ''))).catch(() => new Map<string, string>());
   // End unsprayed needs the confirmed job link, independent of the tank contents.
-  const tanks = await readTanks(ids).catch(() => new Map<string, TankInfo>());
+  const tanks = await readTanks(ids).catch((error) => {
+    Sentry.captureException(error, { tags: { source: 'fieldWorkDetails', action: 'readTanks' } });
+    return new Map<string, TankInfo>();
+  });
   return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew, productNames };
 }

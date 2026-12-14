@@ -65,6 +65,21 @@ it('reports a confirmed slow save to the parent while still closed', async () =>
   await act(async () => reply({ data: { dispatched: 2 } }));
 });
 
+it('reports a slow failure and refreshes while the wizard remains closed', async () => {
+  vi.useFakeTimers();
+  let reply!: (result: unknown) => void;
+  rpc.mockReset().mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+  const view = render(wizard(true));
+  finish(['North']);
+  act(() => vi.advanceTimersByTime(31_000));
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  view.rerender(wizard(false));
+  await act(async () => reply({ error: { message: 'LICENSE_EXPIRED' } }));
+  expect(toast).toHaveBeenCalledWith('error', expect.stringContaining('license'));
+  expect(onDispatched).toHaveBeenCalledWith([]);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
 it.each(['success', 'license error'])('ignores a late %s after an external close and reopen (#3719)', async (outcome) => {
   let reply!: (result: unknown) => void;
   rpc.mockReset().mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }))
@@ -90,6 +105,11 @@ it.each(['success', 'license error'])('ignores a late %s after an external close
     await screen.findByRole('checkbox', { name: /North/ });
     expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
     expect(onDispatched).toHaveBeenCalledOnce();
+  } else {
+    fireEvent.click(north);
+    finish(['North']);
+    await waitFor(() => expect(onDispatched).toHaveBeenCalledOnce());
+    expect(rpc).toHaveBeenCalledTimes(2);
   }
 });
 

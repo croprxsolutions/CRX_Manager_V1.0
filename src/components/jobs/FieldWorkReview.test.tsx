@@ -311,6 +311,7 @@ describe('FieldWorkReview', () => {
     show();
     expect(await screen.findByRole('button', { name: 'End unsprayed' })).toBeEnabled();
     expect(slice).toHaveBeenCalled();
+    expect(screen.getByText(/Tank details could not load/)).toBeVisible();
   });
 
   it.each([100, 101])('handles a chain with %i earlier tanks at the filing limit', async (count) => {
@@ -323,12 +324,13 @@ describe('FieldWorkReview', () => {
     const others = ['R2', 'R3'].map((record_id) => pass({ record_id, duplicate: true, segments: [{ ...pass().segments[0], load_id: 'L2' }] }));
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), ...others] }), error: null });
     show();
-    expect(await screen.findByRole('button', { name: /^Remove pass North.*pass 1$/ })).toBeEnabled();
-    expect(screen.getAllByRole('button', { name: /^Keep pass North/ })).toHaveLength(count === 100 ? 3 : 2);
-    expect(screen.getByText(/Matches pass 3/)).toBeVisible();
-    if (count === 101) {
-      expect(screen.queryByRole('button', { name: /^Keep pass North.*pass 1$/ })).not.toBeInTheDocument();
-      expect(screen.getByText(/more than 100 earlier tanks/)).toBeVisible();
+    if (count === 100) {
+      expect(await screen.findByText(/Matches pass 3/)).toBeVisible();
+      expect(screen.getAllByRole('button', { name: /^(Keep|Remove) pass North/ })).toHaveLength(6);
+    } else {
+      expect(await screen.findByText(/more than 100 earlier tanks/)).toBeVisible();
+      expect(screen.queryAllByRole('button', { name: /^(Keep|Remove) pass North/ })).toHaveLength(0);
+      expect(screen.queryByText(/Matches pass/)).not.toBeInTheDocument();
     }
   });
 

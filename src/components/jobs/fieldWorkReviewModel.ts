@@ -116,16 +116,12 @@ export function lookAlikeDifferences(pass: FieldWorkPass, passes: FieldWorkPass[
     && p.field.field_id !== null && p.field.field_id === pass.field.field_id && p.spray_date === pass.spray_date);
   const mine = facts(pass);
   if (mine === 'missing') return null;
-  if (mine === 'tooLong') return peers.some((peer) => facts(peer) === 'missing') ? null : [];
+  if (mine === 'tooLong' || peers.some((peer) => facts(peer) === 'tooLong')) return 'tooLong';
   const lines: string[] = [];
   for (const peer of peers) {
     if (peer === pass) continue;
     const other = facts(peer);
-    if (other === 'missing') return null;
-    if (other === 'tooLong') {
-      lines.push(`Cannot compare with pass ${passes.indexOf(peer) + 1} because its tank history is too long to file.`);
-      continue;
-    }
+    if (typeof other === 'string') return null;
     const differences = Object.keys(mine).filter((key) => mine[key] !== other[key]);
     const label = peers.length > 2 ? `pass ${passes.indexOf(peer) + 1}` : 'the other pass on this field and day';
     lines.push(differences.length

@@ -9,13 +9,16 @@ import type { TankInfo } from './fieldWorkDetails';
 
 const tankLine = (tank: TankInfo | undefined) => (tank
   ? `Tank mixed ${new Date(tank.confirmedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: BUSINESS_TIMEZONE })} by ${tank.mixedBy}, ${tank.gallons.toLocaleString('en-US')} gal: ${tank.contents}`
-  : 'Tank details not found');
+  : 'Tank details could not load');
 
 export function PassActions({ pass, label, busy, canRemove, tanksKnown, historyTooLong, fieldKnown, onReview, onRemove, onLink }: {
   pass: FieldWorkPass; label: string; busy: boolean; canRemove: boolean; tanksKnown: boolean; historyTooLong: boolean; fieldKnown: boolean;
   onReview: (decision: 'kept' | 'clear', done: string) => void; onRemove: () => void; onLink: () => void;
 }) {
   const removed = pass.review_decision === 'removed';
+  if (historyTooLong) {
+    return <p className="mt-2 text-sm text-nav-dark">A tank history exceeds the filing limit. Resolve it before keeping or removing these passes.</p>;
+  }
   // Choosing between look-alike passes needs their tanks and rates on screen; without them, hold the choice.
   if (pass.duplicate && !tanksKnown) {
     return <p className="mt-2 text-sm text-nav-dark">Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.</p>;
@@ -26,7 +29,7 @@ export function PassActions({ pass, label, busy, canRemove, tanksKnown, historyT
   }
   return (
     <div className="mt-2 flex flex-wrap gap-2">
-      {pass.duplicate && !historyTooLong && (
+      {pass.duplicate && (
         <Button size="sm" variant="secondary" disabled={busy} aria-label={`Keep pass ${label}`} onClick={() => onReview('kept', 'Pass kept.')}>Keep</Button>
       )}
       {!removed && canRemove && (

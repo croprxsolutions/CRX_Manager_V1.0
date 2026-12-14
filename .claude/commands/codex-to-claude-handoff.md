@@ -2,7 +2,9 @@ For a routine staging PR handoff, use **Hand the PR to Claude** in `.claude/skil
 
 Create a durable Codex-to-Claude handoff packet when a separate Claude session needs a context file to review, challenge or continue Codex's work.
 
-Use this durable fallback when direct review is unavailable, a separate session needs to continue work or Mason asks for a permanent packet. For a direct Claude review use `claude-review` and retain its individual Per-run capture. Never rely on a shared latest file.
+This is the durable fallback/continuation path. For a direct Claude review from Codex, prefer `claude-review` first; it calls the Claude CLI non-interactively and captures the result in `.claude/session-state/claude-review-latest.txt`. Use this handoff packet when the Claude CLI is unavailable, Mason wants Claude to continue in a separate session, or the requested deliverable is a permanent audit/handoff file.
+
+The latest file above is overwritten by parallel runs. Never use it as evidence. Use only the individual Per-run capture for the exact request.
 
 A **routine staging PR handoff** above means transfer to the designated Claude owner only. For a transfer to Codex, incoming continuation packet or fresh chat use the continuation steps below. For “send this to Codex for review” use direct review. Never redirect an explicit recipient to Claude. For a Claude-only action keep the hold and explain the role limit.
 

@@ -457,29 +457,44 @@ describe('BulkPOImport', () => {
     expect(screen.queryByText('EARLIER.pdf')).not.toBeInTheDocument();
   });
 
-  it.each(['timeout', 'incomplete receipt'])('retries the same document after %s', async problem => {
-    const timeout = vi.spyOn(AbortSignal, 'timeout');
-    mocks.rpc.mockResolvedValueOnce(problem === 'timeout'
-      ? { status: 0, error: { message: 'Request timed out' }, data: null }
-      : { data: { po_number: 'PO-1001' }, error: null });
+  it.each(['timeout', 'gateway timeout', 'incomplete receipt'])('retries the same document after %s', async problem => {
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    if (problem === 'timeout') {
+      mocks.rpc.mockImplementationOnce(() => new Promise(resolve => {
+        const signal = mocks.abortSignal.mock.calls[0][0] as AbortSignal;
+        signal.addEventListener('abort', () => resolve({ status: 0, error: { message: 'Timed out' }, data: null }));
+      }));
+    } else {
+      mocks.rpc.mockResolvedValueOnce(problem === 'gateway timeout'
+        ? { status: 504, error: { message: 'Gateway timeout' }, data: null }
+        : { data: { po_number: 'PO-1001' }, error: null });
+    }
     render(<BulkPOImport {...defaultProps} />);
     fireEvent.change(document.querySelector('#po-pdf-upload')!, {
-      target: { files: [new File(['one'], 'RETRY.pdf', { type: 'application/pdf' })] },
+      target: { files: [new File(['one'], 'RETRY.pdf', { type: 'application/pdf' }), new File(['next'], 'NEXT.pdf', { type: 'application/pdf' })] },
     });
-    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
-    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 2 pos/i }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
+    const deadline = timer.mock.calls.find(([, ms]) => ms === 60_000);
+    timer.mockRestore();
+    if (problem === 'timeout') {
+      expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+      await act(async () => { (deadline![0] as () => void)(); });
+    }
     expect(await screen.findByRole('alert')).toHaveTextContent('Save unconfirmed');
-    expect(timeout).toHaveBeenCalledWith(60_000);
-    timeout.mockRestore();
     expect(mocks.abortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
     const ref = screen.getByDisplayValue('RETRY.pdf');
     expect(ref).toBeDisabled();
+    expect(screen.getByDisplayValue('NEXT.pdf')).toBeEnabled();
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
     fireEvent.change(ref, { target: { value: 'REKEYED' } });
     expect(ref).toHaveValue('RETRY.pdf');
     expect(screen.queryByText('Save confirmed')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+    fireEvent.click(screen.getByRole('button', { name: /import 2 pos/i }));
     expect(await screen.findByText('Import Complete')).toBeInTheDocument();
     expect(defaultProps.onSuccess).not.toHaveBeenCalled();
+    expect(mocks.rpc).toHaveBeenCalledTimes(3);
     expect(mocks.rpc.mock.calls[0][1]).toEqual(mocks.rpc.mock.calls[1][1]);
   });
 

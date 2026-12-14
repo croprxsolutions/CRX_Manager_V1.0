@@ -493,6 +493,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
     try {
       for (const po of importable) {
         let awaitingReceipt = false;
+        let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
           if (po.items.some((item) => item.quantity_ordered > 0 && !item.matched_product)) {
             toast('error', `${po.source_file}: resolve every positive-quantity Product before importing.`);
@@ -556,6 +557,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
               unit_cost_cents: unitCostCents,
             };
           });
+          const controller = new AbortController();
+          deadline = setTimeout(() => controller.abort(), 60_000);
           awaitingReceipt = true;
           const { data: poData, error: poError, status } = await supabase.rpc('save_purchase_order', {
             // Postgres uses NULL to select the create path; generated RPC types
@@ -581,10 +584,10 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
             p_items: itemsPayload,
             p_performed_by: profile.id,
             p_idempotency_key: pendingIntent.idempotencyKey,
-          }).abortSignal(AbortSignal.timeout(60_000));
+          }).abortSignal(controller.signal);
 
           if (poError) {
-            awaitingReceipt = status === 0;
+            awaitingReceipt = controller.signal.aborted || status === 0 || status === 408 || status >= 500;
             throw poError;
           }
           if (!poData) throw new Error('Missing purchase order receipt');
@@ -625,19 +628,23 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
           }
         } catch (error) {
           Sentry.captureException(toSentryError(error), { extra: { context: 'Error importing PO' } });
-          if (awaitingReceipt || po.unconfirmed) {
+          const guidance = bulkPOImportFailureGuidance(error);
+          if (guidance) toast('error', `${po.source_file}: ${guidance}`);
+          if (awaitingReceipt) {
+            refreshNeededRef.current = true;
             setParsedPOs(current => current?.map(row => row.source_index === po.source_index
               ? { ...row, unconfirmed: true } : row) ?? null);
             failedCount++;
-            continue;
+            break;
           }
-          const guidance = bulkPOImportFailureGuidance(error);
-          if (guidance) {
-            toast('error', `${po.source_file}: ${guidance}`);
-          } else {
-            unclassifiedFailureCount++;
+          if (po.unconfirmed && typeof error === 'object' && error !== null && 'message' in error && String(error.message).includes('WHOLE_ITEMS_ONLY')) {
+            setParsedPOs(current => current?.map(row => row.source_index === po.source_index
+              ? { ...row, unconfirmed: false } : row) ?? null);
           }
+          if (!guidance) unclassifiedFailureCount++;
           failedCount++;
+        } finally {
+          clearTimeout(deadline);
         }
       }
 
@@ -829,7 +836,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                   (sum, item) => sum + purchaseOrderLineTotalCents(item.quantity_ordered, purchaseOrderCentsToDollars(unitCostCentsOf(item))),
                   0,
                 ));
-                const hasErrors = po.parse_errors.length > 0;
+                const hasErrors = po.parse_errors.length > 0 || po.items.some(item => !item.matched_product);
                 const hasItems = po.items.length > 0;
                 const intentKey = buildParsedPOIntentKey(po);
                 const importedIntent = intentKey
@@ -865,7 +872,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                       </div>
                       {po.unconfirmed && !confirmedThisSession && (
                         <p role="alert" className="text-xs text-red-700">
-                          Save unconfirmed. Retry this order unchanged. Check Supplier POs before starting a new import.
+                          Save unconfirmed. Later orders are paused. Retry this order unchanged. Check Supplier POs before starting a new import.
                         </p>
                       )}
                       {alreadyImported && !createdThisSession && (

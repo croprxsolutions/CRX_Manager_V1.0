@@ -15,6 +15,7 @@ const farm = `Schedule Rep Farm ${run}`;
 const product = { id: randomUUID(), name: `Schedule Rep Product ${run}` };
 const quotes: string[] = [];
 let rep = '';
+let repDeniedPages = '{}';
 
 const sqlText = (value: string) => value.replaceAll("'", "''");
 const jobsFor = (quoteId: string) => localSql(`SELECT count(*) FROM public.jobs WHERE quote_id = '${quoteId}'`);
@@ -71,6 +72,8 @@ test.describe.serial('Schedule job: only the booking rep or an admin (#3866)', (
     rep = localSql(`SELECT id FROM public.profiles WHERE email = '${sqlText(process.env.LOCAL_REP_EMAIL!)}' AND role = 'sales_rep';`);
     const admin = localSql(`SELECT id FROM public.profiles WHERE email = '${sqlText(process.env.LOCAL_TEST_EMAIL!)}' AND role = 'admin';`);
     expect(rep).toMatch(/^[0-9a-f-]{36}$/);
+    // Saved so cleanup puts back the rep's own page restrictions, whatever they were.
+    repDeniedPages = localSql(`SELECT denied_pages::text FROM public.profiles WHERE id = '${rep}';`);
     expect(admin).toMatch(/^[0-9a-f-]{36}$/);
     localSql(`BEGIN;
       INSERT INTO public.customers (id, farm_name, contact_name, assigned_tier, default_commission_split)
@@ -96,7 +99,7 @@ test.describe.serial('Schedule job: only the booking rep or an admin (#3866)', (
     if (!IS_SCREEN_WALK || !rep) return;
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       UPDATE public.quotes SET salesman_id = '${rep}' WHERE salesman_id = '${otherRep}';
-      UPDATE public.profiles SET denied_pages = '{}' WHERE id = '${rep}';
+      UPDATE public.profiles SET denied_pages = '${sqlText(repDeniedPages)}'::text[] WHERE id = '${rep}';
       DELETE FROM public.profiles WHERE id = '${otherRep}';
       DELETE FROM auth.users WHERE id = '${otherRep}';
       COMMIT;`);

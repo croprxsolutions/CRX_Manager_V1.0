@@ -32,6 +32,13 @@ describe('hand picker field mapping (proof 4)', () => {
     });
   });
 
+  it('keeps a price typed before the first product pick, but not across a switch (#3815)', () => {
+    const first = assignQuoteProduct({ product_id: '', actual_rate: null, price_override: 8 }, product, 1);
+    expect([first.price_per_unit, first.price_override]).toEqual([8, 8]);
+    const switched = assignQuoteProduct({ product_id: 'old-product', actual_rate: 12, price_override: 8 }, product, 1);
+    expect([switched.price_per_unit, switched.price_override]).toEqual([10, null]);
+  });
+
   it('matches the hand picker when swapping a seed product onto a saved line', () => {
     const saved = {
       _key: 'existing', id: 'saved-row', product_id: 'old-product', product, sort_order: 3,

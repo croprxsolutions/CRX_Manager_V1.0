@@ -7,7 +7,7 @@ const line = (over: Partial<SaveCheckItem> = {}): SaveCheckItem => ({
 });
 const section = (items: SaveCheckItem[], _key = 's1', section_name = 'Corn'): SaveCheckSection => ({ _key, section_name, items });
 const check = (over: Partial<Parameters<typeof findQuoteSaveProblems>[0]> = {}) => findQuoteSaveProblems({
-  customerId: 'c1', commissionSplits: [], sections: [section([line()])], productName: () => 'Alpha', hasTypedValues: (item) => item.acres !== null, ...over,
+  customerId: 'c1', commissionSplits: [], sections: [section([line()])], productName: () => 'Alpha', hasTypedValues: (item) => item.acres !== null || item.actual_rate !== null || item.rate_unit !== null, ...over,
 });
 const messages = (over: Parameters<typeof check>[0]) => check(over).map((p) => p.message);
 
@@ -16,7 +16,7 @@ describe('findQuoteSaveProblems', () => {
     expect(check()).toEqual([]);
     expect(check({ sections: [section([
       line({ calc_mode: 'units_direct', total_units_needed: 5, actual_rate: null, acres: null, rate_unit: null }),
-      line({ _key: 'l2', product_id: '', actual_rate: null, acres: null }),
+      line({ _key: 'l2', product_id: '', actual_rate: null, acres: null, rate_unit: null }),
     ])] })).toEqual([]);
   });
 
@@ -62,7 +62,7 @@ describe('findQuoteSaveProblems', () => {
   });
 
   it('lists a no-product line with typed values instead of dropping it (#3815)', () => {
-    const found = check({ sections: [section([line(), line({ _key: 'l2', product_id: '', actual_rate: null, acres: 12 })])] });
+    const found = check({ sections: [section([line(), line({ _key: 'l2', product_id: '', actual_rate: null, rate_unit: null, acres: 12 })])] });
     expect(found.map((p) => p.message)).toEqual(['A line in "Corn" has no product. Pick a product or remove the line.']);
     expect(found[0].target).toEqual({ kind: 'line', sectionKey: 's1', itemKey: 'l2', field: 'Select product' });
   });

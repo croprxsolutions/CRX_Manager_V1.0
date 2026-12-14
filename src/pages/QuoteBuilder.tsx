@@ -2867,7 +2867,8 @@ export default function QuoteBuilder() {
     commissionSplits: commissionSplit.splits,
     sections,
     productName: (item) => (item.product || products.find((p) => p.id === item.product_id))?.product_name,
-    hasTypedValues: hasUserEnteredItemValues,
+    // A typed-then-cleared quantity leaves the mode switched with nothing in it: that alone is not typed work (Sol).
+    hasTypedValues: (item) => hasUserEnteredItemValues({ ...item, calc_mode: 'rate_acres' }),
   });
   const saveProblems = saveProblemsFor === saveProblemsScope ? saveProblemsNow() : [];
   if (saveProblemsFor !== null && saveProblems.length === 0) setSaveProblemsFor(null);

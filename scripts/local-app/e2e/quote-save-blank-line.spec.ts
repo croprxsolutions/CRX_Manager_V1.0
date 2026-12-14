@@ -45,9 +45,10 @@ test('Save draft lists a typed line with no product instead of dropping it', asy
   await page.getByLabel('Actual rate').fill('2');
   await page.getByLabel('Acres', { exact: true }).fill('40');
 
-  // A second line with typed acres but no product.
+  // A second line with a typed price and acres but no product.
   const section1 = page.getByRole('group', { name: 'Section 1', exact: true });
   await section1.getByRole('button', { name: 'Add product', exact: true }).click();
+  await page.getByLabel('Price per unit').last().fill('8');
   await page.getByLabel('Acres', { exact: true }).last().fill('12');
 
   await page.getByRole('button', { name: 'Save draft', exact: true }).first().click();
@@ -58,4 +59,13 @@ test('Save draft lists a typed line with no product instead of dropping it', asy
   await expect(page.getByRole('button', { name: 'Select product', exact: true })).toBeFocused();
   await test.info().attach('typed-line-without-product', { body: await page.screenshot(), contentType: 'image/png' });
   expect(saveRequests).toBe(0);
+
+  // Following the prompt keeps what was typed: picking the product does not replace the typed price.
+  await page.getByRole('button', { name: 'Select product', exact: true }).click();
+  await page.getByPlaceholder(/search by name, SKU, category, or vendor/i).fill(product.name);
+  await page.getByRole('dialog', { name: 'Select Product' }).getByRole('button', { name: new RegExp(product.name) }).click();
+  await expect(page.getByLabel('Price per unit').last()).toHaveValue('8');
+  await expect(page.getByLabel('Acres', { exact: true }).last()).toHaveValue('12');
+  await expect(problems).toHaveCount(0);
+  await test.info().attach('typed-price-kept', { body: await page.screenshot(), contentType: 'image/png' });
 });

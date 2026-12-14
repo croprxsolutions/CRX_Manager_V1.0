@@ -4,23 +4,26 @@ import { preferredQuoteNotes } from './quoteNotes';
 
 type ProductLineInput = {
   actual_rate: number | null; product_id?: string; calc_mode?: CalcMode; total_units_needed?: number | null;
+  price_override?: number | null;
 };
 type RateFields = { actual_rate: number | null; rate_unit: string | null };
 type ProductLineFields = Pick<CalcItem,
   'product_id' | 'notes' | 'price_per_unit' | 'current_cost' | 'suggested_rate' | 'actual_rate' | 'rate_unit' | 'unit_size'
-> & { product: Product; price_override: null; price_unit: string | null };
+> & { product: Product; price_override: number | null; price_unit: string | null };
 
 /** Apply catalog fields to a first assignment or a different product before recalculating. */
 export function assignQuoteProduct<T extends ProductLineInput>(
   item: T, product: Product, tier: number,
 ): Omit<T, keyof ProductLineFields> & ProductLineFields {
+  // A price typed before any product was picked is the rep's price: keep it (Sol, #3815). A switch still resets.
+  const typedPrice = !item.product_id && item.price_override != null ? item.price_override : null;
   return {
     ...item,
     product_id: product.id,
     product,
     notes: preferredQuoteNotes(product),
-    price_per_unit: getQuoteTierPrice(product, tier),
-    price_override: null,
+    price_per_unit: typedPrice ?? getQuoteTierPrice(product, tier),
+    price_override: typedPrice,
     current_cost: product.current_cost || 0,
     suggested_rate: product.suggested_rate || null,
     actual_rate: product.rate_per_acre ?? (item.product_id ? null : item.actual_rate),

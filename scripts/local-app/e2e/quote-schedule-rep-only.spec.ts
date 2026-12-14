@@ -115,6 +115,8 @@ test.describe.serial('Schedule job: only the booking rep or an admin (#3866)', (
     await expect(page.getByText(product.name).first()).toBeVisible();
     await expect(page.getByText('Planned', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Schedule job' })).toHaveCount(0);
+    await expect(page.getByText("Only the booking's rep can schedule")).toBeVisible();
+    await page.getByText("Only the booking's rep can schedule").scrollIntoViewIfNeeded();
     await test.info().attach('other-rep-no-button', { body: await page.screenshot(), contentType: 'image/png' });
 
     await page.close();

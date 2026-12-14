@@ -633,6 +633,7 @@ describe('QuoteBuilder', () => {
     expect(await screen.findByRole('combobox', { name: 'Customer' })).toBeInTheDocument();
     expect(await screen.findByText('Section total')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Schedule job' })).not.toBeInTheDocument();
+    expect(screen.getByText("Only the booking's rep can schedule")).toBeInTheDocument();
   });
 
   it('keeps another rep’s revised booking price edits available', async () => {

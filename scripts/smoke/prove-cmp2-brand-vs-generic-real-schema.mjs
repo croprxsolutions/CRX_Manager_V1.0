@@ -811,6 +811,22 @@ try {
     ${compareSize(P.brand, S.brand1)}
     ASSERT r->>'copy_status' = 'none' AND r->>'problems' LIKE '%inconsistent identities%', r::text;
   `);
+  checks('P22/P23 a moved copy retains both families and an inactive brand can return to automatic', `
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.product_parent_members SET parent_id = '${P.copy2}' WHERE product_id = '${S.singleGeneric}';
+    UPDATE public.product_parents SET is_active = false WHERE id = '${P.singleBrand}';
+    SET LOCAL session_replication_role = origin;
+    ${asUser(`r := public.list_cmp_reference_generics();`)}
+    SELECT value INTO STRICT r2 FROM jsonb_array_elements(r->'copies') WHERE value->>'brand_parent_id' = '${P.singleBrand}';
+    ASSERT r2->'is_active' = 'false' AND r2->>'problem' IS NOT NULL AND r2->>'picked_parent_id' = '${P.singleGeneric}'
+      AND r2->>'current_parent_id' = '${P.copy2}', r2::text;
+    SELECT dep INTO STRICT r3 FROM jsonb_array_elements(r->'generic_parents') g
+      CROSS JOIN LATERAL jsonb_array_elements(g#>'{impact,copies}') dep
+      WHERE g->>'parent_id' = '${P.singleGeneric}' AND dep->>'product_id' = '${S.singleGeneric}';
+    ASSERT r3->>'picked_parent_id' = '${P.singleGeneric}' AND r3->>'current_parent_id' = '${P.copy2}', r3::text;
+    ${asUser(`PERFORM public.set_cmp_copy('${P.singleBrand}', 'automatic', NULL, NULL, (r2->>'row_version')::int, 'inactive-auto');`)}
+    ASSERT (SELECT mode = 'automatic' AND product_id IS NULL FROM public.cmp_copy_overrides WHERE brand_parent_id = '${P.singleBrand}');
+  `);
   checks('P15/P23 moving a reference preserves its original parent and requires new evidence after reattachment', `
     SET LOCAL session_replication_role = replica;
     UPDATE public.product_parents SET generic_epa_registration = '90000-1004' WHERE id = '${P.altGly}';
@@ -831,6 +847,14 @@ try {
     SELECT value INTO r3 FROM jsonb_array_elements(r->'components') WHERE value->>'acid_ingredient_id' = '${A.gly}';
     ASSERT r3#>>'{product,parent_id}' = '${P.glyRef}' AND r3#>>'{product,product_id}' = '${S.glyRef}'
       AND r3->>'problem' = 'Saved size moved to another parent', r3::text;
+    ${asUser(`r := public.list_cmp_reference_generics();`)}
+    SELECT value INTO STRICT r3 FROM jsonb_array_elements(r->'references') WHERE value->>'acid_ingredient_id' = '${A.gly}';
+    ASSERT r3#>>'{product,parent_id}' = '${P.glyRef}'
+      AND r3->>'current_parent_id' = '${P.altGly}' AND r3->>'problem' IS NOT NULL, r3::text;
+    SELECT dep INTO STRICT r3 FROM jsonb_array_elements(r->'generic_parents') g
+      CROSS JOIN LATERAL jsonb_array_elements(g#>'{impact,references}') dep
+      WHERE g->>'parent_id' = '${P.glyRef}' AND dep->>'product_id' = '${S.glyRef}';
+    ASSERT r3->>'picked_parent_id' = '${P.glyRef}' AND r3->>'current_parent_id' = '${P.altGly}', r3::text;
     ${asUser(`r := public.preview_move_product_size('${S.glyRef}', '${P.glyRef}');`)}
     ASSERT r->>'refusal' IS NULL, r::text;
     ${asUser(`r2 := public.move_product_size('${S.glyRef}', '${P.glyRef}', (r->>'from_parent_version')::bigint,

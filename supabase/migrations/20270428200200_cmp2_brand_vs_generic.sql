@@ -832,6 +832,7 @@ CREATE OR REPLACE FUNCTION public._cmp_impact(p_parent uuid)
 RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
   SELECT jsonb_build_object(
     'references', COALESCE((SELECT jsonb_agg(jsonb_build_object('acid_ingredient_id', r.acid_ingredient_id,
+      'picked_parent_id', r.picked_parent_id, 'current_parent_id', m.parent_id,
       'product_id', r.product_id, 'row_version', r.row_version, 'eligible', v.problem IS NULL,
       'problem', v.problem) ORDER BY r.acid_ingredient_id)
       FROM public.cmp_reference_generics r
@@ -840,6 +841,7 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
         THEN 'Saved size moved to another parent' ELSE public._cmp_reference_problem_with_status(r.acid_ingredient_id, r.product_id, true) END AS problem) v
       WHERE r.product_id IS NOT NULL AND (r.picked_parent_id = p_parent OR m.parent_id = p_parent)), '[]'::jsonb),
     'copies', COALESCE((SELECT jsonb_agg(jsonb_build_object('brand_parent_id', c.brand_parent_id,
+      'picked_parent_id', c.picked_parent_id, 'current_parent_id', m.parent_id,
       'product_id', c.product_id, 'row_version', c.row_version, 'eligible', v.problem IS NULL,
       'problem', v.problem) ORDER BY c.brand_parent_id)
       FROM public.cmp_copy_overrides c
@@ -1132,7 +1134,7 @@ BEGIN
   WITH brands AS MATERIALIZED (
     SELECT brand, candidates FROM public._cmp_brand_options(v_catalog, v_generics)
   ), saved_copies AS (
-    SELECT pp.id AS brand_id, pp.name, b.candidates, c.mode, c.product_id, c.picked_parent_id, c.row_version, m.parent_id
+    SELECT pp.id AS brand_id, pp.name, pp.is_active, b.candidates, c.mode, c.product_id, c.picked_parent_id, c.row_version, m.parent_id
     FROM public.product_parents pp
     LEFT JOIN brands b ON b.brand->>'parent_id' = pp.id::text
     LEFT JOIN public.cmp_copy_overrides c ON c.brand_parent_id = pp.id
@@ -1142,7 +1144,7 @@ BEGIN
   SELECT jsonb_build_object(
     'references', COALESCE((SELECT jsonb_agg(jsonb_build_object('acid_ingredient_id', i.id,
       'acid_name', i.name, 'product', public._cmp_size(r.product_id, r.picked_parent_id),
-      'picked_parent_id', r.picked_parent_id, 'row_version', COALESCE(r.row_version, 1),
+      'picked_parent_id', r.picked_parent_id, 'current_parent_id', m.parent_id, 'row_version', COALESCE(r.row_version, 1),
       'problem', CASE WHEN r.product_id IS NOT NULL THEN CASE WHEN m.parent_id IS DISTINCT FROM r.picked_parent_id
           THEN 'Saved size moved to another parent' ELSE public._cmp_reference_problem(i.id, r.product_id) END END,
       'candidates', COALESCE((SELECT jsonb_agg(g->'size' ORDER BY g->'size'->>'product_id') FROM jsonb_array_elements(v_generics) g
@@ -1158,7 +1160,8 @@ BEGIN
       WHERE pp.is_active OR g.parent_id IS NOT NULL), '[]'::jsonb),
     'copies', COALESCE((SELECT jsonb_agg(jsonb_build_object('brand_parent_id', c.brand_id, 'parent_name', c.name,
       'mode', COALESCE(c.mode, 'automatic'), 'product', public._cmp_size(c.product_id, c.picked_parent_id),
-      'picked_parent_id', c.picked_parent_id, 'row_version', COALESCE(c.row_version, 1),
+      'is_active', c.is_active, 'picked_parent_id', c.picked_parent_id, 'current_parent_id', c.parent_id,
+      'row_version', COALESCE(c.row_version, 1),
       'problem', CASE WHEN c.product_id IS NOT NULL THEN CASE WHEN c.parent_id IS DISTINCT FROM c.picked_parent_id
           THEN 'Saved size moved to another parent' ELSE public._cmp_copy_problem(c.brand_id, c.product_id) END END,
       'candidates', COALESCE(c.candidates, '[]'::jsonb)) ORDER BY c.name, c.brand_id) FROM saved_copies c), '[]'::jsonb)

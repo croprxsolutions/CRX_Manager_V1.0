@@ -25,23 +25,26 @@ Keep one Claude owner per staging PR. The sender follows through until the owner
 2. Check the watch list named there, existing ownership and `claude.exe agents --json` (including idle sessions). Match the designated live local CRX watcher, otherwise the active captain. Reuse an authorized existing owner, including a Claude builder where eligible. Resolve conflicting assignments, ambiguous names, stopped sessions or uncertain delivery before proceeding. Never launch a replacement because someone is busy.
 3. Prepare the ship line `#N HANDOFF branch=... folder=... open=...`, expected head, scope, proof locations, holds and limits. Point to the PR's Proof and Follow-ups and existing private review evidence. Keep the checkout clean. Pass a short plain-text brief inline, without secrets, raw PR text or logs. Ask the recipient to check GitHub independently and, only on acceptance, produce a fresh standalone ACK with the PR number and verified full head. Don't put the completed response in the prompt.
 
-**No existing recipient.** Only the assigned builder may start an owner. From Codex reserve the launch once across this clone's worktrees. This empty local file is separate from the landing claim.
+**No existing recipient.** Only the assigned builder may start an owner. From Codex recheck step 2 immediately before launch. Run this as one PowerShell block in the verified checkout with the brief in `$handoff`. Ask the owner to print its ACK in its own session. The Windows mutex serializes the last name check and launch across local clones and is released on exit. It does not replace the landing claim or coordinate different computers.
 
 ```powershell
-$common = git rev-parse --path-format=absolute --git-common-dir
-if ($LASTEXITCODE -ne 0 -or !$common -or "$prNumber" -notmatch '^[1-9][0-9]*$') { throw 'Verify checkout and PR' }
-$reservation = Join-Path $common "crx-staging-owner-$prNumber"
-try { [System.IO.File]::Open($reservation, 'CreateNew', 'Write', 'None').Dispose() }
-catch { throw 'Do not launch. Check for an existing handoff or a failed reservation.' }
+$ErrorActionPreference = 'Stop'
+if ("$prNumber" -notmatch '^[1-9][0-9]*$' -or !$handoff) { throw 'Verify PR and brief' }
+$name = "CRX staging owner $prNumber"
+$lock = [System.Threading.Mutex]::new($false, "Global\CRX_Manager_staging_owner_$prNumber")
+try {
+    if (!$lock.WaitOne(0)) { throw 'Handoff in progress' }
+    try {
+        $list = claude.exe agents --json | Out-String
+        if ($LASTEXITCODE -ne 0 -or !$list.TrimStart().StartsWith('[')) { throw 'Check session list' }
+        if (($list | ConvertFrom-Json).name -contains $name) { throw 'Reuse existing owner' }
+        claude.exe --bg --name $name "$handoff"
+        if ($LASTEXITCODE -ne 0) { throw 'Verify launch before proceeding' }
+    } finally { $lock.ReleaseMutex() }
+} finally { $lock.Dispose() }
 ```
 
-Only if creation succeeded, recheck step 2 under the reservation. If still unassigned, start the owner directly from the verified checkout, recording the returned ID. Give it the brief in `$handoff` and ask it to print the ACK in its own session.
-
-```powershell
-claude.exe --bg --name "CRX staging owner $prNumber" "$handoff"
-```
-
-On any error stop the launch and reconcile with the builder and existing sessions. Never clear another sender's reservation or retry an uncertain launch. Remove only your own empty reservation after confirming the owner is listed and has accepted, or confirming no launch took place.
+Record the returned ID. On any error or interrupted handoff stop and reconcile with the builder, session list (including `--all` for stopped sessions) and GitHub. Never retry an uncertain launch. A released lock does not prove that no owner started.
 
 **Existing recipient.** From Claude use native messaging directly. From Codex use a one-shot sender. Include in `$handoff` instructions to list first, match the unique verified name, send once using the fresh ListAgents ref, request an idle notification and wait for the reply. The CLI session ID and messaging ref differ. Stop on a missing or ambiguous match. Never resume a running session to deliver a message.
 

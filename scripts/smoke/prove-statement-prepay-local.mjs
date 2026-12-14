@@ -280,7 +280,7 @@ control('P14', 'the new function body differs from the m8 body by added lines on
     return lines.slice(from, to + 1);
   };
   const oldBody = body('20270405130000_m8_office_role.sql', 3800);
-  const newBody = body('20270426140000_statement_amount_due_after_prepay.sql', 0);
+  const newBody = body('20270427150000_statement_amount_due_after_prepay.sql', 0);
   let j = 0; const added = [];
   for (const line of newBody) { if (j < oldBody.length && line === oldBody[j]) j += 1; else added.push(line); }
   assert.equal(j, oldBody.length, `an old line is missing or changed near: ${oldBody[j]}`);

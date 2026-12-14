@@ -5139,13 +5139,15 @@ export default function QuoteBuilder() {
   // saves or asks (so never during Send, Book or Schedule). Never a draft a spray job was made from: its save
   // re-syncs the job's stock, and auto-save never touches holds or orders.
   const autoSaveJobOff = isEditing && status === 'draft' && sections.some(hasLiveJob);
+  // A save leaves out a line with no product yet, so auto-save waits rather than mark its typed values saved.
+  const autoSaveEmptyLine = sections.some((sec) => sec.items.some((item) => !item.product_id));
   const autoSaveDue = (): boolean => {
     const ready: unknown[] = [isEditing, id, status === 'draft', quoteId === id, installedQuoteId === id, canEdit, isDirty,
       // Still loading: wait for the next tick rather than stop.
       referenceDataReady, unresolvedFieldIds.length === 0, quoteNumber];
     const busy: unknown[] = [loading, customerView, autoSaveJobOff, formLocked, revising, schedulingJobSectionKey,
       emailingGrower, statusActionLoading, staleSaveOpen, acresCheck, quoteVersionRecoveryRequiredRef.current,
-      productsLoadFailed, customerId && !selectedCustomer,
+      productsLoadFailed, customerId && !selectedCustomer, autoSaveEmptyLine,
       // Any open pop-up (preview and send, book, schedule, below-cost approval, leave-page) waits too.
       document.querySelector('[aria-modal="true"]')];
     return ready.every(Boolean) && !busy.some(Boolean);
@@ -5429,6 +5431,7 @@ export default function QuoteBuilder() {
     : autoSaveNote?.kind === 'reload' ? 'Auto-save stopped: reload the quote.'
     : autoSaveNote?.kind === 'paused' && isDirty ? 'Auto-save stopped: press Save draft.'
     : autoSaveProblemCount > 0 ? notSavedMessage(autoSaveProblemCount)
+    : autoSaveEmptyLine && isDirty ? 'Auto-save waits: pick a product for the new line.'
     : autoSaveNote?.kind === 'saved' && !isDirty ? `Auto-saved ${autoSaveNote.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
     : null;
   const autoSaveNeedsAction = (autoSaveNote?.kind === 'paused' && isDirty) || autoSaveNote?.kind === 'reload' || autoSaveProblemCount > 0;

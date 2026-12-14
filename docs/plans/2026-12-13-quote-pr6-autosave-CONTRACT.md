@@ -97,3 +97,9 @@ Disproved: 23 (`jobs_select` lets every admin and sales rep read every job; only
 Fixed: a Mark reviewed tick no longer leaves the quote unsaved and saves it twice (the save's own reset of the tick is not an edit; browser case 8, which failed before the fix); the preview's Save quote button shows Saving… during an auto-save.
 
 Accepted as a known limit (MED): "a cancelled job does not stop auto-save" holds for jobs cancelled before the quote opened. If someone else cancels the job while the draft is open, auto-save stays off until the quote is reloaded; Save draft and the leave-page prompt still protect the edits. Rare, and the safe direction (no save rather than a wrong one).
+
+## Sol round 1 (gpt-6.2-sol high, head 5420f0d387): 1 HIGH, 7 MED, 2 LOW, 1 pre-existing LOW
+
+Fixed (HIGH): a line with no product yet is left out of every save, so auto-save marked its typed quantity or note saved. Auto-save now waits while any line has no product and the line says "Auto-save waits: pick a product for the new line." (browser case 9).
+
+Not fixed here, each rare or display-only, named as follow-ups: an admin's cost and margin column is not refreshed after an auto-save (Save draft refreshes it; the database saves the right cost); withdrawing the Keep Tier tick during the sub-second job read; a product switch during a save that the catalog repriced loses its reload warning; a reprice toast after leaving the page mid-save; a stalled request on one quote blocks auto-save on the next until it settles (already the hung-request follow-up); a job cancelled elsewhere (Luna round 1, accepted above); a level tag shown again after two level changes mid-save; the retry test does not cover a lost reply. Refuted: scheduling copies the saved quantity another person saved, the same as a manual Save from another tab today (no new path). Pre-existing: the shared Save-check reports a negative acres only after a negative rate on the same line is fixed.

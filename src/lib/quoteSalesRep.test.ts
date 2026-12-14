@@ -22,7 +22,7 @@ describe('quote sales rep', () => {
   });
 
   it('offers an admin everyone eligible plus the current rep marked inactive', () => {
-    expect(repOptions({ staff, currentId: 'r2', isAdmin: true, self: { id: 'a1', name: 'Ada Admin' } })).toEqual([
+    expect(repOptions({ staff, currentIds: ['r1', 'r2'], isAdmin: true, self: { id: 'a1', name: 'Ada Admin' } })).toEqual([
       { value: NO_REP, label: 'No sales rep' },
       { value: 'a1', label: 'Ada Admin' },
       { value: 'r2', label: 'Gus Gone (inactive)' },
@@ -31,10 +31,13 @@ describe('quote sales rep', () => {
   });
 
   it('offers a rep only nobody, themself and the current rep', () => {
-    expect(repOptions({ staff, currentId: null, isAdmin: false, self: { id: 'r1', name: 'Rita Rep' } }).map((o) => o.value))
+    expect(repOptions({ staff, currentIds: [null], isAdmin: false, self: { id: 'r1', name: 'Rita Rep' } }).map((o) => o.value))
       .toEqual([NO_REP, 'r1']);
-    expect(repOptions({ staff, currentId: 'a1', isAdmin: false, self: { id: 'r1', name: 'Rita Rep' } }).map((o) => o.value))
+    expect(repOptions({ staff, currentIds: ['a1'], isAdmin: false, self: { id: 'r1', name: 'Rita Rep' } }).map((o) => o.value))
       .toEqual([NO_REP, 'r1', 'a1']);
+    // A rep looking at a colleague who left sees the inactive mark too.
+    expect(repOptions({ staff, currentIds: ['r2'], isAdmin: false, self: { id: 'r1', name: 'Rita Rep' } }).at(-1))
+      .toEqual({ value: 'r2', label: 'Gus Gone (inactive)' });
   });
 
   it('prints the rep, else the creator, else nothing', () => {

@@ -190,27 +190,21 @@ test('an admin sets, changes and clears the rep; it tracks as a change, saves, a
   expect(withCreator).toContain(`Prepared by | | ${actorName.slice(0, 20)}`);
   expect(withCreator).not.toContain(rep.name);
 
-  // Moving the saved quote to another customer takes that customer's rep (3a follow-up), and saves it. A customer
-  // whose assigned rep has left gives a blank box, never the inactive person.
-  await pickCustomer(page, farmGone.name);
+  // A saved quote keeps its rep when its customer changes (Mason 2026-12-13): the box is not touched, nothing is
+  // sent, and the admin changes it by hand.
+  await pickCustomer(page, farmRep.name);
   await expect(repBox(page)).toContainText('No sales rep');
-  await pickCustomer(page, farmRep.name);
-  await expect(repBox(page)).toContainText(rep.name);
-  await expect(unsaved(page)).toBeVisible();
   const moved = await save(page);
-  expect(moved.sent.salesman_id).toBe(rep.id);
+  expect(moved.sent).not.toHaveProperty('salesman_id');
+  expect(savedRep(quoteId)).toBe('none');
+  await pickRep(page, rep.name);
+  // Picking the saved rep back is no change, and is not sent.
+  await pickRep(page, 'No sales rep');
+  await expect(unsaved(page)).toHaveCount(0);
+  await pickRep(page, rep.name);
+  const byHand = await save(page);
+  expect(byHand.sent.salesman_id).toBe(rep.id);
   expect(savedRep(quoteId)).toBe(rep.id);
-
-  // Moving it away and back, or clearing and picking its own customer again, keeps the saved rep (Sol r1 HIGH).
-  await pickCustomer(page, farmAdmin.name);
-  await expect(repBox(page)).toContainText(otherAdmin.name);
-  await pickCustomer(page, farmRep.name);
-  await expect(repBox(page)).toContainText(rep.name);
-  localSql(`UPDATE public.customers SET assigned_sales_rep = '${otherAdmin.id}' WHERE id = '${farmRep.id}';`);
-  await page.reload();
-  await page.getByRole('button', { name: 'Clear customer', exact: true }).click();
-  await pickCustomer(page, farmRep.name);
-  await expect(repBox(page)).toContainText(rep.name);
 
   // A saved rep who has since left is shown by name, marked inactive, never blanked by loading.
   localSql(`UPDATE public.quotes SET salesman_id = '${gone.id}' WHERE id = '${quoteId}';`);
@@ -257,7 +251,7 @@ test('a sales rep sees their own name, locked, on a new quote', async ({ page })
 });
 });
 
-test("moving a saved quote to another customer waits for the staff list before it saves the customer's rep", async ({ page }) => {
+test('with the staff list down, a customer change still keeps the rep, and the PDF waits for the name it needs', async ({ page }) => {
   test.setTimeout(120_000);
   await signIn(page);
   await page.goto('/quotes/new');
@@ -271,20 +265,20 @@ test("moving a saved quote to another customer waits for the staff list before i
   const quoteId = page.url().split('/').pop()!;
   expect(savedRep(quoteId)).toBe(otherAdmin.id);
 
-  // The staff list fails to load: the box says so, and moving the quote to the inactive rep's farm cannot save
-  // that rep unchecked.
   await page.route('**/rest/v1/profile_public_view*', (route) => route.fulfill({
     status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'XX000', message: 'invented outage' }),
   }));
   await page.reload();
   await expect(page.getByTestId('sales-rep-field')).toContainText("Couldn't load the sales reps.");
+  await expect(repBox(page)).toBeDisabled();
+  // The rep's name is not known, so the PDF is not made without it.
+  await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
+  await expect(page.getByText("The sales reps couldn't load, so the PDF can't name its rep.", { exact: false })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Preview and send' })).toHaveCount(0);
+  // Moving to the inactive rep's farm sends no rep and keeps the saved one.
   await pickCustomer(page, farmGone.name);
-  let saves = 0;
-  page.on('request', (r) => { if (r.url().endsWith('/rpc/save_quote')) saves += 1; });
-  await saveDraft(page).click();
-  const yes = page.getByRole('button', { name: "Yes, they're right" });
-  if (await yes.isVisible().catch(() => false)) await yes.click();
-  await expect(page.getByText("The sales reps haven't loaded, so the new customer's rep can't be checked yet.", { exact: false })).toBeVisible();
-  expect(saves).toBe(0);
+  const moved = await save(page);
+  expect(moved.sent).not.toHaveProperty('salesman_id');
+  expect(moved.answer.salesman_id).toBe(otherAdmin.id);
   expect(savedRep(quoteId)).toBe(otherAdmin.id);
 });

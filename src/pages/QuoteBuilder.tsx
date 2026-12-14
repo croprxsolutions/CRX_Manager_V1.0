@@ -799,10 +799,7 @@ export default function QuoteBuilder() {
   // Sales rep (PR 3b): the rep saved on the quote, and the box's value once changed (null = unchanged, so the key is
   // not sent and the server's default or the saved rep stands). An admin's own pick survives a customer change.
   // The saved rep travels with the loaded quote's owner (below); a pick belongs to the load it was made on.
-  // fromCustomer: the id is the new customer's assigned rep, checked against the staff list once it loads.
-  const [pickedRep, setPickedRep] = useState<{ id: string | null; load: number; fromCustomer?: boolean } | null>(null);
-  // The admin's own unsaved pick, which a customer change keeps; once saved, it is the quote's rep like any other.
-  const repHandPickRef = useRef<{ id: string | null } | null>(null);
+  const [pickedRep, setPickedRep] = useState<{ id: string | null; load: number } | null>(null);
   const { staff, load: staffLoad, retry: retryStaff } = useStaffDirectory(Boolean(profile?.id));
   const [quoteNumber, setQuoteNumber] = useState('');
   // Only a new quote allocates a number; an existing quote's number arrives with its row.
@@ -814,7 +811,7 @@ export default function QuoteBuilder() {
   const [installedQuoteId, setInstalledQuoteId] = useState<string | null>(null);
   // Counts quotes loaded from the database: an open preview rebuilds from the loaded (saved) prices.
   const [quoteLoadCount, setQuoteLoadCount] = useState(0);
-  const [loadedQuoteOwner, setLoadedQuoteOwner] = useState<{ quoteId: string; createdBy: string | null; salesmanId?: string | null; customerId?: string } | null>(null);
+  const [loadedQuoteOwner, setLoadedQuoteOwner] = useState<{ quoteId: string; createdBy: string | null; salesmanId?: string | null } | null>(null);
   // Scoped by the quote this save actually TARGETS. F1 makes an ambiguous reply
   // RETAIN this key, and QuoteBuilder does not remount when only `:id` changes (no
   // `<x>/:id` route in src/App.tsx carries a `key` prop). Page-wide, an unresolved
@@ -1203,20 +1200,18 @@ export default function QuoteBuilder() {
   const repDefault = quoteId ? savedRepId
     : profile?.role === 'sales_rep' ? profile.id
       : customerRepDefault(customerRow?.id === customerId ? customerRow?.assigned_sales_rep : null, staff);
-  const pickId = pick?.fromCustomer ? customerRepDefault(pick.id, staff) : (pick?.id ?? null);
+  const pickId = pick?.id ?? null;
   const shownRepId = pick ? pickId : repDefault;
   // An admin picks anyone eligible; a rep may only put their own name on their own saved quote that names nobody
   // (the server also refuses a rolled-over one).
   const repEditable = canEdit && (isAdmin
     || (profile?.role === 'sales_rep' && !!quoteId && savedRepId === null && loadedQuoteOwner?.createdBy === profile.id));
-  const pickRep = (value: string) => {
-    const handPick = { id: value === NO_REP ? null : value, load: quoteLoadCount };
-    repHandPickRef.current = handPick;
-    setPickedRep(handPick);
-  };
+  const pickRep = (value: string) => setPickedRep({ id: value === NO_REP ? null : value, load: quoteLoadCount });
   // "Prepared by" needs the staff names; a PDF made before they load would leave the row out without saying so.
   const pdfWaitsForStaff = () => {
-    if (staffLoad === 'ready') return false;
+    // Only when the name it needs is not known yet: the signed-in person's own name always is (Sol r2 MED).
+    const needed = shownRepId ?? (quoteId ? (loadedQuoteOwner?.createdBy ?? null) : (profile?.id ?? null));
+    if (staffLoad === 'ready' || !needed || needed === profile?.id) return false;
     toast('warning', staffLoad === 'failed'
       ? "The sales reps couldn't load, so the PDF can't name its rep. Use Retry under Sales rep, then try again."
       : 'The sales reps are still loading. Try again in a moment.');
@@ -1817,7 +1812,7 @@ export default function QuoteBuilder() {
     setQuoteId(q.id);
     setInstalledQuoteId(q.id);
     setQuoteLoadCount((n) => n + 1);
-    setLoadedQuoteOwner({ quoteId: q.id, createdBy: q.created_by ?? null, salesmanId: q.salesman_id ?? null, customerId: q.customer_id });
+    setLoadedQuoteOwner({ quoteId: q.id, createdBy: q.created_by ?? null, salesmanId: q.salesman_id ?? null });
     setQuoteLoadFailedId(null);
     setQuoteNumber(q.quote_number);
     setCustomerId(q.customer_id);
@@ -2098,15 +2093,7 @@ export default function QuoteBuilder() {
       return false;
     }
     const customerChanged = !!customerId && customerId !== cust.id;
-    // An admin moving a saved quote to another customer takes that customer's rep, unless they picked one by hand
-    // (3a follow-up, #3655); moving it back to its saved customer keeps the saved rep (Sol r1 HIGH). Compared with the
-    // saved customer, not the one on screen, so clearing the customer first changes nothing. A new quote's default
-    // already follows its customer.
-    if (isAdmin && quoteId && !(pick && pick === repHandPickRef.current)) {
-      // Checked against the staff list when it shows or saves, so a list still loading never sends an ineligible rep.
-      setPickedRep(cust.id === loadedQuoteOwner?.customerId ? null
-        : { id: cust.assigned_sales_rep ?? null, load: quoteLoadCount, fromCustomer: true });
-    }
+    // A saved quote keeps its rep when its customer changes; the admin changes the box by hand (Mason 2026-12-13).
     customerPickedSinceLoadRef.current = true;
     setCustomerId(cust.id);
     setCustomerRow(cust);
@@ -2901,10 +2888,6 @@ export default function QuoteBuilder() {
     // against the wrong quote.
     // A first load that failed leaves `quoteId` equal to the URL's id over an empty
     // form; saving that would replace the real quote's lines (To-Do 10.5).
-    if (pick?.fromCustomer && staffLoad !== 'ready') {
-      toast('error', "The sales reps haven't loaded, so the new customer's rep can't be checked yet. Use Retry under Sales rep if it failed, then save.");
-      return null;
-    }
     if (isEditing && (quoteId !== id || installedQuoteId !== id)) {
       toast('error', 'This quote has not finished loading. Refresh the page before saving so your changes go to the right quote.');
       return null;
@@ -3037,7 +3020,8 @@ export default function QuoteBuilder() {
       // The server keeps each section's id (and the jobs scheduled from it) only when told the screen sends them.
       section_ids_v1: true,
       // Only a changed box is sent; left alone, the server's default (new quote) or the saved rep stands.
-      ...(repSent ? { salesman_id: pickId } : {}),
+      // A pick back to the saved rep is no change, so a retry after a lost reply sends the same payload (Sol r2 MED).
+      ...(repSent && (!quoteId || pickId !== savedRepId) ? { salesman_id: pickId } : {}),
       ...(newStatus === 'sent' ? { sent_at: new Date(saveAttemptAtMs).toISOString() } : {}),
     };
 
@@ -3353,7 +3337,7 @@ export default function QuoteBuilder() {
       // The rep the database stored is what the box shows. An answer without it (a database before 20270426170000)
       // cannot confirm a changed rep, so the quote must be reloaded rather than reported saved.
       if (result.salesman_id !== undefined) {
-        setLoadedQuoteOwner((owner) => (owner ? { ...owner, salesmanId: result.salesman_id, customerId: quotePayload.customer_id } : owner));
+        setLoadedQuoteOwner((owner) => (owner ? { ...owner, salesmanId: result.salesman_id } : owner));
         // Only the pick this save sent is settled; one made while it ran stays changed.
         setPickedRep((now) => (now === repSent ? null : now));
       } else if (repSent && quoteIdAtSend) {
@@ -3367,7 +3351,7 @@ export default function QuoteBuilder() {
       if (!quoteId || !isEditing) {
         setQuoteId(savedQuoteId);
         setInstalledQuoteId(savedQuoteId);
-        setLoadedQuoteOwner({ quoteId: savedQuoteId, createdBy: profile.id, salesmanId: result.salesman_id ?? null, customerId: quotePayload.customer_id });
+        setLoadedQuoteOwner({ quoteId: savedQuoteId, createdBy: profile.id, salesmanId: result.salesman_id ?? null });
       }
       // The database priced a line from the catalog as it is now, which changed since this page
       // loaded, so the lines and totals shown are not the saved ones. The save stands, but no
@@ -3546,10 +3530,10 @@ export default function QuoteBuilder() {
     };
     const changedByHand = typed(formSnapshot) !== typed(cleanSnapshotRef.current)
       || (assignedTier !== null && tier !== assignedTier)
-      || !sameSplit(splitNowRef.current, autoSplitRef.current)
-      // A sales rep picked by hand is the admin's choice too; the template's draft takes the default (Sol r1 HIGH).
-      || (pick !== null && pick === repHandPickRef.current);
-    if (isDirty && changedByHand) setTemplateToConfirm({ templateId, customerId });
+      || !sameSplit(splitNowRef.current, autoSplitRef.current);
+    // A sales rep picked by hand is a choice too, and the template's draft takes the default, so it always asks
+    // (even while a slow load still holds the form clean; Sol r1 HIGH, r2 MED).
+    if ((isDirty && changedByHand) || pick !== null) setTemplateToConfirm({ templateId, customerId });
     else void createFromTemplate(templateId);
   };
 
@@ -5670,7 +5654,7 @@ export default function QuoteBuilder() {
               value={staffLoad === 'ready' ? (shownRepId ?? NO_REP) : null}
               placeholder={staffLoad === 'failed' ? 'Sales reps unavailable' : 'Loading…'}
               onChange={pickRep}
-              options={repOptions({ staff, currentId: shownRepId, isAdmin, self })}
+              options={repOptions({ staff, currentIds: [shownRepId, quoteId ? savedRepId : null], isAdmin, self })}
               // The same wording and Retry link as New Order's Sales rep.
               helper={staffLoad === 'failed'
                 ? (
@@ -7438,7 +7422,7 @@ export default function QuoteBuilder() {
             await handleRestoreVersion(lastSentVersion.id, lastSentVersion.version_number);
           }}
           title={`Rewind to version ${lastSentVersion.version_number}?`}
-          message={`Put this quote back to version ${lastSentVersion.version_number}, the version last sent to the customer? Changes made since then, saved or not, are discarded, and every section's Timing and Confidence are cleared.`}
+          message={`Put this quote back to version ${lastSentVersion.version_number}, the version last sent to the customer? Changes made since then, saved or not, are discarded, and every section's Timing and Confidence are cleared. The sales rep stays as it is now.`}
           confirmLabel={`Rewind to version ${lastSentVersion.version_number}`}
           variant="info"
           icon={RotateCcw}

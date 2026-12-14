@@ -48,17 +48,20 @@ export function customerRepDefault(assignedRepId: string | null | undefined, sta
 export const NO_REP = 'none';
 
 /**
- * The box's choices. An admin: nobody, every eligible person, and the current rep even if no longer eligible (named,
- * marked inactive, never silently blanked). A rep: nobody or themself.
+ * The box's choices. An admin: nobody, every eligible person, and the current and saved reps even if no longer eligible
+ * (named, marked inactive, never silently blanked, and a pick can go back to them). A rep: nobody, themself, and the
+ * quote's current rep, marked inactive the same way.
  */
-export function repOptions(opts: { staff: StaffMember[]; currentId: string | null; isAdmin: boolean; self: { id: string; name: string } | null }) {
-  const { staff, currentId, isAdmin, self } = opts;
+export function repOptions(opts: { staff: StaffMember[]; currentIds: (string | null)[]; isAdmin: boolean; self: { id: string; name: string } | null }) {
+  const { staff, isAdmin, self } = opts;
+  const kept = new Set(opts.currentIds.filter((id): id is string => !!id));
+  const label = (p: StaffMember) => (isEligibleRep(p) ? p.full_name : `${p.full_name} (inactive)`);
   const people = isAdmin
-    ? staff.filter((p) => isEligibleRep(p) || p.id === currentId)
-      .map((p) => ({ value: p.id, label: isEligibleRep(p) ? p.full_name : `${p.full_name} (inactive)` }))
-    : [self, ...staff.filter((p) => p.id === currentId && p.id !== self?.id).map((p) => ({ id: p.id, name: p.full_name }))]
-      .filter((p): p is { id: string; name: string } => !!p)
-      .map((p) => ({ value: p.id, label: p.name }));
+    ? staff.filter((p) => isEligibleRep(p) || kept.has(p.id)).map((p) => ({ value: p.id, label: label(p) }))
+    : [
+      ...(self ? [{ value: self.id, label: self.name }] : []),
+      ...staff.filter((p) => kept.has(p.id) && p.id !== self?.id).map((p) => ({ value: p.id, label: label(p) })),
+    ];
   return [{ value: NO_REP, label: 'No sales rep' }, ...people];
 }
 
@@ -71,7 +74,7 @@ export function preparedByName(repId: string | null, creatorId: string | null, s
 /** A save refused for its rep, in plain words; null when the error is something else. */
 export function quoteRepErrorMessage(error: unknown): string | null {
   if (hasRpcCode(error, RpcErrorCodes.QUOTE_REP_NOT_ALLOWED)) {
-    return 'You can only put your own name on your own quote, and only when it has no sales rep. Ask an admin to change the sales rep.';
+    return 'You can only put your own name on your own quote, only when it has no sales rep, and not on a rolled-over booking. Ask an admin to change the sales rep.';
   }
   if (hasRpcCode(error, RpcErrorCodes.QUOTE_REP_NOT_ELIGIBLE)) {
     return 'That person is no longer an active sales rep or admin. Pick another sales rep and save again.';

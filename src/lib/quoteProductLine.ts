@@ -3,8 +3,8 @@ import { getQuoteTierPrice, type CalcItem, type CalcMode } from './quoteCalc';
 import { preferredQuoteNotes } from './quoteNotes';
 
 type ProductLineInput = {
-  actual_rate: number | null; product_id?: string; calc_mode?: CalcMode; total_units_needed?: number | null;
-  price_override?: number | null;
+  actual_rate: number | null; rate_unit?: string | null; notes?: string | null; product_id?: string; calc_mode?: CalcMode; total_units_needed?: number | null;
+  price_override?: number | null; price_unit?: string | null;
 };
 type RateFields = { actual_rate: number | null; rate_unit: string | null };
 type ProductLineFields = Pick<CalcItem,
@@ -15,13 +15,15 @@ type ProductLineFields = Pick<CalcItem,
 export function assignQuoteProduct<T extends ProductLineInput>(
   item: T, product: Product, tier: number,
 ): Omit<T, keyof ProductLineFields> & ProductLineFields {
-  // A price typed before any product was picked is the rep's price: keep it (Sol, #3815). A switch still resets.
+  // A price typed before any product was picked is the rep's price, with its unit: keep both (Sol, #3815).
+  // A switch still resets.
   const typedPrice = !item.product_id && item.price_override != null ? item.price_override : null;
+  const typedUnit = typedPrice != null && item.price_unit ? item.price_unit : null;
   return {
     ...item,
     product_id: product.id,
     product,
-    notes: preferredQuoteNotes(product),
+    notes: (!item.product_id && item.notes) || preferredQuoteNotes(product),
     price_per_unit: typedPrice ?? getQuoteTierPrice(product, tier),
     price_override: typedPrice,
     current_cost: product.current_cost || 0,
@@ -30,7 +32,7 @@ export function assignQuoteProduct<T extends ProductLineInput>(
     rate_unit: product.product_form === 'seed' || product.product_form === 'each'
       ? product.inventory_unit : product.rate_unit || null,
     unit_size: product.inventory_unit || product.unit_size || null,
-    price_unit: product.inventory_unit || null,
+    price_unit: typedUnit ?? (product.inventory_unit || null),
     // A typed quantity was counted in the old product's stock unit, so a replacement works its quantity
     // out from its own rate and the line's acres instead (Mason, 2026-12-12; #3563).
     ...(item.product_id && item.calc_mode === 'units_direct'

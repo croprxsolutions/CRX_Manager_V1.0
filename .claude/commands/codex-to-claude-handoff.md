@@ -1,6 +1,6 @@
 For a routine staging PR handoff, use **Hand the PR to Claude** in `.claude/skills/screen-walkthrough/SKILL.md` instead. Only continue here for a requested durable packet or offline fallback. Keep any such packet outside a checkout needed for clean review unless Mason specifies its location.
 
-Create a durable Codex-to-Claude handoff packet so Claude can review, challenge, or continue Codex's work when a separate Claude session needs a repo-owned context file.
+Create a durable Codex-to-Claude handoff packet when a separate Claude session needs a context file to review, challenge or continue Codex's work.
 
 A **routine staging PR handoff** above means transfer to the designated Claude owner only. A named Codex recipient, incoming packet or fresh chat always uses the continuation steps below. Never redirect an explicit recipient to Claude. For a Claude-only action keep the hold and explain the role limit.
 
@@ -91,7 +91,7 @@ Do not present a claim as proven unless the evidence in the packet proves it.
 
 ## Step 3 - Write The Packet
 
-Use Mason's specified location if given. If the checkout must stay clean for review, use a private task folder outside the checkout and share its absolute path with the recipient. Otherwise write one Markdown file at the usual location.
+Use Mason's specified location if given. If the checkout must stay clean for review, use the session's private scratch folder outside the checkout and share its absolute path with the recipient. Otherwise write one Markdown file at the usual location.
 
 `docs/audits/<YYYY-MM-DD>-codex-to-claude-<short-slug>-handoff.md`
 

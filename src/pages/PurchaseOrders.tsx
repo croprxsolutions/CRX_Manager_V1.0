@@ -93,7 +93,11 @@ function showCancellation(userId: string, progress: string) {
 function preventBatchUnload(event: BeforeUnloadEvent) { event.preventDefault(); }
 async function isSameCancellationAccount(userId: string) {
   try {
-    const { data: { session } } = await supabase.auth.getSession();
+    const { data: { session }, error } = await supabase.auth.getSession();
+    if (error) {
+      Sentry.captureException(toSentryError(error), { tags: { action: 'cancel_purchase_order_session_check' } });
+      return true;
+    }
     return session?.user.id === userId;
   } catch (err) {
     Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order_session_check' } });
@@ -661,7 +665,7 @@ export default function PurchaseOrders() {
         {cancelProgress && (
           <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
             <strong>{cancelProgress}</strong>
-            <p>Moving to another page in the app won’t stop it; refreshing or closing this tab will. Cancellations cannot be undone.</p>
+            <p>Moving to another page in the app won’t stop it; refreshing or closing this tab will. Wait until it finishes before opening orders or exporting outstanding items.</p>
           </div>
         )}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -712,7 +716,7 @@ export default function PurchaseOrders() {
               icon={<Download className="w-4 h-4" />}
               showChevron={false}
               onClick={handleExportOutstandingCSV}
-              disabled={outstandingLoading || filteredOutstanding.length === 0}
+              disabled={outstandingLoading || cancelling || filteredOutstanding.length === 0}
             >
               Export CSV
             </Button>
@@ -721,7 +725,7 @@ export default function PurchaseOrders() {
               icon={<FileText className="w-4 h-4" />}
               showChevron={false}
               onClick={handleExportOutstandingPDF}
-              disabled={outstandingLoading || filteredOutstanding.length === 0 || exporting}
+              disabled={outstandingLoading || cancelling || filteredOutstanding.length === 0 || exporting}
             >
               {exporting ? 'Generating...' : 'Download PDF'}
             </Button>
@@ -734,7 +738,7 @@ export default function PurchaseOrders() {
       {cancelProgress && (
         <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
           <strong>{cancelProgress}</strong>
-          <p>Moving to another page in the app won’t stop it; refreshing or closing this tab will. Cancellations cannot be undone.</p>
+          <p>Moving to another page in the app won’t stop it; refreshing or closing this tab will. Wait until it finishes before opening orders or exporting outstanding items.</p>
         </div>
       )}
 
@@ -833,7 +837,7 @@ export default function PurchaseOrders() {
                 searchPlaceholder="Search purchase orders..."
                 searchValue={poSearch}
                 onSearchChange={setPoSearch}
-                onRowClick={(row) => navigate(`/purchase-orders/${row.id}`)}
+                onRowClick={!cancelling ? (row) => navigate(`/purchase-orders/${row.id}`) : undefined}
                 emptyTitle="No purchase orders"
                 emptyDescription="Create a PO to order products from vendors"
                 emptyAction={
@@ -969,7 +973,7 @@ export default function PurchaseOrders() {
                 searchPlaceholder="Search by product, vendor, or PO#..."
                 searchValue={outstandingSearch}
                 onSearchChange={setOutstandingSearch}
-                onRowClick={(row) => navigate(`/purchase-orders/${row.purchase_order_id}`)}
+                onRowClick={!cancelling ? (row) => navigate(`/purchase-orders/${row.purchase_order_id}`) : undefined}
                 emptyTitle="No outstanding items"
                 emptyDescription="No submitted or partially received lines with stock left to receive match this view."
                 loading={outstandingLoading}

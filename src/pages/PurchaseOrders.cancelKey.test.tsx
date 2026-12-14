@@ -5,16 +5,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 
 const H = vi.hoisted(() => ({
   cancelKeys: [] as string[],
   cancelledIds: [] as string[],
   orders: [] as Array<Record<string, unknown>>,
+  outstanding: [] as Array<Record<string, unknown>>,
+  showOutstanding: false,
   cancelReplies: [] as Array<{ data: unknown; error: unknown } | Promise<{ data: unknown; error: unknown }>>,
   toast: vi.fn(),
   sessionUser: 'user-1' as string | null,
   sessionError: false,
+  sessionResolvedError: false,
   profileUser: 'user-1',
   deferPOFetch: false,
   releasePOFetch: null as null | (() => void),
@@ -38,13 +41,30 @@ vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   const client = {
     auth: { getSession: async () => {
+      if (H.sessionResolvedError) {
+        H.sessionResolvedError = false;
+        return { data: { session: null }, error: new Error('temporary session lookup failure') };
+      }
       if (H.sessionError) {
         H.sessionError = false;
         throw new Error('temporary session lookup failure');
       }
       return { data: { session: H.sessionUser ? { user: { id: H.sessionUser } } : null } };
     } },
-    from: (table: string) => rows(table === 'purchase_orders' ? H.orders : [], table === 'purchase_orders' && H.deferPOFetch),
+    from: (table: string) => rows(
+      table === 'purchase_orders' ? H.orders
+        : table === 'purchase_order_items' ? (H.showOutstanding ? H.outstanding : []).filter((item) =>
+          ['submitted', 'partially_received'].includes(String(H.orders.find((order) => order.id === item.purchase_order_id)?.status)),
+        ).map((item) => ({
+          ...item,
+          purchase_orders: {
+            ...(item.purchase_orders as Record<string, unknown>),
+            status: H.orders.find((order) => order.id === item.purchase_order_id)?.status ?? 'cancelled',
+          },
+        }))
+        : [],
+      table === 'purchase_orders' && H.deferPOFetch,
+    ),
     rpc: async (name: string, args: { p_po_id?: string; p_idempotency_key?: string }) => {
       if (name !== 'cancel_purchase_order') return { data: {}, error: null };
       H.cancelKeys.push(args.p_idempotency_key ?? '');
@@ -72,11 +92,19 @@ import PurchaseOrders from './PurchaseOrders';
 
 beforeEach(() => {
   H.orders = [PO];
+  H.outstanding = [{
+    id: 'poi1', purchase_order_id: 'po1', product_id: 'product1', product_name: 'Test Chem',
+    quantity_ordered: 10, quantity_received: 0, unit_size: 'Gal', unit_cost: 5,
+    product: { product_name: 'Test Chem', inventory_unit: 'Gal', unit_size: null },
+    purchase_orders: { po_number: 'PO-1001', vendor: 'Acme Chem', status: 'submitted', expected_delivery_date: null },
+  }];
+  H.showOutstanding = false;
   H.cancelKeys = [];
   H.cancelledIds = [];
   H.cancelReplies = [];
   H.sessionUser = 'user-1';
   H.sessionError = false;
+  H.sessionResolvedError = false;
   H.deferPOFetch = false;
   H.releasePOFetch = null;
   H.profileUser = 'user-1';
@@ -97,6 +125,11 @@ function PurchaseOrdersRouteSwitch() {
   </>;
 }
 
+function CurrentPath() {
+  const location = useLocation();
+  return <output data-testid="current-path">{location.pathname}</output>;
+}
+
 describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
   it('keeps the confirmed batch going when the session lookup temporarily fails', async () => {
     render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
@@ -106,6 +139,17 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     await cancelSelected();
     await waitFor(() => expect(H.cancelledIds).toEqual(['po1']));
     expect(H.toast).toHaveBeenCalledWith('success', 'Cancelled 1 purchase order(s)');
+  });
+
+  it('keeps the confirmed batch going when getSession resolves with an error', async () => {
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    await screen.findByText('PO-1001');
+    H.sessionResolvedError = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    await cancelSelected();
+    await waitFor(() => expect(H.cancelledIds).toEqual(['po1']));
+    expect(H.toast).toHaveBeenCalledWith('success', 'Cancelled 1 purchase order(s)');
+    expect(H.toast).not.toHaveBeenCalledWith('warning', expect.stringContaining('sign-in change'));
   });
 
   it.each([null, { status: 'cancelled', po_id: 'another' }, { status: 'submitted', po_id: 'po1' }])('allows a retry with the same key after an unexpected reply %j', async (data) => {
@@ -169,11 +213,13 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     let finishSecond!: (value: Reply) => void;
     H.cancelReplies.push(new Promise<Reply>(resolve => { finishFirst = resolve; }),
       new Promise<Reply>(resolve => { finishSecond = resolve; }));
-    render(<MemoryRouter><PurchaseOrdersRouteSwitch /></MemoryRouter>);
+    render(<MemoryRouter><CurrentPath /><PurchaseOrdersRouteSwitch /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel POs' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /Cancel 2 purchase orders/ }));
     expect(await screen.findByText('Cancelling PO-1001 (1 of 2)')).toBeVisible();
+    fireEvent.click(screen.getByText('PO-1001'));
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/');
     const unloadDuringBatch = new Event('beforeunload', { cancelable: true });
     fireEvent(window, unloadDuringBatch);
     expect(unloadDuringBatch.defaultPrevented).toBe(true);
@@ -192,11 +238,17 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     expect(screen.queryByRole('button', { name: 'Select All' })).not.toBeInTheDocument();
     H.deferPOFetch = false;
     H.releasePOFetch?.();
+    await screen.findByRole('button', { name: /Outstanding Items/ });
+    H.showOutstanding = true;
+    fireEvent.click(screen.getByRole('button', { name: /Outstanding Items/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled());
+    expect(screen.getByRole('button', { name: 'Download PDF' })).toBeDisabled();
     finishFirst({ data: { po_id: 'po1', status: 'cancelled' }, error: null });
     await waitFor(() => expect(H.cancelledIds).toEqual(['po1', 'po2']));
     expect(await screen.findByText('Cancelling PO-1002 (2 of 2)')).toBeVisible();
     finishSecond({ data: null, error: { message: 'refused' } });
     await waitFor(() => expect(screen.queryByText(/Cancelling PO/)).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'All POs' }));
     await waitFor(() => expect(within(screen.getByText('PO-1001').closest('tr')!).getByText('cancelled')).toBeInTheDocument());
     const unloadAfterBatch = new Event('beforeunload', { cancelable: true });
     fireEvent(window, unloadAfterBatch);

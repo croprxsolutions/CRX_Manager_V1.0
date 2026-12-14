@@ -18,13 +18,21 @@ export function usePurchaseOrderFeedback(userId: string | undefined) {
   const isCurrent = () => current.current === location && owner.current === userId;
   const notify: typeof toast = (variant, message) => {
     if (!userId) return;
-    void supabase.auth.getSession().then(({ data }) => {
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (error) {
+        toast('warning', 'A purchase order update may have completed. Check the order list before retrying.');
+        return;
+      }
       if (data.session?.user.id === userId) toast(variant, message);
     }).catch(() => toast('warning', 'A purchase order update may have completed. Check the order list before retrying.'));
   };
-  const isCurrentAtRoute = (pathname: string) =>
+  const isCurrentAtLocation = (pathname: string, search: string) =>
+    current.current?.pathname === pathname
+    && current.current.search === search
+    && owner.current === userId;
+  const isCurrentAtPath = (pathname: string) =>
     current.current?.pathname === pathname
     && owner.current === userId;
 
-  return { isCurrent, isCurrentAtRoute, notify };
+  return { isCurrent, isCurrentAtLocation, isCurrentAtPath, notify };
 }

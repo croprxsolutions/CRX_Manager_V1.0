@@ -334,8 +334,14 @@ describe('money and inventory gauntlet fixes', () => {
       newPurchaseOrder.indexOf("const handleSave = async"),
       newPurchaseOrder.indexOf('const filteredProducts'),
     );
-    expect(saveHandler).toContain("status: 'draft'");
-    expect(saveHandler).not.toContain('status: submitStatus');
+    const draftPayloadStart = saveHandler.indexOf('const poPayload = {');
+    const draftPayloadEnd = saveHandler.indexOf('};', draftPayloadStart);
+    expect(draftPayloadStart).toBeGreaterThanOrEqual(0);
+    expect(draftPayloadEnd).toBeGreaterThan(draftPayloadStart);
+    const draftPayload = saveHandler.slice(draftPayloadStart, draftPayloadEnd);
+    expect(draftPayload).toContain("status: 'draft'");
+    expect(draftPayload).not.toContain('status: submitStatus');
+    expect(saveHandler).toContain('p_po_payload: poPayload');
     expect(saveHandler).toContain("supabase.rpc('submit_purchase_order'");
     expect(saveHandler).toContain('p_po_id: poId');
     expect(saveHandler).toContain("const shouldSaveDraft = submitStatus === 'draft' || !poId || isDirty");

@@ -104,6 +104,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSearch.location = { key: 'start', pathname: '/purchase-orders/new', search: '' };
+    mockSearch.value = '';
     mockAuth.role = 'sales_rep';
     mockAuth.profileId = 'user-1';
     mockCatalog.failuresLeft = 0;
@@ -271,8 +272,38 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     await waitFor(() => expect(finish).toBeDefined());
     first.unmount();
     render(<NewPurchaseOrder />);
-    finish({ data: null, error: { code: '42501', message: 'Save refused' } });
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('The draft update was refused')));
+    await act(async () => {
+      finish({ data: null, error: new Error('Save response lost') });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('The draft update was not confirmed')));
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('keeps a delayed save with its first reorder and links the saved PO when a different reorder opens', async () => {
+    let finish!: (result: unknown) => void;
+    mockSearch.value = '';
+    mockSearch.location = { key: 'reorder-one', pathname: '/purchase-orders/new', search: '' };
+    mockRpc.mockImplementation((name: string) => name === 'save_purchase_order'
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve({ data: {}, error: null }));
+    const form = await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
+    await waitFor(() => expect(finish).toBeDefined());
+
+    mockSearch.value = 'product=product-2';
+    mockSearch.location = { key: 'reorder-two', pathname: '/purchase-orders/new', search: '?product=product-2' };
+    form.rerender(<NewPurchaseOrder />);
+    expect(screen.getByPlaceholderText('Enter or select vendor...')).toHaveValue('Test Vendor');
+    expect(screen.getByRole('button', { name: 'Save as Draft' })).toBeDisabled();
+
+    await act(async () => {
+      finish({ data: { po_id: 'po-original', po_number: 'PO-ORIGINAL' }, error: null });
+      await Promise.resolve();
+    });
+    expect(await screen.findByRole('status')).toHaveTextContent('PO-ORIGINAL was saved as a draft while you opened another reorder.');
+    expect(screen.getByPlaceholderText('Enter or select vendor...')).toHaveValue('');
+    expect(screen.getByRole('link', { name: 'View this order' })).toHaveAttribute('href', '/purchase-orders/po-original');
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
@@ -301,7 +332,8 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
 
     await waitFor(() => expect(submitAttempts).toBe(1));
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('PO-TEST-1 has a saved draft. Submission was not confirmed')));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('PO-TEST-1. The submission result was not confirmed; it may already be submitted.')));
+    expect(mockToast).not.toHaveBeenCalledWith('error', expect.stringContaining('has a saved draft'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Submit PO' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
 

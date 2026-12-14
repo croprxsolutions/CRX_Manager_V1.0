@@ -49,9 +49,11 @@ function NewPurchaseOrder() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
+  const activeLocationKey = useRef(location.key);
+  activeLocationKey.current = location.key;
   const { profile } = useAuth();
   const { toast: toastLocal } = useToast();
-  const { isCurrent, isCurrentAtRoute, notify } = usePurchaseOrderFeedback(profile?.id);
+  const { isCurrent, isCurrentAtLocation, isCurrentAtPath, notify } = usePurchaseOrderFeedback(profile?.id);
   // Purchase cost is admin-only (Mason, 2026-10-18 and 2026-10-20, Option B): reps create the purchase
   // order without unit cost; the server gives a rep line the catalog cost and flags it for an admin.
   const isAdmin = profile?.role === 'admin';
@@ -70,6 +72,11 @@ function NewPurchaseOrder() {
   const [saving, setSaving] = useState(false);
   const [writeUncertain, setWriteUncertain] = useState(false);
   const [uncertainAction, setUncertainAction] = useState<'draft' | 'submitted' | null>(null);
+  const [savedOrderNotice, setSavedOrderNotice] = useState<{
+    id: string;
+    number: string;
+    status: 'draft' | 'submitted';
+  } | null>(null);
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
   const saveInProgress = useRef<Promise<unknown> | null>(null);
   const pendingWrite = useRef(false);
@@ -155,9 +162,10 @@ function NewPurchaseOrder() {
   // An admin's line starts at the preferred vendor's newest cost while the PO is for that vendor.
   // Skipped once the line changed product or cost meanwhile.
   const suggestPreferredVendorCost = useCallback(async (itemKey: string, product: Product) => {
+    const requestedAtLocation = activeLocationKey.current;
     const catalog = product.current_cost || 0;
     const suggestion = await fetchPreferredVendorCost(product.id);
-    if (!suggestion) return;
+    if (!suggestion || activeLocationKey.current !== requestedAtLocation) return;
     // Applying a new cost while the saved snapshot is in flight can leave it marked clean.
     await saveInProgress.current;
     // A lost reply must retry the reviewed costs, even if a suggestion arrived while saving.
@@ -171,14 +179,7 @@ function NewPurchaseOrder() {
   // Reorder deep-link: pre-fill the first line from ?product=<id> once products load.
   const preselectProductId = searchParams.get('product') || '';
   const preselectApplied = useRef(false);
-  const locationKeyRef = useRef(location.key);
-  useEffect(() => {
-    if (locationKeyRef.current === location.key) return;
-    locationKeyRef.current = location.key;
-    // A repeated New PO entry normally starts a fresh form. While a write is
-    // unresolved, retain its original values and retry key; a confirmed result
-    // will take staff to that order's detail page.
-    if (saveInProgress.current || pendingWrite.current) return;
+  const resetForNewEntry = useCallback(() => {
     vendorRef.current = '';
     setVendor('');
     setExpectedDate('');
@@ -191,13 +192,25 @@ function NewPurchaseOrder() {
     skipUnsavedPromptRef.current = false;
     setProductSearchOpen(null);
     setProductQuery('');
+    setSavedOrderNotice(null);
     preselectApplied.current = false;
     resetSaveKey();
     resetSubmitKey();
-  }, [location.key, resetSaveKey, resetSubmitKey]);
+  }, [resetSaveKey, resetSubmitKey]);
+  const locationKeyRef = useRef(location.key);
+  useEffect(() => {
+    if (locationKeyRef.current === location.key) return;
+    locationKeyRef.current = location.key;
+    // A repeated New PO entry normally starts a fresh form. While a write is
+    // unresolved, retain its original values and retry key; a confirmed result
+    // will take staff to that order's detail page.
+    if (saveInProgress.current || pendingWrite.current) return;
+    resetForNewEntry();
+  }, [location.key, resetForNewEntry]);
   const firstItemKey = items[0]?.key ?? '';
   useEffect(() => {
-    if (preselectApplied.current || !preselectProductId || products.length === 0) return;
+    if (preselectApplied.current || !preselectProductId || products.length === 0
+      || saveInProgress.current || pendingWrite.current) return;
     const prod = products.find((p) => p.id === preselectProductId);
     if (!prod) return;
     preselectApplied.current = true;
@@ -298,6 +311,7 @@ function NewPurchaseOrder() {
 
     let confirmedDraft = savedPoNumber;
     const startedPath = location.pathname;
+    const startedSearch = location.search;
     let submitAttempted = false;
     let submitRefused = false;
     let draftRefused = false;
@@ -414,10 +428,17 @@ function NewPurchaseOrder() {
         }
 
         setIsDirty(false);
-        completedOnCurrentPage = isCurrent() || isCurrentAtRoute(startedPath);
+        completedOnCurrentPage = isCurrent() || isCurrentAtLocation(startedPath, startedSearch);
         if (completedOnCurrentPage) {
           skipUnsavedPromptRef.current = true;
           navigate(`/purchase-orders/${poId}`, { replace: true });
+        } else if (isCurrentAtPath(startedPath)) {
+          resetForNewEntry();
+          setSavedOrderNotice({
+            id: poId,
+            number: poNumber || confirmedDraft || 'Purchase order',
+            status: submitStatus,
+          });
         }
 
         return { poNumber, isFirstSave };
@@ -429,7 +450,12 @@ function NewPurchaseOrder() {
         }
         const order = confirmedDraft || 'Purchase order';
         if (kind === 'error' && confirmedDraft && submitStatus === 'submitted') {
-          notify('error', `${order} has a saved draft. ${!submitAttempted ? (draftRefused ? 'The draft update was refused. No submission was sent.' : 'The draft update was not confirmed. No submission was sent.') : submitRefused ? 'Submission was refused. Check the saved order.' : 'Submission was not confirmed. Check the order before retrying.'} ${message}`);
+          const outcome = !submitAttempted
+            ? (draftRefused ? 'The draft update was refused. No submission was sent.' : 'The draft update was not confirmed. No submission was sent.')
+            : submitRefused
+              ? 'Submission was refused. Check the saved order.'
+              : 'The submission result was not confirmed; it may already be submitted. Check the order status before retrying.';
+          notify('error', `${order}. ${outcome} ${message}`);
         } else if (kind === 'success' && completedOnCurrentPage) {
           notify(kind, message);
         } else if (!isCurrent()) {
@@ -483,6 +509,22 @@ function NewPurchaseOrder() {
       {writeUncertain && (
         <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
           We could not confirm this purchase order update. Its details are locked. Retry the same action with the original details before starting another purchase order.
+        </div>
+      )}
+      {savedOrderNotice && (
+        <div role="status" className="flex items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-950">
+          <span>
+            {savedOrderNotice.number} was {savedOrderNotice.status === 'submitted' ? 'submitted' : 'saved as a draft'} while you opened another reorder.
+            {' '}<a
+              className="font-medium underline"
+              href={`/purchase-orders/${savedOrderNotice.id}`}
+              onClick={(event) => {
+                event.preventDefault();
+                navigate(`/purchase-orders/${savedOrderNotice.id}`);
+              }}
+            >View this order</a>
+          </span>
+          <button type="button" className="shrink-0 underline" onClick={() => setSavedOrderNotice(null)}>Dismiss</button>
         </div>
       )}
       <fieldset ref={fieldsRef} disabled={saving || writeUncertain} className="min-w-0 space-y-4">

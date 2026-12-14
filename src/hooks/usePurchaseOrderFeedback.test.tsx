@@ -6,12 +6,17 @@ const state = vi.hoisted(() => ({
   toast: vi.fn(),
   sessionUser: 'user-1' as string | null,
   sessionError: false,
+  sessionResolvedError: false,
 }));
 
 vi.mock('react-router-dom', () => ({ useLocation: () => state.location }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: state.toast }) }));
 vi.mock('../lib/db', () => ({
   supabase: { auth: { getSession: async () => {
+    if (state.sessionResolvedError) {
+      state.sessionResolvedError = false;
+      return { data: { session: null }, error: new Error('temporary session lookup failure') };
+    }
     if (state.sessionError) throw new Error('temporary session lookup failure');
     return { data: { session: state.sessionUser ? { user: { id: state.sessionUser } } : null } };
   } } },
@@ -23,6 +28,7 @@ beforeEach(() => {
   state.location = { key: 'first', pathname: '/purchase-orders/new', search: '' };
   state.sessionUser = 'user-1';
   state.sessionError = false;
+  state.sessionResolvedError = false;
   state.toast.mockReset();
 });
 
@@ -35,25 +41,28 @@ describe('usePurchaseOrderFeedback', () => {
 
   it('treats a new history entry at the same route as the active form', () => {
     const { result, rerender } = renderHook(() => usePurchaseOrderFeedback('user-1'));
-    const isCurrentAtRoute = result.current.isCurrentAtRoute;
+    const isCurrentAtLocation = result.current.isCurrentAtLocation;
+    const isCurrentAtPath = result.current.isCurrentAtPath;
     act(() => { state.location = { key: 'second', pathname: '/purchase-orders/new', search: '' }; });
     rerender();
 
-    expect(isCurrentAtRoute('/purchase-orders/new')).toBe(true);
-    expect(isCurrentAtRoute('/purchase-orders')).toBe(false);
+    expect(isCurrentAtLocation('/purchase-orders/new', '')).toBe(true);
+    expect(isCurrentAtLocation('/purchase-orders/new', '?product=next')).toBe(false);
+    expect(isCurrentAtPath('/purchase-orders/new')).toBe(true);
+    expect(isCurrentAtPath('/purchase-orders')).toBe(false);
   });
 
   it('does not treat a switched account or unmounted route as current', () => {
     const { result, rerender, unmount } = renderHook(({ userId }) => usePurchaseOrderFeedback(userId), {
       initialProps: { userId: 'user-1' },
     });
-    const isCurrentAtRoute = result.current.isCurrentAtRoute;
+    const isCurrentAtLocation = result.current.isCurrentAtLocation;
     act(() => { state.location = { key: 'second', pathname: '/purchase-orders/new', search: '' }; });
     rerender({ userId: 'user-2' });
 
-    expect(isCurrentAtRoute('/purchase-orders/new')).toBe(false);
+    expect(isCurrentAtLocation('/purchase-orders/new', '')).toBe(false);
     unmount();
-    expect(isCurrentAtRoute('/purchase-orders/new')).toBe(false);
+    expect(isCurrentAtLocation('/purchase-orders/new', '')).toBe(false);
   });
 
   it('does not show a late reply after a different account signs in', async () => {
@@ -98,6 +107,17 @@ describe('usePurchaseOrderFeedback', () => {
     state.sessionError = true;
     const { result } = renderHook(() => usePurchaseOrderFeedback('user-1'));
     act(() => { result.current.notify('success', 'Private PO details'); });
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith(
+      'warning', 'A purchase order update may have completed. Check the order list before retrying.',
+    ));
+    expect(state.toast).not.toHaveBeenCalledWith('success', 'Private PO details');
+  });
+
+  it('shows generic recovery feedback when a session read resolves with an error', async () => {
+    state.sessionResolvedError = true;
+    const { result } = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    act(() => { result.current.notify('success', 'Private PO details'); });
+
     await waitFor(() => expect(state.toast).toHaveBeenCalledWith(
       'warning', 'A purchase order update may have completed. Check the order list before retrying.',
     ));

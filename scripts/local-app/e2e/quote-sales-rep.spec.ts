@@ -254,32 +254,29 @@ test('an admin sets, changes and clears the rep; it tracks as a change, saves, a
   await expect(unsaved(page)).toHaveCount(0);
   expect(savedRep(quoteId)).toBe(rep.id);
 
-  // The top bar's New opens a new quote on the same page: it is new for the rep box too, so it shows the new
-  // customer's rep, and an explicit pick of the old quote's rep is still sent (Sol r7 HIGH).
+  // The top bar's New from an open quote: the box shows the new customer's rep, and an explicit pick of the old
+  // quote's rep is still sent (Sol r7 HIGH).
   localSql(`UPDATE public.quotes SET salesman_id = '${otherAdmin.id}' WHERE id = '${quoteId}';`);
   await page.reload();
   await expect(repBox(page)).toContainText(otherAdmin.name);
   await page.getByRole('button', { name: 'New', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Quote/Booking' }).click();
   await expect(page).toHaveURL(/\/quotes\/new$/);
-  // The customer carries over from the open quote; its assigned rep is the new quote's default.
-  await expect(page.getByRole('combobox', { name: 'Customer', exact: true })).toHaveValue(farmRep.name);
+  // A fresh screen: nothing of the old quote carries over (Mason 2026-12-14, Sol r8 HIGH).
+  await expect(page.getByRole('combobox', { name: 'Customer', exact: true })).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Select product', exact: true })).toHaveCount(0);
+  await pickCustomer(page, farmRep.name);
   await expect(repBox(page)).toContainText(rep.name);
   await pickRep(page, otherAdmin.name);
-  // Only the payload is checked here; the reply is stubbed so nothing is created.
-  let sentRep: unknown = 'not sent';
-  await page.route('**/rpc/save_quote', async (route) => {
-    const payload = route.request().postDataJSON().p_quote_payload as Record<string, unknown>;
-    sentRep = 'salesman_id' in payload ? payload.salesman_id : 'no key';
-    await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'P0001', message: 'stubbed in test' }) });
-  });
-  await saveDraft(page).click();
-  const yes = page.getByRole('button', { name: "Yes, they're right" });
-  await expect.poll(async () => {
-    if (await yes.isVisible().catch(() => false)) await yes.click().catch(() => {});
-    return sentRep;
-  }, { timeout: 20_000 }).toBe(otherAdmin.id);
-  await page.unroute('**/rpc/save_quote');
+  await addLine(page);
+  // Saving creates a separate quote with the rep picked; the old quote is untouched.
+  const fresh = await save(page);
+  expect(fresh.sent.salesman_id).toBe(otherAdmin.id);
+  await expect(page).toHaveURL(/\/quotes\/[0-9a-f-]{36}$/i);
+  const freshId = page.url().split('/').pop()!;
+  expect(freshId).not.toBe(quoteId);
+  expect(savedRep(freshId)).toBe(otherAdmin.id);
+  expect(quoteStatus(quoteId)).toBe('revised');
 });
 
 test.describe('as a sales rep', () => {

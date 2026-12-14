@@ -573,7 +573,21 @@ function reportUntrustworthyQuoteVersions(unreadable: UnreadableQuoteVersion[], 
 // What a new quote's commission split starts as before a customer with a split is picked.
 const NEW_QUOTE_SPLIT: CommissionSplit = { splits: [{ recipient: '', percentage: 100 }] };
 
+// Opening a new quote from an open one (the top bar's New, a link) starts a fresh screen, so nothing of the old
+// quote (its id, rep, sections or send target) carries over (Mason 2026-12-14, Sol r7-r8). A new quote's first
+// save, which opens its saved page, keeps the same screen so an edit typed meanwhile stays (#3672).
 export default function QuoteBuilder() {
+  const { id } = useParams();
+  const [shownId, setShownId] = useState(id);
+  const [screen, setScreen] = useState(0);
+  if (id !== shownId) {
+    setShownId(id);
+    if (shownId && !id) setScreen((n) => n + 1);
+  }
+  return <QuoteBuilderScreen key={screen} />;
+}
+
+function QuoteBuilderScreen() {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();

@@ -44,7 +44,7 @@ All three compile against the real kit (checked 2026-12-14 with `tsc` and a rend
 ### A. List page
 
 ```tsx
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import PageHeader from '../components/ui/PageHeader';
@@ -53,7 +53,7 @@ import Button from '../components/ui/Button';
 import DataTable, { type Column } from '../components/ui/DataTable';
 import { filteredEmptyProps } from '../components/ui/filteredEmpty';
 import { supabase } from '../lib/db';
-import { fetchAllRows } from '../lib/pagedRead';
+import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { Sentry } from '../lib/sentry';
 
 interface Row {
@@ -69,17 +69,23 @@ export default function CustomerAccounts() {
   const [loadError, setLoadError] = useState(false);
   const [search, setSearch] = useState('');
 
+  // Only the newest read may change the list: a slow older read must not overwrite a newer one.
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError(false);
     // A plain read stops at 1,000 rows; a list the person searches must be read completely.
-    const { data, error } = await fetchAllRows<Row>((from, to) => supabase
+    // pageWithList: a page with no list is a failed read, never "no customers".
+    const { data, error } = await fetchAllRows<Row>((from, to) => pageWithList(supabase
       .from('customers')
       .select('id, farm_name, assigned_tier', { count: 'exact' })
       .eq('is_active', true)
       .order('farm_name')
       .order('id')
-      .range(from, to));
+      .range(from, to)));
+    if (seq !== loadSeqRef.current) return;
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_customers' } });
       setLoadError(true);
@@ -166,7 +172,9 @@ export default function CompanySettings() {
   const [legalName, setLegalName] = useState('');
   const [savedLegalName, setSavedLegalName] = useState('');
   const [terms, setTerms] = useState<string | null>('net30');
+  const [savedTerms, setSavedTerms] = useState<string | null>('net30');
   const businessDirty = legalName !== savedLegalName;
+  const termsDirty = terms !== savedTerms;
 
   return (
     <div className="space-y-6">
@@ -192,6 +200,12 @@ export default function CompanySettings() {
         </div>
       </SectionCard>
       <SectionCard id="invoices" icon={<Receipt className="w-5 h-5" />} title="Invoice defaults">
+        <div className="flex items-center justify-between border-b border-gray-200 pb-2">
+          <h3 className="text-lg font-semibold">Terms</h3>
+          <Button size="sm" disabled={!termsDirty} onClick={() => setSavedTerms(terms)}>
+            Save
+          </Button>
+        </div>
         <div className="flex flex-col gap-1 py-2 sm:flex-row sm:items-center sm:gap-3">
           <span className="text-sm font-medium text-gray-600 sm:w-[220px] sm:shrink-0">Payment terms</span>
           <Dropdown aria-label="Payment terms" value={terms} onChange={setTerms} options={TERMS} />
@@ -202,7 +216,7 @@ export default function CompanySettings() {
 }
 ```
 
-The Save here only copies the value so the template runs; a real page saves through an RPC or
+Each Save here only copies its sub-part's values so the template runs; a real page saves through an RPC or
 `.update()` with `checkMutationResult()`, shows "Saving…" on the button, then a toast saying
 what changed, and warns before leaving with unsaved changes (`UI_PATTERNS.md` › Controls and
 feedback).
@@ -210,6 +224,7 @@ feedback).
 ### C. Phone screen
 
 ```tsx
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import PhoneHeader from '../components/ui/PhoneHeader';
 import PinnedAction from '../components/ui/PinnedAction';
@@ -221,13 +236,14 @@ const LINES = [
 
 export default function DeliveryStopScreen() {
   const navigate = useNavigate();
+  const [step, setStep] = useState(1);
   return (
     <div className="phone-touch flex min-h-screen flex-col bg-cream">
       <PhoneHeader
         title="Henderson Farms"
         eyebrow="DEL-00412 · Stop 3 of 8"
         back={{ label: 'My route', onClick: () => navigate('/my-route') }}
-        steps={{ labels: ['Arrive', 'Unload', 'Sign', 'Done'], current: 1 }}
+        steps={{ labels: ['Arrive', 'Unload', 'Sign', 'Done'], current: step }}
       />
       <div className="flex-1 p-4">
         <ul className="divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white">
@@ -242,7 +258,7 @@ export default function DeliveryStopScreen() {
           ))}
         </ul>
       </div>
-      <PinnedAction onClick={() => navigate('/my-route')}>Next: signature</PinnedAction>
+      <PinnedAction onClick={() => setStep(2)}>Next: signature</PinnedAction>
     </div>
   );
 }

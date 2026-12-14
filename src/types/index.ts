@@ -718,6 +718,11 @@ export interface Customer {
   parent_customer?: Customer;
 }
 
+export type CustomerFinancingAccounts = Pick<
+  Database['public']['Tables']['customer_financing_accounts']['Row'],
+  'cfa_account_number' | 'john_deere_financial_account_number' | 'dll_account_number'
+>;
+
 /**
  * customer_credit_exposure(p_customer_id) result (migration 20261027030000). exposure_cents is the
  * sum of every rep's draft, unposted, posted and overdue invoice balances (negatives as 0), in
@@ -3274,8 +3279,12 @@ export interface DetailedStatementData {
   outstanding_balance_cents: number;
   /** Gross positive invoice balance; open credit memos remain separate by design. */
   open_credit_cents: number;
-  /** Gross open invoices less unapplied credit memos; may be negative. */
+  /** Gross open invoices less unapplied credit memos, BEFORE prepayment; show amountDue via getStatementAccountPosition. May be negative. */
   net_account_position_cents: number;
+  /** Today's unapplied prepayment (sum of prepay_credits.balance_cents, verified equal to customers.prepay_balance_cents); a past-dated call refuses if prepay changed after the cutoff. */
+  prepay_available_cents: number;
+  /** Gross open invoices less unapplied credit memos less available prepayment; may be negative. */
+  amount_due_cents: number;
   as_of_date: string;
   mode: 'summary' | 'detailed';
 }
@@ -3343,9 +3352,6 @@ export interface AllocationSet {
 }
 
 export type InvoiceLineAllocation = Database['public']['Tables']['invoice_line_allocations']['Row'];
-
-/** The active payment a new one matches, as the duplicate warning shows it. */
-export type DuplicatePayment = Pick<AllocationSet, 'id' | 'reference_number' | 'check_number' | 'payment_date'>;
 
 export interface PrepayCredit {
   id: string;

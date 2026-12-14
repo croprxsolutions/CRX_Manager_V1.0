@@ -275,9 +275,11 @@ describe('money and inventory gauntlet fixes', () => {
     expect(bulkImport).toContain('getPendingBulkPOIntent(pendingIntentsRef.current, intentKey)');
     expect(bulkImport).toContain('savedPO.po_number');
     expect(bulkImport).toContain('refreshNeededRef.current = true');
-    expect(bulkImport).toContain('refreshNeededRef.current = false;\n        onSuccess()');
+    expect(bulkImport).toMatch(/if \(failedCount === 0 && !resumedBatch\) \{\s+refreshNeededRef\.current = false;\s+clearBatch\(\);\s+onSuccess\(\)/);
     expect(bulkImport).toContain('if (refreshNeededRef.current)');
-    expect(bulkImport).toContain('imported: newSuccessCount, skipped: skippedCount');
+    expect(bulkImport).toContain('sessionImportedCountRef.current += newSuccessCount');
+    expect(bulkImport).toContain('sessionSkippedCountRef.current += skippedCount');
+    expect(bulkImport).toContain('imported: sessionImportedCountRef.current, skipped: sessionSkippedCountRef.current');
     expect(bulkImport).not.toContain('successCount++');
     expect(bulkImport).toContain('savePendingBulkPOIntents(localStorage, profile.id');
     expect(bulkImport).toContain('setUploadResults(failedCount === 0');
@@ -367,11 +369,14 @@ describe('money and inventory gauntlet fixes', () => {
     ]) {
       const writer = source(path);
       if (path.endsWith('BulkPOImport.tsx')) {
-        // Bulk import takes a typed cost's cents from its exact text (PR #1021), through one helper
-        // that falls back to the same integer-cents conversion for an OCR number.
+        // Recognized and entered prices must both pass the exact text boundary.
         expect(writer).toContain('const unitCostCents = unitCostCentsOf(item);');
-        expect(writer).toContain('const typedCents = parseDollarsToCents(item.unit_cost_text.trim());');
-        expect(writer).toContain('return purchaseOrderUnitCostCents(item.unit_cost);');
+        expect(writer).toContain('if (!typed) return UNIT_COST_REQUIRED_MESSAGE;');
+        expect(writer).toContain('if (!isWholeCentDollarInput(typed)) return MONEY_PRECISION_MESSAGE;');
+        expect(writer).toContain('if (isAdmin && !savedLinesHaveWholeCentCosts(po))');
+        expect(writer).toContain('const cents = parseDollarsToCents(item.unit_cost_text.trim());');
+        expect(writer).toContain('if (cents === null) throw new Error(MONEY_PRECISION_MESSAGE);');
+        expect(writer).not.toContain('purchaseOrderUnitCostCents(item.unit_cost)');
       } else {
         expect(writer).toContain('const unitCostCents = purchaseOrderUnitCostCents(');
       }
@@ -627,7 +632,7 @@ describe('money and inventory gauntlet fixes', () => {
     expect(browserRetry).toContain('return value.trim();');
     expect(browserRetry).toContain('BULK_PO_DOCUMENT_CONTENT_CONFLICT');
     expect(browserRetry).toContain(
-      'In Supplier POs, search this vendor and invoice number, then edit it instead.',
+      'In Supplier POs, search by invoice reference or vendor, then edit it instead.',
     );
   });
 
@@ -982,7 +987,7 @@ describe('money and inventory gauntlet fixes', () => {
     const prepayUi = source('src/components/prepay/PrepaymentManagerPanel.tsx');
     const workspace = source('src/components/prepay/PrepayWorkspacePanel.tsx');
     expect(prepayUi).toContain('if (splitTotal !== totalCents)');
-    expect(prepayUi).toContain('p_expected_total_cents: totalCents');
+    expect(prepayUi).toContain('p_expected_total_cents: request.totalCents');
     expect(prepayUi).not.toContain('Math.abs(splitTotal - totalCents) > 1');
     expect(workspace).toContain("supabase.rpc('batch_apply_prepayments'");
   });

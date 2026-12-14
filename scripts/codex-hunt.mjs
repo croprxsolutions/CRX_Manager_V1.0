@@ -42,9 +42,9 @@
  * instructs Codex to READ AND REPORT ONLY — never call a non-read tool.
  */
 import { spawnSync, execSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
 import { NO_LIVE_TOOL_ARGS } from './lib/codex-computer-use.mjs'
+import { localCodexExecutable } from './lib/local-codex.mjs'
 
 function fail(msg, code = 2) {
   console.error(`[codex-hunt] ${msg}`)
@@ -68,23 +68,9 @@ try {
   repoRoot = process.cwd()
 }
 
-// Resolve the newest codex.exe under the version-hashed bin dir; fall back to PATH `codex`.
-function resolveCodex() {
-  const binDir = 'C:/Users/mason/AppData/Local/OpenAI/Codex/bin'
-  try {
-    if (existsSync(binDir)) {
-      const candidates = readdirSync(binDir)
-        .map((d) => join(binDir, d, 'codex.exe'))
-        .filter((p) => existsSync(p))
-        .map((p) => ({ p, m: statSync(p).mtimeMs }))
-        .sort((a, b) => b.m - a.m)
-      if (candidates.length) return candidates[0].p
-    }
-  } catch { /* fall through */ }
-  return 'codex' // PATH shim
-}
-
-const codex = resolveCodex()
+// The trusted local Codex (Store app copy first, linked AppData folders skipped); never PATH.
+let codex
+try { codex = localCodexExecutable() } catch (error) { fail(error.message) }
 // Prompt goes on STDIN (codex reads instructions from stdin when no positional
 // prompt is given), so there is no argv length limit.
 // Model is pinned to the cheap read-only hunter tier — `--ignore-user-config` drops

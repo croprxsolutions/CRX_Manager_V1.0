@@ -888,6 +888,31 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     expect(payCalls()[2][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
+  it('a Record Anyway the database refused outright (nothing saved) no longer fixes the day of the next try', async () => {
+    let sends = 0;
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'allocate_payment') return Promise.resolve({ data: paid, error: null });
+      sends += 1;
+      if (sends === 1) return Promise.resolve(duplicateRefusal());
+      if (sends === 2) return Promise.resolve({ data: null, error: { code: 'P0001', message: 'ALLOCATION_EXCEEDS_BALANCE: nothing was saved' } });
+      return Promise.resolve({ data: paid, error: null });
+    });
+    tables({ data: [], error: null });
+    await submitPayment();
+    await screen.findByText('Possible Duplicate Payment');
+    fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    await waitFor(() => expect(payCalls()).toHaveLength(2));
+    expect(payCalls()[1][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
+
+    const open = screen.queryByRole('dialog', { name: 'Record Payment' });
+    if (!open) fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const form = await screen.findByRole('dialog', { name: 'Record Payment' });
+    fireEvent.click(within(form).getByRole('button', { name: /Record Payment/ }));
+    await waitFor(() => expect(payCalls()).toHaveLength(3));
+    expect(payCalls()[2][1].p_payment_date).toBeUndefined();
+  });
+
   it('a duplicate refusal is not reported to Sentry as a failure', async () => {
     refuseUntilToken();
     tables({ data: [], error: null });

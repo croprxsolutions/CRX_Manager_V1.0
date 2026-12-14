@@ -1870,6 +1870,11 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     if (!duplicate) Sentry.captureException(toSentryError(err), { extra: { context: 'allocate_payment' } });
     // Whatever came back, the Record Anyway dialog (kept open, loading, while it was sent) is done.
     setDuplicatePayment(null);
+    // A definite refusal means nothing saved under this key (a saved one would have replayed): the day Record Anyway
+    // sent no longer binds the next try. The mismatch refusal says an earlier attempt may have saved, so it keeps it.
+    if (isDefinitiveRpcRejection(err) && !hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH)) {
+      overrideDayByKeyRef.current.delete(payIdem.getKey());
+    }
     if (duplicate) {
       showDuplicateRefusal(
         duplicate,

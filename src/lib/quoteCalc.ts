@@ -228,7 +228,8 @@ function roundedCents(dollars: bigint, denominator: bigint): bigint {
 /**
  * A pass's selling $/acre: every line's exact price × rate (in stock units) per acre, summed exactly and
  * rounded once (Mason, 2026-12-14: $/acre comes from the rate, never the quantity bought). Null when any
- * line has no product or no usable rate, so the pass shows as incomplete.
+ * line has no product or no usable rate, so the pass shows as incomplete. A unit with stray spaces is
+ * not usable here: the rate x acres line math reads it untrimmed, so the two would disagree (Astra).
  */
 export function exactRatePerAcreSum(
   lines: { item: Pick<CalcItem, 'actual_rate' | 'rate_unit' | 'price_per_unit'>; product: Product | undefined }[],
@@ -238,7 +239,9 @@ export function exactRatePerAcreSum(
   let q = 1n;
   for (const { item, product } of lines) {
     const rate = item.actual_rate || 0;
-    const f = product && rate > 0 ? knownRateFactors(item.rate_unit, product, conversions) : null;
+    if (!product || !(rate > 0) || !Number.isFinite(rate) || !Number.isFinite(item.price_per_unit)) return null;
+    if ([rateUnitOf(item.rate_unit, product), stockUnitOf(product)].some((u) => u != null && u !== u.trim())) return null;
+    const f = knownRateFactors(item.rate_unit, product, conversions);
     if (!f) return null;
     const [a, b] = exactRatio([item.price_per_unit, rate, f.rateOz], [f.invOz]);
     p = p * b + a * q;

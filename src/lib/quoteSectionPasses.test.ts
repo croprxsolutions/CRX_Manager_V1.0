@@ -281,7 +281,9 @@ describe('pass $/acre', () => {
 
   it('is incomplete for a line with no usable rate: blank, unknown unit, liquid on dry stock, or no product', () => {
     for (const bad of [{ actual_rate: null }, { actual_rate: 0 }, { rate_unit: 'bag' }, { rate_unit: null },
-      { product_id: 'p2', rate_unit: 'gal' }, { product_id: 'gone' }, { calc_mode: 'units_direct', actual_rate: null }]) {
+      { product_id: 'p2', rate_unit: 'gal' }, { product_id: 'gone' }, { calc_mode: 'units_direct', actual_rate: null },
+      // Astra: a unit the rate x acres line math reads differently (stray space), or a rate or price that is no number.
+      { rate_unit: 'fl oz ' }, { actual_rate: Infinity }, { price_per_unit: Infinity }]) {
       expect(perAcre([rate({ price_per_unit: 10, actual_rate: 8 }), rate({ _key: 'b', price_per_unit: 10, actual_rate: 8, ...bad })]))
         .toEqual({ kind: 'incomplete' });
     }
@@ -289,6 +291,13 @@ describe('pass $/acre', () => {
     const ozConv = [...conv, { unit: 'oz', factor_oz: 1, unit_type: 'liquid' }] as UnitConversion[];
     expect(passPerAcre([rate({ product_id: 'p2', rate_unit: 'oz', actual_rate: 16, price_per_unit: 3 })], none, productOf, ozConv))
       .toEqual({ kind: 'per_acre', dollars: 3 });
+  });
+
+  it('with the screen\'s own completeness check, a hand-typed line with no quantity keeps the pass incomplete', () => {
+    const notComplete = (i: ReturnType<typeof line>) => !lineIsComplete(i, productOf(i), conv);
+    const typed = rate({ price_per_unit: 10, actual_rate: 64, calc_mode: 'units_direct', total_units_needed: 5 });
+    expect(perAcre([typed, rate({ _key: 'b', price_per_unit: 10, actual_rate: 64 })], notComplete)).toEqual({ kind: 'per_acre', dollars: 10 });
+    expect(perAcre([{ ...typed, total_units_needed: 0 }], notComplete)).toEqual({ kind: 'incomplete' });
   });
 
   it('counts a $0 line and ignores lines with no product', () => {

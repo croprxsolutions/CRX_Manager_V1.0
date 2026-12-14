@@ -43,23 +43,29 @@ function lineProblems(item: SaveCheckItem): [LineField, string][] {
   if (!isWholeCentDollarInput(String(Math.abs(item.price_per_unit)))) {
     found.push(['Price per unit', `has a price with more than two decimal places. ${MONEY_PRECISION_MESSAGE}`]);
   }
-  // The boxes say min 0, but Save is not a form submit, so nothing else stops a typed minus.
-  // List both negatives at once (#3797), then skip the rate/acres pairing they would confuse.
+  // A negative skips the rate/acres pairing it would confuse.
+  const negatives = negativeProblems(item);
+  return [...found, ...(negatives.length > 0 ? negatives : amountProblems(item))];
+}
+
+/** The boxes say min 0, but Save is not a form submit, so nothing else stops a typed minus. Both at once (#3797). */
+function negativeProblems(item: SaveCheckItem): [LineField, string][] {
+  const found: [LineField, string][] = [];
   if ((item.actual_rate ?? 0) < 0) found.push(['Actual rate', 'has a negative rate.']);
   if ((item.acres ?? 0) < 0) found.push(['Acres', 'has negative acres.']);
-  if ((item.actual_rate ?? 0) < 0 || (item.acres ?? 0) < 0) return found;
+  return found;
+}
+
+function amountProblems(item: SaveCheckItem): [LineField, string][] {
   // In units_direct mode, only total_units_needed is required.
   if (item.calc_mode === 'units_direct') {
-    if ((item.total_units_needed ?? 0) <= 0) found.push(['Quantity', 'has no units needed set.']);
-    return found;
+    return (item.total_units_needed ?? 0) <= 0 ? [['Quantity', 'has no units needed set.']] : [];
   }
   // rate_acres mode: rate, unit and acres.
   const rate = item.actual_rate ?? 0;
   const acres = item.acres ?? 0;
-  if (rate === 0 && acres === 0) {
-    found.push(['Actual rate', 'has no rate or acres set.']);
-    return found;
-  }
+  if (rate === 0 && acres === 0) return [['Actual rate', 'has no rate or acres set.']];
+  const found: [LineField, string][] = [];
   if (rate > 0 && !item.rate_unit) found.push(['Rate unit', 'has a rate but no unit. Please select one.']);
   if (rate > 0 && !(acres > 0)) found.push(['Acres', 'has a rate but no acres. Both are required.']);
   if (acres > 0 && !(rate > 0)) found.push(['Actual rate', 'has acres but no rate. Both are required.']);

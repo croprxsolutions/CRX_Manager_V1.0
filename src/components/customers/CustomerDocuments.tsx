@@ -46,6 +46,7 @@ interface CustomerDocumentsProps {
 }
 
 interface UploadAttempt {
+  retryRefused?: boolean;
   file: Pick<File, 'name' | 'type' | 'size'>;
   selection: number;
   path: string;
@@ -282,6 +283,11 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
       saved = existing ?? await saveUpload(customerId, userId, attempt);
       if (!saved) throw new Error('Could not confirm this upload. Try again.');
     } catch (error) {
+      if (retry && error instanceof UploadRefused) {
+        // Retire the action, but still check for a copy: the first write may have committed.
+        setUncertain((prior) => prior.map((item) => item === attempt ? { ...item, retryRefused: true } : item));
+        throw new UploadRefused(`${error.message} Check Documents for the first save before uploading again.`);
+      }
       if (!retry && !(error instanceof UploadRefused)) setUncertain((prior) => [...prior, attempt]);
       throw error;
     }
@@ -456,7 +462,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     <div hidden={!open} className="space-y-4">
       <Card>
         <CardHeader title="Add" accent="Document" />
-        {uncertain.map((attempt) => (
+        {uncertain.filter((attempt) => !attempt.retryRefused).map((attempt) => (
           <div key={attempt.path} className="mb-3 text-sm text-secondary">
             <p role="status">Save unconfirmed for {attempt.file.name}. Retry uses the original file and details. Stay on this customer until the save is confirmed.</p>
             <Button variant="secondary" className="min-h-11" disabled={saving} onClick={() => void handleUpload(attempt)}>

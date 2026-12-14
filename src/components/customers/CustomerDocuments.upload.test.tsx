@@ -98,6 +98,21 @@ it('keeps the draft without offering retry for a refused first save', async () =
   expect(mocks.log).not.toHaveBeenCalled();
 });
 
+it('retires a refused retry but still guards against a copy of the uncertain first save', async () => {
+  await prepare();
+  mocks.insert.mockResolvedValueOnce(failure).mockResolvedValueOnce({ data: null, error: { code: '42501' } });
+  submit();
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry save for test.pdf' }));
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/permission.*first save/i)));
+  expect(screen.queryByText(/Save unconfirmed/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Retry save for test.pdf' })).toBeNull();
+  submit();
+  expect(await screen.findByRole('button', { name: 'Upload another copy' })).toBeVisible();
+  expect(mocks.upload).toHaveBeenCalledTimes(1);
+  expect(mocks.insert).toHaveBeenCalledTimes(2);
+  expect(mocks.log).not.toHaveBeenCalled();
+});
+
 it('retains a lost save when only the receipt read is refused', async () => {
   await prepare();
   mocks.insert.mockResolvedValueOnce(failure);

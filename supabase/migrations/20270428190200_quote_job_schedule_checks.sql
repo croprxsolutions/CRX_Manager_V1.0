@@ -1,12 +1,13 @@
 -- #3546. Keep the private scheduler behind the existing actor-bound receipt wrapper.
--- No booking or job backfill. Restore the 20261204100000 implementation to reverse.
+-- Built on #3886's body (20270428130000, md5 265decfe...), keeping its booking-rep check. No backfill.
+-- Reverse restores the 20270428130000 implementation.
 SET LOCAL lock_timeout = '5s';
 
 DO $preflight$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._create_job_from_quote_section_replay_impl_20261015(uuid,uuid,uuid,text)')
-      AND md5(replace(p.prosrc, chr(13), '')) = 'b567ac08aef7db8c747af5424439d7de'
+      AND md5(replace(p.prosrc, chr(13), '')) = '265decfe838f71b3d72d536aa13b1c9b'
       AND p.proowner = 'postgres'::regrole AND p.prosecdef
       AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[]
       AND p.proacl IS NOT NULL
@@ -33,10 +34,7 @@ BEGIN
   v_actor := auth.uid();
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
   IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
-  IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND is_active = true
-       AND (role = 'admin' OR (role = 'sales_rep' AND NOT coalesce('jobs' = ANY (denied_pages), false)))) THEN
-    RAISE EXCEPTION 'INSUFFICIENT_ROLE';
-  END IF;
+  IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep')) THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
 
   IF p_idempotency_key IS NOT NULL THEN
     SELECT result INTO v_existing FROM idempotency_keys WHERE idempotency_key = p_idempotency_key AND operation = 'create_job_from_quote_section';
@@ -49,12 +47,12 @@ BEGIN
   -- transaction is mid-way through accepting or closing.
   SELECT q.* INTO v_quote FROM quotes q WHERE q.id = p_quote_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Quote not found: %', p_quote_id; END IF;
-  -- Access can change while the request waits on the booking. Hold the
-  -- current permission through commit, after taking the booking lock.
-  PERFORM 1 FROM profiles WHERE id = v_actor AND is_active = true
-    AND (role = 'admin' OR (role = 'sales_rep' AND NOT coalesce('jobs' = ANY (denied_pages), false)))
-    FOR SHARE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
+  -- #3866 (Mason 2026-12-14): only an active admin, or the active sales rep saved as the booking's rep, may
+  -- schedule from it. Read under the row lock above, so an admin changing the rep serializes with this call.
+  IF NOT EXISTS (SELECT 1 FROM profiles pr WHERE pr.id = v_actor AND pr.is_active = true
+                   AND (pr.role = 'admin' OR (pr.role = 'sales_rep' AND pr.id = v_quote.salesman_id))) THEN
+    RAISE EXCEPTION 'QUOTE_NOT_YOUR_BOOKING: only this booking''s rep or an admin can schedule a job from it' USING ERRCODE = '42501';
+  END IF;
   IF NOT v_quote.is_planned THEN RAISE EXCEPTION 'Quote must be marked as planned to schedule a job'; END IF;
 
   -- U5<<< #103: an 'accepted' booking was converted to a chemical SALE (order +
@@ -173,7 +171,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._create_job_from_quote_section_replay_impl_20261015(uuid,uuid,uuid,text)')
-      AND md5(replace(p.prosrc, chr(13), '')) = '39e2a0760dcfe680d294bb1262d27ee4'
+      AND md5(replace(p.prosrc, chr(13), '')) = '64a8dd0ca3457e3408a8e3a5dd3f43b4'
       AND p.proowner = 'postgres'::regrole AND p.prosecdef
       AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[]
       AND p.proacl IS NOT NULL

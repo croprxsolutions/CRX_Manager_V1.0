@@ -1245,8 +1245,7 @@ export default function QuoteBuilder() {
   // schedule, both roles of that page; pagePermissions is not imported here because it pulls in every page (proof 5).
   const canOpenJobs = isAdmin || !deniedPages.includes('jobs');
   const bookingTakesJobs = isPlanned && !['accepted', 'declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short'].includes(currentStatus);
-  // The booking's rep also needs Job Schedule access, matching the database check (#3577).
-  const canScheduleJobs = bookingTakesJobs && (isAdmin || (isBookingRep && canOpenJobs));
+  const canScheduleJobs = bookingTakesJobs && (isAdmin || isBookingRep);
   // Another rep sees why the button is missing (UI_PATTERNS: hide denied actions and say why), once the rep is known.
   const scheduleBlockedNotRep = bookingTakesJobs && profile?.role === 'sales_rep' && !isBookingRep && loadedQuoteOwner?.quoteId === quoteId;
   // Show an inline explanation where the Schedule-Job button would be, on an

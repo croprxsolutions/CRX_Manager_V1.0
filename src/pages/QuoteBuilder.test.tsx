@@ -597,8 +597,8 @@ describe('QuoteBuilder', () => {
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(false);
   });
 
-  // #3866: the booking's saved rep (salesman_id) schedules even when someone else created the draft, without saving it;
-  // #3577: that rep also needs Job Schedule access.
+  // #3866: the booking's saved rep (salesman_id) schedules even when someone else created the draft, without saving it,
+  // and even without the Job Schedule page (Mason 2026-12-14), staying on the booking instead of opening the job.
   it.each(['allowed', 'denied', 'mixed units'])('the booking rep schedules on a draft someone else created, separate from editing (%s)', async (scenario) => {
     if (scenario === 'denied') authState.denied = ['jobs'];
     authState.role = 'sales_rep';
@@ -614,10 +614,6 @@ describe('QuoteBuilder', () => {
     }));
     renderQuoteBuilder(quote.id);
     expect(await screen.findByText(/Only this draft’s creator or an admin can edit it/)).toBeInTheDocument();
-    if (scenario === 'denied') {
-      expect(screen.queryByRole('button', { name: 'Schedule job' })).not.toBeInTheDocument();
-      return;
-    }
     const schedule = await screen.findByRole('button', { name: 'Schedule job' });
     expect(schedule).toBeEnabled();
     fireEvent.click(schedule);
@@ -630,6 +626,11 @@ describe('QuoteBuilder', () => {
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/Price unit.*stock unit/)));
       expect(mockNavigate).not.toHaveBeenCalledWith('/jobs/job-1881');
       expect(schedule).toBeEnabled();
+      return;
+    }
+    if (scenario === 'denied') {
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringMatching(/^Job .*scheduled from/)));
+      expect(mockNavigate).not.toHaveBeenCalledWith('/jobs/job-1881');
       return;
     }
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/jobs/job-1881'));

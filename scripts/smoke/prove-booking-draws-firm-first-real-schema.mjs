@@ -314,26 +314,25 @@ function schedulingChecks() {
   const rep = randomUUID();
   psql(`INSERT INTO auth.users(id,email,raw_user_meta_data)
     VALUES ('${rep}', '${rep}@example.invalid', '{"full_name":"[DFF] Other Rep","role":"sales_rep"}');`);
-  const access = allowed => psql(`BEGIN; ${claims(ADMIN)}
-    UPDATE public.profiles SET denied_pages = '${allowed ? '{}' : '{jobs}'}' WHERE id = '${rep}'; COMMIT;`);
+  // #3866 (Mason 2026-12-14): only an admin or the booking's saved rep schedules, Job Schedule page or not.
+  psql(`BEGIN; ${claims(ADMIN)} UPDATE public.profiles SET denied_pages = '{jobs}' WHERE id = '${rep}'; COMMIT;`);
   const scheduleAsRep = (j, token) => rpc(rep,
     `public.create_job_from_quote_section('${j.q}', '${j.a}', '${rep}', '${token}')`);
   const bad = key('unit'), ok = key('access');
   const initial = [current(mixed.q), holdRows(mixed.q), holdRows(good.q), jobDraws()];
-  access(false);
-  assert.match(scheduleAsRep(good,ok).out, /INSUFFICIENT_ROLE/);
-  access(true);
+  assert.match(scheduleAsRep(good,ok).out, /QUOTE_NOT_YOUR_BOOKING/);
+  psql(`UPDATE public.quotes SET salesman_id = '${rep}' WHERE id IN ('${mixed.q}', '${good.q}');`);
+  const afterRep = [current(mixed.q), holdRows(mixed.q), holdRows(good.q), jobDraws()];
   assert.match(scheduleAsRep(mixed,bad).out, /JOB_QUOTE_UNIT_MISMATCH/);
-  assert.deepEqual([current(mixed.q), holdRows(mixed.q), holdRows(good.q), jobDraws()], initial);
+  assert.deepEqual([current(mixed.q), holdRows(mixed.q), holdRows(good.q), jobDraws()], afterRep);
+  assert.deepEqual([holdRows(mixed.q), holdRows(good.q), jobDraws()], initial.slice(1));
   assert.equal(scalar(`SELECT count(*) FROM public.idempotency_keys WHERE idempotency_key IN ('${bad}','${ok}');`), '0');
   assert.equal(scalar(`SELECT count(*) FROM public.jobs WHERE quote_id IN ('${mixed.q}','${good.q}');`), '0');
-  const answer = must(scheduleAsRep(good,ok), 'another authorized rep');
+  const answer = must(scheduleAsRep(good,ok), 'the booking rep without the Job Schedule page');
   assert.deepEqual(must(scheduleAsRep(good,ok),'replay'), answer);
   assert.equal(jobState(answer.job_id), '12:12');
-  access(false);
-  assert.match(scheduleAsRep(good,ok).out, /INSUFFICIENT_ROLE/);
   assert.equal(scalar(`SELECT count(*) FROM public.jobs WHERE quote_id='${good.q}';`), '1');
-  console.log('PASS cross-rep scheduling, access on retry, mixed units refused without changing booking, holds or receipts');
+  console.log('PASS another rep refused, booking rep schedules without the Job Schedule page and replays, mixed units refused without changing booking, holds or receipts');
 }
 
 function editedUnits() {

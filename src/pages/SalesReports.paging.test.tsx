@@ -247,11 +247,11 @@ describe('Sales Reports screen fixes', () => {
     expect(card('Total Revenue')).toHaveTextContent('$30');
   });
 
-  it('#3486: adds revenue as whole cents (ten $0.05 lines show $1, not the float $0)', async () => {
+  it('#3486: adds ten $0.05 lines and displays the exact cents', async () => {
     H.functions.get_sales_detail_report = Array.from({ length: 10 }, (_, i) => ({ ...line(i), unit_price: 0.05, total_price: 0.05 }));
     render(<MemoryRouter><SalesReports /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('10'));
-    expect(card('Total Revenue')).toHaveTextContent(/^Total Revenue\$1$/);
+    expect(card('Total Revenue')).toHaveTextContent(/^Total Revenue\$0\.50$/);
   });
 
   it('#3487: a detail reply with no list, no error and no count shows the load error, not an empty report', async () => {
@@ -276,6 +276,38 @@ describe('Sales Reports screen fixes', () => {
     expect(exportToCSV).not.toHaveBeenCalled();
     expect(H.toast).toHaveBeenCalledWith('info', 'Nothing to export: this report has no rows.');
     expect(H.toast).not.toHaveBeenCalledWith('success', 'CSV exported');
+  });
+
+  it.each(['detail', 'by_product'])('#3680: passes an end date alone to the %s PDF', async (tab) => {
+    H.replies.get_sales_report_with_total = () => Promise.resolve(reply(10));
+    render(<MemoryRouter initialEntries={['/?tab=' + tab]}><SalesReports /></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-10-31' } });
+    const pdf = screen.getByRole('button', { name: 'PDF' });
+    await waitFor(() => expect(pdf).toBeEnabled());
+    fireEvent.click(pdf);
+    expect(H.pdf.mock.calls[0][0].dateRange).toEqual({ start: '', end: '2026-10-31' });
+  });
+
+  it('#3681: reports a PDF load failure without claiming a download', async () => {
+    H.pdf.mockRejectedValueOnce(new Error('chunk unavailable'));
+    render(<MemoryRouter><SalesReports /></MemoryRouter>);
+    const pdf = screen.getByRole('button', { name: 'PDF' });
+    await waitFor(() => expect(pdf).toBeEnabled());
+    fireEvent.click(pdf);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/PDF/)));
+    expect(H.toast).not.toHaveBeenCalledWith('success', 'PDF downloaded');
+  });
+
+  it('#3682: ignores a grouped failure after leaving Sales Reports', async () => {
+    let finish!: (value: unknown) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    H.replies.get_sales_report_with_total = () => pending;
+    const view = render(<MemoryRouter initialEntries={['/?tab=by_product']}><SalesReports /></MemoryRouter>);
+    expect(H.replyArgs).toHaveLength(1);
+    view.unmount();
+    finish({ data: null, error: { message: 'late failure' } });
+    await pending;
+    expect(H.toast).not.toHaveBeenCalled();
   });
 
   it('#3520: an end date alone shows the Clear button', async () => {

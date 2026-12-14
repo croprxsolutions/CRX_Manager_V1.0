@@ -42,7 +42,15 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { applyTableSearchSort } from '../lib/tableSearchSort';
 
 const CANCELLABLE = ['draft', 'submitted'];
-const PO_SEARCH_KEYS = ['po_number', 'vendor'];
+const PO_SEARCH_KEYS = ['po_number', 'vendor', 'vendorReference'];
+
+function importReference({ notes }: PurchaseOrder) {
+  if (!notes?.startsWith('Imported from PDF: ')) return '';
+  const marker = '. Vendor ref: ';
+  const start = notes.lastIndexOf(marker);
+  return start < 0 ? '' : notes.slice(start + marker.length).split('. Vendor date: ')[0].trim();
+}
+
 const OUTSTANDING_SEARCH_KEYS = ['product_name', 'vendor', 'po_number'];
 const isCancellable = (po: PurchaseOrder) => CANCELLABLE.includes(po.status);
 const isOverdue = (date: string | null, today: string) => !!date && date < today;
@@ -278,7 +286,8 @@ export default function PurchaseOrders() {
     return true;
   });
 
-  const visiblePOs = applyTableSearchSort(filtered, PO_SEARCH_KEYS, poSearch.trim(), null, 'asc');
+  const searchablePOs = filtered.map(po => ({ ...po, vendorReference: importReference(po) }));
+  const visiblePOs = applyTableSearchSort(searchablePOs, PO_SEARCH_KEYS, poSearch.trim(), null, 'asc');
   const selectablePOs = visiblePOs.filter(isCancellable);
 
   /* ─── Outstanding items stats & filtering ─── */
@@ -330,7 +339,15 @@ export default function PurchaseOrders() {
       key: 'po_number',
       header: 'PO #',
       sortable: true,
-      render: (row) => <span className="font-medium text-nav-dark">{row.po_number}</span>,
+      render: (row) => {
+        const reference = importReference(row);
+        return (
+          <>
+            <span className="font-medium text-nav-dark">{row.po_number}</span>
+            {reference && <span className="block break-all text-xs text-secondary">Vendor ref: {reference}</span>}
+          </>
+        );
+      },
     },
     { key: 'vendor', header: 'Vendor', sortable: true },
     {
@@ -748,10 +765,12 @@ export default function PurchaseOrders() {
                 searchValue={poSearch}
                 onSearchChange={setPoSearch}
                 onRowClick={(row) => navigate(`/purchase-orders/${row.id}`)}
-                emptyTitle="No purchase orders"
-                emptyDescription="Create a PO to order products from vendors"
+                emptyTitle={poSearch.trim() ? 'No matching purchase orders' : 'No purchase orders'}
+                emptyDescription={poSearch.trim()
+                  ? 'Try the vendor or PO number. If an import was unconfirmed, ask an admin to check before importing again.'
+                  : 'Create a PO to order products from vendors'}
                 emptyAction={
-                  canManagePO ? (
+                  canManagePO && !poSearch.trim() ? (
                     <Button icon={<Plus className="w-4 h-4" />} onClick={() => navigate('/purchase-orders/new')}>
                       New PO
                     </Button>
@@ -921,7 +940,16 @@ export default function PurchaseOrders() {
       <BulkPOImport
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        onSuccess={() => { setImportOpen(false); fetchPOs(); }}
+        onSuccess={(reference) => {
+          setImportOpen(false);
+          if (reference) {
+            clearSelection();
+            setStatusFilter('');
+            setCostReviewOnly(false);
+            setPoSearch(reference);
+          }
+          fetchPOs();
+        }}
       />
 
       <BulkDeleteConfirmModal

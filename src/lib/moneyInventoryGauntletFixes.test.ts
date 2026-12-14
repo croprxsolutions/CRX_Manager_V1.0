@@ -629,7 +629,7 @@ describe('money and inventory gauntlet fixes', () => {
     expect(browserRetry).toContain('return value.trim();');
     expect(browserRetry).toContain('BULK_PO_DOCUMENT_CONTENT_CONFLICT');
     expect(browserRetry).toContain(
-      'In Supplier POs, search this vendor and invoice number, then edit it instead.',
+      'In Supplier POs, search by invoice reference or vendor, then edit it instead.',
     );
   });
 

@@ -332,7 +332,7 @@ describe('BulkPOImport', () => {
         if (saveCalls === 1) {
           return { data: { po_id: 'po-new', status: 'saved', po_number: 'PO-1001' }, error: null };
         }
-        return { data: null, error: new Error('temporary save failure') };
+        return { data: null, status: 400, error: { code: '23514', message: 'Invalid order' } };
       }
       return { data: null, error: new Error(`Unexpected RPC: ${name}`) };
     });
@@ -366,7 +366,7 @@ describe('BulkPOImport', () => {
         if (saveCalls === 1) {
           return { data: { po_id: 'po-new', status: 'saved', po_number: 'PO-1001' }, error: null };
         }
-        return { data: null, error: new Error('temporary save failure') };
+        return { data: null, status: 400, error: { code: '23514', message: 'Invalid order' } };
       }
       return { data: null, error: new Error(`Unexpected RPC: ${name}`) };
     });
@@ -397,7 +397,7 @@ describe('BulkPOImport', () => {
       if (saveCalls === 1) {
         return { data: { po_id: 'po-existing', status: 'already_imported', po_number: 'PO-9001' }, error: null };
       }
-      if (saveCalls === 2) return { data: null, error: new Error('temporary save failure') };
+      if (saveCalls === 2) return { data: null, status: 400, error: { code: '23514', message: 'Invalid order' } };
       return { data: { po_id: 'po-new', status: 'saved', po_number: 'PO-9002' }, error: null };
     });
 
@@ -457,7 +457,7 @@ describe('BulkPOImport', () => {
     expect(screen.queryByText('EARLIER.pdf')).not.toBeInTheDocument();
   });
 
-  it.each(['timeout', 'gateway timeout', 'incomplete receipt'])('retries the same document after %s', async problem => {
+  it.each(['timeout', 'gateway timeout', 'rate limit', 'incomplete receipt'])('retries the same document after %s', async problem => {
     const timer = vi.spyOn(globalThis, 'setTimeout');
     if (problem === 'timeout') {
       mocks.rpc.mockImplementationOnce(() => new Promise(resolve => {
@@ -465,8 +465,8 @@ describe('BulkPOImport', () => {
         signal.addEventListener('abort', () => resolve({ status: 0, error: { message: 'Timed out' }, data: null }));
       }));
     } else {
-      mocks.rpc.mockResolvedValueOnce(problem === 'gateway timeout'
-        ? { status: 504, error: { message: 'Gateway timeout' }, data: null }
+      mocks.rpc.mockResolvedValueOnce(problem === 'gateway timeout' || problem === 'rate limit'
+        ? { status: problem === 'rate limit' ? 429 : 504, error: { message: 'Gateway timeout' }, data: null }
         : { data: { po_number: 'PO-1001' }, error: null });
     }
     render(<BulkPOImport {...defaultProps} />);
@@ -486,6 +486,7 @@ describe('BulkPOImport', () => {
     expect(mocks.abortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
     const ref = screen.getByDisplayValue('RETRY.pdf');
     expect(ref).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Choose Different Files' })).toBeDisabled();
     expect(screen.getByDisplayValue('NEXT.pdf')).toBeEnabled();
     expect(mocks.rpc).toHaveBeenCalledTimes(1);
     fireEvent.change(ref, { target: { value: 'REKEYED' } });
@@ -498,13 +499,43 @@ describe('BulkPOImport', () => {
     expect(mocks.rpc.mock.calls[0][1]).toEqual(mocks.rpc.mock.calls[1][1]);
   });
 
+  it('asks the list to find the unconfirmed reference on close', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, status: 429, error: { message: 'Rate limited' } });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'LOST.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('ask an admin');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(defaultProps.onSuccess).toHaveBeenCalledWith('LOST.pdf');
+  });
+
+  it('offers to correct the unit after a lost reply followed by a definite unit refusal', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, status: 400, error: { message: 'No confirmation' } })
+      .mockResolvedValueOnce({ data: null, status: 400, error: { code: '23514', message: 'LINE_UNIT_NOT_STOCK_UNIT: Enter the quantity in cases.' } });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'CASE.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save unconfirmed');
+    expect(screen.getByDisplayValue('GAL')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(screen.getByDisplayValue('GAL')).toBeEnabled());
+    expect(mocks.toast).toHaveBeenCalledWith('error', 'CASE.pdf: Nothing was saved. Enter the quantity in cases.');
+    expect(mocks.rpc.mock.calls[0][1]).toEqual(mocks.rpc.mock.calls[1][1]);
+  });
+
   it('shows cumulative counts when a failed row becomes a duplicate on retry', async () => {
     let saveCalls = 0;
     mocks.rpc.mockImplementation(async (name: string) => {
       if (name !== 'save_purchase_order') throw new Error(`Unexpected RPC: ${name}`);
       saveCalls++;
       if (saveCalls === 1) return { data: { po_id: 'po-401', status: 'saved', po_number: 'PO-1001' }, error: null };
-      if (saveCalls === 2) return { data: null, error: new Error('temporary save failure') };
+      if (saveCalls === 2) return { data: null, status: 400, error: { code: '23514', message: 'Invalid order' } };
       return { data: { po_id: 'po-existing', status: 'already_imported', po_number: 'PO-1002' }, error: null };
     });
 
@@ -547,7 +578,7 @@ describe('BulkPOImport', () => {
       if (saveCalls === 1) {
         return new Promise((resolve) => { resolveFirstSave = resolve; });
       }
-      if (saveCalls === 2) return { data: null, error: new Error('temporary save failure') };
+      if (saveCalls === 2) return { data: null, status: 400, error: { code: '23514', message: 'Invalid order' } };
       return { data: { po_id: 'po-202', status: 'saved', po_number: 'PO-1002' }, error: null };
     });
 

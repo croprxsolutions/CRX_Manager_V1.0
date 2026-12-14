@@ -97,6 +97,24 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Cancelled 1 purchase order(s)'));
   });
 
+  it('finds an imported draft by supplier reference without matching unrelated notes', async () => {
+    H.orders = [
+      { ...PO, status: 'draft', notes: 'Imported from PDF: first.pdf. Vendor ref: INV.503-B. Vendor date: 2026-12-01' },
+      { ...PO, id: 'po2', po_number: 'PO-1002', notes: 'Compare to INV.503-B' },
+      { ...PO, id: 'po3', po_number: 'PO-1003', notes: 'Imported from PDF: INV.503-B.pdf. Vendor ref: ABC-42' },
+    ];
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    await screen.findByText('PO-1003');
+    const search = screen.getByRole('textbox', { name: 'Search purchase orders...' });
+    fireEvent.change(search, { target: { value: 'inv.503-b' } });
+    expect(screen.getByText('PO-1001')).toBeInTheDocument();
+    expect(screen.getByText('Vendor ref: INV.503-B')).toBeInTheDocument();
+    expect(screen.queryByText('PO-1002')).not.toBeInTheDocument();
+    expect(screen.queryByText('PO-1003')).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: 'ABC-42' } });
+    expect(screen.getByText('PO-1003')).toBeInTheDocument();
+  });
+
   it('drops hidden selections and cancels only the rows matched by search', async () => {
     H.orders.push({ ...PO, id: 'po2', po_number: 'PO-1002', vendor: 'Second Vendor' });
     render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
@@ -106,6 +124,7 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
 
     const search = screen.getByRole('textbox', { name: 'Search purchase orders...' });
     fireEvent.change(search, { target: { value: 'no match' } });
+    expect(screen.getByText(/ask an admin to check before importing again/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Select All' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Cancel POs' })).not.toBeInTheDocument();
 

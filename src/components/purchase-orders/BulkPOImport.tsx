@@ -73,7 +73,7 @@ interface ParsedPO {
 interface BulkPOImportProps {
   open: boolean;
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (unconfirmedReference?: string) => void;
 }
 
 // ---------- helpers ----------
@@ -492,7 +492,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
 
     try {
       for (const po of importable) {
-        let awaitingReceipt = false;
+        let awaitingReceipt = !!po.unconfirmed;
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
           if (po.items.some((item) => item.quantity_ordered > 0 && !item.matched_product)) {
@@ -587,7 +587,11 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
           }).abortSignal(controller.signal);
 
           if (poError) {
-            awaitingReceipt = controller.signal.aborted || status === 0 || status === 408 || status >= 500;
+            // A gateway response alone does not establish that the transaction rolled back.
+            const refused = status >= 400 && status < 500 && status !== 408 && status !== 429
+              && /^(?:22[A-Z0-9]{3}|23[A-Z0-9]{3}|P0001)$/.test(poError.code);
+            const invalidLine = poError.code === '23514' && /^(WHOLE_ITEMS_ONLY|LINE_UNIT_NOT_STOCK_UNIT):/.test(poError.message);
+            awaitingReceipt = controller.signal.aborted || !refused || (!!po.unconfirmed && !invalidLine);
             throw poError;
           }
           if (!poData) throw new Error('Missing purchase order receipt');
@@ -637,7 +641,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
             failedCount++;
             break;
           }
-          if (po.unconfirmed && typeof error === 'object' && error !== null && 'message' in error && String(error.message).includes('WHOLE_ITEMS_ONLY')) {
+          if (po.unconfirmed) {
             setParsedPOs(current => current?.map(row => row.source_index === po.source_index
               ? { ...row, unconfirmed: false } : row) ?? null);
           }
@@ -691,10 +695,11 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
 
   const handleClose = () => {
     if (importingRef.current) return;
+    const unresolved = parsedPOs?.find(row => row.unconfirmed && !confirmedSourceIndicesRef.current.has(row.source_index));
     clearBatch();
     if (refreshNeededRef.current) {
       refreshNeededRef.current = false;
-      onSuccess();
+      onSuccess(unresolved?.invoice_number.trim());
     } else {
       onClose();
     }
@@ -734,6 +739,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
       && positiveItems.every((item) => item.matched_product)
       && (!isAdmin || savedLinesHaveWholeCentCosts(po));
   }) ?? [];
+  const hasUnconfirmed = parsedPOs?.some(po => po.unconfirmed && !confirmedSourceIndices.has(po.source_index));
   const totalImportableItems = importablePOs.reduce((sum, po) => sum + po.items.filter(item => item.quantity_ordered > 0).length, 0);
 
   const filteredProducts = products.filter((p) => {
@@ -872,7 +878,9 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                       </div>
                       {po.unconfirmed && !confirmedThisSession && (
                         <p role="alert" className="text-xs text-red-700">
-                          Save unconfirmed. Later orders are paused. Retry this order unchanged. Check Supplier POs before starting a new import.
+                          Save unconfirmed. Later orders are paused. Retry this order unchanged or close to search Supplier POs
+                          for this vendor reference. If no match appears, ask an admin to check before importing again.
+                          Do not change the vendor or reference to start over.
                         </p>
                       )}
                       {alreadyImported && !createdThisSession && (
@@ -917,7 +925,10 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                             <div className="flex items-center justify-between mb-1">
                               <p className="text-xs font-medium text-amber-800">Parse warnings:</p>
                               <button
-                                onClick={() => setShowRawText(showRawText === po.source_index ? null : po.source_index)}
+                                onClick={() => {
+                                  if (importingRef.current) return;
+                                  setShowRawText(showRawText === po.source_index ? null : po.source_index);
+                                }}
                                 className="text-xs text-amber-700 underline hover:text-amber-900"
                               >
                                 {showRawText === po.source_index ? 'Hide raw text' : 'Show raw text (debug)'}
@@ -1007,6 +1018,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                                       {item.matched_product ? (
                                         <button
                                           onClick={() => {
+                                            if (importingRef.current) return;
                                             setProductSearchOpen({ poIdx, itemIdx });
                                             setProductQuery('');
                                           }}
@@ -1020,6 +1032,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                                       ) : (
                                         <button
                                           onClick={() => {
+                                            if (importingRef.current) return;
                                             setProductSearchOpen({ poIdx, itemIdx });
                                             setProductQuery(item.extracted_name);
                                           }}
@@ -1136,7 +1149,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
 
             {/* Action buttons */}
             <div className="flex justify-between items-center pt-2">
-              <Button variant="secondary" onClick={() => { if (!importingRef.current) clearBatch(); }}>
+              <Button variant="secondary" disabled={uploading || hasUnconfirmed}
+                onClick={() => { if (!importingRef.current && !hasUnconfirmed) clearBatch(); }}>
                 Choose Different Files
               </Button>
               <Button onClick={handleImport} disabled={uploading || importablePOs.length === 0}>

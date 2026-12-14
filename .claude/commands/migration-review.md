@@ -1,6 +1,6 @@
 Use "is this migration safe?" or "review this migration" to check a CRX database change. Review alone never authorizes application.
 
-For review-only requests complete Steps 1–2, verify the evidence below and report. Never create, replace or delete proof files for a question. Inline SQL is review-only. Steps 3–5 require a separately authorized delivery task with a migration file on disk.
+Review questions, inline SQL and staging tasks end after Step 2. Never stamp, replace or delete apply proofs for those tasks. Staging delivery uses the Database workflow. Steps 3–5 are Claude-only, exclusively for a separately authorized production apply on a release or hotfix with a migration file under the full ship gates.
 
 ## What this catches
 The B7/B8/B9 (2026-05-26) class and the March-2026 40-bug class: anon-EXECUTE-able SECURITY DEFINER DML, missing `search_path`, missing RLS on new tables, actor-forgery, CHECK-constraint regressions, function-overload collisions, column-name drift, and `updated_at` writes on tables that lack the column.
@@ -13,18 +13,20 @@ The argument is the migration file path (preferred), e.g. `supabase/migrations/2
 ### 2. Run the workflow
 The coordinator verifies current read-only catalog evidence for the authorized database target and the affected objects, including constraints and types. Record the target, revision, time, sources and coverage. A registry or repository snapshot alone cannot establish a clean database review. If current evidence cannot be obtained, mark coverage incomplete. Never switch targets.
 
-Use Claude's `migration-review` Workflow where available. Reuse verified individual responses for this exact scope from the run when available. If results are missing, dispatch the same three named read-only reviewers directly for missing evidence and collect their separate responses. For each blocker collect two independent skeptic responses before dismissing it. Preserve every unresolved finding. If a required reviewer cannot run, report the gap. Direct reviews never replace the delivery proof wrapper.
+For staging or any restricted scope, use the three named reviewers directly. Give each reviewer and skeptic the exact target, migration revision, sanitized catalog evidence and read-only limits. Verify their evidence matches. Never invoke the live Workflow or production tools for staging. With no verified target or insufficient evidence, report incomplete coverage.
 
-Workflow arguments:
+For an authorized production review use Claude's `migration-review` Workflow only if it can provide individual results. Otherwise use the same direct process from the outset. Reuse matching evidence. Collect two independent skeptic responses for each dismissed blocker. Direct reviews never replace the delivery gate.
+
+Production Workflow arguments only:
 - file on disk:  `args = { file: '<path>' }`
 - inline SQL:    `args = { name: '<name>', sql: '<the SQL>' }`
 
 The workflow runs `rls-security-reviewer` + `migration-drift-reviewer` + `typescript-types-drift-reviewer` in parallel, then has independent skeptics try to **refute** every BLOCKER (a blocker is only dropped if BOTH skeptics refute it — security-conservative). It returns:
 `{ migration, verdict: 'clean' | 'blocked', realBlockers[], refutedBlockers[], allFindings[], reviewers[] }`.
 
-Check the actual responses of all three reviewers and both independent refutations for each dismissed blocker. A reviewer list or a workflow label alone is insufficient. Missing results, unverified findings or an unresolved HIGH or BLOCKER mean incomplete or blocked. Never call that clean or proceed to proof. Report findings, refutations and gaps. Stop here for questions and inline SQL.
+Check the actual responses of all three reviewers and both independent refutations for each dismissed blocker. A reviewer list or a workflow label alone is insufficient. Missing results, unverified findings or an unresolved HIGH or BLOCKER mean incomplete or blocked. Never call that clean or proceed to proof. Report findings, refutations and gaps. Stop here unless Claude is handling an authorized production release or hotfix apply under ship Step 5.
 
-### 3a. Verified clean verdict during authorized delivery
+### 3a. Verified clean verdict for a gated live apply only
 1. Stamp the proof with the sanctioned wrapper — do NOT hand-write the JSON (it computes
    the timestamp, the guard's slug rule, and the content-binding `queryHash` from the
    on-disk file itself):

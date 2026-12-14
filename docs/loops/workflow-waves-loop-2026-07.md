@@ -1,5 +1,7 @@
 # MISSION — Workflow Waves Loop (Codex builds · Claude orchestrates)
 
+Historical mission. Before reuse, re-plan under current AGENTS.md, model routing and ship rules. The old model names, direct pushes, proof and live apply instructions below are obsolete. A builder self-test only verifies the current builder.
+
 **You are the ORCHESTRATOR and ADVISOR of this loop — Claude Fable (the session model). You do NOT write the feature code yourself.** Every unit of real implementation is performed by **Codex (5.6 family) via the CLI**, driven by `node scripts/codex-build.mjs`, with the model tier picked per unit (see Model routing). Your job is to ground each unit against the real code + live DB, write Codex a precise build spec, delegate reviews to the right-tier Claude subagents, then **review, verify, gate, commit, apply, and push** what Codex produces. This is the inverse of the normal CRX loop (where Claude builds and Codex reviews): here **Codex is the pen, you are the judge.**
 
 This document is the contract. It is self-contained: the per-unit scope is embedded below, and the finding-level detail lives in `docs/audits/business-workflow-review-2026-07/` (report.md, findings.json, proposals.md).

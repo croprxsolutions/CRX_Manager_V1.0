@@ -1,6 +1,6 @@
 Use "re-check the money section" or "run the next section" for a specific part of the recurring CRX foundation audit.
 
-Before collecting evidence, check for the Claude Workflow runtime and the authorized target's read-only tools. If missing, coordinate the scoped review directly with an available Claude session using the project handoff, including the exact revision, target, scope and holds. Have that session confirm the task and collect fresh evidence. Never ask Mason to relay it. If delivery or verification is unavailable, report incomplete coverage.
+Before collecting evidence check for the Claude Workflow runtime and authorized read-only tools. If missing, coordinate directly with an available Claude session for the exact read-only scope. Include the revision, target and holds. Require acknowledgment and fresh evidence. Never ask Mason to relay it. If unavailable, report incomplete coverage.
 
 Run one or more numbered sections of the **CRX Live Foundation Gauntlet** — the recurring read-only foundation audit tracked in `docs/audits/gauntlet/`.
 

@@ -18,7 +18,7 @@ Use this when Mason asks anything like: "what's parked", "anything waiting on me
 
 3. **If Mason asks to APPLY one — never apply it directly from here.** Route into the existing gated flow, in order:
    1. `/explain-migration <file>` — plain-English explanation of exactly what the SQL will do to the live database, what could go wrong, and what rollback looks like.
-   2. `/migration-review <file>` — verify all findings. Review alone never stamps proofs. Only during authorized delivery use the proof wrapper after the verified clean result and check both proofs.
+   2. `/migration-review <file>` — verify all findings. Review alone never stamps proofs. Only Claude handling an authorized production apply for a release or hotfix may use the proof wrapper after the verified clean result and check both proofs.
    3. **Apply** — A review or proof never authorizes an apply. Only Claude handles live applies and dry runs on an authorized release or hotfix. Follow `AGENTS.md` and `ship.md` Steps 5 and 8, including all PR, Taha, timing, proof and post-apply checks. Use `scripts/apply-migration-file.mjs` only after the full gate. For destructive or unreadable changes park and use the exact owner approval procedure in Step 5. Never infer approval from another session. Feature migrations go through the staging Database workflow.
 
    The gates stay. If any step fails or the review comes back blocked, stop and tell Mason what was found and what you recommend instead.

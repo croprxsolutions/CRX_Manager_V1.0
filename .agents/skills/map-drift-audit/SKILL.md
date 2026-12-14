@@ -1,6 +1,6 @@
 ---
 name: map-drift-audit
-description: "Use \"has the workflow map drifted?\" to compare the CRX workflow map with verified source and database evidence. The audit produces one report file. Loads the canonical CRX command .claude/commands/map-drift-audit.md."
+description: "Use \"has the workflow map drifted?\" to compare the CRX workflow map with verified source and database evidence. Answer questions in chat. Loads the canonical CRX command .claude/commands/map-drift-audit.md."
 ---
 
 # Map Drift Audit

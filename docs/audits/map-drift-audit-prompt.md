@@ -95,7 +95,7 @@ So the map is the **checklist**; the live DB + code are the **truth**. Your job 
 
 ## 3. Step 0 — Freshen the map, then load its claims
 
-1. **Freshen** only in a disposable copy matching the source under review. Run `npm run generate-map` there and read the map there. Never rewrite the original tracked map. If you cannot isolate the same source, report incomplete evidence. Note the printed
+1. Use a single isolated snapshot of the exact source under review as the working root for **all** passes, map generation, source reads and comparisons. Record the revision and local changes. Verify they still match before reporting. Never mix checkout versions. Run `npm run generate-map` only in the snapshot. Stop as incomplete if isolation or fidelity fails. Note the printed
    stats line (`N routes · N RPC calls · N issues`). If `npm` isn't desired, proceed with the
    committed map but **note in the report that the map was not re-freshened**.
 2. **Load claims** into working memory:
@@ -253,7 +253,7 @@ than by missed bugs.** Prefer a short, true report over a long, speculative one.
 
 ## 7. Output — the report file
 
-Write one report at `docs/audits/<YYYY-MM-DD>-map-drift-audit.md`. Read today's Chicago date from the host with `node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"`. Leave the source checkout otherwise unchanged.
+Report in chat unless a file is requested. Only then write one report at `docs/audits/<YYYY-MM-DD>-map-drift-audit.md`. Read today's Chicago date from the host with `node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"`. Leave the source checkout otherwise unchanged.
 
 ```markdown
 # Map-Drift Audit — <YYYY-MM-DD>

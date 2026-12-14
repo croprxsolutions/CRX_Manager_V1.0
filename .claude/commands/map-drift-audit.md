@@ -1,8 +1,10 @@
-Use "has the workflow map drifted?" to compare the CRX workflow map with verified source and database evidence. The audit produces one report file.
+Use "has the workflow map drifted?" to compare the CRX workflow map with verified source and database evidence. Answer questions in chat.
+
+For a question alone, answer in chat from read-only checks. Do not generate a map, create a report file or launch a writing workflow. State what remains unverified and stop. The procedure below is for a requested full audit. Save a report only when requested.
 
 Run the **map-drift audit** — a read-only reconciliation of the app-workflow-map's claims against the live Supabase database + the actual code. Use it to diagnose whether the app's wiring (pages ↔ RPCs ↔ lifecycles ↔ RLS) has drifted from what the map shows, or after a feature/migration changes RPCs, status enums, or tables.
 
-It is **read-only**: it analyzes and writes ONE report file. It does not edit code, apply migrations, deploy, or commit.
+Use one pinned source snapshot throughout. Keep the original checkout unchanged apart from an expressly requested report. Never edit code, apply migrations, deploy or commit.
 
 ## The single source of truth
 

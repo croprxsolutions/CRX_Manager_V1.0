@@ -1,6 +1,8 @@
-Use "is my foundation solid enough to build on?" for a broad review of CRX workflows, lifecycles and business rules on the selected environment. Produce one report without changing the app or data.
+Use "is my foundation solid enough to build on?" for a broad review of CRX workflows, lifecycles and business rules on the selected environment. Answer questions in chat.
 
-Run a full, widespread review of CRX Manager's workflow logic, page/RPC connections, entity lifecycles, and cross-entity business flows — anchored on the workflow map at `docs/app-workflow-map.html` but NEVER trusting it. This is the "is my foundation solid enough to build the next feature on?" check. It is **read-only**: it analyzes and writes ONE report file. It does not edit code, apply migrations, deploy, or commit.
+For a question alone, answer in chat from read-only checks. Do not generate a map, create a report file or launch a writing workflow. State what remains unverified and stop. The procedure below is for a requested full audit. Save a report only when requested.
+
+Run a full, widespread review of CRX Manager's workflow logic, page/RPC connections, entity lifecycles, and cross-entity business flows — anchored on the workflow map at `docs/app-workflow-map.html` but NEVER trusting it. This is the "is my foundation solid enough to build the next feature on?" check. It is **read-only**: it analyzes and reports in chat or one expressly requested file. It does not edit code, apply migrations, deploy, or commit.
 
 The heavy lifting now runs as the deterministic **`review-workflow` Workflow** (`.claude/workflows/review-workflow.js`): it dispatches the four review layers in parallel and adversarially verifies every BLOCKER/HIGH finding (same-model skeptics try to refute each one to cut false positives) before it can reach the report. This command refreshes ground truth, runs that workflow, then synthesizes + writes the report.
 
@@ -18,7 +20,7 @@ Lead with **recommendations**, not just lists — for every real issue, say what
 
 ## Target — staging or production (required)
 
-Before collecting evidence, check for the Claude Workflow runtime and the authorized target's read-only tools. If missing, coordinate the scoped review directly with an available Claude session using the project handoff, including the exact revision, target, scope and holds. Have that session confirm the task and collect fresh evidence. Never ask Mason to relay it. If delivery or verification is unavailable, report incomplete coverage.
+Before collecting evidence check for the Claude Workflow runtime and authorized read-only tools. If missing, coordinate directly with an available Claude session for the exact read-only scope. Include the revision, target and holds. Require acknowledgment and fresh evidence. Never ask Mason to relay it. If unavailable, report incomplete coverage.
 
 Start the audit session in the disposable checkout from Step 0, matching the exact scoped source. Before staging access, verify the Claude project root, current directory and lock helper belong to that same checkout. Changing the shell directory alone is insufficient. If any root differs or cannot be verified, stop and restart there. Keep map generation, target checks, lock, workflow and every reviewer in that project. Verify the refreshed map is visible there. Keep the final report in the requested location.
 
@@ -78,7 +80,7 @@ De-duplicate across layers. The workflow already assigned severity and verified 
 
 ## Step 3 — Write the report
 
-Write to `docs/audits/<YYYY-MM-DD>-workflow-review.md` (get the date from a real clock — `node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"`) with this structure:
+Report in chat. Only for a requested file write to `docs/audits/<YYYY-MM-DD>-workflow-review.md` (get the date from a real clock — `node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"`) with this structure:
 
 ```markdown
 # Workflow & Business-Logic Review — <YYYY-MM-DD>

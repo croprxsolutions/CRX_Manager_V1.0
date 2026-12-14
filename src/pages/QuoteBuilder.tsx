@@ -830,7 +830,7 @@ export default function QuoteBuilder() {
   // Sales rep (PR 3b): the rep saved on the quote, and the box's value once changed (null = unchanged, so the key is
   // not sent and the server's default or the saved rep stands). An admin's own pick survives a customer change.
   // The saved rep travels with the loaded quote's owner (below); a pick belongs to the load it was made on.
-  const [pickedRep, setPickedRep] = useState<{ id: string | null; load: number } | null>(null);
+  const [pickedRep, setPickedRep] = useState<{ id: string | null; load: number; status: string } | null>(null);
   const { staff, load: staffLoad, retry: retryStaff } = useStaffDirectory(Boolean(profile?.id));
   const [quoteNumber, setQuoteNumber] = useState('');
   // Only a new quote allocates a number; an existing quote's number arrives with its row.
@@ -1226,8 +1226,9 @@ export default function QuoteBuilder() {
   // name, or for an admin the customer's assigned rep if active. A saved quote shows its saved rep.
   const self = profile?.id ? { id: profile.id, name: profile.full_name || '' } : null;
   const savedRepId = loadedQuoteOwner?.salesmanId ?? null;
-  // A pick made before the quote (re)loaded is gone: the load counter moved on.
-  const pick = pickedRep && pickedRep.load === quoteLoadCount ? pickedRep : null;
+  // A pick made before the quote (re)loaded, or before its status changed without a save (Decline, Close), is gone:
+  // the box shows the saved rep again in that same render, so the quote never looks clean with an unsaved pick (Sol r5).
+  const pick = pickedRep && pickedRep.load === quoteLoadCount && pickedRep.status === status ? pickedRep : null;
   const repDefault = quoteId ? savedRepId
     : profile?.role === 'sales_rep' ? profile.id
       : customerRepDefault(customerRow?.id === customerId ? customerRow?.assigned_sales_rep : null, staff);
@@ -1237,7 +1238,7 @@ export default function QuoteBuilder() {
   // (the server also refuses a rolled-over one).
   const repEditable = canEdit && (isAdmin
     || (profile?.role === 'sales_rep' && !!quoteId && savedRepId === null && loadedQuoteOwner?.createdBy === profile.id));
-  const pickRep = (value: string) => setPickedRep({ id: value === NO_REP ? null : value, load: quoteLoadCount });
+  const pickRep = (value: string) => setPickedRep({ id: value === NO_REP ? null : value, load: quoteLoadCount, status });
   // "Prepared by" needs the staff names; a PDF made before they load would leave the row out without saying so.
   const pdfWaitsForStaff = () => {
     // Only when the name it needs is not known yet: the signed-in person's own name always is (Sol r2 MED). A new

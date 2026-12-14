@@ -213,6 +213,21 @@ test('an admin sets, changes and clears the rep; it tracks as a change, saves, a
   await expect(unsaved(page)).toHaveCount(0);
   await test.info().attach('admin-box', { body: await page.getByTestId('sales-rep-field').screenshot(), contentType: 'image/png' });
   await test.info().attach('details-card', { body: await page.getByTestId('sales-rep-field').locator('xpath=ancestor::div[contains(@class, "grid")][1]').screenshot(), contentType: 'image/png' });
+
+  // Declining a revised quote with an unsaved pick puts the saved rep back in the box, so the declined (and any
+  // reopened) quote never shows a rep the database does not hold (Sol r5 HIGH).
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET status = 'revised', salesman_id = '${rep.id}' WHERE id = '${quoteId}'; COMMIT;`);
+  await page.reload();
+  await expect(repBox(page)).toContainText(rep.name);
+  await pickRep(page, otherAdmin.name);
+  await expect(unsaved(page)).toBeVisible();
+  await page.getByRole('button', { name: 'More actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Decline quote' }).click();
+  await page.getByRole('button', { name: 'Decline quote', exact: true }).last().click();
+  await expect(page.getByText('Declined', { exact: true }).first()).toBeVisible();
+  await expect(repBox(page)).toContainText(rep.name);
+  await expect(unsaved(page)).toHaveCount(0);
+  expect(savedRep(quoteId)).toBe(rep.id);
 });
 
 test.describe('as a sales rep', () => {

@@ -23,7 +23,7 @@ export default function NewPurchaseOrderProductPicker({
   onClose,
 }: NewPurchaseOrderProductPickerProps) {
   const [query, setQuery] = useState('');
-  const normalizedQuery = query.toLowerCase();
+  const normalizedQuery = query.trim().toLowerCase();
   const filteredProducts = products.filter((product) => !normalizedQuery
     || product.product_name.toLowerCase().includes(normalizedQuery)
     || !!product.sku?.toLowerCase().includes(normalizedQuery)

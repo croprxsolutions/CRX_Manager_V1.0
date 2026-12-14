@@ -332,10 +332,11 @@ describe('money and inventory gauntlet fixes', () => {
     expect(poInitialStatus).not.toContain("v_new_status IN ('partially_received', 'fully_received', 'cancelled')");
 
     const newPurchaseOrder = source('src/pages/NewPurchaseOrder.tsx');
-    const saveHandler = newPurchaseOrder.slice(
-      newPurchaseOrder.indexOf("const handleSave = async"),
-      newPurchaseOrder.indexOf('const filteredProducts'),
-    );
+    const saveHandlerStart = newPurchaseOrder.indexOf("const handleSave = async");
+    const saveHandlerEnd = newPurchaseOrder.indexOf('if (productsLoading)', saveHandlerStart);
+    expect(saveHandlerStart).toBeGreaterThanOrEqual(0);
+    expect(saveHandlerEnd).toBeGreaterThan(saveHandlerStart);
+    const saveHandler = newPurchaseOrder.slice(saveHandlerStart, saveHandlerEnd);
     const draftPayloadStart = saveHandler.indexOf('const poPayload = {');
     const draftPayloadEnd = saveHandler.indexOf('};', draftPayloadStart);
     expect(draftPayloadStart).toBeGreaterThanOrEqual(0);

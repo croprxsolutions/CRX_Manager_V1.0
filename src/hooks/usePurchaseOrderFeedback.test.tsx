@@ -12,12 +12,15 @@ const state = vi.hoisted(() => ({
 vi.mock('react-router-dom', () => ({ useLocation: () => state.location }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: state.toast }) }));
 vi.mock('../lib/db', () => ({
-  supabase: { auth: { getSession: async () => {
+  supabase: { auth: { onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }), getSession: async () => {
     if (state.sessionResolvedError) {
       state.sessionResolvedError = false;
       return { data: { session: null }, error: new Error('temporary session lookup failure') };
     }
-    if (state.sessionError) throw new Error('temporary session lookup failure');
+    if (state.sessionError) {
+      state.sessionError = false;
+      throw new Error('temporary session lookup failure');
+    }
     return { data: { session: state.sessionUser ? { user: { id: state.sessionUser } } : null } };
   } } },
 }));
@@ -37,6 +40,12 @@ describe('usePurchaseOrderFeedback', () => {
     const { result } = renderHook(() => usePurchaseOrderFeedback('user-1'));
     act(() => { result.current.notify('success', 'Purchase order saved'); });
     await waitFor(() => expect(state.toast).toHaveBeenCalledWith('success', 'Purchase order saved'));
+  });
+
+  it('removes supplier PO numbers from retained toast text', async () => {
+    const { result } = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    act(() => { result.current.notify('error', 'PO-2026-0042 could not be submitted'); });
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('error', 'purchase order could not be submitted'));
   });
 
   it('treats a new history entry at the same route as the active form', () => {
@@ -78,7 +87,7 @@ describe('usePurchaseOrderFeedback', () => {
     await waitFor(() => expect(state.toast).not.toHaveBeenCalled());
   });
 
-  it('shows a late reply when its original account is still signed in', async () => {
+  it('uses generic feedback after navigation while its original account is still signed in', async () => {
     const { result, rerender } = renderHook(({ userId }) => usePurchaseOrderFeedback(userId), {
       initialProps: { userId: 'user-1' },
     });
@@ -87,7 +96,47 @@ describe('usePurchaseOrderFeedback', () => {
     rerender({ userId: 'user-1' });
 
     await act(async () => { lateNotify('error', 'Earlier purchase order failed'); });
-    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('error', 'Earlier purchase order failed'));
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith(
+      'error', 'A purchase order update may have completed. Check the order list before retrying.',
+    ));
+  });
+
+  it('keeps the successful outcome after navigation and removes the order number', async () => {
+    const { result, rerender } = renderHook(({ userId }) => usePurchaseOrderFeedback(userId), {
+      initialProps: { userId: 'user-1' },
+    });
+    const lateNotify = result.current.notify;
+    act(() => { state.location = { ...state.location, key: 'after-submit', pathname: '/purchase-orders' }; });
+    rerender({ userId: 'user-1' });
+    await act(async () => { lateNotify('success', 'PO-2026-0042 submitted'); });
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('success', 'purchase order submitted'));
+  });
+
+  it('keeps a failed session-check recovery notice for its account after the form closes', async () => {
+    state.sessionError = true;
+    const first = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    act(() => { first.result.current.notify('error', 'Private order details'); });
+    first.unmount();
+    await act(async () => { await Promise.resolve(); });
+    state.sessionError = false;
+    const returned = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith(
+      'warning', 'A purchase order update may have completed. Check the order list before retrying.',
+    ));
+    returned.unmount();
+  });
+
+  it('delivers a pending recovery warning to an already-open purchase order list', async () => {
+    const list = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    const sender = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    const lateNotify = sender.result.current.notify;
+    sender.unmount();
+    state.sessionError = true;
+    await act(async () => { lateNotify('error', 'Private order details'); await Promise.resolve(); });
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith(
+      'warning', 'A purchase order update may have completed. Check the order list before retrying.',
+    ));
+    list.unmount();
   });
 
   it('does not show a late reply after the original account signs out', async () => {

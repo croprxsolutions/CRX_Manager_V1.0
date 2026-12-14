@@ -19,6 +19,9 @@ const H = vi.hoisted(() => ({
   sessionError: false,
   sessionResolvedError: false,
   sessionReads: 0,
+  sessionFailureReads: [] as number[],
+  failNoticeSessionReads: false,
+  authListener: null as null | ((event: string, session: { user: { id: string } } | null) => void),
   profileUser: 'user-1',
   deferPOFetch: false,
   releasePOFetch: null as null | (() => void),
@@ -43,6 +46,9 @@ vi.mock('../lib/db', async () => {
   const client = {
     auth: { getSession: async () => {
       H.sessionReads++;
+      if (H.sessionFailureReads.includes(H.sessionReads)) {
+        return { data: { session: null }, error: new Error('temporary session lookup failure') };
+      }
       if (H.sessionResolvedError) {
         H.sessionResolvedError = false;
         return { data: { session: null }, error: new Error('temporary session lookup failure') };
@@ -52,6 +58,9 @@ vi.mock('../lib/db', async () => {
         throw new Error('temporary session lookup failure');
       }
       return { data: { session: H.sessionUser ? { user: { id: H.sessionUser } } : null } };
+    }, onAuthStateChange: (callback: typeof H.authListener) => {
+      H.authListener = callback;
+      return { data: { subscription: { unsubscribe: () => { H.authListener = null; } } } };
     } },
     from: (table: string) => rows(
       table === 'purchase_orders' ? H.orders
@@ -69,6 +78,7 @@ vi.mock('../lib/db', async () => {
     ),
     rpc: async (name: string, args: { p_po_id?: string; p_idempotency_key?: string }) => {
       if (name !== 'cancel_purchase_order') return { data: {}, error: null };
+      if (H.failNoticeSessionReads) H.sessionFailureReads = Array.from({ length: 10 }, (_, index) => H.sessionReads + index + 1);
       H.cancelKeys.push(args.p_idempotency_key ?? '');
       H.cancelledIds.push(args.p_po_id ?? '');
       const reply = H.cancelReplies.shift() ?? { data: { status: 'cancelled', po_id: args.p_po_id }, error: null };
@@ -117,6 +127,9 @@ beforeEach(() => {
   H.sessionError = false;
   H.sessionResolvedError = false;
   H.sessionReads = 0;
+  H.sessionFailureReads = [];
+  H.failNoticeSessionReads = false;
+  H.authListener = null;
   H.deferPOFetch = false;
   H.releasePOFetch = null;
   H.profileUser = 'user-1';
@@ -166,6 +179,21 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     await waitFor(() => expect(H.cancelledIds).toEqual(['po1']));
     expect(H.toast).toHaveBeenCalledWith('success', 'Cancelled 1 purchase order(s)');
     expect(H.toast).not.toHaveBeenCalledWith('warning', expect.stringContaining('sign-in change'));
+  });
+
+  it('shows a generic order-status warning when the cancellation account check fails', async () => {
+    H.profileUser = 'warning-user';
+    H.sessionUser = 'warning-user';
+    H.cancelReplies.push({ data: null, error: { message: 'connection reset' } });
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    await screen.findByText('PO-1001');
+    H.failNoticeSessionReads = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    await cancelSelected();
+    await waitFor(() => expect(H.cancelledIds).toEqual(['po1']));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith(
+      'warning', 'We could not confirm your account during cancellation. Review order statuses before retrying.',
+    ));
   });
 
   it.each([null, { status: 'cancelled', po_id: 'another' }, { status: 'submitted', po_id: 'po1' }])('allows a retry with the same key after an unexpected reply %j', async (data) => {

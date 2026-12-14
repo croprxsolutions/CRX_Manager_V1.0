@@ -111,6 +111,7 @@ function NewPurchaseOrder() {
 
   const poIntentHash = purchaseOrderDraftIdentity(vendor, expectedDate, notes, savedPoId, items);
   useEffect(() => {
+    if (pendingWrite.current) return;
     resetSaveKey();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [poIntentHash]);
@@ -237,7 +238,7 @@ function NewPurchaseOrder() {
       ? { ...i, product_id: prod.id, unit_cost: String(prod.current_cost || ''), unit_size: prod.inventory_unit?.trim() || prod.unit_size || '', costFromAdmin: isAdmin } : i)));
     if (prod.vendor && !vendorRef.current) setVendor(vendorRef.current = prod.vendor);
     if (isAdmin) void suggestPreferredVendorCost(firstItemKey, prod);
-  }, [products, preselectProductId, isAdmin, firstItemKey, suggestPreferredVendorCost]);
+  }, [products, preselectProductId, isAdmin, firstItemKey, suggestPreferredVendorCost, writeUncertain, saving]);
 
   // A user edit to the lines: unsaved work.
   const editItems: typeof setItems = (update) => { setIsDirty(true); setItems(update); };
@@ -350,6 +351,8 @@ function NewPurchaseOrder() {
     }
 
     let confirmedDraft = savedPoNumber;
+    let draftForFailure: { id: string; number: string; status: 'draft' } | null = null;
+    const retryingUncertainWrite = pendingWrite.current;
     const startedLocation = uncertainWriteLocation.current ?? {
       key: location.key,
       pathname: location.pathname,
@@ -420,7 +423,7 @@ function NewPurchaseOrder() {
           });
 
           if (error) {
-            draftRefused = isDefinitiveRpcRejection(error);
+            draftRefused = isDefinitiveRpcRejection(error) && !retryingUncertainWrite;
             pendingWrite.current = !draftRefused;
             setWriteUncertain(!draftRefused);
             setUncertainAction(!draftRefused ? submitStatus : null);
@@ -434,6 +437,7 @@ function NewPurchaseOrder() {
           if (!result.po_number) throw new Error('Purchase order save did not return its allocated number');
           poNumber = result.po_number;
           confirmedDraft = poNumber;
+          draftForFailure = { id: poId, number: poNumber, status: 'draft' };
           pendingWrite.current = false;
           setWriteUncertain(false);
           setUncertainAction(null);
@@ -462,7 +466,7 @@ function NewPurchaseOrder() {
             p_idempotency_key: submitKey,
           });
           if (submitError) {
-            submitRefused = isDefinitiveRpcRejection(submitError);
+            submitRefused = isDefinitiveRpcRejection(submitError) && !retryingUncertainWrite;
             pendingWrite.current = !submitRefused;
             setWriteUncertain(!submitRefused);
             setUncertainAction(!submitRefused ? 'submitted' : null);
@@ -477,7 +481,8 @@ function NewPurchaseOrder() {
         }
 
         setIsDirty(false);
-        completedOnCurrentPage = isCurrent() || isCurrentAtLocation(startedLocation.pathname, startedLocation.search);
+        completedOnCurrentPage = activeLocationKey.current === startedLocation.key
+          && isCurrentAtLocation(startedLocation.pathname, startedLocation.search);
         if (completedOnCurrentPage) {
           skipUnsavedPromptRef.current = true;
           navigate(`/purchase-orders/${poId}`, { replace: true });
@@ -509,7 +514,7 @@ function NewPurchaseOrder() {
         } else if (kind === 'success' && completedOnCurrentPage) {
           notify(kind, message);
         } else if (!isCurrent()) {
-          notify(kind, `Earlier ${order === 'Purchase order' ? 'purchase order' : `order (${order})`}: ${message}`);
+          notify(kind, kind === 'success' ? message : `Earlier ${order === 'Purchase order' ? 'purchase order' : `order (${order})`}: ${message}`);
         } else {
           notify(kind, message);
         }
@@ -522,9 +527,9 @@ function NewPurchaseOrder() {
     });
     saveInProgress.current = write;
     const result = await write.finally(() => { saveInProgress.current = null; });
-    const existingPo = savedPoId && savedPoNumber
+    const existingPo = draftForFailure ?? (savedPoId && savedPoNumber
       ? { id: savedPoId, number: savedPoNumber, status: 'draft' as const }
-      : null;
+      : null);
     finishRoutedWrite({
       succeeded: writeSucceeded,
       result,

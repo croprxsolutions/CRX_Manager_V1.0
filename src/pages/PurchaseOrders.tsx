@@ -22,6 +22,7 @@ import BulkDeleteConfirmModal from '../components/ui/BulkDeleteConfirmModal';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import { useToast } from '../components/ui/Toast';
+import { usePurchaseOrderFeedback } from '../hooks/usePurchaseOrderFeedback';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
@@ -122,6 +123,7 @@ export default function PurchaseOrders() {
   useEffect(() => { authUserIdRef.current = profile?.id; }, [profile?.id]);
   const navigate = useNavigate();
   const { toast } = useToast();
+  usePurchaseOrderFeedback(profile?.id);
   const cancelIdem = useIdempotencyKey('cancel_purchase_order', profile?.id || '');
   // Purchase cost is admin-only (Mason, 2026-10-18).
   const isAdmin = role === 'admin';
@@ -160,12 +162,20 @@ export default function PurchaseOrders() {
   const canManagePO = role === 'admin' || role === 'sales_rep';
   useEffect(() => {
     if (!profile?.id || !cancellationNotice) return;
-    void isSameCancellationAccount(profile.id).then((same) => {
-      if (!same || cancellationNotices.get(profile.id) !== cancellationNotice) return;
-      cancellationNotices.delete(profile.id);
-      toast('warning', cancellationNotice);
+    const userId = profile.id;
+    const pendingNotice = cancellationNotice;
+    const revealNotice = (message: string) => {
+      if (cancellationNotices.get(userId) !== pendingNotice) return;
+      cancellationNotices.delete(userId);
+      toast('warning', message);
       for (const listener of cancellationListeners) listener();
-    }).catch(() => undefined);
+    };
+    void isSameCancellationAccount(userId).then((same) => {
+      if (same) revealNotice(pendingNotice);
+      else if (same === null && authUserIdRef.current === userId) {
+        revealNotice('We could not confirm your account during cancellation. Review order statuses before retrying.');
+      }
+    });
   }, [cancellationNotice, profile?.id, toast]);
   const canBulkAction = canManagePO && !cancelling;
 

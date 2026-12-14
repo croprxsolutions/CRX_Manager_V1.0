@@ -260,8 +260,8 @@ import { Plus, Edit, Trash2, Search } from 'lucide-react';
 - Tables: use the shared DataTable/table components
 - Modals: use the shared Modal component
 - Forms: standard controlled inputs with `useState`
-- Loading states: show a spinner or skeleton while `loading === true`
-- Error states: show error message in red text
+- Loading states: skeleton rows shaped like the content (`Skeleton.tsx`) while `loading === true`, never a lone spinner in the middle of a page (Controls and feedback › Empty, loading)
+- Error states: a failed read shows `LoadFailedState` (next line); a failed action shows an error `Toast`; a field error is red-600 text in the field's helper line
 - A list whose read failed: show `LoadFailedState` (from `src/components/ui/EmptyState.tsx`, with Try again), or pass `loadError` and `onRetry` to `DataTable`/`EditableDataTable`. Never let a failed read fall through to the empty "No … found" message.
 
 ---
@@ -429,7 +429,7 @@ The rules for screens built or redesigned with the kit in `src/components/ui/`. 
 
 ## Style D: Compact and Bold
 
-The app-wide look Mason chose on 2026-11-02. It joins packed, label-left rows with bold headings and section icons. Every new screen follows it, and every screen rebuilt in the look-and-feel program moves to it. The mockups (Settings on desktop, a field stop on a phone) are reference pictures, not code. Name every colour by its token; the hex codes below are only there so you can match the mockups.
+The app-wide look Mason chose on 2026-11-02. It joins packed, label-left rows with bold headings and section icons. Every new screen follows it, and every screen rebuilt in the look-and-feel program moves to it. It also follows `DESIGN.md` › Do's and Don'ts › Looks generated: avoid. The mockups (Settings on desktop, a field stop on a phone) are reference pictures, not code. Name every colour by its token; the hex codes below are only there so you can match the mockups.
 
 ### Desktop
 - **Page title:** a large Barlow Semi Condensed heading (`font-heading`, about 2.25rem, bold) with the light `crx-green` accent word, and one short line under it saying what the page affects.

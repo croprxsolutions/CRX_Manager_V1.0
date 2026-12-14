@@ -17,6 +17,7 @@ interface LookupError {
   message: string;
   lookupId: string | null;
   previousId?: string;
+  refusal: boolean;
 }
 
 function newestLookup(state: ParentEpaState, number: string) {
@@ -31,9 +32,9 @@ function canRun(state: ParentEpaState, number: string, profileId: string, resume
 }
 
 function hasAnswer(state: ParentEpaState, number: string, error: LookupError) {
-  const latest = newestLookup(state, number);
-  if (latest?.status !== 'recorded') return false;
-  // The server orders requests by time and ID. Never retire a refusal for an older or incomplete read.
+  // Newest first. A later pending request must not bring an already resolved warning back.
+  const latest = state.lookups.find((row) => row.epa_registration === number && row.status === 'recorded');
+  if (!latest) return false;
   const baseline = error.lookupId ?? error.previousId;
   if (baseline && latest.id !== error.lookupId) {
     const index = state.lookups.findIndex((row) => row.id === baseline);
@@ -199,7 +200,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
       lookupId = resumeId ?? await start(epaNumber, previousId);
       startKeys.current.delete(epaNumber);
       latestLookup.current.set(epaNumber, lookupId);
-      setLookupErrors((errors) => ({ ...errors, [epaNumber]: undefined }));
+      setLookupErrors((errors) => errors[epaNumber]?.refusal ? errors : { ...errors, [epaNumber]: undefined });
       reload();
       const record = await runRecordedEpaLookup(lookupId, () => !mounted.current);
       if (!record || latestLookup.current.get(epaNumber) !== lookupId) return;
@@ -208,9 +209,12 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
     } catch (error) {
       if (lookupId === null && isDefinitiveRpcRejection(error)) startKeys.current.delete(epaNumber);
       if (mounted.current && (lookupId === null || latestLookup.current.get(epaNumber) === lookupId)) {
-        setLookupErrors((errors) => ({
-          ...errors, [epaNumber]: { message: lookupFailureMessage(error, lookupId), lookupId, previousId },
-        }));
+        const refusal = lookupId === null && isDefinitiveRpcRejection(error);
+        setLookupErrors((errors) => {
+          const prior = errors[epaNumber];
+          if (prior?.refusal && !refusal && !hasAnswer(loaded.state, epaNumber, prior)) return errors;
+          return { ...errors, [epaNumber]: { message: lookupFailureMessage(error, lookupId), lookupId, previousId, refusal } };
+        });
       }
     } finally {
       setBusy(epaNumber, false);

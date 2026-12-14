@@ -198,6 +198,31 @@ describe('EpaLookupPanel', () => {
     expect(mocks.start).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the refusal through another start and lost reply until that request has an answer', async () => {
+    mocks.start.mockRejectedValueOnce({ code: 'P0001', message: 'EPA_REGISTRATION_MISSING' })
+      .mockImplementationOnce(() => {
+        mocks.fetchState.mockResolvedValue({ ...empty, lookups: [pending] });
+        return { lookup_id: pending.id };
+      });
+    let loseReply!: () => void;
+    mocks.record.mockReturnValueOnce(new Promise((_, reject) => { loseReply = () => reject(new Error('lost')); }));
+    panel();
+    const [run] = await screen.findAllByRole('button', { name: 'Run lookup' });
+    fireEvent.click(run);
+    await screen.findByRole('alert');
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.record).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('alert')).toHaveTextContent(/has not been added/);
+    loseReply();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue lookup' })).toBeEnabled());
+    expect(screen.getByRole('alert')).toHaveTextContent(/has not been added/);
+    mocks.fetchState.mockResolvedValue(saved);
+    fireEvent.click(screen.getByRole('button', { name: 'Check status' }));
+    await screen.findByText(/EPA could not be reached/);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('stops a stale Run click when another admin has just started the same number', async () => {
     panel();
     const [run] = await screen.findAllByRole('button', { name: 'Run lookup' });

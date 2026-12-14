@@ -671,7 +671,8 @@ function QuoteBuilder() {
   // until the rep presses Save draft or opens another quote.
   // The quote an auto-save is running for: it blocks only that quote's saves (keys and row versions are per quote).
   const [autoSavingFor, setAutoSavingFor] = useState<string | null>(null);
-  const autoSaveInFlightRef = useRef<string | null>(null);
+  // Quotes with an auto-save request still unanswered: each blocks only its own quote (#3889).
+  const autoSaveInFlightRef = useRef(new Set<string>());
   const autoSaving = autoSavingFor !== null && autoSavingFor === (id ?? null);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -3010,7 +3011,7 @@ function QuoteBuilder() {
   // refusal just returns null (the caller pauses auto-save). A committed save's reprice warning still shows.
   const saveQuote = async (newStatus?: QuoteStatus, auto = false): Promise<string | null> => {
     // One save at a time on the one retry key and row version.
-    if (!auto && autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) {
+    if (!auto && id && autoSaveInFlightRef.current.has(id)) {
       toast('warning', AUTO_SAVE_BUSY);
       return null;
     }
@@ -3565,7 +3566,7 @@ function QuoteBuilder() {
   };
 
   const handleSaveDraft = async () => {
-    if (autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) { toast('warning', AUTO_SAVE_BUSY); return; }
+    if (id && autoSaveInFlightRef.current.has(id)) { toast('warning', AUTO_SAVE_BUSY); return; }
     setSaving(true);
     // Always unlock the form (it is locked while saving), whatever the steps below throw.
     try {
@@ -3865,7 +3866,7 @@ function QuoteBuilder() {
   // closed via its orders first (parity with the Quotes list bulk-delete skip).
   const setTerminalStatus = async (newStatus: 'declined' | 'cancelled') => {
     if (!id) return;
-    if (autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) { toast('warning', AUTO_SAVE_BUSY); return; }
+    if (id && autoSaveInFlightRef.current.has(id)) { toast('warning', AUTO_SAVE_BUSY); return; }
     const verb = newStatus === 'declined' ? 'decline' : 'cancel';
     setStatusActionLoading(true);
     try {
@@ -4453,7 +4454,7 @@ function QuoteBuilder() {
   const handleScheduleJob = async (sectionKey: string) => {
     const sec = sections.find((s) => s._key === sectionKey);
     if (!sec || !quoteId || !profile) return;
-    if (autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) { toast('warning', AUTO_SAVE_BUSY); return; }
+    if (id && autoSaveInFlightRef.current.has(id)) { toast('warning', AUTO_SAVE_BUSY); return; }
     // #3816 (Mason, 2026-12-14): the job copies the SAVED quantities and field, so refuse while the screen shows unsaved edits.
     if (isDirty) { toast('warning', 'You have unsaved changes. Save the quote before scheduling a job.'); return; }
     // A section with no saved id (new, or re-created by a save whose reply had no section map) cannot be named.
@@ -5320,7 +5321,7 @@ function QuoteBuilder() {
   };
   const runAutoSave = async () => {
     const quoteAtTick = id;
-    if (!quoteAtTick || autoSaveInFlightRef.current !== null || autoSavePausedRef.current || !autoSaveDue()) return;
+    if (!quoteAtTick || autoSaveInFlightRef.current.has(quoteAtTick) || autoSavePausedRef.current || !autoSaveDue()) return;
     // PR 5's shared check: problems only show as a quiet line, never a toast, jump or list.
     if (saveProblemsNow().length > 0) { setAutoSaveNote({ kind: 'problems' }); return; }
     const routeAtTick = routeQuoteIdRef.current;
@@ -5336,7 +5337,7 @@ function QuoteBuilder() {
       // A sent request may have reached the database, so a form typed back to the old saved one stays unsaved.
       if (autoSaveInFlightEditRef.current !== null) cleanSnapshotRef.current = EDITED_DURING_AUTO_SAVE;
     };
-    autoSaveInFlightRef.current = quoteAtTick;
+    autoSaveInFlightRef.current.add(quoteAtTick);
     setAutoSavingFor(quoteAtTick);
     try {
       autoSaveOutcomeRef.current = 'refused';
@@ -5359,12 +5360,10 @@ function QuoteBuilder() {
       Sentry.captureException(err, { tags: { action: 'quote_auto_save' } });
       if (sameSession()) stop('paused');
     } finally {
-      // A late reply after another quote (or a reload) opened leaves that session's auto-save alone (#3889).
-      if (sameSession()) {
-        autoSaveInFlightEditRef.current = null;
-        if (autoSaveInFlightRef.current === quoteAtTick) autoSaveInFlightRef.current = null;
-        setAutoSavingFor((current) => (current === quoteAtTick ? null : current));
-      }
+      autoSaveInFlightRef.current.delete(quoteAtTick);
+      if (mountedRef.current) setAutoSavingFor((current) => (current === quoteAtTick ? null : current));
+      // A late reply after another quote (or a reload) opened leaves that session's typed-edit tracking alone (#3889).
+      if (sameSession()) autoSaveInFlightEditRef.current = null;
     }
   };
   const autoSaveTickRef = useRef(runAutoSave);
@@ -5377,10 +5376,8 @@ function QuoteBuilder() {
     const timer = window.setInterval(() => { void autoSaveTickRef.current(); }, AUTO_SAVE_MS);
     return () => window.clearInterval(timer);
   }, []);
-  // Another quote, or a reload of this one, starts fresh: an old request that never answered no longer blocks it (#3889).
+  // Another quote, or a reload of this one, starts fresh.
   useEffect(() => {
-    autoSaveInFlightRef.current = null;
-    setAutoSavingFor(null);
     autoSavePausedRef.current = false;
     autoSaveSentRef.current = null;
     autoSaveInFlightEditRef.current = null;

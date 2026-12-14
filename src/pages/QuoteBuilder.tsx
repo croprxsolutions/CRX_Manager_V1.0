@@ -798,8 +798,8 @@ export default function QuoteBuilder() {
   const putSplit = (v: CommissionSplit) => { splitNowRef.current = v; setCommissionSplit(v); };
   // Sales rep (PR 3b): the rep saved on the quote, and the box's value once changed (null = unchanged, so the key is
   // not sent and the server's default or the saved rep stands). An admin's own pick survives a customer change.
-  const [savedRepId, setSavedRepId] = useState<string | null>(null);
-  const [pickedRep, setPickedRep] = useState<{ id: string | null } | null>(null);
+  // The saved rep travels with the loaded quote's owner (below); a pick belongs to the load it was made on.
+  const [pickedRep, setPickedRep] = useState<{ id: string | null; load: number } | null>(null);
   // The admin's own unsaved pick, which a customer change keeps; once saved, it is the quote's rep like any other.
   const repHandPickRef = useRef<{ id: string | null } | null>(null);
   const { staff, load: staffLoad, retry: retryStaff } = useStaffDirectory(Boolean(profile?.id));
@@ -813,7 +813,7 @@ export default function QuoteBuilder() {
   const [installedQuoteId, setInstalledQuoteId] = useState<string | null>(null);
   // Counts quotes loaded from the database: an open preview rebuilds from the loaded (saved) prices.
   const [quoteLoadCount, setQuoteLoadCount] = useState(0);
-  const [loadedQuoteOwner, setLoadedQuoteOwner] = useState<{ quoteId: string; createdBy: string | null } | null>(null);
+  const [loadedQuoteOwner, setLoadedQuoteOwner] = useState<{ quoteId: string; createdBy: string | null; salesmanId?: string | null } | null>(null);
   // Scoped by the quote this save actually TARGETS. F1 makes an ambiguous reply
   // RETAIN this key, and QuoteBuilder does not remount when only `:id` changes (no
   // `<x>/:id` route in src/App.tsx carries a `key` prop). Page-wide, an unresolved
@@ -1196,18 +1196,21 @@ export default function QuoteBuilder() {
   // Sales rep box (PR 3b). A new quote shows what the server will store when the box is left alone: a rep's own
   // name, or for an admin the customer's assigned rep if active. A saved quote shows its saved rep.
   const self = profile?.id ? { id: profile.id, name: profile.full_name || '' } : null;
+  const savedRepId = loadedQuoteOwner?.salesmanId ?? null;
+  // A pick made before the quote (re)loaded is gone: the load counter moved on.
+  const pick = pickedRep && pickedRep.load === quoteLoadCount ? pickedRep : null;
   const repDefault = quoteId ? savedRepId
     : profile?.role === 'sales_rep' ? profile.id
       : customerRepDefault(customerRow?.id === customerId ? customerRow?.assigned_sales_rep : null, staff);
-  const shownRepId = pickedRep ? pickedRep.id : repDefault;
+  const shownRepId = pick ? pick.id : repDefault;
   // An admin picks anyone eligible; a rep may only put their own name on their own saved quote that names nobody
   // (the server also refuses a rolled-over one).
   const repEditable = canEdit && (isAdmin
     || (profile?.role === 'sales_rep' && !!quoteId && savedRepId === null && loadedQuoteOwner?.createdBy === profile.id));
   const pickRep = (value: string) => {
-    const pick = { id: value === NO_REP ? null : value };
-    repHandPickRef.current = pick;
-    setPickedRep(pick);
+    const handPick = { id: value === NO_REP ? null : value, load: quoteLoadCount };
+    repHandPickRef.current = handPick;
+    setPickedRep(handPick);
   };
   // "Prepared by" needs the staff names; a PDF made before they load would leave the row out without saying so.
   const pdfWaitsForStaff = () => {
@@ -1225,9 +1228,9 @@ export default function QuoteBuilder() {
     // rate_note is a screen hint, not part of the quote.
     // The rep counts once changed (a new quote's default follows its customer, which already counts).
     () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned,
-      pickedRep ? pickedRep.id : savedRepId],
+      pick ? pick.id : savedRepId],
     (key, value) => (key === 'rate_note' ? undefined : value)),
-    [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned, pickedRep, savedRepId],
+    [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned, pick, savedRepId],
   );
   const cleanSnapshotRef = useRef('');
 
@@ -1811,9 +1814,7 @@ export default function QuoteBuilder() {
     setQuoteId(q.id);
     setInstalledQuoteId(q.id);
     setQuoteLoadCount((n) => n + 1);
-    setLoadedQuoteOwner({ quoteId: q.id, createdBy: q.created_by ?? null });
-    setSavedRepId(q.salesman_id ?? null);
-    setPickedRep(null);
+    setLoadedQuoteOwner({ quoteId: q.id, createdBy: q.created_by ?? null, salesmanId: q.salesman_id ?? null });
     setQuoteLoadFailedId(null);
     setQuoteNumber(q.quote_number);
     setCustomerId(q.customer_id);
@@ -2020,7 +2021,6 @@ export default function QuoteBuilder() {
     } else if (!newQuoteNumberRequestedRef.current) {
       newQuoteNumberRequestedRef.current = true;
       setDraftInstanceId(`new-quote-${nextKey()}`);
-      setSavedRepId(null);
       setPickedRep(null);
       generateQuoteNumber().then(() => {
         // Allow a tick for state to settle before tracking changes
@@ -2097,9 +2097,9 @@ export default function QuoteBuilder() {
     const customerChanged = !!customerId && customerId !== cust.id;
     // An admin moving a saved quote to another customer takes that customer's rep, unless they picked one by hand
     // (3a follow-up, #3655). A new quote's default already follows its customer.
-    if (isAdmin && quoteId && customerChanged && !(pickedRep && pickedRep === repHandPickRef.current)) {
+    if (isAdmin && quoteId && customerChanged && !(pick && pick === repHandPickRef.current)) {
       // Without the staff list, send the assigned rep as is: the server checks it, rather than the screen clearing it.
-      setPickedRep({ id: staffLoad === 'ready' ? customerRepDefault(cust.assigned_sales_rep, staff) : (cust.assigned_sales_rep ?? null) });
+      setPickedRep({ id: staffLoad === 'ready' ? customerRepDefault(cust.assigned_sales_rep, staff) : (cust.assigned_sales_rep ?? null), load: quoteLoadCount });
     }
     customerPickedSinceLoadRef.current = true;
     setCustomerId(cust.id);
@@ -2999,7 +2999,7 @@ export default function QuoteBuilder() {
       saveQuoteAttemptClockRef.current.set(saveQuoteIntentScope, { key: idemKey, atMs: saveAttemptAtMs });
     }
 
-    const repSent = pickedRep;
+    const repSent = pick;
     const quotePayload = {
       quote_number: quoteNumber,
       customer_id: customerId,
@@ -3343,7 +3343,7 @@ export default function QuoteBuilder() {
       // The rep the database stored is what the box shows. An answer without it (a database before 20270426170000)
       // cannot confirm a changed rep, so the quote must be reloaded rather than reported saved.
       if (result.salesman_id !== undefined) {
-        setSavedRepId(result.salesman_id);
+        setLoadedQuoteOwner((owner) => (owner ? { ...owner, salesmanId: result.salesman_id } : owner));
         // Only the pick this save sent is settled; one made while it ran stays changed.
         setPickedRep((now) => (now === repSent ? null : now));
       } else if (repSent && quoteIdAtSend) {
@@ -3357,7 +3357,7 @@ export default function QuoteBuilder() {
       if (!quoteId || !isEditing) {
         setQuoteId(savedQuoteId);
         setInstalledQuoteId(savedQuoteId);
-        setLoadedQuoteOwner({ quoteId: savedQuoteId, createdBy: profile.id });
+        setLoadedQuoteOwner({ quoteId: savedQuoteId, createdBy: profile.id, salesmanId: result.salesman_id ?? null });
       }
       // The database priced a line from the catalog as it is now, which changed since this page
       // loaded, so the lines and totals shown are not the saved ones. The save stands, but no

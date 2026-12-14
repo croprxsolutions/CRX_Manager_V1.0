@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { AlertTriangle, Archive, Download, FileText, RefreshCw, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, supabase } from '../../lib/db';
@@ -120,8 +120,11 @@ function isAllowedMimeType(value: string): value is AllowedMimeType {
   return (ALLOWED_MIME_TYPES as readonly string[]).includes(value);
 }
 
-function validUpload(file: File) {
-  return isAllowedMimeType(file.type) && file.size > 0 && file.size <= MAX_FILE_SIZE_BYTES;
+function uploadProblem(file: File | null, effective: string, expiration: string) {
+  if (!file || !isAllowedMimeType(file.type) || file.size <= 0 || file.size > MAX_FILE_SIZE_BYTES) {
+    return 'Choose a non-empty PDF, JPEG, PNG, or WebP file up to 20 MB.';
+  }
+  return effective && expiration && expiration < effective ? 'Expiration date cannot be before the effective date.' : null;
 }
 
 export default function CustomerDocuments({ customerId, userId, open = true }: CustomerDocumentsProps) {
@@ -138,6 +141,12 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
   const submitting = useRef(false);
   const [uncertain, setUncertain] = useState<UploadAttempt[]>([]);
   const visible = useLatestRef(open);
+  // CustomerDetail keys this form by customer and actor. Retire pending checks on sign-out or navigation.
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, [customerId, userId]);
   const [duplicate, setDuplicate] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -190,6 +199,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
       if (seq === requestSeq.current) setLoading(false);
     }
   }, [customerId, showRemoved, toast]);
+  const currentList = useLatestRef(loadDocuments);
 
   useEffect(() => {
     if (!open) return;
@@ -241,10 +251,11 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
       },
     };
     const pending = uncertain.some((item) => item.file.name === file.name && item.file.size === file.size);
-    if (!confirmed && (pending || await possibleDuplicate(customerId, file))) {
+    if (!confirmed && (await possibleDuplicate(customerId, file) || pending)) {
       if (fileSelectionSeq.current === selection) setDuplicate(file);
       return;
     }
+    if (!active.current) return;
     return { ...draft, path: await uploadCustomerDocumentFile(customerId, file) };
   };
 
@@ -253,6 +264,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     let saved;
     try {
       const existing = retry ? await findUpload(customerId, userId, attempt.path) : undefined;
+      if (!active.current) return;
       saved = existing ?? await saveUpload(customerId, userId, attempt);
       if (!saved) throw new Error('Could not confirm this upload. Try again.');
     } catch (error) {
@@ -271,13 +283,10 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
   };
 
   const handleUpload = async (retry?: UploadAttempt, confirmed?: File) => {
-    if (submitting.current || !open || (confirmed && confirmed !== selectedFile)) return;
-    if (!retry && (!selectedFile || !validUpload(selectedFile))) {
-      toast('error', 'Choose a non-empty PDF, JPEG, PNG, or WebP file up to 20 MB.');
-      return;
-    }
-    if (!retry && effectiveDate && expirationDate && expirationDate < effectiveDate) {
-      toast('error', 'Expiration date cannot be before the effective date.');
+    if (submitting.current || !open || documentToDelete || (confirmed && confirmed !== selectedFile)) return;
+    const problem = retry ? null : uploadProblem(selectedFile, effectiveDate, expirationDate);
+    if (problem) {
+      toast('error', problem);
       return;
     }
 
@@ -287,6 +296,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
       const attempt = retry ?? (selectedFile && await prepare(selectedFile, Boolean(confirmed)));
       if (!attempt) return;
       await upload(attempt, Boolean(retry));
+      if (!active.current) return;
       clearSubmittedFields(attempt);
       toast('success', 'Document uploaded');
       // The new file is a current document: leave the removed view so the admin sees it.
@@ -299,7 +309,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
       toast('error', errorMessage(error, 'Failed to upload document'));
       // A save can fail in the browser after the row committed; refresh so the
       // list shows what the server holds before anyone uploads a duplicate.
-      if (visible.current) void loadDocuments();
+      if (active.current && visible.current) void currentList.current();
     } finally {
       submitting.current = false;
       setSaving(false);
@@ -328,7 +338,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
       });
       toast('error', errorMessage(error, 'Failed to download document'));
       // The document may have been removed elsewhere; drop stale rows from the list.
-      void loadDocuments();
+      if (active.current && visible.current) void currentList.current();
     } finally {
       setDownloadingId(null);
     }
@@ -428,8 +438,6 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     }
   };
 
-  const submitDraft = () => handleUpload(uncertain.find((item) => item.selection === fileSelectionSeq.current));
-
   return (
     <div hidden={!open} className="space-y-4">
       <Card>
@@ -442,7 +450,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
             </Button>
           </div>
         ))}
-        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void submitDraft(); }}>
+        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void handleUpload(); }}>
           <div>
             <label htmlFor="customer-document-file" className="mb-1 block text-sm font-medium text-secondary">File</label>
             <input
@@ -531,7 +539,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
                       <Button type="button" variant="secondary" size="sm" aria-label={`Download ${document.filename}`} loading={downloadingId === document.id} icon={<Download className="h-4 w-4" />} showChevron={false} onClick={() => void handleDownload(document)} className="min-h-11">Download</Button>
                       {document.deleted_at ? (
                         isAdmin && <Button type="button" variant="secondary" size="sm" aria-label={`Restore ${document.filename}`} loading={restoringId === document.id} disabled={restoringId !== null} icon={<RotateCcw className="h-4 w-4" />} showChevron={false} onClick={() => void handleRestore(document)} className="min-h-11">Restore</Button>
-                      ) : canDelete && <Button type="button" variant="ghost" size="sm" icon={<Trash2 className="h-4 w-4" />} showChevron={false} onClick={() => setDocumentToDelete(document)} aria-label={`Remove ${document.filename}`} className="min-h-11 text-red-600 hover:text-red-700">Remove</Button>}
+                      ) : canDelete && <Button type="button" variant="ghost" size="sm" icon={<Trash2 className="h-4 w-4" />} showChevron={false} disabled={saving || Boolean(duplicate)} onClick={() => setDocumentToDelete(document)} aria-label={`Remove ${document.filename}`} className="min-h-11 text-red-600 hover:text-red-700">Remove</Button>}
                     </div>
                   </div>
                   <div className="mt-3 grid grid-cols-2 gap-3 text-xs text-secondary sm:grid-cols-4">

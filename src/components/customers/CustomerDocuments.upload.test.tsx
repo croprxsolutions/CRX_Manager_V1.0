@@ -115,6 +115,46 @@ it('can still confirm the first save after submitting a second document', async 
   expect(screen.getByLabelText(/Notes/)).toHaveValue('Next draft');
 });
 
+it('never silently submits a frozen expiration date from the main upload button', async () => {
+  await prepare();
+  const expiration = screen.getByLabelText('Expiration date');
+  fireEvent.change(expiration, { target: { value: '2027-01-01' } });
+  mocks.insert.mockResolvedValueOnce(failure).mockImplementation(async (row) => ({ data: { ...row, id: 'saved' }, error: null }));
+  submit();
+  await screen.findByRole('button', { name: 'Retry save for test.pdf' });
+  fireEvent.change(expiration, { target: { value: '2027-02-01' } });
+  submit();
+  const confirm = await screen.findByRole('button', { name: 'Upload another copy' });
+  expect(mocks.insert).toHaveBeenCalledTimes(1);
+  mocks.upload.mockResolvedValue('farm/two.pdf');
+  fireEvent.click(confirm);
+  await waitFor(() => expect(mocks.insert).toHaveBeenCalledTimes(2));
+  expect(mocks.insert.mock.calls[1][0]).toMatchObject({ expiration_date: '2027-02-01', storage_path: 'farm/two.pdf' });
+});
+
+it('reuses the same path if the receipt read fails too', async () => {
+  await prepare();
+  mocks.insert.mockResolvedValueOnce(failure).mockImplementation(async (row) => ({ data: { ...row, id: 'saved' }, error: null }));
+  mocks.read.mockReturnValueOnce({ data: [], error: null }).mockReturnValueOnce(failure);
+  submit();
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry save for test.pdf' }));
+  await waitFor(() => expect(mocks.insert).toHaveBeenCalledTimes(2));
+  expect(mocks.insert.mock.calls[1]).toEqual(mocks.insert.mock.calls[0]);
+  expect(mocks.upload).toHaveBeenCalledTimes(1);
+});
+
+it('does not start a transfer if the customer form unmounts during the duplicate check', async () => {
+  const view = await prepare();
+  let finish!: () => void;
+  mocks.read.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({ data: [], error: null }); }));
+  submit();
+  await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(2));
+  view.unmount();
+  finish();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(mocks.upload).not.toHaveBeenCalled();
+});
+
 it('does not upload when checking for an existing file fails', async () => {
   await prepare();
   mocks.read.mockReturnValue(failure);

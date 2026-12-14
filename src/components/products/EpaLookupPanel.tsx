@@ -33,14 +33,15 @@ function canRun(state: ParentEpaState, number: string, profileId: string, resume
 
 function hasAnswer(state: ParentEpaState, number: string, error: LookupError) {
   // Newest first. A later pending request must not bring an already resolved warning back.
-  const latest = state.lookups.find((row) => row.epa_registration === number && row.status === 'recorded');
+  const recorded = new Set([...state.proposals, ...state.failures].map((row) => row.lookup_id));
+  const latest = state.lookups.find((row) => row.epa_registration === number && row.status === 'recorded' && recorded.has(row.id));
   if (!latest) return false;
   const baseline = error.lookupId ?? error.previousId;
   if (baseline && latest.id !== error.lookupId) {
     const index = state.lookups.findIndex((row) => row.id === baseline);
     if (index <= state.lookups.indexOf(latest)) return false;
   }
-  return [...state.proposals, ...state.failures].some((row) => row.lookup_id === latest.id);
+  return true;
 }
 
 function lookupFailureMessage(error: unknown, lookupId: string | null): string {

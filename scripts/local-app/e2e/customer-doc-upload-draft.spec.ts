@@ -119,6 +119,11 @@ test('customer document upload completion leaves the next file and its fields in
     releaseSecond.resolve();
     const retry = page.getByRole('button', { name: `Retry save for ${second.filename}` });
     await expect(retry).toBeEnabled();
+    await expires.fill('2028-03-01');
+    await upload.click();
+    const another = page.getByRole('alertdialog', { name: 'Upload another copy?' });
+    await expect(another).toContainText(second.filename);
+    await another.getByRole('button', { name: 'Cancel' }).click();
     await page.getByRole('heading', { name: 'Documents', exact: true }).getByRole('button').click();
     await openDocuments(page);
     await retry.click();
@@ -126,7 +131,7 @@ test('customer document upload completion leaves the next file and its fields in
     await expect(file).toHaveValue('');
     await expect(type).toHaveValue('other');
     await expect(effective).toHaveValue('');
-    await expect(expires).toHaveValue('');
+    await expect(expires).toHaveValue('2028-03-01');
     await expect(notes).toHaveValue('Notes for a later file');
     expect(transfers).toEqual([first.filename, second.filename]);
     const saved = localSql(`SELECT json_agg(row_to_json(d) ORDER BY d.filename) FROM (

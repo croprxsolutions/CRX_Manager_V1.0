@@ -4894,7 +4894,9 @@ export default function JobDetail() {
   const officeCanChange = isEditable && !isDeleted;
   const canEdit = officeCanChange && (isNew || status === 'scheduled' || status === 'in_progress') && lookupLoadFailures.length === 0 && !lookupsLoading
     // Locked while a new job saves: an edit typed then would be neither saved nor warned about.
-    && !(isNew && saving);
+    && !(isNew && saving)
+    // #3804: locked while Start saves and reloads the job: that reload would wipe an edit typed meanwhile.
+    && !starting;
   // U12: the assigned applicator (job-level applicator_id match — mirrors the
   // existing AppliedRecordsManager canEdit gate a few hundred lines down) can
   // see Start/Complete on THEIR OWN job even though isEditable is office-only.

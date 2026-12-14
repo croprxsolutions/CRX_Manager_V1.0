@@ -23,12 +23,14 @@ If the CLI is missing or broken, use `/codex-cross-review` (a paste doc) instead
 
 ## Step 0: Resolve the CLI
 
+Run only this version check in a trusted base checkout.
+
 ```bash
 CODEX=$(node --input-type=module -e "import {codexExecutable} from './scripts/write-codex-push-proof.mjs'; console.log(codexExecutable())") || exit 1
 "$CODEX" --version
 ```
 
-Use the trusted base checkout and the same resolver as the review scripts. If resolution or launch fails, report the failure and use the offline review fallback. Never substitute a PATH shim or treat the fallback as proof.
+Run Steps 1–3 in the checkout being reviewed. Verify its review scripts and resolver match the trusted base before executing them. If they differ or the CLI fails, report why and use the offline review fallback. Never substitute a PATH shim or treat the fallback as proof.
 
 ## Step 1: Pick the scope
 

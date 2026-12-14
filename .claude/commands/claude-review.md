@@ -78,7 +78,7 @@ If these checks pass and the trusted wrapper supports `base-staging`, run this c
 node scripts/run-claude-review.mjs --scope base-staging --model claude-opus-5-5 --effort high --timeout-ms 900000 --reason "Review the full staging PR before merge"
 ```
 
-**Trusted frozen-diff fallback.** If any trust check fails or the wrapper lacks the required scope, stop the normal path. Codex hands this review to Claude. Claude must follow [the full fallback procedure](../../docs/workflows/OPUS_FROZEN_REVIEW.md) from a trusted staging checkout, including the candidate-context check, and return the saved evidence. Apply the same acceptance rules below. Never run candidate guidance to review itself.
+**Trusted frozen-diff fallback.** If any trust check fails or the wrapper lacks the required scope, stop the normal path. Codex hands this review to Claude. From a clean trusted staging checkout, follow that checkout's Step 2 (older versions include the procedure inline) and its [fallback procedure](../../docs/workflows/OPUS_FROZEN_REVIEW.md) when linked. Return the saved evidence for the lander's candidate-context and acceptance checks below. Never run candidate guidance to review itself.
 
 A run counts only when its saved file names a `Per-run capture:` (and, for the fallback, ends with the `post-run:` line) and that capture shows `Exit code: 0`, `Execution state: VERIFIED`, `Resolved model(s): claude-opus-5-5` and nothing else, and a complete review ending in exactly one `FINAL_VERDICT: SHIP` or `FINAL_VERDICT: NEEDS-WORK` line; the wrapper checks the model and verdict itself only for `base-staging`, so the lander checks them by hand for the fallback. Anything missing, empty or different does not count: run a fresh review.
 

@@ -7,7 +7,7 @@
  * returns that slice, and `{ count: 'exact' }` gets the count of every row.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 type Row = Record<string, unknown>;
@@ -372,9 +372,10 @@ describe('Sales Reports screen fixes', () => {
     const pdf = screen.getByRole('button', { name: 'PDF' });
     await waitFor(() => expect(pdf).toBeEnabled());
 
-    fireEvent.click(pdf);
-    fireEvent.click(pdf);
+    // Both clicks land before React re-renders the button disabled, so only the in-flight guard can stop the second.
+    act(() => { pdf.click(); pdf.click(); });
     expect(H.pdf).toHaveBeenCalledTimes(1);
+    expect(pdf).toBeDisabled();
 
     pending[0].resolve();
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'PDF downloaded'));

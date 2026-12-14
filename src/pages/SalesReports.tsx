@@ -427,7 +427,7 @@ export default function SalesReports() {
   };
 
   // ── PDF export ──
-  // One PDF at a time (#3818). The ref stops a second click that lands before React re-renders the button disabled.
+  // One PDF at a time (#3818): the spinner disables the button, and the ref also stops a click that lands before that render.
   const pdfInFlightRef = useRef(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const handlePDF = async () => {

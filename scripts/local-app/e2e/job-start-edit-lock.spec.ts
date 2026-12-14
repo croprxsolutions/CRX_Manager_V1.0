@@ -58,6 +58,10 @@ test('editing pauses while a slow Start saves, then Start has worked and editing
   await expect(notes).toBeEnabled();
   await expect(notes).toHaveValue('typed before start');
 
+  await page.getByRole('button', { name: 'Save as worksheet' }).click();
+  const worksheetTank = page.getByLabel('Tank capacity (gal)', { exact: true });
+  await worksheetTank.fill('777');
+
   // Hold Start's reply for 4 seconds, as a slow connection would.
   let releaseStart = () => {};
   const startHeld = new Promise<void>((resolve) => { releaseStart = resolve; });
@@ -69,13 +73,18 @@ test('editing pauses while a slow Start saves, then Start has worked and editing
   await expect(notes).toBeDisabled();
   await expect(page.getByLabel('Ground crew')).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Save Changes' })).toHaveCount(0);
+  // Complete Job waits too: its dialog's weather and notes would be replaced by Start's reload.
+  await expect(page.getByRole('button', { name: 'Complete Job' })).toBeDisabled();
+  // An open loader worksheet draft (saved separately from the job) stays open and keeps its value.
+  await expect(worksheetTank).toHaveValue('777');
   await page.screenshot({ path: testInfo.outputPath('1-while-start-saves.png'), fullPage: true });
   expect(sql(`SELECT status FROM public.jobs WHERE id = '${jobId}';`)).toBe('scheduled');
 
   setTimeout(releaseStart, 4000);
   expect((await startReply).ok()).toBe(true);
   await expect(page.getByText('Job started')).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByRole('button', { name: 'Complete Job' })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('button', { name: 'Complete Job' })).toBeEnabled({ timeout: 20_000 });
+  await expect(worksheetTank).toHaveValue('777');
   await expect(page.getByRole('button', { name: 'Start Job' })).toHaveCount(0);
   expect(sql(`SELECT status FROM public.jobs WHERE id = '${jobId}';`)).toBe('in_progress');
 

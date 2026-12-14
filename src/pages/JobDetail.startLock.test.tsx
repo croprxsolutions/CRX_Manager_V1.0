@@ -149,20 +149,25 @@ describe('JobDetail — editing while Start saves (#3804)', () => {
     expect(notes().disabled).toBe(false);
     // An open loader worksheet editor keeps its own draft, saved separately from the job.
     fireEvent.click(await screen.findByRole('button', { name: /Save as worksheet/ }));
-    expect(screen.getByLabelText('Close worksheet editor')).toBeTruthy();
+    const worksheetTank = () => screen.getByLabelText('Tank capacity (gal)') as HTMLInputElement;
+    fireEvent.change(worksheetTank(), { target: { value: '777' } });
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Start Job/ })); });
     expect(mockRpc).toHaveBeenCalledWith('start_job', expect.objectContaining({ p_job_id: 'job-x' }));
     // Start is still saving: nothing on the form can be changed, so nothing can be lost.
     expect(notes().disabled).toBe(true);
     expect((screen.getByLabelText('Ground crew') as HTMLSelectElement).disabled).toBe(true);
-    // ...and the worksheet editor is not closed on its draft.
-    expect(screen.getByLabelText('Close worksheet editor')).toBeTruthy();
+    // Complete Job waits too: its dialog's weather and notes would be replaced by Start's reload.
+    expect((screen.getByRole('button', { name: /Complete Job/ }) as HTMLButtonElement).disabled).toBe(true);
+    // ...and the worksheet editor keeps its draft.
+    expect(worksheetTank().value).toBe('777');
 
     await act(async () => { replyToStart({ data: { success: true }, error: null }); });
     await waitFor(() => expect(notes().value).toBe('server notes'));
     expect(mockToast).toHaveBeenCalledWith('success', 'Job started');
     await waitFor(() => expect(notes().disabled).toBe(false));
+    expect((screen.getByRole('button', { name: /Complete Job/ }) as HTMLButtonElement).disabled).toBe(false);
+    expect(worksheetTank().value).toBe('777');
     fireEvent.change(notes(), { target: { value: 'typed after start' } });
     expect(notes().value).toBe('typed after start');
     expect(dirty.value).toBe(true);

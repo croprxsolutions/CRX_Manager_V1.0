@@ -5034,8 +5034,10 @@ export default function JobDetail() {
                 setCompleteDraftKept(Object.values(appliedInfo).some((value) => String(value).trim() !== ''));
                 setShowCompleteModal(true);
               }}
+              // #3804: Start's reload would replace weather and notes typed into the Complete dialog meanwhile.
+              disabled={starting}
             >
-              
+
               Complete Job
             </Button>
           )}

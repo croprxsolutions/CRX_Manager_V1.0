@@ -89,5 +89,6 @@ Declined as rare or outside this change, per the contract-review rule of fixing 
 - a legacy browser case (100): production has 0 quotes;
 - a four-way compatibility matrix (86): the old screen with the new database is covered by the rollout note, and the new screen never ships before the database.
 
-## Open business decision
-1. **The booking's own rep without Job Schedule page access.** Recommended: refuse, matching the dispatch rule (Mason 2026-12-13: no Dispatch Board page means no dispatch anywhere). The function would add the existing page-access check (`_require_page_access`, extended with the 'jobs' page). Alternative: allow it. Either way, after scheduling the screen sends them to the job page, which they can't open.
+## Mason's decisions
+1. **Rule:** only the booking's rep and admins (2026-12-14).
+2. **The booking's own rep without Job Schedule page access: ALLOW** (2026-12-14). The function adds no page-access check. The screen stays on the booking after a successful schedule, showing the success message with the job number, instead of sending a rep without the 'jobs' page to a job page they can't open. Extra proof case: a rep with 'jobs' in denied_pages schedules their own booking, the job is created, and they stay on the booking.

@@ -773,16 +773,25 @@ export default function QuoteBuilder() {
   // applies it at each send (20261029100000).
   const [chosenExpiryDate, setChosenExpiryDate] = useState<string | null>(null);
   // The loaded quote's own season (set by rollover), kept with its id so another quote never shows it.
-  const [loadedSeason, setLoadedSeason] = useState<{ quoteId: string; season: number | null } | null>(null);
+  // sentExpiry: a sent quote's stored expiry, which its header and PDF show until the next send.
+  const [loadedSeason, setLoadedSeason] = useState<
+    { quoteId: string; season: number | null; sentExpiry: string | null } | null>(null);
+  const loadedExpiry = loadedSeason && loadedSeason.quoteId === id ? loadedSeason : null;
   // Default expiry = end of the quote's own season, as the send stores it (20270428100000).
-  const seasonEnd = quoteSeasonEnd(loadedSeason && loadedSeason.quoteId === id ? loadedSeason.season : null);
+  const seasonEnd = quoteSeasonEnd(loadedExpiry?.season ?? null);
+  // Header and PDF: a picked date, else what the last send stored, else what the next send will store.
+  const shownExpiry = chosenExpiryDate ?? loadedExpiry?.sentExpiry ?? seasonEnd;
+  // A send stores exactly the date this page works out, so after one the worked-out date is shown.
+  const clearSentExpiry = () => setLoadedSeason((prev) => prev && { ...prev, sentExpiry: null });
   // The late settings reply below reads the current quote's season end, not the one at mount.
   const seasonEndRef = useRef(seasonEnd);
   useEffect(() => { seasonEndRef.current = seasonEnd; }, [seasonEnd]);
   // Calls only state setters, so the memoized fetchQuote can call it without listing it.
-  const applyLoadedExpiry = (q: Pick<Quote, 'id' | 'season' | 'chosen_expiry_date'>) => {
+  const applyLoadedExpiry = (q: Pick<Quote, 'id' | 'season' | 'chosen_expiry_date' | 'status' | 'expires_at'>) => {
     setChosenExpiryDate(q.chosen_expiry_date ?? null);
-    setLoadedSeason({ quoteId: q.id, season: q.season ?? null });
+    setLoadedSeason({
+      quoteId: q.id, season: q.season ?? null, sentExpiry: q.status === 'draft' ? null : q.expires_at || null,
+    });
   };
   // Settings "Default Quote Valid Days": where "Pick a date" starts (null = season end).
   const [quoteValidDays, setQuoteValidDays] = useState<number | null>(null);
@@ -3644,7 +3653,7 @@ export default function QuoteBuilder() {
     customer_address: selectedCustomer?.billing_address || undefined,
     sales_rep_name: profile?.full_name || 'Sales Rep',
     created_at: dates?.created_at ?? new Date().toISOString(),
-    expires_at: dates?.expires_at ?? parseLocalDate(chosenExpiryDate ?? seasonEnd).toISOString(),
+    expires_at: dates?.expires_at ?? parseLocalDate(shownExpiry).toISOString(),
     tier,
     header_notes: headerNotes || undefined,
     footer_notes: footerNotes || undefined,
@@ -4006,6 +4015,7 @@ export default function QuoteBuilder() {
       if (freezeErr) throw freezeErr;
       const freezeResult = freezeVer;
       setStatus('sent');
+      clearSentExpiry();
       const rowVersionConfirmed = await refreshQuoteRowVersionAfterMutation(
         quoteId,
         previousRowVersion,
@@ -4125,6 +4135,7 @@ export default function QuoteBuilder() {
       // even if the follow-up version read fails; that condition clears the
       // local token and tells the operator to refresh instead of faking failure.
       setStatus('sent');
+      clearSentExpiry();
       const rowVersionConfirmed = await refreshQuoteRowVersionAfterMutation(
         savedId,
         previousRowVersion,
@@ -5463,7 +5474,7 @@ export default function QuoteBuilder() {
   const subline = [
     selectedCustomer?.farm_name,
     `Tier ${tier}`,
-    `Expires ${parseLocalDate(chosenExpiryDate ?? seasonEnd).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`,
+    `Expires ${parseLocalDate(shownExpiry).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`,
   ].filter(Boolean).join(' · ');
   const title = isEditing ? (quoteNumber || 'Quote') : 'New quote';
   // Summary strip: the totals memo and the booking settlement, as the Totals and Settlement cards show them.

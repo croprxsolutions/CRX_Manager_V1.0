@@ -3601,6 +3601,16 @@ describe('QuoteBuilder', () => {
       expect(payload.expires_at).toBe('2027-09-30');
     });
 
+    // Sol 2026-12-14: a rolled-over quote sent before the fix keeps its stored date; the header shows that,
+    // not next season's end, while Expires still offers what a re-send would store.
+    it('a sent quote shows its stored expiry, not a re-worked one', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2027, status: 'sent', expires_at: '2026-09-30' });
+      renderQuoteBuilder(quote.id);
+
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+      expect(screen.queryByText(/Expires Sep 30, 2027/)).not.toBeInTheDocument();
+    });
+
     it('a quote with an earlier season keeps this season end', async () => {
       const quote = serveDraft({ chosen_expiry_date: null, season: 2025 });
       renderQuoteBuilder(quote.id);

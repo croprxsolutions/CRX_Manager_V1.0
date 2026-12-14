@@ -22,6 +22,7 @@ import {
   summarizeSizeResults,
   summarizeNativeControls,
   summarizeUnusedResults,
+  LOOKS_GENERATED_KINDS,
 } from './check-code-health-lib.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -69,6 +70,26 @@ function baselineGrowth(baseline) {
       if (source.status !== 0) throw new Error(`Could not read ${seed}:${file}`);
       return tseslint.parser.parseForESLint(source.stdout, { jsx: /\.[jt]sx$/.test(file) }).ast;
     });
+  }
+  // Kinds added after the base branch's baseline was written (emoji icons, gradients): seed them from
+  // the base branch's own source, so the debt it already has is allowed and nothing more.
+  const hasKind = (kind) => Object.values(original.nativeControls || {}).some((counts) => kind in counts);
+  const missing = LOOKS_GENERATED_KINDS.filter((kind) => !hasKind(kind));
+  if (missing.length) {
+    const grep = git('grep', '-l', '-P', '-e', '(*UTF)[\\x{2713}-\\x{2718}\\x{2605}\\x{26A0}\\x{2705}\\x{274C}\\x{2728}\\x{1F300}-\\x{1FAFF}]|gradient', base, '--', 'src/*.tsx');
+    if (grep.status > 1) throw new Error(`Could not search ${base} source: ${grep.stderr}`);
+    const files = grep.stdout.trim().split('\n').filter(Boolean).map((line) => line.slice(base.length + 1));
+    const measured = summarizeNativeControls(ROOT, files, (file) => {
+      const source = git('show', `${base}:${file}`);
+      if (source.status !== 0) throw new Error(`Could not read ${base}:${file}`);
+      return tseslint.parser.parseForESLint(source.stdout, { jsx: true }).ast;
+    });
+    original.nativeControls ??= {};
+    for (const [file, counts] of Object.entries(measured)) {
+      for (const kind of missing) {
+        if (counts[kind]) original.nativeControls[file] = { ...original.nativeControls[file], [kind]: counts[kind] };
+      }
+    }
   }
   return findRegressions(original, baseline);
 }
@@ -123,7 +144,7 @@ const regressions = findRegressions(baseline, current);
 const improvements = findImprovements(baseline, current);
 
 if (regressions.length) {
-  console.error('FAIL - new oversized, tangled, unused code or native controls in src/:');
+  console.error('FAIL - new oversized, tangled, unused code, native controls, emoji icons or gradients in src/:');
   for (const line of regressions) console.error(`  ${line}`);
   console.error('\nSplit the function or file, simplify the logic, or delete the unused export/file.');
   console.error('Limits: scripts/check-code-health-lib.mjs. Existing debt is grandfathered in');
@@ -138,5 +159,5 @@ if (update) {
   if (improvements.length) {
     console.log(`Note: ${improvements.length} grandfathered entr${improvements.length === 1 ? 'y is' : 'ies are'} fixed; run with --update to lock that in.`);
   }
-  console.log('PASS - no new oversized, tangled, unused code or native controls in src/.');
+  console.log('PASS - no new oversized, tangled, unused code, native controls, emoji icons or gradients in src/.');
 }

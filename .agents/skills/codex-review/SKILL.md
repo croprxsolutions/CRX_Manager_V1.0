@@ -42,7 +42,7 @@ Follow **Same review scope** in `docs/workflows/AGENT_COLLABORATION.md`. For mix
 
 ## Step 2: Live evidence first (DB-touching changes)
 
-Check authority and environment before any query. For staging follow review-workflow.md’s staging route. Only run live checks on an authorized live target. Report unavailable proof and keep all required gates pending.
+Follow **Scoped database evidence** in `docs/workflows/AGENT_COLLABORATION.md`. The checks below apply only on an authorized live target. Review-only work reads existing smoke evidence without running mutations. Record missing proof and keep required gates pending.
 
 1. `npm run db-sweeps:live` runs every predicate read-only against live, byte-exact, saves each `sweep_result` packet to a private capture and adjudicates the full set. Without it (cloud, no Credential Manager), run `npm run db-sweeps`, execute each printed block read-only via Supabase MCP `execute_sql`, capture each packet (`predicate`, `rows`, `function_contracts`) as a private local JSON array, then run `node scripts/db-invariant-sweeps/run-sweeps.mjs --adjudicate <capture.json>`. Do not compare violation keys alone: the adjudicator applies the same parameter and function/dependency contract matcher as linked execution, and missing, duplicate, unknown or drifting packets fail. Any violation it leaves is a real finding.
 2. Each touched RPC that already exists live passes its smoke chain (`npm run smoke:live -- --spec <rpc>`, `SMOKE_PASS_ROLLBACK`). An RPC whose migration is not live yet gets its chain written now and run at apply time (ship.md Step 2.5).

@@ -68,6 +68,10 @@ Reuse proof only where the applicable workflow permits it and the inputs, revisi
 2. For a branch with pending edits, cover both parts without changing it. Use a separate clean checkout of the identical head for the committed range and the original checkout for the working-tree review (staged, unstaged and relevant new files). Check the combined behavior. For unrelated changes, sensitive files, a restricted checkout or an unsupported scope, give both reviewers the same sanitized, frozen evidence in a private packet. Record omissions. If the whole requested input is unavailable, mark incomplete. Packet reviews never count as gate proof.
 3. When a wrapper is used, keep the per-run capture, scope and actual model. Check that both reviewers saw the same files and revisions and that the inputs, including uncommitted content, still match before reconciling. Changed or incomplete inputs require fresh review of the affected scope. Never commit, stash, switch, clean, or apply fixes to make a review-only request pass.
 
+### Scoped database evidence
+
+For a staging review use only the target controls in review-workflow.md, never start its full audit, regenerate the map or write a report for a second opinion. Verify the authorized staging ref with `node scripts/staging-db-readonly.mjs ref`. In a dedicated checkout acquire the staging lock, use the helper's `sql` mode only for relevant read-only predicates, verify the staging ref in each result and release your own lock even on failure. Never disturb another session's lock. Match existing sweep and RPC smoke results to the target and revision, including the staging Database run where applicable. Do not run write-based smoke tests during a read-only review. If the target or required evidence cannot be verified, report the affected checks as incomplete. Keep all delivery gates, including required live checks on the authorized path.
+
 ## Available Paths
 
 | Need | Use |

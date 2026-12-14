@@ -53,7 +53,7 @@ For an audit or finding give each reviewer the identical neutral packet, objecti
 
 When running from Claude, use `/codex-review` for code review or `/codex-cross-review` only if the Codex CLI is unavailable.
 
-For DB, money, RLS, migration, Edge Function, inventory, invoice, payment, or workflow-state changes, establish the authorized target first. Keep the applicable evidence gates. For staging use review-workflow.md's staging route. Never substitute production. Missing or disallowed evidence stays unverified. Only where live checks are authorized and applicable:
+For DB, money, RLS, migration, Edge Function, inventory, invoice, payment, or workflow-state changes, follow **Scoped database evidence** in `docs/workflows/AGENT_COLLABORATION.md`. Never substitute production. Only where the live target and the checks themselves are authorized outside review-only work:
 
 ```powershell
 npm run db-sweeps:live

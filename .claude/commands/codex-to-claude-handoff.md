@@ -96,7 +96,7 @@ Use Mason's specified location if given. If the checkout must stay clean for rev
 For continuations the default is `C:/Codex/crx-handoffs/` with a unique task-specific filename. The repository path above is for requested audit artifacts. Verify the absolute path is accessible to the recipient. Use today's Chicago date from a real clock. On Mason's PC use:
 
 ```bash
-date +%F
+node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"
 ```
 
 Slug rules: lowercase kebab-case, under 50 characters, topic-specific.

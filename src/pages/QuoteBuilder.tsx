@@ -78,7 +78,7 @@ import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, ratePerAcre, rateUnitOf, sellsWholeItems, unitsForAcres, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine } from '../lib/quoteCalc';
+import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, rateUnitOf, sellsWholeItems, unitsForAcres, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine } from '../lib/quoteCalc';
 import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
@@ -379,7 +379,7 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
 function pdfLineRate(i: LocalItem): { rate_unit: string; price_per_acre: number | undefined } {
   return {
     rate_unit: (i.product ? rateUnitOf(i.rate_unit, i.product) : i.rate_unit) || '',
-    price_per_acre: i.calc_mode === 'units_direct' || (i.acres ?? 0) > 0 ? i.price_per_acre ?? undefined : undefined,
+    price_per_acre: (i.calc_mode === 'units_direct' ? (i.actual_rate ?? 0) > 0 : (i.acres ?? 0) > 0) ? i.price_per_acre ?? undefined : undefined,
   };
 }
 
@@ -2536,10 +2536,9 @@ export default function QuoteBuilder() {
     setSections((prev) => prev.map((s) => (s._key !== sectionKey ? s : {
       ...s,
       items: s.items.map((item) => {
+        // Acres change neither a hand-typed line's quantity, price nor $/acre, so nothing is repriced (Sol).
         const acres = refigured.get(item._key);
-        return acres == null ? item : recalcItem({
-          ...item, acres, acres_source: 'typed', acres_prefill: undefined, acres_confirmed: undefined,
-        }, tier);
+        return acres == null ? item : { ...item, acres, acres_source: 'typed' as const, acres_prefill: undefined, acres_confirmed: undefined };
       }),
     })));
   };
@@ -3513,13 +3512,7 @@ export default function QuoteBuilder() {
           && (sec.confidence ?? null) === (sec.confidence_loaded ?? null),
         confidence_reviewed: false,
       });
-      // The database figured each hand-typed line's $/acre from its rate; an older draft held quantity ÷ acres (Sol).
-      const asStored = (item: LocalItem): LocalItem => {
-        const product = item.product || products.find((p) => p.id === item.product_id);
-        return item.calc_mode !== 'units_direct' || !product ? item
-          : { ...item, ...ratePerAcre(item, item.price_per_unit, product, unitConversions) };
-      };
-      setSections((prev) => prev.map((s) => ({ ...s, items: s.items.map(asStored) })).map((sec) => {
+      setSections((prev) => prev.map((sec) => {
         const id = sectionIds?.[sec._key];
         const withId = typeof id === 'string' ? { ...sec, id } : sectionIds ? sec : { ...sec, id: undefined };
         // A section added since this request left keeps its level unsaved; one changed since keeps its new

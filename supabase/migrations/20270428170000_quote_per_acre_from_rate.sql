@@ -19,9 +19,9 @@
 --   writer: save_quote's line UPDATE, _rollover_store_totals_20270417, duplicate and template copies.
 --
 -- NOT CHANGED: quantity, price_per_unit, total_price, profit, margin, quote totals, 'rate_acres' lines,
---   save_quote and rollover bodies, grants. Stored rows are not rewritten now: any quote's lines pick up
---   the new value at its next save (sent ones too, per Mason's "always from rate"); the PDF and email a
---   quote was already sent with keep the figure its version froze.
+--   save_quote and rollover bodies, grants. Hand-typed lines already saved get their two per-acre
+--   columns refigured once below (nothing else on them changes); the PDF and email a quote was already
+--   sent with keep the figure its version froze.
 --
 -- APPLY: as ONE transaction (the migration runner, or psql -1 with ON_ERROR_STOP).
 -- ROLLBACK: scripts/smoke/quote-per-acre-from-rate-reverse.sql drops the trigger and function.
@@ -57,7 +57,7 @@ BEGIN
   -- count in their own inventory unit, and a blank seed/each rate unit is that unit.
   -- Surrounding whitespace of any kind is dropped, as JavaScript's trim() does (BTRIM drops spaces only).
   SELECT LOWER(regexp_replace(CASE WHEN p.product_form IN ('seed', 'each') THEN p.inventory_unit
-                                   ELSE COALESCE(p.inventory_unit, p.unit_size) END, '^\s+|\s+$', '', 'g')),
+                                   ELSE COALESCE(NULLIF(p.inventory_unit, ''), p.unit_size) END, '^\s+|\s+$', '', 'g')),
          LOWER(regexp_replace(CASE WHEN p.product_form IN ('seed', 'each')
                                         AND NULLIF(regexp_replace(NEW.rate_unit, '^\s+|\s+$', '', 'g'), '') IS NULL
                                    THEN p.inventory_unit ELSE NEW.rate_unit END, '^\s+|\s+$', '', 'g')),
@@ -85,7 +85,9 @@ BEGIN
   ELSE
     SELECT factor_oz, unit_type INTO v_rate_oz, v_rate_type FROM public.unit_conversions
      WHERE LOWER(unit) = v_rate AND factor_oz > 0 ORDER BY unit LIMIT 1;
-    IF v_rate_oz IS NULL OR v_inv_oz IS NULL OR v_rate_type IS DISTINCT FROM v_inv_type THEN
+    -- Except a plain "oz" rate on dry stock, which means weight ounces (KI-114; rate x acres lines use it).
+    IF v_rate_oz IS NULL OR v_inv_oz IS NULL
+       OR (v_rate_type IS DISTINCT FROM v_inv_type AND NOT (v_rate = 'oz' AND v_inv_type = 'dry')) THEN
       RETURN NEW;
     END IF;
   END IF;
@@ -103,13 +105,20 @@ CREATE TRIGGER trigger_d_quote_item_per_acre_from_rate
   BEFORE INSERT OR UPDATE ON public.quote_items
   FOR EACH ROW EXECUTE FUNCTION public._quote_item_per_acre_from_rate_20270428();
 
+-- One pass over the hand-typed lines saved before this, so no open quote shows (or emails) the old
+-- quantity ÷ acres figure next to the rate (Sol). Only the two per-acre columns change: the trigger
+-- refigures them; quantity, price and totals are untouched. Live on 2026-12-14: 20 lines, one draft.
+UPDATE public.quote_items
+   SET price_per_acre = price_per_acre
+ WHERE calc_mode = 'units_direct';
+
 DO $postflight$
 DECLARE
   v_fn regprocedure := to_regprocedure('public._quote_item_per_acre_from_rate_20270428()');
 BEGIN
   IF v_fn IS NULL
      OR (SELECT prosecdef FROM pg_proc WHERE oid = v_fn)
-     OR NOT ((SELECT proconfig FROM pg_proc WHERE oid = v_fn) @> ARRAY['search_path=public, pg_temp'])
+     OR NOT COALESCE((SELECT proconfig FROM pg_proc WHERE oid = v_fn) @> ARRAY['search_path=public, pg_temp'], false)
      OR has_function_privilege('anon', v_fn, 'EXECUTE')
      OR has_function_privilege('authenticated', v_fn, 'EXECUTE')
      OR has_function_privilege('service_role', v_fn, 'EXECUTE') THEN

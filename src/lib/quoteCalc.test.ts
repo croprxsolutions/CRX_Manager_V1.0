@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   acresForUnits,
-  ratePerAcre,
   unitsForAcres,
   sellsWholeItems,
   getTierPrice,
@@ -532,7 +531,16 @@ describe('recalcItem', () => {
     expect(recalcItem(item, liquid, 1, conversions).price_per_acre).toBeNull();
     const seed = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Bushel', product_form: 'seed' });
     expect(recalcItem(item, seed, 1, conversions).price_per_acre).toBe(40);
-    expect(ratePerAcre(item, 20, seed, conversions)).toEqual({ oz_per_acre: 2, price_per_acre: 40 });
+  });
+
+  it('units_direct: a plain oz rate on dry Lb stock is weight ounces (KI-114); no quantity gives no acres (Sol)', () => {
+    const conv = [...conversions, { id: 'oz', unit: 'oz', factor_oz: 1, unit_type: 'liquid', notes: null }];
+    const product = makeProduct({ tier1_price: 16, current_cost: 8, inventory_unit: 'Lb', product_form: 'dry' });
+    const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 10, acres: 1, actual_rate: 8, rate_unit: 'oz' });
+    // 8 oz = 0.5 Lb per acre at $16/Lb = $8.00/acre; 10 Lb covers 20 acres.
+    expect(recalcItem(item, product, 1, conv).price_per_acre).toBe(8);
+    expect(acresForUnits(10, item, product, conv)).toBe(20);
+    expect(acresForUnits(0, item, product, conv)).toBeNull();
   });
 
   it('sellsWholeItems: Ea and Unit stock (case and spaces ignored) take whole quantities', () => {

@@ -7688,8 +7688,8 @@ describe('QuoteBuilder', () => {
     it('PR 10: Per Acre is in the layout list, and preview and email print the screen pass $/acre with no cost', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       const quote = { ...fixture.quote, status: 'sent' };
-      // 2 gal at $10 over 8 acres: $20.00 / 8 = $2.50 per acre.
-      const item = { ...fixture.item, acres: 8, price_per_acre: 2.5 };
+      // 2 gal at $10 over 8 acres at 0.25 gal/acre: $10 x 0.25 = $2.50 per acre.
+      const item = { ...fixture.item, acres: 8, actual_rate: 0.25, rate_unit: 'gal', price_per_acre: 2.5 };
       let quoteReads = 0;
       mockFrom.mockImplementation((table: string) => buildChain({
         data: table === 'quotes'
@@ -7729,7 +7729,7 @@ describe('QuoteBuilder', () => {
     it('PR 10: a pass with no acres gets no pass $/acre; a hand-typed line keeps its rate $/acre (Sol)', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       // A typed-quantity line's $/acre comes from its rate, so it still prints without acres.
-      const item = { ...fixture.item, acres: null, price_per_acre: 2.5 };
+      const item = { ...fixture.item, acres: null, actual_rate: 0.125, rate_unit: 'gal', price_per_acre: 2.5 };
       mockFrom.mockImplementation((table: string) => buildChain({
         data: table === 'quotes' ? fixture.quote
           : table === 'quote_sections' ? [fixture.section]

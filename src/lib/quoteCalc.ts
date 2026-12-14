@@ -118,7 +118,8 @@ function knownRateFactors(rateUnit: string | null, product: Product, conversions
   }
   const r = known(rate);
   const i = known(stock);
-  if (!r || !i || r.unit_type !== i.unit_type) return null;
+  // A plain "oz" rate on dry stock means weight ounces (KI-114), as rate x acres lines read it.
+  if (!r || !i || (r.unit_type !== i.unit_type && !(rate === 'oz' && i.unit_type === 'dry'))) return null;
   return { rateOz: r.factor_oz, invOz: i.factor_oz };
 }
 
@@ -137,7 +138,7 @@ export function acresForUnits(
 ): number | null {
   const rate = item.actual_rate || 0;
   const f = knownRateFactors(item.rate_unit, product, conversions);
-  if (units == null || !(rate > 0) || !f) return null;
+  if (units == null || !(units > 0) || !(rate > 0) || !f) return null;
   return exactRound2([units, f.invOz], [rate, f.rateOz]);
 }
 
@@ -155,7 +156,7 @@ export function unitsForAcres(
 }
 
 /** A hand-typed line's $/acre and oz/acre from its rate (never quantity ÷ acres), or blank with no usable rate. */
-export function ratePerAcre(
+function ratePerAcre(
   item: Pick<CalcItem, 'actual_rate' | 'rate_unit'>,
   pricePerUnit: number,
   product: Product,

@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   acresForUnits,
+  rateIsKnown,
+  sellsWholeItems,
   getTierPrice,
   getQuoteTierPrice,
   isTierPriceMissing,
@@ -512,6 +514,22 @@ describe('recalcItem', () => {
       expect(result.oz_per_acre).toBeNull();
       expect(acresForUnits(50, item, product, conversions)).toBeNull();
     }
+  });
+
+  it('units_direct: a liquid rate on a dry stock unit is blank, never converted (Luna round 2)', () => {
+    const product = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Lb', product_form: 'dry' });
+    const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 10, acres: 1, actual_rate: 1, rate_unit: 'Gallon' });
+    expect(recalcItem(item, product, 1, conversions).price_per_acre).toBeNull();
+    expect(acresForUnits(10, item, product, conversions)).toBeNull();
+    expect(rateIsKnown(item, product, conversions)).toBe(false);
+    expect(rateIsKnown({ actual_rate: 1, rate_unit: 'fl oz' }, makeProduct({ inventory_unit: 'Gallon' }), conversions)).toBe(true);
+  });
+
+  it('sellsWholeItems: Ea and Unit stock (case and spaces ignored) take whole quantities', () => {
+    expect(sellsWholeItems(makeProduct({ inventory_unit: ' ea ' }))).toBe(true);
+    expect(sellsWholeItems(makeProduct({ inventory_unit: 'Unit' }))).toBe(true);
+    expect(sellsWholeItems(makeProduct({ inventory_unit: 'Gallon' }))).toBe(false);
+    expect(sellsWholeItems(undefined)).toBe(false);
   });
 
   it('acresForUnits: a typed quantity covers quantity ÷ rate acres; no rate gives null', () => {

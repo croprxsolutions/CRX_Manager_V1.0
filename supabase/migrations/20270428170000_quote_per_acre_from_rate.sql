@@ -39,6 +39,8 @@ DECLARE
   v_rate text;
   v_rate_oz numeric;
   v_inv_oz numeric;
+  v_rate_type text;
+  v_inv_type text;
 BEGIN
   IF COALESCE(NEW.calc_mode, 'rate_acres') <> 'units_direct' THEN
     RETURN NEW;
@@ -52,10 +54,12 @@ BEGIN
 
   -- Stock and rate unit as the screen reads them (quoteCalc stockUnitOf / rateUnitOf): seed and each
   -- count in their own inventory unit, and a blank seed/each rate unit is that unit.
-  SELECT LOWER(BTRIM(CASE WHEN p.product_form IN ('seed', 'each') THEN p.inventory_unit
-                          ELSE COALESCE(p.inventory_unit, p.unit_size) END)),
-         LOWER(BTRIM(CASE WHEN p.product_form IN ('seed', 'each') AND NULLIF(BTRIM(NEW.rate_unit), '') IS NULL
-                          THEN p.inventory_unit ELSE NEW.rate_unit END))
+  -- Surrounding whitespace of any kind is dropped, as JavaScript's trim() does (BTRIM drops spaces only).
+  SELECT LOWER(regexp_replace(CASE WHEN p.product_form IN ('seed', 'each') THEN p.inventory_unit
+                                   ELSE COALESCE(p.inventory_unit, p.unit_size) END, '^\s+|\s+$', '', 'g')),
+         LOWER(regexp_replace(CASE WHEN p.product_form IN ('seed', 'each')
+                                        AND NULLIF(regexp_replace(NEW.rate_unit, '^\s+|\s+$', '', 'g'), '') IS NULL
+                                   THEN p.inventory_unit ELSE NEW.rate_unit END, '^\s+|\s+$', '', 'g'))
     INTO v_stock, v_rate
     FROM public.products p
    WHERE p.id = NEW.product_id;
@@ -66,15 +70,16 @@ BEGIN
 
   -- Never the fallback factor 1 for an unknown unit: blank instead (Luna, 2026-12-14). The same unit on
   -- both sides needs no conversion.
-  SELECT factor_oz INTO v_inv_oz FROM public.unit_conversions
+  -- A liquid rate never converts to a dry stock unit or back (Luna round 2).
+  SELECT factor_oz, unit_type INTO v_inv_oz, v_inv_type FROM public.unit_conversions
    WHERE LOWER(unit) = v_stock AND factor_oz > 0 ORDER BY unit LIMIT 1;
   IF v_rate = v_stock THEN
     v_inv_oz := COALESCE(v_inv_oz, 1);
     v_rate_oz := v_inv_oz;
   ELSE
-    SELECT factor_oz INTO v_rate_oz FROM public.unit_conversions
+    SELECT factor_oz, unit_type INTO v_rate_oz, v_rate_type FROM public.unit_conversions
      WHERE LOWER(unit) = v_rate AND factor_oz > 0 ORDER BY unit LIMIT 1;
-    IF v_rate_oz IS NULL OR v_inv_oz IS NULL THEN
+    IF v_rate_oz IS NULL OR v_inv_oz IS NULL OR v_rate_type IS DISTINCT FROM v_inv_type THEN
       RETURN NEW;
     END IF;
   END IF;

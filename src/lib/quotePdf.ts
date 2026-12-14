@@ -81,7 +81,7 @@ const PDF_COLUMN_DEFS: Record<string, { label: string; getValue: (item: PdfQuote
   actual_rate: {
     label: 'Rate',
     // The rate prints on hand-typed lines too: it sets their $/acre (Mason, 2026-12-14; replaces #3596's "Manual quantity").
-    getValue: (item) => (item.actual_rate ?? 0) > 0 ? `${item.actual_rate} ${item.rate_unit ?? ''}`.trim() : '-',
+    getValue: (item) => (item.actual_rate ?? 0) > 0 ? `${item.actual_rate} ${item.rate_unit || item.inventory_unit || ''}`.trim() : '-',
   },
   rate_unit: { label: 'Unit', getValue: (item) => item.rate_unit || '' },
   acres: { label: 'Acres', getValue: (item) => item.acres?.toLocaleString() || '0' },

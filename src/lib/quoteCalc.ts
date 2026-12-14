@@ -103,17 +103,30 @@ export function rateUnitOf(rateUnit: string | null | undefined, product: Product
 /**
  * A hand-typed line's rate and stock unit factors, only when both units are known: never the
  * fallback factor 1 for a blank or unknown unit (Luna, 2026-12-14). The same unit on both sides
- * (a seed or each line counts in its own unit) needs no conversion.
+ * (a seed or each line counts in its own unit) needs no conversion; a liquid rate never converts to a
+ * dry stock unit or the other way (Luna round 2: a bulk-imported line can carry one).
  */
 function knownRateFactors(rateUnit: string | null, product: Product, conversions: UnitConversion[]): { rateOz: number; invOz: number } | null {
   const rate = rateUnitOf(rateUnit, product)?.trim().toLowerCase();
   const stock = stockUnitOf(product)?.trim().toLowerCase();
   if (!rate || !stock) return null;
-  const factor = (unit: string) => conversions.find((c) => c.unit.toLowerCase() === unit && c.factor_oz > 0)?.factor_oz;
-  if (rate === stock) { const f = factor(stock) ?? 1; return { rateOz: f, invOz: f }; }
-  const rateOz = factor(rate);
-  const invOz = factor(stock);
-  return rateOz && invOz ? { rateOz, invOz } : null;
+  const known = (unit: string) => conversions.find((c) => c.unit.toLowerCase() === unit && c.factor_oz > 0);
+  if (rate === stock) { const f = known(stock)?.factor_oz ?? 1; return { rateOz: f, invOz: f }; }
+  const r = known(rate);
+  const i = known(stock);
+  if (!r || !i || r.unit_type !== i.unit_type) return null;
+  return { rateOz: r.factor_oz, invOz: i.factor_oz };
+}
+
+/** A hand-typed line can be refigured from its rate: a rate > 0 in a unit that converts to the stock unit. */
+export function rateIsKnown(item: Pick<CalcItem, 'actual_rate' | 'rate_unit'>, product: Product | undefined, conversions: UnitConversion[]): boolean {
+  return !!product && (item.actual_rate ?? 0) > 0 && knownRateFactors(item.rate_unit, product, conversions) != null;
+}
+
+/** Stocked in a count unit (Ea or Unit): save_quote refuses a fractional quantity (WHOLE_ITEMS_ONLY). */
+export function sellsWholeItems(product: Product | undefined): boolean {
+  const unit = product ? stockUnitOf(product)?.replace(/\s+/g, '').toLowerCase() : undefined;
+  return unit === 'ea' || unit === 'unit';
 }
 
 /** The acres a typed quantity covers at the line's rate (quantity ÷ rate), or null with no rate or an unknown unit. */

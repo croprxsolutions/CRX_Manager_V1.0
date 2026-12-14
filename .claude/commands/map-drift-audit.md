@@ -1,6 +1,6 @@
 Use "has the workflow map drifted?" to compare the CRX workflow map with verified source and database evidence. Answer questions in chat.
 
-Identify the target from the request and verified checkout. The full live procedure below applies only to an authorized production audit. For staging use the staging controls in `review-workflow.md`, the matching revision and staging-only evidence. For local review use local evidence only. Never substitute production. Report incomplete coverage if the target cannot be verified.
+Identify the target from the request and verified checkout. Only production uses the canonical live prompt below. For staging or local requests stop before that prompt. Compare the scoped source and map against verified evidence from the named environment only. Report omissions in chat and never claim the full live audit. For staging only, follow the target and lock procedure in `.claude/commands/review-workflow.md` in an isolated session rooted in the exact review checkout. Verify the staging ref. Use only the staging helper for authorized reads. Hold only your own lock through the last reviewer and always release it in a finally step, including after failure. If any prerequisite is missing, report incomplete coverage. Never fall back to production.
 
 For a question alone, answer in chat from read-only checks. Do not generate a map, create a report file or launch a writing workflow. State what remains unverified and stop. The procedure below is for a requested full audit. Save a report only when requested.
 

@@ -66,7 +66,7 @@ Report PASS or the specific errors.
 ## Step 6: Unit Tests
 
 ```bash
-npm run test -- --reporter=verbose 2>&1 | tail -20
+npm run test -- --reporter=verbose
 ```
 
 Report total tests, passed, failed.

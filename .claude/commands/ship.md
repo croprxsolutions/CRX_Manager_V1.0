@@ -55,6 +55,8 @@ Subagent reviewers (Step 3) → **Luna** (`gpt-6-luna`/xhigh, advisory; at most 
 
 ## Step 0 — Branch
 
+For an existing change first verify the owned feature branch, worktree, base, commits and open PR. Preserve that branch and its work. Never switch away from pending changes or recreate an existing job from the base. The new-branch command below is only for starting new work.
+
 Never work on `main` or `staging`: `git fetch origin && git switch -c ship/<slug> origin/staging` (a hotfix: `hotfix/<name>` from `origin/main`). Tell Mason the branch. Re-check the branch right before every commit.
 
 ## Step 0.5 — Size, then plan

@@ -11,6 +11,8 @@ The B7/B8/B9 (2026-05-26) class and the March-2026 40-bug class: anon-EXECUTE-ab
 The argument is the migration file path (preferred), e.g. `supabase/migrations/20260530120000_add_foo.sql`. If the user is about to apply inline SQL with no file, capture the `name` and `sql` instead.
 
 ### 2. Run the workflow
+For staging only, follow the target and lock procedure in `.claude/commands/review-workflow.md` in an isolated session rooted in the exact review checkout. Verify the staging ref. Use only the staging helper for authorized reads. Hold only your own lock through the last reviewer and always release it in a finally step, including after failure. If any prerequisite is missing, report incomplete coverage. Never fall back to production.
+
 The coordinator verifies current read-only catalog evidence for the authorized database target and the affected objects, including constraints and types. Record the target, revision, time, sources and coverage. A registry or repository snapshot alone cannot establish a clean database review. If current evidence cannot be obtained, mark coverage incomplete. Never switch targets.
 
 For staging or restricted reviews use the three named reviewers directly. Send the identical complete SQL (including pasted SQL), target, source revision or content hash, current sanitized catalog evidence and read-only limits to each reviewer and skeptic. Exclude sensitive data. If the input cannot be shared safely, mark incomplete. Current target evidence takes precedence over registry snapshots. Require reconciliation of every discrepancy before accepting a result. Never invoke the live Workflow or production tools for staging.

@@ -40,9 +40,11 @@ Then check state:
 
 ```bash
 git status --short --branch
-git fetch origin main
+git ls-remote origin refs/heads/main
 git rev-list --left-right --count origin/main...HEAD
 ```
+
+Verify the advertised main SHA matches the local tracking ref before using the count. If different or unavailable, report stale evidence and stop.
 
 If the branch is **behind** `origin/main`, say so before reporting any drift finding — a behind branch manufactures false "live is ahead of the repo" findings. This is the #1 false BLOCKER in this repo.
 

@@ -104,7 +104,7 @@ import { sendEmail, pdfToBase64, buildEmailHtml } from '../lib/emailService';
 import { escapeHtml } from '../lib/proofNotification';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { preferredQuoteNotes } from '../lib/quoteNotes';
-import { assignQuoteProduct, rateSwitchNote, typedRateUnitConflict } from '../lib/quoteProductLine';
+import { assignQuoteProduct, rateSwitchNote } from '../lib/quoteProductLine';
 import { appendQuoteProgramSections, type QuoteProgramImportResult } from '../lib/quoteProgramImport';
 import { adaptQuoteVersionList, orderedQuoteVersionHistory, type QuoteVersionRow, type UnreadableQuoteVersion } from '../lib/quoteVersionAdapter';
 import { resendRequiredMessage, samePrice, sentItemsOf, sentLineState, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from '../lib/quotePriceLock';
@@ -987,10 +987,6 @@ function QuoteBuilder() {
   const [productSearchOpen, setProductSearchOpen] = useState<{
     sectionKey: string;
     itemKey: string;
-  } | null>(null);
-  // A first pick onto a line whose typed rate is in another unit waits for the rep's choice (#3889).
-  const [ratePick, setRatePick] = useState<{
-    sectionKey: string; itemKey: string; product: Product; typed: string; catalog: string; unit: string;
   } | null>(null);
   const [productQuery, setProductQuery] = useState('');
   const [productCategory, setProductCategory] = useState<ProductCategoryFilter>('All');
@@ -2533,7 +2529,7 @@ function QuoteBuilder() {
     setKeepProductPickerOpen(false);
   };
 
-  const assignProduct = (sectionKey: string, itemKey: string, product: Product, useCatalogRate = false) => {
+  const assignProduct = (sectionKey: string, itemKey: string, product: Product) => {
     setSections((prev) =>
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
@@ -2541,7 +2537,7 @@ function QuoteBuilder() {
           ...sec,
           items: sec.items.map((item) => {
             if (item._key !== itemKey) return item;
-            const assigned = assignQuoteProduct(item, product, tier, useCatalogRate);
+            const assigned = assignQuoteProduct(item, product, tier);
             const switched = !!item.product_id && item.product_id !== product.id;
             const updated: LocalItem = {
               ...assigned,
@@ -2561,16 +2557,9 @@ function QuoteBuilder() {
   const pickQuoteProduct = (product: Product) => {
     if (!productSearchOpen) return;
     const { sectionKey, itemKey } = productSearchOpen;
-    const current = sections
+    const currentProductId = sections
       .find((sec) => sec._key === sectionKey)?.items
-      .find((item) => item._key === itemKey);
-    const currentProductId = current?.product_id;
-    const conflict = current ? typedRateUnitConflict(current, product) : null;
-    if (conflict) {
-      closeProductPicker();
-      setRatePick({ sectionKey, itemKey, product, ...conflict });
-      return;
-    }
+      .find((item) => item._key === itemKey)?.product_id;
     if (currentProductId !== product.id) {
       if (currentProductId) {
         savedLineIdsRef.current.delete(itemKey);
@@ -7443,31 +7432,6 @@ function QuoteBuilder() {
             )}
           </div>
         </div>
-      </Modal>
-
-      <Modal
-        open={ratePick !== null}
-        onClose={() => setRatePick(null)}
-        title="Which rate?"
-        footer={ratePick && (
-          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-            <Button variant="secondary" showChevron={false} className="min-h-11 w-full sm:w-auto"
-              onClick={() => { assignProduct(ratePick.sectionKey, ratePick.itemKey, ratePick.product, true); setRatePick(null); }}>
-              Use {ratePick.catalog}
-            </Button>
-            <Button showChevron={false} className="min-h-11 w-full sm:w-auto"
-              onClick={() => { assignProduct(ratePick.sectionKey, ratePick.itemKey, ratePick.product); setRatePick(null); }}>
-              Keep {ratePick.typed}
-            </Button>
-          </div>
-        )}
-      >
-        {ratePick && (
-          <p className="text-sm text-secondary">
-            This line already has a rate of {ratePick.typed}. {ratePick.product.product_name} is measured
-            in {ratePick.unit}. Keep the typed rate, or use the product&apos;s?
-          </p>
-        )}
       </Modal>
 
       <Modal

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import type { Product } from '../types';
-import { assignQuoteProduct, rateSwitchNote, typedRateUnitConflict } from './quoteProductLine';
+import { assignQuoteProduct, rateSwitchNote } from './quoteProductLine';
 
 const product: Product = {
   id: 'new-product', product_name: 'Liquid test product', is_active: true,
@@ -55,7 +55,7 @@ describe('hand picker field mapping (proof 4)', () => {
 
   it('uses an each product’s stock spelling and keeps its explicit zero rate', () => {
     const each: Product = { ...product, id: 'each', product_form: 'each', inventory_unit: 'eA', rate_per_acre: 0 };
-    expect(assignQuoteProduct({ actual_rate: null }, each, 1)).toEqual({
+    expect(assignQuoteProduct({ actual_rate: 12 }, each, 1)).toEqual({
       actual_rate: 0, product_id: 'each', product: each, notes: 'Quote note', price_per_unit: 10,
       price_override: null, current_cost: 4, suggested_rate: '32 fl oz', rate_unit: 'eA',
       unit_size: 'eA', price_unit: 'eA',
@@ -73,36 +73,14 @@ describe('rate after a product switch (PR 8, Mason 2026-12-08)', () => {
     const switched = assignQuoteProduct({ product_id: 'other', actual_rate: 32, rate_unit: 'fl oz' }, { ...product, rate_per_acre: 0.25, rate_unit: 'Gal' }, 1);
     expect([switched.actual_rate, switched.rate_unit]).toEqual([0.25, 'Gal']);
   });
-  it('keeps a typed rate and unit on first assignment unless the rep picks the catalog rate (#3889)', () => {
+  it('uses the catalog unit on first assignment, including when there is no default rate', () => {
     const unassigned = { product_id: '', actual_rate: 5, rate_unit: 'Lb' };
     const noDefault = assignQuoteProduct(unassigned, { ...product, rate_per_acre: null, rate_unit: null }, 1);
-    expect([noDefault.actual_rate, noDefault.rate_unit]).toEqual([5, 'Lb']);
+    expect([noDefault.actual_rate, noDefault.rate_unit]).toEqual([5, null]);
     const unitOnly = assignQuoteProduct(unassigned, { ...product, rate_per_acre: null, rate_unit: 'Gal' }, 1);
-    expect([unitOnly.actual_rate, unitOnly.rate_unit]).toEqual([5, 'Lb']);
-    expect([assignQuoteProduct(unassigned, { ...product, rate_per_acre: null, rate_unit: 'Gal' }, 1, true).actual_rate,
-      assignQuoteProduct(unassigned, { ...product, rate_per_acre: null, rate_unit: 'Gal' }, 1, true).rate_unit]).toEqual([null, 'Gal']);
+    expect([unitOnly.actual_rate, unitOnly.rate_unit]).toEqual([5, 'Gal']);
     const withDefault = assignQuoteProduct(unassigned, { ...product, rate_per_acre: 24 }, 1);
-    expect([withDefault.actual_rate, withDefault.rate_unit]).toEqual([5, 'Lb']);
-    const catalog = assignQuoteProduct(unassigned, { ...product, rate_per_acre: 24 }, 1, true);
-    expect([catalog.actual_rate, catalog.rate_unit]).toEqual([24, 'fl oz']);
-    // A typed rate with no unit takes the product's unit.
-    const bare = assignQuoteProduct({ product_id: '', actual_rate: 7, rate_unit: null }, product, 1);
-    expect([bare.actual_rate, bare.rate_unit]).toEqual([7, 'fl oz']);
-  });
-  it('keeps a typed note on first assignment, never on a switch (#3889)', () => {
-    expect(assignQuoteProduct({ product_id: '', actual_rate: null, notes: 'Rep note' }, product, 1).notes).toBe('Rep note');
-    expect(assignQuoteProduct({ product_id: '', actual_rate: null, notes: '  ' }, product, 1).notes).toBe('Quote note');
-    expect(assignQuoteProduct({ product_id: 'old', actual_rate: null, notes: 'Old note' }, product, 1).notes).toBe('Quote note');
-  });
-  it('asks only when a first pick meets a typed rate in another unit (#3889)', () => {
-    const line = { product_id: '', actual_rate: 5, rate_unit: 'Lb' };
-    expect(typedRateUnitConflict(line, product)).toEqual({ typed: '5 Lb', catalog: '32 fl oz', unit: 'fl oz' });
-    expect(typedRateUnitConflict(line, { ...product, rate_per_acre: null })).toEqual({ typed: '5 Lb', catalog: 'fl oz (enter a rate)', unit: 'fl oz' });
-    expect(typedRateUnitConflict({ ...line, rate_unit: 'FL OZ' }, product)).toBeNull();
-    expect(typedRateUnitConflict({ ...line, rate_unit: null }, product)).toBeNull();
-    expect(typedRateUnitConflict({ ...line, actual_rate: null }, product)).toBeNull();
-    expect(typedRateUnitConflict({ ...line, product_id: 'old' }, product)).toBeNull();
-    expect(typedRateUnitConflict(line, { ...product, rate_unit: null })).toBeNull();
+    expect([withDefault.actual_rate, withDefault.rate_unit]).toEqual([24, 'fl oz']);
   });
   it('never copies suggested_rate into the rate', () => {
     const line = assignQuoteProduct({ actual_rate: null }, { ...product, rate_per_acre: null, suggested_rate: '24 fl oz' }, 1);

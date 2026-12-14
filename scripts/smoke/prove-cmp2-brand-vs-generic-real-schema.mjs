@@ -966,6 +966,99 @@ try {
     '${JSON.stringify([{ brand_product_id: S.brand1, acid_ingredient_id: A.gly, product_id: S.altGly }])}'::jsonb)`;
   const asRep = claims(REP).replaceAll('SELECT set_config', 'PERFORM set_config');
   const asAdmin = claims(ADMIN).replaceAll('SELECT set_config', 'PERFORM set_config');
+  checks('P15 disputed manual percentages warn both roles without changing the price or saved value', `
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.product_parent_ingredients SET source = 'supplier'
+      WHERE parent_id IN ('${P.dryBrand}', '${P.dryGeneric}');
+    SET LOCAL session_replication_role = origin;
+    ${compareSize(P.dryBrand, S.dryBrand, 'r2')}
+    ASSERT r2->>'warnings' NOT LIKE '%Manual strength differs from EPA%';
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.epa_chemistry_proposals SET epa_input = jsonb_set(epa_input, '{ingredients,0,strength}', '25')
+      WHERE parent_id IN ('${P.dryBrand}', '${P.dryGeneric}');
+    SET LOCAL session_replication_role = origin;
+    ${compareSize(P.dryBrand, S.dryBrand)}
+    ASSERT EXISTS (SELECT FROM jsonb_array_elements_text(r->'warnings') w
+      WHERE w LIKE 'Manual strength differs from EPA for brand %Dry brand%50 manual vs 25 EPA%provisional%check the label%')
+      AND EXISTS (SELECT FROM jsonb_array_elements_text(r->'warnings') w
+      WHERE w LIKE 'Manual strength differs from EPA for generic copy %Dry generic%50 manual vs 25 EPA%provisional%check the label%'),
+      'missing manual conflict warning';
+    ASSERT r->'copy' = r2->'copy' AND r->'brand' = r2->'brand'
+      AND r#>'{copy,price_per_acre}' <> 'null', r::text;
+    ASSERT (SELECT bool_and(strength_value = 50) FROM public.product_parent_ingredients
+      WHERE parent_id IN ('${P.dryBrand}', '${P.dryGeneric}'));
+    ${compareSize(P.brand, S.brand1, 'r3')}
+    ASSERT r3->>'warnings' NOT LIKE '%Manual strength differs from EPA%';
+    ${asRep}
+    ${compareSize(P.dryBrand, S.dryBrand, 'r3')}
+    ASSERT r3->'warnings' = r->'warnings' AND r3#>'{copy,price_per_acre}' = r#>'{copy,price_per_acre}'
+      AND NOT (r3->'copy' ?| ARRAY['cost_per_acre','profit_per_acre','margin','price_date']);
+  `);
+  checks('P15 a replacement compares the EPA salt with the current acid, including expired evidence', `
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.product_parent_ingredients SET source = 'label', strength_value = 29.64, strength_unit = 'pct_ww'
+      WHERE parent_id = '${P.glyRef}' AND ingredient_id = '${A.gly}' RETURNING id INTO u;
+    INSERT INTO public.product_parent_ingredients(parent_id, ingredient_id, strength_value, strength_unit, strength_basis,
+      source, status, replaced_by_row_id, created_by, updated_by)
+    VALUES ('${P.glyRef}', '${A.salt}', 40, 'pct_ww', 'active_ingredient', 'epa_lookup', 'retired', u, '${ADMIN}', '${ADMIN}');
+    SET LOCAL session_replication_role = origin;
+    r := '[{"name":"CMP2 Proof Glyphosate Salt","strength":40}]';
+    ASSERT (SELECT problem IS NULL AND cardinality(manual_conflicts) = 0
+      FROM public._cmp_epa_identity_check('${P.glyRef}', r)), 'the recorded salt share yields 29.64 percent acid';
+    ${correctStrength(P.glyRef, A.gly, '90000-1004', '40', 'acid_equivalent', 'manual-salt-label', 'pct_ww')}
+    ASSERT (SELECT public._cmp_precision_current(i) FROM public.product_parent_ingredients i WHERE i.id = u);
+    ASSERT (SELECT cardinality(manual_conflicts) = 0 FROM public._cmp_epa_identity_check('${P.glyRef}', r));
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.product_parent_ingredients SET label_precision_registration_version = NULL WHERE id = u;
+    SET LOCAL session_replication_role = origin;
+    ASSERT (SELECT problem IS NULL AND manual_conflicts[1] LIKE '%Glyphosate Salt%40 manual vs 29.64 EPA%acid equivalent%'
+      FROM public._cmp_epa_identity_check('${P.glyRef}', r)), 'disputed acid equivalent after verification expired';
+  `);
+  checks('P15 the manual salt amount is reported in the same basis as the EPA amount', `
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.product_parent_ingredients SET source = 'supplier', strength_unit = 'pct_ww',
+      strength_basis = 'active_ingredient', strength_value = 40
+      WHERE parent_id = '${P.saltBrand}' AND ingredient_id = '${A.salt}';
+    SET LOCAL session_replication_role = origin;
+    SELECT jsonb_set(epa_input->'ingredients', '{0,strength}', '25') INTO r
+      FROM public.epa_chemistry_proposals WHERE parent_id = '${P.saltBrand}';
+    ASSERT r#>>'{0,name}' = 'CMP2 Proof Glyphosate Salt';
+    ASSERT (SELECT problem IS NULL AND manual_conflicts[1] LIKE '%29.64 manual vs 18.525 EPA%acid equivalent%'
+      FROM public._cmp_epa_identity_check('${P.saltBrand}', r)), 'converted values must share one basis';
+  `);
+  checks('P15 the swap warning follows only the chosen size, using approved density', `
+    INSERT INTO public.product_parent_density_values
+      (parent_id, lb_per_gal, entered_value, entered_unit, source, basis, review_state, reviewed_by, reviewed_at)
+    VALUES ('${P.altGly}', 10, 10, 'lb_per_gal', 'label', '{}', 'approved', '${ADMIN}', now());
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.product_parent_ingredients SET source = 'sds' WHERE parent_id = '${P.altGly}';
+    UPDATE public.epa_chemistry_proposals SET epa_input = jsonb_set(epa_input, '{ingredients,0,strength}', '40')
+      WHERE parent_id = '${P.altGly}';
+    SET LOCAL session_replication_role = origin;
+    ${compareSize(P.brand, S.brand1, 'r2', 1, swap)}
+    ASSERT r2->>'warnings' NOT LIKE '%Manual strength differs from EPA%', 'equivalent units';
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.epa_chemistry_proposals SET epa_input = jsonb_set(epa_input, '{ingredients,0,strength}', '25')
+      WHERE parent_id = '${P.altGly}';
+    SET LOCAL session_replication_role = origin;
+    ${compareSize(P.brand, S.brand1)}
+    ASSERT r->>'warnings' NOT LIKE '%Manual strength differs from EPA%', 'unselected swap';
+    UPDATE public.product_rates SET status = 'draft', approved_by = NULL, approved_at = NULL, row_version = row_version + 1
+      WHERE parent_id = '${P.brand}' AND is_quoting_default;
+    ${compareSize(P.brand, S.brand1, 'r3', 1, swap)}
+    ASSERT r3->>'warnings' LIKE '%Manual strength differs from EPA%build ingredient%Alternate glyphosate%'
+      AND r3#>'{build,price_per_acre}' = 'null'
+      AND EXISTS (SELECT FROM jsonb_array_elements(r3->'components') c
+        WHERE c->>'acid_ingredient_id' = '${A.gly}' AND c->'quantity' = 'null'), 'valid swap without rate';
+    UPDATE public.product_rates SET status = 'approved', approved_by = '${ADMIN}', approved_at = now(), row_version = row_version + 1
+      WHERE parent_id = '${P.brand}' AND is_quoting_default;
+    ${asRep}
+    ${compareSize(P.brand, S.brand1, 'r3', 1, swap)}
+    ASSERT r3->>'warnings' LIKE '%Manual strength differs from EPA%build ingredient%Alternate glyphosate%'
+      AND r3#>'{build,price_per_acre}' = r2#>'{build,price_per_acre}'
+      AND r3#>'{build,price_per_acre}' <> 'null'
+      AND NOT (r3->'build' ?| ARRAY['cost_per_acre','profit_per_acre','margin','price_date']), 'swapped manual strength';
+  `);
   checks('P7/P19 the verified tier date on a swapped component is admin-only', `
     INSERT INTO public.cost_history (product_id, changed_by, old_cost, new_cost, old_tier1_price, new_tier1_price,
       change_source, old_pricing_version, new_pricing_version, changed_at)

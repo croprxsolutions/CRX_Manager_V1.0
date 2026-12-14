@@ -503,8 +503,9 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
     FROM source s GROUP BY s.acid_id;
 $$;
 
-CREATE OR REPLACE FUNCTION public._cmp_epa_identity_problem(p_parent uuid, p_ingredients jsonb)
-RETURNS text LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
+CREATE OR REPLACE FUNCTION public._cmp_epa_identity_check(p_parent uuid, p_ingredients jsonb,
+  OUT problem text, OUT manual_conflicts text[])
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
   WITH RECURSIVE entries AS (
     SELECT e, ordinal
       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_ingredients) = 'array'
@@ -557,7 +558,42 @@ RETURNS text LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
         AND (r.strength_unit IS DISTINCT FROM 'pct_ww' OR r.strength_basis IS DISTINCT FROM 'active_ingredient'
              OR to_jsonb(r.strength_value) IS DISTINCT FROM e.e->'strength')
     ) THEN 'EPA strength differs: check the printed label'
-  END FROM verdict v;
+  END,
+  -- Normalize the original EPA form and the saved form independently. A change
+  -- from salt to acid can replace the ingredient row without changing the dose.
+  ARRAY(
+    SELECT DISTINCT format('%s (%s) · comparable amounts are %s manual vs %s EPA, both in %s %s',
+      original.name, COALESCE('CAS ' || original.cas, 'ID ' || original.id),
+      trim_scale(amount.entered), trim_scale(amount.epa),
+      CASE WHEN r.strength_unit = 'pct_ww' THEN '% by weight' ELSE 'lb/gal' END,
+      CASE WHEN original.canonical_ingredient_id IS NOT NULL OR i.canonical_ingredient_id IS NOT NULL
+             OR r.strength_basis = 'acid_equivalent' THEN 'acid equivalent' ELSE 'active ingredient' END)
+    FROM checked c JOIN entries e USING (ordinal)
+    JOIN matches m ON m.ordinal = c.ordinal AND m.id = c.matched_id::uuid
+    JOIN public.product_parent_ingredients initial ON initial.id = m.path[1]
+    JOIN public.active_ingredients original ON original.id = initial.ingredient_id
+    JOIN public.product_parent_ingredients r ON r.id = m.id
+    JOIN public.active_ingredients i ON i.id = r.ingredient_id
+    CROSS JOIN LATERAL public._approved_parent_lb_per_gal(p_parent) d
+    CROSS JOIN LATERAL (
+      SELECT r.strength_value * CASE
+               WHEN r.strength_basis = 'acid_equivalent' OR i.canonical_ingredient_id IS NULL THEN 1
+               WHEN i.fraction_basis = 'acid_equivalent' THEN i.canonical_fraction END AS entered,
+             CASE WHEN jsonb_typeof(e.e->'strength') = 'number' THEN (e.e->>'strength')::numeric END
+             * CASE WHEN r.strength_unit = 'pct_ww' THEN 1 WHEN r.strength_unit = 'lb_per_gal' THEN d.lb_per_gal * 0.01 END
+             * CASE WHEN original.canonical_ingredient_id IS NULL THEN 1
+                    WHEN original.fraction_basis = 'acid_equivalent' THEN original.canonical_fraction END AS epa
+    ) amount
+    WHERE r.source <> 'epa_lookup' AND public._cmp_precision_current(r) IS NOT TRUE
+      AND NOT r.strength_unknown AND amount.entered <> amount.epa
+    ORDER BY 1
+  )
+  FROM verdict v;
+$$;
+
+CREATE OR REPLACE FUNCTION public._cmp_epa_identity_problem(p_parent uuid, p_ingredients jsonb)
+RETURNS text LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
+  SELECT problem FROM public._cmp_epa_identity_check(p_parent, p_ingredients);
 $$;
 
 -- A move can start before an EPA check but attach the size afterwards. The original
@@ -626,8 +662,9 @@ CREATE OR REPLACE TRIGGER cmp_size_registration_changed
   FOR EACH ROW WHEN (OLD.epa_registration IS DISTINCT FROM NEW.epa_registration)
   EXECUTE FUNCTION public._cmp_registration_changed();
 
-CREATE OR REPLACE FUNCTION public._cmp_epa_problem(p_parent uuid, p_product uuid)
-RETURNS text LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+CREATE OR REPLACE FUNCTION public._cmp_epa_check(p_parent uuid, p_product uuid,
+  OUT problem text, OUT manual_warning text)
+LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
 DECLARE
   v_size text;
   v_parent text;
@@ -637,6 +674,8 @@ DECLARE
   v_verified boolean := false;
   v_problem text;
   v_requested timestamptz;
+  v_conflicts text[] := '{}';
+  v_current text[];
 BEGIN
   SELECT public._normalize_epa_registration(p.epa_registration),
          public._normalize_epa_registration(pp.generic_epa_registration),
@@ -648,7 +687,7 @@ BEGIN
    WHERE m.parent_id = p_parent AND m.product_id = p_product;
   v_number := COALESCE(v_size, v_parent);
   IF v_number IS NULL OR (v_parent IS NOT NULL AND v_size IS NOT NULL AND v_parent <> v_size) THEN
-    RETURN 'Ingredient list not confirmed: current package registration unavailable or conflicts with parent';
+    problem := 'Ingredient list not confirmed: current package registration unavailable or conflicts with parent'; RETURN;
   END IF;
 
   FOR v_proposal IN
@@ -670,11 +709,13 @@ BEGIN
       SELECT 1 FROM public.epa_lookup_failures f JOIN public.epa_lookups l ON l.id = f.lookup_id
        WHERE f.epa_registration = v_number AND f.reason = 'transferred' AND l.requested_at > v_requested
     ) THEN
-      RETURN 'Ingredient list not confirmed: registration transferred after verification';
+      problem := 'Ingredient list not confirmed: registration transferred after verification'; RETURN;
     END IF;
 
-    v_problem := public._cmp_epa_identity_problem(p_parent, v_proposal.epa_input->'ingredients');
-    IF v_problem IS NOT NULL THEN RETURN v_problem; END IF;
+    SELECT check_result.problem, check_result.manual_conflicts INTO problem, v_current
+      FROM public._cmp_epa_identity_check(p_parent, v_proposal.epa_input->'ingredients') check_result;
+    IF problem IS NOT NULL THEN RETURN; END IF;
+    v_conflicts := v_conflicts || v_current;
   END LOOP;
 
   -- Rejecting or superseding a proposal does not confirm the older ingredient list.
@@ -695,13 +736,24 @@ BEGIN
        )
    ORDER BY l.requested_at DESC, l.id DESC LIMIT 1;
   IF FOUND THEN
-    RETURN concat_ws(' — ', 'Ingredient list not confirmed: newer EPA evidence unresolved', v_problem);
+    problem := concat_ws(' — ', 'Ingredient list not confirmed: newer EPA evidence unresolved', v_problem); RETURN;
   END IF;
   IF NOT v_verified THEN
-    RETURN 'Ingredient list not confirmed: verification required for this registration and package';
+    problem := 'Ingredient list not confirmed: verification required for this registration and package'; RETURN;
   END IF;
-  RETURN NULL;
+  SELECT string_agg(DISTINCT detail, ', ' ORDER BY detail) INTO manual_warning FROM unnest(v_conflicts) detail;
 END;
+$$;
+
+CREATE OR REPLACE FUNCTION public._cmp_epa_problem(p_parent uuid, p_product uuid)
+RETURNS text LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
+  SELECT problem FROM public._cmp_epa_check(p_parent, p_product);
+$$;
+
+CREATE OR REPLACE FUNCTION public._cmp_manual_warning(p_option text, p_size jsonb, p_warning text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT SET search_path = public, pg_temp AS $$
+  SELECT format('Manual strength differs from EPA for %s %s · %s. Any figures shown use the manual strength and are provisional. Ask an admin to check the label.',
+    p_option, p_size->>'product_name', p_warning);
 $$;
 
 CREATE OR REPLACE FUNCTION public._cmp_size(p_product uuid, p_saved_parent uuid DEFAULT NULL)
@@ -1051,9 +1103,10 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
     ) evidence
     CROSS JOIN LATERAL (
       SELECT jsonb_agg(public._cmp_size(p.id) ||
-        jsonb_build_object('epa_problem', public._cmp_epa_problem(pp.id, p.id))
+        jsonb_build_object('epa_problem', evidence.problem, 'manual_warning', evidence.manual_warning)
         ORDER BY p.id) AS data
       FROM public.product_parent_members m JOIN public.products p ON p.id = m.product_id
+      CROSS JOIN LATERAL public._cmp_epa_check(pp.id, p.id) evidence
       WHERE m.parent_id = pp.id AND p.is_active
     ) size_options
     WHERE pp.is_active AND size_options.data IS NOT NULL
@@ -1073,7 +1126,8 @@ RETURNS TABLE (catalog jsonb, generics jsonb)
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
   WITH parents AS MATERIALIZED (SELECT * FROM public._cmp_catalog(p_ids,p_category))
   SELECT COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.parent_id) FROM parents p), '[]'::jsonb),
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('size', s - 'epa_problem',
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('size', s - 'epa_problem' - 'manual_warning',
+                  'manual_warning', s->>'manual_warning',
                   'form', p.form, 'formulation', p.formulation, 'safener', p.safener, 'component_unit', p.component_unit,
                   'active_count', p.active_count, 'chemistry', p.chemistry,
                   'reference_problem', CASE WHEN p.active_count = 1 THEN public._cmp_reference_unit_problem((s->>'product_id')::uuid) END)
@@ -1119,7 +1173,7 @@ BEGIN
       'parent_name', brand->'parent_name', 'category', brand->'category',
       'can_build', (brand->>'active_count')::int >= 2,
       'chemicals', brand->'chemicals', 'groups', brand->'groups',
-      'sizes', (SELECT jsonb_agg(s - 'epa_problem' ORDER BY s->>'product_id') FROM jsonb_array_elements(brand->'sizes') s))
+      'sizes', (SELECT jsonb_agg(s - 'epa_problem' - 'manual_warning' ORDER BY s->>'product_id') FROM jsonb_array_elements(brand->'sizes') s))
       ORDER BY brand->>'parent_name', brand->>'parent_id') FROM brands), '[]'::jsonb),
     'categories', ARRAY(SELECT name FROM public.product_categories ORDER BY name),
     'chemicals', COALESCE((SELECT jsonb_agg(c ORDER BY c->>'name', c->>'id') FROM chemicals), '[]'::jsonb),
@@ -1248,6 +1302,9 @@ BEGIN
     v_base_problem := concat_ws(' · ', v_base_problem, 'Ingredient weight exceeds approved density');
   END IF;
   IF v_base_problem IS NOT NULL THEN v_problems := array_append(v_problems, v_base_problem); END IF;
+  IF p_size->>'manual_warning' IS NOT NULL THEN
+    v_warnings := array_append(v_warnings, public._cmp_manual_warning('brand', p_size, p_size->>'manual_warning'));
+  END IF;
   v_warnings := v_warnings || ARRAY[
     'Brand formulation: ' || COALESCE(p_brand->>'formulation', 'unknown'),
     'Brand safener: ' || COALESCE(p_brand->>'safener', 'unknown')
@@ -1281,7 +1338,7 @@ BEGIN
   ELSE
     SELECT NULL::numeric[] AS amount, NULL::text AS reason INTO v_brand_cost;
   END IF;
-  v_brand := public._cmp_program(p_size - 'epa_problem', v_brand_price.amount, v_brand_cost.amount, v_rate, NULL, NULL,
+  v_brand := public._cmp_program(p_size - 'epa_problem' - 'manual_warning', v_brand_price.amount, v_brand_cost.amount, v_rate, NULL, NULL,
     v_brand_price.reason, v_brand_cost.reason, v_brand_price.price_date, p_admin);
 
   -- Older lists can keep an incomplete row visible, never turn a single active into a build.
@@ -1329,6 +1386,9 @@ BEGIN
       v_target := public._cmp_fraction(v_basis[1] * (v_chemical->>'strength')::numeric, v_basis[2]);
       v_qty := CASE WHEN v_reference_problem IS NULL
         THEN public._cmp_fraction(v_target[1], v_target[2] * v_reference_strength) END;
+      IF v_reference_strength IS NOT NULL AND v_candidate->>'manual_warning' IS NOT NULL THEN
+        v_warnings := array_append(v_warnings, public._cmp_manual_warning('build ingredient', v_reference_size, v_candidate->>'manual_warning'));
+      END IF;
       v_unit := CASE WHEN v_candidate->>'component_unit' IN ('gal', 'qt', 'pt', 'fl_oz', 'lb')
                      THEN v_candidate->>'component_unit' WHEN v_candidate->>'form' = 'dry' THEN 'lb' ELSE 'fl_oz' END;
       v_display_qty := public._cmp_fraction(v_qty[1] * CASE v_unit WHEN 'fl_oz' THEN 128 WHEN 'pt' THEN 8 WHEN 'qt' THEN 4 ELSE 1 END, v_qty[2]);
@@ -1399,6 +1459,9 @@ BEGIN
     SELECT g INTO v_candidate FROM jsonb_array_elements(p_generics) g
       WHERE g->'size'->>'product_id' = v_copy_size->>'product_id';
     IF v_copy_problem IS NULL THEN
+      IF v_candidate->>'manual_warning' IS NOT NULL THEN
+        v_warnings := array_append(v_warnings, public._cmp_manual_warning('generic copy', v_copy_size, v_candidate->>'manual_warning'));
+      END IF;
       v_warnings := v_warnings || ARRAY[
         'Copy formulation: ' || COALESCE(v_candidate->>'formulation', 'unknown'),
         'Copy safener: ' || COALESCE(v_candidate->>'safener', 'unknown')
@@ -1576,6 +1639,9 @@ $$;
 
 REVOKE ALL ON FUNCTION
   public._cmp_strengths(uuid),
+  public._cmp_epa_identity_check(uuid,jsonb),
+  public._cmp_epa_check(uuid,uuid),
+  public._cmp_manual_warning(text,jsonb,text),
   public._cmp_epa_identity_problem(uuid,jsonb),
   public._cmp_epa_problem(uuid,uuid),
   public._cmp_size(uuid,uuid),

@@ -779,6 +779,7 @@ export default function QuoteBuilder() {
   // The late settings reply below reads the current quote's season end, not the one at mount.
   const seasonEndRef = useRef(seasonEnd);
   useEffect(() => { seasonEndRef.current = seasonEnd; }, [seasonEnd]);
+  // Calls only state setters, so the memoized fetchQuote can call it without listing it.
   const applyLoadedExpiry = (q: Pick<Quote, 'id' | 'season' | 'chosen_expiry_date'>) => {
     setChosenExpiryDate(q.chosen_expiry_date ?? null);
     setLoadedSeason({ quoteId: q.id, season: q.season ?? null });

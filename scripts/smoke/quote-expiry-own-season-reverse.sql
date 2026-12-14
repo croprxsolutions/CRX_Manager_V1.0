@@ -16,7 +16,8 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._create_quote_version_owner_impl(uuid,uuid,text,text)')
-                    AND position('GREATEST(v_quote.season, compute_season(v_today))' IN p.prosrc) > 0) THEN
+                    AND md5(replace(p.prosrc, chr(13), '')) = '2bdc517b52fcc63ac6c626449aafd43f')
+     OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = '_create_quote_version_owner_impl') <> 1 THEN
     RAISE EXCEPTION 'QUOTE_EXPIRY_OWN_SEASON_REVERSE: the migration''s body is not in place (not applied, or already rolled back)';
   END IF;
 END

@@ -31,7 +31,7 @@ of them). A picked date still wins and a past picked date is still refused. The 
 the same date the send will store.
 
 Smallest change: one migration re-emits `_create_quote_version_owner_impl` with one line changed
-(`GREATEST(COALESCE(v_quote.season, today_season), today_season)`), preflight-pinned to the production body; the
+(`GREATEST(v_quote.season, compute_season(v_today))`; GREATEST skips a NULL season), preflight-pinned to the production body; the
 screen computes `seasonEnd` from the loaded quote's season with the same rule. No new table, column, job or grant.
 
 Files: `supabase/migrations/20270428100000_quote_expiry_own_season.sql`,
@@ -39,8 +39,12 @@ Files: `supabase/migrations/20270428100000_quote_expiry_own_season.sql`,
 (+ test), docs (this file, changelog.d, the known-issue entry).
 
 Authority: unchanged. Same function, owner, SECURITY DEFINER, search_path and grants; `season` is read from the
-quote row inside the send (a plain read, as today; the send does not lock the row), never from the screen. Nothing
-the screen sends sets the season.
+quote row inside the send (a plain read, as today; the send does not lock the row), never from the screen. Quote
+Builder never sends a season. Signed-in users do hold a column grant to write `quotes.season` directly
+(`20261022101000_cost_columns_admin_only.sql` L470-479; production `has_column_privilege` true, 2026-12-13), so a
+rep could set a far-future season on their own quote and its default expiry would follow. That adds no power: a rep
+can already save any future picked date (`chosen_expiry_date`, no upper bound). Closing the direct season write is
+a named follow-up, not part of this fix.
 
 Past-season quote (season earlier than today's, e.g. a 2028 booking re-sent on Oct 1, 2028, or a rolled-over draft
 left unsent past its season): today's season end, exactly what the send does today. Using its own, already-passed
@@ -75,8 +79,8 @@ into staging.
 5. Downstream: on the case-1 quote, the field-application price reader `_field_app_sent_quote_price_cents` for an
    application dated in the target season (2027-10-15) returns the quoted price; with the old function the same
    send stores 2027-09-30 and the reader returns nothing (tier price). (Local DB.)
-7. A sales rep (not only an admin) sends a rolled-over draft through the public `create_quote_version`; same result.
-6. Screen: a rolled-over draft for next season shows "Sep 30, <next season>" in Expires and in the downloaded PDF's
+6. A sales rep (not only an admin) sends a rolled-over draft through the public `create_quote_version`; same result.
+7. Screen: a rolled-over draft for next season shows "Sep 30, <next season>" in Expires and in the downloaded PDF's
    "Valid until"; a quote without a season still shows this season's Sept 30. (Local Docker browser check.)
 
 ## Challenge (Astra gpt-6.3-astra high, 2026-12-13, 48 findings) and how each class was settled

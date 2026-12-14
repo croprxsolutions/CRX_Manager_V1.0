@@ -3587,6 +3587,27 @@ describe('QuoteBuilder', () => {
       expect(expiresTrigger()).toHaveTextContent('Sep 30, 2026 (season end)');
       expect((await saveDraftPayload()).chosen_expiry_date).toBeNull();
     });
+
+    // 20270428100000 (Mason 2026-12-10): a quote rolled over to a later season runs to that season's end.
+    it('a rolled-over quote for next season opens on next season end', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2027 });
+      renderQuoteBuilder(quote.id);
+      await screen.findByText('Save draft');
+
+      expect(expiresTrigger()).toHaveTextContent('Sep 30, 2027 (season end)');
+      expect(screen.getByText(/Expires Sep 30, 2027/)).toBeInTheDocument();
+      const payload = await saveDraftPayload();
+      expect(payload.chosen_expiry_date).toBeNull();
+      expect(payload.expires_at).toBe('2027-09-30');
+    });
+
+    it('a quote with an earlier season keeps this season end', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2025 });
+      renderQuoteBuilder(quote.id);
+      await screen.findByText('Save draft');
+
+      expect(expiresTrigger()).toHaveTextContent('Sep 30, 2026 (season end)');
+    });
   });
 
   /**

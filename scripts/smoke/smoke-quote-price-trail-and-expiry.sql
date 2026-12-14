@@ -337,7 +337,7 @@ BEGIN
   END;
   -- H3/H4 (20270428100000, Mason 2026-12-10): a quote with a later season (a rollover sets it) runs to the end of
   -- that season; an earlier season keeps today's season end. The season is set directly, as rollover's INSERT does.
-  FOR v_case IN SELECT unnest(ARRAY[1, -1]) LOOP
+  FOR v_case IN SELECT unnest(ARRAY[1, 0, -1]) LOOP
     v_res := save_quote(NULL, jsonb_build_object(
         'quote_number', '[SMOKE] TRAIL-H3-' || v_case || '-' || v_suffix, 'customer_id', v_c1, 'status', 'draft',
         'tier', 1, 'commission_split', '{"splits": []}'::jsonb),

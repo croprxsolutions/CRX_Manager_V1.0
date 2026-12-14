@@ -21,6 +21,7 @@
 --   production has 0 quotes with a season (2026-12-13), and a sent quote keeps its expires_at until
 --   its next send (20261027040000).
 --
+-- APPLY: as ONE transaction (the migration runner, or psql -1 with ON_ERROR_STOP).
 -- ROLLBACK: scripts/smoke/quote-expiry-own-season-reverse.sql (one transaction) restores the
 --   20261029100000 body. Dates already stored stay (valid values).
 -- ============================================================================
@@ -221,7 +222,7 @@ BEGIN
             OR ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
                        FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1)
                IS DISTINCT FROM ARRAY['postgres', 'service_role']
-            OR position('GREATEST(v_quote.season, compute_season(v_today))' IN p.prosrc) = 0)
+            OR md5(replace(p.prosrc, chr(13), '')) <> '2bdc517b52fcc63ac6c626449aafd43f')
   ) OR to_regprocedure('public._create_quote_version_owner_impl(uuid,uuid,text,text)') IS NULL THEN
     RAISE EXCEPTION 'QUOTE_EXPIRY_OWN_SEASON_POSTFLIGHT: the send step is not the new body with unchanged owner, mode, search_path and grants';
   END IF;

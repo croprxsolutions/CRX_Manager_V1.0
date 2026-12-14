@@ -219,6 +219,30 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
   });
 
+  it('a retry after Record Anyway lost its reply resends the same key and day, so the database can return the saved receipt', async () => {
+    tables();
+    let sends = 0;
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'allocate_payment') return Promise.resolve({ data: [], error: null });
+      sends += 1;
+      if (sends === 1) return Promise.resolve(duplicateRefusal());
+      if (sends === 2) return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
+      return Promise.resolve(saved);
+    });
+    await fillPayment('#1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Record Anyway/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
+
+    fireEvent.click(await screen.findByRole('button', { name: /Apply Payment/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(3));
+    expect(rpcCalls()[2][1].p_idempotency_key).toBe(rpcCalls()[0][1].p_idempotency_key);
+    expect(rpcCalls()[2][1].p_payment_date).toBe(rpcCalls()[1][1].p_payment_date);
+    expect(rpcCalls()[2][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
   it('Record Anyway keeps the day the first attempt was made on when the clock passes midnight in between', async () => {
     tables();
     refuseUntilToken();

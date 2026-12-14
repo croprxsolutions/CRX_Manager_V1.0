@@ -243,6 +243,9 @@ export default function PaymentAllocation() {
   // Bumped by every Apply Payment click and by every way out of a warning: a late reply for an earlier attempt
   // may not open a warning (or reuse a token) for the attempt now on screen.
   const submitAttemptRef = useRef(0);
+  // The day Record Anyway sent under each retry key: a plain retry after its lost reply must resend it, or the database
+  // sees a different request (IDEMPOTENCY_ARGUMENT_MISMATCH) instead of returning the saved receipt.
+  const overrideDayByKeyRef = useRef(new Map<string, string>());
 
   // Leaving the page during the duplicate check drops the save.
   const mountedRef = useRef(true);
@@ -698,6 +701,8 @@ export default function PaymentAllocation() {
     setSubmitting(true);
     const earlierAttemptUnresolved = saveUnresolvedRef.current;
     try {
+      const idemKey = allocatePaymentIdem.getKey();
+      if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
       const args = {
         p_customer_id: payment.customerId,
         p_total_cents: payment.cents,
@@ -705,7 +710,7 @@ export default function PaymentAllocation() {
         p_payment_method: payment.method,
         p_reference_number: payment.reference || undefined,
         p_check_number: payment.checkNumber || undefined,
-        p_payment_date: override?.paymentDate ?? (payment.dateChosen ? payment.paymentDate : undefined),
+        p_payment_date: overrideDayByKeyRef.current.get(idemKey) ?? (payment.dateChosen ? payment.paymentDate : undefined),
         p_notes: payment.notes || undefined,
         p_expected_open_invoices: payment.openInvoices,
       };
@@ -717,12 +722,13 @@ export default function PaymentAllocation() {
         ...args,
         p_confirm_duplicate_token: override?.token,
         p_performed_by: profile.id,
-        p_idempotency_key: allocatePaymentIdem.getKey(),
+        p_idempotency_key: idemKey,
       });
 
       if (error) throw error;
       const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
       allocatePaymentIdem.resetKey();
+      overrideDayByKeyRef.current.delete(idemKey);
       saveUnresolvedRef.current = false;
       setDuplicateToConfirm(null);
       setLastResult(result);

@@ -862,6 +862,32 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     expect(payCalls()[1][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
+  it('a retry after Record Anyway lost its reply resends the same key and day, so the database can return the saved receipt', async () => {
+    let sends = 0;
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'allocate_payment') return Promise.resolve({ data: paid, error: null });
+      sends += 1;
+      if (sends === 1) return Promise.resolve(duplicateRefusal());
+      if (sends === 2) return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
+      return Promise.resolve({ data: paid, error: null });
+    });
+    tables({ data: [], error: null });
+    await submitPayment();
+    await screen.findByText('Possible Duplicate Payment');
+    fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.anything()));
+    await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
+
+    const open = screen.queryByRole('dialog', { name: 'Record Payment' });
+    if (!open) fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const form = await screen.findByRole('dialog', { name: 'Record Payment' });
+    fireEvent.click(within(form).getByRole('button', { name: /Record Payment/ }));
+    await waitFor(() => expect(payCalls()).toHaveLength(3));
+    expect(payCalls()[2][1].p_idempotency_key).toBe(payCalls()[0][1].p_idempotency_key);
+    expect(payCalls()[2][1].p_payment_date).toBe(payCalls()[1][1].p_payment_date);
+    expect(payCalls()[2][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
   it('a duplicate refusal is not reported to Sentry as a failure', async () => {
     refuseUntilToken();
     tables({ data: [], error: null });

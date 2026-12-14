@@ -381,6 +381,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const payAttemptRef = useRef(0);
   // The attempt the form was closed during: its late duplicate warning must not pop up over a form the person left.
   const payClosedRef = useRef(-1);
+  // The day Record Anyway sent under each retry key: a plain retry after its lost reply must resend it, or the database
+  // sees a different request (IDEMPOTENCY_ARGUMENT_MISMATCH) instead of returning the saved receipt.
+  const overrideDayByKeyRef = useRef(new Map<string, string>());
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('check');
   const [payRef, setPayRef] = useState('');
@@ -1891,12 +1894,14 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     override?: { token: string; paymentDate: string },
   ) => {
     if (payAttemptRef.current !== attempt) { setPayingInvoice(false); return; }
-    const firstDay = override?.paymentDate ?? todayInBusinessTz();
+    const idemKey = payIdem.getKey();
+    if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
+    const sentDay = overrideDayByKeyRef.current.get(idemKey);
+    const firstDay = sentDay ?? todayInBusinessTz();
     const filledOffer = earlyPay && earlyPay.offerCents > 0 && !earlyPay.takenCents
       && allocationCents === (invoice?.balance_cents ?? 0) - earlyPay.offerCents ? earlyPay.offerCents : 0;
     setPayingInvoice(true);
     try {
-      const idemKey = payIdem.getKey();
       const { data, error } = await supabase.rpc('allocate_payment', {
         p_customer_id: customerId,
         p_total_cents: amountCents,
@@ -1905,7 +1910,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         p_notes: notes || undefined,
         p_allocations: allocationCents > 0 ? [{ invoice_id: invoiceId, amount_cents: allocationCents }] : [],
         p_confirm_duplicate_token: override?.token,
-        p_payment_date: override?.paymentDate,
+        p_payment_date: sentDay,
         p_idempotency_key: idemKey,
       });
       if (error) throw error;
@@ -1917,6 +1922,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         invoices_paid: number;
       }>(data, 'allocate_payment');
       payIdem.resetKey();
+      overrideDayByKeyRef.current.delete(idemKey);
       const payMsgParts = [`Payment of ${fmt(amountCents)} recorded`];
       if (allocResult.prepay_created_cents > 0) {
         payMsgParts.push(`${fmt(allocResult.prepay_created_cents)} added as prepay credit`);

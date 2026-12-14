@@ -48,7 +48,7 @@ function importReference({ notes }: PurchaseOrder) {
   if (!notes?.startsWith('Imported from PDF: ')) return '';
   const marker = '. Vendor ref: ';
   const start = notes.lastIndexOf(marker);
-  return start < 0 ? '' : notes.slice(start + marker.length).split('. Vendor date: ')[0].trim();
+  return start < 0 ? '' : notes.slice(start + marker.length).split(/\.\s|[\r\n]/, 1)[0].trim();
 }
 
 const OUTSTANDING_SEARCH_KEYS = ['product_name', 'vendor', 'po_number'];
@@ -100,6 +100,7 @@ export default function PurchaseOrders() {
   // False when the flag read failed: the filter is then off and disabled, never an empty queue that hides every PO.
   const [costReviewFlagsLoaded, setCostReviewFlagsLoaded] = useState(true);
   const [importOpen, setImportOpen] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState<{ vendor: string; reference: string }[]>([]);
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -279,7 +280,13 @@ export default function PurchaseOrders() {
     return { draft, submitted, partial, full };
   }, [pos]);
 
+  const recovering = canManagePO && unconfirmed.length > 0;
   const filtered = pos.filter((p) => {
+    if (recovering) {
+      const vendor = p.vendor.trim().toLowerCase();
+      const reference = importReference(p).toLowerCase();
+      return unconfirmed.some(row => row.vendor.toLowerCase() === vendor && row.reference.toLowerCase() === reference);
+    }
     if (statusFilter && p.status !== statusFilter) return false;
     // Admin-only: a role change mid-session hides the button, so the filter must stop applying too.
     if (isAdmin && costReviewOnly && costReviewFlagsLoaded && !costReviewPoIds.has(p.id)) return false;
@@ -287,7 +294,7 @@ export default function PurchaseOrders() {
   });
 
   const searchablePOs = filtered.map(po => ({ ...po, vendorReference: importReference(po) }));
-  const visiblePOs = applyTableSearchSort(searchablePOs, PO_SEARCH_KEYS, poSearch.trim(), null, 'asc');
+  const visiblePOs = applyTableSearchSort(searchablePOs, PO_SEARCH_KEYS, recovering ? '' : poSearch.trim(), null, 'asc');
   const selectablePOs = visiblePOs.filter(isCancellable);
 
   /* ─── Outstanding items stats & filtering ─── */
@@ -754,23 +761,33 @@ export default function PurchaseOrders() {
           </div>
           )}
 
+          {recovering && (
+            <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <p>Unconfirmed imports. Only matching vendors and references are shown. Check each order against the original.
+                If a match is missing or unclear, ask an admin to check before importing again.</p>
+              <ul>{unconfirmed.map(({ vendor, reference }, index) => (
+                <li key={index} className="break-words">{vendor} · {reference}</li>
+              ))}</ul>
+              <Button variant="secondary" onClick={() => { clearSelection(); setUnconfirmed([]); }}>Show all orders</Button>
+            </div>
+          )}
           {/* Data Table */}
           <Card padding={false}>
             <div className="p-5">
               <DataTable<PurchaseOrder>
                 data={visiblePOs}
                 columns={columns}
-                searchable
+                searchable={!recovering}
                 searchPlaceholder="Search purchase orders..."
                 searchValue={poSearch}
                 onSearchChange={setPoSearch}
                 onRowClick={(row) => navigate(`/purchase-orders/${row.id}`)}
-                emptyTitle={poSearch.trim() ? 'No matching purchase orders' : 'No purchase orders'}
-                emptyDescription={poSearch.trim()
+                emptyTitle={recovering || poSearch.trim() ? 'No matching purchase orders' : 'No purchase orders'}
+                emptyDescription={recovering || poSearch.trim()
                   ? 'Try the vendor or PO number. If an import was unconfirmed, ask an admin to check before importing again.'
                   : 'Create a PO to order products from vendors'}
                 emptyAction={
-                  canManagePO && !poSearch.trim() ? (
+                  canManagePO && !recovering && !poSearch.trim() ? (
                     <Button icon={<Plus className="w-4 h-4" />} onClick={() => navigate('/purchase-orders/new')}>
                       New PO
                     </Button>
@@ -779,7 +796,7 @@ export default function PurchaseOrders() {
                 loading={loading}
                 loadError={loadFailed}
                 onRetry={() => { setLoading(true); fetchPOs(); }}
-                filters={
+                filters={!recovering && (
                   <div className="flex gap-2 items-center flex-wrap">
                     <select
                       value={statusFilter}
@@ -825,7 +842,7 @@ export default function PurchaseOrders() {
                       </button>
                     )}
                   </div>
-                }
+                )}
               />
             </div>
           </Card>
@@ -940,13 +957,15 @@ export default function PurchaseOrders() {
       <BulkPOImport
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        onSuccess={(reference) => {
+        onSuccess={(orders = []) => {
           setImportOpen(false);
-          if (reference) {
+          setUnconfirmed(orders);
+          if (orders.length) {
+            setLoading(true);
             clearSelection();
             setStatusFilter('');
             setCostReviewOnly(false);
-            setPoSearch(reference);
+            setPoSearch('');
           }
           fetchPOs();
         }}

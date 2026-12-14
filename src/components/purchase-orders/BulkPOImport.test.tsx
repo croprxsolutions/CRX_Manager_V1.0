@@ -509,7 +509,40 @@ describe('BulkPOImport', () => {
     fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent('ask an admin');
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    expect(defaultProps.onSuccess).toHaveBeenCalledWith('LOST.pdf');
+    expect(defaultProps.onSuccess).toHaveBeenCalledWith([{ vendor: 'Vendor A', reference: 'LOST.pdf' }]);
+  });
+
+  it('keeps both uncertain references after an earlier order loses its reply on retry', async () => {
+    const timeout = { data: null, status: 504, error: { message: 'Timeout' } };
+    mocks.rpc.mockResolvedValueOnce({ data: null, status: 400, error: { code: '23514', message: 'Invalid line' } })
+      .mockResolvedValueOnce(timeout).mockResolvedValueOnce(timeout);
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: ['A.pdf', 'B.pdf'].map(name => new File(['order'], name, { type: 'application/pdf' })) },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 2 pos/i }));
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: /import 2 pos/i }));
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(defaultProps.onSuccess).toHaveBeenCalledWith([
+      { vendor: 'Vendor A', reference: 'A.pdf' }, { vendor: 'Vendor A', reference: 'B.pdf' },
+    ]);
+  });
+
+  it('keeps a first authorization refusal editable and refreshes after closing', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, status: 403, error: { code: '42501', message: 'Not allowed' } });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'DENIED.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/failed/i)));
+    expect(screen.getByDisplayValue('DENIED.pdf')).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(defaultProps.onSuccess).toHaveBeenCalledWith([]);
   });
 
   it('offers to correct the unit after a lost reply followed by a definite unit refusal', async () => {

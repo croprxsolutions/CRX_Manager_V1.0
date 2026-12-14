@@ -46,6 +46,14 @@ vi.mock('../contexts/AuthContext', () => ({
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 
+vi.mock('../components/purchase-orders/BulkPOImport', () => ({
+  default: ({ open, onSuccess }: { open: boolean; onSuccess: (refs: { vendor: string; reference: string }[]) => void }) =>
+    open ? <button onClick={() => onSuccess([
+      { vendor: 'Acme Chem', reference: 'INV.503-B' },
+      { vendor: 'Acme Chem', reference: 'ABC-42' },
+    ])}>Close after lost replies</button> : null,
+}));
+
 import PurchaseOrders from './PurchaseOrders';
 
 beforeEach(() => {
@@ -113,6 +121,29 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     expect(screen.queryByText('PO-1003')).not.toBeInTheDocument();
     fireEvent.change(search, { target: { value: 'ABC-42' } });
     expect(screen.getByText('PO-1003')).toBeInTheDocument();
+  });
+
+  it('checks exact vendor and reference pairs on refreshed rows and retains the admin warning', async () => {
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    await screen.findByText('PO-1001');
+    H.orders = [
+      { ...PO, id: 'fresh', po_number: 'PO-fresh', notes: 'Imported from PDF: first.pdf. Vendor ref: INV.503-B. Delivery at noon' },
+      { ...PO, id: 'other', po_number: 'PO-other', vendor: 'Other', notes: 'Imported from PDF: second.pdf. Vendor ref: ABC-42' },
+      { ...PO, id: 'longer', po_number: 'PO-longer', notes: 'Imported from PDF: third.pdf. Vendor ref: ABC-420' },
+      { ...PO, id: 'similar', po_number: 'ABC-42', notes: 'Different document' },
+    ];
+    fireEvent.click(screen.getByRole('button', { name: 'Import from PDF' }));
+    fireEvent.click(screen.getByText('Close after lost replies'));
+    expect(screen.queryByText('PO-1001')).not.toBeInTheDocument();
+    expect(await screen.findByText('PO-fresh')).toBeInTheDocument();
+    expect(screen.getByText('Vendor ref: INV.503-B')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('ask an admin');
+    expect(screen.getByRole('alert')).toHaveTextContent('Acme Chem · ABC-42');
+    expect(screen.queryByText('PO-other')).not.toBeInTheDocument();
+    expect(screen.queryByText('PO-longer')).not.toBeInTheDocument();
+    expect(screen.queryByText('ABC-42')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all orders' }));
+    expect(screen.getByText('PO-other')).toBeInTheDocument();
   });
 
   it('drops hidden selections and cancels only the rows matched by search', async () => {

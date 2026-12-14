@@ -73,7 +73,7 @@ interface ParsedPO {
 interface BulkPOImportProps {
   open: boolean;
   onClose: () => void;
-  onSuccess: (unconfirmedReference?: string) => void;
+  onSuccess: (unconfirmed?: { vendor: string; reference: string }[]) => void;
 }
 
 // ---------- helpers ----------
@@ -233,6 +233,14 @@ async function parseWithVisionOCR(
 }
 
 // ---------- component ----------
+
+// Only a confirmed line validation can release an earlier uncertain request for correction.
+function definiteRefusal(status: number, error: { code: string; message: string }, retry = false): boolean {
+  if (status === 401 || status === 403) return !retry;
+  if (!(status >= 400 && status < 500) || status === 408 || status === 429) return false;
+  if (retry) return error.code === '23514' && /^(WHOLE_ITEMS_ONLY|LINE_UNIT_NOT_STOCK_UNIT):/.test(error.message);
+  return /^(?:22[A-Z0-9]{3}|23[A-Z0-9]{3}|P0001)$/.test(error.code);
+}
 
 export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportProps) {
   const { toast } = useToast();
@@ -559,6 +567,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
           });
           const controller = new AbortController();
           deadline = setTimeout(() => controller.abort(), 60_000);
+          refreshNeededRef.current = true;
           awaitingReceipt = true;
           const { data: poData, error: poError, status } = await supabase.rpc('save_purchase_order', {
             // Postgres uses NULL to select the create path; generated RPC types
@@ -587,11 +596,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
           }).abortSignal(controller.signal);
 
           if (poError) {
-            // A gateway response alone does not establish that the transaction rolled back.
-            const refused = status >= 400 && status < 500 && status !== 408 && status !== 429
-              && /^(?:22[A-Z0-9]{3}|23[A-Z0-9]{3}|P0001)$/.test(poError.code);
-            const invalidLine = poError.code === '23514' && /^(WHOLE_ITEMS_ONLY|LINE_UNIT_NOT_STOCK_UNIT):/.test(poError.message);
-            awaitingReceipt = controller.signal.aborted || !refused || (!!po.unconfirmed && !invalidLine);
+            awaitingReceipt = controller.signal.aborted || !definiteRefusal(status, poError, po.unconfirmed);
             throw poError;
           }
           if (!poData) throw new Error('Missing purchase order receipt');
@@ -624,7 +629,6 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
             // The server may report an exact idempotency replay as "saved". A
             // matching browser marker proves it is the same PO, while a different
             // returned ID means an intentionally deleted PO was recreated.
-            refreshNeededRef.current = true;
           } else {
             newSuccessCount++;
             createdSourceIndicesRef.current.add(po.source_index);
@@ -635,7 +639,6 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
           const guidance = bulkPOImportFailureGuidance(error);
           if (guidance) toast('error', `${po.source_file}: ${guidance}`);
           if (awaitingReceipt) {
-            refreshNeededRef.current = true;
             setParsedPOs(current => current?.map(row => row.source_index === po.source_index
               ? { ...row, unconfirmed: true } : row) ?? null);
             failedCount++;
@@ -662,7 +665,6 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
         : null);
 
       if (newSuccessCount > 0) {
-        refreshNeededRef.current = true;
         const skippedSummary = sessionSkippedCountRef.current > 0
           ? ` ${sessionSkippedCountRef.current} document${sessionSkippedCountRef.current !== 1 ? 's were' : ' was'} already imported and skipped.`
           : '';
@@ -695,11 +697,13 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
 
   const handleClose = () => {
     if (importingRef.current) return;
-    const unresolved = parsedPOs?.find(row => row.unconfirmed && !confirmedSourceIndicesRef.current.has(row.source_index));
+    const unresolved = parsedPOs
+      ?.filter(row => row.unconfirmed && !confirmedSourceIndicesRef.current.has(row.source_index))
+      .map(row => ({ vendor: row.vendor_name.trim(), reference: row.invoice_number.trim() }));
     clearBatch();
     if (refreshNeededRef.current) {
       refreshNeededRef.current = false;
-      onSuccess(unresolved?.invoice_number.trim());
+      onSuccess(unresolved);
     } else {
       onClose();
     }
@@ -879,7 +883,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                       {po.unconfirmed && !confirmedThisSession && (
                         <p role="alert" className="text-xs text-red-700">
                           Save unconfirmed. Later orders are paused. Retry this order unchanged or close to search Supplier POs
-                          for this vendor reference. If no match appears, ask an admin to check before importing again.
+                          for each unconfirmed vendor reference. If no match appears, ask an admin to check before importing again.
                           Do not change the vendor or reference to start over.
                         </p>
                       )}

@@ -13,6 +13,33 @@ SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE office_supplier_po_transaction ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
 
+-- Take a tuple write lock on every function row before capturing the baseline snapshot.
+-- ALTER FUNCTION with its current COST updates the same pg_proc tuple that CREATE OR REPLACE
+-- updates, so concurrent function DDL must finish first or wait until this migration commits.
+-- The preflight below then rejects any definition changed while these locks were being acquired.
+DO $function_locks$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS signature, p.procost
+    FROM pg_proc p
+    WHERE p.oid IN (
+      to_regprocedure('public.submit_purchase_order(uuid,uuid,text)'),
+      to_regprocedure('public.cancel_purchase_order(uuid,text,uuid,text)'),
+      to_regprocedure('public._section9_submit_purchase_order_serialized(uuid,uuid,text)'),
+      to_regprocedure('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)'),
+      to_regprocedure('public._submit_purchase_order_replay_impl_20261015(uuid,uuid,text)'),
+      to_regprocedure('public._cancel_purchase_order_replay_impl_20261015(uuid,text,uuid,text)'),
+      to_regprocedure('public.is_office()'),
+      to_regprocedure('public.caller_page_allowed(text)')
+    )
+  LOOP
+    EXECUTE format('ALTER FUNCTION %s COST %s', r.signature, r.procost);
+  END LOOP;
+END
+$function_locks$;
+
 CREATE TEMP TABLE office_supplier_po_before ON COMMIT DROP AS
 SELECT
   'public.' || p.oid::regprocedure::text AS signature,
@@ -60,26 +87,54 @@ CREATE TEMP TABLE office_supplier_po_replacements (
   old_gate text NOT NULL,
   old_message text NOT NULL DEFAULT '',
   new_gate text NOT NULL,
-  new_message text NOT NULL DEFAULT ''
+  new_message text NOT NULL DEFAULT '',
+  old_context text NOT NULL DEFAULT '',
+  new_context text NOT NULL DEFAULT '',
+  old_bill_block text NOT NULL DEFAULT '',
+  new_bill_block text NOT NULL DEFAULT '',
+  old_actor_check text NOT NULL DEFAULT '',
+  new_actor_check text NOT NULL DEFAULT '',
+  old_actor_exception text NOT NULL DEFAULT '',
+  new_actor_exception text NOT NULL DEFAULT ''
 ) ON COMMIT DROP;
 
 INSERT INTO office_supplier_po_replacements(signature, old_gate, old_message, new_gate, new_message) VALUES
   ('public.submit_purchase_order(uuid,uuid,text)',
    'IF NOT (public.is_admin() OR public.is_sales_rep()) THEN', '',
-   'IF NOT (public.is_admin() OR public.is_sales_rep() OR public.is_office()) THEN', ''),
+   E'IF NOT (public.is_admin() OR public.is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN', ''),
   ('public.cancel_purchase_order(uuid,text,uuid,text)',
    'IF NOT (public.is_admin() OR public.is_sales_rep()) THEN',
    'INSUFFICIENT_ROLE: only admins or sales reps can cancel purchase orders',
-   'IF NOT (public.is_admin() OR public.is_sales_rep() OR public.is_office()) THEN',
-   'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff can cancel purchase orders'),
+   E'IF NOT (public.is_admin() OR public.is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN',
+   'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders'),
   ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)',
    'IF NOT (is_admin() OR is_sales_rep()) THEN', '',
-   'IF NOT (is_admin() OR is_sales_rep() OR public.is_office()) THEN', ''),
+   E'IF NOT (is_admin() OR is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN', ''),
   ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)',
    'IF NOT (is_admin() OR is_sales_rep()) THEN',
    'INSUFFICIENT_ROLE: only admins or sales reps can cancel purchase orders',
-   'IF NOT (is_admin() OR is_sales_rep() OR public.is_office()) THEN',
-   'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff can cancel purchase orders');
+   E'IF NOT (is_admin() OR is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN',
+   'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders');
+
+UPDATE office_supplier_po_replacements
+SET old_context = E'  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
+    new_context = E'  END IF;\n  IF public.is_office() AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object('
+WHERE signature = 'public.cancel_purchase_order(uuid,text,uuid,text)';
+
+UPDATE office_supplier_po_replacements
+SET old_context = E'  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
+    new_context = E'  END IF;\n  IF public.is_office() AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
+    old_bill_block = E'  IF v_active_bill_count > 0 THEN\n    RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.'',\n      v_po.po_number, v_active_bill_count;\n  END IF;',
+    new_bill_block = E'  IF v_active_bill_count > 0 THEN\n    IF public.is_office() THEN\n      RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: an active vendor bill prevents this PO from being cancelled. Contact an administrator.'';\n    END IF;\n    RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.'',\n      v_po.po_number, v_active_bill_count;\n  END IF;'
+WHERE signature = 'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)';
+
+UPDATE office_supplier_po_replacements
+SET old_actor_check = 'IF p_performed_by IS NOT NULL AND p_performed_by <> v_actor THEN',
+    new_actor_check = 'IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN',
+    old_actor_exception = 'RAISE EXCEPTION ''Actor mismatch'';',
+    new_actor_exception = 'RAISE EXCEPTION ''ACTOR_MISMATCH'';'
+WHERE signature IN ('public.cancel_purchase_order(uuid,text,uuid,text)',
+                    'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)');
 
 DO $preflight$
 DECLARE
@@ -89,6 +144,7 @@ DECLARE
   r record;
   v_trigger text;
   v_trigger_enabled "char";
+  v_page_access_oid oid := to_regprocedure('public.caller_page_allowed(text)');
 BEGIN
   IF to_regclass('pg_temp.office_supplier_po_transaction') IS NULL THEN
     RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: run this file as one transaction';
@@ -102,6 +158,18 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270423233000_office_reads_customer_prep_card')
      OR NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270103180000_po_close_short') THEN
     RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: the M8 Office-role, Office helper grant refresh, and PO close-short migrations must be applied first';
+  END IF;
+
+  IF v_page_access_oid IS NULL
+     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = v_page_access_oid), chr(13), '')) IS DISTINCT FROM 'd89f6163ca80f9c4cbee9fecbd181adb'
+     OR (SELECT (prosecdef AND proowner = 'postgres'::regrole AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
+         FROM pg_proc WHERE oid = v_page_access_oid) IS DISTINCT FROM true
+     OR NOT has_function_privilege('authenticated', v_page_access_oid, 'EXECUTE')
+     OR has_function_privilege('anon', v_page_access_oid, 'EXECUTE')
+     OR has_function_privilege('service_role', v_page_access_oid, 'EXECUTE')
+     OR obj_description(v_page_access_oid, 'pg_proc') IS DISTINCT FROM
+       'Checks Page Access for the caller''s own active profile: true for an active admin, or for any other active role without p_page in denied_pages; false for an unknown page key. It does not check role: use it alongside each policy''s role and row checks.' THEN
+    RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: caller_page_allowed function body, security or grants drifted';
   END IF;
 
   IF (SELECT count(*) FROM pg_temp.office_supplier_po_before) <> 7 THEN
@@ -214,8 +282,47 @@ BEGIN
      OR has_table_privilege('anon', 'public.purchase_orders', 'SELECT') THEN
     RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: table-wide SELECT grant survived the cost lock';
   END IF;
+
+  -- The temp snapshot predates this block. Re-read each pinned row now so a migration committed
+  -- during the other preflight checks is refused before any replacement is applied.
+  IF EXISTS (
+    SELECT 1
+    FROM pg_temp.office_supplier_po_before b
+    JOIN pg_proc p ON p.oid = to_regprocedure(b.signature)
+    WHERE b.fingerprint IS DISTINCT FROM md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text || '|'
+      || p.proleakproof::text || '|' || p.proowner::regrole::text || '|'
+      || COALESCE((SELECT string_agg(c, chr(31) ORDER BY c) FROM unnest(p.proconfig) AS u(c)), '<none>') || '|'
+      || pg_get_function_arguments(p.oid) || '|'
+      || CASE WHEN p.proacl IS NULL THEN '<default>' ELSE COALESCE((
+        SELECT string_agg(g, chr(31) ORDER BY g)
+        FROM (
+          SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
+            || ':' || a.privilege_type || ':' || a.is_grantable::text || ':' || a.grantor::regrole::text AS g
+          FROM aclexplode(p.proacl) a
+        ) acl_rows
+      ), '<empty>') END)
+  ) THEN
+    RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: pinned function changed after initial snapshot; stop and re-review';
+  END IF;
 END
 $preflight$;
+
+CREATE OR REPLACE FUNCTION public.caller_page_allowed(p_page text)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+  SELECT COALESCE((
+    SELECT p.role = 'admin' OR NOT COALESCE(p_page = ANY(p.denied_pages), false)
+    FROM public.profiles p
+    WHERE p.id = (SELECT auth.uid()) AND p.is_active = true
+      -- Known page keys only: a misspelled key fails closed.
+      AND p_page IN ('reports', 'sales-reports', 'inventory', 'customers', 'products', 'purchase-orders')
+  ), false);
+$function$;
+
+COMMENT ON FUNCTION public.caller_page_allowed(text) IS
+  'Checks Page Access for the caller''s own active profile: true for an active admin, or for any other active role without p_page in denied_pages; false for an unknown page key. It does not check role: use it alongside each policy''s role and row checks. Purchase Orders is enforced for Office supplier PO reads and actions.';
 
 -- Explicit same-signature definitions avoid cloning function bodies from the catalog.
 -- submit/cancel wrappers are copied from 20261110160000_bind_money_inventory_replay_receipts_batch4c.sql.
@@ -244,7 +351,8 @@ BEGIN
   PERFORM pg_advisory_xact_lock(73492009);
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
   IF p_performed_by IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
-  IF NOT (public.is_admin() OR public.is_sales_rep() OR public.is_office()) THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
+  IF NOT (public.is_admin() OR public.is_sales_rep()
+      OR (public.is_office() AND public.caller_page_allowed('purchase-orders'))) THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id', v_actor, 'po_id', p_po_id));
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'submit_purchase_order', v_actor, v_fingerprint);
@@ -282,11 +390,15 @@ BEGIN
   -- The body's first steps, in its order and with its messages.
   PERFORM pg_advisory_xact_lock(73492009);
   IF v_actor IS NULL THEN RAISE EXCEPTION 'Authentication required'; END IF;
-  IF p_performed_by IS NOT NULL AND p_performed_by <> v_actor THEN
-    RAISE EXCEPTION 'Actor mismatch';
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
   END IF;
-  IF NOT (public.is_admin() OR public.is_sales_rep() OR public.is_office()) THEN
-    RAISE EXCEPTION 'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff can cancel purchase orders';
+  IF NOT (public.is_admin() OR public.is_sales_rep()
+      OR (public.is_office() AND public.caller_page_allowed('purchase-orders'))) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders';
+  END IF;
+  IF public.is_office() AND current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction';
   END IF;
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id', v_actor, 'po_id', p_po_id, 'reason', p_reason));
@@ -321,7 +433,8 @@ DECLARE
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
   IF p_performed_by IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
-  IF NOT (is_admin() OR is_sales_rep() OR public.is_office()) THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
+  IF NOT (is_admin() OR is_sales_rep()
+      OR (public.is_office() AND public.caller_page_allowed('purchase-orders'))) THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
 
   IF p_idempotency_key IS NOT NULL THEN
     v_existing := check_idempotency(p_idempotency_key, 'submit_purchase_order');
@@ -383,11 +496,15 @@ DECLARE
 BEGIN
   v_actor := auth.uid();
   IF v_actor IS NULL THEN RAISE EXCEPTION 'Authentication required'; END IF;
-  IF p_performed_by IS NOT NULL AND p_performed_by <> v_actor THEN
-    RAISE EXCEPTION 'Actor mismatch';
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
   END IF;
-  IF NOT (is_admin() OR is_sales_rep() OR public.is_office()) THEN
-    RAISE EXCEPTION 'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff can cancel purchase orders';
+  IF NOT (is_admin() OR is_sales_rep()
+      OR (public.is_office() AND public.caller_page_allowed('purchase-orders'))) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders';
+  END IF;
+  IF public.is_office() AND current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction';
   END IF;
 
   IF p_idempotency_key IS NOT NULL THEN
@@ -414,6 +531,9 @@ BEGIN
   WHERE purchase_order_id = p_po_id AND status NOT IN ('voided') AND deleted_at IS NULL;
 
   IF v_active_bill_count > 0 THEN
+    IF public.is_office() THEN
+      RAISE EXCEPTION 'PO_HAS_ACTIVE_BILLS: an active vendor bill prevents this PO from being cancelled. Contact an administrator.';
+    END IF;
     RAISE EXCEPTION 'PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.',
       v_po.po_number, v_active_bill_count;
   END IF;
@@ -456,9 +576,9 @@ END;
 $function$;
 
 ALTER POLICY po_select ON public.purchase_orders
-  USING (is_admin() OR is_sales_rep() OR (SELECT public.is_office()));
+  USING (is_admin() OR is_sales_rep() OR ((SELECT public.is_office()) AND (SELECT public.caller_page_allowed('purchase-orders'))));
 ALTER POLICY po_items_select ON public.purchase_order_items
-  USING (is_admin() OR is_sales_rep() OR (SELECT public.is_office()));
+  USING (is_admin() OR is_sales_rep() OR ((SELECT public.is_office()) AND (SELECT public.caller_page_allowed('purchase-orders'))));
 
 DO $postflight$
 DECLARE
@@ -470,13 +590,30 @@ DECLARE
 BEGIN
   FOR r IN SELECT * FROM pg_temp.office_supplier_po_replacements ORDER BY signature LOOP
     SELECT prosrc INTO STRICT v_expected FROM pg_temp.office_supplier_po_before WHERE signature = r.signature;
+    v_expected := replace(v_expected, chr(13), '');
     v_expected := replace(v_expected, r.old_gate, r.new_gate);
     IF r.old_message <> '' THEN v_expected := replace(v_expected, r.old_message, r.new_message); END IF;
+    IF r.old_context <> '' THEN v_expected := replace(v_expected, r.old_context, r.new_context); END IF;
+    IF r.old_bill_block <> '' THEN v_expected := replace(v_expected, r.old_bill_block, r.new_bill_block); END IF;
+    IF r.old_actor_check <> '' THEN v_expected := replace(v_expected, r.old_actor_check, r.new_actor_check); END IF;
+    IF r.old_actor_exception <> '' THEN v_expected := replace(v_expected, r.old_actor_exception, r.new_actor_exception); END IF;
     IF replace((SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure(r.signature)),chr(13),'')
        IS DISTINCT FROM replace(v_expected,chr(13),'') THEN
       RAISE EXCEPTION 'OFFICE_PO_POSTFLIGHT: % changed beyond its approved role check and cancel wording', r.signature;
     END IF;
   END LOOP;
+
+  IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')), chr(13), ''))
+       IS DISTINCT FROM '43596c6120b8a0f3cb2a37d1ccf560eb'
+     OR (SELECT (prosecdef AND proowner = 'postgres'::regrole AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
+         FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
+     OR NOT has_function_privilege('authenticated', 'public.caller_page_allowed(text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.caller_page_allowed(text)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.caller_page_allowed(text)', 'EXECUTE')
+     OR obj_description(to_regprocedure('public.caller_page_allowed(text)'), 'pg_proc') IS DISTINCT FROM
+       'Checks Page Access for the caller''s own active profile: true for an active admin, or for any other active role without p_page in denied_pages; false for an unknown page key. It does not check role: use it alongside each policy''s role and row checks. Purchase Orders is enforced for Office supplier PO reads and actions.' THEN
+    RAISE EXCEPTION 'OFFICE_PO_POSTFLIGHT: caller_page_allowed Purchase Orders Page Access extension drifted';
+  END IF;
 
   IF EXISTS (
     SELECT 1 FROM pg_temp.office_supplier_po_before b
@@ -526,7 +663,7 @@ BEGIN
   WHERE schemaname = 'public' AND tablename = 'purchase_orders' AND cmd IN ('SELECT','ALL')
     AND policyname = 'po_select' AND permissive = 'PERMISSIVE'
     AND roles = ARRAY['authenticated']::name[]
-    AND regexp_replace(qual, '[[:space:]]', '', 'g') = '(is_admin()ORis_sales_rep()OR(SELECTis_office()ASis_office))';
+    AND regexp_replace(qual, '[[:space:]]', '', 'g') = '(is_admin()ORis_sales_rep()OR((SELECTis_office()ASis_office)AND(SELECTcaller_page_allowed(''purchase-orders''::text)AScaller_page_allowed)))';
   IF v_policy_count <> 1 OR (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'purchase_orders' AND cmd IN ('SELECT','ALL')) <> 1 THEN
     RAISE EXCEPTION 'OFFICE_PO_POSTFLIGHT: purchase_orders SELECT policy is not the exact approved rule';
   END IF;
@@ -534,7 +671,7 @@ BEGIN
   WHERE schemaname = 'public' AND tablename = 'purchase_order_items' AND cmd IN ('SELECT','ALL')
     AND policyname = 'po_items_select' AND permissive = 'PERMISSIVE'
     AND roles = ARRAY['authenticated']::name[]
-    AND regexp_replace(qual, '[[:space:]]', '', 'g') = '(is_admin()ORis_sales_rep()OR(SELECTis_office()ASis_office))';
+    AND regexp_replace(qual, '[[:space:]]', '', 'g') = '(is_admin()ORis_sales_rep()OR((SELECTis_office()ASis_office)AND(SELECTcaller_page_allowed(''purchase-orders''::text)AScaller_page_allowed)))';
   IF v_policy_count <> 1 OR (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'purchase_order_items' AND cmd IN ('SELECT','ALL')) <> 1 THEN
     RAISE EXCEPTION 'OFFICE_PO_POSTFLIGHT: purchase_order_items SELECT policy is not the exact approved rule';
   END IF;

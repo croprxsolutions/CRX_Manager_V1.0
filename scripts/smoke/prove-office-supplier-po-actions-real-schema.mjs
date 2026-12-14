@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  ROOT, USERS, id, buildContainer, applyAsOneMessage, removeContainer,
+  ROOT, USERS, id, claims, buildContainer, applyAsOneMessage, removeContainer,
   seedUsers, seed, attempt, asUser, scalar, psql
 } from './undo-paths/harness.mjs';
 
@@ -60,6 +60,31 @@ function officeCall(sql, { commit = true } = {}) {
   return attempt(OFFICE, asUser(`r := ${sql}; v := COALESCE(r::text, '<null>');`), { commit });
 }
 
+function setOfficeDeniedPages(pages, key) {
+  const pageArray = pages.length ? `ARRAY[${pages.map((page) => `'${page}'`).join(', ')}]::text[]` : `ARRAY[]::text[]`;
+  const result = attempt(ADMIN, asUser(`r := public.admin_update_profile('${OFFICE}', NULL, NULL, NULL, NULL, ${pageArray}, '${key}')::text; v := r;`), { commit: true });
+  assert.match(result, /^ok\|/i, `admin could not set Office Page Access: ${result}`);
+}
+
+function attemptAtRepeatableRead(uid, sqlExpression, { commit = false } = {}) {
+  const endTransaction = commit ? 'COMMIT;' : 'ROLLBACK;';
+  const result = psql(`BEGIN ISOLATION LEVEL REPEATABLE READ;\n${claims(uid)}\nSET LOCAL ROLE authenticated;\nDO $probe$
+DECLARE r jsonb;
+BEGIN
+  BEGIN
+    r := ${sqlExpression};
+    RAISE NOTICE 'RESULT|ok|%', COALESCE(r::text, '<null>');
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'RESULT|%|%', SQLSTATE, SQLERRM;
+  END;
+END
+$probe$;\nRESET ROLE;\n${endTransaction}`, { allowFailure: true });
+  assert.equal(result.status, 0, `repeatable-read probe failed to run:\n${result.stderr}\n${result.stdout}`);
+  const match = /RESULT\|([^\r\n]*)/.exec(`${result.stderr}\n${result.stdout}`);
+  assert.ok(match, `repeatable-read probe printed no result:\n${result.stderr}\n${result.stdout}`);
+  return match[1].trim();
+}
+
 function proveReverse(po) {
   const reverse = readFileSync(REVERSE, 'utf8');
   const result = psql(`BEGIN;\n${reverse}\n${`SELECT set_config('request.jwt.claims', '{"sub":"${OFFICE}","role":"authenticated"}', true);`}
@@ -98,6 +123,25 @@ try {
   const costRead = attempt(OFFICE, asUser(`SELECT unit_cost_cents INTO n FROM public.purchase_order_items WHERE purchase_order_id = '${po}' LIMIT 1; v := n::text;`));
   assert.match(costRead, /permission denied|insufficient privilege/i, `Office cannot read dollar cost values: ${costRead}`);
 
+  setOfficeDeniedPages(['purchase-orders'], 'office-3608-deny-po-page');
+  assert.equal(attempt(OFFICE, asUser(`v := public.caller_page_allowed('purchase-orders')::text;`)), 'ok|false', 'the database Page Access helper sees Office PO denial');
+  assert.equal(attempt(OFFICE, asUser(`SELECT count(*) INTO n FROM public.purchase_orders WHERE id='${po}'; v := n::text;`)), 'ok|0', 'denied Office profile cannot read PO headers through RLS');
+  assert.equal(attempt(OFFICE, asUser(`SELECT count(*) INTO n FROM public.purchase_order_items WHERE purchase_order_id='${po}'; v := n::text;`)), 'ok|0', 'denied Office profile cannot read PO lines through RLS');
+  const deniedSubmit = attempt(OFFICE, asUser(`r := public.submit_purchase_order('${po}', '${OFFICE}', 'office-3608-denied-submit')::text; v := r;`));
+  assert.match(deniedSubmit, /INSUFFICIENT_ROLE/i, `Page Access denial blocks direct submit: ${deniedSubmit}`);
+  const deniedCancel = attempt(OFFICE, asUser(`r := public.cancel_purchase_order('${po}', 'denied page', NULL, 'office-3608-denied-cancel')::text; v := r;`));
+  assert.match(deniedCancel, /INSUFFICIENT_ROLE/i, `Page Access denial blocks direct cancel: ${deniedCancel}`);
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${po}';`), 'draft', 'denied Office requests leave the draft unchanged');
+  assert.equal(attempt(ADMIN, asUser(`SELECT count(*) INTO n FROM public.purchase_orders WHERE id='${po}'; v := n::text;`)), 'ok|1', 'admin PO access is unchanged by Office Page Access');
+  setOfficeDeniedPages([], 'office-3608-restore-po-page');
+  assert.equal(attempt(OFFICE, asUser(`SELECT count(*) INTO n FROM public.purchase_orders WHERE id='${po}'; v := n::text;`)), 'ok|1', 'Office PO access returns when Page Access is restored');
+  assert.equal(attempt(OFFICE, asUser(`v := public.caller_page_allowed('products')::text;`)), 'ok|true', 'adding Purchase Orders preserves the existing Products Page Access key');
+  assert.equal(attempt(OFFICE, asUser(`v := public.caller_page_allowed('unknown-proof-page')::text;`)), 'ok|false', 'unknown Page Access keys still fail closed');
+
+  const nullSubmitActor = attempt(OFFICE, asUser(`r := public.submit_purchase_order('${po}', NULL, 'office-3608-null-submit-actor')::text; v := r;`));
+  assert.match(nullSubmitActor, /ACTOR_MISMATCH/i, `Office must provide its own submit actor: ${nullSubmitActor}`);
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${po}';`), 'draft', 'null submit actor leaves the draft unchanged');
+
   const beforeOnOrder = Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id = '${PRODUCT}' AND location = 'Main Warehouse';`));
   const submitted = officeCall(`public.submit_purchase_order('${po}', '${OFFICE}', 'office-3608-submit')`);
   assert.match(submitted, /^ok\|.*submitted/i, `Office submission failed: ${submitted}`);
@@ -116,7 +160,7 @@ try {
   assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id = '${po}' AND event_type IN ('po_submitted','po_status_changed');`), '2', 'refusal has no duplicate activity');
 
   const wrongCancelActor = attempt(OFFICE, asUser(`r := public.cancel_purchase_order('${po}', 'bad actor', '${REP}', 'office-3608-wrong-cancel-actor'); v := r::text;`), { commit: true });
-  assert.match(wrongCancelActor, /ACTOR MISMATCH/i, 'Office cannot cancel as another user');
+  assert.match(wrongCancelActor, /ACTOR_MISMATCH/i, 'Office cannot cancel as another user');
   assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${po}';`), 'submitted', 'mismatched cancel leaves status unchanged');
   assert.equal(Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id = '${PRODUCT}' AND location = 'Main Warehouse';`)), beforeOnOrder + 7, 'mismatched cancel leaves on-order quantity unchanged');
 
@@ -164,6 +208,20 @@ try {
     return result;
   }
 
+  const officeRepeatableReadPo = saveDraft('OFFICE-3608-REPEATABLE-READ-OFFICE');
+  submitAsRep(officeRepeatableReadPo, 'office-3608-repeatable-read-office-submit');
+  const officeRepeatableReadCancel = attemptAtRepeatableRead(OFFICE,
+    `public.cancel_purchase_order('${officeRepeatableReadPo}', 'repeatable read proof', NULL, 'office-3608-repeatable-read-office-cancel')`);
+  assert.match(officeRepeatableReadCancel, /OFFICE_CANCEL_REQUIRES_READ_COMMITTED/i, 'Office cancellation is refused in repeatable-read transactions');
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${officeRepeatableReadPo}';`), 'submitted', 'repeatable-read Office refusal leaves the PO open');
+
+  const adminRepeatableReadPo = saveDraft('OFFICE-3608-REPEATABLE-READ-ADMIN');
+  submitAsRep(adminRepeatableReadPo, 'office-3608-repeatable-read-admin-submit');
+  const adminRepeatableReadCancel = attemptAtRepeatableRead(ADMIN,
+    `public.cancel_purchase_order('${adminRepeatableReadPo}', 'repeatable read admin proof', NULL, 'office-3608-repeatable-read-admin-cancel')`, { commit: true });
+  assert.match(adminRepeatableReadCancel, /^ok\|.*cancelled/i, `admin cancel behavior remains available in repeatable read: ${adminRepeatableReadCancel}`);
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${adminRepeatableReadPo}';`), 'cancelled', 'admin repeatable-read cancellation still succeeds');
+
   const missingCancel = officeCancelRefusal(id('cafe'), 'office-3608-missing', /not found/i, 'missing PO stays protected');
   assert.match(missingCancel, /purchase order not found/i);
 
@@ -172,7 +230,11 @@ try {
   seed('office-billed-cancel', `INSERT INTO public.vendor_bills
     (vendor_id, purchase_order_id, bill_number, bill_date, due_date, subtotal_cents, total_cents, status)
     VALUES ('${VENDOR}', '${billedPo}', 'OFFICE-3608-CANCEL-BILL', current_date, current_date + 30, 700, 700, 'unpaid');`);
-  officeCancelRefusal(billedPo, 'office-3608-billed-cancel', /PO_HAS_ACTIVE_BILLS/i, 'billed PO stays protected');
+  const officeBilledRefusal = officeCancelRefusal(billedPo, 'office-3608-billed-cancel', /PO_HAS_ACTIVE_BILLS/i, 'billed PO stays protected');
+  assert.match(officeBilledRefusal, /Contact an administrator/i, 'Office receives an actionable active-bill refusal');
+  assert.doesNotMatch(officeBilledRefusal, /\b\d+ active vendor bill/i, 'Office does not receive the hidden active-bill count');
+  const adminBilledRefusal = attempt(ADMIN, asUser(`r := public.cancel_purchase_order('${billedPo}', 'admin refusal proof', NULL, 'office-3608-admin-billed-cancel')::text; v := r;`));
+  assert.match(adminBilledRefusal, /PO_HAS_ACTIVE_BILLS: cannot cancel PO .* 1 active vendor bill/i, 'admin still receives the existing bill count');
   assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id = '${billedPo}';`), 'submitted');
 
   const receivedPo = saveDraft('OFFICE-3608-RECEIVED-CANCEL');

@@ -6,6 +6,30 @@ SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE office_po_reverse_xact ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS xid;
 
+-- Lock each affected function catalog tuple before snapshotting rollback expectations.
+DO $function_locks$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS signature, p.procost
+    FROM pg_proc p
+    WHERE p.oid IN (
+      to_regprocedure('public.submit_purchase_order(uuid,uuid,text)'),
+      to_regprocedure('public.cancel_purchase_order(uuid,text,uuid,text)'),
+      to_regprocedure('public._section9_submit_purchase_order_serialized(uuid,uuid,text)'),
+      to_regprocedure('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)'),
+      to_regprocedure('public._submit_purchase_order_replay_impl_20261015(uuid,uuid,text)'),
+      to_regprocedure('public._cancel_purchase_order_replay_impl_20261015(uuid,text,uuid,text)'),
+      to_regprocedure('public.is_office()'),
+      to_regprocedure('public.caller_page_allowed(text)')
+    )
+  LOOP
+    EXECUTE format('ALTER FUNCTION %s COST %s', r.signature, r.procost);
+  END LOOP;
+END
+$function_locks$;
+
 CREATE TEMP TABLE office_po_reverse_before ON COMMIT DROP AS
 SELECT 'public.' || p.oid::regprocedure::text AS signature,
        p.prosrc,
@@ -50,26 +74,54 @@ CREATE TEMP TABLE office_po_reverse_replacements(
   old_gate text NOT NULL,
   old_message text NOT NULL DEFAULT '',
   new_gate text NOT NULL,
-  new_message text NOT NULL DEFAULT ''
+  new_message text NOT NULL DEFAULT '',
+  new_context text NOT NULL DEFAULT '',
+  old_context text NOT NULL DEFAULT '',
+  new_bill_block text NOT NULL DEFAULT '',
+  old_bill_block text NOT NULL DEFAULT '',
+  new_actor_check text NOT NULL DEFAULT '',
+  old_actor_check text NOT NULL DEFAULT '',
+  new_actor_exception text NOT NULL DEFAULT '',
+  old_actor_exception text NOT NULL DEFAULT ''
 ) ON COMMIT DROP;
 
-INSERT INTO office_po_reverse_replacements VALUES
+INSERT INTO office_po_reverse_replacements(signature,old_gate,old_message,new_gate,new_message) VALUES
  ('public.submit_purchase_order(uuid,uuid,text)',
   'IF NOT (public.is_admin() OR public.is_sales_rep()) THEN','',
-  'IF NOT (public.is_admin() OR public.is_sales_rep() OR public.is_office()) THEN',''),
+  E'IF NOT (public.is_admin() OR public.is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN',''),
  ('public.cancel_purchase_order(uuid,text,uuid,text)',
   'IF NOT (public.is_admin() OR public.is_sales_rep()) THEN',
   'INSUFFICIENT_ROLE: only admins or sales reps can cancel purchase orders',
-  'IF NOT (public.is_admin() OR public.is_sales_rep() OR public.is_office()) THEN',
-  'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff can cancel purchase orders'),
+  E'IF NOT (public.is_admin() OR public.is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN',
+  'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders'),
  ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)',
   'IF NOT (is_admin() OR is_sales_rep()) THEN','',
-  'IF NOT (is_admin() OR is_sales_rep() OR public.is_office()) THEN',''),
+  E'IF NOT (is_admin() OR is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN',''),
  ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)',
   'IF NOT (is_admin() OR is_sales_rep()) THEN',
   'INSUFFICIENT_ROLE: only admins or sales reps can cancel purchase orders',
-  'IF NOT (is_admin() OR is_sales_rep() OR public.is_office()) THEN',
-  'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff can cancel purchase orders');
+  E'IF NOT (is_admin() OR is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN',
+  'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders');
+
+UPDATE office_po_reverse_replacements
+SET new_context = E'  END IF;\n  IF public.is_office() AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
+    old_context = E'  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object('
+WHERE signature = 'public.cancel_purchase_order(uuid,text,uuid,text)';
+
+UPDATE office_po_reverse_replacements
+SET new_context = E'  END IF;\n  IF public.is_office() AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
+    old_context = E'  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
+    new_bill_block = E'  IF v_active_bill_count > 0 THEN\n    IF public.is_office() THEN\n      RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: an active vendor bill prevents this PO from being cancelled. Contact an administrator.'';\n    END IF;\n    RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.'',\n      v_po.po_number, v_active_bill_count;\n  END IF;',
+    old_bill_block = E'  IF v_active_bill_count > 0 THEN\n    RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.'',\n      v_po.po_number, v_active_bill_count;\n  END IF;'
+WHERE signature = 'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)';
+
+UPDATE office_po_reverse_replacements
+SET new_actor_check = 'IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN',
+    old_actor_check = 'IF p_performed_by IS NOT NULL AND p_performed_by <> v_actor THEN',
+    new_actor_exception = 'RAISE EXCEPTION ''ACTOR_MISMATCH'';',
+    old_actor_exception = 'RAISE EXCEPTION ''Actor mismatch'';'
+WHERE signature IN ('public.cancel_purchase_order(uuid,text,uuid,text)',
+                    'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)');
 
 DO $preflight$
 DECLARE v_xid text; v_count integer;
@@ -78,6 +130,17 @@ BEGIN
   IF v_xid IS DISTINCT FROM pg_current_xact_id()::text THEN RAISE EXCEPTION 'OFFICE_PO_REVERSE: run this file in one transaction'; END IF;
   IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name='20270426200000_office_supplier_po_actions') THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: forward migration is not recorded';
+  END IF;
+  IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')), chr(13), ''))
+       IS DISTINCT FROM '43596c6120b8a0f3cb2a37d1ccf560eb'
+     OR (SELECT (prosecdef AND proowner = 'postgres'::regrole AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
+         FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
+     OR NOT has_function_privilege('authenticated', 'public.caller_page_allowed(text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.caller_page_allowed(text)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.caller_page_allowed(text)', 'EXECUTE')
+     OR obj_description(to_regprocedure('public.caller_page_allowed(text)'), 'pg_proc') IS DISTINCT FROM
+       'Checks Page Access for the caller''s own active profile: true for an active admin, or for any other active role without p_page in denied_pages; false for an unknown page key. It does not check role: use it alongside each policy''s role and row checks. Purchase Orders is enforced for Office supplier PO reads and actions.' THEN
+    RAISE EXCEPTION 'OFFICE_PO_REVERSE: caller_page_allowed drifted after the forward migration';
   END IF;
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.purchase_orders'::regclass)
      OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.purchase_order_items'::regclass) THEN
@@ -101,10 +164,10 @@ BEGIN
   ) THEN RAISE EXCEPTION 'OFFICE_PO_REVERSE: a required function name has an overload; stop'; END IF;
   IF EXISTS (
     SELECT 1 FROM (VALUES
-      ('public.submit_purchase_order(uuid,uuid,text)','ae4fc149a8c7d141210c27c7f3ba136f'),
-      ('public.cancel_purchase_order(uuid,text,uuid,text)','ca4368d8cb15376274ee63ce6105e767'),
-      ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)','3cb27b86ae81171e459e76665e77c07d'),
-      ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)','3f005fbe14e718f8fc14d5b9bb9d31cb'),
+      ('public.submit_purchase_order(uuid,uuid,text)','f31d8568979a3ae03d63b3e2b96a4130'),
+      ('public.cancel_purchase_order(uuid,text,uuid,text)','bc02d0b3345e0589f7bcf0546c0dd1ff'),
+      ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)','1b940b125bb3eb333bcb044496b2877a'),
+      ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)','bc5dbfb6a3b6593997197fa278e70a01'),
       ('public._submit_purchase_order_replay_impl_20261015(uuid,uuid,text)','288dd9fe46876b3c1f6e3c74ae324066'),
       ('public._cancel_purchase_order_replay_impl_20261015(uuid,text,uuid,text)','5f625a2eec88ecb6b1685e2bcfe5465f'),
       ('public.is_office()','71c198844ddb03f8d86ce7035de8eb55')
@@ -115,12 +178,12 @@ BEGIN
 
   SELECT count(*) INTO v_count FROM pg_policies WHERE schemaname='public' AND tablename='purchase_orders'
     AND policyname='po_select' AND permissive='PERMISSIVE' AND roles=ARRAY['authenticated']::name[]
-    AND cmd='SELECT' AND regexp_replace(qual,'[[:space:]]','','g')='(is_admin()ORis_sales_rep()OR(SELECTis_office()ASis_office))';
+    AND cmd='SELECT' AND regexp_replace(qual,'[[:space:]]','','g')='(is_admin()ORis_sales_rep()OR((SELECTis_office()ASis_office)AND(SELECTcaller_page_allowed(''purchase-orders''::text)AScaller_page_allowed)))';
   IF v_count<>1 OR (SELECT count(*) FROM pg_policies WHERE schemaname='public' AND tablename='purchase_orders' AND cmd IN ('SELECT','ALL'))<>1 THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: purchase_orders SELECT or ALL policy drift'; END IF;
   SELECT count(*) INTO v_count FROM pg_policies WHERE schemaname='public' AND tablename='purchase_order_items'
     AND policyname='po_items_select' AND permissive='PERMISSIVE' AND roles=ARRAY['authenticated']::name[]
-    AND cmd='SELECT' AND regexp_replace(qual,'[[:space:]]','','g')='(is_admin()ORis_sales_rep()OR(SELECTis_office()ASis_office))';
+    AND cmd='SELECT' AND regexp_replace(qual,'[[:space:]]','','g')='(is_admin()ORis_sales_rep()OR((SELECTis_office()ASis_office)AND(SELECTcaller_page_allowed(''purchase-orders''::text)AScaller_page_allowed)))';
   IF v_count<>1 OR (SELECT count(*) FROM pg_policies WHERE schemaname='public' AND tablename='purchase_order_items' AND cmd IN ('SELECT','ALL'))<>1 THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: purchase_order_items SELECT or ALL policy drift'; END IF;
 END
@@ -365,18 +428,52 @@ $function$;
 ALTER POLICY po_select ON public.purchase_orders USING (is_admin() OR is_sales_rep());
 ALTER POLICY po_items_select ON public.purchase_order_items USING (is_admin() OR is_sales_rep());
 
+CREATE OR REPLACE FUNCTION public.caller_page_allowed(p_page text)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+  SELECT COALESCE((
+    SELECT p.role = 'admin' OR NOT COALESCE(p_page = ANY(p.denied_pages), false)
+    FROM public.profiles p
+    WHERE p.id = (SELECT auth.uid()) AND p.is_active = true
+      -- Known page keys only: a misspelled key fails closed.
+      AND p_page IN ('reports', 'sales-reports', 'inventory', 'customers', 'products')
+  ), false);
+$function$;
+
+COMMENT ON FUNCTION public.caller_page_allowed(text) IS
+  'Checks Page Access for the caller''s own active profile: true for an active admin, or for any other active role without p_page in denied_pages; false for an unknown page key. It does not check role: use it alongside each policy''s role and row checks.';
+
 DO $postflight$
 DECLARE r record; v_expected text; v_count integer;
 BEGIN
   FOR r IN SELECT * FROM pg_temp.office_po_reverse_replacements LOOP
     SELECT prosrc INTO STRICT v_expected FROM pg_temp.office_po_reverse_before WHERE signature=r.signature;
+    v_expected := replace(v_expected,chr(13),'');
     v_expected := replace(v_expected,r.new_gate,r.old_gate);
     IF r.new_message<>'' THEN v_expected:=replace(v_expected,r.new_message,r.old_message); END IF;
+    IF r.new_context<>'' THEN v_expected:=replace(v_expected,r.new_context,r.old_context); END IF;
+    IF r.new_bill_block<>'' THEN v_expected:=replace(v_expected,r.new_bill_block,r.old_bill_block); END IF;
+    IF r.new_actor_check<>'' THEN v_expected:=replace(v_expected,r.new_actor_check,r.old_actor_check); END IF;
+    IF r.new_actor_exception<>'' THEN v_expected:=replace(v_expected,r.new_actor_exception,r.old_actor_exception); END IF;
     IF replace((SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure(r.signature)),chr(13),'')
        IS DISTINCT FROM replace(v_expected,chr(13),'') THEN
       RAISE EXCEPTION 'OFFICE_PO_REVERSE: % did not return to its exact original body',r.signature;
     END IF;
   END LOOP;
+
+  IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')), chr(13), ''))
+       IS DISTINCT FROM 'd89f6163ca80f9c4cbee9fecbd181adb'
+     OR (SELECT (prosecdef AND proowner = 'postgres'::regrole AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
+         FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
+     OR NOT has_function_privilege('authenticated', 'public.caller_page_allowed(text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.caller_page_allowed(text)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.caller_page_allowed(text)', 'EXECUTE')
+     OR obj_description(to_regprocedure('public.caller_page_allowed(text)'), 'pg_proc') IS DISTINCT FROM
+       'Checks Page Access for the caller''s own active profile: true for an active admin, or for any other active role without p_page in denied_pages; false for an unknown page key. It does not check role: use it alongside each policy''s role and row checks.' THEN
+    RAISE EXCEPTION 'OFFICE_PO_REVERSE: original caller_page_allowed Page Access helper was not restored';
+  END IF;
 
   SELECT count(*) INTO v_count FROM pg_policies WHERE schemaname='public' AND tablename='purchase_orders'
     AND policyname='po_select' AND permissive='PERMISSIVE' AND roles=ARRAY['authenticated']::name[]

@@ -8729,8 +8729,9 @@ describe('QuoteBuilder load failures', () => {
       const fixture = makeQuoteFixture('draft', 7);
       const unpriced = { ...fixture.product, id: 'product-2', product_name: 'Unpriced', tier1_price: null };
       setUpPasses({ products: [fixture.product, unpriced], items: [
-        { ...fixture.item, id: 'a1', acres: 100, current_cost: 4.75 },
-        { ...fixture.item, id: 'a2', product_id: 'product-2', product: unpriced, acres: 100, price_per_unit: 0, total_price: 0, total_units_needed: 2 },
+        // Hand-typed lines count at their rate $/acre (Mason, 2026-12-14): 0.02 gal/acre.
+        { ...fixture.item, id: 'a1', acres: 100, current_cost: 4.75, actual_rate: 0.02, rate_unit: 'gal', price_per_acre: 0.2 },
+        { ...fixture.item, id: 'a2', product_id: 'product-2', product: unpriced, acres: 100, price_per_unit: 0, total_price: 0, total_units_needed: 2, actual_rate: 0.02, rate_unit: 'gal' },
       ] });
       expect(await screen.findByText('No tier 1 price. Type one.')).toBeInTheDocument();
       expect(screen.queryByText(/per acre for this section/)).not.toBeInTheDocument();
@@ -8743,8 +8744,9 @@ describe('QuoteBuilder load failures', () => {
       const fixture = makeQuoteFixture('draft', 7);
       const second = { ...fixture.section, id: 'section-2', section_name: 'Burndown', sort_order: 2 };
       setUpPasses({ sections: [{ ...fixture.section, sort_order: 1, section_name: 'Pre-emerge corn' }, second], items: [
-        { ...fixture.item, id: 'a1', acres: 100, total_units_needed: 100, total_price: 1000.01 },
-        { ...fixture.item, id: 'a2', acres: 100, total_units_needed: 23.45, total_price: 234.55 },
+        // Hand-typed lines add their rate $/acre: $10.00 + $2.35.
+        { ...fixture.item, id: 'a1', acres: 100, total_units_needed: 100, total_price: 1000.01, actual_rate: 1, rate_unit: 'gal', price_per_acre: 10 },
+        { ...fixture.item, id: 'a2', acres: 100, total_units_needed: 23.45, total_price: 234.55, actual_rate: 0.235, rate_unit: 'gal', price_per_acre: 2.35 },
         { ...fixture.item, id: 'b1', section_id: 'section-2', acres: 100 },
         { ...fixture.item, id: 'b2', section_id: 'section-2', acres: 90 },
       ] });

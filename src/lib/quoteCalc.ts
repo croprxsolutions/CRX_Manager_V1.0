@@ -100,6 +100,20 @@ export function rateUnitOf(rateUnit: string | null | undefined, product: Product
     : rateUnit ?? null;
 }
 
+/** The acres a typed quantity covers at the line's rate (quantity ÷ rate), or null with no rate. */
+export function acresForUnits(
+  units: number | null,
+  item: Pick<CalcItem, 'actual_rate' | 'rate_unit'>,
+  product: Product,
+  conversions: UnitConversion[],
+): number | null {
+  const rate = item.actual_rate || 0;
+  const rateOz = getConversionFactor(rateUnitOf(item.rate_unit, product), conversions);
+  const invOz = getConversionFactor(stockUnitOf(product), conversions);
+  if (units == null || !(rate > 0) || !(rateOz > 0) || !(invOz > 0)) return null;
+  return exactRound2([units, invOz], [rate, rateOz]);
+}
+
 /** Core pricing recalculation — pure function (no React deps) */
 // A number as the exact decimal it prints as (the value typed or stored): [numerator, 10^scale].
 function decimalOf(n: number): [bigint, bigint] {
@@ -180,14 +194,15 @@ export function recalcItem<T extends CalcItem>(
     const enteredUnits = item.total_units_needed || 0;
     const billed = billedLine(pricePerUnit, cost, [enteredUnits]);
 
-    // Back-calculate rate if acres is also set (informational); save_quote uses the entered units
-    const acres = item.acres || 0;
-    let ozPerAcre: number | null = item.oz_per_acre;
-    let pricePerAcre: number | null = item.price_per_acre;
-    if (acres > 0 && inventoryUnitFactorOz > 0) {
-      ozPerAcre = exactRound2([enteredUnits, inventoryUnitFactorOz], [acres]);
-      pricePerAcre = exactRound2([pricePerUnit, enteredUnits], [acres]);
-    }
+    // Per acre always comes from the rate, never quantity ÷ acres: buying 50 gal when 47.9 is
+    // needed must not raise the grower's $/acre. No rate: blank (Mason, 2026-12-14).
+    const actualRate = item.actual_rate || 0;
+    const rateUnitFactorOz = getConversionFactor(rateUnitOf(item.rate_unit, product), conversions);
+    const hasRate = actualRate > 0 && rateUnitFactorOz > 0 && inventoryUnitFactorOz > 0;
+    const ozPerAcre = hasRate ? exactRound2([actualRate, rateUnitFactorOz]) : null;
+    const pricePerAcre = hasRate
+      ? exactRound2([pricePerUnit, actualRate, rateUnitFactorOz], [inventoryUnitFactorOz])
+      : null;
 
     return {
       ...item,

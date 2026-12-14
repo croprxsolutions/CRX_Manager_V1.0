@@ -78,7 +78,7 @@ import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine } from '../lib/quoteCalc';
+import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine } from '../lib/quoteCalc';
 import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
@@ -2420,6 +2420,40 @@ export default function QuoteBuilder() {
         };
       })
     );
+  };
+
+  // Refigure acres from a hand-typed quantity and the rate (quantity ÷ rate), for one line or every
+  // hand-typed line in a section; lines with no rate keep their acres (Mason, 2026-12-14).
+  const refigureAcres = (sectionKey: string, onlyItemKey?: string) => {
+    if (!referenceDataReady) {
+      toast('error', 'Products are still loading. Try again in a moment.');
+      return;
+    }
+    const sec = sections.find((s) => s._key === sectionKey);
+    if (!sec) return;
+    const refigured = new Map<string, number>();
+    for (const item of sec.items) {
+      if (item.calc_mode !== 'units_direct' || (onlyItemKey && item._key !== onlyItemKey)) continue;
+      const product = item.product || products.find((p) => p.id === item.product_id);
+      const acres = product ? acresForUnits(item.total_units_needed, item, product, unitConversions) : null;
+      if (acres != null) refigured.set(item._key, acres);
+    }
+    if (refigured.size === 0) return;
+    setSectionAcresFilled((prev) => {
+      if (![...refigured.keys()].some((key) => prev.has(key))) return prev;
+      const next = new Map(prev);
+      for (const key of refigured.keys()) next.delete(key);
+      return next;
+    });
+    setSections((prev) => prev.map((s) => (s._key !== sectionKey ? s : {
+      ...s,
+      items: s.items.map((item) => {
+        const acres = refigured.get(item._key);
+        return acres == null ? item : recalcItem({
+          ...item, acres, acres_source: 'typed', acres_prefill: undefined, acres_confirmed: undefined,
+        }, tier);
+      }),
+    })));
   };
 
   const closeProductPicker = () => {
@@ -6218,6 +6252,13 @@ export default function QuoteBuilder() {
           const f = lineFacts(item);
           const { prod, openPicker, allowNoUnit, unitOptions } = f;
           const product = lineProduct(item, f);
+          // Typed acres or a refigured quantity: the section Acres box never refills this line.
+          const forgetSectionAcres = () => setSectionAcresFilled((prev) => {
+            if (!prev.has(item._key)) return prev;
+            const next = new Map(prev);
+            next.delete(item._key);
+            return next;
+          });
           const rate = (
             <>
               <div className={`${UNIT_BOX} border-gray-300 bg-white`}>
@@ -6265,21 +6306,14 @@ export default function QuoteBuilder() {
             <LineAcres
               item={item}
               onAcres={(value) => {
-                // Typed by the rep: the section Acres box never refills this line.
-                setSectionAcresFilled((prev) => {
-                  if (!prev.has(item._key)) return prev;
-                  const next = new Map(prev);
-                  next.delete(item._key);
-                  return next;
-                });
+                forgetSectionAcres();
                 updateItem(sec._key, item._key, {
                   acres: value,
                   acres_source: 'typed',
                   acres_prefill: undefined,
                   acres_confirmed: undefined,
-                  calc_mode: item.calc_mode === 'units_direct'
-                    ? 'units_direct' // keep units_direct if typing acres alongside units
-                    : 'rate_acres',
+                  // A hand-typed quantity stays until the rep presses Refigure (Mason, 2026-12-14).
+                  calc_mode: item.calc_mode === 'units_direct' ? 'units_direct' : 'rate_acres',
                 });
               }}
             />
@@ -6294,15 +6328,18 @@ export default function QuoteBuilder() {
                 <input
                   type="number"
                   value={item.total_units_needed ?? ''}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const units = e.target.value ? parseFloat(e.target.value) : null;
+                    // A typed quantity fills blank acres as quantity ÷ rate; typed acres stay (Mason, 2026-12-14).
+                    const acres = prod && !((item.acres ?? 0) > 0) ? acresForUnits(units, item, prod, unitConversions) : null;
+                    if (acres != null) forgetSectionAcres();
                     updateItem(sec._key, item._key, {
-                      total_units_needed: e.target.value
-                        ? parseFloat(e.target.value)
-                        : null,
+                      total_units_needed: units,
                       calc_mode: 'units_direct',
                       rate_note: undefined,
-                    })
-                  }
+                      ...(acres != null ? { acres, acres_source: 'typed' as const, acres_prefill: undefined, acres_confirmed: undefined } : {}),
+                    });
+                  }}
                   aria-label="Quantity"
                   className={UNIT_BOX_INPUT}
                   step="any"
@@ -6310,7 +6347,33 @@ export default function QuoteBuilder() {
                 />
                 {prod?.inventory_unit && <span className={UNIT_STRIP}>{prod.inventory_unit}</span>}
               </div>
-              {item.calc_mode === 'units_direct' && <p className="mt-1 text-xs text-crx-green">Entered by hand</p>}
+              {item.calc_mode === 'units_direct' && (
+                <p className="mt-1 flex items-center gap-2 text-xs text-crx-green">
+                  Entered by hand
+                  {!editLocked && (item.actual_rate ?? 0) > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => updateItem(sec._key, item._key, { calc_mode: 'rate_acres', rate_note: undefined })}
+                        className="underline hover:no-underline"
+                        aria-label="Refigure quantity from rate and acres"
+                      >
+                        Refigure qty
+                      </button>
+                      {!acresLockReason && (
+                        <button
+                          type="button"
+                          onClick={() => refigureAcres(sec._key, item._key)}
+                          className="underline hover:no-underline"
+                          aria-label="Refigure acres from quantity and rate"
+                        >
+                          Refigure acres
+                        </button>
+                      )}
+                    </>
+                  )}
+                </p>
+              )}
             </>
           );
           const price = linePrice(item, f);
@@ -6728,6 +6791,16 @@ export default function QuoteBuilder() {
                     >
                       Add product
                     </Button>
+                  )}
+                  {!customerView && !editLocked && !acresLockReason
+                    && sec.items.some((item) => item.calc_mode === 'units_direct' && (item.actual_rate ?? 0) > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => refigureAcres(sec._key)}
+                      className="-ml-2 inline-flex min-h-11 md:min-h-10 items-center self-start px-2 text-left text-sm font-medium text-crx-green hover:underline md:self-auto"
+                    >
+                      Refigure acres from hand-typed quantities
+                    </button>
                   )}
                   {addableNotes.map((field) => (
                     <button

@@ -287,13 +287,23 @@ export function lineIsComplete(item: CalcItem, product: Product | undefined, con
 export type PassPerAcre = { kind: 'per_acre'; dollars: number } | { kind: 'mixed' } | { kind: 'incomplete' } | null;
 
 /**
- * F2: a pass's selling price per acre: the pass total divided once by the common acres (exactRound2).
+ * F2: a pass's selling price per acre: the pass total divided once by the common acres (exactRound2);
+ * hand-typed quantity lines count at their own rate-based $/acre instead.
  * "mixed" for unequal acres; "incomplete" for common acres with a line `incomplete` flags (not
  * countable, or missing its tier price); nothing for blank acres or no lines. Never uses cost.
  */
 export function passPerAcre<I extends CalcItem>(items: I[], incomplete: (item: I) => boolean): PassPerAcre {
   const acres = passAcres(items);
   if (acres?.kind !== 'common') return acres;
-  if (productLines(items).some(incomplete)) return { kind: 'incomplete' };
-  return { kind: 'per_acre', dollars: exactRound2([passTotal(items)], [acres.acres]) };
+  const lines = productLines(items);
+  if (lines.some(incomplete)) return { kind: 'incomplete' };
+  // A hand-typed quantity can be more than the acres need (50 gal bought, 47.9 needed): its line counts at
+  // its rate-based $/acre, never its total ÷ acres (Mason, 2026-12-14). No rate on such a line: incomplete.
+  const typed = lines.filter((item) => item.calc_mode === 'units_direct');
+  if (typed.length === 0) return { kind: 'per_acre', dollars: exactRound2([passTotal(items)], [acres.acres]) };
+  if (typed.some((item) => item.price_per_acre == null)) return { kind: 'incomplete' };
+  const rated = lines.filter((item) => item.calc_mode !== 'units_direct');
+  const cents = (rated.length ? Math.round(exactRound2([passTotal(rated)], [acres.acres]) * 100) : 0)
+    + typed.reduce((sum, item) => sum + Math.round(exactRound2([item.price_per_acre as number]) * 100), 0);
+  return { kind: 'per_acre', dollars: cents / 100 };
 }

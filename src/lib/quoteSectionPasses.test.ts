@@ -264,6 +264,14 @@ describe('pass $/acre', () => {
     expect(passPerAcre([0.1, 0.2, 0.7].map((total_price) => priced({ acres: 1, total_price })), none)).toEqual({ kind: 'per_acre', dollars: 1 });
   });
 
+  it('counts a hand-typed line at its rate $/acre, not total ÷ acres (Mason 2026-12-14)', () => {
+    // 1 acre, 265 Gal bought ($5,400.70): the pass shows $5.10 (its rate figure) plus the rate line's $4.42.
+    expect(passPerAcre([priced({ acres: 1, calc_mode: 'units_direct', total_price: 5400.7, price_per_acre: 5.1 }),
+      priced({ acres: 1, total_price: 4.42 })], none)).toEqual({ kind: 'per_acre', dollars: 9.52 });
+    expect(passPerAcre([priced({ acres: 1, calc_mode: 'units_direct', total_price: 50, price_per_acre: null })], none))
+      .toEqual({ kind: 'incomplete' });
+  });
+
   it('counts a $0 line and ignores lines with no product', () => {
     expect(passPerAcre([priced({ acres: 10, total_price: 50 }), priced({ acres: 10, total_price: 0 }),
       priced({ product_id: '', acres: null, total_price: 0 })], none)).toEqual({ kind: 'per_acre', dollars: 5 });

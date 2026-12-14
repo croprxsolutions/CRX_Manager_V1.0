@@ -572,6 +572,8 @@ function reportUntrustworthyQuoteVersions(unreadable: UnreadableQuoteVersion[], 
 
 // What a new quote's commission split starts as before a customer with a split is picked.
 const NEW_QUOTE_SPLIT: CommissionSplit = { splits: [{ recipient: '', percentage: 100 }] };
+// Matches no quote id: what a closed screen's route refs hold.
+const LEFT_SCREEN = 'left-screen';
 
 // Opening a new quote from an open one (the top bar's New, a link) starts a fresh screen, so nothing of the old
 // quote (its id, rep, sections or send target) carries over (Mason 2026-12-14, Sol r7-r8). A new quote's first
@@ -1169,6 +1171,13 @@ function QuoteBuilder() {
     routeQuoteIdRef.current = id ?? null;
     rolloverOpeningRef.current += 1;
   }, [id]);
+  // A screen closed by New (QuoteBuilderPage starts a fresh one) has left its quote: every late reply it still
+  // awaits (tier check, save, below-cost approval, auto-save tick, draw) sees the route and load move, and stops.
+  useLayoutEffect(() => () => {
+    routeQuoteIdRef.current = LEFT_SCREEN;
+    currentQuoteIdRef.current = LEFT_SCREEN;
+    quoteLoadSerialRef.current += 1;
+  }, []);
   // Set right before a navigate() that follows a committed save, so the router's
   // stale "dirty" check cannot show a false Unsaved Changes prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
@@ -1239,16 +1248,14 @@ function QuoteBuilder() {
   // Sales rep box (PR 3b). A new quote shows what the server will store when the box is left alone: a rep's own
   // name, or for an admin the customer's assigned rep if active. A saved quote shows its saved rep.
   const self = profile?.id ? { id: profile.id, name: profile.full_name || '' } : null;
-  // Saved means what the save itself treats as an update: the top-bar New keeps the old quoteId, so the route counts (Sol r7).
-  const repQuoteId = isEditing ? quoteId : null;
-  const savedRepId = repQuoteId ? (loadedQuoteOwner?.salesmanId ?? null) : null;
+  const savedRepId = loadedQuoteOwner?.salesmanId ?? null;
   // A pick made before the quote (re)loaded, or before its status changed without a save (Decline, Close), is gone
   // for good: hidden in that same render so the quote never looks clean with an unsaved pick (Sol r5), and discarded
   // so a later Reopen or Revise back to the old status can never bring it back (Sol r6; Mason 2026-12-14).
   const pickStale = !!pickedRep && (pickedRep.load !== quoteLoadCount || pickedRep.status !== status);
   if (pickStale) setPickedRep(null);
   const pick = pickedRep && !pickStale ? pickedRep : null;
-  const repDefault = repQuoteId ? savedRepId
+  const repDefault = quoteId ? savedRepId
     : profile?.role === 'sales_rep' ? profile.id
       : customerRepDefault(customerRow?.id === customerId ? customerRow?.assigned_sales_rep : null, staff);
   const pickId = pick?.id ?? null;
@@ -1256,22 +1263,22 @@ function QuoteBuilder() {
   // An admin picks anyone eligible; a rep may only put their own name on their own saved quote that names nobody
   // (the server also refuses a rolled-over one).
   const repEditable = canEdit && (isAdmin
-    || (profile?.role === 'sales_rep' && !!repQuoteId && savedRepId === null && loadedQuoteOwner?.createdBy === profile.id));
+    || (profile?.role === 'sales_rep' && !!quoteId && savedRepId === null && loadedQuoteOwner?.createdBy === profile.id));
   const pickRep = (value: string) => setPickedRep({ id: value === NO_REP ? null : value, load: quoteLoadCount, status });
   // "Prepared by" needs the staff names; a PDF made before they load would leave the row out without saying so.
   const pdfWaitsForStaff = () => {
     // Only when the name it needs is not known yet: the signed-in person's own name always is (Sol r2 MED). A new
     // admin quote left alone waits too while its customer has a rep, who can't be checked until the list loads.
-    const customerRep = !repQuoteId && !pick && profile?.role !== 'sales_rep' && customerRow?.id === customerId
+    const customerRep = !quoteId && !pick && profile?.role !== 'sales_rep' && customerRow?.id === customerId
       ? customerRow?.assigned_sales_rep : null;
-    const needed = shownRepId ?? customerRep ?? (repQuoteId ? (loadedQuoteOwner?.createdBy ?? null) : (profile?.id ?? null));
+    const needed = shownRepId ?? customerRep ?? (quoteId ? (loadedQuoteOwner?.createdBy ?? null) : (profile?.id ?? null));
     if (staffLoad === 'ready' || !needed || needed === profile?.id) return false;
     toast('warning', staffLoad === 'failed'
       ? "The sales reps couldn't load, so the PDF can't name its rep. Use Retry under Sales rep, then try again."
       : 'The sales reps are still loading. Try again in a moment.');
     return true;
   };
-  const preparedBy = preparedByName(shownRepId, repQuoteId ? (loadedQuoteOwner?.createdBy ?? null) : (profile?.id ?? null), staff, self);
+  const preparedBy = preparedByName(shownRepId, quoteId ? (loadedQuoteOwner?.createdBy ?? null) : (profile?.id ?? null), staff, self);
 
   // The form compared as one value, so an edit typed back to what was saved makes the quote clean
   // again (Save turns off, no "Unsaved changes") instead of staying changed.
@@ -1280,9 +1287,9 @@ function QuoteBuilder() {
     // The rep counts once changed (a new quote's default follows its customer, which already counts).
     () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned,
       // On a new quote any pick counts (even "No sales rep" over a blank default); on a saved one, picking the saved rep back is clean.
-      repQuoteId ? (pick ? pickId : savedRepId) : (pick ? ['picked', pickId] : null)],
+      quoteId ? (pick ? pickId : savedRepId) : (pick ? ['picked', pickId] : null)],
     (key, value) => (key === 'rate_note' ? undefined : value)),
-    [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned, pick, pickId, savedRepId, repQuoteId],
+    [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned, pick, pickId, savedRepId, quoteId],
   );
   const cleanSnapshotRef = useRef('');
   // The form without what a save itself writes back (section ids, booking-level baselines), so an
@@ -3122,7 +3129,7 @@ function QuoteBuilder() {
       section_ids_v1: true,
       // Only a changed box is sent; left alone, the server's default (new quote) or the saved rep stands.
       // A pick back to the saved rep is no change, so a retry after a lost reply sends the same payload (Sol r2 MED).
-      ...(repSent && (!repQuoteId || pickId !== savedRepId) ? { salesman_id: pickId } : {}),
+      ...(repSent && (!quoteId || pickId !== savedRepId) ? { salesman_id: pickId } : {}),
       ...(newStatus === 'sent' ? { sent_at: new Date(saveAttemptAtMs).toISOString() } : {}),
     };
 
@@ -5886,7 +5893,7 @@ function QuoteBuilder() {
               value={staffLoad === 'ready' ? (shownRepId ?? NO_REP) : null}
               placeholder={staffLoad === 'failed' ? 'Sales reps unavailable' : 'Loading…'}
               onChange={pickRep}
-              options={repOptions({ staff, currentIds: [shownRepId, repQuoteId ? savedRepId : null], isAdmin, self })}
+              options={repOptions({ staff, currentIds: [shownRepId, quoteId ? savedRepId : null], isAdmin, self })}
               // The same wording and Retry link as New Order's Sales rep.
               helper={staffLoad === 'failed'
                 ? (

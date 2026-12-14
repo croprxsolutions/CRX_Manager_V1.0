@@ -123,4 +123,17 @@ describe('usePurchaseOrderFeedback', () => {
     ));
     expect(state.toast).not.toHaveBeenCalledWith('success', 'Private PO details');
   });
+
+  it('does not show a recovery warning to another account when the session check fails', async () => {
+    const { result, rerender } = renderHook(({ userId }) => usePurchaseOrderFeedback(userId), {
+      initialProps: { userId: 'user-1' },
+    });
+    const lateNotify = result.current.notify;
+    rerender({ userId: 'user-2' });
+    state.sessionResolvedError = true;
+
+    await act(async () => { lateNotify('error', 'Previous account order details'); });
+
+    expect(state.toast).not.toHaveBeenCalled();
+  });
 });

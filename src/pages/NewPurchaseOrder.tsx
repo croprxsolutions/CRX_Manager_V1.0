@@ -20,21 +20,27 @@ import {
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { supabase, assertRpcResult } from '../lib/db';
 import { runCriticalAction } from '../lib/criticalAction';
-import { formatUSD as fmt } from '../lib/money';
 import type { POItemDraft, Product } from '../types';
 import { Sentry } from '../lib/sentry';
-import { type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
-import { ProductSearchResultRow } from '../components/products/ProductSearchResultRow';
 import NewPurchaseOrderItems from '../components/purchase-orders/NewPurchaseOrderItems';
+import NewPurchaseOrderProductPicker, { type PickerProduct } from '../components/purchase-orders/NewPurchaseOrderProductPicker';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import { costForVendor, fetchPreferredVendorCost } from '../lib/poVendorSuggestion';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { purchaseOrderDraftIdentity, reviewPurchaseOrderCosts, validatePurchaseOrderItems } from '../lib/purchaseOrderDraft';
 
-type PickerProduct = Product & ProductOptionPresentationModel;
-
 let keyCounter = 0;
 const nextKey = () => `poi_${++keyCounter}`;
+
+type PurchaseOrderEntryLocation = { key: string; pathname: string; search: string };
+
+function rememberUncertainWriteLocation(
+  target: { current: PurchaseOrderEntryLocation | null },
+  definitive: boolean,
+  location: PurchaseOrderEntryLocation,
+) {
+  target.current = definitive ? null : location;
+}
 
 export default function NewPurchaseOrderRoute() {
   const { profile } = useAuth();
@@ -50,7 +56,9 @@ function NewPurchaseOrder() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const activeLocationKey = useRef(location.key);
+  const locationGeneration = useRef(0);
   useLayoutEffect(() => {
+    if (activeLocationKey.current !== location.key) locationGeneration.current++;
     activeLocationKey.current = location.key;
   }, [location.key]);
   const { profile } = useAuth();
@@ -82,10 +90,10 @@ function NewPurchaseOrder() {
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
   const saveInProgress = useRef<Promise<unknown> | null>(null);
   const pendingWrite = useRef(false);
+  const uncertainWriteLocation = useRef<PurchaseOrderEntryLocation | null>(null);
   const [savedPoId, setSavedPoId] = useState<string | null>(null);
   const [savedPoNumber, setSavedPoNumber] = useState<string | null>(null);
   const [productSearchOpen, setProductSearchOpen] = useState<string | null>(null);
-  const [productQuery, setProductQuery] = useState('');
   const [productsLoading, setProductsLoading] = useState(true);
   // A failed catalog load blocks save and submit and offers Retry; the draft on screen is kept.
   const [productsLoadFailed, setProductsLoadFailed] = useState(false);
@@ -165,9 +173,11 @@ function NewPurchaseOrder() {
   // Skipped once the line changed product or cost meanwhile.
   const suggestPreferredVendorCost = useCallback(async (itemKey: string, product: Product) => {
     const requestedAtLocation = activeLocationKey.current;
+    const requestedAtGeneration = locationGeneration.current;
     const catalog = product.current_cost || 0;
     const suggestion = await fetchPreferredVendorCost(product.id);
-    if (!suggestion || activeLocationKey.current !== requestedAtLocation) return;
+    if (!suggestion || activeLocationKey.current !== requestedAtLocation
+      || locationGeneration.current !== requestedAtGeneration) return;
     // Applying a new cost while the saved snapshot is in flight can leave it marked clean.
     await saveInProgress.current;
     // A lost reply must retry the reviewed costs, even if a suggestion arrived while saving.
@@ -181,21 +191,24 @@ function NewPurchaseOrder() {
   // Reorder deep-link: pre-fill the first line from ?product=<id> once products load.
   const preselectProductId = searchParams.get('product') || '';
   const preselectApplied = useRef(false);
+  const preselectTargetKey = useRef<string | null>(null);
   const resetForNewEntry = useCallback(() => {
     vendorRef.current = '';
     setVendor('');
     setExpectedDate('');
     setNotes('');
-    setItems([{ key: nextKey(), product_id: '', quantity_ordered: '', unit_cost: '', unit_size: '' }]);
+    const newLineKey = nextKey();
+    setItems([{ key: newLineKey, product_id: '', quantity_ordered: '', unit_cost: '', unit_size: '' }]);
     setSavedPoId(null);
     savedPoIdRef.current = null;
     setSavedPoNumber(null);
     setIsDirty(false);
     skipUnsavedPromptRef.current = false;
     setProductSearchOpen(null);
-    setProductQuery('');
     setSavedOrderNotice(null);
     preselectApplied.current = false;
+    preselectTargetKey.current = newLineKey;
+    uncertainWriteLocation.current = null;
     resetSaveKey();
     resetSubmitKey();
   }, [resetSaveKey, resetSubmitKey]);
@@ -211,6 +224,10 @@ function NewPurchaseOrder() {
   }, [location.key, resetForNewEntry]);
   const firstItemKey = items[0]?.key ?? '';
   useEffect(() => {
+    // The location reset effect runs first. Wait for its new line key before
+    // assigning a reorder product or starting its vendor cost lookup.
+    if (preselectTargetKey.current && firstItemKey !== preselectTargetKey.current) return;
+    if (preselectTargetKey.current === firstItemKey) preselectTargetKey.current = null;
     if (preselectApplied.current || !preselectProductId || products.length === 0
       || saveInProgress.current || pendingWrite.current) return;
     const prod = products.find((p) => p.id === preselectProductId);
@@ -262,7 +279,6 @@ function NewPurchaseOrder() {
     // The product's vendor is its preferred vendor (WP-PM-15b): suggest it when none is entered yet.
     if (product.vendor && !vendorRef.current) setVendor(vendorRef.current = product.vendor);
     setProductSearchOpen(null);
-    setProductQuery('');
     if (isAdmin) void suggestPreferredVendorCost(itemKey, product);
   };
 
@@ -278,8 +294,30 @@ function NewPurchaseOrder() {
   );
   const totalCost = purchaseOrderCentsToDollars(totalCostCents);
 
+  const finishRoutedWrite = (state: {
+    succeeded: boolean;
+    result: unknown;
+    pending: boolean;
+    atStartedLocation: boolean;
+    atStartedPath: boolean;
+    successNotice: { id: string; number: string; status: 'draft' | 'submitted' } | null;
+    failureNotice: { id: string; number: string; status: 'draft' } | null;
+  }) => {
+    if (state.succeeded && state.successNotice && state.atStartedPath) {
+      resetForNewEntry();
+      setSavedOrderNotice(state.successNotice);
+      return;
+    }
+    if (!state.succeeded && state.result === undefined && !state.pending
+      && !state.atStartedLocation && state.atStartedPath) {
+      resetForNewEntry();
+      if (state.failureNotice) setSavedOrderNotice(state.failureNotice);
+    }
+  };
+
   const handleSave = async (submitStatus: 'draft' | 'submitted') => {
     if (saveInProgress.current) return;
+    setProductSearchOpen(null);
     if (productsLoadFailed) {
       toastLocal('error', 'Products could not be loaded. Use Retry before saving this purchase order.');
       return;
@@ -312,8 +350,15 @@ function NewPurchaseOrder() {
     }
 
     let confirmedDraft = savedPoNumber;
-    const startedPath = location.pathname;
-    const startedSearch = location.search;
+    const startedLocation = uncertainWriteLocation.current ?? {
+      key: location.key,
+      pathname: location.pathname,
+      search: location.search,
+    };
+    const isAtStartedLocation = () => activeLocationKey.current === startedLocation.key
+      && isCurrentAtLocation(startedLocation.pathname, startedLocation.search);
+    let writeSucceeded = false;
+    let savedOrderForNewEntry: { id: string; number: string; status: 'draft' | 'submitted' } | null = null;
     let submitAttempted = false;
     let submitRefused = false;
     let draftRefused = false;
@@ -379,6 +424,7 @@ function NewPurchaseOrder() {
             pendingWrite.current = !draftRefused;
             setWriteUncertain(!draftRefused);
             setUncertainAction(!draftRefused ? submitStatus : null);
+            rememberUncertainWriteLocation(uncertainWriteLocation, draftRefused, startedLocation);
             throw error;
           }
 
@@ -420,6 +466,7 @@ function NewPurchaseOrder() {
             pendingWrite.current = !submitRefused;
             setWriteUncertain(!submitRefused);
             setUncertainAction(!submitRefused ? 'submitted' : null);
+            rememberUncertainWriteLocation(uncertainWriteLocation, submitRefused, startedLocation);
             throw submitError;
           }
           assertRpcResult<{ po_id: string; status: string }>(submitData, 'submit_purchase_order');
@@ -430,19 +477,20 @@ function NewPurchaseOrder() {
         }
 
         setIsDirty(false);
-        completedOnCurrentPage = isCurrent() || isCurrentAtLocation(startedPath, startedSearch);
+        completedOnCurrentPage = isCurrent() || isCurrentAtLocation(startedLocation.pathname, startedLocation.search);
         if (completedOnCurrentPage) {
           skipUnsavedPromptRef.current = true;
           navigate(`/purchase-orders/${poId}`, { replace: true });
-        } else if (isCurrentAtPath(startedPath)) {
-          resetForNewEntry();
-          setSavedOrderNotice({
+        } else if (isCurrentAtPath(startedLocation.pathname)) {
+          savedOrderForNewEntry = {
             id: poId,
             number: poNumber || confirmedDraft || 'Purchase order',
             status: submitStatus,
-          });
+          };
         }
 
+        uncertainWriteLocation.current = null;
+        writeSucceeded = true;
         return { poNumber, isFirstSave };
       },
       toast: (kind, message) => {
@@ -473,18 +521,20 @@ function NewPurchaseOrder() {
       sentryTag: 'save_purchase_order',
     });
     saveInProgress.current = write;
-    await write.finally(() => { saveInProgress.current = null; });
+    const result = await write.finally(() => { saveInProgress.current = null; });
+    const existingPo = savedPoId && savedPoNumber
+      ? { id: savedPoId, number: savedPoNumber, status: 'draft' as const }
+      : null;
+    finishRoutedWrite({
+      succeeded: writeSucceeded,
+      result,
+      pending: pendingWrite.current,
+      atStartedLocation: isAtStartedLocation(),
+      atStartedPath: isCurrentAtPath(startedLocation.pathname),
+      successNotice: savedOrderForNewEntry,
+      failureNotice: existingPo,
+    });
   };
-
-  const filteredProducts = products.filter((p) => {
-    if (!productQuery.trim()) return true;
-    const q = productQuery.toLowerCase();
-    return (
-      p.product_name.toLowerCase().includes(q) ||
-      (p.sku && p.sku.toLowerCase().includes(q)) ||
-      (p.vendor && p.vendor.toLowerCase().includes(q))
-    );
-  });
 
   if (productsLoading) {
     return (
@@ -581,7 +631,7 @@ function NewPurchaseOrder() {
         retryProducts={() => { setProductsLoading(true); fetchProducts(); }}
         removeItem={removeItem}
         updateItem={updateItem}
-        selectProduct={(key) => { setProductSearchOpen(key); setProductQuery(''); }}
+        selectProduct={setProductSearchOpen}
       />
       </fieldset>
 
@@ -606,53 +656,14 @@ function NewPurchaseOrder() {
         </Button>
       </div>
 
-      {productSearchOpen && !saving && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg">
-            <div className="p-5 border-b border-gray-100">
-              <h3 className="text-lg font-semibold font-heading text-nav-dark">
-                Select <span className="split-heading-accent">Product</span>
-              </h3>
-            </div>
-            <div className="p-5">
-              <input
-                value={productQuery}
-                onChange={(e) => setProductQuery(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green mb-3"
-                placeholder="Search by name, SKU, or vendor..."
-                // eslint-disable-next-line jsx-a11y/no-autofocus -- search input in just-opened picker; user expects to type immediately
-                autoFocus
-              />
-              <div className="max-h-64 overflow-y-auto divide-y divide-gray-50">
-                {filteredProducts.length === 0 ? (
-                  <p className="text-sm text-secondary py-4 text-center">
-                    {productsLoadFailed ? 'Products could not be loaded. Close this and use Retry.' : 'No products found'}
-                  </p>
-                ) : (
-                  filteredProducts.map((p) => (
-                    <ProductSearchResultRow
-                      key={p.id}
-                      product={p}
-                      onClick={() => assignProduct(productSearchOpen, p)}
-                      trailing={isAdmin ? fmt(p.current_cost || 0) : undefined}
-                    />
-                  ))
-                )}
-              </div>
-            </div>
-            <div className="p-5 border-t border-gray-100 flex justify-end">
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setProductSearchOpen(null);
-                  setProductQuery('');
-                }}
-              >
-                Cancel
-              </Button>
-            </div>
-          </div>
-        </div>
+      {productSearchOpen && !saving && !writeUncertain && (
+        <NewPurchaseOrderProductPicker
+          products={products}
+          isAdmin={isAdmin}
+          productsLoadFailed={productsLoadFailed}
+          onSelect={(product) => assignProduct(productSearchOpen, product)}
+          onClose={() => setProductSearchOpen(null)}
+        />
       )}
 
       <UnsavedChangesModal

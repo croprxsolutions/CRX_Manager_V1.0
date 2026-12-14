@@ -278,8 +278,32 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     H.sessionUser = 'user-1';
     H.profileUser = 'user-1';
     render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
-    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('stopped after a sign-in change')));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('Your account changed while purchase orders were being cancelled')));
     expect(H.cancelledIds).toEqual(['po1']);
+  });
+
+  it('shows the original account a generic notice when the account changes during the final cancellation', async () => {
+    let finish!: (reply: { data: unknown; error: unknown }) => void;
+    H.cancelReplies.push(new Promise((resolve) => { finish = resolve; }));
+    const view = render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+    await cancelSelected();
+    await waitFor(() => expect(H.cancelledIds).toEqual(['po1']));
+
+    H.sessionUser = 'user-2';
+    H.profileUser = 'user-2';
+    view.rerender(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    finish({ data: { status: 'cancelled', po_id: 'po1' }, error: null });
+    await waitFor(() => expect(screen.queryByText(/Cancelling PO/)).not.toBeInTheDocument());
+    expect(H.toast).not.toHaveBeenCalledWith('success', 'Cancelled 1 purchase order(s)');
+
+    H.sessionUser = 'user-1';
+    H.profileUser = 'user-1';
+    view.rerender(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith(
+      'warning', 'Your account changed while purchase orders were being cancelled. Review their statuses before retrying.',
+    ));
+    expect(H.toast).not.toHaveBeenCalledWith('warning', expect.stringContaining('PO-1001'));
   });
 
 

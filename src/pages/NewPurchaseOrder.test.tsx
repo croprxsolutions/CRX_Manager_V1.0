@@ -8,7 +8,12 @@ const { mockNavigate, mockRpc, mockToast, mockGenerateIdempotencyKey, mockAuth, 
   mockGenerateIdempotencyKey: vi.fn(),
   mockAuth: { role: 'sales_rep', profileId: 'user-1' },
   // How many upcoming catalog reads fail.
-  mockCatalog: { failuresLeft: 0, inventoryUnit: null as string | null, unitSize: 'Gallon' },
+  mockCatalog: {
+    failuresLeft: 0,
+    inventoryUnit: null as string | null,
+    unitSize: 'Gallon',
+    products: [] as Array<{ id: string; product_name: string; sku: string; vendor: string; current_cost: number; unit_size: string }>,
+  },
 }));
 
 const product = {
@@ -19,13 +24,30 @@ const product = {
   current_cost: 12.5,
   unit_size: 'Gallon',
 };
+const secondProduct = {
+  id: 'product-2',
+  product_name: 'Second Herbicide',
+  sku: 'TEST-2',
+  vendor: 'Second Vendor',
+  current_cost: 20,
+  unit_size: 'Quart',
+};
 
 function buildProductsQuery() {
   const failed = mockCatalog.failuresLeft > 0;
   if (failed) mockCatalog.failuresLeft -= 1;
   const result = Promise.resolve(failed
     ? { data: null, error: new Error('catalog read failed'), count: null }
-    : { data: [{ ...product, inventory_unit: mockCatalog.inventoryUnit, unit_size: mockCatalog.unitSize }], error: null, count: 1 });
+    : {
+      data: (mockCatalog.products.length ? mockCatalog.products : [product])
+        .map((entry) => ({
+          ...entry,
+          inventory_unit: mockCatalog.inventoryUnit,
+          unit_size: mockCatalog.products.length ? entry.unit_size : mockCatalog.unitSize,
+        })),
+      error: null,
+      count: mockCatalog.products.length || 1,
+    });
   const chain: Record<string, unknown> = {};
   for (const method of ['select', 'eq', 'order', 'range']) {
     chain[method] = vi.fn(() => chain);
@@ -110,6 +132,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     mockCatalog.failuresLeft = 0;
     mockCatalog.inventoryUnit = null;
     mockCatalog.unitSize = 'Gallon';
+    mockCatalog.products = [];
     const counts = new Map<string, number>();
     mockGenerateIdempotencyKey.mockImplementation((operation: string) => {
       const count = (counts.get(operation) ?? 0) + 1;
@@ -280,13 +303,59 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
+  it('keeps the product picker closed and the original retry key after an uncertain save', async () => {
+    let finish!: (result: unknown) => void;
+    const keys: string[] = [];
+    mockGenerateIdempotencyKey.mockImplementation((operation: string) => {
+      const key = `${operation}-fixed-retry-key`;
+      keys.push(key);
+      return key;
+    });
+    let saveAttempts = 0;
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'save_purchase_order') return Promise.resolve({ data: {}, error: null });
+      saveAttempts++;
+      return saveAttempts === 1
+        ? new Promise(resolve => { finish = resolve; })
+        : Promise.resolve({ data: null, error: new Error('Retry response lost') });
+    });
+    await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: /Test Herbicide/ }));
+    expect(screen.getByPlaceholderText('Search by name, SKU, or vendor...')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
+    await waitFor(() => expect(finish).toBeDefined());
+    await act(async () => {
+      finish({ data: null, error: new Error('Save response lost') });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByPlaceholderText('Search by name, SKU, or vendor...')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Quantity for Test Herbicide')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save as Draft' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
+    await waitFor(() => expect(saveAttempts).toBe(2));
+    const saveCalls = mockRpc.mock.calls.filter(([name]) => name === 'save_purchase_order');
+    expect(saveCalls).toHaveLength(2);
+    expect(saveCalls[1][1].p_idempotency_key).toBe(saveCalls[0][1].p_idempotency_key);
+  });
+
   it('keeps a delayed save with its first reorder and links the saved PO when a different reorder opens', async () => {
     let finish!: (result: unknown) => void;
+    mockAuth.role = 'admin';
+    mockCatalog.products = [product, secondProduct];
     mockSearch.value = '';
     mockSearch.location = { key: 'reorder-one', pathname: '/purchase-orders/new', search: '' };
-    mockRpc.mockImplementation((name: string) => name === 'save_purchase_order'
-      ? new Promise(resolve => { finish = resolve; })
-      : Promise.resolve({ data: {}, error: null }));
+    mockRpc.mockImplementation((name: string, args?: Record<string, unknown>) => {
+      if (name === 'save_purchase_order') return new Promise(resolve => { finish = resolve; });
+      if (name === 'get_product_vendors') {
+        return Promise.resolve({
+          data: [{ vendor_name: args?.p_product_id === 'product-2' ? 'Second Vendor' : 'Test Vendor', is_preferred: true, last_cost_cents: 1450 }],
+          error: null,
+        });
+      }
+      return Promise.resolve({ data: {}, error: null });
+    });
     const form = await fillValidPurchaseOrder();
     fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
     await waitFor(() => expect(finish).toBeDefined());
@@ -302,9 +371,38 @@ describe('NewPurchaseOrder save and submit workflow', () => {
       await Promise.resolve();
     });
     expect(await screen.findByRole('status')).toHaveTextContent('PO-ORIGINAL was saved as a draft while you opened another reorder.');
-    expect(screen.getByPlaceholderText('Enter or select vendor...')).toHaveValue('');
+    expect(await screen.findByRole('button', { name: /Second Herbicide/ })).toBeVisible();
+    expect(screen.getByPlaceholderText('Enter or select vendor...')).toHaveValue('Second Vendor');
+    await waitFor(() => expect(screen.getByDisplayValue('14.5')).toBeInTheDocument());
     expect(screen.getByRole('link', { name: 'View this order' })).toHaveAttribute('href', '/purchase-orders/po-original');
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('loads the new reorder after a definitive refusal of the previous entry', async () => {
+    let finish!: (result: unknown) => void;
+    mockCatalog.products = [product, secondProduct];
+    mockSearch.location = { key: 'first-entry', pathname: '/purchase-orders/new', search: '' };
+    mockRpc.mockImplementation((name: string) => name === 'save_purchase_order'
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve({ data: {}, error: null }));
+    const form = await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
+    await waitFor(() => expect(finish).toBeDefined());
+
+    mockSearch.value = 'product=product-2';
+    mockSearch.location = { key: 'second-entry', pathname: '/purchase-orders/new', search: '?product=product-2' };
+    form.rerender(<NewPurchaseOrder />);
+    expect(screen.getByRole('button', { name: 'Save as Draft' })).toBeDisabled();
+
+    await act(async () => {
+      finish({ data: null, error: { code: '42501', message: 'Save refused' } });
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByRole('button', { name: /Second Herbicide/ })).toBeVisible();
+    expect(screen.getByPlaceholderText('Enter or select vendor...')).toHaveValue('Second Vendor');
+    expect(screen.getByRole('button', { name: 'Save as Draft' })).toBeEnabled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('saves a draft before submit and retries a lost submit response without resaving', async () => {
@@ -442,6 +540,40 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     } finally {
       mockSearch.value = '';
     }
+  });
+
+  it('reapplies a reorder lookup to the new line after browser Back and ignores the old reply', async () => {
+    mockAuth.role = 'admin';
+    mockSearch.value = 'product=product-1';
+    mockSearch.location = { key: 'reorder-entry', pathname: '/purchase-orders/new', search: '?product=product-1' };
+    let lookupCount = 0;
+    let finishFirstLookup!: (result: unknown) => void;
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'get_product_vendors') return Promise.resolve({ data: {}, error: null });
+      lookupCount++;
+      if (lookupCount === 1) return new Promise(resolve => { finishFirstLookup = resolve; });
+      return Promise.resolve({ data: [{ vendor_name: 'Test Vendor', is_preferred: true, last_cost_cents: 980 }], error: null });
+    });
+    const form = render(<NewPurchaseOrder />);
+    await waitFor(() => expect(finishFirstLookup).toBeDefined());
+
+    mockSearch.value = '';
+    mockSearch.location = { key: 'blank-entry', pathname: '/purchase-orders/new', search: '' };
+    form.rerender(<NewPurchaseOrder />);
+    await waitFor(() => expect(screen.getByPlaceholderText('Enter or select vendor...')).toHaveValue(''));
+
+    mockSearch.value = 'product=product-1';
+    mockSearch.location = { key: 'reorder-entry', pathname: '/purchase-orders/new', search: '?product=product-1' };
+    form.rerender(<NewPurchaseOrder />);
+    await waitFor(() => expect(lookupCount).toBe(2));
+    await waitFor(() => expect(screen.getByDisplayValue('9.8')).toBeInTheDocument());
+
+    await act(async () => {
+      finishFirstLookup({ data: [{ vendor_name: 'Test Vendor', is_preferred: true, last_cost_cents: 1560 }], error: null });
+      await Promise.resolve();
+    });
+    expect(screen.getByDisplayValue('9.8')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('15.6')).not.toBeInTheDocument();
   });
 
   it('suggests the preferred vendor and, for an admin, its last cost per unit (WP-PM-15b)', async () => {

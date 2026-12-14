@@ -638,13 +638,16 @@ export default function PurchaseOrders() {
           notify('error', `Failed to cancel PO ${po.po_number}: ${sanitizeError(err)}`);
         }
       }
+      if (!stoppedForAccountChange && !await isSameCancellationAccount(profile.id)) {
+        stoppedForAccountChange = true;
+      }
       if (cancelledCount > 0) {
         notify('success', `Cancelled ${cancelledCount} purchase order(s)`);
       }
     } finally {
       if (profile?.id) {
         if (stoppedForAccountChange) {
-          cancellationNotices.set(profile.id, 'The PO cancellation batch stopped after a sign-in change. Review the remaining purchase orders before retrying.');
+          cancellationNotices.set(profile.id, 'Your account changed while purchase orders were being cancelled. Review their statuses before retrying.');
           for (const listener of cancellationListeners) listener();
         }
         if (authUserIdRef.current === profile.id) clearSelection();

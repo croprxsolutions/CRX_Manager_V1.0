@@ -2,6 +2,8 @@ For a routine staging PR handoff, use **Hand the PR to Claude** in `.claude/skil
 
 Create a durable Codex-to-Claude handoff packet so Claude can review, challenge, or continue Codex's work when a separate Claude session needs a repo-owned context file.
 
+A **routine staging PR handoff** above means transfer to the designated Claude owner only. A named Codex recipient, incoming packet or fresh chat always uses the continuation steps below. Never redirect an explicit recipient to Claude. For a Claude-only action keep the hold and explain the role limit.
+
 Use this for Claude to Codex, Codex to Claude or a fresh session in the same app. Substitute the actual sender and recipient throughout, including the title, filename, questions, boundaries and response. For incoming work go straight to **Receive and resume**. For intent and direct reviews use “Choose from the request” in `docs/workflows/AGENT_COLLABORATION.md`.
 
 ## Receive and resume
@@ -185,7 +187,9 @@ Verify current state from git and disk before trusting this packet — it is a d
 
 Never overwrite a packet. Keep the checkout clean and preserve prior files. Give the absolute packet and work paths, risk and missing proof. For context only, report **prepared** and stop. Never send to another session without authorization.
 
-For an authorized transfer, stop writing before sending. Use the existing recipient and native session messaging where available. For staging PRs follow `ship.md` and **Hand the PR to Claude** in screen-walkthrough, including claim release, role and exact PR/head checks. For other tasks verify the recipient and send once with the task, revision, paths, holds and requested action. Require an independent reply accepting that task and revision. The sender owns follow-through until acceptance, without further edits. A delivery notice is **sent**, never **accepted**. Never launch a second writer on silence. If transport is unavailable give one paste-ready sentence naming the absolute packet and the intended action. Report a pending transfer honestly.
+For an authorized transfer, stop writing before sending. Use the existing recipient and native session messaging where available. For any staging PR follow `ship.md` for claims, role, holds, base and exact PR/head checks. Only for a transfer **to Claude** use **Hand the PR to Claude** in screen-walkthrough.
+
+For a transfer to Codex or other continuation, verify the intended session and send once with the task, revision, paths, holds and requested action. Require an independent reply accepting that task and revision (including PR number and full head for a PR). The sender owns follow-through until acceptance, without further edits. A delivery notice is **sent**, never **accepted**. Never launch a second writer on silence. If transport is unavailable give one paste-ready sentence naming the absolute packet and the intended action. Report a pending transfer honestly.
 
 ## Step 5 - When the reviewer responds
 

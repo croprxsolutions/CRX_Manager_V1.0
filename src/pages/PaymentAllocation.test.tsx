@@ -243,6 +243,29 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     expect(rpcCalls()[2][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
+  it('a Record Anyway the database refused outright (nothing saved) no longer fixes the day of the next try', async () => {
+    tables();
+    let sends = 0;
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'allocate_payment') return Promise.resolve({ data: [], error: null });
+      sends += 1;
+      if (sends === 1) return Promise.resolve(duplicateRefusal());
+      if (sends === 2) return Promise.resolve({ data: null, error: { code: 'P0001', message: "STALE_INVOICE_LIST: this customer's open invoices changed after the payment was allocated; nothing was saved" } });
+      return Promise.resolve(saved);
+    });
+    await fillPayment('#1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Record Anyway/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    expect(rpcCalls()[1][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
+
+    fireEvent.click(await screen.findByRole('button', { name: /Apply Payment/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(3));
+    expect(rpcCalls()[2][1].p_payment_date).toBeUndefined();
+  });
+
   it('Record Anyway keeps the day the first attempt was made on when the clock passes midnight in between', async () => {
     tables();
     refuseUntilToken();

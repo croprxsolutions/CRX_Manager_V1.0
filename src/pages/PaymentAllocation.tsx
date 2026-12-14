@@ -663,6 +663,8 @@ export default function PaymentAllocation() {
     // The mismatch refusal arrives as P0001 but says an earlier attempt may have saved, so it is kept out.
     if (!earlierAttemptUnresolved && !retryRefused && isDefinitiveRpcRejection(err)) {
       saveUnresolvedRef.current = false;
+      // Rolled back: the day Record Anyway sent no longer binds the next try.
+      overrideDayByKeyRef.current.delete(allocatePaymentIdem.getKey());
     }
     const dateRefusal = paymentDateRefusal(err, payment.paymentDate);
     if (duplicate) {
@@ -710,7 +712,8 @@ export default function PaymentAllocation() {
         p_payment_method: payment.method,
         p_reference_number: payment.reference || undefined,
         p_check_number: payment.checkNumber || undefined,
-        p_payment_date: overrideDayByKeyRef.current.get(idemKey) ?? (payment.dateChosen ? payment.paymentDate : undefined),
+        // A date the user chose wins; otherwise the day Record Anyway sent under this key (until it is known not saved).
+        p_payment_date: override?.paymentDate ?? (payment.dateChosen ? payment.paymentDate : overrideDayByKeyRef.current.get(idemKey)),
         p_notes: payment.notes || undefined,
         p_expected_open_invoices: payment.openInvoices,
       };

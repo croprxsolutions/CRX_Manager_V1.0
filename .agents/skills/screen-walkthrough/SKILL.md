@@ -19,7 +19,7 @@ Run the first `start` or an authorized `rebuild` as a background or resumable CL
 
 ## Hand the PR to Claude
 
-Keep one Claude owner per staging PR. The sender follows through until the owner accepts the exact head. A review is independent work, never another owner.
+Keep one Claude owner per staging PR. The sender follows through until the owner accepts the exact head. A review is independent work, never another owner. Stop writing in the checkout before launching or messaging the owner. Resume edits only after confirming the owner has handed writing back.
 
 1. Follow **Who does what** and **Handing off and landing several PRs** in `.claude/commands/ship.md`. Verify the open PR, staging base, full head, scope, claims, holds and evidence. Release your own claim as directed. Preserve all role limits, human-only routes and Mason's instructions.
 2. Check the watch list named there, existing ownership and `claude.exe agents --json` (including idle sessions). Match the designated live local CRX watcher, otherwise the active captain. Reuse an authorized existing owner, including a Claude builder where eligible. Resolve conflicting assignments, ambiguous names, stopped sessions or uncertain delivery before proceeding. Never launch a replacement because someone is busy.
@@ -39,7 +39,7 @@ Keep one Claude owner per staging PR. The sender follows through until the owner
         try {
             $list = claude.exe agents --json | Out-String
             if ($LASTEXITCODE -ne 0 -or !$list.TrimStart().StartsWith('[')) { throw 'Check session list' }
-            $live = @($list | ConvertFrom-Json)
+            $live = @(($list | ConvertFrom-Json) | ForEach-Object { $_ })
             if ($live.name -contains $name) { throw 'Reuse existing owner' }
             foreach ($peer in $live) {
                 if (!$peer.sessionId -or $peer.sessionId -notin $checkedIds) { throw 'Session list changed. Repeat step 2.' }
@@ -63,6 +63,6 @@ $handoff | claude.exe -p --no-session-persistence --model sonnet --tools "ListAg
 
 Verify both fresh lines in the intended recipient's output or watcher row, or in a direct peer reply when using native Claude messaging. Recheck identity, checkout and live head. A send notice, echoed prompt, old ACK or successful exit proves nothing. If uncertain, check that same recipient and PR activity before retrying. Keep following GitHub through staging proof or a specific blocker.
 
-The owner uses the independent headless review in `ship.md`, including its trusted fallback when required. Keep review output private and outside tracked work. Follow the no-timers rule. When working alone with checks pending, run `gh pr checks <n> --watch` in the background and act on its notice. Verify the watcher or wait is active. CI completion and elapsed time cannot supply Taha's required Approve. If a wait is denied, report the outstanding gate and lack of automatic wake-up to the sender, retain ownership and recheck GitHub on the next notice. Never start a second owner, change permissions or ask for an override to solve a monitoring failure.
+The owner uses the independent headless review in `ship.md`, including its trusted fallback when required. Keep review output private and outside tracked work. Follow the no-timers rule. When working alone with checks pending, run `gh pr checks <n> --watch` in the background and act on its notice. Verify the watcher or wait is active. Apply the timed hold and separate approval requirements in ship Step 8 item 4a. The four-hour hold can expire. For files requiring Taha's Approve, neither elapsed time nor green CI supplies it. If a wait is denied, report the outstanding gate and lack of automatic wake-up to the sender, retain ownership and recheck GitHub on the next notice. Never start a second owner, change permissions or ask for an override to solve a monitoring failure.
 
 For a receipt-only rehearsal use a one-time challenge with an explicit instruction to take no PR action. This proves transport only.

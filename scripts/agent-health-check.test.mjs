@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -790,19 +790,27 @@ try {
     // Health skips linked AppData version folders: a junction to a newer codex.exe elsewhere
     // loses to the real (older) version folder, and links alone count as no install.
     {
+      // Real folders on the host (Windows in dev, Ubuntu in CI), so the host's platform and
+      // executable name; "junction" is a directory link on Windows and ignored elsewhere.
+      const exe = process.platform === "win32" ? "codex.exe" : "codex";
       const binRoot = path.join(root, "appdata-bin");
       const elsewhere = path.join(root, "linked-target");
       mkdirSync(path.join(binRoot, "real"), { recursive: true });
       mkdirSync(elsewhere);
-      writeFileSync(path.join(binRoot, "real", "codex.exe"), "");
-      writeFileSync(path.join(elsewhere, "codex.exe"), "");
-      utimesSync(path.join(binRoot, "real", "codex.exe"), 1, 1);
+      writeFileSync(path.join(binRoot, "real", exe), "");
+      writeFileSync(path.join(elsewhere, exe), "");
+      utimesSync(path.join(binRoot, "real", exe), 1, 1);
       symlinkSync(elsewhere, path.join(binRoot, "zz-linked"), "junction");
-      const noStore = { platform: "win32", binRoot, storeInstallDirs: () => { throw new Error("Store lookup found no OpenAI.Codex package"); } };
+      const noStore = { platform: process.platform, binRoot, storeInstallDirs: () => { throw new Error("Store lookup found no OpenAI.Codex package"); } };
       assert.equal(
         resolveTrustedCodexBinary(() => healthCodexExecutable(noStore)).codex,
-        path.win32.join(binRoot, "real", "codex.exe"),
+        path.join(binRoot, "real", exe),
         "a linked version folder must never be chosen",
+      );
+      // The newer linked copy is what an unfiltered listing would pick: the skip is what wins.
+      assert.equal(
+        resolveTrustedCodexBinary(() => healthCodexExecutable({ ...noStore, readDir: readdirSync })).codex,
+        path.join(binRoot, "zz-linked", exe),
       );
       rmSync(path.join(binRoot, "real"), { recursive: true });
       const onlyLinked = resolveTrustedCodexBinary(() => healthCodexExecutable(noStore));

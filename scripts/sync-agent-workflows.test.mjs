@@ -695,6 +695,11 @@ try {
     assert.equal(commandDescription("---\ndescription:\nmodel: sonnet\n---\nOpening.\n"), "Opening.");
     assert.equal(commandDescription("---\ndescription: # fill in later\n---\nOpening.\n"), "Opening.");
     assert.equal(commandDescription("---\ndescription:   #todo\n---\nOpening.\n"), "Opening.");
+    // YAML null (`~`, null, Null, NULL, with or without a comment) is no description either.
+    for (const empty of ["~", "null", "Null", "NULL", "~ # unset"]) {
+      assert.equal(commandDescription(`---\ndescription: ${empty}\n---\nOpening.\n`), "Opening.", `description: ${empty}`);
+    }
+    assert.equal(commandDescription("---\ndescription: nullable fields stay\n---\nOpening.\n"), "nullable fields stay");
     assert.equal(commandDescription("---\ndescription: Undo a deploy. # owner note\n---\nOpening.\n"), "Undo a deploy.");
     assert.equal(commandDescription("---\ndescription: Port the C# helper.\n---\nOpening.\n"), "Port the C# helper.");
     assert.equal(commandDescription("\n\n# Heading opener\n\nText.\n"), "Heading opener");

@@ -66,7 +66,8 @@ export function commandDescription(markdown) {
   const declared = (frontmatter.match(/^description:[ \t]*(.*?)[ \t]*\r?$/m)?.[1] ?? "")
     .replace(/(?:^|[ \t])#.*$/, "")
     .trim();
-  if (declared && !/^[|>'"]/.test(declared)) return declared;
+  // YAML reads `~` and null/Null/NULL as no value, so they fall back like an empty one.
+  if (declared && !/^[|>'"]/.test(declared) && !/^(?:~|null|Null|NULL)$/.test(declared)) return declared;
   const opening = stripFrontmatter(markdown).split(/\r?\n/).find((line) => line.trim()) ?? "";
   return opening.replace(/^#+\s*/, "").replace(/\*\*/g, "").trim();
 }

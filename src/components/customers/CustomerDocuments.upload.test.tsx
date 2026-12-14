@@ -155,6 +155,37 @@ it('does not start a transfer if the customer form unmounts during the duplicate
   expect(mocks.upload).not.toHaveBeenCalled();
 });
 
+it('warns about an unsaved first upload if the user leaves during transfer', async () => {
+  const view = await prepare();
+  let finish!: () => void;
+  mocks.upload.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve('farm/one.pdf'); }));
+  submit();
+  await waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(1));
+  view.unmount();
+  finish();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/upload stopped.*not saved/i)));
+  expect(mocks.insert).not.toHaveBeenCalled();
+  expect(mocks.log).not.toHaveBeenCalled();
+});
+
+it('logs a confirmed retry once even if the customer page closes during the check', async () => {
+  const view = await prepare();
+  mocks.insert.mockResolvedValueOnce(failure);
+  submit();
+  const retry = await screen.findByRole('button', { name: 'Retry save for test.pdf' });
+  const row = { ...mocks.insert.mock.calls[0][0], id: 'saved' };
+  let finish!: () => void;
+  mocks.read.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({ data: [row], error: null }); }));
+  fireEvent.click(retry);
+  view.unmount();
+  finish();
+  await waitFor(() => expect(mocks.log).toHaveBeenCalledTimes(1));
+  expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({ entityId: 'saved', performedBy: 'rep' }));
+  expect(mocks.insert).toHaveBeenCalledTimes(1);
+  expect(mocks.upload).toHaveBeenCalledTimes(1);
+  expect(mocks.toast).not.toHaveBeenCalledWith('success', expect.any(String));
+});
+
 it('reports an interrupted retry if the user leaves during the receipt check', async () => {
   const view = await prepare();
   mocks.insert.mockResolvedValueOnce(failure);

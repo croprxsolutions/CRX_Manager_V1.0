@@ -264,8 +264,10 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     let saved;
     try {
       const existing = retry ? await findUpload(customerId, userId, attempt.path) : undefined;
-      if (!active.current) {
-        if (!existing) toast('warning', 'Document retry stopped when the customer page closed. Check Documents before uploading again.');
+      if (!active.current && !existing) {
+        toast('warning', retry
+          ? 'Document retry stopped when the customer page closed. Check Documents before uploading again.'
+          : 'Upload stopped when the customer page closed. The document was not saved.');
         return;
       }
       saved = existing ?? await saveUpload(customerId, userId, attempt);
@@ -447,8 +449,8 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
         <CardHeader title="Add" accent="Document" />
         {uncertain.map((attempt) => (
           <div key={attempt.path} className="mb-3 text-sm text-secondary">
-            <p>Save unconfirmed for {attempt.file.name}. Retry uses the original file and details. Stay on this customer until the save is confirmed.</p>
-            <Button variant="secondary" disabled={saving} onClick={() => void handleUpload(attempt)}>
+            <p role="status">Save unconfirmed for {attempt.file.name}. Retry uses the original file and details. Stay on this customer until the save is confirmed.</p>
+            <Button variant="secondary" className="min-h-11" disabled={saving} onClick={() => void handleUpload(attempt)}>
               Retry save for {attempt.file.name}
             </Button>
           </div>

@@ -3623,6 +3623,15 @@ describe('QuoteBuilder', () => {
       expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
     });
 
+    // Sol 2026-12-14 round 3: a saved, unsent revision with its pick cleared shows what its next send stores.
+    it('a saved revision with its pick cleared shows the season end, not the old stored pick', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, status: 'revised', expires_at: '2026-12-15' });
+      renderQuoteBuilder(quote.id);
+
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+      expect(screen.queryByText(/Expires Dec 15, 2026/)).not.toBeInTheDocument();
+    });
+
     it('a quote with an earlier season keeps this season end', async () => {
       const quote = serveDraft({ chosen_expiry_date: null, season: 2025 });
       renderQuoteBuilder(quote.id);

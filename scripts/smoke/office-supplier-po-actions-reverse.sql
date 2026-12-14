@@ -77,6 +77,8 @@ CREATE TEMP TABLE office_po_reverse_replacements(
   new_message text NOT NULL DEFAULT '',
   new_context text NOT NULL DEFAULT '',
   old_context text NOT NULL DEFAULT '',
+  new_declarations text NOT NULL DEFAULT '',
+  old_declarations text NOT NULL DEFAULT '',
   new_bill_block text NOT NULL DEFAULT '',
   old_bill_block text NOT NULL DEFAULT '',
   new_actor_check text NOT NULL DEFAULT '',
@@ -100,7 +102,7 @@ INSERT INTO office_po_reverse_replacements(signature,old_gate,old_message,new_ga
  ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)',
   'IF NOT (is_admin() OR is_sales_rep()) THEN',
   'INSUFFICIENT_ROLE: only admins or sales reps can cancel purchase orders',
-  E'IF NOT (is_admin() OR is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN',
+  E'v_is_office := public.is_office();\n  IF NOT (is_admin() OR is_sales_rep()\n      OR (v_is_office AND public.caller_page_allowed(''purchase-orders''))) THEN',
   'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders');
 
 UPDATE office_po_reverse_replacements
@@ -109,9 +111,11 @@ SET new_context = E'  END IF;\n  IF public.is_office() AND current_setting(''tra
 WHERE signature = 'public.cancel_purchase_order(uuid,text,uuid,text)';
 
 UPDATE office_po_reverse_replacements
-SET new_context = E'  END IF;\n  IF public.is_office() AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
+SET new_context = E'  END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
     old_context = E'  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
-    new_bill_block = E'  IF v_active_bill_count > 0 THEN\n    IF public.is_office() THEN\n      RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: an active vendor bill prevents this PO from being cancelled. Contact an administrator.'';\n    END IF;\n    RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.'',\n      v_po.po_number, v_active_bill_count;\n  END IF;',
+    new_declarations = E'DECLARE\n  v_is_office boolean;\n  v_po record;',
+    old_declarations = E'DECLARE\n  v_po record;',
+    new_bill_block = E'  IF v_active_bill_count > 0 THEN\n    IF v_is_office THEN\n      RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: an active vendor bill prevents this PO from being cancelled. Contact an administrator.'';\n    END IF;\n    RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.'',\n      v_po.po_number, v_active_bill_count;\n  END IF;',
     old_bill_block = E'  IF v_active_bill_count > 0 THEN\n    RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.'',\n      v_po.po_number, v_active_bill_count;\n  END IF;'
 WHERE signature = 'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)';
 
@@ -134,6 +138,8 @@ BEGIN
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')), chr(13), ''))
        IS DISTINCT FROM '43596c6120b8a0f3cb2a37d1ccf560eb'
      OR (SELECT (prosecdef AND proowner = 'postgres'::regrole AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
+         FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
+     OR (SELECT (NOT proisstrict AND provolatile = 's' AND pg_get_function_arguments(oid) = 'p_page text')
          FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
      OR NOT has_function_privilege('authenticated', 'public.caller_page_allowed(text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.caller_page_allowed(text)', 'EXECUTE')
@@ -454,6 +460,7 @@ BEGIN
     v_expected := replace(v_expected,r.new_gate,r.old_gate);
     IF r.new_message<>'' THEN v_expected:=replace(v_expected,r.new_message,r.old_message); END IF;
     IF r.new_context<>'' THEN v_expected:=replace(v_expected,r.new_context,r.old_context); END IF;
+    IF r.new_declarations<>'' THEN v_expected:=replace(v_expected,r.new_declarations,r.old_declarations); END IF;
     IF r.new_bill_block<>'' THEN v_expected:=replace(v_expected,r.new_bill_block,r.old_bill_block); END IF;
     IF r.new_actor_check<>'' THEN v_expected:=replace(v_expected,r.new_actor_check,r.old_actor_check); END IF;
     IF r.new_actor_exception<>'' THEN v_expected:=replace(v_expected,r.new_actor_exception,r.old_actor_exception); END IF;
@@ -466,6 +473,8 @@ BEGIN
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')), chr(13), ''))
        IS DISTINCT FROM 'd89f6163ca80f9c4cbee9fecbd181adb'
      OR (SELECT (prosecdef AND proowner = 'postgres'::regrole AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
+         FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
+     OR (SELECT (NOT proisstrict AND provolatile = 's' AND pg_get_function_arguments(oid) = 'p_page text')
          FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
      OR NOT has_function_privilege('authenticated', 'public.caller_page_allowed(text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.caller_page_allowed(text)', 'EXECUTE')

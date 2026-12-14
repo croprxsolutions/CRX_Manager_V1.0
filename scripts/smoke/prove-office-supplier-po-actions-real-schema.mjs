@@ -11,6 +11,7 @@ import {
   ROOT, USERS, id, claims, buildContainer, applyAsOneMessage, removeContainer,
   seedUsers, seed, attempt, asUser, scalar, psql
 } from './undo-paths/harness.mjs';
+import { functionContractSql } from '../../.claude/hooks/live-testdata-lib.mjs';
 
 const ADMIN = USERS.admin;
 const REP = USERS.rep;
@@ -110,6 +111,15 @@ ROLLBACK;`, { allowFailure: true });
 try {
   buildContainer({ stopBefore: '20270426200000_office_supplier_po_actions.sql' });
   applyCandidate();
+  assert.equal(scalar(functionContractSql(['public.caller_page_allowed(p_page text)'])),
+    'public.caller_page_allowed(p_page text)|d569eee40ca56b61a98d58ba4a1a681d',
+    'Office Page Access allowlist pin matches the full function definition, owner and execute contract');
+  assert.equal(scalar(`SELECT ((length(prosrc) - length(replace(prosrc, 'public.is_office()', '')))
+    / length('public.is_office()'))::text FROM pg_proc WHERE oid = 'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)'::regprocedure;`),
+    '1', 'Office status is read once and cached before the cancellation authorization and bill-count branch');
+  assert.equal(scalar(`SELECT position('IF v_is_office THEN' IN prosrc) > 0 FROM pg_proc
+    WHERE oid = 'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)'::regprocedure;`),
+    't', 'Office bill refusal uses the cached Office classification');
   seedUsers();
   assignOffice();
   fixture();

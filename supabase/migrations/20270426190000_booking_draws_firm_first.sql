@@ -54,15 +54,17 @@ AS $function$
       JOIN quote_sections qs ON qs.id = qi.section_id
      WHERE qi.quote_id = p_quote_id AND qi.product_id IS NOT NULL AND qi.total_units_needed > 0
   ),
-  -- A price draw may contain a raw fallback from a job edit. Match Purchasing:
-  -- never use an unconvertible job/product to release a booking's stock.
+  -- A price draw may contain a raw fallback from a job edit. Match Purchasing: an
+  -- active job with an unconvertible line never releases a booking's stock. A blank
+  -- unit is the stock unit; a completed job's draw counts, since its stock left the shed.
   stock_draws AS (
     SELECT d.* FROM job_product_draws d
      WHERE d.quote_id = p_quote_id AND NOT EXISTS (
-       SELECT 1 FROM job_chemicals c JOIN products p ON p.id = c.product_id
-        WHERE c.job_id = d.job_id AND c.product_id = d.product_id AND NOT c.customer_supplied
+       SELECT 1 FROM jobs j JOIN job_chemicals c ON c.job_id = j.id JOIN products p ON p.id = c.product_id
+        WHERE j.id = d.job_id AND j.deleted_at IS NULL AND j.status IN ('scheduled', 'in_progress')
+          AND c.product_id = d.product_id AND c.customer_supplied IS NOT TRUE
           AND c.quantity > 0
-          AND (NOT abs(c.quantity) < 'Infinity'::numeric OR nullif(btrim(c.unit), '') IS NULL
+          AND (NOT abs(c.quantity) < 'Infinity'::numeric
                OR (field_app_priced_quantity(c.quantity, normalize_rate_unit(c.unit), p.inventory_unit, p.product_form) IS NULL
                    AND NOT _unit_matches_stock_unit(c.unit, coalesce(nullif(btrim(p.inventory_unit), ''), p.unit_size)))))
   ),
@@ -107,7 +109,7 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_proc p
      WHERE p.oid = to_regprocedure('public._booking_line_remaining(uuid)')
-       AND (md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM 'b54dff6b90cadca29ddec05d223371a8'
+       AND (md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM '1e79a6f8ca90199ca4b675fc98636c71'
             OR p.proowner <> 'postgres'::regrole OR p.prosecdef OR p.provolatile <> 's'
             OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
             OR ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END

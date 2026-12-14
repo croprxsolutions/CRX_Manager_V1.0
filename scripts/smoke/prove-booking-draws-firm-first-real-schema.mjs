@@ -15,7 +15,7 @@ const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-draws-firm-first-reverse.sql');
 const SIG = 'public._booking_line_remaining(uuid)';
 const OLD_MD5 = 'ca21a846e2d802d78b69251b700ddc61';
-const NEW_MD5 = 'b54dff6b90cadca29ddec05d223371a8';
+const NEW_MD5 = '1e79a6f8ca90199ca4b675fc98636c71';
 const { admin: ADMIN, rep: REP } = USERS;
 const RUN = Date.now().toString(36);
 const lit = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
@@ -343,6 +343,29 @@ function editedUnits() {
   console.log('PASS save_job unit edit, replay and correction without losing Firm pounds');
 }
 
+// A completed job's stock already left the shed, so its draw counts even in grams (Purchasing agrees).
+function completedEditedUnits() {
+  const pass = planned('weightDone', 100, 100, 'Lb', dry);
+  const id = schedule(pass, pass.a);
+  jobEdit(id, 40, 'unconvertible', 'g');
+  assert.equal(held(pass.q, dry), '100');
+  psql(`BEGIN; ${claims(ADMIN)}
+    INSERT INTO public.inventory(product_id,location,quantity_available,quantity_prebooked,unit_size)
+      VALUES ('${dry}', 'Main Warehouse', 1000, 0, 'Lb');
+    INSERT INTO public.field_billing_defaults(field_id,customer_id,split_pct,is_primary)
+      SELECT f.field_id,j.customer_id,100,true FROM public.job_fields f JOIN public.jobs j ON j.id=f.job_id WHERE j.id='${id}';
+    UPDATE public.jobs SET status='in_progress',stock_path='at_completion' WHERE id='${id}';
+    COMMIT;`);
+  must(rpc(ADMIN, `public.complete_job('${id}', '{}'::jsonb, '${ADMIN}', '${key('complete')}')`), 'complete grams job');
+  touch(pass.q);
+  assert.equal(held(pass.q, dry), '60', 'a completed draw is never reserved a second time');
+  const blank = planned('weightBlank', 100, 100, 'Lb', dry);
+  const blankJob = schedule(blank, blank.a);
+  jobEdit(blankJob, 40, 'blank unit', '');
+  assert.equal(held(blank.q, dry), '60', 'a blank unit is the stock unit, as in Purchasing');
+  console.log('PASS completed unconvertible job and blank unit both count their draw once');
+}
+
 function legacyUnits() {
   const q = book('legacy',[{name:'Good',conf:'firm',qty:10},{name:'Old',conf:'firm',qty:10},{name:'J',qty:10}]);
   psql(`BEGIN; ${claims(ADMIN)}
@@ -560,6 +583,7 @@ try {
 
   schedulingChecks();
   editedUnits();
+  completedEditedUnits();
   legacyUnits();
   const maybeOnly = book('maybeOnly', [{name:'M',conf:'maybe',qty:10},{name:'J',qty:10}]);
   ledgerDraw(maybeOnly,4);

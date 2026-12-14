@@ -42,6 +42,10 @@ function rememberUncertainWriteLocation(
   target.current = definitive ? null : location;
 }
 
+function isDefinitiveNewWriteRejection(error: unknown, retryingUncertainWrite: boolean) {
+  return !retryingUncertainWrite && isDefinitiveRpcRejection(error);
+}
+
 export default function NewPurchaseOrderRoute() {
   const { profile } = useAuth();
   // A fresh history entry for this route must not discard the form while a
@@ -423,7 +427,7 @@ function NewPurchaseOrder() {
           });
 
           if (error) {
-            draftRefused = isDefinitiveRpcRejection(error) && !retryingUncertainWrite;
+            draftRefused = isDefinitiveNewWriteRejection(error, retryingUncertainWrite);
             pendingWrite.current = !draftRefused;
             setWriteUncertain(!draftRefused);
             setUncertainAction(!draftRefused ? submitStatus : null);
@@ -466,7 +470,7 @@ function NewPurchaseOrder() {
             p_idempotency_key: submitKey,
           });
           if (submitError) {
-            submitRefused = isDefinitiveRpcRejection(submitError) && !retryingUncertainWrite;
+            submitRefused = isDefinitiveNewWriteRejection(submitError, retryingUncertainWrite);
             pendingWrite.current = !submitRefused;
             setWriteUncertain(!submitRefused);
             setUncertainAction(!submitRefused ? 'submitted' : null);
@@ -481,8 +485,7 @@ function NewPurchaseOrder() {
         }
 
         setIsDirty(false);
-        completedOnCurrentPage = activeLocationKey.current === startedLocation.key
-          && isCurrentAtLocation(startedLocation.pathname, startedLocation.search);
+        completedOnCurrentPage = isAtStartedLocation();
         if (completedOnCurrentPage) {
           skipUnsavedPromptRef.current = true;
           navigate(`/purchase-orders/${poId}`, { replace: true });

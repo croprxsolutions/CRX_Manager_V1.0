@@ -21,9 +21,11 @@ function matchesLineTotal(quantity: string, price: string, cents: number) {
   return (product + scale / 2n) / scale === BigInt(cents);
 }
 
-function isValidExtendedAmount(rawQuantity: string, price: string, extended: string, repeatedUnit: boolean, currencyPrice: boolean) {
-  if (!currencyPrice && !repeatedUnit) return false;
-  const total = parseDollarsToCents(extended);
+function isValidExtendedAmount(rawQuantity: string, price: string, repeatedUnit: boolean, priceToken: string, totalToken: string) {
+  if (!priceToken.startsWith('$') && !repeatedUnit) return false;
+  // A split thousands group such as "$2 500.00" is not a verified pair.
+  if (/^\$\d+$/.test(priceToken) && /^\d{3}(?:\.\d+)?$/.test(totalToken)) return false;
+  const total = parseDollarsToCents(supplierAmount(totalToken)!);
   return total !== null && Number.isSafeInteger(total) && matchesLineTotal(rawQuantity, price, total);
 }
 
@@ -53,7 +55,7 @@ function orderAmounts(tokens: string[], at: number, rawQuantity: string, dated: 
   // Bound the decimal scale before converting a noisy OCR token to BigInt.
   if (price === null || price.length > 40 || !Number.isFinite(Number(price))) return null;
   const rest = tokens.slice(at + 2);
-  const repeatedUnit = dated && purchaseOrderUnit.test(rest[0] ?? '') && rest[0].toUpperCase() === tokens[at].toUpperCase();
+  const repeatedUnit = dated && rest[0]?.toUpperCase() === tokens[at].toUpperCase();
   if (repeatedUnit) rest.shift();
   const street = streetAddress.test(rest.join(' '));
   const extended = (rest.length && !street) ? supplierAmount(rest[0]) : null;
@@ -66,9 +68,7 @@ function orderAmounts(tokens: string[], at: number, rawQuantity: string, dated: 
   // A bare number after a volume or weight could be the missing pack count.
   if (!currencyPrice && extended === null && !/^(?:CS|CASE|CASES|EA|EACH|PKG)$/i.test(tokens[at])) return null;
   if (extended !== null) {
-    // "2 GAL 18.00 $36.00" can mean 18 jugs, even when 2 × 18 matches.
-    if (/^\$\d+$/.test(tokens[at + 1]) && /^\d{3}(?:\.\d+)?$/.test(rest[0])) return null;
-    if (!isValidExtendedAmount(rawQuantity, price, extended, repeatedUnit, currencyPrice)) return null;
+    if (!isValidExtendedAmount(rawQuantity, price, repeatedUnit, tokens[at + 1], rest[0])) return null;
     rest.shift();
   }
   return { price, extended, rest };

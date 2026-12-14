@@ -8297,6 +8297,18 @@ describe('QuoteBuilder load failures', () => {
       expect(document.activeElement).toHaveValue('Pre-emerge corn (copy)');
     });
 
+    it('duplicating a line saved with no price unit gives the copy the stock unit, as a newly picked line (#3582, Sol)', async () => {
+      setUpPasses({ items: [{ ...makeQuoteFixture('draft', 7).item, price_unit: null }] });
+      const menu = await sectionMenu('Pre-emerge corn');
+      fireEvent.click(within(menu).getByRole('menuitem', { name: /Duplicate section/ }));
+      await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(2));
+      fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      const [original, copy] = savedSections();
+      expect((original.items[0] as Record<string, unknown>).price_unit).toBeNull();
+      expect((copy.items[0] as Record<string, unknown>).price_unit).toBe(makeQuoteFixture('draft', 7).product.inventory_unit);
+    });
+
     it('two quick Duplicates make two removable copies', async () => {
       setUpPasses();
       for (let i = 0; i < 2; i += 1) {

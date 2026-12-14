@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState , useCallback } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Save } from 'lucide-react';
 import Card, { CardHeader } from '../components/ui/Card';
@@ -50,7 +50,9 @@ function NewPurchaseOrder() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const activeLocationKey = useRef(location.key);
-  activeLocationKey.current = location.key;
+  useLayoutEffect(() => {
+    activeLocationKey.current = location.key;
+  }, [location.key]);
   const { profile } = useAuth();
   const { toast: toastLocal } = useToast();
   const { isCurrent, isCurrentAtLocation, isCurrentAtPath, notify } = usePurchaseOrderFeedback(profile?.id);

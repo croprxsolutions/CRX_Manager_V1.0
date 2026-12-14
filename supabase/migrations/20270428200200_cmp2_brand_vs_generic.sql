@@ -668,12 +668,12 @@ BEGIN
     IF v_problem IS NOT NULL THEN RETURN v_problem; END IF;
   END LOOP;
 
-  -- A package's newer verification cannot resolve a different link's pending conflict.
+  -- Rejecting or superseding a proposal does not confirm the older ingredient list.
   SELECT public._cmp_epa_identity_problem(p_parent, c.epa_input->'ingredients') INTO v_problem
     FROM public.epa_chemistry_proposals c JOIN public.epa_lookups l ON l.id = c.lookup_id
      WHERE c.parent_id = p_parent AND c.epa_registration = v_number
        AND (c.link_kind = 'parent' OR l.requested_at >= v_added)
-       AND c.status IN ('proposed','held')
+       AND c.status IN ('proposed','held','rejected','superseded')
        AND ((c.link_kind = 'parent' AND c.link_id = p_parent AND v_parent = v_number)
          OR (c.link_kind = 'size' AND c.link_id = p_product AND v_size = v_number))
        AND (c.status = 'held' OR public._cmp_epa_identity_problem(p_parent, c.epa_input->'ingredients') IS NOT NULL)
@@ -1035,7 +1035,7 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
     CROSS JOIN LATERAL (
       SELECT COALESCE(max(jsonb_array_length(c.epa_input->'ingredients')), 0) AS n
       FROM public.epa_chemistry_proposals c
-      WHERE c.parent_id = pp.id AND c.status IN ('committed','held','proposed') AND jsonb_typeof(c.epa_input->'ingredients') = 'array'
+      WHERE c.parent_id = pp.id AND jsonb_typeof(c.epa_input->'ingredients') = 'array'
         AND c.link_kind IN ('parent', 'size')
         -- Historical counts establish visibility only. Never use them to qualify a route.
     ) evidence
@@ -1298,7 +1298,7 @@ BEGIN
       IF v_reference_problem IS NULL AND v_chemical->>'strength_basis' IS DISTINCT FROM v_reference_basis THEN
         v_reference_problem := 'Reference and brand use incompatible strength bases';
       END IF;
-      v_reference_problem := COALESCE(v_chemical->>'problem', v_reference_problem);
+      v_reference_problem := NULLIF(concat_ws(' · ', v_chemical->>'problem', v_reference_problem), '');
       IF v_reference_problem IS NOT NULL THEN
         v_problems := array_append(v_problems, (v_chemical->>'acid_name') || ': ' || v_reference_problem);
       END IF;

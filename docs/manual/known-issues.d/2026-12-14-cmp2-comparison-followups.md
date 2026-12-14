@@ -10,5 +10,7 @@
 5. Global navigation can still show Brand vs Generic to an admin with that page denied. The comparison and its reads and writes refuse access. Reconcile shared navigation separately if denied admin accounts are supported.
 6. Label verification records the administrator's source and the registration link and date available at verification. A changed link or date requires a fresh check even when reversed. A document replaced in place without a change to either registration field needs a manual recheck.
 7. Claude must confirm migration ordering against the live ledger before any separately authorized application, reconcile the record afterward and refresh the schema registry.
+8. If several packages share one registration and the family has none, the current lookup selects a single package. Another size cannot borrow its check. An admin should verify the actual family registration and check it if it applies. Otherwise the affected size stays unavailable pending a package-specific lookup option.
+9. A gap in the recorded pricing revisions, including after a notes-only change, can leave a genuine zero unconfirmed. Keep that comparison unavailable until the pricing history supports the whole sequence. A future pricing change could record unchanged amounts for such revisions.
 
 See the [package A contract](../../plans/2026-12-09-product-CMP2A-CONTRACT.md) for the evidence, unit and ranking rules.

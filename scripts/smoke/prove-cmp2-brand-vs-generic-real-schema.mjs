@@ -742,6 +742,26 @@ try {
     ${compareSize(P.brand, S.brand1)}
     ASSERT r->>'copy_status' = 'none' AND r#>'{build,price_per_acre}' = 'null'
       AND r->>'problems' LIKE '%newer EPA evidence unresolved%', r::text;
+    ${asUser(`r2 := public.reject_epa_proposal((r2->>'proposal_id')::uuid, 1, 'Investigating mismatch', 'cmp2-reject-conflict');`)}
+    ASSERT r2->>'status' = 'rejected', r2::text;
+    ${compareSize(P.brand, S.brand1)}
+    ASSERT r->>'copy_status' = 'none' AND r#>'{build,price_per_acre}' = 'null'
+      AND r->>'problems' LIKE '%newer EPA evidence unresolved%', 'rejected conflict restored comparison';
+    ${recordEpa(P.brand, '90000-1001', epaResult('90000-1001', fixtureActives), 'recheck-conflict')}
+    ${asUser(`r2 := public.commit_epa_proposal((r2->>'proposal_id')::uuid, 1, '[]', 'cmp2-resolve-conflict');`)}
+    ASSERT r2->>'status' = 'committed', r2::text;
+    ${compareSize(P.brand, S.brand1)}
+    ASSERT r->>'copy_status' = 'ambiguous' AND r#>'{build,price_per_acre}' <> 'null', r::text;
+    ${recordEpa(P.brand, '90000-1001', epaResult('90000-1001', fixtureActives.slice(0, 2)), 'second-conflict')}
+    u := (r2->>'proposal_id')::uuid;
+    ${recordEpa(P.brand, '90000-1001', epaResult('90000-1001', fixtureActives), 'replace-conflict')}
+    ASSERT (SELECT status = 'superseded' FROM public.epa_chemistry_proposals WHERE id = u);
+    ${compareSize(P.brand, S.brand1)}
+    ASSERT r->>'copy_status' = 'none' AND r#>'{build,price_per_acre}' = 'null', 'supersession restored comparison';
+    ${asUser(`r2 := public.commit_epa_proposal((r2->>'proposal_id')::uuid, 1, '[]', 'cmp2-confirm-replacement');`)}
+    ASSERT r2->>'status' = 'committed', r2::text;
+    ${compareSize(P.brand, S.brand1)}
+    ASSERT r->>'copy_status' = 'ambiguous' AND r#>'{build,price_per_acre}' <> 'null', r::text;
     ${recordEpa(P.brand, '90000-1001', epaResult('90000-1001', [], { found: false, transferredTo: '90000-1002' }), 'transfer')}
     ASSERT r2->>'reason' = 'transferred', r2::text;
     ${compareSize(P.brand, S.brand1)}
@@ -1074,6 +1094,16 @@ try {
     SELECT value INTO r3 FROM jsonb_array_elements(r->'components') WHERE value->>'acid_ingredient_id' = '${A.gly}';
     ASSERT r3->'strength_calculated' = 'true' AND r3->'problem' = 'null', r3::text;
     ASSERT (r3#>>'{quantity,numerator}')::numeric * 25 = (r3#>>'{quantity,denominator}')::numeric * 836;
+  `);
+  checks('P21 a brand strength issue does not hide an invalid swapped product', `
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.product_parent_ingredients SET strength_unit = 'pct_ww' WHERE parent_id = '${P.brand}' AND ingredient_id = '${A.gly}';
+    UPDATE public.products SET is_active = false WHERE id = '${S.altGly}';
+    SET LOCAL session_replication_role = origin;
+    ${compareSize(P.brand, S.brand1, 'r', 1, swap)}
+    SELECT value INTO STRICT r3 FROM jsonb_array_elements(r->'components') WHERE value->>'acid_ingredient_id' = '${A.gly}';
+    ASSERT r3->>'problem' LIKE '%Approved density missing%' AND r3->>'problem' LIKE '%inactive%', r3::text;
+    ASSERT r#>'{build,price_per_acre}' = 'null';
   `);
   checks('P19/P21 an unconvertible size cannot replace a saved reference or take effect in a rep swap', `
     SET LOCAL session_replication_role = replica;

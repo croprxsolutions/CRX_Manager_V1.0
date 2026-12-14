@@ -143,8 +143,11 @@ export function summarizeSizeResults(root, results, parseSource) {
 // DESIGN.md › Looks generated: avoid. Emoji and symbol characters used as icons on screens, and
 // gradients. Counted in the string and JSX text of .tsx screen code only: comments, PDFs (.ts) and
 // the kit are out of scope. Each match counts once.
-export const EMOJI_ICON_RE = /[\u2713\u2714\u2715\u2717\u2718\u2605\u26A0\u2705\u274C\u2728\u{1F300}-\u{1FAFF}]/gu;
+// Whole symbol and dingbat blocks (\u2600 \u2605 \u26A0 \u2713 \u2716 \u2757 ...), \u2139, \u2B50 and picture emoji; arrows (\u2192) are text, not icons.
+export const EMOJI_ICON_RE = /[\u2139\u2600-\u27BF\u2B50-\u2B55\u{1F300}-\u{1FAFF}]/gu;
 export const GRADIENT_RE = /\b(?:bg-gradient-to-[a-z]+|bg-linear-to-[a-z]+|bg-radial(?:-[a-z-]+)?|bg-conic(?:-[a-z-]+)?|bg-clip-text)\b|\b(?:linear|radial|conic)-gradient\(/g;
+// git grep -P prefilter for files the two patterns above can match; keep it in step with them.
+export const LOOKS_GENERATED_GREP = '(*UTF)[\\x{2139}\\x{2600}-\\x{27BF}\\x{2B50}-\\x{2B55}\\x{1F300}-\\x{1FAFF}]|gradient|bg-(?:linear|radial|conic|clip-text)';
 // Kinds this file added after the baseline existed; a base branch's baseline may not have them yet.
 export const LOOKS_GENERATED_KINDS = ['emojiIcons', 'gradients'];
 

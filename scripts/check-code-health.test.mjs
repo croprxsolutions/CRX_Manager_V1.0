@@ -225,6 +225,8 @@ assert.deepEqual(looks('<span>⚠ over</span>'), { 'src/pages/Looks.tsx': { sele
   'an emoji in JSX text counts once');
 assert.deepEqual(looks('<><b>{"✓ done"}</b><i title={`🚀 ${x}`} /></>'), { 'src/pages/Looks.tsx': { selects: 0, dateTimeInputs: 0, emojiIcons: 2 } },
   'emoji in string and template literals count');
+assert.deepEqual(looks('<span>☀ ✖ ⭐ ℹ ❗ Field A → Field B</span>'), { 'src/pages/Looks.tsx': { selects: 0, dateTimeInputs: 0, emojiIcons: 5 } },
+  'every symbol or dingbat counts; a text arrow does not');
 assert.deepEqual(looks('<div className="bg-gradient-to-r from-a to-b" style={{ background: "linear-gradient(red, blue)" }} />'),
   { 'src/pages/Looks.tsx': { selects: 0, dateTimeInputs: 0, gradients: 2 } }, 'gradient classes and CSS gradients count');
 assert.deepEqual(looks('<div className="bg-clip-text text-transparent" />'),

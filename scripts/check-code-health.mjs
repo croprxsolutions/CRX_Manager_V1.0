@@ -23,6 +23,7 @@ import {
   summarizeNativeControls,
   summarizeUnusedResults,
   LOOKS_GENERATED_KINDS,
+  LOOKS_GENERATED_GREP,
 } from './check-code-health-lib.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -76,7 +77,7 @@ function baselineGrowth(baseline) {
   const hasKind = (kind) => Object.values(original.nativeControls || {}).some((counts) => kind in counts);
   const missing = LOOKS_GENERATED_KINDS.filter((kind) => !hasKind(kind));
   if (missing.length) {
-    const grep = git('grep', '-l', '-P', '-e', '(*UTF)[\\x{2713}-\\x{2718}\\x{2605}\\x{26A0}\\x{2705}\\x{274C}\\x{2728}\\x{1F300}-\\x{1FAFF}]|gradient', base, '--', 'src/*.tsx');
+    const grep = git('grep', '-l', '-P', '-e', LOOKS_GENERATED_GREP, base, '--', 'src/*.tsx');
     if (grep.status > 1) throw new Error(`Could not search ${base} source: ${grep.stderr}`);
     const files = grep.stdout.trim().split('\n').filter(Boolean).map((line) => line.slice(base.length + 1));
     const measured = summarizeNativeControls(ROOT, files, (file) => {

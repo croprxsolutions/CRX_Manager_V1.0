@@ -348,7 +348,7 @@ function NewPurchaseOrder() {
 
     let confirmedDraft = savedPoNumber;
     let draftForFailure: typeof savedOrderNotice = earlierDraft(savedPoId, savedPoNumber);
-    const retryingUncertainWrite = pendingWrite.current;
+    let retryingUncertainWrite = pendingWrite.current;
     const startedLocation = uncertainWriteLocation.current ?? {
       key: location.key,
       pathname: location.pathname,
@@ -442,6 +442,8 @@ function NewPurchaseOrder() {
           if (!result.po_number) throw new Error('Purchase order save did not return its allocated number');
           poNumber = result.po_number;
           confirmedDraft = poNumber;
+          // Recovering the draft settles its retry. Submission is a separate first attempt.
+          retryingUncertainWrite = false;
           draftForFailure = { id: poId, number: poNumber, status: 'draft' };
           pendingWrite.current = false;
           setWriteUncertain(false);

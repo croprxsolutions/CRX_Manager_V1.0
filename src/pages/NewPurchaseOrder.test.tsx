@@ -356,6 +356,31 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(mockRpc).toHaveBeenCalledTimes(1);
   });
 
+  it('allows corrections when the first submission is refused after recovering the draft', async () => {
+    const draft = { data: { po_id: 'po-1', po_number: 'PO-1' }, error: null };
+    mockRpc.mockResolvedValueOnce({ data: null, error: new Error('Save response lost') })
+      .mockResolvedValueOnce(draft)
+      .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'Submit refused' } });
+    await fillValidPurchaseOrder();
+    const submit = () => screen.getByRole('button', { name: 'Submit PO' });
+    fireEvent.click(submit());
+    await screen.findByRole('alert');
+    fireEvent.click(submit());
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Submission was refused.')));
+    expect(mockRpc.mock.calls[1][1].p_idempotency_key).toBe(mockRpc.mock.calls[0][1].p_idempotency_key);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Draft' })).toBeEnabled();
+    expect(submit()).toBeEnabled();
+
+    mockRpc.mockResolvedValueOnce(draft)
+      .mockResolvedValueOnce({ data: { po_id: 'po-1', status: 'submitted' }, error: null });
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '3' } });
+    fireEvent.click(submit());
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/purchase-orders/po-1', { replace: true }));
+    expect(mockRpc.mock.calls[3]).toEqual(['save_purchase_order', expect.objectContaining({ p_po_id: 'po-1' })]);
+    expect(mockRpc.mock.calls[4]).toEqual(['submit_purchase_order', expect.objectContaining({ p_po_id: 'po-1' })]);
+  });
+
   it('requires the right submitted receipt and points to the order after a refused retry', async () => {
     mockRpc.mockResolvedValueOnce({ data: { po_id: 'po-1', po_number: 'PO-1' }, error: null })
       .mockResolvedValueOnce({ data: { po_id: 'other', status: 'submitted' }, error: null })

@@ -11,10 +11,11 @@
 --   #3247 a positive applied amount that rounds to 0 in the rate unit is refused.
 --   #3249 a dry line with a gram or milligram rate stores its pound equivalent.
 --   #3252 a typed price per a sold unit the product no longer uses is converted to the current sold unit.
---   #3253 a split's payer quantities add up to the field total rounded once (largest remainders, as split acres).
+--   #3253 a split's payer quantities add up to the field total rounded once (largest remainders, as split acres);
+--         the on-page split preview allocates them the same way.
 -- CREATE OR REPLACE keeps each function's owner, SECURITY DEFINER, search_path and grants; postflight checks them.
--- Recovery: a reviewed migration re-emitting the two pinned prior bodies (20270419190000 writer, 20270228200000
---   wrapper) and dropping _field_app_invoice_gl_lb; scripts/smoke/field-invoice-money-batch-reverse.sql.
+-- Recovery: a reviewed migration re-emitting the three pinned prior bodies (20270419190000 writer, 20270228200000
+--   wrapper, 20270129171000 split preview) and dropping _field_app_invoice_gl_lb; scripts/smoke/field-invoice-money-batch-reverse.sql.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -29,6 +30,11 @@ BEGIN
       WHERE oid = to_regprocedure('public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)')), '')
       <> '397f1c5c70f4a7e73566263f2cc18f06' THEN
     RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_PREFLIGHT: save_field_app_invoice has drifted';
+  END IF;
+  IF COALESCE((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc
+      WHERE oid = to_regprocedure('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)')), '')
+      <> '2dfe6ce5b2c81bf1dcba73cc156addfe' THEN
+    RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_PREFLIGHT: the field application split preview has drifted';
   END IF;
   IF to_regprocedure('public._field_app_invoice_gl_lb(numeric,text,text)') IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_PREFLIGHT: already applied';
@@ -1022,11 +1028,358 @@ BEGIN
 END;
 $function$;
 
+-- #3253: the on-page split preview allocates payer quantities the way Save does (20270129171000 body + the allocation).
+CREATE OR REPLACE FUNCTION public._preview_field_app_invoice_split_impl_20260908(p_locations jsonb, p_chemicals jsonb, p_application_service_id uuid DEFAULT NULL::uuid, p_invoice_id uuid DEFAULT NULL::uuid, p_invoice_date date DEFAULT NULL::date)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_field_ids         uuid[];
+  v_applied_acres_map jsonb := '{}'::jsonb;
+  v_loc               jsonb;
+  v_shares            jsonb;
+  v_customers         jsonb;
+  v_customer          jsonb;
+  v_customer_id       uuid;
+  v_customer_tier     int;
+  v_app_service       record;
+  v_per_customer      jsonb := '[]'::jsonb;
+  v_customer_lines    jsonb;
+  v_grand_total       bigint := 0;
+  v_chem              jsonb;
+  v_share_row         jsonb;
+  v_chem_qty_a        numeric;
+  v_chem_qty_b        numeric;
+  v_share_acres       numeric;
+  v_field_override    bigint;
+  v_unit_price        bigint;
+  v_extended          bigint;
+  v_fee_rate          bigint;
+  v_fee_acres         numeric;
+  v_fee_extended      bigint;
+  v_customer_total    bigint;
+  v_rate              numeric;
+  v_ta_unit           text;       -- PARKED-010: rate unit of the applied amount
+  v_inv_unit          text;       -- PARKED-010: product's sold/pricing unit
+  v_form              text;       -- PARKED-010: product_form (liquid/dry)
+  v_priced_qty        numeric;    -- PARKED-010: applied qty converted into the pricing unit
+  v_group_id          uuid;
+  v_skipped_customer_ids uuid[] := '{}';
+  v_qi_prices         bigint[];
+  v_quote_price_date  date;
+  v_surcharge_acres   numeric;
+  v_surcharge_cents   bigint;
+  v_customer_count    int;        -- CRX-SEC-001: mirrors save's single-customer test
+  v_new_season        integer;    -- CRX-SEC-001: season a NOT-YET-SAVED invoice would be filed under
+  v_row_season        integer;    -- CRX-SEC-001: season an ALREADY-SAVED member carries
+  v_price_season      integer;    -- CRX-SEC-001: the season the fee is actually priced at
+BEGIN
+  -- PARKED-007 (codex-driven cycle 5 #1 HIGH): in-body role gate — without it
+  -- ANY authenticated role (applicator, driver, etc.) can call this SECDEF
+  -- function with arbitrary field_ids and receive private customer pricing
+  -- and split detail. RLS doesn't apply (we're SECDEF), the EXECUTE grant to
+  -- `authenticated` widens beyond billing roles. Mirrors the save side's gate.
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'AUTH_REQUIRED' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT (is_admin() OR is_sales_rep()) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: only admins or sales reps can preview field-app invoice splits'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  FOR v_loc IN SELECT * FROM jsonb_array_elements(p_locations)
+  LOOP
+    v_field_ids := array_append(v_field_ids, (v_loc->>'field_id')::uuid);
+    v_applied_acres_map := v_applied_acres_map || jsonb_build_object(
+      v_loc->>'field_id',
+      GREATEST(COALESCE((v_loc->>'applied_acres')::numeric, 0), 0)
+    );
+  END LOOP;
+
+  IF v_field_ids IS NULL THEN
+    RETURN jsonb_build_object('per_customer', '[]'::jsonb, 'grand_total_cents', 0, 'customer_count', 0);
+  END IF;
+
+  v_shares    := derive_customer_shares_from_fields(v_field_ids, v_applied_acres_map);
+  v_customers := v_shares -> 'customers';
+  -- CRX-SEC-001 (2026-09-06): counted BEFORE the deleted-member skip, exactly like save's
+  -- v_customer_count, because save's single-customer branch tests the DERIVED list.
+  v_customer_count := jsonb_array_length(v_customers);
+  -- The season a customer WITHOUT an existing invoice would be filed under. Same expression
+  -- and same America/Chicago fallback as _save_field_app_invoice_impl_20260714's v_season, so
+  -- a preview and the save it precedes cannot land on different sides of October 1.
+  v_new_season := compute_season(COALESCE(p_invoice_date, (now() AT TIME ZONE 'America/Chicago')::date));
+
+  IF p_invoice_id IS NOT NULL THEN
+    SELECT invoice_group_id INTO v_group_id FROM invoices WHERE id = p_invoice_id;
+    IF v_group_id IS NOT NULL THEN
+      SELECT COALESCE(array_agg(DISTINCT d.customer_id), '{}') INTO v_skipped_customer_ids
+        FROM invoices d
+       WHERE d.invoice_group_id = v_group_id
+         AND d.deleted_at IS NOT NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM invoices l
+            WHERE l.invoice_group_id = v_group_id
+              AND l.customer_id = d.customer_id
+              AND l.deleted_at IS NULL
+         );
+    END IF;
+  END IF;
+
+  IF p_application_service_id IS NOT NULL THEN
+    SELECT * INTO v_app_service FROM application_services WHERE id = p_application_service_id;
+    IF NOT FOUND OR NOT v_app_service.is_active THEN
+      RAISE EXCEPTION 'Application service not found or inactive: %', p_application_service_id;
+    END IF;
+  END IF;
+
+  FOR v_customer IN SELECT * FROM jsonb_array_elements(v_customers)
+  LOOP
+    v_customer_id    := (v_customer->>'customer_id')::uuid;
+    IF v_customer_id = ANY(v_skipped_customer_ids) THEN CONTINUE; END IF;
+    v_customer_tier  := COALESCE((v_customer->>'tier')::int, 1);
+    -- KI-81 (Luna round 7): the date the save checks THIS customer's quotes on, the date their invoice will carry.
+    v_quote_price_date := COALESCE(p_invoice_date,
+                                   (SELECT i.invoice_date FROM invoices i
+                                     WHERE v_group_id IS NOT NULL AND i.invoice_group_id = v_group_id
+                                       AND i.customer_id = v_customer_id AND i.deleted_at IS NULL
+                                       AND i.status IN ('draft', 'unposted')  -- as the save: a voided child is replaced, dated today
+                                     ORDER BY i.invoice_date DESC LIMIT 1),
+                                   -- CodeRabbit: the edited invoice's date only for its own grower; a new member's invoice is dated today
+                                   (SELECT invoice_date FROM invoices WHERE id = p_invoice_id AND customer_id = v_customer_id
+                                                                         AND status IN ('draft', 'unposted')),
+                                   (now() AT TIME ZONE 'America/Chicago')::date);
+    v_customer_total := 0;
+    v_customer_lines := '[]'::jsonb;
+
+    FOR v_share_row IN
+      SELECT * FROM jsonb_array_elements(v_shares -> 'rows') AS value
+      WHERE (value->>'customer_id')::uuid = v_customer_id
+        AND (value->>'price_override_cents') IS NOT NULL
+    LOOP
+      v_share_acres    := (v_share_row->>'share_acres')::numeric;
+      v_field_override := (v_share_row->>'price_override_cents')::bigint;
+      v_extended := ROUND(v_field_override * v_share_acres)::bigint;
+      v_customer_lines := v_customer_lines || jsonb_build_object(
+        'kind', 'grower_share',
+        'description', (v_share_row->>'field_name') || ' grower share @ $' ||
+                       (v_field_override / 100.0)::numeric(12,2) || '/ac',
+        'quantity', v_share_acres,
+        'unit_price_cents', v_field_override,
+        'extended_cents', v_extended
+      );
+      v_customer_total := v_customer_total + v_extended;
+    END LOOP;
+
+    FOR v_chem IN SELECT * FROM jsonb_array_elements(p_chemicals)
+    LOOP
+      v_chem_qty_a := 0;
+      v_chem_qty_b := 0;
+      v_rate := COALESCE((v_chem->>'rate_per_acre')::numeric, 0);
+      FOR v_share_row IN
+        SELECT * FROM jsonb_array_elements(v_shares -> 'rows') AS value
+        WHERE (value->>'customer_id')::uuid = v_customer_id
+      LOOP
+        v_share_acres := (v_share_row->>'share_acres')::numeric;
+        IF (v_share_row->>'price_override_cents') IS NOT NULL THEN
+          v_chem_qty_a := v_chem_qty_a + (v_rate * v_share_acres);
+        ELSE
+          v_chem_qty_b := v_chem_qty_b + (v_rate * v_share_acres);
+        END IF;
+      END LOOP;
+
+      IF v_chem_qty_b > 0 THEN
+        v_unit_price := NULL;
+        IF v_chem ? 'manual_override' AND (v_chem->>'manual_override')::boolean = true
+           AND (v_chem->>'unit_price_cents') IS NOT NULL THEN
+          v_unit_price := (v_chem->>'unit_price_cents')::bigint;
+        END IF;
+        IF v_unit_price IS NULL AND (v_chem->>'product_id') IS NOT NULL THEN
+          -- KI-81 (Mason, 2026-11-17): only THIS customer's own sent, unexpired quote prices the chemical,
+          -- the same quotes the save uses (no locks here; the save also runs the sent-price lock).
+          SELECT array_agg(DISTINCT ROUND(qi.price_per_unit * 100)::bigint) INTO v_qi_prices
+            FROM quotes q
+            JOIN quote_sections qs ON qs.quote_id = q.id
+                                  AND qs.field_id = ANY(ARRAY(SELECT DISTINCT (r->>'field_id')::uuid FROM jsonb_array_elements(v_shares -> 'rows') r
+                                     WHERE (r->>'customer_id')::uuid = v_customer_id AND COALESCE((r->>'split_pct')::numeric, 0) > 0 AND COALESCE((r->>'share_acres')::numeric, 0) > 0 AND (r->>'price_override_cents') IS NULL))
+            JOIN quote_items qi ON qi.section_id = qs.id AND qi.quote_id = qs.quote_id
+           WHERE q.customer_id = v_customer_id
+             AND public._field_app_quote_eligible(q, (v_chem->>'product_id')::uuid,
+                   ARRAY(SELECT DISTINCT (r->>'field_id')::uuid FROM jsonb_array_elements(v_shares -> 'rows') r
+                                     WHERE (r->>'customer_id')::uuid = v_customer_id AND COALESCE((r->>'split_pct')::numeric, 0) > 0 AND COALESCE((r->>'share_acres')::numeric, 0) > 0 AND (r->>'price_override_cents') IS NULL), v_quote_price_date)
+             AND qi.product_id = (v_chem->>'product_id')::uuid
+             AND qi.price_per_unit >= 0;
+          IF cardinality(v_qi_prices) > 1 THEN
+            RAISE EXCEPTION 'FIELD_APP_QUOTE_PRICE_CONFLICT: % is quoted at more than one price for these fields. Type the agreed price on that line, then save again.',
+              COALESCE((SELECT product_name FROM products WHERE id = (v_chem->>'product_id')::uuid), 'A product')
+              USING ERRCODE = 'P0001';
+          END IF;
+          v_unit_price := v_qi_prices[1];
+        END IF;
+        IF v_unit_price IS NULL AND (v_chem->>'product_id') IS NOT NULL THEN
+          SELECT CASE v_customer_tier
+            WHEN 1 THEN COALESCE(ROUND(p.tier1_price * 100), 0)
+            WHEN 2 THEN COALESCE(ROUND(p.tier2_price * 100), ROUND(p.tier1_price * 100), 0)
+            WHEN 3 THEN COALESCE(ROUND(p.tier3_price * 100), ROUND(p.tier1_price * 100), 0)
+            ELSE COALESCE(ROUND(p.tier1_price * 100), 0)
+          END INTO v_unit_price FROM products p WHERE p.id = (v_chem->>'product_id')::uuid;
+        END IF;
+        v_unit_price := COALESCE(v_unit_price, 0);
+
+        -- PARKED-010 (preview parity with save_field_app_invoice): the applied amount is in the
+        -- RATE unit but v_unit_price is per the product's SOLD unit; convert before pricing so this
+        -- on-page customer-split preview shows the same dollars the saved invoice will (not ~128x).
+        v_ta_unit  := COALESCE(NULLIF(v_chem->>'rate_unit', ''), NULLIF(v_chem->>'unit_size', ''));
+        v_inv_unit := NULL;
+        v_form     := NULL;
+        IF (v_chem->>'product_id') IS NOT NULL THEN
+          SELECT p.inventory_unit, p.product_form::text INTO v_inv_unit, v_form
+            FROM products p WHERE p.id = (v_chem->>'product_id')::uuid;
+        END IF;
+        -- #1990 Sol: a product with no sold unit is refused by the save; preview it at $0 like any unconvertible line.
+        v_priced_qty := CASE WHEN (v_chem->>'product_id') IS NOT NULL AND COALESCE(v_inv_unit, '') !~ '[[:alnum:]]' THEN NULL
+                             ELSE field_app_priced_quantity(v_chem_qty_b, v_ta_unit, COALESCE(v_inv_unit, v_ta_unit), v_form) END;
+        -- Unconvertible units (save blocks with FIELD_APP_UNIT_UNCONVERTIBLE): preview the line at
+        -- $0 rather than the old ~128x figure or crashing the preview.
+        IF v_priced_qty IS NULL THEN
+          v_priced_qty := 0;
+        ELSE
+          -- #3253 (Codex App on #3726): split payers preview the quantities Save allocates, so the amounts checked before
+          -- saving match the invoices. Same rule as the writer: floor each payer's exact quantity to four places and give
+          -- the leftover ten-thousandths to the largest remainders (primary payer first, then customer id).
+          WITH per AS (
+            SELECT (c->>'customer_id')::uuid AS customer_id,
+                   COALESCE((c->>'is_primary')::boolean, false) AS is_primary,
+                   public._field_app_invoice_priced_quantity(
+                     v_rate * (SELECT COALESCE(SUM((r->>'share_acres')::numeric), 0)
+                                 FROM jsonb_array_elements(v_shares -> 'rows') r
+                                WHERE (r->>'customer_id')::uuid = (c->>'customer_id')::uuid
+                                  AND (r->>'price_override_cents') IS NULL),
+                     v_ta_unit, COALESCE(v_inv_unit, v_ta_unit), v_form) AS exact
+              FROM jsonb_array_elements(v_customers) c
+          ), floored AS (
+            SELECT customer_id, is_primary, exact,
+                   floor(exact * 10000) / 10000 AS floor_qty,
+                   exact * 10000 - floor(exact * 10000) AS remainder
+              FROM per WHERE exact > 0
+          ), ranked AS (
+            SELECT f.*, row_number() OVER (ORDER BY f.remainder DESC, f.is_primary DESC, f.customer_id) AS remainder_rank,
+                   ((ROUND(SUM(f.exact) OVER (), 4) - SUM(f.floor_qty) OVER ()) * 10000)::bigint AS units_left
+              FROM floored f
+          )
+          SELECT floor_qty + CASE WHEN remainder > 0 AND remainder_rank <= units_left THEN 0.0001 ELSE 0 END
+            INTO v_priced_qty
+            FROM ranked WHERE customer_id = v_customer_id;
+          v_priced_qty := ROUND(COALESCE(v_priced_qty, 0), 4);
+        END IF;
+        v_extended := ROUND(v_unit_price * v_priced_qty)::bigint;
+        v_customer_lines := v_customer_lines || jsonb_build_object(
+          'kind', 'chemical', 'description', v_chem->>'description',
+          'quantity', v_priced_qty,
+          'unit_price_cents', v_unit_price, 'extended_cents', v_extended
+        );
+        v_customer_total := v_customer_total + v_extended;
+      END IF;
+    END LOOP;
+
+    IF p_application_service_id IS NOT NULL THEN
+      -- CRX-SEC-001: resolve the season THIS customer's invoice is (or would be) filed under,
+      -- reproducing _save_field_app_invoice_impl_20260714's branch order exactly:
+      --   1. an existing live member of the group  -> that row's stored season
+      --   2. a single-customer edit of p_invoice_id -> that row's stored season
+      --   3. otherwise (a new invoice)              -> compute_season(invoice date)
+      -- Save never re-seasons an existing invoice (DECISION_LOG 2026-09-04), so branches 1
+      -- and 2 must read the STORED season rather than recompute one.
+      --
+      -- v_row_season is reset at the top of every iteration. The hazard is not the SELECT INTO
+      -- itself -- PL/pgSQL assigns NULL to the target when the query returns no row -- it is the
+      -- IF/ELSIF below, which can take NEITHER branch (no group, and either no p_invoice_id or a
+      -- multi-customer split). In that case nothing assigns v_row_season at all and, without this
+      -- reset, it would still hold the PREVIOUS customer's season and price this customer's fee
+      -- against the wrong year. The reset makes branch 3 reachable rather than inherited.
+      --
+      -- COALESCE treats "no row found" and "row found with a NULL season" the same way, falling
+      -- through to the computed season where save would instead match no rate row and use the
+      -- service default. That divergence cannot occur today because invoices.season is NOT NULL
+      -- with a default; if that constraint is ever relaxed, this line must be revisited.
+      v_row_season := NULL;
+      IF v_group_id IS NOT NULL THEN
+        SELECT i.season INTO v_row_season
+          FROM invoices i
+         WHERE i.invoice_group_id = v_group_id
+           AND i.customer_id      = v_customer_id
+           AND i.deleted_at IS NULL
+         LIMIT 1;
+      ELSIF p_invoice_id IS NOT NULL AND v_customer_count = 1 THEN
+        SELECT i.season INTO v_row_season FROM invoices i WHERE i.id = p_invoice_id;
+      END IF;
+      v_price_season := COALESCE(v_row_season, v_new_season);
+
+      SELECT car.rate_per_acre_cents INTO v_fee_rate
+        FROM customer_application_rates car
+       WHERE car.customer_id = v_customer_id
+         AND car.application_service_id = p_application_service_id
+         AND car.season = v_price_season LIMIT 1;
+      IF v_fee_rate IS NULL THEN v_fee_rate := v_app_service.default_rate_per_acre_cents; END IF;
+      SELECT COALESCE(SUM((value->>'share_acres')::numeric), 0) INTO v_fee_acres
+        FROM jsonb_array_elements(v_shares -> 'rows') AS value
+       WHERE (value->>'customer_id')::uuid = v_customer_id
+         AND (value->>'price_override_cents') IS NULL;
+      IF v_fee_rate > 0 AND v_fee_acres > 0 THEN
+        v_fee_extended := ROUND(v_fee_rate * v_fee_acres)::bigint;
+        v_customer_lines := v_customer_lines || jsonb_build_object(
+          'kind', 'service_fee', 'description', v_app_service.name,
+          'quantity', v_fee_acres, 'unit_price_cents', v_fee_rate,
+          'extended_cents', v_fee_extended
+        );
+        v_customer_total := v_customer_total + v_fee_extended;
+      END IF;
+    END IF;
+
+    SELECT COALESCE(SUM((value->>'share_acres')::numeric), 0) INTO v_surcharge_acres
+      FROM jsonb_array_elements(v_shares -> 'rows') AS value
+     WHERE (value->>'customer_id')::uuid = v_customer_id
+       AND (value->>'price_override_cents') IS NULL;
+
+    v_surcharge_cents := compute_fuel_surcharge_cents(v_surcharge_acres, v_customer_total);
+
+    IF v_surcharge_cents > 0 THEN
+      v_customer_lines := v_customer_lines || jsonb_build_object(
+        'kind', 'fuel_surcharge', 'description', 'Fuel Surcharge',
+        'quantity', 1, 'unit_price_cents', v_surcharge_cents,
+        'extended_cents', v_surcharge_cents
+      );
+      v_customer_total := v_customer_total + v_surcharge_cents;
+    END IF;
+
+    v_per_customer := v_per_customer || jsonb_build_object(
+      'customer_id',   v_customer_id,
+      'customer_name', v_customer->>'customer_name',
+      'is_primary',    COALESCE((v_customer->>'is_primary')::boolean, false),
+      'tier',          v_customer_tier,
+      'total_cents',   v_customer_total,
+      'lines',         v_customer_lines
+    );
+    v_grand_total := v_grand_total + v_customer_total;
+  END LOOP;
+
+  RETURN jsonb_build_object(
+    'per_customer',      v_per_customer,
+    'grand_total_cents', v_grand_total,
+    'customer_count',    jsonb_array_length(v_per_customer),
+    'shares_detail',     v_shares
+  );
+END;
+$function$;
+
 DO $postflight$
 DECLARE
   v_writer oid := to_regprocedure('public._save_field_app_invoice_impl_20260714(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)');
   v_wrapper oid := to_regprocedure('public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)');
   v_helper oid := to_regprocedure('public._field_app_invoice_gl_lb(numeric,text,text)');
+  v_preview oid := to_regprocedure('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)');
   r record;
 BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_writer) IS DISTINCT FROM '85731f4357a9be02aebc0dfb65f9d595' THEN
@@ -1038,7 +1391,13 @@ BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_helper) IS DISTINCT FROM 'cb61ace31751cea44aef4e0b4f169206' THEN
     RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_POSTFLIGHT: the installed GL/LB helper does not match the reviewed body';
   END IF;
-  FOR r IN SELECT p.oid, p.proowner, p.prosecdef, p.proconfig FROM pg_proc p WHERE p.oid IN (v_writer, v_wrapper) LOOP
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_preview) IS DISTINCT FROM 'c5019dec6955f1f7ce61c8885e48ed99' THEN
+    RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_POSTFLIGHT: the installed split preview does not match the reviewed body';
+  END IF;
+  IF has_function_privilege('anon', v_preview, 'EXECUTE') OR has_function_privilege('authenticated', v_preview, 'EXECUTE') THEN
+    RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_POSTFLIGHT: unexpected EXECUTE grants on the split preview';
+  END IF;
+  FOR r IN SELECT p.oid, p.proowner, p.prosecdef, p.proconfig FROM pg_proc p WHERE p.oid IN (v_writer, v_wrapper, v_preview) LOOP
     IF r.proowner IS DISTINCT FROM 'postgres'::regrole OR NOT r.prosecdef
        OR NOT (r.proconfig @> ARRAY['search_path=public, pg_temp'] OR r.proconfig @> ARRAY['search_path="public", "pg_temp"']) THEN
       RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_POSTFLIGHT: % lost its owner, SECURITY DEFINER or search_path', r.oid::regprocedure;

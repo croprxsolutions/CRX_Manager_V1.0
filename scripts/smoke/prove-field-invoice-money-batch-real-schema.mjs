@@ -116,6 +116,13 @@ const cases = {
     NULL, NULL, (now() AT TIME ZONE 'America/Chicago')::date);`)}
     v := (SELECT string_agg((l ->> 'quantity') || '/' || (l ->> 'extended_cents'), ';' ORDER BY c ->> 'customer_id')
       FROM jsonb_array_elements(r -> 'per_customer') c CROSS JOIN LATERAL jsonb_array_elements(c -> 'lines') l WHERE l ->> 'kind' = 'chemical');`),
+  // #3252: the split preview of a manual $6.00 typed per oz on a product now sold per Gal: quantity/price/extended.
+  previewManualUnit: () => run(ADMIN, `${asUser(`r := public.preview_field_app_invoice_split(jsonb_build_array(jsonb_build_object('field_id', '${FA}',
+    'map_number', 1, 'total_acres', 100, 'planted_acres', 100, 'applied_acres', 10, 'sort_order', 0)),
+    jsonb_build_array(${chem(LIQ, 16, 'oz', 'oz', ", 'manual_override', true, 'unit_price_cents', 600")}),
+    NULL, NULL, (now() AT TIME ZONE 'America/Chicago')::date);`)}
+    v := (SELECT string_agg((l ->> 'quantity') || '/' || (l ->> 'unit_price_cents') || '/' || (l ->> 'extended_cents'), ';')
+      FROM jsonb_array_elements(r -> 'per_customer') c CROSS JOIN LATERAL jsonb_array_elements(c -> 'lines') l WHERE l ->> 'kind' = 'chemical');`),
   // #3252: a manual $6.00 typed per oz (the line's old unit) on a product now sold per Gal.
   manualUnit: (sentUnit) => run(ADMIN, `${refuse(`r := ${save({ key: 'fb-3252', chemicals: `jsonb_build_array(${chem(LIQ, 16, 'oz', sentUnit, ", 'manual_override', true, 'unit_price_cents', 600")})` })};`)}
     IF t = 'NOT REFUSED' THEN u := ${first}; v := 'saved|' || ${lines("ii.unit_price_cents::text || '/' || ii.unit_size || ' = ' || ii.extended_cents")}; ELSE v := ${code}; END IF;`),
@@ -143,6 +150,7 @@ function before() {
   assert.equal(cases.splitRounding(), 'ok|0.0391;0.0391|sum 0.0782', 'before: payers bill 0.0782 Gal for a 0.0781 Gal field');
   assert.equal(cases.previewSplit(), 'ok|0.0391/117;0.0391/117', 'before: the preview rounds each payer separately');
   assert.equal(cases.manualUnit('oz'), 'ok|saved|600/Gal = 750', 'before: $6.00 typed per oz is billed as $6.00 per Gal');
+  assert.equal(cases.previewManualUnit(), 'ok|1.2500/600/750', 'before: the preview shows $6.00 per Gal');
   assert.equal(cases.ratePrecision(), 'ok|saved|16.0001 billed 1.2500', 'before: the stored rate differs from the billed one');
 }
 
@@ -162,6 +170,7 @@ function after() {
   assert.equal(cases.splitRounding(), 'ok|0.0391;0.0390|sum 0.0781');
   assert.equal(cases.previewSplit(), 'ok|0.0391/117;0.0390/117', 'the preview shows the quantities Save allocates');
   assert.equal(cases.manualUnit('oz'), 'ok|saved|76800/Gal = 96000');
+  assert.equal(cases.previewManualUnit(), 'ok|1.2500/76800/96000', 'the preview converts the typed price as Save does');
   assert.equal(cases.manualUnit('Gal'), 'ok|saved|600/Gal = 750');
   assert.equal(cases.manualUnit('Ea'), 'ok|FIELD_APP_PRICE_UNIT_CHANGED');
   assert.equal(cases.ratePrecision(), 'ok|FIELD_APP_RATE_PRECISION');

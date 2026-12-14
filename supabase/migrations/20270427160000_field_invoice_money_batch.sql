@@ -1075,6 +1075,8 @@ DECLARE
   v_new_season        integer;    -- CRX-SEC-001: season a NOT-YET-SAVED invoice would be filed under
   v_row_season        integer;    -- CRX-SEC-001: season an ALREADY-SAVED member carries
   v_price_season      integer;    -- CRX-SEC-001: the season the fee is actually priced at
+  v_sent_unit         text;       -- #3252: the unit a typed price was entered per
+  v_unit_factor       numeric;    -- #3252: units the price was typed per, in one current sold unit
 BEGIN
   -- PARKED-007 (codex-driven cycle 5 #1 HIGH): in-body role gate — without it
   -- ANY authenticated role (applicator, driver, etc.) can call this SECDEF
@@ -1195,6 +1197,18 @@ BEGIN
         IF v_chem ? 'manual_override' AND (v_chem->>'manual_override')::boolean = true
            AND (v_chem->>'unit_price_cents') IS NOT NULL THEN
           v_unit_price := (v_chem->>'unit_price_cents')::bigint;
+          -- #3252 (Codex App on #3726): a price typed per a sold unit the product no longer uses previews converted to the
+          -- current sold unit, as Save bills it. Where Save refuses (units do not convert, or under a cent) it previews $0.
+          v_sent_unit := NULLIF(btrim(public.unit_fold_invisible(v_chem->>'unit_size')), '');
+          IF (v_chem->>'product_id') IS NOT NULL AND v_sent_unit IS NOT NULL THEN
+            SELECT p.inventory_unit, p.product_form::text INTO v_inv_unit, v_form
+              FROM products p WHERE p.id = (v_chem->>'product_id')::uuid;
+            IF lower(v_sent_unit) IS DISTINCT FROM lower(btrim(COALESCE(v_inv_unit, ''))) THEN
+              v_unit_factor := public._field_app_invoice_priced_quantity(1, v_inv_unit, v_sent_unit, v_form);
+              v_unit_price := CASE WHEN v_unit_factor IS NULL OR v_unit_factor <= 0 THEN 0
+                                   ELSE ROUND((v_chem->>'unit_price_cents')::numeric * v_unit_factor)::bigint END;
+            END IF;
+          END IF;
         END IF;
         IF v_unit_price IS NULL AND (v_chem->>'product_id') IS NOT NULL THEN
           -- KI-81 (Mason, 2026-11-17): only THIS customer's own sent, unexpired quote prices the chemical,
@@ -1391,7 +1405,7 @@ BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_helper) IS DISTINCT FROM 'cb61ace31751cea44aef4e0b4f169206' THEN
     RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_POSTFLIGHT: the installed GL/LB helper does not match the reviewed body';
   END IF;
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_preview) IS DISTINCT FROM 'c5019dec6955f1f7ce61c8885e48ed99' THEN
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_preview) IS DISTINCT FROM 'e9a1a768f239f7dc0ef56f8688ae3705' THEN
     RAISE EXCEPTION 'FIELD_INVOICE_MONEY_BATCH_POSTFLIGHT: the installed split preview does not match the reviewed body';
   END IF;
   IF has_function_privilege('anon', v_preview, 'EXECUTE') OR has_function_privilege('authenticated', v_preview, 'EXECUTE') THEN

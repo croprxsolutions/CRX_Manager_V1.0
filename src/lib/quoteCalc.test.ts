@@ -534,7 +534,7 @@ describe('recalcItem', () => {
   });
 
   it('units_direct: a plain oz rate on dry Lb stock is weight ounces (KI-114); no quantity gives no acres (Sol)', () => {
-    const conv = [...conversions, { id: 'oz', unit: 'oz', factor_oz: 1, unit_type: 'liquid', notes: null }];
+    const conv: UnitConversion[] = [...conversions, { id: 'oz', unit: 'oz', factor_oz: 1, unit_type: 'liquid', notes: null }];
     const product = makeProduct({ tier1_price: 16, current_cost: 8, inventory_unit: 'Lb', product_form: 'dry' });
     const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 10, acres: 1, actual_rate: 8, rate_unit: 'oz' });
     // 8 oz = 0.5 Lb per acre at $16/Lb = $8.00/acre; 10 Lb covers 20 acres.

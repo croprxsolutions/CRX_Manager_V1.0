@@ -1,3 +1,5 @@
+Use "ship it", "land it" or "get this change into staging" for the protected CRX review and delivery process. Respect all holds and human-only actions.
+
 Drive a coding job through review, a pull request, and an authorized merge under `AGENTS.md` › Safety and Protected Delivery. Claude or Codex lands staging merges; production stays with Claude, Taha and Mason. Honor guard refusals and the written delivery policy below.
 
 **The job** is everything after `/ship`. If none was given, ask Mason what it is, then proceed.

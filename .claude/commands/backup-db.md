@@ -1,3 +1,5 @@
+Use "back up the database" for a local CRX data backup. For "is my data backed up?" only verify existing backup evidence without starting a new backup.
+
 Run a read-only local backup of the approved CRX Supabase tables into dated JSON files under backups/. The separate encrypted off-site backup includes customer financing account numbers for recovery.
 
 Mason does not type this command name. Run this flow when the weekly scheduled backup session starts, or when he says anything like: "back up the database", "backup the db", "make a backup", "run the backup". (If he asks "is my data backed up?", check BOTH channels — this local dump's `backups/LATEST-OK.json` AND the "Off-site DB backup" GitHub Action in the private `masonwells1/CRX_Backups` repo — and report the **newest** successful one; the staleness hook already consults the off-site workflow, so a fresh off-site run counts even when the local marker is old. No new backup needed just to answer the question.)

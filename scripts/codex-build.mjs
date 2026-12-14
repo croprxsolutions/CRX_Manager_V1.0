@@ -124,9 +124,9 @@ try {
   repoRoot = process.cwd()
 }
 
-// Same binary the review gates use (Store app copy first); the AppData bin folders hold stale builds.
+// Same trusted binary the review gates use (Store app copy first); never a `codex` found on PATH.
 let codex
-try { codex = codexExecutable() } catch { codex = 'codex' } // no app install: keep the old PATH fallback
+try { codex = codexExecutable() } catch (error) { fail(error.message) }
 
 // Prompt on STDIN (codex reads instructions from stdin when no positional prompt is
 // given), so there is no argv length limit however large the file list grows.

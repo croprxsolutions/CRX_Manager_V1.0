@@ -1,3 +1,5 @@
+Use "the app threw an error" to investigate recent CRX production errors and suggest fixes. Diagnosis alone stays read-only.
+
 Check for recent errors in the CRX Manager production app and suggest fixes.
 
 Steps:

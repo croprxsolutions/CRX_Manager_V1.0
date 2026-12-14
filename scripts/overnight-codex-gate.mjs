@@ -21,8 +21,10 @@
  *   This wrapper is ADVISORY either way — it writes no proof JSON, so it can
  *   never satisfy (or corrupt) the push / migration-apply gates, which keep
  *   hard-requiring a `gpt-6.2-sol`/high proof minted by write-codex-push-proof.mjs.
- * - Resolves the newest codex.exe (version-hashed dir) and falls back to the
- *   `codex` shim on PATH. Runs an ephemeral, user-config-isolated
+ * - Starts the trusted Codex the review gates use (`codexExecutable()` in
+ *   write-codex-push-proof.mjs: the Codex app's Store copy, else the newest
+ *   AppData copy); with neither it prints GATE-FAILED and exits 2, never
+ *   trying a `codex` on PATH. Runs an ephemeral, user-config-isolated
  *   `codex exec` review under the read-only sandbox. The model and effort are
  *   always pinned explicitly here and never inherited from workstation
  *   configuration — an unpinned call would silently take whatever
@@ -36,9 +38,8 @@
  * only a permission-friendly shell around the same `codex exec` the skill documents.
  */
 import { spawnSync, execSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
-import { CODEX_REVIEW_EFFORT, CODEX_REVIEW_MODEL } from './write-codex-push-proof.mjs'
+import { existsSync, readFileSync } from 'node:fs'
+import { CODEX_REVIEW_EFFORT, CODEX_REVIEW_MODEL, codexExecutable } from './write-codex-push-proof.mjs'
 import { NO_LIVE_TOOL_ARGS } from './lib/codex-computer-use.mjs'
 
 function fail(msg, code = 2) {
@@ -84,23 +85,14 @@ try {
   repoRoot = process.cwd()
 }
 
-// Resolve the newest codex.exe under the version-hashed bin dir; fall back to PATH `codex`.
-function resolveCodex() {
-  const binDir = 'C:/Users/mason/AppData/Local/OpenAI/Codex/bin'
-  try {
-    if (existsSync(binDir)) {
-      const candidates = readdirSync(binDir)
-        .map((d) => join(binDir, d, 'codex.exe'))
-        .filter((p) => existsSync(p))
-        .map((p) => ({ p, m: statSync(p).mtimeMs }))
-        .sort((a, b) => b.m - a.m)
-      if (candidates.length) return candidates[0].p
-    }
-  } catch { /* fall through */ }
-  return 'codex' // PATH shim
+// Same trusted binary the review gates use (Store app copy first); never a `codex` found on PATH.
+let codex
+try {
+  codex = codexExecutable()
+} catch (error) {
+  process.stdout.write(`\nGATE-FAILED: no trusted Codex CLI: ${error.message}\n`)
+  fail(error.message)
 }
-
-const codex = resolveCodex()
 const args = [
   'exec', '--ephemeral', '--ignore-user-config', ...NO_LIVE_TOOL_ARGS,
   '--model', reviewModel, '-c', `model_reasoning_effort="${reviewEffort}"`,

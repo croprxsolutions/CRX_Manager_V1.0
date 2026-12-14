@@ -36,10 +36,12 @@ import {
   hookHandOff,
   compareCodexHooks,
   compareSyncedFiles,
+  checkCodexCli,
   probeCodexHooks,
-  resolveNewestCodexBinary,
+  resolveTrustedCodexBinary,
   summarizeChecks,
 } from "./agent-health-check.mjs";
+import { codexExecutable } from "./write-codex-push-proof.mjs";
 import { clearWorktreeOverride } from "./install-git-hooks.mjs";
 import { gitLocalEnvironmentNames } from "../.claude/hooks/git-test-env.mjs";
 import { tempDir } from "./lib/test-temp-dir.mjs";
@@ -262,7 +264,7 @@ try {
   // exact case a JSON-shape smoke would have falsely PASSed).
   assert.equal(checkCodexAuth(() => ({ ok: false, stdout: "", stderr: "Error checking login status: missing field `id_token`" })).status, "FAIL");
   // Binary not found → FAIL.
-  assert.equal(checkCodexAuth(() => ({ ok: false, stdout: "", stderr: "newest OpenAI Codex binary not found" })).status, "FAIL");
+  assert.equal(checkCodexAuth(() => ({ ok: false, stdout: "", stderr: "trusted Codex CLI not found" })).status, "FAIL");
 
   // Claude: PASS only on loggedIn:true; logged-out/unparseable/CLI-missing → WARN (env or
   // apiKeyHelper auth may still work for non-interactive `claude -p`).
@@ -731,23 +733,74 @@ try {
 
     const unspawnable = await probeCodexHooks("C:/repo", { codex: "codex.exe", spawnChild: () => { throw new Error("EACCES C:\\Users\\private"); }, timeoutMs: 2000 });
     assert.equal(unspawnable.error, "codex app-server could not start");
-    assert.match((await probeCodexHooks("C:/repo", { codex: null })).error, /binary not found/);
+    assert.match((await probeCodexHooks("C:/repo", { codex: null })).error, /trusted Codex CLI not found/);
   }
 
-  // Only the installed Codex folder may supply the binary: a `codex.exe` in the repository
-  // is repository content, and this check starts whatever it resolves to.
+  // The health check, codex-build, codex-hunt and the overnight gate all start the Codex the
+  // review gates trust (codexExecutable): the Store app copy, else the newest AppData copy, and
+  // never a `codex` on PATH or a binary planted in the repository.
   {
-    const repository = path.join(root, "planted-binary");
-    mkdirSync(repository);
-    writeFileSync(path.join(repository, "codex.exe"), "");
-    const savedLocalAppData = process.env.LOCALAPPDATA;
-    process.env.LOCALAPPDATA = path.join(root, "no-codex-install");
-    try {
-      assert.equal(resolveNewestCodexBinary(repository), null);
-      assert.equal(resolveNewestCodexBinary(), null, "with no install there is no binary, whatever the repository holds");
-    } finally {
-      if (savedLocalAppData === undefined) delete process.env.LOCALAPPDATA;
-      else process.env.LOCALAPPDATA = savedLocalAppData;
+    const STORE_DIR = "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1210.1.0_x64__2p2nqsd0c76g0";
+    const STORE_EXE = `${STORE_DIR}\\app\\resources\\codex.exe`;
+    const HOME = "C:\\Users\\someone";
+    const APPDATA_EXE = `${HOME}\\AppData\\Local\\OpenAI\\Codex\\bin\\old\\codex.exe`;
+    const windows = (overrides) => () => codexExecutable({
+      platform: "win32",
+      home: HOME,
+      readDir: () => { throw new Error("ENOENT"); },
+      storeInstallDirs: () => { throw new Error("Store lookup found no OpenAI.Codex package"); },
+      pathExists: () => true,
+      statFn: () => ({ mtimeMs: 1 }),
+      realPath: (candidate) => candidate,
+      ...overrides,
+    });
+
+    // Missing install: no binary, the finder's reason is kept, and nothing falls back to PATH.
+    const missing = resolveTrustedCodexBinary(windows({}));
+    assert.equal(missing.codex, null);
+    assert.match(missing.problem, /Trusted Codex CLI not found/);
+    assert.match(missing.problem, /PATH shims and env overrides are intentionally refused/);
+    const missingCli = checkCodexCli({ resolved: missing, platform: "win32", version: () => assert.fail("must not run a missing binary") });
+    assert.equal(missingCli.status, "FAIL");
+    assert.match(missingCli.note, /Trusted Codex CLI not found/);
+
+    // A repository copy or a user-writable alias is not trusted even when the Store lookup names it.
+    const planted = path.join(root, "planted-binary");
+    mkdirSync(planted);
+    writeFileSync(path.join(planted, "codex.exe"), "");
+    assert.equal(resolveTrustedCodexBinary(windows({ storeInstallDirs: () => [planted] })).codex, null);
+    assert.equal(resolveTrustedCodexBinary(windows({
+      storeInstallDirs: () => [`${HOME}\\AppData\\Local\\Microsoft\\WindowsApps\\OpenAI.Codex_26.1210.1.0_x64__2p2nqsd0c76g0`],
+    })).codex, null);
+
+    // Windows with the Store app: that copy wins over AppData, and the check passes as is.
+    const store = resolveTrustedCodexBinary(windows({ storeInstallDirs: () => [STORE_DIR], readDir: () => ["old"] }));
+    assert.equal(store.codex, STORE_EXE);
+    const storeCli = checkCodexCli({ resolved: store, platform: "win32", version: (codex) => ({ status: "PASS", name: "Codex CLI", note: `codex-cli 0.177.4 (${codex === STORE_EXE})` }) });
+    assert.deepEqual(storeCli, { status: "PASS", name: "Codex CLI", note: "codex-cli 0.177.4 (true)" });
+
+    // Windows without the Store app: the AppData copy runs, but the check warns it can be stale.
+    const appData = resolveTrustedCodexBinary(windows({ readDir: () => ["old"] }));
+    assert.equal(appData.codex, APPDATA_EXE);
+    const appDataCli = checkCodexCli({ resolved: appData, platform: "win32", version: () => ({ status: "PASS", name: "Codex CLI", note: "codex-cli 0.167.0-alpha" }) });
+    assert.equal(appDataCli.status, "WARN");
+    assert.match(appDataCli.note, /0\.167\.0-alpha; AppData copy \(no Codex Store app found\), which can be an old build/);
+    // A version command that fails stays a FAIL, never softened to the stale-copy WARN.
+    assert.equal(checkCodexCli({ resolved: appData, platform: "win32", version: () => ({ status: "FAIL", name: "Codex CLI", note: "boom" }) }).status, "FAIL");
+    // Linux/macOS installs have no Store copy, so no stale-copy warning there.
+    assert.equal(checkCodexCli({ resolved: { codex: "/home/x/.local/share/OpenAI/Codex/bin/a/codex", problem: "" }, platform: "linux", version: () => ({ status: "PASS", name: "Codex CLI", note: "ok" }) }).status, "PASS");
+
+    // codex-build, codex-hunt and the overnight gate start the same finder and stop when it
+    // finds nothing; none keeps a PATH `codex` or a hard-coded install folder as a fallback.
+    // (Each is a CLI that acts on import, so its wiring is pinned from source; the finder's own
+    // missing-install and Windows behavior is exercised above and in write-codex-push-proof.test.mjs.)
+    const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
+    for (const script of ["codex-build.mjs", "codex-hunt.mjs", "overnight-codex-gate.mjs"]) {
+      const source = readFileSync(path.join(scriptsDir, script), "utf8");
+      assert.match(source, /import \{[^}]*\bcodexExecutable\b[^}]*\} from '\.\/write-codex-push-proof\.mjs'/, `${script} must import the trusted finder`);
+      assert.match(source, /try \{\s*codex = codexExecutable\(\)\s*\} catch \(error\) \{[\s\S]{0,200}?\bfail\(error\.message\)/, `${script} must stop when no trusted Codex exists`);
+      assert.doesNotMatch(source, /=\s*['"]codex['"]|return ['"]codex['"]/, `${script} must not fall back to a PATH codex`);
+      assert.doesNotMatch(source, /AppData[\\/]+Local[\\/]+OpenAI/i, `${script} must not hard-code an install folder`);
     }
   }
 } finally {

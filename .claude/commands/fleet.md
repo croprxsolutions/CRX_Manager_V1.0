@@ -4,6 +4,8 @@ model: sonnet
 effort: low
 ---
 
+Use "where are we across everything" or "catch me up" for a read-only summary of ALL of Mason's parallel work in CRX. For one checkout use status.
+
 Show Mason the status of ALL his parallel work at once — every worktree, every loop, every parked migration — so he doesn't have to ask "where are we at?" in each window separately.
 
 Use this when Mason asks anything like: "where are we", "status", "progress", "catch me up", "what's going on across everything", "how's the other work going".

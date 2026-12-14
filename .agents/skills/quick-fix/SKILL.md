@@ -1,6 +1,6 @@
 ---
 name: quick-fix
-description: "Use when the user asks for the CRX Quick Fix workflow; loads the canonical command from .claude/commands/quick-fix.md."
+description: "Use \"the app threw an error\" to investigate recent CRX production errors and suggest fixes. Diagnosis alone stays read-only. Loads the canonical CRX command .claude/commands/quick-fix.md."
 ---
 
 # Quick Fix

@@ -1,3 +1,5 @@
+Use "re-check the money section" or "run the next section" for a specific part of the recurring CRX foundation audit.
+
 Run one or more numbered sections of the **CRX Live Foundation Gauntlet** — the recurring read-only foundation audit tracked in `docs/audits/gauntlet/`.
 
 Mason does not need to remember this command name. Treat plain-English requests like these as requests to use this workflow:
@@ -134,7 +136,7 @@ If `settled` is false, the report must say the section is **incomplete**, even w
 
 ## Step 4 — Write the report
 
-Write to `docs/audits/gauntlet/<YYYY-MM-DD>-section-<NN>-<slug>-refresh.md` (real date from `TZ='America/Chicago' date +%F`), following the shape of the existing section reports in that folder: verdict, scope, method, findings by severity with citations, verified-safe, and a recommended next action per finding.
+Write to `docs/audits/gauntlet/<YYYY-MM-DD>-section-<NN>-<slug>-refresh.md` (real date from `date +%F`), following the shape of the existing section reports in that folder: verdict, scope, method, findings by severity with citations, verified-safe, and a recommended next action per finding.
 
 ## Step 5 — Update the queue index (required)
 

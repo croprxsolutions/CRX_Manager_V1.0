@@ -1,3 +1,5 @@
+Use "is this migration safe?" or "review this migration" to check a CRX database change. Review alone never authorizes application.
+
 Run a deep, verified review of a Supabase migration BEFORE applying it — and, if it comes back clean, write the proof file that `migration-apply-guard` requires so the apply isn't blocked.
 
 This is the turnkey front door for the `migration-review` Workflow. The workflow does the heavy parallel review; this command stamps the proof and reports the result in plain English for Mason.
@@ -41,7 +43,7 @@ The workflow runs `rls-security-reviewer` + `migration-drift-reviewer` + `typesc
 3. Offer to fix them. After fixing, re-run this command — the workflow re-verifies, and only a clean pass produces a proof.
 
 ### 4. Apply (only after a clean proof exists, and only under the authorization below)
-The proof unblocks the apply; it does not authorize it on its own. Authorization follows `AGENTS.md` autonomous landing and `.claude/commands/ship.md` Step 5: a NON-destructive migration with no permission change applies without a per-migration ask, but only through `scripts/apply-migration-file.mjs` and the full migration-apply-guard proof gate (both reviewer proofs plus a content-bound Sol proof, each under 24 hours, on the open PR's green, Sol-cleared head). A destructive, data-overwriting or permission-changing migration needs Mason's `I approve` for that exact file. Mint the proofs with `node scripts/write-apply-proofs.mjs <mig-name>` (it runs the Codex gate itself; hand-writing a proof is blocked by design).
+A review or proof never authorizes an apply. Only Claude handles live applies and dry runs on an authorized release or hotfix. Follow `AGENTS.md` and `ship.md` Steps 5 and 8, including all PR, Taha, timing, proof and post-apply checks. Use `scripts/apply-migration-file.mjs` only after the full gate. For destructive or unreadable changes park and use the exact owner approval procedure in Step 5. Never infer approval from another session. Feature migrations go through the staging Database workflow.
 
 ### 5. After the apply
 An applied migration is not finished until the post-apply work in `/ship` Steps 5.4–5.7 runs:

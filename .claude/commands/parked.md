@@ -1,3 +1,5 @@
+Use "what's parked" or "show pending migrations" to find written but unapplied CRX database work across checkouts. Report only unless separately authorized.
+
 Show Mason every PARKED migration across all worktrees — database changes that are written and waiting, but have NOT been applied to the live database — and, if he wants one applied, walk it through the existing safety gates.
 
 Use this when Mason asks anything like: "what's parked", "anything waiting on me", "what migrations are pending", "apply the parked ones".
@@ -17,7 +19,7 @@ Use this when Mason asks anything like: "what's parked", "anything waiting on me
 3. **If Mason asks to APPLY one — never apply it directly from here.** Route into the existing gated flow, in order:
    1. `/explain-migration <file>` — plain-English explanation of exactly what the SQL will do to the live database, what could go wrong, and what rollback looks like.
    2. `/migration-review <file>` — the deep parallel review (RLS + drift + types with adversarial verification); only a clean verdict stamps the proof file the `migration-apply-guard` hook requires.
-   3. **Apply** — follows `AGENTS.md` autonomous landing and `.claude/commands/ship.md` Step 5: a NON-destructive migration with no permission change applies without a per-migration ask, but only through `scripts/apply-migration-file.mjs` and the full migration-apply-guard proof gate (both reviewer proofs plus a content-bound Sol proof, each under 24 hours, on the open PR's green, Sol-cleared head). A destructive, data-overwriting or permission-changing migration needs Mason's `I approve` for that exact file. The Supabase MCP `apply_migration` cannot pass the guard. Then run the post-apply steps in `ship.md` Step 5 (smoke chains, ledger check, registry refresh, sweeps).
+   3. **Apply** — A review or proof never authorizes an apply. Only Claude handles live applies and dry runs on an authorized release or hotfix. Follow `AGENTS.md` and `ship.md` Steps 5 and 8, including all PR, Taha, timing, proof and post-apply checks. Use `scripts/apply-migration-file.mjs` only after the full gate. For destructive or unreadable changes park and use the exact owner approval procedure in Step 5. Never infer approval from another session. Feature migrations go through the staging Database workflow.
 
    The gates stay. If any step fails or the review comes back blocked, stop and tell Mason what was found and what you recommend instead.
 

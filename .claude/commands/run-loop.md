@@ -1,3 +1,5 @@
+Use "run the known-issues loop" or "start this mission" to validate a CRX mission document and execute only the agreed scope.
+
 Standard launcher for any mission loop — the one way to start "run the X loop" or "read docs/loops/Y.md and execute it". Mason's recorded loop-harness spec applies here (memory: `feedback_capture-loop-harness-spec`): every loop confirms **Driver, Granularity, Worktree, Definition of done, Delivery gate** before any code runs — **no ad-hoc variants**. This command turns that spec into a checked launch sequence instead of something to remember.
 
 **The mission doc** is everything after `/run-loop` (e.g. `/run-loop docs/loops/structure-wave-2-loop-2026-07-02.md`). If Mason named a loop instead of a path ("run the structure wave loop"), find the matching doc in `docs/loops/` and confirm the match to him in one line before proceeding.

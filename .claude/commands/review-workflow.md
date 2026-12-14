@@ -1,3 +1,5 @@
+Use "is my foundation solid enough to build on?" for a broad read-only review of CRX workflows, lifecycles and business rules on the selected environment.
+
 Run a full, widespread review of CRX Manager's workflow logic, page/RPC connections, entity lifecycles, and cross-entity business flows — anchored on the workflow map at `docs/app-workflow-map.html` but NEVER trusting it. This is the "is my foundation solid enough to build the next feature on?" check. It is **read-only**: it analyzes and writes ONE report file. It does not edit code, apply migrations, deploy, or commit.
 
 The heavy lifting now runs as the deterministic **`review-workflow` Workflow** (`.claude/workflows/review-workflow.js`): it dispatches the four review layers in parallel and adversarially verifies every BLOCKER/HIGH finding (same-model skeptics try to refute each one to cut false positives) before it can reach the report. This command refreshes ground truth, runs that workflow, then synthesizes + writes the report.
@@ -70,7 +72,7 @@ De-duplicate across layers. The workflow already assigned severity and verified 
 
 ## Step 3 — Write the report
 
-Write to `docs/audits/<YYYY-MM-DD>-workflow-review.md` (get the date from a real clock — `TZ='America/Chicago' date +%F`) with this structure:
+Write to `docs/audits/<YYYY-MM-DD>-workflow-review.md` (get the date from a real clock — `date +%F`) with this structure:
 
 ```markdown
 # Workflow & Business-Logic Review — <YYYY-MM-DD>

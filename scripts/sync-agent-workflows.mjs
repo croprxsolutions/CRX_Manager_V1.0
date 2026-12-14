@@ -56,6 +56,18 @@ export function commandTitle(markdown, fallback) {
   return heading || fallback.split("-").map((part) => part[0]?.toUpperCase() + part.slice(1)).join(" ");
 }
 
+// Codex picks a skill from its description alone, so a command-only adapter carries the
+// command's own words: a plain one-line `description:` in its frontmatter (rollback), else
+// the command's opening line, which names the job and the phrases Mason uses for it. A
+// quoted or block-scalar description is not parsed; the opening line is used instead.
+export function commandDescription(markdown) {
+  const frontmatter = markdown.match(LEADING_FRONTMATTER_RE)?.[0] ?? "";
+  const declared = frontmatter.match(/^description:[ \t]*(.*?)[ \t]*\r?$/m)?.[1] ?? "";
+  if (declared && !/^[|>'"]/.test(declared)) return declared;
+  const opening = stripFrontmatter(markdown).split(/\r?\n/).find((line) => line.trim()) ?? "";
+  return opening.replace(/^#+\s*/, "").replace(/\*\*/g, "").trim();
+}
+
 function buildExpected() {
   const expected = new Map();
   const skillsRoot = path.join(ROOT, ".claude", "skills");
@@ -77,7 +89,7 @@ function buildExpected() {
     if (skillNames.has(name)) continue;
     const source = readFileSync(path.join(commandsRoot, commandFile), "utf8");
     const title = commandTitle(source, name);
-    const description = `Use when the user asks for the CRX ${title} workflow; loads the canonical command from .claude/commands/${commandFile}.`;
+    const description = `${commandDescription(source)} Loads the canonical CRX command .claude/commands/${commandFile}.`;
     const adapter = `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n# ${title}\n\nRead \`.claude/commands/${commandFile}\` from the active repository root completely and follow it as the source of truth.\n\nShared safety and approval rules remain in \`AGENTS.md\`.\n`;
     expected.set(`skills/${name}/SKILL.md`, adapter);
   }

@@ -68,5 +68,8 @@ test('a line without a product is locked until one is picked, and Save draft sav
   await expect(page).toHaveURL(/\/quotes\/[a-f0-9-]{36}$/);
   await expect(page.getByRole('region', { name: 'Problems to fix before saving' })).toHaveCount(0);
   expect(saveRequests).toBe(1);
+  const quoteId = page.url().split('/').pop();
+  expect(localSql(`SELECT count(*) FROM public.quote_items qi JOIN public.quote_sections qs ON qs.id = qi.section_id
+    WHERE qs.quote_id = '${quoteId}' AND qi.product_id = '${product.id}'`)).toBe('2');
   await test.info().attach('saved', { body: await page.screenshot(), contentType: 'image/png' });
 });

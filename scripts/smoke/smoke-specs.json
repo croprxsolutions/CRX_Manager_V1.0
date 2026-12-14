@@ -7,6 +7,13 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "get_brand_vs_generic": {
+      "chain": "smoke-cmp2-comparison.sql",
+      "container_prover": "prove-cmp2-brand-vs-generic-real-schema.mjs",
+      "area": ["pricing", "security", "idempotency"],
+      "description": "Requires 20270428160000. Reviewed generics, clear and restore, activity, replay and rep reads. Full comparison fixtures run in Docker.",
+      "covers": ["get_brand_vs_generic", "list_cmp_options", "list_cmp_reference_generics", "set_cmp_reference_generic", "set_cmp_copy", "set_cmp_generic_parent"]
+    },
     "check_duplicate_blend_ticket": {
       "chain": "smoke-blend-duplicate-access.sql",
       "area": ["regression", "security"],

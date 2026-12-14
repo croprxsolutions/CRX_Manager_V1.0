@@ -56,7 +56,7 @@ For Codex specialist reviews, dispatch from a read-only parent session with no w
 | Both agents review and reconcile | `agent-pair-review` |
 | Durable continuation packet | `codex-to-claude-handoff` |
 | Agent/tooling health | `agent-health` |
-| Screen work from either app, local Docker walkthrough and acknowledged Claude staging handoff | `screen-walkthrough` |
+| Local Docker screen walkthrough or acknowledged Claude handoff for any staging PR | `screen-walkthrough` |
 | PR comment preview or post | `agent-pr-comment` |
 
 Direct reviews are read-only. PR comments default to dry-run. Production and delivery authority comes from `AGENTS.md` and the selected workflow.

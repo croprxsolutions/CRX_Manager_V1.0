@@ -1,6 +1,6 @@
 ---
 name: screen-walkthrough
-description: Use when Mason starts a CRX screen or asks Claude or Codex to build or walk through one locally in Docker and hand the verified feature to Claude for staging.
+description: Use for a local CRX screen walkthrough in Docker or to hand any verified staging PR to Claude.
 ---
 
 # CRX screen walkthrough
@@ -23,41 +23,45 @@ Keep one Claude owner per staging PR. The sender follows through until the owner
 
 1. Follow **Who does what** and **Handing off and landing several PRs** in `.claude/commands/ship.md`. Verify the open PR, staging base, full head, scope, claims, holds and evidence. Release your own claim as directed. Preserve all role limits, human-only routes and Mason's instructions.
 2. Check the watch list named there, existing ownership and `claude.exe agents --json` (including idle sessions). Match the designated live local CRX watcher, otherwise the active captain. Reuse an authorized existing owner, including a Claude builder where eligible. Resolve conflicting assignments, ambiguous names, stopped sessions or uncertain delivery before proceeding. Never launch a replacement because someone is busy.
-3. Prepare the ship line `#N HANDOFF branch=... folder=... open=...`, expected head, scope, proof locations, holds and limits. Point to the PR's Proof and Follow-ups and existing private review evidence. Keep the checkout clean. Pass a short plain-text brief inline, without secrets, raw PR text or logs. Ask the recipient to check GitHub independently and, only on acceptance, produce a fresh standalone ACK with the PR number and verified full head. Don't put the completed response in the prompt.
+3. Prepare the ship line `#N HANDOFF branch=... folder=... open=...`, expected head, scope, proof locations, holds and limits. Point to the PR's Proof and Follow-ups and existing private review evidence. Keep the checkout clean. Pass a short plain-text brief inline, without secrets, raw PR text or logs. Ask the recipient to check GitHub independently and, only on acceptance, produce a fresh standalone `ACK #N <40-character head>` using the verified values. Include a unique receipt challenge and ask for it on a separate line beside the ACK. Don't put the completed response in the prompt.
 
-**No existing recipient.** Only the assigned builder may start an owner. From Codex recheck step 2 immediately before launch. Set `$checkedIds` to the array of full `sessionId` values from the exact list you checked, including unrelated sessions. A new session means recheck for a watcher, captain or owner. Run this as one PowerShell block in the verified checkout with the brief in `$handoff`. Ask the owner to print its ACK in its own session. The Windows mutex serializes the last name check and launch across local clones and is released on exit. It does not replace the landing claim or coordinate different computers.
+**No existing recipient.** Only the assigned builder may start an owner. From Codex recheck step 2 immediately before launch. Set `$checkedIds` to the array of full `sessionId` values from the exact list you checked, including unrelated sessions. A new session means recheck for a watcher, captain or owner. Run this as one PowerShell block in the verified checkout with the brief in `$handoff`. Use a single line starting with the ship line, without embedded double quotes. Ask the owner to print the challenge and ACK in its own session before proceeding. The Windows mutex serializes the last name check and launch across local clones and is released on exit. It does not replace the landing claim or coordinate different computers.
 
 ```powershell
-$ErrorActionPreference = 'Stop'
-if ("$prNumber" -notmatch '^[1-9][0-9]*$' -or !$handoff) { throw 'Verify PR and brief' }
-$name = "CRX staging owner $prNumber"
-$created = $false
-$lock = [System.Threading.Mutex]::new($true, "Global\CRX_Manager_staging_owner_$prNumber", [ref]$created)
-try {
-    if (!$created) { throw 'Handoff in progress' }
+& {
+    $ErrorActionPreference = 'Stop'
+    if ("$prNumber" -notmatch '^[1-9][0-9]*$' -or !$handoff) { throw 'Verify PR and brief' }
+    $name = "CRX staging owner $prNumber"
+    $created = $false
+    $lock = [System.Threading.Mutex]::new($true, "Global\CRX_Manager_staging_owner_$prNumber", [ref]$created)
     try {
-        $list = claude.exe agents --json | Out-String
-        if ($LASTEXITCODE -ne 0 -or !$list.TrimStart().StartsWith('[')) { throw 'Check session list' }
-        $live = @($list | ConvertFrom-Json)
-        if ($live.name -contains $name) { throw 'Reuse existing owner' }
-        foreach ($peer in $live) {
-            if (!$peer.sessionId -or $peer.sessionId -notin $checkedIds) { throw 'Session list changed. Repeat step 2.' }
-        }
-        claude.exe --bg --name $name "$handoff"
-        if ($LASTEXITCODE -ne 0) { throw 'Verify launch before proceeding' }
-    } finally { $lock.ReleaseMutex() }
-} finally { $lock.Dispose() }
+        if (!$created) { throw 'Handoff in progress' }
+        try {
+            $list = claude.exe agents --json | Out-String
+            if ($LASTEXITCODE -ne 0 -or !$list.TrimStart().StartsWith('[')) { throw 'Check session list' }
+            $live = @($list | ConvertFrom-Json)
+            if ($live.name -contains $name) { throw 'Reuse existing owner' }
+            foreach ($peer in $live) {
+                if (!$peer.sessionId -or $peer.sessionId -notin $checkedIds) { throw 'Session list changed. Repeat step 2.' }
+            }
+            claude.exe --bg --name $name "$handoff"
+            if ($LASTEXITCODE -ne 0) { throw 'Verify launch before proceeding' }
+        } finally { $lock.ReleaseMutex() }
+    } finally { $lock.Dispose() }
+}
 ```
 
-Record the returned ID. On any error or interrupted handoff stop and reconcile with the builder, session list (including `--all` for stopped sessions) and GitHub. Never retry an uncertain launch. A released lock does not prove that no owner started.
+Record the returned ID. Verify that it appears under the expected name and folder, then check the owner log for progress or a permission prompt. An ACK alone is not proof of progress. Report a blocked tool without changing permissions. On any error or interrupted handoff stop and reconcile with the builder, session list (including `--all` for stopped sessions) and GitHub. Never retry an uncertain launch. A released lock does not prove that no owner started.
 
-**Existing recipient.** From Claude use native messaging directly. From Codex use a one-shot sender. Include in `$handoff` instructions to list first, match the unique verified name, send once using the fresh ListAgents ref, request an idle notification and wait for the reply. The CLI session ID and messaging ref differ. Stop on a missing or ambiguous match. Never resume a running session to deliver a message.
+**Existing recipient.** From Claude use native messaging directly. From Codex use a one-shot sender. In `$handoff` tell it to list first, match the unique verified name, send once using the fresh ListAgents ref and exit. Stop on a missing or ambiguous match. The CLI session ID and messaging ref differ. Never resume a running session to deliver a message.
+
+The one-shot sender can disappear before a reply arrives. Tell the recipient to print the challenge and ACK in its own session instead of replying to that sender. Before sending, choose a place you can read after the sender exits. For a background owner use `claude.exe logs <id>`. For an interactive owner use its visible conversation or have the designated watcher record both lines in its own PR row in the existing watch list. If no receiver-side evidence is accessible, retain responsibility and report the unconfirmed handoff.
 
 ```powershell
 $handoff | claude.exe -p --no-session-persistence --model sonnet --tools "ListAgents,SendMessage" --allowedTools "ListAgents,SendMessage" --permission-mode dontAsk --output-format stream-json --verbose
 ```
 
-Verify a new `ACK #N <40-character head>` from the intended peer in the incoming stream or the owner's own response (`claude.exe logs <id>` for a background owner). Recheck identity, checkout and live head. A send notice, echoed prompt, old ACK or successful exit proves nothing. If uncertain, check that same recipient and PR activity before retrying. Keep following GitHub through staging proof or a specific blocker.
+Verify both fresh lines in the intended recipient's output or watcher row, or in a direct peer reply when using native Claude messaging. Recheck identity, checkout and live head. A send notice, echoed prompt, old ACK or successful exit proves nothing. If uncertain, check that same recipient and PR activity before retrying. Keep following GitHub through staging proof or a specific blocker.
 
 The owner uses the independent headless review in `ship.md`, including its trusted fallback when required. Keep review output private and outside tracked work. Follow the no-timers rule. When working alone with checks pending, run `gh pr checks <n> --watch` in the background and act on its notice. Verify the watcher or wait is active. CI completion and elapsed time cannot supply Taha's required Approve. If a wait is denied, report the outstanding gate and lack of automatic wake-up to the sender, retain ownership and recheck GitHub on the next notice. Never start a second owner, change permissions or ask for an override to solve a monitoring failure.
 

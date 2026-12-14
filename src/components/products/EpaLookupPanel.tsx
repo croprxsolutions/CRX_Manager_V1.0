@@ -207,9 +207,9 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
       if (record.outcome === 'proposal') toast('success', `EPA answered for ${epaNumber}. Review the proposal.`);
       else toast('warning', `${epaNumber}: ${FAILURE_LABEL[record.reason as keyof typeof FAILURE_LABEL] ?? 'the lookup failed'}.`);
     } catch (error) {
-      if (lookupId === null && isDefinitiveRpcRejection(error)) startKeys.current.delete(epaNumber);
+      const refusal = lookupId === null && (isDefinitiveRpcRejection(error) || refusalCode(error) === 'EPA_NUMBER_NOT_ON_PARENT');
+      if (refusal) startKeys.current.delete(epaNumber);
       if (mounted.current && (lookupId === null || latestLookup.current.get(epaNumber) === lookupId)) {
-        const refusal = lookupId === null && (isDefinitiveRpcRejection(error) || refusalCode(error) === 'EPA_NUMBER_NOT_ON_PARENT');
         setLookupErrors((errors) => {
           const prior = errors[epaNumber];
           if (prior?.refusal && !refusal && !hasAnswer(loaded.state, epaNumber, prior)) return errors;

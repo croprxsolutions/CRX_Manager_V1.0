@@ -68,7 +68,7 @@ test('Schedule job refuses while the quote has unsaved edits, then schedules wha
 
   // Saved: the draft warning shows, and the job carries the saved 50 acres (2 Gal x 50 = 100 Gal).
   await page.getByRole('button', { name: 'Save draft', exact: true }).first().click();
-  await expect(page.getByRole('button', { name: 'Save draft', exact: true }).first()).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Save draft', exact: true }).first()).toHaveAttribute('title', 'No changes to save');
   await expect(async () => {
     await schedule.click({ timeout: 1000 });
     await expect(page.getByRole('button', { name: 'Schedule anyway' })).toBeVisible({ timeout: 2000 });

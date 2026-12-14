@@ -7713,7 +7713,8 @@ describe('QuoteBuilder', () => {
           : table === 'quote_sections' ? [fixture.section]
             : table === 'quote_items' ? [item]
               : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER]
-                : table === 'products' ? [fixture.product] : [],
+                : table === 'products' ? [fixture.product]
+                  : table === 'unit_conversions' ? [{ id: 'c-gal', unit: 'gal', factor_oz: 128, unit_type: 'liquid', notes: null }] : [],
         error: null,
       }));
       mockRpc.mockImplementation((name: string) => Promise.resolve(

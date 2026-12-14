@@ -3877,10 +3877,11 @@ function QuoteBuilder() {
   };
 
   // F2 (PR 7, PR 10): a pass's selling $/acre, one rule for the screen and the PDF; never cost.
+  const productOfLine = (item: LocalItem) => item.product || products.find((p) => p.id === item.product_id);
   const sectionPassRate = (sec: LocalSection) => passPerAcre(sec.items, (item) => {
-    const prod = item.product || products.find((p) => p.id === item.product_id);
+    const prod = productOfLine(item);
     return showsMissingTierPrice(item, prod, tier) || !lineIsComplete(item, prod, unitConversions);
-  });
+  }, productOfLine, unitConversions);
 
   // Download, the preview and the email print the same data; the email passes its stored dates.
   const buildQuotePdfData = (dates?: { created_at: string; expires_at: string }) => ({

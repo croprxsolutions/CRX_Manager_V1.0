@@ -200,17 +200,51 @@ export function exactRound2(nums: number[], dens: number[] = []): number {
   return Number(exactRoundedCents(nums, dens)) / 100;
 }
 
-function exactRoundedCents(nums: number[], dens: number[] = []): bigint {
-  let p = 100n;
+// The exact ratio product(nums) / product(dens), as [numerator, denominator].
+function exactRatio(nums: number[], dens: number[] = []): [bigint, bigint] {
+  let p = 1n;
   let q = 1n;
   for (const n of nums) { const [a, b] = decimalOf(n); p *= a; q *= b; }
   for (const d of dens) { const [a, b] = decimalOf(d); p *= b; q *= a; }
+  return [p, q];
+}
+
+function exactRoundedCents(nums: number[], dens: number[] = []): bigint {
+  return roundedCents(...exactRatio(nums, dens));
+}
+
+// p / q dollars to whole cents, half away from zero; 0 for a zero denominator.
+function roundedCents(dollars: bigint, denominator: bigint): bigint {
+  let p = dollars * 100n;
+  let q = denominator;
   if (q === 0n) return 0n;
   const negative = (p < 0n) !== (q < 0n);
   if (p < 0n) p = -p;
   if (q < 0n) q = -q;
   const cents = p / q + (2n * (p % q) >= q ? 1n : 0n);
   return (negative ? -1n : 1n) * cents;
+}
+
+/**
+ * A pass's selling $/acre: every line's exact price × rate (in stock units) per acre, summed exactly and
+ * rounded once (Mason, 2026-12-14: $/acre comes from the rate, never the quantity bought). Null when any
+ * line has no product or no usable rate, so the pass shows as incomplete.
+ */
+export function exactRatePerAcreSum(
+  lines: { item: Pick<CalcItem, 'actual_rate' | 'rate_unit' | 'price_per_unit'>; product: Product | undefined }[],
+  conversions: UnitConversion[],
+): number | null {
+  let p = 0n;
+  let q = 1n;
+  for (const { item, product } of lines) {
+    const rate = item.actual_rate || 0;
+    const f = product && rate > 0 ? knownRateFactors(item.rate_unit, product, conversions) : null;
+    if (!f) return null;
+    const [a, b] = exactRatio([item.price_per_unit, rate, f.rateOz], [f.invOz]);
+    p = p * b + a * q;
+    q *= b;
+  }
+  return Number(roundedCents(p, q)) / 100;
 }
 
 /**

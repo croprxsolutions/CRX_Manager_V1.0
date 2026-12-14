@@ -1,5 +1,46 @@
 import { describe, expect, it } from 'vitest';
-import { parseSalesReportWithTotal } from './salesReportWithTotal';
+import { detailCostState, parseSalesReportWithTotal, salesCents } from './salesReportWithTotal';
+import type { SalesDetailRow } from '../types';
+
+describe('salesCents', () => {
+  it.each([
+    [20.01, 2001n],
+    [-0.05, -5n],
+    [0, 0n],
+    [-0, 0n],
+    [2 ** 46 - 1, (2n ** 46n - 1n) * 100n],
+  ])('reads %s as %s cents', (value, cents) => {
+    expect(salesCents(value)).toBe(cents);
+  });
+
+  it.each([
+    ['a fraction of a cent', 10.001],
+    ['exponent form', 1e-7],
+    ['the 2^46 lossless limit', 2 ** 46],
+    ['below the negative limit', -(2 ** 46)],
+    ['text', '10.00'],
+    ['null', null],
+    ['NaN', NaN],
+    ['Infinity', Infinity],
+  ])('refuses %s', (_label, value) => {
+    expect(salesCents(value)).toBeNull();
+  });
+});
+
+describe('detailCostState', () => {
+  const row = (over: Partial<SalesDetailRow>) => ({ total_price: 10, cost: 6, profit: 4, margin_pct: 40, ...over }) as SalesDetailRow;
+  it.each([
+    ['ok', {}],
+    ['ok', { total_price: 0, cost: 1, profit: -1, margin_pct: 0 }],
+    ['masked', { cost: null, profit: null, margin_pct: null }],
+    ['bad', { cost: null }],
+    ['bad', { cost: 6.001, profit: 3.999 }],
+    ['bad', { profit: 5 }],
+    ['bad', { margin_pct: 40.1 }],
+  ])('%s for %j', (state, over) => {
+    expect(detailCostState(row(over as Partial<SalesDetailRow>))).toBe(state);
+  });
+});
 
 const group = (over: Record<string, unknown> = {}) => ({
   group_key: 'Roundup', group_id: 'p1', total_quantity: 2.5, total_revenue: 20.01,

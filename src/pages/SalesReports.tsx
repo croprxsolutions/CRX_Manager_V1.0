@@ -10,7 +10,8 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
-import { parseSalesReportWithTotal, salesCents, salesMarginPct, type SalesReportWithTotal } from '../lib/salesReportWithTotal';
+import { checkDetailRows, parseSalesReportWithTotal, salesCents, salesMarginPct, type SalesReportWithTotal } from '../lib/salesReportWithTotal';
+import { Sentry } from '../lib/sentry';
 import { formatExactCents } from '../lib/money';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf, fmtCurrency, type ReportPdfColumn } from '../lib/reportPdf';
@@ -233,7 +234,10 @@ export default function SalesReports() {
       let rows: SalesDetailRow[] | null = null;
       let failure = '';
       try {
-        const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => pageWithList(supabase
+        // After leaving or changing the report, stop reading further pages.
+        const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => signal.aborted
+          ? Promise.resolve({ data: null, error: { message: 'cancelled' } })
+          : pageWithList(supabase
           .rpc('get_sales_detail_report', params, { count: 'exact' })
           // Pages are separate calls: the report's own order (newest date, farm, product), then
           // every other column, so the rows come back in one fixed sequence and none repeats or
@@ -263,17 +267,16 @@ export default function SalesReports() {
         failure = e instanceof Error ? e.message : String(e);
       }
       if (signal.aborted) return;
-      if (!rows || rows.some(r => salesCents(r.total_price) === null)) {
+      const checked = rows ? checkDetailRows(rows, forAdmin) : null;
+      if (!rows || !checked || checked.problem) {
         setDetailData([]);
         setLoadFailed(true);
-        toast('error', `Failed to load: ${failure || 'the report was incomplete'}`);
+        toast('error', `Failed to load: ${failure || checked?.problem || 'the report was incomplete'}`);
         setLoading(false);
         return;
       }
       setDetailData(rows);
-      // The server can mask a later page before the open tab learns the role changed.
-      setDetailForAdmin(forAdmin && rows.every(r =>
-        salesCents(r.cost) !== null && salesCents(r.profit) !== null && Number.isFinite(r.margin_pct)));
+      setDetailForAdmin(checked.showCost);
     } else {
       const groupByMap: Record<Tab, string> = {
         by_product: 'product', by_customer: 'customer',
@@ -468,8 +471,9 @@ export default function SalesReports() {
         data: data as unknown as Record<string, unknown>[],
         footerNote: `${data.length} ${tab === 'detail' ? 'line items' : 'groups'}  •  ${formatExactCents(totals.revenueCents)} total`,
       });
-    } catch {
-      toast('error', 'Could not download the PDF. Check your connection and try again.');
+    } catch (e) {
+      Sentry.captureException(e);
+      toast('error', 'Could not create or download the PDF. Try again; if it keeps failing, export CSV instead.');
       return;
     }
     toast('success', 'PDF downloaded');

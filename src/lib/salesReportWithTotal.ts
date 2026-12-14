@@ -1,5 +1,6 @@
+import { MAX_LOSSLESS_WHOLE_CENT_JSON_DOLLARS } from './money';
 import { parseDollarsToCentsSigned } from './parseCents';
-import type { SalesSummaryRow } from '../types';
+import type { SalesDetailRow, SalesSummaryRow } from '../types';
 
 /** get_sales_report_with_total's reply: every group plus the distinct orders behind them (#2969). */
 export interface SalesReportWithTotal {
@@ -11,7 +12,7 @@ const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as nu
 const isAmount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 // Above this JSON number range adjacent cents can collapse to the same value (see money.ts).
 export function salesCents(value: unknown): bigint | null {
-  if (!isAmount(value) || Math.abs(value) >= 2 ** 46) return null;
+  if (!isAmount(value) || Math.abs(value) >= MAX_LOSSLESS_WHOLE_CENT_JSON_DOLLARS) return null;
   const text = String(value);
   if (!/^-?\d+(?:\.\d{1,2})?$/.test(text)) return null;
   const cents = parseDollarsToCentsSigned(text);
@@ -19,10 +20,38 @@ export function salesCents(value: unknown): bigint | null {
 }
 
 // Match round(profit / revenue * 100, 1), including negative ties away from zero.
+// Mirrors margin_pct in get_sales_report_with_total and get_sales_detail_report: if either
+// database formula changes, change this too, or every admin report will be refused.
 export function salesMarginPct(profit: bigint, revenue: bigint): number {
   if (revenue <= 0n) return 0;
   const half = revenue / 2n;
   return Number((profit * 1000n + (profit < 0n ? -half : half)) / revenue) / 10;
+}
+
+/**
+ * How a Sales Detail line's cost figures read for an admin: 'ok' when cost, profit and margin
+ * are whole cents and agree with the line total; 'masked' when the server sent none (the role
+ * changed server-side); 'bad' for anything else.
+ */
+export function detailCostState(r: SalesDetailRow): 'ok' | 'masked' | 'bad' {
+  if (r.cost === null && r.profit === null && r.margin_pct === null) return 'masked';
+  const revenue = salesCents(r.total_price);
+  const cost = salesCents(r.cost);
+  const profit = salesCents(r.profit);
+  return revenue !== null && cost !== null && profit !== null && profit === revenue - cost
+    && r.margin_pct === salesMarginPct(profit, revenue) ? 'ok' : 'bad';
+}
+
+/**
+ * Checks a whole Sales Detail reply: a problem to show instead of the report, or whether the
+ * admin's cost columns can be shown. The server can mask a later page before the open tab
+ * learns the role changed, so masked lines hide cost rather than refuse the report.
+ */
+export function checkDetailRows(rows: SalesDetailRow[], forAdmin: boolean): { problem: string | null; showCost: boolean } {
+  if (rows.some(r => salesCents(r.total_price) === null)) return { problem: 'a line amount is not in whole cents', showCost: false };
+  const states = forAdmin ? rows.map(detailCostState) : [];
+  if (states.includes('bad')) return { problem: 'a line has cost figures that do not add up', showCost: false };
+  return { problem: null, showCost: forAdmin && states.every(s => s === 'ok') };
 }
 
 function amountsOk(r: Record<string, unknown>, forAdmin: boolean) {

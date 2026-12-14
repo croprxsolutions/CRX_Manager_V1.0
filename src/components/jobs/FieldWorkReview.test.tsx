@@ -281,8 +281,10 @@ describe('FieldWorkReview', () => {
     expect(await screen.findByText(/^40 ac from: Tank mixed Dec 1, 8:00 AM by Pat Mixer, 400 gal: Boost 1 gal; carried in from an earlier tank: 100 gal holding Grassout 2 qt, Weedout 10 gal$/)).toBeInTheDocument();
   });
 
-  it('an unreadable carried-in tank holds both duplicate decisions (#3728)', async () => {
-    tables.field_loads = [{ id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 50, carried_in_from_load_id: 'LX' }];
+  it.each(['unreadable', 'no source', 'missing upstream source'])('holds both duplicate decisions for %s (#3728)', async (problem) => {
+    const load = { id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 50, carried_in_from_load_id: problem === 'no source' ? null : 'LX' };
+    tables.field_loads = [load];
+    if (problem === 'missing upstream source') tables.field_loads.push({ ...load, id: 'LX', current_revision_id: 'VX', carried_in_from_load_id: null });
     tables.field_load_inputs = [{ load_id: 'L1', revision_id: 'V1', product_name: 'Weedout', input_amount: 10, input_unit: 'gal', is_carried_in: false, stock_amount: 10, stock_unit: 'gal' }];
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
     show();

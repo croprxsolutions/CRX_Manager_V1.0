@@ -106,7 +106,7 @@ const LOAD_COLUMNS = 'id, confirmed_at, finished_gallons, mixed_by_name, current
 const CARRY_DEPTH = 100;
 const TOO_LONG = Symbol('history beyond filing limit');
 const tankGallons = (load: LoadRow) => Number(load.finished_gallons) + Number(load.carried_in_gallons ?? 0);
-const carries = (load: LoadRow) => Number(load.carried_in_gallons ?? 0) > 0 && !!load.carried_in_from_load_id;
+const carries = (load: LoadRow) => Number(load.carried_in_gallons ?? 0) > 0;
 
 /**
  * What a tank holds from earlier tanks, worked out as _field_load_carried_mix does: each earlier tank's products (in stock
@@ -117,8 +117,9 @@ function carriedProducts(load: LoadRow, loads: Map<string, LoadRow>, inputs: Inp
   const unconverted = new Set<string>();
   const totals = new Map<string, { name: string; unit: string; amount: number }>();
   let source = load.carried_in_from_load_id ? loads.get(load.carried_in_from_load_id) : undefined;
-  let scale = source ? Number(load.carried_in_gallons) / tankGallons(source) : 0;
-  for (let depth = 1; source; depth++) {
+  if (!source) return null;
+  let scale = Number(load.carried_in_gallons) / tankGallons(source);
+  for (let depth = 1; ; depth++) {
     if (!source.current_revision_id || !Number.isFinite(scale)) return null;
     for (const line of inputs) {
       if (line.revision_id !== source.current_revision_id) continue;
@@ -132,13 +133,13 @@ function carriedProducts(load: LoadRow, loads: Map<string, LoadRow>, inputs: Inp
       totals.set(key, row);
     }
     if (!carries(source)) break;
+    if (!source.carried_in_from_load_id) return null;
     if (depth >= CARRY_DEPTH) return TOO_LONG;
-    const next = loads.get(source.carried_in_from_load_id as string);
+    const next = loads.get(source.carried_in_from_load_id);
     if (!next) return null;
     scale *= Number(source.carried_in_gallons) / tankGallons(next);
     source = next;
   }
-  if (carries(load) && !loads.get(load.carried_in_from_load_id as string)) return null;
   const listed = [...totals.values()].sort((a, b) => a.name.localeCompare(b.name)).map((t) => `${t.name} ${amount(t.amount)} ${t.unit}`.trim());
   const missing = [...unconverted].sort().map((name) => `${name} (amount unknown: no stock-unit conversion)`);
   return [...listed, ...missing].join(', ');
@@ -206,7 +207,8 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
     if (read.error) throw read.error;
     for (const row of (read.data ?? []) as LoadRow[]) loads.set(row.id, row);
     if (loads.size >= TANK_INPUT_READ_CAP) throw new Error('Too many tank lines to show at once.');
-    want = unique([...loads.values()].filter(carries).map((l) => l.carried_in_from_load_id as string).filter((id) => !asked.has(id)));
+    want = unique([...loads.values()].flatMap((l) => carries(l) && l.carried_in_from_load_id && !asked.has(l.carried_in_from_load_id)
+      ? [l.carried_in_from_load_id] : []));
   }
   const revisions = unique([...loads.values()].map((l) => l.current_revision_id ?? '').filter(Boolean));
   // Earlier tanks can take a single read past the row cap. Compare only complete, counted pages.

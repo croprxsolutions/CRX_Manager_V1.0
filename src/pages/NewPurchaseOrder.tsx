@@ -7,7 +7,7 @@ import Input from '../components/ui/Input';
 import Skeleton from '../components/ui/Skeleton';
 import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { useToast } from '../components/ui/Toast';
-import { usePurchaseOrderFeedback } from '../hooks/usePurchaseOrderFeedback';
+import { PURCHASE_ORDERS_CHANGED, usePurchaseOrderFeedback } from '../hooks/usePurchaseOrderFeedback';
 import { useAuth } from '../contexts/AuthContext';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { isDefinitiveRpcRejection } from '../lib/idempotency';
@@ -34,12 +34,14 @@ const nextKey = () => `poi_${++keyCounter}`;
 
 type PurchaseOrderEntryLocation = { key: string; pathname: string; search: string };
 
-function rememberUncertainWriteLocation(
-  target: { current: PurchaseOrderEntryLocation | null },
-  definitive: boolean,
-  location: PurchaseOrderEntryLocation,
-) {
-  target.current = definitive ? null : location;
+function savedDraftNotice(id: string | null, number: string | null) {
+  return id && number ? { id, number, status: 'draft' as const } : null;
+}
+
+function verifySubmission(receipt: { po_id: string; status: string }, poId: string) {
+  if (receipt.po_id !== poId || receipt.status !== 'submitted') {
+    throw new Error('Submission did not confirm this purchase order.');
+  }
 }
 
 function isDefinitiveNewWriteRejection(error: unknown, retryingUncertainWrite: boolean) {
@@ -67,7 +69,7 @@ function NewPurchaseOrder() {
   }, [location.key]);
   const { profile } = useAuth();
   const { toast: toastLocal } = useToast();
-  const { isCurrent, isCurrentAtLocation, isCurrentAtPath, notify } = usePurchaseOrderFeedback(profile?.id);
+  const { isCurrentAtLocation, isCurrentAtPath, notify } = usePurchaseOrderFeedback(profile?.id);
   // Purchase cost is admin-only (Mason, 2026-10-18 and 2026-10-20, Option B): reps create the purchase
   // order without unit cost; the server gives a rep line the catalog cost and flags it for an admin.
   const isAdmin = profile?.role === 'admin';
@@ -84,6 +86,8 @@ function NewPurchaseOrder() {
   const [products, setProducts] = useState<PickerProduct[]>([]);
   const [vendors, setVendors] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [writeRole, setWriteRole] = useState(profile?.role);
+  const [checkSubmission, setCheckSubmission] = useState(false);
   const [writeUncertain, setWriteUncertain] = useState(false);
   const [uncertainAction, setUncertainAction] = useState<'draft' | 'submitted' | null>(null);
   const [savedOrderNotice, setSavedOrderNotice] = useState<{
@@ -91,6 +95,8 @@ function NewPurchaseOrder() {
     number: string;
     status: 'draft' | 'submitted';
   } | null>(null);
+  const roleChanged = (saving || writeUncertain) && profile?.role !== writeRole;
+  const retryBlocked = roleChanged || checkSubmission;
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
   const saveInProgress = useRef<Promise<unknown> | null>(null);
   const pendingWrite = useRef(false);
@@ -154,7 +160,7 @@ function NewPurchaseOrder() {
     }
     setProducts(prods);
     setProductsLoadFailed(false);
-    if (isAdmin) {
+    if (isAdmin && !pendingWrite.current) {
       // A promoted session: lines picked while cost was hidden take the costed catalog's cost now.
       const byId = new Map(prods.map((p) => [p.id, p]));
       setItems((prev) => prev.map((i) => {
@@ -222,8 +228,7 @@ function NewPurchaseOrder() {
     if (locationKeyRef.current === location.key) return;
     locationKeyRef.current = location.key;
     // A repeated New PO entry normally starts a fresh form. While a write is
-    // unresolved, retain its original values and retry key; a confirmed result
-    // will take staff to that order's detail page.
+    // unresolved, retain its original values and retry key until confirmed.
     if (saveInProgress.current || pendingWrite.current) return;
     resetForNewEntry();
   }, [location.key, resetForNewEntry]);
@@ -299,29 +304,8 @@ function NewPurchaseOrder() {
   );
   const totalCost = purchaseOrderCentsToDollars(totalCostCents);
 
-  const finishRoutedWrite = (state: {
-    succeeded: boolean;
-    result: unknown;
-    pending: boolean;
-    atStartedLocation: boolean;
-    atStartedPath: boolean;
-    successNotice: { id: string; number: string; status: 'draft' | 'submitted' } | null;
-    failureNotice: { id: string; number: string; status: 'draft' } | null;
-  }) => {
-    if (state.succeeded && state.successNotice && state.atStartedPath) {
-      resetForNewEntry();
-      setSavedOrderNotice(state.successNotice);
-      return;
-    }
-    if (!state.succeeded && state.result === undefined && !state.pending
-      && !state.atStartedLocation && state.atStartedPath) {
-      resetForNewEntry();
-      if (state.failureNotice) setSavedOrderNotice(state.failureNotice);
-    }
-  };
-
   const handleSave = async (submitStatus: 'draft' | 'submitted') => {
-    if (saveInProgress.current) return;
+    if (saveInProgress.current || retryBlocked) return;
     setProductSearchOpen(null);
     if (productsLoadFailed) {
       toastLocal('error', 'Products could not be loaded. Use Retry before saving this purchase order.');
@@ -355,24 +339,35 @@ function NewPurchaseOrder() {
     }
 
     let confirmedDraft = savedPoNumber;
-    let draftForFailure: { id: string; number: string; status: 'draft' } | null = null;
+    let draftForFailure = savedDraftNotice(savedPoId, savedPoNumber);
     const retryingUncertainWrite = pendingWrite.current;
     const startedLocation = uncertainWriteLocation.current ?? {
       key: location.key,
       pathname: location.pathname,
       search: location.search,
     };
+    setWriteRole(profile.role);
+    uncertainWriteLocation.current = startedLocation;
     // The address bar can change before React finishes leaving this form.
     const startedUrl = window.location.href;
     const isAtStartedLocation = () => window.location.href === startedUrl
       && activeLocationKey.current === startedLocation.key
       && isCurrentAtLocation(startedLocation.pathname, startedLocation.search);
-    let writeSucceeded = false;
     let savedOrderForNewEntry: { id: string; number: string; status: 'draft' | 'submitted' } | null = null;
     let submitAttempted = false;
     let submitRefused = false;
     let draftRefused = false;
-    let completedOnCurrentPage = false;
+
+    const handleRejection = (error: unknown, submitting: boolean) => {
+      const refused = isDefinitiveNewWriteRejection(error, retryingUncertainWrite);
+      pendingWrite.current = !refused;
+      setWriteUncertain(!refused);
+      setUncertainAction(refused ? null : submitStatus);
+      if (refused) uncertainWriteLocation.current = null;
+      // A retry refusal does not establish the outcome of the first submission.
+      if (submitting && retryingUncertainWrite && isDefinitiveRpcRejection(error)) setCheckSubmission(true);
+      return refused;
+    };
     const write = runCriticalAction({
       action: async () => {
         let poId = savedPoId;
@@ -430,11 +425,7 @@ function NewPurchaseOrder() {
           });
 
           if (error) {
-            draftRefused = isDefinitiveNewWriteRejection(error, retryingUncertainWrite);
-            pendingWrite.current = !draftRefused;
-            setWriteUncertain(!draftRefused);
-            setUncertainAction(!draftRefused ? submitStatus : null);
-            rememberUncertainWriteLocation(uncertainWriteLocation, draftRefused, startedLocation);
+            draftRefused = handleRejection(error, false);
             throw error;
           }
 
@@ -473,14 +464,11 @@ function NewPurchaseOrder() {
             p_idempotency_key: submitKey,
           });
           if (submitError) {
-            submitRefused = isDefinitiveNewWriteRejection(submitError, retryingUncertainWrite);
-            pendingWrite.current = !submitRefused;
-            setWriteUncertain(!submitRefused);
-            setUncertainAction(!submitRefused ? 'submitted' : null);
-            rememberUncertainWriteLocation(uncertainWriteLocation, submitRefused, startedLocation);
+            submitRefused = handleRejection(submitError, true);
             throw submitError;
           }
-          assertRpcResult<{ po_id: string; status: string }>(submitData, 'submit_purchase_order');
+          const receipt = assertRpcResult<{ po_id: string; status: string }>(submitData, 'submit_purchase_order');
+          verifySubmission(receipt, poId);
           pendingWrite.current = false;
           setWriteUncertain(false);
           setUncertainAction(null);
@@ -488,8 +476,7 @@ function NewPurchaseOrder() {
         }
 
         setIsDirty(false);
-        completedOnCurrentPage = isAtStartedLocation();
-        if (completedOnCurrentPage) {
+        if (isAtStartedLocation()) {
           skipUnsavedPromptRef.current = true;
           navigate(`/purchase-orders/${poId}`, { replace: true });
         } else if (isCurrentAtPath(startedLocation.pathname)) {
@@ -501,7 +488,6 @@ function NewPurchaseOrder() {
         }
 
         uncertainWriteLocation.current = null;
-        writeSucceeded = true;
         return { poNumber, isFirstSave };
       },
       toast: (kind, message) => {
@@ -516,11 +502,7 @@ function NewPurchaseOrder() {
             : submitRefused
               ? 'Submission was refused. Check the saved order.'
               : 'The submission result was not confirmed; it may already be submitted. Check the order status before retrying.';
-          notify('error', `${order}. ${outcome} ${message}`);
-        } else if (kind === 'success' && completedOnCurrentPage) {
-          notify(kind, message);
-        } else if (!isCurrent()) {
-          notify(kind, kind === 'success' ? message : `Earlier ${order === 'Purchase order' ? 'purchase order' : `order (${order})`}: ${message}`);
+          notify('error', `${order}. ${outcome} ${message}`, submitRefused ? outcome : undefined);
         } else {
           notify(kind, message);
         }
@@ -532,19 +514,14 @@ function NewPurchaseOrder() {
       sentryTag: 'save_purchase_order',
     });
     saveInProgress.current = write;
-    const result = await write.finally(() => { saveInProgress.current = null; });
-    const existingPo = draftForFailure ?? (savedPoId && savedPoNumber
-      ? { id: savedPoId, number: savedPoNumber, status: 'draft' as const }
-      : null);
-    finishRoutedWrite({
-      succeeded: writeSucceeded,
-      result,
-      pending: pendingWrite.current,
-      atStartedLocation: isAtStartedLocation(),
-      atStartedPath: isCurrentAtPath(startedLocation.pathname),
-      successNotice: savedOrderForNewEntry,
-      failureNotice: existingPo,
+    const result = await write.finally(() => {
+      saveInProgress.current = null;
+      window.dispatchEvent(new Event(PURCHASE_ORDERS_CHANGED));
     });
+    // Only replace this form if the user requested another reorder while waiting.
+    if (pendingWrite.current || isAtStartedLocation() || !isCurrentAtPath(startedLocation.pathname)) return;
+    resetForNewEntry();
+    setSavedOrderNotice(result === undefined ? draftForFailure : savedOrderForNewEntry);
   };
 
   if (productsLoading) {
@@ -571,7 +548,13 @@ function NewPurchaseOrder() {
       {/* Locked while a new record saves: an edit typed then would be neither saved nor warned about. */}
       {writeUncertain && (
         <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
-          We could not confirm this purchase order update. Its details are locked. Retry the same action with the original details before starting another purchase order.
+          We could not confirm this purchase order update. Its details are locked.{' '}
+          {roleChanged ? 'Your role changed. Ask an admin to check the order before continuing.'
+            : checkSubmission ? 'The retry was refused. Check the current order before continuing.'
+            : 'Retry the same action with the original details before starting another purchase order.'}
+          {retryBlocked && savedPoId && (
+            <a className="ml-2 underline" href={`/purchase-orders/${savedPoId}`}>Check order status</a>
+          )}
         </div>
       )}
       {savedOrderNotice && (
@@ -589,6 +572,15 @@ function NewPurchaseOrder() {
           </span>
           <button type="button" className="shrink-0 underline" onClick={() => setSavedOrderNotice(null)}>Dismiss</button>
         </div>
+      )}
+      {productsLoadFailed && (
+        <p role="alert" className="px-4 pt-3 text-sm text-red-600">
+          Products could not be loaded. This purchase order cannot be saved until they load.
+          <button type="button" onClick={() => { setProductsLoading(true); void fetchProducts(); }}
+            className="ml-2 font-medium text-red-700 underline hover:text-red-800">
+            Retry
+          </button>
+        </p>
       )}
       <fieldset ref={fieldsRef} disabled={saving || writeUncertain} className="min-w-0 space-y-4">
       <Card>
@@ -635,11 +627,9 @@ function NewPurchaseOrder() {
       <NewPurchaseOrderItems
         items={items}
         products={products}
-        isAdmin={isAdmin}
+        isAdmin={isAdmin && !roleChanged}
         totalCost={totalCost}
-        productsLoadFailed={productsLoadFailed}
         addItem={addItem}
-        retryProducts={() => { setProductsLoading(true); fetchProducts(); }}
         removeItem={removeItem}
         updateItem={updateItem}
         selectProduct={setProductSearchOpen}
@@ -655,13 +645,13 @@ function NewPurchaseOrder() {
           icon={<Save className="w-4 h-4" />}
           showChevron={false}
           onClick={() => handleSave('draft')}
-          disabled={saving || productsLoadFailed || (writeUncertain && uncertainAction !== 'draft')}
+          disabled={saving || retryBlocked || productsLoadFailed || (writeUncertain && uncertainAction !== 'draft')}
         >
           {savedPoId ? 'Save Draft' : 'Save as Draft'}
         </Button>
         <Button
           onClick={() => handleSave('submitted')}
-          disabled={saving || productsLoadFailed || (writeUncertain && uncertainAction !== 'submitted')}
+          disabled={saving || retryBlocked || productsLoadFailed || (writeUncertain && uncertainAction !== 'submitted')}
         >
           {saving ? 'Saving...' : 'Submit PO'}
         </Button>

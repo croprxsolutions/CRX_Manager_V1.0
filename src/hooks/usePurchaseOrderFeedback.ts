@@ -5,9 +5,14 @@ import { supabase } from '../lib/db';
 
 const pendingRecoveryUsers = new Set<string>();
 const recoveryListeners = new Set<() => void>();
-const checkingRecoveryUsers = new Set<string>();
+export const PURCHASE_ORDERS_CHANGED = 'purchase-orders-changed';
 const RECOVERY_MESSAGE = 'A purchase order update may have completed. Check the order list before retrying.';
 const withoutOrderNumbers = (message: string) => message.replace(/\bPO-[A-Z0-9-]+\b/gi, 'purchase order');
+
+function queueRecovery(userId: string) {
+  pendingRecoveryUsers.add(userId);
+  for (const listener of recoveryListeners) listener();
+}
 
 // A late PO reply still belongs to its sender, even after another page opens.
 export function usePurchaseOrderFeedback(userId: string | undefined) {
@@ -25,13 +30,12 @@ export function usePurchaseOrderFeedback(userId: string | undefined) {
     if (!userId) return;
     let active = true;
     const checkRecovery = () => {
-      if (!pendingRecoveryUsers.has(userId) || checkingRecoveryUsers.has(userId)) return;
-      checkingRecoveryUsers.add(userId);
+      if (!pendingRecoveryUsers.has(userId)) return;
       void supabase.auth.getSession().then(({ data, error }) => {
         if (active && !error && data.session?.user.id === userId && pendingRecoveryUsers.delete(userId)) {
           toast('warning', RECOVERY_MESSAGE);
         }
-      }).catch(() => undefined).finally(() => { checkingRecoveryUsers.delete(userId); });
+      }).catch(() => undefined);
     };
     recoveryListeners.add(checkRecovery);
     const { data: { subscription } } = supabase.auth.onAuthStateChange(checkRecovery);
@@ -43,17 +47,15 @@ export function usePurchaseOrderFeedback(userId: string | undefined) {
     };
   }, [toast, userId]);
 
-  const isCurrent = () => current.current === location && owner.current === userId;
   const showRecoveryIfOwned = () => {
-    if (!userId || owner.current !== userId) return;
-    if (current.current) {
+    if (!userId) return;
+    if (current.current && owner.current === userId) {
       toast('warning', RECOVERY_MESSAGE);
       return;
     }
-    pendingRecoveryUsers.add(userId);
-    for (const listener of recoveryListeners) listener();
+    queueRecovery(userId);
   };
-  const notify: typeof toast = (variant, message) => {
+  const notify = (variant: Parameters<typeof toast>[0], message: string, awayMessage = RECOVERY_MESSAGE) => {
     if (!userId) return;
     const senderLocation = location;
     void supabase.auth.getSession().then(({ data, error }) => {
@@ -63,7 +65,9 @@ export function usePurchaseOrderFeedback(userId: string | undefined) {
       }
       if (data.session?.user.id === userId) {
         const stayedOnSender = !!senderLocation && current.current === senderLocation && owner.current === userId;
-        toast(variant, stayedOnSender || variant === 'success' ? withoutOrderNumbers(message) : RECOVERY_MESSAGE);
+        toast(variant, stayedOnSender || variant === 'success' ? withoutOrderNumbers(message) : awayMessage);
+      } else {
+        queueRecovery(userId);
       }
     }).catch(showRecoveryIfOwned);
   };
@@ -75,5 +79,5 @@ export function usePurchaseOrderFeedback(userId: string | undefined) {
     current.current?.pathname === pathname
     && owner.current === userId;
 
-  return { isCurrent, isCurrentAtLocation, isCurrentAtPath, notify };
+  return { isCurrentAtLocation, isCurrentAtPath, notify };
 }

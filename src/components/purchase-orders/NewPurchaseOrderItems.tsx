@@ -14,17 +14,15 @@ interface NewPurchaseOrderItemsProps {
   products: PickerProduct[];
   isAdmin: boolean;
   totalCost: number;
-  productsLoadFailed: boolean;
   addItem: () => void;
-  retryProducts: () => void;
   removeItem: (key: string) => void;
   updateItem: (key: string, field: keyof POItemDraft, value: string | number) => void;
   selectProduct: (key: string) => void;
 }
 
 export default function NewPurchaseOrderItems({
-  items, products, isAdmin, totalCost, productsLoadFailed,
-  addItem, retryProducts, removeItem, updateItem, selectProduct,
+  items, products, isAdmin, totalCost,
+  addItem, removeItem, updateItem, selectProduct,
 }: NewPurchaseOrderItemsProps) {
   return (
     <Card padding={false}>
@@ -35,15 +33,6 @@ export default function NewPurchaseOrderItems({
             Add Item
           </Button>
         </div>
-
-        {productsLoadFailed && (
-          <p role="alert" className="px-4 pt-3 text-sm text-red-600">
-            Products could not be loaded. This purchase order cannot be saved until they load.
-            <button type="button" onClick={retryProducts} className="ml-2 font-medium text-red-700 underline hover:text-red-800">
-              Retry
-            </button>
-          </p>
-        )}
 
         {items.length === 0 ? (
           <p className="text-sm text-secondary text-center py-6">

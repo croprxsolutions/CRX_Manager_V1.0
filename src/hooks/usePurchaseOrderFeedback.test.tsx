@@ -84,7 +84,12 @@ describe('usePurchaseOrderFeedback', () => {
     state.sessionUser = 'user-2';
 
     await act(async () => { lateNotify('error', 'Earlier purchase order failed'); });
-    await waitFor(() => expect(state.toast).not.toHaveBeenCalled());
+    expect(state.toast).not.toHaveBeenCalled();
+    state.sessionUser = 'user-1';
+    rerender({ userId: 'user-2' });
+    rerender({ userId: 'user-1' });
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/Check the order list/)));
+    expect(state.toast).toHaveBeenCalledTimes(1);
   });
 
   it('uses generic feedback after navigation while its original account is still signed in', async () => {
@@ -150,6 +155,21 @@ describe('usePurchaseOrderFeedback', () => {
 
     await act(async () => { lateNotify('error', 'Earlier purchase order failed'); });
     await waitFor(() => expect(state.toast).not.toHaveBeenCalled());
+  });
+
+  it('shows a pending warning once when a new page opens during the account check', async () => {
+    const sender = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    const lateNotify = sender.result.current.notify;
+    sender.unmount();
+    state.sessionUser = null;
+    await act(async () => { lateNotify('error', 'Private details'); });
+    state.sessionUser = 'user-1';
+    const list = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    list.unmount();
+    const form = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/Check the order list/)));
+    expect(state.toast).toHaveBeenCalledTimes(1);
+    form.unmount();
   });
 
   it('shows a generic recovery message if a late reply session check fails', async () => {

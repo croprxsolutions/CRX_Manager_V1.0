@@ -160,6 +160,28 @@ function CurrentPath() {
 }
 
 describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
+  it('refreshes the list after a late New PO result', async () => {
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    await screen.findByText('PO-1001');
+    H.orders = [{ ...PO, po_number: 'PO-NEW' }];
+    fireEvent(window, new Event('purchase-orders-changed'));
+    expect(await screen.findByText('PO-NEW')).toBeVisible();
+  });
+
+  it('withholds old rows while the post-cancellation read is pending', async () => {
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+    H.deferPOFetch = true;
+    H.cancelReplies.push({ data: { status: 'cancelled', po_id: 'po1' }, error: null });
+    await cancelSelected();
+    await waitFor(() => expect(H.releasePOFetch).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Select All' })).not.toBeInTheDocument();
+    H.deferPOFetch = false;
+    H.releasePOFetch?.();
+    expect(await screen.findByText('PO-1001')).toBeVisible();
+    expect(screen.getAllByText(/Cancelled/i).length).toBeGreaterThan(0);
+  });
+
   it('keeps the confirmed batch going when the session lookup temporarily fails', async () => {
     render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
     await screen.findByText('PO-1001');

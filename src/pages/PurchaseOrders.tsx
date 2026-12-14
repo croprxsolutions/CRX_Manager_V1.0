@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef, useSyncExternalStore, useLayoutEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { localToday, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import {
@@ -22,7 +22,7 @@ import BulkDeleteConfirmModal from '../components/ui/BulkDeleteConfirmModal';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import { useToast } from '../components/ui/Toast';
-import { usePurchaseOrderFeedback } from '../hooks/usePurchaseOrderFeedback';
+import { PURCHASE_ORDERS_CHANGED, usePurchaseOrderFeedback } from '../hooks/usePurchaseOrderFeedback';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
@@ -128,6 +128,7 @@ export default function PurchaseOrders() {
   // Purchase cost is admin-only (Mason, 2026-10-18).
   const isAdmin = role === 'admin';
   const [pos, setPos] = useState<PurchaseOrder[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
   // A failed read shows "could not be loaded", never "No purchase orders" and zero counts.
   const [loadFailed, setLoadFailed] = useState(false);
@@ -177,7 +178,7 @@ export default function PurchaseOrders() {
       }
     });
   }, [cancellationNotice, profile?.id, toast]);
-  const canBulkAction = canManagePO && !cancelling;
+  const canBulkAction = canManagePO && !cancelling && !refreshing;
 
   // A refresh after a receive/cancel/delete is a multi-page read; an older,
   // slower load must not overwrite the newer list, so only the latest may set state.
@@ -224,6 +225,7 @@ export default function PurchaseOrders() {
         reviewIds = new Set(((flagged || []) as Array<{ purchase_order_id: string }>).map((r) => r.purchase_order_id));
       }
     }
+    setRefreshing(false);
     if (loadError) {
       Sentry.captureException(loadError, { tags: { source: 'fetch', action: 'load_purchase_orders' } });
       toast('error', 'Failed to load purchase orders. Please try again.');
@@ -333,13 +335,22 @@ export default function PurchaseOrders() {
     if (activeTab === 'outstanding') fetchOutstandingItems();
   }, [activeTab, fetchOutstandingItems]);
 
-  useEffect(() => {
-    const batchJustFinished = wasCancelling.current && !cancelling;
-    wasCancelling.current = cancelling;
-    if (!batchJustFinished) return;
+  const refreshAfterWrite = useCallback(() => {
+    setRefreshing(true);
     void fetchPOs();
     if (activeTab === 'outstanding') void fetchOutstandingItems();
-  }, [activeTab, cancelling, fetchPOs, fetchOutstandingItems]);
+  }, [activeTab, fetchPOs, fetchOutstandingItems]);
+
+  useLayoutEffect(() => {
+    window.addEventListener(PURCHASE_ORDERS_CHANGED, refreshAfterWrite);
+    return () => window.removeEventListener(PURCHASE_ORDERS_CHANGED, refreshAfterWrite);
+  }, [refreshAfterWrite]);
+
+  useLayoutEffect(() => {
+    const batchJustFinished = wasCancelling.current && !cancelling;
+    wasCancelling.current = cancelling;
+    if (batchJustFinished) refreshAfterWrite();
+  }, [cancelling, refreshAfterWrite]);
 
   /* ─── Summary stats ─── */
   const counts = useMemo(() => {
@@ -891,7 +902,7 @@ export default function PurchaseOrders() {
                 searchPlaceholder="Search purchase orders..."
                 searchValue={poSearch}
                 onSearchChange={setPoSearch}
-onRowClick={!cancelling ? (row) => navigate(`/purchase-orders/${row.id}`) : undefined}
+onRowClick={!cancelling && !refreshing ? (row) => navigate(`/purchase-orders/${row.id}`) : undefined}
                 emptyTitle={recovering || poSearch.trim() ? 'No matching purchase orders' : 'No purchase orders'}
                 emptyDescription={recovering || poSearch.trim()
                   ? 'Try the vendor or PO number. If an import was unconfirmed, ask an admin to check before importing again.'
@@ -903,7 +914,7 @@ onRowClick={!cancelling ? (row) => navigate(`/purchase-orders/${row.id}`) : unde
                     </Button>
                   ) : undefined
                 }
-                loading={loading}
+                loading={loading || refreshing}
                 loadError={loadFailed}
                 onRetry={() => { setLoading(true); fetchPOs(); }}
                 filters={!recovering && (

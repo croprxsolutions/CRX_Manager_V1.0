@@ -300,6 +300,50 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(mockToast).not.toHaveBeenCalled();
   });
 
+  it('keeps the picker keyboard focus inside the dialog and closes with Escape', async () => {
+    render(<NewPurchaseOrder />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Select Product' }));
+    const dialog = screen.getByRole('dialog', { name: /Select Product/ });
+    const buttons = dialog.querySelectorAll('button');
+    buttons[buttons.length - 1].focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(buttons[0]).toHaveFocus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(dialog).not.toBeInTheDocument();
+  });
+
+  it('keeps unconfirmed rep costs hidden and prevents saving as admin even after a catalog retry', async () => {
+    mockRpc.mockResolvedValue({ data: null, error: new Error('Lost') });
+    const form = await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
+    await screen.findByRole('alert');
+    mockCatalog.failuresLeft = 1;
+    mockAuth.role = 'admin';
+    form.rerender(<NewPurchaseOrder />);
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    expect(await screen.findByText(/role changed/i)).toBeVisible();
+    expect(screen.queryByDisplayValue('12.5')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save as Draft' })).toBeDisabled();
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires the right submitted receipt and points to the order after a refused retry', async () => {
+    mockRpc.mockResolvedValueOnce({ data: { po_id: 'po-1', po_number: 'PO-1' }, error: null })
+      .mockResolvedValueOnce({ data: { po_id: 'other', status: 'submitted' }, error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'Order cancelled' } });
+    await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
+    await screen.findByRole('alert');
+    expect(mockNavigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
+    expect(await screen.findByRole('link', { name: /Check order status/ })).toHaveAttribute('href', '/purchase-orders/po-1');
+    expect(screen.getByRole('button', { name: 'Submit PO' })).toBeDisabled();
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/retry the same/i);
+    expect(mockRpc).toHaveBeenCalledTimes(3);
+  });
+
   it('reports a late definitive submission refusal after the form closes', async () => {
     let finish!: (result: unknown) => void;
     mockRpc.mockImplementation((name: string) => name === 'submit_purchase_order'
@@ -312,7 +356,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     render(<NewPurchaseOrder />);
     finish({ data: null, error: { code: '42501', message: 'Submit denied' } });
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
-      'error', 'A purchase order update may have completed. Check the order list before retrying.',
+      'error', 'Submission was refused. Check the saved order.',
     ));
     expect(mockNavigate).not.toHaveBeenCalled();
   });
@@ -420,7 +464,10 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
-  it('keeps the newer reorder visible when retrying a lost save succeeds', async () => {
+  it.each([
+    { data: null, error: new Error('Save response lost') },
+    { data: { po_id: 'po-retried' }, error: null },
+  ])('keeps the newer reorder visible on retry after a lost or incomplete save %#', async (reply) => {
     let finishFirst!: (reply: unknown) => void;
     let attempts = 0;
     mockCatalog.products = [product, secondProduct];
@@ -435,7 +482,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     const initialVendor = screen.getByPlaceholderText('Enter or select vendor...').getAttribute('value');
     fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
     await waitFor(() => expect(finishFirst).toBeDefined());
-    await act(async () => { finishFirst({ data: null, error: new Error('Save response lost') }); });
+    await act(async () => { finishFirst(reply); });
     expect(await screen.findByRole('alert')).toHaveTextContent(/details are locked/i);
 
     mockSearch.value = 'product=product-2';

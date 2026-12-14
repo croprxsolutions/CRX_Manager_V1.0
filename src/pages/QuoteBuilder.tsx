@@ -2488,6 +2488,15 @@ export default function QuoteBuilder() {
   });
 
   // A typed quantity fills blank acres as quantity ÷ rate; typed acres stay (Mason, 2026-12-14).
+  // A corrected rate keeps a hand-typed quantity; acres that quantity filled (still unchecked) follow the new rate (Sol).
+  const typeRate = (sectionKey: string, item: LocalItem, product: Product | undefined, value: string) => {
+    const patch = ratePatch(item, value);
+    const refill = product && item.calc_mode === 'units_direct' && item.acres_prefill === 'from_qty' && !item.acres_confirmed;
+    const acres = refill ? acresForUnits(item.total_units_needed, { ...item, ...patch }, product, unitConversions) : null;
+    if (acres != null) forgetSectionAcres([item._key]);
+    updateItem(sectionKey, item._key, acres != null ? { ...patch, acres } : patch);
+  };
+
   const typeQuantity = (sectionKey: string, item: LocalItem, product: Product | undefined, value: string) => {
     const typed = value ? parseFloat(value) : null;
     // Acres follow the quantity as it settles (to the cent), not the raw keystrokes (Luna, 2026-12-14).
@@ -2537,8 +2546,10 @@ export default function QuoteBuilder() {
       ...s,
       items: s.items.map((item) => {
         // Acres change neither a hand-typed line's quantity, price nor $/acre, so nothing is repriced (Sol).
+        // They come from the quantity bought, not the field, so Save still asks the rep to check them (Sol).
         const acres = refigured.get(item._key);
-        return acres == null ? item : { ...item, acres, acres_source: 'typed' as const, acres_prefill: undefined, acres_confirmed: undefined };
+        return acres == null ? item
+          : { ...item, acres, acres_source: 'typed' as const, acres_prefill: 'from_qty' as const, acres_confirmed: undefined };
       }),
     })));
   };
@@ -6372,7 +6383,7 @@ export default function QuoteBuilder() {
                 <input
                   type="number"
                   value={item.actual_rate ?? ''}
-                  onChange={(e) => updateItem(sec._key, item._key, ratePatch(item, e.target.value))}
+                  onChange={(e) => typeRate(sec._key, item, prod, e.target.value)}
                   aria-label="Actual rate"
                   aria-describedby={rateNoteId(item, customerView)}
                   disabled={noProduct}
@@ -6444,7 +6455,7 @@ export default function QuoteBuilder() {
                 canRefigureQty={!acresLockReason && canRefigureQty(item, prod)}
                 acresLocked={!!acresLockReason}
                 canRefigureAcres={acresToRefigure(sec, item._key).size > 0}
-                onRefigureQty={() => updateItem(sec._key, item._key, { calc_mode: 'rate_acres', rate_note: undefined })}
+                onRefigureQty={() => updateItem(sec._key, item._key, { calc_mode: 'rate_acres', rate_unit: item.rate_unit?.trim() || null, rate_note: undefined })}
                 onRefigureAcres={() => refigureAcres(sec._key, item._key)}
               />
             </>

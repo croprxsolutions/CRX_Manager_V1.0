@@ -64,12 +64,15 @@ test('acres and quantity follow each other; $/acre stays rate x price; Refigure;
   await expect(page.getByText('Entered by hand')).toBeVisible();
   await expect(page.getByText('Figured from quantity: check')).toBeVisible();
 
-  // A corrected rate keeps the hand-typed quantity; only its $/acre follows ($20 x 0.6 = $12.00) (Sol).
+  // A corrected rate keeps the hand-typed quantity; its $/acre ($20 x 0.6 = $12.00) and the still-unchecked
+  // acres the quantity filled (50 / 0.6 = 83.33) follow it (Sol).
   await rate.fill('0.6');
   await expect(qty).toHaveValue('50');
+  await expect(acres).toHaveValue('83.33');
   await expect(page.getByText('$12.00 / acre').first()).toBeVisible();
   await rate.fill('0.3');
   await expect(qty).toHaveValue('50');
+  await expect(acres).toHaveValue('166.67');
 
   // Typed acres on a hand-typed line keep the quantity; Refigure qty goes to rate x acres (0.3 x 159.67 = 47.9).
   await acres.fill('159.67');
@@ -100,6 +103,8 @@ test('acres and quantity follow each other; $/acre stays rate x price; Refigure;
   await expect(qty).toHaveValue('50');
   await page.getByRole('button', { name: 'Refigure acres from hand-typed quantities' }).click();
   await expect(acres).toHaveValue('166.67');
+  // Acres from the quantity bought, not the field: Save asks the rep to check them (Sol).
+  await expect(page.getByText('Figured from quantity: check')).toBeVisible();
   await save(page);
   expect(stored(quoteId)).toBe('166.67|50.00|6.00|38.40|units_direct|1000.00');
 

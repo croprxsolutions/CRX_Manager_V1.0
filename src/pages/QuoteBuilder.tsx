@@ -7306,7 +7306,7 @@ export default function QuoteBuilder() {
           <div className="min-h-0 flex-1 overflow-y-auto md:contents">
             <div className="bg-cream-dark p-4 md:row-span-2 md:overflow-y-auto md:p-7">
               {previewRebuild === 'failed' && (
-                <p className="mb-3 text-sm text-secondary">Preview could not update. Download and email use the columns you picked.</p>
+                <p className="mb-3 text-sm text-secondary">Preview could not update. Download and email use the columns and totals setting you picked.</p>
               )}
               <div role="status" aria-live="polite" className={previewRebuild === 'updating' ? 'mb-3 text-xs text-secondary' : 'sr-only'}>
                 {previewRebuild === 'updating' ? 'Updating preview…' : ''}
@@ -7352,6 +7352,7 @@ export default function QuoteBuilder() {
                 description="Leaves out each section total and the quote total box. Line prices still print."
                 isSelected={hidePdfTotals}
                 onChange={setHidePdfTotals}
+                isDisabled={emailingGrower}
               />
               <div className="flex flex-col gap-1.5 rounded-lg border border-cream-dark bg-cream p-3.5 text-sm">
                 <span className="font-medium text-nav-dark">Sending to</span>

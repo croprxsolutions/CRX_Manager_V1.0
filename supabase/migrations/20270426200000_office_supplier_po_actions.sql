@@ -539,7 +539,7 @@ BEGIN
   WHERE purchase_order_id = p_po_id AND status NOT IN ('voided') AND deleted_at IS NULL;
 
   IF v_active_bill_count > 0 THEN
-    IF public.is_office() THEN
+    IF v_is_office THEN
       RAISE EXCEPTION 'PO_HAS_ACTIVE_BILLS: an active vendor bill prevents this PO from being cancelled. Contact an administrator.';
     END IF;
     RAISE EXCEPTION 'PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.',

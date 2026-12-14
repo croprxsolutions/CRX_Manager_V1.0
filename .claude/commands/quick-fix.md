@@ -1,6 +1,6 @@
-Use "the app threw an error" to investigate recent CRX production errors and suggest fixes. Diagnosis alone stays read-only.
+Use "the app threw an error" to diagnose CRX errors in the affected environment. Diagnosis alone stays read-only.
 
-Check for recent errors in the CRX Manager production app and suggest fixes.
+Identify the environment from the request, URL and deployment evidence. For staging or local errors inspect only the corresponding logs and revision, report missing evidence and stop. If uncertain, clarify the environment before any remote checks. Use the production steps below only for confirmed production incidents within scope.
 
 Steps:
 1. If Sentry MCP tools are available, search for unresolved issues in the last 7 days for the CRX Manager project

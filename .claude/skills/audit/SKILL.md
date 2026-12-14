@@ -5,7 +5,7 @@ description: Full CRX project health audit across SQL, frontend, docs, lint, bui
 
 # Full Project Audit
 
-For a review or status question use existing evidence and read-only checks. Report unverified areas and stop before installation, builds, tests or writes. The full suite below is for separately authorized validation during implementation or delivery.
+For a review or status question use existing evidence and read-only checks. Report unverified areas and stop before installation, builds, tests or writes. The full suite below is for separately authorized validation including explicit standalone requests to run the suite.
 
 Run the project's standing validation gates in one pass — SQL bugs, frontend safety, contract
 and schema drift, dependency audit, doc drift, lint, build, and tests.

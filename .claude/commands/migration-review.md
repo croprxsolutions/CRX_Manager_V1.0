@@ -13,7 +13,7 @@ The argument is the migration file path (preferred), e.g. `supabase/migrations/2
 ### 2. Run the workflow
 The coordinator verifies current read-only catalog evidence for the authorized database target and the affected objects, including constraints and types. Record the target, revision, time, sources and coverage. A registry or repository snapshot alone cannot establish a clean database review. If current evidence cannot be obtained, mark coverage incomplete. Never switch targets.
 
-For staging or any restricted scope, use the three named reviewers directly. Give each reviewer and skeptic the exact target, migration revision, sanitized catalog evidence and read-only limits. Verify their evidence matches. Never invoke the live Workflow or production tools for staging. With no verified target or insufficient evidence, report incomplete coverage.
+For staging or restricted reviews use the three named reviewers directly. Send the identical complete SQL (including pasted SQL), target, source revision or content hash, current sanitized catalog evidence and read-only limits to each reviewer and skeptic. Exclude sensitive data. If the input cannot be shared safely, mark incomplete. Current target evidence takes precedence over registry snapshots. Require reconciliation of every discrepancy before accepting a result. Never invoke the live Workflow or production tools for staging.
 
 For an authorized production review use Claude's `migration-review` Workflow only if it can provide individual results. Otherwise use the same direct process from the outset. Reuse matching evidence. Collect two independent skeptic responses for each dismissed blocker. Direct reviews never replace the delivery gate.
 
@@ -48,6 +48,8 @@ Check the actual responses of all three reviewers and both independent refutatio
 3. Offer to fix them. After fixing, re-run this command — the workflow re-verifies, and only a clean pass produces a proof.
 
 ### 4. Apply (only after a clean proof exists, and only under the authorization below)
+Require Mason's explicit approval in the current conversation for the exact permission change or data overwrite before proceeding. A general release request does not approve either. Keep all separate delivery and destructive migration gates.
+
 A review or proof never authorizes an apply. Only Claude handles live applies and dry runs on an authorized release or hotfix. Follow `AGENTS.md` and `ship.md` Steps 5 and 8, including all PR, Taha, timing, proof and post-apply checks. Use `scripts/apply-migration-file.mjs` only after the full gate. For destructive or unreadable changes park and use the exact owner approval procedure in Step 5. Never infer approval from another session. Feature migrations go through the staging Database workflow.
 
 ### 5. After the apply

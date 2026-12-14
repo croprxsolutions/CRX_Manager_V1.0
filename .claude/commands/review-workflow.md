@@ -119,13 +119,13 @@ Method: regenerated map + read live source + queried live Supabase + adversarial
 
 ## Step 4 — Report verdict to Mason (compact)
 
-In chat, print only:
+Without a saved report include every finding, evidence, gap and proposed action in chat. When a file was requested, include the full detail there and summarize in chat with
 - the one-paragraph verdict,
 - counts by severity (from the workflow's `counts`),
 - the top 3 punch-list items,
 - the report path.
 
-Keep full detail in the file, not the chat.
+Verify the requested deliverable is accessible before closing.
 
 ## Step 5 — Offer Codex cross-review (do not auto-run)
 

@@ -1,5 +1,7 @@
 Use "has the workflow map drifted?" to compare the CRX workflow map with verified source and database evidence. Answer questions in chat.
 
+Identify the target from the request and verified checkout. The full live procedure below applies only to an authorized production audit. For staging use the staging controls in `review-workflow.md`, the matching revision and staging-only evidence. For local review use local evidence only. Never substitute production. Report incomplete coverage if the target cannot be verified.
+
 For a question alone, answer in chat from read-only checks. Do not generate a map, create a report file or launch a writing workflow. State what remains unverified and stop. The procedure below is for a requested full audit. Save a report only when requested.
 
 Run the **map-drift audit** — a read-only reconciliation of the app-workflow-map's claims against the live Supabase database + the actual code. Use it to diagnose whether the app's wiring (pages ↔ RPCs ↔ lifecycles ↔ RLS) has drifted from what the map shows, or after a feature/migration changes RPCs, status enums, or tables.
@@ -16,7 +18,7 @@ In summary, that prompt makes you:
 - **Passes 0–6** — run the seven reconciliation passes against the live DB (project `rhyzpcqhnizqbxphqdkr`) + `src/`:
   0. harvest the map's own auto-checks · 1. asserted-flow verification · 2. RPC reality (missing / overloaded / `search_path`) · 3. lifecycle vs live CHECK constraints · 4. role / RLS coherence · 5. missing connections · 6. **map defects** (where the generator itself is stale).
 - **Adversarial gate** — try to *refute* every BLOCKER/HIGH against live before it enters the report. A finding with no live-confirmed `file:line` / migration / constraint / RPC citation does not count.
-- **Report** — write ONE dated file: `docs/audits/<YYYY-MM-DD>-map-drift-audit.md` (use a real clock for the date — `node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"` — never fabricate it).
+- **Report** — report in chat. Only if requested write one dated file: `docs/audits/<YYYY-MM-DD>-map-drift-audit.md` (use a real clock for the date — `node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"` — never fabricate it).
 
 ## Hard rules (from the prompt)
 

@@ -51,6 +51,7 @@ import PageHeader from '../components/ui/PageHeader';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import DataTable, { type Column } from '../components/ui/DataTable';
+import { filteredEmptyProps } from '../components/ui/filteredEmpty';
 import { supabase } from '../lib/db';
 import { fetchAllRows } from '../lib/pagedRead';
 import { Sentry } from '../lib/sentry';
@@ -66,6 +67,7 @@ export default function CustomerAccounts() {
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [search, setSearch] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -116,6 +118,8 @@ export default function CustomerAccounts() {
           searchable
           searchKeys={['farm_name']}
           searchPlaceholder="Search customers"
+          searchValue={search}
+          onSearchChange={setSearch}
           loading={loading}
           loadError={loadError}
           onRetry={() => void load()}
@@ -130,8 +134,10 @@ export default function CustomerAccounts() {
               {r.assigned_tier != null && <span className="text-sm text-gray-600">Tier {r.assigned_tier}</span>}
             </button>
           )}
-          emptyTitle="No customers yet"
-          emptyDescription="Customers you add show up here with their pricing tier."
+          {...(rows.length > 0 ? filteredEmptyProps('customers', () => setSearch('')) : {
+            emptyTitle: 'No customers yet',
+            emptyDescription: 'Customers you add show up here with their pricing tier.',
+          })}
         />
       </Card>
     </div>

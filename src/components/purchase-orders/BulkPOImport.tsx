@@ -769,12 +769,15 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                 ));
                 const hasErrors = po.parse_errors.length > 0;
                 const hasItems = po.items.length > 0;
-                const importBlockReason = importPOBlockReason(po);
+                const missingIdentity = !hasBulkPOIdentityText(po.vendor_name)
+                  ? 'Enter the vendor name.'
+                  : !hasBulkPOIdentityText(po.invoice_number) ? 'Enter the vendor invoice number.' : null;
+                const importBlockReason = [importPOBlockReason(po), hasItems && missingIdentity].filter(Boolean).join(' ');
                 const intentKey = buildParsedPOIntentKey(po);
                 const importedIntent = intentKey
                   ? getPendingBulkPOIntent(pendingIntentsView, intentKey)
                   : undefined;
-                const alreadyImported = importedIntent?.status === 'imported';
+                const alreadyImported = !importBlockReason && importedIntent?.status === 'imported';
 
                 return (
                   <div key={poIdx} className="border border-gray-200 rounded-lg overflow-hidden">

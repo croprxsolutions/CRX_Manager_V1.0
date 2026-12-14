@@ -247,8 +247,8 @@ describe('BulkPOImport', () => {
         invoice_date: '2026-07-16',
         items: file.name === 'ALL-CLEARED.pdf'
           ? [
-            { product_name: product.product_name, quantity: 0, unit_cost: 10, unit_size: 'GAL' },
-            { product_name: product.sku, quantity: 0, unit_cost: 10, unit_size: 'GAL' },
+            { product_name: product.product_name, quantity: 2, unit_cost: 10, unit_size: 'GAL' },
+            { product_name: product.sku, quantity: 2, unit_cost: 10, unit_size: 'GAL' },
           ]
           : [{ product_name: product.product_name, quantity: 3, unit_cost: 10, unit_size: 'GAL' }],
       },
@@ -268,6 +268,10 @@ describe('BulkPOImport', () => {
     fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
     await screen.findByRole('spinbutton', { name: 'Quantity for Atrazine 4L, PO 1, line 1' });
 
+    for (const field of screen.getAllByRole('spinbutton', { name: /Quantity for .*, PO 1, line/ })) {
+      fireEvent.change(field, { target: { value: '' } });
+    }
+    expect(screen.getAllByText('Enter a quantity greater than zero or remove this line.')).toHaveLength(2);
     expect(screen.getByText('Complete every product line or remove unwanted lines to use this upload.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
@@ -557,6 +561,17 @@ describe('BulkPOImport', () => {
     });
     fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
     expect(await screen.findByText('Previously imported')).toBeInTheDocument();
+    const qty = screen.getByRole('spinbutton', { name: /Quantity for/ });
+    fireEvent.change(qty, { target: { value: '' } });
+    expect(screen.getByText('Needs review')).toBeInTheDocument();
+    expect(screen.queryByText(/Import will verify/)).not.toBeInTheDocument();
+    const reference = screen.getByPlaceholderText('Reference #...');
+    fireEvent.change(reference, { target: { value: '' } });
+    expect(screen.getByText(/Enter the vendor invoice number/)).toBeInTheDocument();
+    fireEvent.change(qty, { target: { value: '2' } });
+    expect(screen.getByText('Needs review')).toBeInTheDocument();
+    fireEvent.change(reference, { target: { value: 'INV-REIMPORT.pdf' } });
+    expect(screen.getByText('Previously imported')).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
 
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(

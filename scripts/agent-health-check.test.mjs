@@ -37,12 +37,11 @@ import {
   compareCodexHooks,
   compareSyncedFiles,
   checkCodexCli,
-  healthCodexExecutable,
   probeCodexHooks,
   resolveTrustedCodexBinary,
   summarizeChecks,
 } from "./agent-health-check.mjs";
-import { codexExecutable } from "./write-codex-push-proof.mjs";
+import { localCodexExecutable } from "./lib/local-codex.mjs";
 import { clearWorktreeOverride } from "./install-git-hooks.mjs";
 import { gitLocalEnvironmentNames } from "../.claude/hooks/git-test-env.mjs";
 import { tempDir } from "./lib/test-temp-dir.mjs";
@@ -737,15 +736,15 @@ try {
     assert.match((await probeCodexHooks("C:/repo", { codex: null })).error, /trusted Codex CLI not found/);
   }
 
-  // The health check, codex-build, codex-hunt and the overnight gate all start the Codex the
-  // review gates trust (codexExecutable): the Store app copy, else the newest AppData copy, and
-  // never a `codex` on PATH or a binary planted in the repository.
+  // The health check, codex-build, codex-hunt and the overnight gate all start the same local
+  // Codex (lib/local-codex.mjs over the shared codexExecutable): the Store app copy, else the
+  // newest real AppData version folder, and never a `codex` on PATH or a planted binary.
   {
     const STORE_DIR = "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1210.1.0_x64__2p2nqsd0c76g0";
     const STORE_EXE = `${STORE_DIR}\\app\\resources\\codex.exe`;
     const HOME = "C:\\Users\\someone";
     const APPDATA_EXE = `${HOME}\\AppData\\Local\\OpenAI\\Codex\\bin\\old\\codex.exe`;
-    const windows = (overrides) => () => codexExecutable({
+    const windows = (overrides) => () => localCodexExecutable({
       platform: "win32",
       home: HOME,
       readDir: () => { throw new Error("ENOENT"); },
@@ -787,8 +786,8 @@ try {
     assert.equal(appDataCli.status, "WARN");
     assert.match(appDataCli.note, /0\.167\.0-alpha; Codex Store copy unavailable, so this is the AppData copy, which can be an old build/);
 
-    // Health skips linked AppData version folders: a junction to a newer codex.exe elsewhere
-    // loses to the real (older) version folder, and links alone count as no install.
+    // The local finder skips linked AppData version folders: a junction to a newer codex.exe
+    // elsewhere loses to the real (older) version folder, and links alone count as no install.
     {
       // Real folders on the host (Windows in dev, Ubuntu in CI), so the host's platform and
       // executable name; "junction" is a directory link on Windows and ignored elsewhere.
@@ -803,17 +802,17 @@ try {
       symlinkSync(elsewhere, path.join(binRoot, "zz-linked"), "junction");
       const noStore = { platform: process.platform, binRoot, storeInstallDirs: () => { throw new Error("Store lookup found no OpenAI.Codex package"); } };
       assert.equal(
-        resolveTrustedCodexBinary(() => healthCodexExecutable(noStore)).codex,
+        resolveTrustedCodexBinary(() => localCodexExecutable(noStore)).codex,
         path.join(binRoot, "real", exe),
         "a linked version folder must never be chosen",
       );
       // The newer linked copy is what an unfiltered listing would pick: the skip is what wins.
       assert.equal(
-        resolveTrustedCodexBinary(() => healthCodexExecutable({ ...noStore, readDir: readdirSync })).codex,
+        resolveTrustedCodexBinary(() => localCodexExecutable({ ...noStore, readDir: readdirSync })).codex,
         path.join(binRoot, "zz-linked", exe),
       );
       rmSync(path.join(binRoot, "real"), { recursive: true });
-      const onlyLinked = resolveTrustedCodexBinary(() => healthCodexExecutable(noStore));
+      const onlyLinked = resolveTrustedCodexBinary(() => localCodexExecutable(noStore));
       assert.equal(onlyLinked.codex, null, "a linked version folder alone is no install");
       assert.match(onlyLinked.problem, /Trusted Codex CLI not found/);
     }
@@ -822,18 +821,26 @@ try {
     // Linux/macOS installs have no Store copy, so no stale-copy warning there.
     assert.equal(checkCodexCli({ resolved: { codex: "/home/x/.local/share/OpenAI/Codex/bin/a/codex", problem: "" }, platform: "linux", version: () => ({ status: "PASS", name: "Codex CLI", note: "ok" }) }).status, "PASS");
 
-    // codex-build, codex-hunt and the overnight gate start the same finder and stop when it
-    // finds nothing; none keeps a PATH `codex` or a hard-coded install folder as a fallback.
-    // (Each is a CLI that acts on import, so its wiring is pinned from source; the finder's own
-    // missing-install and Windows behavior is exercised above and in write-codex-push-proof.test.mjs.)
+    // codex-build, codex-hunt and the overnight gate start the same local finder and stop when it
+    // finds nothing; none calls the unfiltered finder directly or keeps a PATH `codex` or a
+    // hard-coded install folder as a fallback. (Each is a CLI that acts on import, so its wiring is
+    // pinned from source; the finder's behavior is exercised above and in write-codex-push-proof.test.mjs.)
     const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
     for (const script of ["codex-build.mjs", "codex-hunt.mjs", "overnight-codex-gate.mjs"]) {
       const source = readFileSync(path.join(scriptsDir, script), "utf8");
-      assert.match(source, /import \{[^}]*\bcodexExecutable\b[^}]*\} from '\.\/write-codex-push-proof\.mjs'/, `${script} must import the trusted finder`);
-      assert.match(source, /try \{\s*codex = codexExecutable\(\)\s*\} catch \(error\) \{[\s\S]{0,200}?\bfail\(error\.message\)/, `${script} must stop when no trusted Codex exists`);
+      assert.match(source, /import \{ localCodexExecutable \} from '\.\/lib\/local-codex\.mjs'/, `${script} must import the local finder`);
+      assert.match(source, /try \{\s*codex = localCodexExecutable\(\)\s*\} catch \(error\) \{[\s\S]{0,200}?\bfail\(error\.message\)/, `${script} must stop when no trusted Codex exists`);
+      assert.doesNotMatch(source, /(?<!local)[Cc]odexExecutable\(/, `${script} must not call the unfiltered finder`);
       assert.doesNotMatch(source, /=\s*['"]codex['"]|return ['"]codex['"]/, `${script} must not fall back to a PATH codex`);
       assert.doesNotMatch(source, /AppData[\\/]+Local[\\/]+OpenAI/i, `${script} must not hard-code an install folder`);
     }
+    // Health uses the same local finder by default, and that finder depends only on the shared
+    // resolver, never on health's other checks.
+    const healthSource = readFileSync(path.join(scriptsDir, "agent-health-check.mjs"), "utf8");
+    assert.match(healthSource, /resolveTrustedCodexBinary\(localCodexExecutable\)/);
+    assert.doesNotMatch(healthSource, /(?<!local)[Cc]odexExecutable\(/, "health must not call the unfiltered finder");
+    const localImports = [...readFileSync(path.join(scriptsDir, "lib", "local-codex.mjs"), "utf8").matchAll(/^import .* from "([^"]+)";$/gm)].map((match) => match[1]);
+    assert.deepEqual(localImports, ["node:fs", "../write-codex-push-proof.mjs"]);
   }
 } finally {
   rmSync(root, { recursive: true, force: true });

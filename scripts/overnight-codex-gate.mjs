@@ -21,10 +21,10 @@
  *   This wrapper is ADVISORY either way — it writes no proof JSON, so it can
  *   never satisfy (or corrupt) the push / migration-apply gates, which keep
  *   hard-requiring a `gpt-6.2-sol`/high proof minted by write-codex-push-proof.mjs.
- * - Starts the trusted Codex the review gates use (`codexExecutable()` in
- *   write-codex-push-proof.mjs: the Codex app's Store copy, else the newest
- *   AppData copy); with neither it prints GATE-FAILED and exits 2, never
- *   trying a `codex` on PATH. Runs an ephemeral, user-config-isolated
+ * - Starts the trusted local Codex (`localCodexExecutable()` in
+ *   lib/local-codex.mjs: the shared finder's Store copy, else the newest real
+ *   AppData version folder, linked folders skipped); with neither it prints
+ *   GATE-FAILED and exits 2, never trying a `codex` on PATH. Runs an ephemeral, user-config-isolated
  *   `codex exec` review under the read-only sandbox. The model and effort are
  *   always pinned explicitly here and never inherited from workstation
  *   configuration — an unpinned call would silently take whatever
@@ -39,7 +39,8 @@
  */
 import { spawnSync, execSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { CODEX_REVIEW_EFFORT, CODEX_REVIEW_MODEL, codexExecutable } from './write-codex-push-proof.mjs'
+import { CODEX_REVIEW_EFFORT, CODEX_REVIEW_MODEL } from './write-codex-push-proof.mjs'
+import { localCodexExecutable } from './lib/local-codex.mjs'
 import { NO_LIVE_TOOL_ARGS } from './lib/codex-computer-use.mjs'
 
 function fail(msg, code = 2) {
@@ -85,10 +86,10 @@ try {
   repoRoot = process.cwd()
 }
 
-// Same trusted binary the review gates use (Store app copy first); never a `codex` found on PATH.
+// The trusted local Codex (Store app copy first, linked AppData folders skipped); never PATH.
 let codex
 try {
-  codex = codexExecutable()
+  codex = localCodexExecutable()
 } catch (error) {
   process.stdout.write(`\nGATE-FAILED: no trusted Codex CLI: ${error.message}\n`)
   fail(error.message)

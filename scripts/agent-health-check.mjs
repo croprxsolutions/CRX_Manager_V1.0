@@ -4,7 +4,8 @@ import { accessSync, constants as fsConstants, existsSync, readFileSync, readdir
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { normalizeEol } from "./normalize-eol.mjs";
-import { codexExecutable, isTrustedStoreCodexPath, solTargetRef } from "./write-codex-push-proof.mjs";
+import { isTrustedStoreCodexPath, solTargetRef } from "./write-codex-push-proof.mjs";
+import { localCodexExecutable } from "./lib/local-codex.mjs";
 // Named for its original test use, but the hazard is not test-specific: git exports
 // repository-local GIT_* variables to hook children, and GIT_DIR outranks BOTH `cwd`
 // and `-C <dir>`. Any check below that names a directory would otherwise silently
@@ -178,25 +179,16 @@ function runCommand(name, command, args, options = {}) {
   }
 }
 
-// The same trusted Codex the review gates start (`codexExecutable()`: the Codex app's
-// Store copy, else the newest AppData copy), never a `codex` on PATH. Looked up once per
-// run: on Windows the lookup asks PowerShell where the Store app lives.
-//
-// Health starts whatever it finds, so it lists only real AppData version folders: a symlink or
-// junction there can point anywhere and is skipped. The shared finder itself is unchanged.
-export function healthCodexExecutable(options = {}) {
-  const realVersionDirs = (root) => readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
-    .map((entry) => entry.name);
-  return codexExecutable({ readDir: realVersionDirs, ...options });
-}
-
+// The same Codex that codex-build, codex-hunt and the overnight gate start
+// (scripts/lib/local-codex.mjs: the Store copy, else a real AppData version folder; never a
+// `codex` on PATH). Looked up once per run: on Windows the lookup asks PowerShell where the
+// Store app lives.
 let trustedCodex;
 export function resolveTrustedCodexBinary(find) {
   if (find) {
     try { return { codex: find(), problem: "" }; } catch (error) { return { codex: null, problem: error.message }; }
   }
-  trustedCodex ??= resolveTrustedCodexBinary(healthCodexExecutable);
+  trustedCodex ??= resolveTrustedCodexBinary(localCodexExecutable);
   return trustedCodex;
 }
 

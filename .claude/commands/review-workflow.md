@@ -18,7 +18,9 @@ Lead with **recommendations**, not just lists — for every real issue, say what
 
 ## Target — staging or production (required)
 
-Before taking the target lock, prepare the disposable checkout in Step 0 from the exact scoped source. Use that same checkout as the working directory for map generation, target checks, locks, the workflow and every reviewer. Verify the refreshed map is visible there. Keep the final report in the requested location. If the Claude Workflow runtime is unavailable, use the project handoff to Claude for this read-only audit, preserving the target and scope. If unavailable report incomplete coverage.
+Before collecting evidence, check for the Claude Workflow runtime and the authorized target's read-only tools. If missing, coordinate the scoped review directly with an available Claude session using the project handoff, including the exact revision, target, scope and holds. Have that session confirm the task and collect fresh evidence. Never ask Mason to relay it. If delivery or verification is unavailable, report incomplete coverage.
+
+Start the audit session in the disposable checkout from Step 0, matching the exact scoped source. Before staging access, verify the Claude project root, current directory and lock helper belong to that same checkout. Changing the shell directory alone is insufficient. If any root differs or cannot be verified, stop and restart there. Keep map generation, target checks, lock, workflow and every reviewer in that project. Verify the refreshed map is visible there. Keep the final report in the requested location.
 
 The workflow needs `args: { target: "staging" }` or `{ target: "production" }`; with neither it runs nothing and returns BLOCKED. Reviewing a change headed for staging, or whenever production must not be queried, use **staging**:
 

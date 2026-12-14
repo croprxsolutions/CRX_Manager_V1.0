@@ -7,12 +7,12 @@ For a readiness question inspect the diff, run read-only reviews and check exist
 Run these in parallel to figure out what changed since the last commit:
 
 ```bash
-git status --short
+git status --short --untracked-files=all
 git diff --name-only HEAD
 git diff --name-only --cached
 ```
 
-Categorize the changed files:
+Include relevant untracked files from status in every scope decision. Preserve unrelated changes.
 
 - **Migration files** changed → set `MIGRATION_CHANGED=true` (any `supabase/migrations/*.sql`)
 - **TypeScript types** changed → set `TYPES_CHANGED=true` (any change to `src/types/index.ts`)
@@ -55,7 +55,7 @@ Run each and capture pass/fail:
 npm run lint
 npm run typecheck
 npm run build
-npm run test -- --reporter=verbose 2>&1 | tail -15
+npm run test -- --reporter=verbose
 ```
 
 These full checks run here, at pre-push where applicable, and in GitHub CI; they no longer repeat on every `git commit`. The fast pre-commit hook instead runs private-artifact containment, the hard ledger guard, staged SQL/frontend validation, conditional agent-parity/dependency checks, and the RPC idempotency/contract registry tests when a migration is staged. If `LEDGER_REQUIRED` is true and the commit stages no ledger file (a NEW `docs/changelog.d/<YYYY-MM-DD>-<slug>.md` entry — preferred, and the one that avoids collisions — or `docs/CHANGELOG.md`, any `docs/manual/*.md`, `docs/reference/agent-guardrails.md`, `docs/reference/migration-history.md`, a `docs/reference/migrations.d/` record, or a `docs/loops/` ledger), the commit is rejected. A changelog.d entry counts only when ADDED and carrying a real description under a date heading matching its filename — warn about this in the preflight report so the ledger entry gets written BEFORE the commit attempt, and never suggest `--no-verify`. `npm run typecheck` remains mandatory before build because `npm run build` (vite/esbuild) only *transpiles* — it never type-checks, so a pure type error (e.g. `TS2349`) can pass build; that exact gap shipped a Field Mode prod crash on 2026-06-14.

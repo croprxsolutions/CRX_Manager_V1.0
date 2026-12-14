@@ -373,8 +373,8 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
 // A hand-typed quantity stays until the rep refigures it from rate × acres, or refigures acres from it (Mason, 2026-12-14).
-function HandTypedQuantityNote({ item, locked, canRefigureQty, canRefigureAcres, onRefigureQty, onRefigureAcres }: {
-  item: LocalItem; locked: boolean; canRefigureQty: boolean; canRefigureAcres: boolean;
+function HandTypedQuantityNote({ item, locked, acresLocked, canRefigureQty, canRefigureAcres, onRefigureQty, onRefigureAcres }: {
+  item: LocalItem; locked: boolean; acresLocked: boolean; canRefigureQty: boolean; canRefigureAcres: boolean;
   onRefigureQty: () => void; onRefigureAcres: () => void;
 }) {
   if (item.calc_mode !== 'units_direct') return null;
@@ -386,7 +386,7 @@ function HandTypedQuantityNote({ item, locked, canRefigureQty, canRefigureAcres,
           Refigure qty
         </button>
       )}
-      {!locked && canRefigureAcres && (
+      {!locked && !acresLocked && canRefigureAcres && (
         <button type="button" onClick={onRefigureAcres} className="underline hover:no-underline" aria-label="Refigure acres from quantity and rate">
           Refigure acres
         </button>
@@ -2484,6 +2484,10 @@ export default function QuoteBuilder() {
       ...(acres != null ? { acres, acres_from_qty: acres, acres_source: 'typed' as const, acres_prefill: undefined, acres_confirmed: undefined } : {}),
     });
   };
+
+  // Refigure qty needs a rate in a known unit, and whole-item stock would refuse a fractional result.
+  const canRefigureQty = (item: LocalItem, product: Product | undefined) =>
+    rateIsKnown(item, product, unitConversions) && !sellsWholeItems(product);
 
   // The acres each hand-typed line (or just one) would get from quantity ÷ rate; lines that cannot be figured are left out.
   const acresToRefigure = (sec: LocalSection, onlyItemKey?: string) => {
@@ -6428,8 +6432,9 @@ export default function QuoteBuilder() {
               <HandTypedQuantityNote
                 item={item}
                 locked={editLocked}
-                canRefigureQty={rateIsKnown(item, prod, unitConversions) && !sellsWholeItems(prod)}
-                canRefigureAcres={!acresLockReason && acresToRefigure(sec, item._key).size > 0}
+                canRefigureQty={canRefigureQty(item, prod)}
+                acresLocked={!!acresLockReason}
+                canRefigureAcres={acresToRefigure(sec, item._key).size > 0}
                 onRefigureQty={() => updateItem(sec._key, item._key, { calc_mode: 'rate_acres', rate_note: undefined })}
                 onRefigureAcres={() => refigureAcres(sec._key, item._key)}
               />

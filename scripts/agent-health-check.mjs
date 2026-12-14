@@ -181,12 +181,22 @@ function runCommand(name, command, args, options = {}) {
 // The same trusted Codex the review gates start (`codexExecutable()`: the Codex app's
 // Store copy, else the newest AppData copy), never a `codex` on PATH. Looked up once per
 // run: on Windows the lookup asks PowerShell where the Store app lives.
+//
+// Health starts whatever it finds, so it lists only real AppData version folders: a symlink or
+// junction there can point anywhere and is skipped. The shared finder itself is unchanged.
+export function healthCodexExecutable(options = {}) {
+  const realVersionDirs = (root) => readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+    .map((entry) => entry.name);
+  return codexExecutable({ readDir: realVersionDirs, ...options });
+}
+
 let trustedCodex;
 export function resolveTrustedCodexBinary(find) {
   if (find) {
     try { return { codex: find(), problem: "" }; } catch (error) { return { codex: null, problem: error.message }; }
   }
-  trustedCodex ??= resolveTrustedCodexBinary(codexExecutable);
+  trustedCodex ??= resolveTrustedCodexBinary(healthCodexExecutable);
   return trustedCodex;
 }
 
@@ -195,10 +205,11 @@ export function checkCodexCli({ resolved = resolveTrustedCodexBinary(), platform
   const result = version
     ? version(resolved.codex)
     : runCommand("Codex CLI", resolved.codex, ["--version"], { shell: false, warn: false });
-  // shortcut: without the Codex Store app the shared finder takes the newest AppData copy, which can
-  // be an old build (0.167.0-alpha on 2026-12-13); fixing the pick belongs in write-codex-push-proof.mjs.
+  // shortcut: when the Store copy is unavailable (not installed, or the lookup failed) the shared
+  // finder takes the newest AppData copy, which can be an old build (0.167.0-alpha on 2026-12-13);
+  // fixing that pick belongs in write-codex-push-proof.mjs.
   if (result.status === "PASS" && platform === "win32" && !isTrustedStoreCodexPath(resolved.codex)) {
-    return check("WARN", "Codex CLI", `${result.note}; AppData copy (no Codex Store app found), which can be an old build`);
+    return check("WARN", "Codex CLI", `${result.note}; Codex Store copy unavailable, so this is the AppData copy, which can be an old build`);
   }
   return result;
 }

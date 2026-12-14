@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,6 +37,7 @@ import {
   compareCodexHooks,
   compareSyncedFiles,
   checkCodexCli,
+  healthCodexExecutable,
   probeCodexHooks,
   resolveTrustedCodexBinary,
   summarizeChecks,
@@ -784,7 +785,30 @@ try {
     assert.equal(appData.codex, APPDATA_EXE);
     const appDataCli = checkCodexCli({ resolved: appData, platform: "win32", version: () => ({ status: "PASS", name: "Codex CLI", note: "codex-cli 0.167.0-alpha" }) });
     assert.equal(appDataCli.status, "WARN");
-    assert.match(appDataCli.note, /0\.167\.0-alpha; AppData copy \(no Codex Store app found\), which can be an old build/);
+    assert.match(appDataCli.note, /0\.167\.0-alpha; Codex Store copy unavailable, so this is the AppData copy, which can be an old build/);
+
+    // Health skips linked AppData version folders: a junction to a newer codex.exe elsewhere
+    // loses to the real (older) version folder, and links alone count as no install.
+    {
+      const binRoot = path.join(root, "appdata-bin");
+      const elsewhere = path.join(root, "linked-target");
+      mkdirSync(path.join(binRoot, "real"), { recursive: true });
+      mkdirSync(elsewhere);
+      writeFileSync(path.join(binRoot, "real", "codex.exe"), "");
+      writeFileSync(path.join(elsewhere, "codex.exe"), "");
+      utimesSync(path.join(binRoot, "real", "codex.exe"), 1, 1);
+      symlinkSync(elsewhere, path.join(binRoot, "zz-linked"), "junction");
+      const noStore = { platform: "win32", binRoot, storeInstallDirs: () => { throw new Error("Store lookup found no OpenAI.Codex package"); } };
+      assert.equal(
+        resolveTrustedCodexBinary(() => healthCodexExecutable(noStore)).codex,
+        path.win32.join(binRoot, "real", "codex.exe"),
+        "a linked version folder must never be chosen",
+      );
+      rmSync(path.join(binRoot, "real"), { recursive: true });
+      const onlyLinked = resolveTrustedCodexBinary(() => healthCodexExecutable(noStore));
+      assert.equal(onlyLinked.codex, null, "a linked version folder alone is no install");
+      assert.match(onlyLinked.problem, /Trusted Codex CLI not found/);
+    }
     // A version command that fails stays a FAIL, never softened to the stale-copy WARN.
     assert.equal(checkCodexCli({ resolved: appData, platform: "win32", version: () => ({ status: "FAIL", name: "Codex CLI", note: "boom" }) }).status, "FAIL");
     // Linux/macOS installs have no Store copy, so no stale-copy warning there.

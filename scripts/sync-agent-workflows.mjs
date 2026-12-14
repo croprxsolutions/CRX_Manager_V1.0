@@ -59,10 +59,13 @@ export function commandTitle(markdown, fallback) {
 // Codex picks a skill from its description alone, so a command-only adapter carries the
 // command's own words: a plain one-line `description:` in its frontmatter (rollback), else
 // the command's opening line, which names the job and the phrases Mason uses for it. A
-// quoted or block-scalar description is not parsed; the opening line is used instead.
+// quoted or block-scalar description is not parsed, and a YAML comment (`# ...` at the start or
+// after a space) is not part of the value; an empty value falls back to the opening line.
 export function commandDescription(markdown) {
   const frontmatter = markdown.match(LEADING_FRONTMATTER_RE)?.[0] ?? "";
-  const declared = frontmatter.match(/^description:[ \t]*(.*?)[ \t]*\r?$/m)?.[1] ?? "";
+  const declared = (frontmatter.match(/^description:[ \t]*(.*?)[ \t]*\r?$/m)?.[1] ?? "")
+    .replace(/(?:^|[ \t])#.*$/, "")
+    .trim();
   if (declared && !/^[|>'"]/.test(declared)) return declared;
   const opening = stripFrontmatter(markdown).split(/\r?\n/).find((line) => line.trim()) ?? "";
   return opening.replace(/^#+\s*/, "").replace(/\*\*/g, "").trim();

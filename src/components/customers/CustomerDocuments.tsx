@@ -6,6 +6,7 @@ import { logActivity } from '../../lib/activityLogger';
 import { downloadCustomerDocumentFile, uploadCustomerDocumentFile } from '../../lib/customerDocumentFiles';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { Sentry } from '../../lib/sentry';
 import { useToast } from '../ui/Toast';
 import Badge from '../ui/Badge';
@@ -45,7 +46,8 @@ interface CustomerDocumentsProps {
 }
 
 interface UploadAttempt {
-  file: File;
+  file: Pick<File, 'name' | 'type' | 'size'>;
+  selection: number;
   path: string;
   edits: { documentType: number; effectiveDate: number; expirationDate: number; notes: number };
   fields: { document_type: DocumentType; effective_date: string | null; expiration_date: string | null; notes: string | null };
@@ -134,7 +136,8 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
   const [expirationDate, setExpirationDate] = useState('');
   const [notes, setNotes] = useState('');
   const submitting = useRef(false);
-  const uncertain = useRef<UploadAttempt | null>(null);
+  const [uncertain, setUncertain] = useState<UploadAttempt[]>([]);
+  const visible = useLatestRef(open);
   const [duplicate, setDuplicate] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -227,71 +230,68 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     setSelectedFile(file);
   };
 
-  const upload = async (file: File, selection: number, confirmed: boolean) => {
-    const retry = uncertain.current?.file === file ? uncertain.current : null;
-    const edits = { ...draftEdits.current };
-    if (!retry && !confirmed && await possibleDuplicate(customerId, file)) {
-      if (fileSelectionSeq.current === selection) setDuplicate(file);
-      return;
-    }
-    // Keep the exact submission. The unique path also covers a first insert that is still running.
-    const attempt = retry ?? {
-      file, edits, path: await uploadCustomerDocumentFile(customerId, file),
+  const prepare = async (file: File, confirmed: boolean) => {
+    const selection = fileSelectionSeq.current;
+    const draft = {
+      selection, edits: { ...draftEdits.current },
+      file: { name: file.name, size: file.size, type: file.type },
       fields: {
         document_type: documentType, effective_date: effectiveDate || null,
         expiration_date: expirationDate || null, notes: notes.trim() || null,
       },
     };
-    uncertain.current = attempt;
-    const existing = retry && await findUpload(customerId, userId, attempt.path);
-    const saved = existing ?? await saveUpload(customerId, userId, attempt);
-    if (!saved) throw new Error('Could not confirm this upload. Try again.');
-    uncertain.current = null;
+    const pending = uncertain.some((item) => item.file.name === file.name && item.file.size === file.size);
+    if (!confirmed && (pending || await possibleDuplicate(customerId, file))) {
+      if (fileSelectionSeq.current === selection) setDuplicate(file);
+      return;
+    }
+    return { ...draft, path: await uploadCustomerDocumentFile(customerId, file) };
+  };
+
+  const upload = async (attempt: UploadAttempt, retry: boolean) => {
+    // Keep the exact submission. The unique path also covers a first insert that is still running.
+    let saved;
+    try {
+      const existing = retry ? await findUpload(customerId, userId, attempt.path) : undefined;
+      saved = existing ?? await saveUpload(customerId, userId, attempt);
+      if (!saved) throw new Error('Could not confirm this upload. Try again.');
+    } catch (error) {
+      if (!retry) setUncertain((prior) => [...prior, attempt]);
+      throw error;
+    }
+    setUncertain((prior) => prior.filter((item) => item !== attempt));
     await logActivity({
       event: 'document_uploaded',
-      description: `Uploaded ${saved.document_type.replace(/_/g, ' ')} document: ${file.name}`,
+      description: `Uploaded ${saved.document_type.replace(/_/g, ' ')} document: ${attempt.file.name}`,
       performedBy: userId,
       entityType: 'customer_document',
       entityId: saved.id,
       customerId,
     });
-    return attempt.edits;
   };
 
-  const handleUpload = async (confirmed?: File) => {
+  const handleUpload = async (retry?: UploadAttempt, confirmed?: File) => {
     if (submitting.current || !open || (confirmed && confirmed !== selectedFile)) return;
-    if (!selectedFile) {
-      toast('error', 'Choose a document before uploading.');
-      return;
-    }
-    if (!validUpload(selectedFile)) {
+    if (!retry && (!selectedFile || !validUpload(selectedFile))) {
       toast('error', 'Choose a non-empty PDF, JPEG, PNG, or WebP file up to 20 MB.');
       return;
     }
-    if (effectiveDate && expirationDate && expirationDate < effectiveDate) {
+    if (!retry && effectiveDate && expirationDate && expirationDate < effectiveDate) {
       toast('error', 'Expiration date cannot be before the effective date.');
       return;
     }
 
-    const submittedSelection = fileSelectionSeq.current;
     submitting.current = true;
     setSaving(true);
     try {
-      const submittedDraft = await upload(selectedFile, submittedSelection, Boolean(confirmed));
-      if (!submittedDraft) return;
+      const attempt = retry ?? (selectedFile && await prepare(selectedFile, Boolean(confirmed)));
+      if (!attempt) return;
+      await upload(attempt, Boolean(retry));
+      clearSubmittedFields(attempt);
       toast('success', 'Document uploaded');
-      if (fileSelectionSeq.current === submittedSelection) {
-        setSelectedFile(null);
-        if (fileInputRef.current) fileInputRef.current.value = '';
-      }
-      // Keep edits made for the next document and clear fields still from this upload.
-      if (draftEdits.current.documentType === submittedDraft.documentType) setDocumentType('other');
-      if (draftEdits.current.effectiveDate === submittedDraft.effectiveDate) setEffectiveDate('');
-      if (draftEdits.current.expirationDate === submittedDraft.expirationDate) setExpirationDate('');
-      if (draftEdits.current.notes === submittedDraft.notes) setNotes('');
       // The new file is a current document: leave the removed view so the admin sees it.
       setShowRemoved(false);
-      if (!showRemoved) await loadDocuments();
+      if (visible.current && !showRemoved) await loadDocuments();
     } catch (error: unknown) {
       Sentry.captureException(toSentryError(error), {
         extra: { context: 'CustomerDocuments.upload' },
@@ -299,11 +299,23 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
       toast('error', errorMessage(error, 'Failed to upload document'));
       // A save can fail in the browser after the row committed; refresh so the
       // list shows what the server holds before anyone uploads a duplicate.
-      void loadDocuments();
+      if (visible.current) void loadDocuments();
     } finally {
       submitting.current = false;
       setSaving(false);
     }
+  };
+
+  const clearSubmittedFields = ({ selection, edits }: UploadAttempt) => {
+    if (fileSelectionSeq.current === selection) {
+      setSelectedFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+    // Keep edits made for the next document and clear fields still from this upload.
+    if (draftEdits.current.documentType === edits.documentType) setDocumentType('other');
+    if (draftEdits.current.effectiveDate === edits.effectiveDate) setEffectiveDate('');
+    if (draftEdits.current.expirationDate === edits.expirationDate) setExpirationDate('');
+    if (draftEdits.current.notes === edits.notes) setNotes('');
   };
 
   const handleDownload = async (document: CustomerDocumentRow) => {
@@ -416,11 +428,21 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     }
   };
 
+  const submitDraft = () => handleUpload(uncertain.find((item) => item.selection === fileSelectionSeq.current));
+
   return (
     <div hidden={!open} className="space-y-4">
       <Card>
         <CardHeader title="Add" accent="Document" />
-        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void handleUpload(); }}>
+        {uncertain.map((attempt) => (
+          <div key={attempt.path} className="mb-3 text-sm text-secondary">
+            <p>Save unconfirmed for {attempt.file.name}. Retry uses the original file and details.</p>
+            <Button variant="secondary" disabled={saving} onClick={() => void handleUpload(attempt)}>
+              Retry save for {attempt.file.name}
+            </Button>
+          </div>
+        ))}
+        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void submitDraft(); }}>
           <div>
             <label htmlFor="customer-document-file" className="mb-1 block text-sm font-medium text-secondary">File</label>
             <input
@@ -529,9 +551,9 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
       <ConfirmModal
         open={open && Boolean(duplicate)}
         onClose={() => setDuplicate(null)}
-        onConfirm={() => { setDuplicate(null); if (duplicate) void handleUpload(duplicate); }}
+        onConfirm={() => { setDuplicate(null); if (duplicate) void handleUpload(undefined, duplicate); }}
         title="Upload another copy?"
-        message={`A document named ${duplicate?.name} with the same size is already saved. Check it before adding another copy.`}
+        message={`A document named ${duplicate?.name} with the same size may already be saved. Check it before adding another copy.`}
         confirmLabel="Upload another copy"
         variant="warning"
       />

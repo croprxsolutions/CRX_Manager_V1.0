@@ -31,8 +31,13 @@ test('customer document upload completion leaves the next file and its fields in
   try {
     await page.routeWebSocket(/\/realtime\/v1\/websocket/, () => {});
     let lostReply = false;
+    let missedInsert = false;
     await page.route('**/rest/v1/customer_documents?*', async (route) => {
-      if (lostReply || route.request().method() !== 'POST') return route.continue();
+      if (route.request().method() !== 'POST' || missedInsert) return route.continue();
+      if (lostReply) {
+        missedInsert = true;
+        return route.abort('failed');
+      }
       const saved = await route.fetch();
       expect(saved.ok()).toBe(true);
       lostReply = true;
@@ -112,6 +117,11 @@ test('customer document upload completion leaves the next file and its fields in
     await secondStarted.promise;
     await notes.fill('Notes for a later file');
     releaseSecond.resolve();
+    const retry = page.getByRole('button', { name: `Retry save for ${second.filename}` });
+    await expect(retry).toBeEnabled();
+    await page.getByRole('heading', { name: 'Documents', exact: true }).getByRole('button').click();
+    await openDocuments(page);
+    await retry.click();
     await expect(page.getByRole('button', { name: `Download ${second.filename}` })).toBeVisible();
     await expect(file).toHaveValue('');
     await expect(type).toHaveValue('other');

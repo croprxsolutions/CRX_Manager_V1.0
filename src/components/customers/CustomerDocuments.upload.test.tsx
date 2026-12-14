@@ -66,7 +66,7 @@ it('does not transfer bytes again on an unconfirmed insert, including after clos
   await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.any(String)));
   view.rerender(form(false));
   view.rerender(form(true));
-  submit();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry save for test.pdf' }));
   await waitFor(() => expect(mocks.insert).toHaveBeenCalledTimes(2));
   expect(mocks.upload).toHaveBeenCalledTimes(1);
   expect(mocks.insert.mock.calls[1]).toEqual(mocks.insert.mock.calls[0]);
@@ -80,7 +80,7 @@ it('keeps edits made after a lost reply when the original row becomes visible on
   const notes = screen.getByLabelText(/Notes/);
   fireEvent.change(notes, { target: { value: 'Newer draft' } });
   mocks.read.mockReturnValue({ data: [{ ...mocks.insert.mock.calls[0][0], id: 'saved' }], error: null });
-  submit();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry save for test.pdf' }));
   await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Document uploaded'));
   expect(mocks.upload).toHaveBeenCalledTimes(1);
   expect(mocks.insert).toHaveBeenCalledTimes(1);
@@ -94,6 +94,25 @@ it('never reports success for a path conflict without a visible receipt', async 
   await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/no longer visible/)));
   expect(mocks.log).not.toHaveBeenCalled();
   expect(mocks.upload).toHaveBeenCalledTimes(1);
+});
+
+it('can still confirm the first save after submitting a second document', async () => {
+  await prepare();
+  mocks.insert.mockResolvedValueOnce(failure).mockImplementation(async (row) => ({ data: { ...row, id: 'saved' }, error: null }));
+  submit();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.any(String)));
+  mocks.upload.mockResolvedValue('farm/two.pdf');
+  fireEvent.change(screen.getByLabelText('File'), {
+    target: { files: [new File(['def'], 'next.pdf', { type: 'application/pdf' })] },
+  });
+  submit();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Document uploaded'));
+  fireEvent.change(screen.getByLabelText(/Notes/), { target: { value: 'Next draft' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry save for test.pdf' }));
+  await waitFor(() => expect(mocks.insert).toHaveBeenCalledTimes(3));
+  expect(mocks.insert.mock.calls[2]).toEqual(mocks.insert.mock.calls[0]);
+  expect(mocks.upload).toHaveBeenCalledTimes(2);
+  expect(screen.getByLabelText(/Notes/)).toHaveValue('Next draft');
 });
 
 it('does not upload when checking for an existing file fails', async () => {

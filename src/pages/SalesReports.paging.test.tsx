@@ -247,6 +247,16 @@ describe('Sales Reports screen fixes', () => {
     expect(card('Total Revenue')).toHaveTextContent('$30');
   });
 
+  it('#3826: refuses a Sales Detail total with a fraction of a cent', async () => {
+    H.functions.get_sales_detail_report = [line(1), { ...line(2), total_price: 10.001 }];
+    render(<MemoryRouter><SalesReports /></MemoryRouter>);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
+    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled();
+  });
+
   it('#3486: adds ten $0.05 lines and displays the exact cents', async () => {
     H.functions.get_sales_detail_report = Array.from({ length: 10 }, (_, i) => ({ ...line(i), unit_price: 0.05, total_price: 0.05 }));
     render(<MemoryRouter><SalesReports /></MemoryRouter>);

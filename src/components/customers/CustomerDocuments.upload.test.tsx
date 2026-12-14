@@ -155,6 +155,20 @@ it('does not start a transfer if the customer form unmounts during the duplicate
   expect(mocks.upload).not.toHaveBeenCalled();
 });
 
+it('reports an interrupted retry if the user leaves during the receipt check', async () => {
+  const view = await prepare();
+  mocks.insert.mockResolvedValueOnce(failure);
+  submit();
+  const retry = await screen.findByRole('button', { name: 'Retry save for test.pdf' });
+  let finish!: () => void;
+  mocks.read.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({ data: [], error: null }); }));
+  fireEvent.click(retry);
+  view.unmount();
+  finish();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/retry stopped/i)));
+  expect(mocks.insert).toHaveBeenCalledTimes(1);
+});
+
 it('does not upload when checking for an existing file fails', async () => {
   await prepare();
   mocks.read.mockReturnValue(failure);

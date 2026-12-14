@@ -799,7 +799,8 @@ export default function QuoteBuilder() {
   // Sales rep (PR 3b): the rep saved on the quote, and the box's value once changed (null = unchanged, so the key is
   // not sent and the server's default or the saved rep stands). An admin's own pick survives a customer change.
   // The saved rep travels with the loaded quote's owner (below); a pick belongs to the load it was made on.
-  const [pickedRep, setPickedRep] = useState<{ id: string | null; load: number } | null>(null);
+  // fromCustomer: the id is the new customer's assigned rep, checked against the staff list once it loads.
+  const [pickedRep, setPickedRep] = useState<{ id: string | null; load: number; fromCustomer?: boolean } | null>(null);
   // The admin's own unsaved pick, which a customer change keeps; once saved, it is the quote's rep like any other.
   const repHandPickRef = useRef<{ id: string | null } | null>(null);
   const { staff, load: staffLoad, retry: retryStaff } = useStaffDirectory(Boolean(profile?.id));
@@ -1202,7 +1203,8 @@ export default function QuoteBuilder() {
   const repDefault = quoteId ? savedRepId
     : profile?.role === 'sales_rep' ? profile.id
       : customerRepDefault(customerRow?.id === customerId ? customerRow?.assigned_sales_rep : null, staff);
-  const shownRepId = pick ? pick.id : repDefault;
+  const pickId = pick?.fromCustomer ? customerRepDefault(pick.id, staff) : (pick?.id ?? null);
+  const shownRepId = pick ? pickId : repDefault;
   // An admin picks anyone eligible; a rep may only put their own name on their own saved quote that names nobody
   // (the server also refuses a rolled-over one).
   const repEditable = canEdit && (isAdmin
@@ -1228,9 +1230,9 @@ export default function QuoteBuilder() {
     // rate_note is a screen hint, not part of the quote.
     // The rep counts once changed (a new quote's default follows its customer, which already counts).
     () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned,
-      pick ? pick.id : savedRepId],
+      pick ? pickId : savedRepId],
     (key, value) => (key === 'rate_note' ? undefined : value)),
-    [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned, pick, savedRepId],
+    [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned, pick, pickId, savedRepId],
   );
   const cleanSnapshotRef = useRef('');
 
@@ -2098,8 +2100,8 @@ export default function QuoteBuilder() {
     // An admin moving a saved quote to another customer takes that customer's rep, unless they picked one by hand
     // (3a follow-up, #3655). A new quote's default already follows its customer.
     if (isAdmin && quoteId && customerChanged && !(pick && pick === repHandPickRef.current)) {
-      // Without the staff list, send the assigned rep as is: the server checks it, rather than the screen clearing it.
-      setPickedRep({ id: staffLoad === 'ready' ? customerRepDefault(cust.assigned_sales_rep, staff) : (cust.assigned_sales_rep ?? null), load: quoteLoadCount });
+      // Checked against the staff list when it shows or saves, so a list still loading never sends an ineligible rep.
+      setPickedRep({ id: cust.assigned_sales_rep ?? null, load: quoteLoadCount, fromCustomer: true });
     }
     customerPickedSinceLoadRef.current = true;
     setCustomerId(cust.id);
@@ -2895,6 +2897,10 @@ export default function QuoteBuilder() {
     // against the wrong quote.
     // A first load that failed leaves `quoteId` equal to the URL's id over an empty
     // form; saving that would replace the real quote's lines (To-Do 10.5).
+    if (pick?.fromCustomer && staffLoad !== 'ready') {
+      toast('error', "The sales reps haven't loaded, so the new customer's rep can't be checked yet. Use Retry under Sales rep if it failed, then save.");
+      return null;
+    }
     if (isEditing && (quoteId !== id || installedQuoteId !== id)) {
       toast('error', 'This quote has not finished loading. Refresh the page before saving so your changes go to the right quote.');
       return null;
@@ -3027,7 +3033,7 @@ export default function QuoteBuilder() {
       // The server keeps each section's id (and the jobs scheduled from it) only when told the screen sends them.
       section_ids_v1: true,
       // Only a changed box is sent; left alone, the server's default (new quote) or the saved rep stands.
-      ...(repSent ? { salesman_id: repSent.id } : {}),
+      ...(repSent ? { salesman_id: pickId } : {}),
       ...(newStatus === 'sent' ? { sent_at: new Date(saveAttemptAtMs).toISOString() } : {}),
     };
 

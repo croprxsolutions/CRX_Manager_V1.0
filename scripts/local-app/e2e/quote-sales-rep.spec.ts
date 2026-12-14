@@ -12,6 +12,7 @@ const otherAdmin = { id: randomUUID(), name: `Invented Admin ${run}` };
 const gone = { id: randomUUID(), name: `Invented Former Rep ${run}` };
 const farmRep = { id: randomUUID(), name: `Rep Proof Farm ${run}` };
 const farmAdmin = { id: randomUUID(), name: `Rep Proof Admin Farm ${run}` };
+const farmGone = { id: randomUUID(), name: `Rep Proof Gone Farm ${run}` };
 const product = { id: randomUUID(), name: `RepProof Product ${run}` };
 const email = process.env.LOCAL_TEST_EMAIL!;
 let actor = '';
@@ -37,7 +38,8 @@ test.beforeAll(() => {
       ON CONFLICT (id) DO UPDATE SET full_name = EXCLUDED.full_name, role = EXCLUDED.role, is_active = EXCLUDED.is_active;
     INSERT INTO public.customers (id, farm_name, contact_name, assigned_tier, default_commission_split, assigned_sales_rep) VALUES
       ('${farmRep.id}', '${farmRep.name}', 'Invented Contact', 1, '{"splits":[]}', '${rep.id}'),
-      ('${farmAdmin.id}', '${farmAdmin.name}', 'Invented Contact', 1, '{"splits":[]}', '${otherAdmin.id}');
+      ('${farmAdmin.id}', '${farmAdmin.name}', 'Invented Contact', 1, '{"splits":[]}', '${otherAdmin.id}'),
+      ('${farmGone.id}', '${farmGone.name}', 'Invented Contact', 1, '{"splits":[]}', '${gone.id}');
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, rate_per_acre, rate_unit, is_active)
       VALUES ('${product.id}', '${product.name}', 'liquid', 'Gal', 'Gal', 1, 'Gal', true);
     UPDATE public.products SET tier1_price = 10.00, current_cost = 1.00 WHERE id = '${product.id}';
@@ -176,7 +178,10 @@ test('an admin sets, changes and clears the rep; it tracks as a change, saves, a
   expect(withCreator).toContain(`Prepared by | | ${actorName.slice(0, 20)}`);
   expect(withCreator).not.toContain(rep.name);
 
-  // Moving the saved quote to another customer takes that customer's rep (3a follow-up), and saves it.
+  // Moving the saved quote to another customer takes that customer's rep (3a follow-up), and saves it. A customer
+  // whose assigned rep has left gives a blank box, never the inactive person.
+  await pickCustomer(page, farmGone.name);
+  await expect(repBox(page)).toContainText('No sales rep');
   await pickCustomer(page, farmRep.name);
   await expect(repBox(page)).toContainText(rep.name);
   await expect(unsaved(page)).toBeVisible();
@@ -193,6 +198,9 @@ test('an admin sets, changes and clears the rep; it tracks as a change, saves, a
   await test.info().attach('details-card', { body: await page.getByTestId('sales-rep-field').locator('xpath=ancestor::div[contains(@class, "grid")][1]').screenshot(), contentType: 'image/png' });
 });
 
+test.describe('as a sales rep', () => {
+  // The login is a sales rep only inside this block; later tests run as the admin again.
+  test.afterEach(() => setActorRole(`'admin', denied_pages = ${actorDenied}::text[]`));
 test('a sales rep sees their own name, locked, on a new quote', async ({ page }) => {
   test.setTimeout(120_000);
   setActorRole(`'sales_rep', denied_pages = '{}'`);
@@ -223,4 +231,34 @@ test('a sales rep sees their own name, locked, on a new quote', async ({ page })
   expect(savedRep(quoteId)).toBe(actor);
   // Once named, the box locks again.
   await expect(repBox(page)).toBeDisabled();
+});
+});
+
+test("moving a saved quote to another customer waits for the staff list before it saves the customer's rep", async ({ page }) => {
+  test.setTimeout(120_000);
+  await signIn(page);
+  await page.goto('/quotes/new');
+  await pickCustomer(page, farmAdmin.name);
+  await addLine(page);
+  await save(page);
+  await expect(page).toHaveURL(/\/quotes\/[0-9a-f-]{36}$/i);
+  const quoteId = page.url().split('/').pop()!;
+  expect(savedRep(quoteId)).toBe(otherAdmin.id);
+
+  // The staff list fails to load: the box says so, and moving the quote to the inactive rep's farm cannot save
+  // that rep unchecked.
+  await page.route('**/rest/v1/profile_public_view*', (route) => route.fulfill({
+    status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'XX000', message: 'invented outage' }),
+  }));
+  await page.reload();
+  await expect(page.getByTestId('sales-rep-field')).toContainText("Couldn't load the sales reps.");
+  await pickCustomer(page, farmGone.name);
+  let saves = 0;
+  page.on('request', (r) => { if (r.url().endsWith('/rpc/save_quote')) saves += 1; });
+  await saveDraft(page).click();
+  const yes = page.getByRole('button', { name: "Yes, they're right" });
+  if (await yes.isVisible().catch(() => false)) await yes.click();
+  await expect(page.getByText("The sales reps haven't loaded, so the new customer's rep can't be checked yet.", { exact: false })).toBeVisible();
+  expect(saves).toBe(0);
+  expect(savedRep(quoteId)).toBe(otherAdmin.id);
 });

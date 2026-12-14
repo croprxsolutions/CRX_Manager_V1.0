@@ -4,7 +4,7 @@ model: sonnet
 effort: low
 ---
 
-Use "does it build?" or "what changed here?" for a read-only summary of this one checkout. For progress across all work use fleet.
+Use "does it build?" or "what changed here?" for a summary of this one checkout including a local build that writes build output. For progress across all work use fleet.
 
 Show a quick project status dashboard for CRX Manager. Gather this info and present it cleanly:
 

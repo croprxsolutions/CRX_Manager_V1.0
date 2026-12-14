@@ -21,6 +21,13 @@ vi.mock('../../lib/db', () => ({
     from: (table: string) => {
       if (table === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => creator() }) }) };
       const result = () => Promise.resolve({ data: tables[table] ?? [], error: tableError });
+      if (table === 'field_load_inputs') {
+        const rows = tables[table];
+        const range = (from: number, to: number) => Promise.resolve({
+          data: rows.slice(from, to + 1), count: rows.length, error: tableError,
+        });
+        return { select: () => ({ in: () => ({ order: () => ({ range }) }) }) };
+      }
       return { select: () => ({ eq: result, in: result }) };
     },
   },
@@ -183,7 +190,8 @@ describe('FieldWorkReview', () => {
     show();
     expect(await screen.findByText(/10 gal\/acre/)).toBeInTheDocument();
     expect(screen.getByText(/· 5 gal\/acre/)).toBeInTheDocument();
-    expect(screen.getAllByText('Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.')).toHaveLength(1);
+    expect(screen.getAllByText('Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.')).toHaveLength(3);
+    expect(screen.queryByText(/Differs from pass/)).not.toBeInTheDocument();
   });
 
   it('each pass names the tank it sprayed and what is in it now', async () => {
@@ -193,11 +201,12 @@ describe('FieldWorkReview', () => {
     expect(screen.queryByText(/Old mix/)).not.toBeInTheDocument();
   });
 
-  it('a tank read that may be cut off, or misses a tank of the pass, holds duplicate decisions', async () => {
-    tables.field_load_inputs = Array.from({ length: 1000 }, (_, i) => ({ load_id: 'L1', revision_id: 'V1', product_name: `P${i}`, input_amount: 1, input_unit: 'gal' }));
+  it('reads past the tank input cap but still holds decisions for a missing tank', async () => {
+    tables.field_load_inputs = Array.from({ length: 1001 }, (_, i) => ({ id: i, load_id: 'L1', revision_id: 'V1', product_name: `P${i}`, input_amount: 1, input_unit: 'gal' }));
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
     const view = show();
-    expect(await screen.findByText('Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.')).toBeInTheDocument();
+    expect(await screen.findByText(/P1000 1 gal$/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Keep pass/ })).toBeEnabled();
     view.unmount();
     tables = defaultTables();
     rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true, segments: [{ segment_id: 'S9', load_id: 'L9', applied_acres: 40, changed: false }] })] }), error: null });
@@ -272,12 +281,32 @@ describe('FieldWorkReview', () => {
     expect(await screen.findByText(/^40 ac from: Tank mixed Dec 1, 8:00 AM by Pat Mixer, 400 gal: Boost 1 gal; carried in from an earlier tank: 100 gal holding Grassout 2 qt, Weedout 10 gal$/)).toBeInTheDocument();
   });
 
-  it('a carried-in tank that cannot be read says so instead of looking empty', async () => {
+  it('an unreadable carried-in tank holds both duplicate decisions (#3728)', async () => {
     tables.field_loads = [{ id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 50, carried_in_from_load_id: 'LX' }];
     tables.field_load_inputs = [{ load_id: 'L1', revision_id: 'V1', product_name: 'Weedout', input_amount: 10, input_unit: 'gal', is_carried_in: false, stock_amount: 10, stock_unit: 'gal' }];
-    rpc.mockResolvedValueOnce({ data: work(), error: null });
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
     show();
     expect(await screen.findByText(/450 gal: Weedout 10 gal; carried in from an earlier tank: 50 gal \(its products could not be read\)$/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
+  });
+
+  it('a capped tank input read does not hide End unsprayed (#3728)', async () => {
+    tables.field_load_inputs = Array(1000).fill(tables.field_load_inputs[0]);
+    rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [] }), error: null });
+    show();
+    expect(await screen.findByRole('button', { name: 'End unsprayed' })).toBeEnabled();
+  });
+
+  it('identifies the matching pair among three look-alikes (#3728)', async () => {
+    tables.job_applied_records.push({ id: 'R3', carrier_rate_gpa: 10 });
+    const passes = ['R1', 'R2', 'R3'].map((record_id) => pass({ record_id, duplicate: true }));
+    rpc.mockResolvedValueOnce({ data: work({ passes }), error: null });
+    show();
+    const cards = (await screen.findAllByText('Possible duplicate')).map((badge) => badge.closest('li')!);
+    expect(cards[0]).toHaveTextContent('Matches pass 3');
+    expect(cards[0]).toHaveTextContent('Differs from pass 2 in gallons per acre');
+    expect(cards[1]).toHaveTextContent('Differs from pass 3 in gallons per acre');
+    expect(cards[2]).toHaveTextContent('Matches pass 1');
   });
 
   it('look-alikes compare the crew members filed, not their names (Sol r1)', async () => {

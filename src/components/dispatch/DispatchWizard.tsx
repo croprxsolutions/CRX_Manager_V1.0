@@ -12,7 +12,7 @@
  * selection/assignment/payload logic lives in src/lib/dispatchWizard.ts (unit
  * tested); this component owns state, rendering, and the single RPC call.
  */
-import { useMemo, useState, useCallback, useEffect, useRef } from 'react';
+import { useMemo, useState, useCallback, useLayoutEffect, useRef } from 'react';
 import {
   X,
   Check,
@@ -29,6 +29,7 @@ import ConfirmModal from '../ui/ConfirmModal';
 import { Sentry } from '../../lib/sentry';
 import { useToast } from '../ui/Toast';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { chunkIds } from '../../lib/dispatchDisplay';
 import {
   DISPATCH_STEPS,
   toggleLocation,
@@ -86,6 +87,22 @@ const STEP_META: Record<DispatchStep, { n: number; label: string }> = {
   finish: { n: 3, label: 'Finish Dispatching' },
 };
 
+// A replay confirms the earlier save. Another dispatcher may have moved a location since.
+async function stillAssigned(payload: DispatchAssignmentPayload[], signal: AbortSignal) {
+  const sent = new Map(payload.map((row) => [row.job_field_id, row]));
+  for (const ids of chunkIds([...sent.keys()])) {
+    const { data, error } = await supabase.from('job_location_dispatches')
+      .select('job_field_id, applicator_id, crew_id').eq('dispatch_status', 'dispatched')
+      .in('job_field_id', ids).abortSignal(signal);
+    if (error) throw error;
+    if (data.length !== ids.length || data.some((row) => {
+      const wanted = sent.get(row.job_field_id);
+      return !wanted || wanted.applicator_id !== row.applicator_id || wanted.crew_id !== row.crew_id;
+    })) return false;
+  }
+  return true;
+}
+
 export default function DispatchWizard({
   open,
   onClose,
@@ -99,6 +116,8 @@ export default function DispatchWizard({
 }: DispatchWizardProps) {
   const { toast } = useToast();
   const dispatchIdem = useIdempotencyKey('dispatch_job_locations', performedBy);
+  const pending = useRef<AbortSignal | null>(null);
+  const sentAt = useRef(new Map<string, number>());
 
   const [step, setStep] = useState<DispatchStep>('select');
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -112,25 +131,6 @@ export default function DispatchWizard({
   // location would be reassigned away from a DIFFERENT existing assignee.
   const [stealConfirmOpen, setStealConfirmOpen] = useState(false);
 
-  // U13 (Codex R1 #4): pre-select EXACTLY ONCE per open (job-scoped callers).
-  // A one-shot ref (reset when the wizard closes) — NOT a "while the selection
-  // is empty" check — because callers typically pass a fresh array literal on
-  // every render, which would re-fire this effect and re-select everything the
-  // moment the user deselects their last pre-selected location.
-  const initialSelectionAppliedRef = useRef(false);
-  useEffect(() => {
-    if (!open) {
-      initialSelectionAppliedRef.current = false;
-      return;
-    }
-    if (initialSelectionAppliedRef.current) return;
-    initialSelectionAppliedRef.current = true;
-    if (initialSelectedIds && initialSelectedIds.length > 0) {
-      setSelected(new Set(initialSelectedIds));
-    }
-     
-  }, [open, initialSelectedIds]);
-
   const reset = useCallback(() => {
     setStep('select');
     setSelected(new Set());
@@ -138,10 +138,32 @@ export default function DispatchWizard({
     setActiveAssignee(null);
     setSubmitting(false);
     setLicenseOverridePrompt(false);
-    dispatchIdem.resetKey();
-  }, [dispatchIdem]);
+    setStealConfirmOpen(false);
+  }, []);
+
+  // U13 (Codex R1 #4): pre-select EXACTLY ONCE per open (job-scoped callers).
+  // A one-shot ref (reset when the wizard closes) — NOT a "while the selection
+  // is empty" check — because callers typically pass a fresh array literal on
+  // every render, which would re-fire this effect and re-select everything the
+  // moment the user deselects their last pre-selected location.
+  const initialSelectionAppliedRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!open) {
+      initialSelectionAppliedRef.current = false;
+      reset();
+      return;
+    }
+    if (initialSelectionAppliedRef.current) return;
+    initialSelectionAppliedRef.current = true;
+    if (initialSelectedIds && initialSelectedIds.length > 0) {
+      setSelected(new Set(initialSelectedIds));
+    }
+  }, [open, initialSelectedIds, reset]);
+
+  useLayoutEffect(() => () => { pending.current = null; }, [open]);
 
   const handleClose = useCallback(() => {
+    if (pending.current) return;
     reset();
     onClose();
   }, [reset, onClose]);
@@ -207,42 +229,77 @@ export default function DispatchWizard({
     if (activeAssignee) setAssignments((m) => assignAll(m, selected, activeAssignee));
   }
 
+  function dispatchAttempt(licenseOverride: boolean) {
+    const payload = buildDispatchPayload(selected, assignments).sort((a, b) => a.job_field_id.localeCompare(b.job_field_id));
+    if (!licenseOverride && dispatchIdem.hasKeyFor(JSON.stringify([payload, true]))) {
+      if (isAdmin) setLicenseOverridePrompt(true);
+      else toast('error', 'Check the dispatched list before retrying this override.');
+      return;
+    }
+    const scope = JSON.stringify([payload, licenseOverride]);
+    const key = dispatchIdem.getKeyFor(scope);
+    const firstSent = sentAt.current.get(key);
+    // Leave room for the request to finish before the server's 24-hour receipt expires.
+    if (firstSent !== undefined && Date.now() - firstSent >= 86_400_000 - 30_000) {
+      toast('error', 'This dispatch is too old to retry. Check the dispatched list before starting again.');
+      return;
+    }
+    sentAt.current.set(key, firstSent ?? Date.now());
+    return { payload, key, scope, retry: firstSent !== undefined };
+  }
+
   async function handleFinish(licenseOverride = false) {
-    if (!canAdvanceToFinish(selected, assignments)) return;
+    if (pending.current || !canAdvanceToFinish(selected, assignments)) return;
+    const attempt = dispatchAttempt(licenseOverride);
+    if (!attempt) return;
+    const { payload, key, scope, retry } = attempt;
+    const signal = AbortSignal.timeout(30_000);
+    pending.current = signal;
     setSubmitting(true);
     try {
-      const payload = buildDispatchPayload(selected, assignments);
       const { data, error } = await supabase.rpc('dispatch_location_with_notices', {
         p_mode: 'wizard',
         p_assignments: payload as unknown as Json,
-        p_idempotency_key: dispatchIdem.getKey(),
+        p_idempotency_key: key,
         p_license_override: licenseOverride,
-      });
+      }).abortSignal(signal);
+      if (pending.current !== signal) return;
       if (error) throw error;
       const result = assertRpcResult<{ dispatched: number }>(data, 'dispatch_location_with_notices');
-      dispatchIdem.resetKey();
+      const current = !retry || await stillAssigned(payload, signal);
+      if (pending.current !== signal) return;
+      dispatchIdem.resetKeyFor(scope);
+      sentAt.current.delete(key);
+      if (!current) {
+        toast('info', 'The earlier dispatch was saved, but the assignments have changed. Refresh the list before dispatching again.');
+        onClose();
+        return;
+      }
       toast('success', `Dispatched ${result.dispatched} location${result.dispatched === 1 ? '' : 's'}${licenseOverride ? ' (license override)' : ''}`);
 
       onDispatched(payload);
-      handleClose();
+      reset();
+      onClose();
     } catch (err) {
+      if (pending.current !== signal) return;
       // An assignee's licenses are all expired: an admin can override; others are blocked.
       if (hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED)) {
-        // Replaying the same idempotency key would return the cached error path? No —
-        // the failed call cached nothing (it raised). Reset the key so the override
-        // retry is a fresh attempt.
-        dispatchIdem.resetKey();
+        dispatchIdem.resetKeyFor(scope);
+        sentAt.current.delete(key);
         if (isAdmin) {
           setLicenseOverridePrompt(true);
         } else {
           toast('error', "An applicator's license has expired — an admin can override if needed.");
         }
-        setSubmitting(false);
         return;
       }
       Sentry.captureException(err, { tags: { source: 'action', action: 'dispatch_job_locations' } });
-      toast('error', 'Failed to dispatch. Please try again.');
-      setSubmitting(false);
+      toast('error', 'Dispatch could not be confirmed. Retry the same assignments or check the dispatched list.');
+    } finally {
+      if (pending.current === signal) {
+        pending.current = null;
+        setSubmitting(false);
+      }
     }
   }
 
@@ -250,14 +307,14 @@ export default function DispatchWizard({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true" aria-label="Dispatch Jobs wizard">
-      <button type="button" aria-label="Close dispatch wizard" className="absolute inset-0 bg-black/70" onClick={handleClose} />
+      <button type="button" aria-label="Close dispatch wizard" className="absolute inset-0 bg-black/70" disabled={submitting} onClick={handleClose} />
       <div className="relative w-full max-w-3xl mx-4 max-h-[92vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl text-slate-100">
         {/* Header + stepper */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
           <h2 className="text-base font-semibold flex items-center gap-2">
             <Send className="w-5 h-5 text-crx-green-on-dark" /> Dispatch Jobs
           </h2>
-          <button onClick={handleClose} aria-label="Close" className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800">
+          <button onClick={handleClose} disabled={submitting} aria-label="Close" className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-40">
             <X className="w-5 h-5" />
           </button>
         </div>

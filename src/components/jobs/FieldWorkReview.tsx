@@ -209,7 +209,7 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
 }) {
   const record = (pass: FieldWorkPass) => passRecordFacts(pass, details?.crew?.get(pass.record_id), details?.productNames);
   // Everything a look-alike pass can differ in, under the words the card uses for it.
-  const facts = (pass: FieldWorkPass): Record<string, string> => ({
+  const passFacts = (pass: FieldWorkPass): Record<string, string> => ({
     'times': [clock(pass.start_at), clock(pass.end_at)].join('–'),
     'acres': acres(pass.applied_acres),
     'entry': pass.entry_source ?? '',
@@ -226,24 +226,32 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
     'restricted-use answers': record(pass).answers,
     'note': pass.notes ?? '',
   });
+  const facts = (pass: FieldWorkPass) => {
+    if (!details?.crew || !details.rates.has(pass.record_id)
+      || !pass.segments.every((s) => details.tanks.get(s.load_id)?.complete)) return null;
+    return passFacts(pass);
+  };
   return (
     <div className="space-y-2">
       <h4 className="font-medium text-nav-dark">Passes ({passes.length})</h4>
       {passes.length === 0 && <p className="text-sm text-secondary">No passes logged yet.</p>}
       <ul className="space-y-2">
-        {passes.map((pass) => (
-          <PassCard key={pass.record_id} pass={pass} where={passWhere(pass, names)} who={who(pass)} rig={rig(pass)}
-            tanks={details?.tanks ?? null} rate={details ? details.rates.get(pass.record_id) : undefined}
-            record={record(pass)} differences={pass.duplicate && details ? lookAlikeDifferences(pass, passes, facts) : null}
-            actions={open && (
-              <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}`} busy={busy}
-                canRemove={canRemove(pass)} tanksKnown={details !== null && details.crew !== null && details.rates.has(pass.record_id) && pass.segments.every((seg) => details.tanks.has(seg.load_id))}
-                fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
-                onReview={(decision, message) => onReview(pass, decision, message)}
-                onRemove={() => onPending({ kind: 'remove', pass })}
-                onLink={() => onPending({ kind: 'link', pass })} />
-            )} />
-        ))}
+        {passes.map((pass, index) => {
+          const differences = pass.duplicate ? lookAlikeDifferences(pass, passes, facts) : null;
+          return (
+            <PassCard key={pass.record_id} pass={pass} where={passWhere(pass, names)} number={index + 1} who={who(pass)} rig={rig(pass)}
+              tanks={details?.tanks ?? null} rate={details?.rates.get(pass.record_id)}
+              record={record(pass)} differences={differences}
+              actions={open && (
+                <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}, pass ${index + 1}`} busy={busy}
+                  canRemove={canRemove(pass)} tanksKnown={differences !== null}
+                  fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
+                  onReview={(decision, message) => onReview(pass, decision, message)}
+                  onRemove={() => onPending({ kind: 'remove', pass })}
+                  onLink={() => onPending({ kind: 'link', pass })} />
+              )} />
+          );
+        })}
       </ul>
     </div>
   );

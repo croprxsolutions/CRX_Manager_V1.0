@@ -1,0 +1,97 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import DispatchWizard from './DispatchWizard';
+
+const rpc = vi.fn();
+const read = vi.fn();
+const toast = vi.fn();
+vi.mock('../../lib/db', async (original) => ({
+  ...await original<typeof import('../../lib/db')>(),
+  supabase: {
+    rpc: (...args: unknown[]) => ({ abortSignal: () => rpc(...args) }),
+    from: () => ({ select: () => ({ eq: () => ({ in: () => ({ abortSignal: read }) }) }) }),
+  },
+}));
+vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
+vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
+
+const locations = ['North', 'South'].map((fieldName) => ({
+  jobFieldId: fieldName, fieldName, jobId: 'j', jobNumber: '1', customerName: 'Farm', acres: 10,
+}));
+function finish(order: string[]) {
+  for (const name of order) fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(name) }));
+  fireEvent.click(screen.getByText('Next: Assign'));
+  fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'crew:c' } });
+  fireEvent.click(screen.getByText('Apply to all'));
+  fireEvent.click(screen.getByText('Next: Finish'));
+  fireEvent.click(screen.getByRole('button', { name: 'Finish Dispatching' }));
+}
+
+const onClose = vi.fn();
+const onDispatched = vi.fn();
+const wizard = (open: boolean) => <DispatchWizard open={open} locations={locations} onClose={onClose}
+  onDispatched={onDispatched} applicators={[]} crews={[{ id: 'c', name: 'Crew' }]} performedBy="admin" isAdmin />;
+afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); });
+
+it.each(['success', 'license error'])('ignores a late %s after an external close and reopen (#3719)', async (outcome) => {
+  let reply!: (result: unknown) => void;
+  rpc.mockReset().mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }))
+    .mockResolvedValueOnce({ data: { dispatched: 2 }, error: null });
+  const view = render(wizard(true));
+  finish(['North', 'South']);
+  expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Close dispatch wizard' })).toBeDisabled();
+  view.rerender(wizard(false));
+  view.rerender(wizard(true));
+  const north = screen.getByRole('checkbox', { name: /North/ });
+  fireEvent.click(north);
+  await act(async () => reply(outcome === 'success'
+    ? { data: { dispatched: 2 }, error: null } : { error: { message: 'LICENSE_EXPIRED' } }));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(onDispatched).not.toHaveBeenCalled();
+  expect(screen.queryByText('Applicator License Expired')).not.toBeInTheDocument();
+  expect(north).toBeChecked();
+  if (outcome === 'success') {
+    read.mockResolvedValueOnce({ data: rpc.mock.calls[0][1].p_assignments, error: null });
+    fireEvent.click(north);
+    finish(['South', 'North']);
+    await screen.findByRole('checkbox', { name: /North/ });
+    expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
+    expect(onDispatched).toHaveBeenCalledOnce();
+  }
+});
+
+it('does not claim a replayed assignment that has since moved', async () => {
+  rpc.mockReset().mockRejectedValueOnce(new TypeError('lost reply')).mockResolvedValueOnce({ data: { dispatched: 1 } });
+  read.mockResolvedValueOnce({ data: [], error: null });
+  render(wizard(true));
+  finish(['North']);
+  const retry = screen.getByRole('button', { name: 'Finish Dispatching' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(toast).toHaveBeenCalledWith('info', expect.stringContaining('assignments have changed'));
+  expect(onDispatched).not.toHaveBeenCalled();
+});
+
+it('requires confirmation again for a lost override and never retries an expired receipt', async () => {
+  rpc.mockReset().mockResolvedValueOnce({ error: { message: 'LICENSE_EXPIRED' } })
+    .mockRejectedValue(new TypeError('lost reply'));
+  render(wizard(true));
+  finish(['North']);
+  const confirm = async () => fireEvent.click(await screen.findByRole('button', { name: 'Dispatch Anyway' }));
+  await confirm();
+  const retry = screen.getByRole('button', { name: 'Finish Dispatching' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await confirm();
+  await waitFor(() => expect(retry).toBeEnabled());
+  expect(rpc.mock.calls[2]).toEqual(rpc.mock.calls[1]);
+  expect(rpc.mock.calls[1][1].p_license_override).toBe(true);
+  expect(rpc.mock.calls[1][1].p_idempotency_key).not.toBe(rpc.mock.calls[0][1].p_idempotency_key);
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 86_400_000);
+  fireEvent.click(retry);
+  await confirm();
+  expect(rpc).toHaveBeenCalledTimes(3);
+  expect(toast).toHaveBeenCalledWith('error', expect.stringContaining('too old'));
+});

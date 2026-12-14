@@ -53,18 +53,13 @@ function PassRecordLines({ record, differences }: { record: ReturnType<typeof pa
       <p className="mt-1 text-secondary">Weather: {record.weather}</p>
       <p className="text-secondary">Crew: {record.crew}</p>
       <p className="text-secondary">Restricted-use answers: {record.answers}</p>
-      {differences && (
-        <p className="mt-1 font-medium text-nav-dark">
-          {differences.length > 0
-            ? `Differs from the other pass on this field and day in: ${differences.join(', ')}.`
-            : 'Matches the other pass on this field and day in every detail shown.'}
-        </p>
-      )}
+      {differences?.map((line) => <p key={line} className="mt-1 font-medium text-nav-dark">{line}</p>)}
     </>
   );
 }
 
-export function PassCard({ pass, where, who, rig, tanks, rate, record, differences, actions }: {
+export function PassCard({ pass, where, number, who, rig, tanks, rate, record, differences, actions }: {
+  number: number;
   pass: FieldWorkPass; where: string; who: string; rig: string | null; tanks: Map<string, TankInfo> | null; rate: number | null | undefined;
   record: ReturnType<typeof passRecordFacts>; differences: string[] | null; actions: ReactNode;
 }) {
@@ -74,6 +69,7 @@ export function PassCard({ pass, where, who, rig, tanks, rate, record, differenc
   return (
     <li className={`rounded-lg border p-3 text-sm ${pass.duplicate ? 'border-amber-200 bg-amber-50' : 'border-gray-200'}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-nav-dark">Pass {number}</span>
         <span className={`font-medium text-nav-dark ${removed ? 'line-through' : ''}`}>
           {where} · {day(pass.spray_date)}{times ? ` · ${times}` : ''} · {acres(pass.applied_acres)}
         </span>

@@ -284,7 +284,7 @@ export default function DispatchWizard({
       if (pending.current !== signal) return;
       // An assignee's licenses are all expired: an admin can override; others are blocked.
       if (hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED)) {
-        dispatchIdem.resetKeyFor(scope);
+        // This rejection saved nothing. The override already has a separate key.
         sentAt.current.delete(key);
         if (isAdmin) {
           setLicenseOverridePrompt(true);

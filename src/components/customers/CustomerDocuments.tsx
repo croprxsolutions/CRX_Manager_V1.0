@@ -62,6 +62,8 @@ async function findUpload(customerId: string, userId: string, path: string) {
   return data?.[0];
 }
 
+class UploadRefused extends Error {}
+
 async function saveUpload(customerId: string, userId: string, attempt: UploadAttempt) {
   const { file, path, fields } = attempt;
   try {
@@ -72,10 +74,17 @@ async function saveUpload(customerId: string, userId: string, attempt: UploadAtt
     checkMutationResult(result, 'Save customer document');
     return result.data;
   } catch (error) {
+    // Only a refused insert settles the write. A refused receipt read can follow a committed save.
+    const code = (error as { code?: string } | null)?.code;
+    if (code !== '23505' && isDefinitiveRpcRejection(error)) {
+      throw new UploadRefused(code === '42501'
+        ? 'You do not have permission to save this document. Check with an admin.'
+        : 'The server refused this document save. Check the details or contact an admin.');
+    }
     const saved = await findUpload(customerId, userId, path);
     if (saved) return saved;
-    if ((error as { code?: string } | null)?.code === '23505') {
-      throw new Error('This upload already exists but is no longer visible. Refresh and check with an admin.');
+    if (code === '23505') {
+      throw new UploadRefused('This upload already exists but is no longer visible. Refresh and check with an admin.');
     }
     throw error;
   }
@@ -273,7 +282,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
       saved = existing ?? await saveUpload(customerId, userId, attempt);
       if (!saved) throw new Error('Could not confirm this upload. Try again.');
     } catch (error) {
-      if (!retry) setUncertain((prior) => [...prior, attempt]);
+      if (!retry && !(error instanceof UploadRefused)) setUncertain((prior) => [...prior, attempt]);
       throw error;
     }
     setUncertain((prior) => prior.filter((item) => item !== attempt));

@@ -87,11 +87,32 @@ it('keeps edits made after a lost reply when the original row becomes visible on
   expect(notes).toHaveValue('Newer draft');
 });
 
+it('keeps the draft without offering retry for a refused first save', async () => {
+  await prepare();
+  fireEvent.change(screen.getByLabelText(/Notes/), { target: { value: 'Keep me' } });
+  mocks.insert.mockResolvedValueOnce({ data: null, error: { code: '42501' } });
+  submit();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/permission/i)));
+  expect(screen.queryByText(/Save unconfirmed/)).toBeNull();
+  expect(screen.getByLabelText(/Notes/)).toHaveValue('Keep me');
+  expect(mocks.log).not.toHaveBeenCalled();
+});
+
+it('retains a lost save when only the receipt read is refused', async () => {
+  await prepare();
+  mocks.insert.mockResolvedValueOnce(failure);
+  mocks.read.mockReturnValueOnce({ data: [], error: null }).mockReturnValueOnce({ data: null, error: { code: '42501' } });
+  submit();
+  expect(await screen.findByRole('button', { name: 'Retry save for test.pdf' })).toBeVisible();
+  expect(mocks.upload).toHaveBeenCalledTimes(1);
+});
+
 it('never reports success for a path conflict without a visible receipt', async () => {
   await prepare();
   mocks.insert.mockResolvedValue({ data: null, error: { code: '23505' } });
   submit();
   await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/no longer visible/)));
+  expect(screen.queryByText(/Save unconfirmed/)).toBeNull();
   expect(mocks.log).not.toHaveBeenCalled();
   expect(mocks.upload).toHaveBeenCalledTimes(1);
 });

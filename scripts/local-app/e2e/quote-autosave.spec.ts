@@ -259,3 +259,23 @@ test('auto-save: a sent quote being revised is never auto-saved', async ({ page 
   await expect(line(page)).toHaveText('');
   watch.stop();
 });
+
+test('auto-save: a Mark reviewed tick saves once and the quote turns clean (Luna r1)', async ({ page }) => {
+  test.setTimeout(240_000);
+  await startDraft(page, 2);
+  await level(page, 'Maybe').last().click();
+  const quoteId = await saveNew(page);
+  localSql(`UPDATE public.quote_sections SET confidence_set_at_switch_on = true WHERE quote_id = '${quoteId}'`);
+  await page.reload();
+  const watch = watchSaves(page);
+  await page.getByRole('button', { name: /^Mark reviewed/ }).click();
+  await expect(unsaved(page)).toBeVisible();
+  await expect(line(page)).toHaveText(/^Auto-saved /, { timeout: TICK + 15_000 });
+  await expect(unsaved(page)).toBeHidden();
+  expect(watch.statuses).toEqual(['draft']);
+  await expect.poll(() => localSql(`SELECT confidence_set_at_switch_on::text FROM public.quote_sections WHERE quote_id = '${quoteId}'`)).toBe('false');
+  // The save's own reset of the tick is not an edit: no second save.
+  await page.waitForTimeout(TICK);
+  expect(watch.statuses).toEqual(['draft']);
+  watch.stop();
+});

@@ -192,6 +192,9 @@ const AUTO_SAVE_BOOKKEEPING = new Set(['id', 'confidence_loaded', 'confidence_se
 // Matches no form, so the quote stays unsaved until the next save.
 const EDITED_DURING_AUTO_SAVE = JSON.stringify(['edited during auto-save']);
 const AUTO_SAVE_BUSY = 'An auto-save is finishing. Try again in a moment.';
+// A save clears each saved level's review tick, so the form it leaves matches the sent one either way.
+const matchesAutoSaved = (sent: string, now: string): boolean => now === sent
+  || now === JSON.stringify(JSON.parse(sent), (key, value) => (key === 'confidence_reviewed' ? undefined : value));
 const confidenceLevel = (value: BookingConfidence | null | undefined) =>
   CONFIDENCE_LEVELS.find((level) => level.value === (value ?? null)) ?? CONFIDENCE_LEVELS[2];
 const CONFIDENCE_BADGE: Record<string, 'success' | 'warning' | 'default'> = { firm: 'success', maybe: 'warning', quote: 'default' };
@@ -1241,7 +1244,7 @@ export default function QuoteBuilder() {
     if (isDirty) return;
     const sent = autoSaveSentRef.current ?? autoSaveInFlightEditRef.current;
     autoSaveSentRef.current = null;
-    if (sent !== null && sent !== editSnapshot) {
+    if (sent !== null && !matchesAutoSaved(sent, editSnapshot)) {
       // Typed while the auto-save ran: not saved yet, even if typed back to the old saved form.
       cleanSnapshotRef.current = EDITED_DURING_AUTO_SAVE;
       setIsDirty(true);
@@ -5171,7 +5174,7 @@ export default function QuoteBuilder() {
       autoSaveOutcomeRef.current = 'refused';
       const saved = await saveQuote('draft', true);
       if (!sameSession()) return;
-      if (saved && autoSaveLatestEditRef.current === editSnapshot) {
+      if (saved && matchesAutoSaved(editSnapshot, autoSaveLatestEditRef.current)) {
         autoSaveSentRef.current = editSnapshot;
         setIsDirty(false);
         setAutoSaveNote({ kind: 'saved', at: new Date() });
@@ -7324,11 +7327,11 @@ export default function QuoteBuilder() {
                 variant="primary"
                 icon={<Save className="w-4 h-4" />}
                 onClick={handleSaveDraft}
-                loading={saving}
+                loading={saving || autoSaving}
                 disabled={saveDraftDisabled}
                 className="h-11 w-full"
               >
-                {saving ? 'Saving…' : 'Save quote'}
+                {saving || autoSaving ? 'Saving…' : 'Save quote'}
               </Button>
             )}
             <Button

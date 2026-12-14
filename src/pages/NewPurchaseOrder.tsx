@@ -362,7 +362,10 @@ function NewPurchaseOrder() {
       pathname: location.pathname,
       search: location.search,
     };
-    const isAtStartedLocation = () => activeLocationKey.current === startedLocation.key
+    // The address bar can change before React finishes leaving this form.
+    const startedUrl = window.location.href;
+    const isAtStartedLocation = () => window.location.href === startedUrl
+      && activeLocationKey.current === startedLocation.key
       && isCurrentAtLocation(startedLocation.pathname, startedLocation.search);
     let writeSucceeded = false;
     let savedOrderForNewEntry: { id: string; number: string; status: 'draft' | 'submitted' } | null = null;

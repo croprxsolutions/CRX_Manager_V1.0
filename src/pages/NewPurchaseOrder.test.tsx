@@ -220,6 +220,27 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     }
   });
 
+  it('leaves the list open when the browser has moved before the form unmounts', async () => {
+    const priorUrl = window.location.href;
+    const priorState = window.history.state;
+    try {
+      window.history.replaceState(null, '', '/purchase-orders/new');
+      let finish!: (result: unknown) => void;
+      mockRpc.mockImplementation((name: string) => name === 'submit_purchase_order'
+        ? new Promise(resolve => { finish = resolve; })
+        : Promise.resolve({ data: { po_id: 'po-1', po_number: 'PO-1' }, error: null }));
+      await fillValidPurchaseOrder();
+      fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
+      await waitFor(() => expect(finish).toBeDefined());
+      window.history.replaceState(null, '', '/purchase-orders');
+      await act(async () => finish({ data: { po_id: 'po-1', status: 'submitted' }, error: null }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Purchase order submitted'));
+      expect(mockNavigate).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(priorState, '', priorUrl);
+    }
+  });
+
   it('links the saved draft after a new same-route entry while its save is delayed', async () => {
     let finish!: (result: unknown) => void;
     mockRpc.mockImplementation((name: string) => name === 'save_purchase_order'

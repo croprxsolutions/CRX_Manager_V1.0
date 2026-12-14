@@ -49,7 +49,10 @@ vi.mock('react-router-dom', () => ({
 
 vi.mock('../lib/db', () => ({
   supabase: {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
+    auth: {
+      getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }),
+      onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }),
+    },
     from: vi.fn(() => buildProductsQuery()),
     rpc: mockRpc,
   },

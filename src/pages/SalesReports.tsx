@@ -234,10 +234,7 @@ export default function SalesReports() {
       let rows: SalesDetailRow[] | null = null;
       let failure = '';
       try {
-        // After leaving or changing the report, stop reading further pages.
-        const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => signal.aborted
-          ? Promise.resolve({ data: null, error: { message: 'cancelled' } })
-          : pageWithList(supabase
+        const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => pageWithList(supabase
           .rpc('get_sales_detail_report', params, { count: 'exact' })
           // Pages are separate calls: the report's own order (newest date, farm, product), then
           // every other column, so the rows come back in one fixed sequence and none repeats or
@@ -260,7 +257,9 @@ export default function SalesReports() {
           .order('sales_rep_name')
           .order('invoice_number')
           .order('season')
-          .range(from, to)));
+          .range(from, to)
+          // Leaving or changing the report cancels the read, so no further pages are fetched.
+          .abortSignal(signal)));
         if (error) failure = error.message;
         else rows = assertRpcResult<SalesDetailRow[]>(data, 'get_sales_detail_report');
       } catch (e) {

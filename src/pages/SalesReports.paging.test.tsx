@@ -49,7 +49,11 @@ function serverRead(source: string, all: Row[]): Record<string, unknown> {
   b.order = (column: string) => { sorted.push(column); return b; };
   b.select = (_columns: string, options?: { count?: string }) => { countRequested = Boolean(options?.count); return b; };
   b.range = (from: number, to: number) => { range = [from, to]; return b; };
+  let signal: AbortSignal | null = null;
+  b.abortSignal = (s: AbortSignal) => { signal = s; return b; };
   const settle = () => {
+    // Like supabase-js: a cancelled request answers with an error.
+    if (signal?.aborted) return { data: null, error: { message: 'AbortError' }, count: null };
     if (H.noList === source) return { data: null, error: null, count: null };
     if (H.failPage?.source === source && range && range[0] >= H.failPage.from) {
       return { data: null, error: { message: 'connection reset' }, count: null };

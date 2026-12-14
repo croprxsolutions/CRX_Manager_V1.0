@@ -67,9 +67,12 @@ vi.mock('../lib/db', () => ({
       }
       const paged = {
         order: () => paged,
-        range: (from: number, to: number) => pending.then((r) => (r.data
-          ? { data: r.data.slice(from, to + 1), error: null, count: r.data.length }
-          : r)),
+        range: (from: number, to: number) => {
+          const page = pending.then((r) => (r.data
+            ? { data: r.data.slice(from, to + 1), error: null, count: r.data.length }
+            : r));
+          return { abortSignal: () => page };
+        },
       };
       return paged;
     },

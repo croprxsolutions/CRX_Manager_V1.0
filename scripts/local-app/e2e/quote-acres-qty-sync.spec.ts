@@ -57,7 +57,7 @@ test('acres and quantity follow each other; $/acre stays rate x price; Refigure;
 
   // A typed quantity fills blank acres (quantity ÷ rate): 50 Gal / 0.3 = 166.67 ac; $/acre = $20 x 0.3 = $6.00.
   // Typed key by key (Luna round 2): acres follow every keystroke while they are still the ones it filled.
-  await qty.fill('');
+  await qty.selectText();
   await qty.pressSequentially('50');
   await expect(acres).toHaveValue('166.67');
   await expect(page.getByText('$6.00 / acre').first()).toBeVisible();

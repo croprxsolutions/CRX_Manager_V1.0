@@ -1226,9 +1226,12 @@ export default function QuoteBuilder() {
   // name, or for an admin the customer's assigned rep if active. A saved quote shows its saved rep.
   const self = profile?.id ? { id: profile.id, name: profile.full_name || '' } : null;
   const savedRepId = loadedQuoteOwner?.salesmanId ?? null;
-  // A pick made before the quote (re)loaded, or before its status changed without a save (Decline, Close), is gone:
-  // the box shows the saved rep again in that same render, so the quote never looks clean with an unsaved pick (Sol r5).
-  const pick = pickedRep && pickedRep.load === quoteLoadCount && pickedRep.status === status ? pickedRep : null;
+  // A pick made before the quote (re)loaded, or before its status changed without a save (Decline, Close), is gone
+  // for good: hidden in that same render so the quote never looks clean with an unsaved pick (Sol r5), and discarded
+  // so a later Reopen or Revise back to the old status can never bring it back (Sol r6; Mason 2026-12-14).
+  const pickStale = !!pickedRep && (pickedRep.load !== quoteLoadCount || pickedRep.status !== status);
+  if (pickStale) setPickedRep(null);
+  const pick = pickedRep && !pickStale ? pickedRep : null;
   const repDefault = quoteId ? savedRepId
     : profile?.role === 'sales_rep' ? profile.id
       : customerRepDefault(customerRow?.id === customerId ? customerRow?.assigned_sales_rep : null, staff);

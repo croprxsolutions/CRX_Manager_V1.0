@@ -121,6 +121,7 @@ async function downloadPdf(page: Page) {
 }
 
 const savedRep = (quoteId: string) => localSql(`SELECT coalesce(salesman_id::text, 'none') FROM public.quotes WHERE id = '${quoteId}';`);
+const quoteStatus = (quoteId: string) => localSql(`SELECT status FROM public.quotes WHERE id = '${quoteId}';`);
 
 test('an admin sets, changes and clears the rep; it tracks as a change, saves, and prints as Prepared by', async ({ page }) => {
   test.setTimeout(240_000);
@@ -216,7 +217,11 @@ test('an admin sets, changes and clears the rep; it tracks as a change, saves, a
 
   // Declining a revised quote with an unsaved pick puts the saved rep back in the box, so the declined (and any
   // reopened) quote never shows a rep the database does not hold (Sol r5 HIGH).
-  localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET status = 'revised', salesman_id = '${rep.id}' WHERE id = '${quoteId}'; COMMIT;`);
+  // A sent version too, as a real send leaves one, so Reopen below is allowed.
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET status = 'revised', salesman_id = '${rep.id}' WHERE id = '${quoteId}';
+    INSERT INTO public.quote_versions (quote_id, version_number, snapshot_data, restore_trusted_at, sent_by)
+      SELECT id, 1, jsonb_build_object('quote', jsonb_build_object('customer_id', customer_id)), now(), created_by FROM public.quotes WHERE id = '${quoteId}';
+    COMMIT;`);
   await page.reload();
   await expect(repBox(page)).toContainText(rep.name);
   await pickRep(page, otherAdmin.name);
@@ -226,6 +231,26 @@ test('an admin sets, changes and clears the rep; it tracks as a change, saves, a
   await page.getByRole('button', { name: 'Decline quote', exact: true }).last().click();
   await expect(page.getByText('Declined', { exact: true }).first()).toBeVisible();
   await expect(repBox(page)).toContainText(rep.name);
+  await expect(unsaved(page)).toHaveCount(0);
+  expect(savedRep(quoteId)).toBe(rep.id);
+
+  // The discarded pick is gone for good: Reopen and Revise in the same tab never bring it back (Sol r6 HIGH).
+  await page.getByRole('button', { name: 'More actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Reopen' }).click();
+  await page.getByPlaceholder('Why is this quote being reopened?').fill('rep test');
+  await page.getByRole('button', { name: 'Reopen', exact: true }).last().click();
+  await expect.poll(() => quoteStatus(quoteId), { timeout: 20_000 }).toBe('sent');
+  await expect(repBox(page)).toContainText(rep.name);
+  await page.getByRole('button', { name: 'Revise quote' }).first().click();
+  // Sections still "just quoting" get a reminder first; confirm it if it shows.
+  const reviseAnyway = page.getByRole('button', { name: 'Revise', exact: true });
+  await expect.poll(async () => {
+    if (await reviseAnyway.isVisible().catch(() => false)) await reviseAnyway.click().catch(() => {});
+    return quoteStatus(quoteId);
+  }, { timeout: 30_000 }).toBe('revised');
+  await expect(page.getByRole('button', { name: 'Revise quote' })).toHaveCount(0);
+  await expect(repBox(page)).toContainText(rep.name);
+  await expect(repBox(page)).not.toContainText(otherAdmin.name);
   await expect(unsaved(page)).toHaveCount(0);
   expect(savedRep(quoteId)).toBe(rep.id);
 });

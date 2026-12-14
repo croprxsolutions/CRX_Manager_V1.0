@@ -11,6 +11,7 @@ Read at `origin/staging` 7ac90f6a77 (2026-12-13). Master list: `docs/plans/2026-
 5. The quote PDF "Prepared by" prints the saved rep, else the quote's creator, else nothing (PR 3b).
 6. Not here: admins counting as the salesperson on orders, invoices and commissions (#3509).
 7. A saved quote keeps its rep when an admin changes its customer; the admin changes the Sales rep box by hand if needed. This replaces the 3a follow-up note that suggested re-defaulting it (Mason 2026-12-13, PR 3b, after Sol rounds 1-2 flagged the re-default as a silent reassignment).
+8. An unsaved Sales rep pick is thrown away when the quote's status changes (Decline, Close, Reopen, Revise); the box shows the saved rep again (Mason 2026-12-14, PR 3b, after Sol rounds 5-6).
 
 ## Facts (with source)
 

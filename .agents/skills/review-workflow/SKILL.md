@@ -1,6 +1,6 @@
 ---
 name: review-workflow
-description: "Use \"is my foundation solid enough to build on?\" for a broad read-only review of CRX workflows, lifecycles and business rules on the selected environment. Loads the canonical CRX command .claude/commands/review-workflow.md."
+description: "Use \"is my foundation solid enough to build on?\" for a broad review of CRX workflows, lifecycles and business rules on the selected environment. Produce one report without changing the app or data. Loads the canonical CRX command .claude/commands/review-workflow.md."
 ---
 
 # Review Workflow

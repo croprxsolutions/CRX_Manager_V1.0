@@ -15,9 +15,8 @@ For each error found:
 
 If no MCP tools are available, fall back to checking:
 - `git log --oneline -10` for recent changes that might have introduced bugs
-- `npm run build` for any build errors
-- `npm run test` for any test failures
+- Existing build, test and CI results for that revision. Report missing evidence. Only run a build or tests within a separately authorized task.
 
 Present findings sorted by severity (CRITICAL first).
 
-If the right fix is undoing a recent deploy/migration/edge-function change rather than patching forward, switch to `/rollback` and follow `docs/runbooks/incident-rollback.md`.
+If a rollback looks appropriate, explain the recommendation. Only start the rollback workflow with separate authorization and all applicable approvals.

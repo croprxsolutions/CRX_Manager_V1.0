@@ -1,8 +1,6 @@
 Use "is this migration safe?" or "review this migration" to check a CRX database change. Review alone never authorizes application.
 
-Run a deep, verified review of a Supabase migration BEFORE applying it — and, if it comes back clean, write the proof file that `migration-apply-guard` requires so the apply isn't blocked.
-
-This is the turnkey front door for the `migration-review` Workflow. The workflow does the heavy parallel review; this command stamps the proof and reports the result in plain English for Mason.
+Review-only requests end after Step 2. Report the verdict, blockers, other findings, refutations and missing evidence. Never create, replace or delete proof files for a question. Inline SQL is review-only. Steps 3–5 require a separately authorized delivery task with a migration file on disk.
 
 ## What this catches
 The B7/B8/B9 (2026-05-26) class and the March-2026 40-bug class: anon-EXECUTE-able SECURITY DEFINER DML, missing `search_path`, missing RLS on new tables, actor-forgery, CHECK-constraint regressions, function-overload collisions, column-name drift, and `updated_at` writes on tables that lack the column.
@@ -31,7 +29,7 @@ The workflow runs `rls-security-reviewer` + `migration-drift-reviewer` + `typesc
    the proof pair (reviewer-charter half + separate Sol/high half) only on a CLEAN machine verdict —
    there is no way to stamp a proof without that run (a BLOCKERS or failed run mints
    nothing; fix the findings or park the migration).
-   IMPORTANT: the migration name must substring-match the `name` you will pass to
+   Use the exact on-disk migration name. Proofs expire after 24 hours. Follow ship for the live state check and the required file-based apply path.
    `apply_migration`, or the guard won't match the proof. Proofs expire after 24 hours (Mason, 2026-10-29; live state is re-checked at apply).
    If the migration is edited after stamping, the hash no longer matches — re-run the
    review, then re-stamp.

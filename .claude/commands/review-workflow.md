@@ -1,4 +1,4 @@
-Use "is my foundation solid enough to build on?" for a broad read-only review of CRX workflows, lifecycles and business rules on the selected environment.
+Use "is my foundation solid enough to build on?" for a broad review of CRX workflows, lifecycles and business rules on the selected environment. Produce one report without changing the app or data.
 
 Run a full, widespread review of CRX Manager's workflow logic, page/RPC connections, entity lifecycles, and cross-entity business flows — anchored on the workflow map at `docs/app-workflow-map.html` but NEVER trusting it. This is the "is my foundation solid enough to build the next feature on?" check. It is **read-only**: it analyzes and writes ONE report file. It does not edit code, apply migrations, deploy, or commit.
 

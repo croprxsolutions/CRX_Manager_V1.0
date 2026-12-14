@@ -35,7 +35,7 @@ Use this when Mason asks anything like: "where are we", "status", "progress", "c
 3. Present it **lead-with-status** style for Mason (no jargon, no wall of raw output):
    - **Plain status first** — one short paragraph: how many worktrees are active, which ones have unmerged/unfinished work, which are done and merged. Translate: "MERGED into origin/main" = already in the live app's main branch; "changed files" = uncommitted work in progress; a "ledger" = that loop's running logbook.
    - **ONE recommended next step** — the single most useful thing to do now (e.g. "the StructureFix worktree has finished work that isn't merged yet — I recommend we merge that next"). Not a menu.
-   - **Decisions that need Mason** — each as a question WITH a recommendation (e.g. "2 parked migrations are waiting for your OK to apply live — I recommend we review the per-acre one first because it fixes visible prices. Want me to walk you through it with /parked?"). If the report says "Nothing waiting on you", say exactly that.
+   - **Decisions that need Mason** — check each suggested hold against current evidence, AGENTS.md and ship. A parked migration alone does not establish a need for owner approval. Name the next owner and ask only for a real business decision.
 
 4. Remember worktrees churn — this is a snapshot. If Mason then asks to act inside a specific worktree, re-verify it live (`git worktree list`, that branch's log) before claiming anything is done or already shipped there.
 

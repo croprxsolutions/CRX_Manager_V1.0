@@ -2,7 +2,7 @@ For a routine staging PR handoff, use **Hand the PR to Claude** in `.claude/skil
 
 Create a durable Codex-to-Claude handoff packet when a separate Claude session needs a context file to review, challenge or continue Codex's work.
 
-This is the durable fallback/continuation path. For a direct Claude review from Codex, prefer `claude-review` first; it calls the Claude CLI non-interactively and captures the result in `.claude/session-state/claude-review-latest.txt`. Use this handoff packet when the Claude CLI is unavailable, Mason wants Claude to continue in a separate session, or the requested deliverable is a permanent audit/handoff file.
+Use this durable fallback when direct review is unavailable, a separate session needs to continue work or Mason asks for a permanent packet. For a direct Claude review use `claude-review` and retain its individual Per-run capture. Never rely on a shared latest file.
 
 A **routine staging PR handoff** above means transfer to the designated Claude owner only. For a transfer to Codex, incoming continuation packet or fresh chat use the continuation steps below. For “send this to Codex for review” use direct review. Never redirect an explicit recipient to Claude. For a Claude-only action keep the hold and explain the role limit.
 
@@ -18,9 +18,9 @@ Use this for Claude to Codex, Codex to Claude or a fresh session in the same app
 
 For a direct second opinion use `claude-review` from Codex or `codex-review` from Claude. Keep the per-run result, since the latest file can change. Use this packet for a fresh session, explicit context request or unavailable direct review.
 
-Mason does not need to remember this command name. Treat plain-English requests like these as requests to use this workflow:
+Choose by intent before using these examples. “Send this to Claude for a look” means direct review. A bare “send this” needs the surrounding context to identify the action. Prepare a packet for requests like these.
 
-- "Send this to Claude."
+- "Prepare the context for Claude."
 - "Have Claude continue from here."
 - "Make a Claude handoff."
 - "Write a file Claude can read."
@@ -95,7 +95,7 @@ Do not present a claim as proven unless the evidence in the packet proves it.
 
 Use Mason's specified location if given. If the checkout must stay clean for review, use the session's private scratch folder outside the checkout and share its absolute path with the recipient. Otherwise write one Markdown file at the usual location.
 
-`docs/audits/<YYYY-MM-DD>-codex-to-claude-<short-slug>-handoff.md`
+`docs/audits/<YYYY-MM-DD>-<sender>-to-<recipient>-<short-slug>-handoff.md`
 
 For continuations the default is `C:/Codex/crx-handoffs/` with a unique task-specific filename. The repository path above is for requested audit artifacts. Verify the absolute path is accessible to the recipient. Use today's Chicago date from a real clock. On Mason's PC use:
 

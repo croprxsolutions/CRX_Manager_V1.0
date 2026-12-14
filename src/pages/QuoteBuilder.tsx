@@ -78,7 +78,7 @@ import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, rateIsKnown, sellsWholeItems, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine } from '../lib/quoteCalc';
+import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, ratePerAcre, rateUnitOf, sellsWholeItems, unitsForAcres, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine } from '../lib/quoteCalc';
 import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
@@ -244,8 +244,6 @@ interface LocalItem {
   // neither, and a cleared field keeps its acres even when they equal the field's: the source
   // cannot be told apart, and guessing could delete typed acres.
   acres_source?: 'field' | 'typed';
-  // The acres a typed quantity filled in (quantity ÷ rate); while acres still equal it, more typing refigures them.
-  acres_from_qty?: number;
   // A new line's acres this page copied from the line above or the section's field, so the rep
   // need not retype them (Mason, 2026-11-24). A one-time copy, so the hint says "Copied". Shown as a hint by the Acres box until the rep types
   // there; not saved. A prefilled line with nothing else in it still counts as untouched.
@@ -254,7 +252,8 @@ interface LocalItem {
   // 'product_changed': the line's product was swapped while it had acres, saved lines too, since
   // a loaded line has no marker (Sol round 8, #2713).
   // 'customer_changed': the quote's customer changed while the line had acres (Sol round 9, #2713).
-  acres_prefill?: 'line_above' | 'field' | 'field_changed' | 'product_changed' | 'customer_changed';
+  // from_qty: figured from a typed quantity (quantity ÷ rate); until checked, more typing refigures them.
+  acres_prefill?: 'line_above' | 'field' | 'field_changed' | 'product_changed' | 'customer_changed' | 'from_qty';
   // The rep confirmed these flagged acres when saving: no longer highlighted. A later field change
   // or product change flags them again (Mason, 2026-11-27, #2713).
   acres_confirmed?: boolean;
@@ -363,7 +362,8 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
           {item.acres_prefill === 'line_above' ? 'Copied from line above'
             : item.acres_prefill === 'field_changed' ? 'Field changed'
             : item.acres_prefill === 'product_changed' ? 'Product changed'
-            : item.acres_prefill === 'customer_changed' ? 'Customer changed' : 'Filled from field'}: check
+            : item.acres_prefill === 'customer_changed' ? 'Customer changed'
+            : item.acres_prefill === 'from_qty' ? 'Figured from quantity' : 'Filled from field'}: check
         </p>
       )}
     </>
@@ -373,6 +373,25 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
 // A hand-typed quantity stays until the rep refigures it from rate × acres, or refigures acres from it (Mason, 2026-12-14).
+// The PDF's rate unit as the screen reads it (a blank seed/each unit is the stock unit) and the line's $/acre:
+// a hand-typed line's comes from its rate, so it prints without acres too; a rate x acres line needs acres
+// (PR 10). A real $0.00 prints.
+function pdfLineRate(i: LocalItem): { rate_unit: string; price_per_acre: number | undefined } {
+  return {
+    rate_unit: (i.product ? rateUnitOf(i.rate_unit, i.product) : i.rate_unit) || '',
+    price_per_acre: i.calc_mode === 'units_direct' || (i.acres ?? 0) > 0 ? i.price_per_acre ?? undefined : undefined,
+  };
+}
+
+// A typed rate refigures a rate x acres line; a hand-typed quantity stays put and only its $/acre follows the rate.
+function ratePatch(item: LocalItem, value: string): Partial<LocalItem> {
+  return {
+    actual_rate: value ? parseFloat(value) : null,
+    calc_mode: item.calc_mode === 'units_direct' ? 'units_direct' : 'rate_acres',
+    rate_note: undefined,
+  };
+}
+
 function HandTypedQuantityNote({ item, locked, acresLocked, canRefigureQty, canRefigureAcres, onRefigureQty, onRefigureAcres }: {
   item: LocalItem; locked: boolean; acresLocked: boolean; canRefigureQty: boolean; canRefigureAcres: boolean;
   onRefigureQty: () => void; onRefigureAcres: () => void;
@@ -2474,20 +2493,22 @@ export default function QuoteBuilder() {
     // Acres follow the quantity as it settles (to the cent), not the raw keystrokes (Luna, 2026-12-14).
     const units = typed != null && Number.isFinite(typed) ? exactRound2([typed]) : typed;
     // Blank acres, or acres this typing already filled (each keystroke refigures them; Luna round 2).
-    const fillable = item.acres == null || (item.acres_from_qty != null && item.acres === item.acres_from_qty);
+    const fillable = item.acres == null || (item.acres_prefill === 'from_qty' && !item.acres_confirmed);
     const acres = product && fillable ? acresForUnits(units, item, product, unitConversions) : null;
     if (acres != null) forgetSectionAcres([item._key]);
     updateItem(sectionKey, item._key, {
       total_units_needed: units,
       calc_mode: 'units_direct',
       rate_note: undefined,
-      ...(acres != null ? { acres, acres_from_qty: acres, acres_source: 'typed' as const, acres_prefill: undefined, acres_confirmed: undefined } : {}),
+      ...(acres != null ? { acres, acres_source: 'typed' as const, acres_prefill: 'from_qty' as const, acres_confirmed: undefined } : {}),
     });
   };
 
-  // Refigure qty needs a rate in a known unit, and whole-item stock would refuse a fractional result.
-  const canRefigureQty = (item: LocalItem, product: Product | undefined) =>
-    rateIsKnown(item, product, unitConversions) && !sellsWholeItems(product);
+  // Refigure qty needs acres and a rate in a known unit; whole-item stock would refuse a fractional result.
+  const canRefigureQty = (item: LocalItem, product: Product | undefined) => {
+    const units = product ? unitsForAcres(item.acres, item, product, unitConversions) : null;
+    return units != null && (!sellsWholeItems(product) || Number.isInteger(units));
+  };
 
   // The acres each hand-typed line (or just one) would get from quantity ÷ rate; lines that cannot be figured are left out.
   const acresToRefigure = (sec: LocalSection, onlyItemKey?: string) => {
@@ -2517,7 +2538,7 @@ export default function QuoteBuilder() {
       items: s.items.map((item) => {
         const acres = refigured.get(item._key);
         return acres == null ? item : recalcItem({
-          ...item, acres, acres_from_qty: undefined, acres_source: 'typed', acres_prefill: undefined, acres_confirmed: undefined,
+          ...item, acres, acres_source: 'typed', acres_prefill: undefined, acres_confirmed: undefined,
         }, tier);
       }),
     })));
@@ -3492,7 +3513,13 @@ export default function QuoteBuilder() {
           && (sec.confidence ?? null) === (sec.confidence_loaded ?? null),
         confidence_reviewed: false,
       });
-      setSections((prev) => prev.map((sec) => {
+      // The database figured each hand-typed line's $/acre from its rate; an older draft held quantity ÷ acres (Sol).
+      const asStored = (item: LocalItem): LocalItem => {
+        const product = item.product || products.find((p) => p.id === item.product_id);
+        return item.calc_mode !== 'units_direct' || !product ? item
+          : { ...item, ...ratePerAcre(item, item.price_per_unit, product, unitConversions) };
+      };
+      setSections((prev) => prev.map((s) => ({ ...s, items: s.items.map(asStored) })).map((sec) => {
         const id = sectionIds?.[sec._key];
         const withId = typeof id === 'string' ? { ...sec, id } : sectionIds ? sec : { ...sec, id: undefined };
         // A section added since this request left keeps its level unsaved; one changed since keeps its new
@@ -3785,15 +3812,13 @@ export default function QuoteBuilder() {
             suggested_rate: i.product?.suggested_rate || undefined,
             calc_mode: i.calc_mode,
             actual_rate: i.actual_rate || 0,
-            rate_unit: i.rate_unit || '',
+            ...pdfLineRate(i),
             acres: i.acres || 0,
             total_units_needed: i.total_units_needed || 0,
             inventory_unit: i.product?.inventory_unit || undefined,
             unit_size: i.product?.unit_size || undefined,
             price_per_unit: i.price_per_unit,
             price_unit: i.price_unit || undefined,
-            // A typed-quantity line keeps its last $/acre after its acres are cleared; no acres, no $/acre (PR 10).
-            price_per_acre: (i.acres ?? 0) > 0 ? i.price_per_acre || undefined : undefined,
             total_price: i.total_price,
           })),
       };
@@ -6354,15 +6379,7 @@ export default function QuoteBuilder() {
                 <input
                   type="number"
                   value={item.actual_rate ?? ''}
-                  onChange={(e) =>
-                    updateItem(sec._key, item._key, {
-                      actual_rate: e.target.value
-                        ? parseFloat(e.target.value)
-                        : null,
-                      calc_mode: 'rate_acres',
-                      rate_note: undefined,
-                    })
-                  }
+                  onChange={(e) => updateItem(sec._key, item._key, ratePatch(item, e.target.value))}
                   aria-label="Actual rate"
                   aria-describedby={rateNoteId(item, customerView)}
                   disabled={noProduct}
@@ -6401,7 +6418,6 @@ export default function QuoteBuilder() {
                 updateItem(sec._key, item._key, {
                   acres: value,
                   acres_source: 'typed',
-                  acres_from_qty: undefined,
                   acres_prefill: undefined,
                   acres_confirmed: undefined,
                   // A hand-typed quantity stays until the rep presses Refigure (Mason, 2026-12-14).
@@ -6432,7 +6448,7 @@ export default function QuoteBuilder() {
               <HandTypedQuantityNote
                 item={item}
                 locked={editLocked}
-                canRefigureQty={canRefigureQty(item, prod)}
+                canRefigureQty={!acresLockReason && canRefigureQty(item, prod)}
                 acresLocked={!!acresLockReason}
                 canRefigureAcres={acresToRefigure(sec, item._key).size > 0}
                 onRefigureQty={() => updateItem(sec._key, item._key, { calc_mode: 'rate_acres', rate_note: undefined })}

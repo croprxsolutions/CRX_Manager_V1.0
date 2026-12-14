@@ -111,16 +111,15 @@ function knownRateFactors(rateUnit: string | null, product: Product, conversions
   const stock = stockUnitOf(product)?.trim().toLowerCase();
   if (!rate || !stock) return null;
   const known = (unit: string) => conversions.find((c) => c.unit.toLowerCase() === unit && c.factor_oz > 0);
-  if (rate === stock) { const f = known(stock)?.factor_oz ?? 1; return { rateOz: f, invOz: f }; }
+  if (rate === stock) {
+    // Seed and each lines count in their own unit (bags, units); any other unknown unit stays blank (Sol).
+    const f = known(stock)?.factor_oz ?? (['seed', 'each'].includes(product.product_form ?? '') ? 1 : undefined);
+    return f ? { rateOz: f, invOz: f } : null;
+  }
   const r = known(rate);
   const i = known(stock);
   if (!r || !i || r.unit_type !== i.unit_type) return null;
   return { rateOz: r.factor_oz, invOz: i.factor_oz };
-}
-
-/** A hand-typed line can be refigured from its rate: a rate > 0 in a unit that converts to the stock unit. */
-export function rateIsKnown(item: Pick<CalcItem, 'actual_rate' | 'rate_unit'>, product: Product | undefined, conversions: UnitConversion[]): boolean {
-  return !!product && (item.actual_rate ?? 0) > 0 && knownRateFactors(item.rate_unit, product, conversions) != null;
 }
 
 /** Stocked in a count unit (Ea or Unit): save_quote refuses a fractional quantity (WHOLE_ITEMS_ONLY). */
@@ -140,6 +139,34 @@ export function acresForUnits(
   const f = knownRateFactors(item.rate_unit, product, conversions);
   if (units == null || !(rate > 0) || !f) return null;
   return exactRound2([units, f.invOz], [rate, f.rateOz]);
+}
+
+/** The quantity rate x acres needs (what Refigure qty sets), or null with no acres, no rate or an unknown unit. */
+export function unitsForAcres(
+  acres: number | null,
+  item: Pick<CalcItem, 'actual_rate' | 'rate_unit'>,
+  product: Product,
+  conversions: UnitConversion[],
+): number | null {
+  const rate = item.actual_rate || 0;
+  const f = knownRateFactors(item.rate_unit, product, conversions);
+  if (acres == null || !(acres > 0) || !(rate > 0) || !f) return null;
+  return exactRound2([rate, acres, f.rateOz], [f.invOz]);
+}
+
+/** A hand-typed line's $/acre and oz/acre from its rate (never quantity ÷ acres), or blank with no usable rate. */
+export function ratePerAcre(
+  item: Pick<CalcItem, 'actual_rate' | 'rate_unit'>,
+  pricePerUnit: number,
+  product: Product,
+  conversions: UnitConversion[],
+): { oz_per_acre: number | null; price_per_acre: number | null } {
+  const actualRate = item.actual_rate || 0;
+  const f = actualRate > 0 ? knownRateFactors(item.rate_unit, product, conversions) : null;
+  return {
+    oz_per_acre: f ? exactRound2([actualRate, f.rateOz]) : null,
+    price_per_acre: f ? exactRound2([pricePerUnit, actualRate, f.rateOz], [f.invOz]) : null,
+  };
 }
 
 /** Core pricing recalculation — pure function (no React deps) */
@@ -224,17 +251,11 @@ export function recalcItem<T extends CalcItem>(
 
     // Per acre always comes from the rate, never quantity ÷ acres: buying 50 gal when 47.9 is
     // needed must not raise the grower's $/acre. No rate: blank (Mason, 2026-12-14).
-    const actualRate = item.actual_rate || 0;
-    const f = actualRate > 0 ? knownRateFactors(item.rate_unit, product, conversions) : null;
-    const ozPerAcre = f ? exactRound2([actualRate, f.rateOz]) : null;
-    const pricePerAcre = f ? exactRound2([pricePerUnit, actualRate, f.rateOz], [f.invOz]) : null;
-
     return {
       ...item,
       price_per_unit: pricePerUnit,
       current_cost: cost,
-      oz_per_acre: ozPerAcre,
-      price_per_acre: pricePerAcre,
+      ...ratePerAcre(item, pricePerUnit, product, conversions),
       total_units_needed: billed.units,
       total_price: billed.totalPrice,
       profit: billed.profit,

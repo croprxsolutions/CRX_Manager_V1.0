@@ -62,6 +62,14 @@ test('acres and quantity follow each other; $/acre stays rate x price; Refigure;
   await expect(acres).toHaveValue('166.67');
   await expect(page.getByText('$6.00 / acre').first()).toBeVisible();
   await expect(page.getByText('Entered by hand')).toBeVisible();
+  await expect(page.getByText('Figured from quantity: check')).toBeVisible();
+
+  // A corrected rate keeps the hand-typed quantity; only its $/acre follows ($20 x 0.6 = $12.00) (Sol).
+  await rate.fill('0.6');
+  await expect(qty).toHaveValue('50');
+  await expect(page.getByText('$12.00 / acre').first()).toBeVisible();
+  await rate.fill('0.3');
+  await expect(qty).toHaveValue('50');
 
   // Typed acres on a hand-typed line keep the quantity; Refigure qty goes to rate x acres (0.3 x 159.67 = 47.9).
   await acres.fill('159.67');

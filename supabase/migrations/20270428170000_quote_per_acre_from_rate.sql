@@ -41,6 +41,7 @@ DECLARE
   v_inv_oz numeric;
   v_rate_type text;
   v_inv_type text;
+  v_counts boolean;
 BEGIN
   IF COALESCE(NEW.calc_mode, 'rate_acres') <> 'units_direct' THEN
     RETURN NEW;
@@ -59,8 +60,9 @@ BEGIN
                                    ELSE COALESCE(p.inventory_unit, p.unit_size) END, '^\s+|\s+$', '', 'g')),
          LOWER(regexp_replace(CASE WHEN p.product_form IN ('seed', 'each')
                                         AND NULLIF(regexp_replace(NEW.rate_unit, '^\s+|\s+$', '', 'g'), '') IS NULL
-                                   THEN p.inventory_unit ELSE NEW.rate_unit END, '^\s+|\s+$', '', 'g'))
-    INTO v_stock, v_rate
+                                   THEN p.inventory_unit ELSE NEW.rate_unit END, '^\s+|\s+$', '', 'g')),
+         p.product_form IN ('seed', 'each')
+    INTO v_stock, v_rate, v_counts
     FROM public.products p
    WHERE p.id = NEW.product_id;
 
@@ -69,12 +71,16 @@ BEGIN
   END IF;
 
   -- Never the fallback factor 1 for an unknown unit: blank instead (Luna, 2026-12-14). The same unit on
-  -- both sides needs no conversion.
+  -- both sides needs no conversion, but an unknown unit gets the stand-in factor 1 only on seed and each
+  -- lines, which count in their own unit (Sol).
   -- A liquid rate never converts to a dry stock unit or back (Luna round 2).
   SELECT factor_oz, unit_type INTO v_inv_oz, v_inv_type FROM public.unit_conversions
    WHERE LOWER(unit) = v_stock AND factor_oz > 0 ORDER BY unit LIMIT 1;
   IF v_rate = v_stock THEN
-    v_inv_oz := COALESCE(v_inv_oz, 1);
+    v_inv_oz := COALESCE(v_inv_oz, CASE WHEN v_counts THEN 1 END);
+    IF v_inv_oz IS NULL THEN
+      RETURN NEW;
+    END IF;
     v_rate_oz := v_inv_oz;
   ELSE
     SELECT factor_oz, unit_type INTO v_rate_oz, v_rate_type FROM public.unit_conversions

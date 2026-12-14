@@ -84,14 +84,14 @@ const PDF_COLUMN_DEFS: Record<string, { label: string; getValue: (item: PdfQuote
   actual_rate: {
     label: 'Rate',
     // The rate prints on hand-typed lines too: it sets their $/acre (Mason, 2026-12-14; replaces #3596's "Manual quantity").
-    getValue: (item) => (item.actual_rate ?? 0) > 0 ? `${item.actual_rate} ${item.rate_unit || item.inventory_unit || ''}`.trim() : '-',
+    getValue: (item) => (item.actual_rate ?? 0) > 0 ? `${item.actual_rate} ${item.rate_unit ?? ''}`.trim() : '-',
   },
   rate_unit: { label: 'Unit', getValue: (item) => item.rate_unit || '' },
   acres: { label: 'Acres', getValue: (item) => item.acres?.toLocaleString() || '0' },
   qty: { label: 'Qty', getValue: (item) => `${item.total_units_needed?.toLocaleString() || '0'}${item.inventory_unit ? ' ' + item.inventory_unit : ''}` },
   unit_size: { label: 'Container', getValue: (item) => item.unit_size || '' },
   price_unit: { label: 'Price/Unit', getValue: (item) => `${fmt(item.price_per_unit)}${item.price_unit || item.inventory_unit ? '/' + (item.price_unit || item.inventory_unit) : ''}`, align: 'right' },
-  price_per_acre: { label: '$/Acre', getValue: (item) => item.price_per_acre ? fmt(item.price_per_acre) : '-', align: 'right' },
+  price_per_acre: { label: '$/Acre', getValue: (item) => item.price_per_acre != null ? fmt(item.price_per_acre) : '-', align: 'right' },
   total_price: { label: 'Total', getValue: (item) => fmt(item.total_price), align: 'right' },
 };
 

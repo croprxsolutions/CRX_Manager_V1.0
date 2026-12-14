@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   acresForUnits,
-  rateIsKnown,
+  ratePerAcre,
+  unitsForAcres,
   sellsWholeItems,
   getTierPrice,
   getQuoteTierPrice,
@@ -521,8 +522,17 @@ describe('recalcItem', () => {
     const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 10, acres: 1, actual_rate: 1, rate_unit: 'Gallon' });
     expect(recalcItem(item, product, 1, conversions).price_per_acre).toBeNull();
     expect(acresForUnits(10, item, product, conversions)).toBeNull();
-    expect(rateIsKnown(item, product, conversions)).toBe(false);
-    expect(rateIsKnown({ actual_rate: 1, rate_unit: 'fl oz' }, makeProduct({ inventory_unit: 'Gallon' }), conversions)).toBe(true);
+    expect(unitsForAcres(1, item, product, conversions)).toBeNull();
+    expect(unitsForAcres(10, { actual_rate: 32, rate_unit: 'fl oz' }, makeProduct({ inventory_unit: 'Gallon' }), conversions)).toBe(2.5);
+  });
+
+  it('units_direct: the same unknown unit on both sides is blank unless the line counts seed or each (Sol)', () => {
+    const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 10, acres: 1, actual_rate: 2, rate_unit: 'Bushel' });
+    const liquid = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Bushel', product_form: 'liquid' });
+    expect(recalcItem(item, liquid, 1, conversions).price_per_acre).toBeNull();
+    const seed = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Bushel', product_form: 'seed' });
+    expect(recalcItem(item, seed, 1, conversions).price_per_acre).toBe(40);
+    expect(ratePerAcre(item, 20, seed, conversions)).toEqual({ oz_per_acre: 2, price_per_acre: 40 });
   });
 
   it('sellsWholeItems: Ea and Unit stock (case and spaces ignored) take whole quantities', () => {

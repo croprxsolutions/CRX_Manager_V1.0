@@ -344,14 +344,21 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(mockRpc).toHaveBeenCalledTimes(3);
   });
 
-  it('reports a refused first draft after leaving without suggesting it might have saved', async () => {
+  it.each(['closed', 'leaving'])('reports a refused first draft while the form is %s', async (stage) => {
     let finish!: (result: unknown) => void;
     mockRpc.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const form = await fillValidPurchaseOrder();
     fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
     await waitFor(() => expect(finish).toBeDefined());
-    form.unmount();
-    await act(async () => finish({ data: null, error: { code: '42501', message: 'Draft denied' } }));
+    const priorUrl = window.location.href;
+    const priorState = window.history.state;
+    try {
+      if (stage === 'closed') form.unmount();
+      else window.history.replaceState({ key: 'left' }, '', '/purchase-orders');
+      await act(async () => finish({ data: null, error: { code: '42501', message: 'Draft denied' } }));
+    } finally {
+      window.history.replaceState(priorState, '', priorUrl);
+    }
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'The draft was refused. No order was created.'));
     expect(mockRpc).toHaveBeenCalledTimes(1);
   });

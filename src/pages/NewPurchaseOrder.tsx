@@ -509,11 +509,13 @@ function NewPurchaseOrder() {
             : submitRefused
               ? 'Submission was refused. Check the saved order.'
               : 'The submission result was not confirmed; it may already be submitted. Check the order status before retrying.';
-          notify('error', `${order}. ${outcome} ${message}`, submitRefused || draftRefused ? outcome : undefined);
+          const refusal = submitRefused || draftRefused ? outcome : undefined;
+          notify('error', refusal && !isAtStartedLocation() ? refusal : `${order}. ${outcome} ${message}`, refusal);
         } else {
-          notify(kind, message, draftRefused
+          const refusal = draftRefused
             ? confirmedDraft ? 'The draft update was refused.' : 'The draft was refused. No order was created.'
-            : undefined);
+            : undefined;
+          notify(kind, refusal && !isAtStartedLocation() ? refusal : message, refusal);
         }
       },
       successMessage: submitStatus === 'submitted'

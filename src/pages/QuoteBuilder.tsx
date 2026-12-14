@@ -5957,7 +5957,10 @@ export default function QuoteBuilder() {
         };
         const lineFacts = (item: LocalItem) => {
           const priceFacts = linePriceFacts(item);
-          return { ...priceFacts, ...lineProductFacts(item, priceFacts) };
+          // Mason, 2026-12-14 (#3815): a line's boxes open once it has a product, so nothing is typed in a unit the
+          // product then changes. Save still lists a no-product line that holds values (filled before this).
+          const noProduct = !item.product_id;
+          return { ...priceFacts, ...lineProductFacts(item, priceFacts), noProduct, unitLocked: editLocked || noProduct };
         };
         type LineFacts = ReturnType<typeof lineFacts>;
 
@@ -6091,7 +6094,7 @@ export default function QuoteBuilder() {
           )
         );
         const linePrice = (item: LocalItem, f: LineFacts) => {
-          const { prod, allowNoUnit, unitOptions } = f;
+          const { prod, allowNoUnit, unitOptions, noProduct, unitLocked } = f;
           return (
             <>
               <div className={`${UNIT_BOX} ${
@@ -6116,7 +6119,7 @@ export default function QuoteBuilder() {
                     });
                   }}
                   aria-label="Price per unit"
-                  disabled={!item.product_id}
+                  disabled={noProduct}
                   // A stated $0 tier price shows as 0.00, not as a missing price.
                   placeholder={prod ? '0.00' : undefined}
                   className={UNIT_BOX_INPUT}
@@ -6134,7 +6137,7 @@ export default function QuoteBuilder() {
                   }
                   options={unitOptions(item.price_unit, (unit) => `/ ${unit}`)}
                   placeholder="--"
-                  disabled={editLocked || !item.product_id}
+                  disabled={unitLocked}
                   className={UNIT_SELECT}
                 />
               </div>
@@ -6190,11 +6193,8 @@ export default function QuoteBuilder() {
         const linePerAcre = (item: LocalItem) => `${item.price_per_acre != null ? fmt(item.price_per_acre) : '–'} / acre`;
         const lineParts = (item: LocalItem, n: number) => {
           const f = lineFacts(item);
-          const { prod, openPicker, allowNoUnit, unitOptions } = f;
+          const { prod, openPicker, allowNoUnit, unitOptions, noProduct, unitLocked } = f;
           const product = lineProduct(item, f);
-          // Mason, 2026-12-14 (#3815): a line's boxes open once it has a product, so nothing is typed in a unit the
-          // product then changes. Save still lists a no-product line that holds values (filled before this).
-          const noProduct = !item.product_id;
           const rate = (
             <>
               <div className={`${UNIT_BOX} border-gray-300 bg-white`}>
@@ -6229,7 +6229,7 @@ export default function QuoteBuilder() {
                   }
                   options={unitOptions(item.rate_unit, (unit) => unit)}
                   placeholder="--"
-                  disabled={editLocked || noProduct}
+                  disabled={unitLocked}
                   className={UNIT_SELECT}
                 />
               </div>

@@ -95,6 +95,8 @@ CREATE TEMP TABLE office_supplier_po_replacements (
   new_declarations text NOT NULL DEFAULT '',
   old_bill_block text NOT NULL DEFAULT '',
   new_bill_block text NOT NULL DEFAULT '',
+  old_after_lock_context text NOT NULL DEFAULT '',
+  new_after_lock_context text NOT NULL DEFAULT '',
   old_actor_check text NOT NULL DEFAULT '',
   new_actor_check text NOT NULL DEFAULT '',
   old_actor_exception text NOT NULL DEFAULT '',
@@ -150,6 +152,20 @@ SET old_context = E'  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
     new_declarations = E'DECLARE\n  v_is_admin boolean;\n  v_is_sales_rep boolean;\n  v_is_office boolean;\n  v_has_purchase_orders_access boolean;\n  v_po record;',
     old_bill_block = E'  IF v_active_bill_count > 0 THEN\n    RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.'',\n      v_po.po_number, v_active_bill_count;\n  END IF;',
     new_bill_block = E'  IF v_active_bill_count > 0 THEN\n    IF v_is_office THEN\n      RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: an active vendor bill prevents this PO from being cancelled. Contact an administrator.'';\n    END IF;\n    RAISE EXCEPTION ''PO_HAS_ACTIVE_BILLS: cannot cancel PO % — % active vendor bill(s) reference it. Void the bill(s) first.'',\n      v_po.po_number, v_active_bill_count;\n  END IF;'
+WHERE signature = 'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)';
+
+UPDATE office_supplier_po_replacements
+SET old_after_lock_context = E'IF NOT FOUND THEN RAISE EXCEPTION ''PURCHASE_ORDER_NOT_FOUND''; END IF;',
+    new_after_lock_context = E'IF NOT FOUND THEN RAISE EXCEPTION ''PURCHASE_ORDER_NOT_FOUND''; END IF;\n  -- Revalidate every actor after the PO row lock. Hold the caller profile through commit so role,
+  -- active state or Page Access cannot change between authorization and side effects. Profile updates
+  -- do not acquire PO row locks, so this PO-then-profile order has no reverse lock dependency.\n  PERFORM 1 FROM public.profiles WHERE id = v_actor FOR SHARE;\n  SELECT public.is_admin(), public.is_sales_rep(), public.is_office(), public.caller_page_allowed(''purchase-orders'')\n    INTO v_is_admin, v_is_sales_rep, v_is_office, v_has_purchase_orders_access;\n  IF NOT (v_is_admin OR v_is_sales_rep OR (v_is_office AND v_has_purchase_orders_access)) THEN\n    RAISE EXCEPTION ''INSUFFICIENT_ROLE'';\n  END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_SUBMIT_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;'
+WHERE signature = 'public._section9_submit_purchase_order_serialized(uuid,uuid,text)';
+
+UPDATE office_supplier_po_replacements
+SET old_after_lock_context = E'IF NOT FOUND THEN RAISE EXCEPTION ''Purchase order not found''; END IF;',
+    new_after_lock_context = E'IF NOT FOUND THEN RAISE EXCEPTION ''Purchase order not found''; END IF;\n  -- Revalidate every actor after the PO row lock, before cancellation checks or writes. Hold the
+  -- caller profile through commit so role, active state or Page Access cannot change during the
+  -- mutation. Profile updates do not acquire PO row locks, avoiding a reverse lock dependency.\n  PERFORM 1 FROM public.profiles WHERE id = v_actor FOR SHARE;\n  SELECT public.is_admin(), public.is_sales_rep(), public.is_office(), public.caller_page_allowed(''purchase-orders'')\n    INTO v_is_admin, v_is_sales_rep, v_is_office, v_has_purchase_orders_access;\n  IF NOT (v_is_admin OR v_is_sales_rep OR (v_is_office AND v_has_purchase_orders_access)) THEN\n    RAISE EXCEPTION ''INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders'';\n  END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;'
 WHERE signature = 'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)';
 
 UPDATE office_supplier_po_replacements
@@ -506,6 +522,18 @@ BEGIN
   FOR UPDATE;
 
   IF NOT FOUND THEN RAISE EXCEPTION 'PURCHASE_ORDER_NOT_FOUND'; END IF;
+  -- Revalidate every actor after the PO row lock. Hold the caller profile through commit so role,
+  -- active state or Page Access cannot change between authorization and side effects. Profile updates
+  -- do not acquire PO row locks, so this PO-then-profile order has no reverse lock dependency.
+  PERFORM 1 FROM public.profiles WHERE id = v_actor FOR SHARE;
+  SELECT public.is_admin(), public.is_sales_rep(), public.is_office(), public.caller_page_allowed('purchase-orders')
+    INTO v_is_admin, v_is_sales_rep, v_is_office, v_has_purchase_orders_access;
+  IF NOT (v_is_admin OR v_is_sales_rep OR (v_is_office AND v_has_purchase_orders_access)) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE';
+  END IF;
+  IF v_is_office AND current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'OFFICE_SUBMIT_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction';
+  END IF;
   IF v_status <> 'draft' THEN
     RAISE EXCEPTION 'PO_SUBMIT_REQUIRES_DRAFT: %', v_status;
   END IF;
@@ -577,6 +605,18 @@ BEGIN
 
   SELECT * INTO v_po FROM purchase_orders WHERE id = p_po_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Purchase order not found'; END IF;
+  -- Revalidate every actor after the PO row lock, before cancellation checks or writes. Hold the
+  -- caller profile through commit so role, active state or Page Access cannot change during the
+  -- mutation. Profile updates do not acquire PO row locks, avoiding a reverse lock dependency.
+  PERFORM 1 FROM public.profiles WHERE id = v_actor FOR SHARE;
+  SELECT public.is_admin(), public.is_sales_rep(), public.is_office(), public.caller_page_allowed('purchase-orders')
+    INTO v_is_admin, v_is_sales_rep, v_is_office, v_has_purchase_orders_access;
+  IF NOT (v_is_admin OR v_is_sales_rep OR (v_is_office AND v_has_purchase_orders_access)) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders';
+  END IF;
+  IF v_is_office AND current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction';
+  END IF;
 
   IF v_po.status = 'cancelled' THEN
     v_result := jsonb_build_object('status', 'already_cancelled', 'po_id', p_po_id, 'po_number', v_po.po_number);
@@ -657,13 +697,14 @@ BEGIN
     v_expected := replace(v_expected, r.old_gate, r.new_gate);
     IF r.old_message <> '' THEN v_expected := replace(v_expected, r.old_message, r.new_message); END IF;
     IF r.old_context <> '' THEN v_expected := replace(v_expected, r.old_context, r.new_context); END IF;
+    IF r.old_after_lock_context <> '' THEN v_expected := replace(v_expected, r.old_after_lock_context, r.new_after_lock_context); END IF;
     IF r.old_declarations <> '' THEN v_expected := replace(v_expected, r.old_declarations, r.new_declarations); END IF;
     IF r.old_bill_block <> '' THEN v_expected := replace(v_expected, r.old_bill_block, r.new_bill_block); END IF;
     IF r.old_actor_check <> '' THEN v_expected := replace(v_expected, r.old_actor_check, r.new_actor_check); END IF;
     IF r.old_actor_exception <> '' THEN v_expected := replace(v_expected, r.old_actor_exception, r.new_actor_exception); END IF;
     IF replace((SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure(r.signature)),chr(13),'')
        IS DISTINCT FROM replace(v_expected,chr(13),'') THEN
-      RAISE EXCEPTION 'OFFICE_PO_POSTFLIGHT: % changed beyond its approved role check and cancel wording', r.signature;
+      RAISE EXCEPTION 'OFFICE_PO_POSTFLIGHT: % changed beyond its approved role gates, lock revalidation, or cancel wording', r.signature;
     END IF;
   END LOOP;
 

@@ -85,7 +85,9 @@ CREATE TEMP TABLE office_po_reverse_replacements(
   new_actor_check text NOT NULL DEFAULT '',
   old_actor_check text NOT NULL DEFAULT '',
   new_actor_exception text NOT NULL DEFAULT '',
-  old_actor_exception text NOT NULL DEFAULT ''
+  old_actor_exception text NOT NULL DEFAULT '',
+  new_after_lock_context text NOT NULL DEFAULT '',
+  old_after_lock_context text NOT NULL DEFAULT ''
 ) ON COMMIT DROP;
 
 INSERT INTO office_po_reverse_replacements(signature,old_gate,old_message,new_gate,new_message) VALUES
@@ -147,6 +149,16 @@ SET new_actor_check = 'IF p_performed_by IS NOT NULL AND p_performed_by IS DISTI
 WHERE signature IN ('public.cancel_purchase_order(uuid,text,uuid,text)',
                     'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)');
 
+UPDATE office_po_reverse_replacements
+SET new_after_lock_context = E'IF NOT FOUND THEN RAISE EXCEPTION ''PURCHASE_ORDER_NOT_FOUND''; END IF;\n  -- Revalidate every actor after the PO row lock. Hold the caller profile through commit so role,\n  -- active state or Page Access cannot change between authorization and side effects. Profile updates\n  -- do not acquire PO row locks, so this PO-then-profile order has no reverse lock dependency.\n  PERFORM 1 FROM public.profiles WHERE id = v_actor FOR SHARE;\n  SELECT public.is_admin(), public.is_sales_rep(), public.is_office(), public.caller_page_allowed(''purchase-orders'')\n    INTO v_is_admin, v_is_sales_rep, v_is_office, v_has_purchase_orders_access;\n  IF NOT (v_is_admin OR v_is_sales_rep OR (v_is_office AND v_has_purchase_orders_access)) THEN\n    RAISE EXCEPTION ''INSUFFICIENT_ROLE'';\n  END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_SUBMIT_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;',
+    old_after_lock_context = E'IF NOT FOUND THEN RAISE EXCEPTION ''PURCHASE_ORDER_NOT_FOUND''; END IF;'
+WHERE signature = 'public._section9_submit_purchase_order_serialized(uuid,uuid,text)';
+
+UPDATE office_po_reverse_replacements
+SET new_after_lock_context = E'IF NOT FOUND THEN RAISE EXCEPTION ''Purchase order not found''; END IF;\n  -- Revalidate every actor after the PO row lock, before cancellation checks or writes. Hold the\n  -- caller profile through commit so role, active state or Page Access cannot change during the\n  -- mutation. Profile updates do not acquire PO row locks, avoiding a reverse lock dependency.\n  PERFORM 1 FROM public.profiles WHERE id = v_actor FOR SHARE;\n  SELECT public.is_admin(), public.is_sales_rep(), public.is_office(), public.caller_page_allowed(''purchase-orders'')\n    INTO v_is_admin, v_is_sales_rep, v_is_office, v_has_purchase_orders_access;\n  IF NOT (v_is_admin OR v_is_sales_rep OR (v_is_office AND v_has_purchase_orders_access)) THEN\n    RAISE EXCEPTION ''INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders'';\n  END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;',
+    old_after_lock_context = E'IF NOT FOUND THEN RAISE EXCEPTION ''Purchase order not found''; END IF;'
+WHERE signature = 'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)';
+
 DO $preflight$
 DECLARE v_xid text; v_count integer;
 BEGIN
@@ -203,8 +215,8 @@ BEGIN
     SELECT 1 FROM (VALUES
       ('public.submit_purchase_order(uuid,uuid,text)','23e4f12cc2a2196dac1fc12201997b5a'),
       ('public.cancel_purchase_order(uuid,text,uuid,text)','62497f0b26cf05242c5a349393daa3bb'),
-      ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)','0dca16d23b205f36d0ae0caa0bc32fcf'),
-      ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)','de697a1c7b6e4110795df9bd1fde7cf9'),
+      ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)','f0e932bf384065edff68e81e546ba361'),
+      ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)','d9ac0dea687c5d630a424d6d6a4575bf'),
       ('public._submit_purchase_order_replay_impl_20261015(uuid,uuid,text)','288dd9fe46876b3c1f6e3c74ae324066'),
       ('public._cancel_purchase_order_replay_impl_20261015(uuid,text,uuid,text)','5f625a2eec88ecb6b1685e2bcfe5465f'),
       ('public.is_office()','71c198844ddb03f8d86ce7035de8eb55')
@@ -488,6 +500,9 @@ BEGIN
   FOR r IN SELECT * FROM pg_temp.office_po_reverse_replacements LOOP
     SELECT prosrc INTO STRICT v_expected FROM pg_temp.office_po_reverse_before WHERE signature=r.signature;
     v_expected := replace(v_expected,chr(13),'');
+    -- Remove the added post-lock block before restoring the original role gate, because the block
+    -- itself contains the same authorization predicate as the top-of-function gate.
+    IF r.new_after_lock_context<>'' THEN v_expected:=replace(v_expected,r.new_after_lock_context,r.old_after_lock_context); END IF;
     v_expected := replace(v_expected,r.new_gate,r.old_gate);
     IF r.new_message<>'' THEN v_expected:=replace(v_expected,r.new_message,r.old_message); END IF;
     IF r.new_context<>'' THEN v_expected:=replace(v_expected,r.new_context,r.old_context); END IF;

@@ -5,11 +5,12 @@
  * separate authenticated Office credentials. No live database or business rows are used.
  */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  ROOT, USERS, id, claims, buildContainer, applyAsOneMessage, removeContainer,
+  ROOT, USERS, NAME, id, claims, buildContainer, applyAsOneMessage, removeContainer,
   seedUsers, seed, attempt, asUser, scalar, psql
 } from './undo-paths/harness.mjs';
 import { functionContractSql } from '../../.claude/hooks/live-testdata-lib.mjs';
@@ -63,9 +64,63 @@ function officeCall(sql, { commit = true } = {}) {
 }
 
 function setOfficeDeniedPages(pages, key) {
+  setProfileRoleAndDeniedPages(OFFICE, 'office', pages, key);
+}
+
+function setProfileRoleAndDeniedPages(uid, role, pages, key) {
   const pageArray = pages.length ? `ARRAY[${pages.map((page) => `'${page}'`).join(', ')}]::text[]` : `ARRAY[]::text[]`;
-  const result = attempt(ADMIN, asUser(`r := public.admin_update_profile('${OFFICE}', NULL, NULL, NULL, NULL, ${pageArray}, '${key}')::text; v := r;`), { commit: true });
-  assert.match(result, /^ok\|/i, `admin could not set Office Page Access: ${result}`);
+  const result = attempt(ADMIN, asUser(`r := public.admin_update_profile('${uid}', '${role}', NULL, NULL, NULL, ${pageArray}, '${key}')::text; v := r;`), { commit: true });
+  assert.match(result, /^ok\|/i, `admin could not set role/Page Access for ${uid}: ${result}`);
+}
+
+async function proveOfficeRevocationDuringPoLock({ poId, action, appName, key, actorId = OFFICE,
+  revoke = () => setOfficeDeniedPages(['purchase-orders'], `${key}-revoke`),
+  restore = () => setOfficeDeniedPages([], `${key}-restore`) }) {
+  const args = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
+  const owner = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  let ownerOutput = '';
+  owner.stdout.on('data', (chunk) => { ownerOutput += chunk.toString(); });
+  owner.stderr.on('data', (chunk) => { ownerOutput += chunk.toString(); });
+  owner.stdin.write(`BEGIN; SELECT id FROM public.purchase_orders WHERE id='${poId}' FOR UPDATE; SELECT 'PO_LOCK_HELD';\n`);
+  const waitUntil = async (condition, label, timeoutMs = 10000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!condition()) {
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}: ${ownerOutput}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  };
+  let waiter;
+  let waiterOutput = '';
+  try {
+    await waitUntil(() => ownerOutput.includes('PO_LOCK_HELD'), 'PO row lock');
+    const operation = action === 'submit'
+      ? `public.submit_purchase_order('${poId}', '${actorId}', '${key}')`
+      : `public.cancel_purchase_order('${poId}', 'delayed lock denial proof', NULL, '${key}')`;
+    waiter = spawn('docker', ['exec', '-i', '-e', `PGAPPNAME=${appName}`, NAME, ...args.slice(3)], { stdio: ['pipe', 'pipe', 'pipe'] });
+    waiter.stdout.on('data', (chunk) => { waiterOutput += chunk.toString(); });
+    waiter.stderr.on('data', (chunk) => { waiterOutput += chunk.toString(); });
+    waiter.stdin.end(`BEGIN;\n${claims(actorId)}\nSET LOCAL ROLE authenticated;\nDO $probe$ DECLARE r jsonb; BEGIN BEGIN r := ${operation}; RAISE NOTICE 'WAIT_RESULT|SUCCESS'; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'WAIT_RESULT|%|%', SQLSTATE, SQLERRM; END; END $probe$;\nRESET ROLE; COMMIT;\n`);
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      if (scalar(`SELECT COALESCE(wait_event_type, '') FROM pg_stat_activity WHERE application_name='${appName}';`) === 'Lock') break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(scalar(`SELECT COALESCE(wait_event_type, '') FROM pg_stat_activity WHERE application_name='${appName}';`),
+      'Lock', `${action} call demonstrably waits for the locked PO row`);
+    revoke();
+    owner.stdin.end('COMMIT;\n');
+    const waiterCode = await new Promise((resolve, reject) => {
+      waiter.once('error', reject);
+      waiter.once('close', resolve);
+    });
+    assert.equal(waiterCode, 0, `${action} waiter exits cleanly: ${waiterOutput}`);
+    assert.match(waiterOutput, /WAIT_RESULT\|P0001\|INSUFFICIENT_ROLE/i,
+      `${action} rechecks Office access after its PO lock wait: ${waiterOutput}`);
+  } finally {
+    if (owner.exitCode === null && !owner.stdin.writableEnded) owner.stdin.end('ROLLBACK;\n');
+    if (waiter && waiter.exitCode === null && !waiter.stdin.writableEnded) waiter.stdin.end();
+  }
+  restore();
 }
 
 function attemptAtRepeatableRead(uid, sqlExpression, { commit = false } = {}) {
@@ -139,13 +194,13 @@ try {
     'public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)|b9ba7461f10f9674b7712e8ba5ce5523',
     'public submit allowlist contract matches migrated code');
   assert.equal(scalar(functionContractSql(['public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'])),
-    'public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)|65d011dd0cf1a11a98e3aa7f91617cad',
+    'public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)|e25f6689ee811eac00c2719fa092bd8f',
     'serialized submit allowlist contract matches migrated code');
   assert.equal(scalar(functionContractSql(['public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'])),
     'public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)|f5e96b45d2ca553c01502eb67183f003',
     'public cancel allowlist contract matches migrated code');
   assert.equal(scalar(functionContractSql(['public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'])),
-    'public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)|77822b0fb53b58bddd9c094a61dd68f4',
+    'public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)|84671d9db6ad352bcb5c64db73748f53',
     'serialized cancel allowlist contract matches migrated code');
   const allowlist = JSON.parse(readFileSync(path.join(ROOT, 'scripts/db-invariant-sweeps/allowlist.json'), 'utf8')).entries;
   const candidateSubmitAllowlist = allowlist.find((entry) => entry.predicate === 'actor-forgery'
@@ -158,21 +213,30 @@ try {
   assert.equal(candidateSubmitAllowlist.reviewed_contracts['public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'],
     'b9ba7461f10f9674b7712e8ba5ce5523');
   assert.equal(candidateSubmitAllowlist.reviewed_contracts['public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'],
-    '65d011dd0cf1a11a98e3aa7f91617cad');
+    'e25f6689ee811eac00c2719fa092bd8f');
   assert.equal(candidateCancelAllowlist.reviewed_contracts['public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'],
     'f5e96b45d2ca553c01502eb67183f003');
   assert.equal(candidateCancelAllowlist.reviewed_contracts['public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'],
-    '77822b0fb53b58bddd9c094a61dd68f4');
-  const rollbackSubmitAllowlist = allowlist.find((entry) => entry.predicate === 'actor-forgery'
+    '84671d9db6ad352bcb5c64db73748f53');
+  const postM8RollbackSubmit = allowlist.find((entry) => entry.predicate === 'actor-forgery'
     && entry.violation_key === 'submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'
-    && entry.dated === '2026-12-12');
-  const rollbackCancelAllowlist = allowlist.find((entry) => entry.predicate === 'actor-forgery'
+    && entry.dated === '2026-09-12');
+  const postM8RollbackCancel = allowlist.find((entry) => entry.predicate === 'actor-forgery'
     && entry.violation_key === 'cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'
-    && entry.dated === '2026-12-12');
-  assert.equal(rollbackSubmitAllowlist.reviewed_contracts['public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'],
-    'f82f9fda2dafc054ee0a31bbcd78494c', 'pre-Office submit contract remains available for rollback');
-  assert.equal(rollbackCancelAllowlist.reviewed_contracts['public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'],
-    '857c474e1b3e8da4aa7927cdbb3e16e4', 'pre-Office cancel contract remains available for rollback');
+    && entry.dated === '2026-09-12');
+  assert.ok(postM8RollbackSubmit && postM8RollbackCancel, 'origin/staging pre-Office rollback entries exist');
+  assert.equal(postM8RollbackSubmit.reviewed_contracts['public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'],
+    'f82f9fda2dafc054ee0a31bbcd78494c', 'pre-Office entry retains the exact public submit definition');
+  assert.equal(postM8RollbackSubmit.reviewed_contracts['public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)'],
+    '6c9c70d93fcb6372dceea45535c5d200', 'pre-Office entry pins the serialized submit definition');
+  assert.equal(postM8RollbackCancel.reviewed_contracts['public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'],
+    '857c474e1b3e8da4aa7927cdbb3e16e4', 'pre-Office entry retains the exact public cancel definition');
+  assert.equal(postM8RollbackCancel.reviewed_contracts['public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)'],
+    '34987663d1aba2c5634c345b211b8d31', 'pre-Office entry pins the serialized cancel definition');
+  for (const entry of [postM8RollbackSubmit, postM8RollbackCancel]) {
+    assert.equal(Object.hasOwn(entry.reviewed_contracts, 'public.is_office()'), false,
+      'pre-Office entry does not depend on is_office, which M8 rollback drops');
+  }
   const migrationSql = readFileSync(MIGRATION, 'utf8').replace(/\r\n/g, '\n');
   const migrationHash = createHash('sha256').update(migrationSql, 'utf8').digest('hex');
   const noteBeforeApply = readFileSync(path.join(ROOT, 'docs/reference/migrations.d/20270426200000_office_supplier_po_actions.md'), 'utf8');
@@ -202,7 +266,12 @@ try {
     '2', 'both submit authorization layers enforce Office Read Committed transactions');
   assert.equal(scalar(`SELECT ((length(prosrc) - length(replace(prosrc, 'public.is_office()', '')))
     / length('public.is_office()'))::text FROM pg_proc WHERE oid = 'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)'::regprocedure;`),
-    '1', 'Office status is read once and cached before the cancellation authorization and bill-count branch');
+    '2', 'cancellation caches initial Office status and rechecks it after locking the PO');
+  assert.equal(scalar(`SELECT count(*)::text FROM pg_proc WHERE oid IN (
+      'public._section9_submit_purchase_order_serialized(uuid,uuid,text)'::regprocedure,
+      'public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)'::regprocedure)
+      AND prosrc LIKE '%FROM public.profiles WHERE id = v_actor FOR SHARE%';`),
+    '2', 'serialized writes hold every caller profile through commit after the PO lock');
   assert.equal(scalar(`SELECT count(*)::text FROM pg_proc WHERE oid IN (
       'public.submit_purchase_order(uuid,uuid,text)'::regprocedure,
       'public.cancel_purchase_order(uuid,text,uuid,text)'::regprocedure,
@@ -218,6 +287,50 @@ try {
   fixture();
 
   const po = saveDraft('OFFICE-3608-SUBMIT');
+  const lockWaitSubmitPo = saveDraft('OFFICE-3608-LOCK-WAIT-SUBMIT');
+  const onOrderBeforeLockSubmit = Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id='${PRODUCT}' AND location='Main Warehouse';`));
+  const submitEventsBeforeLockWait = scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id='${lockWaitSubmitPo}';`);
+  await proveOfficeRevocationDuringPoLock({ poId: lockWaitSubmitPo, action: 'submit', appName: 'office-po-lock-submit', key: 'office-3608-lock-submit' });
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${lockWaitSubmitPo}';`), 'draft', 'revoked submit remains a draft after its lock wait');
+  assert.equal(Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id='${PRODUCT}' AND location='Main Warehouse';`)), onOrderBeforeLockSubmit,
+    'revoked submit does not change on-order inventory');
+  assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id='${lockWaitSubmitPo}';`), submitEventsBeforeLockWait,
+    'revoked submit does not create activity events');
+  const lockWaitCancelPo = saveDraft('OFFICE-3608-LOCK-WAIT-CANCEL');
+  submitAsRep(lockWaitCancelPo, 'office-3608-lock-cancel-submit');
+  const onOrderBeforeLockCancel = Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id='${PRODUCT}' AND location='Main Warehouse';`));
+  const cancelEventsBeforeLockWait = scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id='${lockWaitCancelPo}';`);
+  await proveOfficeRevocationDuringPoLock({ poId: lockWaitCancelPo, action: 'cancel', appName: 'office-po-lock-cancel', key: 'office-3608-lock-cancel' });
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${lockWaitCancelPo}';`), 'submitted', 'revoked cancel leaves the submitted PO unchanged');
+  assert.equal(Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id='${PRODUCT}' AND location='Main Warehouse';`)), onOrderBeforeLockCancel,
+    'revoked cancel does not change on-order inventory');
+  assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id='${lockWaitCancelPo}';`), cancelEventsBeforeLockWait,
+    'revoked cancel does not create activity events');
+  const demotedRepSubmitPo = saveDraft('OFFICE-3608-REP-DEMOTION-SUBMIT');
+  const onOrderBeforeRepDemotionSubmit = Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id='${PRODUCT}' AND location='Main Warehouse';`));
+  const repSubmitEventsBefore = scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id='${demotedRepSubmitPo}';`);
+  await proveOfficeRevocationDuringPoLock({ poId: demotedRepSubmitPo, action: 'submit', actorId: REP,
+    appName: 'rep-to-office-lock-submit', key: 'office-3608-rep-lock-submit',
+    revoke: () => setProfileRoleAndDeniedPages(REP, 'office', ['purchase-orders'], 'office-3608-rep-demote-submit'),
+    restore: () => setProfileRoleAndDeniedPages(REP, 'sales_rep', [], 'office-3608-rep-restore-submit') });
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${demotedRepSubmitPo}';`), 'draft', 'Rep changed to denied Office cannot submit after waiting');
+  assert.equal(Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id='${PRODUCT}' AND location='Main Warehouse';`)), onOrderBeforeRepDemotionSubmit,
+    'Rep-to-denied-Office submit leaves on-order inventory unchanged');
+  assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id='${demotedRepSubmitPo}';`), repSubmitEventsBefore,
+    'Rep-to-denied-Office submit creates no activity');
+  const demotedRepCancelPo = saveDraft('OFFICE-3608-REP-DEMOTION-CANCEL');
+  submitAsRep(demotedRepCancelPo, 'office-3608-rep-lock-cancel-submit');
+  const onOrderBeforeRepDemotionCancel = Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id='${PRODUCT}' AND location='Main Warehouse';`));
+  const repCancelEventsBefore = scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id='${demotedRepCancelPo}';`);
+  await proveOfficeRevocationDuringPoLock({ poId: demotedRepCancelPo, action: 'cancel', actorId: REP,
+    appName: 'rep-to-office-lock-cancel', key: 'office-3608-rep-lock-cancel',
+    revoke: () => setProfileRoleAndDeniedPages(REP, 'office', ['purchase-orders'], 'office-3608-rep-demote-cancel'),
+    restore: () => setProfileRoleAndDeniedPages(REP, 'sales_rep', [], 'office-3608-rep-restore-cancel') });
+  assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${demotedRepCancelPo}';`), 'submitted', 'Rep changed to denied Office cannot cancel after waiting');
+  assert.equal(Number(scalar(`SELECT quantity_on_order FROM public.inventory WHERE product_id='${PRODUCT}' AND location='Main Warehouse';`)), onOrderBeforeRepDemotionCancel,
+    'Rep-to-denied-Office cancel leaves on-order inventory unchanged');
+  assert.equal(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_id='${demotedRepCancelPo}';`), repCancelEventsBefore,
+    'Rep-to-denied-Office cancel creates no activity');
   const lineCount = attempt(OFFICE, asUser(`SELECT count(*) INTO n FROM public.purchase_orders WHERE id = '${po}';
     IF n <> 1 THEN RAISE EXCEPTION 'Office cannot read PO header'; END IF;
     SELECT count(*) INTO n FROM public.purchase_order_items WHERE purchase_order_id = '${po}'; v := n::text;`));

@@ -525,7 +525,7 @@
       "suspect_param": "p_performed_by",
       "reviewed_contracts": {
         "auth.uid()": "d0f4a847e4284ab3265335fd66ce2a12",
-        "public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "77822b0fb53b58bddd9c094a61dd68f4",
+        "public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "84671d9db6ad352bcb5c64db73748f53",
         "public._cancel_purchase_order_replay_impl_20261015(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "7c220ceec99b5df12e8003268d695860",
         "public.caller_page_allowed(p_page text)": "d569eee40ca56b61a98d58ba4a1a681d",
         "public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "f5e96b45d2ca553c01502eb67183f003",
@@ -537,14 +537,13 @@
     {
       "predicate": "actor-forgery",
       "violation_key": "cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)",
-      "justification": "Current deployed pre-Office-permission contract retained for safe rollback: active admins and sales reps were allowed; Office was not. Keep this exact body and helper pin beside the candidate contract so either side is recognized only when its complete definition and dependencies match.",
-      "dated": "2026-12-12",
+      "justification": "Live pg_get_functiondef semantic review 2026-09-12, independently traced by RLS/migration reviewers for mutators and inspected by coordinator for the two read-only grouping reports. Public wrapper locks/forwards only; owner-only _section9_cancel_purchase_order_serialized binds auth.uid() (body line10), rejects non-null differing actor (12-14), role-gates bound actor (15-17), writes actor from v_actor (56,67). This is scanner noise, not an accepted actor-forgery hole. Exception matches only the reviewed suspect parameter and exact function/dependency definition, owner, and effective EXECUTE contracts; missing or changed contracts leave the finding visible.",
+      "dated": "2026-09-12",
       "suspect_param": "p_performed_by",
       "reviewed_contracts": {
         "auth.uid()": "d0f4a847e4284ab3265335fd66ce2a12",
         "public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "34987663d1aba2c5634c345b211b8d31",
         "public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "857c474e1b3e8da4aa7927cdbb3e16e4",
-        "public.is_office()": "ec7d8c1bcc8b9721d8385e11340867a4",
         "public.is_admin()": "8c4f9cb1ee80faa22ed435f970e2fd9f",
         "public.is_sales_rep()": "b8de9969af7ef55d133e7b20758ff1a0"
       }
@@ -838,7 +837,7 @@
       "suspect_param": "p_performed_by",
       "reviewed_contracts": {
         "auth.uid()": "d0f4a847e4284ab3265335fd66ce2a12",
-        "public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "65d011dd0cf1a11a98e3aa7f91617cad",
+        "public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "e25f6689ee811eac00c2719fa092bd8f",
         "public._submit_purchase_order_replay_impl_20261015(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "70781b967aadc1ef6beb18603140ca1f",
         "public.caller_page_allowed(p_page text)": "d569eee40ca56b61a98d58ba4a1a681d",
         "public.is_admin()": "8c4f9cb1ee80faa22ed435f970e2fd9f",
@@ -850,16 +849,15 @@
     {
       "predicate": "actor-forgery",
       "violation_key": "submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)",
-      "justification": "Current deployed pre-Office-permission contract retained for safe rollback: active admins and sales reps were allowed; Office was not. Keep this exact body and helper pin beside the candidate contract so either side is recognized only when its complete definition and dependencies match.",
-      "dated": "2026-12-12",
+      "justification": "Live pg_get_functiondef semantic review 2026-09-12, independently traced by RLS/migration reviewers for mutators and inspected by coordinator for the two read-only grouping reports. Owner-only _section9_submit_purchase_order_serialized binds auth.uid(), strictly rejects p_performed_by IS DISTINCT FROM v_actor before replay/mutation, then active is_admin() OR is_sales_rep(). This is scanner noise, not an accepted actor-forgery hole. Exception matches only the reviewed suspect parameter and exact function/dependency definition, owner, and effective EXECUTE contracts; missing or changed contracts leave the finding visible.",
+      "dated": "2026-09-12",
       "suspect_param": "p_performed_by",
       "reviewed_contracts": {
         "auth.uid()": "d0f4a847e4284ab3265335fd66ce2a12",
         "public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "6c9c70d93fcb6372dceea45535c5d200",
         "public.is_admin()": "8c4f9cb1ee80faa22ed435f970e2fd9f",
         "public.is_sales_rep()": "b8de9969af7ef55d133e7b20758ff1a0",
-        "public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "f82f9fda2dafc054ee0a31bbcd78494c",
-        "public.is_office()": "ec7d8c1bcc8b9721d8385e11340867a4"
+        "public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "f82f9fda2dafc054ee0a31bbcd78494c"
       }
     },
     {

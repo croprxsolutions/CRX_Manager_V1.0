@@ -548,6 +548,14 @@ RETURNS text LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
          (SELECT count(*) FROM identities WHERE status = 'active' AND ingredient_status = 'active')
       OR EXISTS (SELECT 1 FROM entries WHERE (NULLIF(e->>'conflict', '') NOT IN ('false', 'null') OR e->>'ambiguous' = 'true'))
       THEN 'Ingredient list not confirmed: inconsistent identities'
+    -- The EPA writer reports changed percentages without replacing a populated value.
+    WHEN EXISTS (
+      SELECT FROM checked c JOIN entries e USING (ordinal)
+      JOIN public.product_parent_ingredients r ON r.id = c.matched_id::uuid
+      WHERE r.source = 'epa_lookup' AND jsonb_typeof(e.e->'strength') = 'number'
+        AND (r.strength_unit IS DISTINCT FROM 'pct_ww' OR r.strength_basis IS DISTINCT FROM 'active_ingredient'
+             OR to_jsonb(r.strength_value) IS DISTINCT FROM e.e->'strength')
+    ) THEN 'EPA strength differs: check the printed label'
   END FROM verdict v;
 $$;
 
@@ -676,7 +684,8 @@ BEGIN
        AND c.status IN ('proposed','held','rejected','superseded')
        AND ((c.link_kind = 'parent' AND c.link_id = p_parent AND v_parent = v_number)
          OR (c.link_kind = 'size' AND c.link_id = p_product AND v_size = v_number))
-       AND (c.status = 'held' OR public._cmp_epa_identity_problem(p_parent, c.epa_input->'ingredients') IS NOT NULL)
+       AND ((c.status = 'held' AND c.hold_reason IS DISTINCT FROM 'chemistry_changed')
+         OR public._cmp_epa_identity_problem(p_parent, c.epa_input->'ingredients') IS NOT NULL)
        AND NOT EXISTS (
          SELECT FROM public.epa_chemistry_proposals resolved JOIN public.epa_lookups lr ON lr.id = resolved.lookup_id
          WHERE resolved.parent_id = p_parent AND resolved.epa_registration = v_number

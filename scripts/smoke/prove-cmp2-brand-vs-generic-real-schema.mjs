@@ -719,6 +719,31 @@ try {
       END IF;
     END LOOP;
   `);
+  checks('P15 a newer EPA percentage cannot silently leave an older EPA strength in use', `
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.product_parent_ingredients SET source = 'epa_lookup', strength_unit = 'pct_ww',
+      strength_basis = 'active_ingredient' WHERE parent_id = '${P.brand}' AND ingredient_id = '${A.gly}';
+    SET LOCAL session_replication_role = origin;
+    ASSERT public._cmp_epa_problem('${P.brand}', '${S.brand1}') IS NULL;
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.epa_chemistry_proposals SET epa_input = jsonb_set(epa_input, '{ingredients,0,strength}', '4.1')
+      WHERE parent_id = '${P.brand}';
+    SET LOCAL session_replication_role = origin;
+    ${compareSize(P.brand, S.brand1)}
+    ASSERT r->>'problems' LIKE '%EPA strength differs%' AND r->>'copy_status' = 'none'
+      AND r#>'{build,price_per_acre}' = 'null', r::text;
+  `);
+  checks('P15 a pending list held only for a label edit does not invalidate the verified ingredients', `
+    INSERT INTO public.epa_registration_seed_run (seeded_by, rup_default, fingerprint)
+      VALUES ('${ADMIN}', 'unknown', 'invented-cmp2-proof') ON CONFLICT (id) DO NOTHING;
+    ${recordEpa(P.brand, '90000-1001', epaResult('90000-1001', fixtureActives), 'list-before-correction')}
+    u := (r2->>'proposal_id')::uuid;
+    ${correctStrength(P.brand, A.gly, '90000-1001', '2.090', 'acid_equivalent', 'cmp2-correct-while-pending')}
+    ${asUser(`r2 := public.commit_epa_proposal(u, 1, '[]', 'cmp2-check-hold');`)}
+    ASSERT r2->>'status' = 'held' AND r2->>'hold_reason' = 'chemistry_changed', r2::text;
+    ${compareSize(P.brand, S.brand1)}
+    ASSERT r#>'{build,price_per_acre}' <> 'null', r::text;
+  `);
   checks('P15 app EPA lookup, record and commit reverify the full current list; conflict and transfer block later economics', `
     INSERT INTO public.epa_registration_seed_run (seeded_by, rup_default, fingerprint)
       VALUES ('${ADMIN}', 'unknown', 'invented-cmp2-proof') ON CONFLICT (id) DO NOTHING;

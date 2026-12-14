@@ -12,5 +12,7 @@
 7. Claude must confirm migration ordering against the live ledger before any separately authorized application, reconcile the record afterward and refresh the schema registry.
 8. If several packages share one registration and the family has none, the current lookup selects a single package. Another size cannot borrow its check. An admin should verify the actual family registration and check it if it applies. Otherwise the affected size stays unavailable pending a package-specific lookup option.
 9. A gap in the recorded pricing revisions, including after a notes-only change, can leave a genuine zero unconfirmed. Keep that comparison unavailable until the pricing history supports the whole sequence. A future pricing change could record unchanged amounts for such revisions.
+10. A package can leave the active catalog between loading the picker and pricing a scenario. The server refuses an out-of-selection swap. Use Refresh to reload the available sizes and remove obsolete drafts. A later improvement could refresh automatically after that refusal.
+11. The label editor accepts registrations linked through delivery brands. Those corrections remain valid catalog records, but their precision cannot support a close comparison unless the sellable registration also agrees. Repeating such a check can record an additional revision. Show this limitation before saving in a future label editor update.
 
 See the [package A contract](../../plans/2026-12-09-product-CMP2A-CONTRACT.md) for the evidence, unit and ranking rules.

@@ -269,6 +269,18 @@ test('an admin sets, changes and clears the rep; it tracks as a change, saves, a
   await expect(repBox(page)).toContainText(rep.name);
   await pickRep(page, otherAdmin.name);
   await addLine(page);
+  // New again from this unsaved new quote, after Discard changes: still a blank screen (Mason 2026-12-14, Sol r10 HIGH).
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Quote/Booking' }).click();
+  await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
+  await expect(page).toHaveURL(/\/quotes\/new$/);
+  await expect(page.getByRole('combobox', { name: 'Customer', exact: true })).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Select product', exact: true })).toHaveCount(0);
+  await expect(unsaved(page)).toHaveCount(0);
+  await pickCustomer(page, farmRep.name);
+  await expect(repBox(page)).toContainText(rep.name);
+  await pickRep(page, otherAdmin.name);
+  await addLine(page);
   // Saving creates a separate quote with the rep picked; the old quote is untouched.
   const fresh = await save(page);
   expect(fresh.sent.salesman_id).toBe(otherAdmin.id);

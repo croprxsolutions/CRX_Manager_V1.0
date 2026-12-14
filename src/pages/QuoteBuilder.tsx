@@ -576,16 +576,18 @@ const NEW_QUOTE_SPLIT: CommissionSplit = { splits: [{ recipient: '', percentage:
 // Matches no quote id: what a closed screen's route refs hold.
 const LEFT_SCREEN = 'left-screen';
 
-// Opening a new quote from an open one (the top bar's New, a link) starts a fresh screen, so nothing of the old
-// quote (its id, rep, sections or send target) carries over (Mason 2026-12-14, Sol r7-r8). A new quote's first
-// save, which opens its saved page, keeps the same screen so an edit typed meanwhile stays (#3672).
+// Every arrival at a new quote (the top bar's New, a link, also from an unsaved new quote) starts a fresh screen, so
+// nothing of the quote left behind (its id, rep, lines, sections or send target) carries over (Mason 2026-12-14,
+// Sol r7-r10). A new quote's first save, which opens its saved page, keeps the same screen so an edit typed
+// meanwhile stays (#3672).
 export default function QuoteBuilderPage() {
   const { id } = useParams();
-  const [shownId, setShownId] = useState(id);
+  const { key } = useLocation();
+  const [shown, setShown] = useState({ id, key });
   const [screen, setScreen] = useState(0);
-  if (id !== shownId) {
-    setShownId(id);
-    if (shownId && !id) setScreen((n) => n + 1);
+  if (id !== shown.id || key !== shown.key) {
+    setShown({ id, key });
+    if (!id) setScreen((n) => n + 1);
   }
   return <QuoteBuilder key={screen} />;
 }

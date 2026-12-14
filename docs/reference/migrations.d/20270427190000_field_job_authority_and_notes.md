@@ -1,0 +1,5 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270427190000_field_job_authority_and_notes.sql` (SQL sha256: `2e973b02c14c5f291cb410613a858109c45acc7e535573afa8647b50b20f9c7b`) limits rep actions on Start and Complete to the seller on a booking or the creator on a standalone job, admits Office and keeps the completion note in the application record (#3711, #3712).
+
+Requires the selling rep migration 20270426170000 and the job and receipt definitions pinned in the preflight. The job trigger keeps its existing batch and override rules. The private application number generator admits Office inside job completion. Existing signatures, row policies, client grants, automatic draft eligibility and stock calculations remain unchanged. No historical records rewritten.
+
+Before release, confirm the selling rep rollout and count open booking jobs without an active seller. Admins, Office and eligible applicators can still act on them. Any permission recovery needs a reviewed forward migration following the owner decision. If needed, restore the previous note expression for future filings only.

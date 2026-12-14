@@ -7507,6 +7507,13 @@ describe('QuoteBuilder', () => {
       expect(within(box).getByLabelText('Price unit')).toHaveTextContent('/ gal');
     });
 
+    it('a saved line with no price unit (bulk import) keeps none: no unit is vouched for (#3582, Sol)', async () => {
+      serveLines('Product', { price_unit: null });
+      await loaded();
+      const box = within(firstRow()).getByRole('spinbutton', { name: 'Price per unit' }).parentElement as HTMLElement;
+      expect(within(box).getByLabelText('Price unit')).toHaveTextContent('--');
+    });
+
     it('the section header always shows the Section total', async () => {
       serveLines();
       await loaded();

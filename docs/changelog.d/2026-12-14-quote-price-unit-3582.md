@@ -6,7 +6,8 @@ per the unit its quantity is counted in.
 
 - The price unit beside the price is fixed text, no longer a choice. `recalcItem` sets it from the
   product's stock unit, and new lines start from the same unit.
-- A saved line opens with the unit its saved quantity was counted in (its own `unit_size`).
+- A saved line opens with the unit its saved quantity was counted in (its own `unit_size`). A line saved
+  with no price unit (bulk import) keeps none.
 - The PDF prints the quantity and the price in that one unit.
 - No price, quantity or total changes; no database change. A live read-only check found no saved line
   with a different unit. The server-side check is a follow-up

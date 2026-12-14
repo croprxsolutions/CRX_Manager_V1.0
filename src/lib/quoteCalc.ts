@@ -175,8 +175,9 @@ export function recalcItem<T extends CalcItem>(
   const mode = item.calc_mode || 'rate_acres';
   // Stock unit: inventory_unit, falling back to unit_size for liquid/dry only
   const inventoryUnitFactorOz = getConversionFactor(stockUnitOf(product), conversions);
-  // The price is always per the stock unit the quantity is counted in, so that is the unit it prints (#3582).
-  const priceUnit = 'price_unit' in item ? { price_unit: stockUnitOf(product) } : {};
+  // A stated price unit is always the stock unit the quantity is counted in (#3582). A line with none (bulk
+  // import) keeps none: naming a unit would vouch for a price nobody checked (Sol).
+  const priceUnit = item.price_unit ? { price_unit: stockUnitOf(product) } : {};
 
   if (mode === 'units_direct') {
     // User entered total_units_needed directly — skip rate×acres computation

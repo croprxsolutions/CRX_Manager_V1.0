@@ -236,9 +236,11 @@ describe('recalcItem', () => {
     expect(result.total_units_needed).toBe(3.68);
     expect(result.total_price).toBe(513.36);
   });
-  it('leaves a line with no price unit field without one', () => {
+  it('leaves a line with no price unit without one, so an unchecked imported price is never vouched for', () => {
     const result = recalcItem(makeItem({ calc_mode: 'units_direct', total_units_needed: 1 }), makeProduct(), 1, conversions);
     expect('price_unit' in result).toBe(false);
+    const imported = recalcItem({ ...makeItem({ calc_mode: 'units_direct', total_units_needed: 1 }), price_unit: null }, makeProduct(), 1, conversions);
+    expect(imported.price_unit).toBeNull();
   });
   it('figures a line at a price and cost the screen supplies (a manual or locked price, the quoted cost)', () => {
     const product = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Gallon' });

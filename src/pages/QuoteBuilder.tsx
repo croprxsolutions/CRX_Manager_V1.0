@@ -1825,8 +1825,11 @@ export default function QuoteBuilder() {
             net_margin: item.net_margin ?? 0,
             product: item.product,
             calc_mode: (item.calc_mode as CalcMode) || 'rate_acres',
-            // The saved price is per the unit its quantity was counted in, which the line keeps as unit_size (#3582).
-            price_unit: item.unit_size || (item.product ? stockUnitOf(item.product) : item.price_unit) || null,
+            // A stated price unit is the unit the quantity was counted in, kept as unit_size (#3582). A line saved
+            // with none (bulk import) keeps none: naming one would vouch for an unchecked price (Sol).
+            price_unit: item.price_unit
+              ? item.unit_size || (item.product ? stockUnitOf(item.product) : null) || item.price_unit
+              : null,
           };
         }),
     }));

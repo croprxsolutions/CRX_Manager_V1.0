@@ -34,6 +34,7 @@ import { sanitizeError } from '../lib/errorSanitizer';
 import { Sentry } from '../lib/sentry';
 import { toSentryError } from '../lib/sentryError';
 import { receiptUnitWarning, receivingUnit, sumReceiptQuantities } from '../lib/usableReceiving';
+import { normalizeIdentityText } from '../lib/bulkPOImportRetry';
 import BulkPOImport from '../components/purchase-orders/BulkPOImport';
 import { SkeletonTable, SkeletonCard } from '../components/ui/Skeleton';
 import type { PurchaseOrder } from '../types';
@@ -44,14 +45,18 @@ import { applyTableSearchSort } from '../lib/tableSearchSort';
 const CANCELLABLE = ['draft', 'submitted'];
 const PO_SEARCH_KEYS = ['po_number', 'vendor', 'vendorReference'];
 
+// Keep the warning across in-app navigation in this tab, without writing invoice references to storage.
+let pendingReview: { userId: string; orders: { vendor: string; reference: string }[] } | null = null;
+
 function importReference({ notes }: PurchaseOrder) {
   if (!notes?.startsWith('Imported from PDF: ')) return '';
   const [, reference] = notes.split(/\r?\n/, 2);
   if (reference?.startsWith('Vendor ref: ')) return reference.slice('Vendor ref: '.length).trim();
   // Older imports separated fields and appended notes with periods.
   const marker = '. Vendor ref: ';
-  const start = notes.lastIndexOf(marker);
-  return start < 0 ? '' : notes.slice(start + marker.length).split(/\.\s|[\r\n]/, 1)[0].trim();
+  const [header] = notes.split(/\r?\n/, 1);
+  const fields = header.split(marker);
+  return fields.length === 2 ? fields[1].split('. Vendor date: ', 1)[0].trim() : '';
 }
 
 const OUTSTANDING_SEARCH_KEYS = ['product_name', 'vendor', 'po_number'];
@@ -103,7 +108,8 @@ export default function PurchaseOrders() {
   // False when the flag read failed: the filter is then off and disabled, never an empty queue that hides every PO.
   const [costReviewFlagsLoaded, setCostReviewFlagsLoaded] = useState(true);
   const [importOpen, setImportOpen] = useState(false);
-  const [unconfirmed, setUnconfirmed] = useState<{ vendor: string; reference: string }[]>([]);
+  const [review, setReview] = useState(() => pendingReview);
+  const unconfirmed = review && review.userId === profile?.id ? review.orders : [];
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -286,9 +292,9 @@ export default function PurchaseOrders() {
   const recovering = canManagePO && unconfirmed.length > 0;
   const filtered = pos.filter((p) => {
     if (recovering) {
-      const vendor = p.vendor.trim().toLowerCase();
-      const reference = importReference(p).toLowerCase();
-      return unconfirmed.some(row => row.vendor.toLowerCase() === vendor && row.reference.toLowerCase() === reference);
+      const vendor = normalizeIdentityText(p.vendor);
+      const reference = normalizeIdentityText(importReference(p));
+      return unconfirmed.some(row => normalizeIdentityText(row.vendor) === vendor && normalizeIdentityText(row.reference) === reference);
     }
     if (statusFilter && p.status !== statusFilter) return false;
     // Admin-only: a role change mid-session hides the button, so the filter must stop applying too.
@@ -717,7 +723,7 @@ export default function PurchaseOrders() {
           {/* Summary Cards: hidden after a failed read, where every count would read 0 */}
           {!loadFailed && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <button onClick={() => setStatusFilter(statusFilter === 'draft' ? '' : 'draft')} className="text-left">
+            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'draft' ? '' : 'draft')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center">
@@ -728,7 +734,7 @@ export default function PurchaseOrders() {
                 <p className="text-2xl font-semibold font-heading text-gray-500">{counts.draft}</p>
               </Card>
             </button>
-            <button onClick={() => setStatusFilter(statusFilter === 'submitted' ? '' : 'submitted')} className="text-left">
+            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'submitted' ? '' : 'submitted')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center">
@@ -739,7 +745,7 @@ export default function PurchaseOrders() {
                 <p className="text-2xl font-semibold font-heading text-blue-600">{counts.submitted}</p>
               </Card>
             </button>
-            <button onClick={() => setStatusFilter(statusFilter === 'partially_received' ? '' : 'partially_received')} className="text-left">
+            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'partially_received' ? '' : 'partially_received')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center">
@@ -750,7 +756,7 @@ export default function PurchaseOrders() {
                 <p className="text-2xl font-semibold font-heading text-amber-600">{counts.partial}</p>
               </Card>
             </button>
-            <button onClick={() => setStatusFilter(statusFilter === 'fully_received' ? '' : 'fully_received')} className="text-left">
+            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'fully_received' ? '' : 'fully_received')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-crx-green-light flex items-center justify-center">
@@ -767,11 +773,18 @@ export default function PurchaseOrders() {
           {recovering && (
             <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
               <p>Unconfirmed imports. Only matching vendors and references are shown. Check each order against the original.
-                If a match is missing or unclear, ask an admin to check before importing again.</p>
+                Older or edited notes may be incomplete. If a match is missing or unclear, ask an admin to check before importing again.</p>
               <ul>{unconfirmed.map(({ vendor, reference }, index) => (
                 <li key={index} className="break-words">{vendor} · {reference}</li>
               ))}</ul>
-              <Button variant="secondary" onClick={() => { clearSelection(); setUnconfirmed([]); }}>Show all orders</Button>
+              <Button variant="secondary" onClick={() => {
+                clearSelection();
+                pendingReview = null;
+                setReview(null);
+                setStatusFilter('');
+                setCostReviewOnly(false);
+                setPoSearch('');
+              }}>Show all orders</Button>
             </div>
           )}
           {/* Data Table */}
@@ -962,8 +975,11 @@ export default function PurchaseOrders() {
         onClose={() => setImportOpen(false)}
         onSuccess={(orders = []) => {
           setImportOpen(false);
-          setUnconfirmed(orders);
-          if (orders.length) {
+          if (orders.length && profile) {
+            const combined = [...unconfirmed, ...orders];
+            pendingReview = { userId: profile.id, orders: combined.filter((item, i) =>
+              combined.findIndex(row => row.vendor === item.vendor && row.reference === item.reference) === i) };
+            setReview(pendingReview);
             setLoading(true);
             clearSelection();
             setStatusFilter('');

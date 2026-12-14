@@ -537,8 +537,27 @@ describe('BulkPOImport', () => {
     ]);
   });
 
-  it('keeps a first authorization refusal editable and refreshes after closing', async () => {
-    mocks.rpc.mockResolvedValueOnce({ data: null, status: 403, error: { code: '42501', message: 'Not allowed' } });
+  it('blocks retry with different cost permissions after a lost reply', async () => {
+    mocks.role = 'sales_rep';
+    mocks.rpc.mockResolvedValueOnce({ data: null, status: 504, error: { message: 'Timeout' } });
+    const view = render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'UNCERTAIN.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save unconfirmed');
+    mocks.role = 'admin';
+    view.rerender(<BulkPOImport {...defaultProps} />);
+    expect(await screen.findByText(/access changed/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Import 1 PO/i })).toBeDisabled();
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(defaultProps.onSuccess).toHaveBeenCalledWith([{ vendor: 'Vendor A', reference: 'UNCERTAIN.pdf' }]);
+  });
+
+  it.each([[403, '42501'], [404, 'PGRST202']])('keeps a first refusal %i editable and refreshes after closing', async (status, code) => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, status, error: { code, message: 'Not allowed' } });
     render(<BulkPOImport {...defaultProps} />);
     fireEvent.change(document.querySelector('#po-pdf-upload')!, {
       target: { files: [new File(['one'], 'DENIED.pdf', { type: 'application/pdf' })] },

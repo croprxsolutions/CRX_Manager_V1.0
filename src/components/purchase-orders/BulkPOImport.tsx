@@ -236,7 +236,7 @@ async function parseWithVisionOCR(
 
 // Only a confirmed line validation can release an earlier uncertain request for correction.
 function definiteRefusal(status: number, error: { code: string; message: string }, retry = false): boolean {
-  if (status === 401 || status === 403) return !retry;
+  if (status === 401 || status === 403 || (status === 404 && error.code === 'PGRST202')) return !retry;
   if (!(status >= 400 && status < 500) || status === 408 || status === 429) return false;
   if (retry) return error.code === '23514' && /^(WHOLE_ITEMS_ONLY|LINE_UNIT_NOT_STOCK_UNIT):/.test(error.message);
   return /^(?:22[A-Z0-9]{3}|23[A-Z0-9]{3}|P0001)$/.test(error.code);
@@ -255,6 +255,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
   const importingRef = useRef(false);
   const parseSequence = useRef(0);
   const attemptedSave = useRef(false);
+  const [uncertainActor, setUncertainActor] = useState<string | null>(null);
+  const actor = profile?.id + ':' + profile?.role;
   const confirmedSourceIndicesRef = useRef(new Set<number>());
   const createdSourceIndicesRef = useRef(new Set<number>());
   const sessionImportedCountRef = useRef(0);
@@ -472,8 +474,9 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
 
   // ---------- import ----------
 
+  const changedAccess = uncertainActor !== null && actor !== uncertainActor;
   const handleImport = async () => {
-    if (importingRef.current || !parsedPOs || !profile) return;
+    if (importingRef.current || changedAccess || !parsedPOs || !profile) return;
 
     const importable = parsedPOs.filter((po) => {
       if (confirmedSourceIndicesRef.current.has(po.source_index)) return false;
@@ -639,6 +642,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
           const guidance = bulkPOImportFailureGuidance(error);
           if (guidance) toast('error', `${po.source_file}: ${guidance}`);
           if (awaitingReceipt) {
+            setUncertainActor(actor);
             setParsedPOs(current => current?.map(row => row.source_index === po.source_index
               ? { ...row, unconfirmed: true } : row) ?? null);
             failedCount++;
@@ -713,6 +717,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
     parseSequence.current++;
     setParsing(false);
     attemptedSave.current = false;
+    setUncertainActor(null);
     setShowRawText(null);
     setProductSearchOpen(null);
     setProductQuery('');
@@ -882,7 +887,9 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                       </div>
                       {po.unconfirmed && !confirmedThisSession && (
                         <p role="alert" className="text-xs text-red-700">
-                          Save unconfirmed. Later orders are paused. Retry this order unchanged or close to search Supplier POs
+                          Save unconfirmed. Later orders are paused. {changedAccess
+                            ? 'Your access changed. Close and ask an admin to check Supplier POs'
+                            : 'Retry this order unchanged or close to search Supplier POs'}
                           for each unconfirmed vendor reference. If no match appears, ask an admin to check before importing again.
                           Do not change the vendor or reference to start over.
                         </p>
@@ -1157,7 +1164,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                 onClick={() => { if (!importingRef.current && !hasUnconfirmed) clearBatch(); }}>
                 Choose Different Files
               </Button>
-              <Button onClick={handleImport} disabled={uploading || importablePOs.length === 0}>
+              <Button onClick={handleImport} disabled={uploading || changedAccess || importablePOs.length === 0}>
                 {uploading
                   ? 'Importing...'
                   : `Import ${importablePOs.length} PO${importablePOs.length !== 1 ? 's' : ''} (${totalImportableItems} item${totalImportableItems === 1 ? '' : 's'})`}

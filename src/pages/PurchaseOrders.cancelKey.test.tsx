@@ -48,11 +48,11 @@ vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) 
 
 vi.mock('../components/purchase-orders/BulkPOImport', () => ({
   default: ({ open, onSuccess }: { open: boolean; onSuccess: (refs: { vendor: string; reference: string }[]) => void }) =>
-    open ? <button onClick={() => onSuccess([
+    open ? <><button onClick={() => onSuccess([
       { vendor: 'Acme Chem', reference: 'INV.503-B' },
       { vendor: 'Acme Chem', reference: 'ABC-42' },
       { vendor: 'Acme Chem', reference: 'AB. 123' },
-    ])}>Close after lost replies</button> : null,
+    ])}>Close after lost replies</button><button onClick={() => onSuccess([])}>Close successful batch</button></> : null,
 }));
 
 import PurchaseOrders from './PurchaseOrders';
@@ -128,8 +128,11 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
     await screen.findByText('PO-1001');
     H.orders = [
+      { ...PO, id: 'legacy', po_number: 'PO-legacy', notes: 'Imported from PDF: a.pdf. Vendor ref: AB. 123. Vendor date: 2026-12-01' },
+      { ...PO, id: 'extra', po_number: 'PO-extra', notes: 'Imported from PDF: a.pdf. Vendor ref: Other. Vendor ref: ABC-42' },
+      { ...PO, id: 'wide', po_number: 'PO-wide', notes: 'Imported from PDF: a.pdf\nVendor ref: ＡＢＣ-42' },
       { ...PO, id: 'dotted', po_number: 'PO-dotted', notes: 'Imported from PDF: test.pdf\nVendor ref: AB. 123\nVendor date: 2026-12-01\nDelivery at noon' },
-      { ...PO, id: 'fresh', po_number: 'PO-fresh', notes: 'Imported from PDF: first.pdf. Vendor ref: INV.503-B. Delivery at noon' },
+      { ...PO, id: 'fresh', po_number: 'PO-fresh', notes: 'Imported from PDF: first.pdf. Vendor ref: INV.503-B\nDelivery at noon' },
       { ...PO, id: 'other', po_number: 'PO-other', vendor: 'Other', notes: 'Imported from PDF: second.pdf. Vendor ref: ABC-42' },
       { ...PO, id: 'longer', po_number: 'PO-longer', notes: 'Imported from PDF: third.pdf. Vendor ref: ABC-420' },
       { ...PO, id: 'similar', po_number: 'ABC-42', notes: 'Different document' },
@@ -138,13 +141,22 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     fireEvent.click(screen.getByText('Close after lost replies'));
     expect(screen.queryByText('PO-1001')).not.toBeInTheDocument();
     expect(await screen.findByText('PO-fresh')).toBeInTheDocument();
-    expect(screen.getByText('Vendor ref: AB. 123')).toBeInTheDocument();
+    expect(screen.getAllByText('Vendor ref: AB. 123')).toHaveLength(2);
+    expect(screen.getByText('PO-wide')).toBeInTheDocument();
+    expect(screen.queryByText('PO-extra')).not.toBeInTheDocument();
     expect(screen.getByText('Vendor ref: INV.503-B')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('ask an admin');
     expect(screen.getByRole('alert')).toHaveTextContent('Acme Chem · ABC-42');
     expect(screen.queryByText('PO-other')).not.toBeInTheDocument();
     expect(screen.queryByText('PO-longer')).not.toBeInTheDocument();
     expect(screen.queryByText('ABC-42')).not.toBeInTheDocument();
+    cleanup();
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Acme Chem · ABC-42');
+    fireEvent.click(screen.getByRole('button', { name: 'Import from PDF' }));
+    fireEvent.click(screen.getByText('Close successful batch'));
+    await screen.findByText('PO-fresh');
+    expect(screen.getByRole('alert')).toHaveTextContent('ask an admin');
     fireEvent.click(screen.getByRole('button', { name: 'Show all orders' }));
     expect(screen.getByText('PO-other')).toBeInTheDocument();
   });

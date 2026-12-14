@@ -104,7 +104,7 @@ import { sendEmail, pdfToBase64, buildEmailHtml } from '../lib/emailService';
 import { escapeHtml } from '../lib/proofNotification';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { preferredQuoteNotes } from '../lib/quoteNotes';
-import { assignQuoteProduct, rateSwitchNote } from '../lib/quoteProductLine';
+import { assignQuoteProduct, rateSwitchNote, typedRateUnitConflict } from '../lib/quoteProductLine';
 import { appendQuoteProgramSections, type QuoteProgramImportResult } from '../lib/quoteProgramImport';
 import { adaptQuoteVersionList, orderedQuoteVersionHistory, type QuoteVersionRow, type UnreadableQuoteVersion } from '../lib/quoteVersionAdapter';
 import { resendRequiredMessage, samePrice, sentItemsOf, sentLineState, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from '../lib/quotePriceLock';
@@ -987,6 +987,10 @@ function QuoteBuilder() {
   const [productSearchOpen, setProductSearchOpen] = useState<{
     sectionKey: string;
     itemKey: string;
+  } | null>(null);
+  // A first pick onto a line whose typed rate is in another unit waits for the rep's choice (#3889).
+  const [ratePick, setRatePick] = useState<{
+    sectionKey: string; itemKey: string; product: Product; typed: string; catalog: string; unit: string;
   } | null>(null);
   const [productQuery, setProductQuery] = useState('');
   const [productCategory, setProductCategory] = useState<ProductCategoryFilter>('All');
@@ -2529,7 +2533,7 @@ function QuoteBuilder() {
     setKeepProductPickerOpen(false);
   };
 
-  const assignProduct = (sectionKey: string, itemKey: string, product: Product) => {
+  const assignProduct = (sectionKey: string, itemKey: string, product: Product, useCatalogRate = false) => {
     setSections((prev) =>
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
@@ -2537,7 +2541,7 @@ function QuoteBuilder() {
           ...sec,
           items: sec.items.map((item) => {
             if (item._key !== itemKey) return item;
-            const assigned = assignQuoteProduct(item, product, tier);
+            const assigned = assignQuoteProduct(item, product, tier, useCatalogRate);
             const switched = !!item.product_id && item.product_id !== product.id;
             const updated: LocalItem = {
               ...assigned,
@@ -2557,9 +2561,16 @@ function QuoteBuilder() {
   const pickQuoteProduct = (product: Product) => {
     if (!productSearchOpen) return;
     const { sectionKey, itemKey } = productSearchOpen;
-    const currentProductId = sections
+    const current = sections
       .find((sec) => sec._key === sectionKey)?.items
-      .find((item) => item._key === itemKey)?.product_id;
+      .find((item) => item._key === itemKey);
+    const currentProductId = current?.product_id;
+    const conflict = current ? typedRateUnitConflict(current, product) : null;
+    if (conflict) {
+      closeProductPicker();
+      setRatePick({ sectionKey, itemKey, product, ...conflict });
+      return;
+    }
     if (currentProductId !== product.id) {
       if (currentProductId) {
         savedLineIdsRef.current.delete(itemKey);
@@ -3122,6 +3133,7 @@ function QuoteBuilder() {
       // its save would re-sync that job's stock, and auto-save never touches holds or orders.
       const jobs = await supabase.from('jobs').select('id', { count: 'exact', head: true })
         .eq('quote_id', id as string).neq('status', 'cancelled').is('deleted_at', null);
+      if (routeQuoteIdRef.current !== routeAtTierRead || quoteLoadSerialRef.current !== loadAtTierRead) return null;
       if (!jobs.error && jobs.count !== 0) autoSaveOutcomeRef.current = 'job';
       if (jobs.error || jobs.count !== 0) return null;
       // Nothing typed or opened since the tick, so the request is the form on screen (Astra).
@@ -5357,9 +5369,12 @@ function QuoteBuilder() {
       Sentry.captureException(err, { tags: { action: 'quote_auto_save' } });
       if (sameSession()) stop('paused');
     } finally {
-      autoSaveInFlightEditRef.current = null;
-      if (autoSaveInFlightRef.current === quoteAtTick) autoSaveInFlightRef.current = null;
-      if (mountedRef.current) setAutoSavingFor((current) => (current === quoteAtTick ? null : current));
+      // A late reply after another quote (or a reload) opened leaves that session's auto-save alone (#3889).
+      if (sameSession()) {
+        autoSaveInFlightEditRef.current = null;
+        if (autoSaveInFlightRef.current === quoteAtTick) autoSaveInFlightRef.current = null;
+        setAutoSavingFor((current) => (current === quoteAtTick ? null : current));
+      }
     }
   };
   const autoSaveTickRef = useRef(runAutoSave);
@@ -5372,8 +5387,10 @@ function QuoteBuilder() {
     const timer = window.setInterval(() => { void autoSaveTickRef.current(); }, AUTO_SAVE_MS);
     return () => window.clearInterval(timer);
   }, []);
-  // Another quote, or a reload of this one, starts fresh.
+  // Another quote, or a reload of this one, starts fresh: an old request that never answered no longer blocks it (#3889).
   useEffect(() => {
+    autoSaveInFlightRef.current = null;
+    setAutoSavingFor(null);
     autoSavePausedRef.current = false;
     autoSaveSentRef.current = null;
     autoSaveInFlightEditRef.current = null;
@@ -7426,6 +7443,31 @@ function QuoteBuilder() {
             )}
           </div>
         </div>
+      </Modal>
+
+      <Modal
+        open={ratePick !== null}
+        onClose={() => setRatePick(null)}
+        title="Which rate?"
+        footer={ratePick && (
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <Button variant="secondary" showChevron={false} className="min-h-11 w-full sm:w-auto"
+              onClick={() => { assignProduct(ratePick.sectionKey, ratePick.itemKey, ratePick.product, true); setRatePick(null); }}>
+              Use {ratePick.catalog}
+            </Button>
+            <Button showChevron={false} className="min-h-11 w-full sm:w-auto"
+              onClick={() => { assignProduct(ratePick.sectionKey, ratePick.itemKey, ratePick.product); setRatePick(null); }}>
+              Keep {ratePick.typed}
+            </Button>
+          </div>
+        )}
+      >
+        {ratePick && (
+          <p className="text-sm text-secondary">
+            This line already has a rate of {ratePick.typed}. {ratePick.product.product_name} is measured
+            in {ratePick.unit}. Keep the typed rate, or use the product&apos;s?
+          </p>
+        )}
       </Modal>
 
       <Modal

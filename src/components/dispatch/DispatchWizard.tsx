@@ -149,8 +149,8 @@ export default function DispatchWizard({
   const initialSelectionAppliedRef = useRef(false);
   useLayoutEffect(() => {
     if (!open) {
+      if (initialSelectionAppliedRef.current) reset();
       initialSelectionAppliedRef.current = false;
-      reset();
       return;
     }
     if (initialSelectionAppliedRef.current) return;

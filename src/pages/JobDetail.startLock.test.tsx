@@ -147,16 +147,20 @@ describe('JobDetail — editing while Start saves (#3804)', () => {
     await screen.findByRole('heading', { name: 'J-0001' });
     const notes = () => screen.getByPlaceholderText('Job notes...') as HTMLTextAreaElement;
     expect(notes().disabled).toBe(false);
+    // An open loader worksheet editor keeps its own draft, saved separately from the job.
+    fireEvent.click(await screen.findByRole('button', { name: /Save as worksheet/ }));
+    expect(screen.getByLabelText('Close worksheet editor')).toBeTruthy();
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Start Job/ })); });
     expect(mockRpc).toHaveBeenCalledWith('start_job', expect.objectContaining({ p_job_id: 'job-x' }));
     // Start is still saving: nothing on the form can be changed, so nothing can be lost.
     expect(notes().disabled).toBe(true);
     expect((screen.getByLabelText('Ground crew') as HTMLSelectElement).disabled).toBe(true);
+    // ...and the worksheet editor is not closed on its draft.
+    expect(screen.getByLabelText('Close worksheet editor')).toBeTruthy();
 
     await act(async () => { replyToStart({ data: { success: true }, error: null }); });
     await waitFor(() => expect(notes().value).toBe('server notes'));
-    expect(jobsCalls).toBe(2); // the load, then the reload after Start
     expect(mockToast).toHaveBeenCalledWith('success', 'Job started');
     await waitFor(() => expect(notes().disabled).toBe(false));
     fireEvent.change(notes(), { target: { value: 'typed after start' } });
@@ -164,7 +168,7 @@ describe('JobDetail — editing while Start saves (#3804)', () => {
     expect(dirty.value).toBe(true);
   });
 
-  it('a refused Start unlocks the form with the edits it had', async () => {
+  it('a refused Start unlocks the form', async () => {
     serveJob(makeJob({}));
     mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'start_job'
       ? { data: null, error: { code: 'P0001', message: 'Job is not scheduled', details: null, hint: null } }

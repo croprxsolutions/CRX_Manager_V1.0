@@ -4,7 +4,7 @@ Create a durable Codex-to-Claude handoff packet when a separate Claude session n
 
 This is the durable fallback/continuation path. For a direct Claude review from Codex, prefer `claude-review` first; it calls the Claude CLI non-interactively and captures the result in `.claude/session-state/claude-review-latest.txt`. Use this handoff packet when the Claude CLI is unavailable, Mason wants Claude to continue in a separate session, or the requested deliverable is a permanent audit/handoff file.
 
-A **routine staging PR handoff** above means transfer to the designated Claude owner only. A named Codex recipient, incoming packet or fresh chat always uses the continuation steps below. Never redirect an explicit recipient to Claude. For a Claude-only action keep the hold and explain the role limit.
+A **routine staging PR handoff** above means transfer to the designated Claude owner only. For a transfer to Codex, incoming continuation packet or fresh chat use the continuation steps below. For “send this to Codex for review” use direct review. Never redirect an explicit recipient to Claude. For a Claude-only action keep the hold and explain the role limit.
 
 Use this for Claude to Codex, Codex to Claude or a fresh session in the same app. Substitute the actual sender and recipient throughout, including the title, filename, questions, boundaries and response. For incoming work go straight to **Receive and resume**. For intent and direct reviews use “Choose from the request” in `docs/workflows/AGENT_COLLABORATION.md`.
 

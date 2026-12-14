@@ -1,6 +1,6 @@
 ---
 name: codex-to-claude-handoff
-description: CRX continuation in either direction or a fresh chat. Use for “let Claude finish”, “have Codex take over”, “starting a new chat”, “pick up where we left off”, a handoff file or offline review packet. Direct second opinions use the named reviewer instead. A named Codex recipient always takes the continuation route, including staging PRs.
+description: CRX continuation in either direction or a fresh chat. Use for “let Claude finish”, “have Codex take over”, “starting a new chat”, “pick up where we left off”, a handoff file or offline review packet. Direct second opinions use the named reviewer instead. Only a transfer of work to Codex uses Codex continuation, including staging PRs.
 ---
 
 # Codex To Claude Handoff

@@ -58,6 +58,11 @@ it('reports a confirmed slow save to the parent while still closed', async () =>
   await act(async () => reply({ data: { dispatched: 1 } }));
   expect(onDispatched).toHaveBeenCalledWith(rpc.mock.calls[0][1].p_assignments);
   expect(onClose).toHaveBeenCalledOnce();
+  view.rerender(wizard(true));
+  rpc.mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+  finish(['North', 'South']);
+  expect(rpc).toHaveBeenCalledTimes(2);
+  await act(async () => reply({ data: { dispatched: 2 } }));
 });
 
 it.each(['success', 'license error'])('ignores a late %s after an external close and reopen (#3719)', async (outcome) => {
@@ -120,9 +125,13 @@ it('holds a changed dispatch that overlaps a lost reply but allows unrelated loc
   expect(rpc.mock.calls[1][1].p_idempotency_key).not.toBe(rpc.mock.calls[0][1].p_idempotency_key);
 });
 
-it('preserves a lost request through a refused retry and board filters', async () => {
+it.each([
+  { code: 'PGRST301', message: 'expired' },
+  { code: 'P0001', message: 'INSUFFICIENT_ROLE' },
+  { code: 'P0001', message: 'IDEMPOTENCY_CONCURRENT_REPLAY_RETRY' },
+])('preserves a lost request through $message and board filters', async (error) => {
   rpc.mockReset().mockRejectedValueOnce(new TypeError('lost reply'))
-    .mockResolvedValueOnce({ error: { code: 'PGRST301', message: 'expired' } });
+    .mockResolvedValueOnce({ error });
   const view = render(wizard(true));
   finish(['North', 'South']);
   const retry = screen.getByRole('button', { name: 'Finish Dispatching' });
@@ -185,7 +194,7 @@ it.each(['wall', 'elapsed'])('requires confirmation again for a lost override an
   expect(rpc.mock.calls[2]).toEqual(rpc.mock.calls[1]);
   expect(rpc.mock.calls[1][1].p_license_override).toBe(true);
   expect(rpc.mock.calls[1][1].p_idempotency_key).not.toBe(rpc.mock.calls[0][1].p_idempotency_key);
-  if (clock === 'wall') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 86_400_000);
+  if (clock === 'wall') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 86_340_000);
   else vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 86_400_000);
   fireEvent.click(retry);
   fireEvent.click(await screen.findByRole('button', { name: 'Clear attempt' }));

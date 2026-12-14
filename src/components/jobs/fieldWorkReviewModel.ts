@@ -115,7 +115,8 @@ export function lookAlikeDifferences(pass: FieldWorkPass, passes: FieldWorkPass[
   const peers = passes.filter((p) => p.review_decision !== 'removed' && Number(p.applied_acres) > 0
     && p.field.field_id !== null && p.field.field_id === pass.field.field_id && p.spray_date === pass.spray_date);
   const mine = facts(pass);
-  if (typeof mine === 'string') return null;
+  if (mine === 'missing') return null;
+  if (mine === 'tooLong') return peers.some((peer) => facts(peer) === 'missing') ? null : [];
   const lines: string[] = [];
   for (const peer of peers) {
     if (peer === pass) continue;

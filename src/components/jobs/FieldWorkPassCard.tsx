@@ -17,7 +17,7 @@ export function PassActions({ pass, label, busy, canRemove, tanksKnown, historyT
 }) {
   const removed = pass.review_decision === 'removed';
   // Choosing between look-alike passes needs their tanks and rates on screen; without them, hold the choice.
-  if (pass.duplicate && !tanksKnown && !historyTooLong) {
+  if (pass.duplicate && !tanksKnown) {
     return <p className="mt-2 text-sm text-nav-dark">Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.</p>;
   }
   // A pass on a field that shares its name with another cannot be acted on until the two can be told apart.

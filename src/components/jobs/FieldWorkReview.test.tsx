@@ -21,6 +21,9 @@ vi.mock('../../lib/db', () => ({
     from: (table: string) => {
       if (table === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => creator() }) }) };
       const result = () => Promise.resolve({ data: tables[table] ?? [], error: tableError });
+      if (table === 'field_loads') return { select: () => ({ in: (_: string, ids: string[]) => Promise.resolve({
+        data: tables.field_loads.filter((row) => ids.includes((row as { id: string }).id)), error: tableError,
+      }) }) };
       if (table === 'field_load_inputs') {
         const rows = tables[table];
         const range = (from: number, to: number) => Promise.resolve({
@@ -327,6 +330,19 @@ describe('FieldWorkReview', () => {
       expect(screen.queryByRole('button', { name: /^Keep pass North.*pass 1$/ })).not.toBeInTheDocument();
       expect(screen.getByText(/more than 100 earlier tanks/)).toBeVisible();
     }
+  });
+
+  it('holds removal even for an overlong history if a peer is unreadable', async () => {
+    tables.field_loads = Array.from({ length: 101 }, (_, index) => ({
+      id: 'L' + (index + 1), current_revision_id: 'V' + (index + 1),
+      finished_gallons: 100, mixed_by_name: 'Pat', confirmed_at: '2026-12-01T14:00:00Z',
+      carried_in_from_load_id: 'L' + (index + 2), carried_in_gallons: 10,
+    }));
+    const peer = pass({ record_id: 'R2', duplicate: true, segments: [{ ...pass().segments[0], load_id: 'missing' }] });
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), peer] }), error: null });
+    show();
+    expect(await screen.findByText(/more than 100 earlier tanks/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
   });
 
   it('identifies the matching pair among three look-alikes (#3728)', async () => {

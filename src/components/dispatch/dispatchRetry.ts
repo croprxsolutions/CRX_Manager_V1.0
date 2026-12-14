@@ -1,4 +1,4 @@
-import { supabase } from '../../lib/db';
+import { hasRpcCode, RpcErrorCodes, supabase } from '../../lib/db';
 import { chunkIds } from '../../lib/dispatchDisplay';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import type { DispatchAssignmentPayload } from '../../lib/dispatchWizard';
@@ -21,10 +21,14 @@ export async function stillAssigned(payload: DispatchAssignmentPayload[]) {
 }
 
 // Only a refusal after the receipt lookup rules out a prior save on retry.
+// The function checks identity, role and override authority before consulting the receipt.
 export function rejectedBeforeSave(error: unknown, retry: boolean) {
-  if (!retry) return isDefinitiveRpcRejection(error);
-  return !!error && typeof error === 'object' && 'message' in error
-    && /^INVALID_(CREW|APPLICATOR)(:|$)/.test(String(error.message));
+  if (!isDefinitiveRpcRejection(error)) return false;
+  if (!retry) return true;
+  return !!error && typeof error === 'object' && 'code' in error && error.code === 'P0001'
+    && !hasRpcCode(error, RpcErrorCodes.AUTH_REQUIRED)
+    && !hasRpcCode(error, RpcErrorCodes.INSUFFICIENT_ROLE)
+    && !hasRpcCode(error, RpcErrorCodes.OVERRIDE_REQUIRES_ADMIN);
 }
 
 export function replayMessage(current: false | null) {

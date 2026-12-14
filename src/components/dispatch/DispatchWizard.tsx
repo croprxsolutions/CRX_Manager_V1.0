@@ -238,13 +238,13 @@ export default function DispatchWizard({
     const scope = JSON.stringify([performedBy, payload]);
     for (const [prior, attempt] of attempts.current) {
       if (attempt.actor !== performedBy || !attempt.payload.some((row) => selected.has(row.job_field_id))) continue;
-      // Use both clocks so sleep or changing the system clock cannot extend the 24-hour retry window.
+      // Stay well inside the 24-hour receipt lifetime even after sleep, clock changes or transit delays.
       const age = Math.max(Date.now() - attempt.sentAt, performance.now() - attempt.started);
       if (filtered && !attempt.payload.every(available)) {
         toast('error', 'Clear the board filters to see the earlier dispatch before retrying.');
         return;
       }
-      if (age >= 86_400_000 - 30_000 || !attempt.payload.every(available) || (attempt.override && !isAdmin)) {
+      if (age >= 12 * 60 * 60 * 1000 || !attempt.payload.every(available) || (attempt.override && !isAdmin)) {
         setRetire(prior);
         return;
       }
@@ -282,6 +282,13 @@ export default function DispatchWizard({
     handleClose();
   }
 
+  function reportSave(sent: DispatchAssignmentPayload[], count: number, override: boolean, current: boolean | null) {
+    if (current) toast('success', `Dispatched ${count} location${count === 1 ? '' : 's'}${override ? ' (license override)' : ''}`);
+    else toast('info', replayMessage(current));
+    // Only advance Job Detail by our own confirmed write, never by someone else's assignment.
+    onDispatched(current === false ? [] : sent);
+  }
+
   async function handleFinish(licenseOverride = false) {
     if (pending.current || !canAdvanceToFinish(selected, assignments)) return;
     const attempt = dispatchAttempt(licenseOverride);
@@ -307,23 +314,11 @@ export default function DispatchWizard({
       const result = assertRpcResult<{ dispatched: number }>(data, 'dispatch_location_with_notices');
       const current = !retry || await stillAssigned(payload).catch(() => null);
       // A deliberate slow close can still advance the parent's saved version, only until the next open.
-      if (closedRequest.current === request) {
-        onDispatched(current === false ? [] : payload);
-        return;
-      }
-      if (pending.current !== request) return;
+      if (pending.current !== request && closedRequest.current !== request) return;
       dispatchIdem.resetKeyFor(scope);
       attempts.current.delete(attempt.scope);
-      if (!current) {
-        toast('info', replayMessage(current));
-        // On read failure use only our confirmed write. A later conflicting edit still fails Job Detail's version check.
-        onDispatched(current === null ? payload : []);
-        onClose();
-        return;
-      }
-      toast('success', `Dispatched ${result.dispatched} location${result.dispatched === 1 ? '' : 's'}${licenseOverride ? ' (license override)' : ''}`);
-
-      onDispatched(payload);
+      reportSave(payload, result.dispatched, licenseOverride, current);
+      if (pending.current !== request) return;
       reset();
       onClose();
     } catch (err) {

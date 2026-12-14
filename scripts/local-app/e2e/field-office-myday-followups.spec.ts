@@ -60,7 +60,8 @@ function makeBatchJob(actor: string, tag: string, threePasses = false) {
   const rev = localSql(`SELECT current_revision_id FROM public.field_loads WHERE id='${id.tank1}';`);
   const pass = (key: string, extra: Record<string, unknown>, acres = 20) => {
     const body = JSON.stringify({ applicator_id: actor, vehicle_id: id.rig, carrier_rate_gpa: 6.5,
-      start_at: '2026-12-08T15:00:00.000Z', end_at: '2026-12-08T16:00:00.000Z',
+      start_at: threePasses ? '2026-12-14T01:00:00Z' : '2026-12-08T15:00:00.000Z',
+      end_at: threePasses ? '2026-12-14T02:00:00Z' : '2026-12-08T16:00:00.000Z',
       segments: [{ load_id: id.tank1, sprayed_revision_id: rev, observed_revision_id: rev, applied_acres: acres }], ...extra });
     asUser(actor, `SELECT public.save_field_work_pass('${id.job}'::uuid,'${body}'::jsonb,NULL,NULL,NULL,'${key}-${id.job}') \\g /dev/null`);
   };
@@ -137,13 +138,17 @@ test('field review compares three passes, holds unknown mix and preserves End un
     await page.getByRole('dialog').getByRole('button', { name: 'End unsprayed' }).click();
     await expect.poll(() => localSql(`SELECT status FROM public.jobs WHERE id='${unsprayed}' AND field_ended_unsprayed_at IS NOT NULL;`)).toBe('completed');
     expect(localSql(`SELECT count(*) FROM public.application_records WHERE source_id='${unsprayed}';`)).toBe('0');
+    await checkLogbookDate(page, batch.job);
   } finally {
     setRole(actor, 'admin');
     localSql(`UPDATE public.app_settings SET setting_value='${original.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
   }
 });
 
-test('Logbook filters by the saved Central application date after midnight UTC (#3728)', async ({ page }) => {
+async function checkLogbookDate(page: Page, job: string) {
+  // Use the date save_field_work_pass stored for the after-midnight UTC start, even if the database day differs.
+  const saved = localSql(`SELECT DISTINCT spray_date FROM public.job_applied_records WHERE job_id='${job}';`);
+  expect(saved).toBe('2026-12-13');
   const customer = randomUUID();
   const field = randomUUID();
   const tag = customer.slice(0, 8);
@@ -153,12 +158,11 @@ test('Logbook filters by the saved Central application date after midnight UTC (
       VALUES ('${field}','${customer}','Logbook Field ${tag}',40,true,'IA');
     INSERT INTO public.application_records(record_number,source_type,source_id,customer_id,field_id,application_date,total_volume,total_volume_unit)
       VALUES ('LB-${tag}','job',gen_random_uuid(),'${customer}','${field}',
-        ('2026-12-14 01:00+00'::timestamptz AT TIME ZONE 'America/Chicago')::date,0,'gal'),
+        '${saved}',0,'gal'),
         ('NEXT-${tag}','job',gen_random_uuid(),'${customer}','${field}','2026-12-14',99,'gal');
     COMMIT;
     SELECT application_date FROM public.application_records WHERE record_number='LB-${tag}';`);
-  expect(date).toBe('2026-12-13');
-  await signIn(page, email, process.env.LOCAL_TEST_PASSWORD!);
+  expect(date).toBe(saved);
   await page.goto('/reports');
   await page.getByRole('button', { name: 'Application Logbook' }).click();
   await page.getByLabel('Select customer').selectOption(customer);
@@ -169,7 +173,7 @@ test('Logbook filters by the saved Central application date after midnight UTC (
   await page.getByLabel('Report end date').fill(date);
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText('0 gal');
-});
+}
 
 test('typing the next crew member while the first saves keeps both names (#3729)', async ({ page }) => {
   const tag = randomUUID().slice(0, 8);

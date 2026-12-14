@@ -13,8 +13,8 @@ const h = vi.hoisted(() => ({
   pending: new Map<string, (rows: unknown[] | null) => void>(),
 }));
 
-vi.mock('../../lib/db', () => ({
-  checkMutationResult: vi.fn(),
+vi.mock('../../lib/db', async (original) => ({
+  checkMutationResult: (await original<typeof import('../../lib/db')>()).checkMutationResult,
   supabase: {
     from: () => {
       let crewId = '';
@@ -37,7 +37,9 @@ const crews = [
 describe('GroundCrewsManager members', () => {
   it.each(['Bea', 'Al'])('keeps the next draft "%s" when an add finishes (#3729)', async (next) => {
     let saved!: () => void;
-    h.save.mockClear().mockReturnValueOnce(new Promise<void>((resolve) => { saved = resolve; }));
+    h.save.mockClear().mockReturnValueOnce(new Promise((resolve) => {
+      saved = () => resolve({ data: [{ id: 'new', crew_id: 'crew-a', name: 'Al' }], error: null });
+    }));
     render(<GroundCrewsManager open onClose={vi.fn()} crews={crews} onChanged={vi.fn()} />);
     fireEvent.click(screen.getAllByRole('button', { name: /Members/ })[0]);
     h.pending.get('crew-a')!([]);

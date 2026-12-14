@@ -520,7 +520,7 @@
     {
       "predicate": "actor-forgery",
       "violation_key": "cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)",
-      "justification": "Reviewed 2026-12-13 for #3608 after the Office permission extension. The SECURITY DEFINER public wrapper binds auth.uid() and rejects a non-null mismatched p_performed_by before checking replay. Its serialized function repeats the actor check and writes the authenticated actor, then passes only that actor to its replay delegate. Active admins, sales reps and Office are now explicitly authorized by Mason's 2026-12-13 decision; every other role remains refused. This is scanner noise, not an accepted actor-forgery path. Exception matches only the reviewed suspect parameter and exact function/dependency definition, owner, and effective EXECUTE contracts; missing or changed contracts leave the finding visible.",
+      "justification": "Reviewed 2026-12-13 for #3608 after the Office permission extension. The SECURITY DEFINER public wrapper requires the idempotency key, takes its advisory lock, binds auth.uid(), rejects a non-null mismatched p_performed_by, and checks role, Page Access and Office transaction isolation before it checks replay or calls the replay implementation. The serialized cancellation function independently checks auth.uid() and the optional actor before its direct writes and idempotency save; it does not call a replay delegate. Active admins, sales reps and Office are authorized by Mason's 2026-12-13 decision; every other role remains refused. This is scanner noise, not an accepted actor-forgery path. Exception matches only the reviewed suspect parameter and exact function/dependency definition, owner, and effective EXECUTE contracts; missing or changed contracts leave the finding visible.",
       "dated": "2026-12-13",
       "suspect_param": "p_performed_by",
       "reviewed_contracts": {
@@ -528,7 +528,7 @@
         "public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "864fc5da2b19c6768402ad0a1447397e",
         "public._cancel_purchase_order_replay_impl_20261015(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "7c220ceec99b5df12e8003268d695860",
         "public.caller_page_allowed(p_page text)": "d569eee40ca56b61a98d58ba4a1a681d",
-        "public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "45084a6e1bf50508fb1935037848fdca",
+        "public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "ea4a64b66af89f6ac3c48d6bf45a8151",
         "public.is_office()": "ec7d8c1bcc8b9721d8385e11340867a4",
         "public.is_admin()": "8c4f9cb1ee80faa22ed435f970e2fd9f",
         "public.is_sales_rep()": "b8de9969af7ef55d133e7b20758ff1a0"
@@ -838,12 +838,12 @@
       "suspect_param": "p_performed_by",
       "reviewed_contracts": {
         "auth.uid()": "d0f4a847e4284ab3265335fd66ce2a12",
-        "public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "c5d5ccca2b5e3f015e175a158fd43def",
+        "public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "ba7dbeb18daba019a3a590a08f3c0b11",
         "public._submit_purchase_order_replay_impl_20261015(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "70781b967aadc1ef6beb18603140ca1f",
         "public.caller_page_allowed(p_page text)": "d569eee40ca56b61a98d58ba4a1a681d",
         "public.is_admin()": "8c4f9cb1ee80faa22ed435f970e2fd9f",
         "public.is_sales_rep()": "b8de9969af7ef55d133e7b20758ff1a0",
-        "public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "05330e33a4475442eabd947f3a40f5c0",
+        "public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "0a1d9646d170eaae8749f66a04d55bf5",
         "public.is_office()": "ec7d8c1bcc8b9721d8385e11340867a4"
       }
     },

@@ -90,7 +90,7 @@ CREATE TEMP TABLE office_po_reverse_replacements(
 INSERT INTO office_po_reverse_replacements(signature,old_gate,old_message,new_gate,new_message) VALUES
  ('public.submit_purchase_order(uuid,uuid,text)',
   'IF NOT (public.is_admin() OR public.is_sales_rep()) THEN','',
-  E'IF NOT (public.is_admin() OR public.is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN',''),
+  E'v_is_office := public.is_office();\n  IF NOT (public.is_admin() OR public.is_sales_rep()\n      OR (v_is_office AND public.caller_page_allowed(''purchase-orders''))) THEN',''),
  ('public.cancel_purchase_order(uuid,text,uuid,text)',
   'IF NOT (public.is_admin() OR public.is_sales_rep()) THEN',
   'INSUFFICIENT_ROLE: only admins or sales reps can cancel purchase orders',
@@ -98,12 +98,26 @@ INSERT INTO office_po_reverse_replacements(signature,old_gate,old_message,new_ga
   'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders'),
  ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)',
   'IF NOT (is_admin() OR is_sales_rep()) THEN','',
-  E'IF NOT (is_admin() OR is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN',''),
+  E'v_is_office := public.is_office();\n  IF NOT (is_admin() OR is_sales_rep()\n      OR (v_is_office AND public.caller_page_allowed(''purchase-orders''))) THEN',''),
  ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)',
   'IF NOT (is_admin() OR is_sales_rep()) THEN',
   'INSUFFICIENT_ROLE: only admins or sales reps can cancel purchase orders',
   E'v_is_office := public.is_office();\n  IF NOT (is_admin() OR is_sales_rep()\n      OR (v_is_office AND public.caller_page_allowed(''purchase-orders''))) THEN',
   'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders');
+
+UPDATE office_po_reverse_replacements
+SET new_context = E'END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_SUBMIT_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
+    old_context = E'END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
+    new_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_is_office boolean;\n  v_fingerprint text;',
+    old_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_fingerprint text;'
+WHERE signature = 'public.submit_purchase_order(uuid,uuid,text)';
+
+UPDATE office_po_reverse_replacements
+SET new_context = E'END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_SUBMIT_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
+    old_context = E'END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
+    new_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_is_office boolean;\n  v_status text;',
+    old_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_status text;'
+WHERE signature = 'public._section9_submit_purchase_order_serialized(uuid,uuid,text)';
 
 UPDATE office_po_reverse_replacements
 SET new_context = E'  END IF;\n  IF public.is_office() AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_CANCEL_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
@@ -143,7 +157,7 @@ BEGIN
        IS DISTINCT FROM '43596c6120b8a0f3cb2a37d1ccf560eb'
      OR (SELECT (prosecdef AND proowner = 'postgres'::regrole AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
          FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
-     OR (SELECT (NOT proisstrict AND provolatile = 's' AND pg_get_function_arguments(oid) = 'p_page text')
+     OR (SELECT (NOT proisstrict AND NOT proleakproof AND provolatile = 's' AND pg_get_function_arguments(oid) = 'p_page text')
          FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
      OR NOT has_function_privilege('authenticated', 'public.caller_page_allowed(text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.caller_page_allowed(text)', 'EXECUTE')
@@ -174,9 +188,9 @@ BEGIN
   ) THEN RAISE EXCEPTION 'OFFICE_PO_REVERSE: a required function name has an overload; stop'; END IF;
   IF EXISTS (
     SELECT 1 FROM (VALUES
-      ('public.submit_purchase_order(uuid,uuid,text)','f31d8568979a3ae03d63b3e2b96a4130'),
+      ('public.submit_purchase_order(uuid,uuid,text)','b9f7fa02045a3b6e1369167b38d4a483'),
       ('public.cancel_purchase_order(uuid,text,uuid,text)','bc02d0b3345e0589f7bcf0546c0dd1ff'),
-      ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)','1b940b125bb3eb333bcb044496b2877a'),
+      ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)','79dff3a537dd1f00474ec1ac09fead71'),
       ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)','90ca4c7044cdb5ef800d39faa79737b0'),
       ('public._submit_purchase_order_replay_impl_20261015(uuid,uuid,text)','288dd9fe46876b3c1f6e3c74ae324066'),
       ('public._cancel_purchase_order_replay_impl_20261015(uuid,text,uuid,text)','5f625a2eec88ecb6b1685e2bcfe5465f'),
@@ -478,7 +492,7 @@ BEGIN
        IS DISTINCT FROM 'd89f6163ca80f9c4cbee9fecbd181adb'
      OR (SELECT (prosecdef AND proowner = 'postgres'::regrole AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
          FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
-     OR (SELECT (NOT proisstrict AND provolatile = 's' AND pg_get_function_arguments(oid) = 'p_page text')
+     OR (SELECT (NOT proisstrict AND NOT proleakproof AND provolatile = 's' AND pg_get_function_arguments(oid) = 'p_page text')
          FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
      OR NOT has_function_privilege('authenticated', 'public.caller_page_allowed(text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.caller_page_allowed(text)', 'EXECUTE')

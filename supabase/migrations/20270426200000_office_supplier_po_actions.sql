@@ -103,7 +103,7 @@ CREATE TEMP TABLE office_supplier_po_replacements (
 INSERT INTO office_supplier_po_replacements(signature, old_gate, old_message, new_gate, new_message) VALUES
   ('public.submit_purchase_order(uuid,uuid,text)',
    'IF NOT (public.is_admin() OR public.is_sales_rep()) THEN', '',
-   E'IF NOT (public.is_admin() OR public.is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN', ''),
+   E'v_is_office := public.is_office();\n  IF NOT (public.is_admin() OR public.is_sales_rep()\n      OR (v_is_office AND public.caller_page_allowed(''purchase-orders''))) THEN', ''),
   ('public.cancel_purchase_order(uuid,text,uuid,text)',
    'IF NOT (public.is_admin() OR public.is_sales_rep()) THEN',
    'INSUFFICIENT_ROLE: only admins or sales reps can cancel purchase orders',
@@ -111,12 +111,26 @@ INSERT INTO office_supplier_po_replacements(signature, old_gate, old_message, ne
    'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders'),
   ('public._section9_submit_purchase_order_serialized(uuid,uuid,text)',
    'IF NOT (is_admin() OR is_sales_rep()) THEN', '',
-   E'IF NOT (is_admin() OR is_sales_rep()\n      OR (public.is_office() AND public.caller_page_allowed(''purchase-orders''))) THEN', ''),
+   E'v_is_office := public.is_office();\n  IF NOT (is_admin() OR is_sales_rep()\n      OR (v_is_office AND public.caller_page_allowed(''purchase-orders''))) THEN', ''),
   ('public._section9_cancel_purchase_order_serialized(uuid,text,uuid,text)',
    'IF NOT (is_admin() OR is_sales_rep()) THEN',
    'INSUFFICIENT_ROLE: only admins or sales reps can cancel purchase orders',
    E'v_is_office := public.is_office();\n  IF NOT (is_admin() OR is_sales_rep()\n      OR (v_is_office AND public.caller_page_allowed(''purchase-orders''))) THEN',
    'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel purchase orders');
+
+UPDATE office_supplier_po_replacements
+SET old_context = E'END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
+    new_context = E'END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_SUBMIT_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
+    old_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_fingerprint text;',
+    new_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_is_office boolean;\n  v_fingerprint text;'
+WHERE signature = 'public.submit_purchase_order(uuid,uuid,text)';
+
+UPDATE office_supplier_po_replacements
+SET old_context = E'END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
+    new_context = E'END IF;\n  IF v_is_office AND current_setting(''transaction_isolation'') <> ''read committed'' THEN\n    RAISE EXCEPTION ''OFFICE_SUBMIT_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction'';\n  END IF;\n\n  IF p_idempotency_key IS NOT NULL THEN',
+    old_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_status text;',
+    new_declarations = E'DECLARE\n  v_actor uuid := auth.uid();\n  v_is_office boolean;\n  v_status text;'
+WHERE signature = 'public._section9_submit_purchase_order_serialized(uuid,uuid,text)';
 
 UPDATE office_supplier_po_replacements
 SET old_context = E'  END IF;\n  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(',
@@ -173,7 +187,7 @@ BEGIN
      OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = v_page_access_oid), chr(13), '')) IS DISTINCT FROM 'd89f6163ca80f9c4cbee9fecbd181adb'
      OR (SELECT (prosecdef AND proowner = 'postgres'::regrole AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
          FROM pg_proc WHERE oid = v_page_access_oid) IS DISTINCT FROM true
-     OR (SELECT (NOT proisstrict AND provolatile = 's' AND pg_get_function_arguments(oid) = 'p_page text')
+     OR (SELECT (NOT proisstrict AND NOT proleakproof AND provolatile = 's' AND pg_get_function_arguments(oid) = 'p_page text')
          FROM pg_proc WHERE oid = v_page_access_oid) IS DISTINCT FROM true
      OR NOT has_function_privilege('authenticated', v_page_access_oid, 'EXECUTE')
      OR has_function_privilege('anon', v_page_access_oid, 'EXECUTE')
@@ -351,6 +365,7 @@ SET search_path = public, pg_temp
 AS $function$
 DECLARE
   v_actor uuid := auth.uid();
+  v_is_office boolean;
   v_fingerprint text;
   v_replay jsonb;
   v_result jsonb;
@@ -362,8 +377,12 @@ BEGIN
   PERFORM pg_advisory_xact_lock(73492009);
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
   IF p_performed_by IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
+  v_is_office := public.is_office();
   IF NOT (public.is_admin() OR public.is_sales_rep()
-      OR (public.is_office() AND public.caller_page_allowed('purchase-orders'))) THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
+      OR (v_is_office AND public.caller_page_allowed('purchase-orders'))) THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
+  IF v_is_office AND current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'OFFICE_SUBMIT_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction';
+  END IF;
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id', v_actor, 'po_id', p_po_id));
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'submit_purchase_order', v_actor, v_fingerprint);
@@ -437,6 +456,7 @@ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_actor uuid := auth.uid();
+  v_is_office boolean;
   v_status text;
   v_po_number text;
   v_existing jsonb;
@@ -444,8 +464,12 @@ DECLARE
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
   IF p_performed_by IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
+  v_is_office := public.is_office();
   IF NOT (is_admin() OR is_sales_rep()
-      OR (public.is_office() AND public.caller_page_allowed('purchase-orders'))) THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
+      OR (v_is_office AND public.caller_page_allowed('purchase-orders'))) THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
+  IF v_is_office AND current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'OFFICE_SUBMIT_REQUIRES_READ_COMMITTED: use a standard Read Committed transaction';
+  END IF;
 
   IF p_idempotency_key IS NOT NULL THEN
     v_existing := check_idempotency(p_idempotency_key, 'submit_purchase_order');
@@ -621,7 +645,7 @@ BEGIN
        IS DISTINCT FROM '43596c6120b8a0f3cb2a37d1ccf560eb'
      OR (SELECT (prosecdef AND proowner = 'postgres'::regrole AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
          FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
-     OR (SELECT (NOT proisstrict AND provolatile = 's' AND pg_get_function_arguments(oid) = 'p_page text')
+     OR (SELECT (NOT proisstrict AND NOT proleakproof AND provolatile = 's' AND pg_get_function_arguments(oid) = 'p_page text')
          FROM pg_proc WHERE oid = to_regprocedure('public.caller_page_allowed(text)')) IS DISTINCT FROM true
      OR NOT has_function_privilege('authenticated', 'public.caller_page_allowed(text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.caller_page_allowed(text)', 'EXECUTE')

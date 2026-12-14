@@ -62,6 +62,7 @@ try {
   //    p_salesman_id signature beside its live one (prune the live one after the apply).
   // 52 after 2026-12-10 (#3324): retire the obsolete sales wrapper exception. Keep all four #3097 field entries.
   // 53 after 2026-12-11 (#3324): individually review the new field-load filing wrapper.
+  // 55 after 2026-12-13 (#3608): add candidate Office supplier PO submit and cancel actor contracts.
   equal(actorEntries.length, 55, '55 reviewed actor contract sets');
   for (const name of ['complete_delivery', 'start_and_complete_delivery']) {
     const migrated = actorEntries.filter((entry) => entry.violation_key.startsWith(`${name}(`));

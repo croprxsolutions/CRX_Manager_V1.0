@@ -220,11 +220,11 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     }
   });
 
-  it('leaves the list open when the browser has moved before the form unmounts', async () => {
+  it.each(['/purchase-orders', '/purchase-orders/new'])('keeps the new history entry at %s before the router commits', async (destination) => {
     const priorUrl = window.location.href;
     const priorState = window.history.state;
     try {
-      window.history.replaceState(null, '', '/purchase-orders/new');
+      window.history.replaceState({ key: 'first' }, '', '/purchase-orders/new');
       let finish!: (result: unknown) => void;
       mockRpc.mockImplementation((name: string) => name === 'submit_purchase_order'
         ? new Promise(resolve => { finish = resolve; })
@@ -232,7 +232,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
       await fillValidPurchaseOrder();
       fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
       await waitFor(() => expect(finish).toBeDefined());
-      window.history.replaceState(null, '', '/purchase-orders');
+      window.history.replaceState({ key: 'second' }, '', destination);
       await act(async () => finish({ data: { po_id: 'po-1', status: 'submitted' }, error: null }));
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Purchase order submitted'));
       expect(mockNavigate).not.toHaveBeenCalled();
@@ -342,6 +342,18 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(screen.getByRole('button', { name: 'Submit PO' })).toBeDisabled();
     expect(screen.getByRole('alert')).not.toHaveTextContent(/retry the same/i);
     expect(mockRpc).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports a refused first draft after leaving without suggesting it might have saved', async () => {
+    let finish!: (result: unknown) => void;
+    mockRpc.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const form = await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
+    await waitFor(() => expect(finish).toBeDefined());
+    form.unmount();
+    await act(async () => finish({ data: null, error: { code: '42501', message: 'Draft denied' } }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'The draft was refused. No order was created.'));
+    expect(mockRpc).toHaveBeenCalledTimes(1);
   });
 
   it('reports a late definitive submission refusal after the form closes', async () => {
@@ -660,6 +672,23 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(saveCalls[0][1].p_po_payload.po_number).toBeNull();
     expect(saveCalls[1][1].p_po_payload.po_number).toBeNull();
     expect(saveCalls[0][1].p_idempotency_key).toBe(saveCalls[1][1].p_idempotency_key);
+  });
+
+  it('loads the promoted admin cost after a pending rep save is definitively refused', async () => {
+    let finish!: (result: unknown) => void;
+    mockRpc.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ data: { po_id: 'po-1', po_number: 'PO-1' }, error: null });
+    const form = await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
+    await waitFor(() => expect(finish).toBeDefined());
+    mockAuth.role = 'admin';
+    await act(async () => form.rerender(<NewPurchaseOrder />));
+    expect(screen.queryByDisplayValue('12.5')).not.toBeInTheDocument();
+    await act(async () => finish({ data: null, error: { code: '42501', message: 'Save refused' } }));
+    expect(await screen.findByDisplayValue('12.5')).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(2));
+    expect(mockRpc.mock.calls[1][1].p_items[0].unit_cost_cents).toBe(1250);
   });
 
   it('a rep promoted to admin mid-draft saves the catalog cost, never the hidden placeholder $0 (Codex)', async () => {

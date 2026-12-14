@@ -117,8 +117,33 @@ describe('usePurchaseOrderFeedback', () => {
     await waitFor(() => expect(state.toast).toHaveBeenCalledWith('success', 'purchase order submitted'));
   });
 
+  it('reports a confirmed save on the dashboard after one failed session read', async () => {
+    const sender = renderHook(() => usePurchaseOrderFeedback('user-1'));
+    const lateNotify = sender.result.current.notify;
+    sender.unmount();
+    state.sessionResolvedError = true;
+    await act(async () => lateNotify('success', 'Draft created'));
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('success', 'Draft created'));
+    expect(state.toast).toHaveBeenCalledTimes(1);
+  });
+
+  it('withholds a dashboard result when the second session read finds another user', async () => {
+    const sender = renderHook(() => usePurchaseOrderFeedback('original'));
+    const lateNotify = sender.result.current.notify;
+    sender.unmount();
+    state.sessionError = true;
+    state.sessionUser = 'different-user';
+    await act(async () => lateNotify('success', 'Draft created'));
+    expect(state.toast).not.toHaveBeenCalled();
+    state.sessionUser = 'original';
+    const list = renderHook(() => usePurchaseOrderFeedback('original'));
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('warning', expect.stringContaining('Check the order list')));
+    list.unmount();
+  });
+
   it('keeps a failed session-check recovery notice for its account after the form closes', async () => {
     state.sessionError = true;
+    state.sessionResolvedError = true;
     const first = renderHook(() => usePurchaseOrderFeedback('user-1'));
     act(() => { first.result.current.notify('error', 'Private order details'); });
     first.unmount();
@@ -137,6 +162,7 @@ describe('usePurchaseOrderFeedback', () => {
     const lateNotify = sender.result.current.notify;
     sender.unmount();
     state.sessionError = true;
+    state.sessionResolvedError = true;
     await act(async () => { lateNotify('error', 'Private order details'); await Promise.resolve(); });
     await waitFor(() => expect(state.toast).toHaveBeenCalledWith(
       'warning', 'A purchase order update may have completed. Check the order list before retrying.',

@@ -171,10 +171,12 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
   it('withholds old rows while the post-cancellation read is pending', async () => {
     render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+    expect(screen.getByRole('button', { name: /Awaiting Receipt/ })).toBeVisible();
     H.deferPOFetch = true;
     H.cancelReplies.push({ data: { status: 'cancelled', po_id: 'po1' }, error: null });
     await cancelSelected();
     await waitFor(() => expect(H.releasePOFetch).toBeTruthy());
+    expect(screen.queryByRole('button', { name: /Awaiting Receipt/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Select All' })).not.toBeInTheDocument();
     H.deferPOFetch = false;
     H.releasePOFetch?.();
@@ -284,6 +286,7 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel POs' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /Cancel 2 purchase orders/ }));
     expect(await screen.findByText('Cancelling PO-1001 (1 of 2)')).toBeVisible();
+    const progressWarning = screen.getByText(/Moving to another page in the app/).textContent;
     fireEvent.click(screen.getByText('PO-1001'));
     expect(screen.getByTestId('current-path')).toHaveTextContent('/');
     const unloadDuringBatch = new Event('beforeunload', { cancelable: true });
@@ -319,9 +322,20 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     const unloadAfterBatch = new Event('beforeunload', { cancelable: true });
     fireEvent(window, unloadAfterBatch);
     expect(unloadAfterBatch.defaultPrevented).toBe(false);
+    expect(progressWarning).toMatch(/requests already sent may still complete/i);
     expect(H.cancelledIds).toEqual(['po1', 'po2']);
     expect(H.toast).toHaveBeenCalledWith('success', 'Cancelled 1 purchase order(s)');
     expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('PO-1002'));
+  });
+
+  it('reports the confirmed and unsent counts if two checks fail between cancellations', async () => {
+    H.orders.push({ ...PO, id: 'po2', po_number: 'PO-1002' });
+    render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+    H.sessionFailureReads = [H.sessionReads + 2, H.sessionReads + 3];
+    await cancelSelected(2);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('1 confirmed, 0 unconfirmed, 1 not attempted')));
+    expect(H.cancelledIds).toEqual(['po1']);
   });
 
   it('stops before sending if a second lookup cannot confirm the account', async () => {
@@ -408,7 +422,7 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     H.profileUser = 'user-1';
     view.rerender(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith(
-      'warning', 'Your account changed while purchase orders were being cancelled. Review their statuses before retrying.',
+      'warning', 'Your account changed while purchase orders were being cancelled. 1 confirmed, 0 unconfirmed, 0 not attempted. Review order statuses before retrying.',
     ));
     expect(H.toast).not.toHaveBeenCalledWith('warning', expect.stringContaining('PO-1001'));
   });

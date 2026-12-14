@@ -32,7 +32,12 @@ import { purchaseOrderDraftIdentity, reviewPurchaseOrderCosts, validatePurchaseO
 let keyCounter = 0;
 const nextKey = () => `poi_${++keyCounter}`;
 
-type PurchaseOrderEntryLocation = { key: string; pathname: string; search: string };
+type PurchaseOrderEntryLocation = { key: string; pathname: string; search: string; browserEntry: string };
+
+// The browser may already be at a different entry with the same URL before React catches up.
+function browserEntry() {
+  return JSON.stringify([window.location.href, window.history.state?.key, window.history.state?.idx]);
+}
 
 function savedDraftNotice(id: string | null, number: string | null) {
   return id && number ? { id, number, status: 'draft' as const } : null;
@@ -148,6 +153,9 @@ function NewPurchaseOrder() {
         loadError = costErr;
       }
     }
+    // A promotion can finish loading during a rep save. Only a settled write
+    // can accept new cost suggestions. A refused save still needs those costs.
+    if (isAdmin && pendingWrite.current) await saveInProgress.current;
     if (seq !== productLoadSeqRef.current) return;
     if (loadError) {
       Sentry.captureException(loadError, { tags: { source: 'fetch', action: 'load_purchase_order_products' } });
@@ -345,12 +353,11 @@ function NewPurchaseOrder() {
       key: location.key,
       pathname: location.pathname,
       search: location.search,
+      browserEntry: browserEntry(),
     };
     setWriteRole(profile.role);
     uncertainWriteLocation.current = startedLocation;
-    // The address bar can change before React finishes leaving this form.
-    const startedUrl = window.location.href;
-    const isAtStartedLocation = () => window.location.href === startedUrl
+    const isAtStartedLocation = () => browserEntry() === startedLocation.browserEntry
       && activeLocationKey.current === startedLocation.key
       && isCurrentAtLocation(startedLocation.pathname, startedLocation.search);
     let savedOrderForNewEntry: { id: string; number: string; status: 'draft' | 'submitted' } | null = null;
@@ -502,9 +509,11 @@ function NewPurchaseOrder() {
             : submitRefused
               ? 'Submission was refused. Check the saved order.'
               : 'The submission result was not confirmed; it may already be submitted. Check the order status before retrying.';
-          notify('error', `${order}. ${outcome} ${message}`, submitRefused ? outcome : undefined);
+          notify('error', `${order}. ${outcome} ${message}`, submitRefused || draftRefused ? outcome : undefined);
         } else {
-          notify(kind, message);
+          notify(kind, message, draftRefused
+            ? confirmedDraft ? 'The draft update was refused.' : 'The draft was refused. No order was created.'
+            : undefined);
         }
       },
       successMessage: submitStatus === 'submitted'

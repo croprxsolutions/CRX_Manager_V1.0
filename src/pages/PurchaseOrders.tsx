@@ -90,6 +90,7 @@ interface OutstandingItem {
 }
 
 // A confirmed batch belongs to this account in this tab, even across page changes.
+const CANCELLATION_WARNING = 'Moving to another page in the app won’t stop the batch. Keep this tab open. Closing or refreshing it can interrupt the batch, and requests already sent may still complete. Check order statuses before retrying.';
 const activeCancellations = new Map<string, string>();
 const cancellationKeys = new Map<string, Map<string, string>>();
 const cancellationNotices = new Map<string, string>();
@@ -651,13 +652,16 @@ export default function PurchaseOrders() {
     setCancelModalOpen(false);
     const batch = selectedRows.filter(isCancellable);
     let cancelledCount = 0;
+    let attempted = 0;
     const confirmOwner = async () => {
       // Retry a transient read once. Only a confirmed owner can continue or see results.
       const same = await isSameCancellationAccount(profile.id) ?? await isSameCancellationAccount(profile.id);
       if (same && authUserIdRef.current === profile.id) return true;
-      cancellationNotices.set(profile.id, same === null
-        ? 'We could not confirm your account during cancellation. Review order statuses before retrying.'
-        : 'Your account changed while purchase orders were being cancelled. Review their statuses before retrying.');
+      const reason = same === null
+        ? 'We could not confirm your account during cancellation.'
+        : 'Your account changed while purchase orders were being cancelled.';
+      const counts = `${cancelledCount} confirmed, ${attempted - cancelledCount} unconfirmed, ${batch.length - attempted} not attempted.`;
+      cancellationNotices.set(profile.id, `${reason} ${counts} Review order statuses before retrying.`);
       return false;
     };
     try {
@@ -672,6 +676,7 @@ export default function PurchaseOrders() {
         const idempotencyKey = userKeys.get(po.id) ?? cancelIdem.getKeyFor(po.id);
         userKeys.set(po.id, idempotencyKey);
         try {
+          attempted++;
           const { data, error } = await supabase.rpc('cancel_purchase_order', {
             p_po_id: po.id,
             p_performed_by: profile.id,
@@ -713,7 +718,7 @@ export default function PurchaseOrders() {
         {cancelProgress && (
           <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
             <strong>{cancelProgress}</strong>
-            <p>Moving to another page in the app won’t stop it; refreshing or closing this tab will. Wait until it finishes before opening orders or exporting outstanding items.</p>
+            <p>{CANCELLATION_WARNING}</p>
           </div>
         )}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -786,7 +791,7 @@ export default function PurchaseOrders() {
       {cancelProgress && (
         <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
           <strong>{cancelProgress}</strong>
-          <p>Moving to another page in the app won’t stop it; refreshing or closing this tab will. Wait until it finishes before opening orders or exporting outstanding items.</p>
+          <p>{CANCELLATION_WARNING}</p>
         </div>
       )}
 
@@ -825,8 +830,8 @@ export default function PurchaseOrders() {
       {/* ─── All POs Tab ─── */}
       {activeTab === 'all' && (
         <>
-          {/* Summary Cards: hidden after a failed read, where every count would read 0 */}
-          {!loadFailed && (
+          {/* Hide previous counts until the latest read succeeds. */}
+          {!loadFailed && !refreshing && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'draft' ? '' : 'draft')} className="text-left">
               <Card>

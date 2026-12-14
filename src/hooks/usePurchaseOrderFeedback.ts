@@ -55,10 +55,20 @@ export function usePurchaseOrderFeedback(userId: string | undefined) {
     }
     queueRecovery(userId);
   };
+  // The sender may have moved outside purchasing, where no recovery listener is mounted.
+  const readSenderSession = async () => {
+    try {
+      const result = await supabase.auth.getSession();
+      if (!result.error || current.current) return result;
+    } catch (error) {
+      if (current.current) throw error;
+    }
+    return supabase.auth.getSession();
+  };
   const notify = (variant: Parameters<typeof toast>[0], message: string, awayMessage = RECOVERY_MESSAGE) => {
     if (!userId) return;
     const senderLocation = location;
-    void supabase.auth.getSession().then(({ data, error }) => {
+    void readSenderSession().then(({ data, error }) => {
       if (error) {
         showRecoveryIfOwned();
         return;

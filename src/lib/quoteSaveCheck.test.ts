@@ -7,7 +7,7 @@ const line = (over: Partial<SaveCheckItem> = {}): SaveCheckItem => ({
 });
 const section = (items: SaveCheckItem[], _key = 's1', section_name = 'Corn'): SaveCheckSection => ({ _key, section_name, items });
 const check = (over: Partial<Parameters<typeof findQuoteSaveProblems>[0]> = {}) => findQuoteSaveProblems({
-  customerId: 'c1', commissionSplits: [], sections: [section([line()])], productName: () => 'Alpha', ...over,
+  customerId: 'c1', commissionSplits: [], sections: [section([line()])], productName: () => 'Alpha', hasTypedValues: (item) => item.acres !== null, ...over,
 });
 const messages = (over: Parameters<typeof check>[0]) => check(over).map((p) => p.message);
 
@@ -59,6 +59,12 @@ describe('findQuoteSaveProblems', () => {
       line({ actual_rate: -2, acres: -40 }),
       line({ _key: 'l2', calc_mode: 'units_direct', total_units_needed: 5, actual_rate: null, acres: -1 }),
     ])] })).toEqual(['"Alpha" in "Corn" has a negative rate.', '"Alpha" in "Corn" has negative acres.']);
+  });
+
+  it('lists a no-product line with typed values instead of dropping it (#3815)', () => {
+    const found = check({ sections: [section([line(), line({ _key: 'l2', product_id: '', actual_rate: null, acres: 12 })])] });
+    expect(found.map((p) => p.message)).toEqual(['A line in "Corn" has no product. Pick a product or remove the line.']);
+    expect(found[0].target).toEqual({ kind: 'line', sectionKey: 's1', itemKey: 'l2', field: 'Select product' });
   });
 
   it('keeps the customer load error and the unnamed-product fallback', () => {

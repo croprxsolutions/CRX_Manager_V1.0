@@ -2867,6 +2867,7 @@ export default function QuoteBuilder() {
     commissionSplits: commissionSplit.splits,
     sections,
     productName: (item) => (item.product || products.find((p) => p.id === item.product_id))?.product_name,
+    hasTypedValues: hasUserEnteredItemValues,
   });
   const saveProblems = saveProblemsFor === saveProblemsScope ? saveProblemsNow() : [];
   if (saveProblemsFor !== null && saveProblems.length === 0) setSaveProblemsFor(null);
@@ -5974,6 +5975,7 @@ export default function QuoteBuilder() {
                 <button
                   type="button"
                   onClick={openPicker}
+                  aria-label="Select product"
                   className={`${LINK_HIT} inline-flex items-center gap-1 font-medium text-crx-green hover:underline`}
                 >
                   <Search className="w-3.5 h-3.5" />

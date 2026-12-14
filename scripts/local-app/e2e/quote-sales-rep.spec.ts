@@ -14,6 +14,7 @@ const farmRep = { id: randomUUID(), name: `Rep Proof Farm ${run}` };
 const farmAdmin = { id: randomUUID(), name: `Rep Proof Admin Farm ${run}` };
 const farmGone = { id: randomUUID(), name: `Rep Proof Gone Farm ${run}` };
 const product = { id: randomUUID(), name: `RepProof Product ${run}` };
+const template = { id: randomUUID(), name: `RepProof Template ${run}` };
 const email = process.env.LOCAL_TEST_EMAIL!;
 let actor = '';
 let actorName = '';
@@ -43,6 +44,7 @@ test.beforeAll(() => {
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, rate_per_acre, rate_unit, is_active)
       VALUES ('${product.id}', '${product.name}', 'liquid', 'Gal', 'Gal', 1, 'Gal', true);
     UPDATE public.products SET tier1_price = 10.00, current_cost = 1.00 WHERE id = '${product.id}';
+    INSERT INTO public.quote_templates (id, template_name, sections, is_active) VALUES ('${template.id}', '${template.name}', '[]', true);
     COMMIT;`);
 });
 // Invented quotes, customers and people stay, as in the other quote specs (unique names per run); the login's role goes back.
@@ -130,6 +132,16 @@ test('an admin sets, changes and clears the rep; it tracks as a change, saves, a
   await expect(repBox(page)).toContainText(rep.name);
   await pickCustomer(page, farmAdmin.name);
   await expect(repBox(page)).toContainText(otherAdmin.name);
+  // A rep picked by hand is a change: starting from a template asks first, because the template's draft takes the default.
+  await pickRep(page, rep.name);
+  await expect(unsaved(page)).toBeVisible();
+  await page.getByRole('button', { name: /Start from a template/ }).click();
+  await page.getByRole('option', { name: template.name, exact: true }).click();
+  const templateAsk = page.getByRole('alertdialog', { name: 'Start from this template?' }).or(page.getByRole('dialog', { name: 'Start from this template?' }));
+  await expect(templateAsk).toContainText('sales rep');
+  await templateAsk.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(repBox(page)).toContainText(rep.name);
+  await pickRep(page, otherAdmin.name);
   // The inactive rep is never offered.
   await repBox(page).click();
   await expect(page.getByRole('option', { name: new RegExp(gone.name) })).toHaveCount(0);
@@ -137,9 +149,9 @@ test('an admin sets, changes and clears the rep; it tracks as a change, saves, a
 
   await addLine(page);
 
-  // Untouched: the key is not sent, and the server's default (the customer's rep) is what it answers.
+  // Picked by hand (above), so the key is sent.
   const first = await save(page);
-  expect(first.sent).not.toHaveProperty('salesman_id');
+  expect(first.sent.salesman_id).toBe(otherAdmin.id);
   expect(first.answer.salesman_id).toBe(otherAdmin.id);
   await expect(page).toHaveURL(/\/quotes\/[0-9a-f-]{36}$/i);
   const quoteId = page.url().split('/').pop()!;
@@ -188,6 +200,17 @@ test('an admin sets, changes and clears the rep; it tracks as a change, saves, a
   const moved = await save(page);
   expect(moved.sent.salesman_id).toBe(rep.id);
   expect(savedRep(quoteId)).toBe(rep.id);
+
+  // Moving it away and back, or clearing and picking its own customer again, keeps the saved rep (Sol r1 HIGH).
+  await pickCustomer(page, farmAdmin.name);
+  await expect(repBox(page)).toContainText(otherAdmin.name);
+  await pickCustomer(page, farmRep.name);
+  await expect(repBox(page)).toContainText(rep.name);
+  localSql(`UPDATE public.customers SET assigned_sales_rep = '${otherAdmin.id}' WHERE id = '${farmRep.id}';`);
+  await page.reload();
+  await page.getByRole('button', { name: 'Clear customer', exact: true }).click();
+  await pickCustomer(page, farmRep.name);
+  await expect(repBox(page)).toContainText(rep.name);
 
   // A saved rep who has since left is shown by name, marked inactive, never blanked by loading.
   localSql(`UPDATE public.quotes SET salesman_id = '${gone.id}' WHERE id = '${quoteId}';`);
@@ -240,7 +263,10 @@ test("moving a saved quote to another customer waits for the staff list before i
   await page.goto('/quotes/new');
   await pickCustomer(page, farmAdmin.name);
   await addLine(page);
-  await save(page);
+  // Untouched: the key is not sent, and the server's default (the customer's rep) is what it answers.
+  const first = await save(page);
+  expect(first.sent).not.toHaveProperty('salesman_id');
+  expect(first.answer.salesman_id).toBe(otherAdmin.id);
   await expect(page).toHaveURL(/\/quotes\/[0-9a-f-]{36}$/i);
   const quoteId = page.url().split('/').pop()!;
   expect(savedRep(quoteId)).toBe(otherAdmin.id);

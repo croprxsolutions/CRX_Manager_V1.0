@@ -814,7 +814,7 @@ export default function QuoteBuilder() {
   const [installedQuoteId, setInstalledQuoteId] = useState<string | null>(null);
   // Counts quotes loaded from the database: an open preview rebuilds from the loaded (saved) prices.
   const [quoteLoadCount, setQuoteLoadCount] = useState(0);
-  const [loadedQuoteOwner, setLoadedQuoteOwner] = useState<{ quoteId: string; createdBy: string | null; salesmanId?: string | null } | null>(null);
+  const [loadedQuoteOwner, setLoadedQuoteOwner] = useState<{ quoteId: string; createdBy: string | null; salesmanId?: string | null; customerId?: string } | null>(null);
   // Scoped by the quote this save actually TARGETS. F1 makes an ambiguous reply
   // RETAIN this key, and QuoteBuilder does not remount when only `:id` changes (no
   // `<x>/:id` route in src/App.tsx carries a `key` prop). Page-wide, an unresolved
@@ -1230,9 +1230,10 @@ export default function QuoteBuilder() {
     // rate_note is a screen hint, not part of the quote.
     // The rep counts once changed (a new quote's default follows its customer, which already counts).
     () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned,
-      pick ? pickId : savedRepId],
+      // On a new quote any pick counts (even "No sales rep" over a blank default); on a saved one, picking the saved rep back is clean.
+      quoteId ? (pick ? pickId : savedRepId) : (pick ? ['picked', pickId] : null)],
     (key, value) => (key === 'rate_note' ? undefined : value)),
-    [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned, pick, pickId, savedRepId],
+    [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned, pick, pickId, savedRepId, quoteId],
   );
   const cleanSnapshotRef = useRef('');
 
@@ -1816,7 +1817,7 @@ export default function QuoteBuilder() {
     setQuoteId(q.id);
     setInstalledQuoteId(q.id);
     setQuoteLoadCount((n) => n + 1);
-    setLoadedQuoteOwner({ quoteId: q.id, createdBy: q.created_by ?? null, salesmanId: q.salesman_id ?? null });
+    setLoadedQuoteOwner({ quoteId: q.id, createdBy: q.created_by ?? null, salesmanId: q.salesman_id ?? null, customerId: q.customer_id });
     setQuoteLoadFailedId(null);
     setQuoteNumber(q.quote_number);
     setCustomerId(q.customer_id);
@@ -2098,10 +2099,13 @@ export default function QuoteBuilder() {
     }
     const customerChanged = !!customerId && customerId !== cust.id;
     // An admin moving a saved quote to another customer takes that customer's rep, unless they picked one by hand
-    // (3a follow-up, #3655). A new quote's default already follows its customer.
-    if (isAdmin && quoteId && customerChanged && !(pick && pick === repHandPickRef.current)) {
+    // (3a follow-up, #3655); moving it back to its saved customer keeps the saved rep (Sol r1 HIGH). Compared with the
+    // saved customer, not the one on screen, so clearing the customer first changes nothing. A new quote's default
+    // already follows its customer.
+    if (isAdmin && quoteId && !(pick && pick === repHandPickRef.current)) {
       // Checked against the staff list when it shows or saves, so a list still loading never sends an ineligible rep.
-      setPickedRep({ id: cust.assigned_sales_rep ?? null, load: quoteLoadCount, fromCustomer: true });
+      setPickedRep(cust.id === loadedQuoteOwner?.customerId ? null
+        : { id: cust.assigned_sales_rep ?? null, load: quoteLoadCount, fromCustomer: true });
     }
     customerPickedSinceLoadRef.current = true;
     setCustomerId(cust.id);
@@ -3349,7 +3353,7 @@ export default function QuoteBuilder() {
       // The rep the database stored is what the box shows. An answer without it (a database before 20270426170000)
       // cannot confirm a changed rep, so the quote must be reloaded rather than reported saved.
       if (result.salesman_id !== undefined) {
-        setLoadedQuoteOwner((owner) => (owner ? { ...owner, salesmanId: result.salesman_id } : owner));
+        setLoadedQuoteOwner((owner) => (owner ? { ...owner, salesmanId: result.salesman_id, customerId: quotePayload.customer_id } : owner));
         // Only the pick this save sent is settled; one made while it ran stays changed.
         setPickedRep((now) => (now === repSent ? null : now));
       } else if (repSent && quoteIdAtSend) {
@@ -3363,7 +3367,7 @@ export default function QuoteBuilder() {
       if (!quoteId || !isEditing) {
         setQuoteId(savedQuoteId);
         setInstalledQuoteId(savedQuoteId);
-        setLoadedQuoteOwner({ quoteId: savedQuoteId, createdBy: profile.id, salesmanId: result.salesman_id ?? null });
+        setLoadedQuoteOwner({ quoteId: savedQuoteId, createdBy: profile.id, salesmanId: result.salesman_id ?? null, customerId: quotePayload.customer_id });
       }
       // The database priced a line from the catalog as it is now, which changed since this page
       // loaded, so the lines and totals shown are not the saved ones. The save stands, but no
@@ -3542,7 +3546,9 @@ export default function QuoteBuilder() {
     };
     const changedByHand = typed(formSnapshot) !== typed(cleanSnapshotRef.current)
       || (assignedTier !== null && tier !== assignedTier)
-      || !sameSplit(splitNowRef.current, autoSplitRef.current);
+      || !sameSplit(splitNowRef.current, autoSplitRef.current)
+      // A sales rep picked by hand is the admin's choice too; the template's draft takes the default (Sol r1 HIGH).
+      || (pick !== null && pick === repHandPickRef.current);
     if (isDirty && changedByHand) setTemplateToConfirm({ templateId, customerId });
     else void createFromTemplate(templateId);
   };
@@ -7506,7 +7512,7 @@ export default function QuoteBuilder() {
           if (picked && !id && picked.customerId === customerId) void createFromTemplate(picked.templateId);
         }}
         title="Start from this template?"
-        message="The template makes a new draft at the price tier and split set for this customer. What you changed on this page (lines, notes, expiry, tier, split or Planned) will not be kept."
+        message="The template makes a new draft at the price tier and split set for this customer. What you changed on this page (lines, notes, expiry, tier, split, sales rep or Planned) will not be kept."
         confirmLabel="Use template"
         cancelLabel="Keep editing"
         variant="warning"

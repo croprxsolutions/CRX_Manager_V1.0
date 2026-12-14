@@ -992,7 +992,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Record Payment' })).not.toBeInTheDocument());
 
     await act(async () => { save.finish(refused); await save.heldSave; });
-    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to check it');
   });
 
   describe('moving to another invoice', () => {
@@ -1097,7 +1097,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     tables({ data: [], error: null });
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: { message: 'IDEMPOTENCY_ARGUMENT_MISMATCH: key k was already used for different allocate_payment arguments' } }));
     await submitPayment();
-    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to check it');
     expect(mockToast).not.toHaveBeenCalled();
   });
 });

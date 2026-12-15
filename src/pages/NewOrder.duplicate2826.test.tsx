@@ -35,6 +35,7 @@ const H = vi.hoisted(() => {
     // What the next create_* call answers; a function may return a pending promise to hold the reply.
     createReplies: [] as Array<() => Promise<{ data: unknown; error: unknown }>>,
     creditCheck: vi.fn(),
+    redactedOver: null as boolean | null,
     toast: { toast: vi.fn() },
     navigate: vi.fn(),
     isPhone: { value: false },
@@ -52,6 +53,7 @@ vi.mock('../lib/db', async (importOriginal) => {
     from: (table: string) => H.builder(table === 'customers' ? [H.customer] : table === 'profile_public_view' ? H.reps : []),
     rpc: (name: string, args: Record<string, unknown> = {}) => {
       H.calls.push({ name, args });
+      if (name === 'customer_credit_exposure') return Promise.resolve({ data: { credit_limit_cents: null, exposure_cents: null, over: H.redactedOver }, error: null });
       if (name.startsWith('create_')) {
         const reply = H.createReplies.shift();
         return reply ? reply() : Promise.resolve({ data: { order_id: 'order-default', order_number: 'SO-1' }, error: null });
@@ -64,10 +66,13 @@ vi.mock('../lib/db', async (importOriginal) => {
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'u1', role: 'admin', full_name: 'Test Rep One' } }) }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => H.toast }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), addBreadcrumb: vi.fn() } }));
-vi.mock('../hooks/useGuardrails', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  useCreditLimitCheck: () => ({ warning: null, check: H.creditCheck, dismiss: () => {} }),
-}));
+vi.mock('../hooks/useGuardrails', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../hooks/useGuardrails')>();
+  return { ...actual, useCreditLimitCheck: () => {
+    const real = actual.useCreditLimitCheck();
+    return H.redactedOver === null ? { warning: null, check: H.creditCheck, dismiss: () => {} } : real;
+  } };
+});
 vi.mock('../lib/creditLimit', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   warnIfSavedDirectOrderOverCreditLimit: () => H.creditNotice(),
@@ -152,6 +157,7 @@ const notesField = () => screen.getByPlaceholderText('Additional notes...');
 
 describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
   beforeEach(() => {
+    H.redactedOver = null;
     H.calls.length = 0;
     H.createReplies.length = 0;
     H.navigate.mockReset();
@@ -174,6 +180,22 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     cleanup();
     // Let the closed page's last storage writes land now, so they cannot leak into the next test.
     await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+
+  it.each([false, true])('uses the real credit guard for a redacted over=%s response', async (over) => {
+    H.redactedOver = over;
+    seedDraft();
+    await openFilledForm();
+    press();
+    if (over) {
+      expect(await screen.findByText('Over credit limit, talk to an admin')).toBeTruthy();
+      expect(createCalls()).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: /Continue Anyway/i }));
+      press();
+    }
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    const check = H.calls.find((call) => call.name === 'customer_credit_exposure');
+    expect(check?.args.p_proposed_cents).toBeGreaterThan(0);
   });
 
   // Fails today: the retry key is minted from the edited form, so an edit gives a new key and a second sale.

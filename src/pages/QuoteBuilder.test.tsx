@@ -5560,6 +5560,52 @@ describe('QuoteBuilder', () => {
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/orders/order-2'));
   });
 
+  it('shows only the admin message after conversion for an off-split rep', async () => {
+    const fixture = makeQuoteFixture('draft', 7);
+    const quote = { ...fixture.quote, status: 'sent', created_at: new Date().toISOString() };
+    mockFrom.mockImplementation((table: string) => buildChain({
+      data: table === 'quotes' ? quote
+        : table === 'quote_sections' ? [fixture.section]
+          : table === 'quote_items' ? [fixture.item]
+            : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }]
+              : table === 'products' ? [fixture.product]
+                : [],
+      error: null,
+    }));
+    let releaseConvert!: () => void;
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'save_quote') {
+        return Promise.resolve({ data: { quote_id: quote.id, row_version: 8, item_ids: {} }, error: null });
+      }
+      if (name === 'convert_quote_to_order') {
+        return new Promise((resolve) => {
+          releaseConvert = () => resolve({ data: { status: 'converted', order_id: 'order-2', order_number: 'O-2', warnings: [] }, error: null });
+        });
+      }
+      if (name === 'check_customer_credit_limit') return Promise.resolve({ data: { exceeded: true, credit_limit: null, outstanding_ar: null, available_credit: null }, error: null });
+      return Promise.resolve({ data: null, error: null });
+    });
+
+    renderQuoteBuilder(quote.id);
+    const opener = await screen.findByRole('button', { name: 'Draw from booking' });
+    await waitFor(() => expect(opener).toBeEnabled());
+    fireEvent.click(opener);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Whole booking' }));
+    const dialog = await screen.findByRole('dialog', { name: /Draw the whole booking/ });
+    const convertButton = within(dialog).getByRole('button', { name: 'Create order' });
+    await waitFor(() => expect(convertButton).toBeEnabled());
+    fireEvent.click(convertButton);
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('convert_quote_to_order', expect.anything()));
+
+    // An edit made now would not be in the order, and the page leaves for it afterwards.
+    expect(screen.getByDisplayValue(quote.header_notes)).toBeDisabled();
+    expect(screen.getByRole('switch', { name: /^Planned program/ })).toBeDisabled();
+    releaseConvert();
+
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/orders/order-2'));
+    expect(mockToast).toHaveBeenCalledWith('warning', 'Over credit limit, talk to an admin');
+  });
+
   it('stops Book as Order when mark-presented cannot confirm the frozen quote token', async () => {
     const { quote, product, section, item } = makeQuoteFixture('draft', 7);
     let quoteReads = 0;

@@ -90,7 +90,7 @@ import {
   NON_SAVE_RECOVERY,
   type StaleSaveConflictOrigin,
 } from '../lib/recordVersionConcurrency';
-import { notifyLargeOrder, notifyCreditLimitExceeded } from '../lib/notificationTriggers';
+import { notifyLargeOrder } from '../lib/notificationTriggers';
 import { warnIfOverCreditLimit } from '../lib/creditLimit';
 import { sendOrderConfirmedEmail } from '../lib/orderConfirmedEmail';
 import { trackBusinessEvent } from '../lib/metrics';
@@ -5175,19 +5175,7 @@ function QuoteBuilder() {
 
         // Phase 3.3: Credit limit check — warn (not block) if exceeded
         if (customerId) {
-          try {
-            const { data: creditCheck } = await supabase.rpc('check_customer_credit_limit', {
-              p_customer_id: customerId,
-            });
-            const cl = assertRpcResult<{ exceeded?: boolean; farm_name?: string; outstanding_ar?: number; credit_limit?: number } | null>(creditCheck, 'check_customer_credit_limit');
-            if (cl && cl.exceeded) {
-              const fmtCl = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
-              toast('warning', `Credit limit warning: ${selectedCustomer?.farm_name || 'Customer'} outstanding AR ${fmtCl(cl.outstanding_ar ?? 0)} exceeds limit ${fmtCl(cl.credit_limit ?? 0)}`);
-              notifyCreditLimitExceeded(selectedCustomer?.farm_name || 'Customer', cl.outstanding_ar ?? 0, cl.credit_limit ?? 0, customerId);
-            }
-          } catch {
-            // Non-blocking — credit limit check should not prevent navigation
-          }
+          await warnIfOverCreditLimit(customerId, toast);
         }
       }
 

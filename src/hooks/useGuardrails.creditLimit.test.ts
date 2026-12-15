@@ -78,7 +78,7 @@ describe('credit-limit check on the server exposure', () => {
     expect(passed).toBe(false);
     expect(warning?.id).toBe('credit-limit');
     expect(warning?.message).toBe('This will put Big Farm $4.00 over their $1,002.00 credit limit.');
-    expect(H.rpcCalls).toEqual([{ name: 'customer_credit_exposure', args: { p_customer_id: 'c1' } }]);
+    expect(H.rpcCalls).toEqual([{ name: 'customer_credit_exposure', args: { p_customer_id: 'c1', p_proposed_cents: 100 } }]);
   });
 
   it('counts another rep\'s draft: the server total is the whole exposure', async () => {
@@ -194,9 +194,22 @@ describe('off-split credit response', () => {
     H.exposure = { credit_limit_cents: null, exposure_cents: null, over: true };
     expect(await evaluateCreditLimit({ customerId: 'c1', newAmountCents: 1 })).toEqual({ status: 'over', message: 'Over credit limit, talk to an admin' });
   });
-  it('does not invent a projected comparison with redacted amounts', async () => {
+  it('allows a server-verified projected amount without exposing amounts', async () => {
     H.exposure = { credit_limit_cents: null, exposure_cents: null, over: false };
-    expect(await evaluateCreditLimit({ customerId: 'c1', newAmountCents: 1 })).toEqual({ status: 'unverified' });
+    expect(await evaluateCreditLimit({ customerId: 'c1', newAmountCents: 1 })).toEqual({ status: 'ok' });
+    expect(await runHook(1)).toEqual({ passed: true, warning: null });
+    expect(H.rpcCalls.at(-1)?.args).toEqual({ p_customer_id: 'c1', p_proposed_cents: 1 });
+  });
+  it('keeps the redacted over warning overridable in New Order’s hook', async () => {
+    H.exposure = { credit_limit_cents: null, exposure_cents: null, over: true };
+    const { result } = renderHook(() => useCreditLimitCheck());
+    let passed;
+    await act(async () => { passed = await result.current.check({ customerId: 'c1', newAmountCents: 1 }); });
+    expect(passed).toBe(false);
+    expect(result.current.warning).toMatchObject({ id: 'credit-limit', message: 'Over credit limit, talk to an admin' });
+    act(() => result.current.dismiss());
+    await act(async () => { passed = await result.current.check({ customerId: 'c1', newAmountCents: 1 }); });
+    expect(passed).toBe(true);
   });
   it('rejects null amounts without a boolean', async () => {
     H.exposure = { credit_limit_cents: null, exposure_cents: null };

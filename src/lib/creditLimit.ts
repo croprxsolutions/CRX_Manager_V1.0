@@ -5,8 +5,8 @@ import { Sentry } from './sentry';
 interface CreditLimitCheck {
   exceeded?: boolean;
   farm_name?: string;
-  outstanding_ar?: number;
-  credit_limit?: number;
+  outstanding_ar?: number | null;
+  credit_limit?: number | null;
 }
 
 export async function warnIfOverCreditLimit(
@@ -31,6 +31,10 @@ export async function warnIfOverCreditLimit(
   }
 
   if (cl && cl.exceeded) {
+    if (cl.outstanding_ar === null && cl.credit_limit === null) {
+      toast('warning', 'Over credit limit, talk to an admin');
+      return;
+    }
     const fmtUsd = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
     toast('warning', `Credit limit warning: ${cl.farm_name} outstanding AR ${fmtUsd(cl.outstanding_ar ?? 0)} exceeds limit ${fmtUsd(cl.credit_limit ?? 0)}`);
     // notifyCreditLimitExceeded catches its own errors, so this cannot reject into the caller.
@@ -79,6 +83,10 @@ export async function warnIfSavedDirectOrderOverCreditLimit(
     }
     if (credit?.exceeded) {
       if (noticeError) reportFailure(noticeError);
+      if (credit.outstanding_ar === null && credit.credit_limit === null) {
+        toast('warning', 'Over credit limit, talk to an admin');
+        return;
+      }
       const fmtUsd = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
       toast('warning', `Credit limit warning: ${credit.farm_name} outstanding AR ${fmtUsd(credit.outstanding_ar ?? 0)} exceeds limit ${fmtUsd(credit.credit_limit ?? 0)}`);
     }

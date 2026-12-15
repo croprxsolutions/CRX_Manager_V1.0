@@ -161,3 +161,21 @@ describe('warnIfSavedDirectOrderOverCreditLimit', () => {
     expect(toast).toHaveBeenCalledWith('warning', expect.stringContaining("Couldn't check"));
   });
 });
+
+ describe('redacted credit warnings', () => {
+  it.each([false, true])('handles exceeded=%s without amounts or fabricated notifications', async (exceeded) => {
+    vi.clearAllMocks();
+    mockRpc.mockResolvedValue({ data: { exceeded, credit_limit: null, outstanding_ar: null, available_credit: null }, error: null });
+    const toast = vi.fn();
+    await warnIfOverCreditLimit('customer-1', toast);
+    if (exceeded) expect(toast).toHaveBeenCalledWith('warning', 'Over credit limit, talk to an admin');
+    else expect(toast).not.toHaveBeenCalled();
+    expect(mockNotifyCreditLimitExceeded).not.toHaveBeenCalled();
+  });
+  it('redacts the saved-order fallback warning too', async () => {
+    mockRpc.mockResolvedValue({ data: { exceeded: true, credit_limit: null, outstanding_ar: null }, error: null });
+    const toast = vi.fn();
+    await warnIfSavedDirectOrderOverCreditLimit('customer-1', 'key', true, toast);
+    expect(toast).toHaveBeenCalledWith('warning', 'Over credit limit, talk to an admin');
+  });
+});

@@ -28,9 +28,9 @@ export type CreditExposure =
   | { limitCents: number | null; exposureCents: number; over?: boolean }
   | { limitCents: null; exposureCents: null; over: boolean };
 
-export async function creditExposure(customerId: string): Promise<CreditExposure> {
+export async function creditExposure(customerId: string, proposedCents = 0): Promise<CreditExposure> {
   // Not in the generated database types yet (added by #1138).
-  const { data, error } = await supabaseUntyped.rpc('customer_credit_exposure', { p_customer_id: customerId });
+  const { data, error } = await supabaseUntyped.rpc('customer_credit_exposure', { p_customer_id: customerId, ...(proposedCents ? { p_proposed_cents: proposedCents } : {}) });
   if (error) throw error;
   const result = assertRpcResult<Partial<CustomerCreditExposure>>(data, 'customer_credit_exposure');
   const exposureCents = result.exposure_cents;
@@ -82,12 +82,12 @@ export async function evaluateCreditLimit({ customerId, newAmountCents }: Credit
   if (!customerId || newAmountCents <= 0) return { status: 'ok' };
 
   try {
-    const exposure = await creditExposure(customerId);
+    const exposure = await creditExposure(customerId, newAmountCents);
     if (exposure.exposureCents === null) {
-      // Current status alone cannot prove whether the proposed amount fits.
+      // The server includes this proposed amount in the redacted comparison.
       return exposure.over
         ? { status: 'over', message: 'Over credit limit, talk to an admin' }
-        : { status: 'unverified' };
+        : { status: 'ok' };
     }
     const { limitCents, exposureCents } = exposure;
     if (limitCents === null) return { status: 'ok' };

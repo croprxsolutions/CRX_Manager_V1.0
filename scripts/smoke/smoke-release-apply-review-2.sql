@@ -1,4 +1,4 @@
--- 20270429030000 (release v0.5.0 apply review 2). Invented customer and unit names, a real active admin. Terminal rollback.
+-- 20270429090000 (release v0.5.0 apply review 2). Invented customer and unit names, a real active admin. Terminal rollback.
 -- H1: the Record Anyway token is keyed by the server-only secret: no API role can read the key, a missing method is
 --     refused, a changed save or a changed match set needs a fresh confirmation, a valid override writes both audit
 --     entries (financial_audit_log and activity_feed), and a token issued under

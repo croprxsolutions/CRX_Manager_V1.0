@@ -22,7 +22,7 @@
     "release_apply_review_2": {
       "chain": "smoke-release-apply-review-2.sql",
       "area": ["billing", "security", "regression"],
-      "description": "Migration 20270429030000: the Record Anyway token is keyed by a server-only secret no API role can read (a token from another key is refused, the current one saves), the receipt lock triggers are in place, and non-finite or negative conversion factors are refused. Terminal rollback.",
+      "description": "Migration 20270429090000: the Record Anyway token is keyed by a server-only secret no API role can read (a token from another key is refused, the current one saves), the receipt lock triggers are in place, and non-finite or negative conversion factors are refused. Terminal rollback.",
       "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "_lock_receipt_customer_20261215", "unit_conversions"]
     },
     "check_duplicate_blend_ticket": {

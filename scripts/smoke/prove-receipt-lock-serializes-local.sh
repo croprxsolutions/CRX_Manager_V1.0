@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LOCAL DISPOSABLE DATABASE ONLY (never live). Two-session proof for 20270429030000 H2: while session A holds an
+# LOCAL DISPOSABLE DATABASE ONLY (never live). Two-session proof for 20270429090000 H2: while session A holds an
 # uncommitted edit of a customer's prepay credit reference, session B's payment save for that customer waits on the
 # per-customer receipt (advisory) lock instead of reading stale matches. Before the migration B does not wait.
 # Usage: prove-receipt-lock-serializes-local.sh <docker container> [SQL files applied, uncommitted, in session A first...]

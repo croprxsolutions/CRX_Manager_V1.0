@@ -1,4 +1,4 @@
--- Reverse of 20270429030000_release_apply_review_fixes_2: restores the receipt lookup from 20270429020000 (unkeyed
+-- Reverse of 20270429090000_release_apply_review_fixes_2: restores the receipt lookup from 20270429020000 (unkeyed
 -- Record Anyway token) and the per-acre trigger from 20270428230900, removes the receipt lock triggers, the conversion
 -- factor CHECK and the private confirmation key table. Removing the key table loses only the random key, which nothing
 -- else uses; Record Anyway tokens issued before the reverse stop matching and the screen simply asks again.
@@ -14,7 +14,7 @@ BEGIN
           OR (p.oid = to_regprocedure('public._lock_receipt_customer_20261215()')
               AND md5(replace(p.prosrc, chr(13), '')) = '989174b64a761fcd7fa3794aceabef25')) <> 3
      OR to_regclass('crx_private.receipt_confirmation_key_20261215') IS NULL THEN
-    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_2_REVERSE_PREFLIGHT: 20270429030000 is not in place as applied';
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_2_REVERSE_PREFLIGHT: 20270429090000 is not in place as applied';
   END IF;
 END;
 $preflight$;

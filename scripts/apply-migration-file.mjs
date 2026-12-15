@@ -474,6 +474,10 @@ async function applyBatch() {
         `A release goes live as ONE batch holding every pending release migration (ship.md › Release-day applies). Add them, oldest first.`);
     }
   }
+  // Runs once up front and again just before transmitting (Sol HIGH, PR #3976): the
+  // live reads between them take time, and Taha's window or the release head can
+  // change meanwhile. Returns the one `#PR@head` every member passed on.
+  const gateAll = () => {
   const verdicts = [];
   for (const [i, m] of members.entries()) {
     const where = `batch member ${i + 1} of ${n} (${m.migName})`;
@@ -511,7 +515,10 @@ async function applyBatch() {
   if (landings.size !== 1 || verdicts.some((v) => !v.landingPullRequest || !v.landingHead)) {
     die(2, `BATCH REFUSED: the members did not all pass on one pull request and head (${[...landings].join(", ")}). Stop and re-check the release head.`);
   }
-  console.log(`APPLY GATE PASSED for all ${n} batch members on PR ${[...landings][0]}.`);
+  return [...landings][0];
+  };
+  const landing = gateAll();
+  console.log(`APPLY GATE PASSED for all ${n} batch members on PR ${landing}.`);
 
   if (!confirm) {
     console.log("");
@@ -528,6 +535,13 @@ async function applyBatch() {
     if (!live.newestApplied) die(2, `LIVE ORDERING RE-CHECK reached no verdict for ${m.migName}. Refusing to transmit.`);
   }
   console.log(`Live ordering re-check passed for all ${n} members.`);
+
+  // Final authorization, the last step before the SQL is built and sent.
+  const finalLanding = gateAll();
+  if (finalLanding !== landing) {
+    die(2, `BATCH REFUSED: the release moved from ${landing} to ${finalLanding} during the live checks. Nothing was transmitted; re-run from the new head.`);
+  }
+  console.log(`Final apply gate re-check passed on PR ${finalLanding}.`);
 
   let wrapped;
   try {

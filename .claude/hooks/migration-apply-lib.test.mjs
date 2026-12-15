@@ -2461,6 +2461,18 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
     ok(collided, "a payload containing the dollar-quote tag is refused");
   }
 
+  // Sol HIGH (PR #3976): the whole gate runs again after the live ledger reads and
+  // before the batch SQL is built, so an expired Taha window or a moved head stops it.
+  {
+    const src = readFileSync(path.resolve(__scriptsDir, "apply-migration-file.mjs"), "utf8");
+    const batchFn = src.slice(src.indexOf("async function applyBatch("), src.indexOf("// ── THE GATE"));
+    const liveAt = batchFn.indexOf("await checkLiveMigrationOrdering(");
+    const finalAt = batchFn.indexOf("const finalLanding = gateAll()");
+    ok(liveAt > 0 && finalAt > liveAt, "the final gate re-check follows the live ordering reads");
+    ok(finalAt < batchFn.indexOf("batchTransactionSql(") && finalAt < batchFn.indexOf("await fetch("), "and precedes building and sending the batch");
+    ok(/if \(finalLanding !== landing\)\s*\{\s*die\(2,/.test(batchFn), "a moved release head refuses");
+  }
+
   // The script door: argument rules, and every member through the real gate
   // (which the fixture's missing pull request stops at the landing gate) with
   // nothing transmitted.

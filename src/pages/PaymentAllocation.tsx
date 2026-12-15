@@ -272,6 +272,7 @@ export default function PaymentAllocation() {
   // and their balances are unchanged; otherwise they clear and the clerk is told to allocate again
   // (Mason, 2026-11-27), so a check is never posted against a list that has since changed.
   const fetchInvoices = useCallback(async (customerId: string, keepAllocations = false) => {
+    if (!keepAllocations) earlyPayPrior.current.clear();
     const seq = ++invoiceLoadSeq.current;
     setLoadingInvoices(true);
     // The previous customer's invoices must never stay on screen to be paid against.
@@ -349,6 +350,7 @@ export default function PaymentAllocation() {
       if (keepAllocations && prev.some((inv) => inv.allocated_cents > 0)) {
         toast('warning', STALE_LIST_MESSAGE);
       }
+      if (keepAllocations) earlyPayPrior.current.clear();
       setInvoices(mapped);
     }
     setLoadingInvoices(false);
@@ -398,6 +400,7 @@ export default function PaymentAllocation() {
     setCustomerBoxText(null);
     prepayReadSeq.current += 1;
     setPrepayBalanceCents(null);
+    earlyPayPrior.current.clear();
     setInvoices([]);
     setCheckAmountInput('');
     setReferenceNumber('');
@@ -428,6 +431,9 @@ export default function PaymentAllocation() {
   const checkCents = checkCentsParsed ?? 0;
 
   const setAllocationForInvoice = useCallback((invoiceId: string, cents: number) => {
+    // A manual edit supersedes this row's Fill and any amount a different Fill cleared here.
+    earlyPayPrior.current.delete(invoiceId);
+    for (const prior of earlyPayPrior.current.values()) prior.delete(invoiceId);
     setInvoices((prev) =>
       prev.map((inv) =>
         inv.invoice_id === invoiceId ? { ...inv, allocated_cents: cents } : inv,
@@ -448,6 +454,7 @@ export default function PaymentAllocation() {
       checkCents,
       invoices.map((inv) => ({ id: inv.invoice_id, balance_cents: inv.balance_cents })),
     );
+    earlyPayPrior.current.clear();
     setInvoices((prev) =>
       prev.map((inv) => ({
         ...inv,
@@ -482,6 +489,7 @@ export default function PaymentAllocation() {
       return;
     }
     const allocMap = autoAllocate(fullBalanceCents, owed);
+    earlyPayPrior.current.clear();
     setInvoices((prev) =>
       prev.map((inv) => ({
         ...inv,
@@ -491,6 +499,7 @@ export default function PaymentAllocation() {
   }, [canPayFullBalance, checkAmountRefused, checkCents, invoices, toast]);
 
   const handleClearAllocations = useCallback(() => {
+    earlyPayPrior.current.clear();
     setInvoices((prev) => prev.map((inv) => ({ ...inv, allocated_cents: 0 })));
   }, []);
 

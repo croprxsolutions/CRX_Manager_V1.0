@@ -2474,6 +2474,10 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
     ok(two.status === 1 && two.stderr.includes("only with --batch"), `two files without --batch are refused (${two.status}: ${two.stderr.slice(0, 120)})`);
     const one = run(["--batch", file(MIG), "--confirm"]);
     ok(one.status === 1 && one.stderr.includes("two or more"), "a one-file --batch is refused");
+    const omitsLater = run(["--batch", file(MIG), file(M), "--confirm"]);
+    ok(omitsLater.status === 2 && omitsLater.stderr.includes("newer than the batch's last member") && omitsLater.stderr.includes(F),
+      `a batch that leaves out a later pending migration is refused (${omitsLater.status}: ${omitsLater.stderr.slice(0, 160)})`);
+    ok(!omitsLater.stdout.includes("Transmitting"), "and nothing is transmitted");
     const backwards = run(["--batch", file(F), file(MIG), "--confirm"]);
     ok(backwards.status === 1 && backwards.stderr.includes("strictly ascending"), "a --batch out of stamp order is refused");
     for (const args of [["--batch", file(MIG), file(M), file(F)], ["--batch", file(MIG), file(M), file(F), "--confirm"]]) {

@@ -208,9 +208,13 @@ export function batchTransactionSql({ members, createdBy, nowMs }) {
   return `BEGIN;\n` +
     `LOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;\n` +
     `DO ${guardTag} BEGIN\n` +
-    `  IF EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations\n` +
-    `             WHERE name = ANY (ARRAY[${members.map((m) => lit(m.name)).join(", ")}]::text[])\n` +
-    `                OR COALESCE(substring(name from '([0-9]{14})'), version) >= ${lit(firstStamp)}) THEN\n` +
+    // n = the name as normalizeMigrationName() reduces it (path, .sql and a doubled
+    // "<version>_" prefix removed); its stamp as migrationTimestamp() reads it.
+    `  IF EXISTS (SELECT 1 FROM (SELECT version, regexp_replace(regexp_replace(regexp_replace(coalesce(name, ''),\n` +
+    `               '^.*[/\\\\]', ''), '\\.sql$', '', 'i'), '^[0-9]{14}_([0-9]{14}_)', '\\1') AS n\n` +
+    `             FROM supabase_migrations.schema_migrations) l\n` +
+    `             WHERE l.n = ANY (ARRAY[${members.map((m) => lit(m.name)).join(", ")}]::text[])\n` +
+    `                OR COALESCE(substring(l.n from '^([0-9]{14})'), substring(l.n from '([0-9]{14})'), l.version) >= ${lit(firstStamp)}) THEN\n` +
     `    RAISE EXCEPTION 'BATCH_LEDGER_CHANGED: a batch member is already applied, or the ledger reached %; nothing was applied', ${lit(firstStamp)};\n` +
     `  END IF;\n` +
     `END ${guardTag};\n` +

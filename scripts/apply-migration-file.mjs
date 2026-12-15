@@ -64,7 +64,7 @@
 //   after every other proof, and this script marks it used before transmitting,
 //   so each approval installs one migration once.
 
-import { readFileSync, existsSync, rmSync, realpathSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, rmSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -76,7 +76,7 @@ import {
   CRX_PRODUCTION_REF,
 } from "../.claude/hooks/migration-apply-lib.mjs";
 import { assertWrappable } from "../.claude/hooks/migration-wrappability-lib.mjs";
-import { checkLiveMigrationOrdering } from "../.claude/hooks/migration-ordering-lib.mjs";
+import { checkLiveMigrationOrdering, ledgerRowsToNames, normalizeMigrationName } from "../.claude/hooks/migration-ordering-lib.mjs";
 import { checkLivePrerequisite, prerequisiteFor, prerequisiteGuardSql } from "../.claude/hooks/migration-prerequisite-lib.mjs";
 import { assertApprovalStillValid, ownerOnceGuardSql, recordUsedApproval } from "../.claude/hooks/owner-approval-lib.mjs";
 import { CREDENTIAL_TARGET, readCredentialToken } from "./lib/supabase-credential.mjs";
@@ -437,6 +437,29 @@ if (batchMode) {
 async function applyBatch() {
   const n = members.length;
   const batchMembers = members.map((m) => ({ name: m.migName, query: m.sql }));
+
+  // The pending-set check stops an OLDER migration being left out; this stops a
+  // NEWER one: the batch must end at the newest migration this checkout holds that
+  // the ledger lacks, so a release cannot go live missing its later migrations.
+  {
+    let applied;
+    try {
+      const snap = JSON.parse(readFileSync(path.join(projectDir, ".claude", "session-state", "applied-migrations.json"), "utf8"));
+      applied = new Set(ledgerRowsToNames(Array.isArray(snap) ? snap : snap?.applied).map(normalizeMigrationName));
+    } catch (err) {
+      die(2, `BATCH REFUSED: could not read the applied-migration snapshot to check for later pending migrations (${err?.message || err}).`);
+    }
+    const last = members.at(-1).migName;
+    const later = readdirSync(path.join(process.cwd(), "supabase", "migrations"))
+      .filter((f) => /^\d{14}_.*\.sql$/i.test(f))
+      .map((f) => f.slice(0, -4))
+      .filter((name) => name.slice(0, 14) > last.slice(0, 14) && !applied.has(name));
+    if (later.length) {
+      die(2, `BATCH REFUSED: this checkout holds pending migration(s) newer than the batch's last member ${last}:\n` +
+        later.map((l) => `  ${l}\n`).join("") +
+        `A release goes live as ONE batch holding every pending release migration (ship.md › Release-day applies). Add them, oldest first.`);
+    }
+  }
   const verdicts = [];
   for (const [i, m] of members.entries()) {
     const where = `batch member ${i + 1} of ${n} (${m.migName})`;

@@ -5,4 +5,4 @@
 
 **Why:** #3886 merged into staging on 2026-12-14 and changed the same scheduling function. Taha's review found that #3751 was built on the older body, so the staging database run would stop, and loosening the check would have removed #3886's rule. Mason's newer #3866 rule wins over #3751's original plan.
 
-**What this forbids/implies:** `20270428190200_quote_job_schedule_checks.sql` requires #3886's installed body before it applies and keeps `QUOTE_NOT_YOUR_BOOKING`. The quote screen shows Schedule job only to an admin or the booking's rep; a rep without the Job Schedule page stays on the booking after scheduling.
+**What this forbids/implies:** `20270429020300_quote_job_schedule_checks.sql` requires #3886's installed body before it applies and keeps `QUOTE_NOT_YOUR_BOOKING`. The quote screen shows Schedule job only to an admin or the booking's rep; a rep without the Job Schedule page stays on the booking after scheduling.

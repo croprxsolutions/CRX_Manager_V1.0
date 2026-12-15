@@ -533,7 +533,7 @@ try {
     'false:s:search_path=public, pg_temp');
   assert.equal(scalar(`SELECT has_function_privilege('authenticated', '${SIG}', 'EXECUTE') || ':' || has_function_privilege('anon', '${SIG}', 'EXECUTE')
     || ':' || has_function_privilege('service_role', '${SIG}', 'EXECUTE');`), 'false:false:true');
-  const schedulePath = path.join(ROOT, 'supabase', 'migrations', '20270428190200_quote_job_schedule_checks.sql');
+  const schedulePath = path.join(ROOT, 'supabase', 'migrations', '20270429020300_quote_job_schedule_checks.sql');
   const guard = applyAsOneMessage(schedulePath, {allowFailure:true});
   assert.equal(guard.status, 0, guard.stdout + guard.stderr);
   assert.match(applyAsOneMessage(schedulePath, {allowFailure:true}).stderr, /SCHEDULE_PREFLIGHT/);

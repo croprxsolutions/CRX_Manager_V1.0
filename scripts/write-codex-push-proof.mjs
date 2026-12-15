@@ -2460,7 +2460,7 @@ export function solRoundGate({ round, prNumber, decisionLog, today, dryRun = fal
       : `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, whose heading names only the open issue this branch fixes as #<issue> and only this exact branch in backticks, as in the template below), commit it, then re-run this command. ` +
         `Only if Mason himself said yes to another Sol review, add this exact line under the decision: ${PREPR_APPROVAL_LINE} ` +
         "(never for a pause, a park or anyone else's say-so; no code fence, HTML tag or comment, or leftover <placeholder> anywhere in the file). " +
-        "This pre-PR unlock refuses while any open PR uses this branch name or this commit (if it is this branch's PR, the PR path applies once the PR points at this commit; a same-named PR from a fork also blocks, so rename the branch) or when GitHub cannot confirm the issue is open.") +
+        "This pre-PR unlock refuses while any open PR uses this branch name or this commit (if it is this branch's PR, the PR path applies once the PR points at this commit or at an earlier commit of it that this checkout has fetched; a same-named PR from a fork also blocks, so rename the branch) or when GitHub cannot confirm the issue is open.") +
     " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808)." +
     `\nAdding lines under an older entry does not count: the entry's own "## <date>" heading must be dated today or later and name the ${pr ? "PR" : "issue and branch"}.` +
     `\nNew file: ${DECISION_LOG_DIR}/${today}-${pr ? `pr${prNumber}` : "issue<issue>"}-sol-round${round}.md\n\n` +

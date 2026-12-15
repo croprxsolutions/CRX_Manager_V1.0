@@ -1,5 +1,17 @@
 # Behavior contract: one check, one receipt (issue #3559 item 1)
 
+## 2026-12-14 correction for #3559 item 1
+
+Mason's follow-up replaces the method and token rules in sections 3 and 4 below. Source at `409ceb67c5` is migration `20270427170000`, the three payment forms and their tests. No remote state was checked.
+
+- Only an explicit check counts on either side, including legacy payments. An unknown method gives no evidence of a check. Prepay still uses standalone check batches. Keep the customer lock, existing roles, cent totals, replay order and both log writes.
+- The two writers pass the retry key and the request to the private lookup. Fingerprint the actor, writer, key, customer, total, raw numbers, method, effective Chicago payment day, allocations or splits, invoice snapshot, notes, declared total, supplied actor and all ordered matches together using JSONB. A missing key cannot confirm. The token itself stays out of the replay fingerprint.
+- With unchanged matches, edit just the invoice snapshot, allocation, key or split and resend the old token. Each must warn again with a different token. Verify the body hashes before and after undo.
+- The existing forms reuse the key and request. An omitted day and the same resolved day compare alike because Record Anyway sends that day explicitly. A stale warning must be reviewed again. A successful replay returns the receipt without another log entry.
+- One migration after `20270427170000`, no public signature or permission changes. Undo restores its three prior bodies and keeps all history. On a disposable database, run the registered receipt chain and local prover for repeated ACH, both check entry paths, edited requests, replacement matches, retries, both audit counts and undo. Run the three screens' duplicate tests locally.
+
+## Original plan
+
 Status: DRAFT for Taha's go-ahead. No code, migration, commit or push yet. Written 2026-12-13 against `origin/staging` 7ac90f6a77.
 Lane note: payment writers are Taha's lane until 2026-12-15; the database part cannot merge before the v0.4.0 release (Mon 2026-12-14) lands.
 

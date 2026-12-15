@@ -1,0 +1,6 @@
+**LOCAL CANDIDATE — NOT APPLIED.** #3559 item 1, `20270429001200_check_receipt_scope_and_binding.sql` (SQL sha256: `5b098b5c64f71725713ca0c36eb232e8095505ce1c263f9961c1d17a7e2c486d`).
+
+- Apply after `20270427170000`. Only explicit checks participate, including in the legacy payments table. Standalone check buckets still count as one receipt per batch.
+- `allocate_payment` and `_create_prepay_check_splits_replay_impl_20261015` pass the retry key and save details to the private `_check_duplicate_receipt_20261213`. It uses the existing SHA-256 JSONB fingerprint helper. Record Anyway needs a nonblank key. The effective payment date lets the screens confirm an omitted date by sending the same day explicitly. Earlier warnings need fresh confirmation. The public prepay wrapper, replay records, authorizations and logs are unchanged.
+- Both directions pin the five function bodies, owners, security modes, search paths, grants and overload count. Run `scripts/smoke/20270429001200_check_receipt_scope_and_binding-reverse.sql` in one transaction to restore the previous three bodies. Existing receipts and audit entries remain intact.
+- Local proof targets are `scripts/smoke/smoke-check-receipt-scope.sql` and `node scripts/smoke/prove-one-check-one-receipt-local.mjs`. Database execution is pending.

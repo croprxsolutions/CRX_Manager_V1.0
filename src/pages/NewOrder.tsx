@@ -35,6 +35,7 @@ import {
   buildDirectArgs,
   buildRushArgs,
   findFinishedOrder,
+  findFinishedSale,
   isNewOrderRequest,
   markDraftFinished,
   markEffectsRan,
@@ -43,6 +44,7 @@ import {
   readStoredDraftId,
   readStoredDraftSignature,
   rekeyStoredDraft,
+  saleArgsKey,
   sentAtNow,
   withCreateLock,
   type NewOrderRequest,
@@ -617,7 +619,7 @@ export default function NewOrder() {
     return () => { mountedRef.current = false; };
   }, []);
   // The order a press made or found, shown as a link when the page stays put.
-  const [finishedOrder, setFinishedOrder] = useState<{ orderId: string; kept: boolean } | null>(null);
+  const [finishedOrder, setFinishedOrder] = useState<{ orderId: string; kept: boolean; changed?: boolean } | null>(null);
 
   const savedDirect = isNewOrderRequest(directIntent.unresolvedIntent, 'create_direct_order') ? directIntent.unresolvedIntent : null;
   const savedRush = isNewOrderRequest(rushIntent.unresolvedIntent, 'create_rush_order') ? rushIntent.unresolvedIntent : null;
@@ -657,7 +659,7 @@ export default function NewOrder() {
     const storedDraftId = readStoredDraftId();
     let cleanupFailed = false;
     const effectsAlreadyRun = effectsRanFor(request.draftId);
-    markDraftFinished(request.draftId, orderId);
+    markDraftFinished(request.draftId, orderId, saleArgsKey(request));
     if (liveSignature === request.formSignature) {
       // The form on screen IS the order just made: never kept under a new id, where the finished check could not see it
       // (Sol r2 HIGH). Another tab's draft, or none (another tab already cleared it), is left alone.
@@ -892,6 +894,16 @@ export default function NewOrder() {
     return validItems.reduce((sum, i) => sum + Math.round(i.total_price * 100), 0);
   };
 
+  // This render's form as Create would send it.
+  const pressForm = (): OrderFormFields => ({
+    customerId, orderDate, orderName, notes, customerPoNumber,
+    salesmanId: picksRep ? salesRep.repId ?? undefined : undefined,
+    items,
+  });
+  const pressRequestShape = () => (priceLater
+    ? { mode: 'rush' as const, args: buildRushArgs(pressForm(), '') }
+    : { mode: 'direct' as const, args: buildDirectArgs(pressForm(), '') });
+
   // The presses that never start a new sale: a waiting request, an unreadable one, Finish with nothing waiting, an order already made.
   // Returns true when the press was settled here.
   const settleWithoutNewSale = async (kind: 'create' | 'finish'): Promise<boolean> => {
@@ -915,7 +927,13 @@ export default function NewOrder() {
       toast('info', 'No earlier order is waiting to be finished.');
       return true;
     }
-    // Another tab or an earlier press already made this draft's order: nothing is sent.
+    // Another tab or an earlier press already made this draft's order: nothing is sent. If what this form would send
+    // differs from what was sold (#3766), the rep keeps the changes and chooses; a new order is never made on its own.
+    const sold = findFinishedSale(draftId);
+    if (sold?.argsKey && saleArgsKey(pressRequestShape()) !== sold.argsKey) {
+      setFinishedOrder({ orderId: sold.orderId, kept: false, changed: true });
+      return true;
+    }
     return reportAlreadyCreated(draftId);
   };
 
@@ -930,6 +948,12 @@ export default function NewOrder() {
   };
 
   const pressInLock = async (kind: 'create' | 'finish', profileId: string, pressSignature: string) => {
+    // A press that waited behind another tab is dropped if the form moved on meanwhile (Sol r1 MED-4, #3766).
+    const live = liveFormRef.current;
+    if (kind === 'create' && (live.draftId !== draftId || newOrderFormSignature(live) !== pressSignature)) {
+      toast('info', 'The form changed while this press was waiting for another tab, so nothing was sent. Check the form and press Create Order again.');
+      return;
+    }
     if (await settleWithoutNewSale(kind)) return;
 
     const totalCents = cleanFormTotalCents();
@@ -948,11 +972,7 @@ export default function NewOrder() {
     }
 
     // One reviewed snapshot: the credit check above, the arguments and the saved request all come from this render.
-    const form: OrderFormFields = {
-      customerId, orderDate, orderName, notes, customerPoNumber,
-      salesmanId: picksRep ? salesRep.repId ?? undefined : undefined,
-      items,
-    };
+    const form = pressForm();
     const facts = {
       version: 1 as const,
       draftId,
@@ -1019,6 +1039,11 @@ export default function NewOrder() {
     const saleId = previousRequest?.draftId;
     if (saleId && readStoredDraftId() === saleId) clearDraft();
     startNewOrder();
+  };
+  // Only on the rep's click: the changed form becomes its own sale. The shared saved draft is not written here (#3766).
+  const makeChangesNewOrder = () => {
+    setDraftId(crypto.randomUUID());
+    setFinishedOrder(null);
   };
   // A blank form with a new sale id, so it can never be an accidental copy of the order just made.
   const startNewOrder = () => {
@@ -1136,12 +1161,23 @@ export default function NewOrder() {
       {finishedOrder && (
         <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-sm text-emerald-900">
           <span>
-            {finishedOrder.kept
-              ? 'An earlier order was created from this draft. Your newer changes stay on this page as a new draft.'
-              : 'This order was already created.'}
+            {finishedOrder.changed
+              ? 'This draft was already sold as an order. Your changes are still here and nothing was sent.'
+              : finishedOrder.kept
+                ? 'An earlier order was created from this draft. Your newer changes stay on this page as a new draft.'
+                : 'This order was already created.'}
           </span>
-          <Button size="sm" variant="secondary" onClick={() => navigate(`/orders/${finishedOrder.orderId}`)}>Open the order</Button>
-          {!finishedOrder.kept && <Button size="sm" variant="secondary" onClick={startNewOrder}>Start a new order</Button>}
+          {finishedOrder.changed ? (
+            <>
+              <Button size="sm" onClick={makeChangesNewOrder}>Make these changes a new order</Button>
+              <Button size="sm" variant="secondary" onClick={() => window.open(`/orders/${finishedOrder.orderId}`, '_blank', 'noopener')}>Open the sold order (new tab)</Button>
+            </>
+          ) : (
+            <>
+              <Button size="sm" variant="secondary" onClick={() => navigate(`/orders/${finishedOrder.orderId}`)}>Open the order</Button>
+              {!finishedOrder.kept && <Button size="sm" variant="secondary" onClick={startNewOrder}>Start a new order</Button>}
+            </>
+          )}
         </div>
       )}
 

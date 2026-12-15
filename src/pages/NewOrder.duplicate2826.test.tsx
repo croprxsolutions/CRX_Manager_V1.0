@@ -7,7 +7,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { IDBFactory } from 'fake-indexeddb';
 import NewOrder from './NewOrder';
 import { BelowCostApprovalHandledError } from '../lib/belowCostApproval';
-import { markDraftFinished } from '../lib/newOrderIntent';
+import { findFinishedOrder, markDraftFinished } from '../lib/newOrderIntent';
 
 type RpcCall = { name: string; args: Record<string, unknown> };
 type RpcReply = { data: unknown; error: unknown };
@@ -109,11 +109,11 @@ const savedNotes = (): string | null => {
   return raw ? (JSON.parse(raw) as { data: { notes?: string } }).data.notes ?? null : null;
 };
 
-function seedDraft(notes = ORIGINAL_NOTES) {
+function seedDraft(notes = ORIGINAL_NOTES, extra: Record<string, unknown> = {}) {
   window.localStorage.setItem(DRAFT_KEY, JSON.stringify({
     savedAt: Date.now(),
     data: {
-      customerId: 'cust-1', orderName: '', orderDate: '2026-12-13', customerPoNumber: '', notes, priceLater: false,
+      customerId: 'cust-1', orderName: '', orderDate: '2026-12-13', customerPoNumber: '', notes, priceLater: false, ...extra,
       items: [{
         _key: 'k1', product_id: 'prod-1', product_name: 'Invented Product', quantity: 2, price_per_unit: 10, unit_cost: 5,
         unit_size: null, notes: null, profit: 10, net_margin: 50, total_price: 20, price_override: null,
@@ -495,6 +495,75 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     press();
     await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/already created/i)));
     expect(createCalls()).toHaveLength(0);
+  });
+
+  // #3766 MED (Taha 14 Dec): tab A sold the draft; stale tab B, changed since, must not be told "already created" for an
+  // order that holds none of its changes, and must not send anything until the rep chooses to.
+  it('a stale tab whose form changed after the sale keeps its changes and sends nothing until the rep chooses a new order', async () => {
+    seedDraft();
+    const first = await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const soldId = String(savedDraft()?.draftId);
+    H.createReplies.push(savedReply('order-5'));
+    press();
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    await waitFor(() => expect(findFinishedOrder(soldId)).toBe('order-5'));
+    first.unmount();
+    // Tab B: the same sale id, with notes changed after tab A sold it.
+    seedDraft(EDITED_NOTES, { draftId: soldId });
+    await openFilledForm();
+    await waitFor(() => expect(notesField()).toHaveValue(EDITED_NOTES));
+    press();
+    await screen.findByRole('button', { name: 'Make these changes a new order' });
+    expect(H.toast.toast).not.toHaveBeenCalledWith('warning', 'This order was already created. Nothing was sent.');
+    expect(createCalls()).toHaveLength(1);
+    expect(notesField()).toHaveValue(EDITED_NOTES);
+    fireEvent.click(screen.getByRole('button', { name: 'Make these changes a new order' }));
+    H.createReplies.push(savedReply('order-6'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create Order' })).toBeEnabled());
+    press();
+    await waitFor(() => expect(createCalls()).toHaveLength(2));
+    expect(JSON.stringify(createCalls()[1].args)).toContain(EDITED_NOTES);
+  });
+
+  // Sol r1 HIGH on the first fix: a change the server ignores (a PO with a trailing space) is the same order, not a new one.
+  it('a stale tab that differs only by a trimmed PO space is told the order exists and sends nothing', async () => {
+    seedDraft(ORIGINAL_NOTES, { customerPoNumber: 'PO-123' });
+    const first = await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const soldId = String(savedDraft()?.draftId);
+    H.createReplies.push(savedReply('order-5'));
+    press();
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    await waitFor(() => expect(findFinishedOrder(soldId)).toBe('order-5'));
+    first.unmount();
+    seedDraft(ORIGINAL_NOTES, { draftId: soldId, customerPoNumber: 'PO-123 ' });
+    await openFilledForm();
+    press();
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', 'This order was already created. Nothing was sent.'));
+    expect(createCalls()).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Make these changes a new order' })).toBeNull();
+  });
+
+  // Sol r1 MED-4: a press waiting on another tab's lock is dropped if the form changed before it got the lock.
+  it('a Create press queued behind another tab is dropped when the form changes before it runs', async () => {
+    let release: () => void = () => {};
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: { request: (_name: string, run: () => Promise<unknown>) => new Promise((resolve) => { release = () => resolve(run()); }) },
+    });
+    try {
+      seedDraft();
+      await openFilledForm();
+      press();
+      fireEvent.change(notesField(), { target: { value: EDITED_NOTES } });
+      await waitFor(() => expect(notesField()).toHaveValue(EDITED_NOTES));
+      release();
+      await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('info', expect.stringMatching(/changed while this press was waiting/i)));
+      expect(createCalls()).toHaveLength(0);
+    } finally {
+      Reflect.deleteProperty(navigator, 'locks');
+    }
   });
 
   // MED-1: an edit made while the credit check is held belongs to a newer draft: it survives and the page stays put.

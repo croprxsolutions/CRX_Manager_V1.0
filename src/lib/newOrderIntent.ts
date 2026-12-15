@@ -127,7 +127,9 @@ const FINISHED_KEY = 'crx_new_order_finished';
 const FINISHED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Only well-formed, recent entries count: a hand-edited or old value is ignored, never trusted.
-function readFinished(): Record<string, { orderId: string; atMs: number; done?: boolean }> {
+type FinishedEntry = { orderId: string; atMs: number; done?: boolean; argsKey?: string };
+
+function readFinished(): Record<string, FinishedEntry> {
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(FINISHED_KEY) ?? '{}');
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -136,7 +138,7 @@ function readFinished(): Record<string, { orderId: string; atMs: number; done?: 
       const e = entry as { orderId?: unknown; atMs?: unknown } | null;
       return !!e && typeof e.orderId === 'string' && e.orderId.length > 0
         && typeof e.atMs === 'number' && Number.isFinite(e.atMs) && now - e.atMs < FINISHED_KEEP_MS;
-    })) as Record<string, { orderId: string; atMs: number; done?: boolean }>;
+    })) as Record<string, FinishedEntry>;
   } catch {
     return {};
   }
@@ -147,10 +149,20 @@ const ID_CHARS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
 /** The same id rebuilt from our own characters: CodeQL reads the create reply as sensitive (its RPC name says "credit"). */
 export const plainId = (id: string): string => Array.from(id, (c) => ID_CHARS.charAt(ID_CHARS.indexOf(c))).join('');
 
-export function markDraftFinished(draftId: string, orderId: string): void {
+/**
+ * What a press would make, as the server sees it: the mode and the exact create arguments (already trimmed and
+ * normalised by buildDirectArgs/buildRushArgs), without who pressed. Two forms with the same key are the same order
+ * (#3766: a PO with a trailing space is not a new order, Sol r1 HIGH).
+ */
+export function saleArgsKey(request: Pick<NewOrderRequest, 'mode' | 'args'>): string {
+  const { p_performed_by: _performer, ...args } = request.args;
+  return JSON.stringify([request.mode, args]);
+}
+
+export function markDraftFinished(draftId: string, orderId: string, argsKey?: string): void {
   try {
     const all = readFinished();
-    window.localStorage.setItem(FINISHED_KEY, JSON.stringify({ ...all, [draftId]: { orderId: plainId(orderId), atMs: Date.now(), done: all[draftId]?.done === true } }));
+    window.localStorage.setItem(FINISHED_KEY, JSON.stringify({ ...all, [draftId]: { orderId: plainId(orderId), atMs: Date.now(), done: all[draftId]?.done === true, ...(argsKey ? { argsKey } : {}) } }));
   } catch {
     // Storage full or unavailable: the saved request itself still blocks a second send.
   }
@@ -174,6 +186,12 @@ export function effectsRanFor(draftId: string): boolean {
 /** The order this draft already made, or null. */
 export function findFinishedOrder(draftId: string): string | null {
   return readFinished()[draftId]?.orderId ?? null;
+}
+
+/** The order this draft made and what it was made from (argsKey absent for sales recorded before #3766). */
+export function findFinishedSale(draftId: string): { orderId: string; argsKey: string | null } | null {
+  const entry = readFinished()[draftId];
+  return entry ? { orderId: entry.orderId, argsKey: typeof entry.argsKey === 'string' ? entry.argsKey : null } : null;
 }
 
 /** One Create press at a time per signed-in person across tabs; without the Web Locks API the press just runs. */

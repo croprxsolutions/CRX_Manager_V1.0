@@ -203,26 +203,47 @@ try {
   }
   console.log(`[before] P1–P24: ${priorCalls.length} representative authenticated calls across all six entry points fail with undefined-function`);
 
-  // An old move's transaction timestamp can precede the lookup even though it attached later.
+  // Old additions and moves can have a transaction timestamp before a lookup but attach later.
   const fixtureActives = ['CMP2 Proof Glyphosate', 'CMP2 Proof S-Metolachlor', 'CMP2 Proof Mesotrione'];
   const fixture = readFileSync(FIXTURE, 'utf8');
   psql(fixture.replace(/COMMIT;\s*$/, '') + `
     INSERT INTO public.product_parent_events(parent_id,event_type,affected,changed_by)
-      VALUES ('${P.brand}','size_moved','[{"product_id":"${S.brand2}"}]','${ADMIN}');
+      VALUES ('${P.brand}','size_moved','[{"product_id":"${S.brand2}"}]','${ADMIN}'),
+             ('${P.brand}','size_added','[{"product_id":"${S.brandBulk}"}]','${ADMIN}'),
+             ('${P.brand}','created','[{"product_id":"${S.brand1}"}]','${ADMIN}');
+    INSERT INTO public.product_change_history(product_id, change_type, field_name, old_value, new_value, changed_by, changed_at)
+      VALUES ('${S.brand1}', 'updated', 'epa_registration', '90000-1002', '90000-1001', '${ADMIN}', now() - interval '1 day');
+    -- The parent adopted a number already on its size, so there is no individual number change to find.
+    INSERT INTO public.product_parent_events(parent_id, event_type, before_values, after_values, affected, changed_by)
+      VALUES ('${P.copy1}', 'identity_corrected', '{"generic_epa_registration":null}',
+        '{"generic_epa_registration":"90000-1002"}',
+        '[{"product_id":"${S.copy1}"},{"product_id":"${S.copy1Inactive}"}]', '${ADMIN}');
     SET LOCAL session_replication_role = origin;
     ${readFileSync(MIGRATION, 'utf8')}
     ${claims(ADMIN)}
     DO $legacy$ DECLARE r2 jsonb; BEGIN
       ASSERT public._cmp_epa_problem('${P.brand}','${S.brand2}') LIKE '%verification required%';
-      ASSERT public._cmp_epa_problem('${P.brand}','${S.brand1}') IS NULL;
+      ASSERT public._cmp_epa_problem('${P.brand}','${S.brandBulk}') LIKE '%verification required%',
+        'a historical addition needs a fresh check';
+      ASSERT public._cmp_epa_problem('${P.brand}','${S.brand1}') IS NULL,
+        'a registration edit before initial grouping must not invalidate later family evidence';
+      ASSERT public._cmp_epa_problem('${P.copy1}','${S.copy1}') LIKE '%verification required%',
+        'a historical family registration correction needs fresh evidence even if the size number stayed the same';
       ${recordEpa(P.brand, '90000-1001', epaResult('90000-1001', fixtureActives), 'historical')}
       ASSERT r2->>'outcome' = 'proposal', r2::text;
       ${asUser(`r2 := public.commit_epa_proposal((r2->>'proposal_id')::uuid, 1, '[]', 'cmp2-historical-commit');`)}
       ASSERT r2->>'status' = 'committed', r2::text;
       ASSERT public._cmp_epa_problem('${P.brand}','${S.brand2}') IS NULL;
+      ASSERT public._cmp_epa_problem('${P.brand}','${S.brandBulk}') IS NULL;
+      ASSERT public._cmp_epa_problem('${P.copy1}','${S.copy1}') LIKE '%verification required%';
+      ${recordEpa(P.copy1, '90000-1002', epaResult('90000-1002', fixtureActives), 'historical-adoption')}
+      ASSERT r2->>'outcome' = 'proposal', r2::text;
+      ${asUser(`r2 := public.commit_epa_proposal((r2->>'proposal_id')::uuid, 1, '[]', 'cmp2-historical-adoption');`)}
+      ASSERT r2->>'status' = 'committed', r2::text;
+      ASSERT public._cmp_epa_problem('${P.copy1}','${S.copy1}') IS NULL;
     END $legacy$;
     ROLLBACK;`);
-  console.log('[P15] Installation requires a new check only on the historically moved package.');
+  console.log('[P15] Historical additions, moves and registration corrections need fresh checks. Unaffected sizes stay available.');
   const applied = applyAsOneMessage(MIGRATION, { allowFailure: true });
   assert.equal(applied.status, 0, `candidate migration failed:\n${applied.stdout}\n${applied.stderr}`);
   assert.equal(scalar(`SELECT count(*) FROM unnest(ARRAY[${priorEntries.map(q).join(',')}]) f WHERE to_regprocedure(f) IS NOT NULL;`), String(priorEntries.length));
@@ -1156,6 +1177,23 @@ try {
     ${compareSize(P.singleBrand, S.singleBrand)}
     ASSERT r#>'{copy,cost_per_acre}' = 'null' AND r#>>'{copy,price_per_acre,numerator}' = '0', r::text;
   `);
+  for (const revision of [2, 3]) {
+    checks(`P19 conflicting cost history at revision ${revision} withholds profit but preserves selling price`, `
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.products SET current_cost = 0, pricing_version = 3 WHERE id = '${S.singleGeneric}';
+      SET LOCAL session_replication_role = origin;
+      INSERT INTO public.cost_history (product_id, changed_by, old_cost, new_cost, change_source,
+        old_pricing_version, new_pricing_version, changed_at)
+      VALUES ('${S.singleGeneric}', '${ADMIN}', 9, 0, 'products_inline', 1, 2, '2026-12-14 02:00+00'),
+             ('${S.singleGeneric}', '${ADMIN}', 0, 0, 'products_inline', 2, 3, '2026-12-14 03:00+00'),
+             ('${S.singleGeneric}', '${ADMIN}', ${revision === 2 ? 9 : 5}, 5, 'products_inline',
+              ${revision - 1}, ${revision}, '2026-12-14 01:00+00');
+      ${compareSize(P.singleBrand, S.singleBrand)}
+      ASSERT r#>>'{copy,cost_reason}' = 'Zero has no current verified pricing change', 'conflicting revision ${revision}';
+      ASSERT r#>'{copy,cost_per_acre}' = 'null' AND r#>'{copy,profit_per_acre}' = 'null';
+      ASSERT r#>>'{copy,price_per_acre,numerator}' IS NOT NULL;
+    `);
+  }
   checks('P15 corrected density below the label ingredient total prevents a comparison', `
     INSERT INTO public.product_parent_density_values
       (parent_id, lb_per_gal, entered_value, entered_unit, source, basis, review_state, reviewed_by, reviewed_at)

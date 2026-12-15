@@ -600,13 +600,13 @@ $$;
 -- added_at and event dates use transaction time. Stamp the actual attachment under the parent lock.
 ALTER TABLE public.product_parent_members ADD COLUMN IF NOT EXISTS cmp_verify_after timestamptz;
 
--- Legacy move and correction dates cannot order an overlapping lookup. Unchanged sizes
+-- Legacy addition, move and correction dates cannot order an overlapping lookup. Unchanged sizes
 -- retain their evidence. A recorded change with ambiguous timing requires a fresh check.
 UPDATE public.product_parent_members m SET cmp_verify_after = clock_timestamp()
  WHERE m.cmp_verify_after IS NULL AND (
    EXISTS (
      SELECT FROM public.product_parent_events e WHERE e.parent_id = m.parent_id AND (
-       (e.event_type = 'size_moved' AND e.affected @> jsonb_build_array(jsonb_build_object('product_id', m.product_id)))
+       (e.event_type IN ('size_added', 'size_moved') AND e.affected @> jsonb_build_array(jsonb_build_object('product_id', m.product_id)))
        OR (e.event_type = 'identity_corrected'
            AND public._normalize_epa_registration(e.before_values->>'generic_epa_registration') IS DISTINCT FROM
                public._normalize_epa_registration(e.after_values->>'generic_epa_registration'))
@@ -614,6 +614,11 @@ UPDATE public.product_parent_members m SET cmp_verify_after = clock_timestamp()
    ) OR EXISTS (
      SELECT FROM public.product_change_history h WHERE h.product_id = m.product_id AND h.field_name = 'epa_registration'
        AND public._normalize_epa_registration(h.old_value) IS DISTINCT FROM public._normalize_epa_registration(h.new_value)
+       -- An ungrouped edit before this family was created cannot invalidate that family's evidence.
+       AND (h.parent_event_id IS NOT NULL OR h.changed_at >= m.added_at OR NOT EXISTS (
+         SELECT FROM public.product_parent_events e WHERE e.parent_id = m.parent_id AND e.event_type = 'created'
+           AND e.affected @> jsonb_build_array(jsonb_build_object('product_id', m.product_id))
+       ))
    )
  );
 
@@ -947,7 +952,6 @@ DECLARE
   v_value numeric;
   v_current bigint;
   v_history record;
-  v_version bigint;
   v_date date;
 BEGIN
   SELECT CASE p_field WHEN 0 THEN current_cost WHEN 1 THEN tier1_price WHEN 2 THEN tier2_price WHEN 3 THEN tier3_price END,
@@ -988,19 +992,22 @@ BEGIN
             OR v_history.before_value <> round(v_history.before_value, 2))) THEN
       RETURN QUERY SELECT NULL::numeric, 'Zero has no current verified pricing change'::text, NULL::date; RETURN;
     END IF;
-    -- Every intervening revision must have exactly one governed step with that field still zero.
-    FOR v_version IN SELECT generate_series(v_history.new_pricing_version + 1, v_current) LOOP
-      IF (SELECT count(*) FROM public.cost_history h
-          WHERE h.product_id = p_product AND h.old_pricing_version = v_version - 1 AND h.new_pricing_version = v_version
-            AND h.change_source NOT IN ('starting_snapshot', 'legacy_frontend')
-            AND CASE p_field
-              WHEN 0 THEN h.old_cost = 0 AND h.new_cost = 0
-              WHEN 1 THEN h.old_tier1_price = 0 AND h.new_tier1_price = 0
-              WHEN 2 THEN h.old_tier2_price = 0 AND h.new_tier2_price = 0
-              WHEN 3 THEN h.old_tier3_price = 0 AND h.new_tier3_price = 0 END) <> 1 THEN
-        RETURN QUERY SELECT NULL::numeric, 'Zero has no current verified pricing change'::text, NULL::date; RETURN;
-      END IF;
-    END LOOP;
+    -- Count the entire revision before checking its values, including the change that established zero.
+    IF (SELECT count(*) FROM (
+      SELECT h.new_pricing_version FROM public.cost_history h
+       WHERE h.product_id = p_product AND h.new_pricing_version BETWEEN v_history.new_pricing_version AND v_current
+         AND h.change_source IS DISTINCT FROM 'starting_snapshot'
+       GROUP BY h.new_pricing_version
+       HAVING count(*) = 1 AND bool_and(
+         h.old_pricing_version = h.new_pricing_version - 1 AND h.change_source <> 'legacy_frontend'
+         AND (h.new_pricing_version = v_history.new_pricing_version OR CASE p_field
+           WHEN 0 THEN h.old_cost = 0 AND h.new_cost = 0
+           WHEN 1 THEN h.old_tier1_price = 0 AND h.new_tier1_price = 0
+           WHEN 2 THEN h.old_tier2_price = 0 AND h.new_tier2_price = 0
+           WHEN 3 THEN h.old_tier3_price = 0 AND h.new_tier3_price = 0 END))
+    ) verified) <> v_current - v_history.new_pricing_version + 1 THEN
+      RETURN QUERY SELECT NULL::numeric, 'Zero has no current verified pricing change'::text, NULL::date; RETURN;
+    END IF;
   END IF;
   RETURN QUERY SELECT trim_scale(v_value * 100), NULL::text, v_date;
 END;

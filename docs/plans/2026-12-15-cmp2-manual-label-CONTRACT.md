@@ -36,3 +36,6 @@ One active admin may verify a complete documented list for explicitly reviewed s
 
 ### Recheck resolution
 A rejected conflict still counts as unresolved per the approved conflict rule. Preserve the existing refusal until successful resolution. Use versioned reads and editors with a separate manual choice layer so old clients and rollback retain EPA choices. Preview manual-aware impact, including invalidated references and copies. Update decision log, admin panel and local UI types, follow registry refresh policy after rollout. The manual test uses invented selling prices only. Argos, Visor S-MOC II and AgSaver Glyphosate 53.8% give a combined Tier 1 price of $15.52 per acre, savings $2.66 against packaged Halex and $2.71 against bulk. Drexel must not match. Test other tiers and retain unrounded values through subtraction.
+
+## Implementation boundaries
+Manual approval is scoped to the selected sizes. Reusing, deactivating or relabeling one size expires only that size. The separate acid fields accept only the glyphosate isopropylamine salt and glyphosate acid pair by CAS, both explicitly printed in pounds per gallon. A missing registry label link cannot establish printed precision for a close match. An admin must keep using the current page to edit picks saved on that page. The older page retains its original choices for rollback.

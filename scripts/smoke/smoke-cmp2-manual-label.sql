@@ -19,7 +19,7 @@ BEGIN
     ('7c7a0000-0000-4000-8000-000000000001', 'CMP2 Proof Glyphosate', NULL, NULL, NULL, false, v_admin, v_admin),
     ('7c7a0000-0000-4000-8000-000000000002', 'CMP2 Proof S-Metolachlor', NULL, NULL, NULL, false, v_admin, v_admin),
     ('7c7a0000-0000-4000-8000-000000000003', 'CMP2 Proof Mesotrione', NULL, NULL, NULL, false, v_admin, v_admin),
-    ('7c7a0000-0000-4000-8000-000000000006', 'CMP2 Proof Glyphosate Salt', NULL, NULL, NULL, false, v_admin, v_admin);
+    ('7c7a0000-0000-4000-8000-000000000006', 'CMP2 Proof Metolachlor', NULL, NULL, NULL, false, v_admin, v_admin);
   INSERT INTO public.epa_registrations (epa_registration, registration_status, source, created_by, updated_by)
   SELECT reg, 'active', 'Invented CMP-2 local proof fixture', v_admin, v_admin
   FROM (VALUES
@@ -146,12 +146,10 @@ BEGIN
       "complete": true,
       "ingredients": [
         {
-          "ingredient_id": "7c7a0000-0000-4000-8000-000000000006",
-          "printed_strength": "5.4",
-          "basis": "active_ingredient",
-          "unit": "lb_per_gal",
-          "acid_id": "7c7a0000-0000-4000-8000-000000000001",
-          "printed_acid_equivalent": "4.0"
+          "ingredient_id": "7c7a0000-0000-4000-8000-000000000001",
+          "printed_strength": "4.0",
+          "basis": "acid_equivalent",
+          "unit": "lb_per_gal"
         }
       ]
     }
@@ -329,6 +327,45 @@ BEGIN
     ingredient uuid := '7c7a0000-0000-4000-8000-000000000001';
   BEGIN
     SELECT label INTO STRICT original FROM public.cmp_label_events WHERE parent_id=p AND revision=1;
+    BEGIN
+    BEGIN
+      PERFORM public.preview_cmp_label(p,1,original||jsonb_build_object('reason',E'\t\n '));
+      RAISE EXCEPTION 'Blank reason accepted';
+    EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Supply a reason%' THEN RAISE; END IF; END;
+    BEGIN
+      PERFORM public.preview_cmp_label(p,1,original||jsonb_build_object('excerpt',E' \n\t'));
+      RAISE EXCEPTION 'Blank excerpt accepted';
+    EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Confirm%' THEN RAISE; END IF; END;
+    PERFORM public.preview_cmp_label(p,1,original||jsonb_build_object('excerpt',E'First line\nSecond line'));
+    IF NOT EXISTS (SELECT FROM public.cmp_label_events WHERE parent_id=p AND revision=1
+        AND reviewed_impact ?& ARRAY['references','copies','current_product_ids']) THEN RAISE EXCEPTION 'Missing review impact'; END IF;
+    BEGIN
+      UPDATE public.epa_registrations SET registration_status='cancelled',cancelled_on=current_date
+        WHERE epa_registration='90000-1001';
+      IF public._cmp_label_dependency(p,covered,original) IS NOT NULL THEN RAISE EXCEPTION 'Cancelled registration accepted'; END IF;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+    -- In a fresh local database use both correct CAS identities to isolate the target and unit checks.
+    -- Never edit an existing directory entry on a shared smoke run.
+    IF NOT EXISTS (SELECT FROM public.active_ingredients WHERE cas IN ('38641-94-0','1071-83-6')) THEN
+      UPDATE public.active_ingredients SET cas='38641-94-0',name='CMP2 Proof Glyphosate Salt'
+        WHERE id='7c7a0000-0000-4000-8000-000000000006';
+      UPDATE public.active_ingredients SET cas='1071-83-6' WHERE id=ingredient;
+    END IF;
+    BEGIN
+      PERFORM public.preview_cmp_label(p,1,jsonb_set(original,'{ingredients}',jsonb_build_array(jsonb_build_object(
+        'ingredient_id','7c7a0000-0000-4000-8000-000000000006','printed_strength','5.4','basis','active_ingredient',
+        'unit','lb_per_gal','acid_id','7c7a0000-0000-4000-8000-000000000002','printed_acid_equivalent','4.0','printed_acid_unit','lb_per_gal'))));
+      RAISE EXCEPTION 'Unrelated ingredient accepted as acid';
+    EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Check separately%' THEN RAISE; END IF; END;
+    BEGIN
+      PERFORM public.preview_cmp_label(p,1,jsonb_set(original,'{ingredients}',jsonb_build_array(jsonb_build_object(
+        'ingredient_id','7c7a0000-0000-4000-8000-000000000006','printed_strength','5.4','basis','active_ingredient',
+        'unit','lb_per_gal','acid_id','7c7a0000-0000-4000-8000-000000000001','printed_acid_equivalent','4.0','printed_acid_unit','pct_ww'))));
+      RAISE EXCEPTION 'Mixed unit acid accepted';
+    EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Check separately%' THEN RAISE; END IF; END;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
     BEGIN
       PERFORM public.preview_cmp_label(p,1,jsonb_set(jsonb_set(original,'{ingredients,0,printed_strength}','"12"'),'{ingredients,1,printed_strength}','"12"'));
       RAISE EXCEPTION 'Combined liquid weight cap missed';

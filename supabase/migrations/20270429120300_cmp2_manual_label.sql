@@ -7,6 +7,7 @@ CREATE TABLE public.cmp_label_events (
   label jsonb NOT NULL,
   chemistry jsonb NOT NULL,
   dependencies jsonb NOT NULL,
+  reviewed_impact jsonb NOT NULL,
   PRIMARY KEY (parent_id, revision)
 );
 ALTER TABLE public.cmp_label_events ENABLE ROW LEVEL SECURITY;
@@ -21,9 +22,11 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
   SELECT jsonb_build_object(
     -- Existing identity history keeps name/SKU reversals stale without invalidating price changes.
     'identity_edits', (SELECT count(*) FROM public.product_change_history h
-      WHERE h.product_id=p.id AND h.field_name IN ('product_name','sku')),
+      WHERE h.product_id=p.id AND h.field_name IN ('product_name','sku','is_active','manufacturer','container_size',
+        'container_unit','container_type','unit_size','inventory_unit','product_form')),
     'registration', n.reg, 'member', extract(epoch FROM m.cmp_verify_after), 'form', pp.product_form,
-    'label', jsonb_build_array(r.epa_registration,r.label_url,r.label_accepted_on,public._cmp_registration_label_version(n.reg)),
+    'label', jsonb_build_array(r.epa_registration,r.label_url,r.label_accepted_on,public._cmp_registration_label_version(n.reg),
+                              r.registration_status,r.registration_version),
     'ingredients', (SELECT jsonb_agg(jsonb_build_array(i.id,i.row_version,i.status) ORDER BY i.id)
       FROM public.active_ingredients i WHERE i.id IN (
         SELECT unnest(ARRAY[(j->>'ingredient_id')::uuid,(j->>'acid_id')::uuid,f.canonical_ingredient_id])
@@ -45,7 +48,8 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
   LEFT JOIN public.epa_registrations r ON r.epa_registration=n.reg
   WHERE m.parent_id=p_parent AND m.product_id=p_product AND p.is_active AND pp.is_active
     AND n.reg=p_label->>'registration' AND pp.product_form IN ('liquid','dry')
-    AND (r.label_url IS NULL OR r.label_url=p_label->>'label_url')
+    AND r.registration_status IS DISTINCT FROM 'cancelled'
+    AND (r.label_url IS NULL OR btrim(r.label_url)=btrim(p_label->>'label_url'))
     AND public._cmp_epa_problem(p_parent,p_product) =
       'Ingredient list not confirmed: verification required for this registration and package'
     AND NOT EXISTS (SELECT FROM public.epa_lookup_failures f WHERE f.epa_registration=n.reg AND f.reason='transferred')
@@ -55,9 +59,9 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
       SELECT FROM public.epa_chemistry_proposals c JOIN public.epa_lookups l ON l.id=c.lookup_id
       WHERE c.epa_registration=n.reg AND c.parent_id=p_parent
         AND (c.status IN ('proposed','held') OR (
-          c.status IN ('rejected','superseded','committed')
-          AND EXISTS (SELECT FROM public._cmp_epa_identity_check(p_parent,c.epa_input->'ingredients') checked
-                      WHERE checked.problem IS NOT NULL OR cardinality(checked.manual_conflicts)>0)
+          (c.status='rejected' OR (c.status IN ('superseded','committed')
+            AND EXISTS (SELECT FROM public._cmp_epa_identity_check(p_parent,c.epa_input->'ingredients') checked
+                        WHERE checked.problem IS NOT NULL OR cardinality(checked.manual_conflicts)>0)))
           AND NOT EXISTS (
             SELECT FROM public.epa_chemistry_proposals resolved JOIN public.epa_lookups lr ON lr.id=resolved.lookup_id
             WHERE resolved.parent_id=p_parent AND resolved.epa_registration=n.reg
@@ -247,7 +251,7 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
       CROSS JOIN LATERAL (SELECT CASE WHEN m.parent_id IS DISTINCT FROM c.picked_parent_id
         THEN 'Saved size moved to another parent' ELSE public._cmp_copy_problem_with_status_v2(c.brand_parent_id, c.product_id, true) END AS problem) v
       WHERE c.mode = 'selected' AND c.product_id IS NOT NULL
-        AND (c.picked_parent_id = p_parent OR m.parent_id = p_parent)), '[]'::jsonb));
+        AND (c.brand_parent_id = p_parent OR c.picked_parent_id = p_parent OR m.parent_id = p_parent)), '[]'::jsonb));
 $$;
 
 
@@ -297,7 +301,7 @@ DECLARE
 BEGIN
   SELECT * INTO prior FROM public.cmp_label_events WHERE parent_id=p_parent_id ORDER BY revision DESC LIMIT 1;
   IF coalesce(prior.revision,0) IS DISTINCT FROM p_expected_revision THEN RAISE EXCEPTION 'CMP_STALE: Reload label review.'; END IF;
-  IF jsonb_typeof(p_label->'reason') IS DISTINCT FROM 'string' OR length(btrim(p_label->>'reason')) NOT BETWEEN 1 AND 1000
+  IF jsonb_typeof(p_label->'reason') IS DISTINCT FROM 'string' OR (p_label->>'reason') !~ '[^[:space:]]' OR length(p_label->>'reason')>1000
      OR length(p_label::text)>30000 THEN RAISE EXCEPTION 'CMP_INVALID: Supply a reason.'; END IF;
   IF p_label->>'action'='withdraw' THEN
     IF prior.revision IS NULL OR prior.dependencies='{}' THEN RAISE EXCEPTION 'CMP_INVALID: No review to withdraw.'; END IF;
@@ -305,9 +309,9 @@ BEGIN
     IF (p_label->'complete'='true' AND jsonb_typeof(p_label->'ingredients')='array'
         AND jsonb_array_length(p_label->'ingredients') BETWEEN 1 AND 50
         AND jsonb_typeof(p_label->'product_ids')='array' AND jsonb_array_length(p_label->'product_ids')>0
-        AND jsonb_typeof(p_label->'excerpt')='string' AND length(btrim(p_label->>'excerpt')) BETWEEN 1 AND 5000
-        AND length(p_label->>'label_url')<=1000 AND p_label->>'label_url' ~ '^https://[A-Za-z0-9.-]+\.[A-Za-z]{2,}(/[^[:space:]]*)?$'
-        AND p_label->>'registration' ~ '^[1-9][0-9]{0,5}-[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$') IS NOT TRUE
+        AND jsonb_typeof(p_label->'excerpt')='string' AND (p_label->>'excerpt') ~ '[^[:space:]]' AND length(p_label->>'excerpt')<=5000
+        AND length(p_label->>'label_url')<=1000 AND btrim(p_label->>'label_url') ~ '^https://[A-Za-z0-9.-]+\.[A-Za-z]{2,}(:[0-9]{1,5})?(/[^[:space:]]*)?$'
+        AND p_label->>'registration' ~ '^[1-9][0-9]{0,5}-[1-9][0-9]{0,4}(-[1-9][0-9]{0,5})?$') IS NOT TRUE
     THEN RAISE EXCEPTION 'CMP_INVALID: Confirm the complete list, packages, registration, label link and supporting text.'; END IF;
     FOR pid IN SELECT value::uuid FROM jsonb_array_elements_text(p_label->'product_ids') LOOP
       dep := public._cmp_label_dependency(p_parent_id,pid,p_label);
@@ -335,10 +339,15 @@ BEGIN
         THEN RAISE EXCEPTION 'CMP_INVALID: Check strength and approved density.'; END IF;
       acid := coalesce(ai.canonical_ingredient_id,ai.id);
       strength := actual;
-      IF item ? 'acid_id' OR item ? 'printed_acid_equivalent' THEN
+      IF item ? 'acid_id' OR item ? 'printed_acid_equivalent' OR item ? 'printed_acid_unit' THEN
         acid := (item->>'acid_id')::uuid;
         printed := item->>'printed_acid_equivalent';
-        IF ai.canonical_ingredient_id IS NOT NULL OR ai.is_parent_form OR acid IS NULL OR acid=ai.id
+        -- The only approved label-local pair is glyphosate IPA salt and glyphosate acid.
+        -- Require two explicitly printed pounds-per-gallon amounts. Never infer a conversion.
+        IF ai.cas IS DISTINCT FROM '38641-94-0' OR unit<>'lb_per_gal'
+           OR item->>'printed_acid_unit' IS DISTINCT FROM 'lb_per_gal'
+           OR NOT EXISTS (SELECT FROM public.active_ingredients WHERE id=acid AND cas='1071-83-6')
+           OR ai.canonical_ingredient_id IS NOT NULL OR ai.is_parent_form OR acid IS NULL OR acid=ai.id
            OR basis<>'active_ingredient' OR jsonb_typeof(item->'printed_acid_equivalent') IS DISTINCT FROM 'string'
            OR printed !~ '^[0-9]{1,3}(\.[0-9]{1,10})?$'
         THEN RAISE EXCEPTION 'CMP_INVALID: Check separately printed acid equivalent and form.'; END IF;
@@ -406,13 +415,14 @@ BEGIN
   IF NOT pg_try_advisory_xact_lock(hashtextextended('crx.cmp_choices',0)) THEN
     RAISE EXCEPTION 'CMP_BUSY: A comparison is being edited. Try again.';
   END IF;
-  PERFORM public._cmp_lock_choices(p_parent_id,NULL);
   result := public._cmp_choice(fp,NULL,p_idempotency_key);
   IF result IS NOT NULL THEN RETURN result; END IF;
+  PERFORM public._cmp_lock_choices(p_parent_id,NULL);
+  PERFORM 1 FROM public.epa_registrations WHERE epa_registration=p_label->>'registration' FOR SHARE NOWAIT;
   plan := public._cmp_label_prepare(p_parent_id,p_expected_revision,p_label);
   IF p_fingerprint IS DISTINCT FROM plan->>'fingerprint' THEN RAISE EXCEPTION 'CMP_STALE: Preview the current label again.'; END IF;
-  INSERT INTO public.cmp_label_events(parent_id,revision,actor_id,label,chemistry,dependencies)
-    VALUES (p_parent_id,p_expected_revision+1,auth.uid(),p_label,plan->'chemistry',plan->'dependencies');
+  INSERT INTO public.cmp_label_events(parent_id,revision,actor_id,label,chemistry,dependencies,reviewed_impact)
+    VALUES (p_parent_id,p_expected_revision+1,auth.uid(),p_label,plan->'chemistry',plan->'dependencies',plan->'impact');
   RETURN public._cmp_choice(fp,jsonb_build_object('success',true,'revision',p_expected_revision+1),p_idempotency_key);
 EXCEPTION WHEN lock_not_available THEN
   RAISE EXCEPTION 'CMP_BUSY: The label or package is being edited. Try again.';
@@ -492,6 +502,8 @@ BEGIN
   brands AS MATERIALIZED (
     SELECT (array_agg(brand ORDER BY (brand->>'active_count')::int DESC))[1] ||
       jsonb_build_object('sizes',jsonb_agg(brand->'sizes'->0 ORDER BY brand->'sizes'->0->>'product_id'),
+        'groups',(SELECT coalesce(jsonb_agg(DISTINCT g),'[]'::jsonb) FROM packages b
+          CROSS JOIN LATERAL jsonb_array_elements(b.brand->'groups') g WHERE b.parent_key=a.parent_key),
         'chemicals',(SELECT coalesce(jsonb_agg(DISTINCT j),'[]'::jsonb) FROM packages b
           CROSS JOIN LATERAL jsonb_array_elements(b.brand->'chemicals') j WHERE b.parent_key=a.parent_key)) brand
     FROM packages a GROUP BY a.parent_key
@@ -529,7 +541,8 @@ BEGIN
   PERFORM public._cmp_authorize(true);
   SELECT catalog, generics INTO v_catalog, v_generics FROM public._cmp_snapshot_v2();
   WITH brands AS MATERIALIZED (
-    SELECT (array_agg(brand))[1] brand, coalesce(jsonb_agg(DISTINCT s) FILTER (WHERE s IS NOT NULL),'[]'::jsonb) candidates
+    SELECT (array_agg(brand))[1] brand, coalesce(jsonb_agg(DISTINCT s) FILTER (WHERE s IS NOT NULL
+      AND public._cmp_copy_problem_v2((brand->>'parent_id')::uuid,(s->>'product_id')::uuid) IS NULL),'[]'::jsonb) candidates
     FROM public._cmp_brand_options_v2(v_catalog,v_generics) b LEFT JOIN LATERAL jsonb_array_elements(candidates) s ON true
     GROUP BY brand->>'parent_id'
   ), saved_copies AS (
@@ -919,7 +932,7 @@ BEGIN
 
   IF jsonb_array_length(p_rates) > jsonb_array_length(v_selected)
      OR jsonb_array_length(p_swaps) > (
-       SELECT COALESCE(sum(jsonb_array_length(s->'sizes') * jsonb_array_length(s->'chemistry')), 0)
+       SELECT COALESCE(sum(jsonb_array_length(s->'sizes') * greatest(50,jsonb_array_length(s->'chemistry'))), 0)
        FROM jsonb_array_elements(v_selected) s
      ) THEN RAISE EXCEPTION 'CMP_SCENARIO_OUTSIDE_SELECTION'; END IF;
   FOR v_edit IN SELECT e FROM jsonb_array_elements(p_rates) e LOOP
@@ -954,9 +967,17 @@ BEGIN
     END IF;
     IF NOT EXISTS (
       SELECT 1 FROM jsonb_array_elements(v_selected) s
-       WHERE (s->>'active_count')::int >= 2
-         AND EXISTS (SELECT 1 FROM jsonb_array_elements(s->'sizes') b WHERE b->>'product_id' = v_edit->>'brand_product_id')
-         AND EXISTS (SELECT 1 FROM jsonb_array_elements(s->'chemistry') c WHERE c->>'acid_id' = v_edit->>'acid_ingredient_id')
+       CROSS JOIN LATERAL jsonb_array_elements(s->'sizes') b
+       WHERE b->>'product_id' = v_edit->>'brand_product_id'
+         AND (((s->>'active_count')::int >= 2
+           AND EXISTS (SELECT 1 FROM jsonb_array_elements(s->'chemistry') c WHERE c->>'acid_id' = v_edit->>'acid_ingredient_id'))
+           -- An expired review can leave a prior swap on a now unavailable size.
+           -- Keep the error on that size alone. Never price from historical evidence.
+           OR (b->>'epa_problem' IS NOT NULL AND EXISTS (
+             SELECT FROM public.cmp_label_events ev CROSS JOIN LATERAL jsonb_array_elements(ev.chemistry) c
+             WHERE ev.parent_id=(s->>'parent_id')::uuid AND ev.dependencies ? (b->>'product_id')
+               AND c->>'acid_id'=v_edit->>'acid_ingredient_id'
+           )))
     ) THEN RAISE EXCEPTION 'CMP_SWAP_OUTSIDE_SELECTION'; END IF;
   END LOOP;
   IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_swaps) e GROUP BY e->>'brand_product_id', e->>'acid_ingredient_id' HAVING count(*) > 1) THEN

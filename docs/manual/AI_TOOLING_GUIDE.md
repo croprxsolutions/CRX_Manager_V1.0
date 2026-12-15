@@ -41,9 +41,9 @@ hooks themselves. If this page and those disagree, they win; please fix this pag
 | Gemini Code Assist | Advisory pilot only. Keep activation on hold until automatic reviews on open are disabled on both `main` and `staging`. See [pilot checks](known-issues.d/2026-12-15-gemini-activation.md). |
 | Sol list | The files that need a Sol review: money, inventory, database and logins. A PR off the list merges on green checks. Defined in `docs/reference/sol-required-paths.md` and `.claude/hooks/sol-risk-lib.mjs`. |
 
-### Gemini pilot
+## Gemini pilot
 
-After activation, only the designated pilot operator or the approved workflow
+After activation, only Mason, his designated operator or the approved workflow
 should request a review. Check that the PR is still open, ready for review and
 targeting `staging` immediately before requesting it. Skip a version already
 requested or reviewed. The Gemini settings cannot enforce the target branch.

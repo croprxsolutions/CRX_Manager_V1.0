@@ -1,7 +1,7 @@
 ## 2026-12-15 — Verify Gemini review scope before activation
 
 **Severity:** LOW. **Area:** Review automation. **Status:** OPEN.
-**Owner:** CRX pilot operator.
+**Owner:** Mason (pilot owner).
 
 The settings file controls what happens when a pull request opens. A later
 edit could turn automatic reviews back on. Add a regression check for the

@@ -2555,6 +2555,12 @@
       "covers": ["get_payments_received", "_payments_received_rows_20270410", "_month_payments_received_20270208"],
       "area": ["billing"]
     },
+    "office_start_job_batch_path": {
+      "chain": "smoke-office-start-job-batch-path.sql",
+      "area": ["security", "lifecycle", "regression"],
+      "description": "Migration 20270429100100 (v0.5.0 apply review H1): Billing Office starts an at-completion job, and is refused BATCH_JOB_START_FORBIDDEN on a scheduled or in-progress batch job with no status, start time, feed or receipt change; an admin and the job's own rep still start batch jobs. Real-schema red/green: scripts/smoke/prove-office-start-job-batch-path-real-schema.mjs. Terminal rollback.",
+      "covers": ["start_job", "_start_job_replay_impl_20261015"]
+    },
     "field_job_authority": {
       "chain": "smoke-field-job-authority.sql",
       "description": "Invented jobs check role and actor rules for Start and Complete, refusal of offline Start, queued completion and reassignment. A successful retry keeps the filed note and exactly one signed-in completion event. Refusals leave no filing or completion event. Terminal rollback.",

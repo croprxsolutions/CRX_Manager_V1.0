@@ -569,8 +569,9 @@ export default function BulkQuoteImport({ open, onClose, onSuccess }: BulkQuoteI
         if (field) {
           if (Object.values(fieldMapping).includes(field)) columnProblems.push(`"${header}" repeats ${field}`);
           fieldMapping[idx] = field;
-        } else if (/(^|_)(uom|units?|per)($|_)/.test(header.toLowerCase().trim().replace(/[\s/]+/g, '_'))) {
-          columnProblems.push(`"${header}" is not a recognised unit column`);
+        } else if (header.trim()) {
+          // Any unread column could state a unit (Price-UOM, per qt), so every unknown column is refused (Mason, 2026-12-14).
+          columnProblems.push(`"${header}" is not a column the import reads: remove or rename it`);
         }
       });
       if (columnProblems.length > 0) {

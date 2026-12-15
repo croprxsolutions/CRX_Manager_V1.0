@@ -160,7 +160,11 @@ describe('BulkQuoteImport', () => {
   });
 
   it.each([
-    ['unit_price_uom', 'Qt', /"unit_price_uom" is not a recognised unit column/],
+    ['unit_price_uom', 'Qt', /"unit_price_uom" is not a column the import reads/],
+    ['Price-UOM', 'Qt', /"Price-UOM" is not a column the import reads/],
+    ['PriceUnit', 'Qt', /"PriceUnit" is not a column the import reads/],
+    ['Sold Per', 'Qt', /"Sold Per" is not a column the import reads/],
+    ['Description', 'Quart jug', /"Description" is not a column the import reads/],
     ['price_uom,price_unit', 'Qt,Gallon', /"price_unit" repeats price_unit/],
   ])('refuses a file whose unit columns cannot be trusted: %s', async (cols, vals, message) => {
     const { container } = render(<BulkQuoteImport {...defaultProps} />);

@@ -2,9 +2,11 @@
 -- rep. Terminal rollback.
 -- H1: a payment by ACH (any method but check) carrying a check number is refused PAYMENT_CHECK_NUMBER_NOT_CHECK and
 --     saves nothing, even when an active check receipt has that number and amount; ACH with a reference only still saves.
--- H2: a Record Anyway token taken from a warning is refused once the earlier receipt's second number changes what the
---     warning lists (same matched and shown number, new "entered"); a fresh warning's token saves, and an authenticated
---     admin or rep can neither insert nor change nor delete the resulting override activity entry.
+-- H2: a Record Anyway token is refused when one input of its warning changes, one at a time: (a) an earlier receipt's set
+--     of matching numbers (same matched and shown number, same entries); (b) only the redaction (an Office user becomes
+--     a sales rep). "entered" follows from the request's own numbers (already bound) and those sets, so it cannot change
+--     alone. Each fresh warning's token saves, and a signed-in admin or rep can neither insert nor change nor
+--     delete the resulting override activity entry.
 -- H3: Start refuses a batch job for admin, Office, the booking's rep and the assigned applicator (BATCH_JOB_START_FORBIDDEN,
 --     nothing written); an admin and the assigned applicator still start at-completion jobs.
 DO $smoke$
@@ -13,6 +15,8 @@ DECLARE
   v_rep uuid;
   v_c uuid := gen_random_uuid();
   v_c2 uuid := gen_random_uuid();
+  v_c3 uuid := gen_random_uuid();
+  v_billing_user uuid := gen_random_uuid();
   v_set uuid;
   v_key text;
   v_text text;
@@ -56,20 +60,22 @@ BEGIN
   PERFORM public.allocate_payment(v_c, 30000, 'ach', 'ACH-9', NULL, NULL, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
   -- [/H1]
 
-  -- [H2]
-  -- An admin's $310 check R4-211; then the same check again with reference R4-222 (a warning and its token).
+  -- [H2a]
+  -- One token input changes at a time. (a) Only a receipt's set of matching numbers: an admin's $310 checks R4-211 and
+  -- R4-222, then check R4-211 with reference R4-222 warns on both. R4-211's receipt then gains reference R4-222: its
+  -- matched and shown number stay R4-211, the warning's entries and redaction stay the same, only its set grows.
   v_result := public.allocate_payment(v_c2, 31000, 'check', NULL, 'R4-211', NULL, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
   v_set := (v_result->>'allocation_set_id')::uuid;
+  PERFORM public.allocate_payment(v_c2, 31000, 'check', NULL, 'R4-222', NULL, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
   v_key := gen_random_uuid()::text;
   BEGIN
     PERFORM public.allocate_payment(v_c2, 31000, 'check', 'R4-222', 'R4-211', NULL, 'smoke', '[]'::jsonb, v_admin, v_key);
-    RAISE EXCEPTION 'SMOKE_FAIL: a duplicate check saved without a warning (H2)';
+    RAISE EXCEPTION 'SMOKE_FAIL: a duplicate check saved without a warning (H2a)';
   EXCEPTION WHEN SQLSTATE 'P0001' THEN
     IF SQLERRM NOT LIKE 'DUPLICATE_CHECK_RECEIPT:%' THEN RAISE; END IF;
     GET STACKED DIAGNOSTICS v_text = PG_EXCEPTION_DETAIL;
     v_detail := v_text::jsonb;
   END;
-  -- The earlier receipt's second number changes to R4-222: same matched and shown number, but "entered" now lists both.
   RESET ROLE;
   SET LOCAL session_replication_role = replica;
   UPDATE public.allocation_sets SET reference_number = 'R4-222' WHERE id = v_set;
@@ -78,15 +84,14 @@ BEGIN
   BEGIN
     v_result := public.allocate_payment(v_c2, 31000, 'check', 'R4-222', 'R4-211', NULL, 'smoke', '[]'::jsonb, v_admin, v_key,
                                         p_confirm_duplicate_token => v_detail->>'match_token');
-    RAISE EXCEPTION 'SMOKE_FAIL: Record Anyway accepted a token from a warning that has since changed (H2)';
+    RAISE EXCEPTION 'SMOKE_FAIL: Record Anyway accepted a token after a receipt''s matching numbers changed (H2a)';
   EXCEPTION WHEN SQLSTATE 'P0001' THEN
     IF SQLERRM NOT LIKE 'DUPLICATE_CHECK_RECEIPT:%' THEN RAISE; END IF;
     GET STACKED DIAGNOSTICS v_text = PG_EXCEPTION_DETAIL;
     v_detail2 := v_text::jsonb;
   END;
-  IF v_detail2->'entered' IS DISTINCT FROM '[{"field": "check_number", "number": "R4-211"}, {"field": "reference", "number": "R4-222"}]'::jsonb
-     OR v_detail2->>'match_token' = v_detail->>'match_token' THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the changed warning did not change: % / %', v_detail, v_detail2;
+  IF (v_detail2 - 'match_token') IS DISTINCT FROM (v_detail - 'match_token') OR v_detail2->>'match_token' = v_detail->>'match_token' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: (H2a) more than the matching sets changed: % / %', v_detail, v_detail2;
   END IF;
   -- The fresh warning's token saves.
   v_result := public.allocate_payment(v_c2, 31000, 'check', 'R4-222', 'R4-211', NULL, 'smoke', '[]'::jsonb, v_admin, v_key,
@@ -122,7 +127,56 @@ BEGIN
          AND description <> 'changed') <> 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: the override activity entry changed';
   END IF;
-  -- [/H2]
+  -- [/H2a]
+
+  -- [H2b]
+  -- (b) Only whether the warning is redacted: an invented Office user is warned with the receipt details, then becomes a
+  -- sales rep (whose warning is redacted) before Record Anyway; the receipts and entries do not change.
+  RESET ROLE;
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO auth.users (id, email) VALUES (v_billing_user, v_billing_user::text || '@fixture.example.test');
+  INSERT INTO public.profiles (id, email, full_name, role, is_active, denied_pages)
+    VALUES (v_billing_user, v_billing_user::text || '@fixture.example.test', '[SMOKE] ' || v_billing_user::text, 'office', true, '{}'::text[]);
+  INSERT INTO public.customers (id, farm_name, is_active) VALUES (v_c3, 'Invented Redaction Farm ' || v_c3, true);
+  SET LOCAL session_replication_role = origin;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.allocate_payment(v_c3, 32000, 'check', NULL, 'R4-311', NULL, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
+  PERFORM set_config('request.jwt.claim.sub', v_billing_user::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_billing_user, 'role', 'authenticated')::text, true);
+  v_key := gen_random_uuid()::text;
+  BEGIN
+    PERFORM public.allocate_payment(v_c3, 32000, 'check', NULL, 'R4-311', NULL, 'smoke', '[]'::jsonb, v_billing_user, v_key);
+    RAISE EXCEPTION 'SMOKE_FAIL: a duplicate check saved without a warning (H2b)';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM NOT LIKE 'DUPLICATE_CHECK_RECEIPT:%' THEN RAISE; END IF;
+    GET STACKED DIAGNOSTICS v_text = PG_EXCEPTION_DETAIL;
+    v_detail := v_text::jsonb;
+  END;
+  RESET ROLE;
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.profiles SET role = 'sales_rep' WHERE id = v_billing_user;
+  SET LOCAL session_replication_role = origin;
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    v_result := public.allocate_payment(v_c3, 32000, 'check', NULL, 'R4-311', NULL, 'smoke', '[]'::jsonb, v_billing_user, v_key,
+                                        p_confirm_duplicate_token => v_detail->>'match_token');
+    RAISE EXCEPTION 'SMOKE_FAIL: Record Anyway accepted a token after the warning became redacted (H2b)';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM NOT LIKE 'DUPLICATE_CHECK_RECEIPT:%' THEN RAISE; END IF;
+    GET STACKED DIAGNOSTICS v_text = PG_EXCEPTION_DETAIL;
+    v_detail2 := v_text::jsonb;
+  END;
+  IF v_detail->'redacted' IS NOT NULL OR v_detail2->'redacted' IS DISTINCT FROM 'true'::jsonb
+     OR v_detail2->'entered' IS DISTINCT FROM v_detail->'entered' OR v_detail2->>'match_token' = v_detail->>'match_token' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: (H2b) more than the redaction changed: % / %', v_detail, v_detail2;
+  END IF;
+  v_result := public.allocate_payment(v_c3, 32000, 'check', NULL, 'R4-311', NULL, 'smoke', '[]'::jsonb, v_billing_user, v_key,
+                                      p_confirm_duplicate_token => v_detail2->>'match_token');
+  IF (v_result->>'success')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'SMOKE_FAIL: Record Anyway with a fresh redacted token did not save'; END IF;
+  RESET ROLE;
+  -- [/H2b]
 
   -- [H3]
   RESET ROLE;

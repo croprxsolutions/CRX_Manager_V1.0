@@ -166,8 +166,8 @@ describe('sanitizeError', () => {
   it('explains a check number on a non-check payment and Start on a batch job without the raw token', () => {
     const method = sanitizeError({ code: '22023', message: 'PAYMENT_CHECK_NUMBER_NOT_CHECK: a check number can be entered only for a check payment. Choose Check as the method, or clear the check number.' });
     expect(method).toBe('Nothing was saved. A check number can be entered only for a check payment. Choose Check as the method, or clear the check number');
-    const batch = sanitizeError({ code: 'P0001', message: 'BATCH_JOB_START_FORBIDDEN: only jobs that take stock at completion use Start. A batch job starts with its first confirmed load or saved work pass.' });
-    expect(batch).toContain('first confirmed load or saved work pass');
+    const batch = sanitizeError({ code: 'P0001', message: 'BATCH_JOB_START_FORBIDDEN: only jobs that take stock at completion use Start. A batch job starts from field work: its first confirmed load, a saved work pass or Job done.' });
+    expect(batch).toBe('This job takes stock in batches, so it is not started here. It starts from field work: its first confirmed load, a saved work pass or Job done');
     expect(batch).not.toContain('BATCH_JOB_START_FORBIDDEN');
   });
   it('tells the clerk a payment met a changed invoice list, and keeps the malformed case apart', () => {

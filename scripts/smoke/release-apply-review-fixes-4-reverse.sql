@@ -1,12 +1,22 @@
 -- Reverse of 20270429110000_release_apply_review_fixes_4: restores the duplicate lookup from 20270429100000, the Start
 -- body from 20270429100100 and the job chemical unit guard from 20270429100300. No rows are touched; the triggers stay.
--- Run in one transaction (psql -1) as postgres, only while the preflight matches.
+-- It also removes the migration's ledger row, so the next deploy applies 20270429110000 again instead of skipping it.
+-- Run in one transaction (psql -1) as postgres, only while the preflight matches; it refuses to run in autocommit.
 SET LOCAL lock_timeout = '5s';
+CREATE TEMP TABLE release_apply_review_fixes_4_reverse_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
+
 DO $preflight$
 BEGIN
+  -- Two steps: in autocommit the temp table is already gone, and a query naming it would fail before the clear refusal.
+  IF to_regclass('pg_temp.release_apply_review_fixes_4_reverse_tx') IS NULL THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_4_REVERSE_PREFLIGHT: run as one transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.release_apply_review_fixes_4_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_4_REVERSE_PREFLIGHT: run as one transaction';
+  END IF;
   IF (SELECT count(*) FROM (VALUES
         ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '8b8bdbb533516a29701f842f92737a4e'),
-        ('public._start_job_replay_impl_20261015(uuid,uuid,text)', '8b8848aa2e7ba1bef548b0f2c42c1d88'),
+        ('public._start_job_replay_impl_20261015(uuid,uuid,text)', 'ed05015351598b428fc58cea215c53c1'),
         ('public._job_chemical_unit_convertible()', 'f72fb15c8e5e5274f6e5ea9a659d2ca1')) AS e(sig, body_md5)
         JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 3 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_4_REVERSE_PREFLIGHT: 20270429110000 is not in place as applied';
@@ -345,3 +355,5 @@ BEGIN
   END IF;
 END;
 $postflight$;
+
+DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270429110000';

@@ -11,9 +11,9 @@
 --       "entered" list and whether the warning was redacted. The token is still a hex string; screens are unchanged.
 --   H3 (Taha's decision a): Start refused a batch job only for Billing Office. Start now refuses every caller (admin,
 --       Office, rep, applicator) on a job whose stock_path is not 'at_completion' (BATCH_JOB_START_FORBIDDEN): a batch job
---       moves to in progress with its first confirmed load or saved work pass, which update jobs directly and never call
---       Start (20270417120000). At-completion jobs are unchanged. This supersedes 20270429100100's "admins, the job's own
---       rep and applicators keep exactly what they had".
+--       moves to in progress from field work: its first confirmed load, a saved work pass or Job done (set_field_job_done),
+--       which update jobs directly and never call Start (20270417120000). At-completion jobs are unchanged. This
+--       supersedes 20270429100100's "admins, the job's own rep and applicators keep exactly what they had".
 --   H4: the job chemical unit guard let a zero-quantity line's deletion credit a reinserted line, so save_job's delete
 --       and reinsert could bring a zero-quantity line back with a positive quantity and a rate unit ('gal/ac') that the
 --       stock check then counted against the booking. Only a deleted line that counted stock (positive quantity, product,
@@ -42,7 +42,7 @@ BEGIN
               WHERE (p.oid = to_regprocedure('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)')
                      AND md5(replace(p.prosrc, chr(13), '')) = '8b8bdbb533516a29701f842f92737a4e')
                  OR (p.oid = to_regprocedure('public._start_job_replay_impl_20261015(uuid,uuid,text)')
-                     AND md5(replace(p.prosrc, chr(13), '')) = '8b8848aa2e7ba1bef548b0f2c42c1d88')
+                     AND md5(replace(p.prosrc, chr(13), '')) = 'ed05015351598b428fc58cea215c53c1')
                  OR (p.oid = to_regprocedure('public._job_chemical_unit_convertible()')
                      AND md5(replace(p.prosrc, chr(13), '')) = 'f72fb15c8e5e5274f6e5ea9a659d2ca1')) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_4_PREFLIGHT: already applied';
@@ -94,11 +94,20 @@ BEGIN
                   AND pg_get_constraintdef(oid) = 'CHECK ((stock_path = ANY (ARRAY[''at_completion''::text, ''batch''::text])))') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_4_PREFLIGHT: jobs.stock_path values changed';
   END IF;
-  -- H4: the two job chemical triggers from 20270429100300, as reviewed.
+  -- H4: the two job chemical triggers, exactly as reviewed and enabled: the guard BEFORE INSERT OR UPDATE OF job_id,
+  -- product_id, quantity, unit, customer_supplied FOR EACH ROW (20270429070000; tgtype 23 = row, before, insert, update)
+  -- and the note AFTER DELETE FOR EACH ROW (20270429100300; tgtype 9), with no WHEN clause and no other column list.
   IF (SELECT count(*) FROM pg_trigger
        WHERE tgrelid = 'public.job_chemicals'::regclass AND tgfoid = 'public._job_chemical_unit_convertible()'::regprocedure
          AND tgenabled = 'O' AND tgqual IS NULL
-         AND ((tgname = 'job_chemicals_unit_convertible') OR (tgname = 'job_chemicals_unit_convertible_kept' AND tgtype = 9))) <> 2 THEN
+         AND NOT tgisinternal AND NOT tgdeferrable
+         AND ((tgname = 'job_chemicals_unit_convertible' AND tgtype = 23
+               AND (SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_attribute a
+                     WHERE a.attrelid = tgrelid AND a.attnum = ANY (tgattr::int2[]))
+                   = ARRAY['customer_supplied', 'job_id', 'product_id', 'quantity', 'unit'])
+              OR (tgname = 'job_chemicals_unit_convertible_kept' AND tgtype = 9 AND cardinality(tgattr::int2[]) = 0))) <> 2
+     OR (SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.job_chemicals'::regclass
+           AND tgfoid = 'public._job_chemical_unit_convertible()'::regprocedure) <> 2 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_4_PREFLIGHT: unexpected job chemical unit triggers';
   END IF;
 END;
@@ -315,9 +324,9 @@ BEGIN
     RAISE EXCEPTION 'Not authorized to start this job';
   END IF;
   -- Release v0.5.0 apply review 4 (H3, Taha's decision): Start moves only at-completion jobs, for every caller. A batch
-  -- job moves to in progress with its first confirmed load or saved work pass (20270417120000), never from Start.
+  -- job moves to in progress from field work (20270417120000): its first confirmed load, a saved work pass or Job done.
   IF v_job.stock_path IS DISTINCT FROM 'at_completion' THEN
-    RAISE EXCEPTION 'BATCH_JOB_START_FORBIDDEN: only jobs that take stock at completion use Start. A batch job starts with its first confirmed load or saved work pass.';
+    RAISE EXCEPTION 'BATCH_JOB_START_FORBIDDEN: only jobs that take stock at completion use Start. A batch job starts from field work: its first confirmed load, a saved work pass or Job done.';
   END IF;
 
   IF v_job.status = 'in_progress' THEN
@@ -452,7 +461,7 @@ BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
       ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '8b8bdbb533516a29701f842f92737a4e', false, '{postgres=X/postgres}'),
-      ('public._start_job_replay_impl_20261015(uuid,uuid,text)', '8b8848aa2e7ba1bef548b0f2c42c1d88', true, '{postgres=X/postgres}'),
+      ('public._start_job_replay_impl_20261015(uuid,uuid,text)', 'ed05015351598b428fc58cea215c53c1', true, '{postgres=X/postgres}'),
       ('public._job_chemical_unit_convertible()', 'f72fb15c8e5e5274f6e5ea9a659d2ca1', true, '{postgres=X/postgres}'),
       ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', 'c79038b8f8193fa302e2743aa2bf894e', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.start_job(uuid,uuid,text)', '4200e7e704d3adcedb556802c436ffe0', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
@@ -469,7 +478,14 @@ BEGIN
   IF (SELECT count(*) FROM pg_trigger
        WHERE tgrelid = 'public.job_chemicals'::regclass AND tgfoid = 'public._job_chemical_unit_convertible()'::regprocedure
          AND tgenabled = 'O' AND tgqual IS NULL
-         AND ((tgname = 'job_chemicals_unit_convertible') OR (tgname = 'job_chemicals_unit_convertible_kept' AND tgtype = 9))) <> 2 THEN
+         AND NOT tgisinternal AND NOT tgdeferrable
+         AND ((tgname = 'job_chemicals_unit_convertible' AND tgtype = 23
+               AND (SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_attribute a
+                     WHERE a.attrelid = tgrelid AND a.attnum = ANY (tgattr::int2[]))
+                   = ARRAY['customer_supplied', 'job_id', 'product_id', 'quantity', 'unit'])
+              OR (tgname = 'job_chemicals_unit_convertible_kept' AND tgtype = 9 AND cardinality(tgattr::int2[]) = 0))) <> 2
+     OR (SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.job_chemicals'::regclass
+           AND tgfoid = 'public._job_chemical_unit_convertible()'::regprocedure) <> 2 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_4_POSTFLIGHT: job chemical unit triggers changed';
   END IF;
 END;

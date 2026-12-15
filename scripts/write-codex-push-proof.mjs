@@ -2415,8 +2415,8 @@ export function verifiedPreprIssue({ decisionLog, branch, today, gh, owner, name
 // round-6 stop ONLY, the branch's PR counts when ALL hold: the complete open-PR list reads cleanly;
 // exactly one open PR, from any repository, uses this branch name (any case); it is from this
 // repository, into this repository's `baseRef` (the Sol target without "origin/"), under exactly this
-// name; no other open PR has this commit as its head; and its published head is an ancestor of this
-// commit in local git. Anything else returns null. Pre-flight, carries, skips and proofs still use only
+// name; no open PR, this one included, has this commit as its head; and its published head is an
+// ancestor of this commit in local git (so strictly earlier). Anything else returns null. Pre-flight, carries, skips and proofs still use only
 // the PR whose head is exactly this commit. `gh` and `isAncestor` are injectable for tests.
 export function verifiedBranchPr({ gh, isAncestor, owner, name, branch, baseRef, headSha }) {
   const sha40 = (value) => /^[0-9a-f]{40}$/i.test(String(value || ""));
@@ -2436,7 +2436,8 @@ export function verifiedBranchPr({ gh, isAncestor, owner, name, branch, baseRef,
     if (pull.head.ref !== branch || pull.base?.ref !== baseRef
       || String(pull.head?.repo?.full_name || "").toLowerCase() !== repo
       || String(pull.base?.repo?.full_name || "").toLowerCase() !== repo) return null;
-    if (pulls.some((other) => other !== pull && other.head.sha.toLowerCase() === headSha.toLowerCase())) return null;
+    // Any PR at this exact commit, this one included, belongs to the exact-head pre-flight path (Luna MED r2).
+    if (pulls.some((other) => other.head.sha.toLowerCase() === headSha.toLowerCase())) return null;
     return isAncestor(pull.head.sha, headSha) === true ? pull.number : null;
   } catch {
     return null;

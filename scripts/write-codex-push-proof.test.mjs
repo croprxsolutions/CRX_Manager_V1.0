@@ -2717,6 +2717,7 @@ not json
       assert.equal(find({ baseRef: "main" }), null, "branch PR: the base must be the Sol target's branch");
       assert.equal(find({ pulls: [[pr({ head: { ref: branch.toUpperCase(), sha: published, repo } })]] }), null, "branch PR: a case-only name match refuses");
       assert.equal(find({ pulls: [[pr(), { ...other, head: { ...other.head, sha: head.toUpperCase() } }]] }), null, "branch PR: another open PR with this exact commit as its head refuses");
+      assert.equal(find({ pulls: [[pr({ head: { ref: branch, sha: head, repo } })]] }), null, "branch PR: a PR whose head is already this commit takes the exact-head path, never this one (Luna MED r2)");
       assert.equal(find({ pulls: [[pr({ state: "closed" })]] }), null, "branch PR: a non-open record refuses");
       assert.equal(find({ pulls: [[other]] }), null, "branch PR: no PR on this branch is no PR");
       assert.equal(find({ pulls: [[other, { number: 9, state: "open", head: { ref: "x" } }]] }), null, "branch PR: any malformed record refuses the whole list");

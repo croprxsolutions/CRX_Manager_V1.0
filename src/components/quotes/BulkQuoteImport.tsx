@@ -561,12 +561,23 @@ export default function BulkQuoteImport({ open, onClose, onSuccess }: BulkQuoteI
       }
 
       const fieldMapping: Record<number, string> = {};
+      // A unit column we cannot read, or two columns for one field, could leave a price in another unit
+      // saved as per the stock unit, so the file is refused (Sol, v0.5.0 release review).
+      const columnProblems: string[] = [];
       headers.forEach((header, idx) => {
         const field = detectFieldMapping(header);
         if (field) {
+          if (Object.values(fieldMapping).includes(field)) columnProblems.push(`"${header}" repeats ${field}`);
           fieldMapping[idx] = field;
+        } else if (/(^|_)(uom|units?|per)($|_)/.test(header.toLowerCase().trim().replace(/[\s/]+/g, '_'))) {
+          columnProblems.push(`"${header}" is not a recognised unit column`);
         }
       });
+      if (columnProblems.length > 0) {
+        toast('error', `Fix the file's columns: ${columnProblems.join('; ')}. Prices are per the product's stock unit; a price_unit column may only name it.`);
+        setParsing(false);
+        return;
+      }
 
       const requiredFields = ['quote_number', 'customer_farm_name', 'product_name'];
       const missingFields = requiredFields.filter(

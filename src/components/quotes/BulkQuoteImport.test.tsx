@@ -159,6 +159,21 @@ describe('BulkQuoteImport', () => {
     })));
   });
 
+  it.each([
+    ['unit_price_uom', 'Qt', /"unit_price_uom" is not a recognised unit column/],
+    ['price_uom,price_unit', 'Qt,Gallon', /"price_unit" repeats price_unit/],
+  ])('refuses a file whose unit columns cannot be trusted: %s', async (cols, vals, message) => {
+    const { container } = render(<BulkQuoteImport {...defaultProps} />);
+    const csv = `quote_number,customer_farm_name,product_name,acres,oz_per_acre,price_per_unit,${cols}\nQ-UOM,North Farm,Roundup,10,32,40,${vals}`;
+    const file = new File([csv], 'uom.csv', { type: 'text/csv' });
+    Object.defineProperty(file, 'text', { value: () => Promise.resolve(csv) });
+    fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: /check file/i }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(message)));
+    expect(screen.queryByText(/Q-UOM/)).not.toBeInTheDocument();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
   // Sol, v0.5.0 release review: a price stated per another unit is refused, never relabelled as the stock unit.
   it.each([['Qt', false], ['gallon', true]])('imports a CSV price unit %s only when it is the stock unit', async (unit, ok) => {
     mocks.from.mockImplementation((table: string) => {

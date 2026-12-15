@@ -110,9 +110,10 @@ export function savedPriceUnit(line: { price_unit?: string | null; unit_size: st
  */
 export function pdfLineRate(i: {
   product?: Product | null; rate_unit: string | null; calc_mode?: string | null; actual_rate: number | null;
-  acres: number | null; price_per_acre: number | null; price_per_unit: number | null;
+  acres: number | null; price_per_acre: number | null; price_per_unit: number | null; oz_per_acre?: number | null;
 }): { rate_unit: string; price_per_acre: number | undefined } {
-  const staleZero = i.calc_mode === 'units_direct' && i.price_per_acre === 0 && (i.price_per_unit ?? 0) > 0;
+  // A rate-figured line always has oz/acre; a stale one saved before the rule has none. A rate-figured $0.00 prints.
+  const staleZero = i.calc_mode === 'units_direct' && i.price_per_acre === 0 && (i.price_per_unit ?? 0) > 0 && !((i.oz_per_acre ?? 0) > 0);
   const shows = i.calc_mode === 'units_direct' ? (i.actual_rate ?? 0) > 0 : (i.acres ?? 0) > 0;
   return {
     rate_unit: (i.product ? rateUnitOf(i.rate_unit, i.product) : i.rate_unit) || '',

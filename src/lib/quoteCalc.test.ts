@@ -230,6 +230,8 @@ describe('pdfLineRate (Sol, v0.5.0 release review)', () => {
   it('prints a hand-typed line $/acre from its rate, and a real $0.00 on a free product', () => {
     expect(pdfLineRate({ ...line, calc_mode: 'units_direct', price_per_acre: 1 }).price_per_acre).toBe(1);
     expect(pdfLineRate({ ...line, calc_mode: 'units_direct', price_per_acre: 0, price_per_unit: 0 }).price_per_acre).toBe(0);
+    // A tiny rate that rounds to $0.00 is rate-figured (it has oz/acre), so it prints.
+    expect(pdfLineRate({ ...line, calc_mode: 'units_direct', actual_rate: 0.1, oz_per_acre: 0.1, price_per_acre: 0 }).price_per_acre).toBe(0);
   });
   it('needs a rate on a hand-typed line and acres on a rate x acres line', () => {
     expect(pdfLineRate({ ...line, calc_mode: 'units_direct', actual_rate: 0, price_per_acre: 1 }).price_per_acre).toBeUndefined();

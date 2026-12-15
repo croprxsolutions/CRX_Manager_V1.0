@@ -334,6 +334,14 @@ BEGIN
       RAISE EXCEPTION 'Combined liquid weight cap missed';
     EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Combined strength%' THEN RAISE; END IF; END;
     BEGIN
+      UPDATE public.products SET product_name=product_name||' changed',sku=sku||'-B' WHERE id=covered;
+      IF public._cmp_manual_chemistry(p,covered) IS NOT NULL OR public._cmp_manual_chemistry(p,sibling) IS NULL
+        THEN RAISE EXCEPTION 'Identity edit affected wrong sizes'; END IF;
+      UPDATE public.products SET product_name=left(product_name,-8),sku=left(sku,-2) WHERE id=covered;
+      IF public._cmp_manual_chemistry(p,covered) IS NOT NULL THEN RAISE EXCEPTION 'Reverting identity revived review'; END IF;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+    BEGIN
       UPDATE public.active_ingredients SET status='retired',retire_reason='Proof',row_version=row_version+1 WHERE id=ingredient;
       UPDATE public.active_ingredients SET status='active',retire_reason=NULL,row_version=row_version+1 WHERE id=ingredient;
       IF public._cmp_manual_chemistry(p,covered) IS NOT NULL THEN RAISE EXCEPTION 'Reactivated identity revived review'; END IF;
@@ -355,6 +363,17 @@ BEGIN
       END LOOP;
       IF previous IS NULL OR previous IS NOT DISTINCT FROM public._cmp_label_dependency(p,covered,original) THEN
         RAISE EXCEPTION 'Same numeric weight revived review';
+      END IF;
+      INSERT INTO public.product_parent_density_state(parent_id) VALUES(p) ON CONFLICT DO NOTHING;
+      previous := public._cmp_label_dependency(p,covered,original);
+      UPDATE public.product_parent_density_values SET review_state='draft',reviewed_at=NULL,reviewed_by=NULL
+        WHERE parent_id=p AND review_state='approved';
+      UPDATE public.product_parent_density_state SET density_version=density_version+1 WHERE parent_id=p;
+      UPDATE public.product_parent_density_values SET review_state='approved',reviewed_at=now(),reviewed_by=actor
+        WHERE parent_id=p AND review_state='draft';
+      UPDATE public.product_parent_density_state SET density_version=density_version+1 WHERE parent_id=p;
+      IF previous IS NOT DISTINCT FROM public._cmp_label_dependency(p,covered,original) THEN
+        RAISE EXCEPTION 'Reapproval of same weight revived review';
       END IF;
       RAISE SQLSTATE 'P9001';
     EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;

@@ -19,6 +19,9 @@ FOR EACH STATEMENT EXECUTE FUNCTION public._cmp_history_append_only();
 CREATE FUNCTION public._cmp_label_dependency(p_parent uuid, p_product uuid, p_label jsonb)
 RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
   SELECT jsonb_build_object(
+    -- Existing identity history keeps name/SKU reversals stale without invalidating price changes.
+    'identity_edits', (SELECT count(*) FROM public.product_change_history h
+      WHERE h.product_id=p.id AND h.field_name IN ('product_name','sku')),
     'registration', n.reg, 'member', extract(epoch FROM m.cmp_verify_after), 'form', pp.product_form,
     'label', jsonb_build_array(r.epa_registration,r.label_url,r.label_accepted_on,public._cmp_registration_label_version(n.reg)),
     'ingredients', (SELECT jsonb_agg(jsonb_build_array(i.id,i.row_version,i.status) ORDER BY i.id)
@@ -31,7 +34,9 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
        AND c.parent_id=p_parent),
     'catalog', (SELECT jsonb_agg(jsonb_build_array(c.id,c.row_version,c.status) ORDER BY c.id)
       FROM public.product_parent_ingredients c WHERE c.parent_id=p_parent),
-    'density', d.lb_per_gal, 'density_id', d.weight_row_id)
+    'density', d.lb_per_gal, 'density_id', d.weight_row_id,
+    'density_version', coalesce((SELECT density_version FROM public.product_parent_density_state
+                                WHERE parent_id=p_parent),0))
   FROM public.product_parent_members m JOIN public.products p ON p.id=m.product_id
   JOIN public.product_parents pp ON pp.id=m.parent_id
   CROSS JOIN LATERAL (SELECT COALESCE(public._normalize_epa_registration(p.epa_registration),
@@ -1058,7 +1063,7 @@ GRANT EXECUTE ON FUNCTION public.set_cmp_generic_parent(uuid, boolean, jsonb, in
 
 CREATE OR REPLACE FUNCTION public.set_cmp_generic_parent_v2(p_parent_id uuid, p_enabled boolean, p_expected_impact jsonb,
   p_expected_row_version integer, p_idempotency_key text DEFAULT NULL) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '1ms' AS $function$
 DECLARE
   v_actor uuid := auth.uid();
   v_row public.cmp_generic_parents;
@@ -1071,6 +1076,10 @@ BEGIN
   PERFORM public._cmp_authorize(true);
   v_fp := encode(sha256(convert_to(jsonb_build_array('cmp_v2_generic_parent', p_parent_id,
     p_enabled, p_expected_impact, p_expected_row_version)::text, 'UTF8')), 'hex');
+  -- Serialize before reading a receipt. A simultaneous caller can retry the same key.
+  IF NOT pg_try_advisory_xact_lock(hashtextextended('crx.cmp_choices',0)) THEN
+    RAISE EXCEPTION 'CMP_BUSY: A comparison is being edited. Try again.';
+  END IF;
   v_result := public._cmp_choice(v_fp, NULL, p_idempotency_key);
   IF v_result IS NOT NULL THEN RETURN v_result; END IF;
 
@@ -1101,6 +1110,8 @@ BEGIN
   v_result := jsonb_build_object('success', true, 'changed', v_old IS DISTINCT FROM v_new,
     'no_op', v_old IS NOT DISTINCT FROM v_new, 'row_version', v_version);
   RETURN public._cmp_choice(v_fp, v_result, p_idempotency_key);
+EXCEPTION WHEN lock_not_available THEN
+  RAISE EXCEPTION 'CMP_BUSY: A comparison is being edited. Try again.';
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.set_cmp_generic_parent_v2(uuid, boolean, jsonb, integer, text) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
@@ -1108,7 +1119,7 @@ GRANT EXECUTE ON FUNCTION public.set_cmp_generic_parent_v2(uuid, boolean, jsonb,
 
 CREATE OR REPLACE FUNCTION public.set_cmp_reference_generic_v2(p_acid_ingredient_id uuid, p_product_id uuid, p_expected_parent_id uuid,
   p_expected_row_version integer, p_idempotency_key text DEFAULT NULL) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '1ms' AS $function$
 DECLARE
   v_actor uuid := auth.uid();
   v_row public.cmp_effective_references;
@@ -1123,6 +1134,10 @@ BEGIN
   PERFORM public._cmp_authorize(true);
   v_fp := encode(sha256(convert_to(jsonb_build_array('cmp_v2_reference_generic', p_acid_ingredient_id,
     p_product_id, p_expected_parent_id, p_expected_row_version)::text, 'UTF8')), 'hex');
+  -- Serialize before reading a receipt. A simultaneous caller can retry the same key.
+  IF NOT pg_try_advisory_xact_lock(hashtextextended('crx.cmp_choices',0)) THEN
+    RAISE EXCEPTION 'CMP_BUSY: A comparison is being edited. Try again.';
+  END IF;
   v_result := public._cmp_choice(v_fp, NULL, p_idempotency_key);
   IF v_result IS NOT NULL THEN RETURN v_result; END IF;
 
@@ -1153,6 +1168,8 @@ BEGIN
   v_result := jsonb_build_object('success', true, 'changed', v_old IS DISTINCT FROM v_new,
     'no_op', v_old IS NOT DISTINCT FROM v_new, 'row_version', v_version);
   RETURN public._cmp_choice(v_fp, v_result, p_idempotency_key);
+EXCEPTION WHEN lock_not_available THEN
+  RAISE EXCEPTION 'CMP_BUSY: A comparison is being edited. Try again.';
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.set_cmp_reference_generic_v2(uuid, uuid, uuid, integer, text) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
@@ -1160,7 +1177,7 @@ GRANT EXECUTE ON FUNCTION public.set_cmp_reference_generic_v2(uuid, uuid, uuid, 
 
 CREATE OR REPLACE FUNCTION public.set_cmp_copy_v2(p_brand_parent_id uuid, p_mode text, p_product_id uuid, p_expected_parent_id uuid,
   p_expected_row_version integer, p_idempotency_key text DEFAULT NULL) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '1ms' AS $function$
 DECLARE
   v_actor uuid := auth.uid();
   v_row public.cmp_effective_copies;
@@ -1175,6 +1192,10 @@ BEGIN
   PERFORM public._cmp_authorize(true);
   v_fp := encode(sha256(convert_to(jsonb_build_array('cmp_v2_copy', p_brand_parent_id,
     p_mode, p_product_id, p_expected_parent_id, p_expected_row_version)::text, 'UTF8')), 'hex');
+  -- Serialize before reading a receipt. A simultaneous caller can retry the same key.
+  IF NOT pg_try_advisory_xact_lock(hashtextextended('crx.cmp_choices',0)) THEN
+    RAISE EXCEPTION 'CMP_BUSY: A comparison is being edited. Try again.';
+  END IF;
   v_result := public._cmp_choice(v_fp, NULL, p_idempotency_key);
   IF v_result IS NOT NULL THEN RETURN v_result; END IF;
 
@@ -1210,6 +1231,8 @@ BEGIN
   v_result := jsonb_build_object('success', true, 'changed', v_old IS DISTINCT FROM v_new,
     'no_op', v_old IS NOT DISTINCT FROM v_new, 'row_version', v_version);
   RETURN public._cmp_choice(v_fp, v_result, p_idempotency_key);
+EXCEPTION WHEN lock_not_available THEN
+  RAISE EXCEPTION 'CMP_BUSY: A comparison is being edited. Try again.';
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.set_cmp_copy_v2(uuid, text, uuid, uuid, integer, text) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;

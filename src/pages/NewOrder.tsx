@@ -1040,9 +1040,16 @@ export default function NewOrder() {
     if (saleId && readStoredDraftId() === saleId) clearDraft();
     startNewOrder();
   };
-  // Only on the rep's click: the changed form becomes its own sale. The shared saved draft is not written here (#3766).
+  // Only on the rep's click: the changed form becomes its own sale (#3766). Another tab's saved draft is never written here.
   const makeChangesNewOrder = () => {
-    setDraftId(crypto.randomUUID());
+    const nextDraftId = crypto.randomUUID();
+    // This tab's own saved copy (under the sold id, or re-keyed by the selling tab with these same contents) moves to the
+    // new sale, so it can never come back later as an unsent copy of these edits (review HIGH, 15 Dec).
+    const storedDraftId = readStoredDraftId();
+    if (storedDraftId === null || storedDraftId === draftId || readStoredDraftSignature() === newOrderFormSignature(liveFormRef.current)) {
+      flushDraftNow({ ...liveFormRef.current, draftId: nextDraftId });
+    }
+    setDraftId(nextDraftId);
     setFinishedOrder(null);
   };
   // A blank form with a new sale id, so it can never be an accidental copy of the order just made.

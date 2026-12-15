@@ -526,6 +526,34 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     expect(JSON.stringify(createCalls()[1].args)).toContain(EDITED_NOTES);
   });
 
+  // Review HIGH (15 Dec): after "Make these changes a new order" sells, the tab's old saved copy under the sold id must
+  // not come back on the next visit, where a second click would make a duplicate.
+  it('after a changed tab makes its own order, reopening New Order does not bring its edits back', async () => {
+    seedDraft();
+    const first = await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const soldId = String(savedDraft()?.draftId);
+    H.createReplies.push(savedReply('order-5'));
+    press();
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    await waitFor(() => expect(findFinishedOrder(soldId)).toBe('order-5'));
+    first.unmount();
+    seedDraft(EDITED_NOTES, { draftId: soldId });
+    const second = await openFilledForm();
+    await waitFor(() => expect(notesField()).toHaveValue(EDITED_NOTES));
+    press();
+    fireEvent.click(await screen.findByRole('button', { name: 'Make these changes a new order' }));
+    H.createReplies.push(savedReply('order-6'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create Order' })).toBeEnabled());
+    press();
+    await waitFor(() => expect(createCalls()).toHaveLength(2));
+    await waitFor(() => expect(findFinishedOrder(String(savedDraft()?.draftId ?? 'none'))).toBeNull());
+    second.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The sold copy is gone: nothing comes back under the first sale's id.
+    expect(savedDraft()?.draftId === soldId && savedDraft()?.notes === EDITED_NOTES).toBe(false);
+  });
+
   // Sol r1 HIGH on the first fix: a change the server ignores (a PO with a trailing space) is the same order, not a new one.
   it('a stale tab that differs only by a trimmed PO space is told the order exists and sends nothing', async () => {
     seedDraft(ORIGINAL_NOTES, { customerPoNumber: 'PO-123' });

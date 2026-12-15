@@ -216,7 +216,7 @@ vi.mock('../components/quotes/QuoteCustomerChecks', async (importOriginal) => ({
 vi.mock('../lib/customerTier', () => ({ readAssignedTier: mockReadAssignedTier }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: authState.role, full_name: 'Test Admin' }, role: authState.role }),
+  useAuth: () => ({ profile: { id: 'user-1', role: authState.role, full_name: 'Test Admin' }, role: authState.role, deniedPages: [] }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -596,10 +596,11 @@ describe('QuoteBuilder', () => {
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(false);
   });
 
-  it('keeps Schedule job working on another rep’s planned draft without saving the draft', async () => {
+  // #3866: the booking's saved rep (salesman_id) schedules even when someone else created the draft.
+  it('keeps Schedule job working for the booking rep on a draft someone else created, without saving the draft', async () => {
     authState.role = 'sales_rep';
     const fixture = makeQuoteFixture('draft', 7);
-    const quote = { ...fixture.quote, created_by: 'other-user', is_planned: true };
+    const quote = { ...fixture.quote, created_by: 'other-user', salesman_id: 'user-1', is_planned: true };
     const section = { ...fixture.section, field_id: 'field-1' };
     mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
       : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item]
@@ -618,6 +619,21 @@ describe('QuoteBuilder', () => {
     })));
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(false);
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/jobs/job-1881'));
+  });
+
+  it('hides Schedule job from a rep who is not the booking rep, even its creator (#3866)', async () => {
+    authState.role = 'sales_rep';
+    const fixture = makeQuoteFixture('draft', 7);
+    const quote = { ...fixture.quote, created_by: 'user-1', salesman_id: 'other-user', is_planned: true };
+    const section = { ...fixture.section, field_id: 'field-1' };
+    mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
+      : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item]
+        : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1] : [], error: null }));
+    renderQuoteBuilder(quote.id);
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toBeInTheDocument();
+    expect(await screen.findByText('Section total')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Schedule job' })).not.toBeInTheDocument();
+    expect(screen.getByText("Only the booking's rep can schedule")).toBeInTheDocument();
   });
 
   it('keeps another rep’s revised booking price edits available', async () => {
@@ -3174,6 +3190,24 @@ describe('QuoteBuilder', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Email to grower' }));
       await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'create_quote_version')).toBe(true));
       expect(screen.getByRole('button', { name: 'Mark as presented' })).toBeDisabled();
+    });
+
+    it('hides the PDF totals only for this quote: redraws the preview, locks during an email, resets on another quote', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', email: 'grower@example.com', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      mockRpc.mockImplementation((name: string) => (name === 'create_quote_version' ? new Promise(() => {}) : Promise.resolve({ data: null, error: null })));
+      renderQuoteBuilderWithQuoteSwitch(fixture.quote.id, 'quote-b');
+      const lastPdf = () => (mockGenerateQuotePdf.mock.calls.at(-1) as unknown as [{ hide_totals?: boolean }])[0];
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      await waitFor(() => expect(lastPdf().hide_totals).toBe(false));
+      fireEvent.click(screen.getByRole('switch', { name: /Hide totals on the PDF/ }));
+      await waitFor(() => expect(lastPdf().hide_totals).toBe(true));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Email to grower' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Email to grower' }));
+      await waitFor(() => expect(screen.getByRole('switch', { name: /Hide totals on the PDF/ })).toBeDisabled());
+      fireEvent.click(screen.getByText('Jump to quote B'));
+      // The open panel stays; the other quote starts with totals shown.
+      await waitFor(() => expect(screen.getByRole('switch', { name: /Hide totals on the PDF/ })).not.toBeChecked());
     });
 
     it('drops an older holds read that answers after a newer one (Sol r3 HIGH 2)', async () => {
@@ -7408,7 +7442,7 @@ describe('QuoteBuilder', () => {
         const cells = within(firstRow()).getAllByRole('cell');
         expect(cells[6].textContent).toMatch(/^\$20\.00\$2\.50 \/ acre/);
         const second = within(table).getAllByRole('row')[2];
-        expect(within(second).getAllByRole('cell')[6].textContent).toMatch(/^\$30\.00– \/ acre/);
+        expect(within(second).getAllByRole('cell')[6].textContent).toMatch(/^\$30\.00Add a rate to show \$\/acre/);
         expect(screen.getByRole('columnheader', { name: 'Cost · margin' })).toBeInTheDocument();
         expect(cells[6].textContent).toBe('$20.00$2.50 / acre');
         expect(cells[7].textContent).toMatch(/\$8\.00 · 40\.0%$/);
@@ -7441,7 +7475,9 @@ describe('QuoteBuilder', () => {
       const boxOf = (name: string) => within(row).getByRole('spinbutton', { name }).parentElement as HTMLElement;
 
       expect(within(boxOf('Actual rate')).getByRole('button', { name: /Rate unit/ })).toHaveTextContent('gal');
-      expect(within(boxOf('Price per unit')).getByRole('button', { name: /Price unit/ })).toHaveTextContent('/ gal');
+      // The price unit is fixed text: the unit the quantity is counted in, never a pick (#3582).
+      expect(within(boxOf('Price per unit')).queryByRole('button', { name: /Price unit/ })).not.toBeInTheDocument();
+      expect(within(boxOf('Price per unit')).getByLabelText('Price unit')).toHaveTextContent('/ gal');
       expect(boxOf('Quantity')).toHaveTextContent('gal');
       // Entered by hand keeps its green box and caption.
       expect(boxOf('Quantity')).toHaveClass('border-crx-green');
@@ -7452,16 +7488,30 @@ describe('QuoteBuilder', () => {
       }
 
       // The box clips the trigger's own ring, so keyboard focus marks the unit trigger inside it.
-      const priceUnit = within(boxOf('Price per unit')).getByRole('button', { name: /Price unit/ });
+      const rateUnit = within(boxOf('Actual rate')).getByRole('button', { name: /Rate unit/ });
       fireEvent.keyDown(document.body, { key: 'Tab' });
-      act(() => priceUnit.focus());
-      expect(priceUnit).toHaveAttribute('data-focus-visible', 'true');
-      expect(priceUnit.closest('.w-auto\\!')?.className).toMatch(/\[&_button\[data-focus-visible\]\]:ring-2/);
-      act(() => priceUnit.blur());
+      act(() => rateUnit.focus());
+      expect(rateUnit).toHaveAttribute('data-focus-visible', 'true');
+      expect(rateUnit.closest('.w-auto\\!')?.className).toMatch(/\[&_button\[data-focus-visible\]\]:ring-2/);
+      act(() => rateUnit.blur());
 
       fireEvent.change(within(row).getByRole('spinbutton', { name: 'Price per unit' }), { target: { value: '12' } });
       expect(boxOf('Price per unit')).toHaveClass('border-amber-400');
       expect(within(row).getByRole('button', { name: 'Reset the manual price' })).toBeInTheDocument();
+    });
+
+    it('a saved line labelled per quart on a per-gallon quantity loads per gallon (#3582)', async () => {
+      serveLines('Product', { price_unit: 'qt' });
+      await loaded();
+      const box = within(firstRow()).getByRole('spinbutton', { name: 'Price per unit' }).parentElement as HTMLElement;
+      expect(within(box).getByLabelText('Price unit')).toHaveTextContent('/ gal');
+    });
+
+    it('a saved line with no price unit (bulk import, template) shows its stock unit (#3582, Mason 2026-12-14)', async () => {
+      serveLines('Product', { price_unit: null });
+      await loaded();
+      const box = within(firstRow()).getByRole('spinbutton', { name: 'Price per unit' }).parentElement as HTMLElement;
+      expect(within(box).getByLabelText('Price unit')).toHaveTextContent('/ gal');
     });
 
     it('the section header always shows the Section total', async () => {
@@ -7654,8 +7704,8 @@ describe('QuoteBuilder', () => {
     it('PR 10: Per Acre is in the layout list, and preview and email print the screen pass $/acre with no cost', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       const quote = { ...fixture.quote, status: 'sent' };
-      // 2 gal at $10 over 8 acres: $20.00 / 8 = $2.50 per acre.
-      const item = { ...fixture.item, acres: 8, price_per_acre: 2.5 };
+      // 2 gal at $10 over 8 acres at 0.25 gal/acre: $10 x 0.25 = $2.50 per acre.
+      const item = { ...fixture.item, acres: 8, actual_rate: 0.25, rate_unit: 'gal', price_per_acre: 2.5 };
       let quoteReads = 0;
       mockFrom.mockImplementation((table: string) => buildChain({
         data: table === 'quotes'
@@ -7663,7 +7713,8 @@ describe('QuoteBuilder', () => {
           : table === 'quote_sections' ? [fixture.section]
             : table === 'quote_items' ? [item]
               : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER]
-                : table === 'products' ? [fixture.product] : [],
+                : table === 'products' ? [fixture.product]
+                  : table === 'unit_conversions' ? [{ id: 'c-gal', unit: 'gal', factor_oz: 128, unit_type: 'liquid', notes: null }] : [],
         error: null,
       }));
       mockRpc.mockImplementation((name: string) => Promise.resolve(
@@ -7692,10 +7743,10 @@ describe('QuoteBuilder', () => {
       expect(emailed).toEqual(expect.objectContaining({ created_at: RECENT_QUOTE_CREATED_AT, expires_at: new Date(2026, 10, 25).toISOString() }));
     });
 
-    it('PR 10: a pass with no acres gets no pass $/acre, and a line with no acres no $/acre', async () => {
+    it('PR 10: a pass with no acres gets no pass $/acre; a hand-typed line keeps its rate $/acre (Sol)', async () => {
       const fixture = makeQuoteFixture('draft', 7);
-      // A typed-quantity line whose stored $/acre outlived its acres.
-      const item = { ...fixture.item, acres: null, price_per_acre: 2.5 };
+      // A typed-quantity line's $/acre comes from its rate, so it still prints without acres.
+      const item = { ...fixture.item, acres: null, actual_rate: 0.125, rate_unit: 'gal', price_per_acre: 2.5 };
       mockFrom.mockImplementation((table: string) => buildChain({
         data: table === 'quotes' ? fixture.quote
           : table === 'quote_sections' ? [fixture.section]
@@ -7708,7 +7759,7 @@ describe('QuoteBuilder', () => {
       await openPreview();
       const pdf = (mockGenerateQuotePdf.mock.calls.at(-1) as unknown as [{ sections: Array<{ per_acre?: number; items: Array<{ price_per_acre?: number }> }> }])[0];
       expect(pdf.sections[0].per_acre).toBeUndefined();
-      expect(pdf.sections[0].items[0].price_per_acre).toBeUndefined();
+      expect(pdf.sections[0].items[0].price_per_acre).toBe(2.5);
     });
 
     describe('preview rebuilds', () => {
@@ -7806,7 +7857,7 @@ describe('QuoteBuilder', () => {
         mockGenerateQuotePdf.mockImplementationOnce(() => Promise.reject(new Error('boom')) as never);
         fireEvent.click(within(dialog).getByRole('button', { name: 'Category' }));
         await advance(200);
-        expect(screen.getByText('Preview could not update. Download and email use the columns you picked.')).toBeInTheDocument();
+        expect(screen.getByText('Preview could not update. Download and email use the columns and totals setting you picked.')).toBeInTheDocument();
         expect(screen.getByTestId('pdf-preview')).toHaveAttribute('data-tag', 'A');
 
         mockGenerateQuotePdf.mockImplementationOnce(() => tagged('D'));
@@ -8195,7 +8246,8 @@ describe('QuoteBuilder load failures', () => {
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
         : table === 'quote_sections' ? sections : table === 'quote_items' ? items
           : table === 'customers' ? [{ ...QUOTE_FIXTURE_CUSTOMER }] : table === 'products' ? (opts.products ?? [fixture.product])
-            : table === 'jobs' ? (opts.jobs ?? []) : table === 'inventory_holds' ? (opts.holds ?? []) : [], error: null }));
+            : table === 'jobs' ? (opts.jobs ?? []) : table === 'inventory_holds' ? (opts.holds ?? [])
+              : table === 'unit_conversions' ? [{ id: 'c-gal', unit: 'gal', factor_oz: 128, unit_type: 'liquid', notes: null }] : [], error: null }));
       mockRpc.mockImplementation((name: string) => (name === 'save_quote' && opts.save ? opts.save() : Promise.resolve(name === 'save_quote'
         ? { data: { status: 'saved', quote_id: quote.id, row_version: 8, item_ids: {} }, error: null }
         : { data: name === 'get_quote_versions' ? [] : name === 'get_booking_settlement' ? (opts.settlement ?? null) : null, error: null })));
@@ -8241,10 +8293,22 @@ describe('QuoteBuilder load failures', () => {
       expect(copy.items[0]).toMatchObject({ id: null, price_per_unit: 10, price_override: null, current_cost: 6,
         calc_mode: 'units_direct', total_units_needed: 2, notes: 'Apply early' });
       expect(copy.items[0].client_key).not.toBe(original.items[0].client_key);
-      // The copy is priced like a newly picked line, so it takes the product's own stock unit, not the original's hand-picked one.
-      expect((original.items[0] as Record<string, unknown>).price_unit).toBe('Qt');
+      // A saved "Qt" label on a per-gallon line loads and saves as its quantity unit (#3582); the copy takes the stock unit too.
+      expect((original.items[0] as Record<string, unknown>).price_unit).toBe('gal');
       expect((copy.items[0] as Record<string, unknown>).price_unit).toBe(makeQuoteFixture('draft', 7).product.inventory_unit);
       expect(document.activeElement).toHaveValue('Pre-emerge corn (copy)');
+    });
+
+    it('a line saved with no price unit and its duplicate both save the stock unit (#3582, Mason 2026-12-14)', async () => {
+      setUpPasses({ items: [{ ...makeQuoteFixture('draft', 7).item, price_unit: null }] });
+      const menu = await sectionMenu('Pre-emerge corn');
+      fireEvent.click(within(menu).getByRole('menuitem', { name: /Duplicate section/ }));
+      await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(2));
+      fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      const [original, copy] = savedSections();
+      expect((original.items[0] as Record<string, unknown>).price_unit).toBe('gal');
+      expect((copy.items[0] as Record<string, unknown>).price_unit).toBe(makeQuoteFixture('draft', 7).product.inventory_unit);
     });
 
     it('two quick Duplicates make two removable copies', async () => {
@@ -8729,8 +8793,9 @@ describe('QuoteBuilder load failures', () => {
       const fixture = makeQuoteFixture('draft', 7);
       const unpriced = { ...fixture.product, id: 'product-2', product_name: 'Unpriced', tier1_price: null };
       setUpPasses({ products: [fixture.product, unpriced], items: [
-        { ...fixture.item, id: 'a1', acres: 100, current_cost: 4.75 },
-        { ...fixture.item, id: 'a2', product_id: 'product-2', product: unpriced, acres: 100, price_per_unit: 0, total_price: 0, total_units_needed: 2 },
+        // Hand-typed lines count at their rate $/acre (Mason, 2026-12-14): 0.02 gal/acre.
+        { ...fixture.item, id: 'a1', acres: 100, current_cost: 4.75, actual_rate: 0.02, rate_unit: 'gal', price_per_acre: 0.2 },
+        { ...fixture.item, id: 'a2', product_id: 'product-2', product: unpriced, acres: 100, price_per_unit: 0, total_price: 0, total_units_needed: 2, actual_rate: 0.02, rate_unit: 'gal' },
       ] });
       expect(await screen.findByText('No tier 1 price. Type one.')).toBeInTheDocument();
       expect(screen.queryByText(/per acre for this section/)).not.toBeInTheDocument();
@@ -8743,8 +8808,9 @@ describe('QuoteBuilder load failures', () => {
       const fixture = makeQuoteFixture('draft', 7);
       const second = { ...fixture.section, id: 'section-2', section_name: 'Burndown', sort_order: 2 };
       setUpPasses({ sections: [{ ...fixture.section, sort_order: 1, section_name: 'Pre-emerge corn' }, second], items: [
-        { ...fixture.item, id: 'a1', acres: 100, total_units_needed: 100, total_price: 1000.01 },
-        { ...fixture.item, id: 'a2', acres: 100, total_units_needed: 23.45, total_price: 234.55 },
+        // Hand-typed lines add their rate $/acre: $10.00 + $2.35.
+        { ...fixture.item, id: 'a1', acres: 100, total_units_needed: 100, total_price: 1000.01, actual_rate: 1, rate_unit: 'gal', price_per_acre: 10 },
+        { ...fixture.item, id: 'a2', acres: 100, total_units_needed: 23.45, total_price: 234.55, actual_rate: 0.235, rate_unit: 'gal', price_per_acre: 2.35 },
         { ...fixture.item, id: 'b1', section_id: 'section-2', acres: 100 },
         { ...fixture.item, id: 'b2', section_id: 'section-2', acres: 90 },
       ] });

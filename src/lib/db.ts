@@ -145,6 +145,8 @@ export const RpcErrorCodes = {
   // accepted save refuse a quote whose prices, lines or customer differ from the version last
   // sent. The detail after the token is a plain-English instruction (re-send, or rewind).
   QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED',
+  // create_job_from_quote_section (#3866): only an admin or the booking's saved rep may schedule a job.
+  QUOTE_NOT_YOUR_BOOKING: 'QUOTE_NOT_YOUR_BOOKING',
   // A quote becomes sent or revised only once a version was sent (migration 20261105160000).
   QUOTE_SEND_REQUIRED: 'QUOTE_SEND_REQUIRED',
   // draw_down_quote per-tier order lines (migration 20260816120000). A booked
@@ -357,6 +359,10 @@ export const RpcErrorCodes = {
   QUOTE_STALE_WRITE: 'QUOTE_STALE_WRITE',
   // save_quote (20261104130000): on another rep's sent booking, a rep may change prices only.
   QUOTE_PRICE_ONLY_FOR_OTHER_REPS: 'QUOTE_PRICE_ONLY_FOR_OTHER_REPS',
+  // save_quote sales rep (20270426170000).
+  QUOTE_REP_NOT_ALLOWED: 'QUOTE_REP_NOT_ALLOWED',
+  QUOTE_REP_NOT_ELIGIBLE: 'QUOTE_REP_NOT_ELIGIBLE',
+  QUOTE_REP_INVALID: 'QUOTE_REP_INVALID',
   ORDER_STALE_WRITE: 'ORDER_STALE_WRITE',
   ORDER_EXPECTED_VERSION_REQUIRED: 'ORDER_EXPECTED_VERSION_REQUIRED',
   // restore_quote_version trust boundary (20260826220000). Legacy snapshots

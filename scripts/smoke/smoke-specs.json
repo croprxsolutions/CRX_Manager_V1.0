@@ -7,6 +7,12 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "_check_duplicate_receipt_20261213": {
+      "chain": "smoke-check-receipt-scope.sql",
+      "area": ["billing", "idempotency", "regression"],
+      "description": "Matching referenced payments require confirmation of the request, key and day. Checks match separately. Edited splits need a fresh token. Exact replay leaves one override in each log.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "create_prepay_check_splits"]
+    },
     "check_duplicate_blend_ticket": {
       "chain": "smoke-blend-duplicate-access.sql",
       "area": ["regression", "security"],
@@ -1160,6 +1166,12 @@
       "area": [
         "lifecycle"
       ]
+    },
+    "_quote_item_per_acre_from_rate_20270428": {
+      "chain": "smoke-quote-per-acre-finite-rate.sql",
+      "area": ["pricing", "regression"],
+      "description": "REQUIRES 20270428230900. Save typed quantities with missing, nonpositive, non-finite and valid rates. Check both per-acre values and the billed total including a rounded-up purchase.",
+      "covers": ["_quote_item_per_acre_from_rate_20270428", "save_quote"]
     },
     "save_quote": {
       "chain": "smoke-save-quote-drawn-guard.sql",
@@ -2511,12 +2523,18 @@
       "covers": ["get_payments_received", "_payments_received_rows_20270410", "_month_payments_received_20270208"],
       "area": ["billing"]
     },
+    "field_job_authority": {
+      "chain": "smoke-field-job-authority.sql",
+      "description": "Invented jobs check role and actor rules for Start and Complete, refusal of offline Start, queued completion and reassignment. A successful retry keeps the filed note and exactly one signed-in completion event. Refusals leave no filing or completion event. Terminal rollback.",
+      "covers": ["complete_job", "start_job", "_start_job_replay_impl_20261015", "_complete_job_replay_impl_20261015", "next_application_record_number", "_enforce_job_live_on_open_booking", "_job_staff_can_start_or_complete", "stage_offline_action", "process_offline_action"],
+      "area": ["security", "lifecycle", "inventory", "idempotency"]
+    },
     "online_phone_job_completion_version": {
       "chain": "smoke-online-phone-job-completion-version.sql",
       "container_only": true,
       "container_prover": "prove-online-phone-job-completion-local.mjs",
-      "description": "Local disposable database only. Dispatch version and acres are read together. Assignment changes and removals advance the version. A changed or malformed version is refused without stock, application or invoice writes. An existing caller without a version still completes. A current version completes once, and a matching offline action recognizes the lost online reply. A current queued action processes normally and a stale queued action stays for review. Terminal rollback.",
-      "covers": ["get_dispatched_list", "complete_job", "_complete_job_replay_impl_20261015", "dispatch_location_with_notices", "dispatch_job_locations", "undispatch_job_locations"],
+      "description": "Local disposable database only. The same runner also runs smoke-field-job-authority.sql for rep ownership and Office access at Start and Complete, including actual acres, a current job version and skipped automatic drafts. Filed notes reach field history. Print stamps preserve open and queued forms, while mixed edits and equal-acre field swaps require a reload. Dispatch version and acres are read together. Assignment changes and removals advance the version. A changed or malformed version is refused without stock, application or invoice writes. An existing caller without a version still completes. A current version completes once, and a matching offline action recognizes the lost online reply. A current queued action processes normally and a stale queued action stays for review. Terminal rollback.",
+      "covers": ["get_dispatched_list", "complete_job", "_complete_job_replay_impl_20261015", "stamp_job_printed", "_advance_job_updated_at", "start_job", "_start_job_replay_impl_20261015", "stage_offline_action", "process_offline_action", "_job_staff_can_start_or_complete", "_enforce_job_live_on_open_booking", "next_application_record_number", "dispatch_location_with_notices", "dispatch_job_locations", "undispatch_job_locations"],
       "area": ["inventory", "lifecycle"]
     },
     "get_epa_sales_to_check": {

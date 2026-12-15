@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+/**
+ * Real-schema proof for 20270429120000_release_apply_review_fixes_5.sql (release v0.5.0 apply review 5: H1, H2).
+ *
+ * Builds the checked-in production baseline plus every post-baseline migration BEFORE the candidate in a
+ * network-disabled PostgreSQL container (scripts/smoke/undo-paths/harness.mjs), then:
+ *   BEFORE: smoke-release-apply-review-5.sql fails on each finding in turn (H1a save_job creates a batch job already in
+ *           progress; H1b a plain update moves a scheduled batch job to in progress; H2 a sales rep reads the earlier
+ *           receipt in an admin's Record Anyway entry), while H1c (the three field-work transitions) passes;
+ *           verify item (a): no quote line holds a non-finite oz or $ per acre and both finite CHECKs are validated;
+ *   APPLY:  refused outside one transaction (nothing changed) and when the stock-path trigger or the feed is not as
+ *           reviewed; applied as one message, a second apply refused;
+ *   AFTER:  the smoke passes (H1c too); the earlier receipt, Start, job and payment smokes still pass (round 3's
+ *           smoke reads which override text to expect from the catalog);
+ *   ROLLBACK: the reverse refuses autocommit, restores the exact earlier body and trigger, removes the ledger row,
+ *           H1a is back, a second reverse is refused.
+ *
+ * Run: node scripts/smoke/prove-release-apply-review-fixes-5-real-schema.mjs   (needs Docker; never touches live)
+ * Prints RELEASE_APPLY_REVIEW_FIXES_5_PROOF_PASS on success. KEEP_CONTAINER=1 keeps the container. Reuse a container built
+ * up to (not including) the candidate: UNDO_PATHS_CONTAINER=<name> RAR5_PROOF_REUSE=1 (the reverse leaves it there again).
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
+process.env.UNDO_PATHS_CONTAINER ||= `crx-rar5-${process.pid}-${Date.now().toString(36)}`;
+const { ROOT, applyAsOneMessage, buildContainer, psql, removeContainer, scalar, seedUsers } =
+  await import('./undo-paths/harness.mjs');
+
+const CANDIDATE = '20270429120000_release_apply_review_fixes_5.sql';
+const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
+const smokeText = (name) => readFileSync(path.join(ROOT, 'scripts', 'smoke', name), 'utf8');
+const SMOKE = smokeText('smoke-release-apply-review-5.sql');
+const REVERSE = smokeText('release-apply-review-fixes-5-reverse.sql');
+const STOCK = 'public._assign_and_lock_job_stock_path()';
+const FEED = 'public._activity_duplicate_override_generic_text()';
+const OLD = 'b683f6324edb48c0d4403c8dea2926a0';
+const NEW = { stock: '8551e04e2a7b61bff5b77fa22602c655', feed: '3f0b4878062d77746f55ebb098e66789' };
+
+const md5 = (sig) => scalar(`SELECT COALESCE((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('${sig}')), 'none');`);
+function runSmoke(text, pre = '') {
+  const r = psql(pre + text, { allowFailure: true });
+  return `${r.stdout}\n${r.stderr}`.match(/ERROR:\s+((?:SMOKE_\w+)[^\n]*)/)?.[1] ?? `${r.stdout}\n${r.stderr}`;
+}
+const without = (...parts) => parts.reduce((s, p) => s.replace(new RegExp(` {2}-- \\[${p}\\][\\s\\S]*?-- \\[/${p}\\]\\n`), ''), SMOKE);
+const only = (...parts) => without(...['H1a', 'H1b', 'H1c', 'H2'].filter((p) => !parts.includes(p)));
+
+try {
+  if (process.env.RAR5_PROOF_REUSE !== '1') { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
+  assert.equal(md5(STOCK), OLD, 'the database is not at the pre-candidate stock-path body');
+  assert.equal(md5(FEED), 'none');
+
+  // ---- BEFORE
+  assert.match(runSmoke(SMOKE), /SMOKE_FAIL: save_job created a batch job already in progress \(H1a\)/);
+  assert.match(runSmoke(without('H1a')), /SMOKE_FAIL: a batch job moved to in progress without field work \(H1b\)/);
+  assert.match(runSmoke(without('H1a', 'H1b')), /SMOKE_FAIL: a sales rep reads the earlier receipt in the override entry \(H2\): Check R5-1 for \$250\.00 recorded again on purpose; an earlier payment dated \d{4}-\d\d-\d\d/);
+  assert.match(runSmoke(only('H1c')), /SMOKE_PASS_ROLLBACK/, 'H1c: the field-work transitions work before the fix');
+  console.log('[rar5] BEFORE smoke: H1a save_job creates a batch job already in progress; H1b a plain update starts a scheduled batch job; H2 a sales rep reads the earlier payment kind and date, number and amount in an admin\'s Record Anyway entry; H1c the load, work pass and Job done transitions work');
+  assert.equal(scalar(`SELECT count(*) FROM public.quote_items WHERE NOT (oz_per_acre > '-Infinity'::numeric AND oz_per_acre < 'Infinity'::numeric)
+    OR NOT (price_per_acre > '-Infinity'::numeric AND price_per_acre < 'Infinity'::numeric);`), '0');
+  assert.equal(scalar(`SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.quote_items'::regclass AND convalidated
+    AND conname IN ('quote_items_oz_per_acre_finite_chk', 'quote_items_price_per_acre_finite_chk');`), '2');
+  console.log('[rar5] verify (a): no quote line has a non-finite oz or $ per acre after the 170000 backfill; both finite CHECKs (100200) are validated');
+
+  // ---- APPLY
+  const auto = psql(readFileSync(FILE, 'utf8'), { allowFailure: true });
+  assert.match(`${auto.stdout}${auto.stderr}`, /RELEASE_APPLY_REVIEW_5_PREFLIGHT: run as one transaction/);
+  assert.equal(md5(STOCK), OLD, 'the refused autocommit run changed the body');
+  for (const [label, pre, refusal] of [
+    ['stock-path trigger insert only', `DROP TRIGGER a0_assign_and_lock_job_stock_path ON public.jobs;
+CREATE TRIGGER a0_assign_and_lock_job_stock_path BEFORE INSERT ON public.jobs FOR EACH ROW EXECUTE FUNCTION public._assign_and_lock_job_stock_path();`,
+      /RELEASE_APPLY_REVIEW_5_PREFLIGHT: unexpected stock-path or load-link trigger/],
+    ['load-link trigger disabled', 'ALTER TABLE public.field_load_jobs DISABLE TRIGGER field_work_advance_on_first_load;',
+      /RELEASE_APPLY_REVIEW_5_PREFLIGHT: unexpected stock-path or load-link trigger/],
+    ['feed already has a trigger', `CREATE FUNCTION public.r5_noop() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$;
+CREATE TRIGGER x BEFORE INSERT ON public.activity_feed FOR EACH ROW EXECUTE FUNCTION public.r5_noop();`,
+      /RELEASE_APPLY_REVIEW_5_PREFLIGHT: activity_feed has triggers this review did not see/],
+    ['an extra prepay inserter', 'GRANT INSERT (notes) ON public.prepay_credits TO metabase_ro;',
+      /RELEASE_APPLY_REVIEW_5_PREFLIGHT: roles that can insert prepay credits directly are not postgres and service_role: metabase_ro,postgres,service_role/],
+  ]) {
+    const bad = psql(`BEGIN;\n${pre}\n${readFileSync(FILE, 'utf8')}\nROLLBACK;`, { allowFailure: true });
+    assert.match(`${bad.stdout}${bad.stderr}`, refusal, label);
+  }
+  const applied = applyAsOneMessage(FILE, { allowFailure: true });
+  assert.equal(applied.status, 0, `${applied.stdout}\n${applied.stderr}`);
+  assert.deepEqual({ stock: md5(STOCK), feed: md5(FEED) }, NEW);
+  const again = applyAsOneMessage(FILE, { allowFailure: true });
+  assert.notEqual(again.status, 0);
+  assert.match(`${again.stdout}${again.stderr}`, /RELEASE_APPLY_REVIEW_5_PREFLIGHT: already applied/);
+  console.log('[rar5] APPLY: refused in autocommit, with an insert-only stock-path trigger, a disabled load-link trigger, an unseen feed trigger or an extra prepay inserter; applied as one message, a second apply refused (already applied)');
+
+  // ---- AFTER
+  assert.match(runSmoke(SMOKE), /SMOKE_PASS_ROLLBACK: release apply review 5/);
+  console.log('[rar5] AFTER smoke passes: H1a refused BATCH_JOB_MUST_BE_BORN_OPEN (no status still saves scheduled), H1b refused BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK (plain update and marker without a work record; at-completion still moves), H1c load / work pass / Job done still start the job, H2 the rep reads only the generic text and the admin audit keeps the matched receipt');
+  for (const [name, text, pre] of [['smoke-release-apply-review-4.sql', null, ''], ['smoke-release-apply-review-3.sql', null, ''],
+    ['smoke-release-apply-review-2.sql', null, ''], ['smoke-check-receipt-scope.sql', null, ''], ['smoke-payment-method-required.sql', null, ''],
+    ['smoke-office-start-job-batch-path.sql', null, ''], ['smoke-field-job-authority.sql', null, "SET crx.smoke_seller_draft = 'on';\n"]]) {
+    assert.match(runSmoke(text ?? smokeText(name), pre), /SMOKE_PASS_ROLLBACK/, name);
+  }
+  console.log('[rar5] AFTER: release-apply-review-4, -3 (now expects the generic text), -2, check-receipt-scope, payment-method-required, office-start-job-batch-path and field-job-authority still pass');
+
+  // ---- ROLLBACK
+  const reversed = psql(`BEGIN;\n${REVERSE}\nCOMMIT;`, { allowFailure: true });
+  assert.equal(reversed.status, 0, reversed.stderr);
+  assert.equal(md5(STOCK), OLD, 'the reverse restores the exact earlier body');
+  assert.equal(md5(FEED), 'none');
+  assert.equal(scalar(`SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version = '${CANDIDATE.slice(0, 14)}';`), '0',
+    'the reverse removes the ledger row');
+  assert.match(runSmoke(SMOKE), /SMOKE_FAIL: save_job created a batch job already in progress \(H1a\)/);
+  const reverseAuto = psql(REVERSE, { allowFailure: true });
+  assert.match(`${reverseAuto.stdout}${reverseAuto.stderr}`, /RELEASE_APPLY_REVIEW_5_REVERSE_PREFLIGHT: run as one transaction/);
+  const reverseAgain = psql(`BEGIN;\n${REVERSE}\nCOMMIT;`, { allowFailure: true });
+  assert.notEqual(reverseAgain.status, 0);
+  assert.match(reverseAgain.stderr, /RELEASE_APPLY_REVIEW_5_REVERSE_PREFLIGHT/);
+  console.log('[rar5] ROLLBACK: earlier body and trigger restored (md5), feed trigger gone, ledger row removed, H1a is back; the reverse refuses autocommit and a second run');
+  console.log('RELEASE_APPLY_REVIEW_FIXES_5_PROOF_PASS');
+} finally {
+  if (process.env.KEEP_CONTAINER !== '1') removeContainer();
+}

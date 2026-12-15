@@ -16,6 +16,10 @@ Only src/pages/PaymentAllocation.tsx and its test change behavior. No change to 
 
 A complete pasted .01 or $ 25 is valid. A lone point, dollar symbol, whitespace paste or dollar symbol followed by spaces is refused with the same toast and leaves the previous amount in place. Only an actual deletion to empty or a numeric zero clears the row. On both empty and filled rows test -25, (25.00), −25 and +25. A typed minus must leave the visible value unchanged, and a subsequent valid single digit must still work. Compare typing 2 then 5 with the baseline, which leaves 2.00 at 390 and 1440 px (#4056). This patch must not make ordinary typing worse. Fixing the existing auto-formatting is a separate task.
 
+## Browser proof · 15 December
+
+Local Chrome on the Payments component with simulated admin and invoices, source e231d2833a. At 360, 390, 430, 820, 1180 and 1440 px a minus in a blank field left it empty. Typing 7 next showed 7.00. Home followed by minus and End followed by minus both kept 7.00. Ten malformed or signed text insertions each preserved the $12 draft, the other $10 allocation and the totals. A formatted $25, one cent, zero and clearing still worked. Typing 2 then 5 showed 2.00 before and after (#4056). No live request or payment submission. These are separate browser observations. The component tests check the resulting payment arguments.
+
 ## Clarifications from the plan review
 
 The requirement in #4048 is to reject signed pastes. This includes accounting parentheses. Taking an absolute value would reproduce the defect. Sign information is lost before any save, so this cannot identify historical entries. A misplaced minus, second point or exponent can also turn an existing line into zero and unexpectedly move money to prepay. The staging parser returned zero for 25.00-, 2-5, 25.00. and 1e5. Test these on a populated row and check that totals stay put.

@@ -542,6 +542,53 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     await waitFor(() => expect(createCalls()).toHaveLength(1));
   });
 
+  it('keeps notes edited while a stale Create waits for the cross-tab lock', async () => {
+    seedDraft();
+    await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    markDraftFinished(String(savedDraft()?.draftId), 'order-5', newOrderFormSignature(savedDraft() as Parameters<typeof newOrderFormSignature>[0]));
+    // Hold the lock callback itself: a held credit check runs after the stale-draft check.
+    const previousLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    let releaseLock!: () => Promise<unknown>;
+    const request = vi.fn((_name: string, run: () => Promise<unknown>) => new Promise<unknown>((resolve, reject) => {
+      releaseLock = () => run().then(resolve, reject);
+    }));
+    Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });
+    try {
+      press();
+      await waitFor(() => expect(request).toHaveBeenCalled());
+      fireEvent.change(notesField(), { target: { value: EDITED_NOTES } });
+      await act(async () => { await releaseLock(); });
+      await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/were not sent/)));
+      expect(createCalls()).toHaveLength(0);
+      expect(notesField()).toHaveValue(EDITED_NOTES);
+      expect(screen.getByText(/Your newer changes stay on this page as a new draft/)).toBeInTheDocument();
+    } finally {
+      if (previousLocks) Object.defineProperty(navigator, 'locks', previousLocks);
+      else Reflect.deleteProperty(navigator, 'locks');
+    }
+  });
+
+  it('reports changed stale edits as on this page only when saving the new draft fails', async () => {
+    seedDraft(EDITED_NOTES);
+    await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    markDraftFinished(String(savedDraft()?.draftId), 'order-5', newOrderFormSignature({ ...savedDraft(), notes: ORIGINAL_NOTES } as Parameters<typeof newOrderFormSignature>[0]));
+    const setItem = Storage.prototype.setItem;
+    const storageSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === 'crx_form_draft_new-order') throw new Error('Draft storage unavailable');
+      return setItem.call(this, key, value);
+    });
+    try {
+      press();
+      await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/on this page only/)));
+      expect(createCalls()).toHaveLength(0);
+      expect(notesField()).toHaveValue(EDITED_NOTES);
+    } finally {
+      storageSpy.mockRestore();
+    }
+  });
+
   it('refuses an identical form with a finished signature', async () => {
     seedDraft();
     await openFilledForm();

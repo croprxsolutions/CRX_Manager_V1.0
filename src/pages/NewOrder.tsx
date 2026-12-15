@@ -648,7 +648,7 @@ export default function NewOrder() {
     const storedDraftId = readStoredDraftId();
     if (storedDraftId === oldDraftId || storedDraftId === null) {
       flushDraftNow({ ...liveFormRef.current, draftId: nextDraftId });
-      return true;
+      return readStoredDraftId() === nextDraftId;
     }
     return false;
   };
@@ -907,7 +907,7 @@ export default function NewOrder() {
 
   // The presses that never start a new sale: a waiting request, an unreadable one, Finish with nothing waiting, an order already made.
   // Returns true when the press was settled here.
-  const settleWithoutNewSale = async (kind: 'create' | 'finish', pressSignature: string): Promise<boolean> => {
+  const settleWithoutNewSale = async (kind: 'create' | 'finish'): Promise<boolean> => {
     const saved = readSavedRequest();
     if (saved) {
       if (kind === 'create') {
@@ -929,7 +929,7 @@ export default function NewOrder() {
       return true;
     }
     // Another tab or an earlier press already made this draft's order: nothing is sent.
-    return reportAlreadyCreated(draftId, pressSignature);
+    return reportAlreadyCreated(draftId, newOrderFormSignature(liveFormRef.current));
   };
 
   const otherModeTookDraft = async (hook: typeof directIntent, forDraftId: string) => {
@@ -943,7 +943,7 @@ export default function NewOrder() {
   };
 
   const pressInLock = async (kind: 'create' | 'finish', profileId: string, pressSignature: string) => {
-    if (await settleWithoutNewSale(kind, pressSignature)) return;
+    if (await settleWithoutNewSale(kind)) return;
 
     const totalCents = cleanFormTotalCents();
     if (totalCents === null) return;
@@ -989,7 +989,7 @@ export default function NewOrder() {
       if (!(error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT)) {
         Sentry.captureException(toSentryError(error), { extra: { context: 'persist_new_order_intent' } });
       }
-      if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT && reportAlreadyCreated(draftId, pressSignature)) return;
+      if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT && reportAlreadyCreated(draftId, newOrderFormSignature(liveFormRef.current))) return;
       toast('error', error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT
         ? 'Another order request needs to be finished first. Reload this page, then use Finish previous order if it shows. Nothing was sent.'
         : 'Cannot safely save this order for a retry, so nothing was sent.');

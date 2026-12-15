@@ -47,7 +47,7 @@ BEGIN
                     AND tgtype = 23 AND tgenabled = 'O' AND tgattr::text = '' AND tgqual IS NULL) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_2_PREFLIGHT: unexpected quote item per-acre trigger';
   END IF;
-  IF to_regclass('public.receipt_confirmation_key_20261215') IS NOT NULL
+  IF to_regnamespace('crx_private') IS NOT NULL
      OR to_regprocedure('public._lock_receipt_customer_20261215()') IS NOT NULL THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_2_PREFLIGHT: already applied';
   END IF;
@@ -58,17 +58,21 @@ BEGIN
 END;
 $preflight$;
 
--- H1: the server-only secret. One row, no API role can read it; the receipt writers run as postgres.
-CREATE TABLE public.receipt_confirmation_key_20261215 (
+-- H1: the server-only secret. One row, no API role can read it; the receipt writers run as postgres. It lives in its own
+-- schema, not public, so routines that copy every public table (run_weekly_db_backup into the admin-readable
+-- backup_snapshots) never copy it, and PostgREST never exposes it (Codex review, PR #4004).
+CREATE SCHEMA crx_private AUTHORIZATION postgres;
+REVOKE ALL ON SCHEMA crx_private FROM PUBLIC, anon, authenticated, service_role;
+CREATE TABLE crx_private.receipt_confirmation_key_20261215 (
   id boolean PRIMARY KEY DEFAULT true CHECK (id),
   key bytea NOT NULL CHECK (octet_length(key) = 32)
 );
-ALTER TABLE public.receipt_confirmation_key_20261215 OWNER TO postgres;
-ALTER TABLE public.receipt_confirmation_key_20261215 ENABLE ROW LEVEL SECURITY;
-CREATE POLICY receipt_confirmation_key_no_api_access ON public.receipt_confirmation_key_20261215
+ALTER TABLE crx_private.receipt_confirmation_key_20261215 OWNER TO postgres;
+ALTER TABLE crx_private.receipt_confirmation_key_20261215 ENABLE ROW LEVEL SECURITY;
+CREATE POLICY receipt_confirmation_key_no_api_access ON crx_private.receipt_confirmation_key_20261215
   AS RESTRICTIVE FOR ALL TO PUBLIC USING (false) WITH CHECK (false);
-REVOKE ALL ON TABLE public.receipt_confirmation_key_20261215 FROM PUBLIC, anon, authenticated, service_role;
-INSERT INTO public.receipt_confirmation_key_20261215 (key) VALUES (extensions.gen_random_bytes(32));
+REVOKE ALL ON TABLE crx_private.receipt_confirmation_key_20261215 FROM PUBLIC, anon, authenticated, service_role;
+INSERT INTO crx_private.receipt_confirmation_key_20261215 (key) VALUES (extensions.gen_random_bytes(32));
 
 CREATE OR REPLACE FUNCTION public._check_duplicate_receipt_20261213(p_customer_id uuid, p_refs text[], p_total_cents bigint, p_token text, p_actor uuid, p_kind text, p_idempotency_key text, p_request jsonb)
  RETURNS jsonb
@@ -167,7 +171,7 @@ BEGIN
   -- Keyed by a server-only secret, so only a warning from this database can carry a valid token (v0.5.0 apply review 2, H1).
   v_token := encode(extensions.hmac(convert_to(jsonb_build_array(
     p_actor, p_kind, p_idempotency_key, p_customer_id, p_total_cents, p_refs, p_request, v_all)::text, 'UTF8'),
-    (SELECT k.key FROM public.receipt_confirmation_key_20261215 k WHERE k.id), 'sha256'), 'hex');
+    (SELECT k.key FROM crx_private.receipt_confirmation_key_20261215 k WHERE k.id), 'sha256'), 'hex');
   IF NULLIF(btrim(p_idempotency_key), '') IS NOT NULL AND p_token IS NOT NULL AND p_token = v_token THEN
     RETURN jsonb_build_object(
       'matched_receipts', (SELECT jsonb_agg(jsonb_build_object('kind', e->'kind', 'id', e->'id', 'payment_date', e->'payment_date', 'total_cents', e->'total_cents'))
@@ -325,7 +329,7 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '7759c3dda34deb3840267a2add311fa8', false, '{postgres=X/postgres}'),
+      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '1815453a4633b2065cdf13e42f936004', false, '{postgres=X/postgres}'),
       ('public._quote_item_per_acre_from_rate_20270428()', 'e8a6feb40569ce6dbdbf008a61277086', false, '{postgres=X/postgres}'),
       ('public._lock_receipt_customer_20261215()', '989174b64a761fcd7fa3794aceabef25', false, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
@@ -348,11 +352,16 @@ BEGIN
                     AND tgtype = 23 AND tgenabled = 'O' AND tgattr::text = '' AND tgqual IS NULL) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_2_POSTFLIGHT: unexpected quote item per-acre trigger';
   END IF;
-  IF (SELECT count(*) FROM public.receipt_confirmation_key_20261215 WHERE id AND octet_length(key) = 32) <> 1
-     OR NOT (SELECT relrowsecurity AND pg_get_userbyid(relowner) = 'postgres' FROM pg_class WHERE oid = 'public.receipt_confirmation_key_20261215'::regclass)
-     OR has_table_privilege('anon', 'public.receipt_confirmation_key_20261215', 'SELECT')
-     OR has_table_privilege('authenticated', 'public.receipt_confirmation_key_20261215', 'SELECT')
-     OR has_table_privilege('service_role', 'public.receipt_confirmation_key_20261215', 'SELECT') THEN
+  IF (SELECT count(*) FROM crx_private.receipt_confirmation_key_20261215 WHERE id AND octet_length(key) = 32) <> 1
+     OR NOT (SELECT relrowsecurity AND pg_get_userbyid(relowner) = 'postgres' FROM pg_class WHERE oid = 'crx_private.receipt_confirmation_key_20261215'::regclass)
+     OR has_table_privilege('anon', 'crx_private.receipt_confirmation_key_20261215', 'SELECT')
+     OR has_table_privilege('authenticated', 'crx_private.receipt_confirmation_key_20261215', 'SELECT')
+     OR has_table_privilege('service_role', 'crx_private.receipt_confirmation_key_20261215', 'SELECT')
+     OR (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'crx_private') IS DISTINCT FROM 'postgres'
+     OR has_schema_privilege('anon', 'crx_private', 'USAGE')
+     OR has_schema_privilege('authenticated', 'crx_private', 'USAGE')
+     OR has_schema_privilege('service_role', 'crx_private', 'USAGE')
+     OR EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'receipt_confirmation_key%') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_2_POSTFLIGHT: confirmation key table missing, exposed or without RLS';
   END IF;
   IF (SELECT count(*) FROM pg_trigger

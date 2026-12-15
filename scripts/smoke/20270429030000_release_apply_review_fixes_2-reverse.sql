@@ -8,12 +8,12 @@ DO $preflight$
 BEGIN
   IF (SELECT count(*) FROM pg_proc p
        WHERE (p.oid = to_regprocedure('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)')
-              AND md5(replace(p.prosrc, chr(13), '')) = '7759c3dda34deb3840267a2add311fa8')
+              AND md5(replace(p.prosrc, chr(13), '')) = '1815453a4633b2065cdf13e42f936004')
           OR (p.oid = to_regprocedure('public._quote_item_per_acre_from_rate_20270428()')
               AND md5(replace(p.prosrc, chr(13), '')) = 'e8a6feb40569ce6dbdbf008a61277086')
           OR (p.oid = to_regprocedure('public._lock_receipt_customer_20261215()')
               AND md5(replace(p.prosrc, chr(13), '')) = '989174b64a761fcd7fa3794aceabef25')) <> 3
-     OR to_regclass('public.receipt_confirmation_key_20261215') IS NULL THEN
+     OR to_regclass('crx_private.receipt_confirmation_key_20261215') IS NULL THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_2_REVERSE_PREFLIGHT: 20270429030000 is not in place as applied';
   END IF;
 END;
@@ -221,7 +221,8 @@ END;
 $function$;
 REVOKE ALL ON FUNCTION public._quote_item_per_acre_from_rate_20270428() FROM PUBLIC, anon, authenticated, service_role;
 
-DROP TABLE public.receipt_confirmation_key_20261215;
+DROP TABLE crx_private.receipt_confirmation_key_20261215;
+DROP SCHEMA crx_private;
 
 DO $postflight$
 BEGIN
@@ -231,6 +232,7 @@ BEGIN
           OR (p.oid = to_regprocedure('public._quote_item_per_acre_from_rate_20270428()')
               AND md5(replace(p.prosrc, chr(13), '')) = '1072b87218ab92473d040cbd864551c9')) <> 2
      OR to_regprocedure('public._lock_receipt_customer_20261215()') IS NOT NULL
+     OR to_regnamespace('crx_private') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'a_lock_receipt_customer')
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'unit_conversions_factor_oz_finite') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_2_REVERSE_POSTFLIGHT: earlier definitions not restored';

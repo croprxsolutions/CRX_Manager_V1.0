@@ -26,10 +26,15 @@ BEGIN
 
   -- H1: no API role can read the key.
   FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
-    IF has_table_privilege(v_role, 'public.receipt_confirmation_key_20261215', 'SELECT') THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: % can read the confirmation key', v_role;
+    IF has_table_privilege(v_role, 'crx_private.receipt_confirmation_key_20261215', 'SELECT')
+       OR has_schema_privilege(v_role, 'crx_private', 'USAGE') THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: % can reach the confirmation key', v_role;
     END IF;
   END LOOP;
+  -- The weekly backup copies every public table into the admin-readable backup_snapshots: the key must not be one.
+  IF EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'receipt_confirmation_key%') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: the confirmation key is in public, so the weekly backup would copy it';
+  END IF;
 
   INSERT INTO public.customers (id, farm_name, is_active)
   VALUES (v_customer, 'Invented Keyed Token Farm ' || v_customer, true);
@@ -37,7 +42,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_actor, 'role', 'authenticated')::text, true);
   SET LOCAL ROLE authenticated;
   BEGIN
-    PERFORM count(*) FROM public.receipt_confirmation_key_20261215;
+    PERFORM count(*) FROM crx_private.receipt_confirmation_key_20261215;
     RAISE EXCEPTION 'SMOKE_FAIL: a signed-in user read the confirmation key';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
@@ -55,7 +60,7 @@ BEGIN
 
   -- Rotate the key: the earlier token no longer confirms anything.
   RESET ROLE;
-  UPDATE public.receipt_confirmation_key_20261215 SET key = extensions.gen_random_bytes(32) WHERE id;
+  UPDATE crx_private.receipt_confirmation_key_20261215 SET key = extensions.gen_random_bytes(32) WHERE id;
   SET LOCAL ROLE authenticated;
   BEGIN
     PERFORM public.allocate_payment(v_customer, 10007, 'ach', 'KEY-1',

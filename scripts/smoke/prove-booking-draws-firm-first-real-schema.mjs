@@ -10,7 +10,7 @@ process.env.UNDO_PATHS_CONTAINER = `crx-dff-${process.pid}-${Date.now().toString
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT, applyAsOneMessage } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270429020200_booking_draws_firm_first.sql';
+const CANDIDATE = '20270429060000_booking_draws_firm_first.sql';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-draws-firm-first-reverse.sql');
 const SIG = 'public._booking_line_remaining(uuid)';
@@ -612,7 +612,7 @@ try {
   assert.equal(jobDraws(), beforeReverse, 'ROLLBACK job_product_draws byte-identical');
   const reverseAgain = applyText('reverse-again.sql', readFileSync(REVERSE, 'utf8'));
   assert.notEqual(reverseAgain.status, 0);
-  assert.match(reverseAgain.output, /BOOKING_DRAWS_FIRM_FIRST_REVERSE: _booking_line_remaining is not the 20270429020200 body/);
+  assert.match(reverseAgain.output, /BOOKING_DRAWS_FIRM_FIRST_REVERSE: _booking_line_remaining is not the 20270429060000 body/);
   console.log("[dff] ROLLBACK: old body back (md5 ca21a846), holds back to today's order on the next touch; a second rollback refused");
   console.log('BOOKING_DRAWS_FIRM_FIRST_PROOF_PASS');
 } finally {

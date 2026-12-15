@@ -187,3 +187,19 @@ describe('credit-limit check fails closed on every failed read', () => {
     expect(H.rpcCalls).toEqual([]);
   });
 });
+
+
+describe('off-split credit response', () => {
+  it('warns without amounts when already over', async () => {
+    H.exposure = { credit_limit_cents: null, exposure_cents: null, over: true };
+    expect(await evaluateCreditLimit({ customerId: 'c1', newAmountCents: 1 })).toEqual({ status: 'over', message: 'Over credit limit, talk to an admin' });
+  });
+  it('does not invent a projected comparison with redacted amounts', async () => {
+    H.exposure = { credit_limit_cents: null, exposure_cents: null, over: false };
+    expect(await evaluateCreditLimit({ customerId: 'c1', newAmountCents: 1 })).toEqual({ status: 'unverified' });
+  });
+  it('rejects null amounts without a boolean', async () => {
+    H.exposure = { credit_limit_cents: null, exposure_cents: null };
+    expect(await evaluateCreditLimit({ customerId: 'c1', newAmountCents: 1 })).toEqual({ status: 'unverified' });
+  });
+});

@@ -18,3 +18,13 @@ describe('describeCreditStatus (quote header, To-Do 1.8)', () => {
     expect(describeCreditStatus({ limitCents: 1000000, exposureCents: 1000001 })).toEqual({ over: true, text: 'Over credit limit by $0.01 ($10,000.01 open of $10,000.00)' });
   });
 });
+
+
+describe('redacted credit status', () => {
+  it('shows only the admin message when over', () => {
+    expect(describeCreditStatus({ limitCents: null, exposureCents: null, over: true })).toEqual({ over: true, text: 'Over credit limit, talk to an admin' });
+  });
+  it('shows nothing when not over', () => {
+    expect(describeCreditStatus({ limitCents: null, exposureCents: null, over: false })).toEqual({ over: false, text: '' });
+  });
+});

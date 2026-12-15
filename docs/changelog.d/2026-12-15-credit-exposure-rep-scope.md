@@ -1,0 +1,3 @@
+## 2026-12-15 - Reps off a customer's split see "Over credit limit, talk to an admin", with no amounts
+
+Migration `20270430150000_credit_exposure_rep_scope` (not applied; staging candidate). `customer_credit_exposure` returned the credit limit and open amount to any caller. A sales rep who is not on the customer's commission split, and is not admin or billing staff, now gets only the over/not-over flag; both amounts are null. The quote credit line shows "Over credit limit, talk to an admin" in that case and nothing when not over. Reps on the split, admins and billing staff keep the amounts. The real-schema prover passes; the reverse script restores the previous body.

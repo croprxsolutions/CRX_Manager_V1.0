@@ -732,7 +732,9 @@ export type CustomerFinancingAccounts = Pick<
 export interface CustomerCreditExposure {
   customer_id: string;
   credit_limit_cents: number | null;
-  exposure_cents: number;
+  exposure_cents: number | null;
+  /** Present on redacted responses; amounts remain available to billing staff and split reps. */
+  over?: boolean;
 }
 
 export interface CustomerAddress {

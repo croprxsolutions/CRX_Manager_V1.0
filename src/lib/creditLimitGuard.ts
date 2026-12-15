@@ -24,12 +24,19 @@ export const CREDIT_LIMIT_UNVERIFIED_MESSAGE =
  * so a draft or invoice held by another rep made the customer look under the limit (Sol on #1132).
  * Throws when the answer is not a whole-cent amount.
  */
-export async function creditExposure(customerId: string): Promise<{ limitCents: number | null; exposureCents: number }> {
+export type CreditExposure =
+  | { limitCents: number | null; exposureCents: number; over?: boolean }
+  | { limitCents: null; exposureCents: null; over: boolean };
+
+export async function creditExposure(customerId: string): Promise<CreditExposure> {
   // Not in the generated database types yet (added by #1138).
   const { data, error } = await supabaseUntyped.rpc('customer_credit_exposure', { p_customer_id: customerId });
   if (error) throw error;
   const result = assertRpcResult<Partial<CustomerCreditExposure>>(data, 'customer_credit_exposure');
   const exposureCents = result.exposure_cents;
+  if (exposureCents === null && result.credit_limit_cents === null && typeof result.over === 'boolean') {
+    return { limitCents: null, exposureCents: null, over: result.over };
+  }
   if (typeof exposureCents !== 'number' || !Number.isSafeInteger(exposureCents) || exposureCents < 0) {
     throw new Error('customer_credit_exposure returned no usable exposure.');
   }
@@ -47,7 +54,8 @@ export async function creditExposure(customerId: string): Promise<{ limitCents: 
 // Exact bigint formatting: these are whole cents already checked by creditExposure.
 const money = (cents: number) => formatExactCents(BigInt(cents));
 
-export function describeCreditStatus({ limitCents, exposureCents }: { limitCents: number | null; exposureCents: number }): { over: boolean; text: string } {
+export function describeCreditStatus({ limitCents, exposureCents, over }: CreditExposure): { over: boolean; text: string } {
+  if (exposureCents === null) return { over, text: over ? 'Over credit limit, talk to an admin' : '' };
   if (limitCents === null) return { over: false, text: `No credit limit · ${money(exposureCents)} open` };
   const overBy = exposureCents - limitCents;
   if (overBy > 0) {
@@ -74,7 +82,14 @@ export async function evaluateCreditLimit({ customerId, newAmountCents }: Credit
   if (!customerId || newAmountCents <= 0) return { status: 'ok' };
 
   try {
-    const { limitCents, exposureCents } = await creditExposure(customerId);
+    const exposure = await creditExposure(customerId);
+    if (exposure.exposureCents === null) {
+      // Current status alone cannot prove whether the proposed amount fits.
+      return exposure.over
+        ? { status: 'over', message: 'Over credit limit, talk to an admin' }
+        : { status: 'unverified' };
+    }
+    const { limitCents, exposureCents } = exposure;
     if (limitCents === null) return { status: 'ok' };
 
     const overBy = exposureCents + newAmountCents - limitCents;

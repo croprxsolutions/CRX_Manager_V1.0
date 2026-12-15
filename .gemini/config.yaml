@@ -1,0 +1,11 @@
+# Staging requests are separate. Never start a review just because a PR opened.
+memory_config:
+  disabled: true
+code_review:
+  disable: false
+  comment_severity_threshold: MEDIUM
+  pull_request_opened:
+    include_drafts: false
+    code_review: false
+    summary: false
+    help: false

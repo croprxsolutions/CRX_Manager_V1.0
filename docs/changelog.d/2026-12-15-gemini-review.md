@@ -1,0 +1,7 @@
+## 2026-12-15 - Prepare Gemini for staging review requests
+
+Keep Gemini quiet when a pull request opens, including drafts. The pilot is
+advisory and leaves the existing reviewers and merge requirements in place.
+Verify that the settings apply on both `main` and `staging` before activation.
+Any automated requester must independently check that a pull request is
+open, ready and targeting `staging`. This configuration sends no requests.

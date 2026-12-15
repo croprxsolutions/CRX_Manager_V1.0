@@ -451,6 +451,47 @@ describe('Record Payments: faster entry', () => {
     expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$0.00');
   });
 
+  it('keeps signed and malformed invoice entries out of the allocation and the payment request', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '30' } });
+    const row = screen.getByLabelText('Allocate to INV-OLD');
+    const other = screen.getByLabelText('Allocate to INV-NEW');
+    const enter = (value: string) => fireEvent.change(row, { target: { value } });
+    fireEvent.change(other, { target: { value: '10' } });
+    for (const prior of ['', '12.00']) {
+      enter(prior);
+      for (const value of ['-25', '(25.00)', '−25', '+25', '$ -25', '25.00-', '2-5', '25.00.', '1e5',
+        '.', '$', '$ ', ' ', '25,50', '90071992547409.93']) {
+        mockToast.mockClear();
+        enter(value);
+        expect(row).toHaveValue(prior);
+        expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Allocation unchanged'));
+      }
+    }
+    enter('1.005');
+    expect(mockToast).toHaveBeenLastCalledWith('error', 'Enter an amount with no more than two decimal places.');
+    expect(row).toHaveValue('12.00');
+    expect(other).toHaveValue('10.00');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$22.00');
+    mockRpc.mockResolvedValueOnce({ data: { total_allocated_cents: 2200, prepay_created_cents: 800, invoices_paid: 0 }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({
+      p_total_cents: 3000,
+      p_allocations: [{ invoice_id: 'i1', amount_cents: 1200 }, { invoice_id: 'i2', amount_cents: 1000 }],
+    })));
+  });
+
+  it('still accepts formatted positive invoice entries, one cent, zero and clearing', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    const row = screen.getByLabelText('Allocate to INV-OLD');
+    for (const [value, shown] of [[' $ 1,234.56 ', '1234.56'], ['0', ''], ['.01', '0.01'], ['', '']]) {
+      fireEvent.change(row, { target: { value } });
+      expect(row).toHaveValue(shown);
+    }
+  });
+
   it('keeps the totals bar pinned on screen while the invoice list scrolls', async () => {
     renderPayments();
     await chooseByKeyboard();

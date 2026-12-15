@@ -278,6 +278,21 @@ describe('Record Payment: early-pay discount (M5)', () => {
       expectEmpty();
     });
 
+    it('retires the match when its own row is retyped, even for the same cents', async () => {
+      await match();
+      edit('Allocate to B', '294');
+      undo();
+      expectEmpty();
+    });
+
+    it('keeps the match when the edit is refused for excess precision', async () => {
+      await match();
+      edit('Allocate to B', '294.005');
+      undo();
+      expect(screen.getByLabelText('Allocate to A')).toHaveValue('25.00');
+      expect(screen.getByLabelText('Allocate to B')).toHaveValue('');
+    });
+
     it('keeps a newer manual clear on a row the match had replaced', async () => {
       await match();
       edit('Allocate to A', '5');

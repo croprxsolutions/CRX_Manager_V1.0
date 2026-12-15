@@ -23,7 +23,7 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
     -- Existing identity history keeps name/SKU reversals stale without invalidating price changes.
     'identity_edits', (SELECT count(*) FROM public.product_change_history h
       WHERE h.product_id=p.id AND h.field_name IN ('product_name','sku','is_active','manufacturer','container_size',
-        'container_unit','container_type','unit_size','inventory_unit','product_form')),
+        'container_unit','container_type','packaging_variant','unit_size','inventory_unit','product_form')),
     'registration', n.reg, 'member', extract(epoch FROM m.cmp_verify_after), 'form', pp.product_form,
     'family', jsonb_build_array(pp.formulation_type,pp.safener,
       (SELECT count(*) FROM public.product_parent_events e WHERE e.parent_id=p_parent AND e.event_type='identity_corrected')),
@@ -263,7 +263,7 @@ $$;
 
 -- The family flag is shared. Include both screens' picks even after their choices diverge.
 -- Keep an identical list byte-compatible when the two screens agree.
-CREATE FUNCTION public._cmp_impact_v2(p_parent uuid) RETURNS jsonb
+CREATE FUNCTION public._cmp_impact_v2(p_parent uuid, p_label_review boolean DEFAULT false) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
   WITH impacts AS MATERIALIZED (
     SELECT public._cmp_impact(p_parent) legacy, public._cmp_label_impact(p_parent) current_picks
@@ -273,6 +273,8 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
     FROM (
       SELECT item,min(n) position
       FROM jsonb_array_elements((legacy->k)||(current_picks->k)) WITH ORDINALITY AS choices(item,n)
+      -- Only a label review affects a copy where this family is the brand.
+      WHERE p_label_review OR k <> 'copies' OR item->>'brand_parent_id' IS DISTINCT FROM p_parent::text
       GROUP BY item
     ) distinct_choices
   ))
@@ -395,7 +397,7 @@ BEGIN
                AND NOT (ingredient_id=ANY(ids))) THEN RAISE EXCEPTION 'CMP_INVALID: Existing ingredient omitted.'; END IF;
   ELSE RAISE EXCEPTION 'CMP_INVALID: Unknown action.';
   END IF;
-  impact := public._cmp_impact_v2(p_parent_id) || jsonb_build_object('current_product_ids',
+  impact := public._cmp_impact_v2(p_parent_id,true) || jsonb_build_object('current_product_ids',
     ARRAY(SELECT jsonb_object_keys(prior.dependencies) ORDER BY 1));
   RETURN jsonb_build_object('revision',p_expected_revision,'impact',impact,'dependencies',deps,'chemistry',chem,
     'fingerprint',encode(sha256(convert_to(jsonb_build_array(auth.uid(),p_parent_id,p_expected_revision,p_label,deps,chem,impact)::text,'UTF8')),'hex'));
@@ -1027,7 +1029,7 @@ REVOKE ALL ON FUNCTION
   public._cmp_reference_problem_v2(uuid,uuid),
   public._cmp_copy_problem_with_status_v2(uuid,uuid,boolean),
   public._cmp_copy_problem_v2(uuid,uuid),
-  public._cmp_impact_v2(uuid),
+  public._cmp_impact_v2(uuid,boolean),
   public._cmp_catalog_v2(uuid[],text),
   public._cmp_snapshot_v2(uuid[],text),
   public._cmp_brand_options_v2(jsonb,jsonb),

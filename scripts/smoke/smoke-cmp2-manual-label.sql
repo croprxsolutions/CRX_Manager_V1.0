@@ -20,6 +20,9 @@ BEGIN
     ('7c7a0000-0000-4000-8000-000000000002', 'CMP2 Proof S-Metolachlor', NULL, NULL, NULL, false, v_admin, v_admin),
     ('7c7a0000-0000-4000-8000-000000000003', 'CMP2 Proof Mesotrione', NULL, NULL, NULL, false, v_admin, v_admin),
     ('7c7a0000-0000-4000-8000-000000000006', 'CMP2 Proof Metolachlor', NULL, NULL, NULL, false, v_admin, v_admin);
+  UPDATE public.active_ingredients SET cas='1071-83-6' WHERE id='7c7a0000-0000-4000-8000-000000000001';
+  INSERT INTO public.active_ingredients(id,name,cas,created_by,updated_by)
+    VALUES('7c7a0000-0000-4000-8000-000000000007','CMP2 Proof Glyphosate Salt','38641-94-0',v_admin,v_admin);
   INSERT INTO public.epa_registrations (epa_registration, registration_status, source, created_by, updated_by)
   SELECT reg, 'active', 'Invented CMP-2 local proof fixture', v_admin, v_admin
   FROM (VALUES
@@ -28,6 +31,7 @@ BEGIN
     ('90000-1011'), ('90000-1012'), ('90000-1013'), ('90000-1014'), ('90000-1015'), ('90000-1016')
   ) r(reg);
 
+  UPDATE public.epa_registrations SET label_url='https://example.org/test.pdf' WHERE epa_registration='90000-1004';
   INSERT INTO public.product_parents
     (id, name, product_form, formulation_type, generic_epa_registration, category, is_active, created_by, updated_by)
   VALUES
@@ -94,6 +98,17 @@ BEGIN
   PERFORM set_config('request.jwt.claims',json_build_object('sub',actor,'role','authenticated')::text,true);
   SET LOCAL ROLE authenticated;
   PERFORM public.list_cmp_label_options();
+  -- A saved copy on the brand side does not depend on that brand's generic flag.
+  BEGIN
+    RESET ROLE;
+    p := '7c7a0000-0000-4000-8000-000000000101';
+    INSERT INTO public.cmp_copy_overrides(brand_parent_id,mode,product_id,picked_parent_id,set_by)
+      VALUES(p,'selected','7c7a0000-0000-4000-8000-000000000331','7c7a0000-0000-4000-8000-000000000104',actor);
+    val := public._cmp_impact(p);
+    SET LOCAL ROLE authenticated;
+    PERFORM public.set_cmp_generic_parent(p,true,val,1,gen_random_uuid()::text);
+    RAISE SQLSTATE 'P9001';
+  EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
   FOR spec IN SELECT value FROM jsonb_array_elements('[
   {
     "p": "7c7a0000-0000-4000-8000-000000000101",
@@ -146,9 +161,12 @@ BEGIN
       "complete": true,
       "ingredients": [
         {
-          "ingredient_id": "7c7a0000-0000-4000-8000-000000000001",
-          "printed_strength": "4.0",
-          "basis": "acid_equivalent",
+          "ingredient_id": "7c7a0000-0000-4000-8000-000000000007",
+          "printed_strength": "5.4",
+          "basis": "active_ingredient",
+          "acid_id": "7c7a0000-0000-4000-8000-000000000001",
+          "printed_acid_equivalent": "4.0",
+          "printed_acid_unit": "lb_per_gal",
           "unit": "lb_per_gal"
         }
       ]
@@ -226,6 +244,9 @@ BEGIN
     RAISE EXCEPTION 'Old screen reported a shadowed reference save';
   EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_STALE%' THEN RAISE; END IF; END;
   RESET ROLE;
+  IF NOT EXISTS (SELECT FROM public.cmp_label_events WHERE parent_id='7c7a0000-0000-4000-8000-000000000104'
+     AND chemistry @> '[{"strength":4,"precision_step":0.1,"strength_basis":"acid_equivalent"}]')
+    THEN RAISE EXCEPTION 'Wrong separately printed strength'; END IF;
   IF (SELECT count(*) FROM public._cmp_brand_options_v2('[
     {"parent_id":"7c7a0000-0000-4000-8000-000000000101","active_count":0,"sizes":[{"epa_problem":"Missing"}]},
     {"parent_id":"7c7a0000-0000-4000-8000-000000000101","active_count":1,"evidence_count":1,"sizes":[{"epa_problem":"Missing"}]}
@@ -364,22 +385,15 @@ BEGIN
       IF public._cmp_label_dependency(p,covered,original) IS NOT NULL THEN RAISE EXCEPTION 'Cancelled registration accepted'; END IF;
       RAISE SQLSTATE 'P9001';
     EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
-    -- In a fresh local database use both correct CAS identities to isolate the target and unit checks.
-    -- Never edit an existing directory entry on a shared smoke run.
-    IF NOT EXISTS (SELECT FROM public.active_ingredients WHERE cas IN ('38641-94-0','1071-83-6')) THEN
-      UPDATE public.active_ingredients SET cas='38641-94-0',name='CMP2 Proof Glyphosate Salt'
-        WHERE id='7c7a0000-0000-4000-8000-000000000006';
-      UPDATE public.active_ingredients SET cas='1071-83-6' WHERE id=ingredient;
-    END IF;
     BEGIN
       PERFORM public.preview_cmp_label(p,1,jsonb_set(original,'{ingredients}',jsonb_build_array(jsonb_build_object(
-        'ingredient_id','7c7a0000-0000-4000-8000-000000000006','printed_strength','5.4','basis','active_ingredient',
+        'ingredient_id','7c7a0000-0000-4000-8000-000000000007','printed_strength','5.4','basis','active_ingredient',
         'unit','lb_per_gal','acid_id','7c7a0000-0000-4000-8000-000000000002','printed_acid_equivalent','4.0','printed_acid_unit','lb_per_gal'))));
       RAISE EXCEPTION 'Unrelated ingredient accepted as acid';
     EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Check separately%' THEN RAISE; END IF; END;
     BEGIN
       PERFORM public.preview_cmp_label(p,1,jsonb_set(original,'{ingredients}',jsonb_build_array(jsonb_build_object(
-        'ingredient_id','7c7a0000-0000-4000-8000-000000000006','printed_strength','5.4','basis','active_ingredient',
+        'ingredient_id','7c7a0000-0000-4000-8000-000000000007','printed_strength','5.4','basis','active_ingredient',
         'unit','lb_per_gal','acid_id','7c7a0000-0000-4000-8000-000000000001','printed_acid_equivalent','4.0','printed_acid_unit','pct_ww'))));
       RAISE EXCEPTION 'Mixed unit acid accepted';
     EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Check separately%' THEN RAISE; END IF; END;
@@ -404,6 +418,30 @@ BEGIN
       RAISE SQLSTATE 'P9001';
     EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
     BEGIN
+      DECLARE
+        ref uuid := '7c7a0000-0000-4000-8000-000000000104';
+        label_input jsonb;
+      BEGIN
+        SELECT label INTO STRICT label_input FROM public.cmp_label_events WHERE parent_id=ref AND revision=1;
+        INSERT INTO public.product_parent_density_values(parent_id,lb_per_gal,entered_value,entered_unit,source,basis,review_state,reviewed_by,reviewed_at)
+        VALUES(ref,5,5,'lb_per_gal','label','{}','approved',actor,now());
+        BEGIN
+          PERFORM public.preview_cmp_label(ref,1,label_input);
+          RAISE EXCEPTION 'Salt mass above density accepted';
+        EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Combined strength%' THEN RAISE; END IF; END;
+        -- 5 lb/gal * 80% by weight * 0.75 approved fraction = 3 lb/gal.
+        UPDATE public.active_ingredients SET is_parent_form=true WHERE id=ingredient;
+        UPDATE public.active_ingredients SET canonical_ingredient_id=ingredient,canonical_fraction=0.75,fraction_basis='acid_equivalent'
+          WHERE id='7c7a0000-0000-4000-8000-000000000007';
+        label_input := jsonb_set(label_input,'{ingredients}',
+          '[{"ingredient_id":"7c7a0000-0000-4000-8000-000000000007","printed_strength":"80.0","basis":"active_ingredient","unit":"pct_ww"}]');
+        review := public._cmp_label_prepare(ref,1,label_input);
+        IF (review->'chemistry' @> '[{"strength":3,"precision_step":0.00375,"calculated":true}]') IS NOT TRUE
+          THEN RAISE EXCEPTION 'Incorrect density or approved fraction %',review; END IF;
+      END;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+    BEGIN
       UPDATE public.product_parents SET parent_version=parent_version+1 WHERE id=p;
       IF public._cmp_manual_chemistry(p,covered) IS NULL THEN RAISE EXCEPTION 'Routine family edit expired review'; END IF;
       UPDATE public.product_parents SET safener='Proof alternate' WHERE id=p;
@@ -411,6 +449,26 @@ BEGIN
       UPDATE public.product_parents SET safener=NULL WHERE id=p;
       PERFORM public._product_parent_event(NULL,p,'identity_corrected','Test identity correction','Proof','{}','{}',NULL);
       IF public._cmp_manual_chemistry(p,covered) IS NOT NULL THEN RAISE EXCEPTION 'Family reversal revived review'; END IF;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+    BEGIN
+      DECLARE
+        candidate uuid := '7c7a0000-0000-4000-8000-000000000105';
+        size_id uuid := '7c7a0000-0000-4000-8000-000000000341';
+        mixed jsonb;
+      BEGIN
+        SELECT jsonb_set(label,'{ingredients}',original->'ingredients') INTO STRICT mixed FROM public.cmp_label_events
+          WHERE parent_id=candidate AND revision=1;
+        review := public.preview_cmp_label(candidate,1,mixed);
+        PERFORM public.save_cmp_label(candidate,1,mixed,review->>'fingerprint',gen_random_uuid()::text);
+        IF public._cmp_copy_problem_v2(p,size_id) IS NOT NULL THEN RAISE EXCEPTION 'Exact copy refused'; END IF;
+        -- Same strengths, but metolachlor is not S-metolachlor.
+        mixed := jsonb_set(mixed,'{ingredients,1,ingredient_id}','"7c7a0000-0000-4000-8000-000000000006"');
+        review := public.preview_cmp_label(candidate,2,mixed);
+        PERFORM public.save_cmp_label(candidate,2,mixed,review->>'fingerprint',gen_random_uuid()::text);
+        IF public._cmp_copy_problem_v2(p,size_id) IS DISTINCT FROM 'Copy chemicals or strengths differ'
+          THEN RAISE EXCEPTION 'Different ingredient treated as the same'; END IF;
+      END;
       RAISE SQLSTATE 'P9001';
     EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
     BEGIN

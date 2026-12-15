@@ -17,7 +17,7 @@
 
 12. The shared brand search control can move keyboard focus beyond the visible results. Narrow the search to keep the desired option visible. Track keyboard scrolling in the shared control separately.
 
-13. For a size added to an existing family before rollout, the old dates may not show whether an overlapping EPA check started after the size joined. During setup, recheck the affected family or size if the order is unclear. Add a historical overlap case to the database checks before relying on those dates alone.
-14. A zero price or cost needs consistent history. If an old pricing revision has conflicting records for the same product, the comparison can treat a zero as verified. Check for duplicate revisions during setup. A future database check should withhold that figure until the records agree and cover conflicting and consistent histories in tests.
+13. During setup, run a fresh check for packages added to an existing family or moved before rollout. The comparison now waits for a check of the affected family or size. An ungrouped registration edit made before the family existed does not disqualify its later check.
+14. If conflicting pricing records make a zero amount uncertain, the comparison now withholds that figure. Reconcile the history before relying on the amount. An unverified cost leaves an otherwise valid selling price available.
 
 See the [package A contract](../../plans/2026-12-09-product-CMP2A-CONTRACT.md) for the evidence, unit and ranking rules.

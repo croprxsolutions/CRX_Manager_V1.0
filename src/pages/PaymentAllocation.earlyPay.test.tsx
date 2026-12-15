@@ -149,6 +149,43 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('1230.00');
   });
 
+  it('keeps match Fill and Clear unavailable during a failed invoice refresh and retry', async () => {
+    const rows = [inv('a', 'A', 30000, 0, null), inv('b', 'B', 30000, 600, '2099-12-11')];
+    tables(rows);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '294' } });
+    fireEvent.change(screen.getByLabelText('Allocate to A'), { target: { value: '25' } });
+    expect(screen.getByRole('button', { name: 'Fill B' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled();
+
+    mockFrom.mockImplementation((table: string) => buildChain(table === 'customers'
+      ? { data: [customer], error: null } : { data: null, error: { message: 'network' } }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Customer' }), { target: { value: 'Hart' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Hartley Farms/ }));
+    const retry = await screen.findByRole('button', { name: /Try again/ });
+    const expectLocked = () => {
+      expect(screen.queryByLabelText('Allocate to A')).not.toBeInTheDocument();
+      expect(screen.queryByText(/This check matches/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Fill B' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Apply Payment/ })).toBeDisabled();
+      expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$25.00');
+    };
+    expectLocked();
+    tables(rows);
+    fireEvent.click(retry);
+    expectLocked();
+
+    expect(await screen.findByLabelText('Allocate to A')).toHaveValue('25.00');
+    expect(screen.getByLabelText('Allocate to B')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Fill B' }));
+    expect(screen.getByLabelText('Allocate to A')).toHaveValue('');
+    expect(screen.getByLabelText('Allocate to B')).toHaveValue('294.00');
+    expect(mockRpc).not.toHaveBeenCalledWith('allocate_payment', expect.anything());
+  });
+
   it('uses the offer and date from the database read, not the list (Sol H4)', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     const read = earlyPayRead({ 'i-37': { offer_cents: 1000, discount_date: '2099-12-20' } });

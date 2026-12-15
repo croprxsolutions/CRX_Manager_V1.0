@@ -229,7 +229,7 @@ describe('Record Payment: early-pay discount (M5)', () => {
 
   describe('Undo after a split changes (#4052)', () => {
     const rows = [inv('b', 'B', 30000, 600, '2099-12-11', '2020-01-01'), inv('a', 'A', 30000, 0, null, '2020-01-02')];
-    const amount = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const edit = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
     const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
     const undo = () => click('Undo the fill on B');
     const expectEmpty = () => {
@@ -240,8 +240,8 @@ describe('Record Payment: early-pay discount (M5)', () => {
       tables(rows);
       await pickCustomer();
       await screen.findByText(/Early-pay discount/);
-      amount('Check Amount', '294');
-      amount('Allocate to A', '25');
+      edit('Check Amount', '294');
+      edit('Allocate to A', '25');
       expect(screen.getByRole('button', { name: /^Fill \$294.00 on B/ })).toBeDisabled();
       click('Fill B');
       expect(screen.getByLabelText('Allocate to A')).toHaveValue('');
@@ -252,8 +252,8 @@ describe('Record Payment: early-pay discount (M5)', () => {
       fireEvent.click(await screen.findByRole('option', { name: /Hartley Farms/ }));
     }
     function manualUndo() {
-      amount('Check Amount', '294');
-      amount('Allocate to B', '294');
+      edit('Check Amount', '294');
+      edit('Allocate to B', '294');
       undo();
       expectEmpty();
     }
@@ -280,18 +280,38 @@ describe('Record Payment: early-pay discount (M5)', () => {
 
     it('keeps a newer manual clear on a row the match had replaced', async () => {
       await match();
-      amount('Allocate to A', '5');
-      amount('Allocate to A', '');
+      edit('Allocate to A', '5');
+      edit('Allocate to A', '');
       undo();
       expectEmpty();
+    });
+
+    it('restores the filled row without undoing a later edit on another invoice', async () => {
+      tables(rows);
+      await pickCustomer();
+      await screen.findByText(/Early-pay discount/);
+      edit('Check Amount', '600');
+      edit('Allocate to B', '299');
+      click(/^Fill \$294.00 on B/);
+      edit('Allocate to A', '25');
+      edit('Check Amount', '500');
+      edit('Method', 'ach');
+      edit('Reference #', 'test-ref');
+      edit('Notes', 'Test transfer');
+      const date = screen.getByRole('group', { name: 'Payment date' });
+      const year = within(date).getAllByRole('spinbutton').find((part) => part.getAttribute('data-type') === 'year')!;
+      fireEvent.keyDown(year, { key: 'ArrowDown' });
+      undo();
+      expect(screen.getByLabelText('Allocate to B')).toHaveValue('299.00');
+      expect(screen.getByLabelText('Allocate to A')).toHaveValue('25.00');
     });
 
     it('forgets a row Fill after paying in full and clearing the split', async () => {
       tables(rows);
       await pickCustomer();
       await screen.findByText(/Early-pay discount/);
-      amount('Check Amount', '600');
-      amount('Allocate to B', '299');
+      edit('Check Amount', '600');
+      edit('Allocate to B', '299');
       click(/^Fill \$294.00 on B/);
       click(/Pay full balance/);
       expect(screen.getByLabelText('Allocate to B')).toHaveValue('300.00');

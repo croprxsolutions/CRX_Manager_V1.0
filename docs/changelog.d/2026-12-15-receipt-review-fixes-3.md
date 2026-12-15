@@ -1,0 +1,5 @@
+## 2026-12-15 - Prepay check edits can't create a hidden duplicate; reps' duplicate warnings name no other receipt; returns and voids no longer deadlock with payment saves (v0.5.0 apply review 3)
+
+- Changing a Prepayment Manager check's reference so it matches another receipt with the same check number and amount is now refused ("Another receipt already has this check number and amount"). Edits have no Record Anyway; enter the check again with Record Anyway if it really is a second check.
+- When a sales rep enters a payment that matches an earlier receipt, the warning still stops the save and still offers Record Anyway, but no longer lists the earlier receipts' dates, numbers or count, and the activity entry for their Record Anyway names no earlier receipt. Admin and Office see the full details as before; the admin-only audit entry still lists every match.
+- Recording a returned check, voiding a payment or editing a prepay credit now waits its turn behind a payment being saved for the same customer, instead of occasionally failing with a database deadlock.

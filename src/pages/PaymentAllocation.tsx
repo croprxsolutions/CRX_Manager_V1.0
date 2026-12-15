@@ -6,7 +6,7 @@
  * Sprint 16: Unified Payment Allocation
  * AR Single Source of Truth: This is now the sole payment entry point.
  */
-import { Fragment, useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   DollarSign,
@@ -249,9 +249,9 @@ export default function PaymentAllocation() {
   // sees a different request (IDEMPOTENCY_ARGUMENT_MISMATCH) instead of returning the saved receipt.
   const overrideDayByKeyRef = useRef(new Map<string, string>());
 
-  // Leaving the page drops pending invoice lookups and saves still in the duplicate check.
+  // Mark the page gone during unmount, before a late response can alert the next page.
   const mountedRef = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);

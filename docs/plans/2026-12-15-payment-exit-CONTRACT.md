@@ -12,4 +12,8 @@ Current failures must still show the invoice error, prevent Apply and allow Retr
 
 In src/pages/PaymentAllocation.test.tsx, fail both tests before the fix. Leave with an invoice read pending, then release its error. Also allocate to an invoice, reselect the farm with changed balances and an early-pay offer, wait for the offer request, discard the draft and release the offer. Neither lookup may alert after leaving.
 
-In local Chrome, hold the invoice response for an invented customer, navigate away and release a simulated HTTP 400. Check before and after at phone and desktop widths. Repeat while staying on Payments. The error must appear only there, Apply must be unavailable and Try again must recover. Run both PaymentAllocation test files, the AR load failure and payment duplicate cases, then the ship checklist. Revert the UI change to restore the old behavior. No migration or data repair.
+In local Chrome, hold the invoice response for an invented customer, navigate away and release a simulated HTTP 400. Check before and after at phone and desktop widths. Repeat while staying on Payments. The error must appear only there, Apply must be unavailable and Try again must recover. Run both PaymentAllocation test files, the AR load failure and payment duplicate cases, then the ship checklist.
+
+## Rollback
+
+Only if a regression requires rollback, reverting the UI change restores the former alert behavior. No migration or data repair.

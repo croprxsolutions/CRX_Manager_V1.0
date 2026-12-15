@@ -2999,7 +2999,7 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'correct_parent_chemistry_from_label', // 20270423120000 (CMP2-10). Prune once generated types cover this RPC.
-  // CMP-2 (20270428200200). Retire these once the generated signatures include the keys.
+  // CMP-2 (20270429040000). Retire these once the generated signatures include the keys.
   '_cmp_choice',
   'set_cmp_copy',
   'set_cmp_generic_parent',

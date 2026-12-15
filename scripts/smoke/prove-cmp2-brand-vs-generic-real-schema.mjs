@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 
 
 const ROOT = process.cwd();
-const CANDIDATE = '20270428200200_cmp2_brand_vs_generic.sql';
+const CANDIDATE = '20270429040000_cmp2_brand_vs_generic.sql';
 const MIGRATION = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const FIXTURE = path.join(ROOT, 'scripts', 'smoke', 'fixtures', 'cmp2-brand-vs-generic.sql');
 const NAME = `crx-cmp2-proof-${process.pid}-${Date.now().toString(36)}`;

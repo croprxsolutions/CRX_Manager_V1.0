@@ -6,7 +6,7 @@ import {
   ROOT, USERS, applyAsOneMessage, asUser, attempt, buildContainer, id, psql, refuse, removeContainer, seedUsers,
 } from './undo-paths/harness.mjs';
 
-const candidate = '20270428200200_cmp2_brand_vs_generic.sql';
+const candidate = '20270429040000_cmp2_brand_vs_generic.sql';
 const parent = id('bc01');
 const row = id('bc02');
 const acid = id('bc03');

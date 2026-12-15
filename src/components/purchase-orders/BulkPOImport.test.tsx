@@ -128,6 +128,82 @@ describe('BulkPOImport', () => {
     });
   });
 
+  it('CRX-3774 selects invented PDF and image files through the file chooser', async () => {
+    const { container } = render(<BulkPOImport {...defaultProps} />);
+    const input = container.querySelector('input[type=file]') as HTMLInputElement;
+    expect(input).toBeInTheDocument();
+    expect(input.multiple).toBe(true);
+    expect(input.accept).toBe('.pdf,.jpg,.jpeg,.png,.webp,image/*');
+
+    const instruction = await screen.findByText(/click to upload/i);
+    const label = instruction.closest('label');
+    expect(label).toBeVisible();
+    expect(label?.htmlFor).toBe(input.id);
+    expect(screen.getByText('PDF or image files (max 10MB each)')).toBeVisible();
+    const clickInstruction = instruction.childNodes[0].textContent?.trim();
+
+    fireEvent.click(label!);
+    fireEvent.change(input, {
+      target: { files: [new File(['invented PDF'], 'invented-invoice.pdf', { type: 'application/pdf' })] },
+    });
+    expect(await screen.findByText(/1 file selected: invented-invoice\.pdf/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: /process 1 file with vision ocr/i })).toBeEnabled();
+
+    fireEvent.click(label!);
+    fireEvent.change(input, {
+      target: { files: [new File(['invented image'], 'invented-invoice.png', { type: 'image/png' })] },
+    });
+    expect(await screen.findByText(/1 file selected: invented-invoice\.png/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: /process 1 file with vision ocr/i })).toBeEnabled();
+    expect(mocks.processDocumentWithOCR).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+    expect(clickInstruction, 'CRX-3774').toBe('Click to upload');
+  });
+
+  it('CRX-3784 Enter/Space on Remove this PO removes only that document without toggling its header', async () => {
+    const { container } = render(<BulkPOImport {...defaultProps} />);
+    const names = ['CRX3784-ALPHA.pdf', 'CRX3784-BRAVO.pdf', 'CRX3784-CHARLIE.pdf'];
+    fireEvent.change(container.querySelector('input[type=file]')!, {
+      target: { files: names.map((name) => new File([name], name, { type: 'application/pdf' })) },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 3 file/i }));
+    await vi.waitFor(() => expect(screen.getAllByRole('button', { name: 'Remove this PO' })).toHaveLength(3));
+
+    const removeButtons = () => screen.getAllByRole('button', { name: 'Remove this PO' });
+    const headers = () => removeButtons().map((button) => button.closest('[role="button"]') as HTMLElement);
+    const filenames = () => headers().map((header) => header.querySelector('p')?.textContent);
+    const refLabelCount = () => screen.queryAllByText('Invoice / PO Ref').length;
+    const pressRemove = (button: HTMLElement, key: string) => {
+      const notCancelled = fireEvent.keyDown(button, { key });
+      // Emulate the browser's native button activation only when keydown was not cancelled.
+      if (notCancelled) fireEvent.click(button);
+      return notCancelled;
+    };
+
+    expect(filenames()).toEqual(names);
+    expect(refLabelCount()).toBe(3);
+
+    // Positive control: Enter and Space on the header itself still toggle that row.
+    expect(fireEvent.keyDown(headers()[1], { key: 'Enter' })).toBe(false);
+    expect(refLabelCount()).toBe(2);
+    expect(fireEvent.keyDown(headers()[1], { key: ' ' })).toBe(false);
+    expect(refLabelCount()).toBe(3);
+    expect(filenames()).toEqual(names);
+
+    const enterNotCancelled = pressRemove(removeButtons()[1], 'Enter');
+    expect(filenames(), 'CRX-3784').toEqual([names[0], names[2]]);
+    expect(enterNotCancelled).toBe(true);
+    expect(removeButtons()).toHaveLength(2);
+    expect(refLabelCount()).toBe(2);
+
+    const spaceNotCancelled = pressRemove(removeButtons()[1], ' ');
+    expect(spaceNotCancelled).toBe(true);
+    expect(filenames()).toEqual([names[0]]);
+    expect(removeButtons()).toHaveLength(1);
+    expect(refLabelCount()).toBe(1);
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+  });
+
   it('renders when open', () => {
     render(<BulkPOImport {...defaultProps} />);
     expect(screen.getByText(/import pos/i)).toBeInTheDocument();
@@ -187,6 +263,307 @@ describe('BulkPOImport', () => {
     expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
   });
 
+  it('keeps a PO with a cleared line in review while importing another complete PO', async () => {
+    mocks.processDocumentWithOCR.mockImplementation(async (file: File) => ({
+      success: true,
+      raw_text: 'parsed',
+      document_type: 'purchase_order',
+      parsed_data: {
+        vendor_name: 'Vendor A',
+        invoice_number: file.name,
+        invoice_date: '2026-07-16',
+        items: file.name === 'INCOMPLETE.pdf'
+          ? [
+            { product_name: product.product_name, quantity: 2, unit_cost_text: '10', extended_total_text: '20.00', hasTotal: true, unit_size: 'GAL' },
+            { product_name: product.sku, quantity: 5, unit_cost_text: '10', extended_total_text: '50.00', hasTotal: true, unit_size: 'GAL' },
+          ]
+          : [{ product_name: product.product_name, quantity: 3, unit_cost_text: '10', extended_total_text: '30.00', hasTotal: true, unit_size: 'GAL' }],
+      },
+      confidence: 1,
+      processing_time_ms: 1,
+    }));
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: {
+        files: [
+          new File(['one'], 'INCOMPLETE.pdf', { type: 'application/pdf' }),
+          new File(['two'], 'COMPLETE.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
+
+    const clearedQuantity = await screen.findByRole('spinbutton', { name: 'Quantity for ATR-4L, PO 1, line 2' });
+    fireEvent.change(clearedQuantity, { target: { value: '' } });
+    expect(screen.getByText('Complete every product line or remove unwanted lines to use this upload.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(defaultProps.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
+    expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order', expect.objectContaining({
+      p_po_payload: expect.objectContaining({ notes: expect.stringContaining('COMPLETE.pdf') }),
+      p_items: [expect.objectContaining({ quantity_ordered: 3 })],
+    }));
+    expect(screen.getByText('INCOMPLETE.pdf')).toBeInTheDocument();
+    expect(screen.getByText('Complete every product line or remove unwanted lines to use this upload.')).toBeInTheDocument();
+    expect(screen.queryByText(/successfully imported:/i)).not.toBeInTheDocument();
+    expect(defaultProps.onSuccess).not.toHaveBeenCalled();
+    const close = screen.getByRole('button', { name: 'Close' });
+    await waitFor(() => expect(close).toBeEnabled());
+    const savedRef = screen.getByDisplayValue('COMPLETE.pdf');
+    expect(savedRef).toBeDisabled();
+    fireEvent.change(savedRef, { target: { value: 'CHANGED.pdf' } });
+    expect(savedRef).toHaveValue('COMPLETE.pdf');
+    fireEvent.change(clearedQuantity, { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+    await screen.findByText(/successfully imported: 2 purchase orders/i);
+    expect(mocks.rpc).toHaveBeenCalledTimes(2);
+    expect(mocks.rpc.mock.calls[1][1].p_po_payload.bulk_import_vendor_reference).toBe('INCOMPLETE.pdf');
+    fireEvent.click(screen.getByText('Close'));
+    expect(defaultProps.onSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not silently omit a PO when every row quantity is cleared', async () => {
+    mocks.processDocumentWithOCR.mockImplementation(async (file: File) => ({
+      success: true,
+      raw_text: 'parsed',
+      document_type: 'purchase_order',
+      parsed_data: {
+        vendor_name: 'Vendor A',
+        invoice_number: file.name,
+        invoice_date: '2026-07-16',
+        items: file.name === 'ALL-CLEARED.pdf'
+          ? [
+            { product_name: product.product_name, quantity: 2, unit_cost_text: '10', extended_total_text: '20.00', hasTotal: true, unit_size: 'GAL' },
+            { product_name: product.sku, quantity: 2, unit_cost_text: '10', extended_total_text: '20.00', hasTotal: true, unit_size: 'GAL' },
+          ]
+          : [{ product_name: product.product_name, quantity: 3, unit_cost_text: '10', extended_total_text: '30.00', hasTotal: true, unit_size: 'GAL' }],
+      },
+      confidence: 1,
+      processing_time_ms: 1,
+    }));
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: {
+        files: [
+          new File(['one'], 'ALL-CLEARED.pdf', { type: 'application/pdf' }),
+          new File(['two'], 'COMPLETE-PO.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
+    await screen.findByRole('spinbutton', { name: 'Quantity for Atrazine 4L, PO 1, line 1' });
+
+    for (const field of screen.getAllByRole('spinbutton', { name: /Quantity for .*, PO 1, line/ })) {
+      fireEvent.change(field, { target: { value: '' } });
+    }
+    expect(screen.getAllByText('Enter a quantity greater than zero or remove this line.')).toHaveLength(2);
+    expect(screen.getByText('Complete every product line or remove unwanted lines to use this upload.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
+    expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order', expect.objectContaining({
+      p_po_payload: expect.objectContaining({ notes: expect.stringContaining('COMPLETE-PO.pdf') }),
+      p_items: [expect.objectContaining({ quantity_ordered: 3 })],
+    }));
+    expect(screen.getByText('ALL-CLEARED.pdf')).toBeInTheDocument();
+    expect(mocks.toast).toHaveBeenCalledWith('error', 'Some purchase orders remain in review. Complete each line or follow the guidance shown on the order.');
+    expect(defaultProps.onSuccess).not.toHaveBeenCalled();
+  });
+
+  it('imports a cleared line after staff restores its positive quantity', async () => {
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true,
+      raw_text: 'parsed',
+      document_type: 'purchase_order',
+      parsed_data: {
+        vendor_name: 'Vendor A',
+        invoice_number: 'RESTORED-QTY',
+        invoice_date: '2026-07-16',
+        items: [
+          { product_name: product.product_name, quantity: 2, unit_cost_text: '10', extended_total_text: '20.00', hasTotal: true, unit_size: 'GAL' },
+          { product_name: product.sku, quantity: 5, unit_cost_text: '10', extended_total_text: '50.00', hasTotal: true, unit_size: 'GAL' },
+        ],
+      },
+      confidence: 1,
+      processing_time_ms: 1,
+    });
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'RESTORED-QTY.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    const quantity = await screen.findByRole('spinbutton', { name: 'Quantity for ATR-4L, PO 1, line 2' });
+    fireEvent.change(quantity, { target: { value: '' } });
+    expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
+
+    fireEvent.change(quantity, { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order', expect.objectContaining({
+      p_items: expect.arrayContaining([
+        expect.objectContaining({ quantity_ordered: 2 }),
+        expect.objectContaining({ quantity_ordered: 5 }),
+      ]),
+    })));
+  });
+
+  it('rejects negative and non-finite quantities without preventing another complete PO from saving', async () => {
+    mocks.processDocumentWithOCR.mockImplementation(async (file: File) => ({
+      success: true,
+      raw_text: 'parsed',
+      document_type: 'purchase_order',
+      parsed_data: {
+        vendor_name: 'Vendor A',
+        invoice_number: file.name,
+        invoice_date: '2026-07-16',
+        items: [{
+          product_name: product.product_name,
+          quantity: file.name === 'NEGATIVE.pdf' ? -1 : file.name === 'INFINITE.pdf' ? Number.POSITIVE_INFINITY : 3,
+          unit_cost_text: '10', extended_total_text: '30.00', hasTotal: true,
+          unit_size: 'GAL',
+        }],
+      },
+      confidence: 1,
+      processing_time_ms: 1,
+    }));
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: {
+        files: [
+          new File(['one'], 'NEGATIVE.pdf', { type: 'application/pdf' }),
+          new File(['infinite'], 'INFINITE.pdf', { type: 'application/pdf' }),
+          new File(['two'], 'VALID-NEGATIVE-TEST.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 3 files/i }));
+    await screen.findByRole('spinbutton', { name: 'Quantity for Atrazine 4L, PO 1, line 1' });
+
+    expect(screen.getByRole('button', { name: /import 1 po/i })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
+    expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order', expect.objectContaining({
+      p_po_payload: expect.objectContaining({ notes: expect.stringContaining('VALID-NEGATIVE-TEST.pdf') }),
+      p_items: [expect.objectContaining({ quantity_ordered: 3 })],
+    }));
+    expect(screen.getByText('NEGATIVE.pdf')).toBeInTheDocument();
+  });
+
+  it('keeps an unreadable PO visible while importing another complete PO', async () => {
+    mocks.processDocumentWithOCR.mockImplementation(async (file: File) => file.name === 'UNREADABLE.pdf'
+      ? { success: false, error: 'Manual entry required', raw_text: '' }
+      : {
+        success: true,
+        raw_text: 'parsed',
+        document_type: 'purchase_order',
+        parsed_data: {
+          vendor_name: 'Vendor A',
+          invoice_number: file.name,
+          invoice_date: '2026-07-16',
+          items: [{ product_name: product.product_name, quantity: 3, unit_cost_text: '10', extended_total_text: '30.00', hasTotal: true, unit_size: 'GAL' }],
+        },
+        confidence: 1,
+        processing_time_ms: 1,
+      });
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: {
+        files: [
+          new File(['bad'], 'UNREADABLE.pdf', { type: 'application/pdf' }),
+          new File(['good'], 'READABLE.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
+    await screen.findByRole('button', { name: /import 1 po/i });
+
+    expect(screen.getByText('No product lines remain. Remove this PO or reprocess the document.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
+
+    expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order', expect.objectContaining({
+      p_po_payload: expect.objectContaining({ notes: expect.stringContaining('READABLE.pdf') }),
+    }));
+    expect(screen.getByText('UNREADABLE.pdf')).toBeInTheDocument();
+    expect(screen.queryByText(/successfully imported:/i)).not.toBeInTheDocument();
+    expect(defaultProps.onSuccess).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith('error', 'Some purchase orders remain in review. Complete each line or follow the guidance shown on the order.');
+  });
+
+  it('imports the remaining row after staff removes a cleared line', async () => {
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true,
+      raw_text: 'parsed',
+      document_type: 'purchase_order',
+      parsed_data: {
+        vendor_name: 'Vendor A',
+        invoice_number: 'REMOVE-ONE',
+        invoice_date: '2026-07-16',
+        items: [
+          { product_name: product.product_name, quantity: 0, unit_cost_text: '10', extended_total_text: '00.00', hasTotal: true, unit_size: 'GAL' },
+          { product_name: product.sku, quantity: 5, unit_cost_text: '10', extended_total_text: '50.00', hasTotal: true, unit_size: 'GAL' },
+        ],
+      },
+      confidence: 1,
+      processing_time_ms: 1,
+    });
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'REMOVE-ONE.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    const incompleteQuantity = await screen.findByRole('spinbutton', { name: 'Quantity for Atrazine 4L, PO 1, line 1' });
+    const blocked = screen.getByRole('button', { name: /import 0 pos/i });
+    expect(blocked).toBeDisabled();
+    fireEvent.click(blocked);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    fireEvent.click(incompleteQuantity.closest('tr')!.querySelector('button[aria-label="Remove item"]')!);
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order', expect.objectContaining({
+      p_items: [expect.objectContaining({ quantity_ordered: 5 })],
+    })));
+  });
+
+  it('keeps an empty PO in review after staff removes its last row', async () => {
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true,
+      raw_text: 'parsed',
+      document_type: 'purchase_order',
+      parsed_data: {
+        vendor_name: 'Vendor A',
+        invoice_number: 'REMOVE-LAST',
+        invoice_date: '2026-07-16',
+        items: [{ product_name: product.product_name, quantity: 2, unit_cost_text: '10', extended_total_text: '20.00', hasTotal: true, unit_size: 'GAL' }],
+      },
+      confidence: 1,
+      processing_time_ms: 1,
+    });
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'REMOVE-LAST.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove item' }));
+
+    expect(screen.getByText('No product lines remain. Remove this PO or reprocess the document.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
+    const header = screen.getByRole('button', { name: /REMOVE-LAST.pdf/i });
+    fireEvent.click(header);
+    expect(header).toHaveTextContent('Needs review');
+    expect(header).not.toHaveTextContent('$0.00');
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+  });
+
   it('reports a server duplicate as skipped instead of newly imported', async () => {
     mocks.rpc.mockImplementation(async (name: string) => {
       if (name === 'save_purchase_order') {
@@ -210,7 +587,7 @@ describe('BulkPOImport', () => {
     // The import fingerprint ignores cost, so an admin is told a re-import never changes costs.
     expect(mocks.toast).toHaveBeenCalledWith(
       'info',
-      'This batch includes 0 purchase orders and 1 already imported document. Check skipped purchase order costs in Supplier POs.',
+      'This batch includes 0 purchase orders and 1 already imported document. Re-importing never changes saved PO lines or costs. Check skipped purchase order costs in Supplier POs.',
     );
     expect(defaultProps.onSuccess).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalledWith('next_po_number');
@@ -242,7 +619,7 @@ describe('BulkPOImport', () => {
     expect(await screen.findByText(/already imported and skipped: 1/i)).toBeInTheDocument();
     expect(mocks.toast).toHaveBeenCalledWith(
       'info',
-      'This batch includes 0 purchase orders and 1 already imported document.',
+      'This batch includes 0 purchase orders and 1 already imported document. Re-importing never changes saved PO lines.',
     );
   });
 
@@ -278,6 +655,19 @@ describe('BulkPOImport', () => {
     });
     fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
     expect(await screen.findByText('Previously imported')).toBeInTheDocument();
+    const qty = screen.getByRole('spinbutton', { name: /Quantity for/ });
+    fireEvent.change(qty, { target: { value: '' } });
+    expect(screen.getByText('Needs review')).toBeInTheDocument();
+    expect(screen.queryByText(/Import will verify/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Check the previous import under PO-DELETED/)).toBeInTheDocument();
+    const reference = screen.getByPlaceholderText('Reference #...');
+    fireEvent.change(reference, { target: { value: '' } });
+    expect(screen.queryByText(/PO-DELETED/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Enter the vendor invoice number/)).toBeInTheDocument();
+    fireEvent.change(qty, { target: { value: '2' } });
+    expect(screen.getByText('Needs review')).toBeInTheDocument();
+    fireEvent.change(reference, { target: { value: 'INV-REIMPORT.pdf' } });
+    expect(screen.getByText('Previously imported')).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
 
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(
@@ -430,7 +820,7 @@ describe('BulkPOImport', () => {
     expect(screen.getByText('Already imported and skipped: 1')).toBeInTheDocument();
     expect(mocks.toast).toHaveBeenCalledWith(
       'success',
-      'Imported 1 purchase order. 1 document was already imported and skipped. Check skipped purchase order costs in Supplier POs.',
+      'Imported 1 purchase order. 1 document was already imported and skipped. Re-importing never changes saved PO lines or costs. Check skipped purchase order costs in Supplier POs.',
     );
     expect(defaultProps.onSuccess).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Close'));
@@ -485,7 +875,7 @@ describe('BulkPOImport', () => {
       expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
       await act(async () => { (deadline![0] as () => void)(); });
     }
-    expect(await screen.findByRole('alert')).toHaveTextContent('Save unconfirmed');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Retry this order unchanged or close to search Supplier POs for each unconfirmed vendor reference.');
     expect(mocks.abortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
     const ref = screen.getByDisplayValue('RETRY.pdf');
     expect(ref).toBeDisabled();
@@ -549,7 +939,7 @@ describe('BulkPOImport', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Save unconfirmed');
     mocks.role = 'admin';
     view.rerender(<BulkPOImport {...defaultProps} />);
-    expect(await screen.findByText(/access changed/i)).toBeInTheDocument();
+    expect(await screen.findByText(/access changed/i)).toHaveTextContent('Close and ask an admin to check Supplier POs for each unconfirmed vendor reference.');
     expect(screen.getByRole('button', { name: /^Import 1 PO/i })).toBeDisabled();
     expect(mocks.rpc).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
@@ -619,7 +1009,7 @@ describe('BulkPOImport', () => {
     expect(screen.getByText('Already imported and skipped: 1')).toBeInTheDocument();
     expect(mocks.toast).toHaveBeenCalledWith(
       'info',
-      'This batch includes 1 purchase order and 1 already imported document. Check skipped purchase order costs in Supplier POs.',
+      'This batch includes 1 purchase order and 1 already imported document. Re-importing never changes saved PO lines or costs. Check skipped purchase order costs in Supplier POs.',
     );
     expect(defaultProps.onSuccess).not.toHaveBeenCalled();
   });

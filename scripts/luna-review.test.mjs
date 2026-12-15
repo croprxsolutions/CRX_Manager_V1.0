@@ -200,19 +200,23 @@ assert.match(printed.join("\n"), /max_output_tokens/);
   writeFileSync(path.join(dir, "docs", "a.md"), "change\n");
   gitC("add", "docs/a.md");
   gitC("commit", "-q", "-m", "change");
+  // A same-named local branch at the feature head: the staging label must still mean refs/remotes/origin/staging.
+  gitC("branch", "origin/staging");
   const pair = { HTTPS_PROXY: "http://proxy:8080", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt" };
   const cloudEnv = { CODEX_CI: "1", CODEX_ENVIRONMENT_ID: "env_1", ...pair, HTTP_PROXY: "http://proxy:8080", NO_PROXY: "x", SSL_CERT_DIR: "/x", OPENAI_API_KEY: "must-not-pass" };
   const savedEnv = { ...process.env };
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  const reviewed = [];
   const launch = (args, env) => {
     for (const key of Object.keys(cloudEnv)) delete process.env[key];
     for (const [key, value] of Object.entries(env)) if (value !== undefined) process.env[key] = value;
     rmSync(path.join(dir, ".git", "crx-luna-guard-rounds.json"), { force: true });
     let seen = null;
+    reviewed.length = 0;
     const savedLog = console.log;
     const savedErr = console.error;
     console.log = () => {};
-    console.error = () => {};
+    console.error = (line = "") => { reviewed.push(String(line)); };
     process.chdir(dir);
     try {
       main(args, {
@@ -238,6 +242,7 @@ assert.match(printed.join("\n"), /max_output_tokens/);
       for (const baseArgs of [[], ["--base", "origin/staging"]]) {
         const env = launch([...baseArgs, ...mode], cloudEnv);
         assert.equal(hasPair(env), process.platform === "linux", `pair forwarding for ${[...baseArgs, ...mode].join(" ")}`);
+        assert.ok(reviewed.some((line) => line.includes(`branch against origin/staging (${baseSha.slice(0, 9)})`)), "the staging label resolved to the remote-tracking ref, not the local lookalike");
         for (const leaked of ["HTTP_PROXY", "NO_PROXY", "SSL_CERT_DIR", "OPENAI_API_KEY", "CODEX_CI", "CODEX_ENVIRONMENT_ID"]) {
           assert.equal(env[leaked], undefined, `${leaked} is not forwarded`);
         }
@@ -249,6 +254,7 @@ assert.match(printed.join("\n"), /max_output_tokens/);
       ["other base", ["--base", "origin/main"], cloudEnv],
       ["sha base", ["--base", baseSha], cloudEnv],
       ["partial scope", ["--commit", "HEAD"], cloudEnv],
+      ["uncommitted scope", ["--uncommitted"], cloudEnv],
       ["CI flag 0", [], { ...cloudEnv, CODEX_CI: "0" }],
       ["CI flag true", [], { ...cloudEnv, CODEX_CI: "true" }],
       ["no CI flag", [], { ...cloudEnv, CODEX_CI: undefined }],
@@ -262,7 +268,11 @@ assert.match(printed.join("\n"), /max_output_tokens/);
       ["no markers or pair", [], { HTTP_PROXY: "http://proxy:8080" }],
     ];
     for (const [name, args, env] of rejected) {
-      const seen = launch(args, env);
+      // --uncommitted needs a real edit to a tracked file in the fixture; it is put back right after.
+      const tracked = path.join(dir, "docs", "a.md");
+      if (args[0] === "--uncommitted") writeFileSync(tracked, "edited, not committed\n");
+      let seen;
+      try { seen = launch(args, env); } finally { gitC("checkout", "--", "docs/a.md"); }
       assert.equal(seen.HTTPS_PROXY, undefined, `${name}: no proxy`);
       assert.equal(seen.SSL_CERT_FILE, undefined, `${name}: no cert file`);
       assert.equal(seen.HTTP_PROXY, undefined, `${name}: no proxy passthrough`);

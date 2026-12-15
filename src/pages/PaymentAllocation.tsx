@@ -272,7 +272,6 @@ export default function PaymentAllocation() {
   // and their balances are unchanged; otherwise they clear and the clerk is told to allocate again
   // (Mason, 2026-11-27), so a check is never posted against a list that has since changed.
   const fetchInvoices = useCallback(async (customerId: string, keepAllocations = false) => {
-    if (!keepAllocations) earlyPayPrior.current.clear();
     const seq = ++invoiceLoadSeq.current;
     setLoadingInvoices(true);
     // The previous customer's invoices must never stay on screen to be paid against.
@@ -350,7 +349,7 @@ export default function PaymentAllocation() {
       if (keepAllocations && prev.some((inv) => inv.allocated_cents > 0)) {
         toast('warning', STALE_LIST_MESSAGE);
       }
-      if (keepAllocations) earlyPayPrior.current.clear();
+      earlyPayPrior.current.clear();
       setInvoices(mapped);
     }
     setLoadingInvoices(false);

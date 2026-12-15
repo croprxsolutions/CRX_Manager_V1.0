@@ -1,19 +1,23 @@
 -- Reverse of 20270429100300_cmp2_label_link_and_job_rate_units: restores _apply_label_correction from
 -- 20270429040000 (printed precision accepted from any well-formed label link) and _job_chemical_unit_convertible
--- from 20270429070000 (a per-acre unit read as its stock unit). No data changes either way.
+-- from 20270429070000 (a per-acre unit read as its stock unit), and drops the candidate's job_chemicals_unit_convertible_kept
+-- delete trigger. No data changes either way.
 -- Run in one transaction (psql -1) as postgres, only while the preflight matches.
 SET LOCAL lock_timeout = '5s';
 DO $preflight$
 BEGIN
   IF (SELECT count(*) FROM pg_proc p
        WHERE (p.oid = to_regprocedure('public._apply_label_correction(uuid,jsonb,text,text,text)')
-              AND md5(replace(p.prosrc, chr(13), '')) = '9cfbcf444eba4f992ff97849d144baa0')
+              AND md5(replace(p.prosrc, chr(13), '')) = '96e65035c3cff8bf0327686b69d8c8f6')
           OR (p.oid = to_regprocedure('public._job_chemical_unit_convertible()')
-              AND md5(replace(p.prosrc, chr(13), '')) = 'f307c07736b6c5fce106bed4c4dcddf0')) <> 2 THEN
+              AND md5(replace(p.prosrc, chr(13), '')) = '03bc7e8d81db29da252f3c450ebbb7d3')) <> 2 THEN
     RAISE EXCEPTION 'LABEL_LINK_RATE_UNITS_REVERSE_PREFLIGHT: 20270429100300 is not in place as applied';
   END IF;
 END;
 $preflight$;
+
+-- The candidate's AFTER DELETE trigger goes first: the earlier body has no DELETE branch.
+DROP TRIGGER job_chemicals_unit_convertible_kept ON public.job_chemicals;
 
 CREATE OR REPLACE FUNCTION public._apply_label_correction(p_parent_id uuid, p_corrections jsonb, p_epa_registration text,
   p_label_url text, p_reason text)
@@ -243,6 +247,9 @@ BEGIN
           OR (p.oid = to_regprocedure('public._job_chemical_unit_convertible()')
               AND md5(replace(p.prosrc, chr(13), '')) = 'ce57d3f7314b42320293520576dd5fd1')) <> 2 THEN
     RAISE EXCEPTION 'LABEL_LINK_RATE_UNITS_REVERSE_POSTFLIGHT: earlier bodies not restored';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.job_chemicals'::regclass AND tgname = 'job_chemicals_unit_convertible_kept') THEN
+    RAISE EXCEPTION 'LABEL_LINK_RATE_UNITS_REVERSE_POSTFLIGHT: job chemical delete trigger still there';
   END IF;
 END;
 $postflight$;

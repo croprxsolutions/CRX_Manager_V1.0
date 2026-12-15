@@ -4,11 +4,15 @@
 --       registry's current label edition as the source of the printed precision. Precision read from an older or
 --       different label was therefore recorded as checked against the current edition. A correction that records a
 --       printed number (printed_strength) now needs the registration's own label link (exact match after trimming);
---       otherwise CHEMISTRY_LABEL_NOT_REGISTRY_LABEL. Corrections without a printed number are unchanged.
+--       otherwise CHEMISTRY_LABEL_NOT_REGISTRY_LABEL. A registration with no label on file accepts the admin's own
+--       link: the precision is recorded against that link (trimmed) with no registry edition or label date, so it never
+--       counts as checked against the registry. Corrections without a printed number are unchanged.
 --   Quote job H1 (20270429070000): the job chemical unit guard read 'gal/ac' as 'gal' (normalize_rate_unit strips
 --       '/ac'), so a zero-priced line on a booking-linked job could store a per-acre rate as its stock unit and count it
 --       against the booking. The guard now refuses such a unit with save_job's CHEM_STOCK_UNIT_IS_A_RATE, only when the
---       unit is inserted or changed, so updates of existing rows that keep their unit still go through.
+--       unit is new or changed: updates that keep the unit still go through, and so does a line save_job deletes and puts
+--       back with the same product and unit in one transaction (a new AFTER DELETE trigger notes the deleted line's unit
+--       for that transaction). The unit is read as the stock converter reads it (invisible characters folded first).
 -- No backfill: existing rows are not rewritten.
 -- Apply after 20270429090000 in one transaction.
 -- Rollback: scripts/smoke/cmp2-label-link-and-job-rate-units-reverse.sql.
@@ -29,9 +33,9 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p
               WHERE (p.oid = to_regprocedure('public._apply_label_correction(uuid,jsonb,text,text,text)')
-                     AND md5(replace(p.prosrc, chr(13), '')) = '9cfbcf444eba4f992ff97849d144baa0')
+                     AND md5(replace(p.prosrc, chr(13), '')) = '96e65035c3cff8bf0327686b69d8c8f6')
                  OR (p.oid = to_regprocedure('public._job_chemical_unit_convertible()')
-                     AND md5(replace(p.prosrc, chr(13), '')) = 'f307c07736b6c5fce106bed4c4dcddf0')) THEN
+                     AND md5(replace(p.prosrc, chr(13), '')) = '03bc7e8d81db29da252f3c450ebbb7d3')) THEN
     RAISE EXCEPTION 'LABEL_LINK_RATE_UNITS_PREFLIGHT: already applied';
   END IF;
   SELECT string_agg(e.sig, ', ') INTO v_bad
@@ -56,6 +60,9 @@ BEGIN
                   WHERE tgrelid = 'public.job_chemicals'::regclass AND tgname = 'job_chemicals_unit_convertible'
                     AND tgfoid = 'public._job_chemical_unit_convertible()'::regprocedure
                     AND tgenabled = 'O' AND tgqual IS NULL) THEN
+    RAISE EXCEPTION 'LABEL_LINK_RATE_UNITS_PREFLIGHT: unexpected job chemical unit trigger';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.job_chemicals'::regclass AND tgname = 'job_chemicals_unit_convertible_kept') THEN
     RAISE EXCEPTION 'LABEL_LINK_RATE_UNITS_PREFLIGHT: unexpected job chemical unit trigger';
   END IF;
 END;
@@ -86,6 +93,9 @@ DECLARE
   v_label_date date;
   v_registration_url text;
   v_registration_version bigint;
+  v_precision_url text;
+  v_precision_version bigint;
+  v_precision_date date;
   v_start uuid[];
   v_rows uuid[] := '{}';
   v_targets uuid[] := '{}';
@@ -120,6 +130,11 @@ BEGIN
   IF v_number IS NULL OR v_link.link_id IS NULL THEN
     RAISE EXCEPTION 'LABEL_REGISTRATION_NOT_ON_PRODUCT: pick which of "%"''s EPA numbers this label is for', v_parent.name;
   END IF;
+  -- Where the printed precision is recorded as read: the registration's label, or with none on file the admin's own
+  -- link, with no registry edition or label date (it was never checked against a registry label).
+  v_precision_url := COALESCE(v_registration_url, btrim(p_label_url));
+  v_precision_version := CASE WHEN v_registration_url IS NOT NULL THEN v_registration_version END;
+  v_precision_date := CASE WHEN v_registration_url IS NOT NULL THEN v_label_date END;
   v_before := public._parent_chemistry_values(p_parent_id);
   v_start := ARRAY(SELECT ingredient_id FROM public.product_parent_ingredients WHERE parent_id = p_parent_id AND status = 'active');
 
@@ -152,13 +167,11 @@ BEGIN
         RAISE EXCEPTION 'CHEMISTRY_STRENGTH_INVALID: the printed number must match the strength';
       END IF;
       v_places := scale(v_printed::numeric);
-      -- The printed precision is recorded against the registry's label, so it must be read from that same label
-      -- (v0.5.0 apply review 3, CMP-2 H1): an older or different label cannot attest to the current edition.
-      IF v_registration_url IS NULL OR btrim(p_label_url) IS DISTINCT FROM v_registration_url THEN
-        RAISE EXCEPTION 'CHEMISTRY_LABEL_NOT_REGISTRY_LABEL: the printed number can only be checked against the label on file for EPA %. %',
-          v_number, CASE WHEN v_registration_url IS NULL
-            THEN 'That registration has no label on file yet: leave the printed number blank, or add the label to the registration first.'
-            ELSE 'Use the label link from the registration (' || v_registration_url || '), or leave the printed number blank.' END;
+      -- With a label on file, the printed precision is recorded against the registry's label, so it must be read from
+      -- that same label (v0.5.0 apply review 3, CMP-2 H1): an older or different label cannot attest to the current edition.
+      IF v_registration_url IS NOT NULL AND btrim(p_label_url) IS DISTINCT FROM v_registration_url THEN
+        RAISE EXCEPTION 'CHEMISTRY_LABEL_NOT_REGISTRY_LABEL: the printed number can only be checked against the label on file for EPA %. Use the label link from the registration (%), or leave the printed number blank.',
+          v_number, v_registration_url;
       END IF;
     END IF;
 
@@ -189,8 +202,8 @@ BEGIN
       -- A changed label clears the prior verification before this explicit recheck.
       IF v_places IS NOT NULL THEN
         UPDATE public.product_parent_ingredients SET label_decimal_places = v_places,
-          label_precision_registration = v_number, label_precision_date = v_label_date,
-          label_precision_url = v_registration_url, label_precision_registration_version = v_registration_version
+          label_precision_registration = v_number, label_precision_date = v_precision_date,
+          label_precision_url = v_precision_url, label_precision_registration_version = v_precision_version
         WHERE id = v_row.id;
       END IF;
     ELSE
@@ -216,9 +229,9 @@ BEGIN
         strength_basis, source, source_note, label_decimal_places, label_precision_registration, label_precision_date,
         label_precision_url, label_precision_registration_version, created_by, updated_by)
       VALUES (p_parent_id, v_new_id, (v_s->>'value')::numeric, false, v_s->>'unit', v_s->>'basis', 'label', p_label_url, v_places,
-              CASE WHEN v_places IS NOT NULL THEN v_number END, CASE WHEN v_places IS NOT NULL THEN v_label_date END,
-              CASE WHEN v_places IS NOT NULL THEN v_registration_url END,
-              CASE WHEN v_places IS NOT NULL THEN v_registration_version END, v_actor, v_actor)
+              CASE WHEN v_places IS NOT NULL THEN v_number END, CASE WHEN v_places IS NOT NULL THEN v_precision_date END,
+              CASE WHEN v_places IS NOT NULL THEN v_precision_url END,
+              CASE WHEN v_places IS NOT NULL THEN v_precision_version END, v_actor, v_actor)
       RETURNING id INTO v_new_row;
       UPDATE public.product_parent_ingredients
          SET status = 'retired', replaced_by_row_id = v_new_row, row_version = row_version + 1, updated_by = v_actor, updated_at = now()
@@ -258,7 +271,7 @@ $function$;
 ALTER FUNCTION public._apply_label_correction(uuid, jsonb, text, text, text) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._apply_label_correction(uuid, jsonb, text, text, text) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
--- Quote job H1. Body from 20270429070000; only the rate-unit refusal is new.
+-- Quote job H1. Body from 20270429070000; only the rate-unit refusal (and the DELETE branch that feeds it) is new.
 -- idempotency-body-check: exempt -- trigger function, not a callable RPC; no API role may execute it.
 CREATE OR REPLACE FUNCTION public._job_chemical_unit_convertible()
 RETURNS trigger
@@ -268,7 +281,24 @@ SET search_path = public, pg_temp
 AS $function$
 DECLARE
   v_name text;
+  v_unit text;
+  v_key text;
+  v_kept jsonb := COALESCE(NULLIF(current_setting('crx.job_rate_units_kept', true), '')::jsonb, '{}'::jsonb);
 BEGIN
+  -- The unit as the stock converter reads it (normalize_rate_unit: invisible characters folded, case ignored), then every
+  -- other non-letter, non-digit, non-slash run as one space, so 'p<zero-width space>er' reads as 'per'.
+  v_unit := btrim(regexp_replace(lower(public.unit_fold_invisible(COALESCE(CASE TG_OP WHEN 'DELETE' THEN OLD.unit ELSE NEW.unit END, ''))),
+                                 '[^a-z0-9/]+', ' ', 'g'));
+  IF TG_OP = 'DELETE' THEN
+    -- save_job deletes a job's lines and inserts them again. Note a deleted line's rate unit for this transaction, so
+    -- the same line put back (same job, product and unit) is not refused as new below; each deletion covers one line.
+    IF OLD.customer_supplied IS NOT TRUE AND OLD.product_id IS NOT NULL AND v_unit ~ '/|(^| )per( |$)' THEN
+      v_key := OLD.job_id::text || '|' || OLD.product_id::text || '|' || v_unit;
+      PERFORM set_config('crx.job_rate_units_kept',
+        jsonb_set(v_kept, ARRAY[v_key], to_jsonb(COALESCE((v_kept ->> v_key)::integer, 0) + 1))::text, true);
+    END IF;
+    RETURN OLD;
+  END IF;
   IF NEW.customer_supplied IS TRUE OR NEW.product_id IS NULL OR COALESCE(NEW.quantity, 0) <= 0 THEN
     RETURN NEW;
   END IF;
@@ -279,9 +309,12 @@ BEGIN
   END IF;
   -- A unit measured per something ('gal/ac', 'oz per acre') is a rate, not a quantity: normalize_rate_unit below would strip
   -- the '/ac' and count it as stock. Same canon and wording as save_job's CHEM_STOCK_UNIT_IS_A_RATE, which covers priced
-  -- lines only (v0.5.0 apply review 3). Refused only when the unit is set or changed, so existing rows still update.
-  IF (TG_OP = 'INSERT' OR NEW.unit IS DISTINCT FROM OLD.unit)
-     AND btrim(regexp_replace(lower(COALESCE(NEW.unit, '')), '[^a-z0-9/]+', ' ', 'g')) ~ '/|(^| )per( |$)' THEN
+  -- lines only (v0.5.0 apply review 3). Refused only when the unit is new or changed, so existing rows still update and a
+  -- line save_job deleted earlier in this transaction comes back with its unit.
+  v_key := NEW.job_id::text || '|' || NEW.product_id::text || '|' || v_unit;
+  IF TG_OP = 'INSERT' AND COALESCE((v_kept ->> v_key)::integer, 0) > 0 THEN
+    PERFORM set_config('crx.job_rate_units_kept', jsonb_set(v_kept, ARRAY[v_key], to_jsonb((v_kept ->> v_key)::integer - 1))::text, true);
+  ELSIF (TG_OP = 'INSERT' OR NEW.unit IS DISTINCT FROM OLD.unit) AND v_unit ~ '/|(^| )per( |$)' THEN
     SELECT p.product_name INTO v_name
       FROM jobs j JOIN products p ON p.id = NEW.product_id
      WHERE j.id = NEW.job_id AND j.quote_id IS NOT NULL;
@@ -305,6 +338,8 @@ END;
 $function$;
 ALTER FUNCTION public._job_chemical_unit_convertible() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._job_chemical_unit_convertible() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER job_chemicals_unit_convertible_kept AFTER DELETE ON public.job_chemicals
+  FOR EACH ROW EXECUTE FUNCTION public._job_chemical_unit_convertible();
 
 DO $postflight$
 DECLARE
@@ -312,8 +347,8 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public._apply_label_correction(uuid,jsonb,text,text,text)', '9cfbcf444eba4f992ff97849d144baa0', true, '{postgres=X/postgres}'),
-      ('public._job_chemical_unit_convertible()', 'f307c07736b6c5fce106bed4c4dcddf0', true, '{postgres=X/postgres}')
+      ('public._apply_label_correction(uuid,jsonb,text,text,text)', '96e65035c3cff8bf0327686b69d8c8f6', true, '{postgres=X/postgres}'),
+      ('public._job_chemical_unit_convertible()', '03bc7e8d81db29da252f3c450ebbb7d3', true, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL
@@ -329,6 +364,12 @@ BEGIN
                     AND tgfoid = 'public._job_chemical_unit_convertible()'::regprocedure
                     AND tgenabled = 'O' AND tgqual IS NULL) THEN
     RAISE EXCEPTION 'LABEL_LINK_RATE_UNITS_POSTFLIGHT: job chemical unit trigger missing';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger
+                  WHERE tgrelid = 'public.job_chemicals'::regclass AND tgname = 'job_chemicals_unit_convertible_kept'
+                    AND tgfoid = 'public._job_chemical_unit_convertible()'::regprocedure
+                    AND tgtype = 9 AND tgenabled = 'O' AND tgqual IS NULL) THEN
+    RAISE EXCEPTION 'LABEL_LINK_RATE_UNITS_POSTFLIGHT: job chemical delete trigger missing';
   END IF;
 END;
 $postflight$;

@@ -404,8 +404,31 @@ BEGIN
       RAISE SQLSTATE 'P9001';
     EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
     BEGIN
+      UPDATE public.product_parents SET parent_version=parent_version+1 WHERE id=p;
+      IF public._cmp_manual_chemistry(p,covered) IS NULL THEN RAISE EXCEPTION 'Routine family edit expired review'; END IF;
+      UPDATE public.product_parents SET safener='Proof alternate' WHERE id=p;
+      IF public._cmp_manual_chemistry(p,covered) IS NOT NULL THEN RAISE EXCEPTION 'Safener edit retained review'; END IF;
+      UPDATE public.product_parents SET safener=NULL WHERE id=p;
+      PERFORM public._product_parent_event(NULL,p,'identity_corrected','Test identity correction','Proof','{}','{}',NULL);
+      IF public._cmp_manual_chemistry(p,covered) IS NOT NULL THEN RAISE EXCEPTION 'Family reversal revived review'; END IF;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+    BEGIN
       UPDATE public.epa_registrations SET label_url=original->>'label_url' WHERE epa_registration='90000-1001';
       IF public._cmp_manual_chemistry(p,covered) IS NOT NULL THEN RAISE EXCEPTION 'New registry link retained review'; END IF;
+      INSERT INTO public.product_parent_ingredients
+        (parent_id,ingredient_id,strength_value,strength_unit,strength_basis,source,source_note,created_by,updated_by,
+         label_decimal_places,label_precision_registration,label_precision_registration_version,label_precision_date,label_precision_url)
+        SELECT p,ingredient,2.090,'lb_per_gal','acid_equivalent','label','Printed precision proof',actor,actor,
+               3,epa_registration,registration_version,label_accepted_on,label_url
+        FROM public.epa_registrations WHERE epa_registration='90000-1001';
+      IF NOT EXISTS (SELECT FROM public.product_parent_ingredients r WHERE r.parent_id=p AND public._cmp_precision_current(r))
+        THEN RAISE EXCEPTION 'Missing current printed precision fixture'; END IF;
+      PERFORM public.preview_cmp_label(p,1,jsonb_set(original,'{ingredients,0,printed_strength}','"2.090"'));
+      BEGIN
+        PERFORM public.preview_cmp_label(p,1,original);
+        RAISE EXCEPTION 'Verified printed precision was lost';
+      EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: The saved strength%' THEN RAISE; END IF; END;
       RAISE SQLSTATE 'P9001';
     EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
     BEGIN

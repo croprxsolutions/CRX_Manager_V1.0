@@ -25,6 +25,8 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
       WHERE h.product_id=p.id AND h.field_name IN ('product_name','sku','is_active','manufacturer','container_size',
         'container_unit','container_type','unit_size','inventory_unit','product_form')),
     'registration', n.reg, 'member', extract(epoch FROM m.cmp_verify_after), 'form', pp.product_form,
+    'family', jsonb_build_array(pp.formulation_type,pp.safener,
+      (SELECT count(*) FROM public.product_parent_events e WHERE e.parent_id=p_parent AND e.event_type='identity_corrected')),
     'label', jsonb_build_array(r.epa_registration,r.label_url,r.label_accepted_on,public._cmp_registration_label_version(n.reg),
                               r.registration_status,r.registration_version),
     'ingredients', (SELECT jsonb_agg(jsonb_build_array(i.id,i.row_version,i.status) ORDER BY i.id)
@@ -38,7 +40,7 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
         AND NOT EXISTS (SELECT FROM public.epa_lookup_failures f WHERE f.lookup_id=l.id)),
     'proposals', (SELECT jsonb_agg(jsonb_build_array(c.id,c.proposal_version) ORDER BY c.id)
        FROM public.epa_chemistry_proposals c WHERE c.epa_registration=n.reg
-       AND c.parent_id=p_parent),
+       AND (c.parent_id=p_parent OR (c.link_kind='size' AND c.link_id=p_product))),
     'catalog', (SELECT jsonb_agg(jsonb_build_array(c.id,c.row_version,c.status) ORDER BY c.id)
       FROM public.product_parent_ingredients c WHERE c.parent_id=p_parent),
     'density', d.lb_per_gal, 'density_id', d.weight_row_id,
@@ -61,14 +63,14 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
     -- later committed resolution on the original link, including after a reversal.
     AND NOT EXISTS (
       SELECT FROM public.epa_chemistry_proposals c JOIN public.epa_lookups l ON l.id=c.lookup_id
-      WHERE c.epa_registration=n.reg AND c.parent_id=p_parent
+      WHERE c.epa_registration=n.reg AND (c.parent_id=p_parent OR (c.link_kind='size' AND c.link_id=p_product))
         AND (c.status IN ('proposed','held') OR (
           (c.status='rejected' OR (c.status IN ('superseded','committed')
             AND EXISTS (SELECT FROM public._cmp_epa_identity_check(p_parent,c.epa_input->'ingredients') checked
                         WHERE checked.problem IS NOT NULL OR cardinality(checked.manual_conflicts)>0)))
           AND NOT EXISTS (
             SELECT FROM public.epa_chemistry_proposals resolved JOIN public.epa_lookups lr ON lr.id=resolved.lookup_id
-            WHERE resolved.parent_id=p_parent AND resolved.epa_registration=n.reg
+            WHERE resolved.epa_registration=n.reg AND (c.link_kind='size' OR resolved.parent_id=c.parent_id)
               AND resolved.link_kind=c.link_kind AND resolved.link_id=c.link_id
               AND resolved.status='committed' AND lr.status='recorded' AND lr.requested_at>l.requested_at
           )
@@ -383,8 +385,10 @@ BEGIN
       JOIN jsonb_array_elements(p_label->'ingredients') j ON (j->>'ingredient_id')::uuid=r.ingredient_id
       WHERE r.parent_id=p_parent_id AND r.status='active' AND NOT r.strength_unknown
         AND (r.strength_basis IS DISTINCT FROM j->>'basis' OR r.strength_unit IS DISTINCT FROM j->>'unit'
-          OR r.strength_value IS DISTINCT FROM (j->>'printed_strength')::numeric)
-    ) THEN RAISE EXCEPTION 'CMP_INVALID: The saved strength differs. Correct it from the label before verification.'; END IF;
+          OR r.strength_value IS DISTINCT FROM (j->>'printed_strength')::numeric
+          OR (r.label_decimal_places IS NOT NULL AND public._cmp_precision_current(r)
+              AND r.label_decimal_places <> scale((j->>'printed_strength')::numeric)))
+    ) THEN RAISE EXCEPTION 'CMP_INVALID: The saved strength or printed decimal places differ. Correct it from the label before verification.'; END IF;
     -- Apply the same total cap as product weights when the label prints pounds directly.
     IF mass>(CASE WHEN form='dry' THEN 1 ELSE coalesce(density,20) END) THEN RAISE EXCEPTION 'CMP_INVALID: Combined strength exceeds product weight.'; END IF;
     IF EXISTS (SELECT FROM public.product_parent_ingredients WHERE parent_id=p_parent_id AND status='active'

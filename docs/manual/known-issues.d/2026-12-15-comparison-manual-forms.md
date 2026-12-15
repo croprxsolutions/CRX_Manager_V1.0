@@ -11,3 +11,7 @@ Manual review uses the recorded unit and density version. An equivalent strength
 A first registry import during confirmation may invalidate that confirmation immediately. Reopen the comparison to see current coverage. Affected choices shown in the label preview are warnings that a reference or copy may become unavailable. The comparison recalculates eligibility after saving.
 
 Invalid saved copies display a common warning. Follow up with the specific refusal reason and dedicated tests for independently verified siblings with different chemistry and contention on the affected brand lock. Keep the saved copy unavailable until it matches all verified sizes.
+
+The preview lists existing choices at risk. It does not predict their final eligibility. Reload to see the result, including when a concurrent lookup changes the evidence. Family edits and registry changes may require another review. A rejected proposal requires later recorded resolution even if its chemistry matched. Enter a full HTTPS path and include the zero before a decimal.
+
+Refresh after moving or retiring a selected package. A retained swap may interrupt a comparison or suppress that row's direct price. Track the same stale-swap failure in the legacy reader. Expand automated coverage for two simultaneous editors, separate printed salt and acid pricing, and different ingredient identities on the direct-copy path.

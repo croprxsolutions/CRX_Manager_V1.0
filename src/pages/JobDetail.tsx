@@ -4909,7 +4909,6 @@ export default function JobDetail() {
   // (hasActiveDispatch) can also start/complete — mirrors the assignment-
   // unification migration's server-side authorization. Cancel/Transfer stay
   // office-only (isEditable) — deliberately NOT widened.
-  const canStart = !isNew && !isDeleted && status === 'scheduled' && (isEditable || isAssignedApplicator || hasActiveDispatch);
   // #68: also allow completing a still-'scheduled' job (sprayed earlier, keyed in
   // now). handleComplete chains start_job → complete_job so the office skips the
   // fake Start-then-Complete click. Start Job also stays available for the
@@ -4917,6 +4916,11 @@ export default function JobDetail() {
   // A batch job closes only through Field work review (complete_job refuses it). The office sees Complete Job only once
   // the job is read as an at-completion job: on a batch job Complete would start the job and then be refused.
   const isBatchJob = jobStockPath.available && jobStockPath.path === 'batch';
+  // v0.5.0 apply review 4 (H3): Start never moves a batch job (BATCH_JOB_START_FORBIDDEN for every role); its first confirmed
+  // load or saved work pass does. A crew member cannot read the stock path, so the database refuses Start for them.
+  const startAllowedHere = !isNew && !isDeleted && status === 'scheduled' && (isEditable || isAssignedApplicator || hasActiveDispatch);
+  const canStart = startAllowedHere && !isBatchJob;
+  const batchStartHint = startAllowedHere && isBatchJob;
   const legacyCompleteUnconfirmed = !isCrew && FIELD_SOURCED_FROM_DB_READY
     && !(jobStockPath.available && jobStockPath.path === 'at_completion');
   const canComplete = !isNew && !isDeleted && !legacyCompleteUnconfirmed && (status === 'in_progress' || status === 'scheduled') && (isEditable || isAssignedApplicator || hasActiveDispatch);
@@ -4999,6 +5003,9 @@ export default function JobDetail() {
               
               Cancel Job
             </Button>
+          )}
+          {batchStartHint && (
+            <p className="text-sm text-secondary self-center">Starts with its first confirmed load or saved work pass.</p>
           )}
           {canStart && (
             <Button icon={<Check className="w-4 h-4" />}

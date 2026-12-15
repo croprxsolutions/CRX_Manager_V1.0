@@ -76,7 +76,8 @@ import {
   CRX_PRODUCTION_REF,
 } from "../.claude/hooks/migration-apply-lib.mjs";
 import { assertWrappable } from "../.claude/hooks/migration-wrappability-lib.mjs";
-import { checkLiveMigrationOrdering, ledgerRowsToNames, normalizeMigrationName } from "../.claude/hooks/migration-ordering-lib.mjs";
+import { checkLiveMigrationOrdering, ledgerRowsToNames } from "../.claude/hooks/migration-ordering-lib.mjs";
+import { migrationSlug } from "../.claude/hooks/migration-pending-lib.mjs";
 import { checkLivePrerequisite, prerequisiteFor, prerequisiteGuardSql } from "../.claude/hooks/migration-prerequisite-lib.mjs";
 import { assertApprovalStillValid, ownerOnceGuardSql, recordUsedApproval } from "../.claude/hooks/owner-approval-lib.mjs";
 import { CREDENTIAL_TARGET, readCredentialToken } from "./lib/supabase-credential.mjs";
@@ -442,10 +443,15 @@ async function applyBatch() {
   // NEWER one: the batch must end at the newest migration this checkout holds that
   // the ledger lacks, so a release cannot go live missing its later migrations.
   {
-    let applied;
+    // Applied = its stamp OR its slug is in the ledger, the pending-set check's own
+    // rule (a renumbered row keeps the slug under another stamp).
+    let isApplied;
     try {
       const snap = JSON.parse(readFileSync(path.join(projectDir, ".claude", "session-state", "applied-migrations.json"), "utf8"));
-      applied = new Set(ledgerRowsToNames(Array.isArray(snap) ? snap : snap?.applied).map(normalizeMigrationName));
+      const names = ledgerRowsToNames(Array.isArray(snap) ? snap : snap?.applied);
+      const stamps = new Set(names.flatMap((n) => n.match(/\d{14}/g) || []));
+      const slugs = new Set(names.map(migrationSlug).filter(Boolean));
+      isApplied = (name) => stamps.has(name.slice(0, 14)) || slugs.has(migrationSlug(name));
     } catch (err) {
       die(2, `BATCH REFUSED: could not read the applied-migration snapshot to check for later pending migrations (${err?.message || err}).`);
     }
@@ -454,7 +460,7 @@ async function applyBatch() {
     const later = readdirSync(path.dirname(members.at(-1).absFile))
       .filter((f) => /^\d{14}_.*\.sql$/i.test(f))
       .map((f) => f.slice(0, -4))
-      .filter((name) => name.slice(0, 14) > last.slice(0, 14) && !applied.has(name));
+      .filter((name) => name.slice(0, 14) > last.slice(0, 14) && !isApplied(name));
     if (later.length) {
       die(2, `BATCH REFUSED: this checkout holds pending migration(s) newer than the batch's last member ${last}:\n` +
         later.map((l) => `  ${l}\n`).join("") +

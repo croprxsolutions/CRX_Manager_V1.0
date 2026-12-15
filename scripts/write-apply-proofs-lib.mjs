@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -73,10 +75,24 @@ export function supersededBatchMembers({ migrationsDir, first, last, originals }
   for (const need of [first, last, ...originals]) {
     if (!names.includes(need)) return { problem: `${need}.sql is not a migration file between ${first} and ${last}` };
   }
-  const members = names.map((name) => {
-    const { migrationSql, queryHash } = snapshotMigrationSql(path.join(migrationsDir, `${name}.sql`));
-    return { name, relPath: `supabase/migrations/${name}.sql`, sql: migrationSql, sha256: queryHash };
-  });
+  // Only plain files that really live in the migrations folder: a link could carry
+  // a local secret into the reviewer prompt (Luna HIGH, round 2).
+  let realDir;
+  try { realDir = realpathSync(migrationsDir); } catch (error) { return { problem: `cannot resolve ${migrationsDir} (${error.message})` }; }
+  const members = [];
+  for (const name of names) {
+    const file = path.join(migrationsDir, `${name}.sql`);
+    let real;
+    try {
+      if (!lstatSync(file).isFile()) return { problem: `${name}.sql is not a plain file (a link or folder); refusing to read it` };
+      real = realpathSync(file);
+    } catch (error) {
+      return { problem: `cannot read ${name}.sql (${error.message})` };
+    }
+    if (path.dirname(real) !== realDir) return { problem: `${name}.sql resolves outside the migrations folder; refusing to read it` };
+    const { migrationSql, queryHash } = snapshotMigrationSql(file);
+    members.push({ name, relPath: `supabase/migrations/${name}.sql`, sql: migrationSql, sha256: queryHash });
+  }
   return { members };
 }
 

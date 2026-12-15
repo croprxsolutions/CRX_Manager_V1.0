@@ -2478,6 +2478,19 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
     ok(omitsLater.status === 2 && omitsLater.stderr.includes("newer than the batch's last member") && omitsLater.stderr.includes(F),
       `a batch that leaves out a later pending migration is refused (${omitsLater.status}: ${omitsLater.stderr.slice(0, 160)})`);
     ok(!omitsLater.stdout.includes("Transmitting"), "and nothing is transmitted");
+    {
+      // A later file the ledger holds under another stamp (renumbered, same slug) is applied, not pending.
+      const renumbered = batchFixture();
+      makeOriginMain(renumbered);
+      writeFileSync(path.join(renumbered, ".claude", "session-state", "applied-migrations.json"), JSON.stringify({ captured_at: iso(0), applied: [
+        { version: "20260101000000", name: "20260101000000_baseline" },
+        { version: "20260817000000", name: "20260815000000_fix_widgets" },
+      ] }));
+      const r = spawnSync(process.execPath, [path.resolve(__scriptsDir, "apply-migration-file.mjs"), "--batch",
+        path.join(renumbered, "supabase", "migrations", `${MIG}.sql`), path.join(renumbered, "supabase", "migrations", `${M}.sql`)],
+      { encoding: "utf8", env: cleanEnv({ CLAUDE_PROJECT_DIR: renumbered, SUPABASE_ACCESS_TOKEN: "" }) });
+      ok(!r.stderr.includes("newer than the batch's last member"), `a renumbered later migration (same slug in the ledger) does not count as pending (${r.stderr.slice(0, 160)})`);
+    }
     const backwards = run(["--batch", file(F), file(MIG), "--confirm"]);
     ok(backwards.status === 1 && backwards.stderr.includes("strictly ascending"), "a --batch out of stamp order is refused");
     for (const args of [["--batch", file(MIG), file(M), file(F)], ["--batch", file(MIG), file(M), file(F), "--confirm"]]) {

@@ -189,8 +189,8 @@ export function supersededBatchProblem({ proof, name, members, now, maxAgeMs }) 
  * The ONE transaction a batch apply sends: a lock every ledger insert conflicts
  * with, an in-transaction refusal if any member is already recorded (a retry after
  * an unknown outcome) or the ledger reached the first member's stamp since the
- * checks, then each member's SQL followed by its own ledger row (distinct versions,
- * one second apart). Stamps are read the way ledgerRowsToNames reads them: the
+ * checks, then each member's SQL followed by its own ledger row (versions one second
+ * apart, above every existing one). Stamps are read the way ledgerRowsToNames reads them: the
  * name's 14 digits, else the version. Throws on a dollar-quote collision.
  */
 export function batchTransactionSql({ members, createdBy, nowMs }) {
@@ -218,10 +218,14 @@ export function batchTransactionSql({ members, createdBy, nowMs }) {
     `    RAISE EXCEPTION 'BATCH_LEDGER_CHANGED: a batch member is already applied, or the ledger reached %; nothing was applied', ${lit(firstStamp)};\n` +
     `  END IF;\n` +
     `END ${guardTag};\n` +
+    // Each version is the apply time plus i seconds, bumped past the highest
+    // version already in the (locked) ledger, so no row can collide with one.
     members.map((m, i) =>
       `${m.sql}\n;\n` +
       `INSERT INTO supabase_migrations.schema_migrations (version, name, statements, created_by)\n` +
-      `VALUES (${lit(versionAt(nowMs + i * 1000))}, ${lit(m.name)}, ARRAY[${lit(m.sql)}], ${lit(createdBy)});\n`).join("") +
+      `SELECT GREATEST(${lit(versionAt(nowMs + i * 1000))}::numeric,\n` +
+      `         COALESCE((SELECT max(version::numeric) FROM supabase_migrations.schema_migrations WHERE version ~ '^[0-9]{14}$'), 0) + 1)::text,\n` +
+      `       ${lit(m.name)}, ARRAY[${lit(m.sql)}], ${lit(createdBy)};\n`).join("") +
     `COMMIT;`;
 }
 

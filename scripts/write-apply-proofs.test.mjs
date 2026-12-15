@@ -365,6 +365,20 @@ try {
     assert.equal(run.members[0].sql, 'SELECT 1;\n', 'each member is LF-normalized once');
     assert.equal(run.members[0].sha256, snapshotMigrationSql(path.join(dir, `${O}.sql`)).queryHash, 'each member hash is the apply-time hash');
     assert.match(supersededBatchMembers({ migrationsDir: dir, first: O, last: F, originals: ['20270101115000_ghost'] }).problem, /not a migration file/, 'an original outside the run is refused');
+    // A link inside the run is never followed (it could carry a local secret into the prompt).
+    const secret = path.join(root, 'secret.env');
+    writeFileSync(secret, 'TOKEN=do-not-send\n');
+    let linked = false;
+    try { symlinkSync(secret, path.join(dir, '20270101113000_linked.sql'), 'file'); linked = true; } catch { /* no symlink rights */ }
+    if (linked) {
+      assert.match(supersededBatchMembers({ migrationsDir: dir, first: O, last: F, originals: [O] }).problem || '', /not a plain file/, 'a linked member is refused before it is read');
+      rmSync(path.join(dir, '20270101113000_linked.sql'));
+    } else {
+      console.log('  SKIP linked-member case — this account cannot create a file symlink');
+    }
+    mkdirSync(path.join(dir, '20270101114000_folder.sql'));
+    assert.match(supersededBatchMembers({ migrationsDir: dir, first: O, last: F, originals: [O] }).problem || '', /not a plain file/, 'a non-file member is refused before it is read');
+    rmSync(path.join(dir, '20270101114000_folder.sql'), { recursive: true });
 
     const prompt = buildReviewerCharterPrompt('rls-security-reviewer', 'CHARTER', `supabase/migrations/${O}.sql`, run.members[0].sql, run.members[0].sha256, { ...run, originals: [O], first: O, last: F });
     assert.match(prompt, /SUPERSEDED-RUN REVIEW/, 'the batch prompt explains the run');

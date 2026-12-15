@@ -38,8 +38,19 @@ hooks themselves. If this page and those disagree, they win; please fix this pag
 | Sol | `gpt-6.2-sol` at high effort, the single final review that must run last, on the exact commit that will merge. |
 | CodeRabbit | A GitHub review bot. Advisory since 2026-10-19 and silent unless asked since 2026-10-21. Optional: only a PR labelled `needs-coderabbit` (added when Mason asks) needs one completed review; never post `@coderabbitai` commands on an unlabelled PR (`.claude/commands/ship.md` Step 8). |
 | Codex GitHub App | A second GitHub review bot (`chatgpt-codex-connector`). It reviews when a PR opens ready (or a draft is marked ready). |
-| Gemini Code Assist | Advisory pilot for open, non-draft PRs targeting `staging`. The repository settings turn off reviews on open. They do not enforce branch selection. |
+| Gemini Code Assist | Advisory pilot only. Keep activation on hold until automatic reviews on open are disabled on both `main` and `staging`. See [pilot checks](known-issues.d/2026-12-15-gemini-activation.md). |
 | Sol list | The files that need a Sol review: money, inventory, database and logins. A PR off the list merges on green checks. Defined in `docs/reference/sol-required-paths.md` and `.claude/hooks/sol-risk-lib.mjs`. |
+
+### Gemini pilot
+
+After activation, only the designated pilot operator or the approved workflow
+should request a review. Check that the PR is still open, ready for review and
+targeting `staging` immediately before requesting it. Skip a version already
+requested or reviewed. The Gemini settings cannot enforce the target branch.
+
+Gemini comments alone do not hold a merge or require a reply. Verify findings
+independently before acting, respect PR ownership, and follow normal reviews
+for fixes. All existing merge checks and holds still apply.
 
 ## What runs where
 

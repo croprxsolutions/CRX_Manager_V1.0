@@ -947,13 +947,16 @@ export default function NewOrder() {
     return true;
   };
 
-  const pressInLock = async (kind: 'create' | 'finish', profileId: string, pressSignature: string) => {
-    // A press that waited behind another tab is dropped if the form moved on meanwhile (Sol r1 MED-4, #3766).
+  // A press that waited behind another tab is dropped if the form moved on meanwhile (Sol r1 MED-4, #3766).
+  const formMovedSincePress = (kind: 'create' | 'finish', pressSignature: string) => {
     const live = liveFormRef.current;
-    if (kind === 'create' && (live.draftId !== draftId || newOrderFormSignature(live) !== pressSignature)) {
-      toast('info', 'The form changed while this press was waiting for another tab, so nothing was sent. Check the form and press Create Order again.');
-      return;
-    }
+    if (kind !== 'create' || (live.draftId === draftId && newOrderFormSignature(live) === pressSignature)) return false;
+    toast('info', 'The form changed while this press was waiting for another tab, so nothing was sent. Check the form and press Create Order again.');
+    return true;
+  };
+
+  const pressInLock = async (kind: 'create' | 'finish', profileId: string, pressSignature: string) => {
+    if (formMovedSincePress(kind, pressSignature)) return;
     if (await settleWithoutNewSale(kind)) return;
 
     const totalCents = cleanFormTotalCents();

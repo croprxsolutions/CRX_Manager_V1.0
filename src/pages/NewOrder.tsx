@@ -35,7 +35,7 @@ import {
   buildDirectArgs,
   buildRushArgs,
   findFinishedOrder,
-  findFinishedSignature,
+  finishedFormDiffers,
   isNewOrderRequest,
   markDraftFinished,
   markEffectsRan,
@@ -642,11 +642,15 @@ export default function NewOrder() {
   };
 
   // The form is not what was sent: it becomes a new sale. Another tab's newer draft is never overwritten here.
-  const keepAsNewSale = (oldDraftId: string) => {
+  const keepAsNewSale = (oldDraftId: string): boolean => {
     const nextDraftId = crypto.randomUUID();
     setDraftId(nextDraftId);
     const storedDraftId = readStoredDraftId();
-    if (storedDraftId === oldDraftId || storedDraftId === null) flushDraftNow({ ...liveFormRef.current, draftId: nextDraftId });
+    if (storedDraftId === oldDraftId || storedDraftId === null) {
+      flushDraftNow({ ...liveFormRef.current, draftId: nextDraftId });
+      return true;
+    }
+    return false;
   };
 
   // Success, in the order that can never send the old form twice: the saved draft first, then the saved request.
@@ -803,11 +807,12 @@ export default function NewOrder() {
   const reportAlreadyCreated = (forDraftId: string, formSignature?: string) => {
     const orderId = findFinishedOrder(forDraftId);
     if (!orderId) return false;
-    const finishedSignature = findFinishedSignature(forDraftId);
-    if (formSignature !== undefined && typeof finishedSignature === 'string' && finishedSignature !== formSignature) {
-      keepAsNewSale(forDraftId);
+    if (formSignature !== undefined && finishedFormDiffers(forDraftId, formSignature)) {
+      const saved = keepAsNewSale(forDraftId);
       setFinishedOrder({ orderId, kept: true });
-      toast('warning', 'An earlier order was created from this draft. Your changes were not sent; they stay on this page as a new draft. Press Create again to make them a new order.');
+      toast('warning', saved
+        ? 'An earlier order was created from this draft. Your changes were not sent; they stay on this page as a new draft. Press Create again to make them a new order.'
+        : 'An earlier order was created from this draft. Your changes were not sent. They are on this page only, because another tab has a saved draft open. Press Create again to make them a new order.');
       return true;
     }
     setFinishedOrder({ orderId, kept: false });

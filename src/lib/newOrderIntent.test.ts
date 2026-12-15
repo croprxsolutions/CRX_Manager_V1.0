@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { findFinishedOrder, findFinishedSignature, markEffectsRan, markDraftFinished, plainId } from './newOrderIntent';
+import { findFinishedOrder, finishedFormDiffers, markEffectsRan, markDraftFinished, plainId } from './newOrderIntent';
 
 describe('plainId (finished-sale marker)', () => {
   beforeEach(() => window.localStorage.clear());
@@ -20,18 +20,27 @@ describe('plainId (finished-sale marker)', () => {
 describe('finished form signatures', () => {
   beforeEach(() => window.localStorage.clear());
 
-  it('round-trips a signature and keeps it after effects run', () => {
-    markDraftFinished('draft-1', 'order-1', 'sold-form');
-    expect(findFinishedSignature('draft-1')).toBe('sold-form');
+  it('stores a short hash and keeps it after effects run', () => {
+    const signature = JSON.stringify({ notes: 'sold-form'.repeat(1000) });
+    markDraftFinished('draft-1', 'order-1', signature);
+    const storedSig = () => JSON.parse(window.localStorage.getItem('crx_new_order_finished')!)['draft-1'].sig;
+    const sig = storedSig();
+    expect(sig.length).toBeLessThan(20);
+    expect(sig).not.toBe(signature);
+    expect(finishedFormDiffers('draft-1', signature)).toBe(false);
+    expect(finishedFormDiffers('draft-1', 'different-form')).toBe(true);
     markEffectsRan('draft-1');
-    expect(findFinishedSignature('draft-1')).toBe('sold-form');
+    expect(storedSig()).toBe(sig);
+    expect(finishedFormDiffers('draft-1', signature)).toBe(false);
   });
 
-  it('ignores non-string signatures and missing entries', () => {
+  it('ignores missing, absent and non-string signatures', () => {
     window.localStorage.setItem('crx_new_order_finished', JSON.stringify({
       'draft-1': { orderId: 'order-1', atMs: Date.now(), sig: 123 },
+      'draft-2': { orderId: 'order-2', atMs: Date.now() },
     }));
-    expect(findFinishedSignature('draft-1')).toBeNull();
-    expect(findFinishedSignature('missing')).toBeNull();
+    expect(finishedFormDiffers('draft-1', 'form')).toBe(false);
+    expect(finishedFormDiffers('draft-2', 'form')).toBe(false);
+    expect(finishedFormDiffers('missing', 'form')).toBe(false);
   });
 });

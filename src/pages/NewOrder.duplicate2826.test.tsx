@@ -521,6 +521,27 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     expect(requestRecord?.intent.draftId).toBe(newId);
   });
 
+  it('keeps changed edits on this page only when another tab has a saved draft', async () => {
+    seedDraft(EDITED_NOTES);
+    await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const oldId = String(savedDraft()?.draftId);
+    markDraftFinished(oldId, 'order-5', newOrderFormSignature({ ...savedDraft(), notes: ORIGINAL_NOTES } as Parameters<typeof newOrderFormSignature>[0]));
+    const key = 'crx_form_draft_new-order';
+    const otherDraft = JSON.parse(window.localStorage.getItem(key)!);
+    otherDraft.data = { ...otherDraft.data, draftId: 'another-tab-draft', notes: 'Other tab notes' };
+    const otherStored = JSON.stringify(otherDraft);
+    window.localStorage.setItem(key, otherStored);
+    press();
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/on this page only/)));
+    expect(createCalls()).toHaveLength(0);
+    expect(window.localStorage.getItem(key)).toBe(otherStored);
+    expect(notesField()).toHaveValue(EDITED_NOTES);
+    H.createReplies.push(lostReply);
+    press();
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+  });
+
   it('refuses an identical form with a finished signature', async () => {
     seedDraft();
     await openFilledForm();

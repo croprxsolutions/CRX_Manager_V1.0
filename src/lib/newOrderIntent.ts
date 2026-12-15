@@ -150,10 +150,23 @@ const ID_CHARS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
 /** The same id rebuilt from our own characters: CodeQL reads the create reply as sensitive (its RPC name says "credit"). */
 export const plainId = (id: string): string => Array.from(id, (c) => ID_CHARS.charAt(ID_CHARS.indexOf(c))).join('');
 
+function hashFormSignature(value: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
 export function markDraftFinished(draftId: string, orderId: string, formSignature?: string): void {
   try {
     const all = readFinished();
-    window.localStorage.setItem(FINISHED_KEY, JSON.stringify({ ...all, [draftId]: { orderId: plainId(orderId), atMs: Date.now(), done: all[draftId]?.done === true, ...(formSignature !== undefined ? { sig: formSignature } : {}) } }));
+    window.localStorage.setItem(FINISHED_KEY, JSON.stringify({ ...all, [draftId]: { orderId: plainId(orderId), atMs: Date.now(), done: all[draftId]?.done === true, ...(formSignature !== undefined ? { sig: hashFormSignature(formSignature) } : {}) } }));
   } catch {
     // Storage full or unavailable: the saved request itself still blocks a second send.
   }
@@ -179,8 +192,10 @@ export function findFinishedOrder(draftId: string): string | null {
   return readFinished()[draftId]?.orderId ?? null;
 }
 
-export function findFinishedSignature(draftId: string): string | null {
-  return readFinished()[draftId]?.sig ?? null;
+export function finishedFormDiffers(draftId: string, formSignature: string): boolean {
+  const sig = readFinished()[draftId]?.sig;
+  // A hash collision only refuses a changed form as identical, the safe direction.
+  return typeof sig === 'string' && sig !== hashFormSignature(formSignature);
 }
 
 /** One Create press at a time per signed-in person across tabs; without the Web Locks API the press just runs. */

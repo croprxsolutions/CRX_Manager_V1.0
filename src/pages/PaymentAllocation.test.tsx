@@ -122,6 +122,10 @@ describe('PaymentAllocation page', () => {
     expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
     expect(mockToast).not.toHaveBeenCalled();
 
+    fireEvent.change(amount, { target: { value: '90071992547410.123' } });
+    expect(screen.getByText('Enter an amount with no more than two decimal places.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
+
     fireEvent.change(amount, { target: { value: '12.34' } });
     expect(screen.queryByText('Enter an amount with no more than two decimal places.')).not.toBeInTheDocument();
     expect(amount).toHaveAttribute('aria-invalid', 'false');

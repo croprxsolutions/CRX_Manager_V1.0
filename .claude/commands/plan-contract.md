@@ -54,6 +54,8 @@ Write `docs/plans/<YYYY-MM-DD>-<slug>-CONTRACT.md`, or add a "Behavior contract"
 
 ## Step 3: One cold challenge, then settle
 
+For an eligible [Cloud 84 staging fix](../../docs/loops/cloud-staging-84.md), use the campaign's independent Codex challenger for the packet below in place of the host assignments. Keep the prompt, evidence, settlement, recheck limit and all remaining steps. Check eligibility again if scope changes.
+
 Give the other model the contract plus its sources: the relevant schema lines, RPC bodies, policies and screen code, with file paths. Include brief, evidence-backed reasons for key constraints. Leave out the author, any self-assessment, and any request to approve.
 
 - **From Claude:** use the `codex` skill with `gpt-6.3-astra` at `high` and its packet method.

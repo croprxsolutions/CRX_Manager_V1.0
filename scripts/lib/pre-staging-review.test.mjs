@@ -35,5 +35,5 @@ try {
 } finally { rmSync(dir, { recursive: true, force: true }); }
 
 assert.equal(preStagingLine([{ filename: 'src/a.ts' }], [], now), null, 'no migration, no line');
-assert.equal(preStagingLine([{ filename: 'supabase/migrations/1_x.sql', sql: null }], [], now), null, 'unreadable SQL is the Taha gate\'s job');
+assert.match(preStagingLine([{ filename: 'supabase/migrations/1_x.sql', sql: null }], [], now), /MISSING/, 'unreadable SQL counts as unreviewed');
 console.log('pre-staging-review tests passed');

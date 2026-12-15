@@ -36,14 +36,15 @@ export function unreviewedMigrations(files, dirs, nowMs = Date.now()) {
     }
   }
   return (files || [])
-    .filter((e) => /^supabase\/migrations\/[^/]+\.sql$/i.test(e.filename) && typeof e.sql === 'string')
-    .filter((e) => !proofs.some((p) => preStagingProofCovers(p, sqlHash(e.sql), nowMs)))
+    .filter((e) => /^supabase\/migrations\/[^/]+\.sql$/i.test(e.filename))
+    // Unreadable SQL (null) cannot be matched to a proof, so it counts as unreviewed.
+    .filter((e) => typeof e.sql !== 'string' || !proofs.some((p) => preStagingProofCovers(p, sqlHash(e.sql), nowMs)))
     .map((e) => e.filename);
 }
 
 /** The pr-readiness line. Null when the PR changes no readable migration. */
 export function preStagingLine(files, dirs, nowMs = Date.now()) {
-  const migrations = (files || []).filter((e) => /^supabase\/migrations\/[^/]+\.sql$/i.test(e.filename) && typeof e.sql === 'string');
+  const migrations = (files || []).filter((e) => /^supabase\/migrations\/[^/]+\.sql$/i.test(e.filename));
   if (!migrations.length) return null;
   const missing = unreviewedMigrations(files, dirs, nowMs);
   if (!missing.length) return `  pre-staging apply review: CLEAN for ${migrations.length} migration(s)`;

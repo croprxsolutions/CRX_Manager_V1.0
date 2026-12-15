@@ -24,7 +24,7 @@
 //   the caller's say-so is assertion, not evidence. The subagent reviewers
 //   still run per /migration-review (their findings drive the fix loop); the
 //   machine verdict here is what makes the stamped proof evidence.
-import { writeFileSync, mkdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdirSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
@@ -280,6 +280,12 @@ for (const name of names) {
   // One read supplies BOTH the attached review bytes and their hash. The final
   // disk hash below remains the TOCTOU check for edits during the review.
   const { migrationSql, queryHash } = snapshotMigrationSql(migFile);
+  // A re-review that fails must not leave an older clean review of the same bytes (kept under a pre-restamp name) visible.
+  if (preStaging) {
+    for (const f of readdirSync(stateDir).filter((n) => /^pre-staging-review-.*\.json$/.test(n))) {
+      try { if (JSON.parse(readFileSync(path.join(stateDir, f), 'utf8')).queryHash === queryHash) rmSync(path.join(stateDir, f), { force: true }); } catch { /* unreadable: ignored */ }
+    }
+  }
 
   const outOfOrder = preStaging ? null : await orderingRefusal(name, migrationSql);
   if (outOfOrder) {

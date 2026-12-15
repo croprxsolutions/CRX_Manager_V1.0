@@ -127,7 +127,7 @@ const FINISHED_KEY = 'crx_new_order_finished';
 const FINISHED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Only well-formed, recent entries count: a hand-edited or old value is ignored, never trusted.
-function readFinished(): Record<string, { orderId: string; atMs: number; done?: boolean }> {
+function readFinished(): Record<string, { orderId: string; atMs: number; done?: boolean; sig?: string }> {
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(FINISHED_KEY) ?? '{}');
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -136,7 +136,10 @@ function readFinished(): Record<string, { orderId: string; atMs: number; done?: 
       const e = entry as { orderId?: unknown; atMs?: unknown } | null;
       return !!e && typeof e.orderId === 'string' && e.orderId.length > 0
         && typeof e.atMs === 'number' && Number.isFinite(e.atMs) && now - e.atMs < FINISHED_KEEP_MS;
-    })) as Record<string, { orderId: string; atMs: number; done?: boolean }>;
+    }).map(([id, entry]) => {
+      const { sig, ...rest } = entry as { orderId: string; atMs: number; done?: boolean; sig?: unknown };
+      return [id, { ...rest, ...(typeof sig === 'string' ? { sig } : {}) }];
+    })) as Record<string, { orderId: string; atMs: number; done?: boolean; sig?: string }>;
   } catch {
     return {};
   }
@@ -147,10 +150,10 @@ const ID_CHARS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
 /** The same id rebuilt from our own characters: CodeQL reads the create reply as sensitive (its RPC name says "credit"). */
 export const plainId = (id: string): string => Array.from(id, (c) => ID_CHARS.charAt(ID_CHARS.indexOf(c))).join('');
 
-export function markDraftFinished(draftId: string, orderId: string): void {
+export function markDraftFinished(draftId: string, orderId: string, formSignature?: string): void {
   try {
     const all = readFinished();
-    window.localStorage.setItem(FINISHED_KEY, JSON.stringify({ ...all, [draftId]: { orderId: plainId(orderId), atMs: Date.now(), done: all[draftId]?.done === true } }));
+    window.localStorage.setItem(FINISHED_KEY, JSON.stringify({ ...all, [draftId]: { orderId: plainId(orderId), atMs: Date.now(), done: all[draftId]?.done === true, ...(formSignature !== undefined ? { sig: formSignature } : {}) } }));
   } catch {
     // Storage full or unavailable: the saved request itself still blocks a second send.
   }
@@ -174,6 +177,10 @@ export function effectsRanFor(draftId: string): boolean {
 /** The order this draft already made, or null. */
 export function findFinishedOrder(draftId: string): string | null {
   return readFinished()[draftId]?.orderId ?? null;
+}
+
+export function findFinishedSignature(draftId: string): string | null {
+  return readFinished()[draftId]?.sig ?? null;
 }
 
 /** One Create press at a time per signed-in person across tabs; without the Web Locks API the press just runs. */

@@ -35,6 +35,7 @@ import {
   buildDirectArgs,
   buildRushArgs,
   findFinishedOrder,
+  findFinishedSignature,
   isNewOrderRequest,
   markDraftFinished,
   markEffectsRan,
@@ -641,11 +642,11 @@ export default function NewOrder() {
   };
 
   // The form is not what was sent: it becomes a new sale. Another tab's newer draft is never overwritten here.
-  const keepAsNewSale = (request: NewOrderRequest) => {
+  const keepAsNewSale = (oldDraftId: string) => {
     const nextDraftId = crypto.randomUUID();
     setDraftId(nextDraftId);
     const storedDraftId = readStoredDraftId();
-    if (storedDraftId === request.draftId || storedDraftId === null) flushDraftNow({ ...liveFormRef.current, draftId: nextDraftId });
+    if (storedDraftId === oldDraftId || storedDraftId === null) flushDraftNow({ ...liveFormRef.current, draftId: nextDraftId });
   };
 
   // Success, in the order that can never send the old form twice: the saved draft first, then the saved request.
@@ -657,7 +658,7 @@ export default function NewOrder() {
     const storedDraftId = readStoredDraftId();
     let cleanupFailed = false;
     const effectsAlreadyRun = effectsRanFor(request.draftId);
-    markDraftFinished(request.draftId, orderId);
+    markDraftFinished(request.draftId, orderId, request.formSignature);
     if (liveSignature === request.formSignature) {
       // The form on screen IS the order just made: never kept under a new id, where the finished check could not see it
       // (Sol r2 HIGH). Another tab's draft, or none (another tab already cleared it), is left alone.
@@ -670,7 +671,7 @@ export default function NewOrder() {
         rekeyStoredDraft(crypto.randomUUID());
       }
     } else {
-      keepAsNewSale(request);
+      keepAsNewSale(request.draftId);
     }
     try {
       await hook.resolveIntent();
@@ -734,7 +735,7 @@ export default function NewOrder() {
     }
     // Edited while the cleanup and follow-up work above ran: the first look could not see it, so it is kept the same way (Sol r3).
     if (newOrderFormSignature(liveFormRef.current) !== sent.startSignature) {
-      keepAsNewSale(request);
+      keepAsNewSale(request.draftId);
       setFinishedOrder({ orderId, kept: true });
       toast('warning', 'An earlier order was created. Your newer changes stay on this page as a new draft (saved drafts last 4 hours).');
       return;
@@ -799,9 +800,16 @@ export default function NewOrder() {
   };
 
   // True (and the notice shown) when this draft's order already exists, so a refused or stale press says so plainly.
-  const reportAlreadyCreated = (forDraftId: string) => {
+  const reportAlreadyCreated = (forDraftId: string, formSignature?: string) => {
     const orderId = findFinishedOrder(forDraftId);
     if (!orderId) return false;
+    const finishedSignature = findFinishedSignature(forDraftId);
+    if (formSignature !== undefined && typeof finishedSignature === 'string' && finishedSignature !== formSignature) {
+      keepAsNewSale(forDraftId);
+      setFinishedOrder({ orderId, kept: true });
+      toast('warning', 'An earlier order was created from this draft. Your changes were not sent; they stay on this page as a new draft. Press Create again to make them a new order.');
+      return true;
+    }
     setFinishedOrder({ orderId, kept: false });
     toast('warning', 'This order was already created. Nothing was sent.');
     return true;
@@ -894,7 +902,7 @@ export default function NewOrder() {
 
   // The presses that never start a new sale: a waiting request, an unreadable one, Finish with nothing waiting, an order already made.
   // Returns true when the press was settled here.
-  const settleWithoutNewSale = async (kind: 'create' | 'finish'): Promise<boolean> => {
+  const settleWithoutNewSale = async (kind: 'create' | 'finish', pressSignature: string): Promise<boolean> => {
     const saved = readSavedRequest();
     if (saved) {
       if (kind === 'create') {
@@ -916,7 +924,7 @@ export default function NewOrder() {
       return true;
     }
     // Another tab or an earlier press already made this draft's order: nothing is sent.
-    return reportAlreadyCreated(draftId);
+    return reportAlreadyCreated(draftId, pressSignature);
   };
 
   const otherModeTookDraft = async (hook: typeof directIntent, forDraftId: string) => {
@@ -930,7 +938,7 @@ export default function NewOrder() {
   };
 
   const pressInLock = async (kind: 'create' | 'finish', profileId: string, pressSignature: string) => {
-    if (await settleWithoutNewSale(kind)) return;
+    if (await settleWithoutNewSale(kind, pressSignature)) return;
 
     const totalCents = cleanFormTotalCents();
     if (totalCents === null) return;
@@ -976,7 +984,7 @@ export default function NewOrder() {
       if (!(error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT)) {
         Sentry.captureException(toSentryError(error), { extra: { context: 'persist_new_order_intent' } });
       }
-      if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT && reportAlreadyCreated(draftId)) return;
+      if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT && reportAlreadyCreated(draftId, pressSignature)) return;
       toast('error', error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT
         ? 'Another order request needs to be finished first. Reload this page, then use Finish previous order if it shows. Nothing was sent.'
         : 'Cannot safely save this order for a retry, so nothing was sent.');

@@ -7,7 +7,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { IDBFactory } from 'fake-indexeddb';
 import NewOrder from './NewOrder';
 import { BelowCostApprovalHandledError } from '../lib/belowCostApproval';
-import { markDraftFinished } from '../lib/newOrderIntent';
+import { markDraftFinished, newOrderFormSignature } from '../lib/newOrderIntent';
 
 type RpcCall = { name: string; args: Record<string, unknown> };
 type RpcReply = { data: unknown; error: unknown };
@@ -492,6 +492,40 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     await openFilledForm();
     await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
     markDraftFinished(String(savedDraft()?.draftId), 'order-5');
+    press();
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/already created/i)));
+    expect(createCalls()).toHaveLength(0);
+  });
+
+  it('keeps a changed form as a new draft and requires another Create press', async () => {
+    seedDraft(EDITED_NOTES);
+    await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const oldId = String(savedDraft()?.draftId);
+    markDraftFinished(oldId, 'order-5', newOrderFormSignature({ ...savedDraft(), notes: ORIGINAL_NOTES } as Parameters<typeof newOrderFormSignature>[0]));
+    press();
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/were not sent/)));
+    expect(createCalls()).toHaveLength(0);
+    expect(screen.getByText(/Your newer changes stay on this page as a new draft/)).toBeInTheDocument();
+    expect(notesField()).toHaveValue(EDITED_NOTES);
+    expect(savedNotes()).toBe(EDITED_NOTES);
+    const newId = savedDraft()?.draftId;
+    expect(newId).toBeTruthy();
+    expect(newId).not.toBe(oldId);
+    H.createReplies.push(lostReply);
+    press();
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    const requestRecord = Object.values(window.localStorage)
+      .map((raw) => { try { return JSON.parse(raw); } catch { return null; } })
+      .find((record) => record?.idempotencyKey === createCalls()[0].args.p_idempotency_key);
+    expect(requestRecord?.intent.draftId).toBe(newId);
+  });
+
+  it('refuses an identical form with a finished signature', async () => {
+    seedDraft();
+    await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    markDraftFinished(String(savedDraft()?.draftId), 'order-5', newOrderFormSignature(savedDraft() as Parameters<typeof newOrderFormSignature>[0]));
     press();
     await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/already created/i)));
     expect(createCalls()).toHaveLength(0);

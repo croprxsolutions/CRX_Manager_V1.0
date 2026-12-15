@@ -35,7 +35,7 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
         FROM jsonb_array_elements(p_label->'ingredients') j
         JOIN public.active_ingredients f ON f.id=(j->>'ingredient_id')::uuid)),
     -- A successful result applies to the registration even when requested from a different family.
-    'registration_checks', (SELECT count(*) FROM public.epa_lookups l
+    'registration_checks', (SELECT jsonb_agg(l.id ORDER BY l.id) FROM public.epa_lookups l
       WHERE l.epa_registration=n.reg AND l.status='recorded'
         AND NOT EXISTS (SELECT FROM public.epa_lookup_failures f WHERE f.lookup_id=l.id)),
     'proposals', (SELECT jsonb_agg(jsonb_build_array(c.id,c.proposal_version) ORDER BY c.id)
@@ -391,6 +391,19 @@ BEGIN
           OR (r.label_decimal_places IS NOT NULL AND public._cmp_precision_current(r)
               AND r.label_decimal_places <> scale((j->>'printed_strength')::numeric)))
     ) THEN RAISE EXCEPTION 'CMP_INVALID: The saved strength or printed decimal places differ. Correct it from the label before verification.'; END IF;
+    -- A confirmed size on this registration establishes the complete family list.
+    -- Existing rows were checked above for omissions and conflicting strengths.
+    IF cardinality(ids) > (SELECT count(*) FROM public.product_parent_ingredients
+                            WHERE parent_id=p_parent_id AND status='active')
+       AND EXISTS (
+         SELECT FROM public.product_parent_members m
+         JOIN public.products s ON s.id=m.product_id AND s.is_active
+         JOIN public.product_parents pp ON pp.id=m.parent_id
+         WHERE m.parent_id=p_parent_id
+           AND coalesce(public._normalize_epa_registration(s.epa_registration),
+                        public._normalize_epa_registration(pp.generic_epa_registration))=p_label->>'registration'
+           AND public._cmp_epa_problem(p_parent_id,s.id) IS NULL
+       ) THEN RAISE EXCEPTION 'CMP_INVALID: Match the confirmed ingredient list for this registration.'; END IF;
     -- Apply the same total cap as product weights when the label prints pounds directly.
     IF mass>(CASE WHEN form='dry' THEN 1 ELSE coalesce(density,20) END) THEN RAISE EXCEPTION 'CMP_INVALID: Combined strength exceeds product weight.'; END IF;
     IF EXISTS (SELECT FROM public.product_parent_ingredients WHERE parent_id=p_parent_id AND status='active'
@@ -1119,6 +1132,9 @@ BEGIN
   IF v_result IS NOT NULL THEN RETURN v_result; END IF;
 
   PERFORM public._cmp_lock_choices(p_parent_id, NULL);
+  PERFORM 1 FROM public.product_parents WHERE id IN (
+    SELECT brand_parent_id FROM public.cmp_effective_copies WHERE picked_parent_id=p_parent_id
+  ) ORDER BY id FOR SHARE NOWAIT;
   SELECT * INTO v_row FROM public.cmp_generic_parents WHERE parent_id = p_parent_id FOR UPDATE;
   v_version := coalesce(v_row.row_version, 1);
   IF p_expected_row_version IS DISTINCT FROM v_version THEN

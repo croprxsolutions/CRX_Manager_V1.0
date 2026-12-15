@@ -471,6 +471,27 @@ BEGIN
       END;
       RAISE SQLSTATE 'P9001';
     EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+    -- An independently verified sibling establishes the complete ingredient set for this registration.
+    BEGIN
+      INSERT INTO public.product_parent_ingredients
+        (parent_id,ingredient_id,strength_value,strength_unit,strength_basis,source,source_note,created_by,updated_by)
+        VALUES(p,'7c7a0000-0000-4000-8000-000000000003',0.209,'lb_per_gal','active_ingredient','label','Proof',actor,actor);
+      INSERT INTO public.epa_lookups(parent_id,epa_registration,link_kind,link_id,registration_version,
+        chemistry_version,status,requested_by,requested_at,recorded_at)
+        VALUES(p,'90000-1001','size',sample,1,1,'recorded',actor,clock_timestamp(),clock_timestamp()) RETURNING id INTO lookup;
+      INSERT INTO public.epa_chemistry_proposals(lookup_id,parent_id,epa_registration,link_kind,link_id,
+        registration_version,chemistry_version,status,epa_input,items,epa_summary,decided_by,decided_at,created_by)
+        VALUES(lookup,p,'90000-1001','size',sample,1,1,'committed',
+          '{"ingredients":[{"name":"CMP2 Proof Mesotrione","key":"name:CMP2 Proof Mesotrione","conflict":false,"ambiguous":false}]}',
+          '[]','{}',actor,clock_timestamp(),actor);
+      IF public._cmp_epa_problem(p,sample) IS NOT NULL THEN RAISE EXCEPTION 'Expected confirmed sibling %',public._cmp_epa_problem(p,sample); END IF;
+      PERFORM public.preview_cmp_label(p,1,jsonb_set(original,'{ingredients}',jsonb_build_array(original#>'{ingredients,2}')));
+      BEGIN
+        PERFORM public.preview_cmp_label(p,1,original);
+        RAISE EXCEPTION 'Additional ingredients accepted beside a confirmed sibling';
+      EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Match the confirmed ingredient list%' THEN RAISE; END IF; END;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
     BEGIN
       UPDATE public.epa_registrations SET label_url=original->>'label_url' WHERE epa_registration='90000-1001';
       IF public._cmp_manual_chemistry(p,covered) IS NOT NULL THEN RAISE EXCEPTION 'New registry link retained review'; END IF;

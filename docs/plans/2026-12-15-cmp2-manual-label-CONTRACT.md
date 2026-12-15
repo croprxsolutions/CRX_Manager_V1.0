@@ -39,3 +39,5 @@ A rejected conflict still counts as unresolved per the approved conflict rule. P
 
 ## Implementation boundaries
 Manual approval is scoped to the selected sizes. Reusing, deactivating or relabeling one size expires only that size. The separate acid fields accept only the glyphosate isopropylamine salt and glyphosate acid pair by CAS, both explicitly printed in pounds per gallon. A missing registry label link cannot establish printed precision for a close match. An admin must keep using the current page to edit picks saved on that page. The older page retains its original choices for rollback.
+
+Mason approved the correction rule on December 15. An admin must withdraw an existing manual review before changing the printed ingredient facts, including strengths and their precision. Keep that action available after package retirement. A replacement may reuse the same facts in any order. Keep separately printed glyphosate acid on the salt row. Private rep experiments stay independent.

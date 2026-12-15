@@ -92,6 +92,7 @@ BEGIN
   PERFORM public._cmp_authorize(true);
   RETURN jsonb_build_object('parents',COALESCE((
     SELECT jsonb_agg(jsonb_build_object('parent_id',pp.id,'name',pp.name,'revision',COALESCE(e.revision,0),
+      'can_withdraw',coalesce(e.dependencies <> '{}'::jsonb,false),
       'sizes',coalesce(s.sizes,'[]'::jsonb)) ORDER BY pp.name,pp.id)
     FROM public.product_parents pp
     LEFT JOIN LATERAL (SELECT revision,dependencies FROM public.cmp_label_events WHERE parent_id=pp.id
@@ -391,6 +392,10 @@ BEGIN
           OR (r.label_decimal_places IS NOT NULL AND public._cmp_precision_current(r)
               AND r.label_decimal_places <> scale((j->>'printed_strength')::numeric)))
     ) THEN RAISE EXCEPTION 'CMP_INVALID: The saved strength or printed decimal places differ. Correct it from the label before verification.'; END IF;
+    IF (SELECT count(DISTINCT cas) FROM public.active_ingredients
+        WHERE id=ANY(ids) AND cas IN ('38641-94-0','1071-83-6'))=2 THEN
+      RAISE EXCEPTION 'CMP_INVALID: Enter the printed acid equivalent on the glyphosate salt row.';
+    END IF;
     -- The confirmed list belongs to this family and registration, even if the
     -- original package was retired. The omission check below also prevents swaps.
     IF cardinality(ids) > (SELECT count(*) FROM public.product_parent_ingredients
@@ -404,6 +409,13 @@ BEGIN
     IF mass>(CASE WHEN form='dry' THEN 1 ELSE coalesce(density,20) END) THEN RAISE EXCEPTION 'CMP_INVALID: Combined strength exceeds product weight.'; END IF;
     IF EXISTS (SELECT FROM public.product_parent_ingredients WHERE parent_id=p_parent_id AND status='active'
                AND NOT (ingredient_id=ANY(ids))) THEN RAISE EXCEPTION 'CMP_INVALID: Existing ingredient omitted.'; END IF;
+    -- A package replacement can change covered sizes, never the last manual list.
+    -- Sort the rows so order is immaterial. Printed strengths stay exact strings.
+    IF prior.dependencies <> '{}'::jsonb AND
+       (SELECT jsonb_agg(i ORDER BY i) FROM jsonb_array_elements(prior.label->'ingredients') i)
+       IS DISTINCT FROM
+       (SELECT jsonb_agg(i ORDER BY i) FROM jsonb_array_elements(p_label->'ingredients') i)
+    THEN RAISE EXCEPTION 'CMP_INVALID: Withdraw the previous verification before correcting label facts.'; END IF;
   ELSE RAISE EXCEPTION 'CMP_INVALID: Unknown action.';
   END IF;
   impact := public._cmp_impact_v2(p_parent_id,true) || jsonb_build_object('current_product_ids',

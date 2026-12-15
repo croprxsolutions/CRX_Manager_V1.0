@@ -435,7 +435,9 @@ BEGIN
           WHERE id='7c7a0000-0000-4000-8000-000000000007';
         label_input := jsonb_set(label_input,'{ingredients}',
           '[{"ingredient_id":"7c7a0000-0000-4000-8000-000000000007","printed_strength":"80.0","basis":"active_ingredient","unit":"pct_ww"}]');
-        review := public._cmp_label_prepare(ref,1,label_input);
+        review := public.preview_cmp_label(ref,1,req);
+        PERFORM public.save_cmp_label(ref,1,req,review->>'fingerprint',gen_random_uuid()::text);
+        review := public._cmp_label_prepare(ref,2,label_input);
         IF (review->'chemistry' @> '[{"strength":3,"precision_step":0.00375,"calculated":true}]') IS NOT TRUE
           THEN RAISE EXCEPTION 'Incorrect density or approved fraction %',review; END IF;
       END;
@@ -459,20 +461,59 @@ BEGIN
       BEGIN
         SELECT jsonb_set(label,'{ingredients}',original->'ingredients') INTO STRICT mixed FROM public.cmp_label_events
           WHERE parent_id=candidate AND revision=1;
-        review := public.preview_cmp_label(candidate,1,mixed);
-        PERFORM public.save_cmp_label(candidate,1,mixed,review->>'fingerprint',gen_random_uuid()::text);
+        review := public.preview_cmp_label(candidate,1,req);
+        PERFORM public.save_cmp_label(candidate,1,req,review->>'fingerprint',gen_random_uuid()::text);
+        review := public.preview_cmp_label(candidate,2,mixed);
+        PERFORM public.save_cmp_label(candidate,2,mixed,review->>'fingerprint',gen_random_uuid()::text);
         IF public._cmp_copy_problem_v2(p,size_id) IS NOT NULL THEN RAISE EXCEPTION 'Exact copy refused'; END IF;
         -- Same strengths, but metolachlor is not S-metolachlor.
         mixed := jsonb_set(mixed,'{ingredients,1,ingredient_id}','"7c7a0000-0000-4000-8000-000000000006"');
-        review := public.preview_cmp_label(candidate,2,mixed);
-        PERFORM public.save_cmp_label(candidate,2,mixed,review->>'fingerprint',gen_random_uuid()::text);
+        review := public.preview_cmp_label(candidate,3,req);
+        PERFORM public.save_cmp_label(candidate,3,req,review->>'fingerprint',gen_random_uuid()::text);
+        review := public.preview_cmp_label(candidate,4,mixed);
+        PERFORM public.save_cmp_label(candidate,4,mixed,review->>'fingerprint',gen_random_uuid()::text);
         IF public._cmp_copy_problem_v2(p,size_id) IS DISTINCT FROM 'Copy chemicals or strengths differ'
           THEN RAISE EXCEPTION 'Different ingredient treated as the same'; END IF;
       END;
       RAISE SQLSTATE 'P9001';
     EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+    BEGIN
+      DECLARE
+        replacement jsonb := jsonb_set(original,'{product_ids}',jsonb_build_array(sample));
+      BEGIN
+        review := public.preview_product_active_change(ARRAY[covered,sibling],false);
+        PERFORM public.set_product_active(ARRAY[covered,sibling],false,review->>'review_token',gen_random_uuid()::text);
+        IF NOT EXISTS (SELECT FROM jsonb_array_elements(public.list_cmp_label_options()->'parents') j
+                       WHERE j->>'parent_id'=p::text AND j->>'can_withdraw'='true')
+          THEN RAISE EXCEPTION 'Withdrawal lost after retirement'; END IF;
+        PERFORM public.preview_cmp_label(p,1,replacement);
+        PERFORM public.preview_cmp_label(p,1,jsonb_set(replacement,'{ingredients}',
+          jsonb_build_array(original#>'{ingredients,2}',original#>'{ingredients,0}',original#>'{ingredients,1}')));
+        BEGIN
+          PERFORM public.preview_cmp_label(p,1,jsonb_set(replacement,'{ingredients,0,printed_strength}','"2.090"'));
+          RAISE EXCEPTION 'Replacement changed printed precision';
+        EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Withdraw%' THEN RAISE; END IF; END;
+        BEGIN
+          PERFORM public.preview_cmp_label(p,1,replacement #- '{ingredients,2}');
+          RAISE EXCEPTION 'Replacement review lost an ingredient';
+        EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Withdraw%' THEN RAISE; END IF; END;
+        review := public.preview_cmp_label(p,1,req);
+        PERFORM public.save_cmp_label(p,1,req,review->>'fingerprint',gen_random_uuid()::text);
+        replacement := replacement #- '{ingredients,2}';
+        review := public.preview_cmp_label(p,2,replacement);
+        PERFORM public.save_cmp_label(p,2,replacement,review->>'fingerprint',gen_random_uuid()::text);
+      END;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+    BEGIN
+      PERFORM public.preview_cmp_label(p,1,jsonb_set(original,'{ingredients}',(original->'ingredients') ||
+        '[{"ingredient_id":"7c7a0000-0000-4000-8000-000000000007","printed_strength":"5.4","basis":"active_ingredient","unit":"lb_per_gal"}]'::jsonb));
+      RAISE EXCEPTION 'Duplicate acid and salt were accepted';
+    EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Enter the printed acid%' THEN RAISE; END IF; END;
     -- An independently verified sibling establishes the complete ingredient set for this registration.
     BEGIN
+      review := public.preview_cmp_label(p,1,req);
+      PERFORM public.save_cmp_label(p,1,req,review->>'fingerprint',gen_random_uuid()::text);
       INSERT INTO public.product_parent_ingredients
         (parent_id,ingredient_id,strength_value,strength_unit,strength_basis,source,source_note,created_by,updated_by)
         VALUES(p,'7c7a0000-0000-4000-8000-000000000003',0.209,'lb_per_gal','active_ingredient','label','Proof',actor,actor);
@@ -485,23 +526,25 @@ BEGIN
           '{"ingredients":[{"name":"CMP2 Proof Mesotrione","key":"name:CMP2 Proof Mesotrione","conflict":false,"ambiguous":false}]}',
           '[]','{}',actor,clock_timestamp(),actor);
       IF public._cmp_epa_problem(p,sample) IS NOT NULL THEN RAISE EXCEPTION 'Expected confirmed sibling %',public._cmp_epa_problem(p,sample); END IF;
-      PERFORM public.preview_cmp_label(p,1,jsonb_set(original,'{ingredients}',jsonb_build_array(original#>'{ingredients,2}')));
+      PERFORM public.preview_cmp_label(p,2,jsonb_set(original,'{ingredients}',jsonb_build_array(original#>'{ingredients,2}')));
       BEGIN
-        PERFORM public.preview_cmp_label(p,1,original);
+        PERFORM public.preview_cmp_label(p,2,original);
         RAISE EXCEPTION 'Additional ingredients accepted beside a confirmed sibling';
       EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Match the confirmed ingredient list%' THEN RAISE; END IF; END;
       review := public.preview_product_active_change(ARRAY[sample],false);
       PERFORM public.set_product_active(ARRAY[sample],false,review->>'review_token',gen_random_uuid()::text);
       IF NOT EXISTS (SELECT FROM public.products WHERE id=sample AND NOT is_active)
         THEN RAISE EXCEPTION 'Retired size fixture missing'; END IF;
-      PERFORM public.preview_cmp_label(p,1,jsonb_set(original,'{ingredients}',jsonb_build_array(original#>'{ingredients,2}')));
+      PERFORM public.preview_cmp_label(p,2,jsonb_set(original,'{ingredients}',jsonb_build_array(original#>'{ingredients,2}')));
       BEGIN
-        PERFORM public.preview_cmp_label(p,1,original);
+        PERFORM public.preview_cmp_label(p,2,original);
         RAISE EXCEPTION 'Additional ingredients accepted after last confirmed size retired';
       EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Match the confirmed ingredient list%' THEN RAISE; END IF; END;
       RAISE SQLSTATE 'P9001';
     EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
     BEGIN
+      review := public.preview_cmp_label(p,1,req);
+      PERFORM public.save_cmp_label(p,1,req,review->>'fingerprint',gen_random_uuid()::text);
       UPDATE public.epa_registrations SET label_url=original->>'label_url' WHERE epa_registration='90000-1001';
       IF public._cmp_manual_chemistry(p,covered) IS NOT NULL THEN RAISE EXCEPTION 'New registry link retained review'; END IF;
       INSERT INTO public.product_parent_ingredients
@@ -512,9 +555,9 @@ BEGIN
         FROM public.epa_registrations WHERE epa_registration='90000-1001';
       IF NOT EXISTS (SELECT FROM public.product_parent_ingredients r WHERE r.parent_id=p AND public._cmp_precision_current(r))
         THEN RAISE EXCEPTION 'Missing current printed precision fixture'; END IF;
-      PERFORM public.preview_cmp_label(p,1,jsonb_set(original,'{ingredients,0,printed_strength}','"2.090"'));
+      PERFORM public.preview_cmp_label(p,2,jsonb_set(original,'{ingredients,0,printed_strength}','"2.090"'));
       BEGIN
-        PERFORM public.preview_cmp_label(p,1,original);
+        PERFORM public.preview_cmp_label(p,2,original);
         RAISE EXCEPTION 'Verified printed precision was lost';
       EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: The saved strength%' THEN RAISE; END IF; END;
       RAISE SQLSTATE 'P9001';

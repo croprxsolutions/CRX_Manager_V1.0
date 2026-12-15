@@ -18,11 +18,11 @@ BEGIN
   END IF;
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', '6e70621c2c6b678f13e224ea591808ad', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', 'c79038b8f8193fa302e2743aa2bf894e', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.create_prepay_check_splits(uuid,text,jsonb,uuid,text,bigint,text)', '23867467579ea2f3eda73c4e0ba1adda', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', '8f3e31bbe2473c030fd778511ee153a4', true, '{postgres=X/postgres}'),
       ('public._normalize_check_ref_20261213(text)', 'cff81288ff23d158b29319054c43fe55', false, '{postgres=X/postgres}'),
-      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', 'e0dc17c6bd4048124b7b81eb2ba13666', false, '{postgres=X/postgres}')
+      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '39c081df29aa3eea03c93163a823e316', false, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL

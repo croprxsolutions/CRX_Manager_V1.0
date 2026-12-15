@@ -1,5 +1,5 @@
 -- Written 2026-12-14. Apply status is tracked in docs/reference/migrations.d/.
--- #3559 item 1: only check receipts match. Bind Record Anyway to the exact save and every current match.
+-- #3559 item 1: match checks separately from other referenced payments. Bind Record Anyway to the exact save and every current match.
 -- Reuse the existing request fingerprint helper. No public signature, replay, lock or audit changes.
 -- Rollback: scripts/smoke/20270429001200_check_receipt_scope_and_binding-reverse.sql. No stored receipts or logs change.
 -- caller-analysis: allocate_payment :: authenticated and service_role keep EXECUTE for the existing payment screens.
@@ -51,24 +51,28 @@ CREATE OR REPLACE FUNCTION public._check_duplicate_receipt_20261213(p_customer_i
  SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
+  v_is_check boolean := (p_request->>'payment_method') = 'check';
+  v_whitespace constant text := E' \t\n\r\f\013';
   v_nums text[];
   v_count integer;
   v_all jsonb;
   v_token text;
   v_detail jsonb;
 BEGIN
-  -- The request's numbers: every non-blank normalized value. None (or no customer or total) means nothing can match.
-  SELECT COALESCE(array_agg(DISTINCT x.n), '{}'::text[]) INTO v_nums
-    FROM (SELECT public._normalize_check_ref_20261213(r) AS n FROM unnest(p_refs) AS r) x
-   WHERE x.n <> '';
+  IF v_is_check THEN
+    SELECT COALESCE(array_agg(DISTINCT x.n), '{}'::text[]) INTO v_nums
+      FROM (SELECT public._normalize_check_ref_20261213(r) AS n FROM unnest(p_refs) AS r) x
+     WHERE x.n <> '';
+  ELSE
+    -- allocate_payment passes [check number, reference]. Only the reference counts here, punctuation included.
+    v_nums := ARRAY[lower(btrim(p_refs[2], v_whitespace))];
+    IF NULLIF(v_nums[1], '') IS NULL THEN RETURN NULL; END IF;
+  END IF;
   IF cardinality(v_nums) = 0 OR p_customer_id IS NULL OR p_total_cents IS NULL THEN
     RETURN NULL;
   END IF;
 
-  -- Earlier receipts are checks from Payment History (_payments_received_rows_20270410), for this
-  -- customer, at the same whole-check total, minus voided and returned ones. Two receipts match when their number sets
-  -- share a value, whichever field each came from.
-  -- NULL is an unknown method, not evidence of a check. Require an explicit check on both sides.
+  -- Match within the same method group at the whole receipt total. Unknown methods match neither group.
   WITH aud AS (
     -- this customer's prepay check creation audit rows only (the writer stores entity_type 'prepay_credit' and the customer id),
     -- read once and through the (entity_type, entity_id) index
@@ -76,13 +80,15 @@ BEGIN
       FROM public.financial_audit_log fal
      WHERE fal.operation_type = 'prepay_credit_created' AND fal.entity_type = 'prepay_credit' AND fal.entity_id = p_customer_id
   ), cand AS (
-    -- (a) an active payment (the whole check, including a part kept as prepay)
+    -- (a) an active payment, including any part kept as prepay
     SELECT 1 AS ord, 'payment'::text AS kind, a.id AS rid, a.payment_date AS pdate,
            COALESCE(a.total_payment_cents, a.total_allocated_cents)::bigint AS total,
-           ARRAY[public._normalize_check_ref_20261213(a.check_number), public._normalize_check_ref_20261213(a.reference_number)] AS nums,
-           COALESCE(NULLIF(a.check_number, ''), NULLIF(a.reference_number, '')) AS shown
+           CASE WHEN v_is_check THEN ARRAY[public._normalize_check_ref_20261213(a.check_number), public._normalize_check_ref_20261213(a.reference_number)]
+                ELSE ARRAY[lower(btrim(a.reference_number, v_whitespace))] END AS nums,
+           CASE WHEN v_is_check THEN COALESCE(NULLIF(a.check_number, ''), NULLIF(a.reference_number, ''))
+                ELSE a.reference_number END AS shown
       FROM public.allocation_sets a
-     WHERE a.customer_id = p_customer_id AND a.entity_type = 'payment' AND a.payment_method = 'check' AND a.is_active AND a.payment_date IS NOT NULL
+     WHERE a.customer_id = p_customer_id AND a.entity_type = 'payment' AND (a.payment_method = 'check') = v_is_check AND a.is_active AND a.payment_date IS NOT NULL
        AND COALESCE(a.total_payment_cents, a.total_allocated_cents) = p_total_cents
        AND NOT EXISTS (SELECT 1 FROM public.money_reversals mr WHERE mr.kind = 'returned_check' AND mr.allocation_set_id = a.id)
     UNION ALL
@@ -98,15 +104,16 @@ BEGIN
                    string_agg(DISTINCT COALESCE(NULLIF(pc.reference_number, ''), pc.source_reference), ', ') AS shown
               FROM (SELECT p.*, (SELECT a.id FROM aud a WHERE a.ids ? p.id::text ORDER BY a.id LIMIT 1) AS audit_id
                       FROM public.prepay_credits p
-                     WHERE p.customer_id = p_customer_id AND p.source_type = 'check' AND p.allocation_set_id IS NULL AND p.original_amount_cents > 0) pc
+                     WHERE v_is_check AND p.customer_id = p_customer_id AND p.source_type = 'check' AND p.allocation_set_id IS NULL AND p.original_amount_cents > 0) pc
              GROUP BY pc.created_at, pc.source_reference, pc.audit_id) b
      WHERE b.total = p_total_cents AND NOT b.returned
     UNION ALL
     -- (c) a live row of the old payments table (none live; Payment History still lists it)
     SELECT 3, 'legacy', p.id, p.payment_date, CASE WHEN p.amount BETWEEN -10000000000000 AND 10000000000000 THEN (p.amount * 100)::bigint END,
-           ARRAY[public._normalize_check_ref_20261213(p.reference_number)], NULLIF(p.reference_number, '')
+           CASE WHEN v_is_check THEN ARRAY[public._normalize_check_ref_20261213(p.reference_number)]
+                ELSE ARRAY[lower(btrim(p.reference_number, v_whitespace))] END, NULLIF(p.reference_number, '')
       FROM public.payments p
-     WHERE p.customer_id = p_customer_id AND p.payment_method = 'check' AND p.deleted_at IS NULL AND p.payment_date IS NOT NULL
+     WHERE p.customer_id = p_customer_id AND (p.payment_method = 'check') = v_is_check AND p.deleted_at IS NULL AND p.payment_date IS NOT NULL
        AND CASE WHEN p.amount BETWEEN -10000000000000 AND 10000000000000 THEN (p.amount * 100)::bigint END = p_total_cents
   ), hit AS (
     SELECT c.*, (SELECT x FROM unnest(c.nums) AS x WHERE x = ANY (v_nums) ORDER BY x LIMIT 1) AS matched
@@ -115,7 +122,7 @@ BEGIN
   SELECT count(*),
          jsonb_agg(jsonb_build_object('kind', h.kind, 'id', h.rid, 'payment_date', h.pdate, 'total_cents', h.total,
                                       'matched_number', h.matched, 'shown_number', h.shown,
-                                      'shown_differs', public._normalize_check_ref_20261213(h.shown) IS DISTINCT FROM h.matched)
+                                      'shown_differs', v_is_check AND public._normalize_check_ref_20261213(h.shown) IS DISTINCT FROM h.matched)
                    ORDER BY h.pdate DESC NULLS LAST, h.ord, h.rid)
     INTO v_count, v_all
     FROM hit h;
@@ -134,16 +141,23 @@ BEGIN
                              FROM jsonb_array_elements(v_all) AS e),
       'earlier_kind', v_all->0->>'kind',
       -- the number as typed in THIS request that matched (check number or reference, whichever it was)
-      'request_number', (SELECT r FROM unnest(p_refs) AS r WHERE public._normalize_check_ref_20261213(r) = v_all->0->>'matched_number' LIMIT 1),
+      'request_number', CASE WHEN v_is_check THEN
+        (SELECT r FROM unnest(p_refs) AS r WHERE public._normalize_check_ref_20261213(r) = v_all->0->>'matched_number' LIMIT 1)
+        ELSE p_refs[2] END,
       'earlier_date', v_all->0->>'payment_date');
   END IF;
 
   v_detail := jsonb_build_object(
     'kind', v_all->0->>'kind',
     'payment_date', v_all->0->>'payment_date',
+    'effective_payment_date', p_request->'payment_date',
     'match_count', v_count,
     'matches', (SELECT jsonb_agg(t.e - 'id' ORDER BY t.i) FROM (SELECT e, i FROM jsonb_array_elements(v_all) WITH ORDINALITY AS q(e, i) ORDER BY i LIMIT 5) t),
     'match_token', v_token);
+  IF NOT v_is_check THEN
+    RAISE EXCEPTION 'DUPLICATE_CHECK_RECEIPT: this customer already has a payment with the same reference number and amount. If this really is a second payment, reload the page and use Record Anyway.'
+      USING ERRCODE = 'P0001', DETAIL = v_detail::text;
+  END IF;
   RAISE EXCEPTION 'DUPLICATE_CHECK_RECEIPT: this customer already has a receipt with the same check number and amount. If this really is a second check, reload the page and use Record Anyway.'
     USING ERRCODE = 'P0001', DETAIL = v_detail::text;
 END;
@@ -287,18 +301,16 @@ BEGIN
   PERFORM check_period_open(p_payment_date);
 
   -- One check, one receipt (#3559 item 1). One lock per customer, shared with Prepay Credits, so two saves of the same
-  -- customer's check cannot both pass the test below. The lookup is its own statement AFTER the lock, so it sees the
+  -- customer's payment cannot both pass the test below. The lookup is its own statement AFTER the lock, so it sees the
   -- first save's commit. A refusal rolls everything back, including the retry-key claim, so Record Anyway reuses the key.
   PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || p_customer_id::text, 0));
-  IF p_payment_method = 'check' THEN
-    -- Record Anyway sends the resolved date explicitly even when the first save omitted it.
-    v_dup := public._check_duplicate_receipt_20261213(
-      p_customer_id, ARRAY[p_check_number, p_reference_number], p_total_cents,
-      p_confirm_duplicate_token, v_actor, 'allocate_payment', p_idempotency_key,
-      jsonb_build_object('payment_method', p_payment_method, 'payment_date', p_payment_date,
-                         'allocations', p_allocations, 'expected_open_invoices', p_expected_open_invoices,
-                         'notes', p_notes, 'performed_by', p_performed_by));
-  END IF;
+  -- Record Anyway sends the resolved date explicitly even when the first save omitted it.
+  v_dup := public._check_duplicate_receipt_20261213(
+    p_customer_id, ARRAY[p_check_number, p_reference_number], p_total_cents,
+    p_confirm_duplicate_token, v_actor, 'allocate_payment', p_idempotency_key,
+    jsonb_build_object('payment_method', p_payment_method, 'payment_date', p_payment_date,
+                       'allocations', p_allocations, 'expected_open_invoices', p_expected_open_invoices,
+                       'notes', p_notes, 'performed_by', p_performed_by));
 
   -- Stale invoice list (Mason, 2026-11-29): when the screen sends the open invoices it allocated against, they
   -- must still be exactly this customer's open invoices the caller may read, at those balances, or nothing is saved.
@@ -503,9 +515,10 @@ BEGIN
       related_entity_type, related_entity_id, customer_id
     ) VALUES (
       'duplicate_check_recorded_anyway',
-      'Check ' || COALESCE(v_dup->>'request_number', NULLIF(p_check_number, ''), NULLIF(p_reference_number, '')) || ' for $'
+      CASE WHEN p_payment_method = 'check' THEN 'Check ' ELSE 'Payment ' END || (v_dup->>'request_number') || ' for $'
         || (p_total_cents / 100.0)::numeric(12,2) || ' recorded again on purpose; an earlier ' || (v_dup->>'earlier_kind')
-        || ' dated ' || COALESCE(v_dup->>'earlier_date', 'an unknown date') || ' has the same check number and amount',
+        || ' dated ' || COALESCE(v_dup->>'earlier_date', 'an unknown date') || CASE WHEN p_payment_method = 'check'
+          THEN ' has the same check number and amount' ELSE ' has the same reference number and amount' END,
       v_actor, 'allocation_set', v_set_id, p_customer_id
     );
   END IF;
@@ -703,11 +716,11 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', '6e70621c2c6b678f13e224ea591808ad', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.allocate_payment(uuid,bigint,text,text,text,date,text,jsonb,uuid,text,jsonb,text)', 'c79038b8f8193fa302e2743aa2bf894e', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.create_prepay_check_splits(uuid,text,jsonb,uuid,text,bigint,text)', '23867467579ea2f3eda73c4e0ba1adda', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._create_prepay_check_splits_replay_impl_20261015(uuid,text,jsonb,uuid,text,bigint,text)', '8f3e31bbe2473c030fd778511ee153a4', true, '{postgres=X/postgres}'),
       ('public._normalize_check_ref_20261213(text)', 'cff81288ff23d158b29319054c43fe55', false, '{postgres=X/postgres}'),
-      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', 'e0dc17c6bd4048124b7b81eb2ba13666', false, '{postgres=X/postgres}')
+      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '39c081df29aa3eea03c93163a823e316', false, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL

@@ -14,6 +14,7 @@ const H = vi.hoisted(() => ({
   toast: vi.fn(),
   rpc: vi.fn(),
   captureException: vi.fn(),
+  resetKey: vi.fn(),
   logActivity: vi.fn(),
 }));
 
@@ -32,6 +33,7 @@ vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'admin', 
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: H.captureException } }));
 vi.mock('../../lib/activityLogger', () => ({ logActivity: H.logActivity }));
+vi.mock('../../hooks/useIdempotencyKey', () => ({ useIdempotencyKey: () => ({ getKey: () => 'idem-1', resetKey: H.resetKey }) }));
 
 // The picker's own search is covered elsewhere: here choosing the customer is one click.
 vi.mock('../customers/CustomerSearchPicker', () => ({
@@ -51,7 +53,6 @@ const saved = { data: { success: true, credit_ids: ['k1'], total_cents: 30000, s
 const splitCalls = () => H.rpc.mock.calls.filter(([name]) => name === 'create_prepay_check_splits');
 
 beforeEach(() => {
-  sessionStorage.clear();
   vi.clearAllMocks();
   H.tables = {
     customers: [{ id: 'c1', farm_name: 'Alpha Farm', is_active: true, prepay_balance_cents: 0 }],
@@ -77,27 +78,13 @@ async function submitCheck() {
 }
 
 describe('Prepay Credits: the database duplicate-check warning (#3559)', () => {
-  it('keeps a lost split save across reload and forgets it only after success', async () => {
-    H.rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } }).mockResolvedValue(saved);
-    await submitCheck();
-    await screen.findByText(/earlier payment is unconfirmed/i);
-    cleanup();
-    await submitCheck();
-    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Check #4521 split into 1 bucket(s)'));
-    expect(splitCalls()[1][1]).toEqual(splitCalls()[0][1]);
-    cleanup();
-    await submitCheck();
-    await waitFor(() => expect(splitCalls()).toHaveLength(3));
-    expect(splitCalls()[2][1].p_idempotency_key).not.toBe(splitCalls()[0][1].p_idempotency_key);
-  });
-
   it('shows the warning on a refusal with no success text, no close and no key reset; Record Anyway resends the same key with the token (P20)', async () => {
     await submitCheck();
     await screen.findByText('Possible Duplicate Payment');
     expect(screen.getByText(/already has a receipt with this check number and amount/)).toBeInTheDocument();
     expect(splitCalls()).toHaveLength(1);
     expect(H.toast).not.toHaveBeenCalled();
-    expect(sessionStorage.length).toBe(0);
+    expect(H.resetKey).not.toHaveBeenCalled();
     expect(H.captureException).not.toHaveBeenCalled();
     expect(H.logActivity).not.toHaveBeenCalled();
 
@@ -105,12 +92,11 @@ describe('Prepay Credits: the database duplicate-check warning (#3559)', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(splitCalls()).toHaveLength(2));
     expect(splitCalls()[1][1]).toMatchObject({
-      p_customer_id: 'c1', p_reference_number: '4521', p_expected_total_cents: 30000,
-      p_idempotency_key: splitCalls()[0][1].p_idempotency_key, p_confirm_duplicate_token: 'tok-9',
+      p_customer_id: 'c1', p_reference_number: '4521', p_expected_total_cents: 30000, p_idempotency_key: 'idem-1', p_confirm_duplicate_token: 'tok-9',
     });
     expect(splitCalls()[1][1].p_splits).toEqual(splitCalls()[0][1].p_splits);
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Check #4521 split into 1 bucket(s)'));
-    expect(sessionStorage.length).toBe(0);
+    expect(H.resetKey).toHaveBeenCalledTimes(1);
   });
 
   it('editing a refused check asks again and only confirms the new request with its own token', async () => {
@@ -129,7 +115,7 @@ describe('Prepay Credits: the database duplicate-check warning (#3559)', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(splitCalls()).toHaveLength(3));
     expect(splitCalls()[2][1]).toEqual({ ...splitCalls()[1][1], p_confirm_duplicate_token: 'fresh' });
-    await waitFor(() => expect(sessionStorage.length).toBe(0));
+    await waitFor(() => expect(H.resetKey).toHaveBeenCalledTimes(1));
   });
 
   it('a refusal with a missing or malformed detail is a plain message with no Record Anyway (P32)', async () => {
@@ -138,7 +124,7 @@ describe('Prepay Credits: the database duplicate-check warning (#3559)', () => {
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('already has a receipt with this check number and amount')));
     expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Record Anyway/ })).not.toBeInTheDocument();
-    expect(sessionStorage.length).toBe(0);
+    expect(H.resetKey).not.toHaveBeenCalled();
     expect(H.captureException).not.toHaveBeenCalled();
     expect(splitCalls()).toHaveLength(1);
   });

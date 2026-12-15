@@ -1,5 +1,5 @@
-## 2026-12-14 - Duplicate check warnings (#3559 item 1)
+## 2026-12-14 - Duplicate payment warnings (#3559 item 1)
 
-- ACH, wire and other non-check payments can share references without triggering a duplicate check warning.
-- Record Payments, Invoice Detail and Prepay Credits keep unconfirmed saves in the same browser tab. After a reload, entering the same details retries the original payment. Changing the details starts a separate payment.
-- Record Anyway confirms only the check and payment details reviewed. Changing the invoice allocation, prepay split or matching receipts requires a new confirmation. Retrying a successful save returns the same receipt without another override entry.
+- Record Payments and Invoice Detail warn before saving a second ACH, wire or other non-check payment for the same customer, reference and amount, even after a reload. References ignore case and surrounding whitespace. Blank references never trigger this warning.
+- Checks still match only checks, including checks split across Prepay Credits.
+- Record Anyway confirms the reviewed details and uses the payment date from the database warning, even across Chicago midnight. Changing the allocation, split or matching receipts requires fresh confirmation. Retrying a successful save with the same key returns the original receipt.

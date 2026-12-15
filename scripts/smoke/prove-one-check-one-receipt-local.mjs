@@ -360,10 +360,10 @@ red('P17b', 'office and sales rep get the refusal (kind, date, count, token only
   const farm = newFarm('P17b');
   okResult(pay(admin, farm, { total: 10001, ref: REF }), 'first receipt');
   const d = detailOf(mustRefuse(prepay(office, farm, { ref: REF, total: 10001 }), 'office prepay'));
-  onlyKeys(d, ['kind', 'match_count', 'match_token', 'matches', 'payment_date']);
+  onlyKeys(d, ['effective_payment_date', 'kind', 'match_count', 'match_token', 'matches', 'payment_date']);
   onlyKeys(d.matches[0], ['kind', 'matched_number', 'payment_date', 'shown_differs', 'shown_number', 'total_cents']);
   assert.equal(d.kind, 'payment'); assert.equal(d.match_count, 1); assert.equal(d.payment_date, today);
-  onlyKeys(detailOf(mustRefuse(pay(rep, farm, { total: 10001, ref: REF }), 'rep payment')), ['kind', 'match_count', 'match_token', 'matches', 'payment_date']);
+  onlyKeys(detailOf(mustRefuse(pay(rep, farm, { total: 10001, ref: REF }), 'rep payment')), ['effective_payment_date', 'kind', 'match_count', 'match_token', 'matches', 'payment_date']);
   const nobody = pay(driver, farm, { total: 10001, ref: REF });
   assert(!nobody.ok && !/DUPLICATE_CHECK_RECEIPT/.test(nobody.err) && /Not authorized/.test(nobody.err), `a driver must get the role refusal: ${nobody.err ?? nobody.out}`);
 });
@@ -736,6 +736,8 @@ red('P42', 'legacy ACH and unknown methods do not block a check', () => {
   asSuper(`UPDATE public.allocation_sets SET payment_method = NULL WHERE id = ${q(jsonOf(first).allocation_set_id)};
     INSERT INTO public.payments (order_id, customer_id, payment_date, amount, payment_method, reference_number, recorded_by)
     VALUES (${q(randomUUID())}, ${q(farm.id)}, ${q(today)}, 100.01, 'ach', ${q(REF)}, ${q(admin)});`);
+  const wire = mustRefuse(pay(admin, farm, { total: 10001, ref: REF, method: 'wire' }), 'wire over legacy ACH');
+  assert.equal(detailOf(wire).kind, 'legacy');
   okResult(prepay(admin, farm, { total: 10001, ref: REF }), 'check over non-check receipts');
   mustRefuse(pay(admin, farm, { total: 10001, ref: REF }), 'check over the real prepay check');
 });

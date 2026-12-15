@@ -1,10 +1,12 @@
 # Behavior contract: one check, one receipt (issue #3559 item 1)
 
-## Round 2 on ab64813436
+## Round 3 on 61522b73fc (Mason, 2026-12-14)
 
-- Record Payments, Invoice Detail and Prepay Credits keep each signed-in user's exact request and key in this tab before sending. Reuse `pendingRetry`. After reload, the same entry replays the original receipt. A different entry gets its own key without displacing the first. Record Anyway keeps the warning's key and confirmed day.
-- Show an unconfirmed save notice. Clear only the matching entry on success or a definite refusal. A connection failure or a timeout on a retry cannot settle an earlier send. Stop if the tab cannot keep the request or the receipt may have expired. Database roles, integer cents, check-only matching and audit history stay unchanged.
-- Remount each form after a lost reply and compare the requests. Verify changed entries and confirmed saves get fresh keys. In the rollback smoke chain use an active admin and check the same ACH key gives the same receipt and one allocation set, while another key can share its reference.
+Sol found that a lost reply and changed invoice balances can produce a different retry key. Mason replaced the browser retry design and the check-only restriction below.
+
+- Keep the same roles, customer lock, replay order and logs. Checks match only checks as before. Non-check payments match active non-check payments (including legacy rows) for that customer and total cents by reference alone, ignoring case and surrounding whitespace. Blank references never match. Prepay batches remain checks.
+- A same-key retry returns the saved receipt. A new key for the same referenced payment must warn before writes or stale-invoice checks, even across ACH and wire. Record Anyway confirms the exact request and matches. Both payment forms return the database's effective day with the token, even across Chicago midnight. Remove tab storage for these payments.
+- Prove refusal without writes, confirmation, replay, different amounts, blank references and separation in both directions in the local rollback chain. Exercise both forms with a server day different from the earlier receipt and browser day. No rewrite of old rows or public signature change. Undo with the paired reverse script.
 
 ## 2026-12-14 correction for #3559 item 1
 

@@ -32,14 +32,6 @@ export type RetryInspection<T> =
 
 const storageKey = (name: string) => `crx:pending-retry:${name}`;
 
-export function hasPendingRetry(prefix: string): boolean {
-  try {
-    return Object.keys(sessionStorage).some((key) => key.startsWith(storageKey(prefix)));
-  } catch {
-    return false;
-  }
-}
-
 function hasValidRetryEnvelope<T>(pending: PendingRetry<T>, isValidRequest: (request: unknown) => request is T, actorId?: string) {
   return typeof pending.key === 'string' && pending.key.length > 0 && typeof pending.sentAt === 'number'
     && Number.isFinite(pending.sentAt) && isValidRequest(pending.request)

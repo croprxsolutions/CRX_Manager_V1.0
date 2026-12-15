@@ -69,7 +69,8 @@ const FIELD_MAPPINGS: Record<string, string[]> = {
   price_unit: ['price_unit', 'price_uom', 'per_unit'],
   oz_per_acre: ['oz_per_acre', 'oz/acre', 'oz_acre', 'ounces_per_acre'],
   actual_rate: ['actual_rate', 'rate', 'application_rate'],
-  rate_unit: ['rate_unit', 'unit', 'rate_uom'],
+  // A bare "unit" could mean the price's unit, so it is not read as the rate unit (Sol, v0.5.0 release review).
+  rate_unit: ['rate_unit', 'rate_uom'],
   notes: ['notes', 'note', 'item_notes', 'comments'],
   tier: ['tier', 'price_tier', 'pricing_tier'],
   status: ['status', 'quote_status'],
@@ -569,9 +570,10 @@ export default function BulkQuoteImport({ open, onClose, onSuccess }: BulkQuoteI
         if (field) {
           if (Object.values(fieldMapping).includes(field)) columnProblems.push(`"${header}" repeats ${field}`);
           fieldMapping[idx] = field;
-        } else if (header.trim()) {
-          // Any unread column could state a unit (Price-UOM, per qt), so every unknown column is refused (Mason, 2026-12-14).
-          columnProblems.push(`"${header}" is not a column the import reads: remove or rename it`);
+        } else if (header.trim() || rows.some((cols) => cols[idx]?.trim())) {
+          // Any unread column could state a unit (Price-UOM, per qt), so every unknown column is refused, a blank-headed
+          // one too once it holds data; an empty trailing column is harmless (Mason, 2026-12-14).
+          columnProblems.push(`${header.trim() ? `"${header}"` : `Column ${idx + 1} (no header)`} is not a column the import reads: remove or rename it`);
         }
       });
       if (columnProblems.length > 0) {

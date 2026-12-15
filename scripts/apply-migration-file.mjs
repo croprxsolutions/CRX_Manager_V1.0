@@ -450,7 +450,8 @@ async function applyBatch() {
       die(2, `BATCH REFUSED: could not read the applied-migration snapshot to check for later pending migrations (${err?.message || err}).`);
     }
     const last = members.at(-1).migName;
-    const later = readdirSync(path.join(process.cwd(), "supabase", "migrations"))
+    // The members' own (provenance-checked) folder, not wherever the command ran from.
+    const later = readdirSync(path.dirname(members.at(-1).absFile))
       .filter((f) => /^\d{14}_.*\.sql$/i.test(f))
       .map((f) => f.slice(0, -4))
       .filter((name) => name.slice(0, 14) > last.slice(0, 14) && !applied.has(name));

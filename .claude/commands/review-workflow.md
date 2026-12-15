@@ -1,7 +1,5 @@
 Use "is my foundation solid enough to build on?" for a broad review of CRX workflows, lifecycles and business rules on the selected environment. Answer questions in chat.
 
-For ship Step 3 on an eligible [Cloud 84 staging fix](../../docs/loops/cloud-staging-84.md), use that procedure's Codex execution of the same four layers and skeptic checks. Only on that route, the trusted Codex coordinator dispatches the layers and skeptics in capped waves instead of the Claude Workflow runtime and its no-manual-dispatch rule. Use the campaign’s isolated Step 0 in place of the in-checkout package command. Keep staging isolation, map, evidence and reporting requirements. Never fall back to Claude on this route. This does not apply to standalone audits or production.
-
 For a question alone, answer in chat from read-only checks. Do not generate a map, create a report file or launch a writing workflow. State what remains unverified and stop. The procedure below is for a requested full audit. Save a report only when requested.
 
 Run a full, widespread review of CRX Manager's workflow logic, page/RPC connections, entity lifecycles, and cross-entity business flows — anchored on the workflow map at `docs/app-workflow-map.html` but NEVER trusting it. This is the "is my foundation solid enough to build the next feature on?" check. It is **read-only**: it analyzes and reports in chat or one expressly requested file. It does not edit code, apply migrations, deploy, or commit.

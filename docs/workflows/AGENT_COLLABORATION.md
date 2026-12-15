@@ -37,8 +37,6 @@ Pick the worker's model and effort from `docs/reference/claude-model-tuning.md` 
 
 ## Review and Integration
 
-For the [Cloud 84 staging campaign](../loops/cloud-staging-84.md), check eligibility before handing off. Keep reviewer contexts independent, enforce the same three-slot limit and park any step the cloud host cannot prove. This route grants no production authority.
-
 Codex loads the project reviewers from `.codex/agents/`. Each reads the corresponding `.claude/agents/` instructions in the assigned checkout. After a role change or local import, verify discovery in a fresh session and confirm the reviewer can cite its source. Missing required evidence leaves that review incomplete.
 
 For Codex specialist reviews, dispatch from a read-only parent session with no write-capable connectors. A builder with write access starts a separate read-only review session for this step. Verify the parent's restrictions before dispatch and check that the reviewed revision and worktree stayed unchanged afterward. If isolation or the input cannot be verified, the review is incomplete. [Custom agent settings](https://learn.chatgpt.com/docs/agent-configuration/subagents) inherit the parent sandbox even when the role file specifies a different one.

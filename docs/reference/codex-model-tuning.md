@@ -10,7 +10,7 @@ Follow `ship.md` for required reviews, exceptions and round limits. Every Codex 
 
 ## Which model does which job
 
-For a risky plan, follow `plan-contract` Step 3. Claude asks Astra for an independent challenge. Codex asks Claude outside the [Cloud 84 staging campaign](../loops/cloud-staging-84.md). For eligible campaign fixes follow its cold challenge, workflow and final reviewer assignments. Keep the challenge separate from reviews of the implementation.
+For a risky plan, follow `plan-contract` Step 3. Claude asks Astra for an independent challenge. Codex asks Claude. Keep the challenge separate from reviews of the implementation.
 
 | Job | Model | Effort | Where it is pinned |
 |---|---|---|---|

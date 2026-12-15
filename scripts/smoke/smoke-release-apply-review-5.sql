@@ -3,11 +3,14 @@
 -- H1a: save_job refuses a new batch job sent as 'in_progress' (BATCH_JOB_MUST_BE_BORN_OPEN, no job saved); one sent with
 --      no status is saved 'scheduled'.
 -- H1b: a scheduled batch job cannot be moved into 'in_progress' by an update that is not field work (here a plain
---      update as the table owner, standing for any writer; also with the work-pass marker but no work record)
+--      update as the table owner, standing for any writer; also with the work-pass marker but no work record, and
+--      with the load marker but no load link)
 --      (BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK); an at-completion job still moves.
 -- H1c (regression, passes before and after): the three field-work transitions still move a scheduled batch job to in
 --      progress: the first confirmed load (confirm_field_load), a saved work pass (save_field_work_pass) and Job done
 --      (set_field_job_done).
+-- H1d: a batch job linked to a load earlier (an old link, not this statement's load confirmation) still cannot be
+--      moved into 'in_progress' by a plain update.
 -- H2: an admin's Record Anyway on a check payment and on a Prepayment Manager check leaves an activity entry that a
 --     signed-in sales rep reads with no earlier-receipt kind, date, number or amount; the admin-only audit entry still
 --     lists the matched receipt with its date.
@@ -27,6 +30,7 @@ DECLARE
   j_pass uuid := gen_random_uuid();
   j_load uuid := gen_random_uuid();
   j_at uuid := gen_random_uuid();
+  j_old uuid := gen_random_uuid();
   v_load uuid := gen_random_uuid();
   v_c uuid := gen_random_uuid();
   v_key text;
@@ -53,9 +57,9 @@ BEGIN
     VALUES (prod, 'Main Warehouse', 1000, 0, 0);
   INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, applicator_id, vehicle_id, total_acres, carrier_rate_gpa, created_by, season)
     SELECT j, 'R5-' || left(j::text, 8), cust, current_date, 'scheduled', v_app, veh, 10, 1, v_admin, 2026
-      FROM unnest(ARRAY[j_plain, j_marker, j_done, j_pass, j_load]) j;
+      FROM unnest(ARRAY[j_plain, j_marker, j_done, j_pass, j_load, j_old]) j;
   INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
-    SELECT j, fld, 10, 0 FROM unnest(ARRAY[j_plain, j_marker, j_done, j_pass, j_load]) j;
+    SELECT j, fld, 10, 0 FROM unnest(ARRAY[j_plain, j_marker, j_done, j_pass, j_load, j_old]) j;
   INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, customer_supplied,
                                     cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse)
     SELECT j, prod, 1, 'gal', 0.1, 'gal', false, 500, 1200, 0, 'Main Warehouse' FROM unnest(ARRAY[j_done, j_pass, j_load]) j;
@@ -108,6 +112,14 @@ BEGIN
     IF SQLERRM NOT LIKE 'BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK:%' THEN RAISE; END IF;
   END;
   PERFORM set_config('crx.field_work_entry', '', true);
+  BEGIN
+    PERFORM set_config('crx.field_load_start', j_plain::text, true);
+    UPDATE public.jobs SET status = 'in_progress' WHERE id = j_plain;
+    RAISE EXCEPTION 'SMOKE_FAIL: a batch job moved to in progress on the load marker alone (H1b)';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK:%' THEN RAISE; END IF;
+  END;
+  PERFORM set_config('crx.field_load_start', '', true);
   IF (SELECT string_agg(status, ',') FROM public.jobs WHERE id IN (j_plain, j_marker)) <> 'scheduled,scheduled' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a refused move changed a job';
   END IF;
@@ -130,6 +142,18 @@ BEGIN
       (SELECT string_agg(job_number || '=' || status, ',') FROM public.jobs WHERE id IN (j_load, j_pass, j_done));
   END IF;
   -- [/H1c]
+
+  -- [H1d] An old load link (written without its trigger, as a link from an earlier transaction would be) is not enough.
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.field_load_jobs (load_id, job_id) VALUES (v_load, j_old);
+  SET LOCAL session_replication_role = origin;
+  BEGIN
+    UPDATE public.jobs SET status = 'in_progress' WHERE id = j_old;
+    RAISE EXCEPTION 'SMOKE_FAIL: a batch job with an old load link moved to in progress without field work (H1d)';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK:%' THEN RAISE; END IF;
+  END;
+  -- [/H1d]
 
   -- [H2]
   SET LOCAL ROLE authenticated;

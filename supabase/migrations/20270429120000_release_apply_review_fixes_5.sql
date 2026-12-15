@@ -3,13 +3,14 @@
 --   H1: a batch job could reach in progress without field work. Start refuses batch jobs (20270429110000), but save_job
 --       inserted a new job with the status the caller sent, and the stock-path trigger let a batch job be born
 --       'in_progress'. One guard, the stock-path trigger every jobs writer reaches, now (a) refuses a new batch job
---       whose status is not 'scheduled' (BATCH_JOB_MUST_BE_BORN_OPEN, the code the job screen already knows; the screen
---       never sends a status and save_job defaults to 'scheduled') and (b) refuses moving a batch job into
+--       whose status is not 'scheduled' (BATCH_JOB_MUST_BE_BORN_OPEN, the existing code, shown through the screen's general
+--       error path; the screen never sends a status and save_job defaults to 'scheduled') and (b) refuses moving a batch job into
 --       'in_progress' (BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK) unless the same statement is one of the three field-work
 --       transitions (20270417120000 / 20270418020000): Job done (set_field_job_done sets field_work_done_at in that
 --       update), a saved work pass (save_field_work_pass marks crx.field_work_entry for the job and has written its
---       work record before the update) or the first confirmed load (the field_load_jobs AFTER INSERT trigger, so the
---       update runs nested in a trigger and the job's load link exists). The trigger now also fires on status updates.
+--       work record before the update) or the first confirmed load (the field_load_jobs AFTER INSERT trigger now marks
+--       crx.field_load_start for the job around its own update, and the link exists). The trigger now also fires on
+--       status updates.
 --       At-completion jobs are unchanged. save_job's update path never writes status; no API role may UPDATE jobs.
 --   H2: the Record Anyway activity entry ('duplicate_check_recorded_anyway'), which sales reps can read, named the
 --       earlier receipt's kind and date when an admin or Office user confirmed, and the check or reference number and
@@ -18,8 +19,9 @@
 --       later writer). The match detail stays only in financial_audit_log (admin-only read), where both writers
 --       already record matched_receipts. Existing entries are rewritten to the same text (staging test rows; none
 --       live, as the event ships in this release).
--- Also pinned (no change): the only roles holding INSERT on prepay_credits are postgres (owner) and service_role (the
--- server key, kept as 20261022040000 keeps it for allocation_sets); see the migrations.d record.
+-- Also pinned (no change): the only non-superuser roles that can insert prepay_credits, directly or through membership,
+-- are the owner and the server-key chain (service_role, kept as 20261022040000 keeps it for allocation_sets, and the
+-- platform roles that can become it) plus pg_write_all_data; see the migrations.d record.
 -- Apply after 20270429110000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-5-reverse.sql.
 SET LOCAL lock_timeout = '5s';
@@ -39,11 +41,13 @@ BEGIN
   END IF;
   IF to_regprocedure('public._activity_duplicate_override_generic_text()') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._assign_and_lock_job_stock_path()')
-                   AND md5(replace(p.prosrc, chr(13), '')) = '8551e04e2a7b61bff5b77fa22602c655') THEN
+                   AND md5(replace(p.prosrc, chr(13), '')) = '6a437df8a086966bea213abc424e335c')
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._field_work_advance_on_load_link()')
+                   AND md5(replace(p.prosrc, chr(13), '')) = 'e7a6d8bd30bcf5ed52d439efcc5e2afd') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_5_PREFLIGHT: already applied';
   END IF;
-  -- The body replaced, plus the field-work transitions and receipt writers left as they are (pinned so the guard's
-  -- three allowed paths and the override event are exactly the ones reviewed).
+  -- The two bodies replaced (stock-path guard, load-link trigger), plus the other field-work transitions and the receipt
+  -- writers left as they are (pinned so the guard's three allowed paths and the override event are the ones reviewed).
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
       ('public._assign_and_lock_job_stock_path()', 'b683f6324edb48c0d4403c8dea2926a0', true, '{postgres=X/postgres}'),
@@ -94,20 +98,43 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.activity_feed'::regclass AND NOT tgisinternal) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_5_PREFLIGHT: activity_feed has triggers this review did not see';
   END IF;
-  -- Verify item (c): the roles that can insert prepay credits directly are only the owner and the server key.
-  SELECT string_agg(DISTINCT r, ',' ORDER BY r) INTO v_bad
-    FROM (SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS r
-            FROM pg_class c, aclexplode(c.relacl) a
-           WHERE c.oid = 'public.prepay_credits'::regclass AND a.privilege_type = 'INSERT'
-          UNION ALL
-          SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END
-            FROM pg_attribute t, aclexplode(t.attacl) a
-           WHERE t.attrelid = 'public.prepay_credits'::regclass AND a.privilege_type = 'INSERT') x;
-  IF v_bad IS DISTINCT FROM 'postgres,service_role' THEN
-    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_5_PREFLIGHT: roles that can insert prepay credits directly are not postgres and service_role: %', v_bad;
+  -- Verify item (c): every non-superuser role that can insert prepay credits, by its own grants (table or column, PUBLIC
+  -- included), inherited ones, or by being able to become such a role (any membership, SET included): only the owner,
+  -- the server key service_role and the platform roles that can switch to it (authenticator, supabase_storage_admin),
+  -- and the predefined pg_write_all_data.
+  SELECT string_agg(r.rolname, ',' ORDER BY r.rolname) INTO v_bad
+    FROM pg_roles r
+   WHERE NOT r.rolsuper
+     AND EXISTS (SELECT 1 FROM pg_roles i
+                  WHERE has_any_column_privilege(i.oid, 'public.prepay_credits', 'INSERT') AND pg_has_role(r.oid, i.oid, 'MEMBER'));
+  IF v_bad IS DISTINCT FROM 'authenticator,pg_write_all_data,postgres,service_role,supabase_storage_admin' THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_5_PREFLIGHT: roles that can insert prepay credits are not the reviewed set: %', v_bad;
   END IF;
 END;
 $preflight$;
+
+-- H1. Body from 20270417120000; only the marker around its update is new (it names this update as the first-load move).
+-- idempotency-body-check: exempt -- trigger function, not a callable RPC; no API role may execute it.
+CREATE OR REPLACE FUNCTION public._field_work_advance_on_load_link()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.jobs WHERE id = NEW.job_id AND stock_path = 'batch' AND status = 'scheduled') THEN
+    -- Taha review MED 3: the PO/stock lock before the hold-sync trigger locks stock rows, as complete_job does.
+    PERFORM pg_advisory_xact_lock(73492009);
+    -- v0.5.0 apply review 5 (H1): the stock-path guard lets this update start the job only while this marker names it.
+    PERFORM set_config('crx.field_load_start', NEW.job_id::text, true);
+    UPDATE public.jobs SET status = 'in_progress'
+     WHERE id = NEW.job_id AND stock_path = 'batch' AND status = 'scheduled';
+    PERFORM set_config('crx.field_load_start', '', true);
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_work_advance_on_load_link() FROM PUBLIC, anon, authenticated, service_role;
 
 -- H1. Body from 20270413210000; the batch insert must be 'scheduled', and an update into in progress needs field work.
 -- idempotency-body-check: exempt -- trigger function, not a callable RPC; no API role may execute it.
@@ -131,14 +158,16 @@ BEGIN
   END IF;
   -- v0.5.0 apply review 5 (H1): only the three field-work transitions move a batch job into in progress, each in the
   -- statement that does it: Job done sets field_work_done_at in this update; a saved work pass has marked the job and
-  -- written its work record; the first confirmed load updates from its field_load_jobs AFTER INSERT trigger.
+  -- written its work record; the first confirmed load's link trigger (field_load_jobs AFTER INSERT) has marked the job
+  -- for its own update only.
   -- ponytail: evidence-based, not a per-call token; a future definer function that copies one of these shapes would
   -- pass, so any new jobs.status writer still needs review (the preflight pins the three paths as reviewed).
   IF NEW.stock_path IS DISTINCT FROM 'at_completion' AND NEW.status = 'in_progress' AND OLD.status IS DISTINCT FROM 'in_progress'
      AND NOT ((OLD.field_work_done_at IS NULL AND NEW.field_work_done_at IS NOT NULL)
               OR (current_setting('crx.field_work_entry', true) = NEW.id::text
                   AND EXISTS (SELECT 1 FROM public.job_applied_records r WHERE r.job_id = NEW.id))
-              OR (pg_trigger_depth() > 1 AND EXISTS (SELECT 1 FROM public.field_load_jobs lj WHERE lj.job_id = NEW.id))) THEN
+              OR (current_setting('crx.field_load_start', true) = NEW.id::text
+                  AND EXISTS (SELECT 1 FROM public.field_load_jobs lj WHERE lj.job_id = NEW.id))) THEN
     RAISE EXCEPTION 'BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK: a batch job moves to in progress only from field work: its first confirmed load, a saved work pass or Job done.';
   END IF;
   RETURN NEW;
@@ -176,7 +205,8 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public._assign_and_lock_job_stock_path()', '8551e04e2a7b61bff5b77fa22602c655', true, '{postgres=X/postgres}'),
+      ('public._assign_and_lock_job_stock_path()', '6a437df8a086966bea213abc424e335c', true, '{postgres=X/postgres}'),
+      ('public._field_work_advance_on_load_link()', 'e7a6d8bd30bcf5ed52d439efcc5e2afd', true, '{postgres=X/postgres}'),
       ('public._activity_duplicate_override_generic_text()', '3f0b4878062d77746f55ebb098e66789', false, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)

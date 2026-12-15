@@ -2,10 +2,10 @@
 // Run: node scripts/smoke/prove-release-apply-review-fixes-3-real-schema.mjs
 // Builds a disposable Docker database from the baseline and every migration before the candidate, then proves:
 //   BEFORE: smoke-release-apply-review-3.sql fails on each finding (M1 lock order, H2 edit, H3 rep warning), and a
-//           returned check, a void and a prepay edit each DEADLOCK against a payment save that holds the customer's
+//           returned check, a void, a prepay edit, a prepay delete and an outside refund each DEADLOCK against a payment save that holds the customer's
 //           receipt lock and then asks for the row they hold (two sessions);
 //   APPLY:  refused outside one transaction, applied as one message, a second apply refused (already applied);
-//   AFTER:  the smoke passes (with an Office user present), the three two-session races finish without a deadlock
+//   AFTER:  the smoke passes (with an Office user present), the five two-session races finish without a deadlock
 //           (the admin writer waits on the receipt lock instead), and the earlier receipt smokes still pass;
 //   ROLLBACK: the reverse restores the exact earlier bodies (md5), the deadlock is back, a second reverse is refused.
 import assert from 'node:assert/strict';
@@ -27,9 +27,11 @@ const SIGS = {
   edit: 'public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)',
   void: 'public._void_payment_replay_impl_20261015(uuid,text,uuid,text)',
   returned: 'public.record_returned_check(uuid,date,text,uuid,text,uuid)',
+  delete: 'public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)',
+  refund: 'public.record_outside_refund(uuid,bigint,date,text,text,uuid,uuid,text,boolean)',
 };
-const OLD = { lookup: '1815453a4633b2065cdf13e42f936004', edit: 'e44af7b9970c50dc985cf6ca4b706c71', void: 'd96f51f4ee6cd6f0136220a3e4a58a9d', returned: '98937a2f94c0794c764d5b9ff2f1ce2b' };
-const NEW = { lookup: '8b512495c96e1c136b56c97241a1e5e8', edit: 'b97e54780ac5b504b317b1545adde581', void: 'f9c99bd8a6dd5ac6a194e9e08cc59d14', returned: '79737d424bbbd4d39ee8ca148eed556a' };
+const OLD = { lookup: '1815453a4633b2065cdf13e42f936004', edit: 'e44af7b9970c50dc985cf6ca4b706c71', void: 'd96f51f4ee6cd6f0136220a3e4a58a9d', returned: '98937a2f94c0794c764d5b9ff2f1ce2b', delete: '72bd71a562639b6f014c1d1c10d7d1c5', refund: '4960f337c4a30bfd3a66aea6e5e0d126' };
+const NEW = { lookup: '8b512495c96e1c136b56c97241a1e5e8', edit: 'b97e54780ac5b504b317b1545adde581', void: 'f9c99bd8a6dd5ac6a194e9e08cc59d14', returned: '79737d424bbbd4d39ee8ca148eed556a', delete: '25fbf0fbc526cd60ec1078bc43051b6d', refund: '68539f21e06e9de7d7440d7403ee6da7' };
 const ADMIN = USERS.admin;
 const OFFICE = '7c7a0000-0000-4000-8000-0000000000a5';
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
@@ -106,6 +108,10 @@ async function races() {
       `public.void_payment('${payment}', 'entered twice', '${ADMIN}', '${key()}')`),
     edit: await race(`SELECT 1 FROM public.prepay_credits WHERE id = '${credit}' FOR UPDATE`,
       `public.edit_prepay_credit('${credit}', NULL, 'M1-Y', NULL, NULL, '${ADMIN}', '${key()}')`),
+    delete: await race(`SELECT 1 FROM public.prepay_credits WHERE customer_id = '${cust}' ORDER BY id FOR UPDATE`,
+      `public.delete_prepay_credit('${credit}', 'entered by mistake', '${ADMIN}', '${key()}')`),
+    refund: await race(`SELECT 1 FROM public.prepay_credits WHERE customer_id = '${cust}' ORDER BY id FOR UPDATE`,
+      `public.record_outside_refund('${cust}', 1000, ${TODAY}, 'QuickBooks check 77', 'customer asked', NULL, '${ADMIN}', '${key()}')`),
   };
 }
 
@@ -116,7 +122,7 @@ try {
   assert.deepEqual(md5s(), OLD, 'the earlier bodies are in place');
 
   // ---- BEFORE
-  assert.match(runSmoke(SMOKE), /SMOKE_FAIL: a returned check, void or prepay edit takes a row lock before the receipt lock/);
+  assert.match(runSmoke(SMOKE), /SMOKE_FAIL: a returned check, void, refund or prepay edit or delete takes a row lock before the receipt lock/);
   assert.match(runSmoke(withoutM1), /SMOKE_FAIL: a prepay check was edited to match another receipt \(H2-1\)/);
   assert.match(runSmoke(withoutH2), /SMOKE_FAIL: a sales rep's warning names another receipt: \{"kind": "payment", .*"payment_date": "\d{4}-\d{2}-\d{2}"/);
   console.log('[rar3] BEFORE smoke: M1 lock order, H2 edit and H3 rep warning each fail');

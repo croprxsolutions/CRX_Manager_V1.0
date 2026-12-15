@@ -4,7 +4,8 @@
 --     (another Prepayment Manager check or a check payment); a new, unmatched reference and a different total still save.
 -- H3: a sales rep's duplicate warning names no other receipt (no date, number or count) but keeps the Record Anyway
 --     token, which still saves; an admin (and Office) still sees the earlier receipt's date.
--- M1: in edit_prepay_credit, void_payment and record_returned_check the receipt lock comes before the first row lock
+-- M1: in edit_prepay_credit, delete_prepay_credit, void_payment, record_returned_check and record_outside_refund the
+--     receipt lock comes before the first row lock
 --     (the two-session deadlock is proved by scripts/smoke/prove-release-apply-review-fixes-3-real-schema.mjs).
 DO $smoke$
 DECLARE
@@ -28,9 +29,11 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_proc p
               WHERE p.oid IN ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)'::regprocedure,
                               'public._void_payment_replay_impl_20261015(uuid,text,uuid,text)'::regprocedure,
-                              'public.record_returned_check(uuid,date,text,uuid,text,uuid)'::regprocedure)
+                              'public.record_returned_check(uuid,date,text,uuid,text,uuid)'::regprocedure,
+                              'public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)'::regprocedure,
+                              'public.record_outside_refund(uuid,bigint,date,text,text,uuid,uuid,text,boolean)'::regprocedure)
                 AND NOT (position('pg_advisory_xact_lock' IN p.prosrc) BETWEEN 1 AND position('FOR UPDATE' IN p.prosrc))) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: a returned check, void or prepay edit takes a row lock before the receipt lock';
+    RAISE EXCEPTION 'SMOKE_FAIL: a returned check, void, refund or prepay edit or delete takes a row lock before the receipt lock';
   END IF;
 
   INSERT INTO public.customers (id, farm_name, is_active) VALUES

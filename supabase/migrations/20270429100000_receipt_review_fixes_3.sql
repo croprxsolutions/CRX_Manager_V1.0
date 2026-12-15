@@ -15,7 +15,8 @@
 --       names no earlier receipt, while the admin-only audit entry still lists every match.
 --   M1: record_returned_check and void_payment locked invoices, the customer or the payment before the receipt-lock
 --       trigger asked for the customer's receipt lock; payment saves take that lock first, so the two could deadlock.
---       Both now take the receipt lock before any row lock (as does edit_prepay_credit above).
+--       Both now take the receipt lock before any row lock (as does edit_prepay_credit above), and so do the other two
+--       writers the trigger covers that locked rows first: delete_prepay_credit and record_outside_refund.
 -- Apply after 20270429090000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-3-reverse.sql.
 SET LOCAL lock_timeout = '5s';
@@ -39,7 +40,9 @@ BEGIN
       ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '1815453a4633b2065cdf13e42f936004', false, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', 'e44af7b9970c50dc985cf6ca4b706c71', true, '{postgres=X/postgres}'),
       ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', 'd96f51f4ee6cd6f0136220a3e4a58a9d', true, '{postgres=X/postgres}'),
-      ('public.record_returned_check(uuid,date,text,uuid,text,uuid)', '98937a2f94c0794c764d5b9ff2f1ce2b', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
+      ('public.record_returned_check(uuid,date,text,uuid,text,uuid)', '98937a2f94c0794c764d5b9ff2f1ce2b', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', '72bd71a562639b6f014c1d1c10d7d1c5', true, '{postgres=X/postgres}'),
+      ('public.record_outside_refund(uuid,bigint,date,text,text,uuid,uuid,text,boolean)', '4960f337c4a30bfd3a66aea6e5e0d126', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL
@@ -52,7 +55,8 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
        AND proname IN ('_check_duplicate_receipt_20261213', '_edit_prepay_credit_replay_impl_20261015',
-                       '_void_payment_replay_impl_20261015', 'record_returned_check')) <> 4 THEN
+                       '_void_payment_replay_impl_20261015', 'record_returned_check',
+                       '_delete_prepay_credit_replay_impl_20261015', 'record_outside_refund')) <> 6 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_3_PREFLIGHT: wrong overload set';
   END IF;
   IF to_regprocedure('public._lock_receipt_customer_20261215()') IS NULL
@@ -793,6 +797,345 @@ $function$;
 REVOKE ALL ON FUNCTION public.record_returned_check(uuid, date, text, uuid, text, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.record_returned_check(uuid, date, text, uuid, text, uuid) TO authenticated, service_role;
 
+-- M1
+CREATE OR REPLACE FUNCTION public._delete_prepay_credit_replay_impl_20261015(p_credit_id uuid, p_reason text, p_performed_by uuid DEFAULT NULL::uuid, p_idempotency_key text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_credit      record;
+  v_old_balance bigint;
+  v_actor       uuid;
+  v_actor_role  text;
+  v_existing    jsonb;
+  v_sum_applied bigint;
+BEGIN
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT result INTO v_existing
+      FROM idempotency_keys
+      WHERE idempotency_key = p_idempotency_key AND operation = 'delete_prepay_credit';
+    IF v_existing IS NOT NULL THEN
+      -- M9: a whole-check delete saved its full receipt; a retry answers with it.
+      IF v_existing ? 'credit_ids' THEN RETURN v_existing || jsonb_build_object('idempotent', true); END IF;
+      RETURN jsonb_build_object('success', true, 'credit_id', p_credit_id, 'idempotent', true);
+    END IF;
+  END IF;
+
+  v_actor := auth.uid();
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+
+  -- Codex P1 fix (2026-05-16): null-safe admin check via IS DISTINCT FROM.
+  SELECT role INTO v_actor_role
+  FROM profiles
+  WHERE id = v_actor AND is_active = true;
+
+  IF v_actor_role IS DISTINCT FROM 'admin' THEN
+    RAISE EXCEPTION 'Admin access required to delete prepay credits';
+  END IF;
+
+  -- The customer's receipt lock before any row lock, in the order the receipt writers take it (v0.5.0 apply review 3, M1).
+  PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || c.customer_id::text, 0))
+     FROM prepay_credits c WHERE c.id = p_credit_id;
+  -- M9: the customer's credits first, in id order (a refund's order), so a whole-check delete cannot deadlock with it.
+  PERFORM 1 FROM prepay_credits
+   WHERE customer_id = (SELECT pc.customer_id FROM prepay_credits pc WHERE pc.id = p_credit_id) ORDER BY id FOR UPDATE;
+  SELECT * INTO v_credit FROM prepay_credits WHERE id = p_credit_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Prepay credit not found: %', p_credit_id; END IF;
+
+  -- M9: a credit with a refund or a returned check recorded on it cannot be deleted (the delete would rewrite its
+  -- original amount and erase them).
+  IF public._prepay_credit_reversed_20270225(p_credit_id) THEN
+    RAISE EXCEPTION 'PREPAY_CREDIT_HAS_REVERSALS: this credit has a refund or returned check recorded; it cannot be deleted';
+  END IF;
+  -- M9: an overpayment comes from its payment (a delete would break the payment's totals and stop the customer's
+  -- refunds and returns); the payment is voided instead, which removes its credit.
+  IF v_credit.source_type = 'overpayment' THEN
+    RAISE EXCEPTION 'PREPAY_OVERPAYMENT_LOCKED: an overpayment comes from its payment and cannot be deleted; void the payment to undo it';
+  END IF;
+  -- M9: a Prepayment Manager check is deleted whole: every bucket its creation entry lists, together, in one audit
+  -- row, refused when any bucket was applied or has a refund / returned-check line. Its amounts go to $0 (the entry
+  -- stays; the gate skips an entry deleted whole).
+  IF v_credit.source_type = 'check' AND v_credit.allocation_set_id IS NULL THEN
+    DECLARE
+      v_ids    uuid[];
+      v_total  bigint;
+      v_before jsonb;
+      v_result jsonb;
+    BEGIN
+      IF (SELECT count(*) FROM financial_audit_log fal
+           WHERE fal.operation_type = 'prepay_credit_created' AND jsonb_typeof(fal.new_values -> 'credit_ids') = 'array'
+             AND fal.new_values -> 'credit_ids' @> jsonb_build_array(p_credit_id::text)) <> 1 THEN
+        RAISE EXCEPTION 'RECORD_NEEDS_HAND_CHECK: CHECK_BUCKETS (this prepayment check''s entry cannot be identified; delete it by hand)';
+      END IF;
+      SELECT array_agg(DISTINCT b.id::uuid) INTO v_ids
+        FROM financial_audit_log fal
+        CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(fal.new_values -> 'credit_ids') = 'array'
+                                                          THEN fal.new_values -> 'credit_ids' END) AS b(id)
+       WHERE fal.operation_type = 'prepay_credit_created' AND jsonb_typeof(fal.new_values -> 'credit_ids') = 'array'
+         AND fal.new_values -> 'credit_ids' @> jsonb_build_array(p_credit_id::text);
+      PERFORM 1 FROM prepay_credits WHERE id = ANY (v_ids) ORDER BY id FOR UPDATE;
+      IF (SELECT count(*) FROM prepay_credits WHERE id = ANY (v_ids) AND customer_id = v_credit.customer_id
+             AND source_type = 'check' AND allocation_set_id IS NULL) <> cardinality(v_ids) THEN
+        RAISE EXCEPTION 'RECORD_NEEDS_HAND_CHECK: CHECK_BUCKETS (this prepayment check''s buckets do not agree; delete it by hand)';
+      END IF;
+      IF EXISTS (SELECT 1 FROM prepay_applications WHERE prepay_credit_id = ANY (v_ids)) THEN
+        RAISE EXCEPTION 'PREPAY_CHECK_APPLIED: part of this check was applied to an invoice; it cannot be deleted';
+      END IF;
+      IF EXISTS (SELECT 1 FROM unnest(v_ids) c(id) WHERE public._prepay_credit_reversed_20270225(c.id)) THEN
+        RAISE EXCEPTION 'PREPAY_CREDIT_HAS_REVERSALS: this check has a refund or returned check recorded; it cannot be deleted';
+      END IF;
+      IF EXISTS (SELECT 1 FROM prepay_credits WHERE id = ANY (v_ids) AND balance_cents IS DISTINCT FROM original_amount_cents) THEN
+        RAISE EXCEPTION 'RECORD_NEEDS_HAND_CHECK: CREDIT_DRIFT (a bucket of this check does not match its amount; delete it by hand)';
+      END IF;
+      SELECT COALESCE(sum(balance_cents), 0) INTO v_total FROM prepay_credits WHERE id = ANY (v_ids);
+      IF v_total = 0 THEN RAISE EXCEPTION 'Prepay credit already has zero balance'; END IF;
+      -- The month the check was received in must be open (its Month-End receipt would move), under the month lock;
+      -- then the customer (lock order: credits, month, customer, as a refund).
+      PERFORM check_period_open((v_credit.created_at AT TIME ZONE 'America/Chicago')::date);
+      PERFORM 1 FROM customers WHERE id = v_credit.customer_id FOR UPDATE;
+      -- The entry must be one whole receipt of this customer, by the refund / return gate's own rules.
+      PERFORM public._m9_check_records_20270225(v_credit.customer_id, NULL, v_ids, v_ids, ARRAY[]::uuid[], 0);
+      -- The before-image, read before anything is zeroed.
+      SELECT jsonb_agg(jsonb_build_object('id', id, 'original_amount_cents', original_amount_cents,
+                                          'balance_cents', balance_cents, 'bucket_label', bucket_label) ORDER BY id)
+        INTO v_before FROM prepay_credits WHERE id = ANY (v_ids);
+      IF (SELECT COALESCE(prepay_balance_cents, 0) FROM customers WHERE id = v_credit.customer_id) < v_total THEN
+        RAISE EXCEPTION 'RECORD_NEEDS_HAND_CHECK: STORED_BALANCE_LOW (the customer''s stored prepay is below this check; delete it by hand)';
+      END IF;
+      UPDATE prepay_credits
+         SET balance_cents = 0, original_amount_cents = 0,
+             notes = COALESCE(notes, '') || ' [DELETED: ' || p_reason || ']', updated_at = now()
+       WHERE id = ANY (v_ids);
+      UPDATE customers SET prepay_balance_cents = prepay_balance_cents - v_total, updated_at = now()
+       WHERE id = v_credit.customer_id;
+      INSERT INTO financial_audit_log (
+        operation_type, entity_type, entity_id, actor_user_id, old_values, new_values, total_impact_cents, description
+      ) VALUES (
+        'prepay_deleted', 'prepay', p_credit_id, v_actor,
+        jsonb_build_object('total_cents', v_total, 'reference_number', v_credit.source_reference, 'buckets', v_before),
+        jsonb_build_object('whole_check', true, 'credit_ids', to_jsonb(v_ids), 'balance_cents', 0, 'original_amount_cents', 0,
+                           'reason', p_reason),
+        -1 * v_total,
+        'Deleted prepayment check ' || COALESCE(v_credit.source_reference, v_credit.id::text) || ' (' || cardinality(v_ids)
+          || ' bucket(s)) — ' || p_reason
+      );
+      v_result := jsonb_build_object('success', true, 'credit_id', p_credit_id, 'credit_ids', to_jsonb(v_ids),
+                                     'deleted_balance_cents', v_total);
+      IF p_idempotency_key IS NOT NULL THEN
+        -- The whole receipt is kept, so a retry with the same key answers exactly as this call did.
+        INSERT INTO idempotency_keys (idempotency_key, operation, result)
+        VALUES (p_idempotency_key, 'delete_prepay_credit', v_result);
+      END IF;
+      RETURN v_result;
+    END;
+  END IF;
+
+  v_old_balance := v_credit.balance_cents;
+  IF v_old_balance = 0 THEN RAISE EXCEPTION 'Prepay credit already has zero balance'; END IF;
+
+  SELECT COALESCE(SUM(applied_amount_cents), 0) INTO v_sum_applied
+  FROM prepay_applications WHERE prepay_credit_id = p_credit_id;
+
+  UPDATE prepay_credits
+  SET balance_cents         = 0,
+      original_amount_cents = v_sum_applied,
+      notes                 = COALESCE(notes, '') || ' [DELETED: ' || p_reason || ']',
+      updated_at            = now()
+  WHERE id = p_credit_id;
+
+  UPDATE customers
+  SET prepay_balance_cents = GREATEST(prepay_balance_cents - v_old_balance, 0), updated_at = now() /* M9: the cached balance changed */
+  WHERE id = v_credit.customer_id;
+
+  INSERT INTO financial_audit_log (
+    operation_type, entity_type, entity_id,
+    actor_user_id, old_values, new_values,
+    total_impact_cents, description
+  ) VALUES (
+    'prepay_deleted', 'prepay', p_credit_id, v_actor,
+    jsonb_build_object(
+      'balance_cents', v_old_balance,
+      'original_amount_cents', v_credit.original_amount_cents,
+      'sum_applied_cents', v_sum_applied,
+      'reference_number', v_credit.reference_number,
+      'bucket_label', v_credit.bucket_label
+    ),
+    jsonb_build_object('balance_cents', 0, 'original_amount_cents', v_sum_applied, 'reason', p_reason),
+    -1 * v_old_balance,
+    'Deleted prepay credit ' || COALESCE(v_credit.reference_number, v_credit.id::text) || ' — ' || p_reason
+  );
+
+  IF p_idempotency_key IS NOT NULL THEN
+    INSERT INTO idempotency_keys (idempotency_key, operation, result)
+    VALUES (p_idempotency_key, 'delete_prepay_credit', jsonb_build_object('credit_id', p_credit_id));
+  END IF;
+
+  RETURN jsonb_build_object(
+    'success', true, 'credit_id', p_credit_id, 'deleted_balance_cents', v_old_balance
+  );
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._delete_prepay_credit_replay_impl_20261015(uuid, text, uuid, text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- M1
+CREATE OR REPLACE FUNCTION public.record_outside_refund(p_customer_id uuid, p_amount_cents bigint, p_paid_on date, p_reference text, p_reason text, p_credit_id uuid DEFAULT NULL::uuid, p_performed_by uuid DEFAULT NULL::uuid, p_idempotency_key text DEFAULT NULL::text, p_allow_duplicate_reference boolean DEFAULT false)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_actor       uuid := auth.uid();
+  v_today       date := (now() AT TIME ZONE 'America/Chicago')::date;
+  v_reference   text := NULLIF(regexp_replace(p_reference, '^\s+|\s+$', '', 'g'), '');
+  v_reason      text := NULLIF(regexp_replace(p_reason, '^\s+|\s+$', '', 'g'), '');
+  v_fingerprint text;
+  v_replay      jsonb;
+  v_ids         uuid[] := ARRAY[]::uuid[];
+  v_draw_ids    uuid[] := ARRAY[]::uuid[];
+  v_draw_cents  bigint[] := ARRAY[]::bigint[];
+  v_available   bigint := 0;
+  v_farm        text;
+  v_left        bigint;
+  v_take        bigint;
+  v_credit      record;
+  v_i           integer;
+  v_reversal_id uuid;
+  v_lines       jsonb := '[]'::jsonb;
+  v_result      jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+  -- FOR SHARE holds off a deactivation or demotion until this call commits.
+  PERFORM 1 FROM public.profiles WHERE id = v_actor AND is_active = true AND role = 'admin' FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE: only an active admin can record a refund'; END IF;
+  IF p_idempotency_key IS NULL OR p_idempotency_key !~ '\S' THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED: record_outside_refund requires p_idempotency_key';
+  END IF;
+
+  v_fingerprint := encode(extensions.digest(convert_to(jsonb_build_object(
+    'actor_id', v_actor, 'customer_id', p_customer_id, 'amount_cents', p_amount_cents, 'paid_on', p_paid_on,
+    'reference', v_reference, 'reason', v_reason, 'credit_id', p_credit_id,
+    'allow_duplicate_reference', COALESCE(p_allow_duplicate_reference, false))::text, 'UTF8'), 'sha256'), 'hex');
+  v_replay := public.check_idempotency_intent(p_idempotency_key, 'record_outside_refund', v_actor, v_fingerprint);
+  IF v_replay IS NOT NULL THEN
+    IF jsonb_typeof(v_replay -> 'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID'; END IF;
+    RETURN v_replay -> 'result';
+  END IF;
+
+  IF p_customer_id IS NULL THEN RAISE EXCEPTION 'CUSTOMER_REQUIRED: choose the customer'; END IF;
+  IF p_amount_cents IS NULL OR p_amount_cents <= 0 THEN RAISE EXCEPTION 'INVALID_AMOUNT: the refund must be more than $0.00'; END IF;
+  -- The entry is dated today (an open month), like a returned check; p_paid_on is the day the check was written
+  -- outside CRX, kept for the record.
+  IF NOT isfinite(p_paid_on) THEN RAISE EXCEPTION 'BAD_VALUE: the paid-on date must be a real date'; END IF;
+  IF p_paid_on > v_today THEN
+    RAISE EXCEPTION 'PAID_ON_IN_FUTURE: paid-on date % is after today (%) in Central time', p_paid_on, v_today;
+  END IF;
+  IF v_reference IS NULL THEN RAISE EXCEPTION 'REFERENCE_REQUIRED: enter how it was paid (for example "QuickBooks check 1042")'; END IF;
+  IF v_reason IS NULL THEN RAISE EXCEPTION 'REASON_REQUIRED: enter why the refund was paid'; END IF;
+  IF length(v_reference) > 200 OR length(v_reason) > 2000 THEN
+    RAISE EXCEPTION 'BAD_VALUE: reference at most 200 characters, reason at most 2000';
+  END IF;
+  IF p_credit_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM public.prepay_credits WHERE id = p_credit_id AND customer_id = p_customer_id) THEN
+    RAISE EXCEPTION 'CREDIT_NOT_FOUND: that prepay credit is not this customer''s';
+  END IF;
+
+  -- The customer's receipt lock before any row lock, in the order the receipt writers take it (v0.5.0 apply review 3, M1).
+  PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || p_customer_id::text, 0));
+  -- Lock order (void_payment's): credits, then the month, then the customer. EVERY credit of the customer is locked,
+  -- in id order, in one statement (Sol r8): an edit or delete of a sibling bucket of the drawn one locks its credit
+  -- before its guard, so it waits here and then sees this refund; an apply or void that would restore an older credit
+  -- waits too, so the set drawn below is the set counted.
+  FOR v_credit IN
+    SELECT id, balance_cents FROM public.prepay_credits
+     WHERE customer_id = p_customer_id
+     ORDER BY id FOR UPDATE
+  LOOP
+    IF v_credit.balance_cents > 0 AND (p_credit_id IS NULL OR v_credit.id = p_credit_id) THEN
+      v_ids := v_ids || v_credit.id;
+      v_available := v_available + v_credit.balance_cents;
+    END IF;
+  END LOOP;
+  PERFORM public.check_period_open(v_today);
+  SELECT farm_name INTO v_farm FROM public.customers WHERE id = p_customer_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'CUSTOMER_NOT_FOUND: %', p_customer_id; END IF;
+  IF p_amount_cents > v_available THEN
+    RAISE EXCEPTION 'PREPAY_REFUND_EXCEEDS_AVAILABLE: refund $% is more than the $% prepay %',
+      round(p_amount_cents / 100.0, 2), round(v_available / 100.0, 2),
+      CASE WHEN p_credit_id IS NOT NULL THEN 'on that credit' ELSE 'available' END;
+  END IF;
+  -- One outside check is one refund: the same reference again (any amount) is refused unless the admin confirms.
+  IF NOT COALESCE(p_allow_duplicate_reference, false) AND EXISTS (
+       SELECT 1 FROM public.money_reversals
+        WHERE kind = 'outside_refund' AND customer_id = p_customer_id AND lower(reference) = lower(v_reference)) THEN
+    RAISE EXCEPTION 'REFUND_DUPLICATE_REFERENCE: a refund with reference "%" is already recorded for this customer; confirm it is a second payment to record it',
+      v_reference;
+  END IF;
+  -- The draw: oldest credit first (or only the one picked).
+  v_left := p_amount_cents;
+  FOR v_credit IN
+    SELECT id, balance_cents FROM public.prepay_credits WHERE id = ANY (v_ids) ORDER BY created_at, id
+  LOOP
+    EXIT WHEN v_left = 0;
+    v_take := LEAST(v_credit.balance_cents, v_left);
+    v_draw_ids := v_draw_ids || v_credit.id;
+    v_draw_cents := v_draw_cents || v_take;
+    v_left := v_left - v_take;
+  END LOOP;
+  IF v_left <> 0 THEN
+    RAISE EXCEPTION 'REFUND_DRAW_INCOMPLETE: $% of the refund could not be drawn from the credits; nothing was saved',
+      round(v_left / 100.0, 2);
+  END IF;
+  -- The integrity gate, on exactly the credits drawn and the customer's stored balance.
+  PERFORM public._m9_check_records_20270225(p_customer_id, NULL, v_draw_ids, NULL, ARRAY[]::uuid[], p_amount_cents);
+
+  INSERT INTO public.money_reversals (kind, customer_id, entry_date, occurred_on, amount_cents, reference, reason, performed_by)
+  VALUES ('outside_refund', p_customer_id, v_today, p_paid_on, p_amount_cents, v_reference, v_reason, v_actor)
+  RETURNING id INTO v_reversal_id;
+  -- One line per credit drawn; the line trigger lowers each credit.
+  INSERT INTO public.money_reversal_lines (reversal_id, line_kind, prepay_credit_id, amount_cents)
+  SELECT v_reversal_id, 'prepay_credit', d.id, d.cents FROM unnest(v_draw_ids, v_draw_cents) AS d(id, cents);
+  FOR v_i IN 1 .. cardinality(v_draw_ids) LOOP
+    v_lines := v_lines || jsonb_build_object('prepay_credit_id', v_draw_ids[v_i], 'amount_cents', v_draw_cents[v_i]);
+  END LOOP;
+
+  UPDATE public.customers
+     SET prepay_balance_cents = prepay_balance_cents - p_amount_cents, updated_at = now()
+   WHERE id = p_customer_id;
+
+  INSERT INTO public.financial_audit_log (
+    operation_type, entity_type, entity_id, actor_user_id, actor_role, new_values, total_impact_cents, description)
+  VALUES (
+    'prepay_refunded_outside', 'customer', p_customer_id, v_actor, 'admin',
+    jsonb_build_object('reversal_id', v_reversal_id, 'entry_date', v_today, 'paid_on', p_paid_on, 'reference', v_reference,
+                       'reason', v_reason, 'credits', v_lines),
+    -p_amount_cents,
+    'Refund paid outside CRX $' || round(p_amount_cents / 100.0, 2) || ' to ' || COALESCE(v_farm, 'customer') || ' (' || v_reference || ')');
+  INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
+  VALUES ('prepay_refunded_outside', 'Refund paid (outside CRX) $' || round(p_amount_cents / 100.0, 2) || ' - ' || v_reference,
+          v_actor, 'money_reversal', v_reversal_id, p_customer_id);
+
+  v_result := jsonb_build_object(
+    'reversal_id', v_reversal_id, 'kind', 'outside_refund', 'customer_id', p_customer_id, 'entry_date', v_today,
+    'paid_on', p_paid_on, 'amount_cents', p_amount_cents, 'credits', v_lines,
+    'prepay_balance_debited_cents', p_amount_cents,
+    'prepay_balance_cents', (SELECT prepay_balance_cents FROM public.customers WHERE id = p_customer_id));
+  PERFORM public.save_idempotency(p_idempotency_key, 'record_outside_refund', v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'record_outside_refund', v_fingerprint);
+  RETURN v_result;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.record_outside_refund(uuid, bigint, date, text, text, uuid, uuid, text, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.record_outside_refund(uuid, bigint, date, text, text, uuid, uuid, text, boolean) TO authenticated, service_role;
+
 DO $postflight$
 DECLARE
   v_bad text;
@@ -802,7 +1145,9 @@ BEGIN
       ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '8b512495c96e1c136b56c97241a1e5e8', false, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', 'b97e54780ac5b504b317b1545adde581', true, '{postgres=X/postgres}'),
       ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', 'f9c99bd8a6dd5ac6a194e9e08cc59d14', true, '{postgres=X/postgres}'),
-      ('public.record_returned_check(uuid,date,text,uuid,text,uuid)', '79737d424bbbd4d39ee8ca148eed556a', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
+      ('public.record_returned_check(uuid,date,text,uuid,text,uuid)', '79737d424bbbd4d39ee8ca148eed556a', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', '25fbf0fbc526cd60ec1078bc43051b6d', true, '{postgres=X/postgres}'),
+      ('public.record_outside_refund(uuid,bigint,date,text,text,uuid,uuid,text,boolean)', '68539f21e06e9de7d7440d7403ee6da7', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL
@@ -815,12 +1160,14 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
        AND proname IN ('_check_duplicate_receipt_20261213', '_edit_prepay_credit_replay_impl_20261015',
-                       '_void_payment_replay_impl_20261015', 'record_returned_check')) <> 4 THEN
+                       '_void_payment_replay_impl_20261015', 'record_returned_check',
+                       '_delete_prepay_credit_replay_impl_20261015', 'record_outside_refund')) <> 6 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_3_POSTFLIGHT: wrong overload set';
   END IF;
   -- M1: in each admin writer the receipt lock comes before its first row lock.
   IF EXISTS (SELECT 1 FROM pg_proc p
-              WHERE p.oid IN (to_regprocedure('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)'), to_regprocedure('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)'), to_regprocedure('public.record_returned_check(uuid,date,text,uuid,text,uuid)'))
+              WHERE p.oid IN (to_regprocedure('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)'), to_regprocedure('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)'), to_regprocedure('public.record_returned_check(uuid,date,text,uuid,text,uuid)'),
+                              to_regprocedure('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)'), to_regprocedure('public.record_outside_refund(uuid,bigint,date,text,text,uuid,uuid,text,boolean)'))
                 AND NOT (position('pg_advisory_xact_lock' IN p.prosrc) BETWEEN 1 AND position('FOR UPDATE' IN p.prosrc))) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_3_POSTFLIGHT: a receipt lock is not the first lock';
   END IF;

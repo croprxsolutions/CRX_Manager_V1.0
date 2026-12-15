@@ -77,7 +77,7 @@ import {
 } from "../.claude/hooks/migration-apply-lib.mjs";
 import { assertWrappable } from "../.claude/hooks/migration-wrappability-lib.mjs";
 import { checkLiveMigrationOrdering, ledgerRowsToNames } from "../.claude/hooks/migration-ordering-lib.mjs";
-import { migrationSlug } from "../.claude/hooks/migration-pending-lib.mjs";
+import { checkPendingMigrations } from "../.claude/hooks/migration-pending-lib.mjs";
 import { checkLivePrerequisite, prerequisiteFor, prerequisiteGuardSql } from "../.claude/hooks/migration-prerequisite-lib.mjs";
 import { assertApprovalStillValid, ownerOnceGuardSql, recordUsedApproval } from "../.claude/hooks/owner-approval-lib.mjs";
 import { CREDENTIAL_TARGET, readCredentialToken } from "./lib/supabase-credential.mjs";
@@ -443,24 +443,31 @@ async function applyBatch() {
   // NEWER one: the batch must end at the newest migration this checkout holds that
   // the ledger lacks, so a release cannot go live missing its later migrations.
   {
-    // Applied = its stamp OR its slug is in the ledger, the pending-set check's own
-    // rule (a renumbered row keeps the slug under another stamp).
-    let isApplied;
+    // Reuse the pending-set check's ONE-TO-ONE attribution (a ledger row vouches for
+    // one file, so an applied twin cannot hide a later file sharing its slug; Codex
+    // P2, PR #3976): a probe newer than everything, with the last member's stamp as
+    // the floor, so only files after the batch count. Anything short of a clean
+    // verdict refuses.
+    let appliedNames;
     try {
       const snap = JSON.parse(readFileSync(path.join(projectDir, ".claude", "session-state", "applied-migrations.json"), "utf8"));
-      const names = ledgerRowsToNames(Array.isArray(snap) ? snap : snap?.applied);
-      const stamps = new Set(names.flatMap((n) => n.match(/\d{14}/g) || []));
-      const slugs = new Set(names.map(migrationSlug).filter(Boolean));
-      isApplied = (name) => stamps.has(name.slice(0, 14)) || slugs.has(migrationSlug(name));
+      appliedNames = ledgerRowsToNames(Array.isArray(snap) ? snap : snap?.applied);
     } catch (err) {
       die(2, `BATCH REFUSED: could not read the applied-migration snapshot to check for later pending migrations (${err?.message || err}).`);
     }
     const last = members.at(-1).migName;
     // The members' own (provenance-checked) folder, not wherever the command ran from.
-    const later = readdirSync(path.dirname(members.at(-1).absFile))
-      .filter((f) => /^\d{14}_.*\.sql$/i.test(f))
-      .map((f) => f.slice(0, -4))
-      .filter((name) => name.slice(0, 14) > last.slice(0, 14) && !isApplied(name));
+    const tail = checkPendingMigrations({
+      name: "99999999999999_batch_tail_probe",
+      sql: "",
+      appliedNames,
+      trackedFiles: readdirSync(path.dirname(members.at(-1).absFile)).filter((f) => /^\d{14}_.*\.sql$/i.test(f)),
+      baselineHighWater: last.slice(0, 14),
+    });
+    if (tail.abstained) {
+      die(2, `BATCH REFUSED: could not tell which migrations after ${last} are still pending (${tail.abstainReason}).`);
+    }
+    const later = tail.pending ?? [];
     if (later.length) {
       die(2, `BATCH REFUSED: this checkout holds pending migration(s) newer than the batch's last member ${last}:\n` +
         later.map((l) => `  ${l}\n`).join("") +

@@ -2491,6 +2491,22 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
       { encoding: "utf8", env: cleanEnv({ CLAUDE_PROJECT_DIR: renumbered, SUPABASE_ACCESS_TOKEN: "" }) });
       ok(!r.stderr.includes("newer than the batch's last member"), `a renumbered later migration (same slug in the ledger) does not count as pending (${r.stderr.slice(0, 160)})`);
     }
+    {
+      // An OLDER applied twin sharing the later file's slug spends its own ledger row,
+      // so it cannot hide the later pending file (one-to-one attribution; Codex P2, PR #3976).
+      const twin = batchFixture();
+      makeOriginMain(twin);
+      writeFileSync(path.join(twin, "supabase", "migrations", "20260801000000_fix_widgets.sql"), "select 1;\n");
+      writeFileSync(path.join(twin, ".claude", "session-state", "applied-migrations.json"), JSON.stringify({ captured_at: iso(0), applied: [
+        { version: "20260101000000", name: "20260101000000_baseline" },
+        { version: "20260801000000", name: "20260801000000_fix_widgets" },
+      ] }));
+      const r = spawnSync(process.execPath, [path.resolve(__scriptsDir, "apply-migration-file.mjs"), "--batch",
+        path.join(twin, "supabase", "migrations", `${MIG}.sql`), path.join(twin, "supabase", "migrations", `${M}.sql`)],
+      { encoding: "utf8", env: cleanEnv({ CLAUDE_PROJECT_DIR: twin, SUPABASE_ACCESS_TOKEN: "" }) });
+      ok(r.status === 2 && r.stderr.includes("newer than the batch's last member") && r.stderr.includes(F),
+        `an applied older twin does not hide a later pending file with the same slug (${r.status}: ${r.stderr.slice(0, 200)})`);
+    }
     const backwards = run(["--batch", file(F), file(MIG), "--confirm"]);
     ok(backwards.status === 1 && backwards.stderr.includes("strictly ascending"), "a --batch out of stamp order is refused");
     for (const args of [["--batch", file(MIG), file(M), file(F)], ["--batch", file(MIG), file(M), file(F), "--confirm"]]) {

@@ -19,6 +19,7 @@ import { useToast } from '../ui/Toast';
 import { useAuth } from '../../contexts/AuthContext';
 import { sanitizeError, supabase, assertRpcResult } from '../../lib/db';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { usePaymentRetry } from '../../hooks/usePaymentRetry';
 import { useCustomerParam } from '../../hooks/useCustomerParam';
 import { exportToCSV, fmtCSV } from '../../lib/csvExport';
 import { runCriticalAction } from '../../lib/criticalAction';
@@ -91,7 +92,7 @@ export default function PrepaymentManagerPanel() {
   const navigate = useNavigate();
   const applyPrepayIdem = useIdempotencyKey('apply_remaining_prepayments', profile?.id || '');
   const batchApplyIdem = useIdempotencyKey('batch_apply_all_prepayments', profile?.id || '');
-  const splitCheckIdem = useIdempotencyKey('create_prepay_check_splits', profile?.id || '');
+  const paymentRetry = usePaymentRetry('create_prepay_check_splits', profile?.id || '');
 
   // Codex P2 fix (PR #59, 2026-05-16): scope edit/delete idempotency keys per
   // credit_id. The page-scoped useIdempotencyKey shared a single key across
@@ -474,16 +475,6 @@ export default function PrepaymentManagerPanel() {
 
   const openNewCheck = () => {
     checkAttemptRef.current += 1;
-    // Codex P2 fix (PR #59, 2026-05-16): reset the splitCheckIdem key on
-    // every modal open. Without this, if check A succeeds but the response
-    // is lost, then the admin edits the still-open form for a different
-    // customer/reference and submits check B, both calls share the same
-    // page-scoped key and the server replays A's cached success without
-    // creating check B's credits or updating B's customer balance.
-    // Superseded 2026-10-15 (20261016060000): the server now binds each receipt to the actor and
-    // the exact request, so check B under A's retained key is refused (and the key retired) rather
-    // than replayed. The key is therefore NOT reset on open: an unresolved check A reopened and
-    // resubmitted unchanged replays its receipt instead of creating its credits twice.
     setCheckForm({ customer_id: '', reference_number: '', total: '' });
     setCheckCustomerName('');
     setBucketSplits([{ label: '', amount: '' }]);
@@ -535,33 +526,33 @@ export default function PrepaymentManagerPanel() {
         // M6: Use atomic RPC — inserts all credits + updates customer balance in one transaction.
         // RPC restored 2026-05-11 (was never applied originally) — see migration
         // 20260511020000_create_prepay_check_splits.sql for history.
-        const splitKey = splitCheckIdem.getKey();
         const performedBy = (await supabase.auth.getUser()).data.user?.id;
-        if (!performedBy) throw new Error('Not authenticated');
+        if (!performedBy || performedBy !== profile?.id) throw new Error('Not authenticated');
         // The form may have been closed or reopened while the sign-in was read: send nothing then.
         if (checkAttemptRef.current !== attempt) return { status: 'abandoned' };
-        const { data, error } = await supabase.rpc('create_prepay_check_splits', {
+        const args = {
           p_customer_id: request.customerId,
           p_reference_number: request.referenceNumber,
           p_splits: request.splits,
           p_expected_total_cents: request.totalCents,
           p_performed_by: performedBy,
-          p_confirm_duplicate_token: token,
-          p_idempotency_key: splitKey,
+        };
+        const save = paymentRetry.begin(args, token ? { token } : undefined);
+        const { data, error } = await supabase.rpc('create_prepay_check_splits', {
+          ...args,
+          p_confirm_duplicate_token: save.confirmation?.token,
+          p_idempotency_key: save.key,
         });
         if (error) {
+          save.refused(error);
           // A duplicate refusal rolled back: nothing saved, the retry key stays for Record Anyway. Read the
           // code and detail BEFORE the error is wrapped (wrapping keeps only the message).
           const duplicate = readDuplicateOutcome(error);
           if (duplicate) return { status: 'duplicate', outcome: duplicate };
-          // Refused as another request's retry key: no credit was created, so start the next try fresh.
-          // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
-          const bindingRejection = getIdempotencyBindingRejection(error);
-          if (bindingRejection === 'intent' || bindingRejection === 'actor') splitCheckIdem.resetKey();
           throw new Error(error.message);
         }
         const result = assertRpcResult<{ success: boolean; credit_ids: string[]; total_cents: number; split_count: number }>(data, 'create_prepay_check_splits');
-        splitCheckIdem.resetKey();
+        save.success();
         // Audit #27: surface prepay creation in activity feed.
         if (profile) {
           await logActivity({
@@ -772,6 +763,9 @@ export default function PrepaymentManagerPanel() {
 
   return (
     <div className="space-y-4">
+      {!showNewCheck && !savingCheck && paymentRetry.notice && (
+        <p role="status" className="text-sm text-amber-800">{paymentRetry.notice}</p>
+      )}
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
@@ -1202,6 +1196,7 @@ export default function PrepaymentManagerPanel() {
 
       <Modal open={showNewCheck && duplicateCheck === null} onClose={closeNewCheck} title="New Check — Split Into Buckets">
         <div className="space-y-4">
+          {!savingCheck && paymentRetry.notice && <p role="status" className="text-sm text-amber-800">{paymentRetry.notice}</p>}
           {/* Fields lock while a save is in flight, so Record Anyway can only resend what is on screen. */}
           <fieldset disabled={savingCheck} className="m-0 min-w-0 border-0 p-0 space-y-4">
           <div>

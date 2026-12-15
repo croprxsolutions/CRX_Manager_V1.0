@@ -1,5 +1,11 @@
 # Behavior contract: one check, one receipt (issue #3559 item 1)
 
+## Round 2 on ab64813436
+
+- Record Payments, Invoice Detail and Prepay Credits keep each signed-in user's exact request and key in this tab before sending. Reuse `pendingRetry`. After reload, the same entry replays the original receipt. A different entry gets its own key without displacing the first. Record Anyway keeps the warning's key and confirmed day.
+- Show an unconfirmed save notice. Clear only the matching entry on success or a definite refusal. A connection failure or a timeout on a retry cannot settle an earlier send. Stop if the tab cannot keep the request or the receipt may have expired. Database roles, integer cents, check-only matching and audit history stay unchanged.
+- Remount each form after a lost reply and compare the requests. Verify changed entries and confirmed saves get fresh keys. In the rollback smoke chain use an active admin and check the same ACH key gives the same receipt and one allocation set, while another key can share its reference.
+
 ## 2026-12-14 correction for #3559 item 1
 
 Mason's follow-up replaces the method and token rules in sections 3 and 4 below. Source at `409ceb67c5` is migration `20270427170000`, the three payment forms and their tests. No remote state was checked.

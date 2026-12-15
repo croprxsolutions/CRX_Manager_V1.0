@@ -723,9 +723,10 @@ red('P40', 'Prepay Credits checks the closed month BEFORE the duplicate lookup: 
   }
 });
 
-red('P41', 'the registered receipt chain rolls back after all assertions', () => {
+red('P41', 'the registered receipt chain rolls back after all assertions under the runner role', () => {
   const chain = readFileSync(resolve(root, 'scripts/smoke/smoke-check-receipt-scope.sql'), 'utf8');
-  assert.throws(() => localSql(chain), (e) => /ERROR:\s+SMOKE_PASS_ROLLBACK\b/.test(String(e.stderr ?? e.message)));
+  assert.throws(() => localSql(`BEGIN; SET LOCAL ROLE postgres;\n${chain}\nROLLBACK;`),
+    (e) => /ERROR:\s+SMOKE_PASS_ROLLBACK\b/.test(String(e.stderr ?? e.message)));
 });
 
 red('P42', 'legacy ACH and unknown methods do not block a check', () => {

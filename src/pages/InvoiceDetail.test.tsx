@@ -828,18 +828,38 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
   }
 
   async function submitPayment() {
-    renderInvoiceDetail('inv-pay');
+    const view = renderInvoiceDetail('inv-pay');
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
     const dialog = await screen.findByRole('dialog', { name: 'Record Payment' });
     fireEvent.change(within(dialog).getByLabelText('Reference # (optional)'), { target: { value: '1234' } });
     fireEvent.click(within(dialog).getByRole('button', { name: /Record Payment/ }));
+    return view;
   }
 
   beforeEach(() => {
+    sessionStorage.clear();
     vi.clearAllMocks();
     intentKeys.clear();
     nextIntentKey.value = 0;
     mockRpc.mockImplementation(() => Promise.resolve({ data: paid, error: null }));
+  });
+
+  it('reuses a lost Record Payment request after reload and clears it on success', async () => {
+    tables({ data: [], error: null });
+    const held = holdSave();
+    const first = await submitPayment();
+    await waitFor(() => expect(payCalls()).toHaveLength(1));
+    await act(async () => { held.finish({ data: null, error: { message: 'Failed to fetch' } }); await held.heldSave; });
+    first.unmount();
+    intentKeys.clear();
+    mockRpc.mockImplementation(() => Promise.resolve({ data: paid, error: null }));
+    const second = await submitPayment();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Payment of $500.00 recorded'));
+    expect(payCalls()[1][1]).toEqual(payCalls()[0][1]);
+    second.unmount();
+    await submitPayment();
+    await waitFor(() => expect(payCalls()).toHaveLength(3));
+    expect(payCalls()[2][1].p_idempotency_key).not.toBe(payCalls()[0][1].p_idempotency_key);
   });
 
   it('the database refuses a matching check; Record Anyway resends the same key with the token and the day, and saves once (P20)', async () => {

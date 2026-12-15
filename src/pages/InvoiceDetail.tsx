@@ -28,6 +28,7 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { assertInvoiceSendable } from '../lib/invoiceSendDisposition';
 import { INVOICE_BILL_TO_COLUMNS, invoiceEmailKey, type InvoiceBillTo } from '../lib/invoiceBulkEmail';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { usePaymentRetry } from '../hooks/usePaymentRetry';
 import { useSaveShortcut } from '../hooks/useSaveShortcut';
 import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection, isMissingIntentBindingColumn, legacyIntentChanged } from '../lib/idempotency';
 import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
@@ -219,11 +220,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const legacySaveIntentRef = useRef<{ key: string; intent: string } | null>(null);
   const postIdem = useIdempotencyKey('post_invoice', profile?.id || '');
   const voidIdem = useIdempotencyKey('void_invoice', profile?.id || '');
-  // PR-08 (2026-05-10): switched from record_invoice_payment to allocate_payment
-  // so payments recorded here flow into the same `allocation_sets` ledger that
-  // Payment History reads. The operation key follows the new RPC name so
-  // idempotency cache hits resolve correctly.
-  const payIdem = useIdempotencyKey('allocate_payment', profile?.id || '', id);
+  const paymentRetry = usePaymentRetry('allocate_payment', profile?.id || '', id);
   const reverseWoIdem = useIdempotencyKey('reverse_write_off', profile?.id || '');
   // #27: reverse "Transfer to Scheduling" — push a job-built field invoice back to
   // its source job. This is the editor a TRANSFERRED field invoice actually opens in
@@ -383,9 +380,6 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const payAttemptRef = useRef(0);
   // The attempt the form was closed during: its late duplicate warning must not pop up over a form the person left.
   const payClosedRef = useRef(-1);
-  // The day Record Anyway sent under each retry key: a plain retry after its lost reply must resend it, or the database
-  // sees a different request (IDEMPOTENCY_ARGUMENT_MISMATCH) instead of returning the saved receipt.
-  const overrideDayByKeyRef = useRef(new Map<string, string>());
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('check');
   const [payRef, setPayRef] = useState('');
@@ -1872,11 +1866,6 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     if (!duplicate) Sentry.captureException(toSentryError(err), { extra: { context: 'allocate_payment' } });
     // Whatever came back, the Record Anyway dialog (kept open, loading, while it was sent) is done.
     setDuplicatePayment(null);
-    // A definite refusal means nothing saved under this key (a saved one would have replayed): the day Record Anyway
-    // sent no longer binds the next try. The mismatch refusal says an earlier attempt may have saved, so it keeps it.
-    if (isDefinitiveRpcRejection(err) && !hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH)) {
-      overrideDayByKeyRef.current.delete(payIdem.getKey());
-    }
     if (duplicate) {
       showDuplicateRefusal(
         duplicate,
@@ -1901,26 +1890,31 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     override?: { token: string; paymentDate: string },
   ) => {
     if (payAttemptRef.current !== attempt) { setPayingInvoice(false); return; }
-    const idemKey = payIdem.getKey();
-    if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
-    const sentDay = overrideDayByKeyRef.current.get(idemKey);
-    const firstDay = sentDay ?? todayInBusinessTz();
+    let firstDay = todayInBusinessTz();
     const filledOffer = earlyPay && earlyPay.offerCents > 0 && !earlyPay.takenCents
       && allocationCents === (invoice?.balance_cents ?? 0) - earlyPay.offerCents ? earlyPay.offerCents : 0;
     setPayingInvoice(true);
     try {
-      const { data, error } = await supabase.rpc('allocate_payment', {
+      const args = {
         p_customer_id: customerId,
         p_total_cents: amountCents,
         p_payment_method: method,
         p_reference_number: reference || undefined,
         p_notes: notes || undefined,
         p_allocations: allocationCents > 0 ? [{ invoice_id: invoiceId, amount_cents: allocationCents }] : [],
-        p_confirm_duplicate_token: override?.token,
-        p_payment_date: sentDay,
-        p_idempotency_key: idemKey,
+      };
+      const save = paymentRetry.begin(args, override);
+      firstDay = save.confirmation?.paymentDate ?? firstDay;
+      const { data, error } = await supabase.rpc('allocate_payment', {
+        ...args,
+        p_confirm_duplicate_token: save.confirmation?.token,
+        p_payment_date: save.confirmation?.paymentDate,
+        p_idempotency_key: save.key,
       });
-      if (error) throw error;
+      if (error) {
+        save.refused(error);
+        throw error;
+      }
       const allocResult = assertRpcResult<{
         success: boolean;
         allocation_set_id: string;
@@ -1928,8 +1922,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         prepay_created_cents: number;
         invoices_paid: number;
       }>(data, 'allocate_payment');
-      payIdem.resetKey();
-      overrideDayByKeyRef.current.delete(idemKey);
+      save.success();
       const payMsgParts = [`Payment of ${fmt(amountCents)} recorded`];
       if (allocResult.prepay_created_cents > 0) {
         payMsgParts.push(`${fmt(allocResult.prepay_created_cents)} added as prepay credit`);
@@ -2439,6 +2432,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         ...(parentOrder ? [{ label: parentOrder.order_number, href: `/orders/${parentOrder.id}` }] : []),
         { label: isNew ? 'New invoice' : invoice.invoice_number || 'Invoice' },
       ]} />
+      {!isNew && !showPayModal && !payingInvoice && paymentRetry.notice && (
+        <p role="status" className="text-sm text-amber-800">{paymentRetry.notice}</p>
+      )}
       {!isNew && (
         <TransactionThread
           quoteId={parentQuote?.id}
@@ -3310,6 +3306,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         title="Record Payment"
       >
         <div className="space-y-4">
+          {!payingInvoice && paymentRetry.notice && <p role="status" className="text-sm text-amber-800">{paymentRetry.notice}</p>}
           <Input
             label="Amount ($)"
             type="number"

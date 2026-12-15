@@ -1,4 +1,5 @@
 -- Undo 20270429001200_check_receipt_scope_and_binding.sql in one transaction. Restore the three bodies from 20270427170000.
+-- Run as postgres or a role authorized to assign function ownership to postgres.
 -- Leave receipts and both logs intact. Before undoing 20270427170000 itself, run this file first.
 -- caller-analysis: allocate_payment :: authenticated and service_role keep EXECUTE for the existing payment screens.
 SET LOCAL lock_timeout = '5s';
@@ -146,6 +147,7 @@ BEGIN
     USING ERRCODE = 'P0001', DETAIL = v_detail::text;
 END;
 $function$;
+ALTER FUNCTION public._check_duplicate_receipt_20261213(uuid, text[], bigint, text, uuid, text) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._check_duplicate_receipt_20261213(uuid, text[], bigint, text, uuid, text) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.allocate_payment(p_customer_id uuid, p_total_cents bigint, p_payment_method text, p_reference_number text DEFAULT NULL::text, p_check_number text DEFAULT NULL::text, p_payment_date date DEFAULT NULL::date, p_notes text DEFAULT NULL::text, p_allocations jsonb DEFAULT '[]'::jsonb, p_performed_by uuid DEFAULT NULL::uuid, p_idempotency_key text DEFAULT NULL::text, p_expected_open_invoices jsonb DEFAULT NULL::jsonb, p_confirm_duplicate_token text DEFAULT NULL::text)
@@ -522,6 +524,7 @@ BEGIN
   RETURN v_result;
 END;
 $function$;
+ALTER FUNCTION public.allocate_payment(uuid, bigint, text, text, text, date, text, jsonb, uuid, text, jsonb, text) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.allocate_payment(uuid, bigint, text, text, text, date, text, jsonb, uuid, text, jsonb, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.allocate_payment(uuid, bigint, text, text, text, date, text, jsonb, uuid, text, jsonb, text) TO authenticated, service_role;
 
@@ -679,6 +682,7 @@ BEGIN
   RETURN v_result;
 END;
 $function$;
+ALTER FUNCTION public._create_prepay_check_splits_replay_impl_20261015(uuid, text, jsonb, uuid, text, bigint, text) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._create_prepay_check_splits_replay_impl_20261015(uuid, text, jsonb, uuid, text, bigint, text) FROM PUBLIC, anon, authenticated, service_role;
 
 NOTIFY pgrst, 'reload schema';

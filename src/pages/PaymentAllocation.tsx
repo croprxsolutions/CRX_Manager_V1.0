@@ -48,8 +48,7 @@ import {
 } from '../lib/paymentDateCheck';
 import { daysSinceBusinessDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { Sentry } from '../lib/sentry';
-import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
-import { isDefinitiveRpcRejection } from '../lib/idempotency';
+import { usePaymentRetry } from '../hooks/usePaymentRetry';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { hasPageAccess } from '../lib/pagePermissions';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
@@ -119,6 +118,21 @@ interface PaymentEntry {
   openInvoices: { invoice_id: string; balance_cents: number }[];
 }
 
+function paymentArgs(payment: PaymentEntry, actorId: string) {
+  return {
+    p_customer_id: payment.customerId,
+    p_total_cents: payment.cents,
+    p_allocations: payment.allocations,
+    p_payment_method: payment.method,
+    p_reference_number: payment.reference || undefined,
+    p_check_number: payment.checkNumber || undefined,
+    p_payment_date: payment.dateChosen ? payment.paymentDate : undefined,
+    p_notes: payment.notes || undefined,
+    p_expected_open_invoices: payment.openInvoices,
+    p_performed_by: actorId,
+  };
+}
+
 /** A validated payment waiting on one warning that names every question it raises (an old date,
  * invoices dated after the payment, all prepay). */
 interface PaymentToConfirm {
@@ -178,10 +192,7 @@ export default function PaymentAllocation() {
   // invoices; a sales rep sees only their own, so the total could be short of what the farm owes.
   const canPayFullBalance = role === 'admin';
   const { toast } = useToast();
-  const allocatePaymentIdem = useIdempotencyKey('allocate_payment', profile?.id || '');
-  // True from the first save attempt until one is confirmed: a retry must reach allocate_payment, which
-  // replays a save that committed before its reply was lost even if the month has since been closed.
-  const saveUnresolvedRef = useRef(false);
+  const paymentRetry = usePaymentRetry('allocate_payment', profile?.id || '');
 
   // Customer: the shared customer box (type to search, arrow keys, Enter to choose).
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerOption | null>(null);
@@ -245,9 +256,6 @@ export default function PaymentAllocation() {
   // Bumped by every Apply Payment click and by every way out of a warning: a late reply for an earlier attempt
   // may not open a warning (or reuse a token) for the attempt now on screen.
   const submitAttemptRef = useRef(0);
-  // The day Record Anyway sent under each retry key: a plain retry after its lost reply must resend it, or the database
-  // sees a different request (IDEMPOTENCY_ARGUMENT_MISMATCH) instead of returning the saved receipt.
-  const overrideDayByKeyRef = useRef(new Map<string, string>());
 
   // Leaving the page during the duplicate check drops the save.
   const mountedRef = useRef(true);
@@ -620,8 +628,8 @@ export default function PaymentAllocation() {
     if (!mountedRef.current) return;
     setSubmitting(false);
     if (submitAttemptRef.current !== attempt) return;
-    // A closed month: say so plainly instead of letting allocate_payment refuse it.
-    if (closedPeriod && !saveUnresolvedRef.current) {
+    // An exact retry can still redeem a receipt after the month closed.
+    if (closedPeriod && !paymentRetry.pending(paymentArgs(payment, profile.id))) {
       refuseDate(closedPeriodMessage(payment.paymentDate, closedPeriod));
       return;
     }
@@ -645,13 +653,12 @@ export default function PaymentAllocation() {
     toast('error', message);
   };
 
-  // Everything a refused or failed Apply Payment does: the warning, the retry-key bookkeeping, the message.
+  // Show the warning or error for a refused or failed Apply Payment.
   const handleSaveFailure = (
     err: unknown,
     payment: PaymentEntry,
     attempt: number,
     override: { token: string; paymentDate: string } | undefined,
-    earlierAttemptUnresolved: boolean,
   ) => {
     const duplicate = readDuplicateOutcome(err);
     // The Record Anyway dialog (kept open, loading, while it was sent) is done; a new warning replaces it below.
@@ -660,14 +667,6 @@ export default function PaymentAllocation() {
     // An expected refusal, not a failure: kept out of Sentry.
     if (!staleList && !duplicate) Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
     const retryRefused = hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH);
-    // A definite refusal of a first attempt means it rolled back: nothing was saved. Any other failure (a lost
-    // reply, a connection ended mid-statement) may have saved, and so may an earlier attempt still unanswered.
-    // The mismatch refusal arrives as P0001 but says an earlier attempt may have saved, so it is kept out.
-    if (!earlierAttemptUnresolved && !retryRefused && isDefinitiveRpcRejection(err)) {
-      saveUnresolvedRef.current = false;
-      // Rolled back: the day Record Anyway sent no longer binds the next try.
-      overrideDayByKeyRef.current.delete(allocatePaymentIdem.getKey());
-    }
     const dateRefusal = paymentDateRefusal(err, payment.paymentDate);
     if (duplicate) {
       // Nothing was saved. Ask only while this is still the attempt on screen and the page is open.
@@ -703,38 +702,22 @@ export default function PaymentAllocation() {
     }
     setPaymentToConfirm(null);
     setSubmitting(true);
-    const earlierAttemptUnresolved = saveUnresolvedRef.current;
     try {
-      const idemKey = allocatePaymentIdem.getKey();
-      if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
-      const args = {
-        p_customer_id: payment.customerId,
-        p_total_cents: payment.cents,
-        p_allocations: payment.allocations,
-        p_payment_method: payment.method,
-        p_reference_number: payment.reference || undefined,
-        p_check_number: payment.checkNumber || undefined,
-        // A date the user chose wins; otherwise the day Record Anyway sent under this key (until it is known not saved).
-        p_payment_date: override?.paymentDate ?? (payment.dateChosen ? payment.paymentDate : overrideDayByKeyRef.current.get(idemKey)),
-        p_notes: payment.notes || undefined,
-        p_expected_open_invoices: payment.openInvoices,
-      };
-      // One key for this check until it is confirmed: allocate_payment compares a retry's arguments with the
-      // first attempt's (the payment date and check number included), so an edited retry after a lost reply
-      // is refused instead of saving a second payment. A new key per date would let that edit save twice.
-      saveUnresolvedRef.current = true;
+      const args = paymentArgs(payment, profile.id);
+      const save = paymentRetry.begin(args, override);
       const { data, error } = await supabase.rpc('allocate_payment', {
         ...args,
-        p_confirm_duplicate_token: override?.token,
-        p_performed_by: profile.id,
-        p_idempotency_key: idemKey,
+        p_payment_date: save.confirmation?.paymentDate ?? args.p_payment_date,
+        p_confirm_duplicate_token: save.confirmation?.token,
+        p_idempotency_key: save.key,
       });
 
-      if (error) throw error;
+      if (error) {
+        save.refused(error);
+        throw error;
+      }
       const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
-      allocatePaymentIdem.resetKey();
-      overrideDayByKeyRef.current.delete(idemKey);
-      saveUnresolvedRef.current = false;
+      save.success();
       setDuplicateToConfirm(null);
       setLastResult(result);
       void readDiscountsTaken(payment.allocations.map((a) => a.invoice_id), new Map(earlyPayRows.flatMap((r) => {
@@ -748,7 +731,7 @@ export default function PaymentAllocation() {
       }
       toast('success', parts.join('. '));
     } catch (err: unknown) {
-      handleSaveFailure(err, payment, attempt, override, earlierAttemptUnresolved);
+      handleSaveFailure(err, payment, attempt, override);
     }
     setSubmitting(false);
   };
@@ -857,6 +840,7 @@ export default function PaymentAllocation() {
       )}
 
       {/* Top Bar: Customer + Payment Info, in typing order: customer, amount, method, reference, notes */}
+      {!submitting && paymentRetry.notice && <p role="status" className="text-sm text-amber-800">{paymentRetry.notice}</p>}
       {!lastResult && (
         <>
           <Card>

@@ -8,9 +8,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createMemoryRouter, RouterProvider } from 'react-router';
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
 
-const { mockFrom, mockRpc, mockToast, mockAuth, idemKeyGeneration } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, mockAuth } = vi.hoisted(() => ({
   mockAuth: { role: 'admin', deniedPages: [] as string[] },
-  idemKeyGeneration: { n: 0 },
   mockFrom: vi.fn(),
   mockRpc: vi.fn().mockImplementation(() => Promise.resolve({ data: null, error: null })),
   mockToast: vi.fn(),
@@ -50,15 +49,7 @@ vi.mock('../components/ui/Toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }));
 
-vi.mock('../hooks/useIdempotencyKey', () => ({
-  // A reset hands out a new key, so a test that expects one key across retries fails if one is reset.
-  useIdempotencyKey: () => ({
-    getKey: () => `test-idem-key-${idemKeyGeneration.n}`,
-    resetKey: () => { idemKeyGeneration.n += 1; },
-    getKeyFor: () => 'test-idem-key',
-    resetKeyFor: vi.fn(),
-  }),
-}));
+beforeEach(() => sessionStorage.clear());
 
 // parseCents is deliberately NOT mocked: the real parser refuses more than two
 // decimals (null) and a rounding stand-in would let this page's refusal branches
@@ -148,6 +139,48 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
       table === 'customers' ? { data: [customer], error: null } : { data: [], error: null, count: 0 } as { data: unknown; error: unknown },
     ));
   }
+
+  it('replays a lost ACH prepay reply after reload, even with another deposit in between', async () => {
+    tables();
+    let lost = true;
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'allocate_payment' && lost) {
+        lost = false;
+        throw new Error('Failed to fetch');
+      }
+      return saved;
+    });
+    async function deposit(amount: string, pending: boolean) {
+      const view = renderPayments();
+      expect(!!screen.queryByText(/earlier payment is unconfirmed/i)).toBe(pending);
+      fireEvent.change(screen.getByPlaceholderText('Search by name or account #...'), { target: { value: 'Big' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Big Farm/ }));
+      await screen.findByText('No open invoices for this customer');
+      fireEvent.change(screen.getByPlaceholderText('0.00'), { target: { value: amount } });
+      fireEvent.change(screen.getByLabelText('Method'), { target: { value: 'ach' } });
+      fireEvent.change(screen.getByLabelText('Reference #'), { target: { value: 'ACH-77' } });
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      const button = await screen.findByRole('button', { name: /^Continue/ });
+      await act(async () => { fireEvent.click(button); });
+      return view;
+    }
+    const first = await deposit('100.00', false);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to fetch'));
+    first.unmount();
+    const other = await deposit('125.00', true);
+    await screen.findByText('Payment Applied Successfully');
+    other.unmount();
+    const retry = await deposit('100.00', true);
+    await screen.findByText('Payment Applied Successfully');
+    retry.unmount();
+    await deposit('100.00', false);
+    await screen.findByText('Payment Applied Successfully');
+    const [a, b, replay, fresh] = rpcCalls().map(([, args]) => args);
+    expect(a).toMatchObject({ p_total_cents: 10000, p_payment_method: 'ach', p_reference_number: 'ACH-77' });
+    expect(b.p_idempotency_key).not.toBe(a.p_idempotency_key);
+    expect(replay).toEqual(a);
+    expect(fresh.p_idempotency_key).not.toBe(a.p_idempotency_key);
+  });
 
   async function fillPayment(reference: string) {
     renderPayments();
@@ -968,10 +1001,9 @@ describe('Record Payments: payment date and check number', () => {
     apply();
     await waitFor(() => expect(rpcCalls()).toHaveLength(2));
     const [first, second] = rpcCalls().map(([, args]) => args);
-    expect(second.p_idempotency_key).toBe(first.p_idempotency_key);
+    expect(second.p_idempotency_key).not.toBe(first.p_idempotency_key);
     expect([first.p_payment_date, second.p_payment_date]).toEqual([undefined, '2026-11-23']);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to');
-    expect(screen.queryByText('Payment Applied Successfully')).not.toBeInTheDocument();
+    expect(await screen.findByText('Payment Applied Successfully')).toBeInTheDocument();
   });
 
   it('an unchanged retry after a lost reply past midnight sends the same request, and replays the save', async () => {

@@ -8,11 +8,10 @@ import { useState } from 'react';
 import { hasRpcCode, RpcErrorCodes } from './db';
 import { formatCents } from './money';
 
-// The retry key is kept on this refusal, so resending the first attempt's exact details redeems its
-// receipt (see useIdempotencyKey). Reloading the page starts a new key.
+// The original key survives reload while the outcome is unknown.
 export const PAYMENT_RETRY_REFUSED_MESSAGE =
   'This attempt was not saved, but an earlier attempt at this payment may have saved. Check Payment History, or ask an admin to. '
-  + 'If the payment is there, do not enter it again. If it is not, enter it again. Either way, reload this page first';
+  + 'If the payment is there, do not enter it again.';
 
 const PLAIN_DUPLICATE_MESSAGE =
   'This attempt was not saved. This customer already has a receipt with this check number and amount. '

@@ -5,16 +5,25 @@
 --       taken off a line in another unit. So a Firm legacy line booked 10 with 4 drawn, holding 6 today, was rebuilt as
 --       a hold of 10 by the next refresh: the 4 already drawn came back as held stock.
 --       Fix (Taha, 2026-12-15, conservative): once a booking has a draw of a product, a refresh never raises what
---       that product's legacy lines hold: together they keep at most what the booking holds of the product now, less
---       what this refresh gives its stock-unit lines (one legacy line, the usual case: min(new figure, current hold)).
+--       that product's legacy lines hold over what is already drawn. Together they hold at most the larger of
+--         (a) what the booking holds of the product now, less what this refresh gives its stock-unit lines (one legacy
+--             line, the usual case: min(new figure, current hold)), and
+--         (b) their booked quantity less the draws no stock-unit line takes (every draw _booking_line_remaining counts,
+--             less what its stock-unit lines absorb).
+--       (b) is the apply-review-3 fix (Sol HIGH): with (a) alone, a draw given back to a stock-unit line (a cancelled
+--       job, an undone or reduced draw) came off the legacy lines instead (two stock-unit passes of 5 drawn by jobs,
+--       a legacy pass of 10: cancelling one job left 10 held, not 15). With a given-back draw the larger bound never
+--       falls below what the legacy lines held, and (b) never exceeds booked less drawn; where the bounds differ the
+--       larger (the safer over-hold) wins.
 --       Stock-unit lines, and legacy lines of a product with no draw on the booking, keep the 20270429060000 figures.
 --       The cap is per product, not per line, because a hold row does not name its line, and an in-place hold change
 --       (draw_down_quote takes a draw off the product's oldest hold row) can land on any line's row; per product it
 --       cancels out exactly.
---   Known limits, by choice: a drawn legacy line cannot grow either (booked quantity raised, section made Firm, or the
---   booking re-sent after going back to draft, when it holds nothing to start from). Where one product has both kinds
---   of line on a booking, the product's total never rises but the split can shift between them. Correcting the line's
---   unit to the stock unit ends the cap for it. scripts/smoke/booking-draws-review.sql lists every legacy line.
+--   Known limits, by choice: a drawn legacy line grows only as far as (b) allows (booked quantity raised, section made
+--   Firm, or the booking re-sent after going back to draft, when it holds nothing to start from). Where one product has
+--   both kinds of line on a booking, a new draw taken by the stock-unit lines can shift up to that much of the hold onto
+--   the legacy lines (the product total still never rises from a new draw). Correcting the line's unit to the stock
+--   unit ends the cap for it. scripts/smoke/booking-draws-review.sql lists every legacy line.
 --   M1 (live ledger ordering) is an apply-time check of the apply gate, not a change to this database.
 -- Only _sync_planned_holds(uuid, uuid) changes; _booking_line_remaining keeps its 20270429060000 body. No stored hold
 -- changes at install; each booking's next refresh applies the cap.
@@ -100,16 +109,38 @@ BEGIN
 
   -- Booked minus drawn per Firm line (draw order in _booking_line_remaining).
   -- A line not in the stock unit absorbs no draw there. Once the booking has a draw of its product, such lines
-  -- together never hold more than the product holds now, less this refresh's stock-unit lines of it.
+  -- together hold at most the larger of: the product's hold now less this refresh's stock-unit lines of it; and their
+  -- booked quantity less the draws no stock-unit line takes (so a draw given back to a stock-unit line never comes off them).
   FOR v_line IN
-    WITH firm AS (
+    WITH lines AS (
+      SELECT * FROM _booking_line_remaining(p_quote_id)
+    ),
+    -- Every draw _booking_line_remaining counts (the same job filter; its body is pinned above), less what the
+    -- stock-unit lines absorb (booked - remaining; a legacy line absorbs none): the draws only a legacy line can carry.
+    spare AS (
+      SELECT x.product_id,
+             GREATEST(SUM(x.q) - COALESCE((SELECT SUM(l.booked - l.remaining) FROM lines l WHERE l.product_id = x.product_id), 0), 0) AS left_over
+        FROM (SELECT d.product_id, COALESCE(d.quantity_drawn, 0) AS q FROM quote_product_draws d WHERE d.quote_id = p_quote_id
+              UNION ALL
+              SELECT d.product_id, COALESCE(d.quantity_drawn, 0) FROM job_product_draws d
+               WHERE d.quote_id = p_quote_id AND NOT EXISTS (
+                 SELECT 1 FROM jobs j JOIN job_chemicals c ON c.job_id = j.id JOIN products p ON p.id = c.product_id
+                  WHERE j.id = d.job_id AND j.deleted_at IS NULL AND j.status IN ('scheduled', 'in_progress')
+                    AND c.product_id = d.product_id AND c.customer_supplied IS NOT TRUE
+                    AND c.quantity > 0
+                    AND (NOT abs(c.quantity) < 'Infinity'::numeric
+                         OR (field_app_priced_quantity(c.quantity, normalize_rate_unit(c.unit), p.inventory_unit, p.product_form) IS NULL
+                             AND NOT _unit_matches_stock_unit(c.unit, coalesce(nullif(btrim(p.inventory_unit), ''), p.unit_size)))))) x
+       GROUP BY x.product_id
+    ),
+    firm AS (
       SELECT r.item_id, r.product_id, r.needed_by_date, r.remaining, qs.sort_order AS s_sort,
              _unit_matches_stock_unit(qi.unit_size, COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size)) IS NOT TRUE
                AND (EXISTS (SELECT 1 FROM quote_product_draws d
                              WHERE d.quote_id = p_quote_id AND d.product_id = r.product_id AND d.quantity_drawn > 0)
                     OR EXISTS (SELECT 1 FROM job_product_draws d
                                 WHERE d.quote_id = p_quote_id AND d.product_id = r.product_id AND d.quantity_drawn > 0)) AS capped
-        FROM _booking_line_remaining(p_quote_id) r
+        FROM lines r
         JOIN quote_sections qs ON qs.id = r.section_id
         JOIN quote_items qi ON qi.id = r.item_id
         JOIN products p ON p.id = r.product_id
@@ -118,11 +149,14 @@ BEGIN
     room AS (
       SELECT f.*,
              GREATEST(COALESCE((v_before ->> f.product_id::text)::numeric, 0)
-               - COALESCE(SUM(f.remaining) FILTER (WHERE NOT f.capped) OVER (PARTITION BY f.product_id), 0), 0) AS room,
+                        - COALESCE(SUM(f.remaining) FILTER (WHERE NOT f.capped) OVER (PARTITION BY f.product_id), 0),
+                      COALESCE(SUM(f.remaining) FILTER (WHERE f.capped) OVER (PARTITION BY f.product_id), 0)
+                        - COALESCE(s.left_over, 0),
+                      0) AS room,
              COALESCE(SUM(f.remaining) FILTER (WHERE f.capped) OVER (PARTITION BY f.product_id
                         ORDER BY f.needed_by_date NULLS LAST, f.s_sort, f.item_id ROWS UNBOUNDED PRECEDING), 0)
                - f.remaining AS ahead
-        FROM firm f
+        FROM firm f LEFT JOIN spare s ON s.product_id = f.product_id
     ),
     held AS (
       SELECT room.product_id, room.needed_by_date, room.s_sort, room.item_id,
@@ -164,7 +198,7 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public._sync_planned_holds(uuid,uuid)', '5e6264a39b87b3efa424f16af9edc9e9', true),
+      ('public._sync_planned_holds(uuid,uuid)', '46991f72ae61735313b2b7cc8edcd785', true),
       ('public._booking_line_remaining(uuid)', '1e79a6f8ca90199ca4b675fc98636c71', false)
     ) AS e(sig, body_md5, secdef)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)

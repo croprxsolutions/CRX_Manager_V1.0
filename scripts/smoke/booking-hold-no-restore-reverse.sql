@@ -8,7 +8,7 @@ DO $preflight$
 BEGIN
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.oid = to_regprocedure('public._sync_planned_holds(uuid,uuid)')
-         AND md5(replace(p.prosrc, chr(13), '')) = '5e6264a39b87b3efa424f16af9edc9e9') <> 1
+         AND md5(replace(p.prosrc, chr(13), '')) = '46991f72ae61735313b2b7cc8edcd785') <> 1
      OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = '_sync_planned_holds') <> 1 THEN
     RAISE EXCEPTION 'BOOKING_HOLD_NO_RESTORE_REVERSE_PREFLIGHT: 20270429100400 is not in place as applied';
   END IF;

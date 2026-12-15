@@ -1,7 +1,9 @@
 // #3692 | Real PostgreSQL, synthetic data only. Run with node scripts/smoke/prove-booking-hold-no-restore-real-schema.mjs
 // Red then green in one disposable Docker database: before 20270429100400 a refresh raises a drawn legacy-unit line's
 // hold (6 -> 10, 0 -> 10); after it, the hold never rises, while stock-unit lines and undrawn legacy lines keep the
-// 20270429060000 figures. Then: re-apply refused, reverse restores the old body, second reverse refused.
+// 20270429060000 figures, and stock given back to a stock-unit line never comes off a legacy line (apply review 3, Sol:
+// two stock-unit passes drawn 5 + 5 by jobs and a legacy pass of 10; cancelling one job leaves 15 held, the first
+// candidate left 10). Then: re-apply refused, reverse restores the old body, second reverse refused.
 // SKIP_CANDIDATE=1 skips the apply, so the green half must fail (the proof the test depends on the migration).
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -18,8 +20,8 @@ const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-hold-no-restore-reverse.sql');
 const SIG = 'public._sync_planned_holds(uuid,uuid)';
 const OLD_MD5 = 'a47aa62b2f323f7f53ad7acb7400484d';
-const NEW_MD5 = '5e6264a39b87b3efa424f16af9edc9e9';
-const { rep: REP } = USERS;
+const NEW_MD5 = '46991f72ae61735313b2b7cc8edcd785';
+const { rep: REP, admin: ADMIN } = USERS;
 const RUN = Date.now().toString(36);
 const lit = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
 const md5Now = () => scalar(`SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = '${SIG}'::regprocedure;`);
@@ -45,11 +47,11 @@ let keyN = 0;
 const key = (t) => `bhnr-${RUN}-${t}-${(keyN += 1)}`;
 
 /** A sent booking made on the screen; every line in gallons (the stock unit). */
-function book(tag, sections) {
+function book(tag, sections, planned = false) {
   const farm = randomUUID();
   psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${farm}', '[BHNR ${RUN}] ${tag} Farm');`);
   const quote = { quote_number: `QBHNR-${RUN}-${tag}`, status: 'draft', tier: 1, commission_split: { splits: [] },
-    customer_id: farm, is_planned: false, section_ids_v1: true };
+    customer_id: farm, is_planned: planned, section_ids_v1: true };
   const secs = sections.map((s, i) => ({ section_name: s.name, sort_order: i, needed_by_date: s.needed ?? '2027-06-01',
     ...(s.conf ? { confidence: s.conf } : {}),
     items: [{ product_id: product, sort_order: 0, calc_mode: 'units_direct', total_units_needed: s.qty, unit_size: 'gal' }] }));
@@ -97,6 +99,28 @@ function matching(tag) {
   return [a, b, c];
 }
 const snap = (qs) => qs.map((q) => holdRows(q));
+/** Schedule one pass as a job (its stock-unit lines draw on the booking), and cancel it from Job Detail. */
+function schedule(q, section) {
+  rpc(ADMIN, `public.create_job_from_quote_section('${q}', (SELECT id FROM public.quote_sections WHERE quote_id = '${q}'
+    AND section_name = '${section}'), '${ADMIN}', '${key('job')}')`);
+  return scalar(`SELECT j.id FROM public.jobs j JOIN public.quote_sections s ON s.id = j.quote_section_id
+    WHERE j.quote_id = '${q}' AND s.section_name = '${section}';`);
+}
+const cancelJob = (job) => rpc(ADMIN, `public.edit_jobs(ARRAY['${job}']::uuid[], NULL, 'cancel', '${ADMIN}', '${key('cancel')}')`);
+/** Sol's case (v0.5.0 apply review 3): three Firm passes of one product, two stock-unit passes of 5 and a legacy pass
+ *  of 10. Both stock-unit passes scheduled (5 + 5 drawn), then one job cancelled: the legacy pass must keep its 10. */
+function solCancel(tag) {
+  const q = book(tag, [{ name: 'S1', conf: 'firm', qty: 5 }, { name: 'S2', conf: 'firm', qty: 5 }, { name: 'L', conf: 'firm', qty: 10 }], true);
+  toQuarts(q, 'L');
+  touch(q);
+  assert.equal(held(q), '20', `${tag}: 5 + 5 + 10 held before any job`);
+  schedule(q, 'S1');
+  assert.equal(held(q), '15', `${tag}: the first job draws 5`);
+  const second = schedule(q, 'S2');
+  assert.equal(held(q), '10', `${tag}: the second job draws 5`);
+  cancelJob(second);
+  return q;
+}
 
 let skipped = false;
 try {
@@ -118,6 +142,7 @@ try {
   touch(redB);
   assert.equal(held(redB), '10', 'RED expected: the refresh raises 0 to 10');
   console.log('[bhnr] RED before the fix: legacy Firm 10/4 held 6 -> 10 on refresh; fully drawn 0 -> 10');
+  assert.equal(held(solCancel('red-cancel')), '15', 'before the fix a cancelled job gives its 5 back: 15 held');
   const before = matching('m');
   before.forEach(touch);
   const beforeSnap = snap(before);
@@ -146,6 +171,33 @@ try {
   touch(all);
   assert.equal(held(all), '0', 'a fully drawn legacy line stays at 0');
   console.log('[bhnr] GREEN: legacy Firm 10/4 keeps 6 on refresh and after another draw; fully drawn stays 0');
+
+  // Sol's case: cancelling one of the two scheduled stock-unit jobs gives its 5 back and leaves the legacy pass at 10.
+  const sol = solCancel('green-cancel');
+  assert.equal(held(sol), '15', 'a cancelled job gives its 5 back; the legacy pass keeps 10 (15 held, never 10)');
+  assert.equal(holdRows(sol), '5@2027-06-15,10@2027-06-15');
+  touch(sol);
+  assert.equal(held(sol), '15', 'a later refresh keeps 15');
+  console.log('[bhnr] GREEN: Sol case, 5 + 5 stock-unit jobs and a legacy 10: cancelling one job leaves 15 held, not 10');
+
+  // Undone draw on a mixed booking: the stock-unit line gets it back, the legacy line keeps what it held.
+  const undo = book('undo', [{ name: 'Good', conf: 'firm', qty: 10 }, { name: 'Old', conf: 'firm', qty: 10 }]);
+  toQuarts(undo, 'Old');
+  touch(undo);
+  ledgerDraw(undo, 4);
+  assert.equal(held(undo), '16', 'undo: 4 drawn off the stock-unit line');
+  psql(`UPDATE public.quote_product_draws SET quantity_drawn = 1 WHERE quote_id = '${undo}';`);
+  touch(undo);
+  assert.equal(held(undo), '19', 'undo: 3 of the 4 undone come back on the stock-unit line; the legacy line keeps 10');
+  // Fully drawn legacy line: stays 0 through a further draw and that draw's undo.
+  const all2 = legacyAllDrawn('all-again');
+  touch(all2);
+  ledgerDraw(all2, 2);
+  assert.equal(held(all2), '0', 'a fully drawn legacy line stays 0 after another draw');
+  psql(`UPDATE public.quote_product_draws SET quantity_drawn = 10 WHERE quote_id = '${all2}';`);
+  touch(all2);
+  assert.equal(held(all2), '0', 'and after that draw is undone');
+  console.log('[bhnr] GREEN: a partly undone draw comes back on the stock-unit line (16 -> 19); a fully drawn legacy line stays 0');
 
   // Stock-unit lines: the same holds as before the fix, and they still rise when a draw is taken back.
   before.forEach(touch);

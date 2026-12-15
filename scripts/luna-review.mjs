@@ -409,7 +409,7 @@ export function runLunaReview({
       spawnOptions: {
         input: prompt,
         cwd,
-        env: codexReviewerEnvironment(process.env, cwd),
+        env: codexReviewerEnvironment(process.env, cwd, { baseRef: packet?.baseLabel }),
         encoding: "utf8",
         timeout: REVIEW_TIMEOUT_MS,
         maxBuffer: MAX_CAPTURE_BYTES,

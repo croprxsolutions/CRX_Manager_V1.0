@@ -182,6 +182,52 @@ assert.equal(voidExit, EXIT_DID_NOT_RUN);
 assert.match(printed.join("\n"), /DID NOT RUN.*NOT A REVIEW AND NOT A CLEAN RESULT/);
 assert.match(printed.join("\n"), /max_output_tokens/);
 
+// Cloud routing pair at the Luna/Terra launch site: a whole-branch packet against origin/staging gets the
+// exact pair on Linux Cloud only; any other base label, or no packet, never does.
+{
+  const dir = tempDir("crx-luna-cloud-");
+  const gitC = (...gitArgs) => execFileSync(fixedGitExecutable(), ["-c", "user.name=t", "-c", "user.email=t@example.com", ...gitArgs], { cwd: dir, encoding: "utf8" });
+  gitC("init", "-q");
+  writeFileSync(path.join(dir, "a.txt"), "one\n");
+  gitC("add", "a.txt");
+  gitC("commit", "-q", "-m", "one");
+  const baseSha = gitC("rev-parse", "HEAD").trim();
+  writeFileSync(path.join(dir, "a.txt"), "two\n");
+  gitC("commit", "-q", "-am", "two");
+  const headSha = gitC("rev-parse", "HEAD").trim();
+  const saved = { ...process.env };
+  Object.assign(process.env, { CODEX_CI: "1", CODEX_ENVIRONMENT_ID: "env_1", HTTPS_PROXY: "http://proxy:8080", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt", HTTP_PROXY: "http://proxy:8080" });
+  const envFor = (baseLabel) => {
+    let seen = null;
+    runLunaReview({
+      diff: "diff --git a/a.txt b/a.txt\n",
+      packet: baseLabel === null ? null : { sourceRoot: dir, baseSha, headSha, baseLabel },
+      resolveCodex: () => "codex-stub",
+      spawn: (bin, spawnArgs, options) => {
+        seen = options.env;
+        return { status: 1, stdout: "", stderr: "" };
+      },
+    });
+    return seen;
+  };
+  try {
+    const onLinux = process.platform === "linux";
+    const staging = envFor("origin/staging");
+    assert.equal(staging.HTTPS_PROXY, onLinux ? "http://proxy:8080" : undefined);
+    assert.equal(staging.SSL_CERT_FILE, onLinux ? "/etc/ssl/certs/ca-certificates.crt" : undefined);
+    assert.equal(staging.HTTP_PROXY, undefined, "no general proxy passthrough");
+    for (const label of ["origin/main", baseSha, null]) {
+      const env = envFor(label);
+      assert.equal(env.HTTPS_PROXY, undefined, `no routing for ${label}`);
+      assert.equal(env.SSL_CERT_FILE, undefined, `no routing for ${label}`);
+    }
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // Guard-change round cap: the third Luna round on a branch whose diff touches a hook is a STOP,
 // exits as findings and never reaches Codex. Other branches run as often as asked.
 function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = () => ({ state: "skipped" }), { detached = false, overlap = false, breakCounterSave = false, differentDetachedCommit = false, oldCounterLock = false } = {}) {

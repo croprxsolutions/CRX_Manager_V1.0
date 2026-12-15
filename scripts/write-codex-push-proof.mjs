@@ -661,7 +661,12 @@ export function removeSanitizedReviewWorkspace(reviewRoot) {
   rmSync(assertSanitizedReviewRoot(reviewRoot), { recursive: true, force: true });
 }
 
-export function codexReviewerEnvironment(env = process.env, reviewRoot = tmpdir()) {
+// Codex Cloud reaches the model through this exact proxy pair; without both, a whole-branch
+// review against origin/staging fails with a workspace routing error. Forwarded only as that
+// exact pair, on Linux Cloud, for staging whole-branch reviews. The Cloud markers confer no authority.
+const CLOUD_ROUTING_PAIR = Object.freeze({ HTTPS_PROXY: "http://proxy:8080", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt" });
+
+export function codexReviewerEnvironment(env = process.env, reviewRoot = tmpdir(), { baseRef = "", platform = process.platform } = {}) {
   const trustedPath = process.platform === "win32"
     ? [
         "C:\\Windows\\System32",
@@ -689,6 +694,10 @@ export function codexReviewerEnvironment(env = process.env, reviewRoot = tmpdir(
     NO_COLOR: "1",
     CRX_AGENT_SURFACE: "codex",
   };
+  const cloudRouting = platform === "linux" && baseRef === STAGING_BASE && env.CODEX_CI === "1" &&
+    String(env.CODEX_ENVIRONMENT_ID || "") !== "" &&
+    Object.entries(CLOUD_ROUTING_PAIR).every(([key, value]) => env[key] === value);
+  if (cloudRouting) Object.assign(allowed, CLOUD_ROUTING_PAIR);
   return Object.fromEntries(Object.entries(allowed).filter(([, value]) => value != null && value !== ""));
 }
 
@@ -4171,7 +4180,7 @@ export function run(argv = process.argv.slice(2)) {
         timeout: options.timeoutSec * 1000,
         maxBuffer: 64 * 1024 * 1024,
         windowsHide: true,
-        env: codexReviewerEnvironment(process.env, reviewWorkspace.root),
+        env: codexReviewerEnvironment(process.env, reviewWorkspace.root, { baseRef: target }),
       },
       spawn: spawnSync,
       resolveFallback: () => fallbackCodexExecutable(),

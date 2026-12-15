@@ -6,7 +6,10 @@
 //           receipt lock and then asks for the row they hold (two sessions);
 //   APPLY:  refused outside one transaction, applied as one message, a second apply refused (already applied);
 //   AFTER:  the smoke passes (with an Office user present), the five two-session races finish without a deadlock
-//           (the admin writer waits on the receipt lock instead), and the earlier receipt smokes still pass;
+//           (the admin writer waits on the receipt lock instead), and the earlier receipt smokes still pass; with
+//           Month-End Close queued for the month a payment save holds, a hand-written receipt-then-month session closes
+//           the cycle and only gets through because PostgreSQL's deadlock check moves it ahead of the close (control),
+//           while each of the five writers takes the month lock first and finishes after the close (Sol r2);
 //   ROLLBACK: the reverse restores the exact earlier bodies (md5), the deadlock is back, a second reverse is refused.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -31,7 +34,7 @@ const SIGS = {
   refund: 'public.record_outside_refund(uuid,bigint,date,text,text,uuid,uuid,text,boolean)',
 };
 const OLD = { lookup: '1815453a4633b2065cdf13e42f936004', edit: 'e44af7b9970c50dc985cf6ca4b706c71', void: 'd96f51f4ee6cd6f0136220a3e4a58a9d', returned: '98937a2f94c0794c764d5b9ff2f1ce2b', delete: '72bd71a562639b6f014c1d1c10d7d1c5', refund: '4960f337c4a30bfd3a66aea6e5e0d126' };
-const NEW = { lookup: '8b512495c96e1c136b56c97241a1e5e8', edit: 'b97e54780ac5b504b317b1545adde581', void: 'f9c99bd8a6dd5ac6a194e9e08cc59d14', returned: '79737d424bbbd4d39ee8ca148eed556a', delete: '25fbf0fbc526cd60ec1078bc43051b6d', refund: '68539f21e06e9de7d7440d7403ee6da7' };
+const NEW = { lookup: '760de195ab69790ae515e4e090065dc8', edit: '4d78fc3bcad1046cfe2bb26610f24270', void: '9b95839c63cb1d26f3c6d876a7ce7dfc', returned: 'ac7d1eabc8722f4ad1cd2f5c2afa9fea', delete: '9fb6f352ef7d5d41e21656092198e98b', refund: 'b6e9054035576edcab4e2109016c96b8' };
 const ADMIN = USERS.admin;
 const OFFICE = '7c7a0000-0000-4000-8000-0000000000a5';
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
@@ -55,7 +58,7 @@ function runSmoke(text) {
   return `${r.stdout}\n${r.stderr}`.match(/ERROR:\s+(SMOKE_\w+[^\n]*)/)?.[1] ?? `${r.stdout}\n${r.stderr}`;
 }
 /** The smoke without its M1 block (and without its H2 block), so the H2 and H3 cases are shown failing on their own. */
-const withoutM1 = SMOKE.replace(/ {2}-- M1: the receipt lock is each[\s\S]*?\n {2}END IF;\n/, '');
+const withoutM1 = SMOKE.replace(/ {2}-- M1: the month lock, then the receipt lock[\s\S]*?\n {2}END IF;\n[\s\S]*?\n {2}END IF;\n/, '');
 const withoutH2 = withoutM1.replace(/ {2}-- H2: two \$500[\s\S]*?(?= {2}-- H3: an admin)/, '');
 
 let cust;
@@ -98,20 +101,51 @@ async function race(rowLock, call) {
   const out = (await a) + (await b);
   return { deadlock: /deadlock detected/.test(out), done: /A done/.test(out) && /B done \{/.test(out), waiting, out };
 }
+/**
+ * Month-End Close queued between a payment save and an admin writer (Sol r2): session A, a backdated payment save, holds
+ * the shared month lock (check_period_open) and then asks for the customer's receipt lock; session C, Month-End Close,
+ * queues for the exclusive month lock; session B, an admin, runs `call`. A writer that holds the receipt lock when it
+ * asks for the month waits behind C, which waits for A, which waits for B. PostgreSQL's deadlock check (after
+ * deadlock_timeout) breaks that cycle by moving B's shared request ahead of C, so no error is raised, but B then finishes
+ * BEFORE A and C. A writer that takes the month first never holds the receipt lock while queued: it finishes after C.
+ * `call` null runs the control: B takes the receipt lock and then the month by hand (round 1's order).
+ */
+async function monthRace(call) {
+  const receipt = `pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || '${cust}', 0))`;
+  const month = (exclusive) => `public._lock_accounting_months(ARRAY[${TODAY}], ${exclusive})`;
+  const at = (who) => `SELECT '${who} done at ' || extract(epoch FROM clock_timestamp());`;
+  const a = session(`BEGIN; SELECT ${month(false)}; SELECT pg_sleep(3); SELECT ${receipt}; ${at('A')} ROLLBACK;`);
+  await pause(600);
+  const c = session(`BEGIN; SELECT ${month(true)}; ${at('C')} ROLLBACK;`);
+  await pause(600);
+  const b = session(call
+    ? `BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated; SELECT 'B done ' || (${call})::text; ${at('B')} ROLLBACK;`
+    : `BEGIN; SELECT ${receipt}; SELECT ${month(false)}; ${at('B')} ROLLBACK;`);
+  const out = (await a) + (await c) + (await b);
+  const t = Object.fromEntries(['A', 'B', 'C'].map((w) => [w, Number(out.match(new RegExp(`${w} done at ([\\d.]+)`))?.[1])]));
+  return {
+    deadlock: /deadlock detected/.test(out),
+    done: Object.values(t).every(Number.isFinite) && (call === null || /B done \{/.test(out)),
+    jumpedClose: t.B < t.C,
+    out,
+  };
+}
 let raceN = 0;
+const CALLS = {
+  returned: (k) => `public.record_returned_check('${payment}', ${TODAY}, 'NSF: returned by the bank', '${ADMIN}', '${k}')`,
+  void: (k) => `public.void_payment('${payment}', 'entered twice', '${ADMIN}', '${k}')`,
+  edit: (k) => `public.edit_prepay_credit('${credit}', NULL, 'M1-Y', NULL, NULL, '${ADMIN}', '${k}')`,
+  delete: (k) => `public.delete_prepay_credit('${credit}', 'entered by mistake', '${ADMIN}', '${k}')`,
+  refund: (k) => `public.record_outside_refund('${cust}', 1000, ${TODAY}, 'QuickBooks check 77', 'customer asked', NULL, '${ADMIN}', '${k}')`,
+};
 async function races() {
   const key = () => `rar3-race-${(raceN += 1)}`;
   return {
-    returned: await race(`SELECT 1 FROM public.customers WHERE id = '${cust}' FOR UPDATE`,
-      `public.record_returned_check('${payment}', ${TODAY}, 'NSF: returned by the bank', '${ADMIN}', '${key()}')`),
-    void: await race(`SELECT 1 FROM public.invoices WHERE customer_id = '${cust}' FOR UPDATE`,
-      `public.void_payment('${payment}', 'entered twice', '${ADMIN}', '${key()}')`),
-    edit: await race(`SELECT 1 FROM public.prepay_credits WHERE id = '${credit}' FOR UPDATE`,
-      `public.edit_prepay_credit('${credit}', NULL, 'M1-Y', NULL, NULL, '${ADMIN}', '${key()}')`),
-    delete: await race(`SELECT 1 FROM public.prepay_credits WHERE customer_id = '${cust}' ORDER BY id FOR UPDATE`,
-      `public.delete_prepay_credit('${credit}', 'entered by mistake', '${ADMIN}', '${key()}')`),
-    refund: await race(`SELECT 1 FROM public.prepay_credits WHERE customer_id = '${cust}' ORDER BY id FOR UPDATE`,
-      `public.record_outside_refund('${cust}', 1000, ${TODAY}, 'QuickBooks check 77', 'customer asked', NULL, '${ADMIN}', '${key()}')`),
+    returned: await race(`SELECT 1 FROM public.customers WHERE id = '${cust}' FOR UPDATE`, CALLS.returned(key())),
+    void: await race(`SELECT 1 FROM public.invoices WHERE customer_id = '${cust}' FOR UPDATE`, CALLS.void(key())),
+    edit: await race(`SELECT 1 FROM public.prepay_credits WHERE id = '${credit}' FOR UPDATE`, CALLS.edit(key())),
+    delete: await race(`SELECT 1 FROM public.prepay_credits WHERE customer_id = '${cust}' ORDER BY id FOR UPDATE`, CALLS.delete(key())),
+    refund: await race(`SELECT 1 FROM public.prepay_credits WHERE customer_id = '${cust}' ORDER BY id FOR UPDATE`, CALLS.refund(key())),
   };
 }
 
@@ -155,6 +189,18 @@ try {
     assert.ok(!r.deadlock && r.done, `AFTER ${k}: expected both sessions to finish\n${r.out}`);
     assert.equal(r.waiting, 'advisory', `AFTER ${k}: B should wait on the receipt lock only`);
     console.log(`[rar3] AFTER ${k}: no deadlock; the admin writer waited on the receipt lock (${r.waiting}) and then finished`);
+  }
+  // Month-End Close queued between a payment save (month, then receipt) and the writer: the control (receipt, then
+  // month) deadlocks; each writer takes the month before the receipt lock, so it waits its turn instead.
+  // Red: the control (round 1's receipt-then-month order) closes the cycle; only the deadlock check's queue jump saves it.
+  const control = await monthRace(null);
+  assert.ok(!control.deadlock && control.done && control.jumpedClose, `control: B should jump the queued close\n${control.out}`);
+  console.log('[rar3] AFTER month control: receipt then month closes the cycle; PostgreSQL breaks it by moving B ahead of the queued close');
+  for (const [k, call] of Object.entries(CALLS)) {
+    const r = await monthRace(call(`rar3-month-${k}`));
+    assert.ok(!r.deadlock && r.done, `AFTER month ${k}: expected all three sessions to finish\n${r.out}`);
+    assert.ok(!r.jumpedClose, `AFTER month ${k}: the writer held the receipt lock while queued for the month\n${r.out}`);
+    console.log(`[rar3] AFTER month ${k}: no cycle with Month-End Close queued; the writer took the month lock first and waited its turn`);
   }
 
   // ---- ROLLBACK

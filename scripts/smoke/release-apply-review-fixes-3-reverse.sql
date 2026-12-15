@@ -10,12 +10,12 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '8b512495c96e1c136b56c97241a1e5e8', false, '{postgres=X/postgres}'),
-      ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', 'b97e54780ac5b504b317b1545adde581', true, '{postgres=X/postgres}'),
-      ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', 'f9c99bd8a6dd5ac6a194e9e08cc59d14', true, '{postgres=X/postgres}'),
-      ('public.record_returned_check(uuid,date,text,uuid,text,uuid)', '79737d424bbbd4d39ee8ca148eed556a', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', '25fbf0fbc526cd60ec1078bc43051b6d', true, '{postgres=X/postgres}'),
-      ('public.record_outside_refund(uuid,bigint,date,text,text,uuid,uuid,text,boolean)', '68539f21e06e9de7d7440d7403ee6da7', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
+      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '760de195ab69790ae515e4e090065dc8', false, '{postgres=X/postgres}'),
+      ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '4d78fc3bcad1046cfe2bb26610f24270', true, '{postgres=X/postgres}'),
+      ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', '9b95839c63cb1d26f3c6d876a7ce7dfc', true, '{postgres=X/postgres}'),
+      ('public.record_returned_check(uuid,date,text,uuid,text,uuid)', 'ac7d1eabc8722f4ad1cd2f5c2afa9fea', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', '9fb6f352ef7d5d41e21656092198e98b', true, '{postgres=X/postgres}'),
+      ('public.record_outside_refund(uuid,bigint,date,text,text,uuid,uuid,text,boolean)', 'b6e9054035576edcab4e2109016c96b8', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL

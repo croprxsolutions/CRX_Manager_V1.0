@@ -9,14 +9,19 @@
 --       Record Anyway. Any other edit (label, notes, an unchanged or unmatched reference, other credit types) is unchanged.
 --   H3: the duplicate warning listed the matching receipts' dates, numbers and count to every caller, which can show a
 --       sales rep which receipt a returned check excluded (returns are admin and Office only). Prevention is unchanged
---       for everyone; only admin and Office callers get the receipt-level details. Others get the same refusal, the same
---       Record Anyway token and one generic match (kind "receipt", no date or number, the amount they typed), which the
---       screens still read (src/lib/paymentDuplicate.ts); their Record Anyway activity entry (which reps can read)
---       names no earlier receipt, while the admin-only audit entry still lists every match.
+--       for everyone; only admin and Office callers get the receipt-level details. Others get the same refusal and the
+--       same Record Anyway token, marked "redacted", with no receipt and no count (round 2: a made-up single match could
+--       name the wrong field and miscount); every caller is told which of their OWN entries matched ("entered": check
+--       number or reference, as typed), which the screens read (src/lib/paymentDuplicate.ts). Their Record Anyway
+--       activity entry (which reps can read) names no earlier receipt, while the admin-only audit entry lists every match.
 --   M1: record_returned_check and void_payment locked invoices, the customer or the payment before the receipt-lock
 --       trigger asked for the customer's receipt lock; payment saves take that lock first, so the two could deadlock.
 --       Both now take the receipt lock before any row lock (as does edit_prepay_credit above), and so do the other two
---       writers the trigger covers that locked rows first: delete_prepay_credit and record_outside_refund.
+--       writers the trigger covers that locked rows first: delete_prepay_credit and record_outside_refund. Round 2: a
+--       payment save takes the month lock (check_period_open) before the receipt lock, so each of the five now takes
+--       every month lock it needs first too; otherwise a writer holding the receipt lock queued behind a Month-End Close
+--       that waits for the payment, which waits for the writer: a cycle only PostgreSQL's deadlock check breaks, after
+--       a deadlock_timeout stall, by moving the writer ahead of the close.
 -- Apply after 20270429090000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-3-reverse.sql.
 SET LOCAL lock_timeout = '5s';
@@ -32,7 +37,7 @@ BEGIN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_3_PREFLIGHT: run as one transaction';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)')
-                AND md5(replace(prosrc, chr(13), '')) = '8b512495c96e1c136b56c97241a1e5e8') THEN
+                AND md5(replace(prosrc, chr(13), '')) = '760de195ab69790ae515e4e090065dc8') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_3_PREFLIGHT: already applied';
   END IF;
   SELECT string_agg(e.sig, ', ') INTO v_bad
@@ -82,6 +87,8 @@ DECLARE
   v_token text;
   v_detail jsonb;
   v_billing boolean;
+  v_hit_nums text[];
+  v_entered jsonb;
 BEGIN
   -- Every receipt names a known method, so the duplicate test below always has a match group (release v0.5.0 apply review H2).
   IF (p_request->>'payment_method') IS NULL
@@ -153,8 +160,9 @@ BEGIN
          jsonb_agg(jsonb_build_object('kind', h.kind, 'id', h.rid, 'payment_date', h.pdate, 'total_cents', h.total,
                                       'matched_number', h.matched, 'shown_number', h.shown,
                                       'shown_differs', v_is_check AND public._normalize_check_ref_20261213(h.shown) IS DISTINCT FROM h.matched)
-                   ORDER BY h.pdate DESC NULLS LAST, h.ord, h.rid)
-    INTO v_count, v_all
+                   ORDER BY h.pdate DESC NULLS LAST, h.ord, h.rid),
+         (SELECT array_agg(DISTINCT x) FROM hit h2 CROSS JOIN LATERAL unnest(h2.nums) AS x WHERE x = ANY (v_nums))
+    INTO v_count, v_all, v_hit_nums
     FROM hit h;
 
   IF v_count = 0 THEN
@@ -172,6 +180,12 @@ BEGIN
   -- generic match, and their override's activity entry names no earlier receipt; the admin-only audit entry still lists
   -- every match (v0.5.0 apply review 3, H3).
   v_billing := EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = p_actor AND pr.is_active AND pr.role IN ('admin', 'office'));
+  -- Which of the caller's OWN entries matched, as typed (the second ref is the reference, the first the check number),
+  -- so the warning names the right field; it says nothing about another receipt (v0.5.0 apply review 3 r2).
+  SELECT jsonb_agg(jsonb_build_object('field', CASE WHEN r.i = 2 THEN 'reference' ELSE 'check_number' END, 'number', r.v) ORDER BY r.i)
+    INTO v_entered
+    FROM unnest(p_refs) WITH ORDINALITY AS r(v, i)
+   WHERE CASE WHEN v_is_check THEN public._normalize_check_ref_20261213(r.v) = ANY (v_hit_nums) ELSE r.i = 2 END;
   IF NULLIF(btrim(p_idempotency_key), '') IS NOT NULL AND p_token IS NOT NULL AND p_token = v_token THEN
     RETURN jsonb_build_object(
       'matched_receipts', (SELECT jsonb_agg(jsonb_build_object('kind', e->'kind', 'id', e->'id', 'payment_date', e->'payment_date', 'total_cents', e->'total_cents'))
@@ -191,15 +205,19 @@ BEGIN
       'effective_payment_date', p_request->'payment_date',
       'match_count', v_count,
       'matches', (SELECT jsonb_agg(t.e - 'id' ORDER BY t.i) FROM (SELECT e, i FROM jsonb_array_elements(v_all) WITH ORDINALITY AS q(e, i) ORDER BY i LIMIT 5) t),
+      'entered', v_entered,
       'match_token', v_token);
   ELSE
+    -- Redacted: no receipt and no count (either can show which receipt a return excluded), only what the screen can
+    -- say truthfully: which of the caller's own entries matched, and the Record Anyway token (apply review 3 r2).
     v_detail := jsonb_build_object(
       'kind', 'receipt',
       'payment_date', NULL,
       'effective_payment_date', p_request->'payment_date',
-      'match_count', 1,
-      'matches', jsonb_build_array(jsonb_build_object('kind', 'receipt', 'payment_date', NULL, 'total_cents', p_total_cents,
-                                                      'matched_number', NULL, 'shown_number', NULL, 'shown_differs', false)),
+      'redacted', true,
+      'match_count', NULL,
+      'matches', '[]'::jsonb,
+      'entered', v_entered,
       'match_token', v_token);
   END IF;
   IF NOT v_is_check THEN
@@ -258,7 +276,10 @@ BEGIN
     RAISE EXCEPTION 'Admin access required to edit prepay credits';
   END IF;
 
-  -- The customer's receipt lock before any row lock, in the order the receipt writers take it (v0.5.0 apply review 3, M1).
+  -- The month lock(s) this writer will need, then the customer's receipt lock, before any row lock: a payment save's
+  -- order (check_period_open, then the receipt lock), so a queued Month-End Close cannot deadlock them (apply review 3 r2).
+  -- An edit rewrites the credit (its month, by the closed-month trigger).
+  PERFORM _lock_accounting_months(ARRAY(SELECT (c.created_at AT TIME ZONE 'America/Chicago')::date FROM prepay_credits c WHERE c.id = p_credit_id), false);
   PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || c.customer_id::text, 0))
      FROM prepay_credits c WHERE c.id = p_credit_id;
   SELECT * INTO v_credit FROM prepay_credits WHERE id = p_credit_id FOR UPDATE;
@@ -432,7 +453,14 @@ BEGIN
     END IF;
   END IF;
 
-  -- The customer's receipt lock before any row lock, in the order the receipt writers take it (v0.5.0 apply review 3, M1).
+  -- The month lock(s) this writer will need, then the customer's receipt lock, before any row lock: a payment save's
+  -- order (check_period_open, then the receipt lock), so a queued Month-End Close cannot deadlock them (apply review 3 r2).
+  -- A void checks the payment's month and zeroes its overpayment credits (each credit's month, by the closed-month trigger).
+  PERFORM _lock_accounting_months(ARRAY(
+    SELECT COALESCE(a.payment_date, (now() AT TIME ZONE 'America/Chicago')::date) FROM allocation_sets a WHERE a.id = p_allocation_set_id
+    UNION ALL
+    SELECT (pc.created_at AT TIME ZONE 'America/Chicago')::date FROM prepay_credits pc
+     WHERE pc.allocation_set_id = p_allocation_set_id AND pc.source_type = 'overpayment'), false);
   PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || a.customer_id::text, 0))
      FROM allocation_sets a WHERE a.id = p_allocation_set_id;
   SELECT * INTO v_set FROM allocation_sets WHERE id = p_allocation_set_id FOR UPDATE;
@@ -614,7 +642,10 @@ BEGIN
   IF v_reason IS NULL THEN RAISE EXCEPTION 'REASON_REQUIRED: enter why the check came back'; END IF;
   IF length(v_reason) > 2000 THEN RAISE EXCEPTION 'BAD_VALUE: reason at most 2000 characters'; END IF;
 
-  -- 0. The customer's receipt lock before any row lock, in the order the receipt writers take it (v0.5.0 apply review 3, M1).
+  -- 0. The month lock(s) this writer will need, then the customer's receipt lock, before any row lock: a payment save's
+  -- order (check_period_open, then the receipt lock), so a queued Month-End Close cannot deadlock them (apply review 3 r2).
+  --    The entry is dated today.
+  PERFORM public._lock_accounting_months(ARRAY[v_today], false);
   PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || c.customer_id::text, 0))
      FROM (SELECT a.customer_id FROM public.allocation_sets a WHERE a.id = p_allocation_set_id
            UNION
@@ -679,7 +710,7 @@ BEGIN
   END IF;
   SELECT COALESCE(sum(balance_cents), 0) INTO v_before FROM public.prepay_credits WHERE id = ANY (v_credit_ids);
 
-  -- 2. The month lock: the entry is dated today (open).
+  -- 2. The month check: the entry is dated today (open); its lock is already held (step 0).
   PERFORM public.check_period_open(v_today);
 
   -- 3. Every invoice the check paid, directly or through its prepay, locked once in id order; then the customer.
@@ -838,7 +869,10 @@ BEGIN
     RAISE EXCEPTION 'Admin access required to delete prepay credits';
   END IF;
 
-  -- The customer's receipt lock before any row lock, in the order the receipt writers take it (v0.5.0 apply review 3, M1).
+  -- The month lock(s) this writer will need, then the customer's receipt lock, before any row lock: a payment save's
+  -- order (check_period_open, then the receipt lock), so a queued Month-End Close cannot deadlock them (apply review 3 r2).
+  -- A delete checks and rewrites the credit (its month); a whole check's buckets share its entry time.
+  PERFORM _lock_accounting_months(ARRAY(SELECT (c.created_at AT TIME ZONE 'America/Chicago')::date FROM prepay_credits c WHERE c.id = p_credit_id), false);
   PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || c.customer_id::text, 0))
      FROM prepay_credits c WHERE c.id = p_credit_id;
   -- M9: the customer's credits first, in id order (a refund's order), so a whole-check delete cannot deadlock with it.
@@ -894,8 +928,8 @@ BEGIN
       END IF;
       SELECT COALESCE(sum(balance_cents), 0) INTO v_total FROM prepay_credits WHERE id = ANY (v_ids);
       IF v_total = 0 THEN RAISE EXCEPTION 'Prepay credit already has zero balance'; END IF;
-      -- The month the check was received in must be open (its Month-End receipt would move), under the month lock;
-      -- then the customer (lock order: credits, month, customer, as a refund).
+      -- The month the check was received in must be open (its Month-End receipt would move), under the month lock
+      -- taken first; then the customer.
       PERFORM check_period_open((v_credit.created_at AT TIME ZONE 'America/Chicago')::date);
       PERFORM 1 FROM customers WHERE id = v_credit.customer_id FOR UPDATE;
       -- The entry must be one whole receipt of this customer, by the refund / return gate's own rules.
@@ -1048,9 +1082,12 @@ BEGIN
     RAISE EXCEPTION 'CREDIT_NOT_FOUND: that prepay credit is not this customer''s';
   END IF;
 
-  -- The customer's receipt lock before any row lock, in the order the receipt writers take it (v0.5.0 apply review 3, M1).
+  -- The month lock(s) this writer will need, then the customer's receipt lock, before any row lock: a payment save's
+  -- order (check_period_open, then the receipt lock), so a queued Month-End Close cannot deadlock them (apply review 3 r2).
+  -- The entry is dated today.
+  PERFORM public._lock_accounting_months(ARRAY[v_today], false);
   PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || p_customer_id::text, 0));
-  -- Lock order (void_payment's): credits, then the month, then the customer. EVERY credit of the customer is locked,
+  -- Then the credits, the month check, the customer. EVERY credit of the customer is locked,
   -- in id order, in one statement (Sol r8): an edit or delete of a sibling bucket of the drawn one locks its credit
   -- before its guard, so it waits here and then sees this refund; an apply or void that would restore an older credit
   -- waits too, so the set drawn below is the set counted.
@@ -1142,12 +1179,12 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '8b512495c96e1c136b56c97241a1e5e8', false, '{postgres=X/postgres}'),
-      ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', 'b97e54780ac5b504b317b1545adde581', true, '{postgres=X/postgres}'),
-      ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', 'f9c99bd8a6dd5ac6a194e9e08cc59d14', true, '{postgres=X/postgres}'),
-      ('public.record_returned_check(uuid,date,text,uuid,text,uuid)', '79737d424bbbd4d39ee8ca148eed556a', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', '25fbf0fbc526cd60ec1078bc43051b6d', true, '{postgres=X/postgres}'),
-      ('public.record_outside_refund(uuid,bigint,date,text,text,uuid,uuid,text,boolean)', '68539f21e06e9de7d7440d7403ee6da7', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
+      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '760de195ab69790ae515e4e090065dc8', false, '{postgres=X/postgres}'),
+      ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '4d78fc3bcad1046cfe2bb26610f24270', true, '{postgres=X/postgres}'),
+      ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', '9b95839c63cb1d26f3c6d876a7ce7dfc', true, '{postgres=X/postgres}'),
+      ('public.record_returned_check(uuid,date,text,uuid,text,uuid)', 'ac7d1eabc8722f4ad1cd2f5c2afa9fea', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', '9fb6f352ef7d5d41e21656092198e98b', true, '{postgres=X/postgres}'),
+      ('public.record_outside_refund(uuid,bigint,date,text,text,uuid,uuid,text,boolean)', 'b6e9054035576edcab4e2109016c96b8', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL
@@ -1164,12 +1201,13 @@ BEGIN
                        '_delete_prepay_credit_replay_impl_20261015', 'record_outside_refund')) <> 6 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_3_POSTFLIGHT: wrong overload set';
   END IF;
-  -- M1: in each admin writer the receipt lock comes before its first row lock.
+  -- M1: in each admin writer the month lock comes first, then the receipt lock, then its first row lock (r2).
   IF EXISTS (SELECT 1 FROM pg_proc p
               WHERE p.oid IN (to_regprocedure('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)'), to_regprocedure('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)'), to_regprocedure('public.record_returned_check(uuid,date,text,uuid,text,uuid)'),
                               to_regprocedure('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)'), to_regprocedure('public.record_outside_refund(uuid,bigint,date,text,text,uuid,uuid,text,boolean)'))
-                AND NOT (position('pg_advisory_xact_lock' IN p.prosrc) BETWEEN 1 AND position('FOR UPDATE' IN p.prosrc))) THEN
-    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_3_POSTFLIGHT: a receipt lock is not the first lock';
+                AND NOT (position('_lock_accounting_months' IN p.prosrc) BETWEEN 1 AND position('pg_advisory_xact_lock' IN p.prosrc)
+                         AND position('pg_advisory_xact_lock' IN p.prosrc) < position('FOR UPDATE' IN p.prosrc))) THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_3_POSTFLIGHT: the month lock, then the receipt lock, is not each writer''s first lock';
   END IF;
 END;
 $postflight$;

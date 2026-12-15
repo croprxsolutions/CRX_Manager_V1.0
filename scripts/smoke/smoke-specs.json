@@ -36,7 +36,7 @@
       "chain": "smoke-release-apply-review-3.sql",
       "container_prover": "prove-release-apply-review-fixes-3-real-schema.mjs",
       "area": ["billing", "security", "regression"],
-      "description": "Migration 20270429100000: a prepay check's reference cannot be edited to match another receipt; a sales rep's duplicate warning names no other receipt but Record Anyway still works (admin and Office keep the details); the receipt lock comes first in returned check, void and prepay edit (two-session deadlock proved in Docker). Terminal rollback.",
+      "description": "Migration 20270429100000: a prepay check's reference cannot be edited to match another receipt; a sales rep's duplicate warning names no other receipt and no count, only which of the rep's own entries matched, but Record Anyway still works (admin and Office keep the details); the month lock, then the receipt lock, come first in returned check, void, outside refund and prepay edit and delete (deadlocks, including one with Month-End Close queued, proved in Docker). Terminal rollback.",
       "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "edit_prepay_credit", "void_payment", "record_returned_check"]
     },
     "check_duplicate_blend_ticket": {

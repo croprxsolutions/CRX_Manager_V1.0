@@ -73,6 +73,12 @@ public signature, type, grant, or pricing implementation changes.
 
 ---
 
+## Manual comparison reviews (pending 20270429110000)
+
+Admins with page access open `list_cmp_label_options`, use `preview_cmp_label` for the affected choices and confirmation fingerprint, then call `save_cmp_label` with that fingerprint, the same label, expected revision and a retry key. A withdrawal requires its own preview. A new review replaces the selected package list for the family.
+
+The manual-aware page uses `list_cmp_options_v2`, `get_brand_vs_generic_v2`, `list_cmp_reference_generics_v2`, `set_cmp_reference_generic_v2`, `set_cmp_copy_v2` and `set_cmp_generic_parent_v2` with their original arguments and roles. Manual results carry a visible notice. The original family setter rejects an incomplete impact preview. Older comparison readers keep their original picks.
+
 ## Brand vs Generic (pending 20270429040000)
 
 | Function | Inputs | Result |

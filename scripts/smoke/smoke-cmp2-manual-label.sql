@@ -1,0 +1,365 @@
+-- Only invented rows. The final exception rolls the whole statement back.
+DO $smoke$
+BEGIN
+
+DECLARE
+  v_admin uuid;
+  pricing jsonb;
+BEGIN
+  SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY id LIMIT 1;
+  IF v_admin IS NULL THEN RAISE EXCEPTION 'CMP2_FIXTURE_ADMIN_REQUIRED'; END IF;
+  IF EXISTS (SELECT FROM public.product_parents WHERE id BETWEEN
+      '7c7a0000-0000-4000-8000-000000000101'::uuid AND '7c7a0000-0000-4000-8000-000000000120'::uuid) THEN
+    RAISE EXCEPTION 'CMP2_FIXTURE_ALREADY_INSTALLED: use a fresh local database';
+  END IF;
+
+  INSERT INTO public.active_ingredients
+    (id, name, canonical_ingredient_id, canonical_fraction, fraction_basis, is_parent_form, created_by, updated_by)
+  VALUES
+    ('7c7a0000-0000-4000-8000-000000000001', 'CMP2 Proof Glyphosate', NULL, NULL, NULL, false, v_admin, v_admin),
+    ('7c7a0000-0000-4000-8000-000000000002', 'CMP2 Proof S-Metolachlor', NULL, NULL, NULL, false, v_admin, v_admin),
+    ('7c7a0000-0000-4000-8000-000000000003', 'CMP2 Proof Mesotrione', NULL, NULL, NULL, false, v_admin, v_admin),
+    ('7c7a0000-0000-4000-8000-000000000006', 'CMP2 Proof Glyphosate Salt', NULL, NULL, NULL, false, v_admin, v_admin);
+  INSERT INTO public.epa_registrations (epa_registration, registration_status, source, created_by, updated_by)
+  SELECT reg, 'active', 'Invented CMP-2 local proof fixture', v_admin, v_admin
+  FROM (VALUES
+    ('90000-1001'), ('90000-1002'), ('90000-1003'), ('90000-1004'), ('90000-1005'),
+    ('90000-1006'), ('90000-1007'), ('90000-1008'), ('90000-1009'), ('90000-1010'),
+    ('90000-1011'), ('90000-1012'), ('90000-1013'), ('90000-1014'), ('90000-1015'), ('90000-1016')
+  ) r(reg);
+
+  INSERT INTO public.product_parents
+    (id, name, product_form, formulation_type, generic_epa_registration, category, is_active, created_by, updated_by)
+  VALUES
+    ('7c7a0000-0000-4000-8000-000000000101', '[CMP2 PROOF] Three-active brand', 'liquid', 'SC', '90000-1001', 'Herbicide', true, v_admin, v_admin),
+    ('7c7a0000-0000-4000-8000-000000000104', '[CMP2 PROOF] Glyphosate reference', 'liquid', 'SL', '90000-1004', 'Herbicide', true, v_admin, v_admin),
+    ('7c7a0000-0000-4000-8000-000000000105', '[CMP2 PROOF] S-Metolachlor reference', 'liquid', 'SL', '90000-1005', 'Herbicide', true, v_admin, v_admin),
+    ('7c7a0000-0000-4000-8000-000000000106', '[CMP2 PROOF] Mesotrione reference', 'liquid', 'SL', '90000-1006', 'Herbicide', true, v_admin, v_admin);
+  INSERT INTO public.products
+    (id, product_name, sku, category, manufacturer, container_size, unit_size, current_cost,
+     tier1_price, tier2_price, tier3_price, is_active, epa_registration, product_form,
+     inventory_unit, container_unit, container_type, rate_per_acre, rate_unit)
+  VALUES
+    ('7c7a0000-0000-4000-8000-000000000301', '[CMP2 PROOF] Brand 1 gal', 'CMP2-B-1', 'Herbicide', 'CMP2', 1, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1001', 'liquid', 'Gal', 'Gal', 'Jug', 64, 'fl oz'),
+    ('7c7a0000-0000-4000-8000-000000000302', '[CMP2 PROOF] Brand 2.5 gal', 'CMP2-B-25', 'Herbicide', 'CMP2', 2.5, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1001', 'liquid', 'Gal', 'Gal', 'Jug', 64, 'fl oz'),
+    ('7c7a0000-0000-4000-8000-000000000304', '[CMP2 PROOF] Brand bulk', 'CMP2-B-BULK', 'Herbicide', 'CMP2', NULL, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1001', 'liquid', 'Gal', 'Gal', 'Mini-Bulk', 64, 'fl oz'),
+    ('7c7a0000-0000-4000-8000-000000000331', '[CMP2 PROOF] Glyphosate ref', 'CMP2-G-GLY', 'Herbicide', 'CMP2', 1, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1004', 'liquid', 'Gal', 'Gal', 'Jug', NULL, NULL),
+    ('7c7a0000-0000-4000-8000-000000000341', '[CMP2 PROOF] S-Metolachlor ref', 'CMP2-G-SMET', 'Herbicide', 'CMP2', 1, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1005', 'liquid', 'Gal', 'Gal', 'Jug', NULL, NULL),
+    ('7c7a0000-0000-4000-8000-000000000351', '[CMP2 PROOF] Mesotrione ref', 'CMP2-G-MESO', 'Herbicide', 'CMP2', 1, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1006', 'liquid', 'Gal', 'Gal', 'Jug', NULL, NULL);
+  PERFORM set_config('request.jwt.claim.sub',v_admin::text,true);
+  PERFORM set_config('request.jwt.claims',json_build_object('sub',v_admin,'role','authenticated')::text,true);
+  SELECT public.preview_product_pricing_changes('product_page',NULL,
+    jsonb_agg(jsonb_build_object('product_id',p.id,'row_version',p.pricing_version,'pricing_mode','price_driven',
+      'new_cost',x.c,'tier1_price',x.t1,'tier2_price',x.t2,'tier3_price',x.t3,'change_reason','Synthetic price test')),
+    v_admin,gen_random_uuid()::text) INTO pricing
+  FROM (VALUES ('7c7a0000-0000-4000-8000-000000000301'::uuid,'8','20','22','7'),
+    ('7c7a0000-0000-4000-8000-000000000302'::uuid,'8','36.35','36.65','36.95'),
+    ('7c7a0000-0000-4000-8000-000000000304'::uuid,'8','36.45','36.75','37.05'),
+    ('7c7a0000-0000-4000-8000-000000000331'::uuid,'20','36.53','36.83','37.13'),
+    ('7c7a0000-0000-4000-8000-000000000341'::uuid,'20','36.63','36.93','37.23'),
+    ('7c7a0000-0000-4000-8000-000000000351'::uuid,'20','36.85','37.15','37.45')) x(id,c,t1,t2,t3) JOIN public.products p ON p.id=x.id;
+  IF pricing->>'apply_allowed' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'Pricing failed %',pricing; END IF;
+  PERFORM public.apply_product_pricing_change_set((pricing->>'change_set_id')::uuid,pricing->>'request_fingerprint',v_admin,gen_random_uuid()::text);
+  INSERT INTO public.product_parent_members (product_id, parent_id, size_role, added_by)
+  VALUES
+    ('7c7a0000-0000-4000-8000-000000000301', '7c7a0000-0000-4000-8000-000000000101', 'package', v_admin),
+    ('7c7a0000-0000-4000-8000-000000000302', '7c7a0000-0000-4000-8000-000000000101', 'package', v_admin),
+    ('7c7a0000-0000-4000-8000-000000000304', '7c7a0000-0000-4000-8000-000000000101', 'bulk', v_admin),
+    ('7c7a0000-0000-4000-8000-000000000331', '7c7a0000-0000-4000-8000-000000000104', 'package', v_admin),
+    ('7c7a0000-0000-4000-8000-000000000341', '7c7a0000-0000-4000-8000-000000000105', 'package', v_admin),
+    ('7c7a0000-0000-4000-8000-000000000351', '7c7a0000-0000-4000-8000-000000000106', 'package', v_admin);
+  INSERT INTO public.product_rates
+    (parent_id, basis, source, low, recommended, high, unit, is_quoting_default, status, approved_by,
+     approved_at, origin, basis_confirmed, created_by, updated_by)
+  VALUES
+    ('7c7a0000-0000-4000-8000-000000000101', 'per_acre', 'house_standard', 64, 64, 64, 'fl_oz', true, 'approved', v_admin, now(), 'manual', true, v_admin, v_admin);
+END;
+
+
+DECLARE
+  actor uuid;
+  spec jsonb;
+  p uuid;
+  review jsonb;
+  request jsonb;
+  result jsonb;
+  r jsonb;
+  val jsonb;
+  tier int;
+  seen int;
+  k text;
+BEGIN
+  SELECT id INTO STRICT actor FROM public.profiles WHERE role='admin' AND is_active ORDER BY id LIMIT 1;
+  PERFORM set_config('request.jwt.claim.sub',actor::text,true);
+  PERFORM set_config('request.jwt.claims',json_build_object('sub',actor,'role','authenticated')::text,true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.list_cmp_label_options();
+  FOR spec IN SELECT value FROM jsonb_array_elements('[
+  {
+    "p": "7c7a0000-0000-4000-8000-000000000101",
+    "acid": null,
+    "request": {
+      "action": "verify",
+      "product_ids": [
+        "7c7a0000-0000-4000-8000-000000000302",
+        "7c7a0000-0000-4000-8000-000000000304"
+      ],
+      "label_url": "https://example.org/test.pdf",
+      "registration": "90000-1001",
+      "excerpt": "Synthetic full ingredient list for local proof",
+      "reason": "QA test",
+      "complete": true,
+      "ingredients": [
+        {
+          "ingredient_id": "7c7a0000-0000-4000-8000-000000000001",
+          "printed_strength": "2.09",
+          "basis": "acid_equivalent",
+          "unit": "lb_per_gal"
+        },
+        {
+          "ingredient_id": "7c7a0000-0000-4000-8000-000000000002",
+          "printed_strength": "2.09",
+          "basis": "active_ingredient",
+          "unit": "lb_per_gal"
+        },
+        {
+          "ingredient_id": "7c7a0000-0000-4000-8000-000000000003",
+          "printed_strength": "0.209",
+          "basis": "active_ingredient",
+          "unit": "lb_per_gal"
+        }
+      ]
+    }
+  },
+  {
+    "p": "7c7a0000-0000-4000-8000-000000000104",
+    "acid": "7c7a0000-0000-4000-8000-000000000001",
+    "request": {
+      "action": "verify",
+      "product_ids": [
+        "7c7a0000-0000-4000-8000-000000000331"
+      ],
+      "label_url": "https://example.org/test.pdf",
+      "registration": "90000-1004",
+      "excerpt": "Synthetic full ingredient list for local proof",
+      "reason": "QA test",
+      "complete": true,
+      "ingredients": [
+        {
+          "ingredient_id": "7c7a0000-0000-4000-8000-000000000006",
+          "printed_strength": "5.4",
+          "basis": "active_ingredient",
+          "unit": "lb_per_gal",
+          "acid_id": "7c7a0000-0000-4000-8000-000000000001",
+          "printed_acid_equivalent": "4.0"
+        }
+      ]
+    }
+  },
+  {
+    "p": "7c7a0000-0000-4000-8000-000000000105",
+    "acid": "7c7a0000-0000-4000-8000-000000000002",
+    "request": {
+      "action": "verify",
+      "product_ids": [
+        "7c7a0000-0000-4000-8000-000000000341"
+      ],
+      "label_url": "https://example.org/test.pdf",
+      "registration": "90000-1005",
+      "excerpt": "Synthetic full ingredient list for local proof",
+      "reason": "QA test",
+      "complete": true,
+      "ingredients": [
+        {
+          "ingredient_id": "7c7a0000-0000-4000-8000-000000000002",
+          "printed_strength": "7.64",
+          "basis": "active_ingredient",
+          "unit": "lb_per_gal"
+        }
+      ]
+    }
+  },
+  {
+    "p": "7c7a0000-0000-4000-8000-000000000106",
+    "acid": "7c7a0000-0000-4000-8000-000000000003",
+    "request": {
+      "action": "verify",
+      "product_ids": [
+        "7c7a0000-0000-4000-8000-000000000351"
+      ],
+      "label_url": "https://example.org/test.pdf",
+      "registration": "90000-1006",
+      "excerpt": "Synthetic full ingredient list for local proof",
+      "reason": "QA test",
+      "complete": true,
+      "ingredients": [
+        {
+          "ingredient_id": "7c7a0000-0000-4000-8000-000000000003",
+          "printed_strength": "4.0",
+          "basis": "active_ingredient",
+          "unit": "lb_per_gal"
+        }
+      ]
+    }
+  }
+]'::jsonb) LOOP
+    p := (spec->>'p')::uuid;
+    request := spec->'request';
+    k := gen_random_uuid()::text;
+    review := public.preview_cmp_label(p,0,request);
+    result := public.save_cmp_label(p,0,request,review->>'fingerprint',k);
+    IF result->>'revision' IS DISTINCT FROM '1' OR result IS DISTINCT FROM public.save_cmp_label(p,0,request,review->>'fingerprint',k)
+      THEN RAISE EXCEPTION 'Replay failed'; END IF;
+    IF spec->>'acid' IS NOT NULL THEN
+      SELECT j->'impact' INTO STRICT val FROM jsonb_array_elements(public.list_cmp_reference_generics_v2()->'generic_parents') j
+        WHERE j->>'parent_id'=p::text;
+      PERFORM public.set_cmp_generic_parent_v2(p,true,val,1,gen_random_uuid()::text);
+      PERFORM public.set_cmp_reference_generic_v2((spec->>'acid')::uuid,(request->'product_ids'->>0)::uuid,p,1,gen_random_uuid()::text);
+    END IF;
+  END LOOP;
+  PERFORM public.set_cmp_copy_v2('7c7a0000-0000-4000-8000-000000000101','suppressed',NULL,NULL,1,gen_random_uuid()::text);
+  PERFORM public.set_cmp_copy_v2('7c7a0000-0000-4000-8000-000000000101','automatic',NULL,NULL,2,gen_random_uuid()::text);
+  BEGIN
+    PERFORM public.set_cmp_copy('7c7a0000-0000-4000-8000-000000000101','suppressed',NULL,NULL,1,gen_random_uuid()::text);
+    RAISE EXCEPTION 'Old screen reported a shadowed copy save';
+  EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_STALE%' THEN RAISE; END IF; END;
+  BEGIN
+    PERFORM public.set_cmp_reference_generic('7c7a0000-0000-4000-8000-000000000001',NULL,NULL,1,gen_random_uuid()::text);
+    RAISE EXCEPTION 'Old screen reported a shadowed reference save';
+  EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_STALE%' THEN RAISE; END IF; END;
+  RESET ROLE;
+  IF (SELECT count(*) FROM public._cmp_brand_options_v2('[
+    {"parent_id":"7c7a0000-0000-4000-8000-000000000101","active_count":0,"sizes":[{"epa_problem":"Missing"}]},
+    {"parent_id":"7c7a0000-0000-4000-8000-000000000101","active_count":1,"evidence_count":1,"sizes":[{"epa_problem":"Missing"}]}
+  ]','[]')) <> 2 THEN RAISE EXCEPTION 'Hidden unverified sibling'; END IF;
+  SET LOCAL ROLE authenticated;
+  -- A cached client must not withdraw a generic after reviewing an incomplete impact.
+  SELECT j->'impact' INTO STRICT val FROM jsonb_array_elements(public.list_cmp_reference_generics()->'generic_parents') j
+    WHERE j->>'parent_id'='7c7a0000-0000-4000-8000-000000000104';
+  BEGIN
+    PERFORM public.set_cmp_generic_parent('7c7a0000-0000-4000-8000-000000000104',false,val,2,gen_random_uuid()::text);
+    RAISE EXCEPTION 'Legacy screen withdrew a family without seeing manual choices';
+  EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_IMPACT_CHANGED%' THEN RAISE; END IF; END;
+  SELECT j->'impact' INTO STRICT val FROM jsonb_array_elements(public.list_cmp_reference_generics_v2()->'generic_parents') j
+    WHERE j->>'parent_id'='7c7a0000-0000-4000-8000-000000000104';
+  IF jsonb_array_length(val->'references')<>1 THEN RAISE EXCEPTION 'Missing manual reference'; END IF;
+  PERFORM public.set_cmp_generic_parent_v2('7c7a0000-0000-4000-8000-000000000104',false,val,2,gen_random_uuid()::text);
+  PERFORM public.set_cmp_generic_parent_v2('7c7a0000-0000-4000-8000-000000000104',true,val,3,gen_random_uuid()::text);
+  PERFORM public.list_cmp_options_v2();
+  FOR tier IN 1..3 LOOP
+    seen := 0;
+    result := public.get_brand_vs_generic_v2(ARRAY['7c7a0000-0000-4000-8000-000000000101'::uuid],NULL,tier);
+    FOR r IN SELECT value FROM jsonb_array_elements(result->'rows') LOOP
+      IF r->>'product_id'='7c7a0000-0000-4000-8000-000000000301' THEN
+        IF r#>>'{build,price_per_acre,numerator}' IS NOT NULL THEN RAISE EXCEPTION 'Unreviewed size inherited price'; END IF;
+        CONTINUE;
+      END IF;
+      seen := seen+1;
+      val := r#>'{build,price_per_acre}';
+      IF round((val->>'numerator')::numeric/(val->>'denominator')::numeric/100,2) IS DISTINCT FROM (ARRAY[15.52,15.64,15.77])[tier]
+        OR r->>'warnings' NOT LIKE '%Manually verified%' THEN RAISE EXCEPTION 'Tier % build or source mismatch %',tier,r; END IF;
+      val := r#>'{build,savings}';
+      IF round((val->>'numerator')::numeric/(val->>'denominator')::numeric/100,2) IS DISTINCT FROM
+        (CASE WHEN r->>'product_id'='7c7a0000-0000-4000-8000-000000000302' THEN ARRAY[2.66,2.68,2.70] ELSE ARRAY[2.71,2.73,2.75] END)[tier]
+        THEN RAISE EXCEPTION 'Tier % savings mismatch %',tier,r; END IF;
+    END LOOP;
+    IF seen<>2 THEN RAISE EXCEPTION 'Missing sizes %',result; END IF;
+  END LOOP;
+  RESET ROLE;
+  IF EXISTS(SELECT FROM public.cmp_reference_generics WHERE acid_ingredient_id='7c7a0000-0000-4000-8000-000000000001') THEN RAISE EXCEPTION 'Legacy pick changed'; END IF;
+  SELECT id INTO STRICT actor FROM public.profiles WHERE role='sales_rep' AND is_active ORDER BY id LIMIT 1;
+  PERFORM set_config('request.jwt.claim.sub',actor::text,true);
+  PERFORM set_config('request.jwt.claims',json_build_object('sub',actor,'role','authenticated')::text,true);
+  SET LOCAL ROLE authenticated;
+  result := public.get_brand_vs_generic_v2(ARRAY['7c7a0000-0000-4000-8000-000000000101'::uuid],NULL,1);
+  IF result::text ~ '"(cost_|profit_|margin)' OR result::text NOT LIKE '%Manually verified%' OR result::text LIKE '%example.org%'
+    THEN RAISE EXCEPTION 'Rep result incorrect'; END IF;
+  BEGIN
+    PERFORM public.save_cmp_label(p,0,request,review->>'fingerprint',k);
+    RAISE EXCEPTION 'Rep saved';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN
+    PERFORM public.set_cmp_generic_parent_v2(p,false,'{}',1,gen_random_uuid()::text);
+    RAISE EXCEPTION 'Unauthorized generic flag';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN
+    PERFORM public.set_cmp_copy_v2(p,'automatic',NULL,NULL,1,gen_random_uuid()::text);
+    RAISE EXCEPTION 'Unauthorized copy';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN
+    PERFORM public.set_cmp_reference_generic_v2(p,NULL,NULL,1,gen_random_uuid()::text);
+    RAISE EXCEPTION 'Unauthorized reference';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  RESET ROLE;
+  IF EXISTS (SELECT FROM pg_proc f WHERE f.pronamespace='public'::regnamespace
+      AND f.proname IN ('save_cmp_label','set_cmp_generic_parent_v2','set_cmp_copy_v2','set_cmp_reference_generic_v2')
+      AND has_function_privilege('anon',f.oid,'EXECUTE')) THEN RAISE EXCEPTION 'Anonymous changes allowed'; END IF;
+END;
+
+
+
+DECLARE
+  actor uuid;
+  p uuid := '7c7a0000-0000-4000-8000-000000000101';
+  covered uuid := '7c7a0000-0000-4000-8000-000000000302';
+  sibling uuid := '7c7a0000-0000-4000-8000-000000000304';
+  req jsonb := '{"action":"withdraw","reason":"QA withdrawal"}';
+  review jsonb;
+  k text := gen_random_uuid()::text;
+BEGIN
+  SELECT id INTO STRICT actor FROM public.profiles WHERE role='admin' AND is_active ORDER BY id LIMIT 1;
+  PERFORM set_config('request.jwt.claim.sub',actor::text,true);
+  PERFORM set_config('request.jwt.claims',json_build_object('sub',actor,'role','authenticated')::text,true);
+  IF public._cmp_manual_chemistry(p,'7c7a0000-0000-4000-8000-000000000301') IS NOT NULL THEN RAISE EXCEPTION 'Unselected sibling verified'; END IF;
+  IF EXISTS (SELECT FROM public.product_parent_ingredients WHERE parent_id=p) THEN RAISE EXCEPTION 'Catalog changed'; END IF;
+  UPDATE public.product_parent_members SET cmp_verify_after=clock_timestamp() WHERE product_id=covered;
+  IF public._cmp_manual_chemistry(p,covered) IS NOT NULL OR public._cmp_manual_chemistry(p,sibling) IS NULL
+    THEN RAISE EXCEPTION 'Wrong expiry on package boundary'; END IF;
+  SET LOCAL ROLE authenticated;
+  review := public.preview_cmp_label(p,1,req);
+  PERFORM public.save_cmp_label(p,1,req,review->>'fingerprint',k);
+  PERFORM public.save_cmp_label(p,1,req,review->>'fingerprint',k);
+  BEGIN
+    PERFORM public.save_cmp_label(p,1,req,review->>'fingerprint',gen_random_uuid()::text);
+    RAISE EXCEPTION 'Stale save accepted';
+  EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_STALE%' THEN RAISE; END IF; END;
+  RESET ROLE;
+  IF public._cmp_manual_chemistry(p,sibling) IS NOT NULL OR (SELECT count(*) FROM public.cmp_label_events WHERE parent_id=p)<>2
+    THEN RAISE EXCEPTION 'Withdrawal or replay failed'; END IF;
+END;
+  IF (SELECT count(*) FROM pg_trigger WHERE tgrelid IN
+      ('public.cmp_label_events'::regclass,'public.cmp_label_choices'::regclass)
+      AND tgfoid='public._cmp_history_append_only()'::regprocedure
+      AND tgenabled='O' AND tgtype=58) <> 2 THEN
+    RAISE EXCEPTION 'Each label history requires a statement guard for all three removal operations';
+  END IF;
+  IF EXISTS(SELECT FROM public.cmp_label_events WHERE actor_id<>auth.uid() AND parent_id='7c7a0000-0000-4000-8000-000000000101')
+    OR EXISTS(SELECT FROM public.cmp_label_choices WHERE set_by<>auth.uid() AND target='7c7a0000-0000-4000-8000-000000000001')
+    THEN RAISE EXCEPTION 'Incorrect audit actor'; END IF;
+  -- A committed family result from before attachment can still contain a conflict.
+  DECLARE
+    p uuid := '7c7a0000-0000-4000-8000-000000000106';
+    size_id uuid := '7c7a0000-0000-4000-8000-000000000351';
+    actor uuid := auth.uid();
+    lookup uuid;
+    request jsonb;
+    input jsonb := '{"ingredients":[{"name":"CMP2 Proof Mesotrione","key":"name:CMP2 Proof Mesotrione","strength":50,"conflict":false,"ambiguous":false}]}';
+  BEGIN
+    SELECT label INTO STRICT request FROM public.cmp_label_events WHERE parent_id=p AND revision=1;
+    IF public._cmp_label_dependency(p,size_id,request) IS NULL THEN RAISE EXCEPTION 'Genuine outage blocked'; END IF;
+    INSERT INTO public.product_parent_ingredients
+      (parent_id,ingredient_id,strength_value,strength_unit,strength_basis,source,source_note,created_by,updated_by)
+      VALUES(p,'7c7a0000-0000-4000-8000-000000000003',40,'pct_ww','active_ingredient','label','Invented discrepancy',actor,actor);
+    INSERT INTO public.epa_lookups(parent_id,epa_registration,link_kind,link_id,registration_version,
+      chemistry_version,status,requested_by,requested_at,recorded_at)
+      VALUES(p,'90000-1006','parent',p,1,1,'recorded',actor,now()-interval '1 day',now()-interval '1 hour') RETURNING id INTO lookup;
+    INSERT INTO public.epa_chemistry_proposals(lookup_id,parent_id,epa_registration,link_kind,link_id,
+      registration_version,chemistry_version,status,epa_input,items,epa_summary,decided_by,decided_at,created_by)
+      VALUES(lookup,p,'90000-1006','parent',p,1,1,'committed',input,'[]','{}',actor,clock_timestamp(),actor);
+    IF NOT EXISTS (SELECT FROM public._cmp_epa_identity_check(p,input->'ingredients')
+       WHERE problem IS NULL AND cardinality(manual_conflicts)>0) THEN RAISE EXCEPTION 'Missing conflict fixture'; END IF;
+    IF public._cmp_label_dependency(p,size_id,request) IS NOT NULL THEN RAISE EXCEPTION 'Inherited conflict accepted'; END IF;
+  END;
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
+END;
+$smoke$;

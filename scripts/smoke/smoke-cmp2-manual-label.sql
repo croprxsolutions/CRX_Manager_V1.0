@@ -490,6 +490,15 @@ BEGIN
         PERFORM public.preview_cmp_label(p,1,original);
         RAISE EXCEPTION 'Additional ingredients accepted beside a confirmed sibling';
       EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Match the confirmed ingredient list%' THEN RAISE; END IF; END;
+      review := public.preview_product_active_change(ARRAY[sample],false);
+      PERFORM public.set_product_active(ARRAY[sample],false,review->>'review_token',gen_random_uuid()::text);
+      IF NOT EXISTS (SELECT FROM public.products WHERE id=sample AND NOT is_active)
+        THEN RAISE EXCEPTION 'Retired size fixture missing'; END IF;
+      PERFORM public.preview_cmp_label(p,1,jsonb_set(original,'{ingredients}',jsonb_build_array(original#>'{ingredients,2}')));
+      BEGIN
+        PERFORM public.preview_cmp_label(p,1,original);
+        RAISE EXCEPTION 'Additional ingredients accepted after last confirmed size retired';
+      EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Match the confirmed ingredient list%' THEN RAISE; END IF; END;
       RAISE SQLSTATE 'P9001';
     EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
     BEGIN

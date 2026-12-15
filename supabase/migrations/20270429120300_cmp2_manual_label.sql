@@ -391,18 +391,14 @@ BEGIN
           OR (r.label_decimal_places IS NOT NULL AND public._cmp_precision_current(r)
               AND r.label_decimal_places <> scale((j->>'printed_strength')::numeric)))
     ) THEN RAISE EXCEPTION 'CMP_INVALID: The saved strength or printed decimal places differ. Correct it from the label before verification.'; END IF;
-    -- A confirmed size on this registration establishes the complete family list.
-    -- Existing rows were checked above for omissions and conflicting strengths.
+    -- The confirmed list belongs to this family and registration, even if the
+    -- original package was retired. The omission check below also prevents swaps.
     IF cardinality(ids) > (SELECT count(*) FROM public.product_parent_ingredients
                             WHERE parent_id=p_parent_id AND status='active')
        AND EXISTS (
-         SELECT FROM public.product_parent_members m
-         JOIN public.products s ON s.id=m.product_id AND s.is_active
-         JOIN public.product_parents pp ON pp.id=m.parent_id
-         WHERE m.parent_id=p_parent_id
-           AND coalesce(public._normalize_epa_registration(s.epa_registration),
-                        public._normalize_epa_registration(pp.generic_epa_registration))=p_label->>'registration'
-           AND public._cmp_epa_problem(p_parent_id,s.id) IS NULL
+         SELECT FROM public.epa_chemistry_proposals c
+         WHERE c.parent_id=p_parent_id AND c.epa_registration=p_label->>'registration'
+           AND c.status='committed'
        ) THEN RAISE EXCEPTION 'CMP_INVALID: Match the confirmed ingredient list for this registration.'; END IF;
     -- Apply the same total cap as product weights when the label prints pounds directly.
     IF mass>(CASE WHEN form='dry' THEN 1 ELSE coalesce(density,20) END) THEN RAISE EXCEPTION 'CMP_INVALID: Combined strength exceeds product weight.'; END IF;

@@ -364,37 +364,6 @@ assert.equal(scrubbedEnvironment.OPENAI_API_KEY, undefined, "reviewer environmen
 assert.equal(scrubbedEnvironment.GITHUB_TOKEN, undefined, "reviewer environment omits GitHub credentials");
 assert.equal(scrubbedEnvironment.USERPROFILE, "C:\\Users\\secret-bearing-profile", "reviewer retains the platform profile needed for Codex authentication");
 assert.equal(scrubbedEnvironment.CODEX_HOME, "C:\\Users\\secret-bearing-profile\\.codex", "reviewer retains the explicit Codex authentication home");
-// Codex Cloud routing pair: forwarded only as the exact pair, on Linux Cloud, for origin/staging
-// whole-branch reviews; every other case keeps the scrubbed environment.
-{
-  const pair = { HTTPS_PROXY: "http://proxy:8080", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt" };
-  const cloud = { HOME: "/home/x", CODEX_CI: "1", CODEX_ENVIRONMENT_ID: "env_1", ...pair, OPENAI_API_KEY: "must-not-pass", HTTP_PROXY: "http://proxy:8080", NO_PROXY: "x", SSL_CERT_DIR: "/x" };
-  const forwarded = codexReviewerEnvironment(cloud, "/tmp/r", { baseRef: "origin/staging", platform: "linux" });
-  assert.equal(forwarded.HTTPS_PROXY, pair.HTTPS_PROXY);
-  assert.equal(forwarded.SSL_CERT_FILE, pair.SSL_CERT_FILE);
-  for (const leaked of ["OPENAI_API_KEY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_DIR", "CODEX_CI", "CODEX_ENVIRONMENT_ID"]) {
-    assert.equal(forwarded[leaked], undefined, `${leaked} is never forwarded`);
-  }
-  const rejected = [
-    ["origin/main", cloud, "linux"], ["", cloud, "linux"], [undefined, cloud, "linux"], ["origin/staging-x", cloud, "linux"], ["staging", cloud, "linux"],
-    ["origin/staging", cloud, "win32"], ["origin/staging", cloud, "darwin"],
-    ["origin/staging", { ...cloud, CODEX_CI: "0" }, "linux"], ["origin/staging", { ...cloud, CODEX_CI: undefined }, "linux"],
-    ["origin/staging", { ...cloud, CODEX_ENVIRONMENT_ID: "" }, "linux"], ["origin/staging", { ...cloud, CODEX_ENVIRONMENT_ID: undefined }, "linux"],
-    ["origin/staging", { ...cloud, HTTPS_PROXY: "http://evil:8080" }, "linux"], ["origin/staging", { ...cloud, HTTPS_PROXY: undefined }, "linux"],
-    ["origin/staging", { ...cloud, SSL_CERT_FILE: "/tmp/custom.pem" }, "linux"], ["origin/staging", { ...cloud, SSL_CERT_FILE: undefined }, "linux"],
-  ];
-  for (const [baseRef, env, platform] of rejected) {
-    const out = codexReviewerEnvironment(env, "/tmp/r", { baseRef, platform });
-    assert.equal(out.HTTPS_PROXY, undefined, `no routing for ${baseRef}/${platform}`);
-    assert.equal(out.SSL_CERT_FILE, undefined, `no routing for ${baseRef}/${platform}`);
-  }
-  assert.equal(codexReviewerEnvironment(cloud, "/tmp/r").HTTPS_PROXY, undefined, "an absent target keeps the old behavior");
-  // Launch wiring: only the full Sol launcher names its target; focused Sol and migration-apply reviews do not.
-  const solSource = readFileSync(fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url)), "utf8");
-  assert.equal(solSource.match(/codexReviewerEnvironment\(process\.env, reviewWorkspace\.root, \{ baseRef: target \}\)/g)?.length, 1);
-  assert.equal(solSource.match(/codexReviewerEnvironment\(process\.env, reviewWorkspace\.root\)/g)?.length, 1, "focused Sol check keeps the plain call");
-  assert.ok(!/codexReviewerEnvironment\(process\.env, reviewRoot, \{/.test(readFileSync(fileURLToPath(new URL("./write-apply-proofs.mjs", import.meta.url)), "utf8")));
-}
 assert.equal(
   safeReviewCaptureText("OPENAI_API_KEY=sk-this-must-not-persist", "STDOUT").includes("sk-this-must-not-persist"),
   false,

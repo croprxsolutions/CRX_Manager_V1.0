@@ -366,6 +366,19 @@ export function exitCodeFor({ outcome }) {
 }
 
 // shortcut: one attempt with no automatic commit-by-commit loop; the caller reruns what it needs.
+// Codex Cloud's connection pair. The advisory reviewers (Luna, Terra, Astra, advisory Sol) fail with a
+// workspace routing error without it on a whole-branch review against origin/staging. Only this exact
+// pair, on Linux Cloud; the markers are routing hints, never authentication. Formal proofs are untouched.
+const CLOUD_ROUTING_PAIR = { HTTPS_PROXY: "http://proxy:8080", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt" };
+
+export function advisoryReviewerEnvironment(env, cwd, packet) {
+  const base = codexReviewerEnvironment(env, cwd);
+  const cloud = process.platform === "linux" && packet?.baseLabel === STAGING_BASE && env.CODEX_CI === "1" &&
+    String(env.CODEX_ENVIRONMENT_ID ?? "").trim() !== "" &&
+    Object.entries(CLOUD_ROUTING_PAIR).every(([key, value]) => env[key] === value);
+  return cloud ? { ...base, ...CLOUD_ROUTING_PAIR } : base;
+}
+
 export function runLunaReview({
   diff,
   settled = null,
@@ -409,7 +422,7 @@ export function runLunaReview({
       spawnOptions: {
         input: prompt,
         cwd,
-        env: codexReviewerEnvironment(process.env, cwd, { baseRef: packet?.baseLabel }),
+        env: advisoryReviewerEnvironment(process.env, cwd, packet),
         encoding: "utf8",
         timeout: REVIEW_TIMEOUT_MS,
         maxBuffer: MAX_CAPTURE_BYTES,

@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync 
 import path from "node:path";
 
 import {
+  advisoryReviewerEnvironment,
   EXIT_CLEAN,
   EXIT_DID_NOT_RUN,
   EXIT_FINDINGS,
@@ -182,48 +183,112 @@ assert.equal(voidExit, EXIT_DID_NOT_RUN);
 assert.match(printed.join("\n"), /DID NOT RUN.*NOT A REVIEW AND NOT A CLEAN RESULT/);
 assert.match(printed.join("\n"), /max_output_tokens/);
 
-// Cloud routing pair at the Luna/Terra launch site: a whole-branch packet against origin/staging gets the
-// exact pair on Linux Cloud only; any other base label, or no packet, never does.
+// Codex Cloud's connection pair reaches the advisory reviewers (Luna, Terra, Astra, advisory Sol) only on a
+// whole-branch review against origin/staging, on Linux Cloud, as the exact pair. Observed at the stubbed spawn.
 {
   const dir = tempDir("crx-luna-cloud-");
-  const gitC = (...gitArgs) => execFileSync(fixedGitExecutable(), ["-c", "user.name=t", "-c", "user.email=t@example.com", ...gitArgs], { cwd: dir, encoding: "utf8" });
+  const gitC = (...gitArgs) => execFileSync(fixedGitExecutable(), ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", ...gitArgs], { cwd: dir, encoding: "utf8" });
   gitC("init", "-q");
-  writeFileSync(path.join(dir, "a.txt"), "one\n");
-  gitC("add", "a.txt");
-  gitC("commit", "-q", "-m", "one");
+  writeFileSync(path.join(dir, "base.txt"), "base\n");
+  gitC("add", "base.txt");
+  gitC("commit", "-q", "-m", "base");
   const baseSha = gitC("rev-parse", "HEAD").trim();
-  writeFileSync(path.join(dir, "a.txt"), "two\n");
-  gitC("commit", "-q", "-am", "two");
-  const headSha = gitC("rev-parse", "HEAD").trim();
-  const saved = { ...process.env };
-  Object.assign(process.env, { CODEX_CI: "1", CODEX_ENVIRONMENT_ID: "env_1", HTTPS_PROXY: "http://proxy:8080", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt", HTTP_PROXY: "http://proxy:8080" });
-  const envFor = (baseLabel) => {
+  gitC("update-ref", "refs/remotes/origin/staging", baseSha);
+  gitC("update-ref", "refs/remotes/origin/main", baseSha);
+  gitC("checkout", "-q", "-b", "feature");
+  mkdirSync(path.join(dir, "docs"));
+  writeFileSync(path.join(dir, "docs", "a.md"), "change\n");
+  gitC("add", "docs/a.md");
+  gitC("commit", "-q", "-m", "change");
+  const pair = { HTTPS_PROXY: "http://proxy:8080", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt" };
+  const cloudEnv = { CODEX_CI: "1", CODEX_ENVIRONMENT_ID: "env_1", ...pair, HTTP_PROXY: "http://proxy:8080", NO_PROXY: "x", SSL_CERT_DIR: "/x", OPENAI_API_KEY: "must-not-pass" };
+  const savedEnv = { ...process.env };
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  const launch = (args, env) => {
+    for (const key of Object.keys(cloudEnv)) delete process.env[key];
+    for (const [key, value] of Object.entries(env)) if (value !== undefined) process.env[key] = value;
+    rmSync(path.join(dir, ".git", "crx-luna-guard-rounds.json"), { force: true });
     let seen = null;
-    runLunaReview({
-      diff: "diff --git a/a.txt b/a.txt\n",
-      packet: baseLabel === null ? null : { sourceRoot: dir, baseSha, headSha, baseLabel },
-      resolveCodex: () => "codex-stub",
-      spawn: (bin, spawnArgs, options) => {
-        seen = options.env;
-        return { status: 1, stdout: "", stderr: "" };
-      },
-    });
+    const savedLog = console.log;
+    const savedErr = console.error;
+    console.log = () => {};
+    console.error = () => {};
+    process.chdir(dir);
+    try {
+      main(args, {
+        resolveCodex: () => "codex-stub",
+        spawn: (bin, spawnArgs, options) => {
+          seen = options.env;
+          return { status: 1, stdout: "", stderr: "" };
+        },
+      }, { codeHealth: () => ({ state: "skipped" }) });
+    } finally {
+      process.chdir(realCwd);
+      console.log = savedLog;
+      console.error = savedErr;
+    }
+    assert.ok(seen, `Codex was launched for ${args.join(" ")}`);
     return seen;
   };
+  const hasPair = (env) => env.HTTPS_PROXY === pair.HTTPS_PROXY && env.SSL_CERT_FILE === pair.SSL_CERT_FILE;
   try {
-    const onLinux = process.platform === "linux";
-    const staging = envFor("origin/staging");
-    assert.equal(staging.HTTPS_PROXY, onLinux ? "http://proxy:8080" : undefined);
-    assert.equal(staging.SSL_CERT_FILE, onLinux ? "/etc/ssl/certs/ca-certificates.crt" : undefined);
-    assert.equal(staging.HTTP_PROXY, undefined, "no general proxy passthrough");
-    for (const label of ["origin/main", baseSha, null]) {
-      const env = envFor(label);
-      assert.equal(env.HTTPS_PROXY, undefined, `no routing for ${label}`);
-      assert.equal(env.SSL_CERT_FILE, undefined, `no routing for ${label}`);
+    // Every advisory mode, default and explicit staging base. The pair is forwarded on a Linux runner
+    // and withheld elsewhere; the Linux decision on other platforms is covered directly below.
+    for (const mode of [[], ["--terra"], ["--astra"], ["--sol", "--reason", "test"]]) {
+      for (const baseArgs of [[], ["--base", "origin/staging"]]) {
+        const env = launch([...baseArgs, ...mode], cloudEnv);
+        assert.equal(hasPair(env), process.platform === "linux", `pair forwarding for ${[...baseArgs, ...mode].join(" ")}`);
+        for (const leaked of ["HTTP_PROXY", "NO_PROXY", "SSL_CERT_DIR", "OPENAI_API_KEY", "CODEX_CI", "CODEX_ENVIRONMENT_ID"]) {
+          assert.equal(env[leaked], undefined, `${leaked} is not forwarded`);
+        }
+      }
+    }
+    // Rejected at the observed spawn, whatever the platform: other bases and scopes, wrong or partial
+    // markers, a whitespace-only id, a wrong or partial pair. Nothing else is passed through.
+    const rejected = [
+      ["other base", ["--base", "origin/main"], cloudEnv],
+      ["sha base", ["--base", baseSha], cloudEnv],
+      ["partial scope", ["--commit", "HEAD"], cloudEnv],
+      ["CI flag 0", [], { ...cloudEnv, CODEX_CI: "0" }],
+      ["CI flag true", [], { ...cloudEnv, CODEX_CI: "true" }],
+      ["no CI flag", [], { ...cloudEnv, CODEX_CI: undefined }],
+      ["no environment id", [], { ...cloudEnv, CODEX_ENVIRONMENT_ID: undefined }],
+      ["empty environment id", [], { ...cloudEnv, CODEX_ENVIRONMENT_ID: "" }],
+      ["whitespace environment id", [], { ...cloudEnv, CODEX_ENVIRONMENT_ID: "  \t " }],
+      ["wrong proxy", [], { ...cloudEnv, HTTPS_PROXY: "http://evil:8080" }],
+      ["no proxy", [], { ...cloudEnv, HTTPS_PROXY: undefined }],
+      ["wrong cert file", [], { ...cloudEnv, SSL_CERT_FILE: "/tmp/custom.pem" }],
+      ["no cert file", [], { ...cloudEnv, SSL_CERT_FILE: undefined }],
+      ["no markers or pair", [], { HTTP_PROXY: "http://proxy:8080" }],
+    ];
+    for (const [name, args, env] of rejected) {
+      const seen = launch(args, env);
+      assert.equal(seen.HTTPS_PROXY, undefined, `${name}: no proxy`);
+      assert.equal(seen.SSL_CERT_FILE, undefined, `${name}: no cert file`);
+      assert.equal(seen.HTTP_PROXY, undefined, `${name}: no proxy passthrough`);
+      assert.equal(seen.OPENAI_API_KEY, undefined, `${name}: no credential passthrough`);
+    }
+    // The Linux decision itself, observed on any runner (the test, not the runtime, sets the platform).
+    const decide = (platform, label = "origin/staging", env = cloudEnv) => {
+      Object.defineProperty(process, "platform", { value: platform });
+      try { return advisoryReviewerEnvironment(env, "/tmp/r", label === null ? null : { baseLabel: label }); } finally { Object.defineProperty(process, "platform", platformDescriptor); }
+    };
+    assert.ok(hasPair(decide("linux")), "Linux Cloud, staging whole-branch: pair forwarded");
+    for (const leaked of ["HTTP_PROXY", "NO_PROXY", "SSL_CERT_DIR", "OPENAI_API_KEY", "CODEX_CI", "CODEX_ENVIRONMENT_ID"]) assert.equal(decide("linux")[leaked], undefined);
+    for (const [name, out] of [
+      ["win32", decide("win32")], ["darwin", decide("darwin")],
+      ["no packet", decide("linux", null)], ["origin/main", decide("linux", "origin/main")], ["staging lookalike", decide("linux", "origin/staging-x")],
+      ["whitespace id", decide("linux", "origin/staging", { ...cloudEnv, CODEX_ENVIRONMENT_ID: " \n" })],
+      ["wrong proxy", decide("linux", "origin/staging", { ...cloudEnv, HTTPS_PROXY: "http://proxy:8081" })],
+      ["missing cert", decide("linux", "origin/staging", { ...cloudEnv, SSL_CERT_FILE: undefined })],
+    ]) {
+      assert.equal(out.HTTPS_PROXY, undefined, `${name}: no proxy`);
+      assert.equal(out.SSL_CERT_FILE, undefined, `${name}: no cert file`);
     }
   } finally {
-    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
-    Object.assign(process.env, saved);
+    Object.defineProperty(process, "platform", platformDescriptor);
+    for (const key of Object.keys(cloudEnv)) delete process.env[key];
+    Object.assign(process.env, savedEnv);
     rmSync(dir, { recursive: true, force: true });
   }
 }

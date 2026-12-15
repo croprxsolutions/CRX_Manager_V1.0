@@ -263,6 +263,13 @@ BEGIN
     END LOOP;
     IF seen<>2 THEN RAISE EXCEPTION 'Missing sizes %',result; END IF;
   END LOOP;
+  result := public.get_brand_vs_generic_v2(ARRAY['7c7a0000-0000-4000-8000-000000000101'::uuid],NULL,1,
+    '[{"brand_product_id":"7c7a0000-0000-4000-8000-000000000302","acid_ingredient_id":"7c7a0000-0000-4000-8000-000000000006","product_id":"7c7a0000-0000-4000-8000-000000000331"}]');
+  IF NOT EXISTS (SELECT FROM jsonb_array_elements(result->'rows') j WHERE j->>'product_id'='7c7a0000-0000-4000-8000-000000000302'
+       AND j::text LIKE '%Swap unavailable%' AND j#>>'{build,price_per_acre,numerator}' IS NULL)
+    OR NOT EXISTS (SELECT FROM jsonb_array_elements(result->'rows') j WHERE j->>'product_id'='7c7a0000-0000-4000-8000-000000000304'
+       AND j#>>'{build,price_per_acre,numerator}' IS NOT NULL)
+    THEN RAISE EXCEPTION 'Stale swap did not stay on its own row'; END IF;
   RESET ROLE;
   IF EXISTS(SELECT FROM public.cmp_reference_generics WHERE acid_ingredient_id='7c7a0000-0000-4000-8000-000000000001') THEN RAISE EXCEPTION 'Legacy pick changed'; END IF;
   SELECT id INTO STRICT actor FROM public.profiles WHERE role='sales_rep' AND is_active ORDER BY id LIMIT 1;
@@ -327,6 +334,18 @@ BEGIN
     ingredient uuid := '7c7a0000-0000-4000-8000-000000000001';
   BEGIN
     SELECT label INTO STRICT original FROM public.cmp_label_events WHERE parent_id=p AND revision=1;
+    BEGIN
+      INSERT INTO public.epa_lookups(parent_id,epa_registration,link_kind,link_id,registration_version,
+        chemistry_version,status,requested_by,requested_at,recorded_at)
+        VALUES('7c7a0000-0000-4000-8000-000000000105','90000-1001','parent','7c7a0000-0000-4000-8000-000000000105',
+               1,1,'recorded',actor,now(),clock_timestamp()) RETURNING id INTO lookup;
+      IF public._cmp_manual_chemistry(p,covered) IS NOT NULL THEN RAISE EXCEPTION 'Shared registration lookup did not expire review'; END IF;
+      INSERT INTO public.epa_lookup_failures(lookup_id,parent_id,epa_registration,link_kind,link_id,registration_version,reason,created_by)
+        SELECT id,parent_id,epa_registration,link_kind,link_id,registration_version,'upstream_error',actor
+          FROM public.epa_lookups WHERE id=lookup;
+      IF public._cmp_manual_chemistry(p,covered) IS NULL THEN RAISE EXCEPTION 'Failed lookup expired review'; END IF;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
     BEGIN
     BEGIN
       PERFORM public.preview_cmp_label(p,1,original||jsonb_build_object('reason',E'\t\n '));

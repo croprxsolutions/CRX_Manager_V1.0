@@ -61,6 +61,8 @@
     },
     "save_cmp_label": {
       "chain": "smoke-cmp2-manual-label.sql",
+      "container_only": true,
+      "container_prover": "prove-cmp2-manual-label-real-schema.mjs",
       "area": ["pricing", "security", "idempotency"],
       "description": "Manual label eligibility, saved reference choices, three-tier package pricing, admin and rep, withdrawal, expiry and replay.",
       "covers": ["list_cmp_label_options", "preview_cmp_label", "save_cmp_label", "list_cmp_options_v2", "list_cmp_reference_generics_v2", "get_brand_vs_generic_v2", "set_cmp_generic_parent_v2", "set_cmp_reference_generic_v2", "set_cmp_copy_v2"]

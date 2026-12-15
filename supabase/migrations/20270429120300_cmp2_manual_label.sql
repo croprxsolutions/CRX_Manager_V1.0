@@ -32,6 +32,10 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
         SELECT unnest(ARRAY[(j->>'ingredient_id')::uuid,(j->>'acid_id')::uuid,f.canonical_ingredient_id])
         FROM jsonb_array_elements(p_label->'ingredients') j
         JOIN public.active_ingredients f ON f.id=(j->>'ingredient_id')::uuid)),
+    -- A successful result applies to the registration even when requested from a different family.
+    'registration_checks', (SELECT count(*) FROM public.epa_lookups l
+      WHERE l.epa_registration=n.reg AND l.status='recorded'
+        AND NOT EXISTS (SELECT FROM public.epa_lookup_failures f WHERE f.lookup_id=l.id)),
     'proposals', (SELECT jsonb_agg(jsonb_build_array(c.id,c.proposal_version) ORDER BY c.id)
        FROM public.epa_chemistry_proposals c WHERE c.epa_registration=n.reg
        AND c.parent_id=p_parent),
@@ -418,6 +422,9 @@ BEGIN
   result := public._cmp_choice(fp,NULL,p_idempotency_key);
   IF result IS NOT NULL THEN RETURN result; END IF;
   PERFORM public._cmp_lock_choices(p_parent_id,NULL);
+  PERFORM 1 FROM public.product_parents WHERE id IN (
+    SELECT brand_parent_id FROM public.cmp_effective_copies WHERE picked_parent_id=p_parent_id
+  ) ORDER BY id FOR SHARE NOWAIT;
   PERFORM 1 FROM public.epa_registrations WHERE epa_registration=p_label->>'registration' FOR SHARE NOWAIT;
   plan := public._cmp_label_prepare(p_parent_id,p_expected_revision,p_label);
   IF p_fingerprint IS DISTINCT FROM plan->>'fingerprint' THEN RAISE EXCEPTION 'CMP_STALE: Preview the current label again.'; END IF;
@@ -651,6 +658,14 @@ DECLARE
   v_profit_missing text[];
 BEGIN
   v_base_problem := CASE WHEN v_count = 0 THEN concat_ws(' · ', 'No chemistry entered', p_size->>'epa_problem') ELSE p_size->>'epa_problem' END;
+  -- The caller may still have a swap for an ingredient removed by the latest review.
+  -- Use current public comparison facts only. Do not expose any previous label contents.
+  IF EXISTS (SELECT FROM jsonb_array_elements(p_swaps) sw
+    WHERE sw->>'brand_product_id'=p_size->>'product_id' AND (v_count<2 OR NOT EXISTS (
+      SELECT FROM jsonb_array_elements(p_brand->'chemistry') c WHERE c->>'acid_id'=sw->>'acid_ingredient_id'
+    ))) THEN
+    v_base_problem := concat_ws(' · ', v_base_problem, 'Swap unavailable. Reset this size and compare again.');
+  END IF;
   IF EXISTS (SELECT FROM jsonb_array_elements(p_brand->'chemistry') c
              WHERE (c->>'exceeds_density')::boolean) THEN
     v_base_problem := concat_ws(' · ', v_base_problem, 'Ingredient weight exceeds approved density');
@@ -801,6 +816,8 @@ BEGIN
       v_copy_problem := 'Saved size moved to another parent';
     ELSIF v_base_problem IS NOT NULL THEN
       v_copy_problem := v_base_problem;
+    ELSIF public._cmp_copy_problem_v2(v_parent, v_copy_selected.product_id) IS NOT NULL THEN
+      v_copy_problem := 'Saved copy no longer matches all verified sizes';
     ELSIF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p_candidates) c
                       WHERE c->>'product_id' = v_copy_selected.product_id::text) THEN
       v_copy_problem := COALESCE(public._cmp_copy_problem_v2(v_parent, v_copy_selected.product_id), 'Saved copy unavailable');
@@ -969,15 +986,6 @@ BEGIN
       SELECT 1 FROM jsonb_array_elements(v_selected) s
        CROSS JOIN LATERAL jsonb_array_elements(s->'sizes') b
        WHERE b->>'product_id' = v_edit->>'brand_product_id'
-         AND (((s->>'active_count')::int >= 2
-           AND EXISTS (SELECT 1 FROM jsonb_array_elements(s->'chemistry') c WHERE c->>'acid_id' = v_edit->>'acid_ingredient_id'))
-           -- An expired review can leave a prior swap on a now unavailable size.
-           -- Keep the error on that size alone. Never price from historical evidence.
-           OR (b->>'epa_problem' IS NOT NULL AND EXISTS (
-             SELECT FROM public.cmp_label_events ev CROSS JOIN LATERAL jsonb_array_elements(ev.chemistry) c
-             WHERE ev.parent_id=(s->>'parent_id')::uuid AND ev.dependencies ? (b->>'product_id')
-               AND c->>'acid_id'=v_edit->>'acid_ingredient_id'
-           )))
     ) THEN RAISE EXCEPTION 'CMP_SWAP_OUTSIDE_SELECTION'; END IF;
   END LOOP;
   IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_swaps) e GROUP BY e->>'brand_product_id', e->>'acid_ingredient_id' HAVING count(*) > 1) THEN

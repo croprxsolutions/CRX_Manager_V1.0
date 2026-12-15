@@ -509,7 +509,7 @@ async function submitOneUnitDraw(quoteId: string) {
   fireEvent.click(await screen.findByRole('menuitem', { name: /Choose amounts/ }));
   expect(mockToast).not.toHaveBeenCalledWith('warning', 'Save the quote before drawing down the booking');
   const dialog = await screen.findByRole('dialog', { name: 'Draw from booking' });
-  const quantity = await within(dialog).findByRole('spinbutton', { name: 'Quantity to draw for Product' });
+  const quantity = await within(dialog).findByRole('textbox', { name: 'Quantity to draw for Product' });
   fireEvent.change(quantity, { target: { value: '1' } });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
 }
@@ -1954,7 +1954,7 @@ describe('QuoteBuilder', () => {
       await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/orders/order-1'));
 
       const dialog = await reloadAndOpenDraw(fixture.quote.id);
-      await within(dialog).findByRole('spinbutton');
+      await within(dialog).findByRole('textbox');
       expect(within(dialog).queryByText(/got no reply/)).not.toBeInTheDocument();
       expect(within(dialog).queryByRole('button', { name: 'Finish it' })).not.toBeInTheDocument();
     });
@@ -2020,7 +2020,7 @@ describe('QuoteBuilder', () => {
       expect(within(dialog).queryByRole('button', { name: 'Finish it' })).not.toBeInTheDocument();
 
       // A new draw is refused too, until the rep says they checked the booking's orders.
-      fireEvent.change(await within(dialog).findByRole('spinbutton'), { target: { value: '1' } });
+      fireEvent.change(await within(dialog).findByRole('textbox'), { target: { value: '1' } });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
       await waitFor(() => expect(mockToast.mock.calls.filter(([, text]) => String(text).includes('can no longer be finished safely'))).toHaveLength(2));
       expect(drawCalls()).toHaveLength(1);
@@ -2038,7 +2038,7 @@ describe('QuoteBuilder', () => {
       await waitFor(() => expect(sessionStorage.length).toBe(0));
 
       const dialog = await reloadAndOpenDraw(fixture.quote.id);
-      await within(dialog).findByRole('spinbutton');
+      await within(dialog).findByRole('textbox');
       expect(within(dialog).queryByText(/got no reply/)).not.toBeInTheDocument();
     });
   });
@@ -2066,7 +2066,7 @@ describe('QuoteBuilder', () => {
     expect(mockResetIdempotencyKey).toHaveBeenCalledTimes(1);
     expect(fixture.quoteItemReads()).toBeGreaterThanOrEqual(3);
     const dialog = screen.getByRole('dialog', { name: 'Draw from booking' });
-    expect(within(dialog).getByRole('spinbutton')).toHaveValue(null);
+    expect(within(dialog).getByRole('textbox')).toHaveValue('');
     expect(mockNavigate).not.toHaveBeenCalledWith(expect.stringMatching(/^\/orders\//));
   });
 
@@ -2094,14 +2094,15 @@ describe('QuoteBuilder', () => {
   // sees how much over, the booked and today's price, and chooses (today's by default); the extra
   // becomes its own order (20261029110000).
   describe('taking more than is left on a booking', () => {
-    async function openDrawAndEnter(qty: string, { booked, drawn }: { booked?: number; drawn?: number } = {}) {
+    async function openDrawAndEnter(qty: string, { booked, drawn, extra = false }: { booked?: number; drawn?: number; extra?: boolean } = {}) {
       const fixture = configureDrawDownFixture({ message: 'unused' });
       // Today's tier price rose to $11.00 after the booking at $10.00.
       const product = { ...fixture.product, tier1_price: 11 };
       mockFrom.mockImplementation((table: string) => buildChain({
         data: table === 'quotes' ? fixture.quote
           : table === 'quote_sections' ? [fixture.section]
-          : table === 'quote_items' ? [{ ...fixture.item, product, total_units_needed: booked ?? fixture.item.total_units_needed }]
+          : table === 'quote_items' ? [{ ...fixture.item, product, total_units_needed: booked ?? fixture.item.total_units_needed },
+              ...(extra ? [2, 3, 4].map(n => ({ ...fixture.item, id: `item-${n}`, product_id: `product-${n}`, total_units_needed: 5 })) : [])]
           : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }]
           : table === 'products' ? [product]
           : table === 'quote_product_draws' && drawn != null ? [{ product_id: product.id, quantity_drawn: drawn }]
@@ -2119,7 +2120,7 @@ describe('QuoteBuilder', () => {
       fireEvent.click(createOrderButton);
       fireEvent.click(await screen.findByRole('menuitem', { name: /Choose amounts/ }));
       const dialog = await screen.findByRole('dialog', { name: 'Draw from booking' });
-      fireEvent.change(await within(dialog).findByRole('spinbutton'), { target: { value: qty } });
+      fireEvent.change(await within(dialog).findByRole('textbox', { name: 'Quantity to draw for Product' }), { target: { value: qty } });
       return dialog;
     }
     function sentDraws() {
@@ -2182,17 +2183,36 @@ describe('QuoteBuilder', () => {
       fireEvent.click(createOrderButton);
       fireEvent.click(await screen.findByRole('menuitem', { name: /Choose amounts/ }));
       const dialog = await screen.findByRole('dialog', { name: 'Draw from booking' });
-      fireEvent.change(await within(dialog).findByRole('spinbutton'), { target: { value: '1' } });
+      fireEvent.change(await within(dialog).findByRole('textbox'), { target: { value: '1' } });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('changed since you opened it')));
       expect(mockRpc.mock.calls.some(([name]) => name === 'draw_down_quote')).toBe(false);
       expect(await screen.findByText('Reload this quote before saving?')).toBeInTheDocument();
     });
 
+    it('#4022 blocks a negative line alongside valid, blank and zero quantities until corrected', async () => {
+      const dialog = within(await openDrawAndEnter('2', { booked: 5, extra: true }));
+      const quantities = dialog.getAllByRole('textbox');
+      fireEvent.change(quantities[2], { target: { value: '0' } });
+      const submit = dialog.getByRole('button', { name: 'Create order' });
+      for (const value of ['-3', '1,5', 'abc', '1e2', '.']) {
+        fireEvent.change(quantities[3], { target: { value } });
+        expect(submit).toBeDisabled();
+        expect(quantities[3]).toHaveAttribute('aria-invalid', 'true');
+        expect(quantities[3]).toHaveValue(value);
+      }
+      expect(mockRpc.mock.calls.some(([name]) => name === 'draw_down_quote')).toBe(false);
+      fireEvent.change(quantities[3], { target: { value: '3' } });
+      fireEvent.click(submit);
+      await waitFor(() => expect(sentDraws()).toEqual([
+        { product_id: 'product-1', quantity: 2 }, { product_id: 'product-4', quantity: 3 },
+      ]));
+    });
+
     it('Send all remaining fills each line with what is left; Create order still sends it', async () => {
       const dialog = await openDrawAndEnter('', { booked: 5, drawn: 1.5 });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Send all remaining' }));
-      expect(within(dialog).getByRole('spinbutton', { name: 'Quantity to draw for Product' })).toHaveValue(3.5);
+      expect(within(dialog).getByRole('textbox', { name: 'Quantity to draw for Product' })).toHaveValue('3.5');
       // Filling sends nothing by itself: the rep confirms with the window's own button.
       expect(mockRpc.mock.calls.some(([name]) => name === 'draw_down_quote')).toBe(false);
       fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
@@ -2207,7 +2227,7 @@ describe('QuoteBuilder', () => {
         </MemoryRouter>,
       );
       const dialog = await screen.findByRole('dialog', { name: 'Draw from booking' });
-      expect(await within(dialog).findByRole('spinbutton', { name: 'Quantity to draw for Product' })).toHaveValue(null);
+      expect(await within(dialog).findByRole('textbox', { name: 'Quantity to draw for Product' })).toHaveValue('');
       expect(mockNavigate).toHaveBeenCalledWith({ pathname: `/quotes/${fixture.quote.id}`, search: '' }, { replace: true });
       expect(mockRpc.mock.calls.some(([name]) => name === 'draw_down_quote')).toBe(false);
     });
@@ -2223,7 +2243,7 @@ describe('QuoteBuilder', () => {
     it('refuses a quantity with more than 2 decimal places before sending', async () => {
       const dialog = await openDrawAndEnter('1.555');
       fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('at most 2 decimal places')));
+      expect(within(dialog).getByText(/at most 2 decimal places/)).toBeVisible();
       expect(mockRpc.mock.calls.some(([name]) => name === 'draw_down_quote')).toBe(false);
     });
 

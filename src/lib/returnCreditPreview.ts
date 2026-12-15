@@ -1,3 +1,5 @@
+import { formatCents } from './money';
+
 /**
  * A2 (Mason, 25 Nov): a return credits the exact posted invoice lines it reverses, oldest first. This previews what
  * create_return will price, from get_return_line_sources, by the same rules as the database: a part of a line is that
@@ -119,9 +121,11 @@ export function repReturnableQty(sources: ReturnLineSource[], allowanceQty: numb
  */
 export function billedRateLabel(sources: ReturnLineSource[] | null, unit: string): string {
   if (!sources) return 'credit preview unavailable';
-  const open = sources.find((source) => !source.on_draft && source.lot_qty > source.used_qty);
-  if (!open && sources.some((source) => source.on_draft)) return 'on a draft invoice: post it first';
-  if (!open) return 'not billed yet: no credit';
-  const rate = previewReturnCredit([open], 1).parts[0]?.rateCents ?? 0;
-  return `billed $${(rate / 100).toFixed(2)}/${unit}`;
+  const unbilled = sources[0]?.unbilled_first_qty ?? 0;
+  // Ask for the first billed unit after unbilled quantities and any older, unlinked credits.
+  const [first] = previewReturnCredit(sources, unbilled + 1).parts;
+  if (!first && sources.some((source) => source.on_draft)) return 'on a draft invoice: post it first';
+  if (!first) return 'not billed yet: no credit';
+  const rate = `billed ${formatCents(first.rateCents)}/${unit}`;
+  return unbilled > 0 ? `${rate} · ${unbilled} ${unit} unbilled first (no credit)` : rate;
 }

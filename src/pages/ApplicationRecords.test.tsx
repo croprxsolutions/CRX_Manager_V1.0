@@ -47,6 +47,23 @@ beforeEach(() => {
 
 afterEach(() => { from.mockReset(); });
 
+it.each([
+  ['2026-03-15T05:15:00Z', '2026-02-14', '2026-03-15'],
+  ['2026-11-14T04:45:00Z', '2026-10-15', '2026-11-13'],
+])('#4031 includes exactly 30 Chicago dates across clock changes at %s', async (now, start, end) => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(now));
+    const { container } = render(<ApplicationRecords />);
+    await screen.findByText('Record A');
+    fireEvent.click(screen.getByRole('button', { name: 'Last 30 Days' }));
+    expect(Array.from(container.querySelectorAll<HTMLInputElement>('input[type=date]'), input => input.value))
+      .toEqual([start, end]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('clears the previous farm while loading and after failure, then exports only the selected farm after retry', async () => {
   render(<ApplicationRecords />);
   expect(exportButton()).toBeDisabled();

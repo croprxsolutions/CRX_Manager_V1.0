@@ -10,7 +10,7 @@
 --       now refuses a non-finite or negative factor_oz, and the per-acre trigger blanks any non-finite result.
 -- Live on 2026-12-15: 14 conversion rows (0 non-finite, 0 non-positive), 0 allocation sets, 0 prepay credits, 0 reversals.
 -- Apply after 20270429020000 in one transaction.
--- Rollback: scripts/smoke/20270429030000_release_apply_review_fixes_2-reverse.sql.
+-- Rollback: scripts/smoke/release-apply-review-fixes-2-reverse.sql.
 SET LOCAL lock_timeout = '5s';
 
 CREATE TEMP TABLE release_apply_review_fixes_2_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;

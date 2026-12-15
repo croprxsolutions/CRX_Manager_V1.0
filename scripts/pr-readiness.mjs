@@ -315,7 +315,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       const dirs = proofSearchDirs(root, () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" }));
       const proof = /^SOL NEEDED: /.test(sol) ? findSolProof({ view, gh, dirs }) : null;
       // A feature PR's money migration needs the release's apply reviewers CLEAN first (ship.md Step 5a). A warning, not a gate.
-      const preStaging = view.baseRefName === "staging" && files ? preStagingLine(files, dirs) : null;
+      const preStaging = view.baseRefName === "staging"
+        ? (files ? preStagingLine(files, dirs) : "  pre-staging apply review: UNREADABLE (PR file list) - NOT READY: check by hand (ship.md Step 5a)") : null;
       console.log([formatBlock(n, view, threads, sol, teammates, headRuns(view, gh)), lane, solProofLine(sol, proof), preStaging, opus].filter(Boolean).join("\n") + "\n");
     } catch (error) {
       failed = true;

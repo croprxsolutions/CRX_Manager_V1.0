@@ -28,10 +28,10 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
         JOIN public.active_ingredients f ON f.id=(j->>'ingredient_id')::uuid)),
     'proposals', (SELECT jsonb_agg(jsonb_build_array(c.id,c.proposal_version) ORDER BY c.id)
        FROM public.epa_chemistry_proposals c WHERE c.epa_registration=n.reg
-       AND ((c.link_kind='parent' AND c.link_id=p_parent) OR (c.link_kind='size' AND c.link_id=p_product))),
+       AND c.parent_id=p_parent),
     'catalog', (SELECT jsonb_agg(jsonb_build_array(c.id,c.row_version,c.status) ORDER BY c.id)
       FROM public.product_parent_ingredients c WHERE c.parent_id=p_parent),
-    'density', d.lb_per_gal)
+    'density', d.lb_per_gal, 'density_id', d.weight_row_id)
   FROM public.product_parent_members m JOIN public.products p ON p.id=m.product_id
   JOIN public.product_parents pp ON pp.id=m.parent_id
   CROSS JOIN LATERAL (SELECT COALESCE(public._normalize_epa_registration(p.epa_registration),
@@ -43,25 +43,24 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
     AND (r.label_url IS NULL OR r.label_url=p_label->>'label_url')
     AND public._cmp_epa_problem(p_parent,p_product) =
       'Ingredient list not confirmed: verification required for this registration and package'
-    -- _cmp_epa_check returns the membership refusal before returning strength
-    -- warnings. An older parent check can still contradict this newly linked size.
-    AND NOT EXISTS (
-      SELECT FROM (
-        SELECT c.epa_input FROM public.epa_chemistry_proposals c
-        JOIN public.epa_lookups l ON l.id=c.lookup_id
-        WHERE c.parent_id=p_parent AND c.epa_registration=n.reg AND c.status='committed'
-          AND l.status='recorded' AND c.link_kind='parent' AND c.link_id=p_parent
-          AND public._normalize_epa_registration(pp.generic_epa_registration)=n.reg
-        ORDER BY l.requested_at DESC,l.id DESC LIMIT 1
-      ) latest
-      CROSS JOIN LATERAL public._cmp_epa_identity_check(p_parent,latest.epa_input->'ingredients') checked
-      WHERE checked.problem IS NOT NULL OR cardinality(checked.manual_conflicts)>0
-    )
     AND NOT EXISTS (SELECT FROM public.epa_lookup_failures f WHERE f.epa_registration=n.reg AND f.reason='transferred')
-    AND NOT EXISTS (SELECT FROM public.epa_chemistry_proposals c
+    -- Membership dates limit positive proof, never unresolved conflicts. Require a
+    -- later committed resolution on the original link, including after a reversal.
+    AND NOT EXISTS (
+      SELECT FROM public.epa_chemistry_proposals c JOIN public.epa_lookups l ON l.id=c.lookup_id
       WHERE c.epa_registration=n.reg AND c.parent_id=p_parent
-        AND ((c.link_kind='parent' AND c.link_id=p_parent) OR (c.link_kind='size' AND c.link_id=p_product))
-        AND c.status IN ('proposed','held'))
+        AND (c.status IN ('proposed','held') OR (
+          c.status IN ('rejected','superseded','committed')
+          AND EXISTS (SELECT FROM public._cmp_epa_identity_check(p_parent,c.epa_input->'ingredients') checked
+                      WHERE checked.problem IS NOT NULL OR cardinality(checked.manual_conflicts)>0)
+          AND NOT EXISTS (
+            SELECT FROM public.epa_chemistry_proposals resolved JOIN public.epa_lookups lr ON lr.id=resolved.lookup_id
+            WHERE resolved.parent_id=p_parent AND resolved.epa_registration=n.reg
+              AND resolved.link_kind=c.link_kind AND resolved.link_id=c.link_id
+              AND resolved.status='committed' AND lr.status='recorded' AND lr.requested_at>l.requested_at
+          )
+        ))
+    )
 $$;
 
 CREATE FUNCTION public._cmp_manual_chemistry(p_parent uuid,p_product uuid)
@@ -368,7 +367,8 @@ BEGIN
         AND (r.strength_basis IS DISTINCT FROM j->>'basis' OR r.strength_unit IS DISTINCT FROM j->>'unit'
           OR r.strength_value IS DISTINCT FROM (j->>'printed_strength')::numeric)
     ) THEN RAISE EXCEPTION 'CMP_INVALID: The saved strength differs. Correct it from the label before verification.'; END IF;
-    IF mass>(CASE WHEN form='dry' THEN 1 ELSE density END) THEN RAISE EXCEPTION 'CMP_INVALID: Combined strength exceeds product weight.'; END IF;
+    -- Apply the same total cap as product weights when the label prints pounds directly.
+    IF mass>(CASE WHEN form='dry' THEN 1 ELSE coalesce(density,20) END) THEN RAISE EXCEPTION 'CMP_INVALID: Combined strength exceeds product weight.'; END IF;
     IF EXISTS (SELECT FROM public.product_parent_ingredients WHERE parent_id=p_parent_id AND status='active'
                AND NOT (ingredient_id=ANY(ids))) THEN RAISE EXCEPTION 'CMP_INVALID: Existing ingredient omitted.'; END IF;
   ELSE RAISE EXCEPTION 'CMP_INVALID: Unknown action.';
@@ -390,7 +390,7 @@ $$;
 
 CREATE FUNCTION public.save_cmp_label(p_parent_id uuid,p_expected_revision integer,p_label jsonb,p_fingerprint text,
   p_idempotency_key text DEFAULT NULL)
-RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '1ms' AS $$
 DECLARE
   fp text;
   result jsonb;
@@ -398,6 +398,9 @@ DECLARE
 BEGIN
   PERFORM public._cmp_authorize(true);
   fp := encode(sha256(convert_to(jsonb_build_array('cmp_label',p_parent_id,p_expected_revision,p_label,p_fingerprint)::text,'UTF8')),'hex');
+  IF NOT pg_try_advisory_xact_lock(hashtextextended('crx.cmp_choices',0)) THEN
+    RAISE EXCEPTION 'CMP_BUSY: A comparison is being edited. Try again.';
+  END IF;
   PERFORM public._cmp_lock_choices(p_parent_id,NULL);
   result := public._cmp_choice(fp,NULL,p_idempotency_key);
   IF result IS NOT NULL THEN RETURN result; END IF;
@@ -406,6 +409,8 @@ BEGIN
   INSERT INTO public.cmp_label_events(parent_id,revision,actor_id,label,chemistry,dependencies)
     VALUES (p_parent_id,p_expected_revision+1,auth.uid(),p_label,plan->'chemistry',plan->'dependencies');
   RETURN public._cmp_choice(fp,jsonb_build_object('success',true,'revision',p_expected_revision+1),p_idempotency_key);
+EXCEPTION WHEN lock_not_available THEN
+  RAISE EXCEPTION 'CMP_BUSY: The label or package is being edited. Try again.';
 END;
 $$;
 

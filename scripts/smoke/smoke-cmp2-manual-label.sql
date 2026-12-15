@@ -279,6 +279,14 @@ BEGIN
     RAISE EXCEPTION 'Rep saved';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN
+    PERFORM actor_id FROM public.cmp_label_events LIMIT 1;
+    RAISE EXCEPTION 'Rep read private reviews';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN
+    PERFORM before_values FROM public.cmp_label_choices LIMIT 1;
+    RAISE EXCEPTION 'Rep read private choices';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN
     PERFORM public.set_cmp_generic_parent_v2(p,false,'{}',1,gen_random_uuid()::text);
     RAISE EXCEPTION 'Unauthorized generic flag';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
@@ -312,6 +320,55 @@ BEGIN
   PERFORM set_config('request.jwt.claims',json_build_object('sub',actor,'role','authenticated')::text,true);
   IF public._cmp_manual_chemistry(p,'7c7a0000-0000-4000-8000-000000000301') IS NOT NULL THEN RAISE EXCEPTION 'Unselected sibling verified'; END IF;
   IF EXISTS (SELECT FROM public.product_parent_ingredients WHERE parent_id=p) THEN RAISE EXCEPTION 'Catalog changed'; END IF;
+  -- Change and restore in isolated subtransactions. The original review must stay stale.
+  DECLARE
+    original jsonb;
+    previous jsonb;
+    lookup uuid;
+    sample uuid := '7c7a0000-0000-4000-8000-000000000301';
+    ingredient uuid := '7c7a0000-0000-4000-8000-000000000001';
+  BEGIN
+    SELECT label INTO STRICT original FROM public.cmp_label_events WHERE parent_id=p AND revision=1;
+    BEGIN
+      PERFORM public.preview_cmp_label(p,1,jsonb_set(jsonb_set(original,'{ingredients,0,printed_strength}','"12"'),'{ingredients,1,printed_strength}','"12"'));
+      RAISE EXCEPTION 'Combined liquid weight cap missed';
+    EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'CMP_INVALID: Combined strength%' THEN RAISE; END IF; END;
+    BEGIN
+      UPDATE public.active_ingredients SET status='retired',retire_reason='Proof',row_version=row_version+1 WHERE id=ingredient;
+      UPDATE public.active_ingredients SET status='active',retire_reason=NULL,row_version=row_version+1 WHERE id=ingredient;
+      IF public._cmp_manual_chemistry(p,covered) IS NOT NULL THEN RAISE EXCEPTION 'Reactivated identity revived review'; END IF;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+    BEGIN
+      UPDATE public.epa_registrations SET label_url=original->>'label_url' WHERE epa_registration='90000-1001';
+      IF public._cmp_manual_chemistry(p,covered) IS NOT NULL THEN RAISE EXCEPTION 'New registry link retained review'; END IF;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+    BEGIN
+      FOR i IN 1..2 LOOP
+        INSERT INTO public.product_parent_density_values(parent_id,lb_per_gal,entered_value,entered_unit,source,basis,review_state,reviewed_by,reviewed_at)
+        VALUES(p,10,10,'lb_per_gal','label','{}','approved',actor,now());
+        IF i=1 THEN
+          previous := public._cmp_label_dependency(p,covered,original);
+          UPDATE public.product_parent_density_values SET review_state='superseded',superseded_at=now() WHERE parent_id=p;
+        END IF;
+      END LOOP;
+      IF previous IS NULL OR previous IS NOT DISTINCT FROM public._cmp_label_dependency(p,covered,original) THEN
+        RAISE EXCEPTION 'Same numeric weight revived review';
+      END IF;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+    BEGIN
+      INSERT INTO public.epa_lookups(parent_id,epa_registration,link_kind,link_id,registration_version,
+        chemistry_version,status,requested_by,requested_at,recorded_at)
+        VALUES(p,'90000-1001','size',sample,1,1,'recorded',actor,now(),clock_timestamp()) RETURNING id INTO lookup;
+      INSERT INTO public.epa_chemistry_proposals(lookup_id,parent_id,epa_registration,link_kind,link_id,
+        registration_version,chemistry_version,status,epa_input,items,epa_summary,created_by)
+        VALUES(lookup,p,'90000-1001','size',sample,1,1,'proposed','{"ingredients":[]}','[]','{}',actor);
+      IF public._cmp_label_dependency(p,covered,original) IS NOT NULL THEN RAISE EXCEPTION 'Sibling proposal ignored'; END IF;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+  END;
   UPDATE public.product_parent_members SET cmp_verify_after=clock_timestamp() WHERE product_id=covered;
   IF public._cmp_manual_chemistry(p,covered) IS NOT NULL OR public._cmp_manual_chemistry(p,sibling) IS NULL
     THEN RAISE EXCEPTION 'Wrong expiry on package boundary'; END IF;
@@ -350,6 +407,18 @@ END;
     INSERT INTO public.product_parent_ingredients
       (parent_id,ingredient_id,strength_value,strength_unit,strength_basis,source,source_note,created_by,updated_by)
       VALUES(p,'7c7a0000-0000-4000-8000-000000000003',40,'pct_ww','active_ingredient','label','Invented discrepancy',actor,actor);
+    BEGIN
+      INSERT INTO public.epa_lookups(parent_id,epa_registration,link_kind,link_id,registration_version,
+        chemistry_version,status,requested_by,requested_at,recorded_at)
+        VALUES(p,'90000-1006','size',size_id,1,1,'recorded',actor,now()-interval '1 day',now()-interval '1 hour') RETURNING id INTO lookup;
+      INSERT INTO public.epa_chemistry_proposals(lookup_id,parent_id,epa_registration,link_kind,link_id,
+        registration_version,chemistry_version,status,epa_input,items,epa_summary,decided_by,decided_at,created_by)
+        VALUES(lookup,p,'90000-1006','size',size_id,1,1,'committed',input,'[]','{}',actor,clock_timestamp(),actor);
+      UPDATE public.product_parents SET generic_epa_registration='90000-1005' WHERE id=p;
+      UPDATE public.product_parents SET generic_epa_registration='90000-1006' WHERE id=p;
+      IF public._cmp_label_dependency(p,size_id,request) IS NOT NULL THEN RAISE EXCEPTION 'Restored package conflict accepted'; END IF;
+      RAISE SQLSTATE 'P9001';
+    EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
     INSERT INTO public.epa_lookups(parent_id,epa_registration,link_kind,link_id,registration_version,
       chemistry_version,status,requested_by,requested_at,recorded_at)
       VALUES(p,'90000-1006','parent',p,1,1,'recorded',actor,now()-interval '1 day',now()-interval '1 hour') RETURNING id INTO lookup;

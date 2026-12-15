@@ -41,7 +41,7 @@ BEGIN
   END IF;
   IF to_regprocedure('public._activity_duplicate_override_generic_text()') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._assign_and_lock_job_stock_path()')
-                   AND md5(replace(p.prosrc, chr(13), '')) = '6a437df8a086966bea213abc424e335c')
+                   AND md5(replace(p.prosrc, chr(13), '')) = '2404002cb0baeb20bee0e054f487a584')
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._field_work_advance_on_load_link()')
                    AND md5(replace(p.prosrc, chr(13), '')) = 'e7a6d8bd30bcf5ed52d439efcc5e2afd') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_5_PREFLIGHT: already applied';
@@ -160,14 +160,16 @@ BEGIN
   -- statement that does it: Job done sets field_work_done_at in this update; a saved work pass has marked the job and
   -- written its work record; the first confirmed load's link trigger (field_load_jobs AFTER INSERT) has marked the job
   -- for its own update only.
-  -- ponytail: evidence-based, not a per-call token; a future definer function that copies one of these shapes would
-  -- pass, so any new jobs.status writer still needs review (the preflight pins the three paths as reviewed).
+  -- ponytail: the markers are transaction-local settings (the trust crx.field_work_entry already has); a future definer
+  -- function that sets one would pass, so any new jobs.status writer still needs review (the preflight pins the paths).
   IF NEW.stock_path IS DISTINCT FROM 'at_completion' AND NEW.status = 'in_progress' AND OLD.status IS DISTINCT FROM 'in_progress'
-     AND NOT ((OLD.field_work_done_at IS NULL AND NEW.field_work_done_at IS NOT NULL)
-              OR (current_setting('crx.field_work_entry', true) = NEW.id::text
+     -- Null-safe (Sol r2): a marker never set in this session reads NULL, so each test is IS NOT DISTINCT FROM and the
+     -- whole permit is COALESCEd to false; an unset or empty marker never permits.
+     AND NOT COALESCE((OLD.field_work_done_at IS NULL AND NEW.field_work_done_at IS NOT NULL)
+              OR (NULLIF(current_setting('crx.field_work_entry', true), '') IS NOT DISTINCT FROM NEW.id::text
                   AND EXISTS (SELECT 1 FROM public.job_applied_records r WHERE r.job_id = NEW.id))
-              OR (current_setting('crx.field_load_start', true) = NEW.id::text
-                  AND EXISTS (SELECT 1 FROM public.field_load_jobs lj WHERE lj.job_id = NEW.id))) THEN
+              OR (NULLIF(current_setting('crx.field_load_start', true), '') IS NOT DISTINCT FROM NEW.id::text
+                  AND EXISTS (SELECT 1 FROM public.field_load_jobs lj WHERE lj.job_id = NEW.id)), false) THEN
     RAISE EXCEPTION 'BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK: a batch job moves to in progress only from field work: its first confirmed load, a saved work pass or Job done.';
   END IF;
   RETURN NEW;
@@ -205,7 +207,7 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public._assign_and_lock_job_stock_path()', '6a437df8a086966bea213abc424e335c', true, '{postgres=X/postgres}'),
+      ('public._assign_and_lock_job_stock_path()', '2404002cb0baeb20bee0e054f487a584', true, '{postgres=X/postgres}'),
       ('public._field_work_advance_on_load_link()', 'e7a6d8bd30bcf5ed52d439efcc5e2afd', true, '{postgres=X/postgres}'),
       ('public._activity_duplicate_override_generic_text()', '3f0b4878062d77746f55ebb098e66789', false, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)

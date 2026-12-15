@@ -11,9 +11,11 @@
 --      (set_field_job_done).
 -- H1d: a batch job linked to a load earlier (an old link, not this statement's load confirmation) still cannot be
 --      moved into 'in_progress' by a plain update.
+-- H1e: the same in a session that never set either field-work marker (run first, in a fresh connection: an unset
+--      marker reads NULL and must refuse, not let the update through).
 -- H2: an admin's Record Anyway on a check payment and on a Prepayment Manager check leaves an activity entry that a
---     signed-in sales rep reads with no earlier-receipt kind, date, number or amount; the admin-only audit entry still
---     lists the matched receipt with its date.
+--     signed-in sales rep reads with no earlier-receipt kind, date, number or amount; that rep reads none of the
+--     admin-only audit entries, which still list the matched receipt with its date.
 DO $smoke$
 DECLARE
   v_admin uuid;
@@ -31,6 +33,8 @@ DECLARE
   j_load uuid := gen_random_uuid();
   j_at uuid := gen_random_uuid();
   j_old uuid := gen_random_uuid();
+  j_fresh uuid := gen_random_uuid();
+  v_old_load uuid := gen_random_uuid();
   v_load uuid := gen_random_uuid();
   v_c uuid := gen_random_uuid();
   v_key text;
@@ -57,9 +61,9 @@ BEGIN
     VALUES (prod, 'Main Warehouse', 1000, 0, 0);
   INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, applicator_id, vehicle_id, total_acres, carrier_rate_gpa, created_by, season)
     SELECT j, 'R5-' || left(j::text, 8), cust, current_date, 'scheduled', v_app, veh, 10, 1, v_admin, 2026
-      FROM unnest(ARRAY[j_plain, j_marker, j_done, j_pass, j_load, j_old]) j;
+      FROM unnest(ARRAY[j_plain, j_marker, j_done, j_pass, j_load, j_old, j_fresh]) j;
   INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
-    SELECT j, fld, 10, 0 FROM unnest(ARRAY[j_plain, j_marker, j_done, j_pass, j_load, j_old]) j;
+    SELECT j, fld, 10, 0 FROM unnest(ARRAY[j_plain, j_marker, j_done, j_pass, j_load, j_old, j_fresh]) j;
   INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, customer_supplied,
                                     cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse)
     SELECT j, prod, 1, 'gal', 0.1, 'gal', false, 500, 1200, 0, 'Main Warehouse' FROM unnest(ARRAY[j_done, j_pass, j_load]) j;
@@ -74,6 +78,22 @@ BEGIN
 
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+
+  -- [H1e] First, before anything in this session sets crx.field_load_start or crx.field_work_entry: a job with an old
+  -- load link (written without its trigger, as one from an earlier transaction would be) under an unset marker.
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.field_loads (id, vehicle_id, mixed_by_name, confirmed_by, finished_gallons, confirmation_fingerprint)
+    VALUES (v_old_load, veh, '[R5] Old mixer', v_app, 10, 'r5-old-' || v_old_load);
+  INSERT INTO public.field_load_jobs (load_id, job_id) VALUES (v_old_load, j_fresh);
+  SET LOCAL session_replication_role = origin;
+  BEGIN
+    UPDATE public.jobs SET status = 'in_progress' WHERE id = j_fresh;
+    RAISE EXCEPTION 'SMOKE_FAIL: with no field-work marker ever set, a batch job with an old load link moved to in progress (H1e; markers %/%)',
+      coalesce(current_setting('crx.field_load_start', true), 'unset'), coalesce(current_setting('crx.field_work_entry', true), 'unset');
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK:%' THEN RAISE; END IF;
+  END;
+  -- [/H1e]
 
   -- [H1a]
   BEGIN
@@ -191,6 +211,11 @@ BEGIN
   SET LOCAL ROLE authenticated;
   SELECT string_agg(description, ' | ' ORDER BY related_entity_type) INTO v_text FROM public.activity_feed
    WHERE event_type = 'duplicate_check_recorded_anyway' AND customer_id = v_c;
+  -- The same rep cannot read the admin-only audit entries that keep the match.
+  IF (SELECT count(*) FROM public.financial_audit_log WHERE new_values->>'duplicate_check_override' = 'true') <> 0 THEN
+    RESET ROLE;
+    RAISE EXCEPTION 'SMOKE_FAIL: a sales rep reads the admin-only audit entry of a Record Anyway';
+  END IF;
   RESET ROLE;
   IF v_text IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: the sales rep cannot read the override entries'; END IF;
   IF v_text IS DISTINCT FROM v_generic || ' | ' || v_generic THEN

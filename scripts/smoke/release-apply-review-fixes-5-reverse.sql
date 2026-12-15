@@ -16,7 +16,7 @@ BEGIN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_5_REVERSE_PREFLIGHT: run as one transaction';
   END IF;
   IF (SELECT count(*) FROM (VALUES
-        ('public._assign_and_lock_job_stock_path()', '6a437df8a086966bea213abc424e335c'),
+        ('public._assign_and_lock_job_stock_path()', '2404002cb0baeb20bee0e054f487a584'),
         ('public._field_work_advance_on_load_link()', 'e7a6d8bd30bcf5ed52d439efcc5e2afd'),
         ('public._activity_duplicate_override_generic_text()', '3f0b4878062d77746f55ebb098e66789')) AS e(sig, body_md5)
         JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 3 THEN
@@ -39,14 +39,17 @@ BEGIN
          AND (SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_attribute a
                WHERE a.attrelid = t.tgrelid AND a.attnum = ANY (t.tgattr::int2[])) = ARRAY['description', 'event_type'])
      OR (SELECT count(*) FROM pg_trigger WHERE tgfoid = 'public._activity_duplicate_override_generic_text()'::regprocedure) <> 1
-     OR (SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.activity_feed'::regclass AND NOT tgisinternal) <> 1 THEN
-    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_5_REVERSE_PREFLIGHT: the stock-path or feed trigger is not as 20270429120000 installed it';
+     OR (SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.activity_feed'::regclass AND NOT tgisinternal) <> 1
+     -- The load-link trigger whose function this restores is the one reviewed, enabled.
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger t
+       WHERE t.tgrelid = 'public.field_load_jobs'::regclass AND t.tgname = 'field_work_advance_on_first_load'
+         AND t.tgfoid = 'public._field_work_advance_on_load_link()'::regprocedure AND t.tgtype = 5 AND t.tgenabled = 'O'
+         AND t.tgqual IS NULL AND NOT t.tgisinternal)
+     OR (SELECT count(*) FROM pg_trigger WHERE tgfoid = 'public._field_work_advance_on_load_link()'::regprocedure) <> 1 THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_5_REVERSE_PREFLIGHT: the stock-path, load-link or feed trigger is not as 20270429120000 left it';
   END IF;
 END;
 $preflight$;
-
-DROP TRIGGER a0_duplicate_override_generic_text ON public.activity_feed;
-DROP FUNCTION public._activity_duplicate_override_generic_text();
 
 CREATE OR REPLACE FUNCTION public._assign_and_lock_job_stock_path()
  RETURNS trigger
@@ -89,6 +92,10 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_advance_on_load_link() FROM PUBLIC, anon, authenticated, service_role;
+
+-- jobs before activity_feed, the order Start takes them (Sol r2: no lock-order inversion with a running Start).
+DROP TRIGGER a0_duplicate_override_generic_text ON public.activity_feed;
+DROP FUNCTION public._activity_duplicate_override_generic_text();
 
 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270429120000';
 

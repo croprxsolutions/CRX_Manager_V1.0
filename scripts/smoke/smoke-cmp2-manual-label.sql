@@ -40,16 +40,16 @@ BEGIN
     ('7c7a0000-0000-4000-8000-000000000105', '[CMP2 PROOF] S-Metolachlor reference', 'liquid', 'SL', '90000-1005', 'Herbicide', true, v_admin, v_admin),
     ('7c7a0000-0000-4000-8000-000000000106', '[CMP2 PROOF] Mesotrione reference', 'liquid', 'SL', '90000-1006', 'Herbicide', true, v_admin, v_admin);
   INSERT INTO public.products
-    (id, product_name, sku, category, manufacturer, container_size, unit_size, current_cost,
-     tier1_price, tier2_price, tier3_price, is_active, epa_registration, product_form,
+    (id, product_name, sku, category, manufacturer, container_size, unit_size,
+     is_active, epa_registration, product_form,
      inventory_unit, container_unit, container_type, rate_per_acre, rate_unit)
   VALUES
-    ('7c7a0000-0000-4000-8000-000000000301', '[CMP2 PROOF] Brand 1 gal', 'CMP2-B-1', 'Herbicide', 'CMP2', 1, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1001', 'liquid', 'Gal', 'Gal', 'Jug', 64, 'fl oz'),
-    ('7c7a0000-0000-4000-8000-000000000302', '[CMP2 PROOF] Brand 2.5 gal', 'CMP2-B-25', 'Herbicide', 'CMP2', 2.5, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1001', 'liquid', 'Gal', 'Gal', 'Jug', 64, 'fl oz'),
-    ('7c7a0000-0000-4000-8000-000000000304', '[CMP2 PROOF] Brand bulk', 'CMP2-B-BULK', 'Herbicide', 'CMP2', NULL, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1001', 'liquid', 'Gal', 'Gal', 'Mini-Bulk', 64, 'fl oz'),
-    ('7c7a0000-0000-4000-8000-000000000331', '[CMP2 PROOF] Glyphosate ref', 'CMP2-G-GLY', 'Herbicide', 'CMP2', 1, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1004', 'liquid', 'Gal', 'Gal', 'Jug', NULL, NULL),
-    ('7c7a0000-0000-4000-8000-000000000341', '[CMP2 PROOF] S-Metolachlor ref', 'CMP2-G-SMET', 'Herbicide', 'CMP2', 1, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1005', 'liquid', 'Gal', 'Gal', 'Jug', NULL, NULL),
-    ('7c7a0000-0000-4000-8000-000000000351', '[CMP2 PROOF] Mesotrione ref', 'CMP2-G-MESO', 'Herbicide', 'CMP2', 1, 'Gal', NULL, NULL, NULL, NULL, true, '90000-1006', 'liquid', 'Gal', 'Gal', 'Jug', NULL, NULL);
+    ('7c7a0000-0000-4000-8000-000000000301', '[CMP2 PROOF] Brand 1 gal', 'CMP2-B-1', 'Herbicide', 'CMP2', 1, 'Gal', true, '90000-1001', 'liquid', 'Gal', 'Gal', 'Jug', 64, 'fl oz'),
+    ('7c7a0000-0000-4000-8000-000000000302', '[CMP2 PROOF] Brand 2.5 gal', 'CMP2-B-25', 'Herbicide', 'CMP2', 2.5, 'Gal', true, '90000-1001', 'liquid', 'Gal', 'Gal', 'Jug', 64, 'fl oz'),
+    ('7c7a0000-0000-4000-8000-000000000304', '[CMP2 PROOF] Brand bulk', 'CMP2-B-BULK', 'Herbicide', 'CMP2', NULL, 'Gal', true, '90000-1001', 'liquid', 'Gal', 'Gal', 'Mini-Bulk', 64, 'fl oz'),
+    ('7c7a0000-0000-4000-8000-000000000331', '[CMP2 PROOF] Glyphosate ref', 'CMP2-G-GLY', 'Herbicide', 'CMP2', 1, 'Gal', true, '90000-1004', 'liquid', 'Gal', 'Gal', 'Jug', NULL, NULL),
+    ('7c7a0000-0000-4000-8000-000000000341', '[CMP2 PROOF] S-Metolachlor ref', 'CMP2-G-SMET', 'Herbicide', 'CMP2', 1, 'Gal', true, '90000-1005', 'liquid', 'Gal', 'Gal', 'Jug', NULL, NULL),
+    ('7c7a0000-0000-4000-8000-000000000351', '[CMP2 PROOF] Mesotrione ref', 'CMP2-G-MESO', 'Herbicide', 'CMP2', 1, 'Gal', true, '90000-1006', 'liquid', 'Gal', 'Gal', 'Jug', NULL, NULL);
   PERFORM set_config('request.jwt.claim.sub',v_admin::text,true);
   PERFORM set_config('request.jwt.claims',json_build_object('sub',v_admin,'role','authenticated')::text,true);
   SELECT public.preview_product_pricing_changes('product_page',NULL,

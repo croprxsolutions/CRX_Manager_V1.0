@@ -154,9 +154,38 @@ describe('BulkQuoteImport', () => {
       p_quote_payload: expect.objectContaining({ customer_id: 'customer-quoted' }),
       p_sections: [expect.objectContaining({
         section_name: 'Spring, East',
-        items: [expect.objectContaining({ product_id: 'product-quoted', acres: 10, price_per_unit: 12.5, actual_rate: 32, notes: 'Line one\r\nLine two' })],
+        items: [expect.objectContaining({ product_id: 'product-quoted', acres: 10, price_per_unit: 12.5, actual_rate: 32, notes: 'Line one\r\nLine two', price_unit: 'Gallon' })],
       })],
     })));
+  });
+
+  // Sol, v0.5.0 release review: a price stated per another unit is refused, never relabelled as the stock unit.
+  it.each([['Qt', false], ['gallon', true]])('imports a CSV price unit %s only when it is the stock unit', async (unit, ok) => {
+    mocks.from.mockImplementation((table: string) => {
+      const dataByTable: Record<string, unknown[]> = {
+        customers: [{ id: 'customer-1', farm_name: 'North Farm' }],
+        products: [{ id: 'product-1', product_name: 'Roundup', sku: 'RU', inventory_unit: 'Gallon', is_active: true }],
+        unit_conversions: [{ unit: 'oz', factor_oz: 1 }, { unit: 'Gallon', factor_oz: 128 }],
+      };
+      return mocks.chainable({ data: dataByTable[table] ?? [], error: null });
+    });
+    const { container } = render(<BulkQuoteImport {...defaultProps} />);
+    const csv = `quote_number,customer_farm_name,product_name,acres,oz_per_acre,price_per_unit,price_unit\nQ-UNIT,North Farm,Roundup,10,32,10,${unit}`;
+    const file = new File([csv], 'unit.csv', { type: 'text/csv' });
+    Object.defineProperty(file, 'text', { value: () => Promise.resolve(csv) });
+    fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: /check file/i }));
+    await screen.findByText(/Q-UNIT/);
+    fireEvent.click(screen.getByRole('button', { name: /import 1 quote/i }));
+    if (ok) {
+      await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('save_quote', expect.objectContaining({
+        p_sections: [expect.objectContaining({ items: [expect.objectContaining({ price_per_unit: 10, price_unit: 'Gallon' })] })],
+      })));
+    } else {
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'Failed to import 1 quote(s)'));
+      expect(await screen.findByText(/Price unit "Qt" for product Roundup must be its stock unit "Gallon"/)).toBeInTheDocument();
+      expect(mocks.rpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
+    }
   });
 
   it.each(['Q-BAD,"Unclosed,Roundup', 'Q-BAD,Wells,Farm,Roundup'])('blocks malformed CSV before import: %s', async (row) => {
@@ -955,7 +984,7 @@ describe('BulkQuoteImport', () => {
       expect(header.slice(0, 3)).toEqual(['quote_number', 'customer_farm_name', 'product_name']);
       expect([...header].sort()).toEqual([
         'acres', 'actual_rate', 'customer_farm_name', 'footer_notes', 'header_notes', 'notes', 'oz_per_acre',
-        'price_per_unit', 'product_name', 'quote_number', 'rate_unit', 'section_name', 'status', 'tier', 'valid_days',
+        'price_per_unit', 'price_unit', 'product_name', 'quote_number', 'rate_unit', 'section_name', 'status', 'tier', 'valid_days',
       ]);
 
       await checkCsv(container, csv);

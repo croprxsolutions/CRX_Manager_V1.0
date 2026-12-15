@@ -1,0 +1,81 @@
+# Gemini staging review requests (Mason, 2026-12-15). Advisory pilot: posts the fixed comment `/gemini review`,
+# with a second-line HTML marker naming the PR and head, at most once per head on open, ready PRs into staging
+# in this repository. It never waits for Gemini's answer and changes no merge requirement.
+# OFF by default: only the manual one-PR run works. The after-CI runs and the 15-minute catch-up need the
+# repository variable GEMINI_STAGING_AUTO set to `on`, which a person sets only after an approved manual trial.
+# Runs only from main (trusted default-branch code), never checks out PR code and uses no secrets.
+# Token: issues: write for the one REST comment, everything else read (Mason, 2026-12-15). taha-ready's first
+# live run (2026-11-24) needed pull-requests: write to comment on a PR; if GitHub refuses here too, the run
+# fails red and posts nothing, and widening the permission is a person's decision.
+# Script: .github/scripts/gemini-staging.mjs.
+name: Gemini staging review requests
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number (one PR, manual trial)
+        required: true
+        type: number
+  workflow_run:
+    workflows: ['CI -- Lint, Type Check, Test, Build']
+    types: [completed]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  pull_request:
+    paths:
+      - .github/scripts/gemini-staging*.mjs
+      - .github/workflows/gemini-staging.yml
+
+permissions: {}
+
+jobs:
+  test:
+    name: Gemini staging request tests
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --test .github/scripts/gemini-staging.test.mjs
+
+  request:
+    name: Request Gemini review
+    # workflow_run and schedule always run main's copy; a manual run from any other branch is refused here,
+    # and the script refuses to write unless GITHUB_WORKFLOW_REF is this file on main.
+    if: >-
+      github.repository == 'croprxsolutions/CRX_Manager_V1.0' && github.ref == 'refs/heads/main' && (
+        github.event_name == 'workflow_dispatch' ||
+        (vars.GEMINI_STAGING_AUTO == 'on' && github.event_name == 'schedule') ||
+        (vars.GEMINI_STAGING_AUTO == 'on' && github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One run at a time, never cancelled midway; each run re-reads GitHub, so a queued run cannot double-post.
+    concurrency: { group: gemini-staging-request, cancel-in-progress: false }
+    permissions:
+      contents: read # main's own scripts; the head commit's date
+      issues: write # the one REST comment
+      pull-requests: read # PR state, listing and reviews
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Event data reaches the script only through env, never pasted into the shell.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GEMINI_STAGING_AUTO: ${{ vars.GEMINI_STAGING_AUTO }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ inputs.pr }}
+          WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_RUN_PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+        run: |
+          case "$EVENT" in
+            workflow_dispatch) node .github/scripts/gemini-staging.mjs one "$PR" ;;
+            workflow_run) node .github/scripts/gemini-staging.mjs event ;;
+            schedule) node .github/scripts/gemini-staging.mjs catch-up ;;
+            *) echo "::error::unexpected event $EVENT"; exit 1 ;;
+          esac

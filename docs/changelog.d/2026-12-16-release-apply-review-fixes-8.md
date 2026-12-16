@@ -1,4 +1,4 @@
-## 2026-12-16 - Payments and Prepay Credits checks save only in a read committed transaction; Record Anyway tokens are random and warnings no longer depend on returned checks; billing activity is written only by the database; job refusals no longer reveal which jobs exist (v0.5.0 apply review 8 to 12)
+## 2026-12-16 - Payments and Prepay Credits checks save only in a read committed transaction; Record Anyway tokens are random and warnings no longer depend on returned checks; billing activity is written only by the database; job refusals no longer reveal which jobs exist (v0.5.0 apply review 8 to 13)
 
 - A payment or Prepay Credits check is refused (`RECEIPT_NEEDS_READ_COMMITTED`) if it is saved inside a transaction at a stricter isolation level, so the duplicate-check lookup always sees every receipt saved before it. The app always saves at the default level, so screens are unchanged.
 - Each duplicate-check warning now carries a fresh Record Anyway token. It still confirms only that exact warning; a warning left open across this update just shows again.
@@ -11,3 +11,5 @@
 - A payment or Prepay Credits save is refused (`RECEIPT_NOT_AUTHORIZED`) if the user was deactivated or lost the role while the save waited for another save of the same customer.
 - Offline job sync gives applicators, Office and sales reps who do not own the job the same "not authorized" answer for a missing job, a batch job or a job they cannot complete.
 - An offline job completion that was already saved under the same request (its reply was lost) now syncs as done instead of going to Office review.
+- Completing a job that is not in progress tells Billing Office and applicators only "Not authorized to complete this job", not the job's status (admins and sales reps still see it).
+- An offline job completion also syncs as done when the same work was completed online first under the same request, whatever order the phone listed the fields in or how it wrote the numbers.

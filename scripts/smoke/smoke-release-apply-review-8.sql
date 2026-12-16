@@ -96,6 +96,12 @@ DECLARE
   ret uuid := gen_random_uuid();
   rep2 uuid := gen_random_uuid();
   v_c5 uuid := gen_random_uuid();
+  j_done uuid := gen_random_uuid();
+  j_lost uuid := gen_random_uuid();
+  j_live uuid := gen_random_uuid();
+  f1 uuid := gen_random_uuid();
+  f2 uuid := gen_random_uuid();
+  f3 uuid := gen_random_uuid();
   c record;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
@@ -118,7 +124,13 @@ BEGIN
   INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path,
                            quote_id, quote_section_id, season, applicator_id)
     SELECT j.id, j.id::text, customer, current_date, 'scheduled', v_admin, 10, j.path, booking, section, 2026, appl
-    FROM (VALUES (j_batch, 'batch'), (j_ok_admin, 'at_completion'), (j_ok_office, 'at_completion')) j(id, path);
+    FROM (VALUES (j_batch, 'batch'), (j_ok_admin, 'at_completion'), (j_ok_office, 'at_completion'), (j_done, 'at_completion'),
+                 (j_lost, 'at_completion'), (j_live, 'at_completion')) j(id, path);
+  UPDATE public.jobs SET status = 'completed' WHERE id = j_done;
+  INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
+    SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3]) f(id);
+  INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
+    VALUES (j_lost, f1, 5, 1), (j_lost, f2, 5, 2), (j_live, f3, 5, 1);
   SET LOCAL session_replication_role = origin;
 
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
@@ -558,6 +570,71 @@ BEGIN
   END LOOP;
   -- [/H4r]
 
+  -- [H4c] Round 13 H2: the lost-reply path with the work as the phone sends it (fields out of order, decimal strings):
+  -- staged, then completed online under the same key, then processed: the stored completion, not Office review.
+  -- Round 13 H1: Office still completes a live at-completion job in progress.
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.start_job(j_lost, v_admin, gen_random_uuid()::text);
+  RESET ROLE;
+  v_text := (SELECT updated_at::text FROM public.jobs WHERE id = j_lost);
+  v_detail := jsonb_build_object('wind_speed', '5.0', 'acres_confirmed', true, 'notes', '[R13] lost reply', 'humidity', null,
+    'field_acres', jsonb_build_array(
+      jsonb_build_object('field_id', upper(greatest(f1, f2)::text), 'acres_applied', '2.50'),
+      jsonb_build_object('field_id', least(f1, f2), 'acres_applied', '1')));
+  SET LOCAL ROLE authenticated;
+  v_key := gen_random_uuid()::text;
+  v_set := gen_random_uuid();
+  v_result := public.stage_offline_action(v_set, 'complete_job', j_lost, 1, now(), v_detail, v_key, v_text::timestamptz);
+  IF v_result->>'status' IS DISTINCT FROM 'received' THEN
+    RESET ROLE;
+    RAISE EXCEPTION 'SMOKE_FAIL: the admin could not stage Complete (H4c): %', v_result;
+  END IF;
+  v_detail2 := public.complete_job(j_lost, v_detail || jsonb_build_object('expected_job_updated_at', v_text), v_admin, v_key);
+  v_result := public.process_offline_action(v_set, v_key);
+  RESET ROLE;
+  IF v_detail2->'success' IS DISTINCT FROM 'true'::jsonb OR v_result->>'status' IS DISTINCT FROM 'succeeded'
+     OR v_result->'result'->>'record_number' IS DISTINCT FROM v_detail2->>'record_number' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a completion saved online under the staged key was not this receipt''s result (H4c): %', v_result;
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub', office_id::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', office_id, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.start_job(j_live, office_id, gen_random_uuid()::text);
+  RESET ROLE;
+  v_text := (SELECT updated_at::text FROM public.jobs WHERE id = j_live);
+  SET LOCAL ROLE authenticated;
+  v_result := public.complete_job(j_live, jsonb_build_object('expected_job_updated_at', v_text, 'acres_confirmed', true,
+    'field_acres', jsonb_build_array(jsonb_build_object('field_id', f3, 'acres_applied', 5))), office_id, gen_random_uuid()::text);
+  RESET ROLE;
+  IF v_result->'success' IS DISTINCT FROM 'true'::jsonb
+     OR (SELECT status FROM public.jobs WHERE id = j_live) IS DISTINCT FROM 'completed' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: Office could not complete a live at-completion job in progress (H4c): %', v_result;
+  END IF;
+  -- Compatibility: a completion receipt saved before the canonical form (the work as sent) still replays online and at
+  -- staging.
+  v_key := gen_random_uuid()::text;
+  v_detail := jsonb_build_object('wind_speed', '5.0', 'field_acres', '[]'::jsonb);
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.idempotency_keys (idempotency_key, operation, result, expires_at, request_fingerprint, request_actor_id)
+    VALUES (v_key, 'complete_job', jsonb_build_object('success', true, 'job_id', j_ok_admin, 'record_number', 'AR-R13-old'),
+            now() + interval '1 hour',
+            public._replay_fingerprint_20261015(jsonb_build_object('actor_id', v_admin, 'job_id', j_ok_admin, 'applied_info', v_detail)),
+            v_admin);
+  SET LOCAL session_replication_role = origin;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  v_result := public.complete_job(j_ok_admin, v_detail || jsonb_build_object('expected_job_updated_at', now()), v_admin, v_key);
+  v_detail2 := public.stage_offline_action(gen_random_uuid(), 'complete_job', j_ok_admin, 1, now(), v_detail, v_key, now());
+  RESET ROLE;
+  IF v_result->>'record_number' IS DISTINCT FROM 'AR-R13-old' OR v_detail2->>'status' IS DISTINCT FROM 'succeeded' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a completion receipt in the earlier form did not replay (H4c): % / %', v_result, v_detail2;
+  END IF;
+  -- [/H4c]
+
   -- [H4] Job ids: a caller who cannot read jobs gets one refusal for a missing job and for a job hidden from them, on
   -- Start, Complete and offline staging; an admin still gets the batch messages.
   FOR c IN SELECT * FROM (VALUES
@@ -574,6 +651,11 @@ BEGIN
       ('complete assigned applicator batch', 'complete', appl, j_batch, 'Not authorized to complete this job'),
       ('complete other applicator at_completion', 'complete', appl2, j_ok_admin, 'Not authorized to complete this job'),
       ('complete admin batch', 'complete', v_admin, j_batch, 'BATCH_JOB_COMPLETION_FORBIDDEN:%'),
+      ('complete office scheduled', 'complete', office_id, j_ok_admin, 'Not authorized to complete this job'),
+      ('complete office completed', 'complete', office_id, j_done, 'Not authorized to complete this job'),
+      ('complete assigned applicator scheduled', 'complete', appl, j_ok_admin, 'Not authorized to complete this job'),
+      ('complete assigned applicator completed', 'complete', appl, j_done, 'Not authorized to complete this job'),
+      ('complete admin scheduled', 'complete', v_admin, j_ok_admin, 'Job must be in_progress before completion.%'),
       ('stage office missing', 'stage', office_id, gen_random_uuid(), 'NOT_AUTHORIZED'),
       ('stage applicator missing', 'stage', appl2, gen_random_uuid(), 'NOT_AUTHORIZED'),
       ('stage office batch', 'stage', office_id, j_batch, 'NOT_AUTHORIZED'),

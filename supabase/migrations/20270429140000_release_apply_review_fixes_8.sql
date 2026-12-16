@@ -1,6 +1,6 @@
 -- Written 2026-12-16. Apply status is tracked in docs/reference/migrations.d/.
--- Release v0.5.0 combined live-apply review, rounds 8 to 12 (rls-security-reviewer). Round 8 found four HIGHs, rounds 9
--- to 12 more in the same classes; this one file closes each class across the release.
+-- Release v0.5.0 combined live-apply review, rounds 8 to 13 (rls-security-reviewer). Round 8 found four HIGHs, rounds 9
+-- to 13 more in the same classes; this one file closes each class across the release.
 --   Receipts, isolation (r8 H1): allocate_payment and the Prepay Credits check writers take the customer's receipt lock
 --       and then run the duplicate lookup, but a REPEATABLE READ or SERIALIZABLE transaction keeps the snapshot it took
 --       before waiting for that lock. The lookup every receipt writer calls after the lock
@@ -61,6 +61,19 @@
 --     H4 (offline replay): offline processing first looks for this receipt's exact, unexpired completion (key, actor,
 --       job, complete_job's fingerprint of the payload: stage_offline_action's rule) and returns it, before any access or
 --       version check; round 11's looser exception is gone.
+--   Round 13:
+--     H1 (job status): the private Complete body's status refusal goes through _job_visible_to_caller() like every other
+--       job-specific refusal, so Billing Office and the assigned applicator get the common refusal for a scheduled or
+--       completed job (Start's status refusal already did). Swept the final state: every job-id RPC granted to signed-in
+--       users. Inside this release only Complete's status refusal was ungated. Outside it: get_job_billed_customers
+--       (known: Job not found before its role gate); record_job_pre/post_notifications (admin and sales reps only,
+--       who read jobs); confirm_field_load and get_mixable_job_recipe (one refusal for any job not open on the batch
+--       path, missing included); close_field_job and end_field_job_unsprayed (Office's own batch field review).
+--     H2 (offline fingerprint): one function, _complete_job_work_canonical, gives complete_job's work one canonical form
+--       (precondition and nulls dropped, decimal strings as numbers without trailing zeros, times in UTC, field_acres
+--       sorted by field id). complete_job, offline staging and offline processing all fingerprint that form, so the
+--       work staged and the same work completed online match. Receipts saved before it (the work as sent) still match:
+--       complete_job reuses an existing receipt's earlier fingerprint, staging and processing accept either form.
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
@@ -82,7 +95,8 @@ BEGIN
   IF to_regprocedure('public._activity_is_billing(text,text)') IS NOT NULL
      OR to_regprocedure('public._activity_feed_from_billing_record()') IS NOT NULL
      OR to_regprocedure('public._job_visible_to_caller()') IS NOT NULL
-     OR to_regprocedure('public._job_action_authorized_now(uuid)') IS NOT NULL THEN
+     OR to_regprocedure('public._job_action_authorized_now(uuid)') IS NOT NULL
+     OR to_regprocedure('public._complete_job_work_canonical(jsonb)') IS NOT NULL THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: already applied';
   END IF;
   -- The six bodies replaced, plus the Start wrapper left as it is.
@@ -598,6 +612,58 @@ END;
 $function$;
 REVOKE ALL ON FUNCTION public._job_action_authorized_now(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- Job ids: offline Complete. complete_job's work in one canonical form for the replay fingerprint, used by complete_job,
+-- offline staging and offline processing (v0.5.0 apply review 13, H2): the version precondition and JSON nulls dropped,
+-- decimal strings as numbers without trailing zeros, times as UTC, field_acres as {field_id, acres_applied} sorted by
+-- field id. Values it cannot read are kept as sent (complete_job validates them). Staging's stored payload and the
+-- payload it came from give the same form.
+-- idempotency-body-check: exempt -- pure transform, not a callable RPC.
+CREATE OR REPLACE FUNCTION public._complete_job_work_canonical(p_applied_info jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_num constant text := '^-?([0-9]+(\.[0-9]+)?|\.[0-9]+)$';
+  v_uuid constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  v jsonb;
+  v_key text;
+BEGIN
+  IF jsonb_typeof(p_applied_info) IS DISTINCT FROM 'object' THEN RETURN p_applied_info; END IF;
+  SELECT COALESCE(jsonb_object_agg(e.key, e.value), '{}'::jsonb) INTO v
+    FROM jsonb_each(p_applied_info - 'expected_job_updated_at') e WHERE e.value <> 'null'::jsonb;
+  FOREACH v_key IN ARRAY ARRAY['wind_speed', 'temperature', 'humidity', 'actual_gallons_applied'] LOOP
+    IF jsonb_typeof(v -> v_key) IN ('number', 'string') AND (v ->> v_key) ~ v_num THEN
+      v := v || jsonb_build_object(v_key, trim_scale((v ->> v_key)::numeric));
+    END IF;
+  END LOOP;
+  FOREACH v_key IN ARRAY ARRAY['actual_start_time', 'actual_end_time'] LOOP
+    IF jsonb_typeof(v -> v_key) = 'string' THEN
+      BEGIN
+        v := v || jsonb_build_object(v_key,
+          to_char((v ->> v_key)::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
+      EXCEPTION WHEN data_exception THEN NULL;
+      END;
+    END IF;
+  END LOOP;
+  IF jsonb_typeof(v -> 'field_acres') = 'array' AND NOT EXISTS (
+    SELECT 1 FROM jsonb_array_elements(v -> 'field_acres') e
+     WHERE jsonb_typeof(e) <> 'object' OR (e - ARRAY['field_id', 'acres_applied']) <> '{}'::jsonb
+        OR jsonb_typeof(e -> 'field_id') IS DISTINCT FROM 'string' OR (e ->> 'field_id') !~* v_uuid
+        OR jsonb_typeof(e -> 'acres_applied') NOT IN ('number', 'string') OR (e ->> 'acres_applied') !~ v_num
+  ) THEN
+    v := v || jsonb_build_object('field_acres', (
+      SELECT COALESCE(jsonb_agg(jsonb_build_object('field_id', (e ->> 'field_id')::uuid,
+                                                   'acres_applied', trim_scale((e ->> 'acres_applied')::numeric))
+                                ORDER BY lower(e ->> 'field_id')), '[]'::jsonb)
+        FROM jsonb_array_elements(v -> 'field_acres') e));
+  END IF;
+  RETURN v;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._complete_job_work_canonical(jsonb) FROM PUBLIC, anon, authenticated, service_role;
+
 -- Job ids: Start. Body from 20270429110000; only the missing-job refusal and the common refusal on stock path and status
 -- for callers who cannot read jobs are new.
 CREATE OR REPLACE FUNCTION public._start_job_replay_impl_20261015(p_job_id uuid, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
@@ -853,6 +919,9 @@ BEGIN
   END IF;
 
   IF v_job.status != 'in_progress' THEN
+    -- v0.5.0 apply review 13 (H1): Billing Office and applicators cannot read jobs; a job they may complete that is not
+    -- in progress gets the common refusal, not its status.
+    IF NOT public._job_visible_to_caller() THEN RAISE EXCEPTION 'Not authorized to complete this job'; END IF;
     RAISE EXCEPTION 'Job must be in_progress before completion. Current status: %. Use start_job() first.', v_job.status;
   END IF;
 
@@ -1364,6 +1433,7 @@ AS $function$
 DECLARE
   v_actor uuid := auth.uid();
   v_fingerprint text;
+  v_old_fingerprint text;
   v_replay jsonb;
   v_result jsonb;
 BEGIN
@@ -1374,11 +1444,21 @@ BEGIN
   IF p_performed_by IS DISTINCT FROM v_actor THEN
     RAISE EXCEPTION 'ACTOR_MISMATCH: p_performed_by does not match authenticated user';
   END IF;
+  -- v0.5.0 apply review 13 (H2): the work in its one canonical form (offline staging and processing use the same).
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
+    'actor_id', v_actor, 'job_id', p_job_id, 'applied_info', public._complete_job_work_canonical(p_applied_info)));
+  -- A receipt saved before this form keeps its own: the submitted work without the precondition.
+  v_old_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id', v_actor, 'job_id', p_job_id, 'applied_info',
-    -- The precondition is not part of the filed work. The offline copy retains its original fingerprint.
     CASE WHEN jsonb_typeof(p_applied_info) = 'object' THEN p_applied_info - 'expected_job_updated_at'
          ELSE p_applied_info END));
+  IF v_old_fingerprint <> v_fingerprint AND EXISTS (
+    SELECT 1 FROM public.idempotency_keys k
+     WHERE k.idempotency_key = p_idempotency_key AND k.operation = 'complete_job'
+       AND k.request_actor_id = v_actor AND k.request_fingerprint = v_old_fingerprint
+  ) THEN
+    v_fingerprint := v_old_fingerprint;
+  END IF;
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'complete_job', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL AND jsonb_typeof(v_replay -> 'result') IS DISTINCT FROM 'object' THEN
     RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID';
@@ -1731,14 +1811,16 @@ BEGIN
   ) THEN
     -- Serialize with complete_job before checking its bound, committed receipt.
     PERFORM pg_advisory_xact_lock(hashtextextended('crx:idempotency:' || p_idempotency_key, 0));
+    -- v0.5.0 apply review 13 (H2): complete_job's canonical form, or a receipt saved before it (the work as sent).
     v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
-      'actor_id', v_actor, 'job_id', p_entity_id, 'applied_info', p_payload));
+      'actor_id', v_actor, 'job_id', p_entity_id, 'applied_info', public._complete_job_work_canonical(p_payload)));
     SELECT k.result INTO v_replay
       FROM public.idempotency_keys k
      WHERE k.idempotency_key = p_idempotency_key
        AND k.operation = 'complete_job'
        AND k.request_actor_id = v_actor
-       AND k.request_fingerprint = v_fingerprint
+       AND k.request_fingerprint IN (v_fingerprint, public._replay_fingerprint_20261015(jsonb_build_object(
+             'actor_id', v_actor, 'job_id', p_entity_id, 'applied_info', p_payload)))
        AND k.expires_at >= now()
        AND jsonb_typeof(k.result) = 'object'
        AND k.result->'success' = 'true'::jsonb
@@ -2118,10 +2200,14 @@ BEGIN
      WHERE k.idempotency_key = v_receipt.idempotency_key
        AND k.operation = 'complete_job'
        AND k.request_actor_id = v_actor
-       AND k.request_fingerprint = public._replay_fingerprint_20261015(jsonb_build_object(
-             'actor_id', v_actor, 'job_id', v_receipt.entity_id, 'applied_info',
-             CASE WHEN jsonb_typeof(v_receipt.request_payload) = 'object'
-                  THEN v_receipt.request_payload - 'expected_job_updated_at' ELSE v_receipt.request_payload END))
+       -- v0.5.0 apply review 13 (H2): complete_job's canonical form of the stored work (the same for the work as sent
+       -- and as staging stored it), or a receipt saved before that form for this stored work.
+       AND k.request_fingerprint IN (
+             public._replay_fingerprint_20261015(jsonb_build_object('actor_id', v_actor, 'job_id', v_receipt.entity_id,
+               'applied_info', public._complete_job_work_canonical(v_receipt.request_payload))),
+             public._replay_fingerprint_20261015(jsonb_build_object('actor_id', v_actor, 'job_id', v_receipt.entity_id,
+               'applied_info', CASE WHEN jsonb_typeof(v_receipt.request_payload) = 'object'
+                                    THEN v_receipt.request_payload - 'expected_job_updated_at' ELSE v_receipt.request_payload END)))
        AND k.expires_at >= now()
        AND jsonb_typeof(k.result) = 'object'
        AND k.result->'success' = 'true'::jsonb
@@ -2368,11 +2454,12 @@ BEGIN
       ('public._activity_feed_from_billing_record()', '18e93446d3814c071f3dafc6b47b27ae', true, '{postgres=X/postgres}'),
       ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f', false, '{postgres=X/postgres}'),
       ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3', true, '{postgres=X/postgres}'),
+      ('public._complete_job_work_canonical(jsonb)', 'e3929a999bbca16ceb96c923f606372b', false, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
-      ('public.process_offline_action(uuid,text)', '836d4ef15138c9bbfd5a354a65e2a421', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '5c278d2930bc0e4c2fb24ac094195949', true, '{postgres=X/postgres}'),
-      ('public.complete_job(uuid,jsonb,uuid,text)', 'e96a9881cadeb82cfede0e9bf70a80ff', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '6f045c18ba9525c99894f76d5052e3b1', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
+      ('public.process_offline_action(uuid,text)', '81216ffdc3f542ce2d4bf79e0e4e6ab8', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '6993bdfa8c16795be127bf448a78568c', true, '{postgres=X/postgres}'),
+      ('public.complete_job(uuid,jsonb,uuid,text)', '18d47799bcdd8d3eef531567ef104f24', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'a9ad250ea9db7d3d8085bbe2ad4136f4', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL

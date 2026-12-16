@@ -79,6 +79,11 @@
 --     for a delivery receipt too, before reporting its snapshot outcome, through _delivery_action_authorized_now
 --     (staging's rule: active admin or sales rep, or the active driver it is assigned to), which staging now uses as
 --     well. complete_job and complete_delivery are the only operations of both functions.
+--     Not added: an exact-replay lookup for delivery receipts. complete_delivery keeps an idempotency receipt, but its
+--     fingerprint includes the completion evidence (20270104), which an offline payload cannot carry; offline
+--     processing calls it without evidence, and that path only replays a pre-evidence receipt and otherwise completes
+--     nothing (Goal 5, 20261022075000): the receipt goes to Office review. No offline delivery receipt can be the same
+--     work as a completion saved since then, so there is no committed result to return.
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.

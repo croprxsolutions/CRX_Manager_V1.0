@@ -645,7 +645,7 @@ BEGIN
   -- [H5d] Round 13b: deliveries get the job rule. Offline staging tells only an admin that a delivery is missing (an
   -- applicator and an unassigned driver get NOT_AUTHORIZED for a missing delivery and for one that is not theirs);
   -- offline processing tells a driver who lost the delivery NOT_AUTHORIZED whether or not it changed; the assigned
-  -- driver still reaches complete_delivery.
+  -- driver still reaches complete_delivery (and Office review: offline deliveries carry no proof).
   FOR c IN SELECT * FROM (VALUES ('applicator missing', appl, gen_random_uuid(), 'NOT_AUTHORIZED'),
                                  ('applicator not theirs', appl, d_ok, 'NOT_AUTHORIZED'),
                                  ('unassigned driver missing', drv2, gen_random_uuid(), 'NOT_AUTHORIZED'),
@@ -701,11 +701,14 @@ BEGIN
                                           v_key, v_text::timestamptz);
   v_result := public.process_offline_action(v_set, v_key);
   RESET ROLE;
-  -- The access check lets the assigned driver through to complete_delivery (this bare fixture then stops at its
-  -- completion-evidence rule; a full delivery completion is smoke-offline-action-receipts.sql).
-  IF v_result->>'failure_code' IN ('NOT_AUTHORIZED', 'TARGET_STATE_CONFLICT', 'TARGET_NOT_FOUND')
-     OR (v_result->>'attempt_count')::int IS DISTINCT FROM 1 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the assigned driver did not reach complete_delivery offline (H5d): %', v_result;
+  -- End to end as the assigned driver: staged, then processed past the access and version checks into
+  -- complete_delivery, which (since 20261022075000, Goal 5) completes nothing without saved proof and an offline payload
+  -- carries none, so the receipt goes to Office review (PAYLOAD_INVALID) with the delivery untouched; the office
+  -- finishes it from the delivery page.
+  IF v_result->>'status' IS DISTINCT FROM 'needs_review' OR v_result->>'failure_code' IS DISTINCT FROM 'PAYLOAD_INVALID'
+     OR (v_result->>'attempt_count')::int IS DISTINCT FROM 1
+     OR (SELECT status FROM public.deliveries WHERE id = d_live) IS DISTINCT FROM 'in_progress' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: the assigned driver''s offline delivery did not reach complete_delivery and Office review (H5d): %', v_result;
   END IF;
   -- [/H5d]
 

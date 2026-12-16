@@ -28,6 +28,12 @@ describe('crop program sections', () => {
     expect(duplicateSectionName([...programSections([item('Burndown', 'a')]), { key: 'k', name: 'Burndown', items: [] }])).toBeNull();
   });
 
+  it('counts an unnamed section as "Program pass", the name quote import gives it', () => {
+    const sections = programSections([item('', 'a'), item('program PASS', 'b')]);
+    expect(duplicateSectionName(sections)).toBe('program PASS');
+    expect(duplicateSectionName(programSections([item('', 'a'), item('Burndown', 'b')]))).toBeNull();
+  });
+
   it('reads an older saved item with no section name as an unnamed section', () => {
     const legacy = [{ ...item('', 'a'), section_name: undefined as unknown as string }];
     expect(programSections(legacy).map((s) => [s.name, s.items[0].section_name])).toEqual([['', '']]);

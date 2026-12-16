@@ -34,8 +34,8 @@ export function duplicateSectionName(sections: ProgramFormSection[]): string | n
   const seen = new Set<string>();
   for (const section of sections) {
     if (!section.items.some((i) => i.product_id)) continue;
-    const name = section.name.trim();
-    if (!name) continue;
+    // Quote import names an unnamed pass "Program pass" (quoteProgramImport.ts), so a blank name counts as that.
+    const name = section.name.trim() || 'Program pass';
     const key = name.toLowerCase();
     if (seen.has(key)) return name;
     seen.add(key);

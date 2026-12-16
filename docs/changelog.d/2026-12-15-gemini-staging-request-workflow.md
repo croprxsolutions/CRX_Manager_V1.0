@@ -24,12 +24,21 @@ lost reply is never re-posted (the next run sees the marker). The first failure 
 during an outage. It never waits for or assumes Gemini's answer.
 
 Only the manual one-PR run works until a person sets the repository variable `GEMINI_STAGING_AUTO` to `on`
-after an approved trial; that enables the after-CI runs and a catch-up every 15 minutes that lists open staging
+after an approved trial; that enables the CI runs and a catch-up every 15 minutes that lists open staging
 pull requests through the paginated REST API (at most five requests a run).
 
-Proof: `node --test .github/scripts/gemini-staging.test.mjs` passed 19 tests with a fake GitHub, including the
+Early requests (Mason, Option A, 2026-12-16): a pull request's CI run triggers a request when it starts
+(`workflow_run` `requested`), and again when it completes as a fallback; the marker means the same head is
+asked only once. If GitHub's event names no pull request, the script makes one bounded lookup of open staging
+pull requests on that branch in this repository and keeps only those whose head is exactly the CI commit;
+with no same-repository branch, or no exact match, nothing is posted and the catch-up covers it later.
+
+Proof: `node --test .github/scripts/gemini-staging.test.mjs` passed 21 tests with a fake GitHub, including the
 exact token permissions, main-only writes, markers, unmarked requests, incomplete data, outages, a refused
-comment, a lost reply, pagination, the per-run cap and dry runs. A local read-only dry catch-up listed the live
-open staging pull requests and posted nothing. Not verified until the live manual trial: whether Gemini acts on
+comment, a lost reply, pagination, the per-run cap, dry runs, early-then-fallback requests and missing event
+links. A local read-only dry catch-up listed the live open staging pull requests and posted nothing; a local
+read-only dry event run with no event link found #4051 by its exact head and nothing for a wrong head.
+Not verified until the live manual trial: whether Gemini acts on
 the command when the marker line follows it, whether GitHub accepts the comment with `issues: write` alone,
-whether Gemini answers `github-actions[bot]`, and the exact Gemini bot login.
+whether Gemini answers `github-actions[bot]`, the exact Gemini bot login, and how often GitHub's CI-start
+event arrives without a pull request link.

@@ -14,8 +14,9 @@ const typed = (at) => ({ body: COMMAND, created_at: at, user: { login: 'a-person
 
 // A fake GitHub. prs[n] is the PR, or a function of how many times it was read (to move it mid-run).
 // fail(args) may throw to simulate an outage. Posted comments land in comments[n] like real ones.
-// listPages overrides the catch-up listing pages.
-function fakeGitHub({ prs = {}, commits = { [A]: '2026-12-15T10:00:00Z', [B]: '2026-12-15T11:00:00Z' }, comments = {}, reviews = {}, listPages, fail = () => {}, afterPost } = {}) {
+// listPages overrides the catch-up listing pages; lookup answers the event's exact-branch PR lookup.
+function fakeGitHub({ prs = {}, commits = { [A]: '2026-12-15T10:00:00Z', [B]: '2026-12-15T11:00:00Z' }, comments = {}, reviews = {}, listPages, lookup = [], fail = () => {}, afterPost } = {}) {
+  const lookups = [];
   const reads = {};
   const posts = [];
   let calls = 0;
@@ -46,12 +47,17 @@ function fakeGitHub({ prs = {}, commits = { [A]: '2026-12-15T10:00:00Z', [B]: '2
       assert.ok(args.includes('--paginate') && args.includes('--slurp'), 'listing must be paginated');
       return JSON.stringify(listPages ?? [Object.keys(prs).map((n) => ({ number: Number(n) }))]);
     }
+    if (path.startsWith(`repos/${REPO}/pulls?state=open&base=staging&head=`)) {
+      assert.ok(!args.includes('--paginate'), 'the lookup is one bounded page');
+      lookups.push(path);
+      return JSON.stringify(lookup);
+    }
     if ((m = path.match(/git\/commits\/(\w+)$/))) return JSON.stringify({ committer: { date: commits[m[1]] } });
     if ((m = path.match(/issues\/(\d+)\/comments/))) return JSON.stringify([comments[m[1]] ?? []]);
     if ((m = path.match(/pulls\/(\d+)\/reviews/))) return JSON.stringify([reviews[m[1]] ?? []]);
     throw new Error(`unexpected gh ${args.join(' ')}`);
   };
-  return { gh: makeGh(runGh, () => {}), posts, comments, calls: () => calls };
+  return { gh: makeGh(runGh, () => {}), posts, comments, lookups, calls: () => calls };
 }
 // The environment GitHub Actions sets when this workflow runs from main.
 const MAIN = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: REPO, GITHUB_REF: 'refs/heads/main', GITHUB_WORKFLOW_REF: MAIN_WORKFLOW_REF };
@@ -67,6 +73,9 @@ test('workflow token: issues write only, everything else read; catch-up every 15
   const block = request.match(/\n {4}permissions:\n((?: {6}.*\n)+)/)[1].trim().split('\n').map((l) => l.replace(/#.*/, '').trim());
   assert.deepEqual(block, ['contents: read', 'issues: write', 'pull-requests: read']);
   assert.match(yml, /cron: '7,22,37,52 \* \* \* \*'/);
+  assert.match(yml, /types: \[requested, completed\]/, 'early request when CI starts, fallback when it ends');
+  assert.match(request, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(request, /github\.event\.workflow_run\.event == 'pull_request'/);
 });
 
 test('eligibility: only open, ready, same-repo PRs into staging without a hold', () => {
@@ -174,6 +183,46 @@ test('mixed events: only staging PRs of the run, only on the run head; then catc
   assert.deepEqual(f.posts.map((p) => p.n), [1, 3]);
   assert.equal(run('event', undefined, { env: { ...ON, WORKFLOW_RUN_HEAD_SHA: A, WORKFLOW_RUN_PRS: 'garbage' }, gh: f.gh, log: quiet }).failed, 1);
   assert.deepEqual(run('event', undefined, { env: { ...ON, WORKFLOW_RUN_HEAD_SHA: A, WORKFLOW_RUN_PRS: '[]' }, gh: f.gh, log: quiet }), { posted: 0, failed: 0 }, 'a fork or branch push lists no PRs');
+});
+
+test('early and fallback: CI start asks once; CI end for the same run and a later catch-up do not repeat it', () => {
+  const f = fakeGitHub({ prs: { 1: ready(1) } });
+  const env = { ...ON, WORKFLOW_RUN_HEAD_SHA: A, WORKFLOW_RUN_PRS: JSON.stringify([{ number: 1, base: { ref: 'staging' } }]) };
+  assert.deepEqual(run('event', undefined, { env, gh: f.gh, log: quiet }), { posted: 1, failed: 0 }, 'requested');
+  assert.deepEqual(run('event', undefined, { env, gh: f.gh, log: quiet }), { posted: 0, failed: 0 }, 'completed');
+  assert.deepEqual(run('catch-up', undefined, { env: ON, gh: f.gh, log: quiet }), { posted: 0, failed: 0 });
+  assert.equal(f.posts.length, 1);
+  // The start event was missed or skipped (head moved, outage): the end event of the same run still asks.
+  const g = fakeGitHub({ prs: { 2: ready(2) } });
+  assert.deepEqual(run('event', undefined, { env: { ...env, WORKFLOW_RUN_PRS: JSON.stringify([{ number: 2, base: { ref: 'staging' } }]) }, gh: g.gh, log: quiet }), { posted: 1, failed: 0 });
+});
+
+test('missing PR links: one bounded lookup on this branch, exact head only; otherwise skipped', () => {
+  const linkless = { ...ON, WORKFLOW_RUN_HEAD_SHA: A, WORKFLOW_RUN_HEAD_BRANCH: 'feat/1', WORKFLOW_RUN_HEAD_REPO: REPO };
+  const rest = (n, sha, base = 'staging') => ({ number: n, base: { ref: base }, head: { sha } });
+  for (const prsJson of ['[]', 'null', '', JSON.stringify([{ base: { ref: 'staging' } }])]) {
+    const f = fakeGitHub({ prs: { 1: ready(1) }, lookup: [rest(1, A)] });
+    assert.deepEqual(run('event', undefined, { env: { ...linkless, WORKFLOW_RUN_PRS: prsJson }, gh: f.gh, log: quiet }), { posted: 1, failed: 0 }, prsJson);
+    assert.deepEqual(f.lookups, [`repos/${REPO}/pulls?state=open&base=staging&head=croprxsolutions%3Afeat%2F1&per_page=100`]);
+  }
+  const moved = fakeGitHub({ prs: { 1: ready(1, { headRefOid: B }) }, lookup: [rest(1, B), rest(2, A, 'main'), { number: 3 }] });
+  assert.deepEqual(run('event', undefined, { env: { ...linkless, WORKFLOW_RUN_PRS: '[]' }, gh: moved.gh, log: quiet }), { posted: 0, failed: 0 }, 'no exact staging head match');
+  assert.equal(moved.posts.length, 0);
+  for (const env of [{ ...linkless, WORKFLOW_RUN_HEAD_REPO: 'someone/fork' }, { ...linkless, WORKFLOW_RUN_HEAD_REPO: undefined }, { ...linkless, WORKFLOW_RUN_HEAD_BRANCH: '' }]) {
+    const f = fakeGitHub({ prs: { 1: ready(1) }, lookup: [rest(1, A)] });
+    assert.deepEqual(run('event', undefined, { env: { ...env, WORKFLOW_RUN_PRS: '[]' }, gh: f.gh, log: quiet }), { posted: 0, failed: 0 });
+    assert.equal(f.calls(), 0, 'no lookup without a same-repo branch');
+  }
+  const linked = fakeGitHub({ prs: { 2: ready(2, { baseRefName: 'main' }) }, lookup: [rest(1, A)] });
+  run('event', undefined, { env: { ...linkless, WORKFLOW_RUN_PRS: JSON.stringify([{ number: 2, base: { ref: 'main' } }]) }, gh: linked.gh, log: quiet });
+  assert.equal(linked.calls(), 0, 'a run linked only to another base is not looked up');
+  const odd = fakeGitHub({ prs: { 1: ready(1) }, lookup: { message: 'odd' } });
+  assert.equal(run('event', undefined, { env: { ...linkless, WORKFLOW_RUN_PRS: '[]' }, gh: odd.gh, log: quiet }).failed, 1);
+  let calls = 0;
+  const down = fakeGitHub({ prs: { 1: ready(1) }, fail: () => { calls++; throw new Error('HTTP 502'); } });
+  assert.equal(run('event', undefined, { env: { ...linkless, WORKFLOW_RUN_PRS: '[]' }, gh: down.gh, log: quiet }).failed, 1);
+  assert.equal(calls, READ_ATTEMPTS, 'the lookup is retried a bounded number of times');
+  assert.equal(down.posts.length + odd.posts.length, 0);
 });
 
 test('catch-up reads every listing page and skips entries without a number', () => {

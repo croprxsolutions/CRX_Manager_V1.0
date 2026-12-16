@@ -1,7 +1,7 @@
 # Gemini staging review requests (Mason, 2026-12-15). Advisory pilot: posts the fixed comment `/gemini review`,
 # with a second-line HTML marker naming the PR and head, at most once per head on open, ready PRs into staging
 # in this repository. It never waits for Gemini's answer and changes no merge requirement.
-# OFF by default: only the manual one-PR run works. The after-CI runs and the 15-minute catch-up need the
+# OFF by default: only the manual one-PR run works. The CI-start and CI-end runs and the 15-minute catch-up need the
 # repository variable GEMINI_STAGING_AUTO set to `on`, which a person sets only after an approved manual trial.
 # Runs only from main (trusted default-branch code), never checks out PR code and uses no secrets.
 # Token: issues: write for the one REST comment, everything else read (Mason, 2026-12-15). taha-ready's first
@@ -19,7 +19,8 @@ on:
         type: number
   workflow_run:
     workflows: ['CI -- Lint, Type Check, Test, Build']
-    types: [completed]
+    # requested asks early, when CI starts; completed is the fallback for the same run (the marker dedupes).
+    types: [requested, completed]
   schedule:
     - cron: '7,22,37,52 * * * *'
   pull_request:
@@ -72,6 +73,8 @@ jobs:
           PR: ${{ inputs.pr }}
           WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW_RUN_PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+          WORKFLOW_RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_RUN_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
           case "$EVENT" in
             workflow_dispatch) node .github/scripts/gemini-staging.mjs one "$PR" ;;

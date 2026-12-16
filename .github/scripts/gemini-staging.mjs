@@ -5,7 +5,8 @@
 // Unverified until the live manual trial: that Gemini still acts on the command when the marker line follows it.
 // Modes (workflow: .github/workflows/gemini-staging.yml):
 //   one <n>   manual trial for one PR; always allowed.
-//   event     the PRs of the CI run that triggered this run; only when GEMINI_STAGING_AUTO=on.
+//   event     the PRs of the CI run that triggered this run, when it starts (early) and again when it
+//             completes (fallback; the marker dedupes); only when GEMINI_STAGING_AUTO=on.
 //   catch-up  every open PR into staging; only when GEMINI_STAGING_AUTO=on.
 // Usage: node .github/scripts/gemini-staging.mjs <one <n>|event|catch-up> [--dry-run]
 // A real (non-dry) run only works inside this repository's workflow running from main; locally use --dry-run.
@@ -167,10 +168,20 @@ export function targets(mode, arg, env, gh, log = console.log) {
   }
   const head = env.WORKFLOW_RUN_HEAD_SHA;
   let prs;
-  try { prs = JSON.parse(env.WORKFLOW_RUN_PRS || 'null'); } catch { prs = null; }
+  try { prs = JSON.parse(env.WORKFLOW_RUN_PRS || '[]') ?? []; } catch { prs = undefined; }
   if (!Array.isArray(prs) || !SHA_RE.test(head ?? '')) return { error: 'triggering CI run details unreadable' };
-  // GitHub lists no PRs for a fork's run; a base other than staging is never ours to ask about.
-  return prs.filter((p) => p?.base?.ref === BASE && Number.isInteger(p?.number)).map((p) => ({ n: p.number, expectedHead: head }));
+  const linked = prs.filter((p) => Number.isInteger(p?.number));
+  // A base other than staging is never ours to ask about.
+  if (linked.length) return linked.filter((p) => p?.base?.ref === BASE).map((p) => ({ n: p.number, expectedHead: head }));
+  // GitHub sometimes sends no PR link (always for forks). Look up one page of open staging PRs on this repo's
+  // branch and keep only those whose head is exactly this commit; anything less is left to the catch-up.
+  const branch = env.WORKFLOW_RUN_HEAD_BRANCH;
+  if (env.WORKFLOW_RUN_HEAD_REPO !== REPO || !branch) return (log('skip: the CI run names no pull request and no branch in this repository'), []);
+  const query = `head=${encodeURIComponent(`${REPO.split('/')[0]}:${branch}`)}`;
+  const found = JSON.parse(gh.read(['api', `repos/${REPO}/pulls?state=open&base=${BASE}&${query}&per_page=100`]));
+  if (!Array.isArray(found)) throw new Error('unexpected pull request lookup');
+  return found.filter((p) => Number.isInteger(p?.number) && p?.base?.ref === BASE && sameSha(p?.head?.sha, head))
+    .map((p) => ({ n: p.number, expectedHead: head }));
 }
 
 export function run(mode, arg, { env = process.env, gh = makeGh(), dry = false, log = console.log } = {}) {

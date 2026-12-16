@@ -161,7 +161,7 @@ describe('role audit controls', () => {
     fireEvent.click(save);
     expect(update).toHaveBeenCalledTimes(1);
     finishAudit();
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Program Name' })).toBeNull());
   });
 
   it('refuses to save over a list another admin changed, and keeps the editor open', async () => {
@@ -175,7 +175,7 @@ describe('role audit controls', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('changed by someone else')));
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Program Name' })).toBeInTheDocument();
     expect(mocks.logActivity).not.toHaveBeenCalled();
   });
 

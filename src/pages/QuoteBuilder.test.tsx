@@ -8274,10 +8274,13 @@ describe('QuoteBuilder load failures', () => {
     it('offers the nine pass names while keeping free typing', async () => {
       setUpPasses();
       const name = await screen.findByRole('combobox', { name: 'Section name' });
-      expect(name).toHaveAttribute('list', 'section-name-suggestions');
-      const options = Array.from(document.querySelectorAll('#section-name-suggestions option')).map((o) => (o as HTMLOptionElement).value);
+      // Opening lists every suggestion even while the box holds a name (the browser list hid them; Mason 2026-12-15).
+      fireEvent.focus(name);
+      const options = within(await screen.findByRole('listbox')).getAllByRole('option').map((o) => o.textContent);
       expect(options).toEqual(['Burndown', 'Pre-emerge corn', 'Post-emerge corn', 'Pre-emerge soybean', 'Post-emerge soybean',
         'Fungicide corn', 'Fungicide soybean', 'Side dress', 'Seed treatment']);
+      fireEvent.mouseDown(within(screen.getByRole('listbox')).getByRole('option', { name: 'Side dress' }));
+      expect(name).toHaveValue('Side dress');
       fireEvent.change(name, { target: { value: 'My own pass' } });
       expect(name).toHaveValue('My own pass');
     });
@@ -8820,18 +8823,20 @@ describe('QuoteBuilder load failures', () => {
       expect(await screen.findByText('$0.30 per acre for this section')).toBeInTheDocument();
     });
 
-    it('shows each pass’s selling $/acre while building, mixed acres, and nothing in Customer view', async () => {
+    it('shows each pass’s selling $/acre while building, even with unequal acres, and nothing in Customer view', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       const second = { ...fixture.section, id: 'section-2', section_name: 'Burndown', sort_order: 2 };
       setUpPasses({ sections: [{ ...fixture.section, sort_order: 1, section_name: 'Pre-emerge corn' }, second], items: [
         // Hand-typed lines add their rate $/acre: $10.00 + $2.35.
         { ...fixture.item, id: 'a1', acres: 100, total_units_needed: 100, total_price: 1000.01, actual_rate: 1, rate_unit: 'gal', price_per_acre: 10 },
         { ...fixture.item, id: 'a2', acres: 100, total_units_needed: 23.45, total_price: 234.55, actual_rate: 0.235, rate_unit: 'gal', price_per_acre: 2.35 },
-        { ...fixture.item, id: 'b1', section_id: 'section-2', acres: 100 },
-        { ...fixture.item, id: 'b2', section_id: 'section-2', acres: 90 },
+        { ...fixture.item, id: 'b1', section_id: 'section-2', acres: 100, total_units_needed: 100, total_price: 1000.01, actual_rate: 1, rate_unit: 'gal' },
+        { ...fixture.item, id: 'b2', section_id: 'section-2', acres: 90, total_units_needed: 90, total_price: 900.01, actual_rate: 1, rate_unit: 'gal' },
       ] });
       expect(await screen.findByText('$12.35 per acre for this section')).toBeInTheDocument();
-      expect(screen.getByText('Mixed acres')).toBeInTheDocument();
+      // 100 and 90 acres still get a figure from price x rate (Mason 2026-12-15); "Mixed acres" is gone.
+      expect(screen.getAllByText(/per acre for this section/)).toHaveLength(2);
+      expect(screen.queryByText('Mixed acres')).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
       fireEvent.click(await screen.findByRole('menuitem', { name: /Customer view/ }));
       expect(await screen.findByText(/^Customer view: cost/)).toBeInTheDocument();

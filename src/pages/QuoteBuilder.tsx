@@ -111,6 +111,7 @@ import { resendRequiredMessage, samePrice, sentItemsOf, sentLineState, unsentQuo
 import Breadcrumbs from '../components/ui/Breadcrumbs';
 import HelpTip from '../components/ui/HelpTip';
 import Dropdown from '../components/ui/Dropdown';
+import Combobox from '../components/ui/Combobox';
 import DatePicker from '../components/ui/DatePicker';
 import Switch from '../components/ui/Switch';
 import TransactionThread from '../components/ui/TransactionThread';
@@ -126,9 +127,8 @@ import { customerRepDefault, NO_REP, preparedByName, quoteRepErrorMessage, repOp
 import { useStaleQuoteCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
 import { FullToteOnlyBadge, PolicyBadge, normalizeReturnPolicy, productPackageText, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
-import { ProductSearchResultRow } from '../components/products/ProductSearchResultRow';
+import ProductPickerModal from '../components/products/ProductPickerModal';
 import { rateUnitOptionsForProduct } from '../lib/units';
-import { useProductParents } from '../lib/productParents';
 import { QuoteLineCost } from '../components/quotes/QuoteLineCost';
 import QuoteLineAdjuvants from '../components/quotes/QuoteLineAdjuvants';
 import { useCancelledRegistrations } from '../lib/epaRegistrationStatus';
@@ -303,22 +303,14 @@ const LINK_HIT = "relative min-h-11 md:min-h-0 after:absolute after:inset-x-0 af
 // A section's two notes: the PDF prints section_header_notes above its products, section_notes below.
 const SECTION_NOTE_FIELDS = ['section_header_notes', 'section_notes'] as const;
 type SectionNoteField = (typeof SECTION_NOTE_FIELDS)[number];
-// Product picker: rows shown per "Show more" press, and its category toggles.
-const PRODUCT_PICKER_PAGE = 50;
-const PRODUCT_CATEGORY_FILTERS = ['All', 'Herbicide', 'Fungicide', 'Insecticide', 'Adjuvant', 'Fertilizer', 'Seed treatment'] as const;
-type ProductCategoryFilter = typeof PRODUCT_CATEGORY_FILTERS[number];
-// Fertilizer covers Foliar, Liquid and Dry Water Soluble Fertilizer; the rest match exactly (any case).
-const matchesProductCategory = (category: string | null | undefined, filter: ProductCategoryFilter) => {
-  if (filter === 'All') return true;
-  const c = (category ?? '').trim().toLowerCase();
-  return filter === 'Fertilizer' ? c.includes('fertilizer') : c === filter.toLowerCase();
-};
+// The browser's up/down arrows sat on top of the digits while editing (Mason 2026-12-15, Q-2026-0087): hide them.
+const NO_SPIN = '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none';
 // Number boxes in the line table and cards: 44 px below 768 px, 40 px above.
-const LINE_INPUT = 'w-full min-w-0 h-11 md:h-10 px-2 rounded-lg border text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:bg-gray-50 disabled:cursor-not-allowed';
+const LINE_INPUT = `${NO_SPIN} w-full min-w-0 h-11 md:h-10 px-2 rounded-lg border text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:bg-gray-50 disabled:cursor-not-allowed`;
 // A number and its unit in one box: the input on the left, the unit on a cream strip on the right.
 // The caller adds the border colour (the input's hand-set states tint the whole box).
 const UNIT_BOX = 'flex w-full min-w-0 h-11 md:h-10 items-stretch overflow-hidden rounded-lg border focus-within:border-crx-green focus-within:ring-2 focus-within:ring-crx-green/20 has-[input:disabled]:bg-gray-50!';
-const UNIT_BOX_INPUT = 'w-full min-w-0 flex-1 bg-transparent px-1.5 text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none disabled:cursor-not-allowed';
+const UNIT_BOX_INPUT = `${NO_SPIN} w-full min-w-0 flex-1 bg-transparent px-1.5 text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none disabled:cursor-not-allowed`;
 const UNIT_STRIP = 'shrink-0 flex items-center border-l border-gray-200 bg-cream px-2 text-sm text-secondary';
 // The unit Dropdown as the box's right end: its trigger loses its own border and fills the strip.
 // The box clips the trigger's ring, so keyboard focus (RAC's data-focus-visible) tints it and draws an inset ring.
@@ -1025,11 +1017,6 @@ function QuoteBuilder() {
     sectionKey: string;
     itemKey: string;
   } | null>(null);
-  const [productQuery, setProductQuery] = useState('');
-  const [productCategory, setProductCategory] = useState<ProductCategoryFilter>('All');
-  // How many picker rows show; any change of search, category, target or reopening starts again at 50.
-  const [productRowCount, setProductRowCount] = useState(PRODUCT_PICKER_PAGE);
-  const productListRef = useRef<HTMLDivElement>(null);
   const [keepProductPickerOpen, setKeepProductPickerOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
   // Products tab: the line waiting on "Remove this line?", and which notes are open for editing.
@@ -2636,8 +2623,6 @@ function QuoteBuilder() {
       );
     }
     setProductSearchOpen(null);
-    setProductQuery('');
-    setProductCategory('All');
     setKeepProductPickerOpen(false);
   };
 
@@ -2683,7 +2668,6 @@ function QuoteBuilder() {
     if (keepProductPickerOpen) {
       const nextItemKey = addItem(sectionKey);
       setProductSearchOpen({ sectionKey, itemKey: nextItemKey });
-      setProductQuery('');
       return;
     }
     closeProductPicker();
@@ -5345,27 +5329,6 @@ function QuoteBuilder() {
     }
   };
 
-  // A parent's name or nickname finds its sizes (PAR-1).
-  const { index: parentIndex } = useProductParents();
-  const filteredProducts = useMemo(() => {
-    const inCategory = products.filter((p) => matchesProductCategory(p.category, productCategory));
-    if (!productQuery.trim()) return inCategory;
-    const q = productQuery.toLowerCase();
-    return inCategory.filter(
-      (p) =>
-        p.product_name.toLowerCase().includes(q) ||
-        (p.sku && p.sku.toLowerCase().includes(q)) ||
-        (p.category && p.category.toLowerCase().includes(q)) ||
-        (p.vendor && p.vendor.toLowerCase().includes(q)) ||
-        parentIndex.get(p.id)?.name.toLowerCase().includes(q) ||
-        parentIndex.get(p.id)?.nickname?.toLowerCase().includes(q)
-    );
-  }, [parentIndex, products, productQuery, productCategory]);
-  useEffect(() => {
-    setProductRowCount(PRODUCT_PICKER_PAGE);
-    if (productListRef.current) productListRef.current.scrollTop = 0;
-  }, [productQuery, productCategory, productSearchOpen]);
-  const productsLeft = Math.max(0, filteredProducts.length - productRowCount);
 
   const fmt = formatUSD; // quote math is dollar-denominated (not cents)
 
@@ -6006,6 +5969,7 @@ function QuoteBuilder() {
               select={QUOTE_CUSTOMER_SELECT}
               placeholder="Select a customer..."
               ariaLabel="Customer"
+              browseOnFocus
               disabled={editLocked}
             />
             <div className="min-h-5">
@@ -6232,7 +6196,6 @@ function QuoteBuilder() {
               sectionKey: sec._key,
               itemKey: item._key,
             });
-            setProductQuery('');
           };
           // Only from Last charged data already loaded for this customer and these products.
           const charged = lastCharged.state;
@@ -6629,18 +6592,19 @@ function QuoteBuilder() {
                   <ChevronDown className="w-4.5 h-4.5" />
                 )}
               </button>
-              <input
+              {/* Opening lists every suggested name (Mason 2026-12-15: the browser list hid them behind "Section 1"); typing still names it freely. */}
+              <Combobox
                 value={sec.section_name}
-                onChange={(e) => updateSectionName(sec._key, e.target.value)}
+                onChange={(name) => updateSectionName(sec._key, name)}
+                options={SECTION_NAME_SUGGESTIONS}
+                // Typing replaces a starter name ("Section 2") instead of adding to it.
+                selectOnFocus={/^Section \d+$/}
                 aria-label="Section name"
-                list="section-name-suggestions"
-                autoComplete="off"
-                // A starter name ("Section 2") hides the suggestions, which filter by what is typed: select it so typing replaces it.
-                onFocus={(e) => { if (/^Section \d+$/.test(e.target.value)) e.target.select(); }}
                 disabled={!!passLockReason}
                 title={passLockReason ?? undefined}
                 aria-describedby={passLockReason && !readOnly ? 'add-section-hint' : undefined}
-                className="disabled:cursor-not-allowed min-w-0 flex-1 md:flex-none md:w-56 h-11 md:h-10 -ml-1.5 px-1.5 rounded-md border border-transparent bg-transparent text-lg font-semibold font-heading text-nav-dark hover:border-gray-200 focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
+                wrapperClassName="relative min-w-0 flex-1 md:flex-none md:w-64"
+                inputClassName="disabled:cursor-not-allowed w-full h-11 md:h-10 -ml-1.5 pl-1.5 pr-8 rounded-md border border-transparent bg-transparent text-lg font-semibold font-heading text-nav-dark hover:border-gray-200 focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
                 placeholder="Section name"
               />
               {/* The section's level, so a long booking can be scanned collapsed. Internal: hidden in Customer view. */}
@@ -6719,7 +6683,7 @@ function QuoteBuilder() {
                 <strong className="text-[17px] md:text-lg font-semibold text-nav-dark tabular-nums whitespace-nowrap">{fmt(sectionTotal)}</strong>
                 {passRate && (
                   passRate.kind !== 'per_acre'
-                    ? <span className="text-xs text-secondary whitespace-nowrap">{passRate.kind === 'mixed' ? 'Mixed acres' : 'Incomplete line'}</span>
+                    ? <span className="text-xs text-secondary whitespace-nowrap">Incomplete line</span>
                     : (
                       <span className="text-xs text-secondary tabular-nums whitespace-nowrap">
                         <span aria-hidden="true">{fmt(passRate.dollars)} / acre</span>
@@ -7028,9 +6992,6 @@ function QuoteBuilder() {
         );
       })}
 
-      <datalist id="section-name-suggestions">
-        {SECTION_NAME_SUGGESTIONS.map((name) => <option key={name} value={name} />)}
-      </datalist>
       {!readOnly && <div className="grid gap-3 sm:grid-cols-2">
         <div className="flex flex-col">
         <button
@@ -7451,86 +7412,22 @@ function QuoteBuilder() {
         onClose={closeCropProgram}
       />
 
-      <Modal
+      <ProductPickerModal
         open={productSearchOpen !== null}
         onClose={closeProductPicker}
-        title="Select"
-        accent="Product"
-        maxWidth="max-w-2xl"
-      >
-        <div className="space-y-3">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-            <input
-              value={productQuery}
-              onChange={(e) => setProductQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
-              placeholder="Search by name, SKU, category, or vendor..."
-              // eslint-disable-next-line jsx-a11y/no-autofocus -- search input in just-opened picker; user expects to type immediately
-              autoFocus
-            />
-          </div>
-          <label className="inline-flex items-center gap-2 text-sm text-secondary cursor-pointer">
-            <input
-              type="checkbox"
-              checked={keepProductPickerOpen}
-              onChange={(e) => setKeepProductPickerOpen(e.target.checked)}
-              className="rounded border-gray-300 text-crx-green focus:ring-crx-green"
-            />
-            Keep open to add several
-          </label>
-          <div role="group" aria-label="Product category" className="flex flex-wrap gap-2">
-            {PRODUCT_CATEGORY_FILTERS.map((filter) => (
-              <button
-                key={filter}
-                type="button"
-                aria-pressed={productCategory === filter}
-                onClick={() => setProductCategory(filter)}
-                className={`inline-flex h-11 items-center rounded-full border px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green focus-visible:ring-offset-2 md:h-10 ${productCategory === filter ? 'border-crx-green bg-crx-green-light text-crx-green' : 'border-gray-300 bg-white text-nav-dark hover:bg-gray-50'}`}
-              >
-                {filter}
-              </button>
-            ))}
-          </div>
-          <div ref={productListRef} className="max-h-80 overflow-y-auto divide-y divide-gray-50">
-            {filteredProducts.length === 0 ? (
-              <p className="text-sm text-secondary py-4 text-center">
-                {productCategory === 'All' ? 'No products found' : `No products found in ${productCategory}. Try All.`}
-              </p>
-            ) : (
-              filteredProducts.slice(0, productRowCount).map((p) => {
-                // P2-5: catalog $/acre at this tier, computed correctly from the
-                // product's own rate + units (NOT the broken tierN_price_per_acre
-                // columns) — matches what the line will show once added.
-                const perAcre = catalogPricePerAcre(p, tier, unitConversions);
-                return (
-                <ProductSearchResultRow
-                  key={p.id}
-                  product={p}
-                  onClick={() => pickQuoteProduct(p)}
-                  trailing={<><p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p><p className="text-xs text-gray-400">T{tier} price</p>{perAcre != null && <p className="text-xs font-mono text-crx-green" title={`Approx. $/acre at tier ${tier}, applied at this product's standard rate`}>{fmt(perAcre)}/ac</p>}</>}
-                />
-                );
-              })
-            )}
-            {productsLeft > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setProductRowCount(productRowCount + PRODUCT_PICKER_PAGE);
-                  // The button leaves once nothing is left; focus then moves to the last row instead of the page.
-                  if (productsLeft <= PRODUCT_PICKER_PAGE) {
-                    requestAnimationFrame(() => (productListRef.current?.lastElementChild as HTMLElement | null)?.focus());
-                  }
-                }}
-                className="min-h-11 w-full px-3 py-2 text-sm font-medium text-crx-green hover:bg-gray-50 hover:underline md:min-h-10"
-              >
-                Show {PRODUCT_PICKER_PAGE} more ({productsLeft} left)
-              </button>
-            )}
-          </div>
-        </div>
-      </Modal>
+        products={products}
+        onPick={pickQuoteProduct}
+        keepOpen={keepProductPickerOpen}
+        onKeepOpenChange={setKeepProductPickerOpen}
+        resetKey={productSearchOpen?.itemKey}
+        trailing={(p) => {
+          // P2-5: catalog $/acre at this tier, computed correctly from the
+          // product's own rate + units (NOT the broken tierN_price_per_acre
+          // columns) — matches what the line will show once added.
+          const perAcre = catalogPricePerAcre(p, tier, unitConversions);
+          return <><p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p><p className="text-xs text-gray-400">T{tier} price</p>{perAcre != null && <p className="text-xs font-mono text-crx-green" title={`Approx. $/acre at tier ${tier}, applied at this product's standard rate`}>{fmt(perAcre)}/ac</p>}</>;
+        }}
+      />
 
       <Modal
         open={confirmConvertOpen}

@@ -32,6 +32,14 @@
       "description": "Migration 20270429100200: a rate x acres quote line cannot store a NaN or Infinity oz/acre or $/acre (zero-factor stock unit case refused, finite rate still saves), and prepay credits take no direct inserts (no INSERT policy, a signed-in admin is refused, the check split writer still saves). Terminal rollback.",
       "covers": ["save_quote", "quote_items", "prepay_credits", "create_prepay_check_splits"]
     },
+    "release_apply_review_8": {
+      "chain": "smoke-release-apply-review-8.sql",
+      "psql_only": true,
+      "container_prover": "prove-release-apply-review-fixes-8-real-schema.mjs",
+      "area": ["security", "billing", "lifecycle", "regression"],
+      "description": "Migration 20270429140000 (v0.5.0 apply review 8; psql only: H1 opens its own REPEATABLE READ and SERIALIZABLE transactions, each rolled back): a REPEATABLE READ or SERIALIZABLE transaction cannot save a payment or Prepay Credits check (RECEIPT_NEEDS_READ_COMMITTED) while READ COMMITTED saves still work; two identical duplicate warnings (admin, and a redacted sales rep) carry different Record Anyway tokens, a stale token is refused and a fresh one saves; a signed-in user cannot insert a definer-only billing activity entry (payment_returned, prepay_refunded_outside, payment_allocated) and only admin and Office log the ten billing events the screens write; Start gives a missing job and (for Office) a batch job the common refusal, while admin and Office start at-completion jobs. Terminal rollback.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "create_prepay_check_splits", "_activity_is_billing", "_activity_row_hidden_from_caller", "activity_feed", "start_job"]
+    },
     "release_apply_review_7": {
       "chain": "smoke-release-apply-review-7.sql",
       "container_prover": "prove-release-apply-review-fixes-7-real-schema.mjs",

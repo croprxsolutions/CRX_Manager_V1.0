@@ -143,7 +143,7 @@ export default function ProductPickerModal({
         <div ref={listRef} className="max-h-80 overflow-y-auto divide-y divide-gray-50">
           {filtered.length === 0 ? (
             <p className="text-sm text-secondary py-4 text-center">
-              {narrowedBy ? `No products found in ${narrowedBy}. Try All.` : 'No products found'}
+              {narrowedBy ? `No products found in ${narrowedBy}. Try ${[category !== 'All' ? 'All' : null, timingLabel ? 'Any timing' : null].filter(Boolean).join(' and ')}.` : 'No products found'}
             </p>
           ) : (
             filtered.slice(0, rowCount).map((p) => (

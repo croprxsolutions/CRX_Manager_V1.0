@@ -143,6 +143,8 @@ export default function CropProgramSectionsEditor({ sections, onChange, unitConv
             <div className="divide-y divide-gray-100">
               {section.items.map((item, idx) => {
                 const name = item.product_name || `item ${idx + 1}`;
+                // Stable per-row names: a product name changes on relink, and two sections can hold the same product.
+                const row = `item ${idx + 1} in ${section.name.trim() || `section ${sIdx + 1}`}`;
                 return (
                   <div key={idx} className="grid grid-cols-2 items-end gap-2 px-3 py-2 md:grid-cols-12">
                     <div className="col-span-2 md:col-span-4">
@@ -151,7 +153,7 @@ export default function CropProgramSectionsEditor({ sections, onChange, unitConv
                         value={item.product_id}
                         selectedLabel={item.product_name}
                         onSelect={(prod) => changeProduct(section.key, idx, prod)}
-                        ariaLabel={`Product for ${name}`}
+                        ariaLabel={`Product for ${row}`}
                         browseOnFocus
                       />
                     </div>
@@ -159,6 +161,7 @@ export default function CropProgramSectionsEditor({ sections, onChange, unitConv
                       <label className="mb-1 block text-xs font-medium text-secondary" htmlFor={`${section.key}-rate-${idx}`}>Rate per acre</label>
                       <input
                         id={`${section.key}-rate-${idx}`}
+                        aria-label={`Rate for ${row}`}
                         type="number"
                         inputMode="decimal"
                         value={item.rate || ''}

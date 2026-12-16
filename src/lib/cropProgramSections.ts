@@ -13,9 +13,10 @@ export const emptyProgramSection = (): ProgramFormSection => ({ key: crypto.rand
 export function programSections(items: ProgramItem[]): ProgramFormSection[] {
   const byName = new Map<string, ProgramFormSection>();
   for (const item of items) {
-    const section = byName.get(item.section_name) ?? { key: crypto.randomUUID(), name: item.section_name, items: [] };
-    section.items.push({ ...item });
-    byName.set(item.section_name, section);
+    const name = typeof item.section_name === 'string' ? item.section_name : ''; // older saves may lack it
+    const section = byName.get(name) ?? { key: crypto.randomUUID(), name, items: [] };
+    section.items.push({ ...item, section_name: name });
+    byName.set(name, section);
   }
   return byName.size ? [...byName.values()] : [emptyProgramSection()];
 }
@@ -24,3 +25,20 @@ export function programSections(items: ProgramItem[]): ProgramFormSection[] {
 export const programItems = (sections: ProgramFormSection[]): ProgramItem[] =>
   sections.flatMap((section) => section.items.map((item) => ({ ...item, section_name: section.name.trim() })));
 
+
+/**
+ * The first name two product-holding sections share (ignoring case and spaces), else null.
+ * Saved flat, they would merge into one pass, and quote import also groups names case-blind.
+ */
+export function duplicateSectionName(sections: ProgramFormSection[]): string | null {
+  const seen = new Set<string>();
+  for (const section of sections) {
+    if (!section.items.some((i) => i.product_id)) continue;
+    const name = section.name.trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) return name;
+    seen.add(key);
+  }
+  return null;
+}

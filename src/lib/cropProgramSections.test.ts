@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { programItems, programSections } from './cropProgramSections';
+import { duplicateSectionName, programItems, programSections } from './cropProgramSections';
 
 const item = (section_name: string, product_id: string) => ({ product_id, product_name: product_id, rate: 1, rate_unit: 'gal', section_name, notes: '' });
 
@@ -17,5 +17,19 @@ describe('crop program sections', () => {
 
   it('starts an empty program with one blank section', () => {
     expect(programSections([])).toEqual([expect.objectContaining({ name: '', items: [] })]);
+  });
+
+  it('finds two product-holding sections that share a name, ignoring case and spaces', () => {
+    const sections = programSections([item('Fungicide corn', 'a'), item('Pre-emerge', 'b')]);
+    expect(duplicateSectionName(sections)).toBeNull();
+    sections[1].name = ' fungicide CORN ';
+    expect(duplicateSectionName(sections)).toBe('fungicide CORN');
+    // An empty section is dropped on save, so it cannot merge anything.
+    expect(duplicateSectionName([...programSections([item('Burndown', 'a')]), { key: 'k', name: 'Burndown', items: [] }])).toBeNull();
+  });
+
+  it('reads an older saved item with no section name as an unnamed section', () => {
+    const legacy = [{ ...item('', 'a'), section_name: undefined as unknown as string }];
+    expect(programSections(legacy).map((s) => [s.name, s.items[0].section_name])).toEqual([['', '']]);
   });
 });

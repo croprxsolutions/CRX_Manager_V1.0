@@ -38,6 +38,6 @@ describe('ProductPickerModal', () => {
     render(<ProductPickerModal open onClose={vi.fn()} products={products} onPick={vi.fn()} keepOpen={false} onKeepOpenChange={vi.fn()} />);
     fireEvent.click(within(await screen.findByRole('group', { name: 'Product timing' })).getByRole('button', { name: 'Post-Emerge Corn' }));
     fireEvent.click(within(screen.getByRole('group', { name: 'Product category' })).getByRole('button', { name: 'Fungicide' }));
-    expect(screen.getByText('No products found in Fungicide · Post-Emerge Corn. Try All.')).toBeInTheDocument();
+    expect(screen.getByText('No products found in Fungicide · Post-Emerge Corn. Try All and Any timing.')).toBeInTheDocument();
   });
 });

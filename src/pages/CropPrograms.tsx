@@ -14,7 +14,7 @@ import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
 import Dropdown from '../components/ui/Dropdown';
 import CropProgramSectionsEditor from '../components/crop-programs/CropProgramSectionsEditor';
-import { emptyProgramSection, programItems, programSections, type ProgramFormSection } from '../lib/cropProgramSections';
+import { duplicateSectionName, emptyProgramSection, programItems, programSections, type ProgramFormSection } from '../lib/cropProgramSections';
 import Modal from '../components/ui/Modal';
 import Badge from '../components/ui/Badge';
 import SplitHeading from '../components/ui/SplitHeading';
@@ -242,6 +242,11 @@ export default function CropPrograms() {
     const unnamed = formItems.find((i) => i.product_id && !i.section_name);
     if (unnamed) {
       toast('error', `Name the section that holds ${unnamed.product_name}`);
+      return;
+    }
+    const twice = duplicateSectionName(formSections);
+    if (twice) {
+      toast('error', `Two sections are named "${twice}". Give each section its own name, or put the products in one section.`);
       return;
     }
 

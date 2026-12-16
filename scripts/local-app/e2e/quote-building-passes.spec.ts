@@ -172,8 +172,8 @@ test('case 1 and 10: pass names, one-section menu, and another rep’s revised b
   test.setTimeout(150_000);
   await startDraft(page);
   // The nine suggestions are offered on the name box; free typing stays.
-  await expect(names(page).first()).toHaveAttribute('list', 'section-name-suggestions');
-  const options = await page.locator('#section-name-suggestions option').evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+  await names(page).first().click();
+  const options = await page.getByRole('listbox').getByRole('option').allTextContents();
   expect(options).toEqual(['Burndown', 'Pre-emerge corn', 'Post-emerge corn', 'Pre-emerge soybean', 'Post-emerge soybean',
     'Fungicide corn', 'Fungicide soybean', 'Side dress', 'Seed treatment']);
   await names(page).first().fill('Pre-emerge corn');
@@ -744,7 +744,8 @@ test('case 9: each pass shows its selling $/acre while building, mixed acres, an
   await shot(page, 'case9-per-acre-390px');
   await page.setViewportSize({ width: 1440, height: 900 });
   await first.getByLabel('Acres', { exact: true }).nth(1).fill('90');
-  await expect(first.getByText('Mixed acres')).toBeVisible();
+  // Mixed acres no longer hide the figure (Mason, 2026-12-15).
+  await expect(first.getByText('Mixed acres')).toHaveCount(0);
   await first.getByLabel('Acres', { exact: true }).nth(1).fill('');
   await expect(first.getByText(/per acre for this section|Mixed acres/)).toHaveCount(0);
   await page.getByRole('button', { name: 'More actions' }).click();
@@ -846,7 +847,7 @@ test('case 14: fill hint counts, incomplete lines, the exact-cents pass price an
   await box.fill('120');
   await box.press('Enter');
   await expect(page.getByText('Corrected 2 lines')).toBeVisible();
-  await expect(fillCard.getByText('Mixed acres')).toBeVisible();
+  await expect(fillCard.getByText('Mixed acres')).toHaveCount(0);
 
   await addSection(page, 'Price pass');
   await addLine(page, P.a, { first: true, qty: 1, acres: 8, price: '0.10' });

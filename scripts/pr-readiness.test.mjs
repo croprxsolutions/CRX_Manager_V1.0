@@ -3,8 +3,7 @@
 // Run: node scripts/pr-readiness.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { geminiReport } from "./pr-readiness.mjs";
-import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, headRuns, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
+import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, geminiReport, headRuns, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
 
 const HEAD = "282ae54fa945a6a5f9a7030c7f643cf784ec69a8";
 const OLD = "ad4718cbd6d8d8833aeb486a55ade591ab8b8169";
@@ -299,6 +298,9 @@ code_review:
   assert.match(report(), /unavailable/);
   assert.match(report({ patch: { isDraft: true } }), /outside automatic/);
   assert.match(report({ comments: [request] }), /requested.*unconfirmed.*request-url/);
+  assert.match(report({ comments: [{ ...request, body: request.body.replace("\n", "\r\n") }] }), /requested/);
+  assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
+    reviews: ["12:59", "13:01"].map(time => ({ ...current, submittedAt: "2026-12-16T" + time + ":00Z" })) }), /review on current commit/);
   assert.doesNotMatch(report({ comments: [{ ...request, body: request.body.replace(HEAD, OLD) }] }), /requested/);
   assert.match(report({ reviews: [current], comments: [request] }), /review on current commit.*inspect summaries.*review-url/);
   assert.match(report({ reviews: [{ ...current, commit: { oid: OLD } }] }), /outdated review/);

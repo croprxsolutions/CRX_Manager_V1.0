@@ -164,7 +164,7 @@ Check `git status --short --branch`, then commit on the branch. The pre-commit l
 
 ## Step 8 — Land
 
-**Gemini on staging (Mason, 2026-12-16).** Before merging, read the Gemini line in PR readiness and inspect the original bot reviews, conversation comments and inline threads on GitHub. Investigate every reported issue against the current code, including earlier feedback that might still apply. Record the finding link and test or concrete evidence for the fix or refutation in Proof on our PRs. Group fixes on the same PR and repeat the normal checks. Leave unresolved findings for investigation before merging. Respect Taha's comment-only rule. A missing, late or unavailable review never delays a merge. Silence proves nothing. See the [pilot procedure](../../docs/manual/AI_TOOLING_GUIDE.md#gemini-pilot).
+**Gemini on staging (Mason, 2026-12-16).** Before merging, read the Gemini line in PR readiness and inspect the original bot reviews, conversation comments and inline threads on GitHub. Investigate every reported issue against the current code, including earlier feedback that might still apply. Do not merge until each finding is fixed or refuted with evidence. On our PRs record the finding link and test or concrete evidence in Proof and resolve its thread after verification. Group fixes on the same PR and repeat the normal checks. On Taha's PRs only comment. Never wait for a missing review or count silence as a pass. Investigate feedback arriving after merge separately. See the [pilot procedure](../../docs/manual/AI_TOOLING_GUIDE.md#gemini-pilot).
 
 Present branch, commit, evidence, migration state and the exact production action, then:
 

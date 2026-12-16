@@ -193,7 +193,7 @@ export function geminiLine(n, view, threadsNode, files) {
   if (messages.length || reviews.length) notes.push("inspect summaries and comments for findings before merge");
   if (view.incomplete) notes.push("incomplete - inspect full history");
   if (files?.some((f) => [f.filename, f.previous_filename].some((p) => p?.startsWith(".github/workflows/")))) notes.push("review workflow files separately");
-  let status = "unavailable or no request seen";
+  let status = "unavailable or no workflow request seen - check manual requests separately";
   if (view.incomplete) status = "coverage unverified";
   else if (current.length && view.mergedAt && current.every((r) => Date.parse(r.submittedAt) >= Date.parse(view.mergedAt))) status = "late review after merge";
   else if (current.length) status = "review on current commit - verify outcome";

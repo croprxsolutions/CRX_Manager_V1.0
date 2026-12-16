@@ -34,6 +34,7 @@ interface Props {
 export default function CropProgramSectionsEditor({ sections, onChange, unitConversions }: Props) {
   const [products, setProducts] = useState<Product[] | null>(null);
   const [productsFailed, setProductsFailed] = useState(false);
+  const [loadTry, setLoadTry] = useState(0);
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const [keepOpen, setKeepOpen] = useState(true);
 
@@ -62,7 +63,7 @@ export default function CropProgramSectionsEditor({ sections, onChange, unitConv
         setProductsFailed(true);
       });
     return () => { live = false; };
-  }, []);
+  }, [loadTry]);
 
   const setSection = (key: string, change: (section: ProgramFormSection) => ProgramFormSection) =>
     onChange(sections.map((section) => (section.key === key ? change(section) : section)));
@@ -98,7 +99,12 @@ export default function CropProgramSectionsEditor({ sections, onChange, unitConv
   return (
     <div className="space-y-4">
       {productsFailed && (
-        <p role="alert" className="text-sm text-red-700">Products could not be loaded, so the product list is off. You can still search for a product on each line.</p>
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-700">
+          <span>Products could not be loaded, so Add products is off.</span>
+          <Button variant="secondary" size="sm" showChevron={false} onClick={() => { setProductsFailed(false); setLoadTry((n) => n + 1); }}>
+            Try again
+          </Button>
+        </div>
       )}
       {sections.map((section, sIdx) => (
         <div key={section.key} className="rounded-xl border border-gray-200 bg-white">

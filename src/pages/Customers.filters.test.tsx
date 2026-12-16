@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';
+import { exportToCSV } from '../lib/csvExport';
+import { downloadReportPdf } from '../lib/reportPdf';
+
+vi.mock('../lib/csvExport', () => ({ exportToCSV: vi.fn(), fmtDateCSV: vi.fn() }));
+vi.mock('../lib/reportPdf', () => ({ downloadReportPdf: vi.fn() }));
 
 const {
   mockFrom,
@@ -149,6 +154,19 @@ describe('Customers list filters', () => {
       error: null,
     }));
     mockTables(book);
+  });
+
+  it('exports only the eligible search results to both CSV and PDF', async () => {
+    renderCustomers();
+    await screen.findByText('Active Assigned Farm');
+    fireEvent.change(screen.getByPlaceholderText('Search customers...'), { target: { value: 'Unassigned' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    const onlyMatch = [expect.objectContaining({ id: 'c-2' })];
+    expect(exportToCSV).toHaveBeenCalledWith(onlyMatch, expect.any(Array), 'customers');
+    expect(downloadReportPdf).toHaveBeenCalledWith(expect.objectContaining({ data: onlyMatch }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Downloaded PDF with 1 customer(s)'));
   });
 
   it('assigns only the search match within the selected rep and profile filters', async () => {

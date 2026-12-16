@@ -287,6 +287,25 @@ describe('Payment History counts payments the way Month-End does (X3/X7)', () =>
     expect(H.rpc.mock.calls.filter(([name]) => name === 'get_payments_received')).toHaveLength(2);
   });
 
+  it.each(['dismissed', 'remounted'])('restores payment actions after a refused void (%s)', async (view) => {
+    const first = render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
+    const { finish } = await startVoid();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+      if (view === 'remounted') {
+        first.unmount();
+        render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
+      }
+      expect(await screen.findByText(/Waiting for the void/)).toBeVisible();
+    } finally {
+      finish(false);
+    }
+    expect(await screen.findByRole('button', { name: 'More actions for check 6311' })).toBeEnabled();
+    expect(screen.queryByText(/Waiting for the void/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeEnabled();
+    expect(H.rpc.mock.calls.filter(([name]) => name === 'void_payment')).toHaveLength(1);
+  });
+
   it('keeps a pending void reason read-only and allows correction or cancel after refusal', async () => {
     render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
     const { finish, reason } = await startVoid();

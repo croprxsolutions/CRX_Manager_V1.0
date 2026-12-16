@@ -7977,6 +7977,26 @@ describe('QuoteBuilder', () => {
       }
     });
 
+    it('a refused Save quote keeps the preview open and lists why there, each item jumping to its box', async () => {
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'customers'
+        ? [{ ...QUOTE_FIXTURE_CUSTOMER, default_commission_split: { splits: [] } }] : [], error: null }));
+      mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'generate_quote_number' ? 'Q-new-refused' : null, error: null }));
+      renderQuoteBuilder();
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Customer' }), { target: { value: 'Farm' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add one' }));
+      const dialog = await openPreview();
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save quote' }));
+      const problems = await within(dialog).findByRole('alert', { name: 'Problems to fix before saving' });
+      expect(problems).toHaveTextContent('Not saved: fix 1 item.');
+      expect(screen.getByRole('dialog', { name: 'Preview and send' })).toBeInTheDocument();
+      expect(mockRpc.mock.calls.filter(([name]) => name === 'save_quote')).toHaveLength(0);
+
+      fireEvent.click(within(problems).getAllByRole('button')[0]);
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Preview and send' })).not.toBeInTheDocument());
+    });
+
     it('a new quote saved from the preview keeps the PDF layout picked there', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       const tpl = (id: string, name: string, columns: string[], isDefault: boolean) => ({

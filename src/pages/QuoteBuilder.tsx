@@ -3175,7 +3175,8 @@ function QuoteBuilder() {
       if (auto) return null;
       setSaveProblemsFor(saveProblemsScope);
       say('error', notSavedMessage(problems.length));
-      goToProblem(problems[0].target);
+      // Save quote inside the preview: keep it open and list the problems there; each one still jumps.
+      if (!showPreviewModal) goToProblem(problems[0].target);
       return null;
     }
     // Only a missing customer makes this null, and that is listed above; this narrows the type.
@@ -5674,6 +5675,19 @@ function QuoteBuilder() {
       {saving || autoSaving ? 'Saving…' : savesAsRevised ? 'Save changes' : 'Save draft'}
     </Button>
   );
+  // Each problem jumps to its box (closing the preview first), on the page banner and in the preview.
+  const saveProblemList = (
+    <ul className="max-h-24 overflow-y-auto">
+      {saveProblems.map((problem, index) => (
+        <li key={index}>
+          <button type="button" onClick={() => goToProblem(problem.target)}
+            className="min-h-11 md:min-h-8 w-full text-left underline-offset-2 hover:underline">
+            {problem.message}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
   // The preview's send panel: an unsaved quote offers Save quote first, and Email says why it is off.
   const quoteUnsaved = !quoteId || isDirty;
   const previewNeedsSave = quoteUnsaved && showSaveDraft;
@@ -7654,6 +7668,12 @@ function QuoteBuilder() {
                 {saving || autoSaving ? 'Saving…' : 'Save quote'}
               </Button>
             )}
+            {previewNeedsSave && saveProblems.length > 0 && (
+              <div role="alert" aria-label="Problems to fix before saving" className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800">
+                <p className="font-semibold">{notSavedMessage(saveProblems.length)}</p>
+                {saveProblemList}
+              </div>
+            )}
             <Button
               variant={previewNeedsSave ? 'secondary' : 'primary'}
               icon={<Send className="w-4 h-4" />}
@@ -8102,16 +8122,7 @@ function QuoteBuilder() {
               Hide
             </button>
           </div>
-          <ul className="max-h-24 overflow-y-auto">
-            {saveProblems.map((problem, index) => (
-              <li key={index}>
-                <button type="button" onClick={() => goToProblem(problem.target)}
-                  className="min-h-11 md:min-h-8 w-full text-left underline-offset-2 hover:underline">
-                  {problem.message}
-                </button>
-              </li>
-            ))}
-          </ul>
+          {saveProblemList}
         </div>
       )}
 

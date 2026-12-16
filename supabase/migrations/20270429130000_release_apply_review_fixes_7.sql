@@ -209,12 +209,14 @@ BEGIN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_7_POSTFLIGHT: body, owner, search_path or grants wrong for: %', v_bad;
   END IF;
   -- Owner only: no non-superuser role can write jobs (any column; directly, through PUBLIC, an inherited grant or any
-  -- membership, SET included) unless it can become the owner. pg_write_all_data, the predefined write-everything role,
-  -- is not listed itself, but any member of it is.
+  -- membership, SET included) unless it can become the owner. Same reviewed role set as 20270429120000's prepay check:
+  -- authenticator, pg_write_all_data, postgres and Supabase's own platform roles (supabase_*), which differ between
+  -- staging and live, are not listed.
   SELECT string_agg(r.rolname, ',' ORDER BY r.rolname) INTO v_bad
     FROM pg_roles r
    WHERE NOT r.rolsuper
-     AND r.rolname <> 'pg_write_all_data'
+     AND r.rolname NOT IN ('authenticator', 'pg_write_all_data', 'postgres')
+     AND r.rolname NOT LIKE 'supabase\_%'
      AND NOT pg_has_role(r.oid, (SELECT relowner FROM pg_class WHERE oid = 'public.jobs'::regclass), 'MEMBER')
      AND EXISTS (SELECT 1 FROM pg_roles i
                   WHERE pg_has_role(r.oid, i.oid, 'MEMBER')

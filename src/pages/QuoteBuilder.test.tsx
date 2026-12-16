@@ -7977,6 +7977,26 @@ describe('QuoteBuilder', () => {
       }
     });
 
+    it('a refused save from Mark as presented on an unchanged saved draft lists why in the preview', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? { ...fixture.quote, customer: QUOTE_FIXTURE_CUSTOMER }
+        : table === 'quote_sections' ? [fixture.section] : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER]
+          : table === 'products' ? [fixture.product] : [], error: null }));
+      renderQuoteBuilder(fixture.quote.id);
+      await screen.findByRole('heading', { level: 1, name: fixture.quote.quote_number });
+      const dialog = await openPreview();
+      expect(within(dialog).queryByRole('button', { name: 'Save quote' })).not.toBeInTheDocument();
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Mark as presented' }));
+      // A section left just quoting asks first; go on past that reminder.
+      const goOn = screen.queryAllByRole('button', { name: 'Mark as presented' });
+      if (goOn.length > 1) fireEvent.click(goOn.at(-1)!);
+      const problems = await within(dialog).findByRole('alert', { name: 'Problems to fix before saving' });
+      expect(problems).toHaveTextContent('has no products');
+      expect(screen.getByRole('dialog', { name: 'Preview and send' })).toBeInTheDocument();
+      expect(mockRpc.mock.calls.some(([name]) => name === 'create_quote_version')).toBe(false);
+    });
+
     it('a refused Save quote keeps the preview open and lists why there, each item jumping to its box', async () => {
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'customers'
         ? [{ ...QUOTE_FIXTURE_CUSTOMER, default_commission_split: { splits: [] } }] : [], error: null }));

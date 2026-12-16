@@ -7668,7 +7668,8 @@ function QuoteBuilder() {
                 {saving || autoSaving ? 'Saving…' : 'Save quote'}
               </Button>
             )}
-            {previewNeedsSave && saveProblems.length > 0 && (
+            {/* Any refused save from here (Save quote, Mark as presented) lists why under the buttons. */}
+            {saveProblems.length > 0 && (
               <div role="alert" aria-label="Problems to fix before saving" className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800">
                 <p className="font-semibold">{notSavedMessage(saveProblems.length)}</p>
                 {saveProblemList}

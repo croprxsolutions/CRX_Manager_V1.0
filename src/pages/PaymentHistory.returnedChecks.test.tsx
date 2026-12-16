@@ -278,6 +278,7 @@ describe('Payment History counts payments the way Month-End does (X3/X7)', () =>
       finish(true);
     }
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    if (view === 'open') expect(screen.getByRole('button', { name: 'Refresh' })).toHaveFocus();
     expect((await screen.findByText('6311')).closest('tr')).toHaveTextContent('Voided');
     expect(screen.queryByRole('button', { name: 'More actions for check 6311' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'More actions for ach REF-7781' })).toBeEnabled();

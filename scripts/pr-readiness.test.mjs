@@ -288,7 +288,7 @@ code_review:
   const current = { author: bot, state: "COMMENTED", commit: { oid: HEAD }, url: "review-url" };
   const request = { author: { login: "github-actions", __typename: "Bot" },
     body: `/gemini review\n<!-- crx-gemini-request pr=7 sha=${HEAD} -->`, url: "request-url" };
-  const thread = { comments: { nodes: [{ author: bot, url: "inline-url" }] }, isResolved: false, isOutdated: false };
+  const thread = { comments: { pageInfo: { hasNextPage: false }, nodes: [{ author: bot, url: "inline-url" }] }, isResolved: false, isOutdated: false };
   const page = (nodes) => ({ pageInfo: { hasPreviousPage: false }, nodes });
   function report({ comments = [], reviews = [], nodes = [], files = [], patch = {}, change = {} } = {}) {
     const pullRequest = { headRefOid: HEAD, comments: page(comments), reviews: page(reviews), ...change };
@@ -312,11 +312,17 @@ code_review:
   assert.match(report({ comments: [{ author: bot, url: "summary-url" }] }), /feedback without verified.*summary-url/);
   assert.match(report({ nodes: [thread, { ...thread, isResolved: true }, { ...thread, isOutdated: true }] }), /NOT READY.*1 open thread.*investigate.*inline-url/);
   assert.doesNotMatch(report({ reviews: [current] }), /NOT READY/);
+  const replies = [{ author: { login: "staff" } }, { author: bot, url: "reply-url" }, { author: bot, url: "more-url" }];
+  assert.match(report({ nodes: [{ comments: { ...thread.comments, nodes: replies } }] }), /1 open thread.*reply-url.*more-url/);
+  assert.match(report({ nodes: [{ comments: { nodes: [], pageInfo: { hasNextPage: true } } }] }), /coverage unverified.*inspect full history/);
   assert.match(report({ files: null }), /file list unavailable/);
   assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
     nodes: [{ ...thread, comments: { nodes: [{ author: bot, createdAt: "2026-12-16T13:01:00Z" }] } }] }), /late feedback/);
   assert.match(report({ files: [{ previous_filename: ".github/workflows/ci.yml" }] }), /workflow files separately/);
   assert.match(report({ change: { headRefOid: OLD }, reviews: [current] }), /coverage unverified/);
+  const partial = { headRefOid: HEAD, comments: page([]), reviews: page([current]) };
+  assert.match(geminiReport(7, view, {}, [], () => JSON.stringify({ errors: [{}],
+    data: { repository: { pullRequest: partial } } })), /coverage unverified/);
   assert.match(report({ change: { comments: { ...page([]), pageInfo: { hasPreviousPage: true } } } }), /inspect full history/);
   assert.match(geminiReport(7, view, {}, [], () => { throw new Error("offline"); }), /coverage unverified/);
 }

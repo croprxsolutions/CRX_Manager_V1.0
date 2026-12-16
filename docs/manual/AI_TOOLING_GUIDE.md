@@ -53,8 +53,9 @@ when CI starts and checks again at completion and on the schedule.
 The readiness line detects only marked workflow requests for the current
 commit. Check manual requests in the conversation. Neither proves a review.
 Open the linked originals. Check the full conversation and Files changed
-when coverage is incomplete. Inspect workflow files separately. The thread
-count covers threads started by Gemini. Check replies in other threads too.
+when coverage is incomplete. Inspect workflow files separately. The report
+checks the first 20 comments per thread, including replies to other people.
+Open the full thread when replies are cut off.
 
 Before merging, investigate every finding from the verified Gemini bot,
 including top-level comments and any earlier issue that still applies.

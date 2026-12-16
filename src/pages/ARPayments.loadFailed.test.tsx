@@ -4,7 +4,7 @@
  * "No … found", zero totals, or the previous item's rows; Try again shows the list.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { buildInMemoryQuery, pagedRpcReply } from '../test-utils/inMemoryQuery';
 import { receivedFromSets } from '../test-utils/paymentsReceived';
@@ -204,6 +204,42 @@ describe('Customer Transactions totals', () => {
   const ledger = [{ transaction_date: '2026-10-01', transaction_type: 'invoice', reference_number: 'INV-A', description: 'Big Farm invoice', debit_cents: 4321, credit_cents: 0, running_balance_cents: 4321 }];
 
   beforeEach(() => { H.searchTables.add('customers'); });
+
+  it('asks for both dates and offers only supported shortcuts', async () => {
+    at('/customer-transactions?customer=c1', <CustomerTransactionReview />);
+    await waitFor(() => expect(customerBox()).toHaveValue('Big Farm'));
+    expect(screen.queryByRole('button', { name: 'All Time' })).not.toBeInTheDocument();
+    expect(screen.getByText('Select a date range')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Report start date'), { target: { value: '2026-10-01' } });
+    expect(screen.getByText('Select a date range')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Report end date'), { target: { value: '2026-10-01' } });
+    expect(await screen.findByText('No transactions')).toBeInTheDocument();
+  });
+
+  it('clears totals and exports when dates are reversed or incomplete', async () => {
+    await loadBigFarm();
+    const end = screen.getByLabelText('Report end date');
+    for (const [value, prompt] of [['1900-01-01', 'End date must be on or after start date'], ['', 'Select a date range']]) {
+      fireEvent.change(end, { target: { value } });
+      expect(screen.getByText(prompt)).toBeInTheDocument();
+      expect(screen.queryByText('No transactions')).not.toBeInTheDocument();
+      expect(screen.queryByText('Total Debits')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /CSV|PDF|Try again/ })).not.toBeInTheDocument();
+    }
+  });
+
+  it('ignores a pending reply when the range becomes invalid', async () => {
+    let release!: (v: unknown) => void;
+    H.pending.set('get_customer_transaction_review', new Promise((r) => { release = r; }));
+    at('/customer-transactions?customer=c1', <CustomerTransactionReview />);
+    await waitFor(() => expect(customerBox()).toHaveValue('Big Farm'));
+    fireEvent.click(screen.getByRole('button', { name: 'Last 30d' }));
+    fireEvent.change(screen.getByLabelText('Report end date'), { target: { value: '1900-01-01' } });
+    await act(async () => { release({ data: ledger, error: null }); });
+    expect(screen.getByText('End date must be on or after start date')).toBeInTheDocument();
+    expect(screen.queryByText('INV-A')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /CSV|PDF|Try again/ })).not.toBeInTheDocument();
+  });
 
   async function loadBigFarm() {
     H.functions.get_customer_transaction_review = ledger;

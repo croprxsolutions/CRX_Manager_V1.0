@@ -26,6 +26,12 @@ export function isRangeBackwards(from: string | null, to: string | null): boolea
   return !!(from && to && from > to);
 }
 
+/** Reports that need two ordered dates cannot infer an open end. */
+export function requiredDateRangePrompt(from: string, to: string): string | null {
+  if (!from || !to) return 'Select a date range';
+  return isRangeBackwards(from, to) ? 'End date must be on or after start date' : null;
+}
+
 /** Which quick choice the range matches ('all' when no dates are set), else null. */
 export function dateRangePreset(from: string | null, to: string | null): 'today' | 'month' | 'all' | null {
   if (!from && !to) return 'all';

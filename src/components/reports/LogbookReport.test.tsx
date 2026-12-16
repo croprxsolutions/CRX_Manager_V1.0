@@ -45,6 +45,9 @@ it.each(['customer', 'faa'] as const)('requires both dates and labels both %s ex
     changeCustomer('farm-a');
   }
   changeDate('start', '2026-11-01');
+  expect(screen.queryByText(/^No .*records$/)).not.toBeInTheDocument();
+  changeDate('end', '2026-10-31');
+  expect(screen.getByText('End date must be on or after start date')).toBeInTheDocument();
   expect(rpc).not.toHaveBeenCalled();
   expectExportsUnavailable();
 
